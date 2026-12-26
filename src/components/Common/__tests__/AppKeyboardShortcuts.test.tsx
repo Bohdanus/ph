@@ -932,6 +932,106 @@ describe('AppKeyboardShortcuts clipboard', () => {
     }
   });
 
+  it.each([{ metaKey: true }, { ctrlKey: true }])(
+    'reports a thrown Copy once and allows the next press (%j)',
+    (modifiers) => {
+      const failure = new Error('copy failed');
+      copyActiveSelection.mockImplementationOnce(() => {
+        throw failure;
+      });
+      const report = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      try {
+        renderShortcuts();
+        expect(press('c', modifiers)).toBe(true);
+        expect(press('c', { ...modifiers, repeat: true })).toBe(true);
+        expect(copyActiveSelection).toHaveBeenCalledTimes(1);
+        expect(report).toHaveBeenCalledExactlyOnceWith('Failed to copy selection', failure);
+        expect(press('c', modifiers)).toBe(true);
+        expect(copyActiveSelection).toHaveBeenCalledTimes(2);
+        expect(report).toHaveBeenCalledTimes(1);
+      } finally {
+        report.mockRestore();
+      }
+    }
+  );
+
+  it.each([
+    ['internal', 'throw'],
+    ['internal', 'reject'],
+    ['system', 'throw'],
+    ['system', 'reject'],
+  ] as const)('contains a %s Paste %s and permits retry', async (stage, fault) => {
+    const failure = new Error('paste failed');
+    const failingMock = stage === 'internal' ? pasteSelectionClipboard : pasteSystemClipboardImage;
+    if (stage === 'system') pasteSelectionClipboard.mockResolvedValueOnce(false);
+    let rejectPaste!: (error: Error) => void;
+    if (fault === 'throw') {
+      failingMock.mockImplementationOnce(() => {
+        throw failure;
+      });
+    } else {
+      failingMock.mockImplementationOnce(
+        () =>
+          new Promise<boolean>((_, reject) => {
+            rejectPaste = reject;
+          })
+      );
+    }
+    const report = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const unhandled = vi.fn();
+    // In jsdom Node, a leaked promise is reported by the process, not window.
+    process.on('unhandledRejection', unhandled);
+    try {
+      renderShortcuts();
+      expect(press('v', { ctrlKey: true })).toBe(true);
+      expect(press('v', { ctrlKey: true, repeat: true })).toBe(true);
+      await flushAsync();
+      expect(pasteSelectionClipboard).toHaveBeenCalledTimes(1);
+      const expectedSystemCalls = stage === 'system' ? 1 : 0;
+      expect(pasteSystemClipboardImage).toHaveBeenCalledTimes(expectedSystemCalls);
+      if (stage === 'system') {
+        expect(pasteSystemClipboardImage).toHaveBeenCalledExactlyOnceWith({
+          documentId: 'document-1',
+          documentRevision: 0,
+        });
+      }
+      if (fault === 'reject') {
+        expect(report).not.toHaveBeenCalled();
+        rejectPaste(failure);
+      }
+      // A microtask flush alone cannot observe Node's unhandled-rejection event.
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      expect(report).toHaveBeenCalledExactlyOnceWith('Failed to paste clipboard', failure);
+      expect(unhandled).not.toHaveBeenCalled();
+      expect(pasteSystemClipboardImage).toHaveBeenCalledTimes(expectedSystemCalls);
+
+      expect(press('v', { metaKey: true })).toBe(true);
+      await flushAsync();
+      expect(pasteSelectionClipboard).toHaveBeenCalledTimes(2);
+      expect(pasteSystemClipboardImage).toHaveBeenCalledTimes(expectedSystemCalls);
+      expect(report).toHaveBeenCalledTimes(1);
+    } finally {
+      process.off('unhandledRejection', unhandled);
+      report.mockRestore();
+    }
+  });
+
+  it('leaves Copy and Paste to a text field without invoking editor commands', () => {
+    renderShortcuts();
+    const input = document.createElement('input');
+    document.body.append(input);
+    input.focus();
+    try {
+      expect(press('c', { metaKey: true }, input)).toBe(false);
+      expect(press('v', { ctrlKey: true }, input)).toBe(false);
+      expect(copyActiveSelection).not.toHaveBeenCalled();
+      expect(pasteSelectionClipboard).not.toHaveBeenCalled();
+      expect(pasteSystemClipboardImage).not.toHaveBeenCalled();
+    } finally {
+      input.remove();
+    }
+  });
+
   it('duplicates through the clipboard with Meta+J', () => {
     renderShortcuts();
 
