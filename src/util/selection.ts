@@ -633,7 +633,18 @@ function requireSelectionCanvasContext(canvas: ClipboardCanvas, operation: strin
  */
 function unavailableSelectionCanvasContext(operation: string, canvas: ClipboardCanvas): null {
   console.error(new SelectionCanvasContextError(operation, canvas.width, canvas.height));
+  releaseCanvas(canvas);
   return null;
+}
+
+/** Runs the drawing into a canvas made here. If it throws, no caller ever gets the canvas, so it is given back. */
+function drawnOrReleased<T>(canvas: ClipboardCanvas, draw: () => T): T {
+  try {
+    return draw();
+  } catch (error) {
+    releaseCanvas(canvas);
+    throw error;
+  }
 }
 
 /**
@@ -696,16 +707,11 @@ function getSelectionCanvasBounds(points: Point[], padding = 0, imageSize?: Size
 
 export function cloneBitmapToCanvas(source: BitmapSource): ClipboardCanvas {
   const destCanvas = createSelectionCanvas(source.width, source.height);
-  try {
+  return drawnOrReleased(destCanvas, () => {
     const ctx = requireSelectionCanvasContext(destCanvas, 'cloneBitmapToCanvas');
     ctx.drawImage(source as CanvasImageSource, 0, 0);
-  } catch (error) {
-    // The caller never receives this canvas, so nothing else can give it back.
-    releaseCanvas(destCanvas);
-    throw error;
-  }
-
-  return destCanvas;
+    return destCanvas;
+  });
 }
 
 export function copyPolygonSelectionToCanvas(
@@ -722,32 +728,34 @@ export function copyPolygonSelectionToCanvas(
   if (!bounds) return null;
 
   const destCanvas = createSelectionCanvas(bounds.width, bounds.height);
-  const { x: minX, y: minY } = bounds;
+  return drawnOrReleased(destCanvas, () => {
+    const { x: minX, y: minY } = bounds;
 
-  const ctx = getSelectionCanvasContext(destCanvas);
-  if (!ctx) return unavailableSelectionCanvasContext('copyPolygonSelectionToCanvas', destCanvas);
+    const ctx = getSelectionCanvasContext(destCanvas);
+    if (!ctx) return unavailableSelectionCanvasContext('copyPolygonSelectionToCanvas', destCanvas);
 
-  ctx.save();
+    ctx.save();
 
-  // Build polygon path relative to new canvas
-  drawPolygonPath(
-    ctx,
-    points.map((point) => ({ x: point.x - minX, y: point.y - minY }))
-  );
+    // Build polygon path relative to new canvas
+    drawPolygonPath(
+      ctx,
+      points.map((point) => ({ x: point.x - minX, y: point.y - minY }))
+    );
 
-  // Clip drawing to polygon
-  // Note: Self-intersecting polygons are handled gracefully using the non-zero winding rule.
-  // The clipping will simply exclude regions based on the winding number, which prevents crashes.
-  ctx.clip();
+    // Clip drawing to polygon
+    // Note: Self-intersecting polygons are handled gracefully using the non-zero winding rule.
+    // The clipping will simply exclude regions based on the winding number, which prevents crashes.
+    ctx.clip();
 
-  // Draw the logical source region so high-DPI backing pixels map to the
-  // selection's document-pixel coordinates before clipping.
-  if (sourceScale.x === 1 && sourceScale.y === 1) ctx.drawImage(sourceCanvas as CanvasImageSource, -minX, -minY);
-  else drawSelectionSourceRegion(ctx, sourceCanvas, bounds, sourceScale);
+    // Draw the logical source region so high-DPI backing pixels map to the
+    // selection's document-pixel coordinates before clipping.
+    if (sourceScale.x === 1 && sourceScale.y === 1) ctx.drawImage(sourceCanvas as CanvasImageSource, -minX, -minY);
+    else drawSelectionSourceRegion(ctx, sourceCanvas, bounds, sourceScale);
 
-  ctx.restore();
+    ctx.restore();
 
-  return { bitmap: destCanvas, pos: bounds };
+    return { bitmap: destCanvas, pos: bounds };
+  });
 }
 
 export function copyPolygonToCanvas(sourceCanvas: BitmapSource, points: Point[]): ClipboardCanvas {
@@ -790,24 +798,26 @@ export function copyPolygonContoursSelectionToCanvas(
   if (!bounds) return null;
 
   const destCanvas = createSelectionCanvas(bounds.width, bounds.height);
-  const ctx = getSelectionCanvasContext(destCanvas);
-  if (!ctx) return unavailableSelectionCanvasContext('copyPolygonContoursSelectionToCanvas', destCanvas);
+  return drawnOrReleased(destCanvas, () => {
+    const ctx = getSelectionCanvasContext(destCanvas);
+    if (!ctx) return unavailableSelectionCanvasContext('copyPolygonContoursSelectionToCanvas', destCanvas);
 
-  ctx.save();
-  drawPolygonContoursPath(
-    ctx,
-    validContours.map((contour) => contour.map((point) => ({ x: point.x - bounds.x, y: point.y - bounds.y })))
-  );
-  // Even-odd fill preserves disconnected islands and makes each nested contour an exclusion.
-  ctx.clip('evenodd');
-  if (sourceScale.x === 1 && sourceScale.y === 1) {
-    ctx.drawImage(sourceCanvas as CanvasImageSource, -bounds.x, -bounds.y);
-  } else {
-    drawSelectionSourceRegion(ctx, sourceCanvas, bounds, sourceScale);
-  }
-  ctx.restore();
+    ctx.save();
+    drawPolygonContoursPath(
+      ctx,
+      validContours.map((contour) => contour.map((point) => ({ x: point.x - bounds.x, y: point.y - bounds.y })))
+    );
+    // Even-odd fill preserves disconnected islands and makes each nested contour an exclusion.
+    ctx.clip('evenodd');
+    if (sourceScale.x === 1 && sourceScale.y === 1) {
+      ctx.drawImage(sourceCanvas as CanvasImageSource, -bounds.x, -bounds.y);
+    } else {
+      drawSelectionSourceRegion(ctx, sourceCanvas, bounds, sourceScale);
+    }
+    ctx.restore();
 
-  return { bitmap: destCanvas, pos: bounds };
+    return { bitmap: destCanvas, pos: bounds };
+  });
 }
 
 type RasterizedPolygonMask = {
@@ -1202,30 +1212,32 @@ function copyMaskedRegionToCanvas(
   }
 
   const destCanvas = createSelectionCanvas(width, height);
-  const ctx = getSelectionCanvasContext(destCanvas);
-  if (!ctx) return unavailableSelectionCanvasContext(operation, destCanvas);
+  return drawnOrReleased(destCanvas, () => {
+    const ctx = getSelectionCanvasContext(destCanvas);
+    if (!ctx) return unavailableSelectionCanvasContext(operation, destCanvas);
 
-  drawSelectionSourceRegion(ctx, sourceCanvas, bounds, sourceScale);
+    drawSelectionSourceRegion(ctx, sourceCanvas, bounds, sourceScale);
 
-  const imageData = ctx.getImageData(0, 0, width, height);
-  const mask = rasterize();
-  const alphaMask = createFeatheredAlphaMask(
-    mask.values,
-    width,
-    height,
-    featherRadius,
-    antiAlias,
-    mask.preservesCoverage
-  );
+    const imageData = ctx.getImageData(0, 0, width, height);
+    const mask = rasterize();
+    const alphaMask = createFeatheredAlphaMask(
+      mask.values,
+      width,
+      height,
+      featherRadius,
+      antiAlias,
+      mask.preservesCoverage
+    );
 
-  for (let i = 0; i < alphaMask.length; i++) {
-    const alphaIndex = i * 4 + 3;
-    imageData.data[alphaIndex] = Math.round((imageData.data[alphaIndex] * alphaMask[i]) / 255);
-  }
+    for (let i = 0; i < alphaMask.length; i++) {
+      const alphaIndex = i * 4 + 3;
+      imageData.data[alphaIndex] = Math.round((imageData.data[alphaIndex] * alphaMask[i]) / 255);
+    }
 
-  ctx.putImageData(imageData, 0, 0);
+    ctx.putImageData(imageData, 0, 0);
 
-  return { bitmap: destCanvas, pos: bounds };
+    return { bitmap: destCanvas, pos: bounds };
+  });
 }
 
 export function copyRectSelectionToCanvas(
@@ -1238,12 +1250,14 @@ export function copyRectSelectionToCanvas(
   if (width <= 0 || height <= 0) return null;
 
   const destCanvas = createSelectionCanvas(width, height);
-  const ctx = getSelectionCanvasContext(destCanvas);
-  if (!ctx) return unavailableSelectionCanvasContext('copyRectSelectionToCanvas', destCanvas);
+  return drawnOrReleased(destCanvas, () => {
+    const ctx = getSelectionCanvasContext(destCanvas);
+    if (!ctx) return unavailableSelectionCanvasContext('copyRectSelectionToCanvas', destCanvas);
 
-  drawSelectionSourceRegion(ctx, sourceCanvas, { x, y, width, height }, sourceScale);
+    drawSelectionSourceRegion(ctx, sourceCanvas, { x, y, width, height }, sourceScale);
 
-  return { bitmap: destCanvas, pos: { x, y, width, height } };
+    return { bitmap: destCanvas, pos: { x, y, width, height } };
+  });
 }
 
 function rectContour({ x, y }: Point, { width, height }: Size): Point[] {
