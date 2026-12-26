@@ -244,6 +244,49 @@ describe('raster backing scratch ownership', () => {
     assertUnchanged(original, 5, 5);
   });
 
+  it('preserves the primary failure and drains the outer copy even when reporting throws', () => {
+    const report = vi.spyOn(console, 'error').mockImplementation(() => {
+      throw new Error('injected diagnostic failure');
+    });
+    const original = new TrackingCanvas(5, 5);
+    const logical = borrowed(3, 2);
+    configure = (canvas, index) => {
+      if (index === 2) {
+        canvas.faults.add('read');
+        canvas.faults.add('width');
+      }
+    };
+    let observed: unknown;
+    try {
+      captureRasterBacking(bitmap(original), bitmap(logical), size);
+    } catch (error) {
+      observed = error;
+    }
+    expect(observed).toBe(primary);
+    assertRetired(allocations[1]);
+    expect(allocations[2].resets).toEqual(['width', 'height']);
+    expect(report).toHaveBeenCalledOnce();
+    assertUnchanged(original, 5, 5);
+  });
+
+  it('returns a live backing after a successful read even when cleanup and reporting throw', () => {
+    const report = vi.spyOn(console, 'error').mockImplementation(() => {
+      throw new Error('injected diagnostic failure');
+    });
+    const original = new TrackingCanvas(5, 5);
+    const logical = borrowed(3, 2, 9);
+    configure = (canvas, index) => {
+      if (index === 2) canvas.faults.add('width');
+    };
+    const backing = captureRasterBacking(bitmap(original), bitmap(logical), size)!;
+    expect(backing.canvas).toBe(allocations[1]);
+    expect(Array.from(backing.baseline.data)).toEqual(Array(24).fill(9));
+    assertUnchanged(allocations[1], 5, 5);
+    expect(allocations[2].resets).toEqual(['width', 'height']);
+    expect(report).toHaveBeenCalledOnce();
+    assertUnchanged(original, 5, 5);
+  });
+
   it('preserves fractional growth pixels and the live returned expansion', () => {
     const original = new TrackingCanvas(5, 5);
     for (let i = 0; i < 25; i++) original.data.set([10 + i, 20, 30, 200], i * 4);
