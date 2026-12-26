@@ -16,7 +16,7 @@ import { useHistory } from '../useHistory.ts';
 import { getAssetRegistry } from '../asset-registry.ts';
 import { documentFrameFromSize } from '../document-frame.ts';
 import type { Layer } from '../layer-types.ts';
-import type { BitmapSource, Point, Size } from '../general-types.ts';
+import type { BitmapSource, Point, Pos, Size } from '../general-types.ts';
 import type { ToolArgs } from '../tool-types.ts';
 import { defaultSettings } from '../../tools/settings.ts';
 import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
@@ -94,7 +94,7 @@ function useHarness() {
 
 let mounted: { unmount: () => void; documentId: string }[] = [];
 
-function mount(documentId: string, origin: Point = { x: 60, y: 50 }) {
+function mount(documentId: string, origin: Point = { x: 60, y: 50 }, logical: Size = RASTER) {
   const source = new SoftCanvas(RASTER.width, RASTER.height);
   for (let i = 0; i < RASTER.width * RASTER.height; i++) source.data.set([40 + i * 4, 250 - i * 5, i * 3, 255], i * 4);
   const layer: Layer = {
@@ -108,7 +108,7 @@ function mount(documentId: string, origin: Point = { x: 60, y: 50 }) {
     locked: false,
     blendMode: 'source-over',
     order: 0,
-    pos: { ...origin, ...RASTER },
+    pos: { ...origin, ...logical },
     presentationBounds: null,
     operations: [],
   };
@@ -277,6 +277,131 @@ describe('switching off a move that carried a layer across the document edge bef
       await toggle(hook, moveId);
       expect(state(hook), label).toEqual(live);
     }
+    expect(errors).toEqual([]);
+  });
+});
+
+describe('switching off a Smudge that grew the layer before another Smudge (PEWORK-1575)', () => {
+  /** Half of the layer's left side lies off the canvas: those columns are hidden layer data. */
+  const EDGE: Point = { x: -4, y: 80 };
+  const HIDDEN_COLUMNS = 4;
+
+  /** A stroke recorded as the Smudge tool records it, at the layer's current bounds, with explicit layer-local points. */
+  const stroke = (hook: Hook, points: Point[], layerBounds = { ...position(hook) }) =>
+    tool(hook, {
+      ...defaultSettings.smudge,
+      toolName: 'smudge',
+      algorithm: 2,
+      size: 3,
+      hardness: 100,
+      strength: 90,
+      fingerPainting: false,
+      sampleAllLayers: false,
+      clipToDocument: true,
+      layerBounds,
+      documentBounds: { x: 0, y: 0, ...DOC },
+      points,
+    });
+
+  /** Carries visible colour toward, and into, the hidden columns. */
+  const TOWARD_THE_EDGE: Point[] = [
+    { x: 6, y: 3 },
+    { x: 1, y: 3 },
+  ];
+  /** Out of the layer across its right side, so the layer grows there and keeps its origin. */
+  const OUT_THE_RIGHT: Point[] = [
+    { x: 4, y: 3 },
+    { x: RASTER.width + 3, y: 3 },
+  ];
+
+  it('replays the later stroke at the raster it finds, writing no hidden column', async () => {
+    // The oracle: the later stroke on a layer that never grew, recorded at that layer's own bounds.
+    const never = mount('smudge-grown-size-never', EDGE);
+    await stroke(never, TOWARD_THE_EDGE);
+
+    const hook = mount('smudge-grown-size-grown', EDGE);
+    await stroke(hook, OUT_THE_RIGHT);
+    const growerId = lastId(hook);
+    expect(position(hook).width).toBeGreaterThan(RASTER.width);
+    await stroke(hook, TOWARD_THE_EDGE);
+    const live = state(hook);
+
+    await toggle(hook, growerId);
+    const replayed = state(hook);
+    expect(replayed.size).toEqual([RASTER.width, RASTER.height]);
+    expect(replayed).toEqual(state(never));
+
+    // The hidden columns hold what the layer held before any stroke.
+    const untouched = state(mount('smudge-grown-size-untouched', EDGE));
+    for (let row = 0; row < RASTER.height; row++) {
+      const from = row * RASTER.width * 4;
+      expect(replayed.pixels.slice(from, from + HIDDEN_COLUMNS * 4)).toEqual(
+        untouched.pixels.slice(from, from + HIDDEN_COLUMNS * 4)
+      );
+    }
+
+    await undoRedo(hook);
+    expect(state(hook)).toEqual(state(never));
+    await toggle(hook, growerId);
+    expect(state(hook)).toEqual(live);
+    expect(errors).toEqual([]);
+  });
+});
+
+describe('a Smudge committed with a stale extent in its record (PEWORK-1575)', () => {
+  const points = [
+    { x: 1, y: 3 },
+    { x: 5, y: 3 },
+  ];
+  const record = (hook: Hook, layerBounds: Pos) =>
+    tool(hook, {
+      ...defaultSettings.smudge,
+      toolName: 'smudge',
+      algorithm: 2,
+      size: 3,
+      hardness: 100,
+      strength: 90,
+      fingerPainting: false,
+      sampleAllLayers: false,
+      clipToDocument: true,
+      layerBounds,
+      documentBounds: { x: 0, y: 0, ...DOC },
+      points,
+    });
+
+  it('paints the layer it finds, as it takes the origin from it', async () => {
+    const fresh = mount('smudge-stale-extent-fresh', { x: 196, y: 80 });
+    const stale = mount('smudge-stale-extent-stale', { x: 196, y: 80 });
+
+    await record(fresh, { ...position(fresh) });
+    await record(stale, { ...position(stale), width: position(stale).width + 3, height: position(stale).height + 2 });
+
+    expect(state(stale)).toEqual(state(fresh));
+    expect(errors).toEqual([]);
+  });
+
+  it('takes a fractional extent from the layer, not the integer pixel grid it is drawn on', async () => {
+    // 7.5 units across on 8 pixels, at the right edge of the canvas (4 units of it inside): the pixel the edge cuts is
+    // a fraction of one, and still visible.
+    const logical = { width: 7.5, height: RASTER.height };
+    const fresh = mount('smudge-stale-fraction-fresh', { x: 196, y: 80 }, logical);
+    const stale = mount('smudge-stale-fraction-stale', { x: 196, y: 80 }, logical);
+    const whole = mount('smudge-stale-fraction-whole', { x: 196, y: 80 });
+    const original = state(mount('smudge-stale-fraction-original', { x: 196, y: 80 }, logical)).pixels;
+
+    await record(fresh, { ...position(fresh) });
+    await record(stale, { ...position(stale), width: 11 });
+    await record(whole, { ...position(whole) });
+
+    const pixel = (hook: Hook, column: number) =>
+      state(hook).pixels.slice((3 * RASTER.width + column) * 4, (3 * RASTER.width + column) * 4 + 4);
+    const first = (column: number) =>
+      original.slice((3 * RASTER.width + column) * 4, (3 * RASTER.width + column) * 4 + 4);
+    expect(state(stale)).toEqual(state(fresh));
+    // Column 4 is the cut pixel under 7.5 units on 8 pixels, and wholly outside on 8 units.
+    expect(pixel(fresh, 4)).not.toEqual(first(4));
+    expect(pixel(whole, 4)).toEqual(first(4));
+    for (const column of [5, 6, 7]) expect(pixel(fresh, column)).toEqual(first(column));
     expect(errors).toEqual([]);
   });
 });

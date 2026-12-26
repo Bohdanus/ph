@@ -9,7 +9,7 @@ import { isEntryPoint } from './lib/entrypoint.mjs';
 import { readOperations } from './lib/git-operation-state.mjs';
 import { assertSupportedPlatform } from './lib/platform.mjs';
 import { publicationGraphEnv } from './lib/publication-git-graph.mjs';
-import { assertNativeWslCaller } from './lib/wsl-task-fleet.mjs';
+import { assertNativeWslAdopt, assertNativeWslCaller } from './lib/wsl-task-fleet.mjs';
 
 const oid = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const digest = (value) => createHash('sha256').update(value).digest('hex');
@@ -31,20 +31,20 @@ function inside(path, parent) {
   return sub === '' || (!sub.startsWith('../') && sub !== '..' && !isAbsolute(sub));
 }
 
-function absolute(path) {
+function nativeAbsolute(path, wslOptions) {
   if (!isAbsolute(path ?? '') || resolve(path) !== path) throw new Error('An absolute normalized path is required');
+  assertNativeWslAdopt('/', path, wslOptions);
   return realpathSync(path);
 }
 
-function context({ branch, base, candidate, tree, scratch }, env) {
+function context({ branch, base, candidate, tree, scratch }, { env, run, wslOptions }) {
   assertSupportedPlatform({ env });
   if (Object.keys(env).some((key) => routing.test(key))) throw new Error('Recovery bundle requires clean Git routing');
   if (![base, candidate, tree].every((sha) => oid.test(sha ?? '') && sha.length === base.length))
     throw new Error('Full reviewed base, commit and tree pins are required');
   if (!branch || branch.toLowerCase() === 'main' || branch.startsWith('-'))
     throw new Error('A named non-main branch is required');
-  const parent = absolute(scratch);
-  assertNativeWslCaller(parent, { env, requireCheckout: false });
+  const parent = nativeAbsolute(scratch, wslOptions);
   // Only local bundle/verification-repository transport. No lookup of missing
   // objects from a promisor remote and no inherited credential/config routing.
   const cleanEnv = publicationGraphEnv({
@@ -56,18 +56,18 @@ function context({ branch, base, candidate, tree, scratch }, env) {
     GIT_ALLOW_PROTOCOL: 'file',
     LC_ALL: 'C',
   });
-  const git = (cwd, step, ...args) => {
-    const result = spawnSync(
+  const runGit = (cwd, step, args, input) => {
+    const result = run(
       'git',
       ['--no-optional-locks', '-c', 'core.commitGraph=false', '-c', 'maintenance.auto=false', ...args],
-      { cwd, env: cleanEnv, encoding: 'utf8', timeout: 120_000, maxBuffer: 8 * 1024 * 1024 }
+      { cwd, env: cleanEnv, input, encoding: 'utf8', timeout: 120_000, maxBuffer: 8 * 1024 * 1024 }
     );
     if (result.status !== 0) throw new Error('Recovery bundle: ' + step + ' failed');
-    return result.stdout.trim();
+    return result.stdout.replace(/\n$/, '');
   };
+  const git = (cwd, step, ...args) => runGit(cwd, step, args);
   const ref = 'refs/heads/' + branch;
-  git(parent, 'branch validation', 'check-ref-format', ref);
-  return { git, ref, parent, base, candidate, tree };
+  return { git, runGit, ref, parent, base, candidate, tree };
 }
 
 function checkCandidate(ctx, cwd, ref) {
@@ -102,15 +102,17 @@ function fetchCandidate(ctx, cwd, source) {
   checkCandidate(ctx, cwd, ctx.ref);
 }
 
-export function exportRecoveryBundle(options, { env = process.env } = {}) {
-  const ctx = context(options, env);
-  const source = absolute(options.source);
-  assertNativeWslCaller(source, { env });
+export function exportRecoveryBundle(options, { env = process.env, run = spawnSync, wslOptions } = {}) {
+  const ctx = context(options, { env, run, wslOptions });
+  const source = nativeAbsolute(options.source, wslOptions);
+  assertNativeWslCaller(source, { ...wslOptions, env });
   const { git, ref, parent } = ctx;
+  git(parent, 'branch validation', 'check-ref-format', ref);
   if (git(source, 'source root', 'rev-parse', '--show-toplevel') !== source)
     throw new Error('Recovery bundle requires the selected source checkout root');
-  const common = realpathSync(
-    git(source, 'source common directory', 'rev-parse', '--path-format=absolute', '--git-common-dir')
+  const common = nativeAbsolute(
+    git(source, 'source common directory', 'rev-parse', '--path-format=absolute', '--git-common-dir'),
+    wslOptions
   );
   if (inside(parent, source) || inside(parent, dirname(common)))
     throw new Error('Recovery scratch must be outside the old checkout and its Git directory');
@@ -124,16 +126,11 @@ export function exportRecoveryBundle(options, { env = process.env } = {}) {
   return { bundle, branch: options.branch, base: ctx.base, candidate: ctx.candidate, tree: ctx.tree };
 }
 
-export function importRecoveryBundle(options, { env = process.env } = {}) {
-  const ctx = context(options, env);
-  const root = absolute(options.target);
-  const bundle = absolute(options.bundle);
-  if (!lstatSync(bundle).isFile()) throw new Error('Recovery bundle must be a regular local file');
-  assertNativeWslCaller(root, { env });
-  const { git, ref, parent, base, candidate, tree } = ctx;
+function assertFreshTarget(ctx, root, { originDigest, mirrorDigest }, wslOptions, env) {
+  const { git, base } = ctx;
   const gitDir = join(root, '.git');
-  if (inside(parent, root) || inside(bundle, root))
-    throw new Error('Recovery bundle and verification scratch must be outside the new checkout');
+  assertNativeWslCaller(root, { ...wslOptions, env });
+  assertNativeWslAdopt('/', join(gitDir, 'objects'), wslOptions);
   if (
     realpathSync(gitDir) !== gitDir ||
     git(root, 'target root', 'rev-parse', '--show-toplevel') !== root ||
@@ -151,20 +148,29 @@ export function importRecoveryBundle(options, { env = process.env } = {}) {
     !absent(join(gitDir, 'worktrees'))
   )
     throw new Error('Recovery bundle requires a fresh independent clean canonical main clone');
-  if (
-    ![options.originDigest, options.mirrorDigest].every((hash) => /^[0-9a-f]{64}$/.test(hash ?? '')) ||
-    options.originDigest === options.mirrorDigest
-  )
+  if (![originDigest, mirrorDigest].every((hash) => /^[0-9a-f]{64}$/.test(hash ?? '')) || originDigest === mirrorDigest)
     throw new Error('Distinct approved endpoint digests are required');
   for (const [remote, expected] of [
-    ['origin', options.originDigest],
-    ['mirror', options.mirrorDigest],
+    ['origin', originDigest],
+    ['mirror', mirrorDigest],
   ]) {
     const read = git(root, remote + ' endpoint', 'remote', 'get-url', '--all', remote);
     const write = git(root, remote + ' push endpoint', 'remote', 'get-url', '--push', '--all', remote);
-    if (!read || /[\r\n]/.test(read) || read !== write || digest(read) !== expected)
+    if (!read || /[\0\r\n]/.test(read) || read !== write || digest(read) !== expected)
       throw new Error('Recovery bundle: approved ' + remote + ' endpoint changed');
   }
+}
+
+export function importRecoveryBundle(options, { env = process.env, run = spawnSync, wslOptions } = {}) {
+  const ctx = context(options, { env, run, wslOptions });
+  const root = nativeAbsolute(options.target, wslOptions);
+  const bundle = nativeAbsolute(options.bundle, wslOptions);
+  if (!lstatSync(bundle).isFile()) throw new Error('Recovery bundle must be a regular local file');
+  const { git, ref, parent, base, candidate, tree } = ctx;
+  if (inside(parent, root) || inside(bundle, root))
+    throw new Error('Recovery bundle and verification scratch must be outside the new checkout');
+  git(parent, 'branch validation', 'check-ref-format', ref);
+  assertFreshTarget(ctx, root, options, wslOptions, env);
   // An empty verification repo cannot accidentally satisfy an incremental
   // bundle's prerequisites using objects from canonical main.
   const verify = mkdtempSync(join(parent, 'ph-recovery-verify-'));
@@ -180,9 +186,29 @@ export function importRecoveryBundle(options, { env = process.env } = {}) {
   git(verify, 'self-contained bundle verification', 'bundle', 'verify', bundle);
   fetchCandidate(ctx, verify, bundle);
   git(verify, 'complete object verification', 'fsck', '--full', '--no-reflogs', '--no-dangling', candidate);
-  // Import from the verified private repository, not a second read of the
-  // external bundle. Only the original feature ref is written.
-  fetchCandidate(ctx, root, verify);
+  assertFreshTarget(ctx, root, options, wslOptions, env);
+  // Transfer objects without a destination ref, tags, or FETCH_HEAD. Recheck
+  // custody after the transfer and create the branch only if still absent.
+  git(
+    root,
+    'candidate object transfer',
+    'fetch',
+    '--no-tags',
+    '--no-recurse-submodules',
+    '--no-write-fetch-head',
+    '--refmap=',
+    '--',
+    verify,
+    ref
+  );
+  checkCandidate(ctx, root, candidate);
+  assertFreshTarget(ctx, root, options, wslOptions, env);
+  ctx.runGit(
+    root,
+    'create absent reviewed branch at unchanged base',
+    ['update-ref', '--no-deref', '--stdin'],
+    `verify refs/heads/main ${base}\nverify refs/remotes/origin/main ${base}\ncreate ${ref} ${candidate}\n`
+  );
   rmSync(verify, { recursive: true, force: true });
   return {
     target: root,

@@ -781,11 +781,78 @@ describe('renderInBrowser resource handling (stubbed browser calls)', () => {
       resizeHeight: 128,
       resizeQuality: 'medium',
     });
-    expect([canvas.width, canvas.height]).toEqual([192, 128]);
+    expect([canvas.width, canvas.height]).toEqual([0, 0]);
     expect(ctx?.drawImage).toHaveBeenCalledExactlyOnceWith(bitmap, 0, 0, 192, 128);
     expect(canvas.toBlob).toHaveBeenCalledExactlyOnceWith(expect.any(Function), 'image/webp', 0.82);
     expect(bitmap.close).toHaveBeenCalledOnce();
   });
+
+  it.each([false, true])(
+    'retires encoder scratch only after the Blob settles (width reset throws: %s)',
+    async (refuseWidth) => {
+      const { canvas, createImageBitmapStub } = stubBrowser();
+      const source = { width: 256, height: 128, close: vi.fn() };
+      const resets: string[] = [];
+      for (const side of ['width', 'height'] as const) {
+        let size = canvas[side];
+        Object.defineProperty(canvas, side, {
+          get: () => size,
+          set(next: number) {
+            if (next === 0) {
+              resets.push(side);
+              if (refuseWidth && side === 'width') throw new Error('width reset refused');
+            }
+            size = next;
+          },
+        });
+      }
+      canvas.toBlob.mockImplementation(() => {});
+      const rendering = renderInBrowser(source as unknown as ImageBitmap, 192, 96);
+
+      expect([canvas.width, canvas.height]).toEqual([192, 96]);
+      expect(resets).toEqual([]);
+
+      const [[finish]] = canvas.toBlob.mock.calls;
+      finish(encoded);
+      const blob = await rendering;
+      expect(blob).toBe(encoded);
+      expect(blob.type).toBe('image/webp');
+      const contents = await new Promise<string | ArrayBuffer | null>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(reader.error);
+        reader.readAsText(blob);
+      });
+      expect(contents).toBe('thumb');
+      expect(resets).toEqual(['width', 'height']);
+      expect([canvas.width, canvas.height]).toEqual([refuseWidth ? 192 : 0, 0]);
+      expect([source.width, source.height]).toEqual([256, 128]);
+      expect(source.close).not.toHaveBeenCalled();
+      expect(createImageBitmapStub).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([false, true])(
+    'preserves the encode outcome when closing its decoded bitmap throws (encode fails: %s)',
+    async (failEncode) => {
+      const { bitmap, canvas } = stubBrowser();
+      const failure = new Error('encoder refused');
+      bitmap.close.mockImplementation(() => {
+        throw new Error('close refused');
+      });
+      if (failEncode)
+        canvas.toBlob.mockImplementation(() => {
+          throw failure;
+        });
+
+      const rendering = renderInBrowser(new Blob(['source']), 192, 96);
+      if (failEncode) await expect(rendering).rejects.toBe(failure);
+      else await expect(rendering).resolves.toBe(encoded);
+
+      expect(bitmap.close).toHaveBeenCalledOnce();
+      expect([canvas.width, canvas.height]).toEqual([0, 0]);
+    }
+  );
 
   it('draws a canvas source directly: no decode, nothing to close', async () => {
     const { ctx, createImageBitmapStub } = stubBrowser();

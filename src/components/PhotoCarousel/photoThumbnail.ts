@@ -34,6 +34,9 @@
  * open photo.
  */
 import { useEffect, useState, useSyncExternalStore } from 'react';
+import { releaseCanvas } from '../../util/release-canvas.ts';
+
+export { releaseCanvas };
 
 /** Longest edge of a thumbnail. A 88 px cell magnified 1.5x on a 2x display needs 264 device px; 256 is enough. */
 export const THUMBNAIL_MAX_EDGE = 256;
@@ -51,19 +54,6 @@ export function thumbnailSize(
   if (!Number.isFinite(width) || !Number.isFinite(height) || width < 1 || height < 1) return null;
   const k = Math.min(1, maxEdge / Math.max(width, height));
   return { width: Math.max(1, Math.round(width * k)), height: Math.max(1, Math.round(height * k)) };
-}
-
-/**
- * Gives back the pixels of a small canvas that a fault left unused; never one that anything still reads. It does not
- * throw, so it cannot replace the fault being handled.
- */
-export function releaseCanvas(canvas: HTMLCanvasElement): void {
-  try {
-    canvas.width = 0;
-    canvas.height = 0;
-  } catch {
-    // The collector gets it later.
-  }
 }
 
 /** The browser calls the cache uses, injectable so it can be tested without a browser. */
@@ -88,7 +78,6 @@ export async function renderInBrowser(source: ThumbnailSource, width: number, he
     drawable = source as CanvasImageSource;
   }
   let canvas: HTMLCanvasElement | null = null;
-  let encoded = false;
   try {
     canvas = document.createElement('canvas');
     canvas.width = width;
@@ -99,18 +88,20 @@ export async function renderInBrowser(source: ThumbnailSource, width: number, he
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(drawable, 0, 0, width, height);
     const surface = canvas;
-    const blob = await new Promise<Blob>((resolve, reject) => {
+    return await new Promise<Blob>((resolve, reject) => {
       surface.toBlob(
         (made) => (made ? resolve(made) : reject(new Error('Thumbnail encoding failed'))),
         'image/webp',
         0.82
       );
     });
-    encoded = true;
-    return blob;
   } finally {
-    if (canvas && !encoded) releaseCanvas(canvas);
-    bitmap?.close();
+    if (canvas) releaseCanvas(canvas);
+    try {
+      bitmap?.close();
+    } catch {
+      // The encode result stays authoritative if bitmap cleanup fails.
+    }
   }
 }
 

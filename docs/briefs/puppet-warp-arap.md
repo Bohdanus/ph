@@ -46,6 +46,7 @@ Pin semantics:
 
 - Pins are vertex-exact. A pinned vertex is assigned its target and never solved, so pin constraints hold bit for bit.
 - A user point snaps to the nearest corner of its containing triangle (lowest triangle index, then lowest vertex index on ties). The vertex target is its rest position plus the drag displacement, so snapping does not make the handle jump.
+- Pin validation and point resolution accept up to 10,000 pins or requests per call. Point resolution also applies the mesh size limits and stops before a batch would exceed 4 million triangle checks. A `pin-search-budget` refusal identifies the request that exhausted the budget and returns no pins from the batch.
 - Minimum pins: one pin on a component is a pure translation of that component; two or more deform it. A component with no pin is held at rest and reported in `heldVertices`, rather than being an error, so a multi-region layer can be warped one region at a time.
 - Two pins that resolve to the same vertex are an error, not a silent merge.
 

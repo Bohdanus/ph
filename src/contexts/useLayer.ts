@@ -2245,6 +2245,7 @@ export const useLayers = () => {
             ...(input.backing ? { backing: input.backing.canvas } : {}),
             ...(documentSample ? { documentSample, documentReadback } : {}),
             layerOrigin: { x: input.bounds.x, y: input.bounds.y },
+            layerExtent: { width: input.bounds.width, height: input.bounds.height },
             ...(toolArgsToolName === 'smudge' && purpose === 'preview'
               ? { smudgePreview: (smudgePreviewRef.current ??= createSmudgePreviewSession()) }
               : {}),

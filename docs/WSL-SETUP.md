@@ -212,10 +212,14 @@ values copied from the damaged clone. The importer requires one exact advertised
 feature ref and verifies the entire self-contained bundle in a separate empty
 bare repository before importing only that branch. It checks full commit/tree
 pins, base ancestry, independent object storage, clean canonical base and both
-approved remotes. The private verified scratch repository is removed after
-successful import; the bundle remains available for custody. On failure retain
-the private scratch artifacts and investigate; do not retry into a partially
-imported target. Each Git command has a two-minute bound. Bundles can contain
+approved remotes. Keep the fresh clone under the recovery actor's exclusive
+control. The importer rechecks it after verification and immediately before
+creating the feature branch. The ref transaction requires the branch to be
+absent and both local and tracked canonical main to match the reviewed base.
+On failure, retain private scratch artifacts and inspect the target. An object
+transfer can leave unreachable objects even if branch creation refused. The
+private verifier is removed after success and the bundle remains in scratch.
+Each Git command has a two-minute bound. Bundles can contain
 the entire private history: keep them in private native scratch and never upload
 them to a public or unapproved service. This does not authorize a landing or
 replace a live canonical-main check, ordinary gates or sole-publisher custody.

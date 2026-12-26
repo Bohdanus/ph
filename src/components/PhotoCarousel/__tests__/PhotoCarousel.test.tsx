@@ -849,6 +849,224 @@ describe('a close control pressed twice, or renamed under the press', () => {
   });
 });
 
+describe('held or interrupted close gestures', () => {
+  it('does not let Space repeat reauthorize a clean-to-dirty close, but accepts a fresh Discard', () => {
+    const { rerenderWith } = mount([A, B]);
+    const control = closers()[0]!;
+    fireEvent.keyDown(control, { key: ' ', code: 'Space', repeat: false });
+    rerenderWith([{ ...A, dirty: true }, B], 'a');
+    expect(control).toHaveAttribute('aria-label', expect.stringContaining('discard unsaved changes'));
+    fireEvent.keyDown(control, { key: ' ', code: 'Space', repeat: true });
+    fireEvent.keyUp(control, { key: ' ', code: 'Space' });
+    fireEvent.click(control, { detail: 0 });
+    expect(onRequestClose).not.toHaveBeenCalled();
+    expect(tabs()).toHaveLength(2);
+
+    fireEvent.keyDown(control, { key: ' ', code: 'Space', repeat: false });
+    fireEvent.keyUp(control, { key: ' ', code: 'Space' });
+    fireEvent.click(control, { detail: 0 });
+    expect(onRequestClose).toHaveBeenCalledExactlyOnceWith('a');
+  });
+
+  it('prevents the repeated Enter default on the successor after a close and allows fresh Enter', () => {
+    const { rerenderWith } = mount([A, B, C]);
+    const first = closers()[0]!;
+    expect(fireEvent.keyDown(first, { key: 'Enter', code: 'Enter' })).toBe(true);
+    fireEvent.click(first, { detail: 0 });
+    expect(onRequestClose).toHaveBeenCalledExactlyOnceWith('a');
+
+    rerenderWith([B, C], 'b');
+    const successor = closers()[0]!;
+    act(() => successor.focus());
+    const defaultAllowed = fireEvent.keyDown(successor, { key: 'Enter', code: 'Enter', repeat: true });
+    if (defaultAllowed) fireEvent.click(successor, { detail: 0 });
+    expect(defaultAllowed).toBe(false);
+    expect(onRequestClose).toHaveBeenCalledExactlyOnceWith('a');
+
+    fireEvent.keyUp(successor, { key: 'Enter', code: 'Enter' });
+    expect(fireEvent.keyDown(successor, { key: 'Enter', code: 'Enter' })).toBe(true);
+    fireEvent.click(successor, { detail: 0 });
+    expect(onRequestClose.mock.calls).toEqual([['a'], ['b']]);
+  });
+
+  it.each(['strip', 'lens'] as const)('rejects retargeted %s clicks between same-name photos', (kind) => {
+    mount([A, { ...B, label: A.label }]);
+    // The lens closes use the same wording for two clean photos. That
+    // exercises the photo ID check independently of the strip's ordinals.
+    const [first, second] = kind === 'strip' ? closers() : screen.getAllByTestId('photo-carousel-lens-close');
+    fireEvent.pointerDown(first!, { pointerId: 7 });
+    fireEvent.click(second!, { detail: 1 });
+    expect(onRequestClose).not.toHaveBeenCalled();
+
+    fireEvent.pointerDown(second!, { pointerId: 8 });
+    fireEvent.click(second!, { detail: 1 });
+    expect(onRequestClose).toHaveBeenCalledExactlyOnceWith('b');
+  });
+
+  it('does not leave a cancelled pointer press pending for an assistive click', () => {
+    mount([A, B]);
+    const [first, second] = closers();
+    fireEvent.pointerDown(first!, { pointerId: 7, pointerType: 'touch' });
+    fireEvent.pointerCancel(first!, { pointerId: 7, pointerType: 'touch' });
+    fireEvent.click(second!, { detail: 0 });
+    expect(onRequestClose).toHaveBeenCalledExactlyOnceWith('b');
+  });
+
+  it('cancels the keyboard latch when its control loses focus without a click', () => {
+    mount([A, B]);
+    const [first, second] = closers();
+    act(() => first!.focus());
+    fireEvent.keyDown(first!, { key: ' ', code: 'Space' });
+    act(() => second!.focus());
+    fireEvent.click(second!, { detail: 0 });
+    expect(onRequestClose).toHaveBeenCalledExactlyOnceWith('b');
+  });
+});
+
+describe('a second kind of input while a key is held', () => {
+  // The keyboard's press and the pointer's are kept apart: neither replaces nor erases the other's.
+  it('refuses a held Space when a right-button press lands on the same control after it turned dirty', () => {
+    const { rerenderWith } = mount([A, B]);
+    const control = closers()[0]!;
+    fireEvent.keyDown(control, { key: ' ', code: 'Space' });
+    rerenderWith([{ ...A, dirty: true }, B], 'a');
+    fireEvent.pointerDown(control, { pointerId: 3, button: 2 });
+    fireEvent.keyUp(control, { key: ' ', code: 'Space' });
+    fireEvent.click(control, { detail: 0 });
+    expect(onRequestClose).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(control, { key: ' ', code: 'Space' });
+    fireEvent.keyUp(control, { key: ' ', code: 'Space' });
+    fireEvent.click(control, { detail: 0 });
+    expect(onRequestClose).toHaveBeenCalledExactlyOnceWith('a');
+  });
+
+  it('refuses a held Space when a primary press on the same control is cancelled', () => {
+    const { rerenderWith } = mount([A, B]);
+    const control = closers()[0]!;
+    fireEvent.keyDown(control, { key: ' ', code: 'Space' });
+    rerenderWith([{ ...A, dirty: true }, B], 'a');
+    fireEvent.pointerDown(control, { pointerId: 4, button: 0 });
+    fireEvent.pointerCancel(control, { pointerId: 4 });
+    fireEvent.keyUp(control, { key: ' ', code: 'Space' });
+    fireEvent.click(control, { detail: 0 });
+    expect(onRequestClose).not.toHaveBeenCalled();
+    expect(tabs()).toHaveLength(2);
+  });
+
+  it('ignores a non-primary button as the start of a press', () => {
+    const { rerenderWith } = mount([A, B]);
+    const control = closers()[0]!;
+    fireEvent.pointerDown(control, { pointerId: 5, button: 0 });
+    rerenderWith([{ ...A, dirty: true }, B], 'a');
+    fireEvent.pointerDown(control, { pointerId: 6, button: 2 });
+    fireEvent.click(control, { detail: 1 });
+    expect(onRequestClose).not.toHaveBeenCalled();
+  });
+
+  it('settles a click with the press of its own kind, and leaves a key press to its own control', () => {
+    const { rerenderWith } = mount([A, B]);
+    const [first, second] = closers();
+    fireEvent.keyDown(first!, { key: ' ', code: 'Space' });
+    rerenderWith([{ ...A, dirty: true }, B], 'a');
+    fireEvent.pointerDown(second!, { pointerId: 9, button: 0 });
+    fireEvent.click(second!, { detail: 1 });
+    expect(onRequestClose).toHaveBeenCalledExactlyOnceWith('b');
+    // The key press on the first control is still its own: a pointer click did not spend it.
+    fireEvent.keyUp(first!, { key: ' ', code: 'Space' });
+    fireEvent.click(first!, { detail: 0 });
+    expect(onRequestClose).toHaveBeenCalledExactlyOnceWith('b');
+  });
+
+  it('does not let a click without a detail on another control spend a held key press', () => {
+    const { rerenderWith } = mount([A, B]);
+    const [first, second] = closers();
+    fireEvent.keyDown(first!, { key: ' ', code: 'Space' });
+    rerenderWith([{ ...A, dirty: true }, B], 'a');
+    // An assistive or scripted click elsewhere is refused for the press it is not, and the held press survives it.
+    fireEvent.click(second!, { detail: 0 });
+    expect(onRequestClose).not.toHaveBeenCalled();
+    fireEvent.keyUp(first!, { key: ' ', code: 'Space' });
+    fireEvent.click(first!, { detail: 0 });
+    expect(onRequestClose).not.toHaveBeenCalled();
+  });
+
+  it('judges a click that reports a detail against a held key press when the pointer has none', () => {
+    const { rerenderWith } = mount([A, B]);
+    const control = closers()[0]!;
+    fireEvent.keyDown(control, { key: 'Enter', code: 'Enter' });
+    rerenderWith([{ ...A, dirty: true }, B], 'a');
+    fireEvent.click(control, { detail: 1 });
+    expect(onRequestClose).not.toHaveBeenCalled();
+  });
+});
+
+describe('two pointers on one close control', () => {
+  it('refuses the click of a press that a second pointer joined after the wording changed', () => {
+    const { rerenderWith } = mount([A, B]);
+    const control = closers()[0]!;
+    fireEvent.pointerDown(control, { pointerId: 1, button: 0 });
+    rerenderWith([{ ...A, dirty: true }, B], 'a');
+    fireEvent.pointerDown(control, { pointerId: 2, button: 0 });
+    fireEvent.click(control, { detail: 1 });
+    expect(onRequestClose).not.toHaveBeenCalled();
+
+    // The refusal ends with the click: a fresh press on the control the user can now see is accepted.
+    fireEvent.pointerDown(control, { pointerId: 3, button: 0 });
+    fireEvent.click(control, { detail: 1 });
+    expect(onRequestClose).toHaveBeenCalledExactlyOnceWith('a');
+  });
+
+  it('keeps refusing when the later of the two pointers is the one cancelled', () => {
+    const { rerenderWith } = mount([A, B]);
+    const control = closers()[0]!;
+    fireEvent.pointerDown(control, { pointerId: 1, button: 0 });
+    rerenderWith([{ ...A, dirty: true }, B], 'a');
+    fireEvent.pointerDown(control, { pointerId: 2, button: 0 });
+    fireEvent.pointerCancel(control, { pointerId: 2 });
+    fireEvent.click(control, { detail: 1 });
+    expect(onRequestClose).not.toHaveBeenCalled();
+  });
+
+  it('accepts a two-finger tap on one control, where both fingers began the same close', () => {
+    mount([A, B]);
+    const control = closers()[0]!;
+    fireEvent.pointerDown(control, { pointerId: 1, button: 0 });
+    fireEvent.pointerDown(control, { pointerId: 2, button: 0 });
+    fireEvent.click(control, { detail: 1 });
+    expect(onRequestClose).toHaveBeenCalledExactlyOnceWith('a');
+  });
+
+  it('refuses two fingers that began different closes', () => {
+    mount([A, B]);
+    const [first, second] = closers();
+    fireEvent.pointerDown(first!, { pointerId: 1, button: 0 });
+    fireEvent.pointerDown(second!, { pointerId: 2, button: 0 });
+    fireEvent.click(first!, { detail: 1 });
+    expect(onRequestClose).not.toHaveBeenCalled();
+  });
+
+  it('does not count a pointer that was lifted as a second one', () => {
+    mount([A, B]);
+    const control = closers()[0]!;
+    fireEvent.pointerDown(control, { pointerId: 1, button: 0 });
+    fireEvent.pointerUp(control, { pointerId: 1 });
+    fireEvent.pointerDown(control, { pointerId: 2, button: 0 });
+    fireEvent.click(control, { detail: 1 });
+    expect(onRequestClose).toHaveBeenCalledExactlyOnceWith('a');
+  });
+
+  it('does not count a pointer that was cancelled as a second one', () => {
+    mount([A, B]);
+    const control = closers()[0]!;
+    fireEvent.pointerDown(control, { pointerId: 1, button: 0 });
+    fireEvent.pointerCancel(control, { pointerId: 1 });
+    fireEvent.pointerDown(control, { pointerId: 2, button: 0 });
+    fireEvent.click(control, { detail: 1 });
+    expect(onRequestClose).toHaveBeenCalledExactlyOnceWith('a');
+  });
+});
+
 describe('a click with no press of its own', () => {
   it('is judged by what the control says now, after an earlier press was refused', () => {
     const { rerenderWith } = mount([A, B]);

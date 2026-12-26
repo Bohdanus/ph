@@ -123,7 +123,8 @@ function useHarness() {
   return { store, dispatch, layers: useLayers(), history: useHistory(), selection: useSelectionHistory() };
 }
 
-type Model = { x: number; y: number; w: number; h: number; px: number[] };
+/** `lw` is the logical width when it is not the pixel width: 7.5 units drawn on 8 pixels. */
+type Model = { x: number; y: number; w: number; h: number; px: number[]; lw?: number };
 
 function mount(documentId: string, base: Model) {
   const source = new SoftCanvas(base.w, base.h);
@@ -139,7 +140,7 @@ function mount(documentId: string, base: Model) {
     locked: false,
     blendMode: 'source-over',
     order: 0,
-    pos: { x: base.x, y: base.y, width: base.w, height: base.h },
+    pos: { x: base.x, y: base.y, width: base.lw ?? base.w, height: base.h },
     presentationBounds: null,
     operations: [],
   };
@@ -506,6 +507,91 @@ async function randomEdit(hook: Hook, r: () => number): Promise<string> {
   });
   return applied ? 'delete-cropped' : 'skipped';
 }
+
+describe('a Smudge replayed once the Smudge that grew the layer is switched off (PEWORK-1575)', () => {
+  const W = 8;
+  const H = 6;
+  /** The layer sits half off the left edge of the canvas: layer columns 0 to 3 are hidden layer data. */
+  const HIDDEN = 4;
+  const SOURCE_PIXELS = Array.from({ length: W * H }, (_, i) => [40 + i * 4, 250 - i * 5, i * 3, 255]).flat();
+  const hiddenColumns = (px: number[]) =>
+    Array.from({ length: H }, (_, row) => px.slice(row * W * 4, (row * W + HIDDEN) * 4)).flat();
+  const undoRedo = async (hook: Hook) => {
+    await act(async () => {
+      await hook.result.current.history.undo();
+    });
+    await act(async () => {
+      await hook.result.current.history.redo();
+    });
+  };
+
+  it('writes no hidden column, live or durable, and follows switching off and on, undo and redo', async () => {
+    const documentId = 'grown-smudge-size';
+    const hook = mount(documentId, { x: -4, y: 10, w: W, h: H, px: SOURCE_PIXELS });
+    try {
+      // Out of the layer across its right side: the layer grows there and keeps its origin.
+      await smudge(hook, { x: 4, y: 3 }, { x: W + 3, y: 3 });
+      const growerId = entryIds(hook).at(-1)!;
+      expect(readState(hook).lw).toBeGreaterThan(W);
+      // Toward, and into, the hidden columns.
+      await smudge(hook, { x: 6, y: 3 }, { x: 1, y: 3 });
+      const grown = readState(hook);
+      expect(await difference(hook, documentId)).toBeNull();
+
+      await toggle(hook, growerId);
+      const off = readState(hook);
+      expect([off.w, off.h]).toEqual([W, H]);
+      expect(hiddenColumns(off.px)).toEqual(hiddenColumns(SOURCE_PIXELS));
+      // The later stroke still paints what is visible.
+      expect(off.px).not.toEqual(SOURCE_PIXELS);
+      expect(await difference(hook, documentId)).toBeNull();
+      const durable = await durableState(hook, documentId);
+      if ('error' in durable) throw new Error(durable.error);
+      expect(hiddenColumns(durable.px)).toEqual(hiddenColumns(SOURCE_PIXELS));
+
+      await undoRedo(hook);
+      expect(readState(hook)).toEqual(off);
+
+      await toggle(hook, growerId);
+      expect(readState(hook)).toEqual(grown);
+      expect(await difference(hook, documentId)).toBeNull();
+    } finally {
+      hook.unmount();
+      getAssetRegistry().disposeDocument(documentId);
+    }
+  });
+
+  it('replays at a fractional logical extent, live and durable alike', async () => {
+    const documentId = 'grown-smudge-fraction';
+    // 7.5 units across on 8 pixels, half past the right edge of the 40 unit canvas: the pixel the edge cuts is a
+    // fraction of one and still visible, the three after it are hidden. A resize to 8 units is made before the stroke.
+    const hook = mount(documentId, { x: 36, y: 10, w: W, h: H, lw: 7.5, px: SOURCE_PIXELS });
+    const at = (px: number[], column: number) => px.slice((3 * W + column) * 4, (3 * W + column) * 4 + 4);
+    try {
+      await resize(hook, { x: 36, y: 10, width: W, height: H });
+      const resizeId = entryIds(hook).at(-1)!;
+      await smudge(hook, { x: 1, y: 3 }, { x: 5, y: 3 });
+      const resized = readState(hook);
+      // On 8 units the pixel after the third is wholly outside the canvas.
+      expect(at(resized.px, 4)).toEqual(at(SOURCE_PIXELS, 4));
+      expect(await difference(hook, documentId)).toBeNull();
+
+      await toggle(hook, resizeId);
+      const off = readState(hook);
+      expect([off.w, off.h, off.lw]).toEqual([W, H, 7.5]);
+      // On 7.5 units it is the pixel the edge cuts: visible in part, so the stroke paints it, and nothing past it.
+      expect(at(off.px, 4)).not.toEqual(at(SOURCE_PIXELS, 4));
+      for (const column of [5, 6, 7]) expect(at(off.px, column)).toEqual(at(SOURCE_PIXELS, column));
+      expect(await difference(hook, documentId)).toBeNull();
+
+      await toggle(hook, resizeId);
+      expect(readState(hook)).toEqual(resized);
+    } finally {
+      hook.unmount();
+      getAssetRegistry().disposeDocument(documentId);
+    }
+  });
+});
 
 describe('random timelines of growing and placing edits', () => {
   it('lands the durable layer where the live one is, live, under every switched-off entry, and at every undo', async () => {
