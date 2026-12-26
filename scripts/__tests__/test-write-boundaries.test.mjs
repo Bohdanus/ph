@@ -53,6 +53,11 @@ const REVIEWED = {
       'Journal tests in unique OS temporary directories removed after each test; tests write stale, competing or guard lock files (one backdates the timestamps of a stale guard), a corrupt journal and torn or unterminated journal tails there to prove lock takeover and torn-tail recovery.',
     patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=8 filesystem-write:appendFileSync=2 filesystem-write:utimesSync=1`,
   },
+  'review-store-recovery.test.mjs': {
+    scope:
+      'Packet store tests in unique OS temporary directories removed after each test; tests write spec files, truncate, damage or replace packet files and make one kept-copy path a directory there, and a partial node:fs mock refuses one write, sync or rename of the store temporary file. No child processes or network.',
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=7 filesystem-write:mkdirSync=1`,
+  },
   'review-builder.test.mjs': {
     scope:
       'Builder tests create a throwaway git repository in a unique OS temporary directory per test, commit a few small files with a fixed test identity and signing off (including files with non-ASCII names, names shaped like git pathspec magic, and one ref shaped like an option that must be refused), read its history through git, and remove the directory after each test; nothing outside that directory, no network and no real repository is touched.',
