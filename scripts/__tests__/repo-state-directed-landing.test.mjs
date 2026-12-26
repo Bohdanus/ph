@@ -11,9 +11,9 @@ vi.setConfig({ testTimeout: 30_000 });
 
 const script = resolve('scripts/repo-state-gate.mjs');
 
-function withFleet(test) {
+function withFleet(test, { mainName = 'main' } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'ph-directed-landing-')));
-  const main = join(root, 'main');
+  const main = join(root, mainName);
   const source = join(root, 'source');
   const unrelated = join(root, 'unrelated');
   const env = {
@@ -303,6 +303,48 @@ describe('explicit selected-path landing preflight', () => {
       writeFileSync(join(plain, '.git'), readFileSync(join(spaced, '.git')));
       const impostor = direct({ sourceBranch: 'task/spaced', sourceWorktree: plain });
       expect(impostor.result.code).toBe(1);
+    });
+  });
+
+  describe('with the designated main registered under a name that has whitespace around it', () => {
+    const mainName = ' main ';
+
+    it('reads the registered path byte for byte, and the report names the real checkout', () => {
+      withFleet(
+        ({ main, mainGitDir, cli }) => {
+          // Git's own answer is a path whose last character is a space, which a trimmed read would lose.
+          const raw = spawnSync('git', ['config', '--null', '--local', '--path', '--get', 'ph.mainWorktreePath'], {
+            cwd: main,
+            encoding: 'utf8',
+          });
+          expect(raw.stdout).toBe(`${main}\0`);
+          expect(main.endsWith(' ')).toBe(true);
+          const child = cli();
+          expect(child.status, child.stderr).toBe(0);
+          const report = JSON.parse(child.stdout);
+          expect(report.landing.ready).toBe(true);
+          expect(mainGitDir.startsWith(main)).toBe(true);
+        },
+        { mainName }
+      );
+    });
+
+    it('does not take a plain neighbour for the registered main, and leaves both bytes alone', () => {
+      withFleet(
+        ({ root, main, mainGitDir, cli }) => {
+          const plain = join(root, 'main');
+          mkdirSync(plain);
+          writeFileSync(join(plain, 'neighbour.txt'), 'not the registered checkout\n');
+          const mainIndex = readFileSync(join(mainGitDir, 'index'));
+          const child = cli();
+          expect(child.status, child.stderr).toBe(0);
+          expect(JSON.parse(child.stdout).landing.ready).toBe(true);
+          expect(readFileSync(join(mainGitDir, 'index'))).toEqual(mainIndex);
+          expect(readFileSync(join(plain, 'neighbour.txt'), 'utf8')).toBe('not the registered checkout\n');
+          expect(main).not.toBe(plain);
+        },
+        { mainName }
+      );
     });
   });
 

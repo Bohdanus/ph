@@ -254,8 +254,13 @@ say, and it will not report a repository it could not look at as clean.
 
 `;
 
+/**
+ * One registered local path, exactly as it was written: Git ends the value with a NUL under `--null`, so the bytes before
+ * it are the path, whatever whitespace they begin or end with. A path that was trimmed first could name a different
+ * directory (a plain neighbour of a name that has spaces around it) and be taken for the registered one.
+ */
 function readGitConfig(cwd, key) {
-  const result = spawnSync('git', ['config', '--local', '--get', key], {
+  const result = spawnSync('git', ['config', '--null', '--local', '--path', '--get', key], {
     cwd,
     encoding: 'utf8',
     timeout: 10_000,
@@ -264,7 +269,11 @@ function readGitConfig(cwd, key) {
   });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(`registered ${key} is unavailable`);
-  const value = result.stdout.trim();
+  const output = String(result.stdout ?? '');
+  if (!output.endsWith('\0') || output.indexOf('\0') !== output.length - 1) {
+    throw new Error(`registered ${key} is not one path`);
+  }
+  const value = output.slice(0, -1);
   if (!value || !isAbsolute(value)) throw new Error(`registered ${key} is not an absolute path`);
   return realpathSync(value);
 }
