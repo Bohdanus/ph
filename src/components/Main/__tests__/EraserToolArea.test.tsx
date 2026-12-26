@@ -4,6 +4,7 @@ import { EraserToolArea } from '../EraserToolArea.tsx';
 import { isDocumentGestureOpen, readDocumentGesture, resetDocumentGestures } from '../../../hooks/document-gesture.ts';
 import type { Layer, LayersRecord } from '../../../contexts/layer-types.ts';
 import type { Selection } from '../../../contexts/general-types.ts';
+import type { HistoryItem } from '../../../contexts/history-types.ts';
 
 const updateLayerByToolMock = vi.hoisted(() => vi.fn());
 const tempUpdateLayerMock = vi.hoisted(() => vi.fn());
@@ -17,7 +18,13 @@ const storeState = vi.hoisted(
     activeLayerId: string | null;
     selections: Selection[];
     activeSelectionId: string | null;
+    backgroundColor: string;
+    documentRevision: number;
+    history: HistoryItem[];
   } => ({
+    backgroundColor: '#ffffff',
+    documentRevision: 1,
+    history: [],
     documentFrame: null,
     layers: {},
     activeLayerId: null,
@@ -48,6 +55,16 @@ vi.mock('../../../contexts/StoreContext.tsx', () => ({
       },
       get activeSelectionId() {
         return storeState.activeSelectionId;
+      },
+      documentId: 'document',
+      get documentRevision() {
+        return storeState.documentRevision;
+      },
+      get backgroundColor() {
+        return storeState.backgroundColor;
+      },
+      get history() {
+        return storeState.history;
       },
     },
     vi.fn(),
@@ -447,37 +464,106 @@ describe('EraserToolArea', () => {
 
     expect(container.firstElementChild).toHaveClass('test-eraser-area', 'cursor-draw');
   });
-  it('refuses to erase the bedrock layer, which has nothing beneath it to restore from', () => {
-    storeState.layers = { base: { ...makeLayer('base', { x: 0, y: 0, width: 300, height: 200 }), isBedrock: true } };
+});
+
+describe('the Background', () => {
+  const backgroundLayer = () => ({ ...makeLayer('base', { x: 0, y: 0, width: 300, height: 200 }), isBedrock: true });
+  const blankEntry = (opacity: number): HistoryItem => ({
+    id: 'created',
+    layerId: 'base',
+    actionName: 'new layer',
+    layerSource: { kind: 'blank', color: '#ffffff', opacity, isBedrock: true, size: { width: 300, height: 200 } },
+  });
+  const paintOf = (mock: typeof updateLayerByToolMock, call = 0) =>
+    (mock.mock.calls[call] as [{ toolArgs: Record<string, unknown> }])[0].toolArgs.backgroundPaint;
+
+  beforeEach(() => {
+    resetDocumentGestures();
+    updateLayerByToolMock.mockClear();
+    tempUpdateLayerMock.mockClear();
+    cancelLayerPreviewMock.mockClear();
+    pointerState.activePointer = null;
+    pointerState.isMouseDown.current = false;
+    storeState.documentFrame = null;
+    storeState.layers = { base: backgroundLayer() };
     storeState.activeLayerId = 'base';
+    storeState.selections = [];
+    storeState.activeSelectionId = null;
+    storeState.backgroundColor = '#3366cc';
+    storeState.documentRevision = 1;
+    storeState.history = [blankEntry(1)];
+    toolState.toolArgs = { toolName: 'eraser', mode: 'brush', alpha: 1, color: '#000000', lineWidth: 10, points: [] };
+  });
+
+  it('paints the background colour, in the preview and in the commit', () => {
     const { toolArea } = renderArea();
 
     stroke(toolArea, [20, 20], [90, 60]);
 
-    // Bedrock is the document's own backing image and the floor every other layer composites
-    // over. The Eraser is the one tool whose whole job is to punch holes, so erasing it changes
-    // the colour of the transparent regions the rest of the stack is judged against and leaves
-    // no layer to restore from. `MoveToolArea.tsx:35` reads the same flag for the same reason,
-    // as do `SmudgeToolArea`, `DodgeToolArea`, `CloneStampToolArea` and `FillToolArea`.
-    expect(tempUpdateLayerMock).not.toHaveBeenCalled();
-    expect(updateLayerByToolMock).not.toHaveBeenCalled();
+    expect(paintOf(tempUpdateLayerMock)).toBe('#3366cc');
+    expect(updateLayerByToolMock).toHaveBeenCalledTimes(1);
+    expect(paintOf(updateLayerByToolMock)).toBe('#3366cc');
   });
-});
 
-it('refuses to erase the bedrock layer, which has nothing beneath it to restore from', () => {
-  storeState.layers = { base: { ...makeLayer('base', { x: 0, y: 0, width: 300, height: 200 }), isBedrock: true } };
-  storeState.activeLayerId = 'base';
-  const { toolArea } = renderArea();
+  it('keeps the colour the stroke started with when the swatch changes under it', () => {
+    const { toolArea } = renderArea();
 
-  stroke(toolArea, [20, 20], [90, 60]);
+    fireEvent.pointerDown(toolArea, { button: 0, clientX: 20, clientY: 20 });
+    storeState.backgroundColor = '#ff0000';
+    fireEvent.pointerMove(toolArea, { button: 0, clientX: 90, clientY: 60 });
+    fireEvent.pointerUp(toolArea, { button: 0, clientX: 90, clientY: 60 });
 
-  // Bedrock is the document's own backing image and the floor every other layer composites
-  // over. The Eraser is the one tool whose whole job is to punch holes, so erasing it changes
-  // the colour of the transparent regions the rest of the stack is judged against and leaves
-  // no layer to restore from. `MoveToolArea.tsx:35` reads the same flag for the same reason,
-  // as do `SmudgeToolArea`, `DodgeToolArea`, `CloneStampToolArea` and `FillToolArea`.
-  expect(tempUpdateLayerMock).not.toHaveBeenCalled();
-  expect(updateLayerByToolMock).not.toHaveBeenCalled();
+    expect(paintOf(updateLayerByToolMock)).toBe('#3366cc');
+
+    stroke(toolArea, [30, 30]);
+
+    expect(paintOf(updateLayerByToolMock, 1)).toBe('#ff0000');
+  });
+
+  it('takes the colour at the Shift press for a straight line', () => {
+    const { toolArea } = renderArea();
+
+    stroke(toolArea, [20, 20]);
+    storeState.backgroundColor = '#00ff00';
+    fireEvent.pointerDown(toolArea, { button: 0, clientX: 90, clientY: 60, shiftKey: true });
+    fireEvent.pointerUp(toolArea, { button: 0, clientX: 90, clientY: 60 });
+
+    expect(paintOf(updateLayerByToolMock, 1)).toBe('#00ff00');
+  });
+
+  it('erases an ordinary layer to transparency, with no colour recorded', () => {
+    storeState.layers = { base: makeLayer('base', { x: 0, y: 0, width: 300, height: 200 }) };
+    const { toolArea } = renderArea();
+
+    stroke(toolArea, [20, 20], [90, 60]);
+
+    expect(paintOf(updateLayerByToolMock)).toBeUndefined();
+  });
+
+  it('erases the first layer of a Transparent document to transparency', () => {
+    storeState.history = [blankEntry(0)];
+    const { toolArea } = renderArea();
+
+    stroke(toolArea, [20, 20], [90, 60]);
+
+    expect(updateLayerByToolMock).toHaveBeenCalledTimes(1);
+    expect(paintOf(updateLayerByToolMock)).toBeUndefined();
+  });
+
+  it('commits nothing when the document is replaced under an unfinished stroke', () => {
+    const { container, rerender } = render(<EraserToolArea className="test-eraser-area" />);
+    const toolArea = container.firstElementChild as HTMLDivElement;
+
+    fireEvent.pointerDown(toolArea, { button: 0, clientX: 20, clientY: 20 });
+    // Same layer id in the new document: only the document's revision says it is another one.
+    storeState.documentRevision = 2;
+    rerender(<EraserToolArea className="test-eraser-area" />);
+    fireEvent.pointerUp(toolArea, { button: 0, clientX: 90, clientY: 60 });
+
+    expect(updateLayerByToolMock).not.toHaveBeenCalled();
+    expect(cancelLayerPreviewMock).toHaveBeenCalledWith('base');
+    expect(isDocumentGestureOpen()).toBe(false);
+  });
 });
 
 describe('document gesture gate', () => {
