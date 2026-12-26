@@ -72,7 +72,7 @@ function faulty() {
   return { worker, sent, state, failNext: (type: string) => armed.add(type) };
 }
 
-async function ready(options: { startTimeoutMs?: number } = {}) {
+async function ready(options: { startTimeoutMs?: number; maxTrackedTileIds?: number } = {}) {
   const f = faulty();
   const client = new RenderClient({ ...ids, createWorker: () => f.worker, ...options });
   const started = client.start();
@@ -275,6 +275,29 @@ describe('KNOWN DEFECTS (it.fails tripwires; flip to it when render-client.ts is
     expect(() => r.client.composite(composite(2, gridB))).toThrow(boom);
     r.client.composite(composite(3, gridB)); // the grid the failed post tried to introduce
     expect(Object.keys(r.composites().at(-1)!.spec!.tiles[0])).toContain('content');
+  });
+
+  it.each([false, true])('updates tile recency only for a successful post (send fails: %s)', async (fails) => {
+    const r = await ready({ maxTrackedTileIds: 2 });
+    r.client.composite(composite(1, gridB, [tile('a')]));
+    r.client.composite(composite(2, gridB, [tile('b')]));
+    const send = () => r.client.composite(composite(3, gridB, [tile('a'), { ...tile('c'), tx: 1 }]));
+
+    if (fails) {
+      r.failNext('composite');
+      expect(send).toThrow(boom);
+      expect(r.client.tileStats()).toMatchObject({ references: 0, uploads: 2 });
+      r.client.composite(composite(4, gridB, [tile('c')]));
+    } else {
+      send();
+      expect(r.client.tileStats()).toMatchObject({ references: 1, uploads: 3 });
+    }
+
+    r.client.composite(composite(5, gridB, [tile('a'), { ...tile('b'), tx: 1 }]));
+    const [a, b] = r.composites().at(-1)!.spec!.tiles;
+    expect('content' in a).toBe(fails);
+    expect('content' in b).toBe(!fails);
+    r.client.dispose();
   });
 
   it('a failed post is not counted as an upload in the tile traffic', async () => {
