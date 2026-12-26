@@ -48,6 +48,8 @@ const AUTOSAVE_PROVISIONAL_SLOW_RECHECK_MS = 5000;
 // to the cap, for as long as the provider is mounted.
 const STARTUP_READ_RETRY_BASE_MS = 500;
 const STARTUP_READ_RETRY_MAX_MS = 30_000;
+// PEWORK-1569: how long the editor waits, visibly, for the first startup read. It is not a failure limit.
+const STARTUP_CHECK_WAIT_MS = 10_000;
 // Shown on the recovery prompt when retiring a replaced document's copy failed (PEWORK-1067).
 const RETIRE_FAILED_MESSAGE = 'Could not clear the recovery copy of the replaced document. Please try again.';
 
@@ -328,10 +330,15 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     // the hold: no write and no clear until a read succeeds. The read is retried with a capped backoff;
     // a retry that finds the copy offers it exactly as a first read would, and one that confirms the
     // slot is empty lifts the hold.
+    // A read that does not settle at all (an open queued behind another tab's pending delete or upgrade
+    // fires no event) ends the visible check too, after `STARTUP_CHECK_WAIT_MS`, on the same terms: the
+    // hold stays, nothing is retried or opened again, and the same read's late answer is handled as usual.
+    const waitTimer = setTimeout(() => setIsCheckingAutosave(false), STARTUP_CHECK_WAIT_MS);
     const check = () => {
       loadAutosave().then(
         (record) => {
           if (cancelled) return;
+          clearTimeout(waitTimer);
           setIsCheckingAutosave(false);
           if (record) {
             // A found copy keeps the hold until the save effect has decided it (see `decideHoldRef`).
@@ -344,6 +351,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
         (error) => {
           if (cancelled) return;
           if (failures === 0) console.error('AutoSave: Failed to check for existing autosave', error);
+          clearTimeout(waitTimer);
           setIsCheckingAutosave(false);
           const delay = Math.min(STARTUP_READ_RETRY_BASE_MS * 2 ** failures, STARTUP_READ_RETRY_MAX_MS);
           failures += 1;
@@ -354,6 +362,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     check();
     return () => {
       cancelled = true;
+      clearTimeout(waitTimer);
       if (retryTimer) clearTimeout(retryTimer);
     };
   }, [setRecoveryHold]);

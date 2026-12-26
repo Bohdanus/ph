@@ -8,7 +8,7 @@ import { CurrentToolProvider } from '../useCurrentTool.tsx';
 import { UnsavedChangesProvider } from '../UnsavedChangesContext.tsx';
 import { AutoSaveProvider, useAutoSave, type AutoSaveContextType } from '../AutoSaveContext.tsx';
 import { useApp, type UseAppType } from '../../hooks/useApp.ts';
-import type { AutosaveMetadata } from '../autosave-storage.ts';
+import { loadAutosave, type AutosaveMetadata, type AutosaveRecord } from '../autosave-storage.ts';
 import type { PsdDocument } from '../psd-utils.ts';
 import type { ImageLayerSource, Layer, LayersRecord } from '../layer-types.ts';
 import type { DocumentFrame } from '../document-frame.ts';
@@ -371,5 +371,95 @@ describe('AutoSaveProvider recovery retention (real StoreProvider)', () => {
     expect(app.store.hasImage).toBe(true);
     expect(app.store.hasUnsavedChanges).toBe(false);
     expect(Object.keys(app.store.layers)).toEqual(['b-only']);
+  });
+});
+
+// PEWORK-1569: a startup read that never settles must not keep the editor behind the loader, and must not
+// be taken to mean the slot is empty.
+describe('AutoSaveProvider startup read that does not settle', () => {
+  const STARTUP_CHECK_WAIT_MS = 10_000;
+
+  function heldStartupRead() {
+    let resolve!: (record: AutosaveRecord | null) => void;
+    let reject!: (error: Error) => void;
+    const promise = new Promise<AutosaveRecord | null>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    vi.mocked(loadAutosave).mockClear();
+    vi.mocked(loadAutosave).mockImplementationOnce(() => promise);
+    return { resolve, reject };
+  }
+
+  const wait = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+
+  async function mountPastTheWait(): Promise<Harness> {
+    const harness = mountApp();
+    await wait(STARTUP_CHECK_WAIT_MS - 1);
+    expect(harness.autoSave.isCheckingAutosave).toBe(true);
+    await wait(1);
+    expect(harness.autoSave.isCheckingAutosave).toBe(false);
+    return harness;
+  }
+
+  async function paintSomething(harness: Harness) {
+    await act(async () => {
+      await harness.app.setImageFromUpload(
+        { fileName: 'work.psd', document: psdDocument(['one']) },
+        {
+          hasUnsavedChanges: true,
+        }
+      );
+    });
+    await wait(60_000);
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    storage.slot = { metadata: A_METADATA, buffer: bytes(A_BYTES) };
+    storage.clears = 0;
+    psd.saves = 0;
+  });
+
+  it('ends the visible check, writes nothing, and offers the stored copy when the read answers', async () => {
+    const read = heldStartupRead();
+    const harness = await mountPastTheWait();
+
+    await paintSomething(harness);
+    expect(psd.saves).toBe(0);
+    expect(decode(storage.slot?.buffer)).toBe(A_BYTES);
+    expect(loadAutosave).toHaveBeenCalledTimes(1);
+
+    await act(async () => read.resolve({ metadata: A_METADATA, buffer: bytes(A_BYTES) }));
+    await wait(60_000);
+    expect(harness.autoSave.autosaveMetadata).toEqual(A_METADATA);
+    expect(decode(storage.slot?.buffer)).toBe(A_BYTES);
+    expect(storage.clears).toBe(0);
+  });
+
+  it('saves the work already made once a late read finds the slot empty', async () => {
+    storage.slot = null;
+    const read = heldStartupRead();
+    const harness = await mountPastTheWait();
+
+    await paintSomething(harness);
+    expect(psd.saves).toBe(0);
+
+    await act(async () => read.resolve(null));
+    await wait(60_000);
+    expect(storedText()).toBe('replacement:1:1');
+  });
+
+  it('retries a late failure and still finds the copy', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const read = heldStartupRead();
+    const harness = await mountPastTheWait();
+
+    await act(async () => read.reject(new Error('blocked for too long')));
+    await wait(30_000);
+    expect(loadAutosave).toHaveBeenCalledTimes(2);
+    expect(harness.autoSave.autosaveMetadata).toEqual(A_METADATA);
+    expect(error).toHaveBeenCalledTimes(1);
+    error.mockRestore();
   });
 });
