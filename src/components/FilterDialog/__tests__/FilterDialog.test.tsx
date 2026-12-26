@@ -132,7 +132,83 @@ describe('FilterDialog', () => {
 
     fireEvent.change(field(), { target: { value: 'abc' } });
     fireEvent.blur(field());
-    expect(field().value, 'text that is not a number changes nothing').toBe('64.0');
+    expect(field().value, 'invalid text remains visible so it cannot masquerade as the applied value').toBe('abc');
+    expect(field()).toHaveAttribute('aria-invalid', 'true');
+    expect(slider()).toHaveAttribute('aria-valuetext', '64.0 pixels');
+  });
+
+  it.each(['', 'abc', 'Infinity', '0x10', '1e2'])(
+    'keeps invalid draft %j open on Enter and pointer OK',
+    async (draft) => {
+      renderDialog();
+      fireEvent.change(field(), { target: { value: '6.5' } });
+      fireEvent.change(field(), { target: { value: draft } });
+
+      await act(async () => fireEvent.keyDown(field(), { key: 'Enter' }));
+      expect(session.ok).not.toHaveBeenCalled();
+      expect(field()).toHaveAttribute('aria-invalid', 'true');
+      expect(field()).toHaveAccessibleDescription('Enter a finite decimal number.');
+      expect(field().value).toBe(draft);
+      expect(slider()).toHaveAttribute('aria-valuetext', '6.5 pixels');
+
+      const ok = screen.getByRole('button', { name: 'OK' });
+      fireEvent.pointerDown(ok);
+      fireEvent.blur(field());
+      await act(async () => fireEvent.click(ok));
+      expect(session.ok).not.toHaveBeenCalled();
+      expect(field().value).toBe(draft);
+      expect(field()).toHaveAttribute('aria-invalid', 'true');
+    }
+  );
+
+  it('normalizes an out-of-range numeric draft before Enter submits the clamped value', async () => {
+    session.ok.mockImplementation(async () => {
+      expect(field().value, 'the visible value is normalized before the command starts').toBe('64.0');
+      return { ok: true };
+    });
+    renderDialog();
+    fireEvent.change(field(), { target: { value: '100' } });
+    expect(field().value).toBe('100');
+    expect(slider()).toHaveAttribute('aria-valuetext', '64.0 pixels');
+    await act(async () => fireEvent.keyDown(field(), { key: 'Enter' }));
+    expect(field().value).toBe('64.0');
+    expect(session.ok).toHaveBeenCalledTimes(1);
+  });
+
+  it('normalizes excess decimal precision to the displayed schema step before Enter submits', async () => {
+    session.ok.mockImplementation(async () => {
+      expect(field().value, 'the visible value matches the schema-clamped command value').toBe('6.6');
+      return { ok: true };
+    });
+    renderDialog();
+    fireEvent.change(field(), { target: { value: '6.55' } });
+    expect(field().value).toBe('6.55');
+    expect(slider()).toHaveAttribute('aria-valuetext', '6.6 pixels');
+    await act(async () => fireEvent.keyDown(field(), { key: 'Enter' }));
+    expect(field().value).toBe('6.6');
+    expect(session.ok).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears invalid text when a keyboard slider step replaces the draft', async () => {
+    renderDialog();
+    fireEvent.change(field(), { target: { value: 'abc' } });
+    expect(field()).toHaveAttribute('aria-invalid', 'true');
+    fireEvent.keyDown(slider(), { key: 'ArrowRight' });
+    expect(field().value).toBe('1.1');
+    expect(field()).not.toHaveAttribute('aria-invalid', 'true');
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'OK' })));
+    expect(session.ok).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { key: 'Enter', isComposing: true },
+    { key: 'Enter', keyCode: 229 },
+  ])('does not submit while Enter is finishing an input composition (%o)', async (event) => {
+    renderDialog();
+    fireEvent.change(field(), { target: { value: '7.5' } });
+    await act(async () => fireEvent.keyDown(field(), event));
+    expect(session.ok).not.toHaveBeenCalled();
+    expect(field().value).toBe('7.5');
   });
 
   it.each([
@@ -332,7 +408,9 @@ describe('FilterDialog for Unsharp Mask: an integer percent, a decimal radius an
 
     fireEvent.change(amount(), { target: { value: 'abc' } });
     fireEvent.blur(amount());
-    expect(amount().value, 'text that is not a number changes nothing').toBe('13');
+    expect(amount().value).toBe('abc');
+    expect(amount()).toHaveAttribute('aria-invalid', 'true');
+    expect(amountSlider()).toHaveAttribute('aria-valuetext', '13 %');
   });
 
   it('steps Amount and Threshold by one, ten with Page keys, and to their ends with Home and End', () => {
@@ -440,7 +518,9 @@ describe('FilterDialog for Reduce Color Fringing (PEWORK-1039): four integer con
     expect(type('fringeWidth', '1.6')).toBe('2');
     expect(type('purpleAmount', '-5')).toBe('0');
     expect(type('greenAmount', '250')).toBe('100');
-    expect(type('greenAmount', 'abc'), 'text that is not a number changes nothing').toBe('100');
+    expect(type('greenAmount', 'abc')).toBe('abc');
+    expect(input('greenAmount')).toHaveAttribute('aria-invalid', 'true');
+    expect(range('greenAmount')).toHaveAttribute('aria-valuetext', '100 %');
   });
 
   it('shows the needs-GPU refusal its session reports, and OK and Cancel stay', () => {
@@ -512,7 +592,9 @@ describe('FilterDialog for the filters that run in slices (PEWORK-248)', () => {
     expect(field().value, 'a radius is a whole number of pixels').toBe('13');
     fireEvent.change(field(), { target: { value: 'abc' } });
     fireEvent.blur(field());
-    expect(field().value, 'text that is not a number changes nothing').toBe('13');
+    expect(field().value).toBe('abc');
+    expect(field()).toHaveAttribute('aria-invalid', 'true');
+    expect(slider()).toHaveAttribute('aria-valuetext', '13 pixels');
   });
 
   it('shows the layer size and the estimated time, and warns when it is long', () => {
