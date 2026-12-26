@@ -432,30 +432,42 @@ export function drawLayerSource(
       : getLayerBitmap(layer, position, backingScale));
   if (!hasUsableRaster(bitmap)) return false;
 
+  // The shape tool draws a new canvas for each call, which is given back once drawn. A text surface stays: the text
+  // tool caches and shares it.
+  const madeForThisDraw =
+    !cachedRaster &&
+    bitmap !== layer.bitmap &&
+    source?.kind === 'tool' &&
+    RETAINED_VECTOR_TOOL_NAMES.has(source.args.toolName);
+
   // `position` and presentation operations use document-space CSS pixels. The destination
   // context already carries `backingScale`, so drawing a HiDPI bitmap at its raw pixel size
   // here applies that scale twice and shifts/scales the layer's pixels in the document.
   const sourceSize = { width: effectivePosition.width, height: effectivePosition.height };
 
-  const target: PresentationDrawTarget = { kind: 'document', frame: documentFrame };
-  const evaluation = evaluatePresentationForDraw(
-    {
-      position: effectivePosition,
-      sourceSize,
-      operations,
-      mode: 'layer-bounds',
-    },
-    // The `document` target is what makes the uncapped bounds safe here, and it is the same
-    // object the draw below uses, so the two cannot drift apart.
-    target
-  );
-  if (evaluation.filter !== 'none') requireLayerFilterSupport(layer.operations);
-
-  ctx.save();
   try {
-    drawEvaluatedPresentation(ctx, bitmap, evaluation, target);
+    const target: PresentationDrawTarget = { kind: 'document', frame: documentFrame };
+    const evaluation = evaluatePresentationForDraw(
+      {
+        position: effectivePosition,
+        sourceSize,
+        operations,
+        mode: 'layer-bounds',
+      },
+      // The `document` target is what makes the uncapped bounds safe here, and it is the same
+      // object the draw below uses, so the two cannot drift apart.
+      target
+    );
+    if (evaluation.filter !== 'none') requireLayerFilterSupport(layer.operations);
+
+    ctx.save();
+    try {
+      drawEvaluatedPresentation(ctx, bitmap, evaluation, target);
+    } finally {
+      ctx.restore();
+    }
   } finally {
-    ctx.restore();
+    if (madeForThisDraw) retireCanvas(bitmap);
   }
   return true;
 }

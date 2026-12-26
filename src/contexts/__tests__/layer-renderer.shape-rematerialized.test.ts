@@ -1,15 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { drawLayerSource } from '../layer-renderer.ts';
+import { toolProcessors } from '../../tools/toolProcessors.ts';
 import type { Layer } from '../layer-types.ts';
 import { PixelContext } from '../../__tests__/fixtures/pixelCanvas.ts';
 import { installTrackedCanvas, zeroings, type TrackedCanvas } from '../../__tests__/fixtures/trackedCanvas.ts';
 
 /**
- * Open defect, not fixed, and outside the scratch surfaces the shape paths own: a retained shape that holds no cached
- * raster at all, and is not drawn sharp (here because the cache is preferred), is drawn from a canvas that the shape
- * tool makes for the call. The renderer draws it and drops it: nothing sets its sides to zero, so its backing store
- * waits for collection on every such draw. Every other temporary canvas of the shape paths is given back once per side.
+ * A retained shape that holds no cached raster, and is not drawn sharp (here because the cache is preferred), is drawn
+ * from a canvas that the shape tool makes for the call. The renderer owns that canvas and gives it back after the draw.
  */
 
 const position = { x: 4, y: 6, width: 100, height: 50 };
@@ -52,6 +51,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   delete (PixelContext.prototype as unknown as { strokeRect?: unknown }).strokeRect;
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -77,8 +77,25 @@ describe('the canvas a shape with no cached raster is drawn from', () => {
     expect(drawn).toEqual([made[0]]);
   });
 
-  it.fails('is given back once per side after it is drawn', () => {
+  it('is given back once per side after it is drawn', () => {
     const { made } = drawBare();
     expect(made.map((canvas) => zeroings(canvas))).toEqual(['1w/1h']);
+  });
+});
+
+describe('the canvas a text layer with no cached raster is drawn from', () => {
+  it('is left as it was: the text tool keeps it and hands it out again', () => {
+    const made = installTrackedCanvas();
+    const shared = new OffscreenCanvas(100, 50);
+    vi.spyOn(toolProcessors.text, 'imageProcessor').mockImplementation(() => () => [shared]);
+    const layer = {
+      ...bareShapeLayer(),
+      source: { kind: 'tool', pos: position, args: { toolName: 'text', text: 'a' } },
+    } as unknown as Layer;
+
+    const destination = new PixelContext(120, 70) as unknown as CanvasRenderingContext2D;
+    expect(drawLayerSource(destination, layer, position, undefined, true)).toBe(true);
+
+    expect(made.map((canvas) => zeroings(canvas))).toEqual(['0w/0h']);
   });
 });

@@ -4,13 +4,9 @@ import Curves from '../Curves.tsx';
 import { IDENTITY_CURVES, normalizeCurvesAdjustment } from '../../../../util/curves-adjust.ts';
 
 /**
- * Open defect, not fixed: a knot drag whose last event never reaches the plot (the release happened
- * outside the window with the capture lost, or the window lost focus) is still held when the same
- * pointer presses again. The press is then refused and the next move of that pointer drags the OLD
- * knot to the new position, instead of the press starting its own gesture. A pointer cannot press
- * twice without an up or a cancel in between, so a press by the owner of the drag proves that the
- * earlier gesture is over. The version before the pointer-ownership fix let any later press take
- * over, and so did not show this.
+ * A knot drag whose last event never reaches the plot (the release happened outside the window with the capture lost)
+ * is still held when the same pointer presses again. A pointer cannot press twice without an up or a cancel in
+ * between, so that press proves the earlier gesture is over and starts its own.
  */
 
 const store = vi.hoisted(() => {
@@ -76,7 +72,7 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe('Curves knot drag whose end never arrived', () => {
-  it.fails('lets the same pointer start a new gesture with its next press', () => {
+  it('lets the same pointer start a new gesture with its next press', () => {
     render(<Curves />);
     fire('pointerdown', 50, 50);
     // The release of that gesture is never delivered. The same pointer presses again elsewhere.
@@ -93,7 +89,23 @@ describe('Curves knot drag whose end never arrived', () => {
   });
 });
 
-describe('sanity for the tripwire', () => {
+describe('a press that takes no knot after a lost release', () => {
+  it('still ends the old drag, so the next move leaves that knot alone', () => {
+    render(<Curves />);
+    fire('pointerdown', 50, 50);
+    // The same column, far off in y: no knot is near enough to take and none can be added there.
+    fire('pointerdown', 50, 5);
+    fire('pointermove', 80, 90);
+    const knots = normalizeCurvesAdjustment((store.holder.args as { curves?: unknown }).curves).rgb;
+    expect(knots.map((knot) => knot.map((value) => Math.round(value * 100)))).toEqual([
+      [0, 0],
+      [50, 50],
+      [100, 100],
+    ]);
+  });
+});
+
+describe('Curves knot drag that is still held', () => {
   it('the owner of a drag moves its own knot while the drag is held', () => {
     render(<Curves />);
     fire('pointerdown', 50, 50);
