@@ -38,12 +38,14 @@ vi.mock('../../filters/filter-admission.ts', async (importOriginal) => {
   return { ...actual, gateFilterDialogRun: spy };
 });
 
-const staging = vi.hoisted(() => ({ spy: null as MockInstance | null }));
+const staging = vi.hoisted(() => ({ spy: null as MockInstance | null, described: null as MockInstance | null }));
 vi.mock('../../contexts/presentation-evaluator.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../contexts/presentation-evaluator.ts')>();
   const spy = vi.fn(actual.stageProcessorInput);
+  const described = vi.fn(actual.describeProcessorStaging);
   staging.spy = spy as unknown as MockInstance;
-  return { ...actual, stageProcessorInput: spy };
+  staging.described = described as unknown as MockInstance;
+  return { ...actual, stageProcessorInput: spy, describeProcessorStaging: described };
 });
 
 vi.mock('../../contexts/layer-renderer.ts', async (importOriginal) => {
@@ -129,6 +131,7 @@ beforeEach(() => {
   readRaster.mockClear();
   gate.spy!.mockClear();
   staging.spy!.mockClear();
+  staging.described!.mockClear();
   forgetFilterDialogParamsForTests();
   processorSpy = vi.spyOn(toolProcessors.filter, 'imageProcessor').mockImplementation(() => (args) => {
     // jsdom has no WebGL2: this throws the typed `no-webgl2` refusal, as the real processor's precheck does.
@@ -569,7 +572,8 @@ describe('the selection is part of what the dialog asks the gate (PEWORK-1033 re
     flushFrame();
     expect(dialog(result).status?.code).toBe('over-memory-budget');
     expect(gateCalls().at(-1)).toMatchObject({ hasSelection: true });
-    expect(staging.spy, 'the gate answered before any staging').not.toHaveBeenCalled();
+    expect(staging.described, 'the gate answered before the layer was measured').not.toHaveBeenCalled();
+    expect(staging.spy, 'and nothing was staged').not.toHaveBeenCalled();
     expect(runs).toEqual([]);
   });
 
@@ -578,7 +582,8 @@ describe('the selection is part of what the dialog asks the gate (PEWORK-1033 re
     select(result);
     flushFrame();
     expect(dialog(result).status).toBeNull();
-    expect(staging.spy).toHaveBeenCalledTimes(1);
+    expect(staging.described).toHaveBeenCalledTimes(1);
+    expect(staging.spy, 'the hook stages no raster of its own').not.toHaveBeenCalled();
     expect(runs).toHaveLength(1);
   });
 });
