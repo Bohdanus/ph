@@ -198,16 +198,20 @@ function checkRoster(commonDir, mounts, io, warn) {
   if (incomplete) warn(`gate: ${incomplete} linked worktree record(s) are incomplete; they were left alone.`);
 }
 
+const CHECKOUT_REFUSAL =
+  'WSL checkout preflight stopped before running Git: this directory or its clone reaches a Windows mount, or ' +
+  'holds metadata Git could block on. Work from a native WSL clone';
+const DESIGNATION_REFUSAL =
+  'WSL preflight stopped before following the saved main worktree registration: it reaches a Windows mount, or ' +
+  'holds metadata Git could block on. Preserve it and work from a native WSL clone';
+
 // The refusal carries no `cause`: an uncaught one would print the paths a system error names.
-function preflight(check) {
+function preflight(check, refusal = CHECKOUT_REFUSAL) {
   try {
     check();
   } catch (error) {
     throw new Error(
-      'WSL checkout preflight stopped before running Git: this directory or its clone reaches a Windows mount, or ' +
-        'holds metadata Git could block on. Work from a native WSL clone (docs/WSL-SETUP.md, "Native WSL clone and ' +
-        'recovery"). Cause: ' +
-        (error?.code ?? error?.message)
+      `${refusal} (docs/WSL-SETUP.md, "Native WSL clone and recovery"). Cause: ${error?.code ?? error?.message}`
     );
   }
 }
@@ -223,11 +227,12 @@ export function assertNativeWslRoster(
   });
 }
 
-// Before a command's first Git call: the checkout at `cwd` and what listing its worktrees would reach. A native
-// directory that is not in a checkout passes, so a source archive still installs.
+// Before a command's first Git call: the checkout at `cwd` and, unless `roster` is false, what listing its worktrees
+// would reach. A command that never lists them leaves it off, so a broken sibling cannot stop it. A native directory
+// that is not in a checkout passes, so a source archive still installs.
 export function assertNativeWslCheckout(
   cwd,
-  { wsl = isWslRuntime(), io = fs, mountInfo = null, env = process.env, warn = console.warn } = {}
+  { wsl = isWslRuntime(), io = fs, mountInfo = null, env = process.env, warn = console.warn, roster = true } = {}
 ) {
   if (!wsl) return;
   preflight(() => {
@@ -254,8 +259,36 @@ export function assertNativeWslCheckout(
       ? commonDirOf(gitDir, mounts, io)
       : assertNativeWslCaller(base, { wsl, io, mountInfo: info, env: {}, requireCheckout: false })?.commonDir;
     const commonDir = override('GIT_COMMON_DIR') ?? found;
-    if (commonDir) checkRoster(commonDir, mounts, io, warn);
+    if (commonDir && roster) checkRoster(commonDir, mounts, io, warn);
   });
+}
+
+// Before anything follows the saved main worktree registration: neither saved path, nor what the checkout there points
+// to, may reach a Windows mount. A saved path that is gone passes, so the caller's own identity check reports it.
+export function assertNativeWslDesignation(
+  mainPath,
+  mainGitDir,
+  { wsl = isWslRuntime(), io = fs, mountInfo = null } = {}
+) {
+  if (!wsl) return;
+  preflight(() => {
+    const info = mountInfo ?? io.readFileSync('/proc/self/mountinfo', 'utf8');
+    const mounts = windowsMounts(info);
+    for (const path of [mainPath, mainGitDir]) {
+      if (!path) continue;
+      if (windowsSpelling(path)) refuse();
+      // A saved path that is gone, even because a parent is now a file, is for the caller's identity check to report.
+      ifReadable(() => assertNativePath(path, mounts, io));
+    }
+    const present = (path) => path && ifReadable(() => io.statSync(path));
+    if (present(mainGitDir)) {
+      commonDirOf(mainGitDir, mounts, io);
+      nativePointer(mainGitDir + '/kilo-main-worktree-identity', mounts, io);
+    }
+    if (present(mainPath)) {
+      assertNativeWslCaller(mainPath, { wsl, io, mountInfo: info, env: {}, requireCheckout: false });
+    }
+  }, DESIGNATION_REFUSAL);
 }
 
 // Check an explicit adoption path before any existence or realpath probe.

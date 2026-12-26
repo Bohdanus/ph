@@ -1,11 +1,11 @@
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, posix } from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { assertNativeWslCheckout } from '../lib/wsl-task-fleet.mjs';
+import { assertNativeWslCheckout, assertNativeWslDesignation } from '../lib/wsl-task-fleet.mjs';
 
 // The installer cases start a Node process; under a loaded machine that is spawn cost, not computation.
 vi.setConfig({ testTimeout: 30_000 });
@@ -224,6 +224,87 @@ describe('the WSL checkout preflight', () => {
   });
 });
 
+describe('the saved main worktree registration', () => {
+  const gitDir = `${roster}/main`;
+  const registered = (extra = {}) => ({
+    ...clone(),
+    '/main': 'dir',
+    '/main/.git': `gitdir: ${gitDir}\n`,
+    [gitDir]: 'dir',
+    [`${gitDir}/commondir`]: '../..\n',
+    [`${gitDir}/kilo-main-worktree-identity`]: 'id\n',
+    ...extra,
+  });
+  const designate = (entries, mainPath = '/main', mainGitDir = gitDir) => {
+    const io = disk(entries);
+    let error = null;
+    try {
+      assertNativeWslDesignation(mainPath, mainGitDir, { wsl: true, mountInfo, io });
+    } catch (caught) {
+      error = caught;
+    }
+    return { io, error };
+  };
+
+  it('passes a native registration, one that is gone, and one not saved at all', () => {
+    expect(designate(registered()).error).toBeNull();
+    expect(designate(clone()).error).toBeNull();
+    expect(designate(clone(), null, null).error).toBeNull();
+    // An unrelated sibling on a Windows mount is not part of the selected worktree.
+    expect(designate(registered(sibling('/mnt/c/old/.git\n'))).error).toBeNull();
+  });
+
+  it.each([
+    ['a saved path on a Windows mount', {}, '/mnt/c/main', gitDir],
+    ['a saved path spelled for Windows', {}, 'C:\\main', gitDir],
+    ['a saved Git directory on a Windows mount', {}, '/main', '/mnt/c/repo/.git/worktrees/main'],
+    ['a saved path that links into a mount', { '/alias': { link: '/mnt/c/w' } }, '/alias/main', gitDir],
+    ['a .git file there that points at a mount', { '/main/.git': 'gitdir: /mnt/c/g\n' }, '/main', gitDir],
+    [
+      'a saved Git directory whose common directory is on a mount',
+      { [`${gitDir}/commondir`]: '/mnt/c/common\n' },
+      '/main',
+      gitDir,
+    ],
+    [
+      'a saved Git directory that points at a mount while the saved path is gone',
+      { [`${gitDir}/commondir`]: '/mnt/c/common\n' },
+      '/gone',
+      gitDir,
+    ],
+    [
+      'an identity marker linked into a mount',
+      { [`${gitDir}/kilo-main-worktree-identity`]: { link: '/mnt/c/id' } },
+      '/main',
+      gitDir,
+    ],
+    [
+      'an identity marker that is a FIFO',
+      { [`${gitDir}/kilo-main-worktree-identity`]: { fifo: true } },
+      '/main',
+      gitDir,
+    ],
+  ])('stops at %s, without entering the mount', (_, extra, mainPath, mainGitDir) => {
+    const { error, io } = designate(registered(extra), mainPath, mainGitDir);
+
+    expect(error?.message).toMatch(/saved main worktree registration.*native WSL clone/);
+    expect(error?.cause).toBeUndefined();
+    expect(io.foreign).toEqual([]);
+  });
+
+  it('leaves a saved path that is gone because its parent became a file to the identity check', () => {
+    expect(designate({ ...registered(), '/was-a-directory': 'junk' }, '/was-a-directory/main').error).toBeNull();
+  });
+
+  it('leaves siblings alone when asked for the checkout without its roster', () => {
+    const entries = { ...clone(), ...sibling('/mnt/c/old/.git\n') };
+    expect(check(entries).error).not.toBeNull();
+    const io = disk(entries);
+    expect(() => assertNativeWslCheckout('/repo', { wsl: true, mountInfo, io, env: {}, roster: false })).not.toThrow();
+    expect(io.reads.filter((path) => path.startsWith(roster))).toEqual([]);
+  });
+});
+
 describe('the hook installer', () => {
   const made = [];
   afterEach(() => made.splice(0).forEach((directory) => rmSync(directory, { recursive: true, force: true })));
@@ -239,7 +320,7 @@ describe('the hook installer', () => {
     writeFileSync(join(directory, 'package.json'), '{"type":"module"}');
     writeFileSync(
       join(directory, 'scripts', 'lib', 'wsl-task-fleet.mjs'),
-      `export function assertNativeWslCheckout() {${preflight}}\nexport function assertNativeWslRoster() {}\n`
+      `export function assertNativeWslCheckout() {${preflight}}\nexport function assertNativeWslRoster() {}\nexport function assertNativeWslDesignation() {}\n`
     );
     return spawnSync(process.execPath, [join(directory, 'scripts', 'install-git-hooks.js')], {
       cwd: directory,
@@ -254,6 +335,54 @@ describe('the hook installer', () => {
     expect(refused.status).not.toBe(0);
     expect(refused.stderr).toContain('preflight-stop');
     expect(refused.stderr).not.toContain('not a git checkout');
+  });
+
+  it('refreshes only the dispatchers for a landing when a sibling is unsafe, and refuses otherwise', () => {
+    const run = (env) => {
+      const directory = mkdtempSync(join(tmpdir(), 'wsl-refresh-'));
+      made.push(directory);
+      cpSync(join(import.meta.dirname, '..'), join(directory, 'scripts'), {
+        recursive: true,
+        filter: (source) => !source.includes('__tests__'),
+      });
+      writeFileSync(join(directory, 'package.json'), '{"type":"module"}');
+      const lib = join(directory, 'scripts', 'lib');
+      cpSync(join(lib, 'wsl-task-fleet.mjs'), join(lib, 'wsl-real.mjs'));
+      // What an unsafe sibling does to both checks: the checkout one only while it looks at the roster.
+      writeFileSync(
+        join(lib, 'wsl-task-fleet.mjs'),
+        [
+          "export * from './wsl-real.mjs';",
+          "const unsafe = () => { throw new Error('unsafe-sibling') };",
+          'export function assertNativeWslCheckout(cwd, { roster = true } = {}) { if (roster) unsafe() }',
+          'export function assertNativeWslRoster() { unsafe() }',
+        ].join('\n')
+      );
+      const options = {
+        cwd: directory,
+        encoding: 'utf8',
+        env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', ...env },
+      };
+      spawnSync('git', ['init', '-b', 'main'], options);
+      const installed = spawnSync(process.execPath, [join(directory, 'scripts', 'install-git-hooks.js')], options);
+      return {
+        ...installed,
+        hook: existsSync(join(directory, '.git', 'hooks-gate', 'pre-commit')),
+        registered: spawnSync('git', ['config', '--get', 'ph.mainWorktreePath'], options).status === 0,
+      };
+    };
+
+    const refused = run({ KILO_MAIN_LANDING_HOOK_REFRESH: '' });
+    expect(refused.status).not.toBe(0);
+    expect(refused.hook).toBe(false);
+
+    const refreshed = run({ KILO_MAIN_LANDING_HOOK_REFRESH: '1' });
+    expect(refreshed.stderr).toContain('unsafe-sibling Refreshing the hook dispatchers only.');
+    expect(refreshed).toMatchObject({ status: 0, hook: true, registered: false });
+    // The landing is what asks for this.
+    expect(readFileSync(join(import.meta.dirname, '..', 'main-landing.mjs'), 'utf8')).toContain(
+      "KILO_MAIN_LANDING_HOOK_REFRESH: '1'"
+    );
   });
 
   it('still skips quietly outside a checkout once the preflight passes', () => {

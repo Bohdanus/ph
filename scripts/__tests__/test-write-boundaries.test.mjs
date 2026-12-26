@@ -1041,8 +1041,13 @@ const REVIEWED = {
   },
   'wsl-checkout-preflight.test.mjs': {
     scope:
-      'Most cases run on an in-memory filesystem. The installer cases copy scripts/ under a unique OS temporary directory and run it with no git on PATH; the directory is removed afterwards.',
-    patterns: `filesystem-write:rmSync=1 filesystem-write:mkdtempSync=1 filesystem-write:cpSync=1 filesystem-write:writeFileSync=2 subprocess:spawnSync=1`,
+      'Most cases run on an in-memory filesystem. The installer cases copy scripts/ under unique OS temporary directories and run it with no git on PATH, or in a disposable repository with global and system config disabled; the directories are removed afterwards.',
+    patterns: `filesystem-write:rmSync=1 filesystem-write:mkdtempSync=2 filesystem-write:cpSync=3 filesystem-write:writeFileSync=4 subprocess:spawnSync=4`,
+  },
+  'wsl-landing-preflight.test.mjs': {
+    scope:
+      'A disposable Git repository and copies of scripts/ live under one unique OS temporary directory with global and system config disabled, removed after the file; the copied landing command runs with no git on PATH.',
+    patterns: `subprocess:execFileSync=2 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:cpSync=2 filesystem-write:writeFileSync=2 subprocess:spawnSync=1`,
   },
   'wsl-setup.test.mjs': {
     scope:

@@ -191,6 +191,7 @@ const BUDGETED = [
   'worktree-inventory.test.mjs',
   'wsl-setup.test.mjs',
   'wsl-checkout-preflight.test.mjs',
+  'wsl-landing-preflight.test.mjs',
 ];
 
 /**
