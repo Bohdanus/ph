@@ -1,5 +1,6 @@
 import type { BitmapSource, Point, Pos, Selection, Size } from '../contexts/general-types.ts';
 import { MAX_RASTER_FILTER_PIXELS } from '../util/raster-filter-limit.ts';
+import { releaseCanvas } from '../util/release-canvas.ts';
 import { createSelectionRegionMask, type SelectionProcessorSnapshot } from '../util/selection.ts';
 import type { ProcessorToolParams, ToolResult } from './toolProcessors.ts';
 
@@ -124,9 +125,16 @@ export function liftSelectionPixels(
       : alpha[row * bounds.width + column];
   };
 
-  const ctx = context2d(new OffscreenCanvas(region.width, region.height), { willReadFrequently: true });
-  ctx.drawImage(raster, -region.x, -region.y);
-  const rest = ctx.getImageData(0, 0, region.width, region.height);
+  // Only the pixels read from it go on, so the surface is given back straight away.
+  const read = new OffscreenCanvas(region.width, region.height);
+  let rest: ImageData;
+  try {
+    const ctx = context2d(read, { willReadFrequently: true });
+    ctx.drawImage(raster, -region.x, -region.y);
+    rest = ctx.getImageData(0, 0, region.width, region.height);
+  } finally {
+    releaseCanvas(read);
+  }
   const movedAlpha = new Uint8Array(region.width * region.height);
   let left = region.width;
   let top = region.height;
@@ -246,7 +254,13 @@ export function moveSelectionPixels(
   // The layer grows from where it sits now. A replay whose earlier entries were switched off can hold the layer
   // somewhere else than at press, and the recorded position would drag the whole layer back there.
   const layerBounds = layerOrigin ? { ...move.layerBounds, x: layerOrigin.x, y: layerOrigin.y } : move.layerBounds;
-  return lift ? placeSelectionLift(source, lift, { delta: move.delta, layerBounds }) : [source.raster];
+  if (!lift) return [source.raster];
+  try {
+    return placeSelectionLift(source, lift, { delta: move.delta, layerBounds });
+  } finally {
+    // A cut made for this call alone has been drawn into the result. A held one belongs to whoever holds it.
+    if (!liftOnce) releaseCanvas(lift.moved);
+  }
 }
 
 export type LiftOnce = (selection: SelectionProcessorSnapshot, cut: () => SelectionLift | null) => SelectionLift | null;
