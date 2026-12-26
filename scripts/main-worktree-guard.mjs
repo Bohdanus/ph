@@ -60,7 +60,19 @@
 
 import { execFileSync } from 'node:child_process';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
-import { existsSync, lstatSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import {
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { samePath } from './lib/path-identity.mjs';
@@ -80,6 +92,8 @@ const MAIN_WORKTREE_GIT_DIR_KEY = 'ph.mainWorktreeGitDir';
 const MAIN_WORKTREE_PATH_KEY = 'ph.mainWorktreePath';
 const MAIN_WORKTREE_ID_KEY = 'ph.mainWorktreeIdentity';
 const MAIN_WORKTREE_ID_FILENAME = 'kilo-main-worktree-identity';
+// The marker is one short token; this is the ceiling the native pointer check uses.
+const MARKER_LIMIT = 8192;
 
 export { OVERRIDE_VAR };
 
@@ -87,11 +101,49 @@ function gitConfigPath(value) {
   return process.platform === 'win32' ? value.replace(/\\/g, '/') : value;
 }
 
+/**
+ * The marker's token, or null when there is no marker. Anything else at that path (a link, a pipe, a directory, an
+ * oversized or unreadable file) throws, without being followed or waited on.
+ */
+function inspectMainWorktreeIdentity(gitDir) {
+  const path = join(gitDir, MAIN_WORKTREE_ID_FILENAME);
+  const refusal = () => new Error(`the identity marker is not a small regular file: ${path}`);
+  let descriptor;
+  try {
+    if (!lstatSync(path).isFile()) throw refusal();
+    // These two flags hold if the entry is swapped after that check. Windows has neither.
+    descriptor = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    const status = fstatSync(descriptor);
+    if (!status.isFile() || status.size > MARKER_LIMIT) throw refusal();
+    return readFileSync(descriptor, 'utf8').trim() || null;
+  } catch (error) {
+    if (error?.code === 'ENOENT') return null;
+    throw error;
+  } finally {
+    if (descriptor !== undefined) closeSync(descriptor);
+  }
+}
+
+// For a reader that only asks whether the marker matches: one it refuses to read matches nothing.
 function readMainWorktreeIdentity(gitDir) {
   try {
-    return readFileSync(join(gitDir, MAIN_WORKTREE_ID_FILENAME), 'utf8').trim() || null;
+    return inspectMainWorktreeIdentity(gitDir);
   } catch {
     return null;
+  }
+}
+
+/** Replaces the marker's directory entry, so that whatever stood there is never written through. */
+function writeMainWorktreeIdentity(gitDir, token) {
+  const path = join(gitDir, MAIN_WORKTREE_ID_FILENAME);
+  // A fresh name: the token itself can come from config.
+  const staged = `${path}.${randomUUID()}`;
+  writeFileSync(staged, `${token}\n`, { mode: 0o600, flag: 'wx' });
+  try {
+    renameSync(staged, path);
+  } catch (error) {
+    rmSync(staged, { force: true });
+    throw error;
   }
 }
 
@@ -164,14 +216,19 @@ export function registerMainWorktree(
         branchRef !== null ||
         !knownGitDir ||
         (!sameAsSaved(worktreePath, { path: registeredPath }) &&
-          registeredIdentity !== readMainWorktreeIdentity(gitDir)))
+          registeredIdentity !== inspectMainWorktreeIdentity(gitDir)))
     ) {
       return false;
     }
-    const worktreeIdentity = readMainWorktreeIdentity(gitDir);
+    const worktreeIdentity = inspectMainWorktreeIdentity(gitDir);
     if (!knownGitDir || !registeredIdentity || !worktreeIdentity || registeredIdentity !== worktreeIdentity) {
       registeredIdentity = randomUUID();
-      writeFileSync(join(gitDir, MAIN_WORKTREE_ID_FILENAME), `${registeredIdentity}\n`, { mode: 0o600 });
+      // Check the directory again just before writing into it: it may have been replaced since.
+      assertNativeWslDesignation(null, gitDir);
+      if (gitConfigPath(realpathSync(gitDir)) !== gitDir) {
+        throw new Error(`the Git directory was replaced during registration: ${gitDir}`);
+      }
+      writeMainWorktreeIdentity(gitDir, registeredIdentity);
       git(['config', '--local', MAIN_WORKTREE_ID_KEY, registeredIdentity]);
     }
     if (registeredGitDirRaw !== gitDir) git(['config', '--local', MAIN_WORKTREE_GIT_DIR_KEY, gitDir]);
