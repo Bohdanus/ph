@@ -108,8 +108,15 @@ export function usePressGuard() {
      */
     counts(event: MouseEvent, key: string, wording: string): boolean {
       // A pointer's own click says which pointer made it; one with no detail is the keyboard's or assistive technology's.
+      // It is trusted only when that pointer has a press of its own: a click whose id no press carries (an engine whose
+      // click names another id than its pointerdown did) is judged like one that names none.
       const native = event.nativeEvent as { pointerId?: unknown } | undefined;
-      const named = event.detail > 0 && typeof native?.pointerId === 'number' ? native.pointerId : null;
+      const named =
+        event.detail > 0 && typeof native?.pointerId === 'number' && pointers.current.has(native.pointerId)
+          ? native.pointerId
+          : null;
+      // A key press whose control has left the page can never be settled by a blur, so it stops counting.
+      if (typed.current && !typed.current.control.isConnected) typed.current = null;
       // A click with a detail of zero is the keyboard's, or assistive technology's, which can also follow a pointer press
       // that reports none. Any other click is the pointer's; a key press stands in for it only when the pointer has none,
       // so that no engine's idea of a keyboard click's detail can skip the check.
@@ -131,9 +138,17 @@ export function usePressGuard() {
       const press = named !== null ? pointers.current.get(named) : latest.current;
       const ambiguous = named === null && press?.ambiguous === true;
       if (named !== null) forget(named);
-      else {
-        // A click that names no pointer cannot say which one it settles, and a lift that was never seen must not make a
-        // later press look crowded.
+      else if (event.detail === 0) {
+        // A click with no detail is the keyboard's or assistive technology's, and may come while a finger is still down on
+        // a control: it settles only the latest press it was judged by, and leaves every pointer's own record to be judged
+        // by that pointer's click.
+        if (press) {
+          latest.current = null;
+          down.current.delete(press.pointerId);
+        }
+      } else {
+        // A pointer's click that names no pointer cannot say which one it settles, and a lift that was never seen must
+        // not make a later press look crowded.
         pointers.current.clear();
         down.current.clear();
         latest.current = null;

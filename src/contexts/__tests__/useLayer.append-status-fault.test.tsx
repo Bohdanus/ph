@@ -59,8 +59,9 @@ vi.mock('react', async (importOriginal) => {
       if (!observer.isSubscribing()) return react.useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
       return react.useSyncExternalStore(
         (listener) => {
-          const unsubscribe = subscribe(listener);
+          // The failing listener is registered first, so every listener after it has to be told in spite of it.
           const unsubscribeFault = subscribe(() => observer.notify?.());
+          const unsubscribe = subscribe(listener);
           return () => {
             unsubscribeFault();
             unsubscribe();
@@ -331,6 +332,7 @@ describe('immutable system PNG paste during an append notification', () => {
       expect(pasted).toBe(true);
       expect(log).not.toHaveBeenCalledWith('Unable to paste system clipboard image', expect.anything());
       if (fault === 'observer') expect(log).toHaveBeenCalledWith('A command status listener failed', error);
+      else expect(log).not.toHaveBeenCalledWith('A command status listener failed', expect.anything());
       expect(closed).not.toHaveBeenCalled();
       expect(ledger.snapshot().liveBytes).toBe(16);
       // The document's own disposal closes it once and returns its bytes.

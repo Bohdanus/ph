@@ -1028,6 +1028,9 @@ describe('two pointers on one close control', () => {
     expect(onRequestClose).not.toHaveBeenCalled();
   });
 
+  const clickOf = (control: HTMLElement, pointerId: number) =>
+    fireEvent(control, new PointerEvent('click', { bubbles: true, cancelable: true, detail: 1, pointerId }));
+
   it.each([
     { name: 'Enter', key: 'Enter', code: 'Enter' },
     { name: 'Space', key: ' ', code: 'Space' },
@@ -1044,10 +1047,66 @@ describe('two pointers on one close control', () => {
     expect(onRequestClose).toHaveBeenCalledExactlyOnceWith('b');
   });
 
-  describe('a click that names its pointer', () => {
-    const clickOf = (control: HTMLElement, pointerId: number) =>
-      fireEvent(control, new PointerEvent('click', { bubbles: true, cancelable: true, detail: 1, pointerId }));
+  it('judges each finger by its own press after a key click settled another control', () => {
+    const { rerenderWith } = mount([A, B]);
+    const [first, second] = closers();
+    fireEvent.pointerDown(first!, { pointerId: 1, button: 0 });
+    fireEvent.keyDown(second!, { key: 'Enter', code: 'Enter' });
+    fireEvent.click(second!, { detail: 0 });
+    expect(onRequestClose).toHaveBeenCalledExactlyOnceWith('b');
+    rerenderWith([{ ...A, dirty: true }, B], 'a');
+    fireEvent.pointerDown(first!, { pointerId: 2, button: 0 });
+    // The first finger still holds what it pressed, Close, and the second one saw Discard.
+    clickOf(first!, 1);
+    expect(onRequestClose).toHaveBeenCalledExactlyOnceWith('b');
+    clickOf(first!, 2);
+    expect(onRequestClose).toHaveBeenLastCalledWith('a');
+    expect(onRequestClose).toHaveBeenCalledTimes(2);
+  });
 
+  it('leaves a finger that is still down to be judged by its own click when an assistive click comes between', () => {
+    const { rerenderWith } = mount([A, B]);
+    const control = closers()[0]!;
+    fireEvent.pointerDown(control, { pointerId: 1, button: 0 });
+    rerenderWith([{ ...A, dirty: true }, B], 'a');
+    fireEvent.click(control, { detail: 0 });
+    expect(onRequestClose).not.toHaveBeenCalled();
+    clickOf(control, 1);
+    expect(onRequestClose).not.toHaveBeenCalled();
+  });
+
+  it('judges a click that names a pointer no press carries like one that names none', () => {
+    const { rerenderWith } = mount([A, B]);
+    const control = closers()[0]!;
+    fireEvent.pointerDown(control, { pointerId: 1, button: 0 });
+    rerenderWith([{ ...A, dirty: true }, B], 'a');
+    clickOf(control, 0);
+    expect(onRequestClose).not.toHaveBeenCalled();
+  });
+
+  it('accepts a mouse whose pointer id is zero, and refuses it when the wording changed under it', () => {
+    const { rerenderWith } = mount([A, B]);
+    const control = closers()[0]!;
+    fireEvent.pointerDown(control, { pointerId: 0, button: 0 });
+    clickOf(control, 0);
+    expect(onRequestClose).toHaveBeenCalledExactlyOnceWith('a');
+    fireEvent.pointerDown(control, { pointerId: 0, button: 0 });
+    rerenderWith([{ ...A, dirty: true }, B], 'a');
+    clickOf(control, 0);
+    expect(onRequestClose).toHaveBeenCalledOnce();
+  });
+
+  it('stops counting a held key whose control has left the page', () => {
+    const { rerenderWith } = mount([A, B, C]);
+    const second = closers()[1]!;
+    fireEvent.keyDown(second, { key: 'Enter', code: 'Enter' });
+    rerenderWith([A, C], 'a');
+    expect(second.isConnected).toBe(false);
+    fireEvent.click(closers()[0]!, { detail: 0 });
+    expect(onRequestClose).toHaveBeenCalledExactlyOnceWith('a');
+  });
+
+  describe('a click that names its pointer', () => {
     it('is judged by its own press: the earlier pointer is refused and the one that saw the Discard is not', () => {
       const { rerenderWith } = mount([A, B]);
       const control = closers()[0]!;
