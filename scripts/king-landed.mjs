@@ -26,8 +26,8 @@ const CANONICAL_URL = /[/:]drguz69\/lightshopy\.com(\.git)?\/?$/i;
 const MIRROR_URL = /[/:]Bohdanus\/ph(\.git)?\/?$/i;
 
 const NEXT = {
-  contained: () =>
-    'Stop: this looks already delivered, so do not implement it again; hand it off through the fenced (owner, state, attempt) transition in docs/SUPABASE-WORKFLOW.md.',
+  contained: (code, published) =>
+    `Stop: ${published ? 'this looks already delivered' : 'this is written but not seen on canonical main'}, so do not implement it again; hand it off through the fenced (owner, state, attempt) transition in docs/SUPABASE-WORKFLOW.md.`,
   possible: (code) =>
     `Next: not shown as delivered. Read that work before writing your own: node scripts/ticket-prior-work.mjs ${code}`,
   none: () => 'Next: nothing here names it. Remote refs are as of the last fetch; uncommitted work is not checked.',
@@ -129,7 +129,7 @@ function format({ code, result, mains, others }) {
     const undone = revertedBy ? `, reverted by ${revertedBy.sha.slice(0, 9)}` : '';
     out.push(`    ${sha.slice(0, 9)} [${via}${undone}] ${printable(subject)}`);
   }
-  out.push(NEXT[result](code));
+  out.push(NEXT[result](code, mains[0].status === 'contained'));
   return `${out.join('\n')}\n`;
 }
 

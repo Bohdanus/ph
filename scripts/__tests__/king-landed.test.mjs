@@ -137,6 +137,8 @@ describe('king:landed', () => {
   });
 
   it('shows the local main apart from the remotes', () => {
+    expect(statuses(100).stdout).toMatch(/^Stop: this is written but not seen on canonical main,/m);
+    expect(statuses(410).stdout).toMatch(/^Stop: this looks already delivered,/m);
     expect(statuses(100)).toMatchObject({
       result: 'contained',
       canonical: 'none',
