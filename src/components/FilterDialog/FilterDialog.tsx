@@ -162,12 +162,6 @@ function ParamControl({ schema, value, disabled, hint, onChange }: ParamControlP
         />
         {unit && <span className="text-sm text-gray-600 dark:text-gray-300">{unit}</span>}
       </div>
-      {/* Under the row, so the unit stays beside its field. */}
-      {invalid && (
-        <p id={`${id}-error`} className="m-0 mb-2 text-sm text-red-700 dark:text-red-300">
-          Enter a finite decimal number.
-        </p>
-      )}
       <input
         type="range"
         aria-label={schema.label}
@@ -185,6 +179,12 @@ function ParamControl({ schema, value, disabled, hint, onChange }: ParamControlP
         className="h-8 w-full cursor-pointer accent-blue-600"
         data-testid={`filter-dialog-param-${schema.key}-slider`}
       />
+      {/* Under the slider: moving the slider removes it, and nothing above the pointer may shift then. */}
+      {invalid && (
+        <p id={`${id}-error`} className="m-0 text-sm text-red-700 dark:text-red-300">
+          Enter a finite decimal number.
+        </p>
+      )}
       {hint && (
         <p
           className="m-0 text-xs text-gray-600 dark:text-gray-300"

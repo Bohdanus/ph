@@ -201,6 +201,30 @@ describe('FilterDialog', () => {
   });
 
   it.each([
+    ['a pointer drag', () => fireEvent.change(slider(), { target: { value: '500' } })],
+    ['Home', () => fireEvent.keyDown(slider(), { key: 'Home' })],
+    ['End', () => fireEvent.keyDown(slider(), { key: 'End' })],
+  ])('drops an invalid draft when the slider is moved by %s', (_, move) => {
+    renderDialog();
+    fireEvent.change(field(), { target: { value: 'abc' } });
+
+    move();
+
+    expect(field()).not.toHaveAttribute('aria-invalid');
+    expect(field().value).not.toBe('abc');
+  });
+
+  it('leaves the draft as typed while Enter is finishing a composition in the field', async () => {
+    renderDialog();
+    fireEvent.change(field(), { target: { value: '100' } });
+
+    await act(async () => fireEvent.keyDown(field(), { key: 'Enter', keyCode: 229 }));
+
+    expect(field().value, 'not yet normalized to the clamped value').toBe('100');
+    expect(session.ok).not.toHaveBeenCalled();
+  });
+
+  it.each([
     { key: 'Enter', isComposing: true },
     { key: 'Enter', keyCode: 229 },
   ])('does not submit while Enter is finishing an input composition (%o)', async (event) => {
