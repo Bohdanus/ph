@@ -24,8 +24,10 @@
  */
 
 import { execFileSync, spawnSync, execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { basename, relative, resolve } from 'node:path';
+import { existsSync, statSync } from 'node:fs';
+import { basename, isAbsolute, relative, resolve } from 'node:path';
+import { readBoundedGitMetadata } from '../git-operation-state.mjs';
+import { assertNativeWslAdopt, assertNativeWslCheckout, isWslRuntime } from '../wsl-task-fleet.mjs';
 
 /**
  * Run git in `cwd` and return stdout with trailing newlines removed.
@@ -271,15 +273,46 @@ async function batchAheadBehindTipCommits(paths, base, limit = 20) {
   });
 }
 
+export class WorktreeRosterRefusal extends Error {
+  code = 'WSL_WORKTREE_ROSTER_UNSAFE';
+}
+
+export function assertWorktreeRosterSafe(cwd, wslOptions = {}) {
+  try {
+    assertNativeWslCheckout(cwd, {
+      ...wslOptions,
+      roster: true,
+      readRosterBacklink: (path, io) => readBoundedGitMetadata(path, io, { raw: true }),
+    });
+  } catch (error) {
+    throw new WorktreeRosterRefusal(error.message);
+  }
+}
+
+export function assertWorktreePathsSafe(cwd, worktrees, wslOptions = {}) {
+  if (!(wslOptions.wsl ?? isWslRuntime())) return;
+  for (const { path } of worktrees) {
+    try {
+      if (!isAbsolute(path)) throw new Error('Git returned an ambiguous worktree path');
+      assertNativeWslAdopt(cwd, path, wslOptions);
+    } catch (error) {
+      throw new WorktreeRosterRefusal(`Cannot inspect worktree ${JSON.stringify(path)}: ${error.message}`);
+    }
+  }
+}
+
 /** `git worktree list --porcelain`, parsed into records. */
-export function listWorktrees(cwd) {
-  const out = git(cwd, ['worktree', 'list', '--porcelain']);
+export function listWorktrees(cwd, { run = git, wslOptions = {} } = {}) {
+  assertWorktreeRosterSafe(cwd, wslOptions);
+  const wsl = wslOptions.wsl ?? isWslRuntime();
+  const out = run(cwd, wsl ? ['worktree', 'list', '--porcelain', '-z'] : ['worktree', 'list', '--porcelain']);
   if (out === null) throw new Error('git worktree list failed; is this a git repository?');
+  if (wsl && !out.endsWith('\0\0')) throw new WorktreeRosterRefusal('Git returned an incomplete WSL worktree roster');
 
   const worktrees = [];
   let current = null;
 
-  for (const line of out.split('\n')) {
+  for (const line of out.split(wsl ? '\0' : '\n')) {
     if (line.startsWith('worktree ')) {
       if (current) worktrees.push(current);
       current = { path: line.slice('worktree '.length) };
@@ -299,6 +332,8 @@ export function listWorktrees(cwd) {
     }
   }
   if (current) worktrees.push(current);
+  if (wsl && worktrees.length === 0) throw new WorktreeRosterRefusal('Git returned no complete WSL worktree entries');
+  assertWorktreePathsSafe(cwd, worktrees, wslOptions);
 
   return worktrees.map((w) => ({
     ...w,
@@ -893,10 +928,33 @@ function assertInventoryBase(base) {
   }
 }
 
-export async function collectWorktrees(cwd, { base = 'main', baseName = base, worktreeRoster = null } = {}) {
+function assertWorktreeCheckoutsSafe(cwd, worktrees, wslOptions) {
+  if (!(wslOptions.wsl ?? isWslRuntime())) return;
+  assertWorktreePathsSafe(cwd, worktrees, wslOptions);
+  for (const { path, bare } of worktrees) {
+    if (bare) continue;
+    try {
+      // A native-looking roster path can still hold a forward .git pointer
+      // into a foreign filesystem. Check it before starting per-checkout Git.
+      const stat = wslOptions.io?.statSync ?? statSync;
+      if (!stat(path).isDirectory()) throw new Error('expected a checkout directory');
+      assertNativeWslCheckout(path, { ...wslOptions, roster: false });
+    } catch (error) {
+      // Known native missing directories are still inventory rows.
+      if (error?.code === 'ENOENT') continue;
+      throw new WorktreeRosterRefusal(`Cannot inspect checkout ${JSON.stringify(path)}: ${error.message}`);
+    }
+  }
+}
+
+export async function collectWorktrees(
+  cwd,
+  { base = 'main', baseName = base, worktreeRoster = null, wslOptions = {} } = {}
+) {
   assertInventoryBase(base);
   const root = resolve(cwd);
-  const worktrees = worktreeRoster ?? listWorktrees(root);
+  const worktrees = worktreeRoster ?? listWorktrees(root, { wslOptions });
+  assertWorktreeCheckoutsSafe(root, worktrees, wslOptions);
   const nameCollisions = historicalNameCollisions(root, base, baseName);
   const paths = worktrees.map((w) => w.path);
 
@@ -1075,7 +1133,9 @@ export function branchNamesInSubject(subject) {
  * directory out from under git, and that is a fact worth seeing.
  */
 export function findMissingWorktrees(cwd, worktreeRoster = null) {
-  return (worktreeRoster ?? listWorktrees(cwd)).filter((w) => !existsSync(w.path));
+  const worktrees = worktreeRoster ?? listWorktrees(cwd);
+  assertWorktreePathsSafe(cwd, worktrees);
+  return worktrees.filter((w) => !existsSync(w.path));
 }
 
 /**
