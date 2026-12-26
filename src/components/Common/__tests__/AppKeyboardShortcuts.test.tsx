@@ -850,29 +850,65 @@ describe('AppKeyboardShortcuts clipboard', () => {
     expect(pasteSystemClipboardImage).not.toHaveBeenCalled();
   });
 
-  it('does not start the system clipboard fallback after the target document is replaced', async () => {
-    let resolveSelectionPaste!: (pasted: boolean) => void;
-    pasteSelectionClipboard.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          resolveSelectionPaste = resolve;
-        })
-    );
+  it.each([
+    ['document identity', 'incoming-document', 0],
+    ['document revision', 'document-1', 1],
+  ] as const)('does not fall back when only the %s changes during Paste', async (_field, documentId, revision) => {
+    let resolvePaste!: (pasted: boolean) => void;
+    const pending = new Promise<boolean>((resolve) => {
+      resolvePaste = resolve;
+    });
+    pasteSelectionClipboard.mockReturnValueOnce(pending);
     renderShortcuts();
 
-    press('v', { metaKey: true });
-    storeState.documentId = 'incoming-document';
-    storeState.documentRevision += 1;
-    resolveSelectionPaste(false);
+    expect(press('v', { metaKey: true })).toBe(true);
+    expect(pasteSelectionClipboard).toHaveBeenCalledTimes(1);
+    expect(pasteSystemClipboardImage).not.toHaveBeenCalled();
+
+    storeState.documentId = documentId;
+    storeState.documentRevision = revision;
+    resolvePaste(false);
     await flushAsync();
 
     expect(pasteSystemClipboardImage).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['disappears', true, false],
+    ['appears', false, true],
+  ] as const)(
+    'uses the request-start clipboard state when a local entry %s during Paste',
+    async (_change, presentAtStart, presentAtSettlement) => {
+      let resolvePaste!: (pasted: boolean) => void;
+      const pending = new Promise<boolean>((resolve) => {
+        resolvePaste = resolve;
+      });
+      const localEntry = { bitmap: {} };
+      storeState.selectionClipboard = presentAtStart ? localEntry : null;
+      pasteSelectionClipboard.mockReturnValueOnce(pending);
+      renderShortcuts();
+
+      expect(press('v', { ctrlKey: true })).toBe(true);
+      expect(pasteSelectionClipboard).toHaveBeenCalledTimes(1);
+      expect(pasteSystemClipboardImage).not.toHaveBeenCalled();
+
+      storeState.selectionClipboard = presentAtSettlement ? localEntry : null;
+      resolvePaste(false);
+      await flushAsync();
+
+      if (presentAtStart) {
+        expect(pasteSystemClipboardImage).not.toHaveBeenCalled();
+      } else {
+        expect(pasteSystemClipboardImage).toHaveBeenCalledExactlyOnceWith({
+          documentId: 'document-1',
+          documentRevision: 0,
+        });
+      }
+    }
+  );
+
   it('reports a Meta+C copy that returns false instead of dropping the failure', () => {
-    // The one call site with no `try` around it. `copySelection` returns `false` rather than
-    // throwing when no snapshot is possible, so before the boolean was read this press left
-    // nothing at all behind: no log, no UI change, and the key consumed by `preventDefault`.
+    // A missing snapshot returns false. The shortcut consumes the key and reports the failure.
     copyActiveSelection.mockReturnValue(false);
     const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
 
