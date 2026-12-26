@@ -298,12 +298,17 @@ const LAYER_ORIGIN: Point = { x: 0, y: 0 };
  * position patch in DOCUMENT coordinates when the layer grew. The patch is absolute, which is what
  * the preview, history replay and durable materialization all merge over the staged bounds.
  *
- * The layer grows from `layerOrigin`, where it sits now. A replay whose earlier entries were switched off can
- * hold it somewhere else than at the stroke, and the recorded `layerBounds` would leave it there.
+ * The canvas clip, the composite pickup and the growth all belong to `layerOrigin`, where the layer sits now. A
+ * replay whose earlier entries were switched off can hold it somewhere else than the recorded `layerBounds` say.
+ * The points are layer-local, so they travel with the layer. The record itself is never changed.
  */
 export const smudgeV2 =
   ({ bitmap, size, documentSample, smudgePreview, layerOrigin }: ProcessorToolParams) =>
-  (args: SmudgeToolArgs): ToolResult => {
+  (record: SmudgeToolArgs): ToolResult => {
+    const args =
+      record.layerBounds && layerOrigin
+        ? { ...record, layerBounds: { ...record.layerBounds, x: layerOrigin.x, y: layerOrigin.y } }
+        : record;
     const width = extent(size.width);
     const height = extent(size.height);
     // Fail closed rather than silently sampling one layer: a Sample All Layers stroke replayed
@@ -413,10 +418,9 @@ export const smudgeV2 =
     const grew = finalLeft !== 0 || finalTop !== 0 || finalWidth !== width || finalHeight !== height;
     if (!grew || !args.layerBounds) return [output];
 
-    const origin = layerOrigin ?? args.layerBounds;
     const patch: Pos = {
-      x: origin.x + finalLeft,
-      y: origin.y + finalTop,
+      x: args.layerBounds.x + finalLeft,
+      y: args.layerBounds.y + finalTop,
       width: finalWidth,
       height: finalHeight,
     };

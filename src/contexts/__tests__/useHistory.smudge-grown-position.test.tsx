@@ -3,8 +3,8 @@
  * The recorded `layerBounds` are where it sat at the stroke: switching an earlier whole-layer move off used to
  * leave the layer there, or, on a downscaled layer, to refuse with "Invalid raster backing placement".
  *
- * The oracle is a session in which that move was never made. Strokes stay far from the document edges, where
- * the canvas clip cannot tell the two apart.
+ * The oracle is a session in which that move was never made. The canvas clip follows the layer too
+ * (PEWORK-1478): the last block puts the layer across a document edge before or after the move.
  * Lives under src/, so no meta-test registration is needed.
  */
 import { act, renderHook } from '@testing-library/react';
@@ -241,6 +241,41 @@ describe('switching off a whole-layer move made before a Smudge that grew the la
       expect(state(hook)).toEqual(state(never));
       await toggle(hook, moveId);
       expect(state(hook)).toEqual(live);
+    }
+    expect(errors).toEqual([]);
+  });
+});
+
+describe('switching off a move that carried a layer across the document edge before a Smudge', () => {
+  /** Far from every edge, and half off each of them. */
+  const AWAY = { x: 90, y: 80 };
+  const EDGES = [
+    ['left', { x: -4, y: 80 }],
+    ['right', { x: DOC.width - 4, y: 80 }],
+    ['top', { x: 90, y: -3 }],
+    ['bottom', { x: 90, y: DOC.height - 3 }],
+  ] as const;
+
+  it.each(EDGES)('clips at the %s edge where the layer sits in that replay', async (side, across) => {
+    for (const [label, origin, to] of [
+      ['to the edge', AWAY, across],
+      ['away from the edge', across, AWAY],
+    ] as const) {
+      const never = mount(`smudge-edge-never-${side}-${label}`, origin);
+      await smudge(never, side);
+
+      const hook = mount(`smudge-edge-moved-${side}-${label}`, origin);
+      await move(hook, to);
+      const moveId = lastId(hook);
+      await smudge(hook, side);
+      const live = state(hook);
+
+      await toggle(hook, moveId);
+      expect(state(hook), label).toEqual(state(never));
+      await undoRedo(hook);
+      expect(state(hook), label).toEqual(state(never));
+      await toggle(hook, moveId);
+      expect(state(hook), label).toEqual(live);
     }
     expect(errors).toEqual([]);
   });
