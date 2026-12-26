@@ -988,6 +988,12 @@ const MODULE_STATE: Readonly<Record<string, readonly [ModuleStateVerdict, string
     'app-global',
     'one IndexedDB connection; per-session autosave slots are not decided here',
   ],
+  'src/contexts/display-backing.ts revision': ['app-global', 'a count of retried overlay resizes on the one display'],
+  'src/contexts/display-backing.ts keptScale': [
+    'app-global',
+    'the scale the one set of overlays was left at by a refused growth, whichever photo they show',
+  ],
+  'src/contexts/display-backing.ts stopWaiting': ['app-global', 'removes the listeners that retry a refused growth'],
   'src/contexts/export-memory-gate.ts activePolicy': [
     'app-global',
     'the one injected export-memory policy; off (null) by default and set by the owner, not per session',
@@ -1059,6 +1065,11 @@ const MODULE_STATE: Readonly<Record<string, readonly [ModuleStateVerdict, string
  * A populated literal table (`new Set([...])`) is a read-only lookup and is not a container here.
  */
 const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, string]>> = {
+  'src/contexts/display-backing.ts charges': [
+    'app-global',
+    'the ledger charges of the one set of overlay canvases, keyed by their surface refs and returned with the canvas',
+  ],
+  'src/contexts/display-backing.ts listeners': ['app-global', 'subscribers to the retry count'],
   'src/contexts/history-model.ts ownDeepFrozenCopies': [
     'app-global',
     'a WeakSet keyed by object identity: the proof that a document was frozen by this module, not session data',
@@ -1414,7 +1425,7 @@ describe('census: the store actions, fields and module state, classified', () =>
     const lets = moduleLevelLets();
     expect(lets.filter((l) => !Object.hasOwn(MODULE_STATE, l))).toEqual([]);
     expect(Object.keys(MODULE_STATE).filter((l) => !lets.includes(l))).toEqual([]);
-    expect(lets.length).toBe(29);
+    expect(lets.length).toBe(32);
     expect(read('src/contexts/useFile.tsx')).not.toMatch(/lastExportMarker|getLastExportMarker|exportMarkerSeq/);
   });
 
@@ -1439,7 +1450,7 @@ describe('census: the store actions, fields and module state, classified', () =>
     const containers = moduleLevelContainers();
     expect(containers.filter((c) => !Object.hasOwn(MODULE_CONTAINERS, c))).toEqual([]);
     expect(Object.keys(MODULE_CONTAINERS).filter((c) => !containers.includes(c))).toEqual([]);
-    expect(containers.length).toBe(53);
+    expect(containers.length).toBe(55);
   });
 
   it('the known mutable tables are still declared in source', () => {

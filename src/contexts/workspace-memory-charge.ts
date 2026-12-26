@@ -7,6 +7,8 @@
  *    they share. It is a high watermark: while a photo is open the entry is not smaller than the largest size seen with
  *    that photo on screen, so switching between two open photos needs no recharge. It shrinks once the larger one is
  *    disposed. That can overcount (a photo cropped smaller keeps its earlier size).
+ *  - display-backing.ts (PEWORK-1477) charges, on the same ledger, an overlay it grew on a ratio change. This entry
+ *    measures that canvas too, so after a recharge the grown overlay is counted twice: an overcount.
  *  - The other workspace holdings (clipboard, module caches, strings) are those of the last published admission. The next
  *    one replaces them, so entries do not accumulate. An admission still in flight holds its own.
  *  - Nothing stays charged for a workspace with neither a published admission nor one in flight.
