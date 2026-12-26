@@ -963,6 +963,41 @@ describe('AppKeyboardShortcuts clipboard', () => {
     }
   });
 
+  it('reports the original Layer via Copy rejection once from Meta+J', async () => {
+    const failure = new Error('selection snapshot readback failed');
+    let rejectCopy!: (error: Error) => void;
+    layerViaCopy.mockReturnValueOnce(
+      new Promise<boolean>((_, reject) => {
+        rejectCopy = reject;
+      })
+    );
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const unhandled = vi.fn();
+    window.addEventListener('unhandledrejection', unhandled);
+
+    try {
+      renderShortcuts();
+
+      expect(press('j', { metaKey: true })).toBe(true);
+      expect(press('j', { metaKey: true, repeat: true })).toBe(true);
+      expect(layerViaCopy).toHaveBeenCalledTimes(1);
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
+
+      rejectCopy(failure);
+      await flushAsync();
+
+      expect(consoleErrorSpy).toHaveBeenCalledExactlyOnceWith(
+        'Failed to create a layer from the active selection',
+        failure
+      );
+      expect(consoleErrorSpy.mock.calls[0]?.[1]).toBe(failure);
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('unhandledrejection', unhandled);
+      consoleErrorSpy.mockRestore();
+    }
+  });
+
   it('logs nothing when Meta+J resolves true', async () => {
     // The other half of that contract, and the one an unconditional `console.error` would pass
     // while breaking every successful layer-via-copy.
