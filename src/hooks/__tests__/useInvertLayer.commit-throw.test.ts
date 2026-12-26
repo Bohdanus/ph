@@ -1,10 +1,6 @@
 /**
- * Open defect: Curves turns a throw outside the layer edit into a commit-refused result the panel can show, and says why
- * (the promise it returns is not awaited by its caller). Invert does not: when the commit throws, or the selection
- * cannot be read into a snapshot, `invertActiveLayer` rejects, no reason reaches the footer, and the menu item and the
- * shortcut, which call it without awaiting, leave an unhandled rejection.
- *
- * Both tests fail on purpose until Invert guards these two steps as Curves does; then drop `.fails`.
+ * `invertActiveLayer` answers with a reason, and does not reject, when the commit throws or the selection cannot be read
+ * into a snapshot: the menu item and the shortcut call it without awaiting (PEWORK-1563).
  */
 import { renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -57,21 +53,18 @@ beforeEach(() => {
 });
 
 describe('useInvertLayer: a throw outside the refusals it names', () => {
-  it.fails('answers commit-refused, instead of rejecting, when the commit throws', async () => {
+  it('answers commit-refused, instead of rejecting, when the commit throws', async () => {
     updateLayerByTool.mockRejectedValueOnce(new Error('the store threw'));
 
     expect(codeOf(await run())).toBe('commit-refused');
   });
 
-  it.fails(
-    'answers commit-refused, instead of rejecting, when the selection cannot be read into a snapshot',
-    async () => {
-      getSelectionProcessorSnapshot.mockImplementationOnce(() => {
-        throw new Error('selection store changed under the snapshot');
-      });
+  it('answers commit-refused, instead of rejecting, when the selection cannot be read into a snapshot', async () => {
+    getSelectionProcessorSnapshot.mockImplementationOnce(() => {
+      throw new Error('selection store changed under the snapshot');
+    });
 
-      expect(codeOf(await run())).toBe('commit-refused');
-      expect(updateLayerByTool).not.toHaveBeenCalled();
-    }
-  );
+    expect(codeOf(await run())).toBe('commit-refused');
+    expect(updateLayerByTool).not.toHaveBeenCalled();
+  });
 });

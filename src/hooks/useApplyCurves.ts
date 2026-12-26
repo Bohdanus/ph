@@ -81,7 +81,7 @@ export const useApplyCurves = () => {
         try {
           staged = describeProcessorStaging(target, bitmap, { maxPixelCount: MAX_RASTER_SELECTION_PIXELS });
         } catch (error) {
-          console.error(`Curves cannot stage the active layer ${target.id}`, error);
+          console.error(`Curves cannot measure the active layer ${target.id}`, error);
           return { ok: false, refusal: rasterCommandFailure('curves', 'stage-failed') };
         }
         selection = { ...getSelectionProcessorSnapshot(activeSelection, staged.bounds) };
