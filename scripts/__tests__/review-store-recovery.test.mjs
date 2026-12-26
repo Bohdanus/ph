@@ -11,6 +11,7 @@ import { loadPacket, savePacket } from '../lib/review-store.mjs';
 
 // The one step a case asks to fail, on the temporary file being written.
 const refuse = vi.hoisted(() => ({ step: null }));
+const opened = vi.hoisted(() => []);
 vi.mock('node:fs', async (original) => {
   const fs = await original();
   const guard = (step) => (args) => {
@@ -19,6 +20,10 @@ vi.mock('node:fs', async (original) => {
   };
   return {
     ...fs,
+    openSync: (...args) => {
+      opened.push(args[0]);
+      return fs.openSync(...args);
+    },
     writeFileSync: (...args) =>
       String(args[0]).endsWith('.tmp') ? guard('writeFile')(args) : fs.writeFileSync(...args),
     fsyncSync: (...args) => guard('fsync')(args),
@@ -34,6 +39,7 @@ const tmp = () => {
 };
 afterEach(() => {
   refuse.step = null;
+  opened.length = 0;
   vi.restoreAllMocks();
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
@@ -159,17 +165,32 @@ describe('packet material survives an interrupted re-enqueue', () => {
     expect(kept.sort()).toEqual(damaged.map((bytes) => [...bytes]));
   });
 
-  it('does not rewrite a version it already kept', () => {
+  // An ordinary packet's digest covers neither its authors nor the truncation flag.
+  const corrected = buildPacket({ ...spec('+material A\n'), authors: ['upstage/solar'] });
+
+  it('reads back the latest facts of a version after a newer save was never journalled', () => {
     const dir = tmp();
-    const retitled = buildPacket({ ...spec('+material A\n'), title: 'another title' });
-    expect(retitled.digest).toBe(A.digest);
-    const kept = join(dir, 'packets', A.id, `${A.digest}.json`);
+    expect(corrected.digest).toBe(A.digest);
     savePacket(dir, A);
     savePacket(dir, B);
-    const first = readFileSync(kept);
-    savePacket(dir, retitled);
+    savePacket(dir, corrected);
     savePacket(dir, B);
-    expect(readFileSync(kept)).toEqual(first);
+    expect(loadPacket(dir, A.id, A.digest).authors).toEqual(['upstage/solar']);
+  });
+
+  it('never falls back from a damaged current file to older facts of the same version', () => {
+    const dir = tmp();
+    savePacket(dir, A);
+    savePacket(dir, B);
+    savePacket(dir, corrected);
+    writeFileSync(current(dir), '{"id":');
+    expect(loadPacket(dir, A.id, A.digest).authors).toEqual(['upstage/solar']);
+  });
+
+  it.skipIf(process.platform === 'win32')('syncs the folders that name a new packet folder', () => {
+    const dir = tmp();
+    savePacket(dir, A);
+    expect(opened).toEqual(expect.arrayContaining([dir, join(dir, 'packets'), join(dir, 'packets', A.id)]));
   });
 
   it('keeps a damaged kept copy as evidence before writing the good one over it', () => {

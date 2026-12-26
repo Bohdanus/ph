@@ -84,21 +84,33 @@ function bytesIfPresent(file) {
 const keepAsEvidence = (folder, bytes) =>
   writeDurably(join(folder, `corrupt-${createHash('sha256').update(bytes).digest('hex')}.json`), bytes);
 
-/** Before `packet.json` is replaced, keep what it holds. A version already kept stays as it was written. */
+/**
+ * Make the copy kept for `digest` hold these bytes. The digest does not cover every field (authors and the truncation
+ * flag of an ordinary packet), and a read falls back to this copy, so it must follow the latest save of its version.
+ */
+function keepVersion(folder, id, digest, bytes) {
+  const kept = join(folder, `${digest}.json`);
+  const earlier = bytesIfPresent(kept);
+  if (earlier?.equals(bytes)) return;
+  if (earlier !== null && verifiedOrNull(earlier, id)?.digest !== digest) keepAsEvidence(folder, earlier);
+  writeDurably(kept, bytes);
+}
+
+/** Before `packet.json` is replaced, keep what it holds. */
 function preserve(file, packet) {
   const bytes = bytesIfPresent(file);
   if (bytes === null) return;
   const folder = dirname(file);
   const old = verifiedOrNull(bytes, packet.id);
-  if (!old) return keepAsEvidence(folder, bytes);
-  if (old.digest === packet.digest) return;
-  const kept = join(folder, `${old.digest}.json`);
-  const earlier = bytesIfPresent(kept);
-  if (earlier !== null) {
-    if (verifiedOrNull(earlier, packet.id)?.digest === old.digest) return;
-    keepAsEvidence(folder, earlier);
-  }
-  writeDurably(kept, bytes);
+  if (!old) keepAsEvidence(folder, bytes);
+  else if (old.digest !== packet.digest) keepVersion(folder, packet.id, old.digest, bytes);
+}
+
+/** A new folder survives a power loss only once the folders that name it are synced. */
+function makeFolder(folder) {
+  const first = mkdirSync(folder, { recursive: true, mode: 0o700 });
+  if (!first || process.platform === 'win32') return;
+  for (let made = folder; made.length >= first.length; made = dirname(made)) sync(dirname(made), 'r');
 }
 
 export function savePacket(dir, packet) {
@@ -106,10 +118,13 @@ export function savePacket(dir, packet) {
   if (!SHA256.test(String(packet.id))) throw new Error(`packet id ${String(packet.id).slice(0, 20)} is not a sha256`);
   verify(packet, packet.id, null);
   const folder = join(dir, 'packets', packet.id);
-  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  makeFolder(folder);
   const file = join(folder, 'packet.json');
   preserve(file, packet);
-  writeDurably(file, JSON.stringify(packet));
+  const bytes = Buffer.from(JSON.stringify(packet));
+  // A copy already kept for this version would otherwise be staler than the file it stands in for.
+  if (existsSync(join(folder, `${packet.digest}.json`))) keepVersion(folder, packet.id, packet.digest, bytes);
+  writeDurably(file, bytes);
   return file;
 }
 

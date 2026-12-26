@@ -56,7 +56,7 @@ const REVIEWED = {
   'review-store-recovery.test.mjs': {
     scope:
       'Packet store tests in unique OS temporary directories removed after each test; tests write spec files, truncate, damage or replace packet files and make one kept-copy path a directory there, and a partial node:fs mock refuses one write, sync or rename of the store temporary file. No child processes or network.',
-    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=6 filesystem-write:mkdirSync=1`,
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=7 filesystem-write:mkdirSync=1`,
   },
   'review-builder.test.mjs': {
     scope:
