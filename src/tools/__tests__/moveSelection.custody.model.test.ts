@@ -38,7 +38,7 @@ import {
  *   - releasing a surface never changes what is drawn: a call with a holder and a call without one draw the same
  *     pixels for the same distance, and a failure that does not reach the pixels changes none of them.
  * A surface that the cut or the placing itself abandons because its own set-up failed is counted, not asserted: that
- * is the custody of a failing allocation, covered by the open-defect file next to this one.
+ * is the custody of a failing allocation, covered by moveSelection.failed-allocation.test.ts.
  * Set MOVE_CUSTODY_SEEDS to run more seeds than the default.
  */
 

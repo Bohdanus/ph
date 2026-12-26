@@ -8,10 +8,13 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+type Surface = new (width: number, height: number) => { getContext(...args: unknown[]): object | null };
+
 const create = () => {
   const made = installFaultCanvas();
   const run = shape({ size: { width: 8, height: 6 } } as never);
-  const draw = () => run({ toolName: 'shape', figure: 'rectangle', alpha: 1, lineWidth: 2 } as never);
+  const args = { toolName: 'shape', figure: 'rectangle', alpha: 1, lineWidth: 2, color: '#000000' };
+  const draw = (points: object = {}) => run({ ...args, ...points } as never);
   return { made, draw };
 };
 
@@ -26,6 +29,25 @@ describe('the surface the Shape tool makes when it cannot be set up', () => {
     const { made, draw } = create();
     armCanvasFaults([{ kind: 'nullContext', ordinal: 0 }]);
     expect(draw).toThrow(TypeError);
+    expect(releaseAttempts(made[0]!)).toEqual({ width: 1, height: 1 });
+  });
+
+  it('is given back when drawing on it fails, and the first error stands', () => {
+    const { made, draw } = create();
+    const Base = globalThis.OffscreenCanvas as unknown as Surface;
+    const strokeRect = () => {
+      throw new Error('stroke refused');
+    };
+    vi.stubGlobal(
+      'OffscreenCanvas',
+      class extends Base {
+        override getContext(...args: unknown[]) {
+          const context = super.getContext(...args);
+          return context && Object.assign(context, { strokeRect });
+        }
+      }
+    );
+    expect(() => draw({ start: { x: 1, y: 1 }, end: { x: 5, y: 4 } })).toThrow('stroke refused');
     expect(releaseAttempts(made[0]!)).toEqual({ width: 1, height: 1 });
   });
 });

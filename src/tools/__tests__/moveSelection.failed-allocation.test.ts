@@ -74,6 +74,13 @@ describe('the surface made for the result when it cannot be set up', () => {
     expect(releaseAttempts(result)).toEqual({ width: 1, height: 1 });
   });
 
+  it.each(['draw', 'write'] as const)('is given back once per side when a %s on it fails', (kind) => {
+    const { made, raster, before } = open();
+    armCanvasFaults([{ kind, ordinal: 3 }]);
+    expect(() => moveSelectionPixels({ bitmap: raster as never, size }, move)).toThrow(`${kind} refused`);
+    expect(releaseAttempts(made[before + 3]!)).toEqual({ width: 1, height: 1 });
+  });
+
   it('leaves the cut given back, whatever happens to the result', () => {
     const { made, raster, before } = open();
     armCanvasFaults([{ kind: 'nullContext', ordinal: 3 }]);
