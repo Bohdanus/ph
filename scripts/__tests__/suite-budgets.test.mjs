@@ -131,6 +131,7 @@ const BUDGETED = [
   'landing-crash.test.mjs',
   'main-landing-alert.test.mjs',
   'main-landing-blocked-recovery.test.mjs',
+  'recovery-clone.test.mjs',
   'main-landing-refreeze-landed.open-defect.test.mjs',
   'main-worktree-guard.test.mjs',
   'main-worktree-guard-recipe.test.mjs',

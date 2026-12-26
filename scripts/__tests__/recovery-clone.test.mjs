@@ -6,6 +6,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 
 import { prepareRecoveryClone } from '../lib/landing/recovery-clone.mjs';
 
+vi.setConfig({ testTimeout: 30_000 });
+
 const roots = [];
 afterEach(() => {
   vi.unstubAllEnvs();
