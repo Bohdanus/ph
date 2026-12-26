@@ -487,6 +487,8 @@ export const useLayers = () => {
   const selectionLiftRef = useRef<{ layer: Layer; selection: object; lift: SelectionLift | null } | null>(null);
   const releasePreviewScratch = useCallback(() => {
     smudgePreviewRef.current?.release();
+    const held = selectionLiftRef.current;
+    if (held?.lift) releaseCanvas(held.lift.moved);
     selectionLiftRef.current = null;
   }, []);
   useEffect(() => releasePreviewScratch, [documentId, documentRevision, activeLayerId, releasePreviewScratch]);
@@ -2222,6 +2224,9 @@ export const useLayers = () => {
       const liftOnce: LiftOnce = (selection, cut) => {
         const held = selectionLiftRef.current;
         if (held?.layer === layer && held.selection === selection) return held.lift;
+        // Only previews of this hook draw from the held cut, so a superseded one is given back here.
+        if (held?.lift) releaseCanvas(held.lift.moved);
+        selectionLiftRef.current = null;
         const lift = cut();
         selectionLiftRef.current = { layer, selection, lift };
         return lift;

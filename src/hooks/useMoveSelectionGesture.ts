@@ -6,6 +6,7 @@ import { isRetainedPaintToolSource, type Layer } from '../contexts/layer-types.t
 import { sameLayerExceptPresentation } from '../contexts/layer-presentation.ts';
 import { processorPresentationBounds, stageProcessorInputForTool } from '../contexts/presentation-evaluator.ts';
 import { liftSelectionPixels, type SelectionMove } from '../tools/moveSelection.ts';
+import { releaseCanvas } from '../util/release-canvas.ts';
 import type { RepositionToolArgs } from '../tools/reposition.ts';
 import { toolProcessors } from '../tools/toolProcessors.ts';
 import { getActiveSelection, getSelectionProcessorSnapshot, isPointInSelection } from '../util/selection.ts';
@@ -58,24 +59,27 @@ const moveArgs = (base: MoveBase, selection: Selection, delta: Point): Repositio
 
 /** Why the selected area has nothing to move, or `null`. It reads pixels, so ask only once a move is certain. */
 function pixelRefusal(layer: Layer, base: MoveBase): RasterCommandRefusal | null {
+  const raster = (layer.tmpCanvas ?? layer.bitmap)!;
+  let staged: ReturnType<typeof stageProcessorInputForTool> | undefined;
   try {
-    const staged = stageProcessorInputForTool(
-      layer,
-      (layer.tmpCanvas ?? layer.bitmap)!,
-      toolProcessors.reposition,
-      true
-    );
-    return liftSelectionPixels(
+    staged = stageProcessorInputForTool(layer, raster, toolProcessors.reposition, true);
+    const lift = liftSelectionPixels(
       { raster: staged.backing?.canvas ?? staged.bitmap, size: staged.rasterSize },
       base.selection
-    )
-      ? null
-      : refusal('empty-selection', 'The selected area is empty on this layer. Nothing was moved.');
+    );
+    if (!lift) return refusal('empty-selection', 'The selected area is empty on this layer. Nothing was moved.');
+    releaseCanvas(lift.moved);
+    return null;
   } catch (error) {
     if (error instanceof RangeError)
       return refusal('over-pixel-limit', 'This layer or selection is too large to move selected pixels.');
     console.error('Unable to read the selected pixels', error);
     return refusal('stage-failed', 'The selected pixels could not be read. Nothing was moved.');
+  } finally {
+    // This was only a look: nothing staged for it is kept. The layer's own raster, handed over unstaged, is borrowed.
+    for (const surface of new Set([staged?.bitmap, staged?.backing?.canvas])) {
+      if (surface && surface !== raster) releaseCanvas(surface as OffscreenCanvas);
+    }
   }
 }
 
