@@ -210,6 +210,8 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
   let activating: string | null = null;
   /** Returns the memory granted to the switch that has not published yet. */
   let releasePreparing: (() => void) | null = null;
+  /** The stage of the photo that last came back from the shell. */
+  let arrivedStage: StagedSurfaces | undefined;
   /** Settles when the latest published photo has returned its memory. Null once it has. */
   let painting: Promise<void> | null = null;
   /** Counts requests to move between photos, so that a switch waiting for a paint can tell it was overtaken. */
@@ -236,6 +238,14 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     const restore = parkedViews.get(arrivedId) ?? host.resetPhotoView;
     parkedViews.delete(arrivedId);
     attemptView(restore);
+  }
+  /**
+   * No photo is live any more. A stage the display never took would otherwise stay pending for good, holding its memory:
+   * the display takes it only when the live document changes. `cancel` does nothing once it has.
+   */
+  function dropUnshownStage(): void {
+    attemptView(arrivedStage?.cancel);
+    arrivedStage = undefined;
   }
   const canTransition = () => host.canTransition?.() ?? true;
   /** Makes a prepared photo live and proves that the store took it. Throws otherwise, inside the switch's transaction. */
@@ -405,6 +415,7 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     }
     // An import still decoding was asked for on the photo that just left; it may not publish into the shell.
     overtakeDocumentImports();
+    dropUnshownStage();
     attemptView(host.resetPhotoView);
     // A step of its own: a release that fails must not undo the park, since the store cannot make this photo live again.
     try {
@@ -461,8 +472,10 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
       return switched;
     } finally {
       activating = null;
-      if (published) releaseAfterPaint(data.documentId, admission, staged);
-      else {
+      if (published) {
+        arrivedStage = staged;
+        releaseAfterPaint(data.documentId, admission, staged);
+      } else {
         if (releasePreparing === abandon) releasePreparing = null;
         abandon();
       }
@@ -523,6 +536,7 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
         // A partial disposal may have committed the close before surfacing its error.
         if (host.getCurrentState().documentId !== record.data.documentId) {
           overtakeDocumentImports();
+          dropUnshownStage();
           workspace.close(record.id);
         }
         throw error;
@@ -530,6 +544,7 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
       if (host.getCurrentState().documentId === record.data.documentId) return { ok: false, reason: 'store-refused' };
       // An import still decoding was asked for on the photo that was just closed; it may not reopen the workspace.
       overtakeDocumentImports();
+      dropUnshownStage();
       workspace.close(record.id);
       attemptView(host.resetPhotoView);
       return { ok: true, closedId: record.id, activeId: null };

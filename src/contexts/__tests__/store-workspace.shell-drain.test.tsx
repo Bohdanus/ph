@@ -387,3 +387,40 @@ describe('a photo that came back', () => {
     expect(ledger.snapshot()).toMatchObject(held);
   });
 });
+
+describe('a photo that came back and left again before the display showed it', () => {
+  /** Another parked photo, so that the one on screen can be parked. */
+  function addSecond(env: Env) {
+    act(() => {
+      env.binding.addPhoto({ label: 'c', payload: replacePayload(`${env.docA}-c`) });
+    });
+  }
+
+  it.each(['closed as the last photo', 'closed back to the shell'])(
+    'drops the staged canvases and returns the memory when it is %s',
+    async (how) => {
+      const env = twoPhotos();
+      if (how === 'closed back to the shell') addSecond(env);
+      const survivors = env.snapshot().sessions.length;
+      closeActive(env, env.snapshot().activeId!);
+      const ledger = installLedger(shellActivationBytes(display, 1));
+      staged = [];
+      await expect(activate(env, env.a)).resolves.toEqual({ ok: true });
+
+      await act(async () => {
+        if (how === 'closed back to the shell') closeActive(env, env.a);
+        else await env.binding.closePhoto(env.a, async () => 'discard');
+      });
+      await paint(env);
+
+      expect(env.snapshot().activeId).toBeNull();
+      expect(env.snapshot().sessions).toHaveLength(survivors - 2);
+      expect(dimensions()).toEqual([
+        [0, 0],
+        [0, 0],
+        [0, 0],
+      ]);
+      expect(ledger.snapshot()).toMatchObject(returned);
+    }
+  );
+});
