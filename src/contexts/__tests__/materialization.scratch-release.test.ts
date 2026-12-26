@@ -230,7 +230,7 @@ describe('the backing grid of a raster edit on a downscaled layer', () => {
   const refused = new Error('the edit failed');
 
   /** A 20x20 asset shown at 10x10, with one raster edit whose processor is replaced. */
-  function arrangeEdit(edit: () => ImageBitmap) {
+  function arrangeEdit(edit: () => ImageBitmap, edits = 1, seen: (backing: Surface) => void = () => undefined) {
     const registry = new AssetRegistry();
     registries.push(registry);
     const source = { width: 20, height: 20, close: vi.fn() } as unknown as ImageBitmap;
@@ -238,17 +238,21 @@ describe('the backing grid of a raster edit on a downscaled layer', () => {
     let backing: Surface | undefined;
     vi.spyOn(toolProcessors.blur, 'imageProcessor').mockImplementation(((params: { backing?: unknown }) => () => {
       backing = params.backing as Surface;
+      seen(backing);
       return [edit()];
     }) as never);
-    const layer = layerOf({ kind: 'raster', assetId, width: 20, height: 20 } as DurableLayerSource, 10, [
-      {
-        kind: 'apply-raster-processor',
-        layerId: 'layer-1',
-        processorId: 'blur',
-        version: 1,
-        args: { toolName: 'blur', radius: 2 },
-      } as unknown as DurableOperation,
-    ]);
+    const operation = {
+      kind: 'apply-raster-processor',
+      layerId: 'layer-1',
+      processorId: 'blur',
+      version: 1,
+      args: { toolName: 'blur', radius: 2 },
+    } as unknown as DurableOperation;
+    const layer = layerOf(
+      { kind: 'raster', assetId, width: 20, height: 20 } as DurableLayerSource,
+      10,
+      Array.from({ length: edits }, () => operation)
+    );
     const run = () =>
       materializeLayer(layer, {
         documentId: 'doc',
@@ -259,6 +263,22 @@ describe('the backing grid of a raster edit on a downscaled layer', () => {
     return { run, backing: () => backing! };
   }
   const logical = () => ({ width: 10, height: 10, close: vi.fn() }) as unknown as ImageBitmap;
+
+  it('keeps only the last of the grids when one edit follows another', async () => {
+    const grids: Surface[] = [];
+    const { run } = arrangeEdit(logical, 3, (backing) => grids.push(backing));
+
+    const result = await run();
+
+    expect(grids).toHaveLength(3);
+    expect(result.bitmap).toBe(grids[2]);
+    expect(grids.map(size)).toEqual([
+      [0, 0],
+      [0, 0],
+      [20, 20],
+    ]);
+    result.lease.release();
+  });
 
   it('is the result, untouched, when the edit is restored onto it', async () => {
     const { run, backing } = arrangeEdit(logical);
