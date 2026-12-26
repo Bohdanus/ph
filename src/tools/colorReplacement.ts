@@ -3,6 +3,7 @@ import type { ToolArgs } from '../contexts/tool-types.ts';
 import type { BitmapSource, Point, Size } from '../contexts/general-types.ts';
 import { createModeSubstitution, type Substitution } from './colorReplacementModes.ts';
 import type { CreatorToolParams, ProcessorToolParams, ToolResult } from './toolProcessors.ts';
+import { releaseCanvas } from '../util/release-canvas.ts';
 
 /**
  * Adobe's Limits control. `contiguous` replaces the whole connected region of colour-matching
@@ -562,17 +563,7 @@ export const readLayerImageData = (
     return null;
   } finally {
     // Scratch for this one read, given back now and not at some later collection; the ImageData does not borrow it.
-    if (sourceCanvas) releaseScratch(sourceCanvas);
-  }
-};
-
-/** Best effort: a surface that cannot be shrunk must not replace what the read answered. */
-const releaseScratch = (canvas: OffscreenCanvas) => {
-  try {
-    canvas.width = 0;
-    canvas.height = 0;
-  } catch {
-    // Left to the garbage collector.
+    if (sourceCanvas) releaseCanvas(sourceCanvas);
   }
 };
 
@@ -655,20 +646,20 @@ export const colorReplacement =
       );
     }
 
-    const canvas = new OffscreenCanvas(size.width, size.height);
-    const ctx = canvas.getContext('2d')!;
     const imageData = readLayerImageData(params.bitmap, size);
+    const plan = imageData ? createColorReplacementPlan(imageData, replacementArgs) : null;
+    if (imageData && plan) applyColorReplacementPlan(imageData, plan, replacementArgs);
 
-    if (!imageData) {
-      ctx.drawImage(params.bitmap, 0, 0, size.width, size.height);
-      return [canvas];
+    // Made only now, so the output never coexists with the readback's own surface.
+    const canvas = new OffscreenCanvas(size.width, size.height);
+    try {
+      const ctx = canvas.getContext('2d')!;
+      if (imageData) ctx.putImageData(imageData, 0, 0);
+      else ctx.drawImage(params.bitmap, 0, 0, size.width, size.height);
+    } catch (error) {
+      releaseCanvas(canvas);
+      throw error;
     }
-
-    const plan = createColorReplacementPlan(imageData, replacementArgs);
-
-    if (plan) applyColorReplacementPlan(imageData, plan, replacementArgs);
-
-    ctx.putImageData(imageData, 0, 0);
 
     return [canvas];
   };

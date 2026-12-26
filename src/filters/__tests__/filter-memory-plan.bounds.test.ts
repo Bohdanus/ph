@@ -58,4 +58,18 @@ describe('a selection', () => {
     expect(none.cpuBytes).toBe(16 * N);
     expect(plan({ hasSelection: true }).gpuBytes).toBe(none.gpuBytes);
   });
+
+  it('of a sliced filter is planned beside the input and output its dialog already holds: 20N more, not 12N', () => {
+    const side = 1000;
+    const pixels = side * side;
+    const sliced = { type: 'noise.median', params: { radius: 3 }, width: side, height: side };
+
+    const none = plan({ ...sliced, hasSelection: false });
+    const selected = plan({ ...sliced, hasSelection: true });
+
+    expect(selected.paths).toEqual(['cpu-sliced']);
+    // Canvas, ImageData, staging and the coverage result 13N; the offered input and output 8N; building the mask 11N.
+    expect(selected.cpuBytes).toBe(32 * pixels);
+    expect(none.cpuBytes).toBeLessThan(selected.cpuBytes);
+  });
 });
