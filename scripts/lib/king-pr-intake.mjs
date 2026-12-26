@@ -42,13 +42,7 @@ function singleLine(value) {
   return !value.includes('\0') && !value.includes('\r') && !value.includes('\n');
 }
 function text(value, label, max = 512) {
-  if (
-    typeof value !== 'string' ||
-    value.length === 0 ||
-    value.length > max ||
-    !value.trim() ||
-    !singleLine(value)
-  ) {
+  if (typeof value !== 'string' || value.length === 0 || value.length > max || !value.trim() || !singleLine(value)) {
     throw new TypeError('Invalid ' + label + '.');
   }
   return value;
@@ -114,8 +108,14 @@ function normalizePr(raw, repositoryId) {
 // pinned SHA (refs=[tip]). Missing, reverted or otherwise inconclusive results
 // do not prove absence. A report by itself never proves surviving scope.
 function containment(result, commit, tip) {
-  if (!result || !commit || !tip || typeof result.commit !== 'string' ||
-      result.commit.toLowerCase() !== commit || !Array.isArray(result.landedOn)) {
+  if (
+    !result ||
+    !commit ||
+    !tip ||
+    typeof result.commit !== 'string' ||
+    result.commit.toLowerCase() !== commit ||
+    !Array.isArray(result.landedOn)
+  ) {
     return 'unknown';
   }
   if (result.revertedBy || typeof result.token !== 'string' || result.token.toLowerCase() !== commit) return 'unknown';
@@ -142,16 +142,31 @@ function isReceipt(value) {
 function exactDelivery(evidence, pr, originTip, mirrorTip) {
   const proof = evidence?.delivery;
   if (!proof || proof.headSha !== pr.headSha || !['delivered', 'superseded'].includes(proof.kind)) return null;
-  if (!/^[0-9a-f]{40}$/.test(proof.commitSha ?? '') || !isReceipt(proof.scopeReceipt) || !isReceipt(proof.reviewReceipt) ||
-      !isReceipt(proof.ciReceipt) || proof.scopeVerified !== true || proof.pairedVerified !== true) return null;
+  if (
+    !/^[0-9a-f]{40}$/.test(proof.commitSha ?? '') ||
+    !isReceipt(proof.scopeReceipt) ||
+    !isReceipt(proof.reviewReceipt) ||
+    !isReceipt(proof.ciReceipt) ||
+    proof.scopeVerified !== true ||
+    proof.pairedVerified !== true
+  )
+    return null;
   // A cherry-pick or replacement needs independently verified equivalence/supersession,
   // not a similar title or Git ancestry of a different SHA.
-  if (proof.kind === 'superseded' || proof.commitSha !== pr.headSha) {
-    if (!isReceipt(proof.equivalenceReceipt)) return null;
-  }
+  const requiresEquivalence = proof.kind === 'superseded' || proof.commitSha !== pr.headSha;
+  if (requiresEquivalence && !isReceipt(proof.equivalenceReceipt)) return null;
   const pair = exactPair(proof.ancestry, proof.commitSha, originTip, mirrorTip);
   return pair.origin === 'contained' && pair.mirror === 'contained'
-    ? { kind: proof.kind, commitSha: proof.commitSha, scopeReceipt: proof.scopeReceipt, reviewReceipt: proof.reviewReceipt, ciReceipt: proof.ciReceipt }
+    ? {
+        kind: proof.kind,
+        headSha: proof.headSha,
+        commitSha: proof.commitSha,
+        scopeReceipt: proof.scopeReceipt,
+        reviewReceipt: proof.reviewReceipt,
+        ciReceipt: proof.ciReceipt,
+        equivalenceReceipt: requiresEquivalence ? proof.equivalenceReceipt : null,
+        ancestry: { originTip, mirrorTip, ...pair },
+      }
     : null;
 }
 
@@ -160,8 +175,13 @@ function cardIndex(cards) {
   for (const raw of list(cards, 'cards')) {
     const card = object(raw, 'card');
     const key = code(card.code);
-    if (result.has(key) || !STATES.has(card.state) || !Number.isSafeInteger(card.attempt) || card.attempt < 0 ||
-        !['active', 'released', 'unknown', 'unowned'].includes(card.custody)) {
+    if (
+      result.has(key) ||
+      !STATES.has(card.state) ||
+      !Number.isSafeInteger(card.attempt) ||
+      card.attempt < 0 ||
+      !['active', 'released', 'unknown', 'unowned'].includes(card.custody)
+    ) {
       throw new TypeError('Invalid or duplicate King card.');
     }
     const owner = card.owner == null ? null : text(card.owner, 'owner', 128);
@@ -204,13 +224,23 @@ function evidenceIndex(rows) {
 }
 function leadFor(pr, evidence, mappings) {
   const lead = evidence?.lead;
-  if (!lead || lead.headSha !== pr.headSha || lead.scopeVerified !== true || lead.sourceVerified !== true ||
-      lead.ownershipVerified !== true || lead.overlap !== 'none' || !isReceipt(lead.scopeReceipt) ||
-      !isReceipt(lead.ownershipReceipt)) return null;
+  if (
+    !lead ||
+    lead.headSha !== pr.headSha ||
+    lead.scopeVerified !== true ||
+    lead.sourceVerified !== true ||
+    lead.ownershipVerified !== true ||
+    lead.overlap !== 'none' ||
+    !isReceipt(lead.scopeReceipt) ||
+    !isReceipt(lead.ownershipReceipt)
+  )
+    return null;
   if (!mappings.some((item) => item.role === 'parent' && item.code === lead.parentCode && item.card)) return null;
   const scope = text(lead.scope, 'delivery scope', 1000);
   const changedPaths =
-    lead.changedPaths == null ? null : list(lead.changedPaths, 'changed paths', 256).map((path) => text(path, 'changed path'));
+    lead.changedPaths == null
+      ? null
+      : list(lead.changedPaths, 'changed paths', 256).map((path) => text(path, 'changed path'));
   return {
     parentCode: lead.parentCode,
     // Stable across head changes, so an existing child should be refreshed rather than duplicated.
@@ -226,7 +256,8 @@ function leadFor(pr, evidence, mappings) {
 /** A complete snapshot is necessary but never sufficient for an actionable lead. */
 export function classifyOpenPullRequests(snapshot) {
   object(snapshot, 'snapshot');
-  if (repo(snapshot.repository) !== REPOSITORY) throw new TypeError('Only the authorized mirror repository is supported.');
+  if (repo(snapshot.repository) !== REPOSITORY)
+    throw new TypeError('Only the authorized mirror repository is supported.');
   const repositoryId = snapshot.repositoryId == null ? null : number(snapshot.repositoryId, 'repository ID');
   const originTip = optionalSha(snapshot.originTip, 'origin main tip');
   const mirrorTip = optionalSha(snapshot.mirrorTip, 'mirror main tip');
@@ -282,12 +313,20 @@ export function classifyOpenPullRequests(snapshot) {
       });
     } else if (!inventoryComplete || !originTip || !mirrorTip) {
       set('incomplete-access', 'inventory-or-ref-unavailable');
-    } else if (known.some((item) => !item.card || item.card.custody === 'unknown' ||
-      (item.card.custody === 'unowned' && item.card.owner !== null) ||
-      (item.card.custody === 'active' && item.card.owner === null))) {
+    } else if (
+      known.some(
+        (item) =>
+          !item.card ||
+          item.card.custody === 'unknown' ||
+          (item.card.custody === 'unowned' && item.card.owner !== null) ||
+          (item.card.custody === 'active' && item.card.owner === null)
+      )
+    ) {
       set('needs-evidence', 'unknown-card-custody');
-    } else if (known.some((item) => item.headSha !== null && item.headSha !== pr.headSha) ||
-               (receipt && receipt.observedHeadSha !== pr.headSha)) {
+    } else if (
+      known.some((item) => item.headSha !== null && item.headSha !== pr.headSha) ||
+      (receipt && receipt.observedHeadSha !== pr.headSha)
+    ) {
       set('needs-evidence', 'head-changed');
     } else if (known.some((item) => OWNER_STATES.has(item.card.state) || item.card.custody === 'active')) {
       set('tracked', 'active-owner');
