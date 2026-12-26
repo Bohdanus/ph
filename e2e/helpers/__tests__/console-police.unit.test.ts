@@ -197,6 +197,49 @@ describe('ACCEPTED_CONSOLE_ERRORS', () => {
 });
 
 describe('ConsolePolice.assertClean', () => {
+  describe('PEWORK-1609 native provider abort exception', () => {
+    const message = 'AutoSave: Failed to serialize or store document Error: Autosave save transaction aborted';
+    const namedSpec = () =>
+      ({
+        attach: vi.fn(),
+        file: '/checkout/e2e/autosave-provider-native-abort.spec.ts',
+        title: 'native provider abort preserves A across two recoveries',
+      }) as unknown as TestInfo;
+
+    it('accepts one exact abort in the centrally named test', () => {
+      const { police, emitConsole } = harness();
+      emitConsole('error', message, APP_JS);
+      police.assertClean(namedSpec());
+    });
+
+    it('rejects the identical abort outside the named test', () => {
+      const { police, emitConsole } = harness();
+      emitConsole('error', message, APP_JS);
+      expect(() => police.assertClean(testInfo())).toThrow(/console error/);
+      expect(() => police.assertClean({ ...namedSpec(), title: 'unrelated test' } as TestInfo)).toThrow(/console error/);
+    });
+
+    it('rejects duplicate aborts, including across log locations', () => {
+      const { police, emitConsole } = harness();
+      emitConsole('error', message, APP_JS);
+      emitConsole('error', message, APP_JS);
+      expect(() => police.assertClean(namedSpec())).toThrow(/console error/);
+      const other = harness();
+      other.emitConsole('error', message, APP_JS);
+      other.emitConsole('error', message, { ...APP_JS, lineNumber: 1 });
+      expect(() => other.police.assertClean(namedSpec())).toThrow(/console error/);
+    });
+
+    it('still rejects an unrelated storage error and any uncaught exception', () => {
+      const { police, emitConsole } = harness();
+      emitConsole('error', 'AutoSave: Failed to serialize or store document Error: Quota exceeded', APP_JS);
+      expect(() => police.assertClean(namedSpec())).toThrow(/console error/);
+      const other = harness();
+      other.emitPageError(new Error(message));
+      expect(() => other.police.assertClean(namedSpec())).toThrow(/uncaught exception/);
+    });
+  });
+
   it('FAILS a 404 on an application URL, and names it in the message', () => {
     const { police, emitConsole } = harness();
     emitConsole('error', NOT_FOUND_TEXT, APP_JS);
