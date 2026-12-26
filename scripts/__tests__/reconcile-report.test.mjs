@@ -815,6 +815,9 @@ describe('attribution helpers', () => {
     expect(namesCodePositively(smudge, 'PEWORK-1375')).toBe(true);
     expect(namesCodePositively('feat: nothing unrelated here (PEWORK-5)', 'PEWORK-5')).toBe(true);
     expect(namesCodePositively('not only PEWORK-5', 'PEWORK-5')).toBe(true);
+    // A negation that ends its own sentence does not reach into the tag behind it.
+    expect(namesCodePositively('fix: close the lock when it should not (PEWORK-5)', 'PEWORK-5')).toBe(true);
+    expect(namesCodePositively('fix: skip files that do not change (PEWORK-5)', 'PEWORK-5')).toBe(true);
   });
 
   it('a negation that is about the ticket still applies, through its own words and a list of codes', () => {
@@ -825,6 +828,10 @@ describe('attribution helpers', () => {
       'other than PEWORK-5',
       'does not touch PEWORK-4, PEWORK-5',
       'covers everything except PEWORK-4 and PEWORK-5',
+      'does not fully fix PEWORK-5',
+      'no longer closes PEWORK-5',
+      'no fix yet (PEWORK-5)',
+      'partial, not done yet (PEWORK-4, PEWORK-5)',
     ]) {
       expect(namesCodePositively(subject, 'PEWORK-5'), subject).toBe(false);
     }

@@ -804,7 +804,7 @@ const REVIEWED = {
   'king-landed.test.mjs': {
     scope:
       'Git fixtures (two bare remotes, clones including a shallow one, and a detached worktree) live under one unique OS temporary directory with global and system config disabled, removed after the file; one untracked file is written in a fixture clone to prove the command leaves its git directory alone.',
-    patterns: `filesystem-write:mkdtempSync=1 subprocess:execFileSync=1 subprocess:spawnSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=3`,
+    patterns: `filesystem-write:mkdtempSync=1 subprocess:execFileSync=1 subprocess:spawnSync=2 filesystem-write:rmSync=1 filesystem-write:writeFileSync=3`,
   },
   'ticket-prior-work.test.mjs': {
     scope:

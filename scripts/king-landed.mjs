@@ -61,7 +61,7 @@ const unknown = (note) => ({ status: 'unknown', note, commits: [] });
 function search(code, git, revs) {
   const { error, commits, truncated } = cardCommitsOf(code, git, revs);
   if (error) return unknown(error);
-  if (commits.some((c) => !c.revertedBy)) return { status: 'contained', commits };
+  if (commits.some((c) => !c.revertedBy && !c.contested)) return { status: 'contained', commits };
   if (commits.some((c) => c.contested))
     return { ...unknown('a revert of it was itself reverted'), commits, contested: true };
   if (commits.length > 0) return { status: 'possible', note: 'reverted', commits };
@@ -127,9 +127,11 @@ function classify(code, git) {
 function overall(mains, others) {
   const statuses = [...mains, others].map((s) => s.status);
   // Mains that have diverged can disagree: delivered on one and undone on the other is not delivered.
-  const disputed = mains.some((m) => m.note === 'reverted' || m.contested);
-  if (statuses.includes('contained') && !disputed) return 'contained';
-  if (statuses.includes('contained')) return 'possible';
+  const contested = mains.some((m) => m.contested);
+  if (statuses.includes('contained')) {
+    return contested || mains.some((m) => m.note === 'reverted') ? 'possible' : 'contained';
+  }
+  if (contested) return 'unknown';
   return ['possible', 'unknown'].find((status) => statuses.includes(status)) ?? 'none';
 }
 
@@ -154,8 +156,12 @@ function format({ code, result, mains, others }) {
   for (const commit of [...mains, others].flatMap((s) => s.commits)) {
     commits.set(commit.sha, { ...commits.get(commit.sha), ...commit });
   }
-  for (const { sha, subject, via, revertedBy } of commits.values()) {
-    const undone = revertedBy ? `, reverted by ${revertedBy.sha.slice(0, 9)}` : '';
+  for (const { sha, subject, via, revertedBy, contested } of commits.values()) {
+    const undone = revertedBy
+      ? `, reverted by ${revertedBy.sha.slice(0, 9)}`
+      : contested
+        ? ', reverted and the revert reverted'
+        : '';
     out.push(`    ${sha.slice(0, 9)} [${via}${undone}] ${printable(subject)}`);
   }
   out.push(NEXT[result](code, mains[0].status === 'contained'));

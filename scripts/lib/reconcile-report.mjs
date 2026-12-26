@@ -229,18 +229,22 @@ const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const KING_CODE = /(?<![A-Za-z0-9])(?:PEWORK|PEDEC|PEMSG)-\d+(?![0-9])/gi;
 const TRAILER_LINE = /^(?:Ticket|Work-Item):[ \t]*(.+?)[ \t]*$/gim;
 const CODE_LIST = /^(?:PEWORK|PEDEC|PEMSG)-\d+(?:[ \t]*,[ \t]*(?:PEWORK|PEDEC|PEMSG)-\d+)*$/i;
-// A negation reaches a code only through words that are still about it: "not related to", "does not touch", "except
-// PEWORK-1 and". In "not test names alone (PEWORK-1215)" it negates the test names, not the card.
+// A negation reaches a code only through words that are still about it: "not related to", "does not fully fix",
+// "except PEWORK-1 and". In "not test names alone (PEWORK-1215)" it negates the test names, not the card.
 const NEGATOR = String.raw`\b(?:not|no|never|without|unrelated|except|excluding|instead of|other than|[a-z]+n't)\b`;
+// Words that speak of delivering a card. Only after one of these does a negation reach into a "(PEWORK-n)" tag.
+const DELIVERS =
+  'fix|fixes|fixed|close|closes|closed|resolve|resolves|resolved|address|addresses|addressed|deliver|delivers|' +
+  'delivered|implement|implements|implemented|complete|completes|completed|done|finished|part|related|relevant';
 const LINKING =
-  'related|relevant|connected|part|same|to|of|for|with|from|in|as|a|an|the|this|that|any|yet|do|does|did|be|been|is|' +
-  'fix|fixes|fixed|fixing|close|closes|closed|resolve|resolves|resolved|address|addresses|addressed|deliver|delivers|' +
-  'delivered|implement|implements|implemented|complete|completes|completed|change|changes|changed|changing|touch|' +
+  DELIVERS +
+  '|connected|same|to|of|for|with|from|in|as|a|an|the|this|that|any|do|does|did|be|been|is|yet|fully|longer|actually|' +
+  'entirely|completely|quite|really|still|currently|directly|partially|fixing|change|changes|changed|changing|touch|' +
   'touches|touched|touching|include|includes|included|including|cover|covers|covered|ticket|card|work';
-const NEGATION_BEFORE = new RegExp(
-  String.raw`${NEGATOR}(?:\s+(?:${LINKING})\b)*\s*(?:(?:PEWORK|PEDEC|PEMSG)-\d+\s*(?:,|\band\b|\bor\b|\bnor\b)\s*)*$`,
-  'i'
-);
+const WORDS = String.raw`(?:\s+(?:${LINKING})\b)*`;
+const CODES = String.raw`\s*(?:(?:PEWORK|PEDEC|PEMSG)-\d+\s*(?:,|\band\b|\bor\b|\bnor\b)\s*)*$`;
+const NEGATION_BEFORE = new RegExp(NEGATOR + WORDS + CODES, 'i');
+const NEGATED_TAG = new RegExp(String.raw`${NEGATOR}${WORDS}\s+(?:${DELIVERS})\b${WORDS}\s*\(` + CODES, 'i');
 const NEGATION_WINDOW = 80;
 
 /** Card codes (upper case, unique, sorted) named by `Ticket:` / `Work-Item:` trailer lines of a commit body. */
@@ -264,7 +268,7 @@ export function namesCodePositively(text, code) {
   const source = String(text ?? '');
   for (const hit of source.matchAll(re)) {
     const before = source.slice(Math.max(0, hit.index - NEGATION_WINDOW), hit.index);
-    if (!NEGATION_BEFORE.test(before)) return true;
+    if (!NEGATION_BEFORE.test(before) && !NEGATED_TAG.test(before)) return true;
   }
   return false;
 }
@@ -297,6 +301,11 @@ export function attributionOf(code, candidate, { urlBase = false } = {}) {
 
 const SEARCH_LIMIT = 50;
 
+// A merge that brings main into a branch carries the branch's card but delivers nothing of its own.
+const SYNC_MERGE =
+  /^(?:merge:\s*)?(?:merge|sync)\b(?:(?!\binto\b).)*?[\s'](?:(?:origin|mirror)\/)?main(?=$|[\s',;:)])/i;
+const isSync = (commit) => commit.merge === true && SYNC_MERGE.test(commit.subject);
+
 const recordsOf = (stdout) =>
   String(stdout ?? '')
     .split('\x1e')
@@ -320,8 +329,9 @@ function broughtBy(sha, git) {
 
 /**
  * Sets `revertedBy` on the commits a later commit on `revs` undid: by name, or by reverting the merge that brought one
- * in. A merge is undone too when every naming commit it brought is. `contested` marks one whose revert was itself
- * reverted, so its state cannot be read from messages. Returns an error text, or nothing.
+ * in. A merge is undone too when the naming commits it brought are, or when it brought none that name the card and
+ * something it brought was reverted later. `contested` marks one whose revert was itself reverted: messages cannot say
+ * where that left it. Returns an error text, or nothing.
  */
 function markUndone(commits, git, revs) {
   const found = call(git, [
@@ -341,8 +351,8 @@ function markUndone(commits, git, revs) {
   if (revertOf.size === 0) return;
   const undo = (commit, revert) => {
     if (commit.revertedBy || !revert) return;
-    commit.revertedBy = revert;
     if (revertOf.has(revert.sha)) commit.contested = true;
+    else commit.revertedBy = revert;
   };
   for (const commit of commits) undo(commit, revertOf.get(commit.sha));
   for (const [target, revert] of revertOf) {
@@ -350,12 +360,18 @@ function markUndone(commits, git, revs) {
     for (const commit of commits) if (brought.has(commit.sha)) undo(commit, revert);
   }
   // Oldest first, so that an outer merge sees what was decided about an inner one.
-  for (const merge of commits.filter((commit) => commit.merge).reverse()) {
+  for (const merge of commits.filter((commit) => commit.merge && !isSync(commit)).reverse()) {
     const brought = new Set(broughtBy(merge.sha, git));
-    const named = commits.filter((commit) => commit !== merge && brought.has(commit.sha));
-    if (named.length === 0 || !named.every((commit) => commit.revertedBy)) continue;
-    undo(merge, named[0].revertedBy);
-    if (named.some((commit) => commit.contested)) merge.contested = true;
+    brought.delete(merge.sha);
+    const named = commits.filter((commit) => brought.has(commit.sha));
+    if (named.some((commit) => !commit.revertedBy && !commit.contested)) continue;
+    if (named.some((commit) => commit.contested)) {
+      merge.contested = true;
+      continue;
+    }
+    // A revert the merge brought along is part of the work; only one made after it counts.
+    const later = [...brought].map((sha) => revertOf.get(sha)).find((revert) => revert && !brought.has(revert.sha));
+    undo(merge, named[0]?.revertedBy ?? later);
   }
 }
 
@@ -385,24 +401,27 @@ export function cardCommitsOf(code, git, ref) {
   for (const [sha = '', subject = '', body = '', parents = ''] of records) {
     const entry = { sha: sha.trim(), subject: subject.trim() };
     const ties =
-      !/^(?:revert|reapply)\b/i.test(entry.subject) &&
+      // `Reapply "..."` is git's subject for a revert of a revert; a hand-written "Reapply the filter" is work.
+      !/^(?:revert\b|reapply ")/i.test(entry.subject) &&
       (trailerCodes(body).includes(wanted) || namesCodePositively(entry.subject, code));
     (ties ? commits : mentions).push(
       ties ? { ...entry, via: trailerCodes(body).includes(wanted) ? 'trailer' : 'subject' } : entry
     );
     if (ties && parents.trim().includes(' ')) commits.at(-1).merge = true;
   }
-  if (commits.length > 0) {
-    const error = markUndone(commits, git, revs);
+  // A sync merge stands in only when nothing else names the card.
+  const delivering = commits.some((commit) => !isSync(commit)) ? commits.filter((commit) => !isSync(commit)) : commits;
+  if (delivering.length > 0) {
+    const error = markUndone(delivering, git, revs);
     if (error) return { error };
   }
-  const kept = commits.slice(0, MAX_CARD_COMMITS).map(({ merge: _merge, ...commit }) => commit);
+  const kept = delivering.slice(0, MAX_CARD_COMMITS).map(({ merge: _merge, ...commit }) => commit);
   return {
     commits: kept,
     mentions: mentions.slice(0, MAX_CARD_COMMITS),
     truncated: records.length >= SEARCH_LIMIT,
     // More hits than are listed: only the newest MAX_CARD_COMMITS of each kind are kept, so say so.
-    capped: commits.length > MAX_CARD_COMMITS || mentions.length > MAX_CARD_COMMITS,
+    capped: delivering.length > MAX_CARD_COMMITS || mentions.length > MAX_CARD_COMMITS,
   };
 }
 

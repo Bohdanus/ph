@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { mainRemotes } from '../king-landed.mjs';
+import { cardCommitsOf } from '../lib/reconcile-report.mjs';
 
 vi.setConfig({ testTimeout: 60_000 });
 vi.setConfig({ hookTimeout: 60_000 });
@@ -282,6 +283,40 @@ describe('king:landed when work was undone', () => {
     expect(statuses(901, w.path)).toMatchObject({ result: 'possible', canonical: 'possible' });
   });
 
+  it('is not held up by a merge of main into the ticket branch', () => {
+    const w = world('synced');
+    git(w.path, 'checkout', '-b', 'work');
+    const fix = w.change('a', 'fix: thing (PEWORK-907)');
+    git(w.path, 'checkout', 'main');
+    commit(w.path, 'other work');
+    git(w.path, 'checkout', 'work');
+    git(w.path, 'merge', '--no-ff', '-m', 'Merge main into task/pework-907-thing', 'main');
+    git(w.path, 'checkout', 'main');
+    git(w.path, 'merge', '--no-ff', '-m', 'Merge the thing into main', 'work');
+    w.revert(fix);
+    w.publish();
+
+    expect(statuses(907, w.path)).toMatchObject({ result: 'possible', canonical: 'possible' });
+  });
+
+  it('counts a ticket merge as undone when the fix it brought, naming no ticket, was reverted', () => {
+    const w = world('untagged');
+    const { inner } = w.merged('a', 'fix: thing', 'Merge the thing into main (PEWORK-908)');
+    expect(statuses(908, w.path).local).toBe('contained');
+    w.revert(inner);
+    w.publish();
+
+    expect(statuses(908, w.path)).toMatchObject({ result: 'possible', canonical: 'possible' });
+  });
+
+  it('counts hand-written work whose subject starts with Reapply', () => {
+    const w = world('handwritten');
+    w.change('a', 'Reapply the filter preview (PEWORK-909)');
+    w.publish();
+
+    expect(statuses(909, w.path).result).toBe('contained');
+  });
+
   it('cannot tell once the revert was itself reverted, and counts a new commit that lands it again', () => {
     const w = world('reapplied');
     const fix = w.change('a', 'fix: thing (PEWORK-902)');
@@ -291,6 +326,19 @@ describe('king:landed when work was undone', () => {
     const found = statuses(902, w.path);
     expect(found).toMatchObject({ result: 'unknown', canonical: 'unknown' });
     expect(found.stdout).toContain('a revert of it was itself reverted');
+    // A branch named for the ticket does not turn "cannot tell" into "not delivered".
+    git(w.path, 'checkout', '-b', 'task/pework-902-again');
+    commit(w.path, 'more');
+    git(w.path, 'checkout', 'main');
+    expect(statuses(902, w.path).result).toBe('unknown');
+    // The reconcile report keeps reading such work as possibly landed, not as reverted.
+    const run = (args) => {
+      const done = spawnSync('git', args, { cwd: w.path, env, encoding: 'utf8' });
+      return { status: done.status, stdout: done.stdout };
+    };
+    const [seen] = cardCommitsOf('PEWORK-902', run, 'refs/heads/main').commits;
+    expect(seen).toMatchObject({ contested: true });
+    expect(seen.revertedBy).toBeUndefined();
 
     w.change('b', 'fix: thing, again (PEWORK-902)');
     w.publish();
