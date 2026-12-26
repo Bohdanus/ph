@@ -360,8 +360,8 @@ describe('extractFailureEvidence: the E2E skip-baseline check', () => {
     expect(records).toMatchObject([
       { testKey: null, attribution: 'check', errorClass: 'E2ESkipBaseline', truncated: false },
     ]);
-    // 1 missing-reports line, 2 tests on 3 platforms, and 3 missing inventories.
-    expect(records[0].message).toMatch(/^E2E skip baseline: 10 finding\(s\), set [0-9a-f]{64}\n/);
+    // 1 missing-reports line, 2 tests on 2 hosted platforms, and 2 missing inventories.
+    expect(records[0].message).toMatch(/^E2E skip baseline: 7 finding\(s\), set [0-9a-f]{64}\n/);
   });
 
   it('is the same only for the same set, in any order', () => {

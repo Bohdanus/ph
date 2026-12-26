@@ -51,7 +51,8 @@ jobs:
           [[ "${REPOSITORY,,}" == "bohdanus/ph" ]] || { echo "::error::Export baseline capture is restricted to Bohdanus/ph"; exit 1; }
           [[ "$REF" == "refs/heads/main" ]] || { echo "::error::Export baseline capture must run from trusted main"; exit 1; }
           case "$PLATFORM" in
-            all) platforms='["linux","windows","macos"]' ;;
+            # Hosted macOS is paused (PEDEC-48), so only an explicit `macos` choice starts a Mac runner.
+            all) platforms='["linux","windows"]' ;;
             linux) platforms='["linux"]' ;;
             windows) platforms='["windows"]' ;;
             macos) platforms='["macos"]' ;;
