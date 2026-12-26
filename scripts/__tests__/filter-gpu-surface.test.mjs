@@ -228,6 +228,8 @@ describe('the surface contains what src/filters imports (static value-import clo
     'src/util/draw.ts': 'brush and path drawing; selection.ts takes only pointsBoundingPos (bounds of a path)',
     'src/util/rect.ts': 'rectangle arithmetic of selection bounds, not pixel values',
     'src/util/canvas.ts': 'resetOverlayAlpha for the on-screen selection overlay, not filter output',
+    'src/util/release-canvas.ts':
+      'gives back the backing store of a canvas the caller is done with; no canvas whose pixels are returned is passed',
     'src/contexts/document-frame.ts': 'document-to-canvas coordinate mapping of selection paths',
   };
 
