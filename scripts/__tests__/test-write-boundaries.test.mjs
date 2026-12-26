@@ -571,6 +571,10 @@ const REVIEWED = {
       'Creates and removes unique temp directories under os.tmpdir() holding small Markdown fixtures and symlinks used to prove path containment; no repository writes, network or database access.',
     patterns: `filesystem-write:mkdtempSync=3 filesystem-write:mkdirSync=1 filesystem-write:writeFileSync=4 filesystem-write:rmSync=3 filesystem-write:symlinkSync=2`,
   },
+  'king-queue-metrics.test.mjs': {
+    scope: 'Uses in-memory snapshot fixtures and injected file readers, watchers and output sinks. No real filesystem, network or process mutation.',
+    patterns: '',
+  },
   'king-pickup-report.test.mjs': {
     scope:
       'Pure analysis tests over in-memory snapshot objects, plus one case that runs the king-context CLI in a child process with JSON fed on stdin; no filesystem writes, network or database access.',
