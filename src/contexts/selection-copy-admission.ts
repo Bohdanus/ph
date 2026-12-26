@@ -18,12 +18,24 @@ const DRAWN_COVERAGE = 4 + 4;
 /** Two seed planes and two float distance planes. */
 const FEATHER = 2 + 8;
 
-/** The most bytes a pixel the copy of `selection` holds at once, the retained snapshot included. */
+/** The most bytes a pixel of the snapshot the copy of `selection` holds at once, the retained snapshot included. */
 export function selectionCopyBytesPerPixel(selection: Selection): number {
   if (!selectionCopyBuildsMask(selection)) return SNAPSHOT;
   const feathered = (selection.metadata?.featherRadius ?? 0) > 0;
   const packed = selection.geometry !== 'rectangle' && Boolean(selection.rasterMask);
   return MASKED + (packed ? 0 : DRAWN_COVERAGE) + (feathered ? FEATHER : 0);
+}
+
+/**
+ * What decoding a packed raster mask holds at once when the decode cache misses (`cachedRasterSelectionBytes` and
+ * `decodeRasterSelectionMask`): the string `atob` makes, the packed plane built from it, and the `.slice()` handed to
+ * the copy, each a byte for every eight pixels. The pixels are the MASK's, which the snapshot can be smaller than.
+ */
+function selectionCopyDecodeBytes(selection: Selection): number {
+  // The condition under which `copySelectionToCanvas` decodes.
+  if (selection.geometry === 'rectangle' || !selection.rasterMask) return 0;
+  const { width, height } = selection.rasterMask;
+  return 3 * Math.ceil((width * height) / 8);
 }
 
 /**
@@ -45,7 +57,7 @@ export function probeSelectionCopy(
   let bytes: number;
   try {
     const rgba = rgba8Bytes(size.width, size.height);
-    bytes = (rgba / 4) * selectionCopyBytesPerPixel(selection);
+    bytes = (rgba / 4) * selectionCopyBytesPerPixel(selection) + selectionCopyDecodeBytes(selection);
     if (then === 'appends-a-layer') bytes = Math.max(bytes, 2 * rgba);
   } catch (error) {
     if (!(error instanceof LedgerError)) throw error;

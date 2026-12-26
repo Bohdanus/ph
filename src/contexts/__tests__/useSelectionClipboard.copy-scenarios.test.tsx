@@ -341,19 +341,22 @@ function watchAllocations() {
   return { made, elements };
 }
 
+/** Beside its pixels a packed mask's decode takes these bytes: the 4x4 mask is 2 bytes, held three times over. */
+const MASK_DECODE: Readonly<Record<string, number>> = { 'raster mask': 6, 'raster mask, feathered': 6 };
 const ROWS = KINDS.flatMap(([name, make, bpp]) =>
-  (['copy', 'layerViaCopy'] as const).map((op) => [`${name} / ${op}`, make, bpp, op] as const)
+  (['copy', 'layerViaCopy'] as const).map((op) => [`${name} / ${op}`, make, bpp, op, MASK_DECODE[name] ?? 0] as const)
 );
 const run = (harness: Harness, op: 'copy' | 'layerViaCopy') =>
   op === 'copy' ? Promise.resolve(copy(harness)) : layerViaCopy(harness);
 
-describe.each(ROWS)('%s, ledger states', (_label, make, bpp, op) => {
+describe.each(ROWS)('%s, ledger states', (_label, make, bpp, op, decodeBytes) => {
   const sizeOf = (selection: Selection) => selectionCopySize(selection, SIZE)!;
   // Copy asks for the snapshot and its scratch; Layer via Copy for at least the snapshot and the append's copy.
   const needed = (selection: Selection) => {
     const { width, height } = sizeOf(selection);
     const pixels = width * height;
-    return op === 'copy' ? pixels * bpp : Math.max(pixels * bpp, 8 * pixels);
+    const scratch = pixels * bpp + decodeBytes;
+    return op === 'copy' ? scratch : Math.max(scratch, 8 * pixels);
   };
 
   it('asks for exactly its scratch: it fits at the figure and returns every byte', async () => {
