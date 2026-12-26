@@ -149,12 +149,22 @@ ones the fit was made with; without it the render uses the image centre and a fo
 - **Invalid input** throws `RangeError`: an image size that is not a positive integer pair, a non-finite principal
   point, focal length or constraint coordinate, a weight or `ridge` that is not a finite number >= 0, and a
   `maxIterations` that is not an integer >= 0.
+- **Work limits** (inclusive, `RangeError` above them; the `MAX_WIDE_ANGLE_*` constants): for the solver and the
+  renderer an image side of 30,000 and an area of 25,000,000 pixels; for the solver 256 constraints, 8192 points on
+  one, 32,768 in all, and `maxIterations` 500. `correctPoint`, `sourcePointForOutput` and `constraintRms` are not
+  limited.
+- **Cancellation:** `options.signal` on the solve and, as a fourth argument, on the render. An aborted call throws
+  `OperationAbortedError` and returns nothing. The signal is polled before each constraint of each evaluation and
+  before each output row. Both calls are synchronous, so an abort that needs the event loop to turn (a click, a timer,
+  a worker message) is not seen until they return.
 - **Fit status:** `converged` is true only at a minimum within the bounds (a solver that cannot step, or is held
   against the fold of the radial model while the cost still slopes, reports false). `identifiable` is false when the
   data rows of the Jacobian, without the ridge, do not determine both parameters; `jacobianCondition` includes the
   ridge and does not show this.
 - **Render:** output grid to source through the forward model, one alpha-weighted bilinear sample per pixel. Identity
-  parameters copy the source byte for byte.
+  parameters copy the source byte for byte. `invalidPixels` on the result counts the output pixels with no valid
+  inverse mapping: those the model sends outside the source (transparent) and those past a barrel fold, which are
+  still painted with repeated content.
 
 [repo] On the noise-free synthetic scene in the tests (five horizontals, five verticals, diagonals, true
 `k1 = -0.2`, `blend = 0.6`) a probe run converged in 6 iterations to `k1 = -0.2001`, `blend = 0.5989`, constraint RMS
