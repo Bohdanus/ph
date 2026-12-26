@@ -86,6 +86,99 @@ describe('useMarchingAnts', () => {
     expect(rafMocks.frames.size).toBe(1);
   });
 
+  it('keeps what a failed clear left painted until a later clear succeeds', () => {
+    const { result, ctx, containerRef } = setup(1);
+    const first = createMockLayer({ pos: { x: 10, y: 20, width: 30, height: 40 } });
+    const elsewhere = createMockLayer({ pos: { x: 100, y: 20, width: 30, height: 40 } });
+    const error = new Error('injected clear failure');
+    act(() => result.current.draw(first));
+    frame();
+    // The next frame erases the last one before painting again, and that clear fails, and so does the retry the stop of
+    // the frame makes.
+    vi.mocked(ctx.clearRect)
+      .mockImplementationOnce(() => {
+        throw error;
+      })
+      .mockImplementationOnce(() => {
+        throw new Error('the stop failed too');
+      });
+    expect(frame).toThrow(error);
+    expect(containerRef.current.classList.contains('cursor-grab')).toBe(false);
+    expect(rafMocks.frames.size).toBe(0);
+
+    // A fresh hover on a disjoint rectangle still has the old one cleared, with the same bounds, before it is painted.
+    vi.mocked(ctx.clearRect).mockClear();
+    act(() => result.current.draw(elsewhere));
+    frame();
+    expect(vi.mocked(ctx.clearRect).mock.calls[0]).toEqual([9, 19, 32, 42]);
+    expect(rafMocks.frames.size).toBe(1);
+    // That one old rectangle is cleared once: a later clear is of the new one only.
+    vi.mocked(ctx.clearRect).mockClear();
+    act(() => result.current.clear());
+    expect(vi.mocked(ctx.clearRect).mock.calls).toEqual([[99, 19, 32, 42]]);
+  });
+
+  it('retries a failed clear inside the frame that stopped, so one failure leaves nothing painted', () => {
+    const { result, ctx } = setup(1);
+    const layer = createMockLayer({ pos: { x: 10, y: 20, width: 30, height: 40 } });
+    const error = new Error('injected clear failure');
+    act(() => result.current.draw(layer));
+    frame();
+    vi.mocked(ctx.clearRect).mockClear();
+    vi.mocked(ctx.clearRect).mockImplementationOnce(() => {
+      throw error;
+    });
+    expect(frame).toThrow(error);
+    expect(vi.mocked(ctx.clearRect).mock.calls).toEqual([
+      [9, 19, 32, 42],
+      [9, 19, 32, 42],
+    ]);
+    expect(rafMocks.frames.size).toBe(0);
+  });
+
+  it('does not queue frames forever when the clear keeps failing', () => {
+    const { result, ctx } = setup(1);
+    const layer = createMockLayer({ pos: { x: 10, y: 20, width: 30, height: 40 } });
+    const error = new Error('injected clear failure');
+    act(() => result.current.draw(layer));
+    frame();
+    vi.mocked(ctx.clearRect).mockImplementation(() => {
+      throw error;
+    });
+    expect(frame).toThrow(error);
+    expect(rafMocks.frames.size).toBe(0);
+    act(() => result.current.draw(layer));
+    expect(frame).toThrow(error);
+    expect(rafMocks.frames.size).toBe(0);
+
+    vi.mocked(ctx.clearRect).mockImplementation(() => {});
+    act(() => result.current.draw(layer));
+    frame();
+    expect(rafMocks.frames.size).toBe(1);
+  });
+
+  it.each([
+    { name: 'lost', lost: () => true, ends: true },
+    { name: 'not lost', lost: () => false, ends: false },
+    { name: 'absent', lost: undefined, ends: false },
+  ])('ends the outline when a kept context reports it is lost ($name)', ({ lost, ends }) => {
+    const { result, ctx, containerRef } = setup(1);
+    const layer = createMockLayer({ pos: { x: 10, y: 20, width: 30, height: 40 } });
+    act(() => result.current.draw(layer));
+    frame();
+    (ctx as unknown as { isContextLost?: () => boolean }).isContextLost = lost;
+    frame();
+    expect(containerRef.current.classList.contains('cursor-grab')).toBe(!ends);
+    expect(rafMocks.frames.size).toBe(ends ? 0 : 1);
+    if (ends) {
+      // Once it is restored the next hover paints again.
+      (ctx as unknown as { isContextLost?: () => boolean }).isContextLost = () => false;
+      act(() => result.current.draw(layer));
+      frame();
+      expect(rafMocks.frames.size).toBe(1);
+    }
+  });
+
   it.each([0, NaN, Infinity, Number.MIN_VALUE, 2e-308, Number.MAX_VALUE])(
     'ends a painted Move outline when scale becomes %s',
     (invalid) => {

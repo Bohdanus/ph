@@ -57,6 +57,12 @@ function isFinitePoint({ x, y }: Point): boolean {
   return Number.isFinite(x) && Number.isFinite(y);
 }
 
+/** `isContextLost` is newer than the context itself: a context without it is taken as not lost. */
+function contextIsLost(ctx: CanvasRenderingContext2D): boolean {
+  const { isContextLost } = ctx as { isContextLost?: () => boolean };
+  return typeof isContextLost === 'function' && isContextLost.call(ctx) === true;
+}
+
 // Use an overlay owned by this hook: clearing an outline also clears its interior.
 export function useMarchingAnts({ overlayRef, containerRef, scaleRef, viewZoomRef }: AntsProps) {
   const animationIdRef = useRef<number | null>(null);
@@ -69,8 +75,10 @@ export function useMarchingAnts({ overlayRef, containerRef, scaleRef, viewZoomRe
     const painted = paintedRef.current;
     if (!painted) return;
     const { x, y, width, height } = painted.bounds;
-    paintedRef.current = null;
+    // What was painted stays recorded until it has been cleared, so a clear that throws is tried again by the next
+    // frame or hover instead of leaving pixels nobody knows about.
     painted.ctx.clearRect(x, y, width, height);
+    paintedRef.current = null;
   }, []);
 
   const clear = useCallback(() => {
@@ -92,7 +100,8 @@ export function useMarchingAnts({ overlayRef, containerRef, scaleRef, viewZoomRe
     try {
       const outline = outlineRef.current;
       const ctx = overlayRef.current?.getContext('2d');
-      if (!outline || !ctx) {
+      // A context that was kept can report that it was lost: it draws nothing, so the outline ends as it does for none.
+      if (!outline || !ctx || contextIsLost(ctx)) {
         stopFrame();
         return;
       }
