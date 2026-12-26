@@ -1,0 +1,84 @@
+import { describe, expect, it, vi } from 'vitest';
+import { queueMetrics } from '../lib/king-queue-metrics.mjs';
+import { run } from '../king-queue-metrics.mjs';
+
+const now = Date.parse('2026-12-22T12:00:00Z');
+const at = (hours) => new Date(now - hours * 3600000).toISOString();
+const rules = [
+  { from_state: 'In progress', to_state: 'Review' },
+  { from_state: 'Review', to_state: 'Ready for publication' },
+  { from_state: 'Ready for publication', to_state: 'Done' },
+];
+
+describe('King queue metrics', () => {
+  it('separates observed verification, publication and review without inferring unknown ages', () => {
+    const snapshot = {
+      rules,
+      events: [],
+      items: [
+        { code: 'A', state: 'Review', stateEnteredAt: at(9) },
+        { code: 'B', state: 'Ready for publication', stateEnteredAt: at(4) },
+        { code: 'C', state: 'Ready for publication', stage: 'verification', stageEnteredAt: at(2) },
+        { code: 'D', state: 'Review', stateEnteredAt: at(-1) },
+        { code: 'E', state: 'Blocked', blockedStage: 'verification' },
+        { code: 'F', state: 'Blocked' },
+      ],
+    };
+    const before = structuredClone(snapshot);
+    const result = queueMetrics(snapshot, { now });
+    expect(result.queues.review).toMatchObject({ count: 2, unknownAge: 1, oldestHours: 9 });
+    expect(result.queues['publication-ready']).toMatchObject({ count: 1, oldestHours: 4 });
+    expect(result.queues.verification).toMatchObject({ count: 1, oldestHours: 2, blocked: 1 });
+    expect(result.alerts).toContainEqual({ stage: 'review', kind: 'oldest-age', hours: 9 });
+    expect(result.anomalies).toEqual([{ code: 'F', kind: 'unknown-blocked-stage' }]);
+    expect(snapshot).toEqual(before);
+  });
+
+  it('counts valid throughput separately from explicit rejections and illegal recorded transitions', () => {
+    const events = [
+      { code: 'A', from_state: 'In progress', to_state: 'Review', at: at(1) },
+      { code: 'A', from_state: 'Review', to_state: 'Ready for publication', at: at(1) },
+      { code: 'A', from_state: 'Ready for publication', to_state: 'Done', at: at(1) },
+      { code: 'B', from_state: 'Review', to_state: 'Done', at: at(1) },
+      { code: 'C', kind: 'rejected', at: at(1) },
+      { code: 'D', from_state: 'In progress', to_state: 'Review', at: at(25) },
+      { code: 'E', at: 'invalid' },
+    ].map((event, index) => ({ ...event, id: String(index + 1) }));
+    const result = queueMetrics({ items: [], events, rules }, { now });
+    expect(result.throughput).toEqual({ review: 1, 'publication-ready': 1, done: 1 });
+    expect(result).toMatchObject({ rejected: 1, disallowedRecorded: 1, unknownEventTime: 1 });
+    expect(result.alerts.map((a) => a.kind)).toEqual(['rejected-transitions', 'disallowed-recorded-transitions']);
+  });
+
+  it('rejects duplicate items and malformed input', () => {
+    expect(() =>
+      queueMetrics({
+        rules,
+        events: [],
+        items: [
+          { code: 'A', state: 'Review' },
+          { code: 'A', state: 'Done' },
+        ],
+      })
+    ).toThrow();
+    expect(() => queueMetrics({ items: [] })).toThrow();
+    const stderr = { write: vi.fn() };
+    expect(run(['bad.json'], { read: () => '{', stderr })).toBe(2);
+    expect(stderr.write).toHaveBeenCalled();
+  });
+});
+
+it('deduplicates bigint event IDs and reports unknown states and conflicting identities', () => {
+  const event = { id: '9007199254740993', code: 'A', ...rules[0], at: at(1) };
+  const distinct = { ...event, id: '9007199254740992' };
+  const snapshot = { items: [{ code: 'B', state: 'Rogue' }], events: [event, event, distinct], rules };
+  const counted = queueMetrics(snapshot, { now });
+  expect(counted.throughput.review).toBe(2);
+  expect(counted.partial).toBe(true);
+  expect(counted.anomalies).toContainEqual({ code: 'B', kind: 'unknown-item-state', state: 'Rogue' });
+
+  const conflict = { ...event, code: 'C' };
+  const refused = queueMetrics({ ...snapshot, events: [event, conflict, distinct] }, { now });
+  expect(refused.throughput.review).toBe(1);
+  expect(refused.anomalies).toContainEqual({ id: event.id, kind: 'conflicting-event-id' });
+});
