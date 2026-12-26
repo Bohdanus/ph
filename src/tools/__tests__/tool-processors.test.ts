@@ -1001,6 +1001,10 @@ const unimplementedTools: readonly ToolName[] = [
 const paintWrapperTools: readonly PaintToolName[] = ['brush', 'pencil'];
 
 describe('toolProcessors processor identity', () => {
+  it('keeps the built-in Eraser identifiable for backing coverage ownership', () => {
+    expect(findToolProcessor('eraser')?.imageProcessor).toBe(eraser);
+  });
+
   it.each(directProcessorSources)('routes %s to its own module-level processor', (toolName, source) => {
     expect(findToolProcessor(toolName)!.imageProcessor).toBe(source);
   });
