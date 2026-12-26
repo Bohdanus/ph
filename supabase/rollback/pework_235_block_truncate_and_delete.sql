@@ -1,5 +1,8 @@
 -- Undoes 20261220075548_pework_235_block_truncate_and_delete. Only on the owner's instruction: it lets one
--- statement from a service key or the owner role erase the King log again.
+-- statement from a service key or the owner role erase the King log again, and there may be no backup.
+-- Prefer a forward fix. The grants below assume service_role held Supabase's default privileges before the
+-- migration; the live catalog of that time was not recorded here, so compare before running. Re-running the
+-- migration file restores the protection.
 begin;
 
 drop trigger if exists messages_no_truncate on public.messages;

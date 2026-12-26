@@ -1,8 +1,8 @@
-// Run only against a newly created, local disposable PostgreSQL cluster. Set PG_BIN to its bin directory.
-// No connection string is accepted, so this cannot be pointed at the King database.
+// Runs only against clusters it creates itself. Set PG_BIN to a PostgreSQL bin directory. No connection string is
+// accepted, every inherited libpq variable is dropped, and each server is checked to be one of these before use.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
@@ -11,11 +11,27 @@ import pg from 'pg';
 
 const bin = process.env.PG_BIN;
 if (!bin) throw new Error('PG_BIN must name a PostgreSQL 17 bin directory');
-const root = mkdtempSync(path.join(tmpdir(), 'ph-append-guards-'));
-const data = path.join(root, 'data');
+// PGHOSTADDR or PGSERVICE would redirect a client to another server despite the socket path named below.
+for (const key of Object.keys(process.env)) if (/^PG(?!_BIN$)/.test(key)) delete process.env[key];
+
 const port = '55441';
 const run = (name, args) => execFileSync(path.join(bin, name), args, { stdio: 'pipe', timeout: 120000 });
-const server = ['-h', root, '-p', port, '-U', 'postgres'];
+const cluster = () => {
+  const root = mkdtempSync(path.join(realpathSync(tmpdir()), 'ph-append-guards-'));
+  // pg_ctl takes the server's options as one string.
+  assert.doesNotMatch(root, /\s/);
+
+  return { root, data: path.join(root, 'data'), server: ['-h', root, '-p', port, '-U', 'postgres'] };
+};
+const source = cluster();
+const target = cluster();
+const start = ({ root, data }) => {
+  run('initdb', ['-D', data, '-A', 'trust', '-U', 'postgres', '--no-locale', '-E', 'UTF8']);
+  run('pg_ctl', ['-D', data, '-l', path.join(root, 'server.log'), '-o', `-h '' -k ${root} -p ${port}`, '-w', 'start']);
+};
+const stop = ({ data }) => {
+  if (existsSync(path.join(data, 'postmaster.pid'))) run('pg_ctl', ['-D', data, '-m', 'fast', 'stop']);
+};
 const sql = (name) => readFileSync(new URL(name, import.meta.url), 'utf8');
 const migration = sql('../../supabase/migrations/20261220075548_pework_235_block_truncate_and_delete.sql');
 const rollback = sql('../../supabase/rollback/pework_235_block_truncate_and_delete.sql');
@@ -23,16 +39,21 @@ const targets = ['decisions', 'messages', 'work_item_events'];
 const everything = ['work_items', ...targets, 'message_receipts', 'pool_claims'];
 let db;
 
-const connect = async (database) => {
+/** A client of `at`, refused unless the server answering is the one started in its directory, over its socket. */
+const connect = async ({ root, data }, database) => {
   const client = new pg.Client({ host: root, port: Number(port), user: 'postgres', database });
   await client.connect();
+  const { rows } = await client.query(
+    "select current_setting('data_directory') as data, inet_server_addr() as address"
+  );
+  assert.deepEqual(rows[0], { data, address: null });
   return client;
 };
 
 before(async () => {
-  run('initdb', ['-D', data, '-A', 'trust', '-U', 'postgres', '--no-locale', '-E', 'UTF8']);
-  run('pg_ctl', ['-D', data, '-l', path.join(root, 'server.log'), '-o', `-h '' -k ${root} -p ${port}`, '-w', 'start']);
-  db = await connect('postgres');
+  start(source);
+  db = await connect(source, 'postgres');
+  await db.query(sql('./append-only-guards-roles.sql'));
   await db.query(sql('./append-only-guards-fixture.sql'));
   await db.query(`set role king_owner;
     insert into work_items default values;
@@ -48,8 +69,10 @@ after(async () => {
   try {
     if (db) await db.end();
   } finally {
-    if (existsSync(path.join(data, 'postmaster.pid'))) run('pg_ctl', ['-D', data, '-m', 'fast', 'stop']);
-    rmSync(root, { recursive: true, force: true });
+    for (const at of [source, target]) {
+      stop(at);
+      rmSync(at.root, { recursive: true, force: true });
+    }
   }
 });
 
@@ -178,7 +201,68 @@ test('known limit: the table owner can still disable a guard and truncate', asyn
   );
 });
 
-test('restore drill: a logical dump brings back a truncated log, its guards and its positions', async (t) => {
+test('a decision is protected while Approved, and superseding is the only way out', async () => {
+  const insert = `insert into decisions(title, body, state, authority, approved_at)
+    values ('t', 'b', 'Approved', 'owner', '2026-01-01') returning code`;
+  const { code } = (await as('service_role', insert)).rows[0];
+  const update = (set) => as('service_role', `update decisions set ${set} where code = '${code}'`);
+
+  for (const set of ["title = 'x'", "body = 'x'", "authority = 'x'", 'approved_at = now()'])
+    await refused(update(set), /immutable/);
+  await refused(update("state = 'Superseded', body = 'x'"), /immutable/);
+  await assert.rejects(update("state = 'Draft'"), { code: '23514' });
+  await update("state = 'Superseded'");
+  // The limit of the guard: nothing protects a superseded decision's text.
+  assert.equal((await update("body = 'x'")).rowCount, 1);
+  await refused(as('king_owner', `delete from decisions where code = '${code}'`), /never deleted/);
+});
+
+const roles = "('king_owner', 'service_role', 'service_member')";
+const sequences = async (client) => {
+  const { rows } = await client.query(
+    "select sequencename as name, increment_by::text as step from pg_sequences where schemaname = 'public' order by 1"
+  );
+  const positions = {};
+  for (const { name, step } of rows) {
+    const position = await client.query(`select last_value::text as last, is_called from public.${name}`);
+    positions[name] = { step, ...position.rows[0] };
+  }
+  return positions;
+};
+/** Everything a restore has to bring back besides the rows. */
+const manifest = async (client) => {
+  const list = async (query) => (await client.query(query)).rows;
+  const inPublic = "relnamespace = 'public'::regnamespace";
+  const held = {};
+  for (const role of ['public', 'king_owner', 'service_role', 'service_member'])
+    for (const table of everything) held[`${role} ${table}`] = await privileges(role, table, client);
+
+  return {
+    held,
+    sequences: await sequences(client),
+    roles: await list(`select rolname, rolsuper, rolbypassrls, rolinherit from pg_roles
+      where rolname in ${roles} order by 1`),
+    memberships: await list(`select roleid::regrole::text as role, member::regrole::text as member from pg_auth_members
+      where member::regrole::text in ${roles} order by 1, 2`),
+    schema: await list(`select pg_get_userbyid(nspowner) as owner,
+      array(select unnest(nspacl)::text order by 1) as acl from pg_namespace where nspname = 'public'`),
+    relations: await list(`select relname, relkind, pg_get_userbyid(relowner) as owner, relrowsecurity,
+      array(select unnest(relacl)::text order by 1) as acl from pg_class where ${inPublic} order by 1`),
+    sequenceColumns: await list(`select c.relname, d.refobjid::regclass::text as tab, d.refobjsubid as col
+      from pg_class c left join pg_depend d on d.objid = c.oid and d.deptype in ('a', 'i') and d.refobjsubid > 0
+      where c.${inPublic} and c.relkind = 'S' order by 1`),
+    constraints: await list(`select conname, pg_get_constraintdef(oid) as definition, convalidated
+      from pg_constraint where connamespace = 'public'::regnamespace order by 1`),
+    triggers: await list(`select pg_get_triggerdef(t.oid) as definition, t.tgenabled from pg_trigger t
+      join pg_class c on c.oid = t.tgrelid where not t.tgisinternal and c.${inPublic} order by 1`),
+    functions: await list(`select pg_get_userbyid(proowner) as owner, pg_get_functiondef(oid) as definition
+      from pg_proc where pronamespace = 'public'::regnamespace order by proname`),
+    policies: await list("select * from pg_policies where schemaname = 'public' order by tablename, policyname"),
+  };
+};
+
+// Last: it stops the source cluster, so nothing but the dump can be what comes back.
+test('restore drill: a new cluster gets the log, its guards and its positions back from a dump', async (t) => {
   // Row counts and sizes of the order the live log had on 26 December 2026.
   await db.query(`set role king_owner;
     insert into messages(body)
@@ -189,16 +273,12 @@ test('restore drill: a logical dump brings back a truncated log, its guards and 
       select 't' || i, md5(i::text), 'Approved', 'owner' from generate_series(1, 29) i;
     reset role;`);
   const saved = await contents();
-  const sequences = async (client) =>
-    (
-      await client.query(`select (select last_value from pework_seq) as pework, (select last_value from pemsg_seq) as
-        pemsg, (select last_value from pedec_seq) as pedec, (select last_value from messages_id_seq) as messages_id`)
-    ).rows[0];
-  const positions = await sequences(db);
+  const expected = await manifest(db);
+  assert.equal(Object.keys(expected.sequences).length, 7);
 
-  const dump = path.join(root, 'king.dump');
+  const dump = path.join(source.root, 'king.dump');
   let started = performance.now();
-  run('pg_dump', [...server, '-Fc', '--schema=public', '-f', dump, 'postgres']);
+  run('pg_dump', [...source.server, '-Fc', '--schema=public', '-f', dump, 'postgres']);
   const dumpMs = performance.now() - started;
 
   // The accident the guards cannot stop: the owner switches one off first.
@@ -208,28 +288,71 @@ test('restore drill: a logical dump brings back a truncated log, its guards and 
      alter table messages enable trigger messages_no_truncate`
   );
   assert.equal((await contents()).messages.rows, 0);
+  await db.end();
+  db = null;
+  stop(source);
 
-  started = performance.now();
-  run('createdb', [...server, 'restored']);
-  // --clean --if-exists lets the dump's own `public` schema replace the new database's empty one.
-  run('pg_restore', [...server, '--clean', '--if-exists', '--exit-on-error', '-d', 'restored', dump]);
+  start(target);
+  const restore = (database) => {
+    run('createdb', [...target.server, database]);
+    // --clean --if-exists lets the dump's own `public` schema replace the new database's empty one.
+    run('pg_restore', [...target.server, '--clean', '--if-exists', '--exit-on-error', '-d', database, dump]);
+  };
+  const admin = await connect(target, 'postgres');
+  try {
+    // Without its roles the dump does not restore.
+    assert.throws(() => restore('without_roles'), /does not exist/);
+    await admin.query(sql('./append-only-guards-roles.sql'));
+    started = performance.now();
+    restore('restored');
+  } catch (error) {
+    await admin.end();
+    throw error;
+  }
   const restoreMs = performance.now() - started;
 
-  const restored = await connect('restored');
+  const restored = await connect(target, 'restored');
   try {
     assert.deepEqual(await contents(restored), saved);
-    assert.deepEqual(await sequences(restored), positions);
+    // A lost membership shows up: the manifest is what catches it, since the restore itself succeeds.
+    await admin.query('revoke service_role from service_member');
+    assert.notDeepEqual(await manifest(restored), expected);
+    await admin.query('grant service_role to service_member');
+    assert.deepEqual(await manifest(restored), expected);
+
+    for (const statement of truncations) {
+      await refused(as('king_owner', statement, restored), /append-only/);
+      await refused(as('service_role', statement, restored), /permission denied/);
+      await refused(as('service_member', statement, restored), /permission denied/);
+    }
+    for (const table of targets) {
+      await refused(as('king_owner', `delete from ${table}`, restored), /append-only|never deleted/);
+      await refused(as('service_role', `delete from ${table}`, restored), /permission denied/);
+    }
+    await refused(as('service_role', "update messages set body = 'x'", restored), /append-only/);
+    await refused(as('service_role', "update work_item_events set event = 'x'", restored), /append-only/);
+
+    const next = (name) => String(BigInt(expected.sequences[name].last) + BigInt(expected.sequences[name].step));
+    const one = async (statement) => (await as('service_role', statement, restored)).rows[0];
+    assert.deepEqual(await one("insert into messages(body) values ('after') returning id::text, code"), {
+      id: next('messages_id_seq'),
+      code: `PEMSG-${next('pemsg_seq')}`,
+    });
+    assert.deepEqual(await one('insert into work_items default values returning id::text, code'), {
+      id: next('work_items_id_seq'),
+      code: `PEWORK-${next('pework_seq')}`,
+    });
     assert.deepEqual(
-      await truncateGuards(restored),
-      targets.map((relname) => ({ relname, tgenabled: 'O' }))
+      await one("insert into work_item_events(work_item_id, event) values (1, 'after') returning id::text"),
+      { id: next('work_item_events_id_seq') }
     );
-    for (const table of targets)
-      assert.equal(await privileges('service_role', table, restored), 'INSERT,SELECT,UPDATE');
-    await refused(as('king_owner', 'truncate messages cascade', restored), /append-only/);
-    const next = await as('service_role', "insert into messages(body) values ('after') returning id, code", restored);
-    assert.ok(Number(next.rows[0].id) > saved.messages.rows);
+    assert.deepEqual(
+      await one("insert into decisions(title, body, state) values ('t', 'b', 'Approved') returning id::text, code"),
+      { id: next('decisions_id_seq'), code: `PEDEC-${next('pedec_seq')}` }
+    );
   } finally {
     await restored.end();
+    await admin.end();
   }
   t.diagnostic(
     `restore drill: ${saved.messages.rows} messages, ${saved.work_item_events.rows} events, dump ${statSync(dump).size}` +
