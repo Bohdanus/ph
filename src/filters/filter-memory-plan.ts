@@ -543,7 +543,15 @@ function planEntries(
       if (hasSelection) {
         const mask = selectionMaskItems(n);
         items.push(...mask);
-        cpuPeaks.push(sumOf(mask, () => true));
+        // A sliced run's input and output were computed before this call and stay offered until the run takes them,
+        // so both are still held while the mask is built.
+        const offered = paths.includes('cpu-sliced') ? checkedMul(raster, 2) : 0;
+        cpuPeaks.push(
+          checkedAdd(
+            offered,
+            sumOf(mask, () => true)
+          )
+        );
         // The last result and the coverage output, together.
         cpuPeaks.push(checkedMul(raster, 2));
         items.push({
