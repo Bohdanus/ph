@@ -78,7 +78,7 @@ export const useInvertLayer = () => {
       try {
         staged = describeProcessorStaging(target, bitmap, { maxPixelCount: MAX_RASTER_SELECTION_PIXELS });
       } catch (error) {
-        console.error(`Invert cannot stage the active layer ${target.id}`, error);
+        console.error(`Invert cannot measure the active layer ${target.id}`, error);
         return { ok: false, refusal: rasterCommandFailure('invert', 'stage-failed') };
       }
       selection = {
@@ -95,7 +95,14 @@ export const useInvertLayer = () => {
     // The reason is scoped to the state the call ran against, so the footer drops it as soon as
     // the document, its history position or the active layer moves on.
     const scope = commandStatusScope({ documentId, documentRevision, branchRevision, historyIndex, activeLayerId });
-    const result = await run();
+    let result: RasterCommandResult;
+    try {
+      result = await run();
+    } catch (error) {
+      // The menu item and the shortcut do not await this: a throw would show no reason and go unhandled (PEWORK-1563).
+      console.error('Invert could not be applied to the active layer', error);
+      result = { ok: false, refusal: rasterCommandFailure('invert', 'commit-refused') };
+    }
     if (result.ok) clearCommandStatus();
     else reportCommandRefusal(result.refusal, scope);
     return result;
