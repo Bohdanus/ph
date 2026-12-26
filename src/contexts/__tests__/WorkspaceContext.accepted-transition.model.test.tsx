@@ -515,7 +515,7 @@ function predict(
     case 'closeAside': {
       if (pre === 'dispatch') return thrown(E.dispatch);
       model.active = null;
-      const reports: Error[][] = [];
+      const reports = reportsOf(post);
       leave(model, post, reports);
       const closedId = ids(active!);
       const expected: Expected = { unchanged: false, reports, revisionDelta: 1, holds: 0 };
@@ -599,7 +599,14 @@ function faultsFor(kind: Kind, last: boolean): Fault[] {
     case 'closeParked':
       return [none, none, ...posts(releases)];
     case 'closeAside':
-      return [none, { pre: 'dispatch' }, ...posts(views), ...posts(releases)];
+      // The park the store took and then reported as failed stands: reported once, the photo released like any other close.
+      return [
+        none,
+        { pre: 'dispatch' },
+        ...posts(withDispatch),
+        ...posts(releases),
+        { post: { dispatch: true, release: 'before' } },
+      ];
     default:
       return [none];
   }
