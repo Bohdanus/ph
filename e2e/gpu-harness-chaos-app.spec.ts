@@ -395,13 +395,18 @@ test.describe('pointer chaos on the real brush path (PEWORK-213)', () => {
       }));
     const viewBefore = await view();
     // Count what the draw area is sent by the second pointer, so that "it did not disturb the stroke" cannot pass because the
-    // touch never arrived anywhere near it.
+    // touch never arrived anywhere near it. Each entry names which touch press it belongs to, by order of first appearance, so
+    // that an event of some other pointer cannot stand in for the second press's own.
     await drawArea(page).evaluate((element) => {
       const seen: string[] = [];
+      const touchIds: number[] = [];
       (window as unknown as { __touchSeen: string[] }).__touchSeen = seen;
       for (const type of ['pointerdown', 'pointerup', 'pointercancel']) {
         element.addEventListener(type, (event) => {
-          if ((event as PointerEvent).pointerType === 'touch') seen.push(type);
+          const { pointerType, pointerId } = event as PointerEvent;
+          if (pointerType !== 'touch') return;
+          if (!touchIds.includes(pointerId)) touchIds.push(pointerId);
+          seen.push(`${type}:${touchIds.indexOf(pointerId) + 1}`);
         });
       }
     });
@@ -418,13 +423,13 @@ test.describe('pointer chaos on the real brush path (PEWORK-213)', () => {
     await touch('touchEnd');
     await touch('touchStart', 40);
     await touch('touchCancel');
-    const touchSeen = await page.evaluate(() => (window as unknown as { __touchSeen: string[] }).__touchSeen);
-    expect(touchSeen, 'the second pointer reached the draw area: two presses, one release, one cancel').toEqual([
-      'pointerdown',
-      'pointerup',
-      'pointerdown',
-      'pointercancel',
-    ]);
+    // The protocol's reply to `touchCancel` does not promise that the DOM `pointercancel` has been dispatched yet (under CPU
+    // throttling it arrives well after the reply), so wait for the whole sequence instead of reading it once.
+    await expect
+      .poll(() => page.evaluate(() => (window as unknown as { __touchSeen: string[] }).__touchSeen), {
+        message: 'the second pointer reached the draw area: two presses, one release, one cancel',
+      })
+      .toEqual(['pointerdown:1', 'pointerup:1', 'pointerdown:2', 'pointercancel:2']);
     const during = await settledState(page);
     expect(during.overlayInkPixels, 'the mouse stroke is still being previewed').toBeGreaterThan(0);
     expect(during.rows, 'the touch added no state').toBe(h.baseline.rows);
