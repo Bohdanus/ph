@@ -14,6 +14,7 @@ import type {
 import { pointsBoundingPos } from './draw.ts';
 import { posToSortedRect, sortRect, trimRect } from './rect.ts';
 import { resetOverlayAlpha } from './canvas.ts';
+import { releaseCanvas } from './release-canvas.ts';
 import { MAX_CREATABLE_DOCUMENT_PIXELS } from './raster-limits.ts';
 import type { DocumentFrame } from '../contexts/document-frame.ts';
 import { documentToCanvasPoint } from '../contexts/document-frame.ts';
@@ -552,8 +553,13 @@ function createSelectionCanvas(width: number, height: number): ClipboardCanvas {
   }
 
   const canvas = document.createElement('canvas');
-  canvas.width = safeWidth;
-  canvas.height = safeHeight;
+  try {
+    canvas.width = safeWidth;
+    canvas.height = safeHeight;
+  } catch (error) {
+    releaseCanvas(canvas);
+    throw error;
+  }
 
   return canvas;
 }
@@ -690,9 +696,14 @@ function getSelectionCanvasBounds(points: Point[], padding = 0, imageSize?: Size
 
 export function cloneBitmapToCanvas(source: BitmapSource): ClipboardCanvas {
   const destCanvas = createSelectionCanvas(source.width, source.height);
-  const ctx = requireSelectionCanvasContext(destCanvas, 'cloneBitmapToCanvas');
-
-  ctx.drawImage(source as CanvasImageSource, 0, 0);
+  try {
+    const ctx = requireSelectionCanvasContext(destCanvas, 'cloneBitmapToCanvas');
+    ctx.drawImage(source as CanvasImageSource, 0, 0);
+  } catch (error) {
+    // The caller never receives this canvas, so nothing else can give it back.
+    releaseCanvas(destCanvas);
+    throw error;
+  }
 
   return destCanvas;
 }
