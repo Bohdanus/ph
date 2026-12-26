@@ -2,6 +2,7 @@
  * A live Move of selected pixels cuts the selection once and reuses it for every preview. The cut canvas is given back
  * when the preview is cancelled or the selection is cut again, not left to the garbage collector.
  */
+import { moveSelectionPixels } from '../../tools/moveSelection.ts';
 import { act, renderHook } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -103,6 +104,20 @@ describe('the cut a live Move of selected pixels keeps', () => {
 
     act(() => result.current.layers.cancelLayerPreview());
     expect(cuts()).toHaveLength(0);
+  });
+
+  it('is given back by a call that holds it for no one, as a commit and a replay are', () => {
+    const source = new OffscreenCanvas(LAYER.width, LAYER.height);
+    const paint = source.getContext('2d')!;
+    paint.fillStyle = '#c00000';
+    paint.fillRect(0, 0, LAYER.width, LAYER.height);
+    const toolArgs = move(snapshot(), 2) as unknown as { selectionMove: Parameters<typeof moveSelectionPixels>[1] };
+    const before = made.length;
+
+    const [result] = moveSelectionPixels({ bitmap: source, size: LAYER }, toolArgs.selectionMove);
+
+    expect(result).not.toBe(source);
+    expect(made.slice(before).filter((surface) => !surface.released)).toEqual([result]);
   });
 
   it('gives the earlier cut back when the selection is cut again', async () => {

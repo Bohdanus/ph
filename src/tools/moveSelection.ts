@@ -254,7 +254,13 @@ export function moveSelectionPixels(
   // The layer grows from where it sits now. A replay whose earlier entries were switched off can hold the layer
   // somewhere else than at press, and the recorded position would drag the whole layer back there.
   const layerBounds = layerOrigin ? { ...move.layerBounds, x: layerOrigin.x, y: layerOrigin.y } : move.layerBounds;
-  return lift ? placeSelectionLift(source, lift, { delta: move.delta, layerBounds }) : [source.raster];
+  if (!lift) return [source.raster];
+  try {
+    return placeSelectionLift(source, lift, { delta: move.delta, layerBounds });
+  } finally {
+    // A cut made for this call alone has been drawn into the result. A held one belongs to whoever holds it.
+    if (!liftOnce) releaseCanvas(lift.moved);
+  }
 }
 
 export type LiftOnce = (selection: SelectionProcessorSnapshot, cut: () => SelectionLift | null) => SelectionLift | null;
