@@ -487,27 +487,28 @@ export function drawLayer(
 export function composeDocumentSample(layers: readonly Layer[], documentFrame: DocumentFrame): DocumentSample | null {
   const size = documentFrameSize(documentFrame);
   const canvas = new OffscreenCanvas(Math.max(1, size.width), Math.max(1, size.height));
-  const context = canvas.getContext('2d') as unknown as CanvasRenderingContext2D | null;
-  if (!context) {
-    // No caller receives the surface, so nothing else can release it.
-    retireCanvas(canvas);
-    return null;
-  }
-  context.imageSmoothingEnabled = false;
-  for (const layer of layers) {
-    if (!layer.visible) continue;
-    try {
-      // A layer the presentation would skip (no bitmap, a filter this browser cannot apply)
-      // contributes nothing here either.
-      drawLayer(context, layer, documentFrame, false, 1);
-    } catch (error) {
-      if (error instanceof FilterArgumentUnrenderableError || error instanceof CanvasFilterUnsupportedError) continue;
-      // No caller receives the surface, so nothing else can release it. A refused reset must not replace `error`.
-      retireCanvas(canvas);
-      throw error;
+  let sampled = false;
+  try {
+    const context = canvas.getContext('2d') as unknown as CanvasRenderingContext2D | null;
+    if (!context) return null;
+    context.imageSmoothingEnabled = false;
+    for (const layer of layers) {
+      if (!layer.visible) continue;
+      try {
+        // A layer the presentation would skip (no bitmap, a filter this browser cannot apply)
+        // contributes nothing here either.
+        drawLayer(context, layer, documentFrame, false, 1);
+      } catch (error) {
+        if (error instanceof FilterArgumentUnrenderableError || error instanceof CanvasFilterUnsupportedError) continue;
+        throw error;
+      }
     }
+    sampled = true;
+    return { bitmap: canvas, x: documentFrame.x, y: documentFrame.y };
+  } finally {
+    // Without a sample no caller receives the surface, so nothing else can release it.
+    if (!sampled) retireCanvas(canvas);
   }
-  return { bitmap: canvas, x: documentFrame.x, y: documentFrame.y };
 }
 
 type SnapshotSurface = OffscreenCanvas | HTMLCanvasElement;

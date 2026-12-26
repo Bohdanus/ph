@@ -1,13 +1,7 @@
 /**
- * Open defect, pinned so that fixing it flips this file: `restoreRasterBacking` makes the grown canvas (`expanded`)
- * before it reads the processor output and before it checks an Eraser coverage against it. When either read, or the
- * coverage check, refuses, the canvas is held by nobody: the caller never receives it and no step gives it back.
- *
- * The real Eraser never grows a layer, so only a processor that returns a bigger raster with a position patch reaches
- * this on the Eraser path; a growing Smudge reaches it without a coverage. Both are refused after the allocation.
- *
- * `it.fails` passes while the defect is there. When the canvas is given back on a refusal the assertions hold,
- * `it.fails` turns red, and the markers should be removed.
+ * A restore that has made the grown canvas and then refuses (the processor output cannot be read, or an Eraser
+ * coverage does not fit) gives that canvas back: the caller never receives it, and the backing stays its own.
+ * The real Eraser never grows a layer; a growing Smudge reaches this without a coverage.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -41,7 +35,7 @@ function grown() {
 }
 
 describe('restoreRasterBacking, when it has made the grown canvas and then refuses', () => {
-  it.fails('gives the grown canvas back when the processed raster cannot be read', () => {
+  it('gives the grown canvas back when the processed raster cannot be read', () => {
     const { backing, processed, bounds, patch } = grown();
     processed.ctx.getImageData = () => {
       throw new Error('read refused');
@@ -57,7 +51,7 @@ describe('restoreRasterBacking, when it has made the grown canvas and then refus
     expect(zeroings(fresh[0]!)).toBe('1w/1h');
   });
 
-  it.fails('gives the grown canvas back when an Eraser coverage does not fit the grown result', () => {
+  it('gives the grown canvas back when an Eraser coverage does not fit the grown result', () => {
     const { backing, processed, bounds, patch } = grown();
     const coverage = surface(4, 4);
     const mark = made.length;
