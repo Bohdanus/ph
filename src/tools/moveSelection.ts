@@ -157,25 +157,31 @@ export function liftSelectionPixels(
 
   const box = { x: region.x + left, y: region.y + top, width: right - left + 1, height: bottom - top + 1 };
   const moved = new OffscreenCanvas(box.width, box.height);
-  const movedContext = context2d(moved);
-  const pixels = movedContext.createImageData(box.width, box.height);
-  for (let y = 0; y < box.height; y += 1) {
-    for (let x = 0; x < box.width; x += 1) {
-      const pixel = (top + y) * region.width + left + x;
-      const share = movedAlpha[pixel];
-      if (share === 0) continue;
-      const from = pixel * 4;
-      const to = (y * box.width + x) * 4;
-      pixels.data[to] = rest.data[from];
-      pixels.data[to + 1] = rest.data[from + 1];
-      pixels.data[to + 2] = rest.data[from + 2];
-      pixels.data[to + 3] = share;
-      const kept = rest.data[from + 3] - share;
-      if (kept === 0) rest.data.fill(0, from, from + 4);
-      else rest.data[from + 3] = kept;
+  try {
+    const movedContext = context2d(moved);
+    const pixels = movedContext.createImageData(box.width, box.height);
+    for (let y = 0; y < box.height; y += 1) {
+      for (let x = 0; x < box.width; x += 1) {
+        const pixel = (top + y) * region.width + left + x;
+        const share = movedAlpha[pixel];
+        if (share === 0) continue;
+        const from = pixel * 4;
+        const to = (y * box.width + x) * 4;
+        pixels.data[to] = rest.data[from];
+        pixels.data[to + 1] = rest.data[from + 1];
+        pixels.data[to + 2] = rest.data[from + 2];
+        pixels.data[to + 3] = share;
+        const kept = rest.data[from + 3] - share;
+        if (kept === 0) rest.data.fill(0, from, from + 4);
+        else rest.data[from + 3] = kept;
+      }
     }
+    movedContext.putImageData(pixels, 0, 0);
+  } catch (error) {
+    // Nobody holds a cut that was not returned.
+    releaseCanvas(moved);
+    throw error;
   }
-  movedContext.putImageData(pixels, 0, 0);
   return { region, rest, moved, box };
 }
 
@@ -216,10 +222,15 @@ export function placeSelectionLift(
   }
 
   const canvas = new OffscreenCanvas(width, height);
-  const ctx = context2d(canvas);
-  ctx.drawImage(raster, originX, originY);
-  ctx.putImageData(rest, region.x + originX, region.y + originY);
-  ctx.drawImage(moved, targetX + originX, targetY + originY);
+  try {
+    const ctx = context2d(canvas);
+    ctx.drawImage(raster, originX, originY);
+    ctx.putImageData(rest, region.x + originX, region.y + originY);
+    ctx.drawImage(moved, targetX + originX, targetY + originY);
+  } catch (error) {
+    releaseCanvas(canvas);
+    throw error;
+  }
   if (!(growLeft || growTop || growRight || growBottom)) return [canvas];
 
   return [

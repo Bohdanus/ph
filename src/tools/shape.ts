@@ -1,6 +1,7 @@
 import type { CreatorToolParams, ToolResult } from './toolProcessors.ts';
 import type { Ctx2D, Point } from '../contexts/general-types.ts';
 import type { ToolArgs } from '../contexts/tool-types.ts';
+import { releaseCanvas } from '../util/release-canvas.ts';
 
 export type FigureType = 'line' | 'rectangle' | 'oval' | 'triangle' | 'polygon' | 'star';
 
@@ -401,20 +402,26 @@ export const shape =
     }
 
     const canvas = new OffscreenCanvas(size.width * backingScale, size.height * backingScale);
-    const ctx = canvas.getContext('2d')!;
-    ctx.setTransform(backingScale, 0, 0, backingScale, 0, 0);
-    const shapeArgs = { ...args, toolName: 'shape', figure: normalizeFigure(args.figure) } as ShapeToolArgs;
-
-    // `setShapeCtx` writes stroke, fill, alpha and the dash and leaves them on the context, so
-    // every caller has to bracket it. The bracket cannot live inside `setShapeCtx`: `drawShape`
-    // reads exactly the values it wrote, and the overlay paints many times per one `setShapeCtx`.
-    ctx.save();
     try {
-      setShapeCtx(ctx, shapeArgs);
+      const ctx = canvas.getContext('2d')!;
+      ctx.setTransform(backingScale, 0, 0, backingScale, 0, 0);
+      const shapeArgs = { ...args, toolName: 'shape', figure: normalizeFigure(args.figure) } as ShapeToolArgs;
 
-      drawShape(ctx, shapeArgs);
-    } finally {
-      ctx.restore();
+      // `setShapeCtx` writes stroke, fill, alpha and the dash and leaves them on the context, so
+      // every caller has to bracket it. The bracket cannot live inside `setShapeCtx`: `drawShape`
+      // reads exactly the values it wrote, and the overlay paints many times per one `setShapeCtx`.
+      ctx.save();
+      try {
+        setShapeCtx(ctx, shapeArgs);
+
+        drawShape(ctx, shapeArgs);
+      } finally {
+        ctx.restore();
+      }
+    } catch (error) {
+      // A surface that is never returned has no other owner to give it back.
+      releaseCanvas(canvas);
+      throw error;
     }
 
     return [canvas];

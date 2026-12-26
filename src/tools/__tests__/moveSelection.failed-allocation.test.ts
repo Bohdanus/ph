@@ -7,11 +7,8 @@ import type { SelectionProcessorSnapshot } from '../../util/selection.ts';
 import { liftSelectionPixels, moveSelectionPixels } from '../moveSelection.ts';
 
 /**
- * Open defect, not fixed: a surface that the cut or the placing makes and then cannot set up is dropped without its
- * sides set to zero, so its backing store waits for collection. Every other surface of the Move of selected pixels is
- * given back, also when the call fails: the mask surface, the surface the pixels are read through, and the cut a call
- * makes for itself. The two surfaces left are the one made for the cut itself (when it has no 2D context, or cannot be
- * written to) and the one made for the result (when it has no 2D context): the call throws, and nobody else holds them.
+ * A surface that the cut or the placing makes and then cannot set up has no owner, so the call gives it back before the
+ * error leaves. Every other surface of the Move of selected pixels is given back too, also when the call fails.
  */
 
 const size = { width: 6, height: 5 };
@@ -50,7 +47,7 @@ describe('the surface made for the cut when it cannot be set up', () => {
     expect(made.slice(before).map((canvas) => canvas.constructedAs.join('x'))).toEqual(['3x2', '3x2', '3x2']);
   });
 
-  it.fails('is given back once per side when it has no 2D context', () => {
+  it('is given back once per side when it has no 2D context', () => {
     const { made, raster, before } = open();
     armCanvasFaults([{ kind: 'nullContext', ordinal: 2 }]);
     expect(() => liftSelectionPixels({ raster: raster as never, size }, selection)).toThrow();
@@ -59,7 +56,7 @@ describe('the surface made for the cut when it cannot be set up', () => {
     expect(releaseAttempts(cut)).toEqual({ width: 1, height: 1 });
   });
 
-  it.fails('is given back once per side when the pixels cannot be written to it', () => {
+  it('is given back once per side when the pixels cannot be written to it', () => {
     const { made, raster, before } = open();
     armCanvasFaults([{ kind: 'write', ordinal: 2 }]);
     expect(() => liftSelectionPixels({ raster: raster as never, size }, selection)).toThrow();
@@ -68,13 +65,20 @@ describe('the surface made for the cut when it cannot be set up', () => {
 });
 
 describe('the surface made for the result when it cannot be set up', () => {
-  it.fails('is given back once per side when it has no 2D context', () => {
+  it('is given back once per side when it has no 2D context', () => {
     const { made, raster, before } = open();
     armCanvasFaults([{ kind: 'nullContext', ordinal: 3 }]);
     expect(() => moveSelectionPixels({ bitmap: raster as never, size }, move)).toThrow();
     const result = made[before + 3]!;
     expect(result.constructedAs).toEqual([6, 5]);
     expect(releaseAttempts(result)).toEqual({ width: 1, height: 1 });
+  });
+
+  it.each(['draw', 'write'] as const)('is given back once per side when a %s on it fails', (kind) => {
+    const { made, raster, before } = open();
+    armCanvasFaults([{ kind, ordinal: 3 }]);
+    expect(() => moveSelectionPixels({ bitmap: raster as never, size }, move)).toThrow(`${kind} refused`);
+    expect(releaseAttempts(made[before + 3]!)).toEqual({ width: 1, height: 1 });
   });
 
   it('leaves the cut given back, whatever happens to the result', () => {
