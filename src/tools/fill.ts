@@ -1,8 +1,8 @@
+import { retireCanvas } from '../contexts/retire-canvas.ts';
 import { createFloodFillMask } from '../util/floodFill.ts';
 import { blendPixel } from '../util/pixels.ts';
 import { createSelectionAlphaMask } from '../util/selection.ts';
 import { isRasterSelectionSizeWithinBudget } from '../util/selection-mask.ts';
-import { releaseCanvas } from '../util/release-canvas.ts';
 import { DocumentSampleMissingError, requiresDocumentSample, type DocumentSample } from './documentSample.ts';
 import type { ToolArgs } from '../contexts/tool-types.ts';
 import type {
@@ -102,8 +102,9 @@ const readSourcePixels = (bitmap: BitmapSource, size: Size): ImageData => {
     context.drawImage(bitmap, 0, 0, size.width, size.height);
     return context.getImageData(0, 0, size.width, size.height);
   } finally {
-    // Scratch for this one read; the ImageData does not borrow it.
-    releaseCanvas(sourceCanvas);
+    // Scratch for this one read; the ImageData does not borrow it. A refused reset must not replace the pixels
+    // being returned or the failure being thrown.
+    retireCanvas(sourceCanvas);
   }
 };
 

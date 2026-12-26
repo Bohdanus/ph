@@ -22,6 +22,11 @@ With the opt-in `--until-delivered` (see "Waiting for a delivery") `ALREADY-DELI
 `RECONCILE` and `BUSY` speak about the caller's **landing commit**, not the candidate: the candidate is never
 published by that wait, and a `BUSY` that ends the wait says "wait budget ... ended" in its reason.
 
+A `DEFERRED` for a CI wait that ended says which state it ended in. When the GitHub API was rate-limited it says
+when the limit resets (or that this is unknown) and how long the wait lasted, rounded down, and an immediate
+defer says so instead of claiming the whole wait budget; the reason holds only those numbers and the state word,
+never a provider message.
+
 Exit 75 (`EX_TEMPFAIL`) means "not delivered, new evidence is needed": do **not** retry in a loop and never
 bypass. A wait that ends is never permission; only two quiet snapshots in which the prior mirror `main` push
 run is **registered** and no `push`/`repository_dispatch` run is active release a publication.

@@ -76,6 +76,32 @@ describe('filter stack', () => {
     expect(normalizeFilterStack({ version: 1, filters }).filters).toHaveLength(MAX_FILTER_STACK_LENGTH);
   });
 
+  it('rejects invalid reorder indices and preserves the original stack', () => {
+    const stack: FilterStack = {
+      version: 1,
+      filters: ['a', 'b', 'c'].map((id) => ({ id, type: 'adjustment.invert', enabled: id !== 'b' })),
+    };
+    const original = structuredClone(stack);
+    for (const invalid of [NaN, Infinity, -Infinity, 0.5, -0.5]) {
+      expect(moveFilter(stack, invalid, 1)).toBe(stack);
+      expect(moveFilter(stack, 1, invalid)).toBe(stack);
+    }
+    expect(moveFilter(stack, -1, 0)).toBe(stack);
+    expect(moveFilter(stack, 3, 0)).toBe(stack);
+    for (const [from, to, ids] of [
+      [0, 2, ['b', 'c', 'a']],
+      [2, 0, ['c', 'a', 'b']],
+      [0, 99, ['b', 'c', 'a']],
+      [2, -99, ['c', 'a', 'b']],
+      // `splice` counts a small negative index from the end, so the move must clamp it to the front itself.
+      [2, -1, ['c', 'a', 'b']],
+    ] as const) {
+      const result = moveFilter(stack, from, to);
+      expect(result.filters).toEqual(ids.map((id) => original.filters.find((entry) => entry.id === id)));
+    }
+    expect(stack).toEqual(original);
+  });
+
   it('toggles, moves and removes by id without mutating the input', () => {
     const stack = addFilter(addFilter(EMPTY_FILTER_STACK, 'adjustment.invert', 'a'), 'adjustment.invert', 'b');
     const hidden = setFilterEnabled(stack, 'a', false);

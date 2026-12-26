@@ -52,11 +52,11 @@ An orphan `AUTO_MERGE` on the designated main checkout is handled by the landing
 continuous minutes: it preserves the old checkout, creates a replacement main worktree, revalidates
 the same landing pins, and retries without requiring the owner chat to be dead. Exit 75 means pending,
 not landed. Do not clear the marker or remove the old worktree. A dead owner's clean prepared `MERGE_HEAD` is recovered the same way only by a paid, confirmed agent running `main:landing recover-blocked` (see [`ORCHESTRATION.md`](ORCHESTRATION.md)); free agents only observe and report. For other four-hour landing alerts, the user explicitly authorizes
-one paid recovery case: when the alert names a confirmed-dead owner chat and the recorded landing process has stopped, launch a `gpt-6-luna`
-subagent with `xhigh` reasoning to take recovery ownership. Verify liveness from structured host
+one paid recovery case: when the alert names a confirmed-dead owner chat and the recorded landing process has stopped, launch a paid
+subagent, on any paid model, to take recovery ownership. Verify liveness from structured host
 metadata and confirm the full holder process tree stopped; never inspect the dead chat transcript. The active agent that sees the alert is
 responsible for launching the delegate, since a repository script cannot invoke the host's
-subagent tool. Give Luna the recovery worktree path, current lease token, and a bounded task to
+subagent tool. Give it the recovery worktree path, current lease token, and a bounded task to
 preserve the old state and restore a clean landing worktree. The repository CLI records and checks
 the lease but cannot prove which model the host actually launched.
 

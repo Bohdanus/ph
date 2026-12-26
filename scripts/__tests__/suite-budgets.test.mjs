@@ -117,6 +117,7 @@ const BUDGETED = [
   'install-hook.test.mjs',
   'entrypoint.test.mjs',
   'fenced-landing.test.mjs',
+  'find-session-id.test.mjs',
   'free-chat-search-agent.test.mjs',
   'free-model-kilo.test.mjs',
   'free-model-pool.test.mjs',

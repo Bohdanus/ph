@@ -5,6 +5,7 @@ import { useLayers } from '../../contexts/useLayer.ts';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
 import { createFloodFillMask } from '../../util/floodFill.ts';
 import { composeDocumentSample } from '../../contexts/layer-renderer.ts';
+import { retireCanvas } from '../../contexts/retire-canvas.ts';
 import { getSortedLayersArray } from '../../contexts/layer-utils.ts';
 import { isRasterSelectionSizeWithinBudget, MAX_RASTER_SELECTION_PIXELS } from '../../util/selection-mask.ts';
 import { clearCommandStatus, commandStatusScope, reportCommandRefusal } from '../../hooks/command-status-store.ts';
@@ -18,7 +19,6 @@ import {
 } from '../../contexts/presentation-evaluator.ts';
 import { documentPointToLayerLocal } from '../../util/layer-space.ts';
 import { getActiveSelection, getSelectionProcessorSnapshot } from '../../util/selection.ts';
-import { releaseCanvas } from '../../util/release-canvas.ts';
 import { canvasToDocumentPoint, documentFrameFromSize, documentFrameSize } from '../../contexts/document-frame.ts';
 
 type FillToolAreaProps = {
@@ -94,7 +94,7 @@ const isOutsideRaster = (seed: Point, size: Size): boolean =>
 const readLayerPixels = (bitmap: BitmapSource, size: Size): ImageData | null => {
   if (size.width <= 0 || size.height <= 0) return null;
 
-  let scratch: OffscreenCanvas | undefined;
+  let scratch: OffscreenCanvas | null = null;
   try {
     scratch = new OffscreenCanvas(size.width, size.height);
     const ctx = scratch.getContext('2d');
@@ -108,8 +108,8 @@ const readLayerPixels = (bitmap: BitmapSource, size: Size): ImageData | null => 
   } catch {
     return null;
   } finally {
-    // The ImageData is a copy; nothing else is drawn from this surface.
-    if (scratch) releaseCanvas(scratch);
+    // Scratch for this one read; the returned ImageData does not borrow it.
+    if (scratch) retireCanvas(scratch);
   }
 };
 
@@ -303,9 +303,7 @@ export const FillToolArea = ({ className }: FillToolAreaProps) => {
       return false;
     } finally {
       // Only this question read the composite; the fill composes its own.
-      if (sample) {
-        releaseCanvas(sample.bitmap as OffscreenCanvas);
-      }
+      if (sample) retireCanvas(sample.bitmap as OffscreenCanvas);
     }
   };
 

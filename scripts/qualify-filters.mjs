@@ -12,6 +12,8 @@
  *     PH_QUALIFY_MACHINE_LABEL names the machine and is REQUIRED (lower-case letters, digits, dashes; e.g.
  *     owner-laptop, gpu-box-1): a label the owner chose, never derived from the hostname, so a public commit
  *     carries nothing about the machine's network name. The run must exit 0, or no receipt is written.
+ *     The run tests the app its own web server starts: a PLAYWRIGHT_BASE_URL that is not the same address as
+ *     http://127.0.0.1:<PLAYWRIGHT_PORT> is refused before anything runs (PEWORK-1469).
  *
  *   node scripts/qualify-filters.mjs check   (npm run qualify:filters:check)
  *     Pure and quick, and reads COMMITTED objects only: the receipts are the regular-file blobs under
@@ -41,6 +43,7 @@ import {
   isCiEnvironment,
   machineLabel,
   MAX_RESULTS_BYTES,
+  qualificationAppProblem,
 } from '../src/engine/verification/filter-qualification.ts';
 import {
   MAX_QUALIFICATION_RECEIPT_BYTES,
@@ -218,6 +221,11 @@ export function local({ root = ROOT, env = process.env, runQualification = defau
       `${PREFIX} refused: set ${LABEL_ENV} to a name for this machine (lower-case letters, digits and dashes, 1-40; e.g. owner-laptop)` +
         (given === undefined ? '' : `; ${JSON.stringify(given)} is not one`)
     );
+    return 2;
+  }
+  const appProblem = qualificationAppProblem(env);
+  if (appProblem !== null) {
+    console.error(`${PREFIX} refused: ${appProblem}; a receipt must describe the tests of this checkout`);
     return 2;
   }
   const before = gitState(root);

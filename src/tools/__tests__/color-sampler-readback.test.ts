@@ -165,6 +165,42 @@ describe('readColorSampler', () => {
     });
   });
 
+  it('refuses with the same named reason when asking for the context throws', () => {
+    // A canvas whose control was handed to an OffscreenCanvas throws `InvalidStateError` from `getContext`,
+    // and a throw there would escape the click that placed the sampler.
+    const canvas = document.createElement('canvas');
+    canvas.width = 8;
+    canvas.height = 8;
+    const getContext = vi.fn(() => {
+      throw new DOMException('The canvas control was transferred', 'InvalidStateError');
+    });
+    canvas.getContext = getContext as unknown as HTMLCanvasElement['getContext'];
+
+    expect(readColorSampler(canvas, { x: 1, y: 1 }, 1, { width: 8, height: 8 })).toEqual({
+      ok: false,
+      reason: COLOR_SAMPLER_READBACK_UNAVAILABLE,
+    });
+    expect(getContext).toHaveBeenCalledTimes(1);
+  });
+
+  it('guards only the context request: a bad caller argument is still an error, not a refusal', () => {
+    // The TypeError comes from the sampling arithmetic reading the missing frame size, which runs after the context
+    // request. Had the guard been widened over that code, this would come back as a refusal and hide the caller's bug.
+    const { canvas } = canvasOf(8, 8);
+    expect(() => readColorSampler(canvas, { x: 1, y: 1 }, 1, undefined as unknown as Size)).toThrow(TypeError);
+  });
+
+  it('keeps the quiet nothing and the exact colour for a readable canvas', () => {
+    // The guard covers acquiring the context only: what a readable canvas answers is unchanged.
+    const { canvas, calls } = canvasOf(8, 8);
+    expect(readColorSampler(canvas, { x: 40, y: 40 }, 1, { width: 8, height: 8 })).toEqual({ ok: true, color: null });
+    expect(calls).toEqual([]);
+    expect(readColorSampler(canvas, { x: 1, y: 1 }, 1, { width: 8, height: 8 })).toEqual({
+      ok: true,
+      color: '#0a141e',
+    });
+  });
+
   it('refuses when the context has no getImageData, rather than throwing a TypeError', () => {
     // The guard the Eyedropper's area also carries, for the same reason: a 2D context without
     // `getImageData` is reachable under a stub, and without this check the caller would see an
