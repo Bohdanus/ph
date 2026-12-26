@@ -34,9 +34,13 @@ function readPixels(bitmap: BitmapSource): ImageData {
   assertBackingBudget(bitmap.width, bitmap.height);
   if ('getContext' in bitmap) return context(bitmap).getImageData(0, 0, bitmap.width, bitmap.height);
   const surface = new OffscreenCanvas(bitmap.width, bitmap.height);
-  const ctx = context(surface);
-  ctx.drawImage(bitmap, 0, 0, bitmap.width, bitmap.height);
-  return ctx.getImageData(0, 0, bitmap.width, bitmap.height);
+  try {
+    const ctx = context(surface);
+    ctx.drawImage(bitmap, 0, 0, bitmap.width, bitmap.height);
+    return ctx.getImageData(0, 0, bitmap.width, bitmap.height);
+  } finally {
+    retireCanvas(surface);
+  }
 }
 
 /**
@@ -60,15 +64,16 @@ export function captureRasterBacking(
   assertBackingBudget(original.width, original.height, limit);
   const canvas =
     owned && original instanceof OffscreenCanvas ? original : new OffscreenCanvas(original.width, original.height);
-  if (canvas !== original) context(canvas).drawImage(original, 0, 0, original.width, original.height);
-  const baseline = readPixels(logical);
-  return {
-    canvas,
-    baseline,
-    scaleX: original.width / size.width,
-    scaleY: original.height / size.height,
-    limit: limit ?? MAX_AFFINE_PIXELS,
-  };
+  const scaleX = original.width / size.width;
+  const scaleY = original.height / size.height;
+  try {
+    if (canvas !== original) context(canvas).drawImage(original, 0, 0, original.width, original.height);
+    return { canvas, baseline: readPixels(logical), scaleX, scaleY, limit: limit ?? MAX_AFFINE_PIXELS };
+  } catch (error) {
+    // No caller receives the private copy. An owned original stays with its owner.
+    if (canvas !== original) retireCanvas(canvas);
+    throw error;
+  }
 }
 
 /**
