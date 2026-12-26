@@ -103,10 +103,23 @@ describe('read-only pickup report', () => {
     it('asks no category of a card that is not on offer, and stays unknown with the whole report', () => {
       const held = reportPickup(snapshot([card(1, { workCategory: 'coding' }), card(2, { held: true })])).reserve;
       expect(held.practical.totalOfferable).toBe(1);
-      const unproved = snapshot([card(1, { workCategory: 'coding' }), card(2, { sourceVerified: false })]);
-      expect(reportPickup(unproved).reserve.practical.totalOfferable).toBeNull();
-      const partial = { ...snapshot([card(1, { workCategory: 'coding' })]), inventoryComplete: false };
-      expect(reportPickup(partial).reserve.practical.totalOfferable).toBeNull();
+      const unknown = { totalOfferable: null, floorMet: null, targetMet: null };
+      const enough = offered(1, 25, 'coding');
+      const unproved = snapshot([...enough, card(99, { sourceVerified: false })]);
+      expect(reportPickup(unproved).reserve.practical).toMatchObject(unknown);
+      const partial = { ...snapshot(enough), inventoryComplete: false };
+      expect(reportPickup(partial).reserve.practical).toMatchObject(unknown);
+      expect(reportPickup(partial).reserve.practical.byCategory.coding).toBe(25);
+    });
+
+    it.each([
+      [9, false, false],
+      [10, true, false],
+      [24, true, false],
+      [25, true, true],
+    ])('applies the floor and target to %i coding cards among others', (n, floorMet, targetMet) => {
+      const cards = [...offered(1, n, 'coding'), ...offered(100, 30, 'research')];
+      expect(reportPickup(snapshot(cards)).reserve.practical).toMatchObject({ totalOfferable: n, floorMet, targetMet });
     });
 
     it.each(['docs', '', 'Coding', 'toString', 3, true])('refuses the category %j', (workCategory) => {
