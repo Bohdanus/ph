@@ -642,6 +642,91 @@ describe('an ordinary switch asks for memory before anything else (PEWORK-1449)'
     return c;
   }
 
+  describe('PEWORK-1635 first-wins policy (qualification only)', () => {
+    it.each([
+      ['preparing', 'valid switch'],
+      ['preparing', 'invalid switch'],
+      ['preparing', 'close'],
+      ['painting', 'valid switch'],
+      ['painting', 'invalid switch'],
+      ['painting', 'close'],
+    ] as const)('preserves the first activation during %s when a %s arrives', async (phase, request) => {
+      const env = twoPhotos();
+      const c = addThird(env);
+      expect(env.snapshot().activeId).toBe(c);
+      const ledger = installLedger(needed);
+      const ask = vi.spyOn(ledger, 'tryReserve');
+      const finishPreparation = phase === 'preparing' ? holdPreparation(env) : undefined;
+      let first!: Promise<Choice>;
+      await act(async () => {
+        first = env.binding.workspace.switchTo(env.a);
+      });
+      if (phase === 'painting') await expect(first).resolves.toEqual({ ok: true });
+
+      expect(ask).toHaveBeenCalledTimes(1);
+      expect(ledger.snapshot()).toMatchObject({ availableBytes: 0, openReservations: 1 });
+      const accepted = env.live();
+      const registry = env.snapshot();
+      env.calls.length = 0;
+      ask.mockClear();
+      const decide = vi.fn(async () => 'discard' as const);
+      let competing!: Promise<{ ok: boolean }>;
+      let response: { ok: boolean } | undefined;
+      await act(async () => {
+        competing =
+          request === 'close'
+            ? env.binding.closePhoto(registry.activeId!, decide)
+            : env.binding.workspace.switchTo(request === 'valid switch' ? env.b : 'missing-photo');
+        void competing.then((outcome) => {
+          response = outcome;
+        });
+      });
+
+      const beforeRelease = {
+        response,
+        reservedAgain: ask.mock.calls.length,
+        decided: decide.mock.calls.length,
+        calls: [...env.calls],
+        sameLive: env.live() === accepted,
+        sameRegistry: env.snapshot() === registry,
+        ledger: ledger.snapshot(),
+      };
+
+      // Always release the held boundary before checking the policy, including when the old code queued a switch.
+      if (finishPreparation) {
+        env.state.preparing = null;
+        await act(async () => finishPreparation());
+      }
+      await paint(env);
+      const firstOutcome = await first;
+      await competing;
+      await paint(env);
+
+      expect.soft(beforeRelease).toMatchObject({
+        response: { ok: false },
+        reservedAgain: 0,
+        decided: 0,
+        calls: [],
+        sameLive: true,
+        sameRegistry: true,
+        ledger: { availableBytes: 0, openReservations: 1 },
+      });
+      if (request !== 'invalid switch') {
+        expect.soft(beforeRelease.response).toMatchObject({ reason: 'busy' });
+      }
+      expect.soft(firstOutcome).toEqual({ ok: true });
+      expect.soft(env.snapshot().activeId).toBe(env.a);
+      expect.soft(env.live().documentId).toBe(env.docA);
+      expect.soft(env.calls.filter((call) => call === 'SWITCH_DOCUMENT')).toHaveLength(phase === 'preparing' ? 1 : 0);
+      expect(ledger.snapshot()).toMatchObject({ availableBytes: needed, openReservations: 0 });
+
+      await expect(choose(env, c)).resolves.toEqual({ ok: true });
+      await paint(env);
+      expect(env.snapshot().activeId).toBe(c);
+      expect(ledger.snapshot()).toMatchObject({ availableBytes: needed, openReservations: 0 });
+    });
+  });
+
   it('asks once, before it dispatches, and holds the memory until the paint', async () => {
     const env = twoPhotos();
     const ledger = installLedger(needed);
