@@ -101,8 +101,9 @@ export const yieldToEventLoop = (): Promise<void> =>
  * rejection is still observed. Clear the per-wait completion reference and abort listener as
  * soon as either wins, even if the scheduler promise never settles. There is no running job
  * unit at this boundary, so cancellation can safely reach the runner's ordinary dispose path.
+ * The filter dialog uses it for its own waits before and after a run, where nothing is computing either.
  */
-function waitForScheduler(yielder: () => Promise<void>, signal: AbortSignal | undefined): Promise<void> {
+export function waitForScheduler(yielder: () => Promise<void>, signal: AbortSignal | undefined): Promise<void> {
   if (!signal) return yielder();
   if (signal.aborted) return Promise.resolve();
   return new Promise<void>((resolve, reject) => {
