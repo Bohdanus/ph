@@ -5,6 +5,10 @@ const STATES = new Set(['Proposed', 'Claimed', 'In progress', 'Blocked', 'Review
 const MAX_ROWS = 2000;
 const FLOOR = 10;
 const TARGET = 25;
+// The kind of work a card asks for, as the caller's authorized classification gives it; nothing here reads it from a
+// title or a label. `coding` includes tests and docs, `research` reference work, `decision` anything waiting on one or
+// deferred, `delivery` publication, review and recovery. `unknown`, or no category at all, is a card nobody classified.
+const WORK = ['coding', 'research', 'decision', 'delivery', 'unknown'];
 const FLAGS = ['unowned', 'prescreen', 'held', 'duplicate', 'landed', 'sourceVerified', 'ownershipVerified'];
 
 function object(value, label) {
@@ -51,6 +55,9 @@ function inventory(snapshot) {
     for (const flag of FLAGS) {
       if (card[flag] != null && typeof card[flag] !== 'boolean') throw new TypeError('Invalid card flag.');
     }
+    if (card.workCategory != null && !WORK.includes(card.workCategory)) {
+      throw new TypeError('Invalid card work category.');
+    }
     count(card.attempt, 'attempt');
     edges += card.dependencies.length;
     if (edges > 20_000) throw new RangeError('Dependency count exceeds the report limit.');
@@ -58,6 +65,7 @@ function inventory(snapshot) {
   }
   const counts = { offerable: 0, excluded: 0, unknown: 0 };
   const reasons = {};
+  const byCategory = { coding: 0, research: 0, decision: 0, delivery: 0, unknown: 0 };
   for (const card of cards) {
     let reason;
     let category = 'excluded';
@@ -86,8 +94,11 @@ function inventory(snapshot) {
     }
     counts[category]++;
     reasons[reason] = (reasons[reason] ?? 0) + 1;
+    if (category === 'offerable') byCategory[card.workCategory ?? 'unknown']++;
   }
   const known = complete && counts.unknown === 0;
+  // An offerable card nobody has classified could be either, so the coding reserve is then unknown, not smaller.
+  const codingKnown = known && byCategory.unknown === 0;
   return {
     ...counts,
     totalOfferable: known ? counts.offerable : null,
@@ -97,6 +108,12 @@ function inventory(snapshot) {
     targetMet: known ? counts.offerable >= TARGET : null,
     inventoryComplete: complete,
     reasons,
+    practical: {
+      byCategory,
+      totalOfferable: codingKnown ? byCategory.coding : null,
+      floorMet: codingKnown ? byCategory.coding >= FLOOR : null,
+      targetMet: codingKnown ? byCategory.coding >= TARGET : null,
+    },
   };
 }
 
