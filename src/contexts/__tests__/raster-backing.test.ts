@@ -175,3 +175,46 @@ describe('raster backing preservation', () => {
     );
   });
 });
+
+describe('a Background stroke on a finer backing', () => {
+  const eraserPaintCase = (weightByte: number) => {
+    // Two backing cells per logical pixel, each its own shade, so lost detail would show.
+    const original = new PixelCanvas(4, 1);
+    for (let x = 0; x < 4; x++) original.pixel(x, 0, 40 * (x + 1));
+    const logical = new PixelCanvas(2, 1).pixel(0, 0, 60).pixel(1, 0, 140);
+    const backing = captureRasterBacking(bitmap(original), bitmap(logical), { width: 2, height: 1 });
+    const processed = new PixelCanvas(2, 1);
+    const apply = vi.fn((params: { bitmap: PixelCanvas }) => () => {
+      const coverage = new PixelCanvas(2, 1).pixel(0, 0, 255).pixel(1, 0, 255);
+      coverage.data[3] = 255 - weightByte;
+      expect(params.bitmap.data.every((value) => value === 255)).toBe(true);
+      return [bitmap(coverage)];
+    });
+    const args = { toolName: 'eraser', backgroundPaint: '#000000' } as unknown as ToolArgs;
+    const result = restoreToolRasterBacking(
+      backing,
+      bitmap(processed),
+      { x: 0, y: 0, width: 2, height: 1 },
+      undefined,
+      { imageProcessor: apply } as unknown as ToolProcessorDefinition,
+      args,
+      { width: 2, height: 1 }
+    ) as unknown as PixelCanvas;
+
+    return { result, apply };
+  };
+
+  it('paints the colour over each backing cell of a covered pixel and asks for coverage without it', () => {
+    const { result, apply } = eraserPaintCase(255);
+
+    expect(red(result)).toEqual([0, 0, 120, 160]);
+    expect(Array.from(result.data).filter((_, index) => index % 4 === 3)).toEqual([255, 255, 255, 255]);
+    expect(apply).toHaveBeenCalledTimes(1);
+  });
+
+  it('mixes by the coverage and keeps the difference between neighbouring cells', () => {
+    const { result } = eraserPaintCase(128);
+
+    expect(red(result)).toEqual([20, 40, 120, 160]);
+  });
+});

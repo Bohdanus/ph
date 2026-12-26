@@ -11,6 +11,7 @@ import {
   type BrushTipSettings,
 } from '../util/brush-engine.ts';
 import { pixelIndex } from '../util/pixels.ts';
+import { parseHexColorBytes } from '../util/smudge-linear-color.ts';
 import { createSelectionAlphaMask } from '../util/selection.ts';
 import { advanceFlowCoverage, FLOW_COVERAGE_SCALE } from '../util/flow-coverage.ts';
 import type { ToolArgs } from '../contexts/tool-types.ts';
@@ -74,6 +75,11 @@ export type EraserToolArgs = {
    * handed to the shared painter always has a `fillStyle`/`strokeStyle` to write.
    */
   color: string;
+  /**
+   * Set only for a stroke on the Background, which cannot hold transparency: the stroke paints this
+   * colour, as it was when the stroke started, over the same pixels it would otherwise have erased.
+   */
+  backgroundPaint?: string;
   points: Point[];
   /** The committed selection snapshot that clips this stroke during replay. */
   selection?: {
@@ -299,6 +305,43 @@ const eraseWithFlow = (
   ctx.putImageData(image, 0, 0);
 };
 
+/**
+ * The Background's stroke. `ctx` holds the stroke erased out of an opaque sheet, so the alpha missing
+ * from each pixel is how much of the background colour covers `original` there.
+ */
+const paintBackground = (
+  ctx: OffscreenCanvasRenderingContext2D,
+  original: ImageData,
+  [red, green, blue]: [number, number, number],
+  selectionMask: Uint8Array | null
+) => {
+  const image = ctx.getImageData(0, 0, original.width, original.height);
+  const from = original.data;
+  const to = image.data;
+
+  for (let offset = 0; offset < to.length; offset += 4) {
+    const weight = ((255 - to[offset + 3]) / 255) * (selectionMask ? selectionMask[offset / 4] / 255 : 1);
+    const kept = (from[offset + 3] / 255) * (1 - weight);
+    const alpha = weight + kept;
+
+    // An untouched pixel keeps its bytes, a fully transparent one's colour channels included.
+    if (!(weight > 0)) {
+      to[offset] = from[offset];
+      to[offset + 1] = from[offset + 1];
+      to[offset + 2] = from[offset + 2];
+      to[offset + 3] = from[offset + 3];
+      continue;
+    }
+
+    to[offset] = Math.round((red * weight + from[offset] * kept) / alpha);
+    to[offset + 1] = Math.round((green * weight + from[offset + 1] * kept) / alpha);
+    to[offset + 2] = Math.round((blue * weight + from[offset + 2] * kept) / alpha);
+    to[offset + 3] = Math.round(alpha * 255);
+  }
+
+  ctx.putImageData(image, 0, 0);
+};
+
 const eraseInto = (canvas: OffscreenCanvas, params: ProcessorToolParams | CreatorToolParams, args: ToolArgs) => {
   const { size } = params;
   const eraserArgs = args as unknown as EraserToolArgs;
@@ -314,7 +357,12 @@ const eraseInto = (canvas: OffscreenCanvas, params: ProcessorToolParams | Creato
   const selectionMask = eraserArgs.selection
     ? createSelectionAlphaMask(eraserArgs.selection, size, eraserArgs.selection)
     : null;
-  const original = selectionMask ? ctx.getImageData(0, 0, size.width, size.height) : null;
+  const paint = eraserArgs.backgroundPaint;
+  const original = selectionMask || paint !== undefined ? ctx.getImageData(0, 0, size.width, size.height) : null;
+  if (paint !== undefined) {
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, size.width, size.height);
+  }
 
   // `setupDrawCtx` writes the composite operator, stroke and alpha and deliberately leaves them on
   // the context, so the caller owns the bracket — the same contract `draw()` and `shape()` honour.
@@ -358,7 +406,9 @@ const eraseInto = (canvas: OffscreenCanvas, params: ProcessorToolParams | Creato
       drawLine({ args: strokeArgs, ctx });
     }
 
-    if (selectionMask && original) {
+    if (paint !== undefined && original) {
+      paintBackground(ctx as OffscreenCanvasRenderingContext2D, original, parseHexColorBytes(paint), selectionMask);
+    } else if (selectionMask && original) {
       const image = ctx.getImageData(0, 0, size.width, size.height);
       for (let index = 0; index < selectionMask.length; index++) {
         const offset = index * 4;
