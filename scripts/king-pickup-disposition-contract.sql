@@ -37,6 +37,17 @@ with constants as (
       '[{"code":"M1","kind":"BLOCKER","subject":"waiting","classification":"advisory"}]', false, 'structural-handoff-or-blocker'),
     ('delivery route PE1610', '{"code":"PEWORK-1610"}', '{"route":"delivery"}',
       '[{"code":"PEMSG-6896","kind":"HANDOFF","subject":"publish PR94","classification":"custody"}]', false, 'named-delivery-route'),
+    ('held delivery receipt', '{}', '{"route":"delivery","disposition":"held"}', '[]', true, 'receipt-not-approved'),
+    ('delivery receipt for another item', '{}', '{"route":"delivery","reviewed_code":"PEWORK-9"}', '[]', true, 'receipt-inputs-changed'),
+    ('expired delivery receipt', '{}', '{"route":"delivery","valid_until":"2026-12-26T14:00:00Z"}', '[]', true, 'receipt-expired'),
+    ('delivery source unverified', '{}', '{"route":"delivery","source_verified":false}', '[]', true, 'receipt-not-approved'),
+    ('delivery owner unverified', '{}', '{"route":"delivery","ownership_verified":false}', '[]', true, 'receipt-not-approved'),
+    ('infinite expiry', '{}', '{"valid_until":"infinity"}', '[]', true, 'receipt-expired'),
+    ('finite expiry exceeds maximum', '{}', '{"valid_until":"2026-12-26T15:00:01Z"}', '[]', true, 'receipt-expired'),
+    ('future issuance', '{}', '{"issued_at":"2026-12-26T14:00:01Z"}', '[]', true, 'receipt-expired'),
+    ('missing issuance', '{}', '{"issued_at":null}', '[]', true, 'receipt-expired'),
+    ('delivery blocker remains blocked', '{}', '{"route":"delivery"}',
+      '[{"code":"M1","kind":"BLOCKER","subject":"waiting","classification":"blocker"}]', false, 'structural-handoff-or-blocker'),
     ('unknown route', '{}', '{"route":"mystery"}', '[]', true, 'receipt-not-approved'),
     ('unknown message classification', '{}', '{"reviewed_advisories":{"M1":"v1"}}',
       '[{"code":"M1","kind":"UPDATE","subject":"routine","classification":"mystery"}]', true, 'unresolved-message'),
@@ -74,7 +85,7 @@ with constants as (
         'reviewed_code',case when f.name = 'delivery route PE1610' then 'PEWORK-1610' else c.item->>'code' end,
         'reviewed_title',c.item->'title','reviewed_body',c.item->'body','prior_attempt',c.item->'attempt',
         'reviewed_dependencies',c.item->'dependencies','reviewed_evidence',c.item->'evidence',
-        'valid_until','2026-12-26T15:00:00Z','reviewed_advisories','{}'::jsonb
+        'issued_at','2026-12-26T14:00:00Z','valid_until','2026-12-26T15:00:00Z','reviewed_advisories','{}'::jsonb
       ) || f.receipt_patch::jsonb end as d,
     f.messages::jsonb as messages
   from fixtures f cross join constants c
@@ -106,15 +117,19 @@ with constants as (
          or (m->>'classification' is null and m->>'fingerprint' is not null
              and d->'reviewed_advisories'->>(m->>'code') = m->>'fingerprint')),
         false)
-    ) as unresolved_message
+    ) as unresolved_message,
+    exists (select 1 from jsonb_array_elements(messages) m where m->>'kind' = 'BLOCKER') as has_blocker,
+    case when pg_input_is_valid(d->>'issued_at','timestamp with time zone')
+         then (d->>'issued_at')::timestamptz end as issued_at,
+    case when pg_input_is_valid(d->>'valid_until','timestamp with time zone')
+         then (d->>'valid_until')::timestamptz end as valid_until
   from scenario s
 ), verdicts as (
   select name, expected_old, expected_reason, (base_pass and not old_block) as old_offerable,
     case
       when not base_pass then 'base-excluded'
       when d is null then 'receipt-missing'
-      when d->>'route' = 'delivery' then 'named-delivery-route'
-      when (d->>'disposition' = 'approved' and d->>'route' = 'implementation'
+      when (d->>'disposition' = 'approved' and d->>'route' in ('implementation','delivery')
             and d->'source_verified' = 'true'::jsonb and d->'ownership_verified' = 'true'::jsonb
             and jsonb_typeof(d->'reviewed_advisories') = 'object') is not true
         then 'receipt-not-approved'
@@ -124,9 +139,12 @@ with constants as (
         or d->'prior_attempt' is distinct from w->'attempt'
         or d->'reviewed_dependencies' is distinct from w->'dependencies'
         or d->'reviewed_evidence' is distinct from w->'evidence' then 'receipt-inputs-changed'
-      when (case when pg_input_is_valid(d->>'valid_until','timestamp with time zone')
-                 then (d->>'valid_until')::timestamptz > observed_at else false end) is not true
-        then 'receipt-expired'
+      when (case when isfinite(issued_at) and isfinite(valid_until)
+                 then issued_at <= observed_at and valid_until > observed_at
+                      and extract(epoch from valid_until) - extract(epoch from issued_at) <= 3600
+                 else false end) is not true then 'receipt-expired'
+      when has_blocker then 'structural-handoff-or-blocker'
+      when d->>'route' = 'delivery' then 'named-delivery-route'
       when structural_block then 'structural-handoff-or-blocker'
       when unresolved_message then 'unresolved-message'
       else 'implementation'
