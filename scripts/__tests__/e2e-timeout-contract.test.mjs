@@ -365,6 +365,7 @@ describe('E2E timeout contract', () => {
       'scripts/__tests__/publish-main-ssh.test.mjs': 3,
       'scripts/__tests__/publish-main.cli.review.test.mjs': 1,
       'scripts/__tests__/recover-stale-auto-merge.test.mjs': 3,
+      'scripts/__tests__/recovery-bundle.test.mjs': 1,
       'scripts/__tests__/repo-state-gate.test.mjs': 3,
       'scripts/__tests__/review-preview-custody.test.mjs': 5,
       'scripts/__tests__/sync-agent-skills.test.mjs': 5,
