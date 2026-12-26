@@ -487,10 +487,7 @@ export function composeDocumentSample(layers: readonly Layer[], documentFrame: D
   const size = documentFrameSize(documentFrame);
   const canvas = new OffscreenCanvas(Math.max(1, size.width), Math.max(1, size.height));
   const context = canvas.getContext('2d') as unknown as CanvasRenderingContext2D | null;
-  if (!context) {
-    releaseRenderScratch(canvas);
-    return null;
-  }
+  if (!context) return null;
   context.imageSmoothingEnabled = false;
   for (const layer of layers) {
     if (!layer.visible) continue;
@@ -501,7 +498,8 @@ export function composeDocumentSample(layers: readonly Layer[], documentFrame: D
     } catch (error) {
       if (error instanceof FilterArgumentUnrenderableError || error instanceof CanvasFilterUnsupportedError) continue;
       // No caller receives the surface, so nothing else can release it.
-      releaseRenderScratch(canvas);
+      canvas.width = 0;
+      canvas.height = 0;
       throw error;
     }
   }
