@@ -9,7 +9,6 @@ import {
   RASTER_COMMAND_OK,
   rasterCommandFailure,
   rasterCommandRefusal,
-  selectionCommitFailure,
   type RasterCommandRefusal,
   type RasterCommandResult,
 } from './raster-command-refusal.ts';
@@ -88,11 +87,8 @@ export const useInvertLayer = () => {
     }
 
     const toolArgs: InvertToolArgs = { toolName: 'invert', ...(selection ? { selection } : {}) };
-    if (await updateLayerByTool({ id: target.id, toolArgs })) return RASTER_COMMAND_OK;
-    const commitRefusal = selection
-      ? selectionCommitFailure('invert', target, bitmap)
-      : rasterCommandFailure('invert', 'commit-refused');
-    return { ok: false, refusal: commitRefusal };
+    const committed = await updateLayerByTool({ id: target.id, toolArgs });
+    return committed ? RASTER_COMMAND_OK : { ok: false, refusal: rasterCommandFailure('invert', 'commit-refused') };
   }, [activeLayerId, activeSelectionId, layers, previewLayers, selections, updateLayerByTool]);
 
   const invertActiveLayer = useCallback(async (): Promise<RasterCommandResult> => {

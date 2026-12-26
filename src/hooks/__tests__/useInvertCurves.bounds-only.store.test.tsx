@@ -420,16 +420,19 @@ describe.each(COMMANDS)('$name refused or failing leaves no edit', (command) => 
     expect(pixelCanvases.length).toBe(invokedAt);
   });
 
-  // Fails on the hooks before 9373015ad only by the commit count: they gave the same sentence from their own staging.
-  it.each(CANVAS_FAILURES)('when staging fails because %s, and says the pixels could not be read', async (_n, fail) => {
-    const hook = await build(RETAINED);
-    fail();
+  // Staging now happens in the edit, so its failure is the edit's: the message says the edit was not applied.
+  it.each(CANVAS_FAILURES)(
+    'when staging fails in the edit because %s, and says nothing was applied',
+    async (_n, fail) => {
+      const hook = await build(RETAINED);
+      fail();
 
-    const message = await expectNoEdit(hook, command, 'stage-failed', 1);
+      const message = await expectNoEdit(hook, command, 'commit-refused', 1);
 
-    expect(message).toBe(`${command.name} could not read this layer's pixels. Nothing was changed.`);
-    expect(shown(hook, command)).toBe(message);
-  });
+      expect(message).toBe(`${command.name} could not be applied to this layer. Nothing was changed.`);
+      expect(shown(hook, command)).toBe(message);
+    }
+  );
 
   it.each(CANVAS_FAILURES)('when the edit itself fails because %s on a borrowed bitmap (control)', async (_n, fail) => {
     const hook = await build(BORROWED);
