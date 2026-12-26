@@ -42,8 +42,9 @@ Every route that replaces the document calls `noteDocumentRequest()` (`hooks/doc
 asks, before any prompt or picker. File > Add Photo gives way to a request made while its photo is loading; a route
 that skips the call can replace, and so destroy, the photo just added.
 
-Startup never restores automatically; it only reads metadata and shows a banner. The autosave write is not an open
-route.
+Startup never restores automatically. It reads the whole stored recovery record (`loadAutosave`: the metadata and the
+PSD bytes, not a metadata-only query), keeps the metadata for the banner and decodes nothing; the copy is opened only
+when the user chooses Recover. The autosave write is not an open route.
 
 **Workspace shell (PEWORK-581).** While photos are parked and none is active, the store refuses edits, and every route
 above must also ask `isWorkspaceShell` (from the store provider's value) before it prompts, reads, decodes, resizes or

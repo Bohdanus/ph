@@ -5,6 +5,7 @@ import { useLayers } from '../../contexts/useLayer.ts';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
 import { createFloodFillMask } from '../../util/floodFill.ts';
 import { composeDocumentSample } from '../../contexts/layer-renderer.ts';
+import { retireCanvas } from '../../contexts/retire-canvas.ts';
 import { getSortedLayersArray } from '../../contexts/layer-utils.ts';
 import { isRasterSelectionSizeWithinBudget, MAX_RASTER_SELECTION_PIXELS } from '../../util/selection-mask.ts';
 import { clearCommandStatus, commandStatusScope, reportCommandRefusal } from '../../hooks/command-status-store.ts';
@@ -93,8 +94,9 @@ const isOutsideRaster = (seed: Point, size: Size): boolean =>
 const readLayerPixels = (bitmap: BitmapSource, size: Size): ImageData | null => {
   if (size.width <= 0 || size.height <= 0) return null;
 
+  let scratch: OffscreenCanvas | null = null;
   try {
-    const scratch = new OffscreenCanvas(size.width, size.height);
+    scratch = new OffscreenCanvas(size.width, size.height);
     const ctx = scratch.getContext('2d');
     if (!ctx || typeof ctx.getImageData !== 'function') return null;
 
@@ -105,6 +107,9 @@ const readLayerPixels = (bitmap: BitmapSource, size: Size): ImageData | null => 
     return ctx.getImageData(0, 0, size.width, size.height);
   } catch {
     return null;
+  } finally {
+    // Scratch for this one read; the returned ImageData does not borrow it.
+    if (scratch) retireCanvas(scratch);
   }
 };
 
@@ -298,11 +303,7 @@ export const FillToolArea = ({ className }: FillToolAreaProps) => {
       return false;
     } finally {
       // Only this question read the composite; the fill composes its own.
-      if (sample) {
-        const surface = sample.bitmap as OffscreenCanvas;
-        surface.width = 0;
-        surface.height = 0;
-      }
+      if (sample) retireCanvas(sample.bitmap as OffscreenCanvas);
     }
   };
 

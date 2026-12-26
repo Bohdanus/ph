@@ -338,8 +338,8 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
       clearRulerMeasurement();
       return;
     }
-    // A gesture that ends where it began changes nothing: a protractor released at its vertex keeps the line it was
-    // pulled from (a zero-length leg is not a protractor), and a plain click returns the line it replaced rather
+    // A gesture that ends where it began changes nothing: a protractor released at its vertex keeps the measurement it
+    // was pulled from (a zero-length leg is not a protractor), and a plain click returns the line it replaced rather
     // than leaving a zero-length one.
     const collapsed =
       draft.mode === 'measure'
@@ -350,10 +350,9 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
             ? pointer.x === draft.from.x && pointer.y === draft.from.y
             : false;
     if (collapsed) {
-      // The line as it stood, in its own direction (`base` is stored from the pulled end, so it can be reversed).
-      if (draft.mode === 'protractor' && draft.before)
-        setRulerMeasurement({ start: draft.before.start, end: draft.before.end });
-      else restore(draft);
+      // The whole measurement as it stood, in its own direction and with its protractor leg if it had one: `base` is
+      // stored from the pulled end, so it can be reversed and carries no leg of the measurement that was there.
+      restore(draft);
       return;
     }
     // Published from the same expression as the last move, so a released line is exactly the line

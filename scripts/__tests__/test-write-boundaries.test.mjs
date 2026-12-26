@@ -443,8 +443,9 @@ const REVIEWED = {
     patterns: ``,
   },
   'find-session-id.test.mjs': {
-    scope: 'Database and file fixtures live under unique OS temporary directories.',
-    patterns: `database-open:DatabaseSync:write-capable=2 filesystem-write:mkdtempSync=19 filesystem-write:rmSync=19`,
+    scope:
+      'Database and file fixtures live under unique OS temporary directories. The command tests run the script under test as a child process, once per case, with KILO_DB pointing at a disposable database in that directory; the environment is passed to the child only, the script opens the database read-only, and nothing is written outside the temporary directory.',
+    patterns: `database-open:DatabaseSync:write-capable=2 filesystem-write:mkdtempSync=21 filesystem-write:rmSync=21 subprocess:spawnSync=1`,
   },
   'free-chat-search-agent.test.mjs': {
     scope: 'Subprocess invocation is part of the agent-runner contract; review its command and cwd.',
@@ -758,6 +759,11 @@ const REVIEWED = {
     scope: 'Pure platform, version, and mount parsing predicates; no filesystem writes or subprocesses.',
     patterns: '',
   },
+  'qualify-filters-local-url.test.mjs': {
+    scope:
+      'Drives the local qualification command with an injected stand-in runner and a root path that does not exist: the refusal under test comes before any git or file access, so the test performs no filesystem write, network or subprocess operation.',
+    patterns: ``,
+  },
   'qualify-filters-source-identity.test.mjs': {
     scope:
       'Disposable git repositories under unique OS temporary directories, removed after each test; git is run only inside them and the GPU run is an injected stand-in.',
@@ -772,8 +778,9 @@ const REVIEWED = {
     patterns: `filesystem-write:chmodSync=2 filesystem-write:mkdirSync=5 filesystem-write:mkdtempSync=5 filesystem-write:rmSync=8 filesystem-write:symlinkSync=2 filesystem-write:writeFileSync=55 subprocess:execFileSync=2 subprocess:spawnSync=7`,
   },
   'repo-state-gate.test.mjs': {
-    scope: 'Git and filesystem fixtures use temporary repositories; review child cwd and environment.',
-    patterns: `filesystem-write:chmodSync=4 filesystem-write:mkdirSync=6 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=10 filesystem-write:symlinkSync=1 filesystem-write:utimesSync=1 filesystem-write:writeFileSync=27 subprocess:execFileSync=3 subprocess:spawnSync=13`,
+    scope:
+      'Git and filesystem fixtures use temporary repositories, and the scoped-landing cases damage only the private Git directory of a sibling worktree inside them; review child cwd and environment.',
+    patterns: `filesystem-write:chmodSync=4 filesystem-write:mkdirSync=7 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=12 filesystem-write:symlinkSync=1 filesystem-write:utimesSync=1 filesystem-write:writeFileSync=28 subprocess:execFileSync=3 subprocess:spawnSync=13`,
   },
   'session-db-snapshot.test.mjs': {
     scope: 'Snapshot fixtures use temporary databases; copies are explicitly opened read-only.',
@@ -919,7 +926,7 @@ const REVIEWED = {
       'Rate-limit header and back-off arithmetic against an injected fake fetch and a fake clock; no network, filesystem or subprocess.',
     patterns: ``,
   },
-  'publication-guard.rate-limit-reason.open-defect.test.mjs': {
+  'publication-guard.rate-limit-reason.test.mjs': {
     scope: 'Injected wait rejection only; no filesystem, network or subprocess.',
     patterns: ``,
   },

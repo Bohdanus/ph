@@ -786,6 +786,65 @@ describe('RulerToolArea', () => {
       expect(lineAt(el)).toEqual(standing);
     });
 
+    it.each([
+      { name: 'the end the leg pivots on', press: { x: 300, y: 100 } },
+      { name: 'the start end of the standing line', press: { x: 100, y: 100 } },
+    ])('keeps both legs, and their direction, when an Alt-press on $name never moves', ({ press }) => {
+      const { container: el } = renderArea();
+      drawProtractor(el);
+      const protractor = lineAt(el);
+
+      drag(el, press, press, { altKey: true });
+
+      expect(lineAt(el)).toEqual(protractor);
+      expect(protractor).toEqual({ ...standing, legEnd: { x: 300, y: 200 } });
+    });
+
+    it.each([
+      { name: 'the vertex', press: { x: 100, y: 40 } },
+      { name: 'the first point', press: { x: 10, y: 20 } },
+    ])(
+      'keeps an asymmetric three-point measurement exactly when an Alt-press on $name never moves (PEWORK-1479)',
+      ({ press }) => {
+        const { container: el } = renderArea();
+        // Three points no symmetry could hide a swapped start and end, or a dropped leg, behind.
+        drag(el, { x: 10, y: 20 }, { x: 100, y: 40 });
+        drag(el, { x: 100, y: 40 }, { x: 120, y: 90 }, { altKey: true });
+        const asymmetric = { start: { x: 10, y: 20 }, end: { x: 100, y: 40 }, legEnd: { x: 120, y: 90 } };
+        expect(lineAt(el)).toEqual(asymmetric);
+        h.dispatch.mockClear();
+
+        drag(el, press, press, { altKey: true });
+
+        expect(lineAt(el)).toEqual(asymmetric);
+        // The ruler is a measurement, not a document edit: nothing reaches the document store.
+        expect(h.dispatch).not.toHaveBeenCalled();
+      }
+    );
+
+    it('keeps both legs when an Alt-drag from the vertex goes away and comes back to it before the release', () => {
+      const { container: el } = renderArea();
+      drawProtractor(el);
+      const protractor = lineAt(el);
+
+      const area = hold(el, { x: 300, y: 100 }, { x: 340, y: 170 }, { altKey: true });
+      expect(lineAt(el)).not.toEqual(protractor);
+      pointer(300, 100);
+      fireEvent.pointerMove(area, { pointerId: 1, altKey: true });
+      fireEvent.pointerUp(area, { button: 0, pointerId: 1, altKey: true });
+
+      expect(lineAt(el)).toEqual(protractor);
+    });
+
+    it('still pulls a new second leg from a protractor, which is not a collapsed gesture', () => {
+      const { container: el } = renderArea();
+      drawProtractor(el);
+
+      drag(el, { x: 300, y: 100 }, { x: 360, y: 100 }, { altKey: true });
+
+      expect(lineAt(el)).toEqual({ start: { x: 100, y: 100 }, end: { x: 300, y: 100 }, legEnd: { x: 360, y: 100 } });
+    });
+
     it('does not jump an end onto the pointer when the press lands a few pixels off it', () => {
       const { container: el } = renderArea();
       drawStanding(el);

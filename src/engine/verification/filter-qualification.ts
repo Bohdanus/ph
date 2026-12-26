@@ -51,7 +51,41 @@ type ConfigLike = {
   projects?: unknown[];
   reporter?: unknown;
   testMatch?: unknown;
+  // The index signature keeps this from being a weak type, which a `use` of other options alone would not satisfy.
+  use?: { baseURL?: unknown; [option: string]: unknown };
+  webServer?: unknown;
 };
+
+/** Whether two URL strings name one address once parsed: scheme, host, port, path, credentials and all. */
+function sameUrl(a: string, b: string): boolean {
+  try {
+    return new URL(a).href === new URL(b).href;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Why `env` would aim the qualification at something other than the app the run starts, or `null` when it would not.
+ * The shared Playwright configuration starts its own dev server at `http://127.0.0.1:<PLAYWRIGHT_PORT>` but
+ * navigates to `PLAYWRIGHT_BASE_URL` when that is set, so a hardware receipt could otherwise describe tests run
+ * against another app (another checkout, a staging site, a different loopback port or `localhost`, which can
+ * resolve elsewhere). Any value, even an empty one, must be the same address as the started server, which needs
+ * `PLAYWRIGHT_PORT` too (the command cannot know the port the end-to-end runner will pick). The value is not
+ * echoed: a base URL can carry credentials.
+ */
+export function qualificationAppProblem(env: Readonly<Record<string, string | undefined>>): string | null {
+  const given = env.PLAYWRIGHT_BASE_URL;
+  if (given === undefined) return null;
+  const port = env.PLAYWRIGHT_PORT;
+  if (port === undefined || !/^[0-9]{1,5}$/.test(port)) {
+    return 'PLAYWRIGHT_BASE_URL is set, but without a PLAYWRIGHT_PORT that is a port number it cannot name the app this run starts';
+  }
+  if (!sameUrl(given, `http://127.0.0.1:${port}`)) {
+    return 'PLAYWRIGHT_BASE_URL is not http://127.0.0.1:<PLAYWRIGHT_PORT>, the app this run starts';
+  }
+  return null;
+}
 
 /**
  * Whether `env` is a CI environment, for the qualification commands (the config here and
@@ -88,6 +122,28 @@ export function filtersQualificationConfig<T extends ConfigLike>(
     throw new Error(
       `the shared configuration's testDir is ${String(base.testDir)}, not ./e2e; the spec list assumes it`
     );
+  }
+  // The specs must run against the server this run starts, never against a base URL aimed elsewhere (see
+  // `qualificationAppProblem`). A base URL on the configuration or on any of its projects (a project's own `use`
+  // overrides the top-level one) must be the same address as the web server's. One that names no base URL has
+  // nothing to be aimed elsewhere. Unlike the command, this does not need `PLAYWRIGHT_PORT`: the server's own
+  // address is on the configuration, so `PLAYWRIGHT_BASE_URL=http://127.0.0.1:5173` with the default port is fine here.
+  const server = base.webServer;
+  const serverUrl =
+    typeof server === 'object' && server !== null && 'url' in server ? (server as { url?: unknown }).url : undefined;
+  const projectBaseUrls = base.projects.map((project) =>
+    typeof project === 'object' && project !== null
+      ? (project as { use?: { baseURL?: unknown } }).use?.baseURL
+      : undefined
+  );
+  for (const baseURL of [base.use?.baseURL, ...projectBaseUrls]) {
+    if (baseURL === undefined) continue;
+    if (typeof baseURL !== 'string' || typeof serverUrl !== 'string' || !sameUrl(baseURL, serverUrl)) {
+      throw new Error(
+        'the qualification specs would run against a base URL that is not the app this run starts; ' +
+          'unset PLAYWRIGHT_BASE_URL (a hardware receipt must describe this checkout)'
+      );
+    }
   }
   env[FILTER_QUALIFY_ENV] = FILTER_QUALIFY_STRICT;
   return {

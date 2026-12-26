@@ -2,6 +2,7 @@ import type { DocumentFrame } from './document-frame.ts';
 import type { BitmapSource, Pos, Size } from './general-types.ts';
 import { isRetainedPaintToolSource, type Layer, type LayersRecord } from './layer-types.ts';
 import { MAX_IMAGE_SIZE_PIXELS } from '../util/raster-limits.ts';
+import { retireCanvas } from './retire-canvas.ts';
 
 /**
  * Crop with Delete Cropped Pixels on: every raster layer loses what lies outside the new frame. The
@@ -52,11 +53,6 @@ function trimmedRect(layer: Layer, frame: DocumentFrame): Pos | null {
   return kept.width === raster.width && kept.height === raster.height ? null : kept;
 }
 
-const releaseCanvas = (canvas: OffscreenCanvas) => {
-  canvas.width = 0;
-  canvas.height = 0;
-};
-
 /** The most the empty-step check reads at once, per side: a 4 MB readback whatever the layer's size. */
 const SCAN_TILE = 1024;
 
@@ -81,7 +77,7 @@ function hasVisiblePixel(raster: BitmapSource, left: number, top: number, across
   } catch {
     return true;
   } finally {
-    if (canvas) releaseCanvas(canvas);
+    if (canvas) retireCanvas(canvas);
   }
 }
 
@@ -152,7 +148,7 @@ export function clipRaster(source: BitmapSource, kept: Pos): OffscreenCanvas {
     const { x, y, width, height } = kept;
     if (width > 0 && height > 0) context.drawImage(source, x, y, width, height, x, y, width, height);
   } catch (error) {
-    releaseCanvas(canvas);
+    retireCanvas(canvas);
     throw error;
   }
   return canvas;
@@ -177,7 +173,7 @@ export function clipLayersToFrame(layers: LayersRecord, frame: DocumentFrame): L
       })
     );
   } catch (error) {
-    made.forEach(releaseCanvas);
+    made.forEach(retireCanvas);
     throw error;
   }
 }

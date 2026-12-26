@@ -42,6 +42,10 @@ export const COLOR_REPLACEMENT_MODES: readonly ColorReplacementMode[] = ['hue', 
 /** The mode of a new stroke. */
 export const COLOR_REPLACEMENT_MODE_DEFAULT: ColorReplacementMode = 'color';
 
+/** Whether `mode` names one of the four modes. A recorded stroke or a live setting can carry anything. */
+export const isColorReplacementMode = (mode: unknown): mode is ColorReplacementMode =>
+  COLOR_REPLACEMENT_MODES.some((known) => known === mode);
+
 /**
  * This tool uses a local 0-100 percentage input, separate from the fill tool's 0-255 input
  * (`FILL_TOLERANCE_MAX`) and the wand's 0-100 input measured against a different distance. The
@@ -196,7 +200,7 @@ const matchesSampleColor = (
 /** Refuses a recorded `mode` that names no mode, rather than rendering it as some other one. */
 export const validateColorReplacementArgs = (args: ToolArgs): void => {
   const { mode } = args as { mode?: unknown };
-  if (mode === undefined || COLOR_REPLACEMENT_MODES.some((known) => known === mode)) return;
+  if (mode === undefined || isColorReplacementMode(mode)) return;
   throw new Error(`Color Replacement has no mode ${JSON.stringify(mode)}`);
 };
 

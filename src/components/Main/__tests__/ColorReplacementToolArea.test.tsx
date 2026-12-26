@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render } from '@testing-library/react';
 
 import {
+  COLOR_REPLACEMENT_INVALID_MODE,
   COLOR_REPLACEMENT_NO_LAYER_PIXELS,
   COLOR_REPLACEMENT_PRESENTATION_UNAVAILABLE,
   COLOR_REPLACEMENT_READBACK_UNAVAILABLE,
@@ -348,6 +349,96 @@ describe('ColorReplacementToolArea', () => {
     drag(container, { x: 4, y: 4 });
 
     expect(committed.map(({ toolArgs }) => toolArgs.mode)).toEqual([recorded]);
+  });
+
+  describe('a live mode that names no mode (PEWORK-1480)', () => {
+    const consoleError = () => vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    it.each([
+      ['an empty string', ''],
+      ['an unknown name', 'overlay'],
+      ['a number', 42],
+      ['an object', {}],
+    ])('refuses a press with %s, without throwing, without a commit, and holds nothing', (_name, mode) => {
+      const report = consoleError();
+      setLayer(layerWith([200, 200, 10]));
+      argsWith({ sampleColor: { r: 200, g: 200, b: 10, a: 255 }, mode: mode as never });
+      const { container } = render(<ColorReplacementToolArea className="area" />);
+
+      expect(() => drag(container, { x: 4, y: 4 })).not.toThrow();
+
+      expect(committed).toHaveLength(0);
+      expect(isDocumentGestureOpen()).toBe(false);
+      expect(report).toHaveBeenCalledWith(COLOR_REPLACEMENT_INVALID_MODE, expect.stringContaining('no mode'));
+    });
+
+    it('lets go of the pointer at the press itself, not only at the release', () => {
+      consoleError();
+      setLayer(layerWith([200, 200, 10]));
+      argsWith({ sampleColor: { r: 200, g: 200, b: 10, a: 255 }, mode: 'overlay' as never });
+      const { container } = render(<ColorReplacementToolArea className="area" />);
+
+      fireEvent.pointerDown(container.firstElementChild as HTMLElement, { button: 0, clientX: 4, clientY: 4 });
+
+      expect(mouseDown.current).toBe(false);
+      expect(isDocumentGestureOpen()).toBe(false);
+    });
+
+    it('refuses at zero opacity too, instead of letting the no-op hide the corrupt mode', () => {
+      const report = consoleError();
+      setLayer(layerWith([200, 200, 10]));
+      argsWith({ sampleColor: { r: 200, g: 200, b: 10, a: 255 }, mode: 'overlay' as never, alpha: 0 });
+      const { container } = render(<ColorReplacementToolArea className="area" />);
+
+      drag(container, { x: 4, y: 4 });
+
+      expect(committed).toHaveLength(0);
+      expect(report).toHaveBeenCalledWith(COLOR_REPLACEMENT_INVALID_MODE, expect.any(String));
+    });
+
+    it('lets the next stroke through once the mode is valid again', () => {
+      const report = consoleError();
+      setLayer(layerWith([200, 200, 10]));
+      argsWith({ sampleColor: { r: 200, g: 200, b: 10, a: 255 }, mode: '' as never });
+      const { container, rerender } = render(<ColorReplacementToolArea className="area" />);
+      drag(container, { x: 4, y: 4 });
+      expect(committed).toHaveLength(0);
+      expect(isDocumentGestureOpen()).toBe(false);
+      expect(report).toHaveBeenCalledWith(COLOR_REPLACEMENT_INVALID_MODE, expect.any(String));
+
+      argsWith({ sampleColor: { r: 200, g: 200, b: 10, a: 255 }, mode: 'luminosity' });
+      rerender(<ColorReplacementToolArea className="area" />);
+      drag(container, { x: 4, y: 4 });
+
+      expect(committed.map(({ toolArgs }) => toolArgs.mode)).toEqual(['luminosity']);
+    });
+
+    it.each(['hue', 'saturation', 'color', 'luminosity'] as const)('still commits the valid mode %s', (mode) => {
+      const report = consoleError();
+      setLayer(layerWith([200, 200, 10]));
+      argsWith({ sampleColor: { r: 200, g: 200, b: 10, a: 255 }, mode });
+      const { container } = render(<ColorReplacementToolArea className="area" />);
+
+      drag(container, { x: 4, y: 4 });
+
+      expect(committed.map(({ toolArgs }) => toolArgs.mode)).toEqual([mode]);
+      expect(report).not.toHaveBeenCalled();
+    });
+
+    it.each([undefined, null])(
+      'keeps a settings object whose mode is %s working: the stroke records the default',
+      (mode) => {
+        const report = consoleError();
+        setLayer(layerWith([200, 200, 10]));
+        argsWith({ sampleColor: { r: 200, g: 200, b: 10, a: 255 }, mode: mode as never });
+        const { container } = render(<ColorReplacementToolArea className="area" />);
+
+        drag(container, { x: 4, y: 4 });
+
+        expect(committed.map(({ toolArgs }) => toolArgs.mode)).toEqual(['color']);
+        expect(report).not.toHaveBeenCalled();
+      }
+    );
   });
 
   it('reads the foreground AT THE GESTURE, not the colour the args happened to carry', () => {

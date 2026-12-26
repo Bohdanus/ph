@@ -12,6 +12,7 @@ import {
   filtersQualificationConfig,
   machineLabel,
   MAX_RESULTS_BYTES,
+  qualificationAppProblem,
   repositorySpecPath,
   summarizePlaywrightResults,
   summarizePlaywrightResultsText,
@@ -121,6 +122,115 @@ describe('filtersQualificationConfig', () => {
     expect(() => filtersQualificationConfig({ ...base(), projects: [] }, {})).toThrow(/no projects/);
     expect(() => filtersQualificationConfig({ ...base(), testDir: './tests' }, {})).toThrow(/testDir/);
   });
+
+  describe('binds the run to the app its own web server starts (PEWORK-1469)', () => {
+    const SERVER = 'http://127.0.0.1:5173';
+    const aimed = (baseURL: unknown, webServer: unknown = { command: 'npm run dev', url: SERVER }) => ({
+      ...base(),
+      use: { headless: true, baseURL },
+      webServer,
+    });
+
+    it.each([
+      ['the same address', SERVER],
+      ['the same address with the root path spelled out', `${SERVER}/`],
+    ])('accepts a base URL that is %s as the started server, and sets the strict flag', (_label, baseURL) => {
+      const env: Record<string, string | undefined> = {};
+      expect(() => filtersQualificationConfig(aimed(baseURL), env)).not.toThrow();
+      expect(env[FILTER_QUALIFY_ENV]).toBe('strict');
+    });
+
+    it.each([
+      ['an external https site', 'https://staging.example.com'],
+      ['another port on the same loopback address', 'http://127.0.0.1:5174'],
+      ['localhost, which can resolve to another server', 'http://localhost:5173'],
+      ['a path below the started server', `${SERVER}/other-app`],
+      ['credentials in front of the started server', 'http://user:secret@127.0.0.1:5173'],
+      ['an empty string', ''],
+      ['a value that is not a string', 5173],
+    ])('refuses a base URL aimed at %s, and sets nothing', (_label, baseURL) => {
+      const env: Record<string, string | undefined> = {};
+      expect(() => filtersQualificationConfig(aimed(baseURL), env)).toThrow(/not the app this run starts/);
+      expect(env[FILTER_QUALIFY_ENV]).toBeUndefined();
+    });
+
+    it.each([
+      ['no url', { command: 'npm run dev' }],
+      ['a list of servers', [{ command: 'npm run dev', url: SERVER }]],
+      ['no web server', null],
+    ])('refuses a base URL when the web server states %s, because nothing proves what it starts', (_label, server) => {
+      const env: Record<string, string | undefined> = {};
+      expect(() => filtersQualificationConfig(aimed(SERVER, server), env)).toThrow(/not the app this run starts/);
+      expect(env[FILTER_QUALIFY_ENV]).toBeUndefined();
+    });
+
+    it('looks at each project too, because a project base URL overrides the top-level one', () => {
+      const withProject = (baseURL: unknown) => ({
+        ...aimed(SERVER),
+        projects: [{ name: 'Google Chrome', use: { channel: 'chrome', baseURL } }],
+      });
+      expect(() => filtersQualificationConfig(withProject(SERVER), {})).not.toThrow();
+      for (const elsewhere of ['https://staging.example.com', 'http://127.0.0.1:5174', 7]) {
+        const env: Record<string, string | undefined> = {};
+        expect(() => filtersQualificationConfig(withProject(elsewhere), env)).toThrow(/not the app this run starts/);
+        expect(env[FILTER_QUALIFY_ENV]).toBeUndefined();
+      }
+    });
+
+    it('accepts the default-port address without a PLAYWRIGHT_PORT, because the server address is on the configuration', () => {
+      expect(() => filtersQualificationConfig(aimed(SERVER), {})).not.toThrow();
+    });
+
+    it('does not name the refused value, which may carry credentials', () => {
+      expect.assertions(1);
+      try {
+        filtersQualificationConfig(aimed('http://user:secret@elsewhere.example'), {});
+      } catch (error) {
+        expect(String(error)).not.toMatch(/secret|elsewhere/);
+      }
+    });
+  });
+});
+
+describe('qualificationAppProblem (PEWORK-1469)', () => {
+  it.each([
+    ['nothing set', {}],
+    ['only a port', { PLAYWRIGHT_PORT: '5173' }],
+    ['the started server', { PLAYWRIGHT_BASE_URL: 'http://127.0.0.1:5173', PLAYWRIGHT_PORT: '5173' }],
+    [
+      'the started server with a trailing slash',
+      { PLAYWRIGHT_BASE_URL: 'http://127.0.0.1:41999/', PLAYWRIGHT_PORT: '41999' },
+    ],
+  ])('lets the run proceed with %s', (_label, env) => {
+    expect(qualificationAppProblem(env)).toBeNull();
+  });
+
+  it.each([
+    ['an external site', { PLAYWRIGHT_BASE_URL: 'https://staging.example.com', PLAYWRIGHT_PORT: '5173' }],
+    ['another loopback port', { PLAYWRIGHT_BASE_URL: 'http://127.0.0.1:5174', PLAYWRIGHT_PORT: '5173' }],
+    ['localhost', { PLAYWRIGHT_BASE_URL: 'http://localhost:5173', PLAYWRIGHT_PORT: '5173' }],
+    ['https on the right port', { PLAYWRIGHT_BASE_URL: 'https://127.0.0.1:5173', PLAYWRIGHT_PORT: '5173' }],
+    ['a path', { PLAYWRIGHT_BASE_URL: 'http://127.0.0.1:5173/app', PLAYWRIGHT_PORT: '5173' }],
+    ['a query string', { PLAYWRIGHT_BASE_URL: 'http://127.0.0.1:5173/?x=1', PLAYWRIGHT_PORT: '5173' }],
+    ['an empty value', { PLAYWRIGHT_BASE_URL: '', PLAYWRIGHT_PORT: '5173' }],
+    ['text that is no URL', { PLAYWRIGHT_BASE_URL: 'not a url', PLAYWRIGHT_PORT: '5173' }],
+  ])('refuses a base URL aimed at %s', (_label, env) => {
+    expect(qualificationAppProblem(env)).toMatch(/not http:\/\/127\.0\.0\.1:<PLAYWRIGHT_PORT>/);
+  });
+
+  it.each([
+    ['no port', { PLAYWRIGHT_BASE_URL: 'http://127.0.0.1:5173' }],
+    ['an empty port', { PLAYWRIGHT_BASE_URL: 'http://127.0.0.1:5173', PLAYWRIGHT_PORT: '' }],
+    ['a port that is text', { PLAYWRIGHT_BASE_URL: 'http://127.0.0.1:5173', PLAYWRIGHT_PORT: '5173x' }],
+    ['a port too long to be one', { PLAYWRIGHT_BASE_URL: 'http://127.0.0.1:5173', PLAYWRIGHT_PORT: '517300' }],
+  ])('refuses a base URL given with %s, since it cannot name the started server', (_label, env) => {
+    expect(qualificationAppProblem(env)).toMatch(/PLAYWRIGHT_PORT that is a port number/);
+  });
+
+  it('does not echo the base URL, which may carry credentials', () => {
+    const env = { PLAYWRIGHT_BASE_URL: 'http://user:secret@elsewhere.example', PLAYWRIGHT_PORT: '5173' };
+    expect(qualificationAppProblem(env)).not.toMatch(/secret|elsewhere/);
+  });
 });
 
 describe('playwright.filters-gpu.config.ts, the real file', () => {
@@ -139,6 +249,27 @@ describe('playwright.filters-gpu.config.ts, the real file', () => {
     expect(derived.forbidOnly).toBe(true);
     expect(derived.retries).toBe(0);
     expect(derived.testMatch).toHaveLength(FILTER_QUALIFICATION_SPECS.length);
+    expect(process.env[FILTER_QUALIFY_ENV]).toBe('strict');
+  });
+
+  it('refuses to load when the shared configuration was aimed at another app (PEWORK-1469)', async () => {
+    vi.stubEnv('CI', '');
+    vi.stubEnv('PLAYWRIGHT_PORT', '');
+    vi.stubEnv('PLAYWRIGHT_BASE_URL', 'https://staging.example.com');
+    await expect(import('../../../../playwright.filters-gpu.config.ts')).rejects.toThrow(/not the app this run starts/);
+    expect(process.env[FILTER_QUALIFY_ENV]).toBeUndefined();
+  });
+
+  it('refuses another loopback port, and loads when the base URL is the started server (PEWORK-1469)', async () => {
+    vi.stubEnv('CI', '');
+    vi.stubEnv('PLAYWRIGHT_PORT', '41999');
+    vi.stubEnv('PLAYWRIGHT_BASE_URL', 'http://127.0.0.1:41998');
+    await expect(import('../../../../playwright.filters-gpu.config.ts')).rejects.toThrow(/not the app this run starts/);
+
+    vi.resetModules();
+    vi.stubEnv('PLAYWRIGHT_BASE_URL', 'http://127.0.0.1:41999');
+    const derived = (await import('../../../../playwright.filters-gpu.config.ts')).default;
+    expect(derived.use?.baseURL).toBe('http://127.0.0.1:41999');
     expect(process.env[FILTER_QUALIFY_ENV]).toBe('strict');
   });
 });

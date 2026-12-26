@@ -1,3 +1,4 @@
+import { retireCanvas } from '../contexts/retire-canvas.ts';
 import { createFloodFillMask } from '../util/floodFill.ts';
 import { blendPixel } from '../util/pixels.ts';
 import { createSelectionAlphaMask } from '../util/selection.ts';
@@ -101,9 +102,9 @@ const readSourcePixels = (bitmap: BitmapSource, size: Size): ImageData => {
     context.drawImage(bitmap, 0, 0, size.width, size.height);
     return context.getImageData(0, 0, size.width, size.height);
   } finally {
-    // Scratch for this one read; the ImageData does not borrow it.
-    sourceCanvas.width = 0;
-    sourceCanvas.height = 0;
+    // Scratch for this one read; the ImageData does not borrow it. A refused reset must not replace the pixels
+    // being returned or the failure being thrown.
+    retireCanvas(sourceCanvas);
   }
 };
 

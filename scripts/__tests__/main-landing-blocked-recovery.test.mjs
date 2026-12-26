@@ -40,6 +40,7 @@ import {
   land,
   landedState,
   main,
+  newOwner,
   notifyIfDue,
   observeOrphanAutoMerge,
   recoverBlocked,
@@ -1286,6 +1287,110 @@ describe('recover-blocked (paid, confirmed actor)', () => {
   });
 });
 
+describe('a paid recovery agent on any model (PEWORK-1511)', () => {
+  const HAIKU = 'claude-haiku-5-5';
+  const haiku = {
+    flags: new Set(['confirm-owner-stopped', 'confirm-paid-actor']),
+    token: LEASE,
+    chat: CHAT,
+    model: HAIKU,
+  };
+
+  it('recover-blocked accepts a Haiku actor that states no reasoning level, and records exactly what it said', async () => {
+    const f = makeFixture();
+    const base = Date.now();
+    f.writeOwner(observing(f, base, 20), base);
+    const failing = recoveryDeps(f, base, {
+      runLanding: async () => {
+        throw new Error('hooks rejected the reviewed commit');
+      },
+    });
+
+    await expect(recoverBlocked(f.paths, haiku, failing.deps)).rejects.toThrow(/failed after creating replacement/);
+
+    expect(f.read().blockedRecoveryActor).toEqual({ chatId: CHAT, model: HAIKU, reasoning: null });
+  });
+
+  it('recover-blocked prints the model without a reasoning level it was not given', async () => {
+    const f = makeFixture();
+    const base = Date.now();
+    f.writeOwner(observing(f, base, 20), base);
+    const { deps } = recoveryDeps(f, base);
+    const chunks = [];
+    const write = vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+      chunks.push(String(chunk));
+      return true;
+    });
+
+    try {
+      await expect(recoverBlocked(f.paths, haiku, deps)).resolves.toBe(0);
+    } finally {
+      write.mockRestore();
+    }
+
+    expect(chunks.join('')).toContain('actor: chat ' + CHAT + ', model ' + HAIKU + ' (self-attested)');
+    expect(chunks.join('')).not.toMatch(/null|undefined/);
+  });
+
+  it('recover-blocked keeps a stated reasoning level for any model', async () => {
+    const f = makeFixture();
+    const base = Date.now();
+    f.writeOwner(observing(f, base, 20), base);
+    const { deps } = recoveryDeps(f, base);
+    const chunks = [];
+    const write = vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+      chunks.push(String(chunk));
+      return true;
+    });
+
+    try {
+      await expect(recoverBlocked(f.paths, { ...haiku, reasoning: 'medium' }, deps)).resolves.toBe(0);
+    } finally {
+      write.mockRestore();
+    }
+
+    expect(chunks.join('')).toContain('model ' + HAIKU + ' medium (self-attested)');
+  });
+
+  it('recover-blocked prints no control characters from the model or reasoning text', async () => {
+    const f = makeFixture();
+    const base = Date.now();
+    f.writeOwner(observing(f, base, 20), base);
+    const { deps } = recoveryDeps(f, base);
+    const chunks = [];
+    const write = vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+      chunks.push(String(chunk));
+      return true;
+    });
+
+    try {
+      await expect(
+        recoverBlocked(f.paths, { ...haiku, model: 'haiku\u001b[2J', reasoning: 'low\tfast' }, deps)
+      ).resolves.toBe(0);
+    } finally {
+      write.mockRestore();
+    }
+
+    const receipt = chunks.join('');
+    expect(receipt).toContain('model haiku [2J low fast (self-attested)');
+    expect(receipt).not.toContain('\u001b');
+  });
+
+  it('recover-blocked still refuses a Haiku actor without the paid-actor confirmation and changes nothing', async () => {
+    const f = makeFixture();
+    const base = Date.now();
+    f.writeOwner(observing(f, base, 30), base);
+    const before = snapshot(f.mainPath, f.paths.mainGitDir);
+    const lease = readFileSync(join(f.paths.lockDir, 'owner.json'), 'utf8');
+    const options = { ...haiku, flags: new Set(['confirm-owner-stopped']) };
+
+    await expect(recoverBlocked(f.paths, options, recoveryDeps(f, base).deps)).rejects.toThrow(/--confirm-paid-actor/);
+
+    expect(snapshot(f.mainPath, f.paths.mainGitDir)).toEqual(before);
+    expect(readFileSync(join(f.paths.lockDir, 'owner.json'), 'utf8')).toBe(lease);
+  });
+});
+
 describe('free-agent observation never disturbs a live owner', () => {
   const liveRecord = (f, base, extra = {}) => {
     const record = ownerRecord(f, base, { ...observing(f, base, 20), ...extra });
@@ -1407,15 +1512,18 @@ describe('recover-blocked attestation and time-of-check races', () => {
   it.each([
     ['no chat', { chat: undefined }, /--chat must be a native/],
     ['a descriptive chat label', { chat: 'my-chat' }, /--chat must be a native/],
-    ['another model', { model: 'gpt-5-mini' }, /gpt-6-luna xhigh/],
-    ['another reasoning level', { reasoning: 'low' }, /gpt-6-luna xhigh/],
+    ['no model', { model: undefined }, /--model must be a non-empty single-line value/],
+    ['an empty model', { model: '  ' }, /--model must be a non-empty single-line value/],
+    ['a multi-line model', { model: 'haiku\nsonnet' }, /--model must be a non-empty single-line value/],
+    ['an empty reasoning level', { reasoning: '' }, /--reasoning must be a non-empty single-line value/],
+    ['a multi-line reasoning level', { reasoning: 'low\nhigh' }, /--reasoning must be a non-empty single-line value/],
   ])('refuses without the takeover attestation: %s', async (_name, patch, message) => {
     const f = makeFixture();
     const base = Date.now();
     f.writeOwner(observing(f, base, 30), base);
     const before = readFileSync(join(f.paths.lockDir, 'owner.json'), 'utf8');
     const options = { ...confirmed, ...patch };
-    if (options.chat === undefined) delete options.chat;
+    for (const name of ['chat', 'model']) if (options[name] === undefined) delete options[name];
     await expect(recoverBlocked(f.paths, options, recoveryDeps(f, base).deps)).rejects.toThrow(message);
     expect(readFileSync(join(f.paths.lockDir, 'owner.json'), 'utf8')).toBe(before);
   });
@@ -3049,6 +3157,7 @@ describe('the owner-confirmed ends and the alerts say what a lease records about
         'xhigh',
         '--confirm-owner-stopped',
         '--confirm-chat-dead',
+        '--confirm-paid-actor',
       ]);
       expect(takeover.code).toBe(0);
       const replacement = f.read();
@@ -3101,12 +3210,93 @@ describe('the owner-confirmed ends and the alerts say what a lease records about
       'xhigh',
       '--confirm-owner-stopped',
       '--confirm-chat-dead',
+      '--confirm-paid-actor',
     ]);
     expect(takeover.code).toBe(0);
     expect(takeover.out).toMatch(/before any reset, abort, detach, or replacement\.\n$/);
     const released = await runMain(f, ['release', '--token', f.read().leaseId]);
     expect(released.out).toBe('recovery lease released; main is clean and has no operation markers.\n');
     expect(readFileSync(boardLog, 'utf8')).not.toMatch(/LANDED|could not confirm|main:freeze/);
+  });
+
+  const HAIKU = 'claude-haiku-5-5';
+
+  const takeoverArgs = (extra = []) => [
+    'takeover',
+    '--token',
+    LEASE,
+    '--branch',
+    'recovery-lane',
+    '--chat',
+    CHAT,
+    '--model',
+    HAIKU,
+    '--confirm-owner-stopped',
+    '--confirm-chat-dead',
+    ...extra,
+  ];
+
+  it('takeover accepts a Haiku actor with the paid-actor confirmation and records its model without a level', async () => {
+    const f = makeFixture({ kind: 'none' });
+    const base = Date.now();
+    f.writeOwner({ occupiedSince: iso(base - 5 * 60 * MIN) }, base);
+    const boardLog = boardLogFor(f);
+
+    const takeover = await runMain(f, takeoverArgs(['--confirm-paid-actor']));
+
+    expect(takeover.code).toBe(0);
+    const replacement = f.read();
+    expect(replacement.mode).toBe('recovery');
+    expect(replacement.owner).toMatchObject({
+      script: 'paid recovery agent',
+      model: HAIKU,
+      reasoning: null,
+      chatId: CHAT,
+    });
+    const note = readFileSync(boardLog, 'utf8');
+    expect(note).toContain('transferred to a paid recovery agent (' + HAIKU + ')');
+    expect(note).not.toMatch(/Luna|null|undefined/);
+  });
+
+  it('takeover refuses without the paid-actor confirmation and leaves the lease alone', async () => {
+    const f = makeFixture({ kind: 'none' });
+    const base = Date.now();
+    f.writeOwner({ occupiedSince: iso(base - 5 * 60 * MIN) }, base);
+    const before = readFileSync(join(f.paths.lockDir, 'owner.json'), 'utf8');
+
+    await expect(main(takeoverArgs(), { cwd: f.mainPath })).rejects.toThrow(/takeover requires --confirm-paid-actor/);
+
+    expect(readFileSync(join(f.paths.lockDir, 'owner.json'), 'utf8')).toBe(before);
+  });
+
+  it('takeover refuses a missing model and leaves the lease alone', async () => {
+    const f = makeFixture({ kind: 'none' });
+    const base = Date.now();
+    f.writeOwner({ occupiedSince: iso(base - 5 * 60 * MIN) }, base);
+    const before = readFileSync(join(f.paths.lockDir, 'owner.json'), 'utf8');
+    const args = takeoverArgs(['--confirm-paid-actor']);
+    args.splice(args.indexOf('--model'), 2);
+
+    await expect(main(args, { cwd: f.mainPath })).rejects.toThrow(/--model must be a non-empty single-line value/);
+
+    expect(readFileSync(join(f.paths.lockDir, 'owner.json'), 'utf8')).toBe(before);
+  });
+
+  it('a recovery-mode owner record names a paid recovery agent, not one model', () => {
+    const { owner } = newOwner({ chatId: CHAT, branch: 'recovery-lane' }, 'recovery', null);
+
+    expect(owner).toMatchObject({ script: 'paid recovery agent', scriptPath: null, pid: null });
+  });
+
+  it('the usage names no one model for either paid command', async () => {
+    const f = makeFixture({ kind: 'none' });
+
+    const usage = await runMain(f, ['--help']);
+
+    expect(usage.code).toBe(0);
+    expect(usage.out).toContain('takeover --token ID --branch BRANCH --chat ID --model MODEL');
+    expect(usage.out).toContain('recover-blocked --token ID --chat ID --model MODEL');
+    expect(usage.out).not.toMatch(/gpt-6-luna|xhigh/);
   });
 
   /** Both thresholds' alert texts for a lease that has been occupied for five hours. */
@@ -3127,7 +3317,7 @@ describe('the owner-confirmed ends and the alerts say what a lease records about
   }
 
   it.each(CASES)(
-    'the alerts for %s warn against a recovery or a repeat, and do not offer the Luna agent',
+    'the alerts for %s warn against a recovery or a repeat, and do not offer a recovery agent',
     (_name, marker) => {
       const { fifteen, four } = alertsFor(marker);
       const words = marker.landingUnverified ? unverifiedWords : landedWords;
@@ -3145,14 +3335,14 @@ describe('the owner-confirmed ends and the alerts say what a lease records about
       expect(four).toContain('release-stale');
       expect(four).toContain('main:freeze');
       expect(four).toContain('Age alone grants no takeover');
-      expect(four).not.toContain('launch the required Luna');
+      expect(four).not.toContain('launch a paid recovery agent');
     }
   );
 
   it('the alerts for a lease that records no landing are unchanged', () => {
     const { fifteen, four } = alertsFor({});
     expect(fifteen).toMatch(/lease=0a1b2c3d-1111-4222-8333-444455556666\. Other agents should report the blocker/);
-    expect(four).toContain('launch the required Luna xhigh recovery agent');
+    expect(four).toContain('launch a paid recovery agent (a free agent only observes and reports)');
     for (const text of [fifteen, four])
       expect(text).not.toMatch(/LANDED|could not confirm|recover-blocked|main:freeze/);
   });

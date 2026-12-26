@@ -98,9 +98,9 @@ const USAGE = [
   'Usage:',
   '  node scripts/main-landing.mjs land --main-sha SHA --incoming-sha SHA --tree-sha SHA --branch BRANCH --chat ID',
   '  node scripts/main-landing.mjs status [--json]',
-  '  node scripts/main-landing.mjs takeover --token ID --branch BRANCH --chat ID --model gpt-6-luna --reasoning xhigh --confirm-owner-stopped --confirm-chat-dead [--confirm-owner-pid-reused] [--confirm-child-pid-reused]',
+  '  node scripts/main-landing.mjs takeover --token ID --branch BRANCH --chat ID --model MODEL [--reasoning LEVEL] --confirm-owner-stopped --confirm-chat-dead --confirm-paid-actor [--confirm-owner-pid-reused] [--confirm-child-pid-reused]',
   '  node scripts/main-landing.mjs release-stale --token ID --confirm-owner-stopped',
-  '  node scripts/main-landing.mjs recover-blocked --token ID --chat ID --model gpt-6-luna --reasoning xhigh --confirm-owner-stopped --confirm-paid-actor',
+  '  node scripts/main-landing.mjs recover-blocked --token ID --chat ID --model MODEL [--reasoning LEVEL] --confirm-owner-stopped --confirm-paid-actor',
   '  node scripts/main-landing.mjs release-incomplete --confirm-holder-stopped --confirm-no-other-recovery',
   '  node scripts/main-landing.mjs clear-control-lock --confirm-control-process-stopped --confirm-no-other-recovery',
   '  node scripts/main-landing.mjs heartbeat --token ID --step TEXT',
@@ -740,7 +740,7 @@ function alertMessage(owner, minutes) {
     ).replace(/--/g, '- -');
   }
   if (record) {
-    // The commit may already be on main, so the Luna recovery path (which retries a landing) is not what this lease needs.
+    // The commit may already be on main, so the paid recovery path (which retries a landing) is not what this lease needs.
     const ending =
       owner.landingUnverified === true && !owner.blockedRecoveryLandedSha
         ? ' Do not run recover-blocked, and do not repeat the landing before refs/heads/main has been checked. End the lease with the owner-confirmed release-stale action (the release action once it was taken over) and then main:freeze only after refs/heads/main reads back as the pinned tip or as the landing commit; if it cannot be read, tell the coordinator and leave the lease.'
@@ -755,7 +755,7 @@ function alertMessage(owner, minutes) {
   }
   return (
     line +
-    '. Check structured host session liveness without opening transcripts. If the owning chat is dead and the owner/child process tree is confirmed stopped, launch the required Luna xhigh recovery agent. Preserve the worktree state before changing it; age alone grants no takeover.'
+    '. Check structured host session liveness without opening transcripts. If the owning chat is dead and the owner/child process tree is confirmed stopped, launch a paid recovery agent (a free agent only observes and reports). Preserve the worktree state before changing it; age alone grants no takeover.'
   ).replace(/--/g, '- -');
 }
 
@@ -1471,6 +1471,25 @@ function requireNonEmpty(options, name) {
   return value.trim();
 }
 
+/** What the lease owner record calls the paid agent that holds a takeover. */
+const RECOVERY_AGENT = 'paid recovery agent';
+
+/**
+ * The agent behind a paid recovery command: a native chat ID, the model it runs on and, when its provider has one, a
+ * reasoning level. These are assertions, not host authentication, and any paid model may do the recovery. What keeps a
+ * free agent out is the explicit `--confirm-paid-actor` each command also requires, which only a paid, confirmed
+ * launcher can give truthfully.
+ */
+function recoveryActor(options) {
+  return {
+    chatId: requireNativeChatId(options),
+    model: requireNonEmpty(options, 'model'),
+    reasoning: options.reasoning === undefined ? null : requireNonEmpty(options, 'reasoning'),
+  };
+}
+
+const actorModelText = ({ model, reasoning }) => safeText(model) + (reasoning ? ' ' + safeText(reasoning) : '');
+
 function requireNativeChatId(options) {
   const value = options.chat;
   if (typeof value !== 'string' || !isNativeChatId(value)) {
@@ -1620,7 +1639,7 @@ export function newOwner(pins, mode = 'landing', mainPath = null, { startToken =
       childStartToken: null,
       host: hostname(),
       platform: process.platform,
-      script: mode === 'landing' ? 'scripts/main-landing.mjs' : 'Luna recovery agent',
+      script: mode === 'landing' ? 'scripts/main-landing.mjs' : RECOVERY_AGENT,
       scriptPath: mode === 'landing' ? SCRIPT_PATH : null,
     },
   };
@@ -2495,11 +2514,12 @@ async function landWithPhLock(
 function takeover(paths, options) {
   const token = requireNonEmpty(options, 'token');
   const branch = requireNonEmpty(options, 'branch');
-  const chatId = requireNativeChatId(options);
-  const model = requireNonEmpty(options, 'model');
-  const reasoning = requireNonEmpty(options, 'reasoning');
-  if (model !== 'gpt-6-luna' || reasoning !== 'xhigh') {
-    throw new Error('the four-hour recovery takeover requires the specified gpt-6-luna xhigh agent');
+  const actor = recoveryActor(options);
+  const { chatId, model, reasoning } = actor;
+  if (!options.flags.has('confirm-paid-actor')) {
+    throw new Error(
+      'takeover requires --confirm-paid-actor (a paid, confirmed agent runs this; free agents only observe and report)'
+    );
   }
   if (!options.flags.has('confirm-owner-stopped') || !options.flags.has('confirm-chat-dead')) {
     throw new Error(
@@ -2538,7 +2558,7 @@ function takeover(paths, options) {
       mode: 'recovery',
       ownerSince: new Date().toISOString(),
       heartbeatAt: new Date().toISOString(),
-      step: 'Luna recovery agent owns recovery; Git state unchanged',
+      step: 'A paid recovery agent owns recovery; Git state unchanged',
       previousOwner: latest.owner,
       owner: {
         branch,
@@ -2550,7 +2570,7 @@ function takeover(paths, options) {
         childStartToken: null,
         host: hostname(),
         platform: process.platform,
-        script: 'Luna recovery agent',
+        script: RECOVERY_AGENT,
         scriptPath: null,
         model,
         reasoning,
@@ -2571,7 +2591,9 @@ function takeover(paths, options) {
     : '';
   boardNote(
     paths,
-    'Main landing recovery ownership transferred to Luna xhigh. Previous lease ' +
+    'Main landing recovery ownership transferred to a paid recovery agent (' +
+      actorModelText(actor) +
+      '). Previous lease ' +
       current.leaseId +
       ' is archived at ' +
       archived +
@@ -3070,12 +3092,8 @@ export async function recoverBlocked(
     );
   }
   // Same attestation as the four-hour takeover. These are assertions, not host authentication.
-  const actorChatId = requireNativeChatId(options);
-  const actorModel = requireNonEmpty(options, 'model');
-  const actorReasoning = requireNonEmpty(options, 'reasoning');
-  if (actorModel !== 'gpt-6-luna' || actorReasoning !== 'xhigh') {
-    throw new Error('recover-blocked requires the specified gpt-6-luna xhigh agent, as the four-hour takeover does');
-  }
+  const actor = recoveryActor(options);
+  const { chatId: actorChatId, model: actorModel, reasoning: actorReasoning } = actor;
   const token = requireNonEmpty(options, 'token');
   const current = readOwner(paths);
   if (!current) {
@@ -3218,7 +3236,7 @@ export async function recoverBlocked(
     }
     process.stdout.write(
       blockedRecoveryReceipt([
-        'actor: chat ' + actorChatId + ', model ' + actorModel + ' ' + actorReasoning + ' (self-attested)',
+        'actor: chat ' + actorChatId + ', model ' + actorModelText(actor) + ' (self-attested)',
         'found: ' + block.kind + ' (' + block.detail + ') signature ' + block.signature,
         'window: ' +
           (evaluation.fast ? 'fast ' : 'default ') +

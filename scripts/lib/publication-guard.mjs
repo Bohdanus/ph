@@ -96,6 +96,47 @@ const DEFAULTS = Object.freeze({
  * @property {(options: { priorMirrorSha: string }) => Promise<{ outcome: 'READY' } | { outcome: 'DEFERRED'; reason: string; waitedMs?: number }>} waitForCi
  */
 
+const isDuration = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+
+/** A duration for an operator: whole seconds under a minute, else whole minutes, rounded the way `round` says. */
+function spell(ms, round) {
+  return ms < 60_000 ? `${round(ms / 1000)} s` : `${round(ms / 60_000)} min`;
+}
+
+// The shape of the wait's own state words (`quiet`, `busy`, `rate-limited`, `unavailable`...): lower-case words and
+// dashes, short. Text of another shape, such as a provider message with spaces, capitals or `=`, is not printed.
+const STATE_WORD = /^[a-z][a-z-]{0,31}$/;
+
+/**
+ * Why a wait that ended without proof of idle CI deferred the publication, for the operator reading the exit.
+ * Only the wait's own timing and state word are printed, never a provider error or a snapshot.
+ *
+ * A rate-limited wait says when the limit resets (or that this is unknown) and how long it really waited: it can
+ * defer at once, because the reset lies beyond the budget, and "not proven idle within 30 min" would then claim a
+ * wait that never happened. The waited time is rounded down, so it is never overstated and "waited 30 min, before
+ * the 30 min budget ended" cannot happen. Every other state keeps the budget wording. The state and reset are those
+ * of the wait's last read, which a read that finishes after the deadline may leave one step old.
+ * @param {{ waitedMs?: unknown; last?: { state?: unknown; retryAfterMs?: unknown } } | undefined} details
+ * @param {number} timeoutMs the wait budget
+ */
+function deferReason(details, timeoutMs) {
+  const last = details?.last;
+  const state = typeof last?.state === 'string' && STATE_WORD.test(last.state) ? last.state : 'unknown';
+  if (state !== 'rate-limited') {
+    return `CI was not proven idle within ${Math.round(timeoutMs / 60_000)} min (${state})`;
+  }
+  const reset = isDuration(last.retryAfterMs)
+    ? `the limit resets in ${spell(last.retryAfterMs, Math.ceil)}`
+    : 'the reset time is unknown';
+  const waitedMs = details?.waitedMs;
+  const ended = !isDuration(waitedMs)
+    ? 'the wait ended after an unknown time'
+    : waitedMs < timeoutMs
+      ? `deferred after waiting ${spell(waitedMs, Math.floor)}, before the ${spell(timeoutMs, Math.round)} wait budget ended`
+      : `the wait ended after ${spell(waitedMs, Math.floor)}`;
+  return `CI was not proven idle: the GitHub API is rate-limited and ${reset}; ${ended}`;
+}
+
 /**
  * The real guard. `git` is the project's own git runner (cwd already bound); everything else is injectable.
  * @param {{ gitCommonDir: string; env?: NodeJS.ProcessEnv; read?: (priorMirrorSha: string) => (signal?: AbortSignal) => Promise<{ registered: boolean; active: unknown[] }>; wait?: typeof waitForCiIdle; log?: (line: string) => void }} options
@@ -146,7 +187,7 @@ export function createPublicationGuard({
         if (error instanceof CiWaitBlocked) {
           return {
             outcome: OUTCOME.DEFERRED,
-            reason: `CI was not proven idle within ${Math.round(settings.timeoutMs / 60_000)} min (${error.details?.last?.state ?? 'unknown'})`,
+            reason: deferReason(error.details, settings.timeoutMs),
             waitedMs: error.details?.waitedMs,
           };
         }
