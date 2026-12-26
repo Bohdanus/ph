@@ -118,6 +118,11 @@ Git would list, reaches a Windows mount, or if a worktree record could block
 Git. A linked worktree record that is merely incomplete is reported and left
 alone. When they stop, work from a native clone as below.
 
+`scripts/main-landing.mjs` and main-worktree registration check the caller's
+checkout the same way, and the saved main-worktree path and Git directory before
+following them. They never list linked worktrees, so a broken sibling does not
+stop a landing.
+
 For an agent fleet, create a separate clone under the Linux filesystem. Its Git
 common directory, worktree registration, hooks, and landing designation belong
 to that clone. A Windows clone may finish its existing work, but must not add or

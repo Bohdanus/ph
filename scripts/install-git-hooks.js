@@ -36,7 +36,7 @@ import { dispatcher } from './lib/hook-dispatcher.mjs';
 import { applySshKeepAlive } from './lib/ssh-keepalive.mjs';
 import { installHook } from './lib/install-hook.mjs';
 import { samePath } from './lib/path-identity.mjs';
-import { assertNativeWslCheckout, assertNativeWslRoster } from './lib/wsl-task-fleet.mjs';
+import { assertNativeWslCheckout, assertNativeWslDesignation, assertNativeWslRoster } from './lib/wsl-task-fleet.mjs';
 import { clearNoHooksMarker } from './install-no-hooks.mjs';
 import { readProfile, HOOK_NAMES } from './lib/protection-profile.mjs';
 import { refreshPrivateHooks } from './protection-profile.mjs';
@@ -219,6 +219,7 @@ function main() {
     } catch {
       // A first install with detached main has no saved identity to fall back to.
     }
+    assertNativeWslDesignation(registeredPath, registeredGitDir);
     let canonicalRegisteredPath = null;
     try {
       if (registeredPath) canonicalRegisteredPath = realpathSync(registeredPath);

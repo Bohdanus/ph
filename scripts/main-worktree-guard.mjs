@@ -64,6 +64,7 @@ import { existsSync, lstatSync, readFileSync, realpathSync, writeFileSync } from
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { samePath } from './lib/path-identity.mjs';
+import { assertNativeWslCheckout } from './lib/wsl-task-fleet.mjs';
 
 /**
  * The environment variable that lets a commit be recorded in the main worktree.
@@ -112,6 +113,8 @@ export function registerMainWorktree(
 ) {
   const git = (args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   try {
+    // Before the first Git call or write, either of which on WSL could reach through to a Windows mount.
+    assertNativeWslCheckout(cwd, { roster: false });
     let branchRef = null;
     try {
       branchRef = git(['symbolic-ref', '--quiet', 'HEAD']);

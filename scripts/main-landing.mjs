@@ -68,6 +68,7 @@ import { confirmFencedOutcome, loadLandingAuthority, prepareLandingFence } from 
 import { acquire as acquirePhLock, DARWIN_GROUP_IDENTITY_REQUIRED } from './lib/ph-lock/index.mjs';
 
 import { isEntryPoint } from './lib/entrypoint.mjs';
+import { assertNativeWslCheckout, assertNativeWslDesignation } from './lib/wsl-task-fleet.mjs';
 const OWNER_FILE = 'owner.json';
 const LOCK_DIR = 'main-landing-occupancy';
 const HEARTBEAT_MS = 30_000;
@@ -189,6 +190,7 @@ function sameDirectory(left, right) {
 }
 
 export function resolvePaths(cwd = process.cwd()) {
+  assertNativeWslCheckout(cwd, { roster: false });
   const registeredGitDir = gitConfigValue('ph.mainWorktreeGitDir', cwd);
   const registeredPath = gitConfigValue('ph.mainWorktreePath', cwd);
   if (!registeredGitDir || !registeredPath) {
@@ -204,6 +206,7 @@ export function resolvePaths(cwd = process.cwd()) {
   if (!isAbsolute(registeredGitDir) || !isAbsolute(registeredPath)) {
     throw new Error('registered main worktree paths must be absolute; reinstall hooks from the matching main checkout');
   }
+  assertNativeWslDesignation(registeredPath, registeredGitDir);
   const current = resolveWorktree(cwd);
   if (!current?.commonDir) throw new Error('cannot identify this checkout common Git directory');
   const commonRaw = gitText(['rev-parse', '--path-format=absolute', '--git-common-dir'], cwd);
@@ -3898,11 +3901,16 @@ function runUnderLandLock(command) {
   return result.status ?? 1;
 }
 
+function runCommand() {
+  // Before the land lock's own `git rev-parse`, which on WSL can hang on a checkout on a Windows mount.
+  assertNativeWslCheckout(process.cwd(), { roster: false });
+  return hasLandLock || process.argv[2] === 'watch'
+    ? main()
+    : runUnderLandLock([process.execPath, SCRIPT_PATH, ...process.argv.slice(2)]);
+}
+
 if (isEntryPoint(import.meta.url)) {
-  const command =
-    hasLandLock || process.argv[2] === 'watch'
-      ? main()
-      : Promise.resolve(runUnderLandLock([process.execPath, SCRIPT_PATH, ...process.argv.slice(2)]));
+  const command = new Promise((settle) => settle(runCommand()));
   command.then(
     (code) => {
       process.exitCode = code;
