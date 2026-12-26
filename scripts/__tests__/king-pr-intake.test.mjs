@@ -149,12 +149,60 @@ describe('PR intake classifier', () => {
     assert.equal(changed.lead, undefined);
   });
 
-  it('does not infer an actionable lead from a draft, unknown kind, or inaccessible head', () => {
-    assert.equal(one(snapshot({ prs: [pr(1, { draft: true })] })).reason, 'draft-not-approved');
+  it('does not infer an actionable lead from unknown kind or inaccessible head', () => {
     assert.equal(one(snapshot({ prs: [pr(1, { kind: 'unknown' })] })).reason, 'kind-unknown');
     assert.equal(one(snapshot({ prs: [pr(1, { headRepository: null })] })).reason, 'head-or-target-unavailable');
     const fork = snapshot({ prs: [pr(1, { headRepository: 'contributor/ph' })], evidence: [] });
     assert.equal(one(fork).disposition, 'needs-evidence');
+  });
+
+  it('surfaces a verified draft only as a review lead, with a stable delivery key', () => {
+    const row = one(snapshot({ prs: [pr(1, { draft: true })] }));
+    const ordinary = one(snapshot());
+    assert.equal(row.disposition, 'actionable-draft-review-lead');
+    assert.equal(row.reason, 'verified-bounded-draft-review');
+    assert.equal(row.lead, undefined);
+    assert.equal(row.reviewLead.deliveryKey, ordinary.lead.deliveryKey);
+    assert.equal(row.reviewLead.scopeReceipt, 'PEMSG-1');
+    assert.equal(row.reviewLead.ownershipReceipt, 'PEMSG-2');
+    assert.deepEqual(row.reviewLead.changedPaths, ['src/a.ts', 'src/b.ts']);
+    assert.match(row.reviewLead.requiredEvidence[2], /explicit readiness before any delivery action/);
+    assert.equal(ordinary.reviewLead, undefined);
+  });
+
+  it('retains the same custody, evidence and dependency holds for draft review', () => {
+    const draft = (extra = {}) => snapshot({ prs: [pr(1, { draft: true })], ...extra });
+    const overlap = receipt(1);
+    overlap.lead.overlap = 'active';
+    const unverified = receipt(1);
+    unverified.lead.scopeVerified = false;
+    const cases = [
+      [draft({ evidence: [] }), 'ancestry-or-surviving-scope-unproved'],
+      [draft({ evidence: [receipt(1, { lead: undefined })] }), 'scope-or-ownership-unproved'],
+      [draft({ evidence: [overlap] }), 'scope-or-ownership-unproved'],
+      [draft({ evidence: [unverified] }), 'scope-or-ownership-unproved'],
+      [draft({ cards: [card(1, { state: 'In progress', custody: 'active' })] }), 'active-owner'],
+      [
+        draft({ cards: [card(1), card(2)], mappings: [map(1, 'PEWORK-1'), map(1, 'PEWORK-2', 'child')] }),
+        'existing-child',
+      ],
+      [draft({ prs: [pr(1, { draft: true, headSha: sha(2) })] }), 'head-changed'],
+      [draft({ prs: [pr(1, { draft: true, kind: 'experimental' })] }), 'experimental'],
+      [draft({ prs: [pr(1, { draft: true, kind: 'dependency' })] }), 'dependency'],
+      [draft({ prs: [pr(1, { draft: true, headRepository: null })] }), 'head-or-target-unavailable'],
+      [draft({ mirrorTip: sha(10) }), 'paired-refs-differ'],
+      [draft({ prInventoryComplete: false }), 'inventory-or-ref-unavailable'],
+      [
+        draft({ evidence: [receipt(1, { ancestry: ancestry(sha(1), tip, tip, true, false) })] }),
+        'ancestry-or-surviving-scope-unproved',
+      ],
+    ];
+    for (const [input, reason] of cases) {
+      const row = one(input);
+      assert.equal(row.reason, reason);
+      assert.equal(row.reviewLead, undefined);
+      assert.equal(row.lead, undefined);
+    }
   });
 
   it('does not equate missing PR pages, cards, mappings or refs with no work', () => {
