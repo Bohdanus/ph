@@ -94,8 +94,11 @@ export function parseArgs(argv) {
   [options.mode] = modes;
 
   if (options.mode === 'focused') {
-    if (!['linux', 'windows', 'macos'].includes(options.platform)) {
-      throw new Error('--platform must be linux, windows, or macos');
+    if (options.platform === 'macos') {
+      throw new Error('hosted macOS E2E is paused: deferred, not run. Run the spec on a local Mac.');
+    }
+    if (!['linux', 'windows'].includes(options.platform)) {
+      throw new Error('--platform must be linux or windows');
     }
     options.spec = validateE2ESpec(options.spec);
     if (options.chatId) throw new Error('--chat-id is only valid with --linux-baselines');

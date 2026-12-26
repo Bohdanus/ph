@@ -445,8 +445,7 @@ contributors with repository write access as trusted workflow authors.
   and are not all cross-validated on Windows. The script and focused steps set
   `PH_ALLOW_WIN32=1`; production commands remain guarded.
 - `audit`: `npm audit --audit-level=high`, a non-blocking vulnerability-advisory check.
-- `e2e`: headless Playwright on Linux, Windows and macOS (eight shards each, so a shard stays small on the memory-bound macOS runner),
-  with each platform using its declared `--shard=N/total` positions, `fail-fast: false` and
+- `e2e`: headless Playwright on Linux and Windows (eight shards each), with each platform using its declared `--shard=N/total` positions, `fail-fast: false` and
   `retries: 2` (three total attempts). `failOnFlakyTests`
   makes a test that passes only after a retry fail the job, so investigate it as a
   defect rather than treating it as a pass. `darwin/`, `win32/`, and Linux
@@ -458,8 +457,12 @@ contributors with repository write access as trusted workflow authors.
   Playwright retains its default sandbox when launching the browser. Windows CI installs
   under `ProgramFiles` so the sandbox can access the executable; local Windows installs
   use `LOCALAPPDATA`.
-- `e2e-skip-baseline`: downloads all twenty-four Playwright report artifacts and compares
-  their per-platform skipped-test identities with `e2e/skip-baseline.json`.
+  Hosted macOS is paused by owner decision: macOS coverage is deferred, not passed. The specs,
+  the `darwin` baselines and local macOS runs stay. To restore it, add the platform back to the
+  matrix and to `E2E_SHARD_PLAN` in `scripts/e2e-skip-baseline.mjs`.
+- `e2e-skip-baseline`: downloads all sixteen Playwright report artifacts and compares
+  their per-platform skipped-test identities with `e2e/skip-baseline.json`, using the validator
+  from the workflow's commit and the baseline from the source's.
 - `ci`: lightweight summary check that fails unless `ci-checks`, `unit-tests`, `unit-coverage`, `e2e-unit`,
   `windows-platform-tests`, `e2e`, and `e2e-skip-baseline` all succeed. The expensive jobs still run in
   parallel; their results are collected here so skip-baseline failures reach the

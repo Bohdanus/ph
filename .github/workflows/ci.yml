@@ -539,6 +539,8 @@ jobs:
   # Linux baselines are captured on ubuntu-latest and committed only by the
   # isolated promotion job in capture-linux-baselines.yml. Missing images remain
   # a hard failure; do not skip the visual-regression spec.
+  # Hosted macOS shards are paused by owner decision (PEDEC-48): deferred, not passed. The specs and the local
+  # macOS tooling stay. To restore them, add the platform back here and to E2E_SHARD_PLAN.
   e2e:
     strategy:
       # One platform failing must not cancel the others; each runner can expose
@@ -558,12 +560,6 @@ jobs:
             shards: 8
             timeout: 40
             install-command: npm run test:e2e:install
-          - platform: macos
-            os: macos-latest
-            shard: 1
-            shards: 8
-            timeout: 40
-            install-command: npm run test:e2e:install
           - platform: linux
             os: ubuntu-latest
             shard: 2
@@ -576,12 +572,6 @@ jobs:
             shards: 8
             timeout: 40
             install-command: npm run test:e2e:install
-          - platform: macos
-            os: macos-latest
-            shard: 2
-            shards: 8
-            timeout: 40
-            install-command: npm run test:e2e:install
           - platform: linux
             os: ubuntu-latest
             shard: 3
@@ -590,12 +580,6 @@ jobs:
             install-command: npx playwright install-deps chromium && npm run test:e2e:install
           - platform: windows
             os: windows-latest
-            shard: 3
-            shards: 8
-            timeout: 40
-            install-command: npm run test:e2e:install
-          - platform: macos
-            os: macos-latest
             shard: 3
             shards: 8
             timeout: 40
@@ -608,12 +592,6 @@ jobs:
             install-command: npx playwright install-deps chromium && npm run test:e2e:install
           - platform: windows
             os: windows-latest
-            shard: 4
-            shards: 8
-            timeout: 40
-            install-command: npm run test:e2e:install
-          - platform: macos
-            os: macos-latest
             shard: 4
             shards: 8
             timeout: 40
@@ -626,12 +604,6 @@ jobs:
             install-command: npx playwright install-deps chromium && npm run test:e2e:install
           - platform: windows
             os: windows-latest
-            shard: 5
-            shards: 8
-            timeout: 40
-            install-command: npm run test:e2e:install
-          - platform: macos
-            os: macos-latest
             shard: 5
             shards: 8
             timeout: 40
@@ -644,12 +616,6 @@ jobs:
             install-command: npx playwright install-deps chromium && npm run test:e2e:install
           - platform: windows
             os: windows-latest
-            shard: 6
-            shards: 8
-            timeout: 40
-            install-command: npm run test:e2e:install
-          - platform: macos
-            os: macos-latest
             shard: 6
             shards: 8
             timeout: 40
@@ -662,12 +628,6 @@ jobs:
             install-command: npx playwright install-deps chromium && npm run test:e2e:install
           - platform: windows
             os: windows-latest
-            shard: 7
-            shards: 8
-            timeout: 40
-            install-command: npm run test:e2e:install
-          - platform: macos
-            os: macos-latest
             shard: 7
             shards: 8
             timeout: 40
@@ -680,12 +640,6 @@ jobs:
             install-command: npx playwright install-deps chromium && npm run test:e2e:install
           - platform: windows
             os: windows-latest
-            shard: 8
-            shards: 8
-            timeout: 40
-            install-command: npm run test:e2e:install
-          - platform: macos
-            os: macos-latest
             shard: 8
             shards: 8
             timeout: 40
@@ -872,10 +826,10 @@ jobs:
           # this workflow already treat a missing report as an error.
           if-no-files-found: error
 
-  # Every platform runs eight shards (the macOS runner is memory-bound, so a shard must stay small
-  # rather than run long; GitHub queues what exceeds its concurrent macOS limit). Compare all
-  # twenty-four reports and each platform's full test inventory so a missing or duplicated
-  # identity cannot produce false green.
+  # Linux and Windows run eight shards each. Compare all sixteen reports and each platform's full test
+  # inventory so a missing or duplicated identity cannot produce false green. The validator comes from the
+  # workflow's commit, which owns the matrix; the baseline and the reports are the source's. A dispatched source
+  # may be older than the matrix.
   e2e-skip-baseline:
     name: E2E skip baseline
     needs: [validate-dispatch, e2e]
@@ -887,6 +841,25 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.validate-dispatch.outputs.source_sha }}
+          persist-credentials: false
+
+      - name: Validate trusted checkout path
+        shell: bash
+        run: |
+          if [[ -e trusted-workflow || -L trusted-workflow ]]; then
+            echo "Refusing to overlay the trusted validator on a source-controlled path" >&2
+            exit 1
+          fi
+
+      - name: Checkout the trusted report validator
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: trusted-workflow
+          sparse-checkout: |
+            scripts/e2e-skip-baseline.mjs
+            scripts/lib/entrypoint.mjs
+          sparse-checkout-cone-mode: false
           persist-credentials: false
 
       - name: Setup Node
@@ -907,7 +880,7 @@ jobs:
           E2E_EXPECTED_WORKFLOW_SHA: ${{ github.sha }}
           E2E_EXPECTED_RUN_ID: ${{ github.run_id }}
           E2E_EXPECTED_RUN_ATTEMPT: ${{ github.run_attempt }}
-        run: node scripts/e2e-skip-baseline.mjs --artifacts-dir playwright-artifacts
+        run: node trusted-workflow/scripts/e2e-skip-baseline.mjs --artifacts-dir playwright-artifacts
 
   # Keep the existing `ci` status check as a final gate. The expensive jobs run
   # in parallel; this small job propagates any failure into the same check that
@@ -932,6 +905,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          echo "::notice title=macOS E2E deferred::Hosted macOS shards are paused and did not run. This result covers Linux and Windows only."
           [[ "$VALIDATE_DISPATCH_RESULT" == "success" ]] || { echo "::error::Source validation ended with $VALIDATE_DISPATCH_RESULT"; exit 1; }
           [[ "$CI_CHECKS_RESULT" == "success" ]] || { echo "::error::CI checks ended with $CI_CHECKS_RESULT"; exit 1; }
           [[ "$UNIT_TESTS_RESULT" == "success" ]] || { echo "::error::Unit tests ended with $UNIT_TESTS_RESULT"; exit 1; }

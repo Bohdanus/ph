@@ -127,9 +127,7 @@ describe('Linux baseline promotion workflow', () => {
       expect(workflow).toContain('[[ "$WORKFLOW_SHA" == "$EXPECTED_WORKFLOW_SHA" ]]');
       expect(workflow).toContain('[[ "$REF" == "refs/heads/main" ]]');
     }
-    expect(focusedWorkflow).toContain(
-      '[[ "$PLATFORM" == "linux" || "$PLATFORM" == "windows" || "$PLATFORM" == "macos" ]]'
-    );
+    expect(focusedWorkflow).toContain('[[ "$PLATFORM" != "macos" ]] || { echo "::error::Hosted macOS E2E is paused');
   });
 
   it('attributes the generated commit to the native chat and pushes the tested branch tip', () => {
@@ -240,7 +238,7 @@ describe('cross-platform baseline artifact workflow', () => {
     expect(platformBaselineWorkflow).toContain('source_sha: ${{ steps.validate-target.outputs.source_sha }}');
     expect(platformBaselineWorkflow).toContain('platforms: ${{ steps.validate-target.outputs.platforms }}');
     expect(platformBaselineWorkflow).toContain('fromJSON(needs.validate.outputs.platforms)');
-    expect(platformBaselineWorkflow).toContain('all) platforms=\'["linux","windows","macos"]\'');
+    expect(platformBaselineWorkflow).toContain('all) platforms=\'["linux","windows"]\'');
     expect(platformBaselineWorkflow).toContain('linux) platforms=\'["linux"]\'');
     expect(platformBaselineWorkflow).toContain('windows) platforms=\'["windows"]\'');
     expect(platformBaselineWorkflow).toContain('macos) platforms=\'["macos"]\'');
