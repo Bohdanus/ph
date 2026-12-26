@@ -117,4 +117,15 @@ describe('eraser backing scratch ownership', () => {
     const opaque = TrackedCanvas.instances.at(-1)!;
     expect([opaque.width, opaque.height, borrowed.width, borrowed.height]).toEqual([0, 0, 2, 2]);
   });
+
+  it.each(['its processed input', 'the backing'])('leaves a coverage result that is %s', (alias) => {
+    const { processed, backing, render } = setup();
+    const coverage = alias === 'the backing' ? backing : processed;
+    processEraser.mockReturnValue(() => [coverage]);
+    restore.mockReturnValue(backing);
+
+    expect(render()).toBe(backing);
+
+    expect([coverage.width, coverage.height]).toEqual([2, 2]);
+  });
 });

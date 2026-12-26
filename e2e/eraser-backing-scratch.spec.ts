@@ -43,8 +43,8 @@ test('eraser backing: the real eraser restores the same pixels and keeps no scra
       }
       return canvas;
     };
-    const bytes = (canvas: OffscreenCanvas) =>
-      canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height).data.join(',');
+    const bytes = (canvas: OffscreenCanvas, width = canvas.width, height = canvas.height) =>
+      canvas.getContext('2d')!.getImageData(0, 0, width, height).data.join(',');
 
     return [4, 6].map((width) => {
       const size = { width, height: 4 };
@@ -82,7 +82,8 @@ test('eraser backing: the real eraser restores the same pixels and keeps no scra
       return {
         size: [restored.width, restored.height],
         same: bytes(restored) === bytes(expected as OffscreenCanvas),
-        erased: bytes(restored) !== untouched,
+        // Over the backing's own cells: an expansion keeps them at its origin.
+        erased: bytes(restored, 8, 8) !== untouched,
         inputAlive: [input.width, input.height],
         released: made.filter((canvas) => canvas !== restored).map((canvas) => `${canvas.width}x${canvas.height}`),
       };
