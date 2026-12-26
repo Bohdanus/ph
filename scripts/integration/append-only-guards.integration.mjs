@@ -312,13 +312,22 @@ test('restore drill: a new cluster gets the log, its guards and its positions ba
   const restoreMs = performance.now() - started;
 
   const restored = await connect(target, 'restored');
+  // Compared part by part, so a failure names what the restore did not bring back.
+  const assertRestored = async () => {
+    const actual = await manifest(restored);
+    for (const part of Object.keys(expected)) assert.deepEqual(actual[part], expected[part], part);
+  };
   try {
     assert.deepEqual(await contents(restored), saved);
+    // `--clean` recreates `public` without the usage every role has on a new database, and the dump does not say so.
+    assert.notDeepEqual((await manifest(restored)).schema, expected.schema);
+    await restored.query('grant usage on schema public to public');
+    await assertRestored();
     // A lost membership shows up: the manifest is what catches it, since the restore itself succeeds.
     await admin.query('revoke service_role from service_member');
     assert.notDeepEqual(await manifest(restored), expected);
     await admin.query('grant service_role to service_member');
-    assert.deepEqual(await manifest(restored), expected);
+    await assertRestored();
 
     for (const statement of truncations) {
       await refused(as('king_owner', statement, restored), /append-only/);
