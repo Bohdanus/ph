@@ -335,4 +335,35 @@ describe('Paint Bucket All Layers gives back what its question made', () => {
       }
     }
   });
+
+  // PEWORK-1542.
+  it('matching the active layer alone gives its readback surface back too', async () => {
+    const { paint, click, arm } = await openDocument();
+    arm(bucket({ sampleAllLayers: false }));
+    const canvases = installTrackedCanvas();
+
+    await click(0, 0);
+
+    expect(canvases[0]!.constructedAs.join('x')).toBe('8x6');
+    expect(zeroings(canvases[0]!)).toBe('1w/1h');
+    expect(releasedAfterLastUse(canvases[0]!)).toBe(true);
+    expect(usesAfterRelease(canvases)).toEqual([]);
+    expect(pixelsOf(paint)).toEqual(expected(full, () => true));
+  });
+
+  it.each([
+    ['all layers', bucket({ contiguous: false, tolerance: 255 })],
+    ['the active layer', bucket({ sampleAllLayers: false })],
+  ])('surfaces that cannot be resized do not turn a fill of %s into a refusal', async (_name, args) => {
+    const { paint, click, arm } = await openDocument();
+    arm(args);
+    const entries = now().store.history.length;
+    installTrackedCanvas({ throwOnResize: true });
+
+    await click(0, 0);
+
+    expect(now().store.history.length).toBe(entries + 1);
+    expect(pixelsOf(paint)).toEqual(expected(full, () => true));
+    expect(consoleError).not.toHaveBeenCalled();
+  });
 });

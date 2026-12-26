@@ -5,10 +5,8 @@ import { PixelContext } from '../../__tests__/fixtures/pixelCanvas.ts';
 import { installTrackedCanvas } from '../../__tests__/fixtures/trackedCanvas.ts';
 
 /**
- * Open defect, not fixed: when a layer draw throws, the composite is given back before the error is rethrown, with no
- * guard, so a surface that cannot be resized replaces the draw error with its own and hides what ended the composite.
- *
- * `it.fails` turns green when the defect is fixed and this file must then be flipped to `it`.
+ * A composite that cannot be given back does not replace the error that stopped it, and one with no context is given
+ * back before `null` is answered (PEWORK-1542).
  */
 
 afterEach(() => {
@@ -33,12 +31,19 @@ const layer: Layer = {
 };
 
 describe('composeDocumentSample when its canvas cannot be given back', () => {
-  it.fails('still ends with the error that stopped the composite', () => {
+  it('still ends with the error that stopped the composite', () => {
     installTrackedCanvas({ throwOnResize: true });
     vi.spyOn(PixelContext.prototype, 'drawImage').mockImplementation(() => {
       throw new Error('draw refused');
     });
 
     expect(() => composeDocumentSample([layer], { x: 0, y: 0, width: 4, height: 3 })).toThrow('draw refused');
+  });
+
+  it('answers null and gives the canvas back when there is no 2D context', () => {
+    const made = installTrackedCanvas({ nullContextAt: 0 });
+
+    expect(composeDocumentSample([layer], { x: 0, y: 0, width: 4, height: 3 })).toBeNull();
+    expect([made[0]!.width, made[0]!.height]).toEqual([0, 0]);
   });
 });

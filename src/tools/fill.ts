@@ -2,6 +2,7 @@ import { createFloodFillMask } from '../util/floodFill.ts';
 import { blendPixel } from '../util/pixels.ts';
 import { createSelectionAlphaMask } from '../util/selection.ts';
 import { isRasterSelectionSizeWithinBudget } from '../util/selection-mask.ts';
+import { releaseCanvas } from '../util/release-canvas.ts';
 import { DocumentSampleMissingError, requiresDocumentSample, type DocumentSample } from './documentSample.ts';
 import type { ToolArgs } from '../contexts/tool-types.ts';
 import type {
@@ -102,8 +103,7 @@ const readSourcePixels = (bitmap: BitmapSource, size: Size): ImageData => {
     return context.getImageData(0, 0, size.width, size.height);
   } finally {
     // Scratch for this one read; the ImageData does not borrow it.
-    sourceCanvas.width = 0;
-    sourceCanvas.height = 0;
+    releaseCanvas(sourceCanvas);
   }
 };
 

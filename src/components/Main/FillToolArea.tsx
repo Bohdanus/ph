@@ -18,6 +18,7 @@ import {
 } from '../../contexts/presentation-evaluator.ts';
 import { documentPointToLayerLocal } from '../../util/layer-space.ts';
 import { getActiveSelection, getSelectionProcessorSnapshot } from '../../util/selection.ts';
+import { releaseCanvas } from '../../util/release-canvas.ts';
 import { canvasToDocumentPoint, documentFrameFromSize, documentFrameSize } from '../../contexts/document-frame.ts';
 
 type FillToolAreaProps = {
@@ -93,8 +94,9 @@ const isOutsideRaster = (seed: Point, size: Size): boolean =>
 const readLayerPixels = (bitmap: BitmapSource, size: Size): ImageData | null => {
   if (size.width <= 0 || size.height <= 0) return null;
 
+  let scratch: OffscreenCanvas | undefined;
   try {
-    const scratch = new OffscreenCanvas(size.width, size.height);
+    scratch = new OffscreenCanvas(size.width, size.height);
     const ctx = scratch.getContext('2d');
     if (!ctx || typeof ctx.getImageData !== 'function') return null;
 
@@ -105,6 +107,9 @@ const readLayerPixels = (bitmap: BitmapSource, size: Size): ImageData | null => 
     return ctx.getImageData(0, 0, size.width, size.height);
   } catch {
     return null;
+  } finally {
+    // The ImageData is a copy; nothing else is drawn from this surface.
+    if (scratch) releaseCanvas(scratch);
   }
 };
 
@@ -299,9 +304,7 @@ export const FillToolArea = ({ className }: FillToolAreaProps) => {
     } finally {
       // Only this question read the composite; the fill composes its own.
       if (sample) {
-        const surface = sample.bitmap as OffscreenCanvas;
-        surface.width = 0;
-        surface.height = 0;
+        releaseCanvas(sample.bitmap as OffscreenCanvas);
       }
     }
   };
