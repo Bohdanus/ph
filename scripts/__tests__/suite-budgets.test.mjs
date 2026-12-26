@@ -123,6 +123,7 @@ const BUDGETED = [
   'gated-command.test.mjs',
   'git-operation-marker-status.test.mjs',
   'king-card-size.test.mjs',
+  'king-landed.test.mjs',
   'king-pickup-report.test.mjs',
   'install-no-hooks.test.mjs',
   'landing-cas.test.mjs',
