@@ -189,7 +189,9 @@ describe('system clipboard encoding selection under the shared ledger', () => {
 
     await act(async () => expect(await paste()).toBe(false));
 
-    expect(items[0]!.getType).toHaveBeenCalledWith(png);
+    // Turned away for good: the JPEG beside it and the other item are never even fetched.
+    expect(items[0]!.getType.mock.calls).toEqual([[png]]);
+    expect(items[1]!.getType).not.toHaveBeenCalled();
     expect(decodedFormats()).toEqual([]);
     expect(convert).not.toHaveBeenCalled();
     expect(readState().history).toBe(before.history);

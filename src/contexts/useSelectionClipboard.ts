@@ -26,7 +26,7 @@ import {
 import { assertWithinDocumentPixelBudget } from './raster-utils.ts';
 import { loadDocumentFile } from './image-load-save-utils.ts';
 import { preflightBmpFile } from './bmp-utils.ts';
-import { readImageFromClipboard } from '../util/clipboard.ts';
+import { ClipboardImageTurnedAway, readImageFromClipboard } from '../util/clipboard.ts';
 import { discardFilterGalleryDraftsBeforeLayerCommand } from '../hooks/filter-gallery-draft.ts';
 import { beginLayerWork } from '../hooks/layer-work.ts';
 
@@ -328,7 +328,7 @@ export const useSelectionClipboard = () => {
   async function pasteSystemClipboardImageForScope(scope: DocumentRequestScope): Promise<boolean> {
     // What the returned PNG is charged, from before its decode until the document that takes it lets it go.
     const png: { charge?: AppendCharge } = {};
-    // Set when a PNG is turned away before its decode: no other encoding of the image is decoded in its place.
+    // Set when a PNG is turned away before its decode: no other encoding of the image is fetched or decoded in its place.
     let turnedAway = false;
 
     // PEWORK-1487: the ledger answers from the header, before the browser is given the file. The append takes an
@@ -337,7 +337,7 @@ export const useSelectionClipboard = () => {
       const header = getWorkspaceLedger() ? new Uint8Array(await blob.slice(0, PNG_HEADER_BYTES).arrayBuffer()) : null;
       if (isWorkspaceShell() || !isDocumentRequestCurrent(scope)) {
         turnedAway = true;
-        throw new Error('The document to paste into is no longer active');
+        throw new ClipboardImageTurnedAway('The document to paste into is no longer active');
       }
 
       const size = header && admitPngHeader(header);
@@ -346,7 +346,7 @@ export const useSelectionClipboard = () => {
       if (admission && !admission.ok) {
         turnedAway = true;
         reportAppendRefusal(admission.refusal, commandStatusScope(getCurrentState()));
-        throw new Error(admission.refusal.message);
+        throw new ClipboardImageTurnedAway(admission.refusal.message);
       }
 
       try {
@@ -367,8 +367,8 @@ export const useSelectionClipboard = () => {
       const image = await readImageFromClipboard({
         // The photo can be parked while the read waits on its permission prompt, so this asks again before decoding.
         decodeImage: async (blob, mimeType) => {
-          if (turnedAway) throw new Error('This clipboard image was turned away');
-          if (isWorkspaceShell()) throw new Error('No photo is active to paste into');
+          if (turnedAway) throw new ClipboardImageTurnedAway('This clipboard image was turned away');
+          if (isWorkspaceShell()) throw new ClipboardImageTurnedAway('No photo is active to paste into');
           return mimeEssence(mimeType) === 'image/png'
             ? decodePng(blob, mimeType)
             : decodePreflightedClipboardImage(blob, mimeType);

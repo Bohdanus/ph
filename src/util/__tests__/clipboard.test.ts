@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { copyRectToClipboard, readImageFromClipboard } from '../clipboard.ts';
+import { ClipboardImageTurnedAway, copyRectToClipboard, readImageFromClipboard } from '../clipboard.ts';
 
 function makeSourceCanvas(width: number, height: number) {
   const canvas = document.createElement('canvas');
@@ -243,6 +243,27 @@ describe('readImageFromClipboard', () => {
     expect(decodeImage).toHaveBeenNthCalledWith(1, firstBlob, 'image/avif');
     expect(decodeImage).toHaveBeenNthCalledWith(2, fallbackBlob, 'image/png');
     expect(result).toEqual({ bitmap, mimeType: 'image/png' });
+  });
+
+  it('stops at an image that is turned away: no other encoding or item is fetched', async () => {
+    const first = vi.fn().mockResolvedValue(makeBlob());
+    const second = vi.fn().mockResolvedValue(makeBlob());
+    const decodeImage = vi.fn().mockRejectedValue(new ClipboardImageTurnedAway('over the memory budget'));
+
+    const result = await readImageFromClipboard({
+      clipboard: {
+        read: vi.fn().mockResolvedValue([
+          { types: ['image/png', 'image/jpeg'], getType: first },
+          { types: ['image/webp'], getType: second },
+        ]),
+      },
+      decodeImage,
+    });
+
+    expect(result).toBeNull();
+    expect(first).toHaveBeenCalledExactlyOnceWith('image/png');
+    expect(second).not.toHaveBeenCalled();
+    expect(decodeImage).toHaveBeenCalledOnce();
   });
 
   it('returns null when clipboard read is unavailable, denied, or has no image', async () => {
