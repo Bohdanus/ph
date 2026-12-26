@@ -1,7 +1,7 @@
 import { useCallback } from 'react';
 import { useStore } from '../contexts/StoreContext.tsx';
 import { useLayers } from '../contexts/useLayer.ts';
-import { stageProcessorInput } from '../contexts/presentation-evaluator.ts';
+import { describeProcessorStaging } from '../contexts/presentation-evaluator.ts';
 import { MAX_RASTER_SELECTION_PIXELS } from '../util/selection-mask.ts';
 import { getActiveSelection, getSelectionProcessorSnapshot } from '../util/selection.ts';
 import type { InvertToolArgs } from '../tools/invert.ts';
@@ -74,9 +74,9 @@ export const useInvertLayer = () => {
     const activeSelection = getActiveSelection(selections ?? [], activeSelectionId ?? null);
     let selection: InvertToolArgs['selection'];
     if (activeSelection) {
-      let staged: ReturnType<typeof stageProcessorInput>;
+      let staged: ReturnType<typeof describeProcessorStaging>;
       try {
-        staged = stageProcessorInput(target, bitmap, { maxPixelCount: MAX_RASTER_SELECTION_PIXELS });
+        staged = describeProcessorStaging(target, bitmap, { maxPixelCount: MAX_RASTER_SELECTION_PIXELS });
       } catch (error) {
         console.error(`Invert cannot stage the active layer ${target.id}`, error);
         return { ok: false, refusal: rasterCommandFailure('invert', 'stage-failed') };

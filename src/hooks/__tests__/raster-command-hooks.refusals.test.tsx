@@ -50,7 +50,7 @@ vi.mock('../../contexts/useLayer.ts', () => ({
 vi.mock('../../contexts/presentation-evaluator.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../contexts/presentation-evaluator.ts')>()),
   stageProcessorInput,
-  // The filter hooks ask only for the staged frame; one double counts and fails both.
+  // Invert and Curves ask only for the staged frame; one double counts and fails both functions.
   describeProcessorStaging: stageProcessorInput,
 }));
 
