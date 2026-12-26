@@ -196,13 +196,14 @@ describe('the other shape checks are unchanged', () => {
 });
 
 describe('work bound: a huge phase list costs a bounded number of element accesses', () => {
-  /** Numeric `has` / `get` traps allowed in one plan. A dense three-name list needs well under this. */
+  /** Numeric `has` / `get` / own-descriptor operations allowed in one plan. A dense three-name list needs well under this. */
   const BUDGET = 64;
 
   const isIndexKey = (key: string | symbol): boolean => typeof key === 'string' && /^(?:0|[1-9]\d*)$/.test(key);
 
   /**
-   * A phase list of the given legal length with the given elements, whose numeric `has` and `get` traps are counted.
+   * A phase list of the given legal length with the given elements, whose numeric `has`, `get` and own-descriptor
+   * traps are counted (`Object.hasOwn(list, i)` for every `i < length` touches neither `has` nor `get`).
    * Past the budget the trap throws a sentinel; the planner's own catch turns that into a refusal with a different
    * detail, so an exhausted budget is visible both in `exhausted` and in the detail the test expects.
    */
@@ -224,6 +225,10 @@ describe('work bound: a huge phase list costs a bounded number of element access
         if (isIndexKey(key)) spend();
         return Reflect.get(target, key, receiver);
       },
+      getOwnPropertyDescriptor(target, key) {
+        if (isIndexKey(key)) spend();
+        return Reflect.getOwnPropertyDescriptor(target, key);
+      },
     });
     return { list, counts };
   }
@@ -237,6 +242,21 @@ describe('work bound: a huge phase list costs a bounded number of element access
     expect(outcome.detail).toMatch(/phases/);
     expect(counts.exhausted).toBe(false);
     expect(counts.numeric).toBeLessThanOrEqual(BUDGET);
+  });
+
+  it('negative controls: walking the holes by has, get or own-descriptor exhausts the budget instead of looping', () => {
+    const probes: ReadonlyArray<readonly [string, (list: readonly string[], i: number) => unknown]> = [
+      ['has', (list, i) => i in list],
+      ['get', (list, i) => list[i]],
+      ['own descriptor', (list, i) => Object.hasOwn(list, i)],
+    ];
+    for (const [name, probe] of probes) {
+      const { list, counts } = countedList(2 ** 32 - 1, { 0: 'read' });
+      expect(() => {
+        for (let i = 0; i <= BUDGET; i += 1) probe(list, i);
+      }, name).toThrow('element access over the work budget');
+      expect(counts.exhausted, name).toBe(true);
+    }
   });
 
   it('a dense list wrapped in the same counting proxy still plans, within the budget', () => {

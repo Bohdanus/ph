@@ -767,14 +767,17 @@ export const AppKeyboardShortcuts = () => {
       // in the console for the ordinary state of a document the user has not selected in yet.
       if (!hasActiveSelection) return;
 
-      // `layerViaCopy`'s null-snapshot exits are an in-band channel its callers are expected to
-      // report — `copySelectionToCanvas()` says so, and this was the only caller in the
-      // family that discarded the boolean. `await` rather than a `.catch`: the promise is not
-      // swallowed, so a throw from the un-`try`-wrapped `copySelectionToCanvas` still reaches the
-      // console with its stack, which a defensive catch that can never fire would destroy.
-      if (!(await layerViaCopy())) {
-        console.error('Failed to create a layer from the active selection');
+      // The keyboard dispatcher does not await this handler. Report a rejected copy
+      // here with its original error, and retain the existing false-result diagnostic.
+      const message = 'Failed to create a layer from the active selection';
+      let copied: boolean;
+      try {
+        copied = await layerViaCopy();
+      } catch (error) {
+        console.error(message, error);
+        return;
       }
+      if (!copied) console.error(message);
     },
   });
 

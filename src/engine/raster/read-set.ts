@@ -193,9 +193,13 @@ export async function withReadSet<T>(
   options: PrepareOptions = {}
 ): Promise<T> {
   const readSet = await prepareReadSet(map, footprint, owner, options);
+  let result: T;
   try {
-    return await run(readSet);
-  } finally {
-    readSet.release();
+    result = await run(readSet);
+  } catch (error) {
+    cleanUp(() => readSet.release());
+    throw error;
   }
+  readSet.release();
+  return result;
 }

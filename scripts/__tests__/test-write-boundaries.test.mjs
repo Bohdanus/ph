@@ -576,6 +576,11 @@ const REVIEWED = {
       'Creates and removes unique temp directories under os.tmpdir() holding small Markdown fixtures and symlinks used to prove path containment; no repository writes, network or database access.',
     patterns: `filesystem-write:mkdtempSync=3 filesystem-write:mkdirSync=1 filesystem-write:writeFileSync=4 filesystem-write:rmSync=3 filesystem-write:symlinkSync=2`,
   },
+  'king-pr-intake.test.mjs': {
+    scope:
+      'Pure in-memory PR snapshot, injected reconciliation runner and CLI reader/writers; no filesystem writes, subprocesses, network or database access.',
+    patterns: '',
+  },
   'king-pickup-report.test.mjs': {
     scope:
       'Pure analysis tests over in-memory snapshot objects, plus one case that runs the king-context CLI in a child process with JSON fed on stdin; no filesystem writes, network or database access.',
@@ -786,6 +791,11 @@ const REVIEWED = {
     scope:
       'Git and filesystem fixtures use temporary repositories, and the scoped-landing cases damage only the private Git directory of a sibling worktree inside them; review child cwd and environment.',
     patterns: `filesystem-write:chmodSync=4 filesystem-write:mkdirSync=7 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=12 filesystem-write:symlinkSync=1 filesystem-write:utimesSync=1 filesystem-write:writeFileSync=29 subprocess:execFileSync=4 subprocess:spawnSync=13`,
+  },
+  'repo-state-gate-bounds.test.mjs': {
+    scope:
+      'Git answers, the WSL runtime probe and one file-system open are injected; fixtures are unique OS temporary directories holding administrative-directory gitdir files, removed after each test; a spy on existence and real-path lookups proves foreign paths are never opened. No real Git runs.',
+    patterns: `filesystem-write:mkdirSync=2 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=2`,
   },
   'session-db-snapshot.test.mjs': {
     scope: 'Snapshot fixtures use temporary databases; copies are explicitly opened read-only.',
