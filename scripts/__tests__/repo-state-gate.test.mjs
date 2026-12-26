@@ -49,6 +49,9 @@ import { relativePathInside, samePath } from '../lib/path-identity.mjs';
 
 import {
   OPERATION_MARKERS,
+  GIT_DIAGNOSTIC_TIMEOUT_MS,
+  GIT_METADATA_MAX_BYTES,
+  readBoundedGitMetadata,
   abortCommand,
   findings,
   parseWorktreeListing,
@@ -1811,4 +1814,127 @@ describe('unmergedPaths returns exactly what `git diff --name-only --diff-filter
     expect(unmergedPaths(repo)).toEqual(paths);
     expect(unmergedPaths(repo)).toEqual(diffUnmerged(repo));
   });
+});
+
+
+describe('bounded diagnostic metadata reads (PEWORK-1508)', () => {
+  function fakeMetadata(bytes, { kind = 'file', size = bytes.length, openedKind = kind, changed = false, missing = false, openError = null } = {}) {
+    const calls = [];
+    let offset = 0;
+    const stat = (type, ino = 7) => ({ isFile: () => type === 'file', size, dev: 1, ino });
+    const io = {
+      lstatSync() {
+        calls.push('lstat');
+        if (missing) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+        return stat(kind);
+      },
+      openSync() {
+        calls.push('open');
+        if (openError) throw openError;
+        return 42;
+      },
+      fstatSync() {
+        calls.push('fstat');
+        return stat(openedKind, changed ? 8 : 7);
+      },
+      readSync(fd, target, start, length) {
+        calls.push('read');
+        expect(fd).toBe(42);
+        expect(start + length).toBeLessThanOrEqual(GIT_METADATA_MAX_BYTES + 1);
+        // Model short reads, too, not just a single read returning all bytes.
+        const count = Math.min(37, bytes.length - offset, length);
+        bytes.copy(target, start, offset, offset + count);
+        offset += count;
+        return count;
+      },
+      closeSync(fd) {
+        expect(fd).toBe(42);
+        calls.push('close');
+      },
+    };
+    return { io, calls };
+  }
+
+  it.each(['fifo', 'device', 'directory', 'symlink', 'unknown'])('refuses %s before open or read', (kind) => {
+    const { io, calls } = fakeMetadata(Buffer.from('not read'), { kind });
+    expect(() => readBoundedGitMetadata('synthetic', io)).toThrow(/bounded regular/);
+    expect(calls).toEqual(['lstat']);
+  });
+
+  it('refuses an oversized regular file before open', () => {
+    const { io, calls } = fakeMetadata(Buffer.alloc(0), { size: GIT_METADATA_MAX_BYTES + 1 });
+    expect(() => readBoundedGitMetadata('synthetic', io)).toThrow(/bounded regular/);
+    expect(calls).toEqual(['lstat']);
+  });
+
+  it('keeps initial missing and empty metadata distinct from a failed open', () => {
+    const missing = fakeMetadata(Buffer.alloc(0), { missing: true });
+    expect(readBoundedGitMetadata('synthetic', missing.io)).toBeNull();
+    expect(missing.calls).toEqual(['lstat']);
+    const empty = fakeMetadata(Buffer.alloc(0));
+    expect(readBoundedGitMetadata('synthetic', empty.io)).toBe('');
+    expect(empty.calls.at(-1)).toBe('close');
+    const gone = fakeMetadata(Buffer.alloc(0), { openError: Object.assign(new Error('raced'), { code: 'ENOENT' }) });
+    expect(() => readBoundedGitMetadata('synthetic', gone.io)).toThrow(/raced/);
+  });
+
+  it('preserves bounded relative and newline-containing native paths', () => {
+    const { io, calls } = fakeMetadata(Buffer.from('../../../path\nwith spaces/.git\n'));
+    expect(readBoundedGitMetadata('synthetic', io)).toBe('../../../path\nwith spaces/.git');
+    expect(calls.at(-1)).toBe('close');
+  });
+
+  it('reads at most the cap plus one byte even if the opened file grows', () => {
+    const { io, calls } = fakeMetadata(Buffer.alloc(GIT_METADATA_MAX_BYTES + 1, 65), { size: 12 });
+    expect(() => readBoundedGitMetadata('synthetic', io)).toThrow(/grew past/);
+    expect(calls.at(-1)).toBe('close');
+    const exact = fakeMetadata(Buffer.alloc(GIT_METADATA_MAX_BYTES, 65));
+    expect(readBoundedGitMetadata('synthetic', exact.io)).toHaveLength(GIT_METADATA_MAX_BYTES);
+  });
+
+  it.each([{ changed: true }, { openedKind: 'fifo' }])('refuses changed descriptor before read: %j', (options) => {
+    const { io, calls } = fakeMetadata(Buffer.from('x'), options);
+    expect(() => readBoundedGitMetadata('synthetic', io)).toThrow(/changed before open/);
+    expect(calls).toEqual(['lstat', 'open', 'fstat', 'close']);
+  });
+
+  it.each([Buffer.from([0xc3, 0x28]), Buffer.from('path\0tail')])('rejects invalid metadata bytes and closes', (bytes) => {
+    const { io, calls } = fakeMetadata(bytes);
+    expect(() => readBoundedGitMetadata('synthetic', io)).toThrow(/invalid UTF-8|NUL/);
+    expect(calls.at(-1)).toBe('close');
+  });
+
+  it('bounds a stuck roster subprocess and does not repeat it through bare fallback', () => {
+    const executions = [];
+    const result = scanRepository('/synthetic', {
+      gitExec(command, args, options) {
+        executions.push({ command, args, options });
+        throw Object.assign(new Error('injected timeout'), { code: 'ETIMEDOUT' });
+      },
+    });
+    expect(result).toMatchObject({ ok: false, reason: 'git worktree list timed out', worktrees: [] });
+    expect(executions).toHaveLength(1);
+    expect(executions[0].options).toMatchObject({ timeout: GIT_DIAGNOSTIC_TIMEOUT_MS, killSignal: 'SIGKILL' });
+  });
+
+  it('bounds the explicit bare fallback too', () => {
+    const executions = [];
+    const result = scanRepository('/synthetic', {
+      gitExec(command, args, options) {
+        executions.push({ command, args, options });
+        throw Object.assign(new Error('injected failure'), { code: executions.length === 1 ? 'EINVAL' : 'ETIMEDOUT' });
+      },
+    });
+    expect(result).toMatchObject({ ok: false, reason: 'git worktree list failed', worktrees: [] });
+    expect(executions).toHaveLength(2);
+    expect(executions[1].options).toMatchObject({ timeout: GIT_DIAGNOSTIC_TIMEOUT_MS, killSignal: 'SIGKILL' });
+  });
+
+  it.each(['worktree\0', 'worktree \0', 'worktree relative\0', 'worktree /truncated'])(
+    'reports malformed roster output without scanning paths: %j',
+    (listing) => {
+      const result = scanRepository('/synthetic', { gitExec: () => listing });
+      expect(result).toMatchObject({ ok: false, worktrees: [] });
+    }
+  );
 });
