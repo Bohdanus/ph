@@ -359,7 +359,12 @@ describe('runSliced', () => {
           expect(trace.ran).toEqual([0, 1, 2, 3]);
           expect(trace.disposed).toBe(0);
           controller.abort();
-          const outcome = await Promise.race([run, new Promise((resolve) => setTimeout(() => resolve(pending), 0))]);
+          const outcome = await Promise.race([
+            run,
+            new Promise((resolve) => {
+              setTimeout(() => resolve(pending), 0);
+            }),
+          ]);
           expect(outcome).toEqual({ status: 'cancelled', unitsDone: 4, slices: 1 });
           expect(trace.disposed).toBe(1);
           expect(trace.resultCalls).toBe(0);
@@ -403,13 +408,22 @@ describe('runSliced', () => {
         const listener = add.mock.calls[0]?.[1];
         if (typeof listener !== 'function') throw new Error('Expected the runner abort listener');
         listener.call(controller.signal, new Event('abort'));
-        await new Promise((resolve) => setTimeout(resolve, 0));
+        await new Promise((resolve) => {
+          setTimeout(resolve, 0);
+        });
         expect(controller.signal.aborted).toBe(false);
         expect(trace.ran).toEqual([0, 1, 2, 3]);
         expect(trace.disposed).toBe(0);
         controller.abort();
         const pending = Symbol('still awaiting scheduler');
-        expect(await Promise.race([run, new Promise((resolve) => setTimeout(() => resolve(pending), 0))])).toEqual({
+        expect(
+          await Promise.race([
+            run,
+            new Promise((resolve) => {
+              setTimeout(() => resolve(pending), 0);
+            }),
+          ])
+        ).toEqual({
           status: 'cancelled',
           unitsDone: 4,
           slices: 1,
