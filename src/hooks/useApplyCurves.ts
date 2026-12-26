@@ -10,6 +10,7 @@ import {
   RASTER_COMMAND_OK,
   rasterCommandFailure,
   rasterCommandRefusal,
+  selectionCommitFailure,
   type RasterCommandRefusal,
   type RasterCommandResult,
 } from './raster-command-refusal.ts';
@@ -97,7 +98,11 @@ export const useApplyCurves = () => {
         console.error(`Curves could not be applied to layer ${target.id}`, error);
         return { ok: false, refusal: rasterCommandFailure('curves', 'commit-refused') };
       }
-      return committed ? RASTER_COMMAND_OK : { ok: false, refusal: rasterCommandFailure('curves', 'commit-refused') };
+      if (committed) return RASTER_COMMAND_OK;
+      const commitRefusal = selection
+        ? selectionCommitFailure('curves', target, bitmap)
+        : rasterCommandFailure('curves', 'commit-refused');
+      return { ok: false, refusal: commitRefusal };
     },
     [activeLayerId, activeSelectionId, layers, previewLayers, selections, updateLayerByTool]
   );

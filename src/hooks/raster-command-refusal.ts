@@ -1,6 +1,12 @@
 import type { Layer, LayersRecord } from '../contexts/layer-types.ts';
-import { getProcessorRasterSize, processorPresentationBounds } from '../contexts/presentation-evaluator.ts';
+import type { BitmapSource } from '../contexts/general-types.ts';
+import {
+  getProcessorRasterSize,
+  processorPresentationBounds,
+  stageProcessorInput,
+} from '../contexts/presentation-evaluator.ts';
 import { findToolProcessor } from '../tools/toolProcessors.ts';
+import { releaseCanvas } from '../util/release-canvas.ts';
 import { MAX_RASTER_SELECTION_PIXELS } from '../util/selection-mask.ts';
 
 /**
@@ -107,6 +113,26 @@ export function rasterCommandFailure(
     case 'cancelled':
       return refusal(code, `${label} was cancelled. Nothing was changed.`);
   }
+}
+
+/**
+ * The reason for a commit of Invert or Curves that answered `false` inside a selection, where the commit says no more
+ * than that. Staging is tried here, after the refusal and never before an edit, so a canvas or draw failure in it is
+ * reported as `stage-failed`, the sentence that says the layer's pixels could not be read (PEWORK-1563).
+ */
+export function selectionCommitFailure(
+  command: Extract<RasterCommand, 'invert' | 'curves'>,
+  layer: Layer,
+  bitmap: BitmapSource
+): RasterCommandRefusal {
+  try {
+    const staged = stageProcessorInput(layer, bitmap, { maxPixelCount: MAX_RASTER_SELECTION_PIXELS });
+    if (staged.bitmap !== bitmap) releaseCanvas(staged.bitmap as OffscreenCanvas);
+  } catch (error) {
+    console.error(`${COMMAND_LABELS[command]} cannot stage the active layer ${layer.id}`, error);
+    return rasterCommandFailure(command, 'stage-failed');
+  }
+  return rasterCommandFailure(command, 'commit-refused');
 }
 
 /**
