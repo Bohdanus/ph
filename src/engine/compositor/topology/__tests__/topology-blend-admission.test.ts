@@ -4,7 +4,7 @@ import { BLEND_MODE_REGISTRY } from '../../../../util/blend-mode-registry.ts';
 import { evaluateTopology, pinTopologySnapshot } from '../evaluate.ts';
 import { TOPOLOGY_BLEND_MODES } from '../types.ts';
 import { validateTopology } from '../validate.ts';
-import { doc, leaf, solid } from './fixtures.ts';
+import { doc, group, leaf, solid } from './fixtures.ts';
 
 describe('blend admission boundaries', () => {
   it('preserves the crosswalk IDs and exact PSD keys, including trailing spaces', () => {
@@ -66,5 +66,38 @@ describe('blend admission boundaries', () => {
       const result = validateTopology(doc([leaf('a', { blendMode: mode.id })]));
       expect(result.ok, mode.id).toBe(false);
     }
+  });
+});
+
+describe('render evidence for admitted and noncontributing modes', () => {
+  function render(document: unknown) {
+    const pinned = pinTopologySnapshot({
+      document,
+      frame: { x: 0, y: 0, width: 1, height: 1 },
+      contents: { a: solid(1, 1, [1, 0, 0, 0.5]) },
+      masks: {},
+    });
+    if (!pinned.ok) throw new Error(JSON.stringify(pinned.refusals));
+    return evaluateTopology(pinned.value, { scratchBudgetBytes: 1 << 20 });
+  }
+
+  it('produces the expected premultiplied pixel through a v1.1 pass-through group', () => {
+    const result = render({
+      ...doc([
+        group('g', { isolation: 'pass-through', clipped: false }),
+        leaf('a', { parentId: 'g', opacity: 0.5, clipped: false }),
+      ]),
+      minor: 1,
+    });
+    if (!result.ok) throw new Error(JSON.stringify(result.refusals));
+    expect(Array.from(result.value.pixels)).toEqual([0.25, 0, 0, 0.25]);
+  });
+
+  it('skips hidden unsupported modes but refuses visible modes even at zero opacity', () => {
+    const hidden = render(doc([leaf('a', { blendMode: 'multiply', visible: false })]));
+    if (!hidden.ok) throw new Error(JSON.stringify(hidden.refusals));
+    expect(Array.from(hidden.value.pixels)).toEqual([0, 0, 0, 0]);
+    const visible = render(doc([leaf('a', { blendMode: 'multiply', opacity: 0 })]));
+    expect(!visible.ok && visible.refusals.map(({ code }) => code)).toContain('unsupported-blend-mode');
   });
 });
