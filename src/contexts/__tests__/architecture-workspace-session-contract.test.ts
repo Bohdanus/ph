@@ -1065,6 +1065,10 @@ const MODULE_STATE: Readonly<Record<string, readonly [ModuleStateVerdict, string
  * A populated literal table (`new Set([...])`) is a read-only lookup and is not a container here.
  */
 const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, string]>> = {
+  'src/contexts/background-layer.ts opaqueRasters': [
+    'app-global',
+    'a WeakMap keyed by bitmap identity, memoizing whether an immutable creation raster is opaque',
+  ],
   'src/contexts/display-backing.ts charges': [
     'app-global',
     'the ledger charges of the one set of overlay canvases, keyed by their surface refs and returned with the canvas',
@@ -1450,7 +1454,7 @@ describe('census: the store actions, fields and module state, classified', () =>
     const containers = moduleLevelContainers();
     expect(containers.filter((c) => !Object.hasOwn(MODULE_CONTAINERS, c))).toEqual([]);
     expect(Object.keys(MODULE_CONTAINERS).filter((c) => !containers.includes(c))).toEqual([]);
-    expect(containers.length).toBe(55);
+    expect(containers.length).toBe(56);
   });
 
   it('the known mutable tables are still declared in source', () => {
