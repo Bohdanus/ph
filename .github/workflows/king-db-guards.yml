@@ -1,0 +1,51 @@
+name: King database guards
+
+# The append-only guards of the coordination store, tested on a throwaway PostgreSQL cluster on the runner.
+# Nothing here has a connection string or a secret.
+on:
+  pull_request:
+    paths:
+      - 'supabase/**'
+      - 'scripts/integration/append-only-guards*'
+      - '.github/workflows/king-db-guards.yml'
+  # Landings reach main without a pull request run of their own.
+  push:
+    branches: [main]
+    paths:
+      - 'supabase/**'
+      - 'scripts/integration/append-only-guards*'
+      - '.github/workflows/king-db-guards.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  guards:
+    name: Append-only guards and restore drill
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Install PostgreSQL 17
+        run: |
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y --no-install-recommends postgresql-17
+
+      - name: Guard and restore tests
+        env:
+          PG_BIN: /usr/lib/postgresql/17/bin
+        run: node --test scripts/integration/append-only-guards.integration.mjs

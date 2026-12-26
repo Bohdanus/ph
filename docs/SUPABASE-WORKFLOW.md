@@ -52,6 +52,46 @@ functions, or per-agent authentication. Verify those separately before
 changing grants or exposing a client route. No policies or grants are
 changed by this documentation.
 
+### Append-only log protection and recovery
+
+`messages` and `work_item_events` refuse row UPDATE and DELETE through their own
+triggers. `decisions` refuses DELETE; while a decision is Approved it also refuses
+changes to its title, body, authority and approval time, and any state but
+Superseded. A superseded decision's text is not protected. Since migration `20261220075548` (PEWORK-235) all three also refuse
+TRUNCATE through a statement trigger, and `service_role` holds neither TRUNCATE nor
+DELETE on them. The repository file of that name is the statement the ledger
+records; it is already applied, so do not apply it again. Its rollback is under
+`supabase/rollback/` and is run only on the owner's instruction.
+
+The guards stop accidents and service-key mistakes, not the owner role: `postgres`,
+which the SQL connector uses, can disable or drop a guard and then truncate
+(PEWORK-77 covers that). On 26 Dec 2026 the live catalog showed `service_role`
+still holding TRUNCATE and DELETE on the other coordination tables.
+
+**There is no automatic backup.** On the same day the King organization was on the
+Free plan, for which Supabase keeps no restorable daily backups and recommends
+exporting the data yourself. A guard is not recovery: until the owner schedules a
+dump kept outside the project, or changes plan, a lost log cannot be restored. With
+the database password held by the owner:
+
+```bash
+pg_dump -Fc --schema=public -f king-$(date +%Y%m%d).dump "$KING_DATABASE_URL"
+```
+
+This holds the `public` schema only: not roles, extensions, scheduled jobs or the
+migration ledger. Grants come back only where the roles they name already exist, as
+they do in a new Supabase project. A restore with `--clean` also recreates the
+`public` schema without the default usage grant; run
+`grant usage on schema public to public;` afterwards. Restore into a new project and
+compare row counts and grants before repointing anything. The restore drill in
+`scripts/integration/append-only-guards.integration.mjs` dumps one disposable
+cluster, stops it and restores into a second one that gets its roles from a file:
+rows, guards, ownership, grants and every sequence position come back. It is a test
+of the method on a stand-in schema, not proof that the King database can be
+recovered: no dump of the real project has been taken or restored (PEWORK-271 and
+PEWORK-1162 cover that). The
+`King database guards` workflow runs it with PostgreSQL 17.
+
 ### King runtime adapter
 
 `scripts/lib/king-agent-client.mjs` binds a saved identity to an authenticated runtime and transport, validates receipts and limits inbox reads to that agent. Its local tests do not prove live enrollment. Direct SQL writes do not provide the adapter's authentication guarantees.
