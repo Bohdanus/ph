@@ -12,6 +12,10 @@ function scriptTests() {
 }
 
 const REVIEWED = {
+  'pe165-tonal-measurement.test.mjs': {
+    scope: 'Builds images in memory and reads the protocol file; no filesystem writes, subprocess or network access.',
+    patterns: '',
+  },
   'review-preview-custody.test.mjs': {
     scope:
       'Creates and removes unique OS temporary Git repositories and linked worktrees for read-only custody fixtures. All Git commands, including commits and merges, are confined to those fixtures.',

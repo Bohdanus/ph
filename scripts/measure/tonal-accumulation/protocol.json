@@ -1,0 +1,75 @@
+{
+  "version": 1,
+  "size": { "width": 800, "height": 600 },
+  "baseline": {
+    "brushSize": 50,
+    "hardness": 100,
+    "spacing": 25,
+    "range": "midtones",
+    "exposureOrFlow": 20,
+    "protectTones": false,
+    "vibrance": false,
+    "airbrush": false,
+    "selection": null
+  },
+  "matrix": {
+    "fixture": "colour",
+    "tools": [
+      { "tool": "dodge", "probeRow": 1 },
+      { "tool": "burn", "probeRow": 1 },
+      { "tool": "sponge", "mode": "saturate", "probeRow": 3 },
+      { "tool": "sponge", "mode": "desaturate", "probeRow": 3 }
+    ],
+    "airbrush": [false, true],
+    "gestures": {
+      "hold-0.1s": { "type": "hold", "seconds": 0.1 },
+      "hold-0.5s": { "type": "hold", "seconds": 0.5 },
+      "hold-2s": { "type": "hold", "seconds": 2 },
+      "pass-1": { "type": "path", "passes": 1, "seconds": 1 },
+      "pass-1-fast": { "type": "path", "passes": 1, "seconds": 0.25 },
+      "pass-1-slow": { "type": "path", "passes": 1, "seconds": 4 },
+      "pass-3": { "type": "path", "passes": 3, "seconds": 3 },
+      "pass-3-quick": { "type": "path", "passes": 3, "seconds": 1 },
+      "strokes-3": { "type": "strokes", "count": 3, "seconds": 1 },
+      "crossing": { "type": "cross", "seconds": 2 }
+    }
+  },
+  "variants": [
+    {
+      "id": "exposure-100",
+      "tool": "dodge",
+      "fixture": "colour",
+      "probeRow": 1,
+      "settings": { "exposureOrFlow": 100 }
+    },
+    { "id": "spacing-1", "tool": "dodge", "fixture": "colour", "probeRow": 1, "settings": { "spacing": 1 } },
+    { "id": "spacing-100", "tool": "dodge", "fixture": "colour", "probeRow": 1, "settings": { "spacing": 100 } },
+    { "id": "soft-brush", "tool": "dodge", "fixture": "colour", "probeRow": 1, "settings": { "hardness": 0 } },
+    { "id": "shadows", "tool": "dodge", "fixture": "colour", "probeRow": 0, "settings": { "range": "shadows" } },
+    { "id": "highlights", "tool": "burn", "fixture": "colour", "probeRow": 2, "settings": { "range": "highlights" } },
+    {
+      "id": "protect-tones",
+      "tool": "dodge",
+      "fixture": "colour",
+      "probeRow": 3,
+      "settings": { "protectTones": true }
+    },
+    {
+      "id": "skin-tone",
+      "tool": "sponge",
+      "mode": "saturate",
+      "fixture": "colour",
+      "probeRow": 6,
+      "settings": { "vibrance": true }
+    },
+    {
+      "id": "selection-edge",
+      "tool": "dodge",
+      "fixture": "colour",
+      "probeRow": 1,
+      "settings": { "selection": [0, 0, 400, 600] }
+    },
+    { "id": "half-transparent", "tool": "dodge", "fixture": "alpha", "probeRow": 1, "settings": {} },
+    { "id": "grayscale", "tool": "dodge", "fixture": "gray", "probeRow": 4, "settings": {} }
+  ]
+}
