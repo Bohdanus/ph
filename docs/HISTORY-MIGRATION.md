@@ -409,8 +409,9 @@ to the refusal above for the Eraser and the Magic Eraser only:
 - **Eraser on the Background:** the stroke paints the background colour. The layer stays opaque and
   stays the Background. The colour is captured when the stroke starts and recorded in the action
   (`EraserToolArgs.backgroundPaint`), so replay never reads the current swatch.
-- **Which layer is the Background:** the bedrock layer, except the first layer of a document created
-  with Transparent contents, which Photoshop makes an ordinary layer (`isBackgroundLayer()`).
+- **Which layer is the Background:** the bedrock layer, when what it was created from is fully
+  opaque (`isBackgroundLayer()`). Photoshop gives a new document with Transparent contents, and an
+  opened image with transparency, an ordinary layer instead.
 - The other paint tools keep their refusal.
 
 ## Provenance

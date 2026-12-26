@@ -23,6 +23,7 @@ import { waitForCommittedAnts } from './helpers/selection-ants';
 import { clickToolButton, expectToolSelected, openToolFlyout, selectFromFlyout } from './helpers/toolbar-helpers';
 
 import { DEFAULT_TEST_TIMEOUT_MS, AUTOSAVE_RECOVERY_TEST_TIMEOUT_MS } from './helpers/timeouts';
+import { acceptDiscardPromptIfPresent } from './helpers/discard-prompt';
 import { E2E_DEFAULT_DOCUMENT_STORAGE_KEY } from '../src/testing/e2e-startup.ts';
 /**
  * CONTROL CONTRACT for every bar this spec drives. There are no `data-testid`s in these
@@ -1372,6 +1373,60 @@ test.describe('the Eraser on the Background', () => {
     await page.getByTestId('undo-button').click();
     await waitForPixel(page, centre, isWhite, 'the Draw stroke undone');
     await expect(page.getByTestId('undo-button')).toBeDisabled();
+  });
+
+  test('erases a Transparent document to transparency, before and after recovery', async ({ page }) => {
+    test.setTimeout(AUTOSAVE_RECOVERY_TEST_TIMEOUT_MS);
+    await openWorkspace(page);
+    await page.getByTestId('header-file-menu-button').click();
+    await page.getByTestId('header-file-new-button').click();
+    await acceptDiscardPromptIfPresent(page);
+    await page.getByTestId('new-image-opacity-input').fill('0');
+    await page.getByTestId('new-image-dialog-submit-button').click();
+    await expect(page.getByTestId('new-image-dialog')).toBeHidden();
+    await armEraser(page, PAINT);
+    await across(page, DOC_LINE_Y);
+    await expect(page.getByTestId('undo-button')).toBeEnabled();
+    const isNotPaint = (color: Rgb): boolean => !isPaint(color);
+    await waitForPixel(page, centre, isNotPaint, 'no paint in a transparent document');
+    await expect.poll(() => autosavedHistoryIndex(page), { timeout: 20_000 }).toBe(1);
+
+    await page.addInitScript((key) => window.sessionStorage.removeItem(key), E2E_DEFAULT_DOCUMENT_STORAGE_KEY);
+    page.once('dialog', (dialog) => void dialog.accept());
+    await page.reload();
+    await page.getByTestId('autosave-recovery-recover-button').click();
+    await expect(getWorkspaceCanvas(page)).toBeVisible();
+
+    await armEraser(page, PAINT);
+    await across(page, DOC_LINE_Y);
+    await expect(page.getByTestId('undo-button')).toBeEnabled();
+    await waitForPixel(page, centre, isNotPaint, 'still no paint after recovery');
+  });
+
+  test('erases an opened image with transparency to transparency, as an ordinary layer', async ({ page }) => {
+    test.setTimeout(DEFAULT_TEST_TIMEOUT_MS);
+    await openWorkspace(page);
+    // Black, with a transparent strip far below the stroke: Photoshop opens this as "Layer 0".
+    const png = await page.evaluate(async () => {
+      const canvas = new OffscreenCanvas(800, 600);
+      const ctx = canvas.getContext('2d')!;
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(0, 0, 800, 560);
+      const blob = await canvas.convertToBlob({ type: 'image/png' });
+      return Array.from(new Uint8Array(await blob.arrayBuffer()));
+    });
+    const chooser = page.waitForEvent('filechooser');
+    await page.getByTestId('header-file-menu-button').click();
+    await page.getByTestId('header-file-open-button').click();
+    await acceptDiscardPromptIfPresent(page);
+    await (await chooser).setFiles({ name: 'cutout.png', mimeType: 'image/png', buffer: Buffer.from(png) });
+    await waitForPixel(page, centre, (color) => color.red < 20 && color.blue < 20, 'the opened image');
+
+    await armEraser(page, PAINT);
+    await across(page, DOC_LINE_Y);
+
+    // Erased, so the checkerboard shows: neither the image's black nor the background colour.
+    await waitForPixel(page, centre, (color) => color.red > 150 && !isPaint(color), 'transparency under the stroke');
   });
 
   test('is still the Background after autosave recovery', async ({ page }) => {

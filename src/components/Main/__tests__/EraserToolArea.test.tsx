@@ -550,6 +550,84 @@ describe('the Background', () => {
     expect(paintOf(updateLayerByToolMock)).toBeUndefined();
   });
 
+  it('erases a partly transparent new document to transparency', () => {
+    storeState.history = [blankEntry(0.5)];
+    const { toolArea } = renderArea();
+
+    stroke(toolArea, [20, 20], [90, 60]);
+
+    expect(paintOf(updateLayerByToolMock)).toBeUndefined();
+  });
+
+  it.each([
+    ['an opaque opened image', 255, '#3366cc'],
+    ['an opened image with one see-through pixel', 254, undefined],
+  ])('reads %s from the pixels it was opened with', (_name, lastAlpha, expected) => {
+    const reads: number[] = [];
+    vi.stubGlobal(
+      'OffscreenCanvas',
+      class {
+        width: number;
+        height: number;
+        constructor(width: number, height: number) {
+          this.width = width;
+          this.height = height;
+        }
+        getContext() {
+          return {
+            clearRect: vi.fn(),
+            drawImage: vi.fn(),
+            getImageData: (_x: number, _y: number, width: number, height: number) => {
+              reads.push(height);
+              const data = new Uint8ClampedArray(width * height * 4).fill(255);
+              // The last pixel of the second band, so a scan that stops after one band misses it.
+              if (reads.length === 2) data[data.length - 1] = lastAlpha;
+              return { data };
+            },
+          };
+        }
+      }
+    );
+    const bitmap = { width: 1024, height: 1500 } as ImageBitmap;
+    storeState.history = [
+      {
+        id: 'opened',
+        layerId: 'base',
+        actionName: 'new layer',
+        layerSource: {
+          kind: 'image',
+          bitmap,
+          name: 'cutout',
+          isBedrock: true,
+          size: { width: 1024, height: 1500 },
+        },
+      },
+    ];
+    const { toolArea } = renderArea();
+
+    stroke(toolArea, [20, 20]);
+    stroke(toolArea, [30, 30]);
+    vi.unstubAllGlobals();
+
+    expect(paintOf(updateLayerByToolMock)).toBe(expected);
+    // Read once, in bands, and remembered for the next stroke.
+    expect(reads).toEqual([1024, 476]);
+  });
+
+  it('drops the Shift-click anchor when another document takes its place', () => {
+    const { container, rerender } = render(<EraserToolArea className="test-eraser-area" />);
+    const toolArea = container.firstElementChild as HTMLDivElement;
+    stroke(toolArea, [20, 20]);
+
+    storeState.documentRevision = 2;
+    rerender(<EraserToolArea className="test-eraser-area" />);
+    fireEvent.pointerDown(toolArea, { button: 0, clientX: 90, clientY: 60, shiftKey: true });
+    fireEvent.pointerUp(toolArea, { button: 0, clientX: 90, clientY: 60 });
+
+    const [params] = updateLayerByToolMock.mock.calls[1] as [{ toolArgs: { points: unknown[] } }];
+    expect(params.toolArgs.points).toEqual([{ x: 90, y: 60 }]);
+  });
+
   it('commits nothing when the document is replaced under an unfinished stroke', () => {
     const { container, rerender } = render(<EraserToolArea className="test-eraser-area" />);
     const toolArea = container.firstElementChild as HTMLDivElement;
