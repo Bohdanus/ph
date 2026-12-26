@@ -13,7 +13,7 @@ import { getWorkspaceLedger } from './open-admission-gate.ts';
 import { probeSelectionCopy } from './selection-copy-admission.ts';
 import { releaseCanvas } from '../util/release-canvas.ts';
 import { admitPngHeader, PNG_HEADER_BYTES } from '../engine/memory/png-open-preflight.ts';
-import { commandStatusScope, reportAppendRefusal } from '../hooks/command-status-store.ts';
+import { commandStatusScope, reportAppendRefusal, retireAppendRefusal } from '../hooks/command-status-store.ts';
 import {
   canvasToDocumentPos,
   documentFrameFromSize,
@@ -213,6 +213,8 @@ export const useSelectionClipboard = () => {
     const size = selectionCopySize(inCanvasSpace(selection), documentFrameSize(documentFrame));
     const refusal = size && probeSelectionCopy(selection, size, then);
     if (refusal) reportAppendRefusal(refusal, commandStatusScope(getCurrentState()));
+    // A command that fits answers an earlier memory refusal, which nothing else would take down after a plain Copy.
+    else retireAppendRefusal();
     return !refusal;
   }
 

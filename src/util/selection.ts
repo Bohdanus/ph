@@ -1250,6 +1250,23 @@ function getMaskedCopyBounds(outline: Point[], featherRadius: number, imageSize:
   return getSelectionCanvasBounds(outline, Math.ceil(Math.max(0, featherRadius)), imageSize);
 }
 
+/** A single lasso outline is copied through a coverage mask, which holds its anti-aliased edge. */
+const isSingleLassoOutline = (selection: Selection, contours: readonly (readonly Point[])[]): boolean =>
+  contours.length === 1 &&
+  (selection.sourceTool === 'feather-magnetic-lasso' ||
+    selection.sourceTool === 'polygonal-lasso' ||
+    selection.sourceTool === 'freehand-lasso');
+
+/**
+ * Whether copying `selection` builds a coverage mask, with its scratch, rather than clipping straight into the snapshot
+ * canvas. Admission has to know before the copy (PEWORK-1538).
+ */
+export function selectionCopyBuildsMask(selection: Selection): boolean {
+  if ((selection.metadata?.featherRadius ?? 0) > 0) return true;
+  if (selection.geometry === 'rectangle') return false;
+  return Boolean(selection.rasterMask) || isSingleLassoOutline(selection, getSelectionAbsoluteContours(selection));
+}
+
 export function copySelectionToCanvas(
   sourceCanvas: BitmapSource | null | undefined,
   selection: Selection,
@@ -1316,12 +1333,7 @@ export function copySelectionToCanvas(
     );
   }
 
-  if (
-    (selection.sourceTool === 'feather-magnetic-lasso' ||
-      selection.sourceTool === 'polygonal-lasso' ||
-      selection.sourceTool === 'freehand-lasso') &&
-    contours.length === 1
-  ) {
+  if (isSingleLassoOutline(selection, contours)) {
     return copyFeatheredPolygonSelectionToCanvas(sourceCanvas, contours[0] ?? [], {
       ...maskOptions,
       imageSize,
@@ -1352,12 +1364,9 @@ export function selectionCopySize(selection: Selection, imageSize: Size): Size |
   const contours = getSelectionAbsoluteContours(selection);
   const points = contours.filter((contour) => contour.length >= 3).flat();
   if (featherRadius > 0) return boundsSize(getMaskedCopyBounds(points, featherRadius, imageSize));
-  const isLasso =
-    selection.sourceTool === 'feather-magnetic-lasso' ||
-    selection.sourceTool === 'polygonal-lasso' ||
-    selection.sourceTool === 'freehand-lasso';
-  // A single lasso outline is copied through the mask path, whose bounds hold the anti-aliased edge.
-  const padding = isLasso && contours.length === 1 ? featheredBoundsPadding(selectionAntiAlias(selection), 0) : 0;
+  const padding = isSingleLassoOutline(selection, contours)
+    ? featheredBoundsPadding(selectionAntiAlias(selection), 0)
+    : 0;
   return boundsSize(getSelectionCanvasBounds(points, padding, imageSize));
 }
 

@@ -6,6 +6,7 @@
 import { LedgerError, rgba8Bytes } from '../engine/memory/architecture-workspace-memory-ledger.ts';
 import { reserveForHolder } from '../engine/memory/workspace-holder-lease.ts';
 import type { RasterCommandRefusal } from '../hooks/raster-command-refusal.ts';
+import { selectionCopyBuildsMask } from '../util/selection.ts';
 import type { Selection, Size } from './general-types.ts';
 import { getWorkspaceLedger } from './open-admission-gate.ts';
 
@@ -19,8 +20,8 @@ const FEATHER = 2 + 8;
 
 /** The most bytes a pixel the copy of `selection` holds at once, the retained snapshot included. */
 export function selectionCopyBytesPerPixel(selection: Selection): number {
+  if (!selectionCopyBuildsMask(selection)) return SNAPSHOT;
   const feathered = (selection.metadata?.featherRadius ?? 0) > 0;
-  if (selection.geometry === 'rectangle' && !feathered) return SNAPSHOT;
   const packed = selection.geometry !== 'rectangle' && Boolean(selection.rasterMask);
   return MASKED + (packed ? 0 : DRAWN_COVERAGE) + (feathered ? FEATHER : 0);
 }
