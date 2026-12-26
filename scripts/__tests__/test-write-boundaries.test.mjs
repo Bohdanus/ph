@@ -777,6 +777,11 @@ const REVIEWED = {
     scope: 'Git and filesystem fixtures use temporary repositories and directories.',
     patterns: `filesystem-write:chmodSync=2 filesystem-write:mkdirSync=5 filesystem-write:mkdtempSync=5 filesystem-write:rmSync=8 filesystem-write:symlinkSync=2 filesystem-write:writeFileSync=55 subprocess:execFileSync=2 subprocess:spawnSync=7`,
   },
+  'repo-state-directed-landing.test.mjs': {
+    scope:
+      'Creates and removes unique OS temporary Git fleets, freezes and thaws only the fixture main, and alters only fixture private Git metadata and index entries to exercise selected-path reports. Git setup and CLI children use isolated Git routing; no real repository or network is accessed.',
+    patterns: `filesystem-write:mkdirSync=2 filesystem-write:mkdtempSync=1 subprocess:execFileSync=1 filesystem-write:writeFileSync=7 subprocess:spawnSync=2 filesystem-write:rmSync=2`,
+  },
   'repo-state-gate.test.mjs': {
     scope:
       'Git and filesystem fixtures use temporary repositories, and the scoped-landing cases damage only the private Git directory of a sibling worktree inside them; review child cwd and environment.',

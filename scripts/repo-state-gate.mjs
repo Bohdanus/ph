@@ -55,15 +55,24 @@
  * inputs, and an earlier version of this program answered both with exit 0 and the
  * word "clean" — so the two surfaces disagreed about the same repository, and the one
  * a person runs by hand was the one that reported health it had not established.
+ * The explicitly directed landing report covers two paths only; it makes no
+ * assertion about a roster it did not enumerate.
  */
 
-import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { samePath } from './lib/path-identity.mjs';
 import { freezeStatus } from './lib/landing/converge.mjs';
-import { abortCommand, findings, readOperations, scanRepository } from './lib/git-operation-state.mjs';
+import {
+  abortCommand,
+  findings,
+  OPERATION_MARKERS,
+  readOperations,
+  scanRepository,
+  unmergedPaths,
+} from './lib/git-operation-state.mjs';
 
 const USAGE = `repo:state — report operation markers and unresolved index entries in every worktree.
 
@@ -71,6 +80,8 @@ const USAGE = `repo:state — report operation markers and unresolved index entr
   node scripts/repo-state-gate.mjs --json     the same findings as JSON on stdout
   node scripts/repo-state-gate.mjs --for-landing <source-branch> [--json]
                                                report all operations; exit 1 only for the main checkout or the candidate
+  node scripts/repo-state-gate.mjs --for-landing <source-branch> --source-worktree <absolute-path> [--json]
+                                               inspect only the two named checkouts; no global roster required
 
   By default, exits 0 only when the roster and operation state were read and no operation markers
   or unresolved index entries remain. Exits 1 otherwise, and distinguishes active operations,
@@ -78,7 +89,8 @@ const USAGE = `repo:state — report operation markers and unresolved index entr
   --for-landing, only the registered main checkout and the candidate worktree block, and so does a
   main or candidate that cannot be identified or read. Every other finding, however damaged
   (another branch's operation, a detached bisect or rebase, an unreadable or half-registered
-  sibling), is still reported but is non-blocking.
+  sibling), is still reported but is non-blocking. Use --source-worktree when the roster itself
+  cannot be read; it proves selected-path state only and does not report unrelated checkout health.
   Advisory: it never mutates or refuses anything on its own, and it is wired into no hook.
 `;
 
@@ -274,6 +286,87 @@ function registeredMain(cwd) {
     throw new Error('registered main identity does not match its private Git directory');
   }
   return { mainPath, mainGitDir, mainIdentity };
+}
+
+function selectedGit(cwd, ...args) {
+  const result = spawnSync('git', args, {
+    cwd,
+    encoding: 'utf8',
+    timeout: 10_000,
+    killSignal: 'SIGKILL',
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error('selected checkout git ' + args[0] + ' failed');
+  return result.stdout.trim();
+}
+
+function selectedRecord(path, branch, commonDir) {
+  if (!isAbsolute(path)) throw new Error('selected worktree path must be absolute');
+  const top = realpathSync(selectedGit(path, 'rev-parse', '--show-toplevel'));
+  if (!samePath(top, path)) throw new Error('selected path is not a worktree root');
+  const gitDir = realpathSync(selectedGit(top, 'rev-parse', '--absolute-git-dir'));
+  const actualCommonDir = realpathSync(selectedGit(top, 'rev-parse', '--path-format=absolute', '--git-common-dir'));
+  if (!samePath(actualCommonDir, commonDir)) throw new Error('selected worktree belongs to another repository');
+  if (!samePath(gitDir, commonDir)) {
+    const backlink = join(gitDir, 'gitdir');
+    const metadata = lstatSync(backlink);
+    if (!metadata.isFile() || metadata.size > 8192) throw new Error('selected worktree backlink is invalid');
+    const pointer = readFileSync(backlink, 'utf8').trim();
+    // Require the backlink to name this selected root, without probing a
+    // different (possibly damaged) worktree to resolve aliases.
+    if (!pointer || /[\r\n\0]/.test(pointer) || resolve(gitDir, pointer) !== join(top, '.git')) {
+      throw new Error('selected worktree backlink does not identify this checkout');
+    }
+  }
+  if (selectedGit(top, 'symbolic-ref', '--quiet', 'HEAD') !== 'refs/heads/' + branch) {
+    throw new Error('selected worktree is not on the expected branch ' + branch);
+  }
+  selectedGit(top, 'rev-parse', '--verify', 'HEAD^{commit}');
+  const names = new Set(readdirSync(gitDir));
+  if (!names.has('index')) throw new Error('selected worktree index is missing');
+  // Do not dereference an invalid selected operation/index marker merely to
+  // learn its contents. A marker we cannot inspect is not evidence of safety.
+  const markers = [...OPERATION_MARKERS, { file: 'AUTO_MERGE' }, { file: 'index' }];
+  for (const marker of markers) {
+    const name = marker.file ?? marker.dir;
+    if (!names.has(name)) continue;
+    const metadata = lstatSync(join(gitDir, name));
+    if (marker.dir ? !metadata.isDirectory() : !metadata.isFile()) {
+      throw new Error('selected Git metadata is not the expected file or directory: ' + name);
+    }
+  }
+  const operations = readOperations(gitDir);
+  if (!operations.length && markers.some((marker) => marker.file !== 'index' && names.has(marker.file ?? marker.dir))) {
+    throw new Error('selected operation markers could not be inspected');
+  }
+  return {
+    name: branch,
+    path: top,
+    gitDir,
+    branch,
+    present: true,
+    bare: false,
+    operations,
+    unmerged: unmergedPaths(top),
+    readError: null,
+  };
+}
+
+/** A caller-selected pair, not a reconstruction of an unavailable global roster. */
+function scanSelectedLandingPaths(cwd, landing) {
+  try {
+    if (!landing.sourceBranch || landing.sourceBranch === 'main') throw new Error('source branch must be non-main');
+    const commonDir = realpathSync(selectedGit(cwd, 'rev-parse', '--path-format=absolute', '--git-common-dir'));
+    const main = selectedRecord(landing.mainPath, 'main', commonDir);
+    if (!samePath(main.gitDir, landing.mainGitDir)) throw new Error('selected main private Git directory changed');
+    const source = selectedRecord(landing.sourceWorktree, landing.sourceBranch, commonDir);
+    if (samePath(main.gitDir, source.gitDir)) throw new Error('main and source must be distinct worktrees');
+    return { ok: true, worktrees: [main, source], roster: 2 };
+  } catch (error) {
+    return { ok: false, reason: 'selected worktree inspection failed', detail: error.message, worktrees: [] };
+  }
 }
 
 function mainCheckoutFinding(name, mainPath, detail) {
@@ -542,9 +635,29 @@ export function run({
   scan = scanRepository,
   inspectMain = null,
 } = {}) {
-  const scanned = scan(cwd);
+  const directed = landing?.sourceWorktree !== undefined;
+  const scanned = directed
+    ? landingError
+      ? { ok: false, reason: 'selected main registration unavailable', detail: landingError, worktrees: [] }
+      : scanSelectedLandingPaths(cwd, landing)
+    : scan(cwd);
 
   if (!scanned.ok) {
+    if (directed) {
+      const result = {
+        scanned: 0,
+        coverage: 'selected-only',
+        ok: false,
+        reason: scanned.reason,
+        detail: scanned.detail,
+        findings: [],
+      };
+      if (json) out.write(JSON.stringify(result, null, 2) + '\n');
+      else
+        err.write('repo:state — selected-path landing scope BLOCKED: ' + scanned.reason + ': ' + scanned.detail + '\n');
+      process.exitCode = 1;
+      return { ...result, code: 1 };
+    }
     if (json)
       out.write(
         `${JSON.stringify({ scanned: 0, ok: false, reason: scanned.reason, detail: scanned.detail, findings: [] }, null, 2)}\n`
@@ -559,9 +672,25 @@ export function run({
 
   const mainFindings = inspectMain
     ? inspectMain(cwd, scanned.worktrees)
-    : scan === scanRepository
+    : directed || scan === scanRepository
       ? mainCheckoutFindings(cwd, scanned.worktrees)
       : [];
+  if (directed) {
+    // Registration can change during the probes. Compare again rather than
+    // treating a finding on a newly registered path as an unrelated checkout.
+    try {
+      const current = registeredMain(cwd);
+      if (
+        !samePath(current.mainPath, landing.mainPath) ||
+        !samePath(current.mainGitDir, landing.mainGitDir) ||
+        current.mainIdentity !== landing.mainIdentity
+      ) {
+        throw new Error('designated main registration changed during selected-path inspection');
+      }
+    } catch (error) {
+      mainFindings.push(mainCheckoutFinding('main-checkout-unknown', landing.mainPath, { reason: error.message }));
+    }
+  }
   const found = [...findings(scanned.worktrees), ...mainFindings];
   const scope = landing
     ? landingError
@@ -579,13 +708,17 @@ export function run({
 
   if (json) {
     out.write(
-      `${JSON.stringify({ scanned: scanned.worktrees.length, ok: true, findings: found, ...(scope ? { landing: scope } : {}) }, null, 2)}\n`
+      `${JSON.stringify({ scanned: scanned.worktrees.length, ok: true, findings: found, ...(directed ? { coverage: 'selected-only' } : {}), ...(scope ? { landing: scope } : {}) }, null, 2)}\n`
     );
   } else if (scope) {
     const summary = scope.ready
       ? `repo:state — landing scope clear for ${scope.sourceBranch}; ${scope.unrelated.length} unrelated finding(s) remain reported and untouched.`
       : `repo:state — landing scope BLOCKED for ${scope.sourceBranch}: ${scope.errors.length + scope.blockers.length} relevant or unknown finding(s).`;
-    out.write(`${summary}\n`);
+    out.write(
+      directed
+        ? `repo:state — selected-path landing scope ${scope.ready ? 'clear' : 'BLOCKED'} for ${scope.sourceBranch}; unrelated worktrees were not scanned.\n`
+        : summary + '\n'
+    );
     if (scope.mainAutoMergeRecovery) {
       out.write(
         '  designated-main orphan AUTO_MERGE is delegated to the pinned main:landing wrapper for revalidation.\n'
@@ -623,7 +756,7 @@ export function run({
   if (scope) {
     const code = scope.ready ? 0 : 1;
     process.exitCode = code;
-    return { findings: found, landing: scope, code, ok: true };
+    return { findings: found, landing: scope, code, ok: true, ...(directed ? { coverage: 'selected-only' } : {}) };
   }
   if (found.length > 0) {
     // `process.exitCode`, NOT `process.exit`. A review measured the difference: with 170
@@ -654,6 +787,7 @@ if (invokedAsCommand()) {
     const args = process.argv.slice(2);
     let json = false;
     let sourceBranch = null;
+    let sourceWorktree;
     let argumentError = null;
     for (let index = 0; index < args.length; index += 1) {
       if (args[index] === '--json' && !json) {
@@ -666,10 +800,21 @@ if (invokedAsCommand()) {
         }
         sourceBranch = value;
         index += 1;
+      } else if (args[index] === '--source-worktree' && sourceWorktree === undefined) {
+        const value = args[index + 1];
+        if (!value || !isAbsolute(value)) {
+          argumentError = '--source-worktree requires one absolute worktree root';
+          break;
+        }
+        sourceWorktree = value;
+        index += 1;
       } else {
         argumentError = `unexpected or duplicate argument: ${args[index]}`;
         break;
       }
+    }
+    if (sourceWorktree !== undefined && sourceBranch === null) {
+      argumentError ??= '--source-worktree requires --for-landing';
     }
     if (argumentError) {
       process.stderr.write(`repo:state: ${argumentError}.\n${USAGE}`);
@@ -679,9 +824,9 @@ if (invokedAsCommand()) {
       let landingError = null;
       if (sourceBranch !== null) {
         try {
-          landing = { sourceBranch, ...registeredMain(process.cwd()) };
+          landing = { sourceBranch, sourceWorktree, ...registeredMain(process.cwd()) };
         } catch (error) {
-          landing = { sourceBranch };
+          landing = { sourceBranch, sourceWorktree };
           landingError = error instanceof Error ? error.message : String(error);
         }
       }
