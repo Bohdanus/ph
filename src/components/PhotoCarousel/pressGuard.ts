@@ -147,11 +147,12 @@ export function usePressGuard() {
           down.current.delete(press.pointerId);
         }
       } else {
-        // A pointer's click that names no pointer cannot say which one it settles, and a lift that was never seen must
-        // not make a later press look crowded.
-        pointers.current.clear();
+        // A pointer's click that names no pointer settles the latest press, which is the one it was judged by: another
+        // finger's press stays, so that a second click of the same gesture is judged by it and not taken for a fresh one
+        // when nothing is left to judge it by. A lift that was never seen must not make a later press look crowded.
+        if (press) pointers.current.delete(press.pointerId);
         down.current.clear();
-        latest.current = null;
+        latest.current = [...pointers.current.values()].at(-1) ?? null;
       }
       if (event.detail > 1 || ambiguous) return false;
       if (!press) return true;

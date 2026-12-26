@@ -51,7 +51,11 @@ const emit = () => {
     try {
       listener();
     } catch (error) {
-      console.error('A command status listener failed', error);
+      try {
+        console.error('A command status listener failed', error);
+      } catch {
+        // A diagnostic sink that fails as well cannot be reported to anything, and must not stop the listeners after it.
+      }
     }
   }
 };

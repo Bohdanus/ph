@@ -345,43 +345,49 @@ describe('immutable system PNG paste during an append notification', () => {
 });
 
 describe('a pressure refusal of a clipboard PNG whose status observer fails', () => {
-  it('stays terminal: no other encoding of the image is fetched or decoded in its place', async () => {
-    const png = pngBlob();
-    const jpeg = new Blob(['jpeg'], { type: 'image/jpeg' });
-    const first = {
-      types: ['image/png', 'image/jpeg'],
-      getType: vi.fn(async (type: string) => (type === 'image/png' ? png : jpeg)),
-    };
-    const second = { types: ['image/jpeg'], getType: vi.fn(async () => jpeg) };
-    Object.defineProperty(navigator, 'clipboard', {
-      configurable: true,
-      value: { read: async () => [first, second] },
-    });
-    vi.mocked(loadDocumentFile).mockResolvedValue({ image: new Image(2, 2), fileName: 'clipboard-image' });
-    const { ledger, result } = setup(8);
-    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const error = new Error('refusal status observer');
-    const notify = vi.fn(() => {
-      throw error;
-    });
-    const before = result.current.store.getCurrentState();
-    observer.notify = notify;
-    let pasted: boolean | undefined;
-    await act(async () => {
-      pasted = await result.current.clipboard.pasteSystemClipboardImage();
-    });
-    observer.notify = null;
+  it.each(['written', 'not writable'] as const)(
+    'stays terminal, and is shown, when its diagnostic is %s',
+    async (sink) => {
+      const png = pngBlob();
+      const jpeg = new Blob(['jpeg'], { type: 'image/jpeg' });
+      const first = {
+        types: ['image/png', 'image/jpeg'],
+        getType: vi.fn(async (type: string) => (type === 'image/png' ? png : jpeg)),
+      };
+      const second = { types: ['image/jpeg'], getType: vi.fn(async () => jpeg) };
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { read: async () => [first, second] },
+      });
+      vi.mocked(loadDocumentFile).mockResolvedValue({ image: new Image(2, 2), fileName: 'clipboard-image' });
+      const { ledger, result } = setup(8);
+      const sinkFault = new Error('diagnostic sink failed');
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {
+        if (sink === 'not writable') throw sinkFault;
+      });
+      const error = new Error('refusal status observer');
+      const notify = vi.fn(() => {
+        throw error;
+      });
+      const before = result.current.store.getCurrentState();
+      observer.notify = notify;
+      let pasted: boolean | undefined;
+      await act(async () => {
+        pasted = await result.current.clipboard.pasteSystemClipboardImage();
+      });
+      observer.notify = null;
 
-    // The refusal is final whether or not the report of it reached its observer.
-    expect(first.getType.mock.calls).toEqual([['image/png']]);
-    expect(second.getType).not.toHaveBeenCalled();
-    expect(loadDocumentFile).not.toHaveBeenCalled();
-    expect(pasted).toBe(false);
-    expect(notify).toHaveBeenCalled();
-    expect(log).toHaveBeenCalledWith('A command status listener failed', error);
-    expect(result.current.status?.refusal.code).toBe('over-memory-budget');
-    expect(result.current.store.getCurrentState().history).toBe(before.history);
-    expect(pendingBytes(ledger)).toBe(0);
-    expect(ledger.snapshot()).toMatchObject({ liveBytes: 0, liveAllocations: 0 });
-  });
+      // The refusal is final whether or not the report of it reached its observer.
+      expect(first.getType.mock.calls).toEqual([['image/png']]);
+      expect(second.getType).not.toHaveBeenCalled();
+      expect(loadDocumentFile).not.toHaveBeenCalled();
+      expect(pasted).toBe(false);
+      expect(notify).toHaveBeenCalled();
+      expect(log).toHaveBeenCalledWith('A command status listener failed', error);
+      expect(result.current.status?.refusal.code).toBe('over-memory-budget');
+      expect(result.current.store.getCurrentState().history).toBe(before.history);
+      expect(pendingBytes(ledger)).toBe(0);
+      expect(ledger.snapshot()).toMatchObject({ liveBytes: 0, liveAllocations: 0 });
+    }
+  );
 });

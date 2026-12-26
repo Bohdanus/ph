@@ -1000,7 +1000,9 @@ describe('AppKeyboardShortcuts clipboard', () => {
         rejectPaste(failure);
       }
       // A microtask flush alone cannot observe Node's unhandled-rejection event.
-      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 0);
+      });
       expect(report).toHaveBeenCalledExactlyOnceWith('Failed to paste clipboard', failure);
       expect(unhandled).not.toHaveBeenCalled();
       expect(pasteSystemClipboardImage).toHaveBeenCalledTimes(expectedSystemCalls);

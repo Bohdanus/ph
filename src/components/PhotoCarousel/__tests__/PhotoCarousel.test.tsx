@@ -1106,6 +1106,44 @@ describe('two pointers on one close control', () => {
     expect(onRequestClose).toHaveBeenCalledExactlyOnceWith('a');
   });
 
+  describe.each([
+    { how: 'names no pointer', click: (control: HTMLElement) => fireEvent.click(control, { detail: 1 }) },
+    { how: 'names a pointer no press carries', click: (control: HTMLElement) => clickOf(control, 99) },
+  ])('two fingers that began the same close, and a click that $how', ({ click }) => {
+    const twoFingersOn = (control: HTMLElement) => {
+      fireEvent.pointerDown(control, { pointerId: 1, button: 0 });
+      fireEvent.pointerDown(control, { pointerId: 2, button: 0 });
+    };
+
+    it('does not take the second click for a fresh authorization once the control says Discard', () => {
+      const { rerenderWith } = mount([A, B]);
+      const control = closers()[0]!;
+      twoFingersOn(control);
+      click(control);
+      expect(onRequestClose).toHaveBeenCalledExactlyOnceWith('a');
+      // The owner was busy, so the control stays, and now says Discard.
+      rerenderWith([{ ...A, dirty: true }, B], 'a');
+      click(control);
+      expect(onRequestClose).toHaveBeenCalledOnce();
+    });
+
+    it('still takes a fresh deliberate press and an assistive click after the residual one was refused', () => {
+      const { rerenderWith } = mount([A, B]);
+      const control = closers()[0]!;
+      twoFingersOn(control);
+      click(control);
+      rerenderWith([{ ...A, dirty: true }, B], 'a');
+      click(control);
+      expect(onRequestClose).toHaveBeenCalledOnce();
+      fireEvent.pointerDown(control, { pointerId: 3, button: 0 });
+      click(control);
+      expect(onRequestClose).toHaveBeenCalledTimes(2);
+      // The refused click settled the press it was judged by, and nothing else is left to judge the next one.
+      fireEvent.click(control, { detail: 0 });
+      expect(onRequestClose).toHaveBeenCalledTimes(3);
+    });
+  });
+
   describe('a click that names its pointer', () => {
     it('is judged by its own press: the earlier pointer is refused and the one that saw the Discard is not', () => {
       const { rerenderWith } = mount([A, B]);
