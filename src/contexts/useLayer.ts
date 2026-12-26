@@ -2203,6 +2203,13 @@ export const useLayers = () => {
     let result: ToolResult;
     let input: ReturnType<typeof stageProcessorInputForTool> | null = null;
     let processed: ToolResult[0] | undefined;
+    // The staged copies and a replaced processor output are this call's working surfaces. The layer's own raster,
+    // handed over unstaged, is only borrowed, and what is published belongs to the preview record.
+    const releaseWorkingSurfaces = (published?: ToolResult[0]) => {
+      for (const surface of new Set([input?.bitmap, input?.backing?.canvas, processed])) {
+        if (surface && surface !== bitmap && surface !== published) releaseCanvas(surface as OffscreenCanvas);
+      }
+    };
     try {
       input = bitmap
         ? stageProcessorInputForTool(layer, bitmap, processor, commit === 'raster' && !isTransformArgs(toolArgs))
@@ -2254,10 +2261,7 @@ export const useLayers = () => {
       }
     } catch (error) {
       console.error(error);
-      // Nothing adopted what this call made. The layer's own raster, handed over unstaged, is only borrowed.
-      for (const surface of new Set([input?.bitmap, input?.backing?.canvas, processed])) {
-        if (surface && surface !== bitmap) releaseCanvas(surface as OffscreenCanvas);
-      }
+      releaseWorkingSurfaces();
       return false;
     }
 
@@ -2279,6 +2283,7 @@ export const useLayers = () => {
       presentationBounds: null,
     };
     installPreview(id, { layer: previewLayer, baseLayer: previewBaseLayer, toolArgs });
+    releaseWorkingSurfaces(canvas);
 
     drawAllLayers();
     return true;

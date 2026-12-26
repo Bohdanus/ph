@@ -198,9 +198,10 @@ describe('a tool preview that fails after staging', () => {
 
     expect(preview()).toBe(true);
 
-    const fresh = made.slice(mark);
-    expect(fresh.length).toBeGreaterThan(0);
-    expect(fresh.filter((surface) => surface.released)).toHaveLength(0);
+    const id = result.current.store.activeLayerId!;
+    const shown = result.current.store.previewLayers.current[id]!.layer.tmpCanvas as unknown as TrackedCanvas;
+    expect(made.slice(mark)).toContain(shown);
+    expect(shown.released).toBe(false);
     expect(result.current.store.history.length).toBeGreaterThan(0);
   });
 });
