@@ -206,6 +206,82 @@ function createFixture() {
   return fixture;
 }
 
+function prepareRecoverySnapshot(f) {
+  const branch = 'reviewed-snapshot';
+  // Model an available reviewed feature ref without updating either main.
+  f.git(f.root, '--git-dir', f.origin, 'fetch', '-q', f.work, `refs/heads/main:refs/heads/${branch}`);
+
+  const recovery = path.join(f.root, 'recovery');
+  f.git(f.root, 'clone', '-q', '--no-local', '--single-branch', '--branch', 'main', f.origin, recovery);
+  f.git(recovery, 'remote', 'add', 'mirror', f.mirror);
+  f.git(recovery, 'fetch', '-q', 'origin', `refs/heads/${branch}:refs/heads/${branch}`);
+  const commonDir = path.join(recovery, '.git');
+  const hook = path.join(commonDir, 'hooks', 'pre-push');
+  cpSync(path.join(f.root, 'hooks', 'pre-push'), hook);
+  chmodSync(hook, 0o755);
+  const snapshot = path.join(f.root, 'recovered-snapshot');
+  f.git(recovery, 'worktree', 'add', '-q', snapshot, branch);
+  expect(f.git(snapshot, 'rev-parse', 'HEAD')).toBe(f.candidate);
+  expect(f.git(snapshot, 'rev-parse', 'HEAD^{tree}')).toBe(f.git(f.work, 'rev-parse', `${f.candidate}^{tree}`));
+  expect(f.git(snapshot, 'status', '--porcelain')).toBe('');
+  expect(f.git(snapshot, 'rev-parse', '--path-format=absolute', '--git-common-dir')).toBe(commonDir);
+  expect(existsSync(path.join(commonDir, 'objects', 'info', 'alternates'))).toBe(false);
+
+  const guard = createPublicationGuard({
+    gitCommonDir: commonDir,
+    env: { PH_CI_GUARD_TIMEOUT_MS: '5000', PH_CI_GUARD_POLL_MS: '5', PH_CI_GUARD_QUIET_MS: '5' },
+    read: () => async () => ({ registered: true, active: [] }),
+  });
+  return () => publishMain(f.candidate, { cwd: snapshot, env: f.env, dependencies: { guard } });
+}
+
+function dirtyCheckoutSnapshot(f) {
+  return {
+    refs: f.git(f.work, 'show-ref'),
+    head: f.git(f.work, 'rev-parse', 'HEAD'),
+    status: f.git(f.work, '--no-optional-locks', 'status', '--porcelain=v1'),
+    index: readFileSync(path.join(f.commonDir, 'index')),
+    files: ['change.txt', 'untracked.txt'].map((name) => readFileSync(path.join(f.work, name))),
+  };
+}
+
+describe.skipIf(process.platform === 'win32')('publication from an independent recovery checkout (PEWORK-1585)', () => {
+  it('publishes the pinned snapshot through one gate and leaves the old checkout untouched', async () => {
+    const f = createFixture();
+    const publish = prepareRecoverySnapshot(f);
+    writeFileSync(path.join(f.work, 'change.txt'), 'staged change');
+    f.git(f.work, 'add', 'change.txt');
+    writeFileSync(path.join(f.work, 'change.txt'), 'worktree change');
+    writeFileSync(path.join(f.work, 'untracked.txt'), 'untracked change');
+    const before = dirtyCheckoutSnapshot(f);
+    expect(before.status).toBe('MM change.txt\n?? untracked.txt');
+    expect(f.tips()).toEqual([f.base, f.base]);
+
+    await expect(publish()).resolves.toMatchObject({
+      outcome: OUTCOME.PUBLISHED,
+      gateRuns: 1,
+      pushes: { origin: 1, mirror: 1 },
+    });
+
+    expect([f.gateStarts(), ...f.updates()]).toEqual([1, 1, 1]);
+    expect(f.tips()).toEqual([f.candidate, f.candidate]);
+    expect(dirtyCheckoutSnapshot(f)).toEqual(before);
+  });
+
+  it('refuses a divergent origin with no gate and no update to either main', async () => {
+    const f = createFixture();
+    const publish = prepareRecoverySnapshot(f);
+    const divergent = f.sibling(f.base, 'unrelated canonical advance');
+    f.git(f.root, '--git-dir', f.origin, 'fetch', '-q', f.work, divergent);
+    f.git(f.root, '--git-dir', f.origin, 'update-ref', 'refs/heads/main', divergent, f.base);
+
+    await expect(publish()).rejects.toThrow(/fast.forward|ancestor|contain/i);
+
+    expect([f.gateStarts(), ...f.updates()]).toEqual([0, 0, 0]);
+    expect(f.tips()).toEqual([divergent, f.base]);
+  });
+});
+
 describe.skipIf(process.platform === 'win32')('one gate for the origin and mirror pair (PEWORK-410)', () => {
   it('happy path: one gate start, one update per remote, both confirmed', async () => {
     const f = createFixture();
