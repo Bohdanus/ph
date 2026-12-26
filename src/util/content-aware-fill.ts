@@ -61,20 +61,24 @@
  * OUTPUT. A fresh RGBA buffer that starts as a copy of the input; only pixels whose hole value is
  * non-zero are written. Every other byte is bit-exact.
  *
- * MEMORY (bounded, see `estimateCafMemory`). Roughly `CAF_BYTES_PER_PIXEL` bytes per source pixel
+ * MEMORY (see `estimateCafMemory`; not an enforced process-memory bound). Roughly `CAF_BYTES_PER_PIXEL` bytes per source pixel
  * for the pyramid, the NNF and the vote accumulator, computed from the typed arrays allocated
  * below, not from a heap measurement. Sources above `CAF_MAX_PIXELS` are refused unless the
  * caller raises `maxPixels`.
  */
 
+import { dilateCafHole, initializeCafHoleColors } from './caf-preprocess.ts';
+
 /** Sources larger than this many pixels are refused (`CafError` code `too-large`). Placeholder pending measurement. */
 export const CAF_MAX_PIXELS = 2_097_152;
 
 /**
- * Upper-bound arithmetic from the allocations in this file: finest level 16 (Oklab+alpha floats)
+ * Approximate typed-array arithmetic from the allocations in this file: finest level 16 (Oklab+alpha floats)
  * + 2 (hole, valid) + 4 (summed-area table) + 21 (NNF: x, y, theta, scale float32, mirror u8,
  * dist float32) + 20 (vote accumulator) + 4 (admissible-centre list), times 4/3 for the pyramid,
- * plus the output copy (4) and the caller-visible masks. Rounded up. Not measured.
+ * plus the output copy (4) and the caller-visible masks. The onion frontier uses up to 4 bytes per hole
+ * in addition to its filled flags; scratch lifetimes differ. This is a rough estimate, not a bound on
+ * JS array overhead, geometry-dependent SAT padding, allocator/GC or process memory. Not measured.
  */
 export const CAF_BYTES_PER_PIXEL = 96;
 
@@ -328,57 +332,6 @@ function downsample(src: Level): Level {
     }
   }
   return { w, h, lab, hole, valid, sat: buildSat(valid, w, h) };
-}
-
-/** Fill hole colours by repeated 8-neighbour averaging of already-filled pixels. */
-function onionFill(L: Level): void {
-  const { w, h } = L;
-  const filled = new Uint8Array(w * h);
-  let remaining = 0;
-  for (let i = 0; i < w * h; i++) {
-    if (L.hole[i]) remaining++;
-    else filled[i] = 1;
-  }
-  while (remaining > 0) {
-    const idx: number[] = [];
-    const val: number[] = [];
-    for (let y = 0; y < h; y++) {
-      for (let x = 0; x < w; x++) {
-        const i = y * w + x;
-        if (filled[i]) continue;
-        let n = 0;
-        let s0 = 0;
-        let s1 = 0;
-        let s2 = 0;
-        let s3 = 0;
-        for (let dy = -1; dy <= 1; dy++) {
-          for (let dx = -1; dx <= 1; dx++) {
-            const nx = x + dx;
-            const ny = y + dy;
-            if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
-            const j = ny * w + nx;
-            if (!filled[j]) continue;
-            n++;
-            s0 += L.lab[j * 4] as number;
-            s1 += L.lab[j * 4 + 1] as number;
-            s2 += L.lab[j * 4 + 2] as number;
-            s3 += L.lab[j * 4 + 3] as number;
-          }
-        }
-        if (n > 0) {
-          idx.push(i);
-          val.push(s0 / n, s1 / n, s2 / n, s3 / n);
-        }
-      }
-    }
-    if (idx.length === 0) break; // no known pixel at all; cannot happen when a source patch exists
-    for (let k = 0; k < idx.length; k++) {
-      const i = idx[k] as number;
-      for (let c = 0; c < 4; c++) L.lab[i * 4 + c] = val[k * 4 + c] as number;
-      filled[i] = 1;
-    }
-    remaining -= idx.length;
-  }
 }
 
 // --- Solver for one level ---------------------------------------------------------------------
@@ -855,9 +808,18 @@ class Solver {
 
 // --- Entry points -----------------------------------------------------------------------------
 
-/** Conservative peak-memory estimate in bytes for a `width` x `height` fill (arithmetic, not measured). */
+/** Approximate typed-array allocation in bytes for a `width` x `height` fill (arithmetic, not measured). */
 export function estimateCafMemory(width: number, height: number): number {
-  return Math.ceil(width * height * CAF_BYTES_PER_PIXEL);
+  const bytes = width * height * CAF_BYTES_PER_PIXEL;
+  if (
+    !Number.isSafeInteger(width) ||
+    !Number.isSafeInteger(height) ||
+    width < 0 ||
+    height < 0 ||
+    !Number.isSafeInteger(bytes)
+  )
+    fail('invalid-input', 'invalid or overflowing memory estimate');
+  return bytes;
 }
 
 function fail(code: CafErrorCode, message: string): never {
@@ -868,27 +830,6 @@ function checkMask(name: string, m: Uint8Array | undefined, n: number): void {
   if (m !== undefined && m.length !== n) fail('invalid-input', `${name} length ${m.length} != width*height ${n}`);
 }
 
-function dilate(mask: Uint8Array, w: number, h: number, rad: number): Uint8Array {
-  if (rad <= 0) return mask;
-  const tmp = new Uint8Array(w * h);
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      let v = 0;
-      for (let k = Math.max(0, x - rad); k <= Math.min(w - 1, x + rad) && !v; k++) v = mask[y * w + k] as number;
-      tmp[y * w + x] = v;
-    }
-  }
-  const out = new Uint8Array(w * h);
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      let v = 0;
-      for (let k = Math.max(0, y - rad); k <= Math.min(h - 1, y + rad) && !v; k++) v = tmp[k * w + x] as number;
-      out[y * w + x] = v;
-    }
-  }
-  return out;
-}
-
 /**
  * Fill the non-zero pixels of `hole` from the sampling area of `image`. Pixels outside the hole
  * are returned bit-exact. Throws `CafError` on invalid input, an oversized source, or an empty
@@ -896,16 +837,21 @@ function dilate(mask: Uint8Array, w: number, h: number, rad: number): Uint8Array
  */
 export function fillContentAware(image: CafImage, hole: Uint8Array, options: CafOptions = {}): CafResult {
   const { width: w, height: h } = image;
-  if (!Number.isInteger(w) || !Number.isInteger(h) || w < 1 || h < 1) {
+  if (!Number.isSafeInteger(w) || !Number.isSafeInteger(h) || w < 1 || h < 1) {
     fail('invalid-input', `bad image size ${w}x${h}`);
   }
   const n = w * h;
+  // The solver and SAT store pixel indices/counts in signed 32-bit arrays.
+  // An explicit cap override does not authorize an unrepresentable raster.
+  const maxPixels = options.maxPixels ?? CAF_MAX_PIXELS;
+  if (!Number.isSafeInteger(maxPixels) || maxPixels < 1)
+    fail('invalid-input', 'maxPixels must be a positive safe integer');
+  if (!Number.isSafeInteger(n) || n > 0x7fffffff || n > maxPixels)
+    fail('too-large', `${w}x${h} exceeds the pixel/index budget (maxPixels ${maxPixels})`);
   if (image.data.length !== n * 4) fail('invalid-input', 'data length is not width*height*4');
   checkMask('hole', hole, n);
   checkMask('include', options.include, n);
   checkMask('exclude', options.exclude, n);
-  const maxPixels = options.maxPixels ?? CAF_MAX_PIXELS;
-  if (n > maxPixels) fail('too-large', `${n} pixels exceeds maxPixels ${maxPixels}`);
 
   const seed = (options.seed ?? 1) >>> 0;
   const reqRadius = options.patchRadius ?? 3;
@@ -920,10 +866,11 @@ export function fillContentAware(image: CafImage, hole: Uint8Array, options: Caf
     fail('invalid-input', 'patchRadius must be an integer 0..32');
   if (!Number.isInteger(iterations) || iterations < 1 || iterations > 256)
     fail('invalid-input', 'iterations must be an integer 1..256');
-  if (!Number.isInteger(maxLevels) || maxLevels < 1) fail('invalid-input', 'levels must be an integer >= 1');
+  if (!Number.isSafeInteger(maxLevels) || maxLevels < 1) fail('invalid-input', 'levels must be an integer >= 1');
   if (!(holeWeight >= 0 && holeWeight <= 1)) fail('invalid-input', 'holeWeight must be 0..1');
-  if (!Number.isInteger(margin) || margin < 0) fail('invalid-input', 'samplingMargin must be an integer >= 0');
-  if (!(minScale > 0 && minScale <= 1 && maxScale >= 1)) fail('invalid-input', 'need 0 < minScale <= 1 <= maxScale');
+  if (!Number.isSafeInteger(margin) || margin < 0) fail('invalid-input', 'samplingMargin must be an integer >= 0');
+  if (!(minScale > 0 && minScale <= 1 && maxScale >= 1 && Number.isFinite(maxScale)))
+    fail('invalid-input', 'need 0 < minScale <= 1 <= maxScale');
   if (!(maxRot >= 0 && maxRot <= Math.PI)) fail('invalid-input', 'maxRotation must be 0..PI');
 
   const out = new Uint8ClampedArray(image.data);
@@ -933,19 +880,6 @@ export function fillContentAware(image: CafImage, hole: Uint8Array, options: Caf
     if (hole[i]) {
       holeBin[i] = 1;
       holeCount++;
-    }
-  }
-
-  // Sampling area: include (or everything), minus exclude, minus the dilated hole.
-  const valid0 = new Uint8Array(n);
-  const near = dilate(holeBin, w, h, margin);
-  let validCount = 0;
-  for (let i = 0; i < n; i++) {
-    const inc = options.include ? options.include[i] !== 0 : true;
-    const exc = options.exclude ? options.exclude[i] !== 0 : false;
-    if (inc && !exc && !near[i] && !holeBin[i]) {
-      valid0[i] = 1;
-      validCount++;
     }
   }
 
@@ -961,6 +895,20 @@ export function fillContentAware(image: CafImage, hole: Uint8Array, options: Caf
   if (holeCount === 0) {
     return { image: { data: out, width: w, height: h }, filled: 0, nnf: emptyNnf(), levels: [], patchRadius: 0 };
   }
+
+  // Sampling area: include (or everything), minus exclude, minus the dilated hole.
+  const valid0 = new Uint8Array(n);
+  const near = dilateCafHole(holeBin, w, h, margin);
+  let validCount = 0;
+  for (let i = 0; i < n; i++) {
+    const inc = options.include ? options.include[i] !== 0 : true;
+    const exc = options.exclude ? options.exclude[i] !== 0 : false;
+    if (inc && !exc && !near[i] && !holeBin[i]) {
+      valid0[i] = 1;
+      validCount++;
+    }
+  }
+
   if (validCount === 0) fail('empty-sampling-area', 'the sampling area contains no pixel outside the fill region');
 
   // Level 0.
@@ -1024,7 +972,7 @@ export function fillContentAware(image: CafImage, hole: Uint8Array, options: Caf
     const L = pyramid[l] as Level;
     const solver = new Solver(L, resolved, new Pcg32(levelSeed(seed, l)), centersByLevel[l] as Int32Array);
     if (coarser === null) {
-      onionFill(L);
+      initializeCafHoleColors(L.w, L.h, L.hole, L.lab);
       solver.initRandom();
     } else {
       solver.initFromCoarse(coarser);
