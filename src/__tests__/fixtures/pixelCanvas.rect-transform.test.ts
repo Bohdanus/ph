@@ -1,8 +1,7 @@
 /**
  * The pixel canvas fixture's rectangles under a transform, a negative size and degenerate input.
  *
- * The first four cases were `it.fails` tripwires for limits of `clearRect` (PEWORK-1424) and keep their assertions; the
- * file keeps its name. The rest pin the coverage `fillRect` and `clearRect` share (PEWORK-1505). What that coverage
+ * The first four cases were tripwires for limits of `clearRect` (PEWORK-1424). The rest pin the coverage `fillRect` and `clearRect` share (PEWORK-1505). What that coverage
  * does not model is listed on `PixelContext` — `coveredRuns()`.
  */
 import { describe, expect, it } from 'vitest';
@@ -123,8 +122,9 @@ describe('pixel canvas fixture: fillRect and clearRect cover the same transforme
     ],
     [
       'a fractional scale that lands on whole pixels',
-      (context) => context.scale(0.1, 0.1),
-      [0, 0, 30, 20],
+      // (0.1 + 0.2) * 10 is one ulp over 3: the fourth column must stay untouched.
+      (context) => context.scale(0.1 + 0.2, 0.1 + 0.2),
+      [0, 0, 10, 20 / 3],
       ['###.', '###.', '....'],
     ],
     ['a setTransform', (context) => context.setTransform(1, 0, 0, 1, 2, 1), [0, 0, 1, 1], ['....', '..#.', '....']],

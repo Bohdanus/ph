@@ -19,13 +19,9 @@ import {
 import { installTrackedCanvas } from '../../../__tests__/fixtures/trackedCanvas.ts';
 
 /**
- * OPEN DEFECT (tripwire): undo and redo rebuild the layers by replaying every recorded operation. For a recorded All
- * Layers fill (and a Smudge that samples all layers, which shares the path) the replay composites the whole document,
- * draws a readback from it and never gives the composite back, so one document-sized canvas stays alive per recorded
- * sample, per replay. The live click gives its composites back on every path; the replay is the one that does not.
- *
- * `it.fails` pins the wrong behaviour. When the replay gives its composite back, the test starts passing, vitest reports
- * it, and `.fails` comes off. The control beside it shows the replay of a fill that does not sample all layers is clean.
+ * Undo and redo rebuild the layers by replaying every recorded operation. For a recorded All Layers fill (and a Smudge
+ * that samples all layers, which shares the path) the replay composites the whole document, and gives that composite
+ * back once the processor has read it. The control beside it replays a fill that does not sample all layers.
  */
 
 const toolState = vi.hoisted((): { toolArgs: unknown } => ({ toolArgs: null }));
@@ -149,7 +145,7 @@ describe('a replay of a recorded All Layers fill gives back the document composi
     expect(await leftAlive(() => now().history.redo())).toEqual([]);
   });
 
-  it.fails('does after redo of an All Layers fill', async () => {
+  it('does after redo of an All Layers fill', async () => {
     const env = await openDocument();
     await env.click();
     await run(() => now().history.undo());
