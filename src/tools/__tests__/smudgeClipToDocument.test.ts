@@ -189,6 +189,68 @@ describe('Smudge clips to the canvas', () => {
   });
 });
 
+describe('Smudge on a layer that replay holds elsewhere than the record says', () => {
+  const at = (
+    layer: PixelCanvas,
+    args: SmudgeToolArgs,
+    layerOrigin: { x: number; y: number },
+    sample?: PixelCanvas
+  ) => {
+    const [canvas, patch] = smudgeTool({
+      bitmap: layer as unknown as ImageBitmap,
+      size: layer,
+      layerOrigin,
+      ...(sample ? { documentSample: { bitmap: sample as unknown as ImageBitmap, x: 0, y: 0 } } : {}),
+    })(args);
+    return { canvas: canvas as unknown as PixelCanvas, patch: patch as Pos | undefined };
+  };
+
+  it.each([
+    ['whole', { x: -40, y: -20 }],
+    ['fractional', { x: -30.5, y: -20.25 }],
+  ])('clips to the canvas at the current %s origin, and leaves the record alone', (_label, now) => {
+    const source = texture(80, 80);
+    const record = strokeAcrossTheEdge();
+    const kept = structuredClone(record);
+
+    const moved = at(source, record, now);
+    // The oracle: the same stroke recorded where the layer now sits.
+    const there = run(source, strokeAcrossTheEdge({ layerBounds: { ...CROPPED_LAYER, ...now } }));
+
+    expect(moved.patch).toEqual(there.patch);
+    expect(moved.canvas.pixels).toEqual(there.canvas.pixels);
+    expect(moved.canvas.pixels).not.toEqual(run(source, record).canvas.pixels);
+    expect(record).toEqual(kept);
+  });
+
+  it('picks up from the composite under the layer’s current place, not the recorded one', () => {
+    // An opaque canvas: red everywhere but the blue square the layer now sits on.
+    const composite = new PixelCanvas(80, 40);
+    for (let y = 0; y < 40; y++)
+      for (let x = 0; x < 80; x++)
+        composite.pixels.set(x >= 40 ? [0, 0, 255, 255] : [255, 0, 0, 255], (y * 80 + x) * 4);
+    const clear = new PixelCanvas(20, 20);
+    const record = strokeAcrossTheEdge({
+      sampleAllLayers: true,
+      size: 6,
+      layerBounds: { x: 5, y: 10, width: 20, height: 20 },
+      documentBounds: { x: 0, y: 0, width: 80, height: 40 },
+      points: [
+        { x: 6, y: 10 },
+        { x: 14, y: 10 },
+      ],
+    });
+
+    const [recorded, moved] = [
+      at(clear, record, { x: 5, y: 10 }, composite),
+      at(clear, record, { x: 45, y: 10 }, composite),
+    ];
+
+    expect(recorded.canvas.rgba(10, 10).slice(0, 3)).toEqual([255, 0, 0]);
+    expect(moved.canvas.rgba(10, 10).slice(0, 3)).toEqual([0, 0, 255]);
+  });
+});
+
 describe('smudgeWriteWindow', () => {
   const geometry = (clipToDocument?: boolean) => ({ ...strokeAcrossTheEdge(), clipToDocument }) as SmudgeToolArgs;
 
