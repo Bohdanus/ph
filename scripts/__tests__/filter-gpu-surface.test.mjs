@@ -208,6 +208,19 @@ describe('the reviewed pattern list', () => {
     expect(computeSurfaceDigest(tree(A, C)).digest).toBe(base);
   });
 
+  it('a change to session acceptance invalidates the previous GPU receipt (PEWORK-1530)', () => {
+    const tree = (session, other) =>
+      parseLsTree(
+        lsTree([
+          ['100644', 'blob', session, 'src/engine/workspace/session-identity.ts'],
+          ['100644', 'blob', other, 'src/util/zip.ts'],
+        ])
+      );
+    const base = computeSurfaceDigest(tree(A, B)).digest;
+    expect(computeSurfaceDigest(tree(C, B)).digest).not.toBe(base);
+    expect(computeSurfaceDigest(tree(A, C)).digest).toBe(base);
+  });
+
   it('includes the runner, the qualification definition and every qualification spec, and no unit test', () => {
     const list = [...FILTER_GPU_SURFACE_PATTERNS];
     expect(list).toContain('src/filters/**');
