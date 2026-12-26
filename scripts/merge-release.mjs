@@ -72,13 +72,14 @@
  */
 
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, realpathSync } from 'node:fs';
+import { accessSync, constants, existsSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 
 import { Board, resolveBoardDir } from './lib/agent-board/db.mjs';
 
 import { isEntryPoint } from './lib/entrypoint.mjs';
 import { readOperations } from './lib/git-operation-state.mjs';
+import { assertNativeWslAdopt, assertNativeWslCheckout, isWslRuntime } from './lib/wsl-task-fleet.mjs';
 
 /** A hook or caller may export these, and they would point every query at another checkout. */
 const REPOSITORY_OVERRIDES = [
@@ -114,6 +115,61 @@ function git(args, cwd) {
   } catch {
     return null;
   }
+}
+
+function wslCheckoutBlocker(cwd, options, { roster = false } = {}) {
+  try {
+    assertNativeWslCheckout(cwd, {
+      ...options,
+      env: checkoutEnv(),
+      roster,
+      warn: (message) => {
+        throw new Error(message);
+      },
+    });
+    return null;
+  } catch (error) {
+    return {
+      code: roster ? 'wsl-roster-preflight' : 'wsl-checkout-preflight',
+      message: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+function wslPathBlocker(repoRoot, target, options, code) {
+  try {
+    assertNativeWslAdopt(repoRoot, target, options);
+    return null;
+  } catch (error) {
+    return {
+      code,
+      message: `WSL path preflight refused: ${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
+}
+
+function wslRosterBlocker(repoRoot, commonDir, options) {
+  if (!options.wsl) return null;
+  const code = 'wsl-roster-preflight';
+  if (!commonDir) return { code, message: 'the native Git common directory could not be established' };
+  const directory = path.join(commonDir, 'worktrees');
+  const refused = wslPathBlocker(repoRoot, directory, options, code);
+  if (refused) return refused;
+
+  // Cleanup needs a complete enumeration. The shared helper can ignore a directory
+  // Git would skip, but we need to distinguish unavailable metadata from no linked worktrees.
+  const io = options.io ?? { accessSync, statSync };
+  try {
+    if (!io.statSync(directory).isDirectory()) return { code, message: 'the worktree roster is not a directory' };
+    io.accessSync(directory, constants.R_OK | constants.X_OK);
+  } catch (error) {
+    if (error?.code !== 'ENOENT') return { code, message: 'the worktree roster directory cannot be read' };
+  }
+  return wslCheckoutBlocker(repoRoot, options, { roster: true });
+}
+
+function skippedCleanup(worktree, branch, { code, message }) {
+  return { worktree: path.basename(worktree), branch: branch ?? '(unknown)', skipCode: code, skipped: message };
 }
 
 /** Untrimmed stdout for one checkout, so that paths and NUL records survive; null on failure. */
@@ -226,7 +282,9 @@ function hiddenWorkBlocker(branch, cwd) {
  * visible, or null. Asked again before each release, because a release is not taken back.
  */
 function custodyBlocker(pin) {
-  const { worktreePath, branch, tip, commonDir } = pin;
+  const { worktreePath, branch, tip, commonDir, wslPreflight } = pin;
+  const refused = wslCheckoutBlocker(worktreePath, wslPreflight);
+  if (refused) return refused;
   const identity = checkoutIdentity(worktreePath, commonDir);
   pin.identity ??= identity;
   if (!identity || identity !== pin.identity) {
@@ -367,12 +425,16 @@ export function releaseWorktree(
     duplicateBranch = false,
     tip = null,
     commonDir = null,
+    wslPreflight,
   }
 ) {
+  const refused = wslCheckoutBlocker(worktreePath, wslPreflight);
+  if (refused) return skippedCleanup(worktreePath, branch, refused);
   const pin = {
     worktreePath,
     branch,
     commonDir,
+    wslPreflight,
     tip:
       tip ??
       (branch ? gitValue(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`], worktreePath) : null),
@@ -498,7 +560,11 @@ export function releaseMerged({
   board = null,
   transition = null,
   roster = readRoster,
+  wslPreflight,
 } = {}) {
+  const wslOptions = { ...wslPreflight, wsl: wslPreflight?.wsl ?? isWslRuntime() };
+  const initialRefusal = wslCheckoutBlocker(repoRoot, wslOptions);
+  if (initialRefusal) return [skippedCleanup(repoRoot, null, initialRefusal)];
   const currentBranch = git(['symbolic-ref', '--quiet', '--short', 'HEAD'], repoRoot);
   // A pinned transition names both tips, so it does not depend on which branch this
   // checkout has attached (a detached designated main is supported) or on ORIG_HEAD.
@@ -553,13 +619,10 @@ export function releaseMerged({
     previousBase = previousBaseForMerge(repoRoot, base, baseTip);
   }
 
-  // The board lives in the COMMON git dir, so every worktree of this repository reads the
-  // same one — which is the point: a claim taken in a worktree has to be visible to the
-  // merge that happens in another. `create: false` so a repository with no board is
-  // reported as "nothing to release" rather than having one conjured for it; the caller
-  // wraps this in a try, because a hook must not fail a merge that already happened.
-  const owned = board ?? new Board({ dir: resolveBoardDir({ cwd: repoRoot }) }).open({ create: false });
-  const results = [];
+  // The optional cleanup is the first step that needs to list sibling worktrees.
+  const commonDir = commonDirOf(repoRoot);
+  const rosterRefusal = wslRosterBlocker(repoRoot, commonDir, wslOptions);
+  if (rosterRefusal) return [skippedCleanup(repoRoot, currentBranch, rosterRefusal)];
   const worktrees = roster(repoRoot);
   if (!worktrees) {
     return [
@@ -571,12 +634,47 @@ export function releaseMerged({
       },
     ];
   }
-  const commonDir = commonDirOf(repoRoot);
+  // Recheck the roster and its returned paths before opening the board or probing a checkout.
+  const changedRoster = wslRosterBlocker(repoRoot, commonDir, wslOptions);
+  if (changedRoster) return [skippedCleanup(repoRoot, currentBranch, changedRoster)];
+  for (const worktree of worktrees) {
+    const refused = wslPathBlocker(repoRoot, worktree.path, wslOptions, 'wsl-roster-preflight');
+    if (refused) return [skippedCleanup(worktree.path, worktree.branch, refused)];
+  }
+  let owned = board;
+  if (!owned) {
+    // Use the same common directory as the worktree sweep on WSL. Resolving it again with
+    // inherited hook overrides could select metadata outside the checkout just checked.
+    const boardDir = wslOptions.wsl
+      ? process.env.AGENT_BOARD_DIR || (commonDir && path.join(commonDir, 'agent-board'))
+      : resolveBoardDir({ cwd: repoRoot });
+    if (!boardDir) {
+      return [
+        skippedCleanup(repoRoot, currentBranch, {
+          code: 'wsl-board-preflight',
+          message: 'the native Git common directory for the board could not be established',
+        }),
+      ];
+    }
+    owned = new Board({ dir: boardDir });
+    for (const suffix of ['', '-wal', '-shm', '-journal']) {
+      const refused = wslPathBlocker(process.cwd(), owned.path + suffix, wslOptions, 'wsl-board-preflight');
+      if (refused) return [skippedCleanup(repoRoot, currentBranch, refused)];
+    }
+    // A hook can run in a checkout with no board. Cleanup never creates one.
+    owned.open({ create: false });
+  }
+  const results = [];
   const branchCounts = new Map();
   for (const worktree of worktrees) {
     if (worktree.branch) branchCounts.set(worktree.branch, (branchCounts.get(worktree.branch) ?? 0) + 1);
   }
   for (const worktree of worktrees) {
+    const refused = wslPathBlocker(repoRoot, worktree.path, wslOptions, 'wsl-roster-preflight');
+    if (refused) {
+      results.push(skippedCleanup(worktree.path, worktree.branch, refused));
+      break;
+    }
     // Existence is checked here rather than inside `releaseWorktree` because a missing
     // directory has to be answered before `git status` is run inside it: the whole point
     // of that branch is that there is nothing left to ask.
@@ -600,6 +698,7 @@ export function releaseMerged({
         duplicateBranch: Boolean(worktree.branch && branchCounts.get(worktree.branch) > 1),
         tip: worktree.head,
         commonDir,
+        wslPreflight: wslOptions,
       });
     try {
       results.push(sweep());
@@ -645,7 +744,14 @@ export function formatReport(results, { dryRun = false } = {}) {
   }
 
   const skipped = results.filter((r) => r.skipped);
-  for (const r of skipped.filter((row) => ['roster-unreadable', 'examine-failed'].includes(row.skipCode))) {
+  const incompleteCodes = [
+    'roster-unreadable',
+    'examine-failed',
+    'wsl-checkout-preflight',
+    'wsl-roster-preflight',
+    'wsl-board-preflight',
+  ];
+  for (const r of skipped.filter((row) => incompleteCodes.includes(row.skipCode))) {
     lines.push(`merge-release: INCOMPLETE — ${r.branch}: ${r.skipped}; claims stay held`);
   }
   const heldBack = skipped.filter((r) => (r.held?.claims.length ?? 0) + (r.held?.locks.length ?? 0) > 0);
