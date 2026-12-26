@@ -46,8 +46,10 @@ const CurveEditor: React.FC<CurveEditorProps> = ({ knots, onChange, label, strok
   const handlePointerDown = (event: React.PointerEvent<SVGSVGElement>) => {
     // Only the primary button of the primary pointer edits: a right-click or a second finger must
     // not add a point. Browsers set `isPrimary` true for a mouse and for a first touch.
-    // One drag at a time: a mouse and a pen are each primary, and the second must not take the first one's point.
-    if (event.button > 0 || !event.isPrimary || draggingRef.current !== null) return;
+    // One drag at a time: a mouse and a pen are each primary, and the second must not take the first one's point. A
+    // press by the pointer that owns the drag means its release never arrived, so the new press starts afresh.
+    const stale = draggingRef.current;
+    if (event.button > 0 || !event.isPrimary || (stale !== null && stale.pointerId !== event.pointerId)) return;
     const point = toCurveSpace(event);
     if (!point) return;
     let index = nearestKnot(knots, point.x, point.y, PICK_RADIUS);
