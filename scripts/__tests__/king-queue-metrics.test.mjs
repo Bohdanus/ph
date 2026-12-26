@@ -87,11 +87,13 @@ it('requires explicit event coverage and uses snapshot time for throughput', () 
   const snapshot = { items: [], events: [], rules, asOf: at(1), eventsCompleteSince: at(25) };
   expect(queueMetrics(snapshot, { now })).toMatchObject({ eventWindowComplete: true, partial: false });
   expect(queueMetrics({ ...snapshot, eventsCompleteSince: at(24) }, { now })).toMatchObject({
-    eventWindowComplete: false, partial: true,
+    eventWindowComplete: false,
+    partial: true,
   });
   const event = { id: '1', code: 'A', ...rules[0], at: at(0.5) };
   expect(queueMetrics({ ...snapshot, events: [event] }, { now })).toMatchObject({
-    unknownEventTime: 1, partial: true,
+    unknownEventTime: 1,
+    partial: true,
   });
 });
 
@@ -129,4 +131,40 @@ it('reports malformed replacement and recovery without re-emitting a stale repor
   expect(stdout.write).toHaveBeenCalledTimes(2);
   stop();
   expect(unwatch).toHaveBeenCalledWith('snapshot.json', refresh);
+});
+
+it('rejects stage entry after the snapshot while aging valid entries against the wall clock', () => {
+  const snapshot = {
+    rules,
+    events: [],
+    asOf: at(4),
+    eventsCompleteSince: at(28),
+    items: [
+      { code: 'A', state: 'Review', stateEnteredAt: at(2) },
+      { code: 'B', state: 'Review', stateEnteredAt: at(5) },
+    ],
+  };
+  const result = queueMetrics(snapshot, { now });
+  expect(result.queues.review).toMatchObject({ count: 2, unknownAge: 1, oldestHours: 5 });
+  expect(result.anomalies).toContainEqual({ code: 'A', kind: 'stage-entry-after-snapshot' });
+  expect(result.partial).toBe(true);
+});
+
+it('does not count unknown transition states even with a matching rule', () => {
+  const rule = { from_state: 'Rogue', to_state: 'Review' };
+  const events = [{ id: '1', code: 'A', at: at(2), ...rule }];
+  const result = queueMetrics(
+    {
+      items: [],
+      events,
+      rules: [rule],
+      asOf: at(1),
+      eventsCompleteSince: at(25),
+    },
+    { now }
+  );
+  expect(result.throughput.review).toBe(0);
+  expect(result.currentRuleMismatches).toBe(0);
+  expect(result.anomalies).toContainEqual({ id: '1', code: 'A', kind: 'unknown-transition-state' });
+  expect(result.partial).toBe(true);
 });

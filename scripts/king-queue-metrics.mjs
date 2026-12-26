@@ -21,12 +21,17 @@ export function run(
 }
 
 /** Observe a single snapshot path, publishing the status of each attempted read. */
-export function watchSnapshot(path, {
-  watch = watchFile,
-  unwatch = unwatchFile,
-  readSnapshot = run,
-  onStatus = (status) => { process.exitCode = status; },
-} = {}) {
+export function watchSnapshot(
+  path,
+  {
+    watch = watchFile,
+    unwatch = unwatchFile,
+    readSnapshot = run,
+    onStatus = (status) => {
+      process.exitCode = status;
+    },
+  } = {}
+) {
   const update = () => onStatus(readSnapshot([path]));
   // Register before the first read so an atomic replacement between setup and
   // that read is either observed immediately or triggers a later refresh.
