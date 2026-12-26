@@ -41,6 +41,7 @@ function setup() {
 }
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   restore.mockReset();
   processEraser.mockReset();
@@ -64,6 +65,7 @@ describe('eraser backing scratch ownership', () => {
   });
 
   it('continues independent resets when one fails and preserves the original restoration error', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
     const { render } = setup();
     const coverage = new TrackedCanvas();
     processEraser.mockImplementation(({ bitmap }: { bitmap: TrackedCanvas }) => {
@@ -82,4 +84,19 @@ describe('eraser backing scratch ownership', () => {
     expect(result).toBe(primary);
     expect([opaque.width, opaque.height, coverage.width, coverage.height]).toEqual([2, 0, 0, 0]);
   });
+  it('returns the restored backing when private scratch retirement fails', () => {
+    const diagnostic = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { backing, render } = setup();
+    const coverage = new TrackedCanvas();
+    processEraser.mockImplementation(({ bitmap }: { bitmap: TrackedCanvas }) => {
+      bitmap.failWidthReset = true;
+      return () => [coverage];
+    });
+    restore.mockReturnValue(backing);
+    expect(render()).toBe(backing);
+    const opaque = TrackedCanvas.instances.at(-1)!;
+    expect([opaque.width, opaque.height, coverage.width, coverage.height]).toEqual([2, 0, 0, 0]);
+    expect(diagnostic).toHaveBeenCalledWith('Eraser backing scratch retirement failed', expect.any(Error));
+  });
+
 });

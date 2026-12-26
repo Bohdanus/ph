@@ -23,7 +23,6 @@ export function restoreToolRasterBacking(
   const opaque = new OffscreenCanvas(size.width, size.height);
   let ownedCoverage: OffscreenCanvas | undefined;
   let restored: BitmapSource | undefined;
-  let restoreFailed = false;
   try {
     const ctx = opaque.getContext('2d');
     if (!ctx) throw new Error('An eraser coverage context is required');
@@ -43,9 +42,6 @@ export function restoreToolRasterBacking(
     }
     restored = restoreRasterBacking(backing, processed, bounds, patch, coverage);
     return restored;
-  } catch (error) {
-    restoreFailed = true;
-    throw error;
   } finally {
     const scratch = [opaque, ownedCoverage].filter(
       (canvas): canvas is OffscreenCanvas => canvas !== undefined && canvas !== restored
@@ -56,7 +52,12 @@ export function restoreToolRasterBacking(
         () => { canvas.height = 0; },
       ]));
     } catch (error) {
-      if (!restoreFailed) throw error;
+      // Cleanup must not discard a restored canvas or replace the restoration failure.
+      try {
+        console.warn('Eraser backing scratch retirement failed', error);
+      } catch {
+        // Diagnostic output is best effort too.
+      }
     }
   }
 }
