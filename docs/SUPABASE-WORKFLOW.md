@@ -87,6 +87,14 @@ order by created_at;
 
 Before implementing a picked ticket, check what git already holds: `npm run king:landed -- PEWORK-123`. It is read-only, does not fetch, and prints `contained`, `possible` (only on another branch, or reverted), `none` or `unknown` (exit 3: a missing or shallow ref, or a revert that was itself reverted; never proof of absence), with canonical, mirror and local `main` shown separately. A `main` that another one already contains is behind and is not counted. On `contained`, stop and hand off through the fenced path: the transition above that names the expected owner, state and attempt, with the commit ids as evidence.
 
+When no card passes, that is not the same as no work. Cards in `Review` or `Ready for publication` are already being delivered. Open pull requests nobody has a card for show up in the read-only intake report, run on a snapshot you gathered with your own authorized access (it contacts neither GitHub, King nor Git):
+
+```sh
+node scripts/king-pr-intake.mjs SNAPSHOT.json
+```
+
+`--help` lists the input fields. Exit 3 means access or refs were incomplete, so the report cannot show that nothing is waiting. A lead is a suggestion for the owner's normal intake: it creates no ticket, claim or skip.
+
 A card that passes still needs an overlap check (`git log` on its files, other agents' open branches) before the claim. `docs/handoffs/prescreen-triage-20261217.md` records the verdicts for the prescreen cards so they need no second triage. A shared view with the same predicate needs an owner-rehearsed schema change and is not part of this note.
 
 ## Implementation and publication
