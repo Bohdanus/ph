@@ -695,103 +695,108 @@ export async function materializeLayer(
                 processor.maxStagingPixelCount
               )
             : undefined;
-          const bitmapMatchesLogicalRaster =
-            bitmap.width === logicalRasterSize.width && bitmap.height === logicalRasterSize.height;
-          // A borrowed source can be reused without resampling only when its pixel
-          // grid already matches the logical layer bounds. Copy it first so a
-          // processor that mutates its input cannot change the registry asset.
-          if (retainedOperations.length === 0 && !ownsBitmap && source.borrowed && bitmapMatchesLogicalRaster) {
+          // The backing grid is this step's own: given back when the step ends, unless it became the layer's raster.
+          try {
+            const bitmapMatchesLogicalRaster =
+              bitmap.width === logicalRasterSize.width && bitmap.height === logicalRasterSize.height;
+            // A borrowed source can be reused without resampling only when its pixel
+            // grid already matches the logical layer bounds. Copy it first so a
+            // processor that mutates its input cannot change the registry asset.
+            if (retainedOperations.length === 0 && !ownsBitmap && source.borrowed && bitmapMatchesLogicalRaster) {
+              const rasterSize = { width: bitmap.width, height: bitmap.height };
+              assertProcessorStagingBudget(rasterSize.width, rasterSize.height, processor.maxStagingPixelCount);
+              replaceOwnedBitmap(await copyOwnedBitmap(bitmap, rasterSize));
+            } else if (retainedOperations.length > 0 || !bitmapMatchesLogicalRaster || !ownsBitmap) {
+              // Bake retained operations and align resized sources or prior processor
+              // outputs to the current logical pixel grid before this processor.
+              await renderRetainedSegment(retainedOperations, true, undefined, processor.maxStagingPixelCount);
+            } else {
+              // A matching owned raster can be reused without allocation, but every
+              // processor still gets its own staging-budget check below.
+            }
+            retainedOperations = [];
             const rasterSize = { width: bitmap.width, height: bitmap.height };
+            const backing = physicalBacking
+              ? captureRasterBacking(physicalBacking, bitmap, rasterSize, processor.maxStagingPixelCount, true)
+              : undefined;
+            // Check every processor against the raster it actually receives. An
+            // empty retained segment can reuse an owned bitmap without allocating,
+            // so the pre-allocation check above alone cannot cover that path.
             assertProcessorStagingBudget(rasterSize.width, rasterSize.height, processor.maxStagingPixelCount);
-            replaceOwnedBitmap(await copyOwnedBitmap(bitmap, rasterSize));
-          } else if (retainedOperations.length > 0 || !bitmapMatchesLogicalRaster || !ownsBitmap) {
-            // Bake retained operations and align resized sources or prior processor
-            // outputs to the current logical pixel grid before this processor.
-            await renderRetainedSegment(retainedOperations, true, undefined, processor.maxStagingPixelCount);
-          } else {
-            // A matching owned raster can be reused without allocation, but every
-            // processor still gets its own staging-budget check below.
+            // Sample All Layers: composite the document as it was at this operation with the same
+            // compositor the publication uses, and hand it to the processor beside this layer.
+            const capturedDocument = layer.documentSamples?.[operationIndex];
+            const composite = capturedDocument
+              ? await composeDurableDocument(capturedDocument, {
+                  ...documentSampleRequest(request, capturedDocument),
+                  frame: capturedDocument.frame,
+                })
+              : undefined;
+            let processed: BitmapSource | undefined;
+            let patch: Partial<Pos> | undefined;
+            try {
+              [processed, patch] = processor.imageProcessor({
+                bitmap,
+                size: rasterSize,
+                ...(backing ? { backing: backing.canvas } : {}),
+                ...(composite
+                  ? { documentSample: { bitmap: composite.bitmap, x: composite.frame.x, y: composite.frame.y } }
+                  : {}),
+                layerOrigin: { x: origin.x, y: origin.y },
+              })(operation.args as ToolArgs);
+            } catch (error) {
+              disposeAfterFailure([() => composite?.release()]);
+              throw error;
+            }
+            try {
+              composite?.release();
+            } catch (error) {
+              const stranded = processed;
+              if (stranded && stranded !== bitmap) disposeAfterFailure([() => closeOwnedBitmap(stranded)]);
+              throw error;
+            }
+            if (!processed) throw new Error(`Raster processor ${operation.processorId} produced no raster`);
+            let restored: BitmapSource;
+            try {
+              restored = restoreToolRasterBacking(
+                backing,
+                processed,
+                { ...origin, ...size },
+                patch,
+                processor,
+                operation.args as ToolArgs,
+                rasterSize
+              );
+            } catch (error) {
+              // The processor can return a distinct owned bitmap. Restoration has
+              // not adopted it yet, so the outer bitmap cleanup cannot retire it.
+              const refused = processed;
+              if (refused !== bitmap) disposeAfterFailure([() => closeOwnedBitmap(refused)]);
+              throw error;
+            }
+            // An output that aliases the input is retired by the replacement, so compare against the input.
+            const input = bitmap;
+            const output = processed;
+            finishDisposals([
+              () => replaceOwnedBitmap(restored),
+              () => {
+                if (restored !== output && output !== input) closeOwnedBitmap(output);
+              },
+            ]);
+            origin = {
+              x: patch?.x ?? origin.x,
+              y: patch?.y ?? origin.y,
+            };
+            // Keep logical document bounds fractional while the processor works on
+            // the integer-sized bitmap. A processor can explicitly return new
+            // document bounds through its patch.
+            size = {
+              width: patch?.width ?? size.width,
+              height: patch?.height ?? size.height,
+            };
+          } finally {
+            if (physicalBacking && physicalBacking !== bitmap) releaseCanvas(physicalBacking);
           }
-          retainedOperations = [];
-          const rasterSize = { width: bitmap.width, height: bitmap.height };
-          const backing = physicalBacking
-            ? captureRasterBacking(physicalBacking, bitmap, rasterSize, processor.maxStagingPixelCount, true)
-            : undefined;
-          // Check every processor against the raster it actually receives. An
-          // empty retained segment can reuse an owned bitmap without allocating,
-          // so the pre-allocation check above alone cannot cover that path.
-          assertProcessorStagingBudget(rasterSize.width, rasterSize.height, processor.maxStagingPixelCount);
-          // Sample All Layers: composite the document as it was at this operation with the same
-          // compositor the publication uses, and hand it to the processor beside this layer.
-          const capturedDocument = layer.documentSamples?.[operationIndex];
-          const composite = capturedDocument
-            ? await composeDurableDocument(capturedDocument, {
-                ...documentSampleRequest(request, capturedDocument),
-                frame: capturedDocument.frame,
-              })
-            : undefined;
-          let processed: BitmapSource | undefined;
-          let patch: Partial<Pos> | undefined;
-          try {
-            [processed, patch] = processor.imageProcessor({
-              bitmap,
-              size: rasterSize,
-              ...(backing ? { backing: backing.canvas } : {}),
-              ...(composite
-                ? { documentSample: { bitmap: composite.bitmap, x: composite.frame.x, y: composite.frame.y } }
-                : {}),
-              layerOrigin: { x: origin.x, y: origin.y },
-            })(operation.args as ToolArgs);
-          } catch (error) {
-            disposeAfterFailure([() => composite?.release()]);
-            throw error;
-          }
-          try {
-            composite?.release();
-          } catch (error) {
-            const stranded = processed;
-            if (stranded && stranded !== bitmap) disposeAfterFailure([() => closeOwnedBitmap(stranded)]);
-            throw error;
-          }
-          if (!processed) throw new Error(`Raster processor ${operation.processorId} produced no raster`);
-          let restored: BitmapSource;
-          try {
-            restored = restoreToolRasterBacking(
-              backing,
-              processed,
-              { ...origin, ...size },
-              patch,
-              processor,
-              operation.args as ToolArgs,
-              rasterSize
-            );
-          } catch (error) {
-            // The processor can return a distinct owned bitmap. Restoration has
-            // not adopted it yet, so the outer bitmap cleanup cannot retire it.
-            const refused = processed;
-            if (refused !== bitmap) disposeAfterFailure([() => closeOwnedBitmap(refused)]);
-            throw error;
-          }
-          // An output that aliases the input is retired by the replacement, so compare against the input.
-          const input = bitmap;
-          const output = processed;
-          finishDisposals([
-            () => replaceOwnedBitmap(restored),
-            () => {
-              if (restored !== output && output !== input) closeOwnedBitmap(output);
-            },
-          ]);
-          origin = {
-            x: patch?.x ?? origin.x,
-            y: patch?.y ?? origin.y,
-          };
-          // Keep logical document bounds fractional while the processor works on
-          // the integer-sized bitmap. A processor can explicitly return new
-          // document bounds through its patch.
-          size = {
-            width: patch?.width ?? size.width,
-            height: patch?.height ?? size.height,
-          };
         }
         settle(layer.operations.length);
         const area = size.width * size.height;
