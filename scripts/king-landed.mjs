@@ -8,11 +8,13 @@
  * changed. Remote refs are therefore only as fresh as the last fetch. Commits and branch names are matched by the
  * reconcile report's parser (a commit's subject or its `Ticket:` / `Work-Item:` trailer).
  *
- *   contained  an unreverted commit naming the ticket is on canonical main, mirror main or local main.
+ *   contained  an unreverted commit naming the ticket is on canonical main, mirror main or local main. A main that
+ *              another main already contains is behind it, and what it says is left out of the result.
  *   possible   not contained, but a commit naming it is on another ref, a branch named for it has commits on no main,
  *              or the commit on a main was reverted.
  *   none       all three mains and every other ref were searched and nothing was found.
- *   unknown    a main ref is missing, the clone is shallow or git failed. Never read as none.
+ *   unknown    a main ref is missing, the clone is shallow or git failed, or a revert of the work was itself
+ *              reverted. Never read as none.
  *
  * Exit status: 0 for contained, possible and none; 2 usage; 3 unknown.
  */
@@ -60,6 +62,8 @@ function search(code, git, revs) {
   const { error, commits, truncated } = cardCommitsOf(code, git, revs);
   if (error) return unknown(error);
   if (commits.some((c) => !c.revertedBy)) return { status: 'contained', commits };
+  if (commits.some((c) => c.contested))
+    return { ...unknown('a revert of it was itself reverted'), commits, contested: true };
   if (commits.length > 0) return { status: 'possible', note: 'reverted', commits };
   // Only the newest matches are read, so a search cut off among passing mentions proves nothing.
   if (truncated) return unknown('too many passing mentions to search them all');
@@ -100,9 +104,33 @@ function classify(code, git) {
   });
   const exclude = mains.filter((m) => m.ref).map((m) => `^${m.ref}`);
   const others = unreadable ? unknown(unreadable) : searchElsewhere(code, git, exclude);
+  for (const main of mains) {
+    main.behind = mains.some(
+      (other) =>
+        main.tip &&
+        other.tip &&
+        other.tip !== main.tip &&
+        git(['merge-base', '--is-ancestor', main.tip, other.tip]).status === 0
+    );
+  }
+  return {
+    code,
+    result: overall(
+      mains.filter((m) => !m.behind),
+      others
+    ),
+    mains,
+    others,
+  };
+}
+
+function overall(mains, others) {
   const statuses = [...mains, others].map((s) => s.status);
-  const result = ['contained', 'possible', 'unknown'].find((status) => statuses.includes(status)) ?? 'none';
-  return { code, result, mains, others };
+  // Mains that have diverged can disagree: delivered on one and undone on the other is not delivered.
+  const disputed = mains.some((m) => m.note === 'reverted' || m.contested);
+  if (statuses.includes('contained') && !disputed) return 'contained';
+  if (statuses.includes('contained')) return 'possible';
+  return ['possible', 'unknown'].find((status) => statuses.includes(status)) ?? 'none';
 }
 
 /** Commit subjects are other people's text going to a terminal. */
@@ -115,7 +143,8 @@ function format({ code, result, mains, others }) {
   const row = (title, { status, note }) => `  ${title}: ${status}${note ? ` (${note})` : ''}`;
   const out = [`${code}: ${result}`];
   for (const main of mains) {
-    out.push(row(`${main.role} ${main.name}${main.tip ? ` @${main.tip.slice(0, 9)}` : ''}`, main));
+    const behind = main.behind ? ' [behind another main: not counted]' : '';
+    out.push(`${row(`${main.role} ${main.name}${main.tip ? ` @${main.tip.slice(0, 9)}` : ''}`, main)}${behind}`);
   }
   out.push(row('other refs', others));
   const branches = others.branches ?? [];

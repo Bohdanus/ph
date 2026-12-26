@@ -221,3 +221,122 @@ describe('king:landed', () => {
     expect(mainRemotes(listing(['origin', '/tmp/origin.git']))).toEqual({ canonical: 'origin', mirror: null });
   });
 });
+
+/** An origin, a mirror and a clone of their own, so these histories disturb no other case. */
+function world(name) {
+  const bare = (kind) => {
+    const path = join(root, `${name}-${kind}.git`);
+    git(root, 'init', '--bare', '-b', 'main', path);
+    return path;
+  };
+  const [from, to] = [bare('origin'), bare('mirror')];
+  const path = join(root, `${name}-caller`);
+  git(root, 'clone', from, path);
+  git(path, 'remote', 'add', 'mirror', to);
+  git(path, 'checkout', '-b', 'main');
+  commit(path, 'initial');
+  const publish = () => {
+    git(path, 'push', 'origin', 'main');
+    git(path, 'push', 'mirror', 'main');
+    git(path, 'fetch', '--all');
+  };
+  const change = (file, subject) => {
+    writeFileSync(join(path, file), `${file}\n`);
+    git(path, 'add', file);
+    commit(path, subject);
+    return git(path, 'rev-parse', 'HEAD');
+  };
+  const revert = (...args) => {
+    git(path, 'revert', '--no-edit', ...args);
+    return git(path, 'rev-parse', 'HEAD');
+  };
+  /** A branch with one change, merged back with a merge commit of the given subject. */
+  const merged = (file, subject, mergeSubject) => {
+    git(path, 'checkout', '-b', `work-${file}`);
+    const inner = change(file, subject);
+    git(path, 'checkout', 'main');
+    git(path, 'merge', '--no-ff', '-m', mergeSubject, `work-${file}`);
+    const merge = git(path, 'rev-parse', 'HEAD');
+    git(path, 'branch', '-D', `work-${file}`);
+    return { inner, merge };
+  };
+  return { path, publish, change, revert, merged };
+}
+
+describe('king:landed when work was undone', () => {
+  it('does not count a merge whose named fix was reverted', () => {
+    const w = world('fix-reverted');
+    const { inner } = w.merged('a', 'fix: thing (PEWORK-900)', 'Merge the thing into main (PEWORK-900)');
+    w.revert(inner);
+    w.publish();
+
+    expect(statuses(900, w.path)).toMatchObject({ result: 'possible', canonical: 'possible', local: 'possible' });
+  });
+
+  it('does not count a commit whose merge was reverted', () => {
+    const w = world('merge-reverted');
+    const { merge } = w.merged('a', 'fix: thing (PEWORK-901)', 'Merge the thing into main');
+    w.revert('-m', '1', merge);
+    w.publish();
+
+    expect(statuses(901, w.path)).toMatchObject({ result: 'possible', canonical: 'possible' });
+  });
+
+  it('cannot tell once the revert was itself reverted, and counts a new commit that lands it again', () => {
+    const w = world('reapplied');
+    const fix = w.change('a', 'fix: thing (PEWORK-902)');
+    w.revert(w.revert(fix));
+    w.publish();
+
+    const found = statuses(902, w.path);
+    expect(found).toMatchObject({ result: 'unknown', canonical: 'unknown' });
+    expect(found.stdout).toContain('a revert of it was itself reverted');
+
+    w.change('b', 'fix: thing, again (PEWORK-902)');
+    w.publish();
+    expect(statuses(902, w.path).result).toBe('contained');
+  });
+
+  it('leaves out a local main that is behind the revert on the remotes', () => {
+    const w = world('stale');
+    const fix = w.change('a', 'fix: thing (PEWORK-903)');
+    w.revert(fix);
+    w.publish();
+    git(w.path, 'reset', '--hard', fix);
+
+    const found = statuses(903, w.path);
+    expect(found).toMatchObject({ result: 'possible', canonical: 'possible', local: 'contained' });
+    expect(found.stdout).toMatch(/local main @\w+: contained \[behind another main: not counted\]/);
+  });
+
+  it('is not held back by a local main that stopped at the revert of work since landed again', () => {
+    const w = world('relanded');
+    const undone = w.revert(w.change('a', 'fix: thing (PEWORK-906)'));
+    w.publish();
+    w.change('b', 'fix: thing, again (PEWORK-906)');
+    w.publish();
+    git(w.path, 'reset', '--hard', undone);
+
+    expect(statuses(906, w.path)).toMatchObject({ result: 'contained', canonical: 'contained', local: 'possible' });
+  });
+
+  it('takes an unpublished revert over remotes that are behind it', () => {
+    const w = world('ahead');
+    const fix = w.change('a', 'fix: thing (PEWORK-904)');
+    w.publish();
+    w.revert(fix);
+
+    expect(statuses(904, w.path)).toMatchObject({ result: 'possible', canonical: 'contained', local: 'possible' });
+  });
+
+  it('does not call it delivered while diverged mains disagree', () => {
+    const w = world('diverged');
+    const fix = w.change('a', 'fix: thing (PEWORK-905)');
+    w.revert(fix);
+    w.publish();
+    git(w.path, 'reset', '--hard', fix);
+    commit(w.path, 'local work');
+
+    expect(statuses(905, w.path)).toMatchObject({ result: 'possible', canonical: 'possible', local: 'contained' });
+  });
+});
