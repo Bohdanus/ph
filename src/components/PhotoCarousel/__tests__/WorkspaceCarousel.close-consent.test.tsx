@@ -62,7 +62,7 @@ const alertText = () =>
     .join(' | ');
 
 /** a, then b live; a is parked dirty, b is as `liveDirty` says. */
-function openAB(liveDirty: boolean) {
+function openAB(liveDirty: boolean, parkedDirty = true) {
   render(
     <StoreProvider>
       <WorkspaceProvider>
@@ -73,7 +73,7 @@ function openAB(liveDirty: boolean) {
     </StoreProvider>
   );
   act(() => handle.dispatch({ type: 'REPLACE_DOCUMENT', payload: payload('a') }));
-  dirty(true);
+  dirty(parkedDirty);
   act(() => {
     handle.owner.addPhoto({ label: 'b', payload: payload('b') });
   });
@@ -107,6 +107,43 @@ describe('a close drawn before the photo changed', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Close b and discard unsaved changes' }));
     await settle();
     expect(labels()).toEqual(['a']);
+  });
+
+  it('does not discard a photo that gained unsaved changes between the press and the owner asking', async () => {
+    openAB(false);
+    const plain = screen.getByRole('button', { name: 'Close b' });
+    const closePhoto = handle.owner.closePhoto.bind(handle.owner);
+    // The change lands after the carousel's own check and before the owner reads the photo to ask about it.
+    vi.spyOn(handle.owner, 'closePhoto').mockImplementationOnce((...args) => {
+      dirty(true);
+      return closePhoto(...args);
+    });
+
+    fireEvent.click(plain);
+    await settle();
+
+    expect(labels()).toEqual(['a', 'b']);
+    expect(alertText()).toContain('"b" has unsaved changes. Press Discard to close it without saving.');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close b and discard unsaved changes' }));
+    await settle();
+    expect(labels()).toEqual(['a']);
+  });
+
+  it('does not discard a parked photo the owner reads as dirty after a plain Close was drawn for it', async () => {
+    openAB(false, false);
+    const plain = screen.getByRole('button', { name: 'Close a' });
+    const closePhoto = handle.owner.closePhoto.bind(handle.owner);
+    // The owner's record of the parked photo is dirty by the time it asks.
+    vi.spyOn(handle.owner, 'closePhoto').mockImplementationOnce((id, decide) =>
+      closePhoto(id, (record) => decide({ ...record, data: { ...record.data, hasUnsavedChanges: true } }))
+    );
+
+    fireEvent.click(plain);
+    await settle();
+
+    expect(labels()).toEqual(['a', 'b']);
+    expect(alertText()).toContain('"a" has unsaved changes. Press Discard to close it without saving.');
   });
 
   it('closes a photo whose Close was drawn clean and still is', async () => {

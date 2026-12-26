@@ -177,21 +177,34 @@ export default function WorkspaceCarousel() {
     const name = nameNow(id);
     // The press agreed to what the button said when it was drawn. A photo that has gained unsaved changes since is not
     // what a plain Close agreed to lose: it is told so, and the button that names the discard is the next press.
-    if (unsavedNow(id) && photos.find((photo) => photo.id === id)?.dirty === false) {
+    const rendered = photos.find((photo) => photo.id === id);
+    const unsavedNotice = `"${name}" has unsaved changes. Press Discard to close it without saving.`;
+    if (unsavedNow(id) && rendered?.dirty === false) {
       const { say } = begin();
-      return say(`"${name}" has unsaved changes. Press Discard to close it without saving.`);
+      return say(unsavedNotice);
     }
     const wasActive = owner.workspace.getSnapshot().activeId === id;
     const wasUnfinished = getWorkspaceLedger() !== null && owner.releaseFailed(id);
     const documentId = store.getCurrentState().documentId;
     const { current, say } = begin();
+    let changed = false;
     void owner
-      .closePhoto(id, async () => 'discard')
+      .closePhoto(id, async (record) => {
+        // Asked about the photo as the owner has it at this moment, which can be later than the check above: a photo
+        // that gained unsaved changes under a plain Close is not discarded, and one that was never drawn is only closed
+        // when it is the unfinished one being retried.
+        if (record.data.hasUnsavedChanges && rendered?.dirty !== true && !wasUnfinished) {
+          changed = true;
+          return 'cancel';
+        }
+        return rendered || wasUnfinished ? 'discard' : 'cancel';
+      })
       .then((outcome) => {
         if (outcome.ok) {
           if (wasUnfinished) setRetried((count) => count + 1);
           return;
         }
+        if (changed) return say(unsavedNotice);
         const { reason } = outcome;
         if (!current() || reason === 'cancelled' || reason === 'superseded') return;
         const { activeId, sessions } = owner.workspace.getSnapshot();

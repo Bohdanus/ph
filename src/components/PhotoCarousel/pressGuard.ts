@@ -6,7 +6,7 @@ type StartedPress = {
   control: HTMLElement;
 };
 
-type StartedPointer = StartedPress & { pointerId: number };
+type StartedPointer = StartedPress & { pointerId: number; ambiguous?: boolean };
 
 /**
  * A Close or Discard click must match the photo and wording at the start of
@@ -19,6 +19,8 @@ type StartedPointer = StartedPress & { pointerId: number };
 export function usePressGuard() {
   const typed = useRef<StartedPress | null>(null);
   const pointed = useRef<StartedPointer | null>(null);
+  /** Pointers that are down on a control of this guard and have not been lifted or cancelled. */
+  const down = useRef(new Set<number>());
   return {
     /** Capture the authorization once per physical press. */
     begins(key: string, wording: string) {
@@ -26,11 +28,31 @@ export function usePressGuard() {
         onPointerDown: (event: PointerEvent<HTMLElement>) => {
           // Only the main button (or a touch or pen contact) clicks: another button never does.
           if ((event.button ?? 0) !== 0) return;
-          pointed.current = { key, wording, control: event.currentTarget, pointerId: event.pointerId };
+          // A second pointer going down while another is still down cannot be told apart from the first at the click,
+          // so the press is refused rather than guessed: the click that follows names neither.
+          const crowded = [...down.current].some((id) => id !== event.pointerId);
+          down.current.add(event.pointerId);
+          pointed.current = {
+            key,
+            wording,
+            control: event.currentTarget,
+            pointerId: event.pointerId,
+            ambiguous: crowded,
+          };
+        },
+        onPointerUp: (event: PointerEvent<HTMLElement>) => {
+          down.current.delete(event.pointerId);
         },
         onPointerCancel: (event: PointerEvent<HTMLElement>) => {
+          down.current.delete(event.pointerId);
           const press = pointed.current;
-          if (press && press.pointerId === event.pointerId && press.control === event.currentTarget) {
+          // An ambiguous press stays refused: the pointer that was cancelled was only one of the two.
+          if (
+            press &&
+            !press.ambiguous &&
+            press.pointerId === event.pointerId &&
+            press.control === event.currentTarget
+          ) {
             pointed.current = null;
           }
         },
@@ -60,17 +82,20 @@ export function usePressGuard() {
       // press that reports none. Any other click is the pointer's; a key press stands in for it only when the pointer
       // has none, so that no engine's idea of a keyboard click's detail can skip the check.
       const keyed = event.detail === 0 ? typed.current !== null : pointed.current === null && typed.current !== null;
-      const from = keyed ? typed : pointed;
-      const press = from.current;
-      if (event.detail > 1) {
-        from.current = null;
-        return false;
-      }
+      const press = keyed ? typed.current : pointed.current;
+      const ambiguous = !keyed && pointed.current?.ambiguous === true;
+      if (keyed) typed.current = null;
+      else pointed.current = null;
+      // A click settles the pointers: one whose lift was never seen cannot make a later press look crowded.
+      down.current.clear();
+      if (event.detail > 1 || ambiguous) return false;
       if (!press) return true;
       // A key press belongs to its own control: a click that lands elsewhere is refused and leaves it to be settled
       // there (focus leaving the control ends it).
-      if (keyed && press.control !== event.currentTarget) return false;
-      from.current = null;
+      if (keyed && press.control !== event.currentTarget) {
+        typed.current = press;
+        return false;
+      }
       return press.key === key && press.wording === wording && press.control === event.currentTarget;
     },
   };

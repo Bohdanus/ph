@@ -1001,6 +1001,53 @@ describe('a second kind of input while a key is held', () => {
   });
 });
 
+describe('two pointers on one close control', () => {
+  it('refuses the click of a press that a second pointer joined after the wording changed', () => {
+    const { rerenderWith } = mount([A, B]);
+    const control = closers()[0]!;
+    fireEvent.pointerDown(control, { pointerId: 1, button: 0 });
+    rerenderWith([{ ...A, dirty: true }, B], 'a');
+    fireEvent.pointerDown(control, { pointerId: 2, button: 0 });
+    fireEvent.click(control, { detail: 1 });
+    expect(onRequestClose).not.toHaveBeenCalled();
+
+    // The refusal ends with the click: a fresh press on the control the user can now see is accepted.
+    fireEvent.pointerDown(control, { pointerId: 3, button: 0 });
+    fireEvent.click(control, { detail: 1 });
+    expect(onRequestClose).toHaveBeenCalledExactlyOnceWith('a');
+  });
+
+  it('keeps refusing when the later of the two pointers is the one cancelled', () => {
+    mount([A, B]);
+    const control = closers()[0]!;
+    fireEvent.pointerDown(control, { pointerId: 1, button: 0 });
+    fireEvent.pointerDown(control, { pointerId: 2, button: 0 });
+    fireEvent.pointerCancel(control, { pointerId: 2 });
+    fireEvent.click(control, { detail: 1 });
+    expect(onRequestClose).not.toHaveBeenCalled();
+  });
+
+  it('does not count a pointer that was lifted as a second one', () => {
+    mount([A, B]);
+    const control = closers()[0]!;
+    fireEvent.pointerDown(control, { pointerId: 1, button: 0 });
+    fireEvent.pointerUp(control, { pointerId: 1 });
+    fireEvent.pointerDown(control, { pointerId: 2, button: 0 });
+    fireEvent.click(control, { detail: 1 });
+    expect(onRequestClose).toHaveBeenCalledExactlyOnceWith('a');
+  });
+
+  it('does not count a pointer that was cancelled as a second one', () => {
+    mount([A, B]);
+    const control = closers()[0]!;
+    fireEvent.pointerDown(control, { pointerId: 1, button: 0 });
+    fireEvent.pointerCancel(control, { pointerId: 1 });
+    fireEvent.pointerDown(control, { pointerId: 2, button: 0 });
+    fireEvent.click(control, { detail: 1 });
+    expect(onRequestClose).toHaveBeenCalledExactlyOnceWith('a');
+  });
+});
+
 describe('a click with no press of its own', () => {
   it('is judged by what the control says now, after an earlier press was refused', () => {
     const { rerenderWith } = mount([A, B]);
