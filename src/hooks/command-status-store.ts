@@ -41,8 +41,19 @@ export const commandStatusScope = ({
 let current: CommandStatus | null = null;
 let listeners: readonly (() => void)[] = [];
 
+/**
+ * Every listener hears the change, and none can fail the command that made it. A listener that throws is reported and
+ * the rest still run: the commands that report a refusal or retire one do so in the middle of work that holds memory
+ * and a raster, and an observer's fault must not decide whether that work completes (PEWORK-1540).
+ */
 const emit = () => {
-  for (const listener of listeners) listener();
+  for (const listener of listeners) {
+    try {
+      listener();
+    } catch (error) {
+      console.error('A command status listener failed', error);
+    }
+  }
 };
 
 /**

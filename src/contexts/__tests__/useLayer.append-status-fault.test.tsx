@@ -158,12 +158,12 @@ afterEach(() => {
 });
 
 describe('append custody when a command status observer fails', () => {
-  it('reproduces a stranded reservation when retiring a previous refusal throws', async () => {
+  it('is not failed by a status observer that throws while a previous refusal is retired', async () => {
     const { ledger, append, result } = setup();
-    const reserve = vi.spyOn(ledger, 'reserve');
     const converted = { ...pos, close: vi.fn() } as unknown as ImageBitmap;
     const convert = vi.fn().mockResolvedValue(converted);
     vi.stubGlobal('createImageBitmap', convert);
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     await act(async () => expect(await append(new OffscreenCanvas(3, 3))).toBe(false));
     expect(result.current.status?.append).toBe(true);
     const before = result.current.store.getCurrentState();
@@ -173,21 +173,23 @@ describe('append custody when a command status observer fails', () => {
     });
     observer.notify = fault;
     try {
-      await act(async () => {
-        await expect(append(new OffscreenCanvas(2, 2))).rejects.toBe(error);
-      });
-      expect(fault).toHaveBeenCalledOnce();
-      expect(convert).not.toHaveBeenCalled();
-      expect(result.current.store.getCurrentState().history).toBe(before.history);
-      // The production fix should return this reservation to the ledger.
-      expect(pendingBytes(ledger)).toBe(peakBytes);
+      await act(async () => expect(await append(new OffscreenCanvas(2, 2))).toBe(true));
     } finally {
       observer.notify = null;
-      for (const outcome of reserve.mock.results) {
-        if (outcome.type === 'return' && outcome.value.state === 'pending') outcome.value.fail();
-      }
     }
-    await act(async () => expect(await append(new OffscreenCanvas(2, 2))).toBe(true));
+    expect(fault).toHaveBeenCalledOnce();
+    expect(log).toHaveBeenCalledWith('A command status listener failed', error);
+    expect(convert).toHaveBeenCalledOnce();
+    const live = result.current.store.getCurrentState();
+    expect(live.history).toHaveLength(before.history.length + 1);
+    expect(live.layers[live.activeLayerId!]?.bitmap).toBe(converted);
+    // Nothing is left reserved: the admission was kept by the append that was admitted, not stranded by the observer.
+    expect(pendingBytes(ledger)).toBe(0);
+    expect(ledger.snapshot().liveBytes).toBe(16);
+    cleanup();
+    getAssetRegistry().disposeDocument(documentId);
+    expect(converted.close).toHaveBeenCalledOnce();
+    expect(ledger.snapshot()).toMatchObject({ liveBytes: 0, liveAllocations: 0 });
   });
 
   for (const faulting of [false, true]) {
@@ -211,46 +213,43 @@ describe('append custody when a command status observer fails', () => {
       const previousScope = result.current.status?.scope;
       expect(previousScope).toBeDefined();
       const error = new Error('carry status observer');
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {});
       const fault = vi.fn(() => {
         if (faulting) throw error;
       });
       observer.notify = fault;
       await act(async () => {
         resolveConversion(converted);
-        if (faulting) await expect(request).rejects.toBe(error);
-        else expect(await request).toBe(true);
+        expect(await request).toBe(true);
       });
       observer.notify = null;
       expect(fault).toHaveBeenCalledOnce();
+      if (faulting) expect(log).toHaveBeenCalledWith('A command status listener failed', error);
+      else expect(log).not.toHaveBeenCalled();
       expect(result.current.status?.scope).not.toBe(previousScope);
       const live = result.current.store.getCurrentState();
       const layerId = live.activeLayerId!;
-      try {
-        expect(live.layers[layerId]?.bitmap).toBe(converted);
-        await act(async () => {
-          await result.current.history.undo();
-        });
-        expect(result.current.store.getCurrentState().layers[layerId]).toBeUndefined();
-        expect(close).not.toHaveBeenCalled();
-        expect(ledger.snapshot().liveBytes).toBe(16);
-        await act(async () => {
-          await result.current.history.redo();
-        });
-        expect(result.current.store.getCurrentState().layers[layerId]?.bitmap).toBe(converted);
-        // Once the production path isolates observer failure, both cases should hand off once.
-        expect(accepted).toHaveBeenCalledTimes(faulting ? 0 : 1);
-        expect(close).not.toHaveBeenCalled();
-        expect(pendingBytes(ledger)).toBe(0);
-        expect(ledger.snapshot().liveBytes).toBe(16);
-      } finally {
-        cleanup();
-        getAssetRegistry().disposeDocument(documentId);
-        // The fixture is the only holder when custody was never handed to the document.
-        if (ledger.snapshot().liveAllocations > 0) {
-          converted.close();
-          ledger.release(converted);
-        }
-      }
+      expect(live.layers[layerId]?.bitmap).toBe(converted);
+      expect(accepted).toHaveBeenCalledOnce();
+      await act(async () => {
+        await result.current.history.undo();
+      });
+      expect(result.current.store.getCurrentState().layers[layerId]).toBeUndefined();
+      expect(close).not.toHaveBeenCalled();
+      expect(ledger.snapshot().liveBytes).toBe(16);
+      await act(async () => {
+        await result.current.history.redo();
+      });
+      expect(result.current.store.getCurrentState().layers[layerId]?.bitmap).toBe(converted);
+      expect(accepted).toHaveBeenCalledOnce();
+      expect(close).not.toHaveBeenCalled();
+      expect(pendingBytes(ledger)).toBe(0);
+      expect(ledger.snapshot().liveBytes).toBe(16);
+      // The document's own disposal is the only thing that closes the raster and returns its bytes, once.
+      cleanup();
+      getAssetRegistry().disposeDocument(documentId);
+      expect(close).toHaveBeenCalledOnce();
+      expect(ledger.snapshot()).toMatchObject({ liveBytes: 0, liveAllocations: 0 });
     });
   }
 });
@@ -323,18 +322,18 @@ describe('immutable system PNG paste during an append notification', () => {
       expect(notify).toHaveBeenCalledOnce();
       expect(live.history).toHaveLength(before.history.length + 1);
       expect(live.layers[live.activeLayerId!]?.bitmap).toBe(bitmap);
-      if (fault === 'observer') {
-        // The clipboard caller closes a live raster when acceptance did not run.
-        expect(pasted).toBe(false);
-        expect(log).toHaveBeenCalledWith('Unable to paste system clipboard image', error);
-        expect(closed).toHaveBeenCalledOnce();
-        expect(ledger.snapshot().liveBytes).toBe(0);
-      } else {
-        expect(pasted).toBe(true);
-        expect(log).not.toHaveBeenCalled();
-        expect(closed).not.toHaveBeenCalled();
-        expect(ledger.snapshot().liveBytes).toBe(16);
-      }
+      // The paste is accepted and its raster stays live whether or not an observer of the refusal that was reported meanwhile
+      // failed: the failure is reported on its own and does not undo the paste.
+      expect(pasted).toBe(true);
+      expect(log).not.toHaveBeenCalledWith('Unable to paste system clipboard image', expect.anything());
+      if (fault === 'observer') expect(log).toHaveBeenCalledWith('A command status listener failed', error);
+      expect(closed).not.toHaveBeenCalled();
+      expect(ledger.snapshot().liveBytes).toBe(16);
+      // The document's own disposal closes it once and returns its bytes.
+      cleanup();
+      getAssetRegistry().disposeDocument(documentId);
+      expect(closed).toHaveBeenCalledOnce();
+      expect(ledger.snapshot()).toMatchObject({ liveBytes: 0, liveAllocations: 0 });
     }
   );
 });
