@@ -4,6 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearCommandStatus, useCommandStatus } from '../../hooks/command-status-store.ts';
 import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
 import { installPixelCanvasElement, stubPixelOffscreenCanvas } from '../../__tests__/fixtures/pixelCanvas.ts';
+import { crc32 } from '../../engine/memory/png-open-preflight.ts';
+import { loadDocumentFile } from '../image-load-save-utils.ts';
+import { useSelectionClipboard } from '../useSelectionClipboard.ts';
 import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
 import { createLayerSource } from '../layer-utils.ts';
 import { useHistory } from '../useHistory.ts';
@@ -12,6 +15,27 @@ import { documentFrameFromSize } from '../document-frame.ts';
 import { setExportMemoryPolicy } from '../export-memory-gate.ts';
 import { StoreProvider, useStore } from '../StoreContext.tsx';
 import { useLayers } from '../useLayer.ts';
+
+vi.mock('../image-load-save-utils.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../image-load-save-utils.ts')>()),
+  loadDocumentFile: vi.fn(),
+}));
+
+const publication = vi.hoisted(() => ({ beforeAppend: null as (() => void) | null }));
+vi.mock('../history-timeline.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../history-timeline.ts')>();
+  return {
+    ...actual,
+    updateHistoryTimeline: (...args: Parameters<typeof actual.updateHistoryTimeline>) => {
+      if (args[1].type === 'append') {
+        const run = publication.beforeAppend;
+        publication.beforeAppend = null;
+        run?.();
+      }
+      return actual.updateHistoryTimeline(...args);
+    },
+  };
+});
 
 const observer = vi.hoisted(() => {
   let subscribe = false;
@@ -58,9 +82,10 @@ function useHarness() {
   const [store, dispatch] = useStore();
   const layers = useLayers();
   const history = useHistory();
+  const clipboard = useSelectionClipboard();
   observer.beginSubscription();
   try {
-    return { store, dispatch, layers, history, status: useCommandStatus() };
+    return { store, dispatch, layers, history, clipboard, status: useCommandStatus() };
   } finally {
     observer.endSubscription();
   }
@@ -121,6 +146,9 @@ beforeEach(() => {
 
 afterEach(() => {
   observer.notify = null;
+  publication.beforeAppend = null;
+  Reflect.deleteProperty(navigator, 'clipboard');
+  vi.mocked(loadDocumentFile).mockReset();
   cleanup();
   getAssetRegistry().disposeDocument(documentId);
   clearCommandStatus();
@@ -225,4 +253,88 @@ describe('append custody when a command status observer fails', () => {
       }
     });
   }
+});
+
+function installPngClipboard() {
+  const bytes = new Uint8Array(33);
+  const view = new DataView(bytes.buffer);
+  bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  view.setUint32(8, 13);
+  bytes.set([0x49, 0x48, 0x44, 0x52], 12);
+  view.setUint32(16, 2);
+  view.setUint32(20, 2);
+  bytes.set([8, 6, 0, 0, 0], 24);
+  view.setUint32(29, crc32(bytes, 12, 29));
+  const png = new Blob([bytes], { type: 'image/png' });
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: { read: async () => [{ types: ['image/png'], getType: async () => png }] },
+  });
+  const image = new Image(2, 2);
+  vi.mocked(loadDocumentFile).mockResolvedValue({ image, fileName: 'clipboard-image' });
+}
+
+describe('immutable system PNG paste during an append notification', () => {
+  it.each(['control', 'observer', 'before publication'] as const)(
+    'tracks the paste raster and ledger: %s',
+    async (fault) => {
+      installPngClipboard();
+      const { ledger, append, result } = setup();
+      const closed = vi.fn();
+      const bitmap = { ...pos, close: closed } as unknown as ImageBitmap;
+      const convert = vi.fn().mockResolvedValue(bitmap);
+      vi.stubGlobal('createImageBitmap', convert);
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const error = new Error(fault);
+      const before = result.current.store.getCurrentState();
+      let competingAppend: Promise<boolean> | undefined;
+      const notify = vi.fn(() => {
+        if (fault === 'observer') throw error;
+      });
+
+      publication.beforeAppend = () => {
+        if (fault === 'before publication') throw error;
+        // The decoded PNG is still charged for its two surfaces. A concurrent
+        // mutable append reports a refusal before the PNG publishes its layer.
+        competingAppend = append(new OffscreenCanvas(2, 2));
+        observer.notify = notify;
+      };
+      let pasted: boolean | undefined;
+      await act(async () => {
+        pasted = await result.current.clipboard.pasteSystemClipboardImage();
+      });
+      observer.notify = null;
+
+      expect(loadDocumentFile).toHaveBeenCalledOnce();
+      expect(convert).toHaveBeenCalledOnce();
+      expect(pendingBytes(ledger)).toBe(0);
+      const live = result.current.store.getCurrentState();
+      if (fault === 'before publication') {
+        expect(competingAppend).toBeUndefined();
+        expect(pasted).toBe(false);
+        expect(log).toHaveBeenCalledWith('Unable to paste system clipboard image', error);
+        expect(live.history).toBe(before.history);
+        expect(closed).toHaveBeenCalledOnce();
+        expect(ledger.snapshot().liveBytes).toBe(0);
+        return;
+      }
+
+      expect(await competingAppend).toBe(false);
+      expect(notify).toHaveBeenCalledOnce();
+      expect(live.history).toHaveLength(before.history.length + 1);
+      expect(live.layers[live.activeLayerId!]?.bitmap).toBe(bitmap);
+      if (fault === 'observer') {
+        // The clipboard caller closes a live raster when acceptance did not run.
+        expect(pasted).toBe(false);
+        expect(log).toHaveBeenCalledWith('Unable to paste system clipboard image', error);
+        expect(closed).toHaveBeenCalledOnce();
+        expect(ledger.snapshot().liveBytes).toBe(0);
+      } else {
+        expect(pasted).toBe(true);
+        expect(log).not.toHaveBeenCalled();
+        expect(closed).not.toHaveBeenCalled();
+        expect(ledger.snapshot().liveBytes).toBe(16);
+      }
+    }
+  );
 });
