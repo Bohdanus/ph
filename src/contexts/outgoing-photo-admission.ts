@@ -1,22 +1,16 @@
 /**
- * PEWORK-577 slice 2: charges the photo already open to the workspace ledger in the same synchronous step that admits a
- * second one. Nothing in production passes an outgoing photo yet.
+ * PEWORK-577: charges the photo already open to the workspace ledger in the same synchronous step that admits a second
+ * one. Nothing in production passes an outgoing photo yet.
  *
  * WHAT IS CHARGED. Every holding of the census, by its own identity, so memory the ledger already holds is shared and
- * not charged again. Strings have no identity and the display canvases change size under theirs, so each owner's part of
- * those is held under a key that names its size: admissions that see the same size share it, and a changed size is held
- * beside the old one until that is released, which overcounts.
+ * not charged again. Strings have no identity: each owner's are held under a key that names their size. The four display
+ * canvases are one entry of the workspace's holder (workspace-memory-charge.ts), sized to the canvases as they are.
  *
- * WHAT IS NOT. Whatever the census leaves out (its header lists it), and anything the photo grows by after admission.
+ * WHAT IS NOT. Whatever the census leaves out (its header lists it), and anything a photo grows by after admission.
  *
- * The second photo's four live display canvases are NOT charged once its scratch drains after publication: the only
- * display charge left is the outgoing one, at the outgoing photo's size, so the shortfall can reach about 192 MB at
- * 12 MP and ratio 1. No caller may be wired to pass an outgoing photo until the canvases are re-accounted at drain
- * (PEWORK-577 slice 3 / PEWORK-1466).
- *
- * ORDER OF ROLLBACK. The grant's `rollback()` must run after the scratch has drained; before that it returns false and
- * releases nothing. A call placed only in a caller's `catch`, ahead of the `finally` that drains, would leave the outgoing
- * photo's charge stranded.
+ * WHO RELEASES WHAT. The photo part goes back when its document is disposed. The workspace part and the display entry
+ * belong to the workspace's holder once the second photo is published (`commit`), until `releaseWorkspaceCharge`. A
+ * second photo that was not published returns both parts with `rollback`.
  */
 import {
   takeOutgoingPhotoCensus,
@@ -25,6 +19,13 @@ import {
   type PhotoCensusSources,
 } from './outgoing-photo-census.ts';
 import { acquireHolder, type HolderLease, type HolderLedger } from '../engine/memory/workspace-holder-lease.ts';
+import {
+  chargeLiveDisplay,
+  releaseLeases,
+  workspaceChargeFor,
+  type DisplayChargeResult,
+  type RoomLender,
+} from './workspace-memory-charge.ts';
 
 /** The open photo as the caller saw it when the second file was picked. */
 export type OutgoingPhoto = Readonly<{
@@ -41,14 +42,23 @@ export type OutgoingRefusal = Readonly<{
 }>;
 
 /**
- * The ledger holders one admission took for the outgoing photo. `photo` goes back when that document is gone,
- * `workspace` (clipboard, module caches, display canvases) only with the workspace. Releases are idempotent.
+ * What one admission took for the outgoing photo. It is open until it is settled once, by `abort`, `rollback` or
+ * `commit`; after that the other two do nothing and answer false.
  */
 export type OutgoingCharge = Readonly<{
   ok: true;
+  /** What the admission counted, the display canvases at their size then included. */
   bytes: Readonly<Record<CensusOwner, number>>;
+  /** For the photo's disposal. Idempotent. */
   releasePhoto: () => void;
-  releaseWorkspace: () => void;
+  /** Undoes the charge exactly. Only within the synchronous block that made it. */
+  abort: () => boolean;
+  /** The second photo was not published: both parts go back. */
+  rollback: () => boolean;
+  /** The second photo was published: the workspace part passes to the workspace's holder. */
+  commit: () => boolean;
+  /** Makes the display entry the size of the canvases now on screen. See `chargeLiveDisplay`. */
+  chargeDisplay: (lender?: RoomLender) => DisplayChargeResult;
 }>;
 
 export type ObservedOutgoingPhoto = Readonly<{
@@ -72,19 +82,6 @@ function isSamePhoto({ sources, documentId, generation, documentRevision }: Outg
   );
 }
 
-/** Tries every lease: one that cannot be released must not strand the others. */
-function releaseLeases(leases: readonly HolderLease[]) {
-  const faults: unknown[] = [];
-  for (const lease of leases) {
-    try {
-      lease.release();
-    } catch (error) {
-      faults.push(error);
-    }
-  }
-  if (faults.length) throw faults[0];
-}
-
 /** Takes the census the later charge must still match. Allocates no raster and charges nothing. */
 export function observeOutgoingPhoto(outgoing: OutgoingPhoto): ObservedOutgoingPhoto | OutgoingRefusal {
   const { sources, documentId, generation } = outgoing;
@@ -101,36 +98,62 @@ export function observeOutgoingPhoto(outgoing: OutgoingPhoto): ObservedOutgoingP
     }
     const leases: Record<CensusOwner, HolderLease[]> = { photo: [], workspace: [] };
     const bytes: Record<CensusOwner, number> = { photo: 0, workspace: 0 };
-    const rollback = () => releaseLeases([...leases.photo, ...leases.workspace]);
-    const unnamed = {
-      photo: census.stringBytes.photo,
-      workspace: census.stringBytes.workspace + census.displayBytes,
-    };
+    const releasePhoto = () => releaseLeases(leases.photo);
+    const releaseBoth = () => releaseLeases([...leases.photo, ...leases.workspace]);
+    const { photo: photoStrings, workspace: workspaceStrings } = census.stringBytes;
     const wanted = [
       ...census.holdings,
-      { identity: `outgoing-photo:${documentId}:${generation}:${unnamed.photo}`, bytes: unnamed.photo, owner: 'photo' },
-      { identity: `outgoing-workspace:${unnamed.workspace}`, bytes: unnamed.workspace, owner: 'workspace' },
+      { identity: `outgoing-photo:${documentId}:${generation}:${photoStrings}`, bytes: photoStrings, owner: 'photo' },
+      { identity: `outgoing-workspace:${workspaceStrings}`, bytes: workspaceStrings, owner: 'workspace' },
     ] as const;
+    const workspace = workspaceChargeFor(sources, ledger);
+    const displayBefore = workspace.displayBytes;
     try {
       for (const { identity, bytes: size, owner } of wanted) {
         if (!size) continue;
         const held = acquireHolder(ledger, identity, size);
         if (!held.ok) {
-          rollback();
+          releaseBoth();
           return refused(held.code === 'size-mismatch' ? 'size-mismatch' : 'over-budget', held.message);
         }
         leases[owner].push(held.lease);
         bytes[owner] += size;
       }
+      const display = workspace.setDisplay(census.displayBytes);
+      if (display) {
+        releaseBoth();
+        return refused('over-budget', display.message);
+      }
+      bytes.workspace += census.displayBytes;
     } catch (error) {
-      rollback();
+      releaseBoth();
       throw error;
     }
+    workspace.claim();
+
+    let open = true;
+    const settle = (action: () => void) => {
+      if (!open) return false;
+      open = false;
+      action();
+      return true;
+    };
+    /** Releases first: the earlier display entry may need the room. */
+    const giveBack = (restore?: number) => () => {
+      try {
+        releaseBoth();
+      } finally {
+        workspace.unclaim(restore);
+      }
+    };
     return Object.freeze({
       ok: true,
       bytes: Object.freeze(bytes),
-      releasePhoto: () => releaseLeases(leases.photo),
-      releaseWorkspace: () => releaseLeases(leases.workspace),
+      releasePhoto,
+      abort: () => settle(giveBack(displayBefore)),
+      rollback: () => settle(giveBack()),
+      commit: () => settle(() => workspace.publish(documentId, leases.workspace, releasePhoto)),
+      chargeDisplay: (lender?: RoomLender) => chargeLiveDisplay(workspace, sources, lender),
     });
   };
 

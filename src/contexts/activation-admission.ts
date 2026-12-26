@@ -11,6 +11,7 @@ import {
   type WorkspaceMemoryLedger,
 } from '../engine/memory/architecture-workspace-memory-ledger.ts';
 import { currentDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
+import { DISPLAY_CANVAS_COUNT } from './display-canvases.ts';
 import type { DocumentSlice } from './document-slice.ts';
 import { documentFrameSize } from './document-frame.ts';
 import type { Size } from './general-types.ts';
@@ -20,9 +21,6 @@ import { getWorkspaceLedger } from './open-admission-gate.ts';
 export type PhotoDisplaySize = Pick<DocumentSlice, 'totalSize' | 'documentFrame'>;
 /** A photo to put on screen: its size, and the layers that are drawn. */
 export type PhotoToShow = PhotoDisplaySize & Pick<DocumentSlice, 'layers'>;
-
-/** The document canvas, the tool and rectangle overlays, and the marching ants. No ledger entry covers any of them. */
-const DISPLAY_CANVASES = 4;
 
 /**
  * The backing size of a photo's display canvases. The document canvas follows the frame and the overlays follow the size; they
@@ -64,7 +62,7 @@ function redrawnLayerBytes(layers: PhotoToShow['layers'], ratio: number): number
 export function shellActivationBytes(target: PhotoToShow, ratio: number): number {
   const { width, height } = displaySize(target, ratio);
   return checkedAdd(
-    checkedMul(rgba8Bytes(width, height), DISPLAY_CANVASES + 2),
+    checkedMul(rgba8Bytes(width, height), DISPLAY_CANVAS_COUNT + 2),
     redrawnLayerBytes(target.layers, ratio)
   );
 }
@@ -82,9 +80,12 @@ export function neighborActivationBytes(outgoing: PhotoDisplaySize, target: Phot
   const resized =
     from.width === to.width && from.height === to.height
       ? 0
-      : checkedAdd(checkedMul(newBytes, DISPLAY_CANVASES - 1), Math.max(newBytes, rgba8Bytes(to.width, from.height)));
+      : checkedAdd(
+          checkedMul(newBytes, DISPLAY_CANVAS_COUNT - 1),
+          Math.max(newBytes, rgba8Bytes(to.width, from.height))
+        );
   return [
-    checkedMul(oldBytes, DISPLAY_CANVASES + 1),
+    checkedMul(oldBytes, DISPLAY_CANVAS_COUNT + 1),
     newBytes,
     resized,
     redrawnLayerBytes(target.layers, ratio),
