@@ -336,15 +336,23 @@ export const useApp = (): UseAppType => {
     const importRevision = ++imageImportRevision;
     const { image, resolution } = data;
     const size = { width: image.width, height: image.height };
+    // The document this import published, read at the moment its raster is accepted and before anything can intervene.
+    let publishedDocumentId: string | null = null;
     const created = await createLayerFromBitmap(
       { bitmap: image, name: fileName, size, isBedrock: true },
       true,
       () => importRevision === imageImportRevision,
       undefined,
       options.approval,
-      ...(resolution !== undefined ? [resolution] : [])
+      resolution,
+      () => {
+        publishedDocumentId = getCurrentState().documentId;
+      }
     );
     if (!created) return false;
+    // The size and the name belong to the document that was published. One that replaced it while the result was on its way
+    // keeps its own, and the import, which was accepted, still reports that it opened (PEWORK-1650).
+    if (publishedDocumentId !== null && getCurrentState().documentId !== publishedDocumentId) return true;
     handleImageCreate(size);
     _setFileName(fileName);
     return true;

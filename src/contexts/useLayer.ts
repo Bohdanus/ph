@@ -588,7 +588,7 @@ export const useLayers = () => {
       resolution?: DocumentResolution;
     },
     currentLayers: LayersRecord = layers
-  ) => {
+  ): boolean => {
     const entry = createHistoryItem(historyItem);
     if (newDocument) {
       const replacementId = uuidv4();
@@ -620,10 +620,10 @@ export const useLayers = () => {
       // A replacement the store refused leaves the live document as it was: its previews stay and its layer is not drawn over it.
       if (getCurrentState().documentId !== replacementId) {
         previewLayersRef.current = outgoingPreviews;
-        return;
+        return false;
       }
       requestPresentation(layer);
-      return;
+      return true;
     }
 
     dispatch({
@@ -637,6 +637,7 @@ export const useLayers = () => {
       },
     });
     requestPresentation(layer);
+    return true;
   };
 
   const hasPendingDirtyToolState = () =>
@@ -870,7 +871,7 @@ export const useLayers = () => {
         history: latestState.history,
         statusScope: commandStatusScope(latestState),
       };
-      _addLayer(
+      const taken = _addLayer(
         newLayer,
         { layerId: newLayer.id, actionName: NEW_LAYER_ACTION, layerSource: source },
         replaceDocument
@@ -883,6 +884,9 @@ export const useLayers = () => {
           : undefined,
         currentLayers
       );
+      // A replacement the store refused published nothing: no raster changes hands, the copy made for it is closed below,
+      // and the caller is told it was not opened.
+      if (!taken) return false;
       transferred = true;
       handOver(bitmap);
       return true;

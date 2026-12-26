@@ -19,6 +19,9 @@ vi.mock('uuid', async (importOriginal) => {
 });
 
 /**
+ * PEWORK-1650: the size and the name of a single-image import belong to the document that import published, and a replacement
+ * the store refused is not reported as opened.
+ *
  * PEWORK-1660: a new document is refused, with nothing touched, while a History replay of the live document has not painted
  * its pixels. The real StoreProvider owns the replay state; the replay is begun the way `useHistory` begins one and is not
  * settled until the test says so.
@@ -126,6 +129,7 @@ function beginReplay(result: Result) {
 }
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   getAssetRegistry().disposeDocument(DOCUMENT_ID);
   getAssetRegistry().disposeDocument('second-document');
   vi.mocked(v4).mockReset();
@@ -230,5 +234,151 @@ describe('a new document while a History replay has not painted its pixels', () 
     expect(live.documentId).toBe('second-document');
     expect(live.history).toBe(before.history);
     expect(result.current.store.previewLayers.current).toBe(previews);
+  });
+});
+
+describe('a single-image import whose document is replaced or refused around its publication', () => {
+  const IMPORT_SIZE = { width: 11, height: 22 };
+  const OTHER_SIZE = { width: 77, height: 88 };
+
+  const image = (size: { width: number; height: number }) =>
+    ({
+      ...size,
+      naturalWidth: size.width,
+      naturalHeight: size.height,
+      complete: true,
+      src: '',
+    }) as unknown as HTMLImageElement;
+
+  /** `createImageBitmap` as a browser has it: every call is a new raster the caller must close or hand over. */
+  function stubRasterCopies() {
+    const copies: { width: number; height: number; close: ReturnType<typeof vi.fn> }[] = [];
+    vi.stubGlobal(
+      'createImageBitmap',
+      vi.fn(async (source: { width: number; height: number }) => {
+        const copy = { width: source.width, height: source.height, close: vi.fn() };
+        copies.push(copy);
+        return copy;
+      })
+    );
+    return copies;
+  }
+
+  /** Another document replaces the live one, the way an Open or New that was already on its way would. */
+  function replaceLiveDocument(result: Result, documentId: string, fileName: string) {
+    const other = layer('other-layer');
+    act(() => {
+      result.current.dispatch({
+        type: 'REPLACE_DOCUMENT',
+        payload: {
+          documentId,
+          history: [
+            createHistoryItem({
+              actionName: OPEN_DOCUMENT_ACTION,
+              layerId: other.id,
+              documentSource: {
+                layers: { [other.id]: other },
+                size: { ...OTHER_SIZE },
+                frame: documentFrameFromSize(OTHER_SIZE),
+              },
+            }),
+          ],
+          updates: {
+            layers: { [other.id]: other },
+            activeLayerId: other.id,
+            deletedLayers: {},
+            totalSize: { ...OTHER_SIZE },
+            documentFrame: documentFrameFromSize(OTHER_SIZE),
+            hasImage: true,
+            hasUnsavedChanges: false,
+            fileName,
+          },
+        },
+      });
+    });
+  }
+
+  it('sizes and names the document it published when nothing intervenes', async () => {
+    stubRasterCopies();
+    const result = setup();
+    let opened: boolean | undefined;
+    await act(async () => {
+      opened = await result.current.app.setImageFromUpload({ fileName: 'A.png', image: image(IMPORT_SIZE) });
+    });
+
+    const live = result.current.store.getCurrentState();
+    expect(opened).toBe(true);
+    expect(live.documentId).not.toBe(DOCUMENT_ID);
+    expect(live.fileName).toBe('A.png');
+    expect(canvasSize(result)).toEqual(IMPORT_SIZE);
+  });
+
+  it('leaves the size and the name of a document that replaced it before the import settled, and still reports it opened', async () => {
+    stubRasterCopies();
+    const realV4 = (await vi.importActual<typeof import('uuid')>('uuid')).v4;
+    const result = setup();
+    let scheduled = false;
+    // The replacement is queued while the import publishes, so it runs before the import's own continuation does.
+    vi.mocked(v4).mockImplementation((() => {
+      if (!scheduled) {
+        scheduled = true;
+        queueMicrotask(() => replaceLiveDocument(result, 'second-document', 'B.png'));
+      }
+      return realV4();
+    }) as never);
+
+    let opened: boolean | undefined;
+    await act(async () => {
+      opened = await result.current.app.setImageFromUpload({ fileName: 'A.png', image: image(IMPORT_SIZE) });
+    });
+
+    const live = result.current.store.getCurrentState();
+    expect(scheduled).toBe(true);
+    expect(opened).toBe(true);
+    expect(live.documentId).toBe('second-document');
+    expect(live.fileName).toBe('B.png');
+    expect(live.totalSize).toEqual(OTHER_SIZE);
+    expect(canvasSize(result)).toEqual(SEEN);
+  });
+
+  it('reports a replacement the store refused as not opened, and changes neither the canvas, the name nor the previews', async () => {
+    const copies = stubRasterCopies();
+    const result = setup();
+    // The first document is parked, so a replacement that takes its id is refused by the store itself, after approval.
+    replaceLiveDocument(result, 'second-document', 'second.png');
+    act(() => {
+      result.current.dispatch({
+        type: 'REPLACE_DOCUMENT',
+        payload: {
+          documentId: 'third-document',
+          retainOutgoing: true,
+          history: result.current.store.getCurrentState().history,
+          updates: { ...result.current.store.getCurrentState(), hasImage: true },
+        },
+      });
+    });
+    const before = result.current.store.getCurrentState();
+    const parkedId = 'second-document';
+    expect(before.documentId).toBe('third-document');
+    result.current.store.previewLayers.current = { 'preview-layer': { layer: layer('preview-layer') } } as never;
+    const previews = result.current.store.previewLayers.current;
+    const canvasBefore = canvasSize(result);
+    vi.mocked(v4).mockReturnValue(parkedId as never);
+
+    let opened: boolean | undefined;
+    await act(async () => {
+      opened = await result.current.app.setImageFromUpload({ fileName: 'A.png', image: image(IMPORT_SIZE) });
+    });
+
+    const live = result.current.store.getCurrentState();
+    expect(opened).toBe(false);
+    expect(live.documentId).toBe('third-document');
+    expect(live.fileName).toBe(before.fileName);
+    expect(live.history).toBe(before.history);
+    expect(canvasSize(result)).toEqual(canvasBefore);
+    expect(result.current.store.previewLayers.current).toBe(previews);
+    // The copy made for the refused replacement is closed, once; nothing else was made.
+    expect(copies).toHaveLength(1);
+    expect(copies[0].close).toHaveBeenCalledTimes(1);
   });
 });
