@@ -87,9 +87,12 @@ describe('fixed defects', () => {
   it('every canvas Main sizes to the document is one the census counts', () => {
     const main = withoutComments(source('../../components/Main/Main.tsx'));
     const census = withoutComments(source('../outgoing-photo-census.ts'));
-    const sized = [...main.matchAll(/resizeCanvas\(\s*(\w+)\.current\s*,\s*width\s*,\s*height\s*,\s*dpr\s*\)/g)].map(
-      (match) => match[1]!
-    );
+    // Main hands the three to the one resize authority (display-backing.ts) in a single call.
+    const call = /applyDisplayBacking\(\s*\[([^\]]*)\]\s*,\s*width\s*,\s*height\s*,\s*dpr\s*\)/.exec(main);
+    const sized = (call?.[1] ?? '')
+      .split(',')
+      .map((name) => name.trim())
+      .filter(Boolean);
     expect(sized.length).toBeGreaterThanOrEqual(3);
     const uncounted = sized.filter((name) => !census.includes(name));
     expect(uncounted).toEqual([]);
