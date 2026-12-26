@@ -356,8 +356,6 @@ type Expected = {
   value?: unknown;
   /** Rejects or throws this. */
   threw?: Error;
-  /** The stated behaviour does not say which: only that the dispatch fault surfaced once, thrown or reported. */
-  contested?: boolean;
   /** Every registry, store, view, ledger and counter fact is as before the operation. */
   unchanged: boolean;
   /** Groups of errors, one console.error call each. */
@@ -461,16 +459,14 @@ function predict(
     case 'close': {
       if (model.order.length === 1) {
         if (pre === 'dispatch') return thrown(E.dispatch);
-        const reports: Error[][] = [];
-        const contested = post?.dispatch === true;
+        // A store that took the close and then threw has closed the photo: the fault is reported once and the view still resets.
+        const reports = reportsOf(post);
         model.order = [];
         model.active = null;
         model.entries.clear();
-        if (contested) model.shown.zoom = 1;
-        else leave(model, post, reports);
+        leave(model, post, reports);
         return {
           value: { ok: true, closedId: ids(active!), activeId: null },
-          contested,
           unchanged: false,
           reports,
           revisionDelta: 1,
@@ -572,6 +568,8 @@ const withDispatch: Post[] = [
   { dispatch: true, ruler: 'pre' },
 ];
 const releases: Post[] = [{ release: 'before' }, { release: 'after' }];
+/** The store took the close of the only photo and then threw, with every choice of failing view steps after it. */
+const afterTheStoreActed: Post[] = [{ dispatch: true }, ...views.map((post) => ({ ...post, dispatch: true as const }))];
 
 function faultsFor(kind: Kind, last: boolean): Fault[] {
   const none: Fault = {};
@@ -586,7 +584,7 @@ function faultsFor(kind: Kind, last: boolean): Fault[] {
       return [none, none, { pre: 'dispatch' }, { pre: 'admission' }, ...posts(withDispatch)];
     case 'close':
       return last
-        ? [none, { pre: 'dispatch' }, ...posts(views), { post: { dispatch: true } }]
+        ? [none, { pre: 'dispatch' }, ...posts(views), ...posts(afterTheStoreActed)]
         : [
             none,
             { pre: 'dispatch' },
@@ -776,7 +774,6 @@ async function run(seed: number, ops: readonly Op[], trace: Step[]): Promise<str
           : 'none';
       stats.set(`${kind} ${flavour}`, (stats.get(`${kind} ${flavour}`) ?? 0) + 1);
       const fresh = `m${seed}-${model.next}`;
-      let adoptView = false;
 
       if (kind === 'mark') {
         const k = ++model.next;
@@ -813,7 +810,6 @@ async function run(seed: number, ops: readonly Op[], trace: Step[]): Promise<str
           kind === 'add' ? payload(fresh, 20 + (((model.next + 1) * 37) % 200), (model.next + 1) % 2 === 1) : null;
         if (kind === 'add') model.next++;
         if (created && !expected.unchanged) model.expectedFacts.set(fresh, factsOfPayload(created));
-        adoptView = expected.contested === true;
 
         let value: unknown;
         let thrown: unknown;
@@ -835,36 +831,31 @@ async function run(seed: number, ops: readonly Op[], trace: Step[]): Promise<str
 
         const after = snapshot(hook);
         const groups = reportedGroups(reportsFrom);
-        if (expected.contested) {
-          const tags = [...(thrown ? [tag(thrown)] : []), ...groupTags(groups)];
-          if (tags.join() !== 'dispatch') return fail(index, label, `the dispatch fault surfaced as [${tags.join()}]`);
+        if (expected.threw) {
+          if (thrown !== expected.threw) {
+            return fail(
+              index,
+              label,
+              `expected the throw ${tag(expected.threw)}, got ${String(thrown)} / ${JSON.stringify(value)}`
+            );
+          }
         } else {
-          if (expected.threw) {
-            if (thrown !== expected.threw) {
-              return fail(
-                index,
-                label,
-                `expected the throw ${tag(expected.threw)}, got ${String(thrown)} / ${JSON.stringify(value)}`
-              );
-            }
-          } else {
-            if (thrown !== undefined) return fail(index, label, `unexpected throw ${String(thrown)}`);
-            try {
-              expect(value).toEqual(expected.value);
-            } catch (error) {
-              const said = (error as Error).message.split('\n')[0];
-              return fail(
-                index,
-                label,
-                `result ${JSON.stringify(value)} differs from ${JSON.stringify(expected.value)}: ${said}`
-              );
-            }
+          if (thrown !== undefined) return fail(index, label, `unexpected throw ${String(thrown)}`);
+          try {
+            expect(value).toEqual(expected.value);
+          } catch (error) {
+            const said = (error as Error).message.split('\n')[0];
+            return fail(
+              index,
+              label,
+              `result ${JSON.stringify(value)} differs from ${JSON.stringify(expected.value)}: ${said}`
+            );
           }
-          const got = groupTags(groups);
-          const want = groupTags(expected.reports);
-          if (got.join('|') !== want.join('|')) {
-            return fail(index, label, `reported [${got.join('|')}] expected [${want.join('|')}]`);
-          }
+        }
+        const got = groupTags(groups);
+        const want = groupTags(expected.reports);
+        if (got.join('|') !== want.join('|')) {
+          return fail(index, label, `reported [${got.join('|')}] expected [${want.join('|')}]`);
         }
         if (injected.state.fired.slice().sort().join() !== wantFired.slice().sort().join()) {
           const armed = wantFired.join();
@@ -904,11 +895,6 @@ async function run(seed: number, ops: readonly Op[], trace: Step[]): Promise<str
           return fail(index, label, `memory not back after the paint: ${drained} vs ${pristine}`);
       }
 
-      if (adoptView) {
-        // Not pinned down by the stated behaviour: continue from what is on screen.
-        const { sampler, ruler } = readShown();
-        model.shown = { zoom: model.shown.zoom, sampler, ruler };
-      }
       const wrong = compare(hook, model);
       if (wrong) return fail(index, label, wrong);
     }
@@ -1067,7 +1053,11 @@ describe('closing a photo while view steps fail', () => {
     ['closing without a neighbour', (post) => [open, mark, add, forced('closeAside', post)]],
     ['closing the only photo', (post) => [open, mark, forced('close', post)]],
   ];
-  const cases = paths.flatMap(([name, script]) => combos.map((post) => [name, post, script(post)] as const));
+  const cases = paths.flatMap(([name, script]) =>
+    (name === 'closing the only photo' ? [...combos, ...afterTheStoreActed] : combos).map(
+      (post) => [name, post, script(post)] as const
+    )
+  );
   it.each(cases)('%s, with %j failing', async (_name, _post, script) => {
     expect(await run(1, script, [])).toBeNull();
   });
