@@ -186,8 +186,14 @@ export const useApp = (): UseAppType => {
       const isOvertaken = () => !isStoreMounted() || isWorkspaceShell() || importRevision !== imageImportRevision;
       // PEWORK-601: the commit point. Once the approval holds, nothing below awaits before the replacement.
       let declined = false;
-      while (!declined && !isOvertaken() && options.approval && !options.approval.isCurrent()) {
-        declined = !(await options.approval.renew());
+      try {
+        while (!declined && !isOvertaken() && options.approval && !options.approval.isCurrent()) {
+          declined = !(await options.approval.renew());
+        }
+      } catch (error) {
+        // Asking again failed: nothing was published, so the rasters made above still belong to this import alone.
+        closeOwnedRasters(createdRasters);
+        throw error;
       }
       if (declined || isOvertaken()) {
         closeOwnedRasters(createdRasters);
@@ -292,8 +298,12 @@ export const useApp = (): UseAppType => {
         // it committed is classified correctly too. A post-publication failure (the scope adoption) is reported, the rasters
         // stay open under the document, and the import is not claimed to have rolled back.
         if (getCurrentState().documentId !== documentId) {
-          surfaces?.cancel();
           closeOwnedRasters(createdRasters);
+          try {
+            surfaces?.cancel();
+          } catch (cancelError) {
+            console.error('Unable to discard the surfaces staged for an abandoned PSD import', cancelError);
+          }
           throw error;
         }
         reportPublished();

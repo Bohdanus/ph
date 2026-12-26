@@ -1,13 +1,5 @@
-// Goes in src/hooks/__tests__/useApp.psd-import-cleanup.open-defect.test.tsx (a new test file under src/: no registration needed).
-//
-// OPEN DEFECT (independent review of PEWORK-1428): the `it.fails` test is a tripwire that states the required behaviour and fails today;
-// when the pre-publication catch of `setImageFromUpload` attempts the raster closes whatever the staged-surface cancel does, flip it to `it`.
-//
-// The catch that runs when a layered import fails BEFORE its document was published calls `surfaces.cancel()` and only then
-// `closeOwnedRasters(...)`. If `cancel` throws, the closes are never attempted (every owned raster of the abandoned import stays open) and the
-// cancel failure replaces the import's own error. The real `cancel` of `prepareDocumentSurfaces` has no throwing path today (it only
-// clears two WeakMaps and swallows a failed canvas reset), so this is a hardening gap, not a reproduced loss; PEWORK-1428 recorded the same
-// ordering as an open residual. The control test shows the harness itself reports the dispatch error and closes the raster when `cancel` is quiet.
+// What a layered import that fails or is declined BEFORE publication must still give back (PEWORK-1428, PEWORK-1490): every raster it
+// made, attempted once each whatever else refuses, never the file's own bitmaps, and the import's own error stays the outcome.
 import { renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -106,7 +98,7 @@ describe('a layered import refused before publication releases its rasters whate
     expect(owned.close).toHaveBeenCalledTimes(1);
   });
 
-  it.fails('a cancel that throws neither strands the rasters nor replaces the import error', async () => {
+  it('a cancel that throws neither strands the rasters nor replaces the import error', async () => {
     harness.cancel.mockImplementation(() => {
       throw new Error('cancel refused');
     });
@@ -118,5 +110,95 @@ describe('a layered import refused before publication releases its rasters whate
 
     expect(owned.close).toHaveBeenCalledTimes(1);
     expect(outcome).toBe(dispatchFailure);
+  });
+});
+
+describe('a layered import whose approval cannot be renewed', () => {
+  beforeEach(() => {
+    harness.state.documentId = 'previous-document';
+    harness.cancel.mockReset();
+    harness.dispatch.mockReset();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  /** Two mutable sources, which the import converts and owns, and one bitmap of the file's own. */
+  function threeLayers() {
+    const made = [
+      { ...size, close: vi.fn() },
+      { ...size, close: vi.fn() },
+    ];
+    let next = 0;
+    vi.stubGlobal(
+      'createImageBitmap',
+      vi.fn(async () => made[next++])
+    );
+    const borrowed = { ...size, close: vi.fn() };
+    const one = (source: unknown, id: string) => ({ ...mutableDocument(source).layers.top!, id });
+    const document: PsdDocument = {
+      size,
+      warnings: [],
+      layers: { a: one({ ...size }, 'a'), b: one({ ...size }, 'b'), c: one(borrowed, 'c') },
+    };
+    return { made, borrowed, document };
+  }
+
+  const failure = new Error('the question could not be asked');
+  const never = () => false;
+
+  it.each([
+    ['a renewal that rejects', { isCurrent: never, renew: () => Promise.reject(failure) }],
+    [
+      'a first check that throws',
+      {
+        isCurrent: () => {
+          throw failure;
+        },
+        renew: async () => true,
+      },
+    ],
+    [
+      'a check that throws after a renewal',
+      (() => {
+        let asked = 0;
+        return {
+          isCurrent: () => {
+            if (asked++ > 0) throw failure;
+            return false;
+          },
+          renew: async () => true,
+        };
+      })(),
+    ],
+  ])('after %s, closes both made rasters once, even when the first close throws', async (_label, approval) => {
+    const { made, borrowed, document } = threeLayers();
+    made[0]!.close.mockImplementation(() => {
+      throw new Error('close refused');
+    });
+    const { setImageFromUpload } = renderHook(() => useApp()).result.current;
+
+    await expect(setImageFromUpload({ fileName: 'x.psd', document }, { approval })).rejects.toBe(failure);
+
+    expect(made.map((raster) => raster.close.mock.calls.length)).toEqual([1, 1]);
+    expect(borrowed.close).not.toHaveBeenCalled();
+    expect(harness.dispatch).not.toHaveBeenCalled();
+  });
+
+  it('after a declined renewal, answers false and closes both made rasters only', async () => {
+    const { made, borrowed, document } = threeLayers();
+    const { setImageFromUpload } = renderHook(() => useApp()).result.current;
+
+    const opened = await setImageFromUpload(
+      { fileName: 'x.psd', document },
+      { approval: { isCurrent: never, renew: async () => false } }
+    );
+
+    expect(opened).toBe(false);
+    expect(made.map((raster) => raster.close.mock.calls.length)).toEqual([1, 1]);
+    expect(borrowed.close).not.toHaveBeenCalled();
+    expect(harness.dispatch).not.toHaveBeenCalled();
   });
 });
