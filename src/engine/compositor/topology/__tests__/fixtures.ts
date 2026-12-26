@@ -47,6 +47,27 @@ export const group = (id: string, overrides: RawNode = {}): RawNode => ({
 
 export const doc = (nodes: readonly RawNode[]) => ({ version: 1, nodes });
 
+/** Thrown values that cannot be turned into text: `String(value)` on them throws. */
+export const UNPRINTABLE_THROWN: readonly (readonly [string, () => unknown])[] = [
+  [
+    'an object whose Symbol.toPrimitive throws',
+    () => ({
+      [Symbol.toPrimitive]() {
+        throw new Error('toPrimitive trap');
+      },
+    }),
+  ],
+  ['an object with no prototype', () => Object.create(null)],
+  [
+    'a revoked proxy',
+    () => {
+      const { proxy, revoke } = Proxy.revocable({}, {});
+      revoke();
+      return proxy;
+    },
+  ],
+];
+
 /** A premultiplied raster filled with one straight-alpha colour. */
 export function solid(width: number, height: number, [r, g, b, a]: Rgba, revision = 1): ContentRaster {
   const pixels = new Float32Array(width * height * 4);

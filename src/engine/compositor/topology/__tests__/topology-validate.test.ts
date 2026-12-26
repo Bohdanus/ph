@@ -7,7 +7,7 @@ import {
   type TopologyResult,
 } from '../types.ts';
 import { validateTopology, walkParents, type ValidatedTopology } from '../validate.ts';
-import { doc, group, leaf, type RawNode } from './fixtures.ts';
+import { UNPRINTABLE_THROWN, doc, group, leaf, type RawNode } from './fixtures.ts';
 
 const mustOk = (result: TopologyResult<ValidatedTopology>): ValidatedTopology => {
   if (!result.ok) throw new Error(`expected ok, got ${JSON.stringify(result.refusals)}`);
@@ -403,5 +403,35 @@ describe('topology validation: size, linear cost and refusal order', () => {
     if (!first.ok) throw new Error('refused');
     const again = validateTopology(first.value.document);
     expect(again.ok && again.value).toBe(first.value);
+  });
+});
+
+describe('a thrown value that cannot be printed', () => {
+  it.each(UNPRINTABLE_THROWN)('is refused, not rethrown, when validating throws %s', (_label, thrown) => {
+    const hostile = new Proxy(
+      {},
+      {
+        ownKeys() {
+          throw thrown();
+        },
+      }
+    );
+    const result = validateTopology(hostile);
+    expect(result.ok).toBe(false);
+    expect(codes(result)).toEqual([['malformed', null]]);
+    expect(result.ok ? '' : result.refusals[0].detail).toBe('document could not be read: unprintable thrown value');
+  });
+
+  it('keeps the detail of an ordinary thrown Error', () => {
+    const hostile = new Proxy(
+      {},
+      {
+        ownKeys() {
+          throw new Error('boom');
+        },
+      }
+    );
+    const result = validateTopology(hostile);
+    expect(result.ok ? '' : result.refusals[0].detail).toBe('document could not be read: Error: boom');
   });
 });
