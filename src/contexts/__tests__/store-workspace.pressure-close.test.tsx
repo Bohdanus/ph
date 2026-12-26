@@ -1286,7 +1286,9 @@ describe('in the editor provider', () => {
       // A queued frame can still arrive after the fallback. It must not release again.
       await act(async () => {
         frames.shift()!(0);
-        await new Promise<void>((resolve) => setTimeout(resolve, 5));
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 5);
+        });
       });
       expect(release).toHaveBeenCalledTimes(1);
       expect(ledger.snapshot()).toMatchObject({ availableBytes: needed, openReservations: 0 });
