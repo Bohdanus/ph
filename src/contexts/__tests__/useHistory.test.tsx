@@ -714,6 +714,7 @@ describe('useHistory undo replay', () => {
       bitmap,
       size: expect.objectContaining({ width: 40 }),
       layerOrigin: { x: 0, y: 0 },
+      layerExtent: { width: 40, height: 20 },
     });
     expect(createImageBitmap).not.toHaveBeenCalled();
     expect(state.layers.image.tmpCanvas).toBe(canvas);
@@ -760,6 +761,7 @@ describe('useHistory undo replay', () => {
       size: { width: 80, height: 40 },
       // Where that buffer sits in the document: the evaluated extent's origin, not `layer.pos`.
       layerOrigin: { x: 15, y: 8 },
+      layerExtent: { width: 80, height: 40 },
     });
     // The buffer handed over is the evaluated presentation rather than the layer's own
     // raster, so the affine has to have reached the draw call and not just the arithmetic.
@@ -815,6 +817,8 @@ describe('useHistory undo replay', () => {
       bitmap: expect.objectContaining({ width: 41, height: 20 }),
       size: { width: 41, height: 20 },
       layerOrigin: { x: 10, y: 5 },
+      // The logical extent stays fractional while the pixel grid is the integer one.
+      layerExtent: { width: 40.5, height: 20 },
     });
     expect(state.layers.top.pos).toEqual({ x: 10, y: 5, width: 40.5, height: 20 });
   });
@@ -845,6 +849,7 @@ describe('useHistory undo replay', () => {
       bitmap: expect.objectContaining({ width: 80, height: 40 }),
       size: { width: 80, height: 40 },
       layerOrigin: { x: 10, y: 5 },
+      layerExtent: { width: 80, height: 40 },
     });
     expect(state.layers.top.pos).toEqual({ x: 10, y: 5, width: 80, height: 40 });
   });
@@ -1244,6 +1249,7 @@ describe('useHistory undo replay', () => {
       bitmap,
       size: { width: original.top.pos.width, height: original.top.pos.height },
       layerOrigin: { x: original.top.pos.x, y: original.top.pos.y },
+      layerExtent: { width: original.top.pos.width, height: original.top.pos.height },
     });
     expect(state.layers.top).toMatchObject({
       ...original.top,

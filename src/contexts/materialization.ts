@@ -750,6 +750,7 @@ export async function materializeLayer(
                   ? { documentSample: { bitmap: composite.bitmap, x: composite.frame.x, y: composite.frame.y } }
                   : {}),
                 layerOrigin: { x: origin.x, y: origin.y },
+                layerExtent: { width: size.width, height: size.height },
               })(operation.args as ToolArgs);
             } catch (error) {
               disposeAfterFailure([() => composite?.release()]);

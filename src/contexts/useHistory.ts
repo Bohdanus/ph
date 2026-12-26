@@ -470,6 +470,7 @@ export const useHistory = () => {
                   ...(staged.backing ? { backing: staged.backing.canvas } : {}),
                   ...(documentSample ? { documentSample } : {}),
                   layerOrigin: { x: staged.bounds.x, y: staged.bounds.y },
+                  layerExtent: { width: staged.bounds.width, height: staged.bounds.height },
                 })(args);
               } finally {
                 // Composited for this one stroke; no result borrows it.

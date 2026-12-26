@@ -32,7 +32,7 @@
  * layer origin and nothing else. `preserveAlpha` can never grow it (outside alpha stays 0).
  */
 
-import type { Point, Pos } from '../contexts/general-types.ts';
+import type { Point, Pos, Size } from '../contexts/general-types.ts';
 import { retireCanvas } from '../contexts/retire-canvas.ts';
 import { clampBrushTipSettings } from '../util/brush-engine.ts';
 import { emitResumableStrokeDabs } from '../util/smudge-spline.ts';
@@ -313,6 +313,23 @@ export const sampleRegionFromComposite = (
 const LAYER_ORIGIN: Point = { x: 0, y: 0 };
 
 /**
+ * The recorded bounds, put where THIS replay holds the layer and as large as it is there.
+ *
+ * The record describes the layer the stroke saw. An earlier entry that grew, cut or resized it and is now switched
+ * off leaves a layer of another extent, and the stroke's layer-local points travel with the layer onto it. Keeping the
+ * recorded extent would make the write window map pixels through the ratio of two unrelated sizes (see
+ * `smudgeWriteWindow`), so hidden pixels could be written and the layer could not grow (PEWORK-1575). The extent is
+ * the staged one in document space: fractional bounds stay fractional, and the pixel grid is never read for it. The size
+ * is only taken when `staged` is given, which the caller does for a stroke stamped `clipToDocument` alone.
+ */
+const rebasedLayerBounds = (bounds: Pos, origin: Point, staged: Size | undefined): Pos => ({
+  ...bounds,
+  x: origin.x,
+  y: origin.y,
+  ...(staged ? { width: staged.width, height: staged.height } : {}),
+});
+
+/**
  * The version-2 processor. Returns a fresh canvas the size of the (possibly grown) layer, and a
  * position patch in DOCUMENT coordinates when the layer grew. The patch is absolute, which is what
  * the preview, history replay and durable materialization all merge over the staged bounds.
@@ -322,11 +339,20 @@ const LAYER_ORIGIN: Point = { x: 0, y: 0 };
  * The points are layer-local, so they travel with the layer. The record itself is never changed.
  */
 export const smudgeV2 =
-  ({ bitmap, size, documentSample, smudgePreview, layerOrigin }: ProcessorToolParams) =>
+  ({ bitmap, size, documentSample, smudgePreview, layerOrigin, layerExtent }: ProcessorToolParams) =>
   (record: SmudgeToolArgs): ToolResult => {
     const args =
       record.layerBounds && layerOrigin
-        ? { ...record, layerBounds: { ...record.layerBounds, x: layerOrigin.x, y: layerOrigin.y } }
+        ? {
+            ...record,
+            // Only a stroke stamped `clipToDocument` takes the staged size. An older record replays on the size it
+            // recorded, as `smudgeWriteWindow` documents; it still follows the origin.
+            layerBounds: rebasedLayerBounds(
+              record.layerBounds,
+              layerOrigin,
+              record.clipToDocument === true ? layerExtent : undefined
+            ),
+          }
         : record;
     const width = extent(size.width);
     const height = extent(size.height);

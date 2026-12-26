@@ -72,6 +72,13 @@ export type ProcessorToolParams = {
    * position it recorded at press is stale once an earlier entry that moved the layer is switched off (PEWORK-1450).
    */
   layerOrigin?: Point;
+  /**
+   * The document-space size of that staged raster, supplied wherever `layerOrigin` is: what the raster occupies, not
+   * its pixel grid. `size` is the grid, which can differ from it (fractional logical bounds round up to the grid, and
+   * an oversampled source keeps its finer pixels in `backing`), so never derive one from the other. A Smudge stroke
+   * recorded before an earlier entry that grew or cut the layer was switched off carries a stale size (PEWORK-1575).
+   */
+  layerExtent?: Size;
 };
 
 export type CreatorToolParams = {
