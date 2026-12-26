@@ -51,6 +51,7 @@ export function offset(
   }
 
   const out = new Uint8ClampedArray(data.length);
+  if (width === 0 || height === 0) return { width, height, data: out };
   for (let y = 0; y < height; y++) {
     const sy = resolve(y, dy, height, mode);
     for (let x = 0; x < width; x++) {
