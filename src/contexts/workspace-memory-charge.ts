@@ -2,9 +2,11 @@
  * PEWORK-577 slice 3: the one holder of what the workspace ledger charges for a workspace rather than for one of its
  * photos. There is one per workspace, found by its document canvas ref.
  *
- *  - The DISPLAY charge is a single entry, the size of the four display canvases as they are. It is replaced, never added
- *    to, so two photos are never both charged for the canvases they share, and it is read from the canvases' own backing
- *    sizes, so each axis is rounded as the canvas was.
+ *  - The DISPLAY charge is a single entry for the four display canvases, read from their own backing sizes, so each axis
+ *    is rounded as the canvas was. It is replaced, never added to, so two photos are never both charged for the canvases
+ *    they share. It is a high watermark: while a photo is open the entry is not smaller than the largest size seen with
+ *    that photo on screen, so switching between two open photos needs no recharge. It shrinks once the larger one is
+ *    disposed. That can overcount (a photo cropped smaller keeps its earlier size).
  *  - The other workspace holdings (clipboard, module caches, strings) are those of the last published admission. The next
  *    one replaces them, so entries do not accumulate. An admission still in flight holds its own.
  *  - Nothing stays charged for a workspace with neither a published admission nor one in flight.
@@ -66,6 +68,8 @@ export class WorkspaceCharge {
   private display: HolderLease | null = null;
   private committed: readonly HolderLease[] = [];
   private readonly photos = new Map<string, () => void>();
+  /** For each open photo of this workspace's admissions, the largest canvas bytes seen with it on screen. */
+  private readonly marks = new Map<string, number>();
   private published = false;
   private claims = 0;
   private closed = false;
@@ -80,6 +84,29 @@ export class WorkspaceCharge {
 
   get isCharging(): boolean {
     return !this.closed && (this.published || this.claims > 0);
+  }
+
+  /** What the display entry has to be when the canvases hold `bytes` now. */
+  sizeFor(bytes: number): number {
+    return Math.max(bytes, ...this.marks.values());
+  }
+
+  markOf(documentId: string): number | undefined {
+    return this.marks.get(documentId);
+  }
+
+  /** Remembers a photo until `forget`; its disposal must be tied to that. */
+  track(documentId: string, bytes: number) {
+    if (!this.closed) this.marks.set(documentId, Math.max(bytes, this.marks.get(documentId) ?? 0));
+  }
+
+  /** The canvases hold `bytes` with this photo on screen. Says nothing about a photo that is not tracked. */
+  observe(documentId: string, bytes: number) {
+    if (this.marks.has(documentId)) this.track(documentId, bytes);
+  }
+
+  forget(documentId: string): boolean {
+    return this.marks.delete(documentId);
   }
 
   /**
@@ -145,12 +172,18 @@ export class WorkspaceCharge {
     this.claims += 1;
   }
 
-  /** The admission did not publish. With `restore`, the display entry goes back to what it was before it. */
-  unclaim(restore?: number) {
+  /** The admission did not publish. With `undo`, the display entry and the photo's mark go back to what they were. */
+  unclaim(undo?: Readonly<{ display: number; documentId: string; mark: number | undefined }>) {
     this.claims -= 1;
     if (this.closed) return;
-    if (!this.isCharging) this.dropDisplay();
-    else if (restore !== undefined) this.setDisplay(restore);
+    if (!this.isCharging) {
+      this.marks.clear();
+      this.dropDisplay();
+    } else if (undo) {
+      if (undo.mark === undefined) this.marks.delete(undo.documentId);
+      else this.marks.set(undo.documentId, undo.mark);
+      this.setDisplay(undo.display);
+    }
   }
 
   /** The admission published: its workspace holdings, and its photo part, replace those of the one before. */
@@ -178,6 +211,7 @@ export class WorkspaceCharge {
     const held = [this.display, ...this.committed];
     this.display = null;
     this.committed = [];
+    this.marks.clear();
     releaseLeases(held);
   }
 }
@@ -195,21 +229,57 @@ export function workspaceChargeFor(sources: WorkspaceSources, ledger: HolderLedg
   return next;
 }
 
-/** Makes `owner`'s display entry the size of the canvases as they are now, or changes nothing. */
+/** The canvases as they are, or why their size cannot be relied on. */
+function measureCanvases(sources: WorkspaceSources): number | DisplayChargeRefusal {
+  if (displayRefs(sources).some(isDocumentSurfacePending)) {
+    return refuse('surfaces-pending', 'replacement canvases are staged and not yet on screen');
+  }
+  if (hasUnfreedDocumentSurfaces()) return refuse('release-unconfirmed', 'a replaced canvas could not be freed');
+  return liveDisplayCanvasBytes(sources) ?? refuse('display-unknown', 'a display canvas cannot be measured');
+}
+
+/**
+ * Makes `owner`'s display entry cover the canvases as they are now and every open photo it tracks, or leaves the ledger
+ * as it was.
+ */
 export function chargeLiveDisplay(
   owner: WorkspaceCharge,
   sources: WorkspaceSources,
   lender?: RoomLender
 ): DisplayChargeResult {
   if (!owner.isCharging) return CHARGED;
-  if (displayRefs(sources).some(isDocumentSurfacePending)) {
-    return refuse('surfaces-pending', 'replacement canvases are staged and not yet on screen');
-  }
-  if (hasUnfreedDocumentSurfaces()) return refuse('release-unconfirmed', 'a replaced canvas could not be freed');
-  const bytes = liveDisplayCanvasBytes(sources);
-  if (bytes === null) return refuse('display-unknown', 'a display canvas cannot be measured');
-  const refusal = owner.setDisplay(bytes, lender);
+  const bytes = measureCanvases(sources);
+  if (typeof bytes !== 'number') return bytes;
+  // Before the charge: the canvases are this size whether or not it fits.
+  owner.observe(sources.store.getCurrentState().documentId, bytes);
+  const refusal = owner.setDisplay(owner.sizeFor(bytes), lender);
   return refusal ? refuse('over-budget', refusal.message) : CHARGED;
+}
+
+/** A tracked photo was disposed: the display entry may shrink to what the screen and the other photos need. */
+export function forgetPhoto(owner: WorkspaceCharge, sources: WorkspaceSources, documentId: string): void {
+  if (!owner.forget(documentId) || !owner.isCharging) return;
+  const bytes = measureCanvases(sources);
+  if (typeof bytes !== 'number') return;
+  const size = owner.sizeFor(bytes);
+  if (size < owner.displayBytes) owner.setDisplay(size);
+}
+
+/** Call while the second photo is the live one: its canvas size is then covered until its document is disposed. */
+export function trackPublishedPhoto(
+  owner: WorkspaceCharge,
+  sources: Pick<PhotoCensusSources, 'store' | 'registry'>
+): void {
+  const { registry, store } = sources;
+  const { documentId } = store.getCurrentState();
+  const bytes = measureCanvases(sources);
+  owner.track(documentId, typeof bytes === 'number' ? bytes : 0);
+  try {
+    const generation = registry.getDocumentGeneration(documentId);
+    registry.attachDocumentRelease(documentId, () => forgetPhoto(owner, sources, documentId), generation);
+  } catch {
+    // B is already published, so this cannot refuse it. Unwatched, its size can hold the entry up: an overcount.
+  }
 }
 
 /**

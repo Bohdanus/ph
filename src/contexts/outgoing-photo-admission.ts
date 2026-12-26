@@ -4,7 +4,7 @@
  *
  * WHAT IS CHARGED. Every holding of the census, by its own identity, so memory the ledger already holds is shared and
  * not charged again. Strings have no identity: each owner's are held under a key that names their size. The four display
- * canvases are one entry of the workspace's holder (workspace-memory-charge.ts), sized to the canvases as they are.
+ * canvases are one entry of the workspace's holder (workspace-memory-charge.ts), a high watermark over the open photos.
  *
  * WHAT IS NOT. Whatever the census leaves out (its header lists it), and anything a photo grows by after admission.
  *
@@ -21,7 +21,9 @@ import {
 import { acquireHolder, type HolderLease, type HolderLedger } from '../engine/memory/workspace-holder-lease.ts';
 import {
   chargeLiveDisplay,
+  forgetPhoto,
   releaseLeases,
+  trackPublishedPhoto,
   workspaceChargeFor,
   type DisplayChargeResult,
   type RoomLender,
@@ -49,7 +51,7 @@ export type OutgoingCharge = Readonly<{
   ok: true;
   /** What the admission counted, the display canvases at their size then included. */
   bytes: Readonly<Record<CensusOwner, number>>;
-  /** For the photo's disposal. Idempotent. */
+  /** For the photo's disposal. Idempotent. Its canvas size no longer holds the display entry up either. */
   releasePhoto: () => void;
   /** Undoes the charge exactly. Only within the synchronous block that made it. */
   abort: () => boolean;
@@ -57,7 +59,7 @@ export type OutgoingCharge = Readonly<{
   rollback: () => boolean;
   /** The second photo was published: the workspace part passes to the workspace's holder. */
   commit: () => boolean;
-  /** Makes the display entry the size of the canvases now on screen. See `chargeLiveDisplay`. */
+  /** Makes the display entry cover the canvases now on screen. See `chargeLiveDisplay`. */
   chargeDisplay: (lender?: RoomLender) => DisplayChargeResult;
 }>;
 
@@ -98,7 +100,7 @@ export function observeOutgoingPhoto(outgoing: OutgoingPhoto): ObservedOutgoingP
     }
     const leases: Record<CensusOwner, HolderLease[]> = { photo: [], workspace: [] };
     const bytes: Record<CensusOwner, number> = { photo: 0, workspace: 0 };
-    const releasePhoto = () => releaseLeases(leases.photo);
+    const releasePhotoLeases = () => releaseLeases(leases.photo);
     const releaseBoth = () => releaseLeases([...leases.photo, ...leases.workspace]);
     const { photo: photoStrings, workspace: workspaceStrings } = census.stringBytes;
     const wanted = [
@@ -107,7 +109,7 @@ export function observeOutgoingPhoto(outgoing: OutgoingPhoto): ObservedOutgoingP
       { identity: `outgoing-workspace:${workspaceStrings}`, bytes: workspaceStrings, owner: 'workspace' },
     ] as const;
     const workspace = workspaceChargeFor(sources, ledger);
-    const displayBefore = workspace.displayBytes;
+    const before = { display: workspace.displayBytes, documentId, mark: workspace.markOf(documentId) };
     try {
       for (const { identity, bytes: size, owner } of wanted) {
         if (!size) continue;
@@ -119,7 +121,7 @@ export function observeOutgoingPhoto(outgoing: OutgoingPhoto): ObservedOutgoingP
         leases[owner].push(held.lease);
         bytes[owner] += size;
       }
-      const display = workspace.setDisplay(census.displayBytes);
+      const display = workspace.setDisplay(workspace.sizeFor(census.displayBytes));
       if (display) {
         releaseBoth();
         return refused('over-budget', display.message);
@@ -129,6 +131,7 @@ export function observeOutgoingPhoto(outgoing: OutgoingPhoto): ObservedOutgoingP
       releaseBoth();
       throw error;
     }
+    workspace.track(documentId, census.displayBytes);
     workspace.claim();
 
     let open = true;
@@ -138,21 +141,31 @@ export function observeOutgoingPhoto(outgoing: OutgoingPhoto): ObservedOutgoingP
       action();
       return true;
     };
-    /** Releases first: the earlier display entry may need the room. */
-    const giveBack = (restore?: number) => () => {
+    /** The admission's own holdings go first, so the display entry is never restored while they still take room. */
+    const giveBack = (undo?: typeof before) => () => {
       try {
         releaseBoth();
       } finally {
-        workspace.unclaim(restore);
+        workspace.unclaim(undo);
       }
     };
     return Object.freeze({
       ok: true,
       bytes: Object.freeze(bytes),
-      releasePhoto,
-      abort: () => settle(giveBack(displayBefore)),
+      releasePhoto: () => {
+        try {
+          releasePhotoLeases();
+        } finally {
+          forgetPhoto(workspace, sources, documentId);
+        }
+      },
+      abort: () => settle(giveBack(before)),
       rollback: () => settle(giveBack()),
-      commit: () => settle(() => workspace.publish(documentId, leases.workspace, releasePhoto)),
+      commit: () =>
+        settle(() => {
+          trackPublishedPhoto(workspace, sources);
+          workspace.publish(documentId, leases.workspace, releasePhotoLeases);
+        }),
       chargeDisplay: (lender?: RoomLender) => chargeLiveDisplay(workspace, sources, lender),
     });
   };

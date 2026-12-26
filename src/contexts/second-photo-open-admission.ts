@@ -7,7 +7,8 @@
  *  1. `grant = await reserveSecondPhotoOpen(file, outgoing)`. A refusal or a throw holds nothing.
  *  2. Decode, `adopt` the bitmap through the ticket, stage the canvases, publish B.
  *  3. As soon as B is the live document, `grant.outgoing.commit()`, also on the paths where publication reported an
- *     error but B is live. From then on `rollback` answers false.
+ *     error but B is live. From then on `rollback` answers false; it also does before `commit`, once B's bitmap is
+ *     adopted and a document other than A is on screen.
  *  4. At the point where the scratch is really gone (decode settled, and every staged or replaced canvas freed:
  *     `stagedSurfaces.whenSettled`), `grant.outgoing.drain()`. It charges the canvases now on screen and only then
  *     returns the scratch. `grant.scratch.drained()` does the same, and throws `DisplayNotChargedError` where `drain`
@@ -19,12 +20,16 @@
  * a `catch` strands A's charge. It also answers false while the ticket is pending or cancelled (a bitmap that would not
  * close): A and the reservation then stay charged.
  *
- * IF `drain` REFUSES after publication, the scratch stays charged and stands for the canvases. It can be called again
- * once memory has been returned. With canvases of the size the header gave, at the reviewed display ratio, it fits: the
- * scratch covers the four of them and `drain` hands its room over when there is no other.
+ * IF `drain` REFUSES after publication (only then does it refuse), the scratch stays charged and stands for the
+ * canvases. It can be called again once memory has been returned. With canvases of the size the header gave, at the
+ * reviewed display ratio, it fits: the scratch covers the four of them and `drain` hands its room over when there is no
+ * other.
  *
- * AFTERWARDS. `rechargeWorkspaceDisplay` after anything that resizes the canvases (a switch, a close, a new ratio) and
- * `releaseWorkspaceCharge` when the workspace goes (workspace-memory-charge.ts).
+ * AFTERWARDS. Switching between A and B, or closing either, needs no call: the display entry stays at the larger of the
+ * two and shrinks when that photo's document is disposed. NOT COVERED until `rechargeWorkspaceDisplay` is called: a new
+ * display ratio (a parked photo keeps the size seen at the old one), a photo that grows (crop, image or canvas size),
+ * and a larger photo put on screen later by any other route. Call `releaseWorkspaceCharge` when the workspace goes (both
+ * in workspace-memory-charge.ts).
  */
 import {
   qualifyDecodePlan,
@@ -226,14 +231,16 @@ function withOutgoing(
   let outcome: 'open' | 'committed' | 'rolled-back' = 'open';
   // Only a `drain` that charged the canvases sets this: room that was lent and not taken back does not count.
   let returned = false;
+  // B is in the workspace: committed, or plainly so, its bitmap adopted and another document than A on screen.
+  const published = () =>
+    outcome === 'committed' ||
+    (grant.pending.state === 'materialized' && sources.store.getCurrentState().documentId !== documentId);
   const drain = (): DisplayChargeResult => {
     if (returned) return { ok: true };
     const charged = charge.chargeDisplay(lender);
-    // While A is still the live photo and nothing was published, its own canvases are on screen and `rollback` is about
-    // to return its whole charge, so a refusal here must not strand it.
-    if (!charged.ok && (outcome === 'committed' || sources.store.getCurrentState().documentId !== documentId)) {
-      return charged;
-    }
+    // With nothing published, `rollback` is about to return A's whole charge, whatever is on screen now, so a refusal
+    // here must not strand it.
+    if (!charged.ok && published()) return charged;
     current.drained();
     returned = true;
     return { ok: true };
@@ -260,7 +267,8 @@ function withOutgoing(
     },
     drain,
     rollback: () => {
-      if (outcome === 'committed') return false;
+      if (outcome === 'rolled-back') return true;
+      if (published()) return false;
       const { state } = grant.pending;
       if (state === 'pending' || state === 'cancelled' || !returned) return false;
       outcome = 'rolled-back';
