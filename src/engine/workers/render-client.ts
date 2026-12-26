@@ -21,7 +21,7 @@
  * Composites (PEWORK-88 slice 4) end as exactly one of: a frame, `stale` (a newer revision
  * superseded it), `refused` (never a frame), `cancelled`, an error, `restarted` or `failed`. A
  * frame is used only if it answers the requested revision at the requested size with finite
- * samples. Cancel wins: once `cancel()` is called, the composite ends as `cancelled` even if its
+ * samples. Cancel wins: once a cancellation is sent, the composite ends as `cancelled` even if its
  * frame was already on its way.
  *
  * Tile identity (PEWORK-88 slice 6). A caller tile may carry a `tileId` and `tileVersion`; it
@@ -670,8 +670,9 @@ export class RenderClient {
       this.pending.get(operationId) ??
       [...this.pending.values()].find((q) => q.kind === 'composite' && q.callerOperationId === operationId);
     if (!p || !this.worker) return;
-    p.cancelRequested = true;
     this.worker.postMessage({ ...this.identity(), type: 'cancel', operationId: p.operationId }, []);
+    // A thrown send leaves the operation pending under its existing cancellation state.
+    p.cancelRequested = true;
   }
 
   /**

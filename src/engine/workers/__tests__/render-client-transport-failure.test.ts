@@ -20,8 +20,8 @@
  * Passing tests are controls that hold today (the success paths, the existing composite cleanup, the self-healing
  * reference resend, the caller-array fault classification, restart after a failed start). The `it.fails` tripwires pin
  * the defects: they pass while the defect exists and fail the day it is fixed, and the owner then flips them to `it`. A
- * candidate patch is in the PEWORK-312 evidence; no production file is edited here. Cancel is characterised, not
- * endorsed: when its post throws the caller sees the throw yet the operation stays marked cancelled. Not claimed: that
+ * candidate patch is in the PEWORK-312 evidence. A failed cancel post keeps the operation pending without recording
+ * a new cancellation. These tests do not establish that
  * product code can reach these throws today (source-derived), what a transferred canvas looks like after a thrown post
  * (the browser decides; nothing here promises it stays usable), or that a caller's arrays are transferred at all: the
  * client copies tile content, so a thrown post cannot detach the caller's arrays (not asserted: the fake never transfers).
@@ -151,11 +151,30 @@ describe('controls: the paths that already hold', () => {
     expect(r.client.tileStats().resends).toBe(1);
   });
 
-  it('CURRENT: a cancel whose post throws is seen by the caller as a throw, yet the operation stays marked cancelled and ends as cancelled', async () => {
+  it('preserves pending work and allows a resend when the cancel post throws', async () => {
     const r = await ready();
     const run = r.client.composite(composite(1));
     r.failNext('cancel');
-    expect(() => r.client.cancel(run.operationId)).toThrow(boom); // the caller sees the failure
+    expect(() => r.client.cancel(run.operationId)).toThrow(boom);
+    expect(r.client.stats().pending).toBe(1);
+
+    r.unknownTile(run.operationId, 1);
+    expect(r.composites()).toHaveLength(2);
+    expect(r.client.stats().pending).toBe(1);
+
+    const sentAgain = r.composites()[1]!;
+    r.unknownTile(sentAgain.operationId as string, 1);
+    expect(await outcomeOf(run.done)).toMatchObject({ status: 'refused', reason: 'unknown-tile' });
+    expect(r.client.stats().pending).toBe(0);
+  });
+
+  it('keeps an earlier successfully sent cancellation when a repeated post throws', async () => {
+    const r = await ready();
+    const run = r.client.composite(composite(1));
+    r.client.cancel(run.operationId);
+    r.failNext('cancel');
+    expect(() => r.client.cancel(run.operationId)).toThrow(boom);
+
     r.unknownTile(run.operationId, 1);
     expect(await outcomeOf(run.done)).toEqual({ status: 'cancelled' });
     expect(r.client.stats().pending).toBe(0);
