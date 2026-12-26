@@ -94,7 +94,17 @@ function notifyDocumentGestureListeners(): void {
   notificationQueued = true;
   queueMicrotask(() => {
     notificationQueued = false;
-    documentGestureListeners.forEach((listener) => listener());
+    // A failed UI observer must not strand a later release waiter. Preserve the first
+    // asynchronous error, but report it only after every listener had its notification.
+    let failure: { error: unknown } | undefined;
+    for (const listener of documentGestureListeners) {
+      try {
+        listener();
+      } catch (error) {
+        failure ??= { error };
+      }
+    }
+    if (failure) throw failure.error;
   });
 }
 
