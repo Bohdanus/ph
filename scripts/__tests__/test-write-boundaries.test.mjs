@@ -794,8 +794,8 @@ const REVIEWED = {
   },
   'repo-state-directed-landing.test.mjs': {
     scope:
-      'Creates and removes unique OS temporary Git fleets, freezes and thaws only the fixture main, and alters only fixture private Git metadata and index entries to exercise selected-path reports. Git setup and CLI children use isolated Git routing; no real repository or network is accessed.',
-    patterns: `filesystem-write:mkdirSync=2 filesystem-write:mkdtempSync=1 subprocess:execFileSync=1 filesystem-write:writeFileSync=7 subprocess:spawnSync=2 filesystem-write:rmSync=2`,
+      'Creates and removes unique OS temporary Git fleets, freezes and thaws only the fixture main, and alters only fixture private Git metadata and index entries to exercise selected-path reports. Git setup and CLI children use isolated Git routing; no real repository or network is accessed. Further fixtures add a second repository with one linked worktree, a space-padded linked worktree, and directory, oversize and corrupt-reference variants of fixture metadata; each lives under the same temporary root and is removed with it.',
+    patterns: `filesystem-write:mkdirSync=6 filesystem-write:mkdtempSync=1 subprocess:execFileSync=1 filesystem-write:writeFileSync=15 subprocess:spawnSync=3 filesystem-write:rmSync=5`,
   },
   'repo-state-gate.test.mjs': {
     scope:

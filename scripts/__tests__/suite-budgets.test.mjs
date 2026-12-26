@@ -172,6 +172,7 @@ const BUDGETED = [
   'reconcile-report.test.mjs',
   'recover-stale-auto-merge.test.mjs',
   'reference-transaction.test.mjs',
+  'repo-state-directed-landing.test.mjs',
   'repo-state-gate.test.mjs',
   'review-builder.test.mjs',
   'review-dossier.test.mjs',

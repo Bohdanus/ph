@@ -59,7 +59,18 @@
  * assertion about a roster it did not enumerate.
  */
 
-import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import {
+  closeSync,
+  constants as fsConstants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  readSync,
+  readdirSync,
+  realpathSync,
+  statSync,
+} from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -68,6 +79,7 @@ import { freezeStatus } from './lib/landing/converge.mjs';
 import {
   abortCommand,
   findings,
+  GIT_METADATA_MAX_BYTES,
   OPERATION_MARKERS,
   readOperations,
   scanRepository,
@@ -288,6 +300,39 @@ function registeredMain(cwd) {
   return { mainPath, mainGitDir, mainIdentity };
 }
 
+/**
+ * Variables that point Git at another repository, index, object store or configuration than the checkout being asked
+ * about. A selected-path report that ran under one could clear a checkout it never read (an unrelated index standing in
+ * for the selected one), so the directed preflight refuses them instead of cleaning the environment it was given.
+ */
+const GIT_ROUTING_VARIABLE =
+  /^GIT_(DIR|COMMON_DIR|WORK_TREE|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|NAMESPACE|QUARANTINE_PATH|SHALLOW_FILE|REPLACE_REF_BASE|PREFIX|CONFIG|CONFIG_PARAMETERS|CONFIG_COUNT|CONFIG_KEY_\d+|CONFIG_VALUE_\d+)$/i;
+
+function gitRoutingVariables(env) {
+  return Object.keys(env)
+    .filter((name) => GIT_ROUTING_VARIABLE.test(name))
+    .sort();
+}
+
+/**
+ * The text of one small regular file, opened without following a link or blocking on a FIFO, and read through the
+ * opened descriptor so the file cannot change kind between the check and the read. Nothing is trimmed: a path may
+ * legally begin or end in whitespace.
+ */
+function readSmallRegularFile(path) {
+  const fd = openSync(path, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0));
+  try {
+    const metadata = fstatSync(fd);
+    if (!metadata.isFile() || metadata.size > GIT_METADATA_MAX_BYTES) throw new Error('not a bounded regular file');
+    const buffer = Buffer.alloc(GIT_METADATA_MAX_BYTES + 1);
+    const length = readSync(fd, buffer, 0, buffer.length, 0);
+    if (length > GIT_METADATA_MAX_BYTES) throw new Error('not a bounded regular file');
+    return buffer.subarray(0, length).toString('utf8');
+  } finally {
+    closeSync(fd);
+  }
+}
+
 function selectedGit(cwd, ...args) {
   const result = spawnSync('git', args, {
     cwd,
@@ -299,7 +344,8 @@ function selectedGit(cwd, ...args) {
   });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error('selected checkout git ' + args[0] + ' failed');
-  return result.stdout.trim();
+  // Only the record terminator comes off: a path may legally begin or end in whitespace.
+  return result.stdout.endsWith('\n') ? result.stdout.slice(0, -1) : result.stdout;
 }
 
 function selectedRecord(path, branch, commonDir) {
@@ -310,10 +356,14 @@ function selectedRecord(path, branch, commonDir) {
   const actualCommonDir = realpathSync(selectedGit(top, 'rev-parse', '--path-format=absolute', '--git-common-dir'));
   if (!samePath(actualCommonDir, commonDir)) throw new Error('selected worktree belongs to another repository');
   if (!samePath(gitDir, commonDir)) {
-    const backlink = join(gitDir, 'gitdir');
-    const metadata = lstatSync(backlink);
-    if (!metadata.isFile() || metadata.size > 8192) throw new Error('selected worktree backlink is invalid');
-    const pointer = readFileSync(backlink, 'utf8').trim();
+    let text;
+    try {
+      text = readSmallRegularFile(join(gitDir, 'gitdir'));
+    } catch {
+      throw new Error('selected worktree backlink is invalid');
+    }
+    // Git ends the record with one line feed; every other byte belongs to the path.
+    const pointer = text.endsWith('\n') ? text.slice(0, -1) : text;
     // Require the backlink to name this selected root, without probing a
     // different (possibly damaged) worktree to resolve aliases.
     if (!pointer || /[\r\n\0]/.test(pointer) || resolve(gitDir, pointer) !== join(top, '.git')) {
@@ -634,12 +684,21 @@ export function run({
   landingError = null,
   scan = scanRepository,
   inspectMain = null,
+  env = process.env,
 } = {}) {
   const directed = landing?.sourceWorktree !== undefined;
+  const routing = directed ? gitRoutingVariables(env) : [];
   const scanned = directed
-    ? landingError
-      ? { ok: false, reason: 'selected main registration unavailable', detail: landingError, worktrees: [] }
-      : scanSelectedLandingPaths(cwd, landing)
+    ? routing.length > 0
+      ? {
+          ok: false,
+          reason: 'inherited Git routing environment',
+          detail: `unset ${routing.join(', ')} and run again: they point Git away from the selected checkouts`,
+          worktrees: [],
+        }
+      : landingError
+        ? { ok: false, reason: 'selected main registration unavailable', detail: landingError, worktrees: [] }
+        : scanSelectedLandingPaths(cwd, landing)
     : scan(cwd);
 
   if (!scanned.ok) {
