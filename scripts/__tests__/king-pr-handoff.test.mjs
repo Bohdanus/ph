@@ -113,6 +113,8 @@ function mockKing(cards = [{ code: PARENT, state: 'Review', owner: null, body: '
         const sql = handoffSql(action, AGENT);
         const row = rows.find((candidate) => candidate.code === action.code);
         if (action.kind === 'create') {
+          // As the server's code trigger does: an insert that names a code is refused.
+          assert.doesNotMatch(/insert into work_items \(([^)]*)\)/.exec(sql)[1], /\bcode\b/);
           const line = guard(sql, 'w\\.body');
           if (line && rows.some((r) => lines(r, 'body').includes(line))) continue;
           const state = new RegExp("'([^']+)', '" + AGENT + "'::uuid").exec(sql)[1];
@@ -480,11 +482,9 @@ describe('PR handoff to King replenishment (PEWORK-1534)', () => {
       handoffSql(create, AGENT),
       [
         "select pg_advisory_xact_lock(hashtextextended('king-work-item-create', 0));",
-        'insert into work_items (code, title, body, state, created_by, lane)',
-        "select 'PEWORK-' || (coalesce(max(substring(code from '^PEWORK-([0-9]+)$')::bigint), 0) + 1),",
-        `  't''s', 'B', 'Proposed', '${AGENT}'::uuid, 'Orchestration / delivery'`,
-        'from work_items',
-        "having not exists (select 1 from work_items w where 'PR-Intake-Key: K' = any(string_to_array(coalesce(w.body, ''), E'\\n')))",
+        'insert into work_items (title, body, state, created_by, lane)',
+        `select 't''s', 'B', 'Proposed', '${AGENT}'::uuid, 'Orchestration / delivery'`,
+        "where not exists (select 1 from work_items w where 'PR-Intake-Key: K' = any(string_to_array(coalesce(w.body, ''), E'\\n')))",
         'returning code;',
       ].join('\n')
     );
