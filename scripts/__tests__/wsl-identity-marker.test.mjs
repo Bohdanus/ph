@@ -21,7 +21,7 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { assertNativeWslDesignation } from '../lib/wsl-task-fleet.mjs';
-import { registerMainWorktree } from '../main-worktree-guard.mjs';
+import { registerMainWorktree, resolveWorktree } from '../main-worktree-guard.mjs';
 
 vi.setConfig({ testTimeout: 30_000 });
 
@@ -102,6 +102,48 @@ describe.skipIf(process.platform === 'win32')('the identity marker of the checko
     );
     expect(config()).toBe(before);
     expect(lstatSync(marker).ino).toBe(planted.ino);
+    // Only the link has a target, and nothing may have been written through it.
+    const target = `${marker}.target`;
+    expect(existsSync(target) ? readFileSync(target, 'utf8') : null).toBe(kind === 'link' ? 'other\n' : null);
+  });
+
+  // A linked worktree keeps its private Git directory when it moves, so only the marker can still say it is main.
+  function movedDetachedMain(name) {
+    const { repo } = checkout(name);
+    gitIn(repo, '-c', 'user.name=t', '-c', 'user.email=t@t.test', 'commit', '--allow-empty', '-m', 'initial');
+    gitIn(repo, 'checkout', '-b', 'other');
+    const first = join(root, `${name}-linked`);
+    gitIn(repo, 'worktree', 'add', first, 'main');
+    expect(registerMainWorktree(first, { required: true })).toBe(true);
+    const moved = join(root, `${name}-moved`);
+    gitIn(first, 'checkout', '--detach');
+    gitIn(repo, 'worktree', 'move', first, moved);
+    const gitDir = gitIn(moved, 'rev-parse', '--absolute-git-dir');
+    return { repo, moved, marker: join(gitDir, MARKER) };
+  }
+  const register = (path) => registerMainWorktree(path, { allowDetached: true });
+
+  it('accepts a moved detached main by its marker, and not with another token', () => {
+    nativeHelper();
+    const { repo, moved, marker } = movedDetachedMain('moved');
+    const token = readFileSync(marker, 'utf8');
+    writeFileSync(marker, 'another-token\n');
+    expect(register(moved)).toBe(false);
+    writeFileSync(marker, token);
+    expect(register(moved)).toBe(true);
+    expect(gitIn(repo, 'config', '--local', 'ph.mainWorktreePath')).toBe(moved);
+  });
+
+  it('does not register through a linked marker, and the commit guard keeps protecting that checkout', () => {
+    nativeHelper();
+    const { repo, moved, marker } = movedDetachedMain('guarded');
+    writeFileSync(`${marker}.target`, readFileSync(marker, 'utf8'));
+    rmSync(marker);
+    symlinkSync(`${marker}.target`, marker);
+    const saved = gitIn(repo, 'config', '--local', 'ph.mainWorktreePath');
+    expect(register(moved)).toBe(false);
+    expect(gitIn(repo, 'config', '--local', 'ph.mainWorktreePath')).toBe(saved);
+    expect(resolveWorktree(moved)).toMatchObject({ isDesignatedMainWorktree: true });
   });
 
   it('writes a missing marker, keeps an ordinary one, and accepts it detached', () => {
@@ -151,6 +193,7 @@ describe.skipIf(process.platform === 'win32')('the identity marker of the checko
     const { repo, gitDir, config } = checkout('swapped');
     const elsewhere = checkout('elsewhere');
     const before = config();
+    const theirs = elsewhere.config();
     const calls = beforeTheWrite(gitDir, () => {
       renameSync(gitDir, join(repo, '.git-moved'));
       symlinkSync(elsewhere.gitDir, gitDir);
@@ -159,5 +202,7 @@ describe.skipIf(process.platform === 'win32')('the identity marker of the checko
     expect(calls()).toBe(2);
     expect(existsSync(elsewhere.marker)).toBe(false);
     expect(readFileSync(join(repo, '.git-moved', 'config'), 'utf8')).toBe(before);
+    // Git now reaches this one through the swapped path, so an early config write would land here.
+    expect(elsewhere.config()).toBe(theirs);
   });
 });

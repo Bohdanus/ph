@@ -124,12 +124,13 @@ function inspectMainWorktreeIdentity(gitDir) {
   }
 }
 
-// For a reader that only asks whether the marker matches: one it refuses to read matches nothing.
-function readMainWorktreeIdentity(gitDir) {
+// For the commit guard. A marker it refuses to read does not show that this checkout stopped being main, so the
+// protection stays.
+function markerStillNamesMain(gitDir, token) {
   try {
-    return inspectMainWorktreeIdentity(gitDir);
+    return inspectMainWorktreeIdentity(gitDir) === token;
   } catch {
-    return null;
+    return true;
   }
 }
 
@@ -382,7 +383,7 @@ export function resolveWorktree(cwd = process.cwd()) {
     const hasRegisteredMainIdentity =
       sameAsSaved(gitDir, { gitDir: registeredMainGitDir }) &&
       Boolean(registeredMainIdentity) &&
-      registeredMainIdentity === readMainWorktreeIdentity(gitDir);
+      markerStillNamesMain(gitDir, registeredMainIdentity);
     const isDesignatedMainWorktree =
       isMainWorktree ||
       hasRegisteredMainIdentity ||
