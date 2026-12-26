@@ -46,8 +46,8 @@ describe('King queue metrics', () => {
     ].map((event, index) => ({ ...event, id: String(index + 1) }));
     const result = queueMetrics({ items: [], events, rules }, { now });
     expect(result.throughput).toEqual({ review: 1, 'publication-ready': 1, done: 1 });
-    expect(result).toMatchObject({ rejected: 1, disallowedRecorded: 1, unknownEventTime: 1 });
-    expect(result.alerts.map((a) => a.kind)).toEqual(['rejected-transitions', 'disallowed-recorded-transitions']);
+    expect(result).toMatchObject({ rejected: 1, currentRuleMismatches: 1, unknownEventTime: 1 });
+    expect(result.alerts.map((a) => a.kind)).toEqual(['rejected-transitions', 'current-rule-mismatch']);
   });
 
   it('rejects duplicate items and malformed input', () => {
@@ -81,4 +81,16 @@ it('deduplicates bigint event IDs and reports unknown states and conflicting ide
   const refused = queueMetrics({ ...snapshot, events: [event, conflict, distinct] }, { now });
   expect(refused.throughput.review).toBe(1);
   expect(refused.anomalies).toContainEqual({ id: event.id, kind: 'conflicting-event-id' });
+});
+
+it('requires explicit event coverage and uses snapshot time for throughput', () => {
+  const snapshot = { items: [], events: [], rules, asOf: at(1), eventsCompleteSince: at(25) };
+  expect(queueMetrics(snapshot, { now })).toMatchObject({ eventWindowComplete: true, partial: false });
+  expect(queueMetrics({ ...snapshot, eventsCompleteSince: at(24) }, { now })).toMatchObject({
+    eventWindowComplete: false, partial: true,
+  });
+  const event = { id: '1', code: 'A', ...rules[0], at: at(0.5) };
+  expect(queueMetrics({ ...snapshot, events: [event] }, { now })).toMatchObject({
+    unknownEventTime: 1, partial: true,
+  });
 });

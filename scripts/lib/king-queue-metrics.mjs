@@ -32,6 +32,10 @@ export function queueMetrics(snapshot, { now = Date.now(), windowHours = 24, ale
     throw new Error('invalid time options');
   if (!snapshot || !Array.isArray(snapshot.items) || !Array.isArray(snapshot.events) || !Array.isArray(snapshot.rules))
     throw new Error('snapshot needs items, events and rules arrays');
+  const asOf = timestamp(snapshot.asOf);
+  const cutoff = asOf !== null && asOf <= now ? asOf : now;
+  const since = timestamp(snapshot.eventsCompleteSince);
+  const eventWindowComplete = asOf !== null && asOf <= now && since !== null && since <= asOf - windowHours * HOUR;
   const rules = new Set(
     snapshot.rules.map((r) => {
       if (!r || typeof r.from_state !== 'string' || typeof r.to_state !== 'string') throw new Error('invalid rule');
@@ -79,9 +83,9 @@ export function queueMetrics(snapshot, { now = Date.now(), windowHours = 24, ale
   }
   const throughput = { review: 0, 'publication-ready': 0, done: 0 };
   let rejected = 0;
-  let disallowedRecorded = 0;
+  let currentRuleMismatches = 0;
   let unknownEventTime = 0;
-  const start = now - windowHours * HOUR;
+  const start = cutoff - windowHours * HOUR;
   const identities = new Map();
   const conflicts = new Set();
   for (const event of snapshot.events) {
@@ -100,7 +104,7 @@ export function queueMetrics(snapshot, { now = Date.now(), windowHours = 24, ale
   for (const [id, { event }] of identities) {
     if (conflicts.has(id)) continue;
     const at = timestamp(event.at);
-    if (at === null || at > now) {
+    if (at === null || at > cutoff) {
       unknownEventTime++;
       continue;
     }
@@ -111,7 +115,7 @@ export function queueMetrics(snapshot, { now = Date.now(), windowHours = 24, ale
     }
     if (!event.from_state || !event.to_state || event.from_state === event.to_state) continue;
     if (!rules.has(JSON.stringify([event.from_state, event.to_state]))) {
-      disallowedRecorded++;
+      currentRuleMismatches++;
       continue;
     }
     if (event.to_state === 'Review') throughput.review++;
@@ -124,9 +128,11 @@ export function queueMetrics(snapshot, { now = Date.now(), windowHours = 24, ale
     hours: queues[stage].oldestHours,
   }));
   if (rejected) alerts.push({ kind: 'rejected-transitions', count: rejected });
-  if (disallowedRecorded) alerts.push({ kind: 'disallowed-recorded-transitions', count: disallowedRecorded });
+  if (currentRuleMismatches) alerts.push({ kind: 'current-rule-mismatch', count: currentRuleMismatches });
   return {
-    windowHours, queues, throughput, rejected, disallowedRecorded, unknownEventTime, anomalies, alerts,
-    partial: unknownEventTime > 0 || anomalies.length > 0,
+    windowHours, queues, throughput, rejected, currentRuleMismatches, unknownEventTime, anomalies, alerts,
+    eventWindowComplete,
+    partial: !eventWindowComplete || unknownEventTime > 0 || anomalies.length > 0 ||
+      currentRuleMismatches > 0 || STAGES.some((stage) => queues[stage].unknownAge > 0),
   };
 }

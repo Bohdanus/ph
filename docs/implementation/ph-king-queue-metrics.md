@@ -8,7 +8,7 @@ The snapshot contains three arrays.
 - `events` contains `code`, `from_state`, `to_state` and `at` from work item events. Include `kind: "rejected"` only for separately recorded rejection evidence. King state events alone cannot establish rejected attempts.
 - `rules` contains the current `from_state` and `to_state` pairs from King state rules.
 
-The report counts valid transitions in the last 24 hours, explicit rejections, and recorded transitions outside the supplied rules separately. It alerts on those last two categories and on queue ages of at least eight hours. Missing or future timestamps remain unknown. Verification and blocked-stage attribution require explicit evidence. Snapshot completeness and freshness remain the exporter’s responsibility. No alert changes King state.
+The report counts valid transitions in the last 24 hours, explicit rejections, and mismatches against the supplied current rules separately. It alerts on those last two categories and on queue ages of at least eight hours. Missing or future timestamps remain unknown. Verification and blocked-stage attribution require explicit evidence. Set `asOf` and `eventsCompleteSince` to the snapshot time and the start of the exporter’s complete event window. Throughput uses the snapshot time when valid. Coverage is unknown without both timestamps. A mismatch against current rules does not establish a historical violation. No alert changes King state.
 
 Supply immutable event IDs as positive decimal strings. Exact duplicates count once. Missing or conflicting IDs and unknown states appear in `anomalies`, and `partial` indicates that the counts should be read as observations rather than complete totals.
 
