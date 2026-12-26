@@ -1,4 +1,5 @@
 import { restoreToolRasterBacking } from './raster-processor-backing.ts';
+import { releaseCanvas } from '../util/release-canvas.ts';
 import { captureDataToken, checkDataToken } from '../engine/workspace/session-identity.ts';
 import { useCallback, useEffect, useRef } from 'react';
 import { v4 as uuidv4 } from 'uuid';
@@ -452,9 +453,8 @@ export const useLayers = () => {
   const releaseDocumentSample = useCallback(() => {
     const surface = documentSampleRef.current?.sample?.bitmap as OffscreenCanvas | undefined;
     documentSampleRef.current = null;
-    if (!surface) return;
-    surface.width = 0;
-    surface.height = 0;
+    // Every caller has work to finish after this: a commit, a cancel's redraw, the next composite.
+    if (surface) releaseCanvas(surface);
   }, []);
   // A replaced document or an unmount ends any gesture. Selecting another layer does not: a held
   // stroke still commits against the composite it was previewed with.
