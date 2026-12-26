@@ -1144,6 +1144,25 @@ describe('two pointers on one close control', () => {
     });
   });
 
+  describe.each([
+    { how: 'names no pointer', click: (control: HTMLElement) => fireEvent.click(control, { detail: 1 }) },
+    { how: 'names an id no press carries', click: (control: HTMLElement) => clickOf(control, 999) },
+  ])('two fingers that began the same close, the second one clicking by name, then a click that $how', ({ click }) => {
+    it('is judged by the press of the finger that has not clicked, and a fresh assistive click still closes', () => {
+      const { rerenderWith } = mount([A, B]);
+      const control = closers()[0]!;
+      fireEvent.pointerDown(control, { pointerId: 1, button: 0 });
+      fireEvent.pointerDown(control, { pointerId: 2, button: 0 });
+      clickOf(control, 2);
+      expect(onRequestClose).toHaveBeenCalledExactlyOnceWith('a');
+      rerenderWith([{ ...A, dirty: true }, B], 'a');
+      click(control);
+      expect(onRequestClose).toHaveBeenCalledOnce();
+      fireEvent.click(control, { detail: 0 });
+      expect(onRequestClose).toHaveBeenCalledTimes(2);
+    });
+  });
+
   describe('a click that names its pointer', () => {
     it('is judged by its own press: the earlier pointer is refused and the one that saw the Discard is not', () => {
       const { rerenderWith } = mount([A, B]);

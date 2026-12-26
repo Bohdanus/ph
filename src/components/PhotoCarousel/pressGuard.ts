@@ -135,7 +135,14 @@ export function usePressGuard() {
         return press.key === key && press.wording === wording;
       }
 
-      const press = named !== null ? pointers.current.get(named) : latest.current;
+      // A click made by a pointer that names none of the presses (or no pointer at all) is judged by the latest press and,
+      // when that one has been settled by another finger's own click, by the newest press that is still unsettled: the
+      // click of a finger is never taken for a fresh authorization while one of its presses is outstanding. A click with no
+      // detail is not a pointer's, and is judged only by a press that is still the latest.
+      const press =
+        named !== null
+          ? pointers.current.get(named)
+          : (latest.current ?? (event.detail > 0 ? ([...pointers.current.values()].at(-1) ?? null) : null));
       const ambiguous = named === null && press?.ambiguous === true;
       if (named !== null) forget(named);
       else if (event.detail === 0) {
