@@ -52,6 +52,35 @@ functions, or per-agent authentication. Verify those separately before
 changing grants or exposing a client route. No policies or grants are
 changed by this documentation.
 
+### Append-only log protection and recovery
+
+`messages`, `work_item_events` and `decisions` refuse row changes through their own
+triggers. Since migration `20261220075548` (PEWORK-235) they also refuse TRUNCATE
+through a statement trigger, and `service_role` holds neither TRUNCATE nor DELETE on
+them. The repository file of that name is the statement the ledger records; it is
+already applied, so do not apply it again. Its rollback is under `supabase/rollback/`
+and is run only on the owner's instruction.
+
+The guards stop accidents and service-key mistakes, not the owner role: `postgres`,
+which the SQL connector uses, can disable or drop a guard and then truncate
+(PEWORK-77 covers that). The other coordination tables still grant TRUNCATE and
+DELETE to `service_role`.
+
+**There is no automatic backup.** On 26 Dec 2026 the King organization was on the
+Free plan, for which Supabase keeps no restorable daily backups and recommends
+exporting the data yourself. A guard is not recovery: until the owner schedules a
+dump kept outside the project, or changes plan, a lost log cannot be restored. With
+the database password held by the owner:
+
+```bash
+pg_dump -Fc -f king-$(date +%Y%m%d).dump "$KING_DATABASE_URL"
+```
+
+Restore into a new, empty database and compare row counts before repointing anything.
+The restore drill in `scripts/integration/append-only-guards.integration.mjs` does
+this on a disposable cluster: data, guards, grants and sequence positions come back.
+The `King database guards` workflow runs it with PostgreSQL 17.
+
 ### King runtime adapter
 
 `scripts/lib/king-agent-client.mjs` binds a saved identity to an authenticated runtime and transport, validates receipts and limits inbox reads to that agent. Its local tests do not prove live enrollment. Direct SQL writes do not provide the adapter's authentication guarantees.
