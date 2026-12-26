@@ -1029,10 +1029,15 @@ const REVIEWED = {
       'Windows-only test fixtures create temporary files under unique OS temporary directories; skipped on non-Windows.',
     patterns: `filesystem-write:mkdtempSync=11 filesystem-write:writeFileSync=9 filesystem-write:rmSync=11 filesystem-write:mkdirSync=1`,
   },
+  'wsl-checkout-preflight.test.mjs': {
+    scope:
+      'Most cases run on an in-memory filesystem. The installer cases copy scripts/ under a unique OS temporary directory and run it with no git on PATH; the directory is removed afterwards.',
+    patterns: `filesystem-write:rmSync=1 filesystem-write:mkdtempSync=1 filesystem-write:cpSync=1 filesystem-write:writeFileSync=2 subprocess:spawnSync=1`,
+  },
   'wsl-setup.test.mjs': {
     scope:
       'Linux-only test fixtures create temporary files under unique OS temporary directories; skipped on non-Linux.',
-    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:mkdirSync=2 filesystem-write:copyFileSync=1 filesystem-write:writeFileSync=2 filesystem-write:chmodSync=2 filesystem-write:rmSync=1 subprocess:spawnSync=1`,
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:mkdirSync=3 filesystem-write:copyFileSync=1 filesystem-write:writeFileSync=5 filesystem-write:chmodSync=3 filesystem-write:rmSync=1 subprocess:spawnSync=1`,
   },
   'secrets.test.mjs': {
     scope:
