@@ -938,7 +938,7 @@ const REVIEWED = {
   'publication-batch.test.mjs': {
     scope:
       'Disposable work repository, linked worktree, two local bare remotes and their hooks, created under one unique OS temporary directory per test and removed afterwards; scripts are copied from this repository into it (read-only source). Children are git, npm, node and the fixture hooks, with an isolated HOME and git config and every inherited GIT_*/PH_* variable removed; the one hook that kills a process kills its own parent receive-pack. No network. Skipped on Windows.',
-    patterns: `filesystem-write:chmodSync=3 filesystem-write:cpSync=2 filesystem-write:mkdirSync=3 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=3 filesystem-write:writeFileSync=14 subprocess:execFileSync=1 subprocess:spawnSync=6`,
+    patterns: `filesystem-write:chmodSync=3 filesystem-write:cpSync=2 filesystem-write:mkdirSync=3 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=3 filesystem-write:writeFileSync=15 subprocess:execFileSync=1 subprocess:spawnSync=6`,
   },
   'pinned-git-transport.test.mjs': {
     scope:
