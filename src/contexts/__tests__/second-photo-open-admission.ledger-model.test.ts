@@ -257,7 +257,12 @@ function outgoingPhoto(overrides: Partial<Pick<OutgoingPhoto, 'documentRevision'
       registry: {
         getDocumentGeneration: () => world.gen,
         attachDocumentRelease: (id: string, release: () => void, generation?: number) => {
-          world.attached.push({ id, release, generation });
+          const entry = { id, release, generation };
+          world.attached.push(entry);
+          return () => {
+            const at = world.attached.indexOf(entry);
+            if (at >= 0) world.attached.splice(at, 1);
+          };
         },
       },
       openDocumentIds: () => [world.doc],

@@ -69,6 +69,8 @@ const B_BYTES = 124;
 const size = { width: 800, height: 600 };
 const frame = documentFrameFromSize(size);
 let sequence = 0;
+/** The document id `publishB` last gave B. */
+let incomingId = 'incoming-unpublished';
 const opened: string[] = [];
 
 const bitmap = (width: number, height: number) => new FakeImageBitmap(width, height) as unknown as ImageBitmap;
@@ -198,7 +200,7 @@ function reserve(file: File, photo?: OutgoingPhoto) {
         if (photo) releaseWorkspaceCharge(photo.sources);
         if (result.pending.state === 'pending') result.pending.fail();
         result.scratch?.drained();
-        if (result.outgoing && !result.outgoing.rollback()) result.outgoing.commit();
+        if (result.outgoing && !result.outgoing.rollback()) result.outgoing.commit(incomingId);
       });
     }
     return result;
@@ -537,7 +539,7 @@ describe('admission that charges the outgoing photo', () => {
     const adopted = grant.pending.acquire(bitmap(3, 2));
     if (!adopted.ok) throw new Error(adopted.message);
     cleanups.push(() => adopted.lease.release());
-    expect(grant.outgoing.commit()).toBe(true);
+    expect(grant.outgoing.commit(incomingId)).toBe(true);
     grant.scratch!.drained();
     expect(ledger.snapshot().liveBytes).toBe(cost.total + 24);
 
@@ -660,6 +662,7 @@ function switchTo(a: Photo, documentId: string, changes: Partial<DocumentSlice> 
 /** Adopts B's bitmap, makes B the live document and ties its raster to B's disposal, as the provider does. */
 function publishB(a: Photo, grant: Grant) {
   const documentId = `incoming-${++sequence}`;
+  incomingId = documentId;
   opened.push(documentId);
   const raster = bitmap(3, 2);
   const adopted = grant.pending.acquire(raster);
@@ -677,7 +680,7 @@ async function published(width: number, height: number, spare = 1_000_000) {
   const grant = await admit(a.picked());
   const documentId = publishB(a, grant);
   showCanvases(a, width, height);
-  expect(grant.outgoing.commit()).toBe(true);
+  expect(grant.outgoing.commit(incomingId)).toBe(true);
   return { a, cost, grant, documentId, budget: cost.total + B_BYTES + spare };
 }
 
@@ -888,7 +891,7 @@ describe('commit and rollback', () => {
     const a = openA();
     install(1_000_000);
     const grant = await admit(a.picked());
-    expect(grant.outgoing.commit()).toBe(false);
+    expect(grant.outgoing.commit(incomingId)).toBe(false);
     expect(grant.outgoing.rollback()).toBe(false);
     grant.pending.fail();
     expect(grant.outgoing.rollback()).toBe(false);
@@ -898,7 +901,7 @@ describe('commit and rollback', () => {
     const releases = vi.spyOn(ledger, 'adopt');
 
     expect(grant.outgoing.rollback()).toBe(true);
-    expect(grant.outgoing.commit()).toBe(false);
+    expect(grant.outgoing.commit(incomingId)).toBe(false);
     expect(grant.outgoing.drain()).toEqual({ ok: true });
     expect(releases).not.toHaveBeenCalled();
     expect(ledger.snapshot()).toMatchObject(empty());
@@ -912,7 +915,7 @@ describe('commit and rollback', () => {
     const after = ledger.snapshot();
 
     expect(grant.outgoing.rollback()).toBe(false);
-    expect(grant.outgoing.commit()).toBe(true);
+    expect(grant.outgoing.commit(incomingId)).toBe(true);
     expect(ledger.snapshot()).toEqual(after);
   });
 
@@ -936,7 +939,7 @@ describe('commit and rollback', () => {
     const b = await admit(a.picked());
     const c = await admit(a.picked());
     publishB(a, b);
-    expect(b.outgoing.commit()).toBe(true);
+    expect(b.outgoing.commit(incomingId)).toBe(true);
     b.outgoing.drain();
 
     c.pending.fail();
@@ -955,9 +958,9 @@ describe('commit and rollback', () => {
     install(1_000_000);
     const grant = await admit(a.picked());
     const documentId = publishB(a, grant);
-    if (commit) grant.outgoing.commit();
+    if (commit) grant.outgoing.commit(incomingId);
     releaseWorkspaceCharge(a.sources);
-    if (!commit) expect(grant.outgoing.commit()).toBe(true);
+    if (!commit) expect(grant.outgoing.commit(incomingId)).toBe(true);
     showCanvases(a, 40, 30);
 
     expect(grant.outgoing.drain()).toEqual({ ok: true });
@@ -1039,7 +1042,7 @@ describe('closing and switching', () => {
       const grant = await admit(picked);
       const next = publishB(a, grant);
       showCanvases(a, width, height);
-      grant.outgoing.commit();
+      grant.outgoing.commit(incomingId);
       expect(grant.outgoing.drain()).toEqual({ ok: true });
       getAssetRegistry().disposeDocument(current);
       current = next;
@@ -1074,7 +1077,7 @@ describe('closing and switching', () => {
     // In flight, the published admission still holds it.
     expect(isHeld(a.rasters.clip, 324)).toBe(true);
     publishB(a, next);
-    next.outgoing.commit();
+    next.outgoing.commit(incomingId);
     next.outgoing.drain();
 
     expect(isHeld(a.rasters.clip, 324)).toBe(false);
@@ -1153,7 +1156,76 @@ describe('publication that was not committed', () => {
     expect(grant.outgoing.rollback()).toBe(false);
 
     expect(ledger.snapshot()).toEqual(before);
-    expect(grant.outgoing.commit()).toBe(true);
+    expect(grant.outgoing.commit(incomingId)).toBe(true);
+  });
+});
+
+describe('a commit that comes after the switch back to A', () => {
+  /** B published and drained on screen at 40 x 30, then A shown again, with nothing committed yet. */
+  async function backOnA() {
+    const a = openA();
+    const cost = costOfA(a.sources);
+    install(cost.total + B_BYTES + 1_000_000);
+    const grant = await admit(a.picked());
+    const documentId = publishB(a, grant);
+    showCanvases(a, 40, 30);
+    expect(grant.outgoing.drain()).toEqual({ ok: true });
+    switchTo(a, a.documentId);
+    showCanvases(a, 30, 20);
+    return { a, cost, grant, documentId };
+  }
+
+  it.each([
+    ['straight away', false],
+    ['after a recharge on A', true],
+  ])('covers and watches B when it comes %s', async (_label, recharged) => {
+    const { a, cost, grant, documentId } = await backOnA();
+    if (recharged) expect(rechargeWorkspaceDisplay(a.sources)).toEqual({ ok: true });
+    const watched = vi.spyOn(getAssetRegistry(), 'attachDocumentRelease');
+
+    expect(grant.outgoing.commit(documentId)).toBe(true);
+
+    expect(watched.mock.calls.map(([id]) => id)).toEqual([documentId]);
+    watched.mockRestore();
+    expect(ledger.snapshot().liveBytes).toBe(liveWithB(cost, 40, 30));
+    expect(rechargeWorkspaceDisplay(a.sources)).toEqual({ ok: true });
+    expect(ledger.snapshot().liveBytes).toBe(liveWithB(cost, 40, 30));
+
+    getAssetRegistry().disposeDocument(documentId);
+    ledger.assertConsistent();
+    expect(ledger.snapshot().liveBytes).toBe(cost.total);
+  });
+
+  it('does not take the outgoing photo for the second one', async () => {
+    const { a, grant } = await backOnA();
+    expect(grant.outgoing.commit(a.documentId)).toBe(false);
+  });
+});
+
+describe('an admission that was rolled back', () => {
+  it('leaves nothing for the disposal of A to run', async () => {
+    const a = openA();
+    install(1_000_000);
+    const registry = getAssetRegistry();
+    const attach = registry.attachDocumentRelease.bind(registry);
+    const ran = vi.fn();
+    const spy = vi.spyOn(registry, 'attachDocumentRelease').mockImplementation((id, release, generation) =>
+      attach(
+        id,
+        () => {
+          ran();
+          release();
+        },
+        generation
+      )
+    );
+    abandon(await admit(a.picked()));
+    spy.mockRestore();
+
+    registry.disposeDocument(a.documentId);
+
+    expect(ran).not.toHaveBeenCalled();
+    expect(ledger.snapshot()).toMatchObject(empty());
   });
 });
 
@@ -1228,7 +1300,7 @@ describe('rules that only a particular order of events shows', () => {
         throw new Error('attach broke');
       });
 
-      expect(grant.outgoing.commit()).toBe(true);
+      expect(grant.outgoing.commit(incomingId)).toBe(true);
       spy.mockRestore();
       expect(grant.outgoing.drain()).toEqual({ ok: true });
       releaseWorkspaceCharge(a.sources);
@@ -1247,7 +1319,7 @@ describe('rules that only a particular order of events shows', () => {
     install(cost.total + B_BYTES + spare);
     const grant = await admit(a.picked());
     publishB(a, grant);
-    expect(grant.outgoing.commit()).toBe(true);
+    expect(grant.outgoing.commit(incomingId)).toBe(true);
     showCanvases(a, 40, 30);
     return { a, cost, grant };
   }
@@ -1344,7 +1416,7 @@ describe('rules that only a particular order of events shows', () => {
     const earlier = stringsOfA();
     const first = await admit(a.picked());
     const b = publishB(a, first);
-    first.outgoing.commit();
+    first.outgoing.commit(incomingId);
     first.outgoing.drain();
     getAssetRegistry().disposeDocument(b);
     switchTo(a, a.documentId, { fileName: 'a file name long enough to change the size of the strings.png' });
@@ -1354,7 +1426,7 @@ describe('rules that only a particular order of events shows', () => {
     const second = await admit(a.picked());
     expect(isHeld(earlier.key, earlier.bytes)).toBe(true);
     publishB(a, second);
-    second.outgoing.commit();
+    second.outgoing.commit(incomingId);
     second.outgoing.drain();
 
     expect(isHeld(earlier.key, earlier.bytes)).toBe(false);

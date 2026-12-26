@@ -773,7 +773,7 @@ async function run(sequence: Sequence): Promise<Disagreement | null> {
             break;
           }
           count(clipHolds.length ? 'census admitted with the clipboard' : 'census admitted without it');
-          expect(charged.commit()).toBe(true);
+          expect(charged.commit(live().documentId)).toBe(true);
           const previous = census;
           census = {
             ids,
