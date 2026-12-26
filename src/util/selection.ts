@@ -822,28 +822,33 @@ function rasterizePolygonMask(contours: Point[][], width: number, height: number
   }
 
   const canvas = createSelectionCanvas(width, height);
-  const ctx = getSelectionCanvasContext(canvas);
+  // Only `mask`, a copy, leaves this block, so the canvas is given back before the CPU fallback allocates and loops.
+  try {
+    const ctx = getSelectionCanvasContext(canvas);
 
-  if (ctx) {
-    try {
-      ctx.save();
-      ctx.clearRect(0, 0, width, height);
-      ctx.fillStyle = 'black';
-      drawPolygonContoursPath(ctx, validContours);
-      if (validContours.length === 1) ctx.fill();
-      else ctx.fill('evenodd');
-      ctx.restore();
+    if (ctx) {
+      try {
+        ctx.save();
+        ctx.clearRect(0, 0, width, height);
+        ctx.fillStyle = 'black';
+        drawPolygonContoursPath(ctx, validContours);
+        if (validContours.length === 1) ctx.fill();
+        else ctx.fill('evenodd');
+        ctx.restore();
 
-      const imageData = ctx.getImageData(0, 0, width, height);
-      const mask = new Uint8Array(width * height);
-      for (let i = 0; i < mask.length; i++) {
-        mask[i] = imageData.data[i * 4 + 3];
+        const imageData = ctx.getImageData(0, 0, width, height);
+        const mask = new Uint8Array(width * height);
+        for (let i = 0; i < mask.length; i++) {
+          mask[i] = imageData.data[i * 4 + 3];
+        }
+
+        return { values: mask, preservesCoverage: true };
+      } catch {
+        // Fall through to CPU rasterization for tests and reduced canvas environments.
       }
-
-      return { values: mask, preservesCoverage: true };
-    } catch {
-      // Fall through to CPU rasterization for tests and reduced canvas environments.
     }
+  } finally {
+    releaseCanvas(canvas);
   }
 
   const mask = new Uint8Array(width * height);
