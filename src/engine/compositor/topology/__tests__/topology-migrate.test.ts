@@ -3,7 +3,7 @@ import { LAYER_BLEND_MODES } from '../../../../contexts/layer-types.ts';
 import { evaluateTopology, pinTopologySnapshot, type ContentRaster } from '../evaluate.ts';
 import { migrateFlatLayers, type FlatLayerLike, type FlatPlacement, type MaterializedContent } from '../migrate.ts';
 import { TOPOLOGY_BLEND_MODES } from '../types.ts';
-import { flatOracle, noise, prng, solid } from './fixtures.ts';
+import { UNPRINTABLE_THROWN, flatOracle, noise, prng, solid } from './fixtures.ts';
 
 const flat = (id: string, overrides: Partial<FlatLayerLike> = {}): FlatLayerLike => ({
   id,
@@ -305,5 +305,33 @@ describe('migration reads every caller-supplied value once', () => {
       content: { revision: 4, width: 3, height: 1 },
     });
     expect(Object.values(reads).every((count) => count === 1)).toBe(true);
+  });
+});
+
+describe('a thrown value that cannot be printed', () => {
+  it.each(UNPRINTABLE_THROWN)('is refused, not rethrown, when contentOf throws %s', (_label, thrown) => {
+    const result = migrateFlatLayers(
+      { a: flat('a') },
+      {
+        contentOf: () => {
+          throw thrown();
+        },
+      }
+    );
+    expect(result.ok).toBe(false);
+    expect(codesOf(result)).toEqual([['malformed', null]]);
+    expect(result.ok ? '' : result.refusals[0].detail).toBe('flat record could not be read: unprintable thrown value');
+  });
+
+  it('keeps the detail of an ordinary thrown Error', () => {
+    const result = migrateFlatLayers(
+      { a: flat('a') },
+      {
+        contentOf: () => {
+          throw new Error('boom');
+        },
+      }
+    );
+    expect(result.ok ? '' : result.refusals[0].detail).toBe('flat record could not be read: Error: boom');
   });
 });
