@@ -25,6 +25,12 @@ import {
   stubPixelOffscreenCanvas,
 } from '../../__tests__/fixtures/pixelCanvas.ts';
 
+const drafts = vi.hoisted(() => ({ discard: vi.fn() }));
+vi.mock('../../hooks/filter-gallery-draft.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../hooks/filter-gallery-draft.ts')>()),
+  discardFilterGalleryDraftsBeforeLayerCommand: drafts.discard,
+}));
+
 const SIZE = { width: 8, height: 8 };
 const FRAME = documentFrameFromSize(SIZE);
 const CLIP = [11, 22, 33, 255, 44, 55, 66, 255, 77, 88, 99, 255, 111, 122, 133, 255];
@@ -151,6 +157,7 @@ const used = () => {
 };
 
 beforeEach(() => {
+  drafts.discard.mockClear();
   stubPixelOffscreenCanvas();
   installPixelCanvasElement();
   decode = vi.fn(copyPixels);
@@ -198,7 +205,7 @@ function outsideMask(): Selection {
   })!;
 }
 
-describe('a mask wholly outside the document (open defect)', () => {
+describe('a mask wholly outside the document', () => {
   it('is the selection this test means: it has no snapshot, and the copy answers false', () => {
     const harness = setup();
     select(harness, outsideMask());
@@ -220,5 +227,34 @@ describe('a mask wholly outside the document (open defect)', () => {
     expect(copy(harness)).toBe(false);
 
     expect(strings).not.toHaveBeenCalled();
+  });
+
+  it('leaves a Filter Gallery draft alone on copy to a new layer, which has nothing to copy', async () => {
+    const harness = setup();
+    select(harness, outsideMask());
+    emptyDecodeCache();
+    installLedger(1 << 20);
+    const strings = vi.spyOn(globalThis, 'atob');
+
+    let answer = true;
+    await act(async () => {
+      answer = await harness.result.current.clipboard.layerViaCopy();
+    });
+
+    expect(answer).toBe(false);
+    expect(drafts.discard).not.toHaveBeenCalled();
+    expect(strings).not.toHaveBeenCalled();
+    expect(used()).toEqual({ live: 0, pending: 0, allocations: 0, open: 0 });
+  });
+
+  it('discards the draft before a copy to a new layer that does have pixels (control)', async () => {
+    const harness = setup();
+    installLedger(1 << 20);
+
+    await act(async () => {
+      await harness.result.current.clipboard.layerViaCopy();
+    });
+
+    expect(drafts.discard).toHaveBeenCalled();
   });
 });
