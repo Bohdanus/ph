@@ -5,7 +5,8 @@
  *
  * The model was written before the arithmetic was read and corrected once, where the code showed a rule the card does not
  * state: a zero-byte holding is never adopted. Its rules: the charge order is the census order, then the photo's strings
- * under a key that names the document, then the workspace strings and display canvases under a key that names their size;
+ * under a key that names the document, then the workspace strings under a key that names their size, then the display
+ * canvases as one entry of the workspace's own holder;
  * a shared identity at equal bytes costs nothing; the final raster is reserved before the scratch; every refusal and every
  * throw leaves the ledger exactly as it was (entries, holders, order); the four staged canvases are priced at the rounded
  * axes of each side.
@@ -53,6 +54,8 @@ const world = vi.hoisted(() => ({
   takes: 0,
   currents: 0,
   attached: [] as { id: string; release: () => void; generation?: number }[],
+  /** The store's document canvas ref, which is how a workspace is told from another. */
+  canvasRef: { current: null },
 }));
 
 function shot(): Census {
@@ -73,6 +76,8 @@ function shot(): Census {
   };
 }
 vi.mock('../outgoing-photo-census.ts', () => ({
+  displayRefs: () => [],
+  liveDisplayCanvasBytes: () => world.display,
   takeOutgoingPhotoCensus: () => shot(),
   isPhotoCensusCurrent: (before: Census) => {
     world.currents += 1;
@@ -245,7 +250,10 @@ function fileOf(width: number, height: number, options: FileOptions = {}): File 
 function outgoingPhoto(overrides: Partial<Pick<OutgoingPhoto, 'documentRevision' | 'generation'>> = {}): OutgoingPhoto {
   return {
     sources: {
-      store: { getCurrentState: () => ({ documentId: world.doc, documentRevision: world.rev }) },
+      store: {
+        getCurrentState: () => ({ documentId: world.doc, documentRevision: world.rev }),
+        canvasRef: world.canvasRef,
+      },
       registry: {
         getDocumentGeneration: () => world.gen,
         attachDocumentRelease: (id: string, release: () => void, generation?: number) => {
@@ -308,6 +316,8 @@ beforeEach(() => {
   world.takes = 0;
   world.currents = 0;
   world.attached = [];
+  // a fresh workspace for each test
+  world.canvasRef = { current: null };
 });
 afterEach(() => {
   installSecondPhotoDecodeEvidence(null);
@@ -673,7 +683,7 @@ describe('the second-photo admission against an independent ledger model', () =>
 });
 
 /* ------------------------------------------------------------------ directed cases */
-const STEPS = [100, 250, 40, 7, 6, 74, 24, 100];
+const STEPS = [100, 250, 40, 7, 6, 10, 64, 24, 100];
 const TOTAL = STEPS.reduce((a, b) => a + b, 0);
 
 function fixed(budget: number, prior = 0) {
@@ -716,8 +726,8 @@ describe('the charge steps in order, with the budget one byte short at each', ()
         expect(result.ok, `step ${k}`).toBe(false);
         if (!result.ok) expect(result.reason).toBe('over-budget');
         expect(ledger.state(), `step ${k}`).toBe(before);
-        // steps 1 to 6 are adoptions: the short one is the last adoption attempted; 7 and 8 are the reservations
-        expect(ledger.attempts.length, `step ${k}`).toBe(k <= 6 ? k : 6);
+        // steps 1 to 7 are adoptions: the short one is the last adoption attempted; 8 and 9 are the reservations
+        expect(ledger.attempts.length, `step ${k}`).toBe(k <= 7 ? k : 7);
         retire();
       }
       const exact = fixed(prior + TOTAL, prior);
@@ -736,7 +746,7 @@ describe('the charge steps in order, with the budget one byte short at each', ()
     }
   );
 
-  it('charges the photo strings and the workspace strings plus display canvases as the last two holdings', async () => {
+  it('charges the photo strings, the workspace strings and the display canvases as the last three holdings', async () => {
     const { ledger, outgoing } = fixed(10_000);
     const admitted = granted(await reserveSecondPhotoOpen(small(), outgoing));
     expect(ledger.attempts).toEqual([
@@ -745,7 +755,8 @@ describe('the charge steps in order, with the budget one byte short at each', ()
       'object-2 40 ok',
       'object-3 7 ok',
       'outgoing-photo:A:1:6 6 ok',
-      'outgoing-workspace:74 74 ok',
+      'outgoing-workspace:10 10 ok',
+      expect.stringMatching(/^outgoing-display:[0-9a-f-]{36}:64 64 ok$/),
     ]);
     expect(admitted.outgoing?.bytes).toEqual({ photo: 100 + 250 + 7 + 6, workspace: 40 + 74 });
     giveEverythingBack(ledger, admitted);
@@ -753,7 +764,7 @@ describe('the charge steps in order, with the budget one byte short at each', ()
 });
 
 describe('a failure part way restores the ledger', () => {
-  it.each([0, 1, 2, 3, 4, 5])(
+  it.each([0, 1, 2, 3, 4, 5, 6])(
     'a non-ledger error from adopt call %i leaves the ledger as it was and propagates',
     async (at) => {
       const { ledger, outgoing } = fixed(10_000);
@@ -891,7 +902,8 @@ describe('when the photo is counted and when it is charged', () => {
     expect(totals.liveBytes).toBe(100 + 250 + 40 + 7 + 6 + 74);
     expect(totals.unmaterializedBytes).toBe(48);
     expect(totals.headroomBytes).toBe(200);
-    expect(wide.ledger.holdersOfEveryEntry().every((holders) => holders === 2)).toBe(true);
+    // both admissions hold every entry but the display one, which the workspace holds once for both
+    expect(wide.ledger.holdersOfEveryEntry().slice().sort()).toEqual([1, 2, 2, 2, 2, 2, 2]);
     a!.pending.fail();
     a!.scratch?.drained();
     expect(a!.outgoing?.rollback()).toBe(true);
@@ -953,7 +965,7 @@ describe('giving the outgoing photo back', () => {
     admitted.scratch?.drained();
     world.attached[0]!.release();
     expect(ledger.snapshot().liveBytes).toBe(40 + 74);
-    admitted.outgoing?.releaseWorkspace();
+    admitted.outgoing?.rollback();
     expect(ledger.snapshot().liveBytes).toBe(0);
     retire();
   });
@@ -968,7 +980,7 @@ function charged(ledger: RecordingLedger) {
   return charge;
 }
 
-describe('the keys of the photo strings and of the workspace strings and display canvases', () => {
+describe('the keys of the photo strings, the workspace strings and the display canvases', () => {
   it('counts the strings of two open documents of the same size twice, because the key names the document', () => {
     const ledger = new RecordingLedger(10_000);
     world.holdings = [];
@@ -980,19 +992,23 @@ describe('the keys of the photo strings and of the workspace strings and display
     expect(ledger.entryNames().sort()).toEqual(['outgoing-photo:A:1:6', 'outgoing-photo:B:1:6']);
   });
 
-  it('shares the workspace part of the same size and holds a changed size beside the old one', () => {
+  it('shares the workspace strings of the same size and keeps one display entry whatever its size', () => {
     const ledger = new RecordingLedger(10_000);
     world.holdings = [];
     world.strings = { photo: 0, workspace: 10 };
     world.display = 64;
     const first = charged(ledger);
-    charged(ledger);
+    const second = charged(ledger);
     expect(ledger.snapshot().liveBytes).toBe(74);
     world.display = 68;
-    expect(() => charged(ledger)).not.toThrow();
-    expect(ledger.snapshot().liveBytes).toBe(74 + 78);
-    first.releaseWorkspace();
-    expect(ledger.snapshot().liveBytes).toBe(74 + 78);
+    const third = charged(ledger);
+    expect(ledger.snapshot().liveBytes).toBe(78);
+    // the others still rely on the strings and the display entry
+    expect(first.rollback()).toBe(true);
+    expect(second.rollback()).toBe(true);
+    expect(ledger.snapshot().liveBytes).toBe(78);
+    expect(third.rollback()).toBe(true);
+    expect(ledger.snapshot().liveBytes).toBe(0);
   });
 
   it('does not adopt a holding of zero bytes, and leaves out an owner with nothing to charge', () => {

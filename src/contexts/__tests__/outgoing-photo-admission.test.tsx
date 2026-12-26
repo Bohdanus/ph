@@ -19,19 +19,29 @@ import type { QualificationRuntime } from '../../engine/memory/decode-profile-qu
 import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
 import { NEW_LAYER_ACTION, OPEN_DOCUMENT_ACTION, type ActionType } from '../../util/constants.ts';
 import { getAssetRegistry } from '../asset-registry.ts';
+import { DISPLAY_CANVAS_COUNT, DISPLAY_CANVAS_REFS } from '../display-canvases.ts';
+import {
+  prepareDocumentSurfaces,
+  publishDocumentSurfaces,
+  registerDocumentSurface,
+  resetUnfreedDocumentSurfacesForTests,
+} from '../../util/document-surfaces.ts';
 import { beginAutosaveActivity } from '../autosave-activity.ts';
 import { documentFrameFromSize } from '../document-frame.ts';
+import { captureDocumentSlice, type DocumentSlice } from '../document-slice.ts';
 import { setExportMemoryPolicy } from '../export-memory-gate.ts';
 import type { BitmapSource } from '../general-types.ts';
 import type { Layer } from '../layer-types.ts';
-import type { OutgoingPhoto } from '../outgoing-photo-admission.ts';
+import { observeOutgoingPhoto, type OutgoingPhoto } from '../outgoing-photo-admission.ts';
 import { takeOutgoingPhotoCensus, type PhotoCensusSources } from '../outgoing-photo-census.ts';
 import {
+  DisplayNotChargedError,
   installSecondPhotoDecodeEvidence,
   reserveSecondPhotoOpen,
   type SecondPhotoDecodeEvidence,
 } from '../second-photo-open-admission.ts';
 import { StoreProvider, useStore } from '../StoreContext.tsx';
+import { rechargeWorkspaceDisplay, releaseWorkspaceCharge } from '../workspace-memory-charge.ts';
 
 /**
  * PEWORK-577 slice 2: the outgoing photo is charged in the same step that admits a second one. The store, asset
@@ -184,9 +194,11 @@ function reserve(file: File, photo?: OutgoingPhoto) {
   return reserveSecondPhotoOpen(file, photo).then((result) => {
     if (result.ok) {
       cleanups.push(() => {
+        // The workspace goes first: with nothing left to charge its canvases, the scratch always comes back.
+        if (photo) releaseWorkspaceCharge(photo.sources);
         if (result.pending.state === 'pending') result.pending.fail();
         result.scratch?.drained();
-        result.outgoing?.releaseWorkspace();
+        if (result.outgoing && !result.outgoing.rollback()) result.outgoing.commit();
       });
     }
     return result;
@@ -236,7 +248,7 @@ async function refusalOf(photo: OutgoingPhoto, file = fileB().file) {
 }
 
 /** Whether the ledger already holds this object at this size: sharing it then costs no byte. */
-function isHeld(identity: object, bytes: number) {
+function isHeld(identity: object | string, bytes: number) {
   const before = ledger.snapshot();
   const capability = ledger.adopt(identity, bytes);
   const after = ledger.snapshot();
@@ -525,6 +537,7 @@ describe('admission that charges the outgoing photo', () => {
     const adopted = grant.pending.acquire(bitmap(3, 2));
     if (!adopted.ok) throw new Error(adopted.message);
     cleanups.push(() => adopted.lease.release());
+    expect(grant.outgoing.commit()).toBe(true);
     grant.scratch!.drained();
     expect(ledger.snapshot().liveBytes).toBe(cost.total + 24);
 
@@ -534,8 +547,8 @@ describe('admission that charges the outgoing photo', () => {
     // The clipboard is not the photo's to give back.
     expect(isHeld(a.rasters.clip, 324)).toBe(true);
 
-    grant.outgoing.releaseWorkspace();
-    grant.outgoing.releaseWorkspace();
+    releaseWorkspaceCharge(a.sources);
+    releaseWorkspaceCharge(a.sources);
     expect(ledger.snapshot().liveBytes).toBe(24);
   });
 
@@ -571,5 +584,800 @@ describe('admission that charges the outgoing photo', () => {
     expect(result).toMatchObject({ ok: true });
     expect(result).not.toHaveProperty('outgoing');
     expect(ledger.snapshot()).toMatchObject({ liveBytes: 0, availableBytes: 0 });
+  });
+});
+
+/* ------------------------------------------------------------------ slice 3: after the second photo is on screen */
+
+type Photo = ReturnType<typeof openA>;
+type Canvas = HTMLCanvasElement;
+/** The four canvases of `openA` are 30 x 20. */
+const A_DISPLAY = 4 * 30 * 20 * 4;
+/** B's scratch in the reviewed plan. */
+const SCRATCH = 100;
+const B_RASTER = 24;
+
+const displayOf = (width: number, height: number) => 4 * width * height * 4;
+
+/** Stands for what publication and the layout after it do: every display canvas takes the live photo's size. */
+function showCanvases(a: Photo, width: number, height: number) {
+  for (const canvas of a.canvases) Object.assign(canvas, { width, height });
+}
+
+/** What the workspace keeps of each photo it parks, to switch back to it. */
+const parked = new Map<string, DocumentSlice>();
+const park = (a: Photo) => {
+  const slice = captureDocumentSlice(a.store().getCurrentState());
+  parked.set(slice.documentId, slice);
+};
+
+function onScreen(a: Photo, documentId: string) {
+  expect(a.store().getCurrentState().documentId).toBe(documentId);
+  a.open.splice(0, a.open.length, documentId);
+}
+
+/** A new document on screen, the outgoing one kept parked unless an ordinary Open is meant. */
+function showDocument(a: Photo, documentId: string, layers: Record<string, Layer>, retainOutgoing = true) {
+  park(a);
+  act(() =>
+    a.dispatch({
+      type: 'REPLACE_DOCUMENT',
+      payload: {
+        documentId,
+        // The workspace's `addPhoto` keeps the outgoing photo open; `File > Open` does not.
+        retainOutgoing,
+        history: [
+          {
+            id: `open-${documentId}`,
+            actionName: OPEN_DOCUMENT_ACTION,
+            layerId: documentId,
+            documentSource: { layers, size, frame },
+          },
+        ],
+        historyIndex: 0,
+        updates: {
+          layers,
+          activeLayerId: documentId,
+          deletedLayers: {},
+          totalSize: size,
+          documentFrame: frame,
+          hasImage: true,
+        },
+      },
+    })
+  );
+  onScreen(a, documentId);
+}
+
+/** The workspace's switch to a parked photo, as a close of the live one also does. The canvases are the caller's to size. */
+function switchTo(a: Photo, documentId: string, changes: Partial<DocumentSlice> = {}) {
+  const incoming = Object.freeze({ ...parked.get(documentId)!, ...changes });
+  park(a);
+  act(() => a.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming } }));
+  onScreen(a, documentId);
+}
+
+/** Adopts B's bitmap, makes B the live document and ties its raster to B's disposal, as the provider does. */
+function publishB(a: Photo, grant: Grant) {
+  const documentId = `incoming-${++sequence}`;
+  opened.push(documentId);
+  const raster = bitmap(3, 2);
+  const adopted = grant.pending.acquire(raster);
+  if (!adopted.ok) throw new Error(adopted.message);
+  getAssetRegistry().attachDocumentRelease(documentId, adopted.lease.release);
+  showDocument(a, documentId, { [documentId]: imageLayer(documentId, raster) });
+  return documentId;
+}
+
+/** A admitted with exactly `spare` bytes beyond A and B, then B published at `width` x `height` and committed. */
+async function published(width: number, height: number, spare = 1_000_000) {
+  const a = openA();
+  const cost = costOfA(a.sources);
+  install(cost.total + B_BYTES + spare);
+  const grant = await admit(a.picked());
+  const documentId = publishB(a, grant);
+  showCanvases(a, width, height);
+  expect(grant.outgoing.commit()).toBe(true);
+  return { a, cost, grant, documentId, budget: cost.total + B_BYTES + spare };
+}
+
+/** What the ledger holds with A and B open: the display entry is never smaller than the canvases of either. */
+const liveWithB = (cost: { total: number }, width: number, height: number) =>
+  cost.total - A_DISPLAY + Math.max(A_DISPLAY, displayOf(width, height)) + B_RASTER;
+
+describe('charging the second photo canvases at the drain point', () => {
+  it.each([
+    ['larger than A', 40, 30],
+    ['the size of A', 30, 20],
+    ['smaller than A', 10, 10],
+  ])('counts canvases %s before the scratch goes, and A canvases no longer', async (_label, width, height) => {
+    const { cost, grant } = await published(width, height);
+    const atReturn: number[] = [];
+    const reservations = vi.spyOn(ledger, 'tryReserve');
+
+    expect(grant.outgoing.drain()).toEqual({ ok: true });
+    atReturn.push(ledger.snapshot().liveBytes);
+
+    expect(atReturn).toEqual([liveWithB(cost, width, height)]);
+    expect(ledger.snapshot()).toMatchObject({ headroomBytes: 0, unmaterializedBytes: 0 });
+    // With room to spare the new charge is taken beside the scratch, which is never lent.
+    expect(reservations).not.toHaveBeenCalled();
+    expect(grant.scratch!.held).toBe(false);
+    expect(grant.outgoing.drain()).toEqual({ ok: true });
+    expect(ledger.snapshot().liveBytes).toBe(liveWithB(cost, width, height));
+    ledger.assertConsistent();
+  });
+
+  it('takes the new charge before the scratch is returned', async () => {
+    const { grant } = await published(40, 30);
+    const seen: unknown[] = [];
+    const adopt = ledger.adopt.bind(ledger);
+    vi.spyOn(ledger, 'adopt').mockImplementation((identity, bytes) => {
+      seen.push([bytes, ledger.snapshot().headroomBytes]);
+      return adopt(identity, bytes);
+    });
+
+    grant.outgoing.drain();
+
+    expect(seen).toEqual([[displayOf(40, 30), SCRATCH]]);
+  });
+
+  // 101 x 6 takes 9696 bytes and 607 x 1 takes 9712: A's 9600 and the scratch's 100 make 9700.
+  it('hands the scratch room to the canvases when there is no other, up to the last byte', async () => {
+    const fits = await published(101, 6, 0);
+    expect(ledger.snapshot().availableBytes).toBe(0);
+    expect(fits.grant.outgoing.drain()).toEqual({ ok: true });
+    ledger.assertConsistent();
+    expect(ledger.snapshot()).toMatchObject({ liveBytes: liveWithB(fits.cost, 101, 6), headroomBytes: 0 });
+  });
+
+  it.each([
+    ['exactly fits', 0, true],
+    ['is one byte over', -1, false],
+  ])('when the new canvases %s', async (_label, extra, fitted) => {
+    // 40 x 30 needs 19200: A's 9600 and the scratch's 100 are free to it, the other 9500 must be spare.
+    const spare = displayOf(40, 30) - A_DISPLAY - SCRATCH + extra;
+    const { a, cost, grant } = await published(40, 30, spare);
+    const before = ledger.snapshot();
+
+    const result = grant.outgoing.drain();
+
+    ledger.assertConsistent();
+    if (fitted) {
+      expect(result).toEqual({ ok: true });
+      expect(ledger.snapshot()).toMatchObject({ liveBytes: liveWithB(cost, 40, 30), availableBytes: 0 });
+      return;
+    }
+    expect(result).toMatchObject({ ok: false, reason: 'over-budget' });
+    expect(ledger.snapshot()).toEqual(before);
+    expect(grant.scratch!.held).toBe(true);
+    expect(() => grant.scratch!.drained()).toThrow(DisplayNotChargedError);
+    expect(ledger.snapshot()).toEqual(before);
+    expect(grant.outgoing.rollback()).toBe(false);
+    expect(ledger.snapshot()).toEqual(before);
+
+    // Closing A returns its photo part, and the same call then succeeds.
+    getAssetRegistry().disposeDocument(a.documentId);
+    expect(grant.outgoing.drain()).toEqual({ ok: true });
+    expect(ledger.snapshot().liveBytes).toBe(liveWithB(cost, 40, 30) - cost.photo);
+    ledger.assertConsistent();
+  });
+
+  it('charges the canvases through the scratch itself, so an unchanged caller cannot skip them', async () => {
+    const { cost, grant } = await published(40, 30);
+    grant.scratch!.drained();
+    expect(ledger.snapshot()).toMatchObject({ liveBytes: liveWithB(cost, 40, 30), headroomBytes: 0 });
+  });
+
+  it('requires the charge once B is live even if nothing was committed', async () => {
+    const a = openA();
+    const cost = costOfA(a.sources);
+    install(cost.total + B_BYTES);
+    const grant = await admit(a.picked());
+    publishB(a, grant);
+    showCanvases(a, 40, 30);
+
+    expect(grant.outgoing.drain()).toMatchObject({ ok: false, reason: 'over-budget' });
+    expect(grant.scratch!.held).toBe(true);
+  });
+
+  it('refuses while the replacement canvases are only staged, and charges them once on screen', async () => {
+    const { a, cost, grant, documentId } = await published(30, 20);
+    const refs = DISPLAY_CANVAS_REFS.map((key) => a.store()[key] as { current: Canvas | null });
+    const unregister = refs.map((ref) =>
+      registerDocumentSurface(ref, {
+        replace: (canvas) => {
+          ref.current = canvas;
+        },
+        current: () => ref.current,
+      })
+    );
+    const staged = prepareDocumentSurfaces(refs, documentId, 40, 30, 1, { freeReplaced: true });
+    const before = ledger.snapshot();
+
+    expect(grant.outgoing.drain()).toMatchObject({ ok: false, reason: 'surfaces-pending' });
+    expect(ledger.snapshot()).toEqual(before);
+
+    const results: unknown[] = [];
+    staged.whenSettled(() => results.push(grant.outgoing.drain()));
+    publishDocumentSurfaces(refs[0]!, documentId);
+
+    expect(results).toEqual([{ ok: true }]);
+    expect(ledger.snapshot()).toMatchObject({ liveBytes: liveWithB(cost, 40, 30), headroomBytes: 0 });
+    for (const off of unregister) off();
+  });
+
+  it('gives up no charge when a replaced canvas cannot be freed', async () => {
+    const { a, grant, documentId } = await published(30, 20);
+    const refs = DISPLAY_CANVAS_REFS.map((key) => a.store()[key] as { current: Canvas | null });
+    const unregister = refs.map((ref) =>
+      registerDocumentSurface(ref, {
+        replace: (canvas) => {
+          ref.current = canvas;
+        },
+        current: () => ref.current,
+      })
+    );
+    Object.defineProperty(a.canvases[0]!, 'width', { configurable: true, get: () => 30, set: () => undefined });
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const staged = prepareDocumentSurfaces(refs, documentId, 40, 30, 1, { freeReplaced: true });
+    const drain = vi.fn();
+    staged.whenSettled(drain);
+    publishDocumentSurfaces(refs[0]!, documentId);
+    const before = ledger.snapshot();
+
+    expect(drain).not.toHaveBeenCalled();
+    expect(grant.outgoing.drain()).toMatchObject({ ok: false, reason: 'release-unconfirmed' });
+    expect(ledger.snapshot()).toEqual(before);
+    for (const off of unregister) off();
+    error.mockRestore();
+    resetUnfreedDocumentSurfacesForTests();
+  });
+
+  it.each([
+    ['taking it beside the scratch', 1],
+    ['taking it in the scratch room', 2],
+  ])('keeps the ledger whole when the ledger throws while %s', async (_label, failing) => {
+    const { cost, grant } = await published(101, 6, 0);
+    const before = ledger.snapshot();
+    const adopt = ledger.adopt.bind(ledger);
+    let calls = 0;
+    const spy = vi.spyOn(ledger, 'adopt').mockImplementation((identity, bytes) => {
+      calls += 1;
+      if (calls === failing) throw new Error('adopt broke');
+      return adopt(identity, bytes);
+    });
+
+    expect(() => grant.outgoing.drain()).toThrow('adopt broke');
+
+    ledger.assertConsistent();
+    expect(ledger.snapshot()).toEqual(before);
+    expect(grant.scratch!.held).toBe(true);
+    spy.mockRestore();
+    expect(grant.outgoing.drain()).toEqual({ ok: true });
+    expect(ledger.snapshot().liveBytes).toBe(liveWithB(cost, 101, 6));
+  });
+
+  it('never answers ok for a charge it did not take, even when the scratch cannot be reserved again', async () => {
+    const { cost, grant } = await published(101, 6, 0);
+    const adopt = ledger.adopt.bind(ledger);
+    let calls = 0;
+    const adopting = vi.spyOn(ledger, 'adopt').mockImplementation((identity, bytes) => {
+      calls += 1;
+      if (calls === 2) throw new Error('adopt broke');
+      return adopt(identity, bytes);
+    });
+    const reserving = vi.spyOn(ledger, 'tryReserve').mockImplementation(() => {
+      throw new Error('reserve broke');
+    });
+
+    expect(() => grant.outgoing.drain()).toThrow('reserve broke');
+
+    ledger.assertConsistent();
+    expect(grant.scratch!.held).toBe(true);
+    expect(grant.outgoing.rollback()).toBe(false);
+    adopting.mockRestore();
+    reserving.mockRestore();
+    expect(grant.outgoing.drain()).toEqual({ ok: true });
+    expect(ledger.snapshot().liveBytes).toBe(liveWithB(cost, 101, 6));
+  });
+});
+
+describe('commit and rollback', () => {
+  it('rolls back a second photo that was never published, once, after the drain', async () => {
+    const a = openA();
+    install(1_000_000);
+    const grant = await admit(a.picked());
+    expect(grant.outgoing.commit()).toBe(false);
+    expect(grant.outgoing.rollback()).toBe(false);
+    grant.pending.fail();
+    expect(grant.outgoing.rollback()).toBe(false);
+    expect(grant.outgoing.drain()).toEqual({ ok: true });
+    expect(grant.outgoing.rollback()).toBe(true);
+    expect(ledger.snapshot()).toMatchObject(empty());
+    const releases = vi.spyOn(ledger, 'adopt');
+
+    expect(grant.outgoing.rollback()).toBe(true);
+    expect(grant.outgoing.commit()).toBe(false);
+    expect(grant.outgoing.drain()).toEqual({ ok: true });
+    expect(releases).not.toHaveBeenCalled();
+    expect(ledger.snapshot()).toMatchObject(empty());
+    ledger.assertConsistent();
+  });
+
+  it('refuses to roll back a published second photo, and keeps every byte', async () => {
+    const { grant } = await published(40, 30);
+    expect(grant.outgoing.rollback()).toBe(false);
+    grant.outgoing.drain();
+    const after = ledger.snapshot();
+
+    expect(grant.outgoing.rollback()).toBe(false);
+    expect(grant.outgoing.commit()).toBe(true);
+    expect(ledger.snapshot()).toEqual(after);
+  });
+
+  it('returns the scratch of a failed open whose own canvases grew meanwhile, and then everything', async () => {
+    const a = openA();
+    const cost = costOfA(a.sources);
+    install(cost.total + B_BYTES);
+    const grant = await admit(a.picked());
+    grant.pending.fail();
+    showCanvases(a, 40, 30);
+
+    expect(grant.outgoing.drain()).toEqual({ ok: true });
+    expect(grant.outgoing.rollback()).toBe(true);
+    expect(ledger.snapshot()).toMatchObject(empty());
+  });
+
+  it('keeps what a published admission holds when another admission of the same photo rolls back', async () => {
+    const a = openA();
+    const cost = costOfA(a.sources);
+    install(cost.total + 2 * B_BYTES);
+    const b = await admit(a.picked());
+    const c = await admit(a.picked());
+    publishB(a, b);
+    expect(b.outgoing.commit()).toBe(true);
+    b.outgoing.drain();
+
+    c.pending.fail();
+    expect(c.outgoing.drain()).toEqual({ ok: true });
+    expect(c.outgoing.rollback()).toBe(true);
+
+    expect(ledger.snapshot()).toMatchObject({ liveBytes: cost.total + B_RASTER, headroomBytes: 0 });
+    ledger.assertConsistent();
+  });
+
+  it.each([
+    ['before the admission is committed', false],
+    ['after it is committed', true],
+  ])('leaves nothing behind when the workspace goes %s', async (_label, commit) => {
+    const a = openA();
+    install(1_000_000);
+    const grant = await admit(a.picked());
+    const documentId = publishB(a, grant);
+    if (commit) grant.outgoing.commit();
+    releaseWorkspaceCharge(a.sources);
+    if (!commit) expect(grant.outgoing.commit()).toBe(true);
+    showCanvases(a, 40, 30);
+
+    expect(grant.outgoing.drain()).toEqual({ ok: true });
+    getAssetRegistry().disposeDocument(a.documentId);
+    getAssetRegistry().disposeDocument(documentId);
+
+    expect(ledger.snapshot()).toMatchObject(empty());
+    ledger.assertConsistent();
+  });
+
+  it('charges nothing for a resize in a workspace that charges nothing', () => {
+    const a = openA();
+    install(1_000_000);
+    expect(rechargeWorkspaceDisplay(a.sources)).toEqual({ ok: true });
+    expect(ledger.snapshot()).toMatchObject(empty());
+  });
+});
+
+describe('closing and switching', () => {
+  it.each([
+    [40, 30],
+    [10, 10],
+  ])('stays exact when B (%i x %i) is closed first and then A', async (width, height) => {
+    const { a, cost, grant, documentId } = await published(width, height);
+    grant.outgoing.drain();
+
+    getAssetRegistry().disposeDocument(documentId);
+    showCanvases(a, 30, 20);
+    expect(rechargeWorkspaceDisplay(a.sources)).toEqual({ ok: true });
+    ledger.assertConsistent();
+    expect(ledger.snapshot().liveBytes).toBe(cost.total);
+
+    getAssetRegistry().disposeDocument(a.documentId);
+    expect(ledger.snapshot().liveBytes).toBe(cost.workspace);
+    showCanvases(a, 0, 0);
+    rechargeWorkspaceDisplay(a.sources);
+    expect(ledger.snapshot().liveBytes).toBe(cost.workspace - A_DISPLAY);
+    releaseWorkspaceCharge(a.sources);
+    expect(ledger.snapshot()).toMatchObject(empty());
+  });
+
+  it.each([
+    [40, 30],
+    [10, 10],
+  ])('stays exact when A is closed first and then B (%i x %i)', async (width, height) => {
+    const { a, cost, grant, documentId } = await published(width, height);
+    grant.outgoing.drain();
+    const held = cost.workspace - A_DISPLAY + displayOf(width, height);
+
+    getAssetRegistry().disposeDocument(a.documentId);
+    ledger.assertConsistent();
+    expect(ledger.snapshot().liveBytes).toBe(held + B_RASTER);
+
+    getAssetRegistry().disposeDocument(documentId);
+    expect(ledger.snapshot().liveBytes).toBe(held);
+    releaseWorkspaceCharge(a.sources);
+    expect(ledger.snapshot()).toMatchObject(empty());
+  });
+
+  it('does not accumulate over repeated switches between sizes', async () => {
+    const a = openA();
+    install(10_000_000);
+    let current = a.documentId;
+    const settled: { liveBytes: number; liveAllocations: number; display: number }[] = [];
+    for (const [width, height] of [
+      [40, 30],
+      [10, 10],
+      [40, 30],
+      [10, 10],
+      [40, 30],
+      [10, 10],
+    ] as const) {
+      const picked: OutgoingPhoto = {
+        sources: a.sources,
+        documentId: current,
+        generation: getAssetRegistry().getDocumentGeneration(current),
+        documentRevision: a.store().getCurrentState().documentRevision,
+      };
+      const grant = await admit(picked);
+      const next = publishB(a, grant);
+      showCanvases(a, width, height);
+      grant.outgoing.commit();
+      expect(grant.outgoing.drain()).toEqual({ ok: true });
+      getAssetRegistry().disposeDocument(current);
+      current = next;
+      ledger.assertConsistent();
+      const { liveBytes, liveAllocations } = ledger.snapshot();
+      settled.push({ liveBytes, liveAllocations, display: displayOf(width, height) });
+    }
+    // Everything but the display entry is the same after every switch.
+    const rest = settled.map(({ liveBytes, display }) => liveBytes - display);
+    expect(new Set(rest.slice(1)).size).toBe(1);
+    expect(new Set(settled.slice(1).map((entry) => entry.liveAllocations)).size).toBe(1);
+    expect(ledger.snapshot().openReservations).toBe(0);
+
+    getAssetRegistry().disposeDocument(current);
+    releaseWorkspaceCharge(a.sources);
+    expect(ledger.snapshot()).toMatchObject(empty());
+  });
+
+  it('drops a replaced clipboard at the next published admission', async () => {
+    const { a, grant, documentId } = await published(30, 20);
+    grant.outgoing.drain();
+    getAssetRegistry().disposeDocument(a.documentId);
+    expect(isHeld(a.rasters.clip, 324)).toBe(true);
+    act(() => a.dispatch({ type: 'SET_SELECTION_CLIPBOARD', payload: null as never }));
+
+    const next = await admit({
+      sources: a.sources,
+      documentId,
+      generation: getAssetRegistry().getDocumentGeneration(documentId),
+      documentRevision: a.store().getCurrentState().documentRevision,
+    });
+    // In flight, the published admission still holds it.
+    expect(isHeld(a.rasters.clip, 324)).toBe(true);
+    publishB(a, next);
+    next.outgoing.commit();
+    next.outgoing.drain();
+
+    expect(isHeld(a.rasters.clip, 324)).toBe(false);
+  });
+});
+
+describe('a registry that throws while the photo part is tied to its document', () => {
+  it.each(['before it records the release', 'after it records the release'])(
+    'holds nothing when it throws %s, and admits the next open exactly',
+    async (when) => {
+      const a = openA();
+      const cost = costOfA(a.sources);
+      install(cost.total + B_BYTES);
+      const registry = getAssetRegistry();
+      const attach = registry.attachDocumentRelease.bind(registry);
+      const spy = vi.spyOn(registry, 'attachDocumentRelease').mockImplementation((id, release, generation) => {
+        if (when.startsWith('after')) attach(id, release, generation);
+        throw new Error('attach broke');
+      });
+
+      await expect(reserve(fileB().file, a.picked())).rejects.toThrow('attach broke');
+
+      ledger.assertConsistent();
+      expect(ledger.snapshot()).toMatchObject({ ...empty(), availableBytes: cost.total + B_BYTES });
+      spy.mockRestore();
+      const grant = await admit(a.picked());
+      expect(ledger.snapshot()).toMatchObject({ liveBytes: cost.total, availableBytes: 0 });
+      // A release left behind by the throwing call is spent: disposing A returns only this admission's part.
+      registry.disposeDocument(a.documentId);
+      expect(ledger.snapshot().liveBytes).toBe(cost.workspace);
+      abandon(grant);
+    }
+  );
+});
+
+describe('the display canvas list', () => {
+  it('is what the census counts as display bytes, each canvas once at its own size', () => {
+    const a = openA();
+    expect(DISPLAY_CANVAS_COUNT).toBe(4);
+    DISPLAY_CANVAS_REFS.forEach((key, index) => {
+      Object.assign(a.store()[key].current!, { width: 10 ** index, height: 1 });
+    });
+    const census = takeOutgoingPhotoCensus(a.sources);
+    expect(census).toMatchObject({ ok: true, displayBytes: 4 * (1 + 10 + 100 + 1000) });
+  });
+});
+
+describe('a second photo that was never published, after another document replaced A', () => {
+  it('returns its scratch and its whole charge whatever size the canvases are now', async () => {
+    const a = openA();
+    const cost = costOfA(a.sources);
+    install(cost.total + B_BYTES);
+    const grant = await admit(a.picked());
+    const other = `replacement-${++sequence}`;
+    opened.push(other);
+    showDocument(a, other, { [other]: imageLayer(other, bitmap(3, 3)) }, false);
+    showCanvases(a, 40, 30);
+    grant.pending.fail();
+
+    expect(grant.outgoing.drain()).toEqual({ ok: true });
+    expect(grant.outgoing.rollback()).toBe(true);
+
+    expect(ledger.snapshot()).toMatchObject(empty());
+  });
+});
+
+describe('publication that was not committed', () => {
+  it('cannot be rolled back while the second photo is the live one', async () => {
+    const a = openA();
+    install(1_000_000);
+    const grant = await admit(a.picked());
+    publishB(a, grant);
+    expect(grant.outgoing.drain()).toEqual({ ok: true });
+    const before = ledger.snapshot();
+
+    expect(grant.outgoing.rollback()).toBe(false);
+
+    expect(ledger.snapshot()).toEqual(before);
+    expect(grant.outgoing.commit()).toBe(true);
+  });
+});
+
+describe('the display entry while both photos are open', () => {
+  it('stays at the size of A when a smaller B is drained, and covers a switch back and forth with no recharge', async () => {
+    const { a, cost, grant, documentId } = await published(10, 10);
+    grant.outgoing.drain();
+    const both = cost.total + B_RASTER;
+    expect(ledger.snapshot().liveBytes).toBe(both);
+
+    switchTo(a, a.documentId);
+    showCanvases(a, 30, 20);
+    expect(ledger.snapshot().liveBytes).toBe(both);
+    expect(rechargeWorkspaceDisplay(a.sources)).toEqual({ ok: true });
+    expect(ledger.snapshot().liveBytes).toBe(both);
+
+    switchTo(a, documentId);
+    showCanvases(a, 10, 10);
+    expect(rechargeWorkspaceDisplay(a.sources)).toEqual({ ok: true });
+    expect(ledger.snapshot().liveBytes).toBe(both);
+  });
+
+  it('covers a smaller B closed back to A with no recharge', async () => {
+    const { a, cost, grant, documentId } = await published(10, 10);
+    grant.outgoing.drain();
+
+    switchTo(a, a.documentId);
+    showCanvases(a, 30, 20);
+    getAssetRegistry().disposeDocument(documentId);
+
+    ledger.assertConsistent();
+    expect(ledger.snapshot().liveBytes).toBe(cost.total);
+  });
+
+  it('keeps the size of a larger parked B through a recharge, and shrinks once B is closed', async () => {
+    const { a, cost, grant, documentId } = await published(40, 30);
+    grant.outgoing.drain();
+
+    switchTo(a, a.documentId);
+    showCanvases(a, 30, 20);
+    expect(rechargeWorkspaceDisplay(a.sources)).toEqual({ ok: true });
+    expect(ledger.snapshot().liveBytes).toBe(liveWithB(cost, 40, 30));
+
+    getAssetRegistry().disposeDocument(documentId);
+    ledger.assertConsistent();
+    expect(ledger.snapshot().liveBytes).toBe(cost.total);
+  });
+
+  it('shrinks to the smaller B once the larger A is closed, with no recharge', async () => {
+    const { a, cost, grant } = await published(10, 10);
+    grant.outgoing.drain();
+
+    getAssetRegistry().disposeDocument(a.documentId);
+
+    ledger.assertConsistent();
+    expect(ledger.snapshot().liveBytes).toBe(cost.workspace - A_DISPLAY + displayOf(10, 10) + B_RASTER);
+  });
+});
+
+describe('rules that only a particular order of events shows', () => {
+  it.each(['before', 'after'])(
+    'still commits when the registry throws %s it watches the disposal of B',
+    async (when) => {
+      const a = openA();
+      install(1_000_000);
+      const grant = await admit(a.picked());
+      const documentId = publishB(a, grant);
+      const registry = getAssetRegistry();
+      const attach = registry.attachDocumentRelease.bind(registry);
+      const spy = vi.spyOn(registry, 'attachDocumentRelease').mockImplementation((id, release, generation) => {
+        if (when === 'after') attach(id, release, generation);
+        throw new Error('attach broke');
+      });
+
+      expect(grant.outgoing.commit()).toBe(true);
+      spy.mockRestore();
+      expect(grant.outgoing.drain()).toEqual({ ok: true });
+      releaseWorkspaceCharge(a.sources);
+      registry.disposeDocument(a.documentId);
+      registry.disposeDocument(documentId);
+
+      ledger.assertConsistent();
+      expect(ledger.snapshot()).toMatchObject(empty());
+    }
+  );
+
+  /** B committed while the canvases still have A's size, as when the replacements are only staged. */
+  async function committedBeforeItsCanvases(spare: number) {
+    const a = openA();
+    const cost = costOfA(a.sources);
+    install(cost.total + B_BYTES + spare);
+    const grant = await admit(a.picked());
+    publishB(a, grant);
+    expect(grant.outgoing.commit()).toBe(true);
+    showCanvases(a, 40, 30);
+    return { a, cost, grant };
+  }
+
+  it('remembers the size of B from the drain, for a later switch back to A', async () => {
+    const { a, cost, grant } = await committedBeforeItsCanvases(1_000_000);
+    expect(grant.outgoing.drain()).toEqual({ ok: true });
+
+    switchTo(a, a.documentId);
+    showCanvases(a, 30, 20);
+    expect(rechargeWorkspaceDisplay(a.sources)).toEqual({ ok: true });
+
+    expect(ledger.snapshot().liveBytes).toBe(liveWithB(cost, 40, 30));
+  });
+
+  it('remembers the size of B from a refused drain too', async () => {
+    const { a, grant } = await committedBeforeItsCanvases(0);
+    expect(grant.outgoing.drain()).toMatchObject({ ok: false, reason: 'over-budget' });
+
+    switchTo(a, a.documentId);
+    showCanvases(a, 30, 20);
+
+    expect(grant.outgoing.drain()).toMatchObject({ ok: false, reason: 'over-budget' });
+    expect(grant.scratch!.held).toBe(true);
+  });
+
+  it('still requires the charge of a committed B after the user has switched back to A', async () => {
+    const { a, grant } = await published(40, 30, 0);
+    expect(grant.outgoing.drain()).toMatchObject({ ok: false, reason: 'over-budget' });
+
+    switchTo(a, a.documentId);
+
+    expect(grant.outgoing.drain()).toMatchObject({ ok: false, reason: 'over-budget' });
+    expect(grant.scratch!.held).toBe(true);
+  });
+
+  /** An admission in flight at 30 x 20, then a second one that sees 40 x 30 and is refused at B's reservation. */
+  async function refusedBesideAnother() {
+    const a = openA();
+    const cost = costOfA(a.sources);
+    install(cost.total + B_BYTES + A_DISPLAY);
+    await admit(a.picked());
+    showCanvases(a, 40, 30);
+    return { a, before: ledger.snapshot() };
+  }
+
+  it('puts the display entry back when a refused admission had grown it', async () => {
+    const { a, before } = await refusedBesideAnother();
+
+    expect(await refusalOf(a.picked())).toBe('over-budget');
+
+    ledger.assertConsistent();
+    expect(ledger.snapshot()).toEqual(before);
+    // Nor is the size the refused admission saw remembered for A.
+    showCanvases(a, 30, 20);
+    expect(rechargeWorkspaceDisplay(a.sources)).toEqual({ ok: true });
+    expect(ledger.snapshot().liveBytes).toBe(before.liveBytes);
+  });
+
+  it('gives back what the refused admission took before it restores the display entry', async () => {
+    const { a } = await refusedBesideAnother();
+    const events: string[] = [];
+    const adopt = ledger.adopt.bind(ledger);
+    vi.spyOn(ledger, 'adopt').mockImplementation((identity, bytes) => {
+      const kind = String(identity).startsWith('outgoing-display:') ? `display ${bytes}` : 'lease';
+      events.push(`take ${kind}`);
+      const capability = adopt(identity, bytes);
+      return {
+        ...capability,
+        release: () => {
+          events.push(`release ${kind}`);
+          return capability.release();
+        },
+      };
+    });
+
+    expect(await refusalOf(a.picked())).toBe('over-budget');
+
+    const restored = events.lastIndexOf(`take display ${A_DISPLAY}`);
+    expect(restored).toBeGreaterThan(events.lastIndexOf('release lease'));
+    expect(events.lastIndexOf('release lease')).toBeGreaterThan(-1);
+  });
+
+  it('replaces the photo part of an earlier published admission of the same photo', async () => {
+    const a = openA();
+    install(1_000_000);
+    const stringsOfA = () => {
+      const census = takeOutgoingPhotoCensus(a.sources);
+      if (!census.ok) throw new Error(census.detail);
+      const bytes = census.stringBytes.photo;
+      const generation = getAssetRegistry().getDocumentGeneration(a.documentId);
+      return { key: `outgoing-photo:${a.documentId}:${generation}:${bytes}`, bytes };
+    };
+    const earlier = stringsOfA();
+    const first = await admit(a.picked());
+    const b = publishB(a, first);
+    first.outgoing.commit();
+    first.outgoing.drain();
+    getAssetRegistry().disposeDocument(b);
+    switchTo(a, a.documentId, { fileName: 'a file name long enough to change the size of the strings.png' });
+    const later = stringsOfA();
+    expect(later.key).not.toBe(earlier.key);
+
+    const second = await admit(a.picked());
+    expect(isHeld(earlier.key, earlier.bytes)).toBe(true);
+    publishB(a, second);
+    second.outgoing.commit();
+    second.outgoing.drain();
+
+    expect(isHeld(earlier.key, earlier.bytes)).toBe(false);
+    expect(isHeld(later.key, later.bytes)).toBe(true);
+  });
+
+  it('gives up the display entry on the old ledger when the workspace is charged on another', () => {
+    const a = openA();
+    const cost = costOfA(a.sources);
+    const observed = observeOutgoingPhoto(a.picked());
+    if (!observed.ok) throw new Error(observed.detail);
+    const old = new WorkspaceMemoryLedger(1_000_000);
+    const next = new WorkspaceMemoryLedger(1_000_000);
+    const first = observed.charge(old);
+    const second = observed.charge(next);
+    if (!first.ok || !second.ok) throw new Error('refused');
+
+    expect(old.snapshot().liveBytes).toBe(cost.total - A_DISPLAY);
+    expect(next.snapshot().liveBytes).toBe(cost.total);
+
+    first.rollback();
+    second.rollback();
+    expect(old.snapshot()).toMatchObject(empty());
+    expect(next.snapshot()).toMatchObject(empty());
   });
 });

@@ -1082,6 +1082,10 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
     'app-global',
     'a WeakMap keyed by bitmap identity, memoizing a pure comparison',
   ],
+  'src/contexts/workspace-memory-charge.ts owners': [
+    'app-global',
+    'a WeakMap keyed by a workspace canvas ref: one memory-charge holder for each workspace, shared by its photos',
+  ],
   'src/contexts/materialization.ts nestedKeyIds': [
     'app-global',
     'a key-string to id intern table, content-addressed (nearest verdict: app-global) and bounded by eviction',
@@ -1446,7 +1450,7 @@ describe('census: the store actions, fields and module state, classified', () =>
     const containers = moduleLevelContainers();
     expect(containers.filter((c) => !Object.hasOwn(MODULE_CONTAINERS, c))).toEqual([]);
     expect(Object.keys(MODULE_CONTAINERS).filter((c) => !containers.includes(c))).toEqual([]);
-    expect(containers.length).toBe(54);
+    expect(containers.length).toBe(55);
   });
 
   it('the known mutable tables are still declared in source', () => {
