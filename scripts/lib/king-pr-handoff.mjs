@@ -11,7 +11,8 @@
 // }
 // A ticket is recognised by the exact line `PR-Intake-Key: <key>`, never by its title. Any other card that names
 // the PR, a ticket for another scope included, holds a new ticket back until the lead lists it in `distinctFrom`.
-// Notes go into a card's body: commit ids in `evidence` would make the dispatch check treat the card as delivered.
+// Notes go into a card's body, and ticket markers are read only from there: commit ids in `evidence` make the
+// dispatch check treat a card as delivered, which is why only the delivery note is written to it.
 import { classifyOpenPullRequests, REPOSITORY } from './king-pr-intake.mjs';
 
 export const MAX_SNAPSHOT_AGE_MS = 30 * 60_000;
@@ -30,8 +31,12 @@ const UNPICKABLE = /\bhold\b|not eligible|ineligible|withdrawn/i;
 // Card references, spelled once for the card query and for the reader of its result. Over-matching only holds a
 // ticket back. Postgres writes the start of a word \m, JavaScript \b. A dash joins numbers only when tight.
 const PR_LINK = String.raw`(?:bohdanus/ph#|pull/)([0-9]{1,6})`;
-const PR_WORD = String.raw`(?:PRs?|pull[\s-]+requests?)[\s:#([-]*`;
-const PR_LIST = String.raw`[0-9]{1,6}(?:(?:\s*(?:[/,+&]|and|or)\s*|[-–])(?:PRs?)?\s*#?\s*[0-9]{1,6})*`;
+// Markdown around the number (**, backticks, brackets) and "no." are part of the spelling.
+const TICK = '`';
+const PR_WORD = String.raw`(?:PRs?|pull[\s-]+requests?)[\s:#([*.` + TICK + String.raw`-]*(?:no\.?[\s#]*)?`;
+const PR_GAP = String.raw`[\s#*` + TICK + ']*';
+const PR_JOIN = String.raw`(?:[\s*` + TICK + String.raw`]*(?:[/,+&](?:\s*(?:and|or|&))?|and|or)|[-–])`;
+const PR_LIST = String.raw`[0-9]{1,6}(?:` + PR_JOIN + PR_GAP + '(?:PRs?)?' + PR_GAP + '[0-9]{1,6})*';
 const SQL_REFERENCE = PR_LINK.replace('([0-9]{1,6})', '[0-9]{1,6}') + '|' + String.raw`\m` + PR_WORD + PR_LIST;
 
 function invalid(label) {
@@ -236,7 +241,7 @@ export function planPullRequestHandoff(input, { now = Date.now() } = {}) {
   const held = [];
   const skipped = [];
   const stamp = new Date(acquiredAt).toISOString();
-  const noted = (card, type, key, headSha, lines, { message, once = false } = {}) => {
+  const noted = (card, type, key, headSha, lines, { message, once = false, column = 'body' } = {}) => {
     const marker = `PR-Intake-Note: ${type} ${key}@${headSha}` + (once ? '' : ' ' + stamp);
     if (card.lines.has(marker)) return;
     // The message goes first: if only one of the two lands, the next run still sees what is left to do.
@@ -249,7 +254,15 @@ export function planPullRequestHandoff(input, { now = Date.now() } = {}) {
         subject: message + ' under ' + card.code,
         body: lines.join('\n') + '\nNo claim or state was changed.',
       });
-    actions.push({ kind: 'note', note: type, code: card.code, key, marker, text: [marker, ...lines].join('\n') });
+    actions.push({
+      kind: 'note',
+      note: type,
+      column,
+      code: card.code,
+      key,
+      marker,
+      text: [marker, ...lines].join('\n'),
+    });
   };
   for (const row of report.rows) {
     const { number, headSha } = row;
@@ -295,9 +308,10 @@ export function planPullRequestHandoff(input, { now = Date.now() } = {}) {
             key,
             headSha,
             [
-              `${proof.kind} by ${proof.commitSha} on both mains. Scope ${proof.scopeReceipt}; review ${proof.reviewReceipt}; CI ${proof.ciReceipt}. The card owner decides its state.`,
+              `Not eligible for pickup: ${proof.kind} by ${proof.commitSha} on both mains. Scope ${proof.scopeReceipt}; review ${proof.reviewReceipt}; CI ${proof.ciReceipt}. The card owner decides its state.`,
             ],
-            { once: true }
+            // In evidence, where the picking query and the dispatch check both stop offering the card.
+            { once: true, column: 'evidence' }
           );
         }
       }
@@ -314,8 +328,15 @@ export function planPullRequestHandoff(input, { now = Date.now() } = {}) {
       continue;
     }
     const { key, distinct, parentCode } = leadDetails(number, offered);
-    if (!byCode.has(parentCode)) {
+    const parent = byCode.get(parentCode);
+    const ticketOfThisPr = (card) => [...card.keys.values()].some((entry) => entry.number === number);
+    if (!parent) {
       held.push({ number, key, reason: 'parent-card-missing', cards: [parentCode] });
+      continue;
+    }
+    if (ticketOfThisPr(parent)) {
+      // A ticket under a ticket of the same PR would be the same work twice.
+      held.push({ number, key, reason: 'parent-is-a-ticket-for-this-pr', cards: [parentCode] });
       continue;
     }
     const existing = cards.find((card) => card.keys.has(key));
@@ -326,12 +347,12 @@ export function planPullRequestHandoff(input, { now = Date.now() } = {}) {
         .filter(
           (card) =>
             card.code !== parentCode &&
-            distinct.has(card.code) &&
-            (card.custody !== 'active' || [...card.keys.values()].some((entry) => entry.number === number))
+            // An existing ticket is judged on its own: the other tickets of its PR do not stand in its way.
+            ((existing && ticketOfThisPr(card)) ||
+              (distinct.has(card.code) && (card.custody !== 'active' || ticketOfThisPr(card))))
         )
         .map((card) => card.code)
     );
-    if (existing) withheld.add(existing.code);
     const unreviewed = cards
       .filter((card) => card.code !== parentCode && card.refs.has(number) && !withheld.has(card.code))
       .map((card) => card.code);
@@ -378,7 +399,9 @@ export function planPullRequestHandoff(input, { now = Date.now() } = {}) {
   for (const card of cards) {
     for (const [key, entry] of card.keys) {
       // Closed is not proof of delivery or replacement, so this only asks for that proof.
-      if (!open.has(entry.number) && card.state !== 'Done')
+      const settled =
+        card.state === 'Done' || [...card.lines].some((l) => l.startsWith(`PR-Intake-Note: delivered ${key}@`));
+      if (!open.has(entry.number) && !settled)
         held.push({ number: entry.number, key, reason: 'pr-not-open', cards: [card.code] });
     }
   }
@@ -394,8 +417,10 @@ export function handoffCardsSql(parentCodes = []) {
     "  'code', code, 'state', state, 'attempt', attempt, 'owner', owner_agent_id, 'text', text) order by id), '[]'::json))",
     "from (select id, code, state, attempt, owner_agent_id, concat_ws(E'\\n',",
     `    (select string_agg(m[1], E'\\n') from regexp_matches(whole, ${literal(SQL_REFERENCE)}, 'gi') m),`,
-    "    (select string_agg(line, E'\\n' order by n) from unnest(string_to_array(whole, E'\\n'))",
-    "       with ordinality u(line, n) where line like 'PR-Intake-%')) as text",
+    "    (select string_agg(line, E'\\n' order by n) from unnest(string_to_array(body, E'\\n'))",
+    "       with ordinality u(line, n) where line like 'PR-Intake-%'),",
+    "    (select string_agg(line, E'\\n') from unnest(string_to_array(coalesce(evidence, ''), E'\\n')) u(line)",
+    "       where line like 'PR-Intake-Note: delivered %')) as text",
     "  from (select *, title || E'\\n' || body || E'\\n' || coalesce(evidence, '') as whole from work_items) w) c",
     "where text <> ''" + (parents ? ' or code in (' + parents + ')' : '') + ';',
   ].join('\n');
@@ -427,9 +452,10 @@ export function handoffSql(action, agentId) {
     ].join('\n');
   }
   if (action.kind === 'note') {
+    if (action.column !== 'body' && action.column !== 'evidence') invalid('note column');
     return [
-      `update work_items set body = body || E'\\n\\n' || ${literal(action.text)}, updated_at = now()`,
-      `where code = ${literal(action.code)} and not (${hasLine('body', action.marker)})`,
+      `update work_items set ${action.column} = coalesce(${action.column}, '') || E'\\n\\n' || ${literal(action.text)}, updated_at = now()`,
+      `where code = ${literal(action.code)} and not (${hasLine(action.column, action.marker)})`,
       'returning code;',
     ].join('\n');
   }

@@ -88,7 +88,13 @@ function mockKing(cards = [{ code: PARENT, state: 'Review', owner: null, body: '
         state: row.state,
         attempt: row.attempt,
         owner: row.owner,
-        text: [row.title, row.body, row.evidence].join('\n'),
+        text: [
+          row.title,
+          ...row.evidence
+            .split('\n')
+            .filter((line) => !line.startsWith('PR-Intake-') || line.startsWith('PR-Intake-Note: delivered ')),
+          row.body,
+        ].join('\n'),
       }));
       return {
         acquiredAt: new Date(NOW).toISOString(),
@@ -255,18 +261,38 @@ describe('PR handoff to King replenishment (PEWORK-1534)', () => {
         ancestry: pair(sha(7), contained),
       },
     });
+    // A ticket with no recorded head has not been checked against the proven one, so it gets the head first.
+    const headless = mockKing([
+      { code: PARENT, state: 'Review', owner: null, body: 'Parent.' },
+      { code: 'PEWORK-9100', state: 'Proposed', owner: null, body: `PR-Intake-Key: ${key(7, 'brush')}` },
+    ]);
+    assert.deepEqual(kinds(plan(headless, [pull(7)], [proof('brush')])), ['head']);
+
+    // A proof for an older head says nothing about the one now open.
+    const stale = plan(king, [pull(7, { headRefOid: sha(8) })], [proof('brush')]);
+    assert.ok(!kinds(stale).includes('delivered'));
+
     const delivered = plan(king, [pull(7)], [proof('brush')]);
     assert.deepEqual(
-      delivered.actions.map((action) => [action.note, action.code]),
-      [['delivered', 'PEWORK-9001']]
+      delivered.actions.map((action) => [action.note, action.column, action.code]),
+      [['delivered', 'evidence', 'PEWORK-9001']]
     );
+    // The picking query skips a card whose evidence says this, and the dispatch check reads the commit id.
+    assert.match(delivered.actions[0].text, /^Not eligible for pickup: delivered by b{39}7 /m);
     assert.deepEqual(
       delivered.held.map((entry) => [entry.reason, entry.cards]),
       [['delivery-proof-names-another-scope', ['PEWORK-9002']]]
     );
     king.apply(delivered.actions);
+    assert.deepEqual(king.apply(delivered.actions), []);
     assert.deepEqual(plan(king, [pull(7)], [proof('brush')]).actions, []);
     assert.equal(king.rows[1].state, 'Proposed');
+    assert.match(king.rows[1].evidence, /Not eligible for pickup/);
+    // Delivered and then closed: nothing left to prove for that ticket.
+    assert.deepEqual(
+      plan(king, []).held.map((entry) => entry.cards),
+      [['PEWORK-9002']]
+    );
   });
 
   it('offers a draft for review only, then readies and unreadies the same ticket', () => {
@@ -323,6 +349,40 @@ describe('PR handoff to King replenishment (PEWORK-1534)', () => {
     assert.deepEqual(kinds(first), ['head']);
     king.apply(first.actions);
     assert.deepEqual(kinds(plan(king, moved, [lead(7, { head: sha(8) })])), ['ready']);
+  });
+
+  it('lets one ticket move on its own even when the PR has a second ticket', () => {
+    const king = mockKing();
+    const asDraft = [pull(7, { isDraft: true })];
+    king.apply(plan(king, asDraft, [lead(7, { scopeId: 'brush' })]).actions);
+    king.apply(plan(king, asDraft, [lead(7, { scopeId: 'history', distinctFrom: ['PEWORK-9001'] })]).actions);
+    const ready = plan(king, [pull(7)], [lead(7, { scopeId: 'brush' })]);
+    assert.deepEqual(
+      ready.actions.map((action) => [action.note, action.code]),
+      [['ready', 'PEWORK-9001']]
+    );
+  });
+
+  it('ignores markers quoted in evidence, and never puts a ticket under a ticket of the same PR', () => {
+    const king = mockKing();
+    king.apply(plan(king, [pull(7)], [lead(7)]).actions);
+    king.rows[1].evidence = `PR-Intake-Head: ${key(7)}@${sha(9)}`;
+    assert.deepEqual(plan(king, [pull(7)], [lead(7)]).actions, []);
+    const nested = plan(king, [pull(7)], [lead(7, { parentCode: 'PEWORK-9001' })]);
+    assert.deepEqual([nested.actions, nested.held[0].reason], [[], 'parent-is-a-ticket-for-this-pr']);
+  });
+
+  it('leaves a finished ticket alone, and says when the two mains differ or the input is from the future', () => {
+    const king = mockKing();
+    king.apply(plan(king, [pull(7)], [lead(7)]).actions);
+    Object.assign(king.rows[1], { state: 'Done', owner: OWNER });
+    assert.deepEqual(plan(king, [pull(7, { isDraft: true })], []).actions, []);
+    assert.deepEqual(plan(king, []).held, []);
+
+    const differ = plan(mockKing(), [pull(7)], [lead(7)], { mirrorTip: 'c'.repeat(40) });
+    assert.deepEqual([differ.status, differ.reasons, differ.actions], ['planned', ['main-tips-differ'], []]);
+    const future = plan(mockKing(), [pull(7)], [lead(7)], { acquiredAt: new Date(NOW + 61_000).toISOString() });
+    assert.deepEqual(future.reasons, ['snapshot-not-fresh']);
   });
 
   it('holds a ticket the picking query would hide, and refuses a PR number typed as text', () => {
@@ -386,30 +446,62 @@ describe('PR handoff to King replenishment (PEWORK-1534)', () => {
       numbers('bohdanus/ph#8, Pull request #9, PR: 10, PR (#11) and PRs 12-15'),
       [8, 9, 10, 11, 12, 13, 14, 15]
     );
-    assert.deepEqual(numbers('CI #740 PEWORK-1432 PE1432; PR57 - 2026-12-26'), [57]);
+    assert.deepEqual(numbers('CI #740 PEWORK-1432 PE1432; PR57 - 2026-12-26, PR A 5'), [57]);
+    assert.deepEqual(numbers('PRs 5, 6, and 7; PR **#8**; PR `#9`; PR no. 10'), [5, 6, 7, 8, 9, 10]);
   });
 
-  it('prints guarded SQL with quoted values, and refuses a bad agent or parent code', () => {
-    const king = mockKing();
-    const [create] = plan(king, [pull(7)], [lead(7)]).actions;
-    const sql = handoffSql(create, AGENT);
-    assert.match(sql, /^select pg_advisory_xact_lock\(/);
-    assert.ok(sql.includes("Keep the brush''s preview"));
-    assert.ok(sql.includes(", 'Proposed', '" + AGENT + "'::uuid, "));
-    const note = { kind: 'note', code: PARENT, marker: "PR-Intake-Note: a'b", text: "PR-Intake-Note: a'b" };
-    assert.ok(handoffSql(note, AGENT).includes("not ('PR-Intake-Note: a''b' = any(string_to_array(coalesce(body,"));
+  // The loop runs these as printed, so each one is pinned whole.
+  it('prints each write exactly, guarded and quoted', () => {
+    const create = { kind: 'create', key: 'K', title: "t's", body: 'B' };
+    assert.equal(
+      handoffSql(create, AGENT),
+      [
+        "select pg_advisory_xact_lock(hashtextextended('king-work-item-create', 0));",
+        'insert into work_items (code, title, body, state, created_by, lane)',
+        "select 'PEWORK-' || (coalesce(max(substring(code from '^PEWORK-([0-9]+)$')::bigint), 0) + 1),",
+        `  't''s', 'B', 'Proposed', '${AGENT}'::uuid, 'Orchestration / delivery'`,
+        'from work_items',
+        "having not exists (select 1 from work_items w where 'PR-Intake-Key: K' = any(string_to_array(coalesce(w.body, ''), E'\\n')))",
+        'returning code;',
+      ].join('\n')
+    );
+    for (const column of ['body', 'evidence']) {
+      const note = { kind: 'note', column, code: PARENT, marker: "M'", text: "M'" };
+      assert.equal(
+        handoffSql(note, AGENT),
+        [
+          `update work_items set ${column} = coalesce(${column}, '') || E'\\n\\n' || 'M''', updated_at = now()`,
+          `where code = 'PEWORK-1200' and not ('M''' = any(string_to_array(coalesce(${column}, ''), E'\\n')))`,
+          'returning code;',
+        ].join('\n')
+      );
+    }
     const route = { kind: 'route', code: PARENT, to: OWNER, dedupeKey: 'k', subject: 's', body: 'b' };
-    assert.ok(handoffSql(route, AGENT).endsWith("'b', 'PEWORK-1200', null, null)).code;"));
-    const query = handoffCardsSql();
-    assert.ok(query.endsWith("where text <> '';"));
-    assert.ok(query.includes("title || E'\\n' || body || E'\\n' || coalesce(evidence, '') as whole"));
-    assert.ok(query.includes("where line like 'PR-Intake-%'"));
-    assert.ok(query.includes("regexp_matches(whole, '(?:bohdanus/ph#|pull/)[0-9]{1,6}|\\m(?:PRs?|pull"));
-    assert.ok(
-      sql.includes("having not exists (select 1 from work_items w where 'PR-Intake-Key: " + key(7) + "' = any(")
+    assert.equal(
+      handoffSql(route, AGENT),
+      `select (post_message_once('k', '${AGENT}'::uuid, 'agent', '${OWNER}'::uuid, null, 'UPDATE', 's', 'b', 'PEWORK-1200', null, null)).code;`
     );
     assert.throws(() => handoffSql(create, "x'; drop table work_items; --"), /agent id/);
     assert.throws(() => handoffSql({ ...create, title: 'a\0b' }, AGENT), /text/);
+    assert.throws(
+      () => handoffSql({ kind: 'note', column: 'state', code: PARENT, marker: 'm', text: 't' }, AGENT),
+      /column/
+    );
+  });
+
+  it('prints the card query exactly, and refuses a bad parent code', () => {
+    assert.deepEqual(handoffCardsSql().split('\n'), [
+      "select json_build_object('cardTotal', count(*), 'cards', coalesce(json_agg(json_build_object(",
+      "  'code', code, 'state', state, 'attempt', attempt, 'owner', owner_agent_id, 'text', text) order by id), '[]'::json))",
+      "from (select id, code, state, attempt, owner_agent_id, concat_ws(E'\\n',",
+      "    (select string_agg(m[1], E'\\n') from regexp_matches(whole, '(?:bohdanus/ph#|pull/)[0-9]{1,6}|\\m(?:PRs?|pull[\\s-]+requests?)[\\s:#([*.`-]*(?:no\\.?[\\s#]*)?[0-9]{1,6}(?:(?:[\\s*`]*(?:[/,+&](?:\\s*(?:and|or|&))?|and|or)|[-\u2013])[\\s#*`]*(?:PRs?)?[\\s#*`]*[0-9]{1,6})*', 'gi') m),",
+      "    (select string_agg(line, E'\\n' order by n) from unnest(string_to_array(body, E'\\n'))",
+      "       with ordinality u(line, n) where line like 'PR-Intake-%'),",
+      "    (select string_agg(line, E'\\n') from unnest(string_to_array(coalesce(evidence, ''), E'\\n')) u(line)",
+      "       where line like 'PR-Intake-Note: delivered %')) as text",
+      "  from (select *, title || E'\\n' || body || E'\\n' || coalesce(evidence, '') as whole from work_items) w) c",
+      "where text <> '';",
+    ]);
     assert.throws(() => handoffCardsSql(["PEWORK-1' or true --"]), /parent code/);
     assert.match(handoffCardsSql([PARENT]), /or code in \('PEWORK-1200'\);$/);
   });

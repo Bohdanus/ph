@@ -108,9 +108,10 @@ Exit 3 (truncated, incomplete or older than 30 minutes) plans nothing: retry on 
 - `ready-but-ticket-not-open`: a draft became ready after its review ticket was claimed or finished.
 - `delivery-proof-names-another-scope`: a delivery note needs `delivery.key` equal to the ticket's key.
 - `wording-would-hide-the-ticket`: the scope or a path uses a word the picking query skips (such as "hold"); reword the scope.
+- `parent-is-a-ticket-for-this-pr`: name the original parent card instead.
 - `pr-not-open`: the PR closed. Delivery or replacement needs proof before the card changes; the planner cannot record it.
 
-Notes are appended to a card's body, never to `evidence`, where a commit id would mark the card as already delivered. The planner never claims, closes, reassigns or changes a card's state.
+Notes are appended to a card's body. The one exception is a delivery note, written to `evidence` with "Not eligible for pickup", so the picking query and the dispatch check stop offering the card. Ticket markers count only in a body. The planner never claims, closes, reassigns or changes a card's state.
 
 A card that passes still needs an overlap check (`git log` on its files, other agents' open branches) before the claim. `docs/handoffs/prescreen-triage-20261217.md` records the verdicts for the prescreen cards so they need no second triage. A shared view with the same predicate needs an owner-rehearsed schema change and is not part of this note.
 
