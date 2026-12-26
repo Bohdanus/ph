@@ -179,6 +179,29 @@ export function isAcceptedConsoleError(entry: Pick<ConsoleEntry, 'text' | 'locat
 }
 
 /**
+ * PEWORK-1609 injects one native transaction abort in each named test. Keep
+ * this exception at the central gate, never as a broadly accepted storage
+ * error: another spec, another error, or a duplicate error must still fail.
+ */
+const NATIVE_ABORT_TESTS = new Set([
+  'native provider abort preserves A across two recoveries',
+  'native provider abort does not acknowledge the same reaccepted B',
+  'native provider abort permits a newer accepted revision to persist',
+]);
+
+function expectedProviderAbort(entries: readonly ConsoleEntry[], testInfo: TestInfo): ConsoleEntry | undefined {
+  if (
+    !testInfo.file?.replaceAll('\\', '/').endsWith('/e2e/autosave-provider-native-abort.spec.ts') ||
+    !NATIVE_ABORT_TESTS.has(testInfo.title)
+  ) {
+    return undefined;
+  }
+  const message = 'AutoSave: Failed to serialize or store document Error: Autosave save transaction aborted';
+  const matches = entries.filter((entry) => entry.text === message || entry.text.startsWith(message + '\n'));
+  return matches.length === 1 && matches[0].count === 1 ? matches[0] : undefined;
+}
+
+/**
  * Accumulates console and page errors for one test and asserts on them at teardown.
  *
  * Deduplication is by message text AND location with a count, because a React prop warning
@@ -228,7 +251,9 @@ export class ConsolePolice {
    * a reason to fail a test that proved what it set out to prove.
    */
   assertClean(testInfo: TestInfo): void {
-    const errors = [...this.consoleErrors.values()].filter((entry) => !isAcceptedConsoleError(entry));
+    const entries = [...this.consoleErrors.values()];
+    const injectedAbort = expectedProviderAbort(entries, testInfo);
+    const errors = entries.filter((entry) => entry !== injectedAbort && !isAcceptedConsoleError(entry));
     const pageErrors = [...this.pageErrors.values()];
 
     const report = {
