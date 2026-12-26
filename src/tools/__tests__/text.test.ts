@@ -283,7 +283,7 @@ class RecordingOffscreenCanvas {
     RecordingOffscreenCanvas.instances.push(this);
   }
 
-  getContext(): CanvasRenderingContext2D {
+  getContext(): CanvasRenderingContext2D | null {
     return this.ctx;
   }
 }
@@ -2247,6 +2247,74 @@ describe('textRasterCache LRU eviction', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     clearTextRasterCache();
+    RecordingOffscreenCanvas.instances = [];
+    vi.stubGlobal('OffscreenCanvas', RecordingOffscreenCanvas);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    ['getContext', null],
+    ['setTransform', null],
+    ['fillText', null],
+    ['fillText', 'width'],
+    ['fillText', 'height'],
+  ] as const)('releases the private raster after %s throws (reset fault: %s)', (operation, resetFault) => {
+    const args = { ...lruBaseArgs, rect };
+    const sharedRender = text({ size: baseSize });
+    const [shared] = sharedRender(args);
+    const render = text({ size: { width: 12000, height: 8000 } });
+    const renderFailure = { reason: 'text rendering failed' };
+    const resetWidth = vi.fn<(value: number) => void>(() => {
+      if (resetFault === 'width') throw new Error('width reset failed');
+    });
+    const resetHeight = vi.fn<(value: number) => void>(() => {
+      if (resetFault === 'height') throw new Error('height reset failed');
+    });
+
+    vi.spyOn(RecordingOffscreenCanvas.prototype, 'getContext').mockImplementationOnce(function (
+      this: RecordingOffscreenCanvas
+    ) {
+      const { width, height } = this;
+      Object.defineProperties(this, {
+        width: { get: () => width, set: resetWidth },
+        height: { get: () => height, set: resetHeight },
+      });
+      if (operation === 'getContext') throw renderFailure;
+      vi.mocked(this.ctx[operation]).mockImplementationOnce(() => {
+        throw renderFailure;
+      });
+      return this.ctx;
+    });
+    let thrown: unknown;
+    try {
+      render(args);
+    } catch (error) {
+      thrown = error;
+    }
+
+    expect(thrown).toBe(renderFailure);
+    expect(resetWidth.mock.calls).toEqual([[0]]);
+    expect(resetHeight.mock.calls).toEqual([[0]]);
+    expect(sharedRender(args)[0]).toBe(shared);
+    expect([shared!.width, shared!.height]).toEqual([100, 50]);
+    const failed = RecordingOffscreenCanvas.instances.at(-1);
+    const [retry] = render(args);
+    expect(retry).not.toBe(failed);
+    expect(render(args)[0]).toBe(retry);
+  });
+
+  it('returns a live uncached raster when the context is unavailable', () => {
+    vi.spyOn(RecordingOffscreenCanvas.prototype, 'getContext').mockReturnValueOnce(null);
+    const render = text({ size: baseSize });
+    const [uncached] = render(lruBaseArgs);
+    expect([uncached!.width, uncached!.height]).toEqual([100, 50]);
+    const [cached] = render(lruBaseArgs);
+    expect(cached).not.toBe(uncached);
+    expect(render(lruBaseArgs)[0]).toBe(cached);
   });
 
   it('caches and reuses text raster results', () => {
