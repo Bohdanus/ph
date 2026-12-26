@@ -9,7 +9,8 @@ import {
 import { findToolProcessor } from '../../../tools/toolProcessors.ts';
 import type { FillToolArgs } from '../../../tools/fill.ts';
 import type { Layer, LayersRecord } from '../../../contexts/layer-types.ts';
-import type { BitmapSource, Selection } from '../../../contexts/general-types.ts';
+import type { BitmapSource, Pos, Selection } from '../../../contexts/general-types.ts';
+import type { BackgroundEdit } from '../../../contexts/useLayer.ts';
 
 const storeState = vi.hoisted(
   (): {
@@ -32,6 +33,10 @@ const toolState = vi.hoisted((): { toolArgs: Record<string, unknown> } => ({ too
 
 /** The `updateLayerByTool` calls the area made, each with the canvas the real processor returned. */
 const committed = vi.hoisted((): Array<{ toolArgs: Record<string, unknown>; canvas: BitmapSource | null }> => []);
+
+/** The Background conversions the area asked for, each with what its edit returned. */
+const conversions = vi.hoisted((): Array<{ id: string; result: ReturnType<BackgroundEdit> }> => []);
+const historyState = vi.hoisted((): { entries: unknown[] } => ({ entries: [] }));
 
 vi.mock('../../../contexts/StoreContext.tsx', () => ({
   useStore: () => [
@@ -56,6 +61,9 @@ vi.mock('../../../contexts/StoreContext.tsx', () => ({
       get activeSelectionId() {
         return storeState.activeSelectionId;
       },
+      get history() {
+        return historyState.entries;
+      },
     },
     vi.fn(),
   ],
@@ -76,6 +84,11 @@ vi.mock('../../../contexts/useLayer.ts', () => ({
       committed.push({ toolArgs, canvas });
     },
     createLayerFromTool: vi.fn(),
+    convertBedrockLayer: (id: string, edit: BackgroundEdit) => {
+      const layer = storeState.layers[id]!;
+      conversions.push({ id, result: edit(layer.bitmap!, layer.pos as Pos) });
+      return Promise.resolve(layer);
+    },
   }),
 }));
 
@@ -673,5 +686,74 @@ describe('FillToolArea', () => {
     const { container } = render(<FillToolArea className="test-fill-area" />);
 
     expect(container.firstElementChild).toHaveClass('test-fill-area', 'cursor-crosshair');
+  });
+});
+
+describe('the Magic Eraser on the Background', () => {
+  const creation = (opacity: number) => [
+    {
+      id: 'created',
+      layerId: 'base',
+      actionName: 'new layer',
+      layerSource: { kind: 'blank', color: '#ffffff', opacity, isBedrock: true, size: { width: 4, height: 4 } },
+    },
+  ];
+
+  beforeEach(() => {
+    committed.length = 0;
+    conversions.length = 0;
+    rasters = new WeakMap();
+    historyState.entries = creation(1);
+    storeState.documentFrame = null;
+    storeState.activeLayerId = 'base';
+    storeState.selections = [];
+    storeState.activeSelectionId = null;
+    storeState.layers = { base: { ...makeLayer('base', { x: 0, y: 0, width: 4, height: 4 }), isBedrock: true } };
+    toolState.toolArgs = { toolName: 'magic-eraser', tolerance: 0, contiguous: true, alpha: 1, color: '#000000' };
+    layerPixels = solidPixels(4, [200, 0, 0, 255]);
+    installPixelCanvases();
+  });
+
+  afterEach(() => {
+    getContextSpy?.mockRestore();
+    getContextSpy = null;
+    historyState.entries = [];
+  });
+
+  it('converts and erases in one request, with nothing committed in place', () => {
+    click(renderArea(), 1, 2);
+
+    expect(conversions).toHaveLength(1);
+    expect(committed).toHaveLength(0);
+    const edited = conversions[0]!.result!;
+    expect(edited.args).toMatchObject({ toolName: 'magic-eraser', pos: { x: 1, y: 2 } });
+    expect(pixelAt(rasters.get(edited.canvas)!, 4, 3, 3)).toEqual([200, 0, 0, 0]);
+  });
+
+  it('leaves the Background alone when the click would erase nothing', () => {
+    toolState.toolArgs = { ...toolState.toolArgs, alpha: 0 };
+
+    click(renderArea(), 1, 2);
+
+    expect(conversions).toHaveLength(0);
+    expect(committed).toHaveLength(0);
+  });
+
+  it('erases in place on the first layer of a Transparent document', () => {
+    historyState.entries = creation(0);
+
+    click(renderArea(), 1, 2);
+
+    expect(conversions).toHaveLength(0);
+    expect(committed).toHaveLength(1);
+  });
+
+  it('keeps the Paint Bucket off the backing layer', () => {
+    toolState.toolArgs = { ...toolState.toolArgs, toolName: 'paint-bucket' };
+
+    click(renderArea(), 1, 2);
+
+    expect(conversions).toHaveLength(0);
+    expect(committed).toHaveLength(0);
   });
 });

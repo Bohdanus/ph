@@ -9,7 +9,8 @@ import { retireCanvas } from '../../contexts/retire-canvas.ts';
 import { getSortedLayersArray } from '../../contexts/layer-utils.ts';
 import { isRasterSelectionSizeWithinBudget, MAX_RASTER_SELECTION_PIXELS } from '../../util/selection-mask.ts';
 import { clearCommandStatus, commandStatusScope, reportCommandRefusal } from '../../hooks/command-status-store.ts';
-import { createAllLayersFillMask, type FillToolArgs, type FillToolName } from '../../tools/fill.ts';
+import { createAllLayersFillMask, magicEraser, type FillToolArgs, type FillToolName } from '../../tools/fill.ts';
+import { isBackgroundLayer } from '../../contexts/background-layer.ts';
 import type { BitmapSource, Point, Pos, Size } from '../../contexts/general-types.ts';
 import type { Layer } from '../../contexts/layer-types.ts';
 import {
@@ -18,7 +19,7 @@ import {
   type ProcessorStaging,
 } from '../../contexts/presentation-evaluator.ts';
 import { documentPointToLayerLocal } from '../../util/layer-space.ts';
-import { getActiveSelection, getSelectionProcessorSnapshot } from '../../util/selection.ts';
+import { createSelectionAlphaMask, getActiveSelection, getSelectionProcessorSnapshot } from '../../util/selection.ts';
 import { canvasToDocumentPoint, documentFrameFromSize, documentFrameSize } from '../../contexts/document-frame.ts';
 
 type FillToolAreaProps = {
@@ -47,6 +48,8 @@ export const FILL_TOOL_NO_LAYER_PIXELS = 'fill-tool-no-layer-pixels';
 export const FILL_TOOL_PRESENTATION_UNAVAILABLE = 'fill-tool-presentation-unavailable';
 /** All Layers is on and the visible layers cannot be composited, so there is nothing true to match. */
 export const FILL_TOOL_ALL_LAYERS_UNAVAILABLE = 'fill-tool-all-layers-unavailable';
+/** The Magic Eraser's conversion of the Background threw, so nothing was converted or erased. */
+export const FILL_TOOL_BACKGROUND_FAILED = 'fill-tool-background-failed';
 
 /**
  * Stages the PRESENTED raster the fill processor will be handed, or `null` when it cannot be
@@ -149,9 +152,10 @@ export const FillToolArea = ({ className }: FillToolAreaProps) => {
     documentRevision,
     branchRevision,
     historyIndex,
+    history,
   } = store;
   const documentFrame = currentFrame ?? documentFrameFromSize(totalSize);
-  const { updateLayerByTool } = useLayers();
+  const { updateLayerByTool, convertBedrockLayer } = useLayers();
   const { toolArgs } = useCurrentTool();
 
   const args = toolArgs as FillToolArgs;
@@ -178,11 +182,10 @@ export const FillToolArea = ({ className }: FillToolAreaProps) => {
     const layer = activeLayerId ? layers[activeLayerId] : undefined;
     if (!layer) return;
 
-    // A raster edit to the BEDROCK layer is wrong: it is the document's own backing image and the
-    // floor every other layer composites over, and there is nothing beneath it to fill from or
-    // restore. `MoveToolArea` refuses the same operation on the same flag, as do the other
-    // tools that commit a raster (`SmudgeToolArea`, `DodgeToolArea`, `CloneStampToolArea`).
-    if (layer.isBedrock) return;
+    // The bucket keeps off the backing layer, as the other painting tools do. The Magic Eraser does what
+    // Photoshop's does there: a Background becomes an ordinary layer in the same step that erases it.
+    if (layer.isBedrock && args.toolName !== 'magic-eraser') return;
+    const isBackground = args.toolName === 'magic-eraser' && isBackgroundLayer(layer, history);
 
     const bitmap = layer.tmpCanvas ?? layer.bitmap;
     if (!bitmap) {
@@ -219,8 +222,14 @@ export const FillToolArea = ({ className }: FillToolAreaProps) => {
     // gesture leaves no history entry that changed nothing. A refusal is logged where it is found.
     const matched = allLayers
       ? matchesAllLayers(allLayers.layerBounds, size, layerSeed)
-      : matchesLayer(staged, layerSeed);
+      : // A click that would erase nothing must not convert the Background either.
+        matchesLayer(staged, layerSeed, isBackground ? snapshotSelection(staged.bounds) : undefined);
     if (!matched) return;
+
+    if (isBackground) {
+      if (args.alpha > 0) void eraseBackground(layer.id, documentSeed, fillArgs);
+      return;
+    }
 
     const selectionSnapshot = snapshotSelection(staged.bounds);
 
@@ -260,8 +269,31 @@ export const FillToolArea = ({ className }: FillToolAreaProps) => {
     );
   };
 
+  /** The conversion and the erase as one step; a refused conversion leaves the Background and the history alone. */
+  const eraseBackground = async (layerId: string, documentSeed: Point, fillArgs: Omit<FillToolArgs, 'pos'>) => {
+    try {
+      await convertBedrockLayer(layerId, (raster, bounds) => {
+        const selection = snapshotSelection(bounds);
+        const commitArgs = {
+          ...fillArgs,
+          pos: documentPointToLayerLocal(documentSeed, bounds),
+          ...(selection ? { selection } : {}),
+        };
+        const size = { width: bounds.width, height: bounds.height };
+        // A retained filter can make this raster larger than the one the click was matched on. The flood
+        // fill refuses past its budget and would hand back the pixels unchanged, so convert nothing.
+        if (!isRasterSelectionSizeWithinBudget(size.width, size.height)) return null;
+        const [canvas] = magicEraser({ bitmap: raster, size })(commitArgs);
+
+        return { canvas: canvas as OffscreenCanvas, args: commitArgs };
+      });
+    } catch (error) {
+      console.error(FILL_TOOL_BACKGROUND_FAILED, `the Background ${layerId} could not be erased`, error);
+    }
+  };
+
   /** Whether the click replaces anything when the bucket or eraser matches the layer's own pixels. */
-  const matchesLayer = (staged: ProcessorStaging, layerSeed: Point): boolean => {
+  const matchesLayer = (staged: ProcessorStaging, layerSeed: Point, within?: FillToolArgs['selection']): boolean => {
     const size = staged.rasterSize;
 
     // A click beside the layer can fill nothing: refuse it before reading the whole raster back.
@@ -274,9 +306,14 @@ export const FillToolArea = ({ className }: FillToolAreaProps) => {
       return false;
     }
 
-    return (
-      createFloodFillMask(imageData, layerSeed, { tolerance: args.tolerance, contiguous: args.contiguous }) !== null
-    );
+    const region = createFloodFillMask(imageData, layerSeed, {
+      tolerance: args.tolerance,
+      contiguous: args.contiguous,
+    });
+    if (!region || !within) return region !== null;
+    const selected = createSelectionAlphaMask(within, size, within);
+
+    return region.mask.some((matches, index) => Boolean(matches) && selected[index]! > 0);
   };
 
   /**
