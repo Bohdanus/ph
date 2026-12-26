@@ -5,13 +5,9 @@ import type { DocumentSample } from '../documentSample.ts';
 import { bitmapFrom, stubPixelOffscreenCanvas } from '../../__tests__/fixtures/pixelCanvas.ts';
 
 /**
- * OPEN DEFECT (tripwire): the document point of an All Layers click is rebuilt from the raster's bounds origin and the
- * stored click, `origin + (point - origin)`, and for fractional bounds that sum can come back one unit in the last place
- * below the whole number it started from, so the fill asks about the neighbouring document pixel. A layer carrying a
- * retained rotation or scale has fractional bounds; a click at a whole document coordinate is ordinary at 100% zoom.
- *
- * `it.fails` pins the wrong answer. When the seed is stored or rebuilt exactly (keep the document point in the record, or
- * floor with a tolerance), this test starts passing, vitest reports it, and `.fails` comes off.
+ * The document point of an All Layers click is rebuilt from the raster's bounds origin and the stored click,
+ * `origin + (point - origin)`. For fractional bounds that sum can come back one unit in the last place below the whole
+ * number it started from, and the fill must still ask about the pixel that was clicked.
  */
 
 const RED = [255, 0, 0, 255];
@@ -54,7 +50,7 @@ describe('the click of an All Layers record, rebuilt in document space', () => {
     expect(FRACTIONAL + (4 - FRACTIONAL)).not.toBe(4);
   });
 
-  it.fails('lands on the document pixel that was clicked when the raster starts on a fraction', () => {
+  it('lands on the document pixel that was clicked when the raster starts on a fraction', () => {
     // Raster pixel i is over document pixel floor(i - 1.657) = i - 2, so the blue region, from document pixel 4, is raster 6..7.
     expect(Array.from(asked(FRACTIONAL)!.mask)).toEqual([0, 0, 0, 0, 0, 0, 1, 1]);
   });

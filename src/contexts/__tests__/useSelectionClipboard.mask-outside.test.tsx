@@ -1,11 +1,6 @@
 /**
- * PEWORK-1538 (open defect, acknowledged in the card's notes): a Copy of a packed mask that lies wholly outside the document asks the
- * ledger for nothing, because the snapshot it would make has no size, and yet the copy decodes the whole mask before it
- * finds that out. The decode is up to three buffers of one byte for every eight mask pixels (about 6 MiB at the largest
- * mask the app accepts), made with no room asked for.
- *
- * The test below is the repair, written as the claim: with a ledger that has no room at all, the copy decodes nothing.
- * It fails today, so it is marked as expected to fail; delete `it.fails` when the decode is asked for or skipped.
+ * PEWORK-1538: a Copy of a packed mask that lies wholly outside the document asks the ledger for nothing, because the
+ * snapshot it would make has no size. It must not decode the mask to find that out.
  */
 import type { ReactNode } from 'react';
 import { act, cleanup, renderHook } from '@testing-library/react';
@@ -215,7 +210,7 @@ describe('a mask wholly outside the document (open defect)', () => {
     expect(used()).toEqual({ live: 0, pending: 0, allocations: 0, open: 0 });
   });
 
-  it.fails('decodes nothing when the ledger has no room for its decode', () => {
+  it('decodes nothing when the ledger has no room for its decode', () => {
     const harness = setup();
     select(harness, outsideMask());
     emptyDecodeCache();

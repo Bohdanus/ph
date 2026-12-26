@@ -229,6 +229,8 @@ export const useSelectionClipboard = () => {
     const size = snapshotSize(selection);
     const reservation = size && reserveSelectionCopy(selection, size, 'keeps-the-snapshot');
     if (!answerCopy(reservation?.refusal)) return false;
+    // Nothing to copy: taking the snapshot would still decode the selection's mask, with no room asked for it.
+    if (!size) return false;
     const pending = reservation?.pending;
 
     try {
@@ -428,6 +430,7 @@ export const useSelectionClipboard = () => {
     // the copy's scratch and for the append. Nothing from here to the append's own admission awaits.
     const size = snapshotSize(activeSelection);
     if (!answerCopy(size && probeSelectionCopy(activeSelection, size, 'appends-a-layer'))) return false;
+    if (!size) return false;
 
     // The copy is taken from the composited canvas, so a Filter Gallery draft still on it would be
     // copied into the new layer and recorded with it. Discard the draft first, which also redraws

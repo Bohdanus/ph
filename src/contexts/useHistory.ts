@@ -4,7 +4,7 @@ import { useLayers } from './useLayer.ts';
 import type { Layer, LayersRecord } from './layer-types.ts';
 import type { HistoryItem } from './history-types.ts';
 import type { ToolArgs } from './tool-types.ts';
-import { findToolProcessor } from '../tools/toolProcessors.ts';
+import { findToolProcessor, type ToolResult } from '../tools/toolProcessors.ts';
 import { createLayerSource, getSortedLayersArray } from './layer-utils.ts';
 import { composeDocumentSample, drawLayersToCanvas } from './layer-renderer.ts';
 import { documentSampleStack, requiresDocumentSample } from '../tools/documentSample.ts';
@@ -30,6 +30,7 @@ import {
 import { operationsRetainedAfterBake, stageProcessorInputForTool } from './presentation-evaluator.ts';
 import { useDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
 import { isTextToolArgs } from '../util/typeGuards.ts';
+import { releaseCanvas } from '../util/release-canvas.ts';
 
 /**
  * A live commit moves its raster from `tmpCanvas` into `bitmap` (`PROMOTE_LAYER_PRESENTATIONS`), and every later edit
@@ -456,13 +457,20 @@ export const useHistory = () => {
                   context.documentFrame
                 ) ?? undefined)
               : undefined;
-            const [canvas, patch] = processor.imageProcessor({
-              bitmap: staged.bitmap,
-              size: staged.rasterSize,
-              ...(staged.backing ? { backing: staged.backing.canvas } : {}),
-              ...(documentSample ? { documentSample } : {}),
-              layerOrigin: { x: staged.bounds.x, y: staged.bounds.y },
-            })(args);
+            let processed: ToolResult;
+            try {
+              processed = processor.imageProcessor({
+                bitmap: staged.bitmap,
+                size: staged.rasterSize,
+                ...(staged.backing ? { backing: staged.backing.canvas } : {}),
+                ...(documentSample ? { documentSample } : {}),
+                layerOrigin: { x: staged.bounds.x, y: staged.bounds.y },
+              })(args);
+            } finally {
+              // Composited for this one stroke; no result borrows it.
+              if (documentSample) releaseCanvas(documentSample.bitmap as OffscreenCanvas);
+            }
+            const [canvas, patch] = processed;
             // Published at the bounds that raster occupies, with the operations baked into it
             // dropped from the list the renderer evaluates again. Keeping both was the double
             // application: `getLayerBitmap()` prefers this canvas and `drawLayerSource()` then
