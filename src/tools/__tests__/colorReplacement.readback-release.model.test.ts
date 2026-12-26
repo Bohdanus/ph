@@ -200,14 +200,14 @@ describe('the Color Replacement processor', () => {
 
     const [result] = colorReplacement({ bitmap, size: { width: 6, height: 4 } } as never)(args as never);
 
-    // The processor makes the canvas it returns first, then reads the layer into a second one.
+    // The processor reads the layer into its first canvas and gives that back before it makes the one it returns.
     expect(canvases).toHaveLength(2);
-    expect(result).toBe(canvases[0]);
-    expect(zeroings(canvases[0])).toBe('0w/0h');
-    expect(canvases[0].released).toBe(false);
-    expect(Array.from(canvases[0].ctx.pixels)).not.toEqual(Array.from(bitmap.pixels));
-    expect(zeroings(canvases[1])).toBe('1w/1h');
-    expect(releasedAfterLastUse(canvases[1])).toBe(true);
+    expect(result).toBe(canvases[1]);
+    expect(zeroings(canvases[1])).toBe('0w/0h');
+    expect(canvases[1].released).toBe(false);
+    expect(Array.from(canvases[1].ctx.pixels)).not.toEqual(Array.from(bitmap.pixels));
+    expect(zeroings(canvases[0])).toBe('1w/1h');
+    expect(releasedAfterLastUse(canvases[0])).toBe(true);
     expect(usesAfterRelease(canvases)).toEqual([]);
   });
 });
