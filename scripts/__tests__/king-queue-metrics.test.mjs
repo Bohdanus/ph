@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { queueMetrics } from '../lib/king-queue-metrics.mjs';
-import { run } from '../king-queue-metrics.mjs';
+import { run, watchSnapshot } from '../king-queue-metrics.mjs';
 
 const now = Date.parse('2026-12-22T12:00:00Z');
 const at = (hours) => new Date(now - hours * 3600000).toISOString();
@@ -104,3 +104,29 @@ it.each(['2026-02-30T12:00:00Z', '2026-12-22T24:00:00Z', '2026-12-22T12:00:00'])
     expect(result.throughput.review).toBe(0);
   }
 );
+
+it('reports malformed replacement and recovery without re-emitting a stale report', () => {
+  const stdout = { write: vi.fn() };
+  const stderr = { write: vi.fn() };
+  const statuses: number[] = [];
+  const watch = vi.fn();
+  const unwatch = vi.fn();
+  let bytes = JSON.stringify({ items: [], events: [], rules });
+  const stop = watchSnapshot('snapshot.json', {
+    watch,
+    unwatch,
+    readSnapshot: (argv: string[]) => run(argv, { read: () => bytes, stdout, stderr }),
+    onStatus: (status: number) => statuses.push(status),
+  });
+  const refresh = watch.mock.calls[0][2];
+  bytes = '{';
+  refresh();
+  expect(stdout.write).toHaveBeenCalledTimes(1);
+  expect(stderr.write).toHaveBeenCalledTimes(1);
+  bytes = JSON.stringify({ items: [], events: [], rules });
+  refresh();
+  expect(statuses).toEqual([0, 2, 0]);
+  expect(stdout.write).toHaveBeenCalledTimes(2);
+  stop();
+  expect(unwatch).toHaveBeenCalledWith('snapshot.json', refresh);
+});

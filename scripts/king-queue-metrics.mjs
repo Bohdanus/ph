@@ -20,17 +20,25 @@ export function run(
   }
 }
 
+/** Observe a single snapshot path, publishing the status of each attempted read. */
+export function watchSnapshot(path, {
+  watch = watchFile,
+  unwatch = unwatchFile,
+  readSnapshot = run,
+  onStatus = (status) => { process.exitCode = status; },
+} = {}) {
+  const update = () => onStatus(readSnapshot([path]));
+  // Register before the first read so an atomic replacement between setup and
+  // that read is either observed immediately or triggers a later refresh.
+  watch(path, { interval: 2000 }, update);
+  update();
+  return () => unwatch(path, update);
+}
+
 if (isEntryPoint(import.meta.url)) {
   const args = process.argv.slice(2);
   if (args.length === 2 && args[1] === '--watch' && !args[0].startsWith('-')) {
-    process.exitCode = run([args[0]]);
-    const update = () => {
-      process.exitCode = run([args[0]]);
-    };
-    watchFile(args[0], { interval: 2000 }, update);
-    const stop = () => {
-      unwatchFile(args[0], update);
-    };
+    const stop = watchSnapshot(args[0]);
     process.once('SIGINT', stop);
     process.once('SIGTERM', stop);
   } else process.exitCode = run(args);
