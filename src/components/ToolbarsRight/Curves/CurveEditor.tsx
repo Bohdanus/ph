@@ -50,6 +50,8 @@ const CurveEditor: React.FC<CurveEditorProps> = ({ knots, onChange, label, strok
     // press by the pointer that owns the drag means its release never arrived, so the new press starts afresh.
     const stale = draggingRef.current;
     if (event.button > 0 || !event.isPrimary || (stale !== null && stale.pointerId !== event.pointerId)) return;
+    // Cleared here and not only when a knot is taken: a press that lands on no knot ends the lost gesture too.
+    draggingRef.current = null;
     const point = toCurveSpace(event);
     if (!point) return;
     let index = nearestKnot(knots, point.x, point.y, PICK_RADIUS);

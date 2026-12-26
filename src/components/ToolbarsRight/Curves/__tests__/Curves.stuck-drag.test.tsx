@@ -89,6 +89,22 @@ describe('Curves knot drag whose end never arrived', () => {
   });
 });
 
+describe('a press that takes no knot after a lost release', () => {
+  it('still ends the old drag, so the next move leaves that knot alone', () => {
+    render(<Curves />);
+    fire('pointerdown', 50, 50);
+    // The same column, far off in y: no knot is near enough to take and none can be added there.
+    fire('pointerdown', 50, 5);
+    fire('pointermove', 80, 90);
+    const knots = normalizeCurvesAdjustment((store.holder.args as { curves?: unknown }).curves).rgb;
+    expect(knots.map((knot) => knot.map((value) => Math.round(value * 100)))).toEqual([
+      [0, 0],
+      [50, 50],
+      [100, 100],
+    ]);
+  });
+});
+
 describe('Curves knot drag that is still held', () => {
   it('the owner of a drag moves its own knot while the drag is held', () => {
     render(<Curves />);
