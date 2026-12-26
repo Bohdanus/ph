@@ -628,6 +628,23 @@ describe('the Background', () => {
     expect(params.toolArgs.points).toEqual([{ x: 90, y: 60 }]);
   });
 
+  it('drops the anchor when the document is replaced in the middle of a stroke', () => {
+    const { container, rerender } = render(<EraserToolArea className="test-eraser-area" />);
+    const toolArea = container.firstElementChild as HTMLDivElement;
+    stroke(toolArea, [20, 20]);
+    fireEvent.pointerDown(toolArea, { button: 0, clientX: 50, clientY: 40 });
+
+    storeState.documentRevision = 2;
+    rerender(<EraserToolArea className="test-eraser-area" />);
+    fireEvent.pointerUp(toolArea, { button: 0, clientX: 50, clientY: 40 });
+    updateLayerByToolMock.mockClear();
+    fireEvent.pointerDown(toolArea, { button: 0, clientX: 90, clientY: 60, shiftKey: true });
+    fireEvent.pointerUp(toolArea, { button: 0, clientX: 90, clientY: 60 });
+
+    const [params] = updateLayerByToolMock.mock.calls[0] as [{ toolArgs: { points: unknown[] } }];
+    expect(params.toolArgs.points).toEqual([{ x: 90, y: 60 }]);
+  });
+
   it('commits nothing when the document is replaced under an unfinished stroke', () => {
     const { container, rerender } = render(<EraserToolArea className="test-eraser-area" />);
     const toolArea = container.firstElementChild as HTMLDivElement;

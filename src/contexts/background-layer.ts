@@ -24,7 +24,7 @@ const isOpaqueRaster = (raster: BitmapSource): boolean => {
     for (let top = 0; opaque && top < height; top += rows) {
       const bandRows = Math.min(rows, height - top);
       ctx.clearRect(0, 0, width, rows);
-      ctx.drawImage(raster, 0, -top);
+      ctx.drawImage(raster, 0, top, width, bandRows, 0, 0, width, bandRows);
       const { data } = ctx.getImageData(0, 0, width, bandRows);
       for (let offset = 3; offset < data.length; offset += 4) {
         if (data[offset] !== 255) {
