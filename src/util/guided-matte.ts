@@ -102,6 +102,28 @@ function product(a: Float32Array, b: Float32Array): Float32Array {
   return output;
 }
 
+function validateGuidedInput(
+  planes: readonly Float32Array[],
+  width: number,
+  height: number,
+  radius: number,
+  epsilon: number
+): void {
+  if (
+    !Number.isSafeInteger(width) || !Number.isSafeInteger(height) ||
+    width < 1 || height < 1 || width * height > MAX_GUIDED_REFINE_PIXELS
+  ) {
+    throw new RangeError('Guided filter dimensions exceed the supported pixel budget.');
+  }
+  if (!Number.isInteger(radius) || radius < 1 || radius > MAX_GUIDED_RADIUS ||
+      !Number.isFinite(epsilon) || epsilon <= 0) {
+    throw new RangeError('Guided filter radius or epsilon is invalid.');
+  }
+  if (planes.some((plane) => plane.length !== width * height || plane.some((value) => !Number.isFinite(value)))) {
+    throw new RangeError('Guided filter planes must match the geometry and contain finite values.');
+  }
+}
+
 /**
  * Colour-guided filter of `p` (values in [0, 1]) with a 3-plane guide. Returns the unclamped result,
  * one float per pixel. Exported for tests; `refineCoverageGuided` is the byte-level entry point.
@@ -115,6 +137,7 @@ export function guidedFilterRgb(
   epsilon: number
 ): Float32Array {
   const [red, green, blue] = guide;
+  validateGuidedInput([red, green, blue, p], width, height, radius, epsilon);
   const count = width * height;
 
   const meanR = boxMean(red, width, height, radius);

@@ -397,3 +397,13 @@ it('does not lock a hard label in the band when both class colours are identical
   const band = new Uint8Array([0, 1, 0]);
   expect(colourLocks([plane, plane, plane], coverage, band, 3, 1, 2, 0.05)[1]).toBe(0);
 });
+
+it('refuses malformed direct guided filter inputs before scratch allocation', () => {
+  const zero = new Float32Array([0]);
+  const p = new Float32Array([1]);
+  expect(guidedFilterRgb([zero, zero, zero], p, 1, 1, 1, 1e-4)[0]).toBe(1);
+  expect(() => guidedFilterRgb([new Float32Array([NaN]), zero, zero], p, 1, 1, 1, 1e-4)).toThrow(/planes/);
+  expect(() => guidedFilterRgb([new Float32Array(), zero, zero], p, 1, 1, 1, 1e-4)).toThrow(/planes/);
+  expect(() => guidedFilterRgb([zero, zero, zero], p, 1, 1, NaN, 1e-4)).toThrow(/radius/);
+  expect(() => guidedFilterRgb([zero, zero, zero], p, 3_000_000, 1, 1, 1e-4)).toThrow(/budget/);
+});
