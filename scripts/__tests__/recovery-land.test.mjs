@@ -160,12 +160,13 @@ export function createLandingAuthority(context) {
     'origin-digest': digest(origin),
     'mirror-digest': digest(mirror),
   };
-  const land = (changes = {}, extraEnv = {}) =>
+  const land = (changes = {}, extraEnv = {}, flags = []) =>
     node(
       recovery,
       'recovery-land.mjs',
       [
         '--confirm-paid-actor',
+        ...flags,
         ...Object.entries({ ...options, ...changes }).flatMap(([key, value]) => ['--' + key, value]),
       ],
       extraEnv
@@ -190,6 +191,36 @@ afterEach(() => {
 });
 
 describe.skipIf(process.platform === 'win32')('fenced recovery landing in an independent clone', () => {
+  it('uses the ordinary protected CAS only after explicit confirmation on an unmanaged runtime', () => {
+    const repo = fixture();
+    const noAdapter = { PH_LANDING_FENCE_ADAPTER: '' };
+    const defaultResult = repo.land({}, noAdapter);
+    expect(defaultResult.status).toBe(2);
+    expect(defaultResult.stderr).toContain('approved landing authority');
+    expect(repo.git(repo.recovery, 'rev-parse', 'refs/heads/main')).toBe(repo.base);
+    const result = repo.land({}, noAdapter, ['--confirm-ordinary-recovery']);
+    expect(result.status, result.stderr + '\n' + result.stdout).toBe(0);
+    expect(result.stdout).toContain('[main-landing:cas]');
+    expect(result.stdout).not.toContain('[main-landing:fence]');
+    const landed = repo.git(repo.recovery, 'rev-parse', 'refs/heads/main');
+    expect(repo.git(repo.recovery, 'rev-list', '--parents', '-n', '1', landed)).toBe(
+      [landed, repo.base, repo.incoming].join(' ')
+    );
+    expect(repo.git(repo.recovery, 'rev-parse', landed + '^{tree}')).toBe(repo.tree);
+    repo.assertPreserved();
+  });
+
+  it('never downgrades a managed runtime even with explicit ordinary confirmation', () => {
+    const repo = fixture();
+    const result = repo.land({}, { PH_LANDING_REQUIRE_FENCE: '1', PH_LANDING_FENCE_ADAPTER: '' }, [
+      '--confirm-ordinary-recovery',
+    ]);
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain('runtime requires the managed landing fence');
+    expect(repo.git(repo.recovery, 'rev-parse', 'refs/heads/main')).toBe(repo.base);
+    repo.assertPreserved();
+  });
+
   it('lands the exact reviewed two-parent/tree commit without touching old main or either remote', () => {
     const repo = fixture();
     const direct = repo.run(repo.recovery, 'git', ['update-ref', 'refs/heads/main', repo.incoming, repo.base]);

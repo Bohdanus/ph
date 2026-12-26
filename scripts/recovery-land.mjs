@@ -50,8 +50,12 @@ export function verifyRecoveryLanding(options, { cwd, env }) {
     options.originDigest === options.mirrorDigest
   )
     throw new Error('Distinct approved origin and mirror endpoint digests are required');
-  if (!isAbsolute(options.sourceWorktree ?? '') || !isAbsolute(env.PH_LANDING_FENCE_ADAPTER ?? ''))
-    throw new Error('Absolute adopted source and approved landing authority paths are required');
+  if (!isAbsolute(options.sourceWorktree ?? '')) throw new Error('Absolute adopted source path is required');
+  if (options.ordinary) {
+    if (env.PH_LANDING_REQUIRE_FENCE === '1') throw new Error('This runtime requires the managed landing fence');
+  } else if (!isAbsolute(env.PH_LANDING_FENCE_ADAPTER ?? '')) {
+    throw new Error('An absolute approved landing authority path is required for ticketed recovery');
+  }
   assertNativeWslCaller(cwd, { env });
   assertNativeWslAdopt(cwd, options.sourceWorktree);
   const root = realpathSync(cwd);
@@ -139,6 +143,7 @@ export function main(argv = process.argv.slice(2), { cwd = process.cwd(), env = 
       'origin-digest': { type: 'string' },
       'mirror-digest': { type: 'string' },
       'confirm-paid-actor': { type: 'boolean' },
+      'confirm-ordinary-recovery': { type: 'boolean' },
     },
   });
   if (!values['confirm-paid-actor']) throw new Error('Recovery landing requires a confirmed paid actor');
@@ -152,11 +157,19 @@ export function main(argv = process.argv.slice(2), { cwd = process.cwd(), env = 
     sourceWorktree: values['source-worktree'],
     originDigest: values['origin-digest'],
     mirrorDigest: values['mirror-digest'],
+    ordinary: values['confirm-ordinary-recovery'] === true,
   };
   const { root, graphEnv } = verifyRecoveryLanding(pins, { cwd, env });
   // Reuse the ordinary supervisor, CAS, guarded reference-transaction hook,
-  // attempt fence and postflight. In particular, never retry a nonzero result:
-  // a CAS may have landed even if its confirmation failed.
+  // postflight, with a ticket fence when managed. Ordinary recovery is the
+  // pre-existing non-ticketed CAS path, selected explicitly by the current
+  // paid owner after verifying the King claim/review and publisher handoff.
+  // Never downgrade in response to a failed authority read or CAS.
+  if (pins.ordinary) {
+    console.log(
+      '[recovery-land] ordinary protected CAS; caller confirmed current King claim/review for ' + pins.ticket
+    );
+  }
   const result = spawnSync(
     process.execPath,
     [
@@ -172,12 +185,11 @@ export function main(argv = process.argv.slice(2), { cwd = process.cwd(), env = 
       pins.branch,
       '--chat',
       pins.chat,
-      '--ticket',
-      pins.ticket,
+      ...(pins.ordinary ? [] : ['--ticket', pins.ticket]),
     ],
     {
       cwd: root,
-      env: { ...graphEnv, PH_LANDING_MODE: 'cas', PH_LANDING_REQUIRE_FENCE: '1' },
+      env: { ...graphEnv, PH_LANDING_MODE: 'cas', ...(pins.ordinary ? {} : { PH_LANDING_REQUIRE_FENCE: '1' }) },
       stdio: 'inherit',
     }
   );

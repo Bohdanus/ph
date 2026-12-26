@@ -186,8 +186,9 @@ first. Do not rename the branch in the claim. Use a new native scratch path
 outside the frozen main checkout:
 
 ```bash
-# From the verified, freshly prepared main; bootstrap trusted main hooks first.
-node scripts/install-git-hooks.js
+# From the verified, freshly prepared main; install trusted main dependencies
+# and hooks (npm ci runs prepare). Do not run candidate code before verification.
+npm ci
 export GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=''
 test "$(git rev-parse --verify "refs/heads/$REVIEWED_BRANCH^{commit}")" = "$REVIEWED_SHA" || exit 1
 test "$(git rev-parse --verify "refs/heads/$REVIEWED_BRANCH^{tree}")" = "$REVIEWED_TREE" || exit 1
@@ -195,8 +196,10 @@ git worktree add "$SOURCE_WORKTREE" "$REVIEWED_BRANCH"
 node scripts/task-start.mjs --adopt "$SOURCE_WORKTREE" \
   --host "$ACTUAL_HOST" --chat "$PH_NATIVE_CHAT_ID" --deps none --json
 
-# From that same designated main, with the approved live authority adapter
-# already configured by the runtime (PH_LANDING_FENCE_ADAPTER).
+# From that same designated main. On a managed runtime, leave the approved
+# live PH_LANDING_FENCE_ADAPTER and PH_LANDING_REQUIRE_FENCE settings intact.
+# On a runtime where ordinary protected landing is supported, append
+# --confirm-ordinary-recovery after the paid owner checks described below.
 node scripts/recovery-land.mjs \
   --main-sha "$REVIEWED_BASE" --incoming-sha "$REVIEWED_SHA" \
   --tree-sha "$REVIEWED_TREE" --branch "$REVIEWED_BRANCH" \
@@ -210,7 +213,16 @@ Check the imported branch's exact commit/tree against the receipt **before**
 creating the source worktree. The recovery command rechecks independent
 metadata, the adopted worktree's exact branch/HEAD/tree, clean state and chat
 owner record, both approved endpoints, and the live canonical main tip. It uses
-the existing supervised, ticket-fenced CAS lander, not a second ref writer.
+the existing supervised CAS lander, not a second ref writer. By default it
+requires the approved ticketed authority. If the runtime already supports
+ordinary protected landings, the paid actor may explicitly add
+`--confirm-ordinary-recovery` instead: verify the current King ticket owner,
+attempt and exact reviewed pins, record any authorized takeover/handoff, and
+confirm the existing sole-publisher custody path before running the command.
+This confirmation is a human/paid-agent responsibility, not an automated King
+fence. The command refuses ordinary recovery when `PH_LANDING_REQUIRE_FENCE=1`;
+never unset that setting, downgrade after an authority error, or present the
+ordinary receipt as an authenticated fence confirmation.
 It does not acquire fleet-wide publisher custody or push any ref. The local
 base check is not an atomic transaction with the remote; if origin advances
 after that check the normal publisher must still refuse an incompatible
@@ -222,7 +234,7 @@ tree, parents and fence result, reconcile with King, and do not repeat landing
 blindly. If held ancestry cannot be proven from available objects and complete history,
 the fence refuses rather than assume the entry is unrelated. Obtain verified
 object/ancestry evidence without dropping the held-list check. An unavailable
-authority is not permission. Only after confirmed local landing prepare a
+managed authority is not permission to switch paths. Only after confirmed local landing prepare a
 clean task snapshot at the exact landed SHA and use the ordinary paired
 publisher under sole-publisher custody. Continue feature-ref/PR delivery while
 prior publication custody or an unknown push leg is reconciled.
