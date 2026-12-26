@@ -101,11 +101,11 @@ The first whole-file read is the decode entry; the `ImageBitmap` is always alloc
    `openLoadImageDialog`, a waiting request is settled with null before a new resolver is installed. A cancel event,
    empty selection, provider unmount, or supersession settles the waiting request with null. The
    `FileProvider overlapping Open requests (PEWORK-571)` cases in `src/contexts/__tests__/useFile.test.tsx` cover decode
-   order, failure, cancellation, supersession, unmount and a chosen file after cancel. They do not deliver an earlier
-   picker’s change or cancel event after a newer Open has installed its resolver. Since both handlers take whichever
-   resolver is waiting when the event arrives, native-event correlation to the initiating Open remains unverified. This is a
-   source-level boundary, not a reproduced browser bug. These are existing test assertions, not a result of running
-   them in this refresh.
+   order, failure, cancellation, supersession, unmount and a chosen file after cancel. Since PEWORK-1608 every Open
+   request makes its own input element and binds its change and cancel listeners to it, and the handlers ignore an
+   event from any other element, so an earlier picker’s late change or cancel event cannot settle a newer Open; the
+   `useFile.test.tsx` cases deliver such events after a newer Open has installed its resolver, and a `click()` that
+   throws settles that request with null. This is a jsdom and source-level result; no native browser picker was driven.
 2. **Replacement revision guard and its boundary.** Desktop Open, Mobile Open (drawer reachability not verified here),
    and the empty-state `ImageChooser/useImageChooser` capture `documentImportRevision()` before prompt/picker/decode as
    applicable, then pass that token to `setImageFromUpload`. Drop captures before its prompt; autosave recovery captures
