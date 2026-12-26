@@ -187,10 +187,12 @@ describe('packet material survives an interrupted re-enqueue', () => {
     expect(loadPacket(dir, A.id, A.digest).authors).toEqual(['upstage/solar']);
   });
 
-  it.skipIf(process.platform === 'win32')('syncs the folders that name a new packet folder', () => {
+  it('syncs the folders that name a new packet folder, where a folder can be opened', () => {
     const dir = tmp();
     savePacket(dir, A);
-    expect(opened).toEqual(expect.arrayContaining([dir, join(dir, 'packets'), join(dir, 'packets', A.id)]));
+    const folders = [dir, join(dir, 'packets'), join(dir, 'packets', A.id)];
+    // Windows cannot open a directory, so nothing is synced there.
+    expect(folders.filter((folder) => opened.includes(folder))).toEqual(process.platform === 'win32' ? [] : folders);
   });
 
   it('keeps a damaged kept copy as evidence before writing the good one over it', () => {
