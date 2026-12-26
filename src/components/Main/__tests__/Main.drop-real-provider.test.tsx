@@ -413,9 +413,11 @@ describe('600/601 drop scenarios through the real provider', () => {
     editDocument();
     drop(png('b.png'));
     fireEvent.click(await screen.findByTestId('confirm-dialog-confirm-button'));
-    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledTimes(2));
+    await flush();
+    expect(loadDocumentFile).toHaveBeenCalledTimes(1); // PEWORK-1504: B waits while A is materialised
     await act(async () => bitmapGate!.resolve());
     bitmapGate = null;
+    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledTimes(2));
     await flush();
     expect(dialog()).toBeNull();
     expect(live().fileName).not.toBe('a.png');
@@ -510,44 +512,27 @@ describe('600/601 drop scenarios through the real provider', () => {
     expect(logged).not.toHaveBeenCalledWith('Failed to open file:', expect.anything());
   });
 
-  it('S3 two overlapping drops A then B (both clean-approved): B decodes first then A; and A first then B', async () => {
+  it('S3 two overlapping drops A then B (both clean-approved): B decodes after A, and only B is published', async () => {
     const decodeA = deferred<Decoded>();
     const decodeB = deferred<Decoded>();
     loadDocumentFile.mockReturnValueOnce(decodeA.promise).mockReturnValueOnce(decodeB.promise);
     await withDocumentB();
+    const before = snap();
     drop(png('a.png'));
     await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledTimes(1));
     drop(png('b.png'));
-    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledTimes(2));
-    await act(async () => decodeB.resolve(decoded('b.png', 31, 21)));
     await flush();
+    expect(loadDocumentFile).toHaveBeenCalledTimes(1); // PEWORK-1504
     await act(async () => decodeA.resolve(decoded('a.png', 30, 20)));
+    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledTimes(2));
+    expect(snap()).toEqual(before); // A is stale (B is latest) and must not publish
+    await act(async () => decodeB.resolve(decoded('b.png', 31, 21)));
     await flush();
     expect(live().fileName).toBe('b.png');
     expect(imgBitmaps().length).toBe(1);
   });
 
-  it('S3b two overlapping drops: A decodes first and is published before B has been approved/decoded', async () => {
-    const decodeA = deferred<Decoded>();
-    const decodeB = deferred<Decoded>();
-    loadDocumentFile.mockReturnValueOnce(decodeA.promise).mockReturnValueOnce(decodeB.promise);
-    await withDocumentB();
-    drop(png('a.png'));
-    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledTimes(1));
-    drop(png('b.png'));
-    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledTimes(2));
-    // here both are approved (clean doc). A finishes first => A is stale (B is latest) and must not publish.
-    await act(async () => decodeA.resolve(decoded('a.png', 30, 20)));
-    await flush();
-    const afterA = live().fileName;
-    await act(async () => decodeB.resolve(decoded('b.png', 31, 21)));
-    await flush();
-    expect(afterA).not.toBe('a.png');
-    expect(live().fileName).toBe('b.png');
-    expect(imgBitmaps().length).toBe(1);
-  });
-
-  it('S3c in-flight window: A is publishing (createImageBitmap pending) when B (later drop) finishes decoding', async () => {
+  it('S3c in-flight window: B is dropped while A is publishing (createImageBitmap pending)', async () => {
     const decodeA = deferred<Decoded>();
     const decodeB = deferred<Decoded>();
     loadDocumentFile.mockReturnValueOnce(decodeA.promise).mockReturnValueOnce(decodeB.promise);
@@ -558,13 +543,14 @@ describe('600/601 drop scenarios through the real provider', () => {
     bitmapGate = deferred<void>();
     await act(async () => decodeA.resolve(decoded('a.png', 30, 20)));
     await flush();
-    // B is dropped LATER (clean doc => approved at once) and decodes while A is still materialising
+    // B is dropped LATER (clean doc => approved at once) and does not decode while A is still materialising
     drop(png('b.png'));
-    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledTimes(2));
-    await act(async () => decodeB.resolve(decoded('b.png', 31, 21)));
     await flush();
+    expect(loadDocumentFile).toHaveBeenCalledTimes(1); // PEWORK-1504
     await act(async () => bitmapGate!.resolve());
     bitmapGate = null;
+    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledTimes(2));
+    await act(async () => decodeB.resolve(decoded('b.png', 31, 21)));
     await flush();
     expect(live().fileName).toBe('b.png');
   });

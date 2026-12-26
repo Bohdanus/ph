@@ -1053,12 +1053,12 @@ describe('FileProvider overlapping Open requests (PEWORK-571)', () => {
     vi.restoreAllMocks();
   });
 
-  it('settles each request with its own file when the first decode finishes first', async () => {
+  // PEWORK-1504: the second file is not decoded beside the first, and the later choice wins.
+  it('never settles one request with the other file, and decodes the second only after the first', async () => {
     const pending = deferredDecodes();
     const { input } = mount();
     const fileA = new File(['a'], 'a.png');
     const fileB = new File(['b'], 'b.png');
-    const importedA = importedFor('a.png');
     const importedB = importedFor('b.png');
 
     const first = open();
@@ -1066,34 +1066,14 @@ describe('FileProvider overlapping Open requests (PEWORK-571)', () => {
     // Open #2 starts while A is still decoding: it must not take over A's request.
     const second = open();
     fireEvent.change(input, { target: { files: [fileB] } });
+    expect(pending.has(fileB)).toBe(false);
+    expect(first).not.toHaveBeenCalled();
 
-    pending.get(fileA)!.resolve(importedA);
-    await waitFor(() => expect(first).toHaveBeenCalledWith(importedA));
+    pending.get(fileA)!.resolve(importedFor('a.png'));
+    await waitFor(() => expect(first).toHaveBeenCalledWith(null));
     expect(second).not.toHaveBeenCalled();
     pending.get(fileB)!.resolve(importedB);
     await waitFor(() => expect(second).toHaveBeenCalledWith(importedB));
-    expect(first).toHaveBeenCalledTimes(1);
-    expect(second).toHaveBeenCalledTimes(1);
-  });
-
-  it('settles each request with its own file when the second decode finishes first', async () => {
-    const pending = deferredDecodes();
-    const { input } = mount();
-    const fileA = new File(['a'], 'a.png');
-    const fileB = new File(['b'], 'b.png');
-    const importedA = importedFor('a.png');
-    const importedB = importedFor('b.png');
-
-    const first = open();
-    fireEvent.change(input, { target: { files: [fileA] } });
-    const second = open();
-    fireEvent.change(input, { target: { files: [fileB] } });
-
-    pending.get(fileB)!.resolve(importedB);
-    await waitFor(() => expect(second).toHaveBeenCalledWith(importedB));
-    expect(first).not.toHaveBeenCalled();
-    pending.get(fileA)!.resolve(importedA);
-    await waitFor(() => expect(first).toHaveBeenCalledWith(importedA));
     expect(first).toHaveBeenCalledTimes(1);
     expect(second).toHaveBeenCalledTimes(1);
   });

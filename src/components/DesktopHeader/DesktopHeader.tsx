@@ -1,4 +1,5 @@
 import { noteDocumentRequest } from '../../hooks/document-requests.ts';
+import { publishUpload } from '../../contexts/open-decode-lane.ts';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useTheme } from '../../contexts/ThemeContext.tsx';
 import HistoryControls from '../HistoryControls/HistoryControls';
@@ -584,8 +585,13 @@ const DesktopHeader = () => {
                       noteDocumentRequest();
                       const approval = await requestReplacement('open-document');
                       if (!approval) return;
-                      const data = await openLoadImageDialog();
-                      if (data) await setImageFromUpload(data, { startedAtRevision, approval });
+                      const data = await openLoadImageDialog({
+                        isWanted: () => documentImportRevision() === startedAtRevision,
+                      });
+                      if (data)
+                        await publishUpload(data, (guard) =>
+                          setImageFromUpload(data, { startedAtRevision, approval: guard(approval) })
+                        );
                     } catch (error) {
                       console.error('Unable to open document', error);
                     }
