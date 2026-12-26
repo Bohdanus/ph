@@ -341,19 +341,22 @@ function watchAllocations() {
   return { made, elements };
 }
 
+/** Beside its pixels a packed mask's decode takes these bytes: the 4x4 mask is 2 bytes, held three times over. */
+const MASK_DECODE: Readonly<Record<string, number>> = { 'raster mask': 6, 'raster mask, feathered': 6 };
 const ROWS = KINDS.flatMap(([name, make, bpp]) =>
-  (['copy', 'layerViaCopy'] as const).map((op) => [`${name} / ${op}`, make, bpp, op] as const)
+  (['copy', 'layerViaCopy'] as const).map((op) => [`${name} / ${op}`, make, bpp, op, MASK_DECODE[name] ?? 0] as const)
 );
 const run = (harness: Harness, op: 'copy' | 'layerViaCopy') =>
   op === 'copy' ? Promise.resolve(copy(harness)) : layerViaCopy(harness);
 
-describe.each(ROWS)('%s, ledger states', (_label, make, bpp, op) => {
+describe.each(ROWS)('%s, ledger states', (_label, make, bpp, op, decodeBytes) => {
   const sizeOf = (selection: Selection) => selectionCopySize(selection, SIZE)!;
   // Copy asks for the snapshot and its scratch; Layer via Copy for at least the snapshot and the append's copy.
   const needed = (selection: Selection) => {
     const { width, height } = sizeOf(selection);
     const pixels = width * height;
-    return op === 'copy' ? pixels * bpp : Math.max(pixels * bpp, 8 * pixels);
+    const scratch = pixels * bpp + decodeBytes;
+    return op === 'copy' ? scratch : Math.max(scratch, 8 * pixels);
   };
 
   it('asks for exactly its scratch: it fits at the figure and returns every byte', async () => {
@@ -362,11 +365,16 @@ describe.each(ROWS)('%s, ledger states', (_label, make, bpp, op) => {
     commit(harness, selection);
     const ledger = installLedger(needed(selection));
     expect(await run(harness, op)).toBe(true);
-    // A layer made by the copy stays charged for its own raster; a plain copy holds nothing (its snapshot is not charged yet).
+    // A plain copy stays charged for the snapshot the clipboard retains, a layer made by the copy for its own raster.
     const { width, height } = sizeOf(selection);
-    expect(used(ledger)).toEqual({ live: op === 'copy' ? 0 : width * height * 4, pending: 0 });
-    if (op === 'copy') expect(live(harness).selectionClipboard).not.toBeNull();
-    else expect(names(harness)).toHaveLength(2);
+    expect(used(ledger)).toEqual({ live: width * height * 4, pending: 0 });
+    if (op === 'copy') {
+      // Held under the retained canvas itself, at that canvas's own size: the census adopts it by the same two.
+      const { bitmap } = live(harness).selectionClipboard!;
+      const capability = ledger.adopt(bitmap, bitmap.width * bitmap.height * 4);
+      expect(used(ledger).live).toBe(width * height * 4);
+      capability.release();
+    } else expect(names(harness)).toHaveLength(2);
   });
 
   it.each([

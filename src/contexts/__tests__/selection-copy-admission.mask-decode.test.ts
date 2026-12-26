@@ -1,18 +1,20 @@
-// PEWORK-1538 (open defect): the copy admission does not count the decode of a packed raster mask.
+// PEWORK-1538: the copy admission counts the decode of a packed raster mask.
 //
 // A selection made by Magic Wand or Quick Selection keeps its coverage as a packed bit mask. Copying it decodes that mask
-// before the snapshot is built: `decodeRasterSelectionMask` reads the base64 text, unpacks it, keeps the packed bytes in a
-// two-entry cache, and hands the copy a `.slice()`. The figure `selectionCopyBytesPerPixel` gives (10 bytes a pixel, or 20
-// when feathered) counts the snapshot, the readback, the coverage and the result, but not those bytes, so the figure is
-// below what the copy allocates (here by about an eighth of a byte a pixel at the least; more on a decode that misses the
-// cache). The gap is small and the figure errs the other way for every contour copy, so this is a follow-up and not a
-// blocker. The test inverts when the figure counts the decode: delete `it.fails` then. Lives under src/, so no meta-test
-// registration is needed.
+// before the snapshot is built. On a miss of the two-entry decode cache that is three buffers of one byte for every eight
+// mask pixels: the string `atob` makes, the plane unpacked from it and cached, and the `.slice()` the copy is handed.
+// What the ledger is asked for is read from the ledger itself. Lives under src/, so no meta-test registration is needed.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { copySelectionToCanvas, createCommittedRasterSelection, selectionCopySize } from '../../util/selection.ts';
-import { encodeRasterSelectionMask } from '../../util/selection-mask.ts';
-import { selectionCopyBytesPerPixel } from '../selection-copy-admission.ts';
+import {
+  decodedMaskCacheHoldings,
+  decodeRasterSelectionMask,
+  encodeRasterSelectionMask,
+} from '../../util/selection-mask.ts';
+import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
+import { setExportMemoryPolicy } from '../export-memory-gate.ts';
+import { probeSelectionCopy } from '../selection-copy-admission.ts';
 import type { Selection } from '../general-types.ts';
 import {
   installPixelCanvasElement,
@@ -66,9 +68,24 @@ beforeEach(() => {
   }
 });
 afterEach(() => {
+  setExportMemoryPolicy(null);
   PixelContext.prototype.getImageData = realGetImageData;
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
+
+/** What the admission of a plain Copy of `selection` asks the ledger to hold at once. */
+function asked(selection: Selection): number {
+  const ledger = new WorkspaceMemoryLedger(Number.MAX_SAFE_INTEGER);
+  setExportMemoryPolicy({ ledger, canvasCopies: 1, encoderCopies: 0, qualified: true });
+  const reserve = vi.spyOn(ledger, 'tryReserve');
+  expect(probeSelectionCopy(selection, selectionCopySize(selection, DOC)!, 'keeps-the-snapshot')).toBeNull();
+  expect(reserve).toHaveBeenCalledTimes(1);
+  const [final, extra = 0] = reserve.mock.calls[0]!;
+  expect(ledger.snapshot()).toMatchObject({ liveBytes: 0, openReservations: 0 });
+  setExportMemoryPolicy(null);
+  return final + extra;
+}
 
 /** A wand-style selection whose coverage is a packed mask, with a hole pattern so that it is not a plain rectangle. */
 function rasterSelection(feather: number | undefined, salt: number): Selection {
@@ -87,7 +104,7 @@ function rasterSelection(feather: number | undefined, salt: number): Selection {
   })!;
 }
 
-function allocatedByCopy(selection: Selection): { figure: number; allocated: number; copied: boolean } {
+function allocatedByCopy(selection: Selection): { allocated: number; copied: boolean } {
   const source = document.createElement('canvas');
   source.width = DOC.width;
   source.height = DOC.height;
@@ -101,38 +118,58 @@ function allocatedByCopy(selection: Selection): { figure: number; allocated: num
     spy.on = false;
   }
   return {
-    figure: size.width * size.height * selectionCopyBytesPerPixel(selection),
     allocated: spy.canvas + spy.readback + spy.arrays,
     copied: snapshot !== null && snapshot.bitmap.width === size.width && snapshot.bitmap.height === size.height,
   };
 }
 
-// Each mask is decoded for the first time by the one test that measures it: the decode cache keeps the two most recent
+// Each mask is decoded for the first time by the one test that uses it: the decode cache keeps the two most recent
 // masks, and a copy that hits it allocates less, so a mask shared between tests would measure differently by test order.
-const SANITY = [
-  ['not feathered', undefined, 11],
-  ['feathered', 2, 12],
-] as const;
-const TRIPWIRE = [
+const COPIES = [
   ['not feathered', undefined, 21],
   ['feathered', 2, 22],
 ] as const;
 
-describe('the copy figure of a packed raster mask (open defect)', () => {
-  // The tripwire below can only fail for the reason it names if the copy it measures really ran.
-  it.each(SANITY)(
-    '%s: the copy it measures succeeds, and the gap is below half a byte a pixel',
-    (_label, feather, salt) => {
-      const selection = rasterSelection(feather, salt);
-      const size = selectionCopySize(selection, DOC)!;
-      const { figure, allocated, copied } = allocatedByCopy(selection);
-      expect(copied).toBe(true);
-      expect(allocated - figure).toBeLessThan(0.5 * size.width * size.height);
-    }
-  );
+describe('the copy figure of a packed raster mask', () => {
+  it.each(COPIES)('%s: the ledger is asked for no less than the copy allocates', (_label, feather, salt) => {
+    const selection = rasterSelection(feather, salt);
+    const figure = asked(selection);
+    const { allocated, copied } = allocatedByCopy(selection);
+    expect(copied).toBe(true);
+    expect(figure).toBeGreaterThanOrEqual(allocated);
+  });
 
-  it.fails.each(TRIPWIRE)('%s: the figure is not below what the copy allocates', (_label, feather, salt) => {
-    const { figure, allocated } = allocatedByCopy(rasterSelection(feather, salt));
+  it.each([
+    ['not feathered', undefined, 31, 10],
+    ['feathered', 2, 32, 20],
+  ] as const)('%s: beside its pixels it asks for what the decode makes', (_label, feather, salt, bytesPerPixel) => {
+    const selection = rasterSelection(feather, salt);
+    const size = selectionCopySize(selection, DOC)!;
+    const figure = asked(selection);
+    const strings = vi.spyOn(globalThis, 'atob');
+
+    const handedOut = decodeRasterSelectionMask(selection.rasterMask!)!;
+
+    const cached = decodedMaskCacheHoldings()[1] as Uint8Array;
+    expect(cached).not.toBe(handedOut);
+    const string = strings.mock.results[0]!.value as string;
+    const decode = string.length + cached.byteLength + handedOut.byteLength;
+    expect(figure - size.width * size.height * bytesPerPixel).toBe(decode);
+  });
+
+  it('a mask the document clips is charged whole, not by the pixels of its snapshot', () => {
+    const whole = rasterSelection(undefined, 41);
+    // All but a two-pixel strip of the mask lies left of the document, so the snapshot is small and the decode is not.
+    const selection = { ...whole, pos: { ...whole.pos, x: 2 - whole.pos.width } };
+    const size = selectionCopySize(selection, DOC)!;
+    expect(size.width).toBe(2);
+    const figure = asked(selection);
+
+    const { allocated, copied } = allocatedByCopy(selection);
+
+    expect(copied).toBe(true);
+    const { width, height } = selection.rasterMask!;
+    expect(figure).toBe(size.width * size.height * 10 + 3 * Math.ceil((width * height) / 8));
     expect(figure).toBeGreaterThanOrEqual(allocated);
   });
 });

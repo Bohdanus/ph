@@ -248,7 +248,7 @@ const SNAPSHOT = 2 * 2 * 4;
 const APPEND = 2 * SNAPSHOT;
 
 describe('ordinary Copy', () => {
-  it('copies when the snapshot exactly fits, and holds nothing afterwards', () => {
+  it('copies when the snapshot exactly fits, and holds just the retained snapshot afterwards', () => {
     const harness = setup();
     selectInA(harness);
     const ledger = installLedger(SNAPSHOT);
@@ -256,7 +256,7 @@ describe('ordinary Copy', () => {
     expect(copy(harness)).toBe(true);
 
     expect(live(harness).selectionClipboard).not.toBeNull();
-    expect(used(ledger)).toEqual({ live: 0, pending: 0 });
+    expect(used(ledger)).toEqual({ live: SNAPSHOT, pending: 0 });
   });
 
   it('one byte over: allocates nothing and keeps the clipboard, the selection and History', () => {
@@ -283,19 +283,22 @@ describe('ordinary Copy', () => {
     selectInA(harness);
     act(() => {
       const committed = live(harness).selections.find((candidate) => candidate.id === 'selection')!;
+      // Under its own id: the store appends, and a second entry under the rectangle's id would leave the rectangle active.
       harness.result.current.dispatch({
         type: 'COMMIT_SELECTION',
         payload: {
           ...committed,
+          id: 'polygon',
           geometry: 'polygon',
           sourceTool: 'magic-wand',
         },
       });
     });
+    expect(harness.result.current.clipboard.activeSelection).toMatchObject({ id: 'polygon', geometry: 'polygon' });
     const ledger = installLedger(SNAPSHOT);
 
     expect(copy(harness)).toBe(true);
-    expect(used(ledger)).toEqual({ live: 0, pending: 0 });
+    expect(used(ledger)).toEqual({ live: SNAPSHOT, pending: 0 });
   });
 
   it('takes its refusal down once a copy fits', () => {

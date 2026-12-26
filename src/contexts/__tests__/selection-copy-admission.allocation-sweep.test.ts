@@ -1,9 +1,8 @@
 // PEWORK-1538: what a selection copy really allocates (canvases, readbacks, typed arrays), against what the admission asks
-// the ledger for (`selectionCopySize` x `selectionCopyBytesPerPixel`), over seeded selections of every kind. The probe
-// answers for the allocation that follows, so its figure must be the allocation: never below it, and (for the kinds the
-// copy builds from a contour or a rectangle) equal to it byte for byte. A packed raster mask is decoded on top of that and
-// the figure does not count the decode: see the open-defect file for it. Lives under src/, so no meta-test registration
-// is needed.
+// the ledger for, over seeded selections of every kind. The probe answers for the allocation that follows, so its figure
+// must be the allocation: never below it, and (for the kinds the copy builds from a contour or a rectangle) equal to it
+// byte for byte. A packed raster mask adds its decode, which the spies see only in part (not the string `atob` makes, nor
+// the `.slice()`): see the mask-decode file for that term. Lives under src/, so no meta-test registration is needed.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -14,7 +13,9 @@ import {
   createCommittedRasterSelection,
 } from '../../util/selection.ts';
 import { encodeRasterSelectionMask } from '../../util/selection-mask.ts';
-import { selectionCopyBytesPerPixel } from '../selection-copy-admission.ts';
+import { setExportMemoryPolicy } from '../export-memory-gate.ts';
+import { probeSelectionCopy, selectionCopyBytesPerPixel } from '../selection-copy-admission.ts';
+import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
 import type { Point, Selection, SelectionSourceTool } from '../general-types.ts';
 import {
   installPixelCanvasElement,
@@ -69,8 +70,10 @@ function install() {
 }
 beforeEach(install);
 afterEach(() => {
+  setExportMemoryPolicy(null);
   PixelContext.prototype.getImageData = realGetImageData;
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 function mulberry32(seed: number) {
@@ -176,11 +179,16 @@ const BYTES_PER_PIXEL: Record<Kind, number[]> = {
   raster: [10],
   'raster-feathered': [20],
 };
-/**
- * The decode of a packed raster mask works on a bit plane of ceil(pixels / 8) bytes, held up to three times at once (the
- * text it is read from, the unpacked plane, the copy handed out): at most this many bytes are missing from the figure.
- */
-const rasterDecodeUncounted = (pixels: number) => 3 * Math.ceil(pixels / 8);
+/** What the admission of a plain Copy asks the ledger to hold at once. */
+function asked(selection: Selection, size: { width: number; height: number }): number {
+  const ledger = new WorkspaceMemoryLedger(Number.MAX_SAFE_INTEGER);
+  setExportMemoryPolicy({ ledger, canvasCopies: 1, encoderCopies: 0, qualified: true });
+  const reserve = vi.spyOn(ledger, 'tryReserve');
+  probeSelectionCopy(selection, size, 'keeps-the-snapshot');
+  const [final, extra = 0] = reserve.mock.calls[0]!;
+  setExportMemoryPolicy(null);
+  return final + extra;
+}
 
 describe('the copy admission figure against what the copy allocates', () => {
   it.each(KINDS)('%s: the size is the snapshot canvas size and the figure covers the allocation', (kind) => {
@@ -213,11 +221,12 @@ describe('the copy admission figure against what the copy allocates', () => {
       ).toEqual(size);
       const bpp = selectionCopyBytesPerPixel(selection);
       seen.add(bpp);
-      const pixels = size.width * size.height;
-      const slack = pixels * bpp - (spy.canvas + spy.readback + spy.arrays);
+      const slack = asked(selection, size) - (spy.canvas + spy.readback + spy.arrays);
       if (kind === 'raster' || kind === 'raster-feathered') {
-        expect(slack, `${kind} seed ${seed}: the decode is the only thing missing`).toBeGreaterThanOrEqual(
-          -rasterDecodeUncounted(pixels)
+        const { width, height } = selection.rasterMask!;
+        expect(slack, `${kind} seed ${seed}: the figure covers the allocation`).toBeGreaterThanOrEqual(0);
+        expect(slack, `${kind} seed ${seed}: by no more than the decode`).toBeLessThanOrEqual(
+          3 * Math.ceil((width * height) / 8)
         );
       } else {
         expect(slack, `${kind} seed ${seed}: the figure is the allocation, byte for byte`).toBe(0);
