@@ -1,8 +1,18 @@
+/** Canvases a cache still hands out. Whoever receives one did not make it. */
+const cacheOwned = new WeakSet<object>();
+
+/** Marks a canvas a cache keeps handing out, so that no receiver can give its backing store back. */
+export const keepForCache = <T extends object>(canvas: T): T => {
+  cacheOwned.add(canvas);
+  return canvas;
+};
+
 /**
- * Gives back the backing store of a canvas the caller made. It never throws, so the caller's own answer or error stands:
+ * Gives back the backing store of a canvas the caller made. A canvas a cache keeps is left as it is. It never throws, so the caller's own answer or error stands:
  * each side is tried, and what cannot be reset is left to the garbage collector.
  */
 export const releaseCanvas = (canvas: { width: number; height: number }) => {
+  if (cacheOwned.has(canvas)) return;
   try {
     canvas.width = 0;
   } catch {

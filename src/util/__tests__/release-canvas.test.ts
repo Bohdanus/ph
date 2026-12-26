@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { releaseCanvas } from '../release-canvas.ts';
+import { keepForCache, releaseCanvas } from '../release-canvas.ts';
 
 /** A canvas-shaped object that records every assignment and can refuse either side. */
 const surface = (refuses: { width?: boolean; height?: boolean } = {}) => {
@@ -66,5 +66,13 @@ describe('releaseCanvas', () => {
     releaseCanvas(canvas);
 
     expect([canvas.width, canvas.height]).toEqual([0, 0]);
+  });
+
+  it('leaves a canvas a cache keeps', () => {
+    const { canvas, log } = surface();
+    expect(keepForCache(canvas)).toBe(canvas);
+    releaseCanvas(canvas);
+    expect(log).toEqual([]);
+    expect([canvas.width, canvas.height]).toEqual([12, 8]);
   });
 });
