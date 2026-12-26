@@ -105,6 +105,28 @@ describe('offset', () => {
     expect(offset({ width: 0, height: 0, data: new Uint8ClampedArray(0) }, 3, 3, 'wrap').data.length).toBe(0);
   });
 
+  it.each(MODES)('returns fresh empty rasters without changing the extents in %s mode', (mode) => {
+    for (const [width, height] of [
+      [0, 0],
+      [0, 3],
+      [3, 0],
+    ]) {
+      const image = { width, height, data: new Uint8ClampedArray(0) };
+      const result = offset(image, 2, -3, mode, new Uint8Array(0));
+      expect(result).toEqual(image);
+      expect(result).not.toBe(image);
+      expect(result.data).not.toBe(image.data);
+    }
+  });
+
+  it('validates input before returning an empty raster', () => {
+    const image = { width: 0, height: 3, data: new Uint8ClampedArray(0) };
+    expect(() => offset({ ...image, data: new Uint8ClampedArray(4) }, 0, 0, 'wrap')).toThrow('data length');
+    expect(() => offset(image, 0, 0, 'wrap', new Uint8Array(1))).toThrow('mask length');
+    expect(() => offset(image, 0.5, 0, 'wrap')).toThrow('dx and dy');
+    expect(() => offset(image, 0, 0, 'mirror' as OffsetMode)).toThrow('unknown offset mode');
+  });
+
   it('throws RangeError for bad arguments', () => {
     const image = randomImage(2, 2, 1);
     expect(() => offset(image, 0.5, 0, 'wrap')).toThrow(RangeError);
