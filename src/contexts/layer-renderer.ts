@@ -12,6 +12,7 @@ import type { DocumentSample } from '../tools/documentSample.ts';
 import { documentFrameSize, type DocumentFrame } from './document-frame.ts';
 import { forgetPaintedDocument } from './painted-document.ts';
 import { recordLayerRenderTelemetry, type LayerRenderOutcome } from './render-telemetry.ts';
+import { retireCanvas } from './retire-canvas.ts';
 import {
   CanvasFilterUnsupportedError,
   FilterArgumentUnrenderableError,
@@ -490,7 +491,11 @@ export function composeDocumentSample(layers: readonly Layer[], documentFrame: D
   const size = documentFrameSize(documentFrame);
   const canvas = new OffscreenCanvas(Math.max(1, size.width), Math.max(1, size.height));
   const context = canvas.getContext('2d') as unknown as CanvasRenderingContext2D | null;
-  if (!context) return null;
+  if (!context) {
+    // No caller receives the surface, so nothing else can release it.
+    retireCanvas(canvas);
+    return null;
+  }
   context.imageSmoothingEnabled = false;
   for (const layer of layers) {
     if (!layer.visible) continue;
@@ -500,9 +505,8 @@ export function composeDocumentSample(layers: readonly Layer[], documentFrame: D
       drawLayer(context, layer, documentFrame, false, 1);
     } catch (error) {
       if (error instanceof FilterArgumentUnrenderableError || error instanceof CanvasFilterUnsupportedError) continue;
-      // No caller receives the surface, so nothing else can release it.
-      canvas.width = 0;
-      canvas.height = 0;
+      // No caller receives the surface, so nothing else can release it. A refused reset must not replace `error`.
+      retireCanvas(canvas);
       throw error;
     }
   }
