@@ -75,6 +75,120 @@ describe('task worktree provisioning', () => {
   const chat = '01a21228-64ff-7793-bf7b-8c317cc72601';
   const otherChat = '01a21870-c1f5-7a21-b6a2-7230fe4b244a';
 
+  function reviewedOptions(repo) {
+    return {
+      cwd: repo.root,
+      slug: 'reviewed-snapshot',
+      base: repo.git('rev-parse', 'HEAD'),
+      expectTree: repo.git('rev-parse', 'HEAD^{tree}'),
+      host: 'codex',
+      nativeChatId: chat,
+      install: vi.fn(() => 'ok'),
+      installDeps: vi.fn(),
+    };
+  }
+
+  it('keeps the exact reviewed commit and tree when creating and reusing a matching task worktree', async () => {
+    const repo = createRepo();
+    const options = reviewedOptions(repo);
+    const created = await provisionTask(options);
+    const reused = await provisionTask(options);
+
+    expect(created).toMatchObject({ created: true, baseSha: options.base });
+    expect(reused).toMatchObject({ created: false, baseSha: options.base, worktreePath: created.worktreePath });
+    expect(repo.git('-C', created.worktreePath, 'rev-parse', 'HEAD^{tree}')).toBe(options.expectTree);
+    expect(options.installDeps).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects a wrong review tree before creating a worktree or running installation', async () => {
+    const repo = createRepo();
+    const options = reviewedOptions(repo);
+    const before = repo.git('worktree', 'list', '--porcelain');
+
+    await expect(provisionTask({ ...options, expectTree: 'a'.repeat(40) })).rejects.toThrow('reviewed tree');
+
+    expect(repo.git('worktree', 'list', '--porcelain')).toBe(before);
+    expect(options.install).not.toHaveBeenCalled();
+    expect(options.installDeps).not.toHaveBeenCalled();
+  });
+
+  it('rejects a same-owner task reused at a different commit even when the tree is identical', async () => {
+    const repo = createRepo();
+    const options = reviewedOptions(repo);
+    const created = await provisionTask(options);
+    repo.git('-C', created.worktreePath, 'commit', '--allow-empty', '-qm', 'advanced task');
+    expect(repo.git('-C', created.worktreePath, 'rev-parse', 'HEAD^{tree}')).toBe(options.expectTree);
+    const advanced = repo.git('-C', created.worktreePath, 'rev-parse', 'HEAD');
+    options.install.mockClear();
+    options.installDeps.mockClear();
+
+    await expect(provisionTask(options)).rejects.toThrow('no longer matches the reviewed');
+
+    expect(repo.git('-C', created.worktreePath, 'rev-parse', 'HEAD')).toBe(advanced);
+    expect(options.install).not.toHaveBeenCalled();
+    expect(options.installDeps).not.toHaveBeenCalled();
+  });
+
+  it('preserves a dirty reviewed checkout and refuses to reinstall hooks and dependencies', async () => {
+    const repo = createRepo();
+    const options = reviewedOptions(repo);
+    const created = await provisionTask(options);
+    repo.git('-C', created.worktreePath, 'update-index', '--force-remove', 'README.md');
+    const before = repo.git('-C', created.worktreePath, 'status', '--porcelain');
+    options.install.mockClear();
+    options.installDeps.mockClear();
+
+    await expect(provisionTask(options)).rejects.toThrow('reviewed task checkout must be clean');
+
+    expect(before).toContain('D  README.md');
+    expect(repo.git('-C', created.worktreePath, 'status', '--porcelain')).toBe(before);
+    expect(options.install).not.toHaveBeenCalled();
+    expect(options.installDeps).not.toHaveBeenCalled();
+  });
+
+  it.each(['--assume-unchanged', '--skip-worktree'])('refuses a reviewed checkout with %s entries', async (flag) => {
+    const repo = createRepo();
+    const options = reviewedOptions(repo);
+    const created = await provisionTask(options);
+    repo.git('-C', created.worktreePath, 'update-index', flag, 'README.md');
+    expect(repo.git('-C', created.worktreePath, 'status', '--porcelain')).toBe('');
+    options.install.mockClear();
+    options.installDeps.mockClear();
+
+    await expect(provisionTask(options)).rejects.toThrow('hidden index entries');
+
+    expect(options.install).not.toHaveBeenCalled();
+    expect(options.installDeps).not.toHaveBeenCalled();
+  });
+
+  it('reports drift after dependencies run and preserves the changed checkout', async () => {
+    const repo = createRepo();
+    const options = reviewedOptions(repo);
+    options.installDeps.mockImplementation((worktree) => {
+      repo.git('-C', worktree, 'commit', '--allow-empty', '-qm', 'advanced during install');
+    });
+
+    const failure = await provisionTask(options).catch((error) => error);
+
+    expect(failure).toMatchObject({ stage: 'dependencies', message: expect.stringContaining('no longer matches') });
+    expect(repo.git('-C', failure.receipt.worktreePath, 'log', '-1', '--format=%s')).toBe('advanced during install');
+  });
+
+  it('accepts a CLI tree pin but refuses symbolic base names and adoption for pinned provisioning', async () => {
+    const repo = createRepo();
+    const options = reviewedOptions(repo);
+    expect(
+      parseArgs(['recovered-snapshot', '--base', options.base, '--expect-tree', options.expectTree])
+    ).toMatchObject({
+      base: options.base,
+      expectTree: options.expectTree,
+    });
+    const acquireLock = vi.fn();
+    await expect(provisionTask({ ...options, base: 'main', acquireLock })).rejects.toThrow('full lowercase');
+    await expect(provisionTask({ ...options, adopt: repo.root, acquireLock })).rejects.toThrow('task slug');
+    expect(acquireLock).not.toHaveBeenCalled();
+  });
+
   it('rejects an explicit foreign adoption before acquiring the lock', async () => {
     const repo = createRepo();
     const acquireLock = vi.fn();
