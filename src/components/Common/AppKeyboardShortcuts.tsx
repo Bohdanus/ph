@@ -569,15 +569,15 @@ export const AppKeyboardShortcuts = () => {
     preventDefault: true,
     enabled: hasImage,
     onKeyDown: () => {
-      // The only copy call site with no `try` around it, and the one that most needs the
-      // boolean read: `copySelection` returns `false` for a null snapshot instead of
-      // throwing, so an unread result is a failed copy that leaves no trace anywhere. This
-      // registration deliberately does NOT set `repeat`, which is what keeps the log to one
-      // line per press — `useKeyboardEvents` drops an `event.repeat` before
-      // `onKeyDown` runs, so a held Meta+C is one intent and one line, not a scrub.
-      if (!copyActiveSelection()) {
-        console.error('Failed to copy selection');
+      const message = 'Failed to copy selection';
+      let copied: boolean;
+      try {
+        copied = copyActiveSelection();
+      } catch (error) {
+        console.error(message, error);
+        return;
       }
+      if (!copied) console.error(message);
     },
   });
 
@@ -586,23 +586,28 @@ export const AppKeyboardShortcuts = () => {
     mod: true,
     preventDefault: true,
     enabled: hasImage,
-    onKeyDown: () => {
-      const requestState = getCurrentState();
-      const requestScope = {
-        documentId: requestState.documentId,
-        documentRevision: requestState.documentRevision,
-      };
-      const hasSelectionClipboard = requestState.selectionClipboard !== null;
-      void pasteSelectionClipboard().then((pasted) => {
+    onKeyDown: async () => {
+      // The keyboard dispatcher does not await this handler. A failed in-app
+      // paste is not permission to fall back to an unrelated system image.
+      try {
+        const requestState = getCurrentState();
+        const requestScope = {
+          documentId: requestState.documentId,
+          documentRevision: requestState.documentRevision,
+        };
+        const hasSelectionClipboard = requestState.selectionClipboard !== null;
+        const pasted = await pasteSelectionClipboard();
         if (pasted || hasSelectionClipboard) return;
         const latestState = getCurrentState();
         if (
           latestState.documentId === requestScope.documentId &&
           latestState.documentRevision === requestScope.documentRevision
         ) {
-          void pasteSystemClipboardImage(requestScope);
+          await pasteSystemClipboardImage(requestScope);
         }
-      });
+      } catch (error) {
+        console.error('Failed to paste clipboard', error);
+      }
     },
   });
 
