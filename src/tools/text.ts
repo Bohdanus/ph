@@ -1,5 +1,6 @@
 import { TEXT_PADDING } from '../util/constants.ts';
 import { resetOverlayAlpha } from '../util/canvas.ts';
+import { keepForCache } from '../util/release-canvas.ts';
 import { graphemes } from '../util/string.ts';
 import type { CreatorToolParams } from './toolProcessors.ts';
 import type { Ctx2D, RectXYSorted } from '../contexts/general-types.ts';
@@ -1449,6 +1450,7 @@ export const text =
         textRasterCache.delete(oldestKey);
       }
     }
-    textRasterCache.set(key, canvas);
+    // The cache hands this same canvas to every later caller, including replay, which gives back what it owns.
+    textRasterCache.set(key, keepForCache(canvas));
     return [canvas];
   };
