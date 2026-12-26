@@ -923,6 +923,69 @@ describe('held or interrupted close gestures', () => {
   });
 });
 
+describe('a second kind of input while a key is held', () => {
+  // The keyboard's press and the pointer's are kept apart: neither replaces nor erases the other's.
+  it('refuses a held Space when a right-button press lands on the same control after it turned dirty', () => {
+    const { rerenderWith } = mount([A, B]);
+    const control = closers()[0]!;
+    fireEvent.keyDown(control, { key: ' ', code: 'Space' });
+    rerenderWith([{ ...A, dirty: true }, B], 'a');
+    fireEvent.pointerDown(control, { pointerId: 3, button: 2 });
+    fireEvent.keyUp(control, { key: ' ', code: 'Space' });
+    fireEvent.click(control, { detail: 0 });
+    expect(onRequestClose).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(control, { key: ' ', code: 'Space' });
+    fireEvent.keyUp(control, { key: ' ', code: 'Space' });
+    fireEvent.click(control, { detail: 0 });
+    expect(onRequestClose).toHaveBeenCalledExactlyOnceWith('a');
+  });
+
+  it('refuses a held Space when a primary press on the same control is cancelled', () => {
+    const { rerenderWith } = mount([A, B]);
+    const control = closers()[0]!;
+    fireEvent.keyDown(control, { key: ' ', code: 'Space' });
+    rerenderWith([{ ...A, dirty: true }, B], 'a');
+    fireEvent.pointerDown(control, { pointerId: 4, button: 0 });
+    fireEvent.pointerCancel(control, { pointerId: 4 });
+    fireEvent.keyUp(control, { key: ' ', code: 'Space' });
+    fireEvent.click(control, { detail: 0 });
+    expect(onRequestClose).not.toHaveBeenCalled();
+    expect(tabs()).toHaveLength(2);
+  });
+
+  it('ignores a non-primary button as the start of a press', () => {
+    const { rerenderWith } = mount([A, B]);
+    const control = closers()[0]!;
+    fireEvent.pointerDown(control, { pointerId: 5, button: 0 });
+    rerenderWith([{ ...A, dirty: true }, B], 'a');
+    fireEvent.pointerDown(control, { pointerId: 6, button: 2 });
+    fireEvent.click(control, { detail: 1 });
+    expect(onRequestClose).not.toHaveBeenCalled();
+  });
+
+  it('settles a click with the press of its own kind, and a click on another control with none of its own', () => {
+    mount([A, B]);
+    const [first, second] = closers();
+    fireEvent.keyDown(first!, { key: ' ', code: 'Space' });
+    fireEvent.pointerDown(second!, { pointerId: 9, button: 0 });
+    fireEvent.click(second!, { detail: 1 });
+    expect(onRequestClose).toHaveBeenCalledExactlyOnceWith('b');
+    // The key press on the first control is still its own, and nothing else may spend it.
+    fireEvent.keyUp(first!, { key: ' ', code: 'Space' });
+    fireEvent.click(first!, { detail: 0 });
+    expect(onRequestClose.mock.calls).toEqual([['b'], ['a']]);
+  });
+
+  it('does not take a key press begun on one control as consent for a click on another', () => {
+    mount([A, B]);
+    const [first, second] = closers();
+    fireEvent.keyDown(first!, { key: 'Enter', code: 'Enter' });
+    fireEvent.click(second!, { detail: 0 });
+    expect(onRequestClose).not.toHaveBeenCalled();
+  });
+});
+
 describe('a click with no press of its own', () => {
   it('is judged by what the control says now, after an earlier press was refused', () => {
     const { rerenderWith } = mount([A, B]);
