@@ -1,25 +1,31 @@
 /**
  * PEWORK-1024 (R1B-CAROUSEL): the photo carousel. It replaces the tab-style strip of PEWORK-583. Switching between open
  * photos uses a row of thumbnails along the bottom of the page, not tabs: one of the few deliberate differences from
- * Photoshop. It is exported only; nothing mounts it and no flag reads it.
+ * Photoshop. WorkspaceCarousel mounts it once the workspace has multiple sessions and routes switching and explicit
+ * close requests through the workspace owner. File > Add Photo is the separate, default-off route that creates those
+ * sessions; this component still reads no files and performs no decoding.
  *
  * CONTRACT.
  *  - Plain props only: no store, registry or context. The caller owns every decision.
- *  - Identity is `id`. A label is display text. Two photos with the same label stay distinct, and the visible
- *    disambiguating ordinal is computed from position at render time and never used to find anything.
- *  - Zero or one photo renders nothing; two or more render the carousel, sized for one to thirty photos: fixed square
- *    cells, a horizontal scroller (wheel, scrollbar, chevron buttons) and the active photo scrolled into view.
- *  - Thumbnails are supplied by the caller as `thumbnailUrl` (see ./photoThumbnail.ts, which makes them small, serially
- *    and without touching the originals). The carousel never reads pixels, allocates a canvas or decodes anything; a
- *    cell whose thumbnail is not ready yet shows a neutral placeholder, never the file name.
+ *  - Identity is `id`. A label is display text, shown as a caption over the bottom of every cell. Two photos with the
+ *    same label stay distinct: the caption adds an ordinal, which is never truncated, is computed from position at render
+ *    time and is never used to find anything.
+ *  - No photo, or the one active photo, renders nothing; two or more photos, or one with nothing active (it has no other
+ *    control), render the carousel, sized for one to thirty photos: fixed square cells, a horizontal scroller (wheel,
+ *    scrollbar, chevron buttons) and the active photo scrolled into view.
+ *  - Thumbnails are optional caller-supplied `thumbnailUrl` values. The carousel never reads pixels, allocates a canvas
+ *    or decodes anything; a cell without a thumbnail shows a neutral placeholder under its caption.
  *  - Closing calls `onRequestClose(id)` for exactly that photo and never activates it. It is a REQUEST: the carousel
  *    removes nothing, and the caller decides whether a dirty photo goes through its Save/Discard flow before it leaves
- *    the list. A dirty photo's close control is named like any other ("Close X"); the unsaved state is announced on
+ *    the list. A dirty photo's close control explicitly names the discard; the unsaved state is announced on
  *    the cell. The close control appears on hover and on focus and does not take pointer events before then, so a tap
  *    on the corner of a cell that shows no close control activates the cell instead of closing it unseen.
- *  - Moving focus never activates or closes anything. Arrow keys, Home and End move focus (roving tabindex);
- *    Enter and Space activate the focused cell. The close control of the current stop is itself tabbable, so the
- *    keyboard can close a photo, but nothing closes on a single key press from a cell.
+ *  - Moving focus never activates or closes anything. Left and Right move focus between cells (roving tabindex),
+ *    from a cell or its close control, and go no further than the row; Enter and Space are the buttons' own. The close
+ *    control of the current stop is itself tabbable, so the keyboard can close a photo, but nothing closes on a single
+ *    key press from a cell.
+ *  - A close control does nothing on the second click of a multi-click, or if its wording changed during the press
+ *    (see ./pressGuard.ts).
  *  - Keyboard handling ignores events whose target is an editable element.
  *  - Magnification (see ./magnification.ts) starts only after the pointer rests on a cell for 700 ms, then follows the
  *    pointer; it is off for touch and for keyboard focus, and has no reduced-motion branch by owner decision.
@@ -30,12 +36,21 @@
  *    paints above its siblings (z-index 50), so the canvas above the row must not use a higher one.
  *  - The wheel scrolls the row sideways wherever it is over the carousel, lens twins included (see ./wheelScroll.ts).
  */
-import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { ANIMATION_MS, scaleAt, SIDE_ROOM_PX, THUMB_SIZE, useMagnification } from './magnification.ts';
 import { stripWheelDelta } from './wheelScroll.ts';
+import { displayLabels } from './photoLabels.ts';
+import { usePressGuard } from './pressGuard.ts';
 
 /** `thumbnailUrl` is optional, caller-made and already small; the carousel only displays it. */
-export type PhotoCarouselPhoto = Readonly<{ id: string; label: string; dirty: boolean; thumbnailUrl?: string }>;
+export type PhotoCarouselPhoto = Readonly<{
+  id: string;
+  label: string;
+  dirty: boolean;
+  thumbnailUrl?: string;
+  /** A close that failed part way: the photo is listed but cannot be opened. */
+  unfinished?: boolean;
+}>;
 
 export type PhotoCarouselProps = Readonly<{
   photos: readonly PhotoCarouselPhoto[];
@@ -43,6 +58,8 @@ export type PhotoCarouselProps = Readonly<{
   onActivate: (id: string) => void;
   /** The user asked to close this photo. The caller decides what that means for unsaved changes. */
   onRequestClose: (id: string) => void;
+  /** False while the caller shows something above the row that the magnified cells must not cover. */
+  magnify?: boolean;
 }>;
 
 /** True for text-entry targets, where arrow, Home, End, Space and Delete belong to the field. */
@@ -59,30 +76,6 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
 }
 
-/**
- * Display names by position: a label shared by several photos gets " (n)" in order of appearance. Generated names
- * skip any name already shown, so a photo literally called "IMG (2)" can never collide with the second "IMG".
- */
-function displayLabels(photos: readonly PhotoCarouselPhoto[]): string[] {
-  const totals = new Map<string, number>();
-  for (const p of photos) totals.set(p.label, (totals.get(p.label) ?? 0) + 1);
-  const used = new Set<string>();
-  for (const [label, count] of totals) if (count < 2) used.add(label);
-  const seen = new Map<string, number>();
-  return photos.map((p) => {
-    if ((totals.get(p.label) ?? 0) < 2) return p.label;
-    let n = seen.get(p.label) ?? 0;
-    let candidate: string;
-    do {
-      n += 1;
-      candidate = `${p.label} (${n})`;
-    } while (used.has(candidate));
-    seen.set(p.label, n);
-    used.add(candidate);
-    return candidate;
-  });
-}
-
 const CELL_BASE =
   'absolute inset-0 flex items-center justify-center overflow-hidden rounded-sm border-2 bg-gray-400 text-gray-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:bg-gray-600';
 const CELL_ACTIVE = 'border-white shadow-[0_0_0_1px_rgba(0,0,0,0.6)]';
@@ -94,7 +87,7 @@ const CHEVRON_BUTTON =
 /** How far a chevron button scrolls: a few cells. */
 const CHEVRON_STEP = THUMB_SIZE * 3;
 
-/** What a cell shows: its thumbnail, or a neutral placeholder until the caller has one. Never the file name. */
+/** What a cell shows: its thumbnail, or a neutral placeholder until the caller has one. */
 const CellFace = ({ photo, name }: { photo: PhotoCarouselPhoto; name: string }) =>
   photo.thumbnailUrl ? (
     <img
@@ -113,6 +106,25 @@ const CellFace = ({ photo, name }: { photo: PhotoCarouselPhoto; name: string }) 
     />
   );
 
+/**
+ * The title painted over the bottom of a cell and of its magnified twin. Only the base name is truncated. It is hidden
+ * from assistive technology because the tab already carries the full name, and it lets every press through to the cell.
+ */
+const CellCaption = ({ title, ordinal }: { title: string; ordinal?: number }) => (
+  <span
+    aria-hidden="true"
+    data-testid="photo-carousel-caption"
+    className="pointer-events-none absolute inset-x-0 bottom-0 flex justify-center bg-black/80 px-1 text-[11px] font-medium leading-4 text-white"
+  >
+    <span dir="auto" className="min-w-0 truncate">
+      {title}
+    </span>
+    {ordinal !== undefined ? (
+      <span data-testid="photo-carousel-ordinal" className="shrink-0 whitespace-pre">{` (${ordinal})`}</span>
+    ) : null}
+  </span>
+);
+
 const DirtyDot = () => (
   <span
     aria-hidden="true"
@@ -121,7 +133,8 @@ const DirtyDot = () => (
   />
 );
 
-const PhotoCarousel = ({ photos, activeId, onActivate, onRequestClose }: PhotoCarouselProps) => {
+const PhotoCarousel = ({ photos, activeId, onActivate, onRequestClose, magnify = true }: PhotoCarouselProps) => {
+  const closing = usePressGuard();
   const tabRefs = useRef(new Map<string, HTMLButtonElement>());
   const [focusId, setFocusId] = useState<string | null>(null);
   const [inside, setInside] = useState(false);
@@ -151,7 +164,7 @@ const PhotoCarousel = ({ photos, activeId, onActivate, onRequestClose }: PhotoCa
   }, [activeId, photos.length]);
 
   // Which chevrons to offer: only while there is more strip to scroll to in that direction.
-  const stripVisible = photos.length >= 2;
+  const stripVisible = photos.length >= (activeId === null ? 1 : 2);
   useEffect(() => {
     const el = stripRef.current;
     if (!stripVisible || !el) return;
@@ -203,38 +216,18 @@ const PhotoCarousel = ({ photos, activeId, onActivate, onRequestClose }: PhotoCa
     tabRefs.current.get(id)?.focus();
   };
 
+  // Only Left and Right are handled here. Enter, Space and Tab are the buttons' own.
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (isEditableTarget(event.target)) return;
-    const target = event.target as HTMLElement;
-    const id = target.closest('[role="tab"]')?.getAttribute('data-photo-id');
-    if (!id || event.ctrlKey || event.metaKey || event.altKey) return;
-    const index = ids.indexOf(id);
+    const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
+    if (!step || event.ctrlKey || event.metaKey || event.altKey || isEditableTarget(event.target)) return;
+    const control = (event.target as HTMLElement).closest('[data-photo-id], [data-close-of]');
+    const id = control?.getAttribute('data-photo-id') ?? control?.getAttribute('data-close-of');
+    const index = id ? ids.indexOf(id) : -1;
     if (index < 0) return;
-    switch (event.key) {
-      case 'ArrowRight':
-        event.preventDefault();
-        moveFocus(ids[(index + 1) % ids.length]);
-        break;
-      case 'ArrowLeft':
-        event.preventDefault();
-        moveFocus(ids[(index - 1 + ids.length) % ids.length]);
-        break;
-      case 'Home':
-        event.preventDefault();
-        moveFocus(ids[0]);
-        break;
-      case 'End':
-        event.preventDefault();
-        moveFocus(ids[ids.length - 1]);
-        break;
-      case 'Enter':
-      case ' ':
-        // preventDefault stops the browser's synthesized click from activating a second time.
-        event.preventDefault();
-        onActivate(id);
-        break;
-      default:
-    }
+    // The editor's arrow commands listen further out, so a key the strip used must not reach them.
+    event.preventDefault();
+    event.stopPropagation();
+    moveFocus(ids[(index + step + ids.length) % ids.length]);
   };
 
   const scrollBy = (left: number) => {
@@ -277,12 +270,10 @@ const PhotoCarousel = ({ photos, activeId, onActivate, onRequestClose }: PhotoCa
           onBlur={() => setInside(false)}
         >
           {photos.map((photo, i) => {
-            const name = labels[i];
+            const label = labels[i];
+            const name = label.text;
             const active = photo.id === activeId;
-            const handleClose = (event: MouseEvent<HTMLButtonElement>) => {
-              event.stopPropagation();
-              onRequestClose(photo.id);
-            };
+            const closeLabel = photo.dirty ? `Close ${name} and discard unsaved changes` : `Close ${name}`;
             return (
               <div
                 key={photo.id}
@@ -296,17 +287,19 @@ const PhotoCarousel = ({ photos, activeId, onActivate, onRequestClose }: PhotoCa
                   role="tab"
                   data-photo-id={photo.id}
                   aria-selected={active}
+                  aria-disabled={photo.unfinished || undefined}
                   tabIndex={photo.id === stopId ? 0 : -1}
                   title={name}
                   ref={(el) => {
                     if (el) tabRefs.current.set(photo.id, el);
                     else tabRefs.current.delete(photo.id);
                   }}
-                  className={`${CELL_BASE} ${active ? CELL_ACTIVE : CELL_IDLE}`}
+                  className={`${CELL_BASE} ${active ? CELL_ACTIVE : CELL_IDLE} ${photo.unfinished ? 'opacity-60' : ''}`}
                   onFocus={() => setFocusId(photo.id)}
                   onClick={() => onActivate(photo.id)}
                 >
                   <CellFace photo={photo} name={name} />
+                  <CellCaption title={photo.label} ordinal={label.ordinal} />
                   <span className="sr-only">{name}</span>
                   {photo.dirty ? (
                     <>
@@ -314,18 +307,24 @@ const PhotoCarousel = ({ photos, activeId, onActivate, onRequestClose }: PhotoCa
                       <span className="sr-only">unsaved changes</span>
                     </>
                   ) : null}
+                  {photo.unfinished ? <span className="sr-only">could not finish closing</span> : null}
                 </button>
                 <button
                   type="button"
                   tabIndex={photo.id === stopId ? 0 : -1}
                   data-testid="photo-carousel-close"
-                  aria-label={`Close ${name}`}
-                  title={`Close ${name}`}
-                  className={CLOSE_BUTTON}
+                  data-close-of={photo.id}
+                  aria-label={closeLabel}
+                  title={closeLabel}
+                  className={`${CLOSE_BUTTON} ${photo.dirty ? 'w-auto px-2' : ''}`}
                   onFocus={() => setFocusId(photo.id)}
-                  onClick={handleClose}
+                  {...closing.begins(photo.id, closeLabel)}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    if (closing.counts(event, photo.id, closeLabel)) onRequestClose(photo.id);
+                  }}
                 >
-                  <span aria-hidden="true">{'×'}</span>
+                  <span aria-hidden="true">{photo.dirty ? 'Discard' : '×'}</span>
                 </button>
               </div>
             );
@@ -339,8 +338,9 @@ const PhotoCarousel = ({ photos, activeId, onActivate, onRequestClose }: PhotoCa
           className="pointer-events-none absolute left-0 top-0 z-50 w-full"
           style={{ height: THUMB_SIZE, clipPath: 'inset(-1000px 0 0 0)' }}
         >
-          {photos.map((photo, i) => {
-            const name = labels[i];
+          {(magnify ? photos : []).map((photo, i) => {
+            const label = labels[i];
+            const name = label.text;
             const active = photo.id === activeId;
             const scale = scaleAt(magnification.center, i);
             const shown = scale > 1;
@@ -367,17 +367,19 @@ const PhotoCarousel = ({ photos, activeId, onActivate, onRequestClose }: PhotoCa
               >
                 <div className={`${CELL_BASE} ${active ? CELL_ACTIVE : CELL_IDLE}`}>
                   <CellFace photo={photo} name={name} />
+                  <CellCaption title={photo.label} ordinal={label.ordinal} />
                   {photo.dirty ? <DirtyDot /> : null}
                 </div>
                 <div
                   data-testid="photo-carousel-lens-close"
-                  className={`${CLOSE_BUTTON} cursor-pointer`}
+                  className={`${CLOSE_BUTTON} cursor-pointer ${photo.dirty ? 'w-auto px-2' : ''}`}
+                  {...closing.begins(photo.id, photo.dirty ? 'discard' : 'close')}
                   onClick={(event) => {
                     event.stopPropagation();
-                    onRequestClose(photo.id);
+                    if (closing.counts(event, photo.id, photo.dirty ? 'discard' : 'close')) onRequestClose(photo.id);
                   }}
                 >
-                  <span aria-hidden="true">{'×'}</span>
+                  <span aria-hidden="true">{photo.dirty ? 'Discard' : '×'}</span>
                 </div>
               </div>
             );

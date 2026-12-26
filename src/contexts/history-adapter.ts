@@ -26,7 +26,14 @@ import {
   toLayerSnapshot,
 } from './history-model.ts';
 import { durableEntryProvenance } from './history-provenance.ts';
-import type { HistoryItem } from './history-types.ts';
+import type { DocumentFrameHistoryArgs, HistoryItem } from './history-types.ts';
+import {
+  isResolutionChange,
+  recordedResolutionChange,
+  resolutionBaseline,
+  type DocumentResolution,
+} from './document-resolution.ts';
+import { isResampleMethod, resizeOrigin, scaleLayerPos, type SkippedResize } from './image-size.ts';
 import {
   isLayerBlendMode,
   type Layer,
@@ -36,8 +43,10 @@ import {
   type ToolLayerSource,
 } from './layer-types.ts';
 import { setLayerMapEntryAfter } from './layer-utils.ts';
-import { ProcessorVersionError, resolveItemToolProcessor } from '../tools/processorVersions.ts';
+import { classifyHistoryProcessor } from '../tools/historyProcessorClassification.ts';
+import { ProcessorVersionError } from '../tools/processorVersions.ts';
 import { commitKindForArgs } from '../tools/toolProcessors.ts';
+import { selectionsAfterToolArgs } from '../tools/moveSelection.ts';
 import type { BitmapSource, Size } from './general-types.ts';
 import type { NewBedrockSize, ToolArgs, VectorToolName } from './tool-types.ts';
 import { deriveSelectionBaseline, isValidLegacySelectionSnapshot, selectionSnapshot } from './selection-baseline.ts';
@@ -61,6 +70,7 @@ import {
   REPLACE_LAYER_SOURCE_ACTION,
   SELECTION_ACTION,
   SET_DOCUMENT_FRAME_ACTION,
+  SET_DOCUMENT_RESOLUTION_ACTION,
   SET_LAYER_BLEND_MODE_ACTION,
   SET_LAYER_FILL_OPACITY_ACTION,
   SET_LAYER_OPACITY_ACTION,
@@ -147,6 +157,8 @@ export type LegacyConversionOptions = Readonly<{
   durableRevision?: number;
   initialSize?: Size;
   initialFrame?: DocumentFrame;
+  /** The document's resolution now; the baseline's is derived from it and the timeline. */
+  initialResolution?: DocumentResolution;
   /** Asset owner used for diagnostic-only conversions; defaults to documentId. */
   assetOwnerId?: string;
   registry?: AssetRegistry;
@@ -358,7 +370,7 @@ export function asLegacyLayerSource(value: unknown): LayerSource | undefined {
       break;
     case 'image':
       requiredSourceKeys = ['bitmap'];
-      optionalSourceKeys = ['name'];
+      optionalSourceKeys = ['name', 'fromBackground'];
       break;
     case 'tool':
       requiredSourceKeys = ['args'];
@@ -401,6 +413,9 @@ export function asLegacyLayerSource(value: unknown): LayerSource | undefined {
   }
   if (kind === 'blank' && (typeof value.color !== 'string' || typeof value.opacity !== 'number')) return undefined;
   if (kind === 'image' && value.name !== undefined && typeof value.name !== 'string') return undefined;
+  if (kind === 'image' && value.fromBackground !== undefined && typeof value.fromBackground !== 'boolean') {
+    return undefined;
+  }
   if (kind === 'tool' && !hasSafeDataTree(value.args)) return undefined;
   if (
     kind === 'tool' &&
@@ -680,9 +695,26 @@ export function deriveSetDocumentFrameEntry(
   item: HistoryItem,
   currentFrame: DocumentFrame
 ): DurableHistoryEntry | null {
-  const args = item.args as
-    { previousFrame?: DocumentFrame; nextFrame?: DocumentFrame; transform?: AffineTransform } | undefined;
+  const args = item.args as Partial<DocumentFrameHistoryArgs> | undefined;
   if (!isValidDocumentFrame(args?.nextFrame)) return null;
+  // Legacy replay refuses the whole navigation for such an entry, so the shadow must not carry a plain frame change.
+  if (
+    args.resample !== undefined &&
+    (!isResampleMethod(args.resample) || !isValidDocumentFrame(args.previousFrame) || args.transform !== undefined)
+  ) {
+    throw new UnsupportedHistoryFeatureError(`Image Size entry ${item.id} is malformed`);
+  }
+  // Only a Crop deletes pixels: unrotated and never resampled. Legacy replay refuses any other shape.
+  if (
+    args.deleteCropped !== undefined &&
+    (args.deleteCropped !== true || args.resample !== undefined || args.transform !== undefined)
+  ) {
+    throw new UnsupportedHistoryFeatureError(`Delete Cropped Pixels entry ${item.id} is malformed`);
+  }
+  // Only a resampling Image Size writes a resolution here; on its own it has its own action.
+  if (args.resolution !== undefined && (args.resample === undefined || !isResolutionChange(args.resolution))) {
+    throw new UnsupportedHistoryFeatureError(`The resolution of entry ${item.id} is malformed`);
+  }
   let transform: AffineTransform | null = null;
   if (args?.transform !== undefined) {
     try {
@@ -696,8 +728,25 @@ export function deriveSetDocumentFrameEntry(
   const operation =
     transform && !isIdentityAffineTransform(transform)
       ? Object.freeze({ kind: 'transform-document' as const, previous, next, transform })
-      : Object.freeze({ kind: 'set-document-frame' as const, previous, next });
+      : Object.freeze({
+          kind: 'set-document-frame' as const,
+          previous,
+          next,
+          ...(args.resample !== undefined ? { resample: args.resample } : {}),
+          ...(args.deleteCropped !== undefined ? { deleteCropped: args.deleteCropped } : {}),
+          ...(args.resolution !== undefined ? { resolution: args.resolution } : {}),
+        });
   return entry(item, operation, isEntryEnabled(item));
+}
+
+/** The durable entry of a resolution-only change, for the conversion and the append boundary alike. */
+export function deriveSetDocumentResolutionEntry(item: HistoryItem): DurableHistoryEntry {
+  const resolution = recordedResolutionChange(item.args);
+  // Legacy replay refuses the navigation for such an entry, so the shadow must not skip it.
+  if (!isResolutionChange(resolution)) {
+    throw new UnsupportedHistoryFeatureError(`The resolution of entry ${item.id} is malformed`);
+  }
+  return entry(item, Object.freeze({ kind: 'set-document-resolution' as const, resolution }), isEntryEnabled(item));
 }
 
 /**
@@ -1014,7 +1063,10 @@ function duplicateChangesLegacyState(
         ([layerId, order]) => layersBefore.get(layerId)?.order !== order
       );
     case 'set-document-frame':
-      return !isEqual(frameBefore, operation.next);
+      // Trimming changes the layers even when the frame stays.
+      return (
+        operation.resample !== undefined || operation.deleteCropped === true || !isEqual(frameBefore, operation.next)
+      );
     case 'transform-document':
       return !isEqual(frameBefore, operation.next) || !isIdentityAffineTransform(operation.transform);
     case 'set-selection':
@@ -1035,13 +1087,13 @@ function duplicateChangesLegacyState(
 /**
  * The processor version a tool item recorded, read like the rest of the item (own data property
  * only, so a getter cannot answer differently on a second read), and the implementation that
- * version resolves to. Absent is version 1. A malformed or unimplemented version is refused here,
- * before anything is published, as an unsupported feature of THIS entry: never the newest algorithm
- * under an old label.
+ * version resolves to (none for a recognized pixel-free tool). Absent is version 1. A malformed or
+ * unimplemented version is refused here, before anything is published, as an unsupported feature of
+ * THIS entry: never the newest algorithm under an old label.
  */
 export function resolveItemProcessor(item: HistoryItem, toolName: string) {
   try {
-    return resolveItemToolProcessor(item, toolName);
+    return classifyHistoryProcessor(item, toolName);
   } catch (error) {
     if (error instanceof ProcessorVersionError) {
       throw new UnsupportedHistoryFeatureError(
@@ -1065,8 +1117,11 @@ export function operationForTool(
   // The implementation this item was recorded with, which is the registry's only while the item's
   // version is the registry's version. A tool the registry dropped but still keeps a retired
   // implementation of resolves here too; one with no implementation at all is unknown.
-  const { processor, version: processorVersion } = resolveItemProcessor(item, args.toolName);
-  if (processor.replay.kind === 'unimplemented') {
+  const classified = resolveItemProcessor(item, args.toolName);
+  // Metadata only: no durable operation, so the row maps to the preceding durable cursor.
+  if (classified.kind === 'pixel-free') return null;
+  const { processor, version: processorVersion } = classified;
+  if (classified.kind === 'unimplemented') {
     throw new UnsupportedHistoryFeatureError(`Tool ${args.toolName} cannot be replayed durably`, item.id);
   }
 
@@ -1232,13 +1287,18 @@ export function legacyHistoryToDurable(
     layers: [],
     activeLayerId: null,
   };
-  const baseline: DurableBaseline = { ...initial, selections: selectionBaseline };
+  const baseline: DurableBaseline = {
+    ...initial,
+    resolution: resolutionBaseline(legacyHistory.filter(hasOwnDataRecord), options.initialResolution ?? null),
+    selections: selectionBaseline,
+  };
   const diagnostics: MigrationDiagnostic[] = [];
   const legacyCursorToDurableCursor: number[] = [];
   let firstErrorIndex: number | undefined;
   let currentLayers = new Map(initial.layers.map((layer) => [layer.id, layer]));
   let currentFrame = { ...initial.frame };
   let currentSelections: SelectionSnapshot = selectionBaseline;
+  let skippedResize: SkippedResize = null;
   const entries: DurableHistoryEntry[] = [];
   // Ids already claimed by an earlier legacy row. Two id-based resolvers exist
   // and both take the FIRST match, which is what a repeated id threatens:
@@ -1421,7 +1481,23 @@ export function legacyHistoryToDurable(
         const frameEntry = deriveSetDocumentFrameEntry(item, currentFrame);
         if (frameEntry) {
           operation = frameEntry.operation;
-          if (frameEntry.enabled) currentFrame = { ...(frameEntry.operation as { next: DocumentFrame }).next };
+          const resize: { origin: DocumentFrame; next: DocumentFrame } | null =
+            operation.kind === 'set-document-frame' && operation.resample !== undefined
+              ? { origin: resizeOrigin(operation.previous, currentFrame, skippedResize), next: operation.next }
+              : null;
+          if (frameEntry.enabled) {
+            currentFrame = { ...(frameEntry.operation as { next: DocumentFrame }).next };
+            skippedResize = null;
+            if (resize) {
+              for (const [id, layer] of currentLayers) {
+                const pos = scaleLayerPos(layer.pos, resize.origin, resize.next);
+                currentLayers.set(id, cloneLayerSnapshot({ ...layer, pos }));
+              }
+              currentSelections = selectionSnapshot();
+            }
+          } else if (resize) {
+            skippedResize = { recorded: resize.next, actual: resize.origin };
+          }
         } else {
           // `replayHistory` drops a frame action whose `nextFrame` is not valid:
           // its `SET_DOCUMENT_FRAME_ACTION` arm guards the assignment with
@@ -1448,6 +1524,8 @@ export function legacyHistoryToDurable(
             message: `History entry ${item.id} carries no usable next document frame, so it was not published as a durable entry. Legacy replay drops the same entry, so the durable document stays in parity; the document frame is unchanged at this point in the timeline.`,
           });
         }
+      } else if (item.actionName === SET_DOCUMENT_RESOLUTION_ACTION) {
+        operation = deriveSetDocumentResolutionEntry(item).operation;
       } else if (item.actionName === SELECTION_ACTION) {
         const next = (item.args as { nextSelectionState?: unknown } | undefined)?.nextSelectionState;
         if (next !== undefined && next !== null && !isValidLegacySelectionSnapshot(next)) {
@@ -1525,6 +1603,11 @@ export function legacyHistoryToDurable(
             code: 'array-arg-hole-preserved',
             message: `History entry ${item.id} carries an absent element in the array argument at ${path}, which the durable conversion preserved as a hole at the same index. Legacy replay hands the processor an explicit value at that position, so the durable array is not the legacy observation even though its length and its values match.`,
           });
+        }
+        if (enabled && operation?.kind === 'apply-raster-processor') {
+          const moved = selectionsAfterToolArgs(currentSelections.selections, operation.args);
+          if (moved !== currentSelections.selections)
+            currentSelections = selectionSnapshot(moved, currentSelections.activeSelectionId);
         }
         if (operation?.kind === 'reposition-layer') {
           const pos = {
@@ -1774,7 +1857,7 @@ export function sourceToRuntimeLayer(
   } else {
     for (const [layerId, layer] of Object.entries(layers)) orders[layerId as LayerId] = layer;
   }
-  const { name, order } = deriveLayerNameAndOrder(orders, source, insertAfterLayerId);
+  const { name, order } = deriveLayerNameAndOrder(orders, source, insertAfterLayerId, id);
   return {
     id,
     name,

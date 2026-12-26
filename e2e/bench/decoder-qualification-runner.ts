@@ -12,6 +12,15 @@ import { DECODER_PHASES, type PageRun } from './decoder-qualification-contract';
 export type ProcessSample = { startMs: number; endMs: number; bytes: number | null; reason?: string };
 export type MeasuredRun = { page: PageRun; samples: ProcessSample[] };
 
+/** A receipt may name only the loader path observed in every repetition. */
+export function observedLoaderPath(runs: readonly MeasuredRun[]): PageRun['loaderPath'] {
+  const first = runs[0]?.page.loaderPath;
+  if (!first || runs.some((run) => run.page.loaderPath !== first)) {
+    throw new Error('Decoder loader path was missing or changed across repetitions');
+  }
+  return first;
+}
+
 export function phaseObservations(run: MeasuredRun): ReceiptObservation[] {
   const { boundaries } = run.page;
   const markers = [DECODER_PHASES[0].startMarker, ...DECODER_PHASES.map((phase) => phase.endMarker)];
@@ -85,14 +94,15 @@ export function buildDecoderReceipt(
     runs: runs.map((run, i) => ({ run: i + 1, observations: phaseObservations(run) })),
     unobserved: [
       {
-        allocation: 'decoded pixel residency',
+        allocation: 'exact decoder peak',
         reason:
-          'Image onload and dimensions do not prove pixel decoding or continued bitmap residency; no explicit decode or draw is performed',
+          'The HTMLImageElement-to-ImageBitmap conversion proves a retained decoded raster, but process samples can miss a shorter decoder peak',
       },
       { allocation: 'decoder internal allocations', reason: 'Browser exposes no complete decoder allocation trace' },
       {
         allocation: 'retained layer adoption',
-        reason: 'loadImageFile returns an image; the application layer-adoption path is outside this runner',
+        reason:
+          'The runner materializes and retains an ImageBitmap but does not publish it through the StoreContext layer/asset registry',
       },
       {
         allocation: 'GPU memory and exact browser peak',

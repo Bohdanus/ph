@@ -347,7 +347,21 @@ function outOfPolicyCopies(entries, groups, includeUser, home) {
   return issues;
 }
 
-function writeAtomically(target, boundary, bytes) {
+// Refuses a target that no longer holds what preflight read. A writer outside the sync
+// lock can still land between this comparison and the rename.
+function assertUnchanged({ boundary, target, observed }) {
+  let current;
+  try {
+    current = readRegularFile(boundary, target, 'skill mirror');
+  } catch (error) {
+    if (!String(error.message).startsWith('missing skill mirror:')) throw error;
+  }
+  const unchanged = current && observed ? current.equals(observed) : current === observed;
+  if (!unchanged) throw new Error(`skill mirror changed after preflight, preserved: ${target}`);
+}
+
+function writeAtomically(item) {
+  const { target, boundary, bytes } = item;
   const parent = dirname(target);
   assertNoSymlinkComponents(boundary, parent);
   mkdirSync(parent, { recursive: true });
@@ -355,6 +369,7 @@ function writeAtomically(target, boundary, bytes) {
   const temporary = join(parent, `.skill-sync-${process.pid}-${randomUUID()}.tmp`);
   try {
     writeFileSync(temporary, bytes, { flag: 'wx', mode: 0o644 });
+    assertUnchanged(item);
     renameSync(temporary, target);
   } catch (error) {
     try {
@@ -425,6 +440,7 @@ try {
         continue;
       }
     }
+    item.observed = existing;
     if (existing?.equals(item.bytes)) continue;
     if (options.mode === 'check') {
       errors.push(`${existing ? 'content drift' : 'missing mirror'}: ${item.target}`);
@@ -453,13 +469,37 @@ try {
     );
     process.exitCode = 1;
   } else if (options.mode === 'sync') {
-    for (const item of writes) writeAtomically(item.target, item.boundary, item.bytes);
+    const written = [];
+    let failure;
+    try {
+      // Matching targets are rechecked too, before the first write and after the last.
+      for (const item of plan) assertUnchanged(item);
+      for (const item of writes) {
+        writeAtomically(item);
+        written.push(item.target);
+      }
+      // A matching target may have been edited while the others were being written.
+      for (const item of plan) assertUnchanged(writes.includes(item) ? { ...item, observed: item.bytes } : item);
+    } catch (error) {
+      failure = error;
+    }
     const syncWarnings = [...policyIssues, ...extraFiles];
     if (syncWarnings.length > 0) {
       process.stderr.write(syncWarnings.map((issue) => `skills: ${issue}`).join('\n') + '\n');
     }
-    const userScope = options.includeUser ? ' including declared user roots' : '';
-    process.stdout.write(`skills: synchronized ${writes.length} files across ${entries.length} skills${userScope}\n`);
+    if (failure) {
+      const report = written.length
+        ? [
+            `partial sync: ${written.length} of ${writes.length} writes were already committed`,
+            ...written.map((target) => `already written: ${target}`),
+          ]
+        : ['no mirrors were written'];
+      process.stderr.write([failure.message, ...report].map((line) => `skills: ${line}`).join('\n') + '\n');
+      process.exitCode = 1;
+    } else {
+      const userScope = options.includeUser ? ' including declared user roots' : '';
+      process.stdout.write(`skills: synchronized ${writes.length} files across ${entries.length} skills${userScope}\n`);
+    }
   } else {
     process.stdout.write(
       `skills: verified ${plan.length} files across ${entries.length} skills; no out-of-policy copies in checked roots\n`

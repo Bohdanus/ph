@@ -20,6 +20,14 @@
  *   pure translation. A component with two or more pins is deformed.
  */
 
+import {
+  MAX_TOPOLOGY_PAIRS,
+  boundsOf,
+  firstBoundsConflict,
+  restMeshTopologyIssue,
+  triangleCross,
+} from './puppet-warp-topology.ts';
+
 export type Point2 = Readonly<{ x: number; y: number }>;
 
 /** Vertex indices of one triangle, with strictly positive signed area. */
@@ -42,25 +50,38 @@ export type PinRequest = Readonly<{ at: Point2; to: Point2 }>;
 
 export type MeshIssueCode =
   | 'empty-mesh'
+  | 'mesh-too-large'
   | 'non-finite-vertex'
+  | 'vertex-out-of-range'
   | 'triangle-index-out-of-range'
   | 'repeated-vertex-in-triangle'
   | 'degenerate-triangle'
   | 'inverted-triangle'
   | 'duplicate-triangle'
   | 'non-manifold-edge'
-  | 'unreferenced-vertex';
+  | 'unreferenced-vertex'
+  | 'non-manifold-vertex'
+  | 'overlapping-triangles'
+  | 'topology-budget';
 
 export type PinIssueCode =
   | 'no-pins'
+  | 'too-many-pins'
   | 'pin-vertex-out-of-range'
   | 'non-finite-pin-target'
+  | 'pin-target-out-of-range'
   | 'duplicate-pin'
+  | 'pin-search-budget'
   | 'pin-outside-mesh'
   | 'non-finite-pin-request';
 
 export type SilhouetteIssueCode =
   | 'no-regions'
+  | 'silhouette-too-large'
+  | 'ring-vertex-out-of-range'
+  | 'nested-holes'
+  | 'overlapping-regions'
+  | 'topology-budget'
   | 'ring-too-few-vertices'
   | 'non-finite-ring-vertex'
   | 'repeated-ring-vertex'
@@ -107,14 +128,23 @@ const ABSOLUTE_ENERGY_FLOOR = 1e-26;
  * is O(nf^3) time and O(nf^2) memory, so larger meshes need the sparse solver.
  */
 export const MAX_FREE_VERTICES = 2000;
+/** Largest mesh accepted, pinned and held vertices included. Checked before the mesh is read. */
+export const MAX_VERTICES = 10_000;
+export const MAX_TRIANGLES = 20_000;
+/** Largest `maxIterations` accepted. */
+export const MAX_ITERATIONS = 10_000;
+/** Largest absolute vertex, pin target or warm-start coordinate, in layer pixels. */
+export const MAX_COORDINATE = 1e9;
 const POINT_LOCATION_TOLERANCE = 1e-9;
+const MAX_PIN_TRIANGLE_CHECKS = 4_000_000;
 const ROTATION_DEGENERATE_EPSILON = 1e-300;
 
 const isFinitePoint = (point: Point2): boolean => Number.isFinite(point.x) && Number.isFinite(point.y);
 
-const cross2 = (ax: number, ay: number, bx: number, by: number): number => ax * by - ay * bx;
+const isInRange = (point: Point2): boolean =>
+  Math.abs(point.x) <= MAX_COORDINATE && Math.abs(point.y) <= MAX_COORDINATE;
 
-const triangleCross = (a: Point2, b: Point2, c: Point2): number => cross2(b.x - a.x, b.y - a.y, c.x - a.x, c.y - a.y);
+const cross2 = (ax: number, ay: number, bx: number, by: number): number => ax * by - ay * bx;
 
 // ---------------------------------------------------------------------------------------------
 // Mesh validation
@@ -129,14 +159,25 @@ export type MeshValidationOptions = Readonly<{
 }>;
 
 /**
- * Checks the rest mesh. Returns every issue found; an empty array means the mesh is a valid solver
- * input. Not checked: geometric overlap between non-adjacent triangles, and non-manifold vertices
- * (two fans sharing one vertex), which the solver accepts.
+ * Checks the rest mesh, then reports its first vertex-fan or positive-area overlap issue.
+ * Shared boundary edges are valid. A mesh that exceeds the topology work limit is refused.
  */
 export function validateMesh(mesh: TriangleMesh, options: MeshValidationOptions = {}): PuppetWarpIssue[] {
   const minRelativeArea = options.minRelativeArea ?? DEFAULT_MIN_RELATIVE_AREA;
   const issues: PuppetWarpIssue[] = [];
   const { vertices, triangles } = mesh;
+
+  if (vertices.length > MAX_VERTICES || triangles.length > MAX_TRIANGLES) {
+    return [
+      {
+        code: 'mesh-too-large',
+        message: `mesh has ${vertices.length} vertices and ${triangles.length} triangles, the limits are ${MAX_VERTICES} and ${MAX_TRIANGLES}`,
+      },
+    ];
+  }
+  if (!(minRelativeArea >= 0) || !Number.isFinite(minRelativeArea)) {
+    issues.push({ code: 'invalid-option', message: 'minRelativeArea must be a finite number >= 0' });
+  }
 
   if (vertices.length === 0 || triangles.length === 0) {
     issues.push({ code: 'empty-mesh', message: 'mesh needs at least one vertex and one triangle' });
@@ -144,13 +185,16 @@ export function validateMesh(mesh: TriangleMesh, options: MeshValidationOptions 
 
   const finiteVertex: boolean[] = [];
   for (let i = 0; i < vertices.length; i += 1) {
-    const ok = isFinitePoint(vertices[i]);
+    const finite = isFinitePoint(vertices[i]);
+    const ok = finite && isInRange(vertices[i]);
     finiteVertex.push(ok);
     if (!ok) {
       issues.push({
-        code: 'non-finite-vertex',
+        code: finite ? 'vertex-out-of-range' : 'non-finite-vertex',
         index: i,
-        message: `vertex ${i} has a non-finite coordinate`,
+        message: finite
+          ? `vertex ${i} has a coordinate beyond +/-${MAX_COORDINATE}`
+          : `vertex ${i} has a non-finite coordinate`,
       });
     }
   }
@@ -162,7 +206,7 @@ export function validateMesh(mesh: TriangleMesh, options: MeshValidationOptions 
 
   for (let t = 0; t < triangles.length; t += 1) {
     const tri = triangles[t];
-    let indicesOk = true;
+    let indicesOk = tri.length === 3;
     for (const v of tri) {
       if (!Number.isInteger(v) || v < 0 || v >= vertexCount) {
         indicesOk = false;
@@ -172,7 +216,7 @@ export function validateMesh(mesh: TriangleMesh, options: MeshValidationOptions 
       issues.push({
         code: 'triangle-index-out-of-range',
         index: t,
-        message: `triangle ${t} references a vertex index outside 0..${vertexCount - 1}`,
+        message: `triangle ${t} does not have three vertex indices within 0..${vertexCount - 1}`,
       });
       continue;
     }
@@ -252,6 +296,10 @@ export function validateMesh(mesh: TriangleMesh, options: MeshValidationOptions 
     }
   }
 
+  if (issues.length === 0) {
+    const topologyIssue = restMeshTopologyIssue(mesh);
+    if (topologyIssue) issues.push(topologyIssue);
+  }
   return issues;
 }
 
@@ -305,11 +353,18 @@ export function meshComponents(mesh: TriangleMesh): {
 // Pins
 // ---------------------------------------------------------------------------------------------
 
+const tooManyPins = (count: number): PuppetWarpIssue => ({
+  code: 'too-many-pins',
+  message: `${count} pins exceed the limit of ${MAX_VERTICES}`,
+});
+
 /**
  * Checks vertex-indexed pins against a mesh. At least one pin is required; two or more pins on one
  * connected component deform it, one pin translates it.
  */
 export function validatePins(mesh: TriangleMesh, pins: readonly PuppetPin[]): PuppetWarpIssue[] {
+  if (pins.length > MAX_VERTICES) return [tooManyPins(pins.length)];
+
   const issues: PuppetWarpIssue[] = [];
   if (pins.length === 0) {
     issues.push({ code: 'no-pins', message: 'at least one pin is required' });
@@ -331,6 +386,12 @@ export function validatePins(mesh: TriangleMesh, pins: readonly PuppetPin[]): Pu
         index: p,
         message: `pin ${p} has a non-finite target`,
       });
+    } else if (!isInRange(pin.target)) {
+      issues.push({
+        code: 'pin-target-out-of-range',
+        index: p,
+        message: `pin ${p} has a target beyond +/-${MAX_COORDINATE}`,
+      });
     }
     if (seen.has(pin.vertex)) {
       issues.push({
@@ -349,18 +410,34 @@ export function validatePins(mesh: TriangleMesh, pins: readonly PuppetPin[]): Pu
  * that falls in a hole or in the gap between regions) is reported as `pin-outside-mesh`. Triangle
  * choice is the lowest triangle index containing the point; the vertex is the nearest of that
  * triangle's corners, ties going to the lower vertex index. Two requests that resolve to one vertex
- * are reported as `duplicate-pin`. The mesh must itself be valid.
+ * are reported as `duplicate-pin`. The mesh must itself be valid. A size or search-budget
+ * refusal returns no pins, even if an earlier request in the batch was resolved.
  */
 export function resolvePinRequests(
   mesh: TriangleMesh,
   requests: readonly PinRequest[]
 ): { pins: PuppetPin[]; issues: PuppetWarpIssue[] } {
+  const { vertices, triangles } = mesh;
+  if (vertices.length > MAX_VERTICES || triangles.length > MAX_TRIANGLES) {
+    return {
+      pins: [],
+      issues: [
+        {
+          code: 'mesh-too-large',
+          message: `mesh has ${vertices.length} vertices and ${triangles.length} triangles, the limits are ${MAX_VERTICES} and ${MAX_TRIANGLES}`,
+        },
+      ],
+    };
+  }
+  if (requests.length > MAX_VERTICES) return { pins: [], issues: [tooManyPins(requests.length)] };
+
   const pins: PuppetPin[] = [];
   const issues: PuppetWarpIssue[] = [];
   if (requests.length === 0) {
     issues.push({ code: 'no-pins', message: 'at least one pin is required' });
   }
   const claimed = new Set<number>();
+  let triangleChecks = 0;
   for (let r = 0; r < requests.length; r += 1) {
     const { at, to } = requests[r];
     if (!isFinitePoint(at) || !isFinitePoint(to)) {
@@ -372,11 +449,23 @@ export function resolvePinRequests(
       continue;
     }
     let found = -1;
-    for (let t = 0; t < mesh.triangles.length && found < 0; t += 1) {
-      const [ia, ib, ic] = mesh.triangles[t];
-      const a = mesh.vertices[ia];
-      const b = mesh.vertices[ib];
-      const c = mesh.vertices[ic];
+    for (let t = 0; t < triangles.length && found < 0; t += 1) {
+      if (++triangleChecks > MAX_PIN_TRIANGLE_CHECKS) {
+        return {
+          pins: [],
+          issues: [
+            {
+              code: 'pin-search-budget',
+              index: r,
+              message: `pin requests require more than ${MAX_PIN_TRIANGLE_CHECKS} triangle checks`,
+            },
+          ],
+        };
+      }
+      const [ia, ib, ic] = triangles[t];
+      const a = vertices[ia];
+      const b = vertices[ib];
+      const c = vertices[ic];
       const area2 = triangleCross(a, b, c);
       if (!(area2 > 0)) {
         continue;
@@ -511,10 +600,9 @@ const pointInRing = (point: Point2, ring: readonly Point2[]): boolean => {
     const a = ring[i];
     const b = ring[j];
     if (a.y > point.y !== b.y > point.y) {
-      const xAt = a.x + ((point.y - a.y) * (b.x - a.x)) / (b.y - a.y);
-      if (point.x < xAt) {
-        inside = !inside;
-      }
+      // Compare in edge-relative coordinates to avoid rounding an absolute intersection onto the query point.
+      const side = triangleCross(a, b, point);
+      if (side !== 0 && side > 0 === b.y > a.y) inside = !inside;
     }
   }
   return inside;
@@ -531,7 +619,7 @@ const segmentsIntersect = (a: Point2, b: Point2, c: Point2, d: Point2): boolean 
   const o2 = orient(a, b, d);
   const o3 = orient(c, d, a);
   const o4 = orient(c, d, b);
-  if (o1 !== o2 && o3 !== o4) {
+  if (o1 * o2 < 0 && o3 * o4 < 0) {
     return true;
   }
   return (
@@ -542,170 +630,154 @@ const segmentsIntersect = (a: Point2, b: Point2, c: Point2, d: Point2): boolean 
   );
 };
 
-/**
- * Checks the contours that a constrained triangulation would consume. Naive O(n^2) segment tests:
- * this is an oracle-scale check. Not checked: an island region lying inside another region's solid
- * area (outer rings of different regions are only required not to touch or cross), and a hole nested
- * inside another hole of the same region (holes are only required to lie inside the outer ring).
- */
-export function validateSilhouette(input: SilhouetteInput): PuppetWarpIssue[] {
-  const issues: PuppetWarpIssue[] = [];
-  if (input.regions.length === 0) {
-    issues.push({ code: 'no-regions', message: 'silhouette has no region' });
-    return issues;
+const MAX_SILHOUETTE_VERTICES = 8192;
+const MAX_SILHOUETTE_RINGS = 256;
+
+type Contour = { points: readonly Point2[]; label: string; region: number; isHole: boolean };
+
+type ContourEdge = {
+  contour: Contour;
+  index: number;
+  a: Point2;
+  b: Point2;
+  bounds: ReturnType<typeof boundsOf>;
+};
+
+function contourEdgesConflict(a: ContourEdge, b: ContourEdge): boolean {
+  if (a.contour === b.contour) {
+    const n = a.contour.points.length;
+    if ((a.index + 1) % n === b.index) return edgesFoldBack(a.a, a.b, b.b);
+    if ((b.index + 1) % n === a.index) return edgesFoldBack(b.a, b.b, a.b);
+  }
+  return segmentsIntersect(a.a, a.b, b.a, b.b);
+}
+
+function edgesFoldBack(start: Point2, joint: Point2, end: Point2): boolean {
+  return (
+    orient(start, joint, end) === 0 &&
+    (start.x - joint.x) * (end.x - joint.x) + (start.y - joint.y) * (end.y - joint.y) > 0
+  );
+}
+
+function contourContainmentIssue(regions: SilhouetteInput['regions']): PuppetWarpIssue | undefined {
+  for (let r = 0; r < regions.length; r += 1) {
+    const { outer, holes } = regions[r];
+    for (let h = 0; h < holes.length; h += 1) {
+      if (!pointInRing(holes[h][0], outer)) {
+        return { code: 'hole-outside-outer', index: r, message: `region ${r} hole ${h} is not inside its outer ring` };
+      }
+      const parent = holes.findIndex((other, index) => index !== h && pointInRing(holes[h][0], other));
+      if (parent !== -1) {
+        return { code: 'nested-holes', index: r, message: `region ${r} hole ${h} lies inside hole ${parent}` };
+      }
+    }
   }
 
-  type Ring = { points: readonly Point2[]; label: string; region: number; isHole: boolean };
-  const rings: Ring[] = [];
-  const wellFormed: boolean[] = [];
-
-  input.regions.forEach((region, r) => {
-    const candidates: Ring[] = [
-      { points: region.outer, label: `region ${r} outer ring`, region: r, isHole: false },
-      ...region.holes.map((hole, h) => ({
-        points: hole,
-        label: `region ${r} hole ${h}`,
-        region: r,
-        isHole: true,
-      })),
-    ];
-    for (const ring of candidates) {
-      rings.push(ring);
-      const pts = ring.points;
-      if (pts.length < 3) {
-        issues.push({
-          code: 'ring-too-few-vertices',
-          index: r,
-          message: `${ring.label} has ${pts.length} vertices, needs at least 3`,
-        });
-        wellFormed.push(false);
-        continue;
-      }
-      if (!pts.every(isFinitePoint)) {
-        issues.push({
-          code: 'non-finite-ring-vertex',
-          index: r,
-          message: `${ring.label} has a non-finite coordinate`,
-        });
-        wellFormed.push(false);
-        continue;
-      }
-      let ok = true;
-      for (let i = 0; i < pts.length; i += 1) {
-        const next = pts[(i + 1) % pts.length];
-        if (pts[i].x === next.x && pts[i].y === next.y) {
-          issues.push({
-            code: 'repeated-ring-vertex',
-            index: r,
-            message: `${ring.label} repeats vertex ${i} (consecutive, or closing vertex repeated)`,
-          });
-          ok = false;
-          break;
-        }
-      }
-      if (!ok) {
-        wellFormed.push(false);
-        continue;
-      }
-      const area = ringSignedArea(pts);
-      if (area === 0) {
-        issues.push({
-          code: 'zero-area-ring',
-          index: r,
-          message: `${ring.label} has zero area`,
-        });
-        wellFormed.push(false);
-        continue;
-      }
-      if (ring.isHole ? area > 0 : area < 0) {
-        issues.push({
-          code: 'wrong-ring-orientation',
-          index: r,
-          message: `${ring.label} has the wrong winding: outer rings need positive and holes negative signed area`,
-        });
-      }
-      wellFormed.push(true);
+  for (let r = 0; r < regions.length; r += 1) {
+    const point = regions[r].outer[0];
+    const overlap = regions.findIndex(
+      (other, index) =>
+        index !== r && pointInRing(point, other.outer) && !other.holes.some((hole) => pointInRing(point, hole))
+    );
+    if (overlap !== -1) {
+      return {
+        code: 'overlapping-regions',
+        index: r,
+        message: `region ${r} lies in the solid area of region ${overlap}`,
+      };
     }
-  });
+  }
+}
 
-  const segmentsOf = (ring: Ring): [Point2, Point2][] =>
-    ring.points.map((p, i) => [p, ring.points[(i + 1) % ring.points.length]]);
+/** Checks bounded contour input, then reports the first intersection or containment failure. */
+export function validateSilhouette(input: SilhouetteInput): PuppetWarpIssue[] {
+  const { regions } = input;
+  if (regions.length === 0) return [{ code: 'no-regions', message: 'silhouette has no region' }];
 
-  for (let i = 0; i < rings.length; i += 1) {
-    if (!wellFormed[i]) {
+  const tooLarge: PuppetWarpIssue = {
+    code: 'silhouette-too-large',
+    message: `silhouette may have at most ${MAX_SILHOUETTE_RINGS} rings and ${MAX_SILHOUETTE_VERTICES} vertices`,
+  };
+  let rings = regions.length;
+  let vertices = 0;
+  if (rings > MAX_SILHOUETTE_RINGS) return [tooLarge];
+  for (const { outer, holes } of regions) {
+    rings += holes.length;
+    if (rings > MAX_SILHOUETTE_RINGS) return [tooLarge];
+    vertices += outer.length;
+    for (const hole of holes) vertices += hole.length;
+    if (vertices > MAX_SILHOUETTE_VERTICES) return [tooLarge];
+  }
+
+  const contours = regions.flatMap((region, r): Contour[] => [
+    { points: region.outer, label: `region ${r} outer ring`, region: r, isHole: false },
+    ...region.holes.map((points, h) => ({ points, label: `region ${r} hole ${h}`, region: r, isHole: true })),
+  ]);
+  const issues: PuppetWarpIssue[] = [];
+  const usableContours: Contour[] = [];
+  for (const contour of contours) {
+    const { points, label, region, isHole } = contour;
+    const issue = (code: SilhouetteIssueCode, message: string): PuppetWarpIssue => ({ code, index: region, message });
+    if (points.length < 3) {
+      issues.push(issue('ring-too-few-vertices', `${label} needs at least 3 vertices`));
       continue;
     }
-    const ringI = rings[i];
-    const segsI = segmentsOf(ringI);
-    const n = segsI.length;
-    for (let s = 0; s < n; s += 1) {
-      for (let u = s + 1; u < n; u += 1) {
-        const adjacent = u === s + 1 || (s === 0 && u === n - 1);
-        const [a, b] = segsI[s];
-        const [c, d] = segsI[u];
-        let hit: boolean;
-        if (adjacent) {
-          // Neighbouring segments always share one endpoint; they only conflict when they fold
-          // back on each other (collinear and pointing the same way from the shared vertex).
-          const shared = u === s + 1 ? b : a;
-          const farA = u === s + 1 ? a : b;
-          const farB = u === s + 1 ? d : c;
-          hit =
-            orient(farA, shared, farB) === 0 &&
-            (farA.x - shared.x) * (farB.x - shared.x) + (farA.y - shared.y) * (farB.y - shared.y) > 0;
-        } else {
-          hit = segmentsIntersect(a, b, c, d);
-        }
-        if (hit) {
-          issues.push({
-            code: 'ring-self-intersection',
-            index: ringI.region,
-            message: `${ringI.label} intersects itself between segments ${s} and ${u}`,
-          });
-          s = n;
-          break;
-        }
-      }
+    if (Array.from(points).some((point) => !point || !isFinitePoint(point))) {
+      issues.push(issue('non-finite-ring-vertex', `${label} has a missing or non-finite vertex`));
+      continue;
     }
-    for (let j = i + 1; j < rings.length; j += 1) {
-      if (!wellFormed[j]) {
-        continue;
-      }
-      const segsJ = segmentsOf(rings[j]);
-      const crossing = segsI.some(([a, b]) => segsJ.some(([c, d]) => segmentsIntersect(a, b, c, d)));
-      if (crossing) {
-        issues.push({
-          code: 'ring-intersection',
-          index: ringI.region,
-          message: `${ringI.label} touches or crosses ${rings[j].label}`,
-        });
-      }
+    if (points.some((point) => !isInRange(point))) {
+      issues.push(issue('ring-vertex-out-of-range', `${label} has a coordinate beyond +/-${MAX_COORDINATE}`));
+      continue;
     }
+    const repeat = points.findIndex((point, i) => {
+      const next = points[(i + 1) % points.length];
+      return point.x === next.x && point.y === next.y;
+    });
+    if (repeat !== -1) {
+      issues.push(issue('repeated-ring-vertex', `${label} repeats vertex ${repeat}`));
+      continue;
+    }
+    const area = ringSignedArea(points);
+    if (area === 0) {
+      issues.push(issue('zero-area-ring', `${label} has zero area`));
+      continue;
+    }
+    if (isHole ? area > 0 : area < 0) {
+      issues.push(issue('wrong-ring-orientation', `${label} has the wrong winding`));
+    }
+    usableContours.push(contour);
   }
 
-  // Holes must sit inside their own outer ring. With no crossing (checked above) one vertex decides.
-  let ringIndex = 0;
-  input.regions.forEach((region, r) => {
-    const outerIndex = ringIndex;
-    ringIndex += 1 + region.holes.length;
-    if (!wellFormed[outerIndex]) {
-      return;
-    }
-    region.holes.forEach((hole, h) => {
-      if (!wellFormed[outerIndex + 1 + h]) {
-        return;
-      }
-      if (!pointInRing(hole[0], region.outer)) {
-        issues.push({
-          code: 'hole-outside-outer',
-          index: r,
-          message: `region ${r} hole ${h} is not inside its outer ring`,
-        });
-      }
-    });
-  });
+  const edges = usableContours.flatMap((contour): ContourEdge[] =>
+    contour.points.map((a, index) => {
+      const b = contour.points[(index + 1) % contour.points.length];
+      return { contour, index, a, b, bounds: boundsOf([a, b]) };
+    })
+  );
+  const conflict = firstBoundsConflict(edges, 'closed', contourEdgesConflict);
+  if (conflict === 'budget') {
+    return [
+      ...issues,
+      { code: 'topology-budget', message: `silhouette requires more than ${MAX_TOPOLOGY_PAIRS} pair checks` },
+    ];
+  }
+  if (conflict) {
+    const [a, b] = conflict;
+    const issue =
+      a.contour === b.contour
+        ? {
+            code: 'ring-self-intersection' as const,
+            message: `${a.contour.label} intersects itself between edges ${a.index} and ${b.index}`,
+          }
+        : { code: 'ring-intersection' as const, message: `${a.contour.label} touches or crosses ${b.contour.label}` };
+    return [...issues, { ...issue, index: a.contour.region }];
+  }
+  if (issues.length > 0) return issues;
 
-  return issues;
+  // Once all ring boundaries are disjoint, a single vertex samples each containment relation.
+  const containment = contourContainmentIssue(regions);
+  return containment ? [containment] : [];
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -901,11 +973,15 @@ function choleskySolve(l: Float64Array, n: number, rhs: Float64Array): void {
 }
 
 export type SolveOptions = Readonly<{
-  /** Maximum local-global iterations. Default 100. */
+  /** Maximum local-global iterations, at most `MAX_ITERATIONS`. Default 100. */
   maxIterations?: number;
+  /** Lower the size limits. Each defaults to, and cannot exceed, the exported constant. */
+  maxFreeVertices?: number;
+  maxVertices?: number;
+  maxTriangles?: number;
   /**
    * Stop when the energy decrease of one iteration is at most `tolerance` times the previous
-   * energy. Default 1e-10.
+   * energy. In [0, 1); 1 or more would accept any decrease. Default 1e-10.
    */
   tolerance?: number;
   /**
@@ -943,30 +1019,49 @@ export type SolveResult = Readonly<{
  * the energy, so the history is non-increasing. This reaches a local minimum, not necessarily a
  * global one, because ARAP is non-convex in the rotations.
  *
- * Throws PuppetWarpValidationError for an invalid mesh, pins or options.
+ * Throws PuppetWarpValidationError for an invalid or oversize mesh, pins or options, and for a system
+ * that fails to factorise. Running out of iterations returns `converged: false`.
  */
 export function solveArap(mesh: TriangleMesh, pins: readonly PuppetPin[], options: SolveOptions = {}): SolveResult {
   const maxIterations = options.maxIterations ?? DEFAULT_MAX_ITERATIONS;
   const tolerance = options.tolerance ?? DEFAULT_TOLERANCE;
   const optionIssues: PuppetWarpIssue[] = [];
-  if (!Number.isInteger(maxIterations) || maxIterations < 0) {
-    optionIssues.push({
-      code: 'invalid-option',
-      message: 'maxIterations must be a non-negative integer',
-    });
+  const limit = (name: string, value: number | undefined, fallback: number, ceiling = fallback): number => {
+    const chosen = value ?? fallback;
+    if (Number.isInteger(chosen) && chosen >= 0 && chosen <= ceiling) {
+      return chosen;
+    }
+    optionIssues.push({ code: 'invalid-option', message: `${name} must be an integer in 0..${ceiling}` });
+    return fallback;
+  };
+  limit('maxIterations', maxIterations, DEFAULT_MAX_ITERATIONS, MAX_ITERATIONS);
+  const maxFreeVertices = limit('maxFreeVertices', options.maxFreeVertices, MAX_FREE_VERTICES);
+  const maxVertices = limit('maxVertices', options.maxVertices, MAX_VERTICES);
+  const maxTriangles = limit('maxTriangles', options.maxTriangles, MAX_TRIANGLES);
+  if (!(tolerance >= 0 && tolerance < 1)) {
+    optionIssues.push({ code: 'invalid-option', message: 'tolerance must be >= 0 and < 1' });
   }
-  if (!(tolerance >= 0) || !Number.isFinite(tolerance)) {
-    optionIssues.push({
-      code: 'invalid-option',
-      message: 'tolerance must be a finite number >= 0',
-    });
-  }
+
+  // Sizes first: nothing below may read or allocate in proportion to an oversize input.
   const n = mesh.vertices.length;
+  if (n > maxVertices || mesh.triangles.length > maxTriangles) {
+    throw new PuppetWarpValidationError([
+      {
+        code: 'mesh-too-large',
+        message: `mesh has ${n} vertices and ${mesh.triangles.length} triangles, the limits are ${maxVertices} and ${maxTriangles}`,
+      },
+    ]);
+  }
+  if (pins.length > MAX_VERTICES) {
+    throw new PuppetWarpValidationError([tooManyPins(pins.length)]);
+  }
+
   const initial = options.initialPositions;
-  if (initial && (initial.length !== n || !initial.every(isFinitePoint))) {
+  // Array.from turns holes into undefined; `every` on the array itself would skip them.
+  if (initial && (initial.length !== n || !Array.from(initial).every((p) => p && isFinitePoint(p) && isInRange(p)))) {
     optionIssues.push({
       code: 'invalid-initial-positions',
-      message: `initialPositions must have ${n} finite points`,
+      message: `initialPositions must have ${n} finite points within +/-${MAX_COORDINATE}`,
     });
   }
   const issues = [...validateMesh(mesh), ...validatePins(mesh, pins), ...optionIssues];
@@ -974,13 +1069,29 @@ export function solveArap(mesh: TriangleMesh, pins: readonly PuppetPin[], option
     throw new PuppetWarpValidationError(issues);
   }
 
-  const adjacency = buildAdjacency(mesh);
   const { count: componentCount, componentOfVertex } = meshComponents(mesh);
   const pinOfVertex = new Map<number, Point2>(pins.map((pin) => [pin.vertex, pin.target]));
   const pinsOfComponent: PuppetPin[][] = Array.from({ length: componentCount }, () => []);
   for (const pin of pins) {
     pinsOfComponent[componentOfVertex[pin.vertex]].push(pin);
   }
+
+  // Free vertices are the unpinned ones of pinned components; they size the dense system.
+  let freeCount = 0;
+  for (let v = 0; v < n; v += 1) {
+    if (!pinOfVertex.has(v) && pinsOfComponent[componentOfVertex[v]].length > 0) {
+      freeCount += 1;
+    }
+  }
+  if (freeCount > maxFreeVertices) {
+    throw new PuppetWarpValidationError([
+      {
+        code: 'invalid-option',
+        message: `${freeCount} free vertices exceed the dense oracle limit of ${maxFreeVertices}`,
+      },
+    ]);
+  }
+  const adjacency = buildAdjacency(mesh);
 
   // Fixed vertices: pinned ones (at their target) and all vertices of pin-less components (at rest).
   const current = toFlat(mesh.vertices);
@@ -1050,14 +1161,6 @@ export function solveArap(mesh: TriangleMesh, pins: readonly PuppetPin[], option
     }
   }
   const nf = freeVertices.length;
-  if (nf > MAX_FREE_VERTICES) {
-    throw new PuppetWarpValidationError([
-      {
-        code: 'invalid-option',
-        message: `${nf} free vertices exceed the dense oracle limit of ${MAX_FREE_VERTICES}`,
-      },
-    ]);
-  }
 
   let factor: Float64Array | null = null;
   if (nf > 0) {

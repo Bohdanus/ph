@@ -39,6 +39,14 @@ export type FloatRaster = {
   height: number;
   /** Linear-light premultiplied RGBA, `width * height * 4` floats. Modified in place. */
   data: Float32Array;
+  /**
+   * Whole-pixel position of the raster's pixel (0, 0) in the space the dabs are given in; default 0.
+   * The arithmetic on a dab's coordinates never sees it, so the same dabs over the same pixels give
+   * bit-identical floats whichever window of the layer the raster covers. Shifting the DABS into the
+   * window instead rounds each one differently for every window origin.
+   */
+  x?: number;
+  y?: number;
 };
 
 export type SmudgeEngineParams = {
@@ -222,6 +230,84 @@ const compositeDeposit = (
   }
 };
 
+/** `SmudgeEngineParams` reduced to the clamped values the dab loop uses. */
+export type SmudgeRun = Readonly<{
+  strength: number;
+  colorRate: number;
+  flow: number;
+  fingerPainting: boolean;
+  diameter: number;
+  hardness: number;
+  hdr: boolean;
+  mode: SmudgeBlendMode;
+  preserveAlpha: boolean;
+  infiniteCarry: boolean;
+  foreground: readonly [number, number, number, number];
+}>;
+
+/** Clamp the parameters, or `null` when they make every stroke the identity. */
+export const resolveSmudgeRun = (params: SmudgeEngineParams): SmudgeRun | null => {
+  const strength = clamp01(params.strength);
+  const colorRate = clamp01(params.colorRate ?? 0);
+  const flow = params.flow === undefined ? 1 : clamp01(params.flow);
+  const fingerPainting = params.fingerPainting === true && params.foreground !== undefined;
+  // Strength 0 is the identity, as it is for the shipped tool: nothing carried, nothing to add.
+  if (!(strength > 0) && !(colorRate > 0 && params.foreground)) return null;
+  if (!(flow > 0)) return null;
+
+  const diameter = Number.isFinite(params.diameter) ? Math.min(SMUDGE_MAX_DIAMETER, Math.max(1, params.diameter)) : 1;
+  const hardness = Number.isFinite(params.hardness) ? Math.min(100, Math.max(0, params.hardness)) : 100;
+
+  return {
+    strength,
+    colorRate,
+    flow,
+    fingerPainting,
+    diameter,
+    hardness,
+    hdr: params.sceneReferred === true,
+    mode: params.mode ?? 'normal',
+    preserveAlpha: params.preserveAlpha === true,
+    infiniteCarry: params.infiniteCarry === true,
+    foreground: params.foreground ?? [0, 0, 0, 0],
+  };
+};
+
+/** What the brush holds between two dabs: with the raster, the whole state of an unfinished stroke. */
+export type SmudgeCarry = {
+  previous: Float32Array;
+  next: Float32Array;
+  /** Dabs already run; 0 means the next one is the first of the stroke. */
+  dabCount: number;
+};
+
+const carrySize = (diameter: number): number => Math.ceil(diameter) + 4;
+
+export const createSmudgeCarry = ({ diameter }: SmudgeRun): SmudgeCarry => {
+  const length = carrySize(diameter) ** 2 * 4;
+  return { previous: new Float32Array(length), next: new Float32Array(length), dabCount: 0 };
+};
+
+/** Bytes of ONE of a carry's two buffers. */
+export const smudgeCarryBytes = ({ diameter }: SmudgeRun): number => carrySize(diameter) ** 2 * 16;
+
+/** Make `target` hold the same brush state as `source`. `next` is scratch the following dab overwrites. */
+export const copySmudgeCarry = (source: SmudgeCarry, target: SmudgeCarry): void => {
+  target.previous.set(source.previous);
+  target.dabCount = source.dabCount;
+};
+
+/** Grow `rect` to hold `other`; either may be `null`. */
+export const unionDirty = (rect: DirtyRect | null, other: DirtyRect | null): DirtyRect | null => {
+  if (!rect || !other) return rect ?? other;
+  return {
+    left: Math.min(rect.left, other.left),
+    top: Math.min(rect.top, other.top),
+    right: Math.max(rect.right, other.right),
+    bottom: Math.max(rect.bottom, other.bottom),
+  };
+};
+
 /**
  * Run the dabs against `raster`, in place.
  *
@@ -231,22 +317,8 @@ const compositeDeposit = (
 export const smudgeDabs = (raster: FloatRaster, dabs: readonly Dab[], params: SmudgeEngineParams): SmudgeResult => {
   const empty: SmudgeResult = { dabCount: 0, dirty: null };
   if (dabs.length === 0 || raster.width < 1 || raster.height < 1) return empty;
-
-  const strength = clamp01(params.strength);
-  const colorRate = clamp01(params.colorRate ?? 0);
-  const flow = params.flow === undefined ? 1 : clamp01(params.flow);
-  const fingerPainting = params.fingerPainting === true && params.foreground !== undefined;
-  // Strength 0 is the identity, as it is for the shipped tool: nothing carried, nothing to add.
-  if (!(strength > 0) && !(colorRate > 0 && params.foreground)) return empty;
-  if (!(flow > 0)) return empty;
-
-  const diameter = Number.isFinite(params.diameter) ? Math.min(SMUDGE_MAX_DIAMETER, Math.max(1, params.diameter)) : 1;
-  const hardness = Number.isFinite(params.hardness) ? Math.min(100, Math.max(0, params.hardness)) : 100;
-  const radius = diameter / 2;
-  const hdr = params.sceneReferred === true;
-  const mode = params.mode ?? 'normal';
-  const preserveAlpha = params.preserveAlpha === true;
-  const foreground = params.foreground ?? [0, 0, 0, 0];
+  const run = resolveSmudgeRun(params);
+  if (!run) return empty;
 
   const { width, height, data } = raster;
   if (params.pickupRaster && params.pickupRaster.length !== data.length) {
@@ -258,132 +330,12 @@ export const smudgeDabs = (raster: FloatRaster, dabs: readonly Dab[], params: Sm
   const ownSnapshot = pickupData !== data && pickupData !== params.pickupRaster;
   const original = params.selection ? (ownSnapshot ? pickupData : data.slice()) : null;
   const touchedMask = params.touched ?? (params.selection ? new Uint8Array(width * height) : null);
-  const size = Math.ceil(diameter) + 4;
-  const center = (size - 1) / 2;
-  const reach = radius + PICKUP_REACH_PAD;
-
-  let previous = new Float32Array(size * size * 4);
-  let next = new Float32Array(size * size * 4);
-  const sampled = new Float32Array(4);
-  const carried = new Float32Array(4);
-  const weightsX = new Float64Array(4);
-  const weightsY = new Float64Array(4);
-  const depositX = new Float64Array(4);
-  const depositY = new Float64Array(4);
-
-  let dirty: DirtyRect | null = null;
-  let dabCount = 0;
-
-  for (let dabIndex = 0; dabIndex < dabs.length; dabIndex++) {
-    const dab = dabs[dabIndex];
-    if (!Number.isFinite(dab.x) || !Number.isFinite(dab.y)) continue;
-    const isFirst = dabCount === 0;
-    dabCount += 1;
-
-    // --- 1. Pickup: read the canvas under the tip BEFORE this dab writes anything. -------------
-    // Every texel is sampled at the same sub-pixel phase, so the weights are computed once.
-    const originX = dab.x - center;
-    const originY = dab.y - center;
-    const baseX = Math.floor(originX);
-    const baseY = Math.floor(originY);
-    catmullRomWeights(originX - baseX, weightsX);
-    catmullRomWeights(originY - baseY, weightsY);
-
-    const retention = isFirst ? 0 : smudgeRetention(strength, dab.step, diameter, params.infiniteCarry === true);
-    const startMix = isFirst ? (fingerPainting ? strength : 0) : compensatedRate(colorRate, dab.step, diameter);
-
-    for (let j = 0; j < size; j++) {
-      const dy = j - center;
-      if (Math.abs(dy) > reach) continue;
-      const half = Math.sqrt(reach * reach - dy * dy);
-      const iStart = Math.max(0, Math.ceil(center - half));
-      const iEnd = Math.min(size - 1, Math.floor(center + half));
-
-      for (let i = iStart; i <= iEnd; i++) {
-        sampleCatmullRomWeighted(pickupData, width, height, baseX + i, baseY + j, weightsX, weightsY, sampled, 0, hdr);
-        const slot = (j * size + i) * 4;
-
-        for (let channel = 0; channel < 4; channel++) {
-          const fromCanvas = sampled[channel];
-          const carriedValue = isFirst
-            ? fromCanvas
-            : retention * previous[slot + channel] + (1 - retention) * fromCanvas;
-          next[slot + channel] =
-            startMix > 0 ? (1 - startMix) * carriedValue + startMix * foreground[channel] : carriedValue;
-        }
-      }
-    }
-
-    // A plain click with nothing to start from carries the canvas itself: depositing it would
-    // only resample the canvas twice. Finger Painting deposits its foreground even on a click.
-    const depositsNow = !isFirst || startMix > 0;
-    const swap = previous;
-    previous = next;
-    next = swap;
-    if (!depositsNow) continue;
-
-    // --- 2. Deposit: write the carried colour under the tip. ------------------------------------
-    // Travel, in reference lengths, that this dab stands for; the first dab has travelled none
-    // yet and counts as one reference length so that a click deposits at its full strength.
-    const travel = isFirst ? 1 : dab.step / (SMUDGE_REFERENCE_TRAVEL * diameter);
-    if (!(travel > 0)) continue;
-
-    const phaseX = center - dab.x;
-    const phaseY = center - dab.y;
-    const depositBaseX = Math.floor(phaseX);
-    const depositBaseY = Math.floor(phaseY);
-    catmullRomWeights(phaseX - depositBaseX, depositX);
-    catmullRomWeights(phaseY - depositBaseY, depositY);
-
-    const left = Math.max(0, Math.ceil(dab.x - radius));
-    const right = Math.min(width - 1, Math.floor(dab.x + radius));
-    const top = Math.max(0, Math.ceil(dab.y - radius));
-    const bottom = Math.min(height - 1, Math.floor(dab.y + radius));
-
-    for (let y = top; y <= bottom; y++) {
-      for (let x = left; x <= right; x++) {
-        const distance = Math.hypot(x - dab.x, y - dab.y);
-        const tip = tipAlphaAt(distance, radius, hardness);
-        if (!(tip > 0)) continue;
-
-        const pixel = y * width + x;
-        const coverage = params.selection ? clamp01(params.selection[pixel]) : 1;
-        // A selection is a mask on the finished stroke (applied after the last dab), so it only
-        // gates here: folding a fractional coverage into every dab would let overlapping dabs
-        // saturate a half-selected pixel up to fully smudged.
-        if (!(coverage > 0)) continue;
-        const perReference = tip * flow;
-        if (!(perReference > 0)) continue;
-        // 1 - (1 - w)^travel: equals `w` over one reference length and composes across dabs.
-        const weight =
-          perReference >= 1 ? 1 : travel === 1 ? perReference : 1 - Math.exp(travel * Math.log1p(-perReference));
-        if (!(weight > 0)) continue;
-
-        sampleCatmullRomWeighted(
-          previous,
-          size,
-          size,
-          x + depositBaseX,
-          y + depositBaseY,
-          depositX,
-          depositY,
-          carried,
-          0,
-          hdr
-        );
-        compositeDeposit(data, pixel * 4, carried, weight, mode, preserveAlpha, hdr);
-
-        if (touchedMask) touchedMask[pixel] = 1;
-        if (dirty === null) dirty = { left: x, top: y, right: x, bottom: y };
-        else {
-          if (x < dirty.left) dirty.left = x;
-          if (x > dirty.right) dirty.right = x;
-          if (y < dirty.top) dirty.top = y;
-          if (y > dirty.bottom) dirty.bottom = y;
-        }
-      }
-    }
-  }
+  const carry = createSmudgeCarry(run);
+  const dirty = advanceSmudgeDabs(raster, dabs, 0, dabs.length, run, carry, {
+    pickupData,
+    selection: params.selection,
+    touched: touchedMask,
+  });
 
   if (original && touchedMask && params.selection && dirty) {
     for (let y = dirty.top; y <= dirty.bottom; y++) {
@@ -400,5 +352,166 @@ export const smudgeDabs = (raster: FloatRaster, dabs: readonly Dab[], params: Sm
     }
   }
 
-  return { dabCount, dirty };
+  return { dabCount: carry.dabCount, dirty };
+};
+
+/**
+ * Run `dabs[start..end)` from the brush state in `carry`, leaving the state after them in `carry`
+ * and in `raster`. Running a stroke in consecutive pieces is bit-identical to running it at once,
+ * provided `pickupData` stays the pre-stroke raster. Returns the raster-relative bounds written.
+ *
+ * This is the stroke BEFORE a selection's fractional coverage is blended in: `smudgeDabs` applies
+ * that once, after the last dab, and a caller resuming a stroke must do the same.
+ */
+export const advanceSmudgeDabs = (
+  raster: FloatRaster,
+  dabs: readonly Dab[],
+  start: number,
+  end: number,
+  run: SmudgeRun,
+  carry: SmudgeCarry,
+  buffers: { pickupData: Float32Array; selection?: Float32Array; touched: Uint8Array | null }
+): DirtyRect | null => {
+  const { width, height, data } = raster;
+  const offsetX = raster.x ?? 0;
+  const offsetY = raster.y ?? 0;
+  const { strength, colorRate, flow, fingerPainting, diameter, hardness, hdr, mode, preserveAlpha, foreground } = run;
+  const { pickupData, selection, touched: touchedMask } = buffers;
+  const radius = diameter / 2;
+  const size = carrySize(diameter);
+  const center = (size - 1) / 2;
+  const reach = radius + PICKUP_REACH_PAD;
+  const sampled = new Float32Array(4);
+  const carried = new Float32Array(4);
+  const weightsX = new Float64Array(4);
+  const weightsY = new Float64Array(4);
+  const depositX = new Float64Array(4);
+  const depositY = new Float64Array(4);
+
+  let dirty: DirtyRect | null = null;
+
+  for (let dabIndex = start; dabIndex < end; dabIndex++) {
+    const dab = dabs[dabIndex];
+    if (!Number.isFinite(dab.x) || !Number.isFinite(dab.y)) continue;
+    const isFirst = carry.dabCount === 0;
+    carry.dabCount += 1;
+    const pickup = carry.next;
+    const held = carry.previous;
+
+    // --- 1. Pickup: read the canvas under the tip BEFORE this dab writes anything. -------------
+    // Every texel is sampled at the same sub-pixel phase, so the weights are computed once.
+    const originX = dab.x - center;
+    const originY = dab.y - center;
+    const baseX = Math.floor(originX);
+    const baseY = Math.floor(originY);
+    catmullRomWeights(originX - baseX, weightsX);
+    catmullRomWeights(originY - baseY, weightsY);
+
+    const retention = isFirst ? 0 : smudgeRetention(strength, dab.step, diameter, run.infiniteCarry);
+    const startMix = isFirst ? (fingerPainting ? strength : 0) : compensatedRate(colorRate, dab.step, diameter);
+
+    for (let j = 0; j < size; j++) {
+      const dy = j - center;
+      if (Math.abs(dy) > reach) continue;
+      const half = Math.sqrt(reach * reach - dy * dy);
+      const iStart = Math.max(0, Math.ceil(center - half));
+      const iEnd = Math.min(size - 1, Math.floor(center + half));
+
+      for (let i = iStart; i <= iEnd; i++) {
+        sampleCatmullRomWeighted(
+          pickupData,
+          width,
+          height,
+          baseX + i - offsetX,
+          baseY + j - offsetY,
+          weightsX,
+          weightsY,
+          sampled,
+          0,
+          hdr
+        );
+        const slot = (j * size + i) * 4;
+
+        for (let channel = 0; channel < 4; channel++) {
+          const fromCanvas = sampled[channel];
+          const carriedValue = isFirst ? fromCanvas : retention * held[slot + channel] + (1 - retention) * fromCanvas;
+          pickup[slot + channel] =
+            startMix > 0 ? (1 - startMix) * carriedValue + startMix * foreground[channel] : carriedValue;
+        }
+      }
+    }
+
+    // A plain click with nothing to start from carries the canvas itself: depositing it would
+    // only resample the canvas twice. Finger Painting deposits its foreground even on a click.
+    const depositsNow = !isFirst || startMix > 0;
+    carry.previous = pickup;
+    carry.next = held;
+    if (!depositsNow) continue;
+
+    // --- 2. Deposit: write the carried colour under the tip. ------------------------------------
+    // Travel, in reference lengths, that this dab stands for; the first dab has travelled none
+    // yet and counts as one reference length so that a click deposits at its full strength.
+    const travel = isFirst ? 1 : dab.step / (SMUDGE_REFERENCE_TRAVEL * diameter);
+    if (!(travel > 0)) continue;
+
+    const phaseX = center - dab.x;
+    const phaseY = center - dab.y;
+    const depositBaseX = Math.floor(phaseX);
+    const depositBaseY = Math.floor(phaseY);
+    catmullRomWeights(phaseX - depositBaseX, depositX);
+    catmullRomWeights(phaseY - depositBaseY, depositY);
+
+    const left = Math.max(0, Math.ceil(dab.x - radius) - offsetX);
+    const right = Math.min(width - 1, Math.floor(dab.x + radius) - offsetX);
+    const top = Math.max(0, Math.ceil(dab.y - radius) - offsetY);
+    const bottom = Math.min(height - 1, Math.floor(dab.y + radius) - offsetY);
+
+    for (let row = top; row <= bottom; row++) {
+      const y = row + offsetY;
+      for (let column = left; column <= right; column++) {
+        const x = column + offsetX;
+        const distance = Math.hypot(x - dab.x, y - dab.y);
+        const tip = tipAlphaAt(distance, radius, hardness);
+        if (!(tip > 0)) continue;
+
+        const pixel = row * width + column;
+        const coverage = selection ? clamp01(selection[pixel]) : 1;
+        // A selection is a mask on the finished stroke (applied after the last dab), so it only
+        // gates here: folding a fractional coverage into every dab would let overlapping dabs
+        // saturate a half-selected pixel up to fully smudged.
+        if (!(coverage > 0)) continue;
+        const perReference = tip * flow;
+        if (!(perReference > 0)) continue;
+        // 1 - (1 - w)^travel: equals `w` over one reference length and composes across dabs.
+        const weight =
+          perReference >= 1 ? 1 : travel === 1 ? perReference : 1 - Math.exp(travel * Math.log1p(-perReference));
+        if (!(weight > 0)) continue;
+
+        sampleCatmullRomWeighted(
+          pickup,
+          size,
+          size,
+          x + depositBaseX,
+          y + depositBaseY,
+          depositX,
+          depositY,
+          carried,
+          0,
+          hdr
+        );
+        compositeDeposit(data, pixel * 4, carried, weight, mode, preserveAlpha, hdr);
+
+        if (touchedMask) touchedMask[pixel] = 1;
+        if (dirty === null) dirty = { left: column, top: row, right: column, bottom: row };
+        else {
+          if (column < dirty.left) dirty.left = column;
+          if (column > dirty.right) dirty.right = column;
+          if (row < dirty.top) dirty.top = row;
+          if (row > dirty.bottom) dirty.bottom = row;
+        }
+      }
+    }
+  }
+
+  return dirty;
 };

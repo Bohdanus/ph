@@ -972,7 +972,7 @@ describe('reduceColorFringingInt: algo 1 bytes and the filter contract', () => {
     );
   });
 
-  it('THE DOCUMENTED DEVIATION: an isolated gated pixel with no neighbour carrying integer weight is left alone; the float version moves it, by up to 24 levels', () => {
+  it('THE DOCUMENTED DEVIATION: an isolated gated pixel with no neighbour carrying integer weight is left alone; the float version moves it, by 24 levels in this case', () => {
     // An 11 x 11 black field, a green-ish pixel (200, 240, 184) at the centre and a blue pixel 2 px to its right;
     // fringe width 2, reach 1. The centre is gated; its 8 neighbours are black, about 0.9 L away, past the range
     // table's zero tail (0.912 L), so the integer weight sum is 0 and the pixel is copied. The float version's

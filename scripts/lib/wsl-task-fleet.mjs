@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
 import { release } from 'node:os';
-import { isAbsolute, join, posix } from 'node:path';
+import { posix } from 'node:path';
 
 export function isWslRuntime() {
   return process.platform === 'linux' && /microsoft|wsl/i.test(release());
@@ -96,11 +96,26 @@ function pointerPath(base, value) {
   return posix.isAbsolute(value) ? value : base + '/' + value;
 }
 
+function pointedGitDir(file, base, mounts, io) {
+  const pointer = nativePointer(file, mounts, io);
+  if (!pointer?.startsWith('gitdir: ')) throw new Error('invalid native Git directory pointer');
+  return pointerPath(base, pointer.slice(8));
+}
+
+function commonDirOf(gitDir, mounts, io) {
+  assertNativePath(gitDir, mounts, io);
+  const common = nativePointer(gitDir + '/commondir', mounts, io);
+  if (common === null) return gitDir;
+  const commonDir = pointerPath(gitDir, common);
+  assertNativePath(commonDir, mounts, io);
+  return commonDir;
+}
+
 export function assertNativeWslCaller(
   cwd,
-  { wsl = isWslRuntime(), io = fs, mountInfo = null, env = process.env } = {}
+  { wsl = isWslRuntime(), io = fs, mountInfo = null, env = process.env, requireCheckout = true } = {}
 ) {
-  if (!wsl) return;
+  if (!wsl) return null;
   const mounts = windowsMounts(mountInfo ?? io.readFileSync('/proc/self/mountinfo', 'utf8'));
   // Git environment overrides can redirect discovery before the repository
   // configuration is available. Require an unambiguous checkout for this command.
@@ -122,21 +137,169 @@ export function assertNativeWslCaller(
     if (stat) {
       let gitDir = dotGit;
       if (stat.isFile()) {
-        const pointer = nativePointer(dotGit, mounts, io);
-        if (!pointer?.startsWith('gitdir: ')) throw new Error('invalid native Git directory pointer');
-        gitDir = pointerPath(directory, pointer.slice(8));
+        gitDir = pointedGitDir(dotGit, directory, mounts, io);
       } else if (!stat.isDirectory()) {
         throw new Error('invalid native Git directory');
       }
-      assertNativePath(gitDir, mounts, io);
-      const common = nativePointer(gitDir + '/commondir', mounts, io);
-      if (common !== null) assertNativePath(pointerPath(gitDir, common), mounts, io);
-      return;
+      return { commonDir: commonDirOf(gitDir, mounts, io) };
     }
     const parent = posix.dirname(directory);
+    if (parent === directory && !requireCheckout) return null;
     if (parent === directory) throw new Error('cannot identify native Git checkout');
     directory = parent;
   }
+}
+
+// Git skips, or fails at once on, what is missing or cannot be read.
+const UNREADABLE = ['ENOENT', 'ENOTDIR', 'EACCES'];
+
+function ifReadable(read) {
+  try {
+    return read();
+  } catch (error) {
+    if (UNREADABLE.includes(error?.code)) return null;
+    throw error;
+  }
+}
+
+// For each sibling `git worktree list` opens `gitdir`, `HEAD` and `locked`, and looks where the backlink points. Only
+// what would take it to a Windows mount, or hold it there (a FIFO or device), stops the caller. An oversized backlink
+// is refused too. Anything else wrong with a sibling is reported and left alone.
+function checkRoster(commonDir, mounts, io, warn) {
+  const roster = posix.join(commonDir, 'worktrees');
+  const entries = ifReadable(() => {
+    assertNativePath(roster, mounts, io);
+    return io.readdirSync(roster, { withFileTypes: true });
+  });
+  let incomplete = 0;
+  for (const entry of entries ?? []) {
+    const gitDir = posix.join(roster, entry.name);
+    const [backlink] = ['gitdir', 'HEAD', 'locked'].map((name) => {
+      const path = posix.join(gitDir, name);
+      const stat = ifReadable(() => {
+        assertNativePath(path, mounts, io);
+        return io.statSync(path);
+      });
+      if (stat && !stat.isFile() && !stat.isDirectory()) throw new Error('a worktree record is a FIFO or device');
+      return stat;
+    });
+    let target = '';
+    if (backlink?.isFile()) {
+      if (backlink.size > 8192) throw new Error('invalid native Git path pointer');
+      target = ifReadable(() => io.readFileSync(posix.join(gitDir, 'gitdir'), 'utf8'))?.trim() ?? '';
+    }
+    // Git takes the whole content as the path, newlines included; only a NUL ends it.
+    const visited = target.split('\0')[0];
+    if (!visited || visited !== target || visited.includes('\n')) incomplete++;
+    if (!visited) continue;
+    if (windowsSpelling(visited)) refuse();
+    ifReadable(() => assertNativePath(posix.isAbsolute(visited) ? visited : gitDir + '/' + visited, mounts, io));
+  }
+  if (incomplete) warn(`gate: ${incomplete} linked worktree record(s) are incomplete; they were left alone.`);
+}
+
+const CHECKOUT_REFUSAL =
+  'WSL checkout preflight stopped before running Git: this directory or its clone reaches a Windows mount, or ' +
+  'holds metadata Git could block on. Work from a native WSL clone';
+const DESIGNATION_REFUSAL =
+  'WSL preflight stopped before following the saved main worktree registration: it reaches a Windows mount, or ' +
+  'holds metadata Git could block on. Preserve it and work from a native WSL clone';
+
+// The refusal carries no `cause`: an uncaught one would print the paths a system error names.
+function preflight(check, refusal = CHECKOUT_REFUSAL) {
+  try {
+    check();
+  } catch (error) {
+    throw new Error(
+      `${refusal} (docs/WSL-SETUP.md, "Native WSL clone and recovery"). Cause: ${error?.code ?? error?.message}`
+    );
+  }
+}
+
+export function assertNativeWslRoster(
+  commonDir,
+  { wsl = isWslRuntime(), io = fs, mountInfo = null, warn = console.warn } = {}
+) {
+  if (!wsl) return;
+  preflight(() => {
+    const mounts = windowsMounts(mountInfo ?? io.readFileSync('/proc/self/mountinfo', 'utf8'));
+    checkRoster(commonDir, mounts, io, warn);
+  });
+}
+
+// Before a command's first Git call: the checkout at `cwd` and, unless `roster` is false, what listing its worktrees
+// would reach. A command that never lists them leaves it off, so a broken sibling cannot stop it. A native directory
+// that is not in a checkout passes, so a source archive still installs.
+export function assertNativeWslCheckout(
+  cwd,
+  { wsl = isWslRuntime(), io = fs, mountInfo = null, env = process.env, warn = console.warn, roster = true } = {}
+) {
+  if (!wsl) return;
+  preflight(() => {
+    const info = mountInfo ?? io.readFileSync('/proc/self/mountinfo', 'utf8');
+    const mounts = windowsMounts(info);
+    const base = posix.isAbsolute(cwd) ? cwd : process.cwd() + '/' + cwd;
+    assertNativePath(base, mounts, io);
+    // Hooks, `!` aliases and `rebase --exec` set these. Git goes where they say, so that is what gets checked.
+    const override = (name) => {
+      const value = env[name];
+      if (!value) return null;
+      if (windowsSpelling(value)) refuse();
+      const path = posix.isAbsolute(value) ? value : base + '/' + value;
+      assertNativePath(path, mounts, io);
+      return path;
+    };
+    override('GIT_WORK_TREE');
+    let gitDir = override('GIT_DIR');
+    // `GIT_DIR=.git` in a linked worktree names the pointer file, which Git follows.
+    if (gitDir && ifReadable(() => io.statSync(gitDir))?.isFile()) {
+      gitDir = pointedGitDir(gitDir, posix.dirname(gitDir), mounts, io);
+    }
+    const found = gitDir
+      ? commonDirOf(gitDir, mounts, io)
+      : assertNativeWslCaller(base, { wsl, io, mountInfo: info, env: {}, requireCheckout: false })?.commonDir;
+    const commonDir = override('GIT_COMMON_DIR') ?? found;
+    if (commonDir && roster) checkRoster(commonDir, mounts, io, warn);
+  });
+}
+
+// Before anything follows the saved main worktree registration: neither saved path, nor what the checkout there points
+// to, may reach a Windows mount. A saved path that is gone passes, so the caller's own identity check reports it.
+export function assertNativeWslDesignation(
+  mainPath,
+  mainGitDir,
+  { wsl = isWslRuntime(), io = fs, mountInfo = null } = {}
+) {
+  if (!wsl) return;
+  preflight(() => {
+    const info = mountInfo ?? io.readFileSync('/proc/self/mountinfo', 'utf8');
+    const mounts = windowsMounts(info);
+    for (const path of [mainPath, mainGitDir]) {
+      if (!path) continue;
+      if (windowsSpelling(path)) refuse();
+      // A saved path that is gone, even because a parent is now a file, is for the caller's identity check to report.
+      ifReadable(() => assertNativePath(path, mounts, io));
+    }
+    const present = (path) => path && ifReadable(() => io.statSync(path));
+    if (present(mainGitDir)) {
+      commonDirOf(mainGitDir, mounts, io);
+      nativePointer(mainGitDir + '/kilo-main-worktree-identity', mounts, io);
+    }
+    if (present(mainPath)) {
+      assertNativeWslCaller(mainPath, { wsl, io, mountInfo: info, env: {}, requireCheckout: false });
+    }
+  }, DESIGNATION_REFUSAL);
+}
+
+// Check an explicit adoption path before any existence or realpath probe.
+// Match task:start's relative-path resolution before following native symlinks.
+export function assertNativeWslAdopt(repoRoot, adopt, { wsl = isWslRuntime(), io = fs, mountInfo = null } = {}) {
+  if (!wsl || adopt === null) return;
+  if (typeof adopt !== 'string' || !adopt || adopt.includes('\0')) throw new Error('invalid native adoption path');
+  if (windowsSpelling(adopt)) refuse();
+  const mounts = windowsMounts(mountInfo ?? io.readFileSync('/proc/self/mountinfo', 'utf8'));
+  const absolute = posix.isAbsolute(adopt) ? adopt : posix.resolve(repoRoot, adopt);
+  assertNativePath(absolute, mounts, io);
 }
 
 export function assertNativeWslFleet(
@@ -148,7 +311,8 @@ export function assertNativeWslFleet(
   for (const path of [repoRoot, commonDir, mainPath, mainGitDir, mainPath + '/.kilo/worktrees']) {
     assertNativePath(path, mounts, io);
   }
-  const roster = join(commonDir, 'worktrees');
+  // These are WSL paths on any host that runs this code: only the POSIX path functions apply, never the host's own.
+  const roster = posix.join(commonDir, 'worktrees');
   assertNativePath(roster, mounts, io);
   let entries;
   try {
@@ -159,14 +323,14 @@ export function assertNativeWslFleet(
   }
   for (const entry of entries) {
     if (!entry.isDirectory() || entry.isSymbolicLink()) throw new Error('ambiguous native worktree metadata');
-    const gitDir = join(roster, entry.name);
-    const backlink = join(gitDir, 'gitdir');
-    assertNativePath(backlink, mounts, io);
-    const target = io.readFileSync(backlink, 'utf8').trim();
+    const gitDir = posix.join(roster, entry.name);
+    const backlink = posix.join(gitDir, 'gitdir');
+    // Only a regular file of bounded size is read, so a FIFO or device left in the roster cannot block the preflight.
+    const target = nativePointer(backlink, mounts, io);
     if (!target || target.includes('\n') || target.includes('\0')) throw new Error('invalid native worktree backlink');
     if (windowsSpelling(target)) refuse();
     // Git permits a backlink relative to its private worktree Git directory.
-    const absolute = isAbsolute(target) ? target : gitDir + '/' + target;
+    const absolute = posix.isAbsolute(target) ? target : gitDir + '/' + target;
     assertNativePath(absolute, mounts, io);
   }
 }

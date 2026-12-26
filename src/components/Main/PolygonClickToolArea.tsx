@@ -1,4 +1,4 @@
-import { type PointerEvent, type RefObject, useCallback, useEffect, useRef, useState } from 'react';
+import { type PointerEvent, type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { v4 as uuidv4 } from 'uuid';
 import { usePointerPosition } from '../../hooks/usePointerPosition.ts';
 import { useContainScale } from '../../hooks/useContainScale.ts';
@@ -20,7 +20,12 @@ import {
   moveSelectionAnchor,
   moveSelectionByDelta,
 } from '../../util/selection.ts';
-import { canvasToDocumentPoint, documentFrameFromSize, type DocumentFrame } from '../../contexts/document-frame.ts';
+import {
+  canvasToDocumentPoint,
+  documentFrameEquals,
+  documentFrameFromSize,
+  type DocumentFrame,
+} from '../../contexts/document-frame.ts';
 import { clearCanvasBackingStore, resetOverlayAlpha } from '../../util/canvas.ts';
 
 const MIN_POINTS_FOR_SELECTION = 3;
@@ -994,6 +999,15 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
     enabled: hasDraftAnchors,
     mutatesDocument: false,
     onKeyDown: removeLastAnchor,
+  });
+
+  // The anchors are relative to the frame they were placed in. Image Size, Canvas Size and undo can
+  // change it between two clicks, and the anchors would then mark other pixels.
+  const draftFrameRef = useRef(documentFrame);
+  useLayoutEffect(() => {
+    if (documentFrameEquals(draftFrameRef.current, documentFrame)) return;
+    draftFrameRef.current = documentFrame;
+    cancelSelectionDraft();
   });
 
   useEffect(() => {

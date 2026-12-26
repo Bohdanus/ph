@@ -242,7 +242,7 @@ describe('runController: nothing fails silently or turns into a PASS', () => {
     expect(summary.finalLimit).toBeLessThan(4);
     expect(summary.accepted).toBe(6);
     expect(calls.a).toBeLessThan(6); // the breaker stopped sending work to a
-  }, 60_000);
+  }, 180_000);
 
   it('with every route behind an open breaker the run stops, packets stay QUEUED, and nothing is counted as failed', async () => {
     const { dir, journal } = setup([

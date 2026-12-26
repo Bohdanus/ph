@@ -710,7 +710,12 @@ describe('useHistory undo replay', () => {
       },
     ]);
     useHistory().resetHistoryTo(1);
-    expect(processor).toHaveBeenCalledWith({ bitmap, size: expect.objectContaining({ width: 40 }) });
+    expect(processor).toHaveBeenCalledWith({
+      bitmap,
+      size: expect.objectContaining({ width: 40 }),
+      layerOrigin: { x: 0, y: 0 },
+      layerExtent: { width: 40, height: 20 },
+    });
     expect(createImageBitmap).not.toHaveBeenCalled();
     expect(state.layers.image.tmpCanvas).toBe(canvas);
     expect(state.layers.image.pos.x).toBe(12);
@@ -754,6 +759,9 @@ describe('useHistory undo replay', () => {
     expect(processor).toHaveBeenCalledWith({
       bitmap: expect.objectContaining({ width: 80, height: 40 }),
       size: { width: 80, height: 40 },
+      // Where that buffer sits in the document: the evaluated extent's origin, not `layer.pos`.
+      layerOrigin: { x: 15, y: 8 },
+      layerExtent: { width: 80, height: 40 },
     });
     // The buffer handed over is the evaluated presentation rather than the layer's own
     // raster, so the affine has to have reached the draw call and not just the arithmetic.
@@ -808,6 +816,9 @@ describe('useHistory undo replay', () => {
     expect(processor).toHaveBeenCalledWith({
       bitmap: expect.objectContaining({ width: 41, height: 20 }),
       size: { width: 41, height: 20 },
+      layerOrigin: { x: 10, y: 5 },
+      // The logical extent stays fractional while the pixel grid is the integer one.
+      layerExtent: { width: 40.5, height: 20 },
     });
     expect(state.layers.top.pos).toEqual({ x: 10, y: 5, width: 40.5, height: 20 });
   });
@@ -837,6 +848,8 @@ describe('useHistory undo replay', () => {
     expect(processor).toHaveBeenCalledWith({
       bitmap: expect.objectContaining({ width: 80, height: 40 }),
       size: { width: 80, height: 40 },
+      layerOrigin: { x: 10, y: 5 },
+      layerExtent: { width: 80, height: 40 },
     });
     expect(state.layers.top.pos).toEqual({ x: 10, y: 5, width: 80, height: 40 });
   });
@@ -1235,6 +1248,8 @@ describe('useHistory undo replay', () => {
     expect(processor).toHaveBeenCalledWith({
       bitmap,
       size: { width: original.top.pos.width, height: original.top.pos.height },
+      layerOrigin: { x: original.top.pos.x, y: original.top.pos.y },
+      layerExtent: { width: original.top.pos.width, height: original.top.pos.height },
     });
     expect(state.layers.top).toMatchObject({
       ...original.top,
@@ -1518,7 +1533,7 @@ describe('useHistory undo replay', () => {
       expect(historyPresentationEvents).toEqual(['replay-dispatch', 'begin', 'edit-dispatch']);
     });
 
-    it('does not supersede a pending replay when a later replay fails before dispatch', async () => {
+    it('without a rollback anchor, does not supersede a pending replay when a later replay fails before dispatch', async () => {
       const { state } = setup();
       const publication = deferred<{ status: 'legacy-fallback'; reason: 'stale'; cursor: number }>();
       storeStateMock.publishDurableNavigationPresentation = vi.fn(() => publication.promise);

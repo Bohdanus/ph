@@ -14,6 +14,7 @@ type TextArgs = {
   fontSize: number;
   italic: boolean;
   lineHeight: number;
+  leading?: number;
   text?: string;
   rect: Rect | null;
   toolName: 'text';
@@ -557,6 +558,40 @@ describe('TextEditOverlay', () => {
       expect(overlay().style.top).toBe('42px');
       expect(overlay().style.width).toBe('80px');
       expect(overlay().style.height).toBe('80px');
+    });
+  });
+
+  describe('fixed leading', () => {
+    // Without a measuring context the padding is the bare 5 document px, doubled here.
+    it('carries the fixed distance as the line height, scaled to the screen', () => {
+      h.toolOverlayRef.current = null;
+      toolArgs = makeTextArgs({ text: PLACEHOLDER, leading: 40 });
+
+      renderOverlay();
+
+      expect(overlay().style.lineHeight).toBe('80px');
+      expect(overlay().className).toBe('');
+      expect(overlay().style.paddingTop).toBe('10px');
+    });
+
+    it('lifts the text with a block before it when the padding would have to be negative', () => {
+      // 16px type on a context reporting 16 of ink: a 40px step asks for 5 - 12 = -7 document px.
+      const inkContext = {
+        save: vi.fn(),
+        restore: vi.fn(),
+        measureText: () => ({ width: 0, fontBoundingBoxAscent: 13, fontBoundingBoxDescent: 3 }),
+      };
+      h.toolOverlayRef.current = { getContext: () => inkContext } as unknown as HTMLCanvasElement;
+      toolArgs = makeTextArgs({ text: PLACEHOLDER, leading: 40 });
+
+      renderOverlay();
+
+      expect(overlay().style.paddingTop).toBe('0px');
+      expect(overlay().style.getPropertyValue('--text-lift')).toBe('-14px');
+      expect(overlay().className).toContain('before:mb-[var(--text-lift)]');
+      // The box itself does not move, so its hit area and its rotation centre stay.
+      expect(overlay().style.top).toBe('40px');
+      expect(overlay().style.height).toBe('100px');
     });
   });
 

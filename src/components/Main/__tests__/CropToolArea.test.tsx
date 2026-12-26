@@ -641,6 +641,80 @@ describe('CropToolArea', () => {
       expect(backingPixels * 5).toBeLessThanOrEqual(16_777_216);
     });
 
+    it('scales the retained bounds from before an Image Size', () => {
+      const cropped = { x: 0, y: 0, width: 400, height: 300 };
+      const resized = { x: 0, y: 0, width: 200, height: 150 };
+      storeState.documentFrame = resized;
+      storeState.totalSize = { width: 200, height: 150 };
+      const full = { x: 0, y: 0, width: 800, height: 600 };
+      const args = { previousFrame: cropped, nextFrame: resized, command: 'image-size', resample: 'smooth' };
+      storeState.history = [
+        { actionName: SET_DOCUMENT_FRAME_ACTION, args: { previousFrame: full, nextFrame: cropped } },
+        { actionName: SET_DOCUMENT_FRAME_ACTION, args },
+      ];
+      storeState.historyIndex = 1;
+      vi.mocked(drawLayersToCanvas).mockReturnValue(true);
+      vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(createGuideContext() as never);
+
+      render(<CropToolArea className="test" overlayCtxRef={overlayCtxRef} />);
+      act(() => {
+        useRectProps.current!.onRepaint?.({ x1: 0, y1: 0, x2: 200, y2: 150 });
+      });
+      expect(vi.mocked(drawLayersToCanvas).mock.calls[0]?.[2]).toEqual({ x: 0, y: 0, width: 400, height: 300 });
+    });
+
+    it('scales the retained bounds from the real size when an earlier Image Size is off', () => {
+      const full = { x: 0, y: 0, width: 800, height: 600 };
+      const cropped = { x: 0, y: 0, width: 400, height: 300 };
+      const doubled = { x: 0, y: 0, width: 800, height: 600 };
+      const final = { x: 0, y: 0, width: 200, height: 150 };
+      const resize = { command: 'image-size', resample: 'smooth' };
+      storeState.documentFrame = final;
+      storeState.totalSize = { width: 200, height: 150 };
+      storeState.history = [
+        { actionName: SET_DOCUMENT_FRAME_ACTION, args: { previousFrame: full, nextFrame: cropped } },
+        {
+          actionName: SET_DOCUMENT_FRAME_ACTION,
+          disabled: true,
+          args: { previousFrame: cropped, nextFrame: doubled, ...resize },
+        },
+        { actionName: SET_DOCUMENT_FRAME_ACTION, args: { previousFrame: doubled, nextFrame: final, ...resize } },
+      ];
+      storeState.historyIndex = 2;
+      vi.mocked(drawLayersToCanvas).mockReturnValue(true);
+      vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(createGuideContext() as never);
+
+      render(<CropToolArea className="test" overlayCtxRef={overlayCtxRef} />);
+      act(() => {
+        useRectProps.current!.onRepaint?.({ x1: 0, y1: 0, x2: 200, y2: 150 });
+      });
+      // The 800 px wide photo was cropped to 400 and then resized to 200: half its size.
+      expect(vi.mocked(drawLayersToCanvas).mock.calls[0]?.[2]).toEqual({ x: 0, y: 0, width: 400, height: 300 });
+    });
+
+    it('finds no retained pixels when the first of two Image Sizes is off and nothing was cropped', () => {
+      const real = { x: 0, y: 0, width: 400, height: 300 };
+      const doubled = { x: 0, y: 0, width: 800, height: 600 };
+      const final = { x: 0, y: 0, width: 200, height: 150 };
+      const resize = { command: 'image-size', resample: 'smooth' };
+      storeState.documentFrame = final;
+      storeState.totalSize = { width: 200, height: 150 };
+      storeState.history = [
+        {
+          actionName: SET_DOCUMENT_FRAME_ACTION,
+          disabled: true,
+          args: { previousFrame: real, nextFrame: doubled, ...resize },
+        },
+        { actionName: SET_DOCUMENT_FRAME_ACTION, args: { previousFrame: doubled, nextFrame: final, ...resize } },
+      ];
+      storeState.historyIndex = 1;
+      const { container } = render(<CropToolArea className="test" overlayCtxRef={overlayCtxRef} />);
+      act(() => {
+        useRectProps.current!.onRepaint?.({ x1: 0, y1: 0, x2: 200, y2: 150 });
+      });
+      expect(container.querySelector('[data-testid="crop-retained-pixels-preview"]')).toBeNull();
+    });
+
     it('previews a retained union just larger than one crop frame', () => {
       devicePixelRatioState.current = 2;
       const previousFrame = { x: 0, y: 0, width: 4096, height: 4096 };
@@ -1207,6 +1281,37 @@ describe('CropToolArea', () => {
       expect(event.defaultPrevented).toBe(false);
       expect(onDocumentKeyDown).toHaveBeenCalledExactlyOnceWith(event);
       expect(setToolArgsMock).not.toHaveBeenCalled();
+    });
+
+    // A dialog or the mobile menu owns the keyboard while it is open. This listener sits at window capture,
+    // ahead of every handler the modal has, so it has to step aside by itself.
+    it.each(['Enter', 'Escape', 'o'])('leaves %s to an open modal and keeps the draft', (key) => {
+      toolArgsState.toolArgs.rect = DRAWN;
+      render(<CropToolArea className="test" overlayCtxRef={overlayCtxRef} />);
+      const modal = document.createElement('div');
+      modal.setAttribute('aria-modal', 'true');
+      const button = document.createElement('button');
+      modal.appendChild(button);
+      document.body.appendChild(modal);
+      const onModalKeyDown = vi.fn();
+      modal.addEventListener('keydown', onModalKeyDown);
+      const inside = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+      const outside = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+
+      act(() => {
+        button.dispatchEvent(inside);
+        document.body.dispatchEvent(outside);
+      });
+
+      expect(onModalKeyDown).toHaveBeenCalledExactlyOnceWith(inside);
+      expect(inside.defaultPrevented).toBe(false);
+      expect(outside.defaultPrevented).toBe(false);
+      expect(applyDocumentCropMock).not.toHaveBeenCalled();
+      expect(setToolArgsMock).not.toHaveBeenCalled();
+
+      modal.remove();
+      pressKey(key);
+      expect(setToolArgsMock).toHaveBeenCalledTimes(1);
     });
 
     it('does nothing on Enter with no crop drawn', () => {

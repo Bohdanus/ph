@@ -69,6 +69,8 @@ vi.mock('../../contexts/StoreContext.tsx', () => ({
       toolName: 'draw',
       toolOverlayRef: { current: null },
       adoptLayerBitmaps: harness.adoptLayerBitmaps,
+      isStoreMounted: () => true,
+      isWorkspaceShell: () => false,
     },
     harness.dispatch,
   ],
@@ -172,10 +174,32 @@ describe('useApp setImageFromUpload', () => {
         isBedrock: true,
       },
       true,
-      expect.any(Function)
+      expect.any(Function),
+      undefined,
+      undefined
     );
     expect(harness.dispatch).toHaveBeenCalledExactlyOnceWith({ type: 'SET_FILE_NAME', payload: 'photo.png' });
     expect(harness.canvasSize).toEqual({ width: 80, height: 40 });
+  });
+
+  it('passes the raster file resolution to the layer that replaces the document', async () => {
+    const image = createImage(80, 40);
+
+    await useApp().setImageFromUpload({ fileName: 'photo.png', image, resolution: 300 });
+
+    expect(layerMocks.createLayerFromBitmap).toHaveBeenCalledExactlyOnceWith(
+      {
+        bitmap: image,
+        name: 'photo.png',
+        size: { width: 80, height: 40 },
+        isBedrock: true,
+      },
+      true,
+      expect.any(Function),
+      undefined,
+      undefined,
+      300
+    );
   });
 
   it('keeps the current canvas size until the new layer has been created', async () => {

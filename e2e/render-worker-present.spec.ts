@@ -36,6 +36,7 @@ const MODULES = {
   client: '/src/engine/workers/render-client.ts',
   ref: '/src/engine/backends/cpu/composite-reference.ts',
   encode: '/src/engine/backends/cpu/display-encode.ts',
+  bootstrap: '/e2e/helpers/blob-worker-bootstrap.ts',
 };
 
 type Img = { width: number; height: number; pixels: Float32Array };
@@ -84,6 +85,7 @@ type Helpers = {
    * with the device destroyed inside the worker right after the listed canvas textures are taken.
    */
   createWorker(mode: WorkerMode): unknown;
+  workerUrls(): { created: string[]; revoked: string[] };
   nextFrame(): Promise<void>;
   /**
    * TEST ONLY: reads the placeholder once per animation frame until it shows `want`, for at most
@@ -144,6 +146,10 @@ test.describe('presenting from the render worker (PEWORK-88 slice 7)', () => {
       const R = await import(/* @vite-ignore */ urls.ref);
       const E = await import(/* @vite-ignore */ urls.encode);
       const { defaultCreateWorker } = await import(/* @vite-ignore */ urls.client);
+      const { createBlobWorkerUrlTracker, createTrackedBlobModuleWorker } = await import(
+        /* @vite-ignore */ urls.bootstrap
+      );
+      const workerUrls = createBlobWorkerUrlTracker();
       const lcg = (seed0: number) => {
         let seed = seed0;
         return () => {
@@ -182,8 +188,11 @@ GPUCanvasContext.prototype.getCurrentTexture = function () {
   if (${JSON.stringify(mode.loseAtPresents)}.includes(++calls)) devices.at(-1).destroy();
   return texture;
 };`;
-          const url = URL.createObjectURL(new Blob([`import ${entry};\n${body}`], { type: 'text/javascript' }));
-          return new Worker(url, { type: 'module', name: 'ph-render-worker-wrapped' });
+          const source = `import ${entry};\n${body}`;
+          return createTrackedBlobModuleWorker(source, 'ph-render-worker-wrapped', workerUrls);
+        },
+        workerUrls() {
+          return { created: [...workerUrls.created], revoked: [...workerUrls.revoked] };
         },
         data(W, H, TS, seed) {
           const random = lcg(seed);
@@ -269,6 +278,112 @@ GPUCanvasContext.prototype.getCurrentTexture = function () {
       };
       (globalThis as unknown as { __pework88present: Helpers }).__pework88present = helpers;
     }, MODULES);
+  });
+
+  test('revokes each test-owned worker URL on startup failure, restart, and shutdown', async ({ page }) => {
+    const run = await page.evaluate(async (urls) => {
+      const { RenderClient } = await import(/* @vite-ignore */ urls.client);
+      const { createBlobWorkerUrlTracker, createTrackedBlobModuleWorker } = await import(
+        /* @vite-ignore */ urls.bootstrap
+      );
+      const workerEntry = JSON.stringify(new URL('/src/engine/workers/render-worker.ts', location.href).href);
+
+      const restartTracker = createBlobWorkerUrlTracker();
+      const workers: Worker[] = [];
+      const createReadyWorker = () => {
+        const source = `import ${workerEntry};`;
+        const worker = createTrackedBlobModuleWorker(source, 'pe1279-restart', restartTracker);
+        workers.push(worker);
+        return worker;
+      };
+      const client = new RenderClient({
+        sessionId: 'pe1279-lifecycle',
+        documentId: 'restart',
+        createWorker: createReadyWorker,
+      });
+      const firstReady = client.start();
+      const firstUrl = restartTracker.created[0];
+      const secondReady = client.restart();
+      const secondUrl = restartTracker.created[1];
+      const thirdReady = client.restart();
+      const thirdUrl = restartTracker.created[2];
+      // Late events from both terminated workers cannot clean up the newest worker's URL.
+      workers[0].dispatchEvent(new Event('error'));
+      workers[1].dispatchEvent(new Event('error'));
+      const afterRestart = { created: [...restartTracker.created], revoked: [...restartTracker.revoked] };
+      const firstResult = await firstReady;
+      const secondResult = await secondReady;
+      const thirdResult = await thirdReady;
+      const afterReady = { created: [...restartTracker.created], revoked: [...restartTracker.revoked] };
+      client.dispose();
+      client.dispose();
+      const afterDispose = { created: [...restartTracker.created], revoked: [...restartTracker.revoked] };
+
+      const constructorTracker = createBlobWorkerUrlTracker();
+      let constructorThrew = false;
+      try {
+        createTrackedBlobModuleWorker(
+          'postMessage("must not start")',
+          'pe1279-constructor-failure',
+          constructorTracker,
+          () => {
+            throw new Error('injected Worker constructor failure');
+          }
+        );
+      } catch {
+        constructorThrew = true;
+      }
+
+      const startupTracker = createBlobWorkerUrlTracker();
+      const failedClient = new RenderClient({
+        sessionId: 'pe1279-lifecycle',
+        documentId: 'startup-error',
+        createWorker: () =>
+          createTrackedBlobModuleWorker(
+            'throw new Error("injected worker module startup failure")',
+            'pe1279-startup-error',
+            startupTracker
+          ),
+      });
+      const startupResult = await failedClient.start();
+      failedClient.dispose();
+
+      return {
+        firstUrl,
+        secondUrl,
+        thirdUrl,
+        firstResult,
+        secondResult,
+        thirdResult,
+        afterRestart,
+        afterReady,
+        afterDispose,
+        constructorThrew,
+        constructorUrls: { created: [...constructorTracker.created], revoked: [...constructorTracker.revoked] },
+        startupResult,
+        startupUrls: { created: [...startupTracker.created], revoked: [...startupTracker.revoked] },
+      };
+    }, MODULES);
+
+    expect(run.firstUrl).toBeTruthy();
+    expect(run.secondUrl).toBeTruthy();
+    expect(run.secondUrl).not.toBe(run.firstUrl);
+    expect(run.thirdUrl).not.toBe(run.secondUrl);
+    expect(run.firstResult).toBe(false);
+    expect(run.secondResult).toBe(false);
+    expect(run.thirdResult).toBe(true);
+    expect(run.afterRestart.created).toEqual([run.firstUrl, run.secondUrl, run.thirdUrl]);
+    expect(run.afterRestart.revoked).toEqual([run.firstUrl, run.secondUrl]);
+    expect(run.afterReady.revoked).toEqual([run.firstUrl, run.secondUrl, run.thirdUrl]);
+    expect(run.afterDispose.revoked).toEqual([run.firstUrl, run.secondUrl, run.thirdUrl]);
+
+    expect(run.constructorThrew).toBe(true);
+    expect(run.constructorUrls.created).toHaveLength(1);
+    expect(run.constructorUrls.revoked).toEqual(run.constructorUrls.created);
+
+    expect(run.startupResult).toBe(false);
+    expect(run.startupUrls.created).toHaveLength(1);
+    expect(run.startupUrls.revoked).toEqual(run.startupUrls.created);
   });
 
   for (const scope of SCOPES) {

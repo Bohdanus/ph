@@ -8,14 +8,24 @@
  * `validateDispatch`, `checkCode` and `snapshotDigest` of scripts/lib/dispatch-validator.mjs, run on each snapshot.
  *
  * CONTRACT
- *   compareDispatchSnapshots({ code, expectedPriorDigest, prior, fresh, recheck? }) -> Delta
+ *   compareDispatchSnapshots({ code, expectedPriorDigest, expectedPriorDecisionDigest?, prior, fresh, recheck? }, trust?)
+ *     -> Delta
  *     code                 the work code the caller selected (exactly one row must carry it in each snapshot)
  *     expectedPriorDigest  `snapshotDigest(prior)` as the caller recorded it when it selected the card
+ *     expectedPriorDecisionDigest?  `validateDispatch(prior, ...).decision.digest` as recorded at selection. The snapshot
+ *                          digest says which rows were read, not what was trusted; this one binds both and the result
  *     prior, fresh         snapshots in the dispatch-validator input shape (rows, now, classification, partialReceipts)
  *     recheck?             an optional SECOND fresh read; any relevant difference between `fresh` and `recheck` means
  *                          the world moved during preflight and the answer is `unknown`: any row field change in the union
  *                          closure, a different phase, eligibility or target, a read older than `fresh`, and the same soundness
  *                          checks as `fresh` judged at the recheck's own clock (so a lease that expired in between is caught)
+ *   trust (PEWORK-1312)    what the CALLER verified at each phase, as Sets of `dispositionFingerprint`; never read from a snapshot
+ *     verifiedDispositionFingerprints          now: judges `fresh`, and `recheck` unless it has its own
+ *     priorVerifiedDispositionFingerprints     when the prior decision was made: judges `prior`. Current trust is never applied to
+ *                          the prior. Without it the prior is judged with no trust and the answer is labelled `snapshot-only`
+ *                          (advisory); it is `unknown` when `expectedPriorDecisionDigest` is given, or when trust is supplied for a
+ *                          later phase and the target's prior answer depends on trust
+ *     recheckVerifiedDispositionFingerprints   when `recheck` was read
  *   Delta {
  *     code, verdict: 'unchanged' | 'changed' | 'unknown', authority: 'none',
  *     unknownReasons: string[],          // why the verdict is unknown (sorted); empty otherwise
@@ -25,6 +35,11 @@
  *     closure: { prior: string[], fresh: string[], added: string[], removed: string[] },
  *     eligibility: { prior, fresh, changed } | null,   // checkCode() on each snapshot
  *     freshEligible: boolean,            // informational only
+ *     verification: {                    // null when the snapshots could not be judged
+ *       basis: 'snapshot-only' | 'prior-context' | 'prior-decision',   // nothing, the context, or context and decision digest
+ *       priorDecisionDigest, freshDecisionDigest,   // the prior one is null for `snapshot-only`
+ *       added, revoked,                  // fingerprints trusted now and not then, and the reverse; null for `snapshot-only`
+ *     } | null,
  *   }
  *   Change = { field, before, after }  or  { field: 'dependencies', added: string[], removed: string[] } (entries are
  *            `token(kind)`, so an edge-kind change shows as one removed and one added), or a presence change.
@@ -47,7 +62,8 @@
  * a phase that differs between prior and fresh (closures under different phases are not comparable), a target code absent or duplicated in either snapshot, a
  * duplicated or malformed row in the fresh closure, a gating dependency token that is not exactly one row's code (unknown,
  * ambiguous number, decision id, foreign namespace), a closure row in the fresh snapshot with an expired or malformed
- * lease, and any relevant change between `fresh` and `recheck`. `changed` is reported only when the inputs are sound.
+ * lease, and any relevant change between `fresh` and `recheck`, a change of trust in the target's disposition included, a prior
+ * decision that does not reproduce or whose context is missing, and a prior or recheck context that is not a Set. `changed` is reported only when the inputs are sound.
  */
 import { createHash } from 'node:crypto';
 
@@ -57,6 +73,7 @@ import {
   compareCodes,
   dispositionFingerprint,
   snapshotDigest,
+  trustedFingerprints,
   validateDispatch,
 } from './dispatch-validator.mjs';
 
@@ -231,6 +248,7 @@ const unknown = (code, reasons, extra = {}) => ({
   closure: { prior: [], fresh: [], added: [], removed: [] },
   eligibility: null,
   freshEligible: false,
+  verification: null,
   ...extra,
 });
 
@@ -242,9 +260,9 @@ function safeDigest(snapshot) {
   }
 }
 
-function safeValidate(snapshot, options) {
+function safeValidate(snapshot, trusted) {
   try {
-    return validateDispatch(snapshot, options);
+    return validateDispatch(snapshot, { verifiedDispositionFingerprints: trusted });
   } catch {
     return null;
   }
@@ -344,17 +362,56 @@ function checkedCopies(sources) {
   return reasons.length > 0 ? { reasons } : { copies };
 }
 
+/** One private copy of the trust of each phase, read once. `prior` stays undefined when the caller did not supply it. */
+function readTrust(options) {
+  const current = options?.verifiedDispositionFingerprints;
+  const prior = options?.priorVerifiedDispositionFingerprints;
+  const recheck = options?.recheckVerifiedDispositionFingerprints;
+  const invalid = [];
+  if (prior !== undefined && !(prior instanceof Set)) invalid.push('priorVerifiedDispositionFingerprints');
+  if (recheck !== undefined && !(recheck instanceof Set)) invalid.push('recheckVerifiedDispositionFingerprints');
+  const fresh = trustedFingerprints(current);
+  return {
+    invalid,
+    supplied: current instanceof Set || recheck !== undefined,
+    prior: prior === undefined ? undefined : trustedFingerprints(prior),
+    fresh,
+    recheck: recheck === undefined ? fresh : trustedFingerprints(recheck),
+  };
+}
+
+const targetFingerprint = (snapshot, code) =>
+  dispositionFingerprint(snapshot.rows.find((r) => r?.code === code)?.priorAttemptDisposition);
+
+/**
+ * Whether the target's answer in `snapshot` would differ if its own disposition were trusted. This grants nothing: it is
+ * used only to refuse a comparison with a prior whose trust the caller did not state.
+ */
+function dependsOnTrust(snapshot, code) {
+  const answer = (trusted) => checkCode(safeValidate(snapshot, trusted), code);
+  return !same(answer(new Set()), answer(new Set([targetFingerprint(snapshot, code)])));
+}
+
+/** How the trust of the fresh decision differs from that of the prior one, as far as the caller stated it. */
+function verificationDelta(trust, priorReport, freshReport, bound) {
+  const without = (a, b) => [...a].filter((f) => !b.has(f)).sort();
+  const known = trust.prior !== undefined;
+  return {
+    basis: !known ? 'snapshot-only' : bound ? 'prior-decision' : 'prior-context',
+    priorDecisionDigest: known ? priorReport.decision.digest : null,
+    freshDecisionDigest: freshReport.decision.digest,
+    added: known ? without(trust.fresh, trust.prior) : null,
+    revoked: known ? without(trust.prior, trust.fresh) : null,
+  };
+}
+
 /**
  * See the file header. Never throws for a bad input; a bad input is `unknown`. A failure inside the comparison itself
  * (for example a call stack exhausted by an absurdly large dependency list) is also `unknown`, never an exception.
  */
 export function compareDispatchSnapshots(input, options) {
   try {
-    const verifiedDispositionFingerprints =
-      options?.verifiedDispositionFingerprints instanceof Set
-        ? new Set(options.verifiedDispositionFingerprints)
-        : undefined;
-    return compareChecked(input, { verifiedDispositionFingerprints });
+    return compareChecked(input, readTrust(options));
   } catch (error) {
     let code = 'undefined';
     try {
@@ -366,11 +423,19 @@ export function compareDispatchSnapshots(input, options) {
   }
 }
 
-function compareChecked(input, options) {
+function compareChecked(input, trust) {
   const code = input?.code;
   if (!isString(code)) return unknown(printable(code), ['invalid-arguments:code']);
-  const { expectedPriorDigest } = input;
+  const { expectedPriorDigest, expectedPriorDecisionDigest } = input;
   if (!isString(expectedPriorDigest)) return unknown(code, ['invalid-arguments:expectedPriorDigest']);
+  const bound = expectedPriorDecisionDigest !== undefined;
+  if (bound && !isString(expectedPriorDecisionDigest))
+    return unknown(code, ['invalid-arguments:expectedPriorDecisionDigest']);
+  if (trust.invalid.length > 0)
+    return unknown(
+      code,
+      trust.invalid.map((name) => `invalid-arguments:${name}`)
+    );
 
   const sources = { prior: input.prior, fresh: input.fresh };
   if (input.recheck !== undefined) sources.recheck = input.recheck;
@@ -379,16 +444,23 @@ function compareChecked(input, options) {
   const { prior, fresh, recheck } = checked.copies;
 
   const reasons = [];
-  const priorReport = safeValidate(prior, options);
-  const freshReport = safeValidate(fresh, options);
+  const priorReport = safeValidate(prior, trust.prior);
+  const freshReport = safeValidate(fresh, trust.fresh);
+  const recheckReport = recheck === undefined ? null : safeValidate(recheck, trust.recheck);
   if (!priorReport) reasons.push('malformed-snapshot:prior');
   if (!freshReport) reasons.push('malformed-snapshot:fresh');
-  if (recheck !== undefined && !safeValidate(recheck, options)) reasons.push('malformed-snapshot:recheck');
+  if (recheck !== undefined && !recheckReport) reasons.push('malformed-snapshot:recheck');
   if (reasons.length > 0) return unknown(code, reasons);
 
   const priorDigest = safeDigest(prior);
   const freshDigest = safeDigest(fresh);
   if (priorDigest !== expectedPriorDigest) reasons.push('prior-digest-mismatch');
+  const verification = verificationDelta(trust, priorReport, freshReport, bound);
+  if (trust.prior === undefined) {
+    if (bound || (trust.supplied && dependsOnTrust(prior, code))) reasons.push('prior-verification-not-supplied');
+  } else if (bound && priorReport.decision.digest !== expectedPriorDecisionDigest) {
+    reasons.push('prior-decision-mismatch');
+  }
   const priorNow = strictInstant(prior.now);
   const freshNowMs = strictInstant(fresh.now);
   if (Number.isNaN(priorNow)) reasons.push('malformed-now:prior');
@@ -406,7 +478,7 @@ function compareChecked(input, options) {
     if (n === 0) reasons.push(`target-absent:${label}`);
     if (n > 1) reasons.push(`target-duplicate:${label}`);
   }
-  if (reasons.length > 0) return unknown(code, reasons, { priorDigest, freshDigest });
+  if (reasons.length > 0) return unknown(code, reasons, { priorDigest, freshDigest, verification });
 
   const priorClosure = closureOf(prior, priorIdx, code);
   const freshClosure = closureOf(fresh, freshIdx, code);
@@ -427,9 +499,13 @@ function compareChecked(input, options) {
     for (const m of rowsDelta(fresh, freshIdx, recheck, recheckIdx, scope, code)) {
       reasons.push(`changed-during-preflight:${m.code}`);
     }
-    const recheckCheck = checkCode(safeValidate(recheck, options), code);
+    const recheckCheck = checkCode(recheckReport, code);
     const freshCheck0 = checkCode(freshReport, code);
     if (!same(freshCheck0, recheckCheck)) reasons.push('changed-during-preflight:eligibility');
+    const disposition = targetFingerprint(recheck, code);
+    if (trust.fresh.has(disposition) !== trust.recheck.has(disposition)) {
+      reasons.push('changed-during-preflight:verification');
+    }
   }
 
   const priorCycles = new Set(priorReport.hardCycles.map((c) => c.join(',')));
@@ -455,7 +531,15 @@ function compareChecked(input, options) {
   };
 
   if (reasons.length > 0) {
-    return unknown(code, reasons, { priorDigest, freshDigest, rows, newHardCycles, closure, eligibility });
+    return unknown(code, reasons, {
+      priorDigest,
+      freshDigest,
+      rows,
+      newHardCycles,
+      closure,
+      eligibility,
+      verification,
+    });
   }
   const changed = rows.length > 0 || newHardCycles.length > 0 || eligibility.changed;
   return {
@@ -470,6 +554,7 @@ function compareChecked(input, options) {
     closure,
     eligibility,
     freshEligible: freshCheck.eligible,
+    verification,
   };
 }
 
@@ -512,5 +597,7 @@ export function summarizeDelta(delta) {
     const { prior, fresh } = delta.eligibility;
     lines.push(`  eligible ${prior.eligible}->${fresh.eligible} [${fresh.reasons.join(', ') || 'none'}]`);
   }
+  const { added, revoked } = delta.verification ?? {};
+  if (added?.length || revoked?.length) lines.push(`  verification: +${added.length} -${revoked.length}`);
   return lines.map(escapeControl).join('\n');
 }

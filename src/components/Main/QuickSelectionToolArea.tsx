@@ -5,6 +5,8 @@ import { useStore } from '../../contexts/StoreContext.tsx';
 import { useSelectionHistory } from '../../contexts/useSelectionHistory.ts';
 import { usePointerPosition } from '../../hooks/usePointerPosition.ts';
 import { claimDocumentGesture, isDocumentGestureOpen, releaseDocumentGesture } from '../../hooks/document-gesture.ts';
+import { clearCommandStatus, commandStatusScope, reportCommandRefusal } from '../../hooks/command-status-store.ts';
+import { admitQuickSelectionStroke } from '../../contexts/quick-selection-admission.ts';
 import type { Point, Selection, Size } from '../../contexts/general-types.ts';
 import {
   createCommittedRasterSelection,
@@ -113,6 +115,7 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
       documentRevision,
       historyIndex,
       branchRevision,
+      activeLayerId,
     },
     dispatch,
   ] = useStore();
@@ -135,6 +138,10 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
   const claimedPointerIdRef = useRef<number | null>(null);
   const claimedGestureRef = useRef(false);
   const selectionDraftStartedRef = useRef(false);
+  /** Gives back the stroke's working-set charge; null when nothing is held or no ledger is installed. */
+  const releaseWorkspaceRef = useRef<(() => void) | null>(null);
+  /** A handler that may still hold the stroke's buffers is on the stack. */
+  const holdingBuffersRef = useRef(false);
   const strokeDocumentContextRef = useRef<{
     documentId: string;
     documentRevision: number;
@@ -264,10 +271,11 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
     const seedSampler = seedSamplerRef.current;
     if (!accumulator || !imageData || !seedSampler) return false;
 
-    const seeds = appendQuickSelectionStrokeSeeds(seedSampler, point, includeEndpoint);
+    const mode = strokeModeRef.current ?? 'add';
+    const seeds = appendQuickSelectionStrokeSeeds(seedSampler, point, includeEndpoint, mode);
     const grownRegions = growAlongStroke(accumulator, imageData, seeds, {
       tolerance: strokeToleranceRef.current,
-      mode: strokeModeRef.current ?? 'add',
+      mode,
     });
     if (grownRegions === 0) return false;
     selectionChangedRef.current = true;
@@ -282,6 +290,23 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
 
     strokeModeRef.current =
       event.shiftKey && !event.altKey ? 'add' : event.altKey && !event.shiftKey ? 'subtract' : baseMode;
+  }
+
+  const releaseIdleWorkspace = useCallback(() => {
+    if (holdingBuffersRef.current || claimedGestureRef.current) return;
+    releaseWorkspaceRef.current?.();
+    releaseWorkspaceRef.current = null;
+  }, []);
+
+  /** Runs a handler and returns the charge only once it has returned, if it left no stroke behind. */
+  function whileHoldingBuffers(handler: () => void): void {
+    holdingBuffersRef.current = true;
+    try {
+      handler();
+    } finally {
+      holdingBuffersRef.current = false;
+      releaseIdleWorkspace();
+    }
   }
 
   const resetGesture = useCallback(() => {
@@ -305,7 +330,8 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
     selectionChangedRef.current = false;
     previewPointsRef.current = null;
     previewRasterRef.current = null;
-  }, []);
+    releaseIdleWorkspace();
+  }, [releaseIdleWorkspace]);
 
   function isStrokeDocumentContextCurrent(): boolean {
     const context = strokeDocumentContextRef.current;
@@ -385,6 +411,26 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
     event.preventDefault();
 
     try {
+      // The active selection is the stroke's starting mask, which is what makes `add` extend
+      // it and `subtract` shrink it. With nothing active the base is empty, and an empty
+      // base makes a `subtract` stroke select nothing — the same no-op Photoshop gives a
+      // subtract brush with no selection to subtract from.
+      const activeSelection = getActiveSelection(selections, activeSelectionId);
+      // Asked before the readback: a refused stroke allocates nothing and leaves nothing behind.
+      const admission = admitQuickSelectionStroke(canvasRef.current, totalSize, activeSelection ?? null);
+      if (admission && !admission.ok) {
+        releasePointer();
+        reportCommandRefusal(
+          admission.refusal,
+          commandStatusScope({ documentId, documentRevision, branchRevision, historyIndex, activeLayerId })
+        );
+        return;
+      }
+      if (admission) {
+        releaseWorkspaceRef.current = admission.release;
+        clearCommandStatus();
+      }
+
       const imageData = readCanvasImageDataAtLogicalSize(canvasRef.current, totalSize);
       if (!imageData) {
         // The hook captured the pointer before the readback. No component pointer id has
@@ -412,11 +458,6 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
         imageSize: size,
         documentFrame: { ...documentFrame },
       };
-      // The active selection is the stroke's starting mask, which is what makes `add` extend
-      // it and `subtract` shrink it. With nothing active the base is empty, and an empty
-      // base makes a `subtract` stroke select nothing — the same no-op Photoshop gives a
-      // subtract brush with no selection to subtract from.
-      const activeSelection = getActiveSelection(selections, activeSelectionId);
       // Stored points are document-space; the rasterizer and stroke seeds use frame-local coordinates.
       const baseMask = activeSelection
         ? rasterizeSelectionState(activeSelection, size, { x: documentFrame.x, y: documentFrame.y })
@@ -592,9 +633,9 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
   return (
     <div
       className={`${className} cursor-crosshair`}
-      onPointerDown={handlePointerDown}
+      onPointerDown={(event) => whileHoldingBuffers(() => handlePointerDown(event))}
       onPointerMove={handlePointerMove}
-      onPointerUp={handlePointerUp}
+      onPointerUp={(event) => whileHoldingBuffers(() => handlePointerUp(event))}
       onPointerCancel={abortStroke}
       onLostPointerCapture={abortStroke}
       style={{ userSelect: 'none' }}

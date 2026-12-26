@@ -29,7 +29,7 @@ describe.skipIf(process.platform === 'win32')('test supervision', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  }, 60_000);
+  }, 180_000);
 
   it('times out a blocked command and drains it', () => {
     const result = superviseTestSync([process.execPath, '-e', 'while (true) {}'], { timeoutMs: 300 });

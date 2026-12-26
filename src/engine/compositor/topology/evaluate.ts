@@ -10,7 +10,8 @@
  *    copy), checks that every leaf's content and every mask is present at exactly the revision and size the node pins
  *    (hidden nodes too: a snapshot is a complete, consistent revision set), and COPIES the referenced pixels into
  *    storage only this module can reach. Nothing the caller holds after pinning can change what is evaluated, and a
- *    snapshot not minted here is refused (`unpinned-snapshot`).
+ *    snapshot not minted here is refused (`unpinned-snapshot`). A caller may bound those copies with `pinBudgetBytes`:
+ *    their total is known, and refused when it is over (`pin-budget-exceeded`), before the first copy.
  *  - Every refusal (document, pinning, capability, budget) is decided before the first output pixel is written; a
  *    refused evaluation allocates no surface and returns no pixels. Nothing throws and no input is mutated.
  *  - An isolated group composes its visible children, back to front, onto a cleared scratch surface. The result is
@@ -69,6 +70,12 @@ export type PinInput = Readonly<{
   frame: EvaluationFrame;
   contents: Readonly<Record<string, ContentRaster>>;
   masks: Readonly<Record<string, MaskRaster>>;
+  /**
+   * The most bytes this pin may copy; absent means no limit. It counts raster copies only, one per reference (an
+   * array supplied under two ids is copied twice). Evaluation's output and scratch are separate, so this does not bound
+   * total memory.
+   */
+  pinBudgetBytes?: number;
 }>;
 
 type PinnedState = Readonly<{
@@ -91,14 +98,26 @@ export type TopologyEvaluation = Readonly<{
 
 const isDimension = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) > 0;
 
+/** The built-in getter itself: a caller can shadow `length` or `buffer` with an own property, but not this. */
+function typedArrayGetter(key: 'buffer' | 'length' | typeof Symbol.toStringTag): (value: unknown) => unknown {
+  const prototype = Object.getPrototypeOf(Float32Array.prototype) as object;
+  const getter = Object.getOwnPropertyDescriptor(prototype, key)?.get;
+  if (!getter) throw new Error(`typed arrays have no ${String(key)} getter`);
+  return (value) => Reflect.apply(getter, value, []);
+}
+
+const typedArrayTag = typedArrayGetter(Symbol.toStringTag);
+const typedArrayBuffer = typedArrayGetter('buffer');
+const typedArrayLength = typedArrayGetter('length') as (value: Float32Array) => number;
+
 /**
- * True when the array is a plain (not shared, not subclassed) `Float32Array`: a shared buffer could change while it is
- * copied, and a subclass could override `length` or `buffer`.
+ * True when the value is a genuine (not a Proxy), plain (not shared, not subclassed) `Float32Array`: a shared buffer
+ * could change while it is copied, and a subclass could override `length` or `buffer`.
  */
 const isOwnFloat32 = (value: unknown): value is Float32Array =>
-  value instanceof Float32Array &&
+  typedArrayTag(value) === 'Float32Array' &&
   Object.getPrototypeOf(value) === Float32Array.prototype &&
-  value.buffer instanceof ArrayBuffer;
+  typedArrayBuffer(value) instanceof ArrayBuffer;
 
 /**
  * Reads one own data property exactly once. An accessor is not invoked (it could answer differently on each read), so
@@ -133,12 +152,24 @@ function checkMaskValues(coverage: Float32Array): string | null {
   return null;
 }
 
-/** Pins one leaf's content: a private frozen copy, or the refusal. Reads the caller's record once (see `ownDataValue`). */
-function pinContent(
+/** One referenced raster, read from the caller but not yet copied. */
+type RasterSource = Readonly<{
+  kind: 'content' | 'mask';
+  nodeId: TopologyNodeId;
+  /** The `contentId` or `assetId`. */
+  key: string;
+  revision: number;
+  width: number;
+  height: number;
+  values: Float32Array;
+}>;
+
+/** Reads one leaf's content without copying it, or refuses. Reads the caller's record once (see `ownDataValue`). */
+function readContent(
   nodeId: string,
   ref: TopologyContentRef,
   table: PinInput['contents']
-): ContentRaster | TopologyRefusal {
+): RasterSource | TopologyRefusal {
   const { contentId } = ref;
   const raster = ownDataValue(table, contentId);
   if (typeof raster !== 'object' || raster === null) {
@@ -161,18 +192,11 @@ function pinContent(
   if (!isOwnFloat32(pixels)) {
     return refusal('malformed-content', nodeId, 'content pixels must be a plain non-shared Float32Array');
   }
-  const copy = new Float32Array(pixels);
-  // Checked on the copy, so the count that is checked is the count that is drawn.
-  if (copy.length !== width * height * 4) {
-    return refusal('malformed-content', nodeId, `content '${contentId}' has the wrong pixel count`);
-  }
-  const problem = checkContentValues(copy);
-  if (problem) return refusal('malformed-content', nodeId, problem);
-  return Object.freeze({ revision, width, height, pixels: copy });
+  return { kind: 'content', nodeId, key: contentId, revision, width, height, values: pixels };
 }
 
-/** Pins one node's mask: a private frozen copy, or the refusal. Reads the caller's record once. */
-function pinMask(nodeId: string, ref: TopologyMaskRef, table: PinInput['masks']): MaskRaster | TopologyRefusal {
+/** Reads one node's mask without copying it, or refuses. Reads the caller's record once. */
+function readMask(nodeId: string, ref: TopologyMaskRef, table: PinInput['masks']): RasterSource | TopologyRefusal {
   const { assetId } = ref;
   const raster = ownDataValue(table, assetId);
   if (typeof raster !== 'object' || raster === null) {
@@ -188,13 +212,17 @@ function pinMask(nodeId: string, ref: TopologyMaskRef, table: PinInput['masks'])
   if (!isOwnFloat32(coverage)) {
     return refusal('malformed-mask', nodeId, 'mask coverage must be a plain non-shared Float32Array');
   }
-  const copy = new Float32Array(coverage);
-  if (copy.length !== width * height) {
-    return refusal('malformed-mask', nodeId, 'mask has the wrong coverage count');
-  }
-  const problem = checkMaskValues(copy);
-  if (problem) return refusal('malformed-mask', nodeId, problem);
-  return Object.freeze({ revision, width, height, coverage: copy });
+  return { kind: 'mask', nodeId, key: assetId, revision, width, height, values: coverage };
+}
+
+/** Refuses a raster whose real value count is not the one its size needs. */
+function checkCount(source: RasterSource): RasterSource | TopologyRefusal {
+  const { kind, nodeId, key, width, height, values } = source;
+  const expected = width * height * (kind === 'content' ? 4 : 1);
+  if (Number.isSafeInteger(expected) && typedArrayLength(values) === expected) return source;
+  return kind === 'content'
+    ? refusal('malformed-content', nodeId, `content '${key}' has the wrong pixel count`)
+    : refusal('malformed-mask', nodeId, 'mask has the wrong coverage count');
 }
 
 const isRefusal = (value: object): value is TopologyRefusal => 'code' in value;
@@ -214,7 +242,10 @@ function pinUnsafe(input: PinInput): TopologyResult<TopologySnapshot> {
     return refuse([refusal('malformed', null, 'pin input is not an object')]);
   }
   // Each input field is read exactly once.
-  const { document, frame: rawFrame, contents: contentTable, masks: maskTable } = input;
+  const { document, frame: rawFrame, contents: contentTable, masks: maskTable, pinBudgetBytes: budget } = input;
+  if (budget !== undefined && (!Number.isSafeInteger(budget) || budget < 0)) {
+    return refuse([refusal('malformed', null, 'pinBudgetBytes must be a non-negative integer')]);
+  }
   const frame = readFrame(rawFrame);
   if (typeof frame === 'string') return refuse([refusal('malformed-frame', null, frame)]);
   const validated = validateTopology(document);
@@ -229,20 +260,37 @@ function pinUnsafe(input: PinInput): TopologyResult<TopologySnapshot> {
     return refuse([refusal('malformed', null, 'contents and masks must be objects')]);
   }
 
+  const read: (RasterSource | TopologyRefusal)[] = [];
+  for (const node of topology.document.nodes) {
+    if (node.kind === 'leaf') read.push(readContent(node.id, node.content, contentTable));
+    if (node.mask) read.push(readMask(node.id, node.mask, maskTable));
+  }
+
+  // No caller code runs from here on, so no getter can resize a buffer between this measurement and the copies.
+  const sources = read.map((entry) => (isRefusal(entry) ? entry : checkCount(entry)));
+  let bytes = 0;
+  for (const source of sources) {
+    if (!isRefusal(source)) bytes += typedArrayLength(source.values) * Float32Array.BYTES_PER_ELEMENT;
+  }
+  if (budget !== undefined && bytes > budget) {
+    const detail = `the referenced rasters need ${bytes} bytes of copies; the budget is ${budget}`;
+    return refuse([...sources.filter(isRefusal), refusal('pin-budget-exceeded', null, detail)]);
+  }
+
   const issues: TopologyRefusal[] = [];
   const contents: Record<string, ContentRaster> = Object.create(null);
   const masks: Record<string, MaskRaster> = Object.create(null);
-  for (const node of topology.document.nodes) {
-    if (node.kind === 'leaf') {
-      const result = pinContent(node.id, node.content, contentTable);
-      if (isRefusal(result)) issues.push(result);
-      else contents[node.content.contentId] = result;
+  for (const source of sources) {
+    if (isRefusal(source)) {
+      issues.push(source);
+      continue;
     }
-    if (node.mask) {
-      const result = pinMask(node.id, node.mask, maskTable);
-      if (isRefusal(result)) issues.push(result);
-      else masks[node.mask.assetId] = result;
-    }
+    const { kind, nodeId, key, revision, width, height, values } = source;
+    const copy = new Float32Array(values);
+    const problem = kind === 'content' ? checkContentValues(copy) : checkMaskValues(copy);
+    if (problem) issues.push(refusal(kind === 'content' ? 'malformed-content' : 'malformed-mask', nodeId, problem));
+    else if (kind === 'content') contents[key] = Object.freeze({ revision, width, height, pixels: copy });
+    else masks[key] = Object.freeze({ revision, width, height, coverage: copy });
   }
   if (issues.length > 0) return refuse(issues);
 

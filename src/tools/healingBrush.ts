@@ -10,7 +10,7 @@ export type HealingBrushToolArgs = {
   opacity: number;
   source: Point | null;
   /** Most recent aligned source point; transient tool state, absent on legacy actions. */
-  alignedSource?: Point | null;
+  alignedOffset?: Point | null;
   aligned: boolean;
   /** Per-stroke source-to-first-dab translation; absent on legacy history. */
   samplingOffset?: Point;

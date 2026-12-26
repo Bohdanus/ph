@@ -9,6 +9,15 @@ import React, {
   useState,
 } from 'react';
 import { cloneDeep, isEqual } from 'lodash-es';
+import {
+  dropSamplingAnchors,
+  keepSamplingAnchorChange,
+  moveSamplingAnchors,
+  pruneSamplingAnchors,
+  resampleKey,
+  type ParkedSamplingAnchors,
+} from './sampling-anchors.ts';
+import { useOptionalWorkspace } from './WorkspaceContext.tsx';
 import { lastSavedSettings, savedDrawPerPen } from '../tools/settings.ts';
 import { clearTextDraftArgs } from '../tools/text.ts';
 import { isFigureType, normalizeFigure } from '../tools/shape.ts';
@@ -178,6 +187,8 @@ export const CurrentToolProvider = ({ children }: { children: React.ReactNode })
       durableDocument,
       durableStatus,
       previewLayers,
+      history,
+      historyIndex,
     },
   ] = useStore();
   const [toolState, setToolState] = useState<ToolState>(() => ({
@@ -193,6 +204,9 @@ export const CurrentToolProvider = ({ children }: { children: React.ReactNode })
   const textEditFocusRequestId = useRef(0);
   const documentScopeRef = useRef({ documentId, documentRevision });
   const documentBackedSourceRef = useRef<DocumentBackedSourceSnapshot | null>(null);
+  const parkedSamplingAnchorsRef = useRef<ParkedSamplingAnchors>(new Map());
+  const resample = useMemo(() => resampleKey(history, historyIndex), [history, historyIndex]);
+  const resampleRef = useRef({ documentId, documentRevision, key: resample });
   const navigationHydrationRef = useRef<NavigationHydrationSnapshot | null>(null);
   const navigationToolArgsCacheRef = useRef<{
     documentId: string;
@@ -290,6 +304,7 @@ export const CurrentToolProvider = ({ children }: { children: React.ReactNode })
           // Existing layers can supply style fields for any tool. Persist only the
           // option fields the user changed, preserving other global defaults.
           saveDocumentBackedToolSettings(previousState.args, nextArgs);
+          keepSamplingAnchorChange(previousState.args, nextArgs);
         }
       }
       const previousLayerId =
@@ -337,11 +352,29 @@ export const CurrentToolProvider = ({ children }: { children: React.ReactNode })
     [currentArgsRef, currentArgsForCommitRef, transientToolPreviewRef, documentId]
   );
 
+  // Anchors are kept for photos that can be switched back to. A closed or replaced one is dropped when the registry
+  // says so. Without a workspace there is nothing to ask, and they stay as they are.
+  const workspaceOwner = useOptionalWorkspace();
+  const forgetClosedAnchors = useCallback(() => {
+    if (!workspaceOwner) return;
+    const { sessions } = workspaceOwner.workspace.getSnapshot();
+    const open = new Set(sessions.map(({ data }) => data.documentId));
+    pruneSamplingAnchors(parkedSamplingAnchorsRef.current, open);
+  }, [workspaceOwner]);
+  // A layout effect, so the listener is in place before the workspace provider records a replaced document.
+  useLayoutEffect(
+    () => workspaceOwner?.workspace.subscribe(forgetClosedAnchors),
+    [workspaceOwner, forgetClosedAnchors]
+  );
+
   useLayoutEffect(() => {
     const previous = documentScopeRef.current;
     documentScopeRef.current = { documentId, documentRevision };
     const documentWasReplaced = previous.documentId !== documentId || previous.documentRevision !== documentRevision;
     if (!documentWasReplaced) return;
+    // Before the saved settings are read back below.
+    moveSamplingAnchors(parkedSamplingAnchorsRef.current, previous.documentId, documentId);
+    forgetClosedAnchors();
     const hydrated = getNavigationToolArgs(activeLayerId, toolName);
 
     // A replacement may reuse both its document and selected-layer IDs. Its revision
@@ -360,6 +393,7 @@ export const CurrentToolProvider = ({ children }: { children: React.ReactNode })
       hydrated !== null ? activeLayerId : null
     );
   }, [
+    forgetClosedAnchors,
     activeLayerId,
     documentId,
     documentFrame,
@@ -369,6 +403,19 @@ export const CurrentToolProvider = ({ children }: { children: React.ReactNode })
     getNavigationToolArgs,
     toolName,
   ]);
+
+  useLayoutEffect(() => {
+    const previous = resampleRef.current;
+    resampleRef.current = { documentId, documentRevision, key: resample };
+    // Another document brings its own anchors; only a resample of this one invalidates them.
+    if (previous.documentId !== documentId || previous.documentRevision !== documentRevision) return;
+    if (previous.key === resample) return;
+    dropSamplingAnchors();
+    const args = toolStateRef.current.args;
+    if (args.toolName === 'clone-stamp' || args.toolName === 'healing-brush') {
+      _setToolArgs({ ...args, source: null, alignedOffset: null });
+    }
+  }, [_setToolArgs, documentId, documentRevision, resample]);
 
   const requestTextEditFocus = useCallback((target: TextEditFocusTarget) => {
     const id = ++textEditFocusRequestId.current;
@@ -471,10 +518,13 @@ export const CurrentToolProvider = ({ children }: { children: React.ReactNode })
 
   const patchToolArgs = useCallback(
     <TName extends ToolName>(name: TName, patch: ToolPatch<TName>) => {
-      const base = toolArgs.toolName === name ? (toolArgs as ToolArgsFor<TName>) : cloneSavedToolArgs(name);
+      // The latest args, not this render's: a slider publishes a frame later through the closure it was made with,
+      // which would put back whatever was written in between, such as an Alt-clicked sample source.
+      const latest = toolStateRef.current;
+      const base = latest.toolName === name ? (latest.args as ToolArgsFor<TName>) : cloneSavedToolArgs(name);
       _setToolArgs({ ...base, ...patch, toolName: name } as ToolArgsFor<TName>);
     },
-    [_setToolArgs, toolArgs]
+    [_setToolArgs]
   );
 
   const value = useMemo(

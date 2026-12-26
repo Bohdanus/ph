@@ -15,7 +15,7 @@ import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { inspectBranch, parseAllowedCommits, refExists, runPrePush } from '../stale-branch-files.mjs';
-import { PUSH_GATE_COMMANDS } from '../gate-push.mjs';
+import { PUBLISH_GATE_COMMANDS, PUSH_GATE_COMMANDS } from '../gate-push.mjs';
 
 vi.setConfig({ testTimeout: 60_000 });
 
@@ -236,15 +236,20 @@ describe('pre-push stale branch detection', () => {
     });
   });
 
-  it('runs unit tests and the single-worker performance suite in the push gate', () => {
+  it('keeps the unit and performance suites out of both push gate lists, and both on demand', () => {
     const scripts = JSON.parse(readFileSync(resolve(import.meta.dirname, '../../package.json'), 'utf8')).scripts;
     expect(scripts['gate:push']).toContain('node scripts/ph-heavy.mjs gate:push -- npm run --silent gate:push:inner');
     expect(scripts['gate:push:inner']).toBe('node scripts/gate-push.mjs');
-    expect(PUSH_GATE_COMMANDS).toEqual([
+    expect(PUSH_GATE_COMMANDS).toEqual([['npm', ['run', '--silent', 'test:meta']]]);
+    expect(PUBLISH_GATE_COMMANDS).toEqual([
       ['npm', ['run', '--silent', 'test:meta']],
-      ['npm', ['run', '--silent', 'test', '--', '--silent']],
-      ['npm', ['run', '--silent', 'test:performance']],
+      ['npm', ['run', '--silent', 'tsc']],
+      ['npm', ['run', '--silent', 'build']],
+      ['npm', ['run', '--silent', 'test:smoke']],
     ]);
+    const names = [...PUSH_GATE_COMMANDS, ...PUBLISH_GATE_COMMANDS].map(([, args]) => args[2]);
+    expect(names).not.toContain('test');
+    expect(names).not.toContain('test:performance');
     expect(scripts.test).toContain("--exclude '**/*.performance.test.ts'");
     expect(scripts['test:performance']).toContain(
       '--pool=forks --maxWorkers=1 src/util/__tests__/floodFill.performance.test.ts'

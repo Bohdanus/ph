@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   MAX_FRAME_PIXELS,
   SURFACE_BYTES_PER_PIXEL,
@@ -7,11 +7,24 @@ import {
   type ContentRaster,
   type EvaluationFrame,
   type MaskRaster,
+  type PinInput,
   type TopologyEvaluation,
   type TopologySnapshot,
 } from '../evaluate.ts';
 import type { TopologyRefusalCode, TopologyResult } from '../types.ts';
-import { doc, group, leaf, maskOf, noise, pixelAt, premul, prng, solid, type RawNode } from './fixtures.ts';
+import {
+  UNPRINTABLE_THROWN,
+  doc,
+  group,
+  leaf,
+  maskOf,
+  noise,
+  pixelAt,
+  premul,
+  prng,
+  solid,
+  type RawNode,
+} from './fixtures.ts';
 
 const RED = [1, 0, 0, 1] as const;
 const BLUE = [0, 0, 1, 1] as const;
@@ -643,5 +656,228 @@ describe('pinning reads every caller-supplied value once', () => {
     class Lying extends Float32Array {}
     const contents = { red: Object.freeze({ revision: 1, width: 1, height: 1, pixels: Lying.of(1, 0, 0, 1) }) };
     expect(refusedWith(run({ nodes: redLeaf, contents }))).toEqual(['malformed-content']);
+  });
+});
+
+describe('the pin byte limit (PEWORK-1202)', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  /** Pins an already built input while counting every `Float32Array` construction, so only the pin is counted. */
+  const countingPin = (input: PinInput) => {
+    let copies = 0;
+    const counting = new Proxy(Float32Array, {
+      construct(target, args, newTarget) {
+        copies += 1;
+        return Reflect.construct(target, args, newTarget);
+      },
+    });
+    vi.stubGlobal('Float32Array', counting);
+    try {
+      const result = pinTopologySnapshot(input);
+      return { result, copies };
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  };
+
+  const maskRef = (assetId: string) => ({ assetId, revision: 1, frame: 'node', origin: { x: 0, y: 0 }, outside: 0 });
+  const frame = { x: 0, y: 0, width: 1, height: 1 };
+  /** One 1x1 RGBA raster (16 bytes) and one 1x1 mask (4 bytes). */
+  const twenty = (extra: object = {}) => ({
+    document: doc([leaf('red', { mask: maskRef('m') })]),
+    frame,
+    contents: { red: solid(1, 1, RED) },
+    masks: { m: maskOf([[1]]) },
+    ...extra,
+  });
+  const codes = (result: TopologyResult<TopologySnapshot>) => {
+    expect('value' in result).toBe(false);
+    return result.ok ? [] : result.refusals.map((entry) => entry.code);
+  };
+
+  it('accepts exactly the bytes it copies, and draws what an unlimited pin draws', () => {
+    const { result, copies } = countingPin(twenty({ pinBudgetBytes: 20 }));
+    if (!result.ok) throw new Error(JSON.stringify(result.refusals));
+    expect(copies).toBe(2);
+    expect(Array.from(mustOk(evaluateTopology(result.value, { scratchBudgetBytes: 0 })).pixels)).toEqual([1, 0, 0, 1]);
+  });
+
+  it('refuses one byte less before the first copy and mints no snapshot', () => {
+    const { result, copies } = countingPin(twenty({ pinBudgetBytes: 19 }));
+    expect(codes(result)).toEqual(['pin-budget-exceeded']);
+    expect(copies).toBe(0);
+  });
+
+  it('has no limit unless the caller states one', () => {
+    expect(pinTopologySnapshot(twenty()).ok).toBe(true);
+    expect(pinTopologySnapshot(twenty({ pinBudgetBytes: undefined })).ok).toBe(true);
+  });
+
+  it.each([-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53, '20', null])(
+    'refuses the invalid limit %s without copying',
+    (pinBudgetBytes) => {
+      const { result, copies } = countingPin(twenty({ pinBudgetBytes }));
+      expect(codes(result)).toEqual(['malformed']);
+      expect(copies).toBe(0);
+    }
+  );
+
+  const sharedMask = maskOf([[1]]);
+  it('counts hidden nodes and one array copied under two ids, and not unreferenced entries', () => {
+    const input = (pinBudgetBytes: number) => ({
+      document: doc([
+        leaf('a', { visible: false, mask: maskRef('m') }),
+        leaf('b', { order: 1, visible: false, mask: maskRef('n') }),
+      ]),
+      frame,
+      contents: { a: solid(1, 1, RED), b: solid(1, 1, BLUE), unused: solid(8, 8, RED) },
+      masks: { m: sharedMask, n: sharedMask },
+      pinBudgetBytes,
+    });
+    const accepted = countingPin(input(40));
+    expect(accepted.result.ok).toBe(true);
+    expect(accepted.copies).toBe(4);
+    const refused = countingPin(input(39));
+    expect(codes(refused.result)).toEqual(['pin-budget-exceeded']);
+    expect(refused.copies).toBe(0);
+  });
+
+  it('reports what it already knows is wrong beside the exceeded limit', () => {
+    const { result, copies } = countingPin(twenty({ masks: {}, pinBudgetBytes: 15 }));
+    expect(codes(result)).toEqual(['dangling-mask', 'pin-budget-exceeded']);
+    expect(copies).toBe(0);
+  });
+
+  it('refuses a wrong count before copying it, with or without a limit', () => {
+    const contents = { red: { revision: 1, width: 1, height: 1, pixels: new Float32Array(8) } };
+    const content = countingPin({ ...twenty({ contents }), masks: {} });
+    expect(codes(content.result)).toEqual(['malformed-content', 'dangling-mask']);
+    expect(content.copies).toBe(0);
+    const masks = { m: { revision: 1, width: 1, height: 1, coverage: new Float32Array(2) } };
+    const mask = countingPin(twenty({ contents: {}, masks }));
+    expect(codes(mask.result)).toEqual(['missing-content', 'malformed-mask']);
+    expect(mask.copies).toBe(0);
+  });
+
+  it('refuses dimensions whose product is not a safe integer', () => {
+    const size = 2 ** 30;
+    const four = new Float32Array(4);
+    const { result, copies } = countingPin({
+      document: doc([leaf('red', { content: { contentId: 'red', revision: 1, width: size, height: size } })]),
+      frame,
+      contents: { red: { revision: 1, width: size, height: size, pixels: four } },
+      masks: {},
+    });
+    expect(codes(result)).toEqual(['malformed-content']);
+    expect(copies).toBe(0);
+  });
+
+  it('measures the real array, not an own length, byteLength or buffer property', () => {
+    const lying = new Float32Array(8);
+    Object.defineProperty(lying, 'length', { value: 4 });
+    Object.defineProperty(lying, 'byteLength', { value: 16 });
+    const shared = new Float32Array(new SharedArrayBuffer(16));
+    Object.defineProperty(shared, 'buffer', { value: new ArrayBuffer(16) });
+    const wrapped = new Proxy(new Float32Array(8), {
+      get: (target, key) => (key === 'length' ? 4 : Reflect.get(target, key, target)),
+    });
+    for (const values of [lying, shared, wrapped]) {
+      const contents = { red: { revision: 1, width: 1, height: 1, pixels: values } };
+      const { result, copies } = countingPin({
+        document: doc([leaf('red')]),
+        frame,
+        contents,
+        masks: {},
+        pinBudgetBytes: 16,
+      });
+      expect(codes(result)).toEqual(['malformed-content']);
+      expect(copies).toBe(0);
+    }
+  });
+
+  it('measures after the last caller getter, so a buffer that getter resizes cannot pass the limit', () => {
+    type Resizable = ArrayBuffer & { resize(bytes: number): void };
+    const ResizableBuffer = ArrayBuffer as unknown as new (bytes: number, options: object) => Resizable;
+    const buffer = new ResizableBuffer(16, { maxByteLength: 64 });
+    const contents = { red: { revision: 1, width: 1, height: 1, pixels: new Float32Array(buffer) } };
+    const mask = {
+      revision: 1,
+      width: 1,
+      height: 1,
+      get coverage() {
+        buffer.resize(64);
+        return Float32Array.of(1);
+      },
+    };
+    const input = twenty({ contents, masks: { m: mask }, pinBudgetBytes: 20 });
+    expect(codes(pinTopologySnapshot(input))).toEqual(['malformed-content']);
+  });
+
+  it('reads the limit once', () => {
+    let reads = 0;
+    const input = twenty();
+    Object.defineProperty(input, 'pinBudgetBytes', { get: () => (reads++ === 0 ? 19 : 20) });
+    expect(codes(pinTopologySnapshot(input))).toEqual(['pin-budget-exceeded']);
+    expect(reads).toBe(1);
+  });
+
+  it('keeps the pinned copy when the caller mutates the rasters afterwards', () => {
+    const input = twenty({ pinBudgetBytes: 20 });
+    const result = pinTopologySnapshot(input);
+    if (!result.ok) throw new Error(JSON.stringify(result.refusals));
+    input.contents.red.pixels.fill(0);
+    input.masks.m.coverage.fill(0);
+    expect(Array.from(mustOk(evaluateTopology(result.value, { scratchBudgetBytes: 0 })).pixels)).toEqual([1, 0, 0, 1]);
+  });
+});
+
+describe('a thrown value that cannot be printed', () => {
+  const frame = { x: 0, y: 0, width: 1, height: 1 };
+
+  it.each(UNPRINTABLE_THROWN)('is refused, not rethrown, when reading the pin input throws %s', (_label, thrown) => {
+    const result = pinTopologySnapshot({
+      get document(): unknown {
+        throw thrown();
+      },
+      frame,
+      contents: {},
+      masks: {},
+    });
+    expect(result.ok).toBe(false);
+    expect(result.ok ? [] : result.refusals.map((entry) => [entry.code, entry.nodeId])).toEqual([['malformed', null]]);
+    expect(result.ok ? '' : result.refusals[0].detail).toBe('pin input could not be read: unprintable thrown value');
+  });
+
+  it.each(UNPRINTABLE_THROWN)('is refused, not rethrown, when reading the options throws %s', (_label, thrown) => {
+    const snapshot = mustPin({ nodes: [leaf('red')], contents: { red: solid(1, 1, RED) } });
+    const result = evaluateTopology(snapshot, {
+      get scratchBudgetBytes(): number {
+        throw thrown();
+      },
+    });
+    expect(refusedWith(result)).toEqual(['malformed']);
+    expect(result.ok ? '' : result.refusals[0].detail).toBe(
+      'snapshot could not be evaluated: unprintable thrown value'
+    );
+  });
+
+  it('keeps the detail of an ordinary thrown Error on both boundaries', () => {
+    const pin = pinTopologySnapshot({
+      get document(): unknown {
+        throw new Error('boom');
+      },
+      frame,
+      contents: {},
+      masks: {},
+    });
+    expect(pin.ok ? '' : pin.refusals[0].detail).toBe('pin input could not be read: Error: boom');
+
+    const snapshot = mustPin({ nodes: [leaf('red')], contents: { red: solid(1, 1, RED) } });
+    const evaluated = evaluateTopology(snapshot, {
+      get scratchBudgetBytes(): number {
+        throw new Error('boom');
+      },
+    });
+    expect(evaluated.ok ? '' : evaluated.refusals[0].detail).toBe('snapshot could not be evaluated: Error: boom');
   });
 });

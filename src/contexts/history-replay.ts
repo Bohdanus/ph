@@ -11,6 +11,7 @@ import {
   createAffineLayerOperation,
   createLayerOperation,
   insertLayerRecordAfter,
+  nameAfterSourceReplacement,
   reorderLayers,
 } from './layer-utils.ts';
 import {
@@ -25,11 +26,25 @@ import {
 } from './layer-types.ts';
 import type { NewBedrockSize, ToolArgs } from './tool-types.ts';
 import { commitKindForArgs, type ToolProcessorDefinition } from '../tools/toolProcessors.ts';
-import { ProcessorVersionError, resolveItemToolProcessor } from '../tools/processorVersions.ts';
+import { selectionsAfterToolArgs } from '../tools/moveSelection.ts';
+import { classifyHistoryProcessor } from '../tools/historyProcessorClassification.ts';
 import type { ActionType } from '../util/constants.ts';
 import { requireCanvasFilter } from '../util/canvas-filter.ts';
 import type { RepositionToolArgs } from '../tools/reposition.ts';
-import { getTransformFromHistoryArgs, isTrapezoidOnlyTransform } from './affine-transform.ts';
+import { imageSizeRefusal, isResampleMethod, resizeLayers, resizeOrigin, type SkippedResize } from './image-size.ts';
+import { clipLayersToFrame } from './delete-cropped.ts';
+import {
+  isResolutionChange,
+  recordedResolutionChange,
+  resolutionBaseline,
+  type DocumentResolution,
+} from './document-resolution.ts';
+import {
+  getTransformFromHistoryArgs,
+  isTrapezoidOnlyTransform,
+  type AffineTransform,
+  type RetainedTransformHistoryArgs,
+} from './affine-transform.ts';
 import {
   activeSelectionIdFromSnapshot,
   cloneSelection,
@@ -43,12 +58,14 @@ import {
   LOCK_LAYER_ACTION,
   MERGE_ACTION,
   NEW_LAYER_ACTION,
+  OPEN_DOCUMENT_ACTION,
   REMOVE_ACTION,
   REPLACE_LAYER_SOURCE_ACTION,
   RENAME_LAYER_ACTION,
   REORDER_ACTION,
   SELECTION_ACTION,
   SET_DOCUMENT_FRAME_ACTION,
+  SET_DOCUMENT_RESOLUTION_ACTION,
   SET_LAYER_BLEND_MODE_ACTION,
   SET_LAYER_FILL_OPACITY_ACTION,
   SET_LAYER_OPACITY_ACTION,
@@ -107,6 +124,7 @@ export type HistoryReplayResult = {
   layers: LayersRecord;
   totalSize: Size;
   documentFrame: DocumentFrame;
+  documentResolution: DocumentResolution;
   selections: Selection[];
   activeSelectionId: string | null;
   /** Refused entries, in timeline order. Empty on a clean replay. */
@@ -150,6 +168,17 @@ function canRematerializeLayerSource(layer: Layer): boolean {
   return source?.kind === 'tool' && isToolSourceRematerializedAtBounds(source.args.toolName);
 }
 
+/** A matrix valid on its own, over layers with extent: only the affine limits at these sizes can refuse it. */
+function refusedOnlyByLayerSize(transform: AffineTransform | undefined, sizes: readonly Size[]): boolean {
+  if (!transform || !sizes.every((size) => size.width > 0 && size.height > 0)) return false;
+  try {
+    validateAffineTransform(transform);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function cloneLayer(layer: Layer): Layer {
   return {
     ...layer,
@@ -175,20 +204,35 @@ export function replayHistory(
   targetIndex: number,
   initialSize: Size,
   dependencies: HistoryReplayDependencies,
-  initialFrame: DocumentFrame = documentFrameFromSize(initialSize)
+  initialFrame: DocumentFrame = documentFrameFromSize(initialSize),
+  initialResolution: DocumentResolution = null
 ): HistoryReplayResult {
   let layers: LayersRecord = {};
   const firstFrameTransition = history.find((item) => item.actionName === SET_DOCUMENT_FRAME_ACTION);
   const baselineFrame = (firstFrameTransition?.args as DocumentFrameHistoryArgs | undefined)?.previousFrame;
   let documentFrame = cloneDocumentFrame(isValidDocumentFrame(baselineFrame) ? baselineFrame : initialFrame);
+  let documentResolution = resolutionBaseline(history, initialResolution);
   const selectionBaseline = deriveSelectionBaseline(history);
   let selections: Selection[] = selectionBaseline.selections.map((selection) => ({ ...selection }));
   let activeSelectionId: string | null = selectionBaseline.activeSelectionId;
   const diagnostics: ReplayDiagnostic[] = [];
+  let skippedResize: SkippedResize = null;
 
   for (let index = 0; index <= targetIndex; index += 1) {
     const item = history[index];
-    if (!item || item.disabled) continue;
+    if (!item) continue;
+    if (item.disabled) {
+      const frames = item.actionName === SET_DOCUMENT_FRAME_ACTION ? (item.args as DocumentFrameHistoryArgs) : null;
+      if (
+        frames?.resample !== undefined &&
+        isValidDocumentFrame(frames.previousFrame) &&
+        isValidDocumentFrame(frames.nextFrame)
+      ) {
+        const actual = resizeOrigin(frames.previousFrame, documentFrame, skippedResize);
+        skippedResize = { recorded: frames.nextFrame, actual };
+      }
+      continue;
+    }
 
     const { actionName, args, documentSource, layerId, layerSource } = item;
     const source = layerSource ?? (args as LayerSource | undefined);
@@ -225,10 +269,57 @@ export function replayHistory(
       }
     }
 
+    if (actionName === SET_DOCUMENT_RESOLUTION_ACTION) {
+      const change = recordedResolutionChange(args);
+      if (!isResolutionChange(change)) {
+        throw new HistoryReplayEntryError(item.id, actionName, new TypeError('Resolution history value is malformed'));
+      }
+      documentResolution = change.next;
+      continue;
+    }
+
     if (actionName === SET_DOCUMENT_FRAME_ACTION) {
       const frameArgs = args as DocumentFrameHistoryArgs | undefined;
       const nextFrame = frameArgs?.nextFrame;
       if (!isValidDocumentFrame(nextFrame)) continue;
+
+      if (frameArgs?.resample !== undefined || frameArgs?.resolution !== undefined) {
+        const { previousFrame, resample, transform, resolution } = frameArgs;
+        try {
+          if (
+            !isResampleMethod(resample) ||
+            !isValidDocumentFrame(previousFrame) ||
+            transform !== undefined ||
+            (resolution !== undefined && !isResolutionChange(resolution))
+          ) {
+            throw new TypeError('Image Size history value is malformed');
+          }
+          // Recomputed from the layers as replayed, so switching an earlier entry off or on is honoured.
+          const origin = resizeOrigin(previousFrame, documentFrame, skippedResize);
+          // Those layers can be larger than the ones the command admitted.
+          const refusal = imageSizeRefusal(documentFrameSize(nextFrame), origin, layers);
+          if (refusal !== null) throw new Error(refusal);
+          layers = resizeLayers(layers, origin, nextFrame, resample);
+          if (resolution !== undefined) documentResolution = resolution.next;
+        } catch (error) {
+          throw new HistoryReplayEntryError(item.id, actionName, error);
+        }
+        selections = [];
+        activeSelectionId = null;
+      }
+
+      if (frameArgs?.deleteCropped !== undefined) {
+        const { deleteCropped, resample, transform } = frameArgs;
+        try {
+          if (deleteCropped !== true || resample !== undefined || transform !== undefined) {
+            throw new TypeError('Delete Cropped Pixels history value is malformed');
+          }
+          // Trimmed again from the layers as replayed, which can differ from those the command saw.
+          layers = clipLayersToFrame(layers, nextFrame);
+        } catch (error) {
+          throw new HistoryReplayEntryError(item.id, actionName, error);
+        }
+      }
 
       let transform = frameArgs?.transform;
       if (transform !== undefined) {
@@ -252,6 +343,11 @@ export function replayHistory(
             layers = Object.fromEntries(transformedLayers.map((layer) => [layer.id, layer]));
           }
         } catch (error) {
+          // As for a layer's affine below: an earlier row may have made a layer too large for it.
+          const sizes = Object.values(layers).map((layer) => layer.pos);
+          if (refusedOnlyByLayerSize(frameArgs?.transform, sizes)) {
+            throw new HistoryReplayEntryError(item.id, actionName, error);
+          }
           diagnostics.push({
             historyId: item.id,
             actionName,
@@ -262,6 +358,7 @@ export function replayHistory(
         }
       }
       documentFrame = cloneDocumentFrame(nextFrame);
+      skippedResize = null;
       continue;
     }
 
@@ -394,7 +491,7 @@ export function replayHistory(
         ...layers,
         [layerId]: {
           ...layer,
-          name: replacement.name,
+          name: nameAfterSourceReplacement(layer, replacement),
           pos: { ...replacement.pos },
           source: replacement.source,
           bitmap: replacement.bitmap,
@@ -412,22 +509,30 @@ export function replayHistory(
       layers = Object.fromEntries(Object.entries(layers).filter(([id]) => id !== layerId));
       continue;
     }
-    if (actionName !== TOOL_ACTION) continue;
+    // An `open document` row is the baseline, adopted above when it carries a source; without one it has nothing to apply.
+    if (actionName === OPEN_DOCUMENT_ACTION) continue;
+    // Every action the app writes has an arm above. Anything else is an edit this build cannot reproduce.
+    if (actionName !== TOOL_ACTION) {
+      throw new HistoryReplayEntryError(item.id, actionName, new Error(`Unknown history action ${String(actionName)}`));
+    }
 
-    const layer = layers[layerId];
     const toolArgs = args as ToolArgs;
-    if (!layer || !toolArgs?.toolName) continue;
-    // A tool with no processor (see `PIXEL_FREE_TOOLS`) rasterizes nothing, so there is nothing to
-    // replay for it. Unreachable today, because such a tool never writes a history item.
+    if (!toolArgs?.toolName) continue;
+    // Classified before the layer is looked up, so an unknown tool is refused even when its layer is gone.
+    // A recognized tool with no processor (see `PIXEL_FREE_TOOLS`) rasterizes nothing, so there is
+    // nothing to replay for it. Unreachable today, because such a tool never writes a history item.
     // The implementation the item was RECORDED with, not the registry's current one: an old stroke
-    // must keep rendering as it did. A version nobody implements fails the replay closed.
+    // must keep rendering as it did. A tool or version nobody implements fails the replay closed.
     let processor: ToolProcessorDefinition;
     try {
-      processor = resolveItemToolProcessor(item, toolArgs.toolName).processor;
+      const classified = classifyHistoryProcessor(item, toolArgs.toolName);
+      if (classified.kind === 'pixel-free') continue;
+      processor = classified.processor;
     } catch (error) {
-      if (error instanceof ProcessorVersionError && error.code === 'unknown-processor') continue;
       throw new HistoryReplayEntryError(item.id, actionName, error);
     }
+    const layer = layers[layerId];
+    if (!layer) continue;
 
     // The commit kind of THIS edit: a Blur brush stroke replays as a raster edit, a whole-layer Blur as a filter.
     const commit = commitKindForArgs(processor, toolArgs);
@@ -486,14 +591,15 @@ export function replayHistory(
           },
         };
       } catch (error) {
-        // Invalid historical transforms are ignored rather than producing a
-        // corrupt replay state. Reachable, and unlike the two catches above this
-        // one loses a real edit: `getTransformFromHistoryArgs` validates the affine
-        // against `layer.pos` AS IT IS NOW, while it was validated at commit time
-        // against the pos the layer had then (`normalizeCommittedToolArgs` at
-        // `normalizeCommittedToolArgs()` writes the retained transform into the committed
-        // args), so a transform valid when committed can fail a bounds check here
-        // after the layer moved. Recorded, not logged — see `ReplayDiagnostic`.
+        // The affine is validated against `layer.pos` AS IT IS NOW; `normalizeCommittedToolArgs()`
+        // admitted it against the pos the layer had at commit. Switching an earlier resize off can
+        // make the limits refuse it here: that is a real edit, so the navigation fails and the last
+        // accepted state stays. A transform that could never have been committed is skipped instead.
+        const recorded = (toolArgs as Partial<RetainedTransformHistoryArgs>).transform;
+        if (refusedOnlyByLayerSize(recorded, [layer.pos])) {
+          throw new HistoryReplayEntryError(item.id, actionName, error);
+        }
+        // Recorded, not logged — see `ReplayDiagnostic`.
         diagnostics.push({
           historyId: item.id,
           actionName,
@@ -536,6 +642,8 @@ export function replayHistory(
       throw new HistoryReplayEntryError(item.id, actionName, error);
     }
     layers = { ...layers, [layerId]: replayed };
+    // A selection move carries its outline along with the pixels.
+    selections = selectionsAfterToolArgs(selections, toolArgs);
   }
 
   const activeSelection = activeSelectionId && selections.some((selection) => selection.id === activeSelectionId);
@@ -543,6 +651,7 @@ export function replayHistory(
     layers,
     totalSize: documentFrameSize(documentFrame),
     documentFrame,
+    documentResolution,
     selections,
     activeSelectionId: activeSelection ? activeSelectionId : null,
     diagnostics,

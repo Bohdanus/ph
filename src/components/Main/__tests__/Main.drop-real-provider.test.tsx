@@ -1,3 +1,4 @@
+import { documentRequestCount } from '../../../hooks/document-requests.ts';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useLayoutEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,11 +8,17 @@ import { UnsavedChangesProvider, useUnsavedChanges } from '../../../contexts/Uns
 import { FileProvider, useFile } from '../../../contexts/useFile.tsx';
 import { useApp } from '../../../hooks/useApp.ts';
 import { useLayers } from '../../../contexts/useLayer.ts';
+import { useHistory } from '../../../contexts/useHistory.ts';
+import {
+  claimDocumentGesture,
+  releaseDocumentGesture,
+  resetDocumentGestures,
+} from '../../../hooks/document-gesture.ts';
 
 // Drop (PEWORK-600/601) scenarios through the real providers. Real FileProvider + StoreProvider + UnsavedChangesProvider
 // + useApp + Main; mocked: decode (loadDocumentFile), theme, autosave, the tool areas, fit scale and createImageBitmap.
-// The independent review of PEWORK-571/600/601 wrote these; the two scenarios marked it.fails document a defect that is
-// still open (PEWORK-601 (a), see docs/DOCUMENT-OPEN-ROUTES.md): flip them to `it` when it is fixed.
+// The independent review of PEWORK-571/600/601 wrote most of these; the S2 group pins PEWORK-601 (a): a yes to the discard
+// prompt covers only the content the user was asked about.
 
 const loadDocumentFile = vi.hoisted(() => vi.fn());
 vi.mock('../../../contexts/image-load-save-utils.ts', async (importOriginal) => ({
@@ -57,20 +64,23 @@ vi.mock('../TextEditOverlay.tsx', () => ({ TextEditOverlay: nullArea }));
 
 type Probe = {
   store: ReturnType<typeof useStore>[0];
+  dispatch: ReturnType<typeof useStore>[1];
   app: ReturnType<typeof useApp>;
   files: ReturnType<typeof useFile>;
   layers: ReturnType<typeof useLayers>;
   unsaved: ReturnType<typeof useUnsavedChanges>;
+  history: ReturnType<typeof useHistory>;
 };
 const probe = {} as Probe;
 function Probe() {
-  const [store] = useStore();
+  const [store, dispatch] = useStore();
   const app = useApp();
   const files = useFile();
   const layers = useLayers();
   const unsaved = useUnsavedChanges();
+  const history = useHistory();
   useLayoutEffect(() => {
-    Object.assign(probe, { store, app, files, layers, unsaved });
+    Object.assign(probe, { store, dispatch, app, files, layers, unsaved, history });
   });
   return null;
 }
@@ -179,6 +189,7 @@ beforeEach(() => {
   );
 });
 afterEach(() => {
+  resetDocumentGestures();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -198,7 +209,9 @@ describe('600/601 drop scenarios through the real provider', () => {
     loadDocumentFile.mockReturnValueOnce(decodeA.promise);
     await withDocumentB();
     const before = snap();
+    const requests = documentRequestCount();
     drop(png('a.png'));
+    expect(documentRequestCount()).toBe(requests + 1); // a drop is a request (PEWORK-628)
     await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledTimes(1));
     newBlank('#0000ff', 60, 45); // New B
     const afterNew = snap();
@@ -212,90 +225,314 @@ describe('600/601 drop scenarios through the real provider', () => {
     expect(bitmaps.length).toBe(bitmapsBefore); // no raster allocated for the refused A
   });
 
-  it.fails(
-    'S2 (601a, OPEN DEFECT) clean doc, drop A approved (no prompt), then the user EDITS, then A decode resolves',
-    async () => {
-      const decodeA = deferred<Decoded>();
-      loadDocumentFile.mockReturnValueOnce(decodeA.promise);
-      await withDocumentB();
-      drop(png('a.png'));
-      await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledTimes(1));
-      expect(screen.queryByTestId('confirm-dialog')).toBeNull(); // approval was (or was not) needed
-      editDocument();
-      const edited = snap();
-      await act(async () => {
-        decodeA.resolve(decoded('a.png'));
-      });
-      await flush();
-      const after = snap();
-      // The assertion that WOULD hold if 601(a) were met: the edited document survives, or a prompt is raised.
-      const survived = after.documentId === edited.documentId;
-      const prompted = screen.queryByTestId('confirm-dialog') !== null;
-      expect(survived || prompted, 'the edit made after approval was replaced silently').toBe(true);
+  const dialog = () => screen.queryByTestId('confirm-dialog');
+  const answerPrompt = async (answer: 'confirm' | 'cancel') => {
+    fireEvent.click(screen.getByTestId(`confirm-dialog-${answer}-button`));
+    await flush();
+  };
+  /**
+   * What a replacement would destroy, by identity: the history entries and what each layer's pixels are made from. The
+   * layer records themselves are not compared: promoting a presentation cache republishes them.
+   */
+  const contentRefs = () => {
+    const s = live();
+    const layers = Object.values(s.layers);
+    return [s.historyIndex, ...s.history, ...layers.flatMap((l) => [l.id, l.source, l.operations, l.pos, l.order])];
+  };
+  const expectSameContent = (before: unknown[]) => {
+    const after = contentRefs();
+    expect(after).toHaveLength(before.length);
+    after.forEach((value, index) => expect(value).toBe(before[index]));
+    for (const layer of Object.values(live().layers)) {
+      expect(layer.bitmap ?? layer.tmpCanvas).toBeTruthy();
+      expect((layer.bitmap as unknown as Bmp | null)?.close ?? vi.fn()).not.toHaveBeenCalled();
     }
-  );
-
-  it.fails(
-    'S2b (601a, OPEN DEFECT) DIRTY doc, prompt approved, then MORE edits during the decode, then A resolves',
-    async () => {
-      const decodeA = deferred<Decoded>();
-      loadDocumentFile.mockReturnValueOnce(decodeA.promise);
-      await withDocumentB();
-      editDocument(); // dirty: the drop needs a prompt
-      expect(snap().dirty).toBe(true);
-      drop(png('a.png'));
-      fireEvent.click(await screen.findByTestId('confirm-dialog-confirm-button'));
-      await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledTimes(1));
-      editDocument(); // work done AFTER the user approved discarding the earlier state
-      editDocument();
-      const edited = snap();
-      await act(async () => {
-        decodeA.resolve(decoded('a.png'));
-      });
+  };
+  const expectReleasedOnce = (count: number) => {
+    expect(imgBitmaps()).toHaveLength(count);
+    for (const b of imgBitmaps()) expect(b.close).toHaveBeenCalledTimes(1);
+  };
+  /** Document B, then drop A with its decode held. A dirty B answers the prompt with yes first. */
+  async function dropWithPendingDecode({ dirty }: { dirty: boolean }) {
+    const decodeA = deferred<unknown>();
+    loadDocumentFile.mockReturnValueOnce(decodeA.promise);
+    await withDocumentB();
+    if (dirty) editDocument();
+    drop(png('a.png'));
+    if (dirty) fireEvent.click(await screen.findByTestId('confirm-dialog-confirm-button'));
+    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledTimes(1));
+    expect(dialog()).toBeNull();
+    return async (value: unknown = decoded('a.png')) => {
+      await act(async () => decodeA.resolve(value));
       await flush();
-      const after = snap();
-      expect(after.documentId === edited.documentId || screen.queryByTestId('confirm-dialog') !== null).toBe(true);
-    }
-  );
+    };
+  }
 
-  it('S3 two overlapping drops A then B (both clean-approved): B decodes first then A; and A first then B', async () => {
+  it('S2 clean doc, drop A (no prompt), then the user EDITS: asked, and declining keeps the edited document', async () => {
+    const finishDecode = await dropWithPendingDecode({ dirty: false });
+    editDocument();
+    const edited = snap();
+    const refs = contentRefs();
+    await finishDecode();
+    expect(dialog()).not.toBeNull();
+    expect(snap()).toEqual(edited);
+    await answerPrompt('cancel');
+    expect(dialog()).toBeNull();
+    expect(snap()).toEqual(edited);
+    expectSameContent(refs);
+    expectReleasedOnce(1);
+  });
+
+  it('S2b DIRTY doc, prompt approved, then MORE edits during the decode: asked again, declining keeps them', async () => {
+    const finishDecode = await dropWithPendingDecode({ dirty: true });
+    editDocument(); // work done AFTER the user approved discarding the earlier state
+    editDocument();
+    const edited = snap();
+    const refs = contentRefs();
+    await finishDecode();
+    expect(dialog()).not.toBeNull();
+    await answerPrompt('cancel');
+    expect(snap()).toEqual(edited);
+    expectSameContent(refs);
+    expectReleasedOnce(1);
+  });
+
+  it('S2c edit while the bitmap materialises: asked at the commit point, declining keeps the edit', async () => {
+    const finishDecode = await dropWithPendingDecode({ dirty: false });
+    bitmapGate = deferred<void>();
+    await finishDecode();
+    expect(dialog()).toBeNull();
+    editDocument();
+    const edited = snap();
+    const refs = contentRefs();
+    await act(async () => bitmapGate!.resolve());
+    bitmapGate = null;
+    await flush();
+    expect(dialog()).not.toBeNull();
+    await answerPrompt('cancel');
+    expect(snap()).toEqual(edited);
+    expectSameContent(refs);
+    expectReleasedOnce(1);
+  });
+
+  it('S2d accepting the second prompt opens the dropped file, once, with no third prompt', async () => {
+    const finishDecode = await dropWithPendingDecode({ dirty: true });
+    editDocument();
+    await finishDecode();
+    await answerPrompt('confirm');
+    expect(dialog()).toBeNull();
+    expect(live().fileName).toBe('a.png');
+    expect(imgBitmaps()).toHaveLength(1);
+    expect(imgBitmaps()[0].close).not.toHaveBeenCalled();
+  });
+
+  it('S2e an unchanged dirty document is not asked twice', async () => {
+    const finishDecode = await dropWithPendingDecode({ dirty: true });
+    bitmapGate = deferred<void>();
+    await finishDecode();
+    await act(async () => bitmapGate!.resolve());
+    bitmapGate = null;
+    await flush();
+    expect(dialog()).toBeNull();
+    expect(live().fileName).toBe('a.png');
+  });
+
+  it('S2f an edit made while the second prompt is up is asked about again', async () => {
+    const finishDecode = await dropWithPendingDecode({ dirty: false });
+    editDocument();
+    await finishDecode();
+    editDocument();
+    const edited = snap();
+    await answerPrompt('confirm');
+    expect(dialog()).not.toBeNull();
+    await answerPrompt('cancel');
+    expect(snap()).toEqual(edited);
+    expectReleasedOnce(1);
+  });
+
+  it('S2g undo during the decode is a change: asked again', async () => {
+    const finishDecode = await dropWithPendingDecode({ dirty: true });
+    const index = live().historyIndex;
+    await act(async () => {
+      await probe.history.undo();
+    });
+    await flush();
+    expect(live().historyIndex).toBe(index - 1);
+    const undone = snap();
+    await finishDecode();
+    expect(dialog()).not.toBeNull();
+    await answerPrompt('cancel');
+    expect(snap()).toEqual(undone);
+  });
+
+  it('S2h text typed but not yet placed during the decode is a change: asked', async () => {
+    const finishDecode = await dropWithPendingDecode({ dirty: false });
+    probe.store.currentArgs.current = {
+      toolName: 'text',
+      text: 'typed',
+      rect: { x: 0, y: 0, width: 5, height: 5 },
+    } as never;
+    const before = snap();
+    await finishDecode();
+    expect(dialog()).not.toBeNull();
+    await answerPrompt('cancel');
+    expect(snap()).toEqual(before);
+    expectReleasedOnce(1);
+  });
+
+  it('S2i PSD: edit while its rasters materialise: asked, declining closes each raster exactly once', async () => {
+    const layer = (id: string, order: number) => ({
+      id,
+      order,
+      pos: { x: 0, y: 0, width: 20, height: 10 },
+      source: { kind: 'image', bitmap: { width: 20, height: 10, tag: id } },
+    });
+    const finishDecode = await dropWithPendingDecode({ dirty: false });
+    bitmapGate = deferred<void>();
+    await finishDecode({
+      fileName: 'a.psd',
+      document: { size: { width: 20, height: 10 }, warnings: [], layers: { l1: layer('l1', 1), l2: layer('l2', 2) } },
+    });
+    editDocument();
+    const edited = snap();
+    await act(async () => bitmapGate!.resolve());
+    bitmapGate = null;
+    await flush();
+    expect(dialog()).not.toBeNull();
+    await answerPrompt('cancel');
+    expect(snap()).toEqual(edited);
+    expectReleasedOnce(2);
+  });
+
+  it('S2j a later approved drop supersedes: the earlier one asks nothing and opens nothing', async () => {
+    const decodeB = deferred<Decoded>();
+    const finishA = await dropWithPendingDecode({ dirty: false });
+    loadDocumentFile.mockReturnValueOnce(decodeB.promise);
+    bitmapGate = deferred<void>();
+    await finishA();
+    editDocument();
+    drop(png('b.png'));
+    fireEvent.click(await screen.findByTestId('confirm-dialog-confirm-button'));
+    await flush();
+    expect(loadDocumentFile).toHaveBeenCalledTimes(1); // PEWORK-1504: B waits while A is materialised
+    await act(async () => bitmapGate!.resolve());
+    bitmapGate = null;
+    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledTimes(2));
+    await flush();
+    expect(dialog()).toBeNull();
+    expect(live().fileName).not.toBe('a.png');
+    expectReleasedOnce(1);
+    await act(async () => decodeB.resolve(decoded('b.png', 31, 21)));
+    await flush();
+    expect(live().fileName).toBe('b.png');
+  });
+
+  it('S2k the re-ask finds another prompt open: the drop is abandoned, nothing changes, its bitmap is closed', async () => {
+    const finishDecode = await dropWithPendingDecode({ dirty: false });
+    editDocument();
+    drop(png('b.png')); // its own question, left unanswered
+    await screen.findByTestId('confirm-dialog');
+    const edited = snap();
+    const refs = contentRefs();
+    await finishDecode();
+    expect(screen.getAllByTestId('confirm-dialog')).toHaveLength(1);
+    expect(snap()).toEqual(edited);
+    expectReleasedOnce(1);
+    await answerPrompt('cancel');
+    expect(dialog()).toBeNull(); // the first drop does not come back to ask
+    expect(snap()).toEqual(edited);
+    expectSameContent(refs);
+    expect(loadDocumentFile).toHaveBeenCalledTimes(1);
+  });
+
+  /**
+   * What `DrawToolArea` does around a stroke: the press claims the document, the points live only in the tool area, and
+   * the release frees the claim and appends in the same turn.
+   */
+  const pressBrush = () => expect(claimDocumentGesture('brush-stroke', 1)).toBe(true);
+  const releaseBrush = async ({ commit }: { commit: boolean }) => {
+    act(() => {
+      releaseDocumentGesture('brush-stroke', 1);
+      if (commit) editDocument();
+    });
+    await flush();
+  };
+
+  it('S2l a stroke in progress when the image is ready: nothing is replaced until it ends, then asked', async () => {
+    const finishDecode = await dropWithPendingDecode({ dirty: false });
+    pressBrush();
+    const before = snap();
+    await finishDecode();
+    expect(dialog()).toBeNull();
+    expect(snap()).toEqual(before);
+    await releaseBrush({ commit: true });
+    expect(dialog()).not.toBeNull();
+    const stroked = snap();
+    expect(stroked.historyIds).toHaveLength(before.historyIds.length + 1);
+    await answerPrompt('cancel');
+    expect(snap()).toEqual(stroked);
+    expectReleasedOnce(1);
+  });
+
+  it('S2m a stroke that ends without committing: the image opens, with no question', async () => {
+    const finishDecode = await dropWithPendingDecode({ dirty: false });
+    pressBrush();
+    await finishDecode();
+    expect(live().fileName).not.toBe('a.png');
+    await releaseBrush({ commit: false });
+    expect(dialog()).toBeNull();
+    expect(live().fileName).toBe('a.png');
+    expect(imgBitmaps()).toHaveLength(1);
+    expect(imgBitmaps()[0].close).not.toHaveBeenCalled();
+  });
+
+  it('S2n PSD mid-stroke waits the same way instead of failing the open', async () => {
+    const logged = vi.spyOn(console, 'error');
+    const finishDecode = await dropWithPendingDecode({ dirty: false });
+    pressBrush();
+    await finishDecode({
+      fileName: 'a.psd',
+      document: {
+        size: { width: 20, height: 10 },
+        warnings: [],
+        layers: {
+          l1: {
+            id: 'l1',
+            order: 1,
+            pos: { x: 0, y: 0, width: 20, height: 10 },
+            source: { kind: 'image', bitmap: { width: 20, height: 10, tag: 'l1' } },
+          },
+        },
+      },
+    });
+    await releaseBrush({ commit: true });
+    expect(dialog()).not.toBeNull();
+    await answerPrompt('cancel');
+    expectReleasedOnce(1);
+    expect(logged).not.toHaveBeenCalledWith('Failed to open file:', expect.anything());
+  });
+
+  it('S3 two overlapping drops A then B (both clean-approved): B decodes after A, and only B is published', async () => {
     const decodeA = deferred<Decoded>();
     const decodeB = deferred<Decoded>();
     loadDocumentFile.mockReturnValueOnce(decodeA.promise).mockReturnValueOnce(decodeB.promise);
     await withDocumentB();
+    const before = snap();
     drop(png('a.png'));
     await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledTimes(1));
     drop(png('b.png'));
-    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledTimes(2));
-    await act(async () => decodeB.resolve(decoded('b.png', 31, 21)));
     await flush();
+    expect(loadDocumentFile).toHaveBeenCalledTimes(1); // PEWORK-1504
     await act(async () => decodeA.resolve(decoded('a.png', 30, 20)));
+    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledTimes(2));
+    expect(snap()).toEqual(before); // A is stale (B is latest) and must not publish
+    await act(async () => decodeB.resolve(decoded('b.png', 31, 21)));
     await flush();
     expect(live().fileName).toBe('b.png');
     expect(imgBitmaps().length).toBe(1);
   });
 
-  it('S3b two overlapping drops: A decodes first and is published before B has been approved/decoded', async () => {
-    const decodeA = deferred<Decoded>();
-    const decodeB = deferred<Decoded>();
-    loadDocumentFile.mockReturnValueOnce(decodeA.promise).mockReturnValueOnce(decodeB.promise);
-    await withDocumentB();
-    drop(png('a.png'));
-    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledTimes(1));
-    drop(png('b.png'));
-    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledTimes(2));
-    // here both are approved (clean doc). A finishes first => A is stale (B is latest) and must not publish.
-    await act(async () => decodeA.resolve(decoded('a.png', 30, 20)));
-    await flush();
-    const afterA = live().fileName;
-    await act(async () => decodeB.resolve(decoded('b.png', 31, 21)));
-    await flush();
-    expect(afterA).not.toBe('a.png');
-    expect(live().fileName).toBe('b.png');
-    expect(imgBitmaps().length).toBe(1);
-  });
-
-  it('S3c in-flight window: A is publishing (createImageBitmap pending) when B (later drop) finishes decoding', async () => {
+  it('S3c in-flight window: B is dropped while A is publishing (createImageBitmap pending)', async () => {
     const decodeA = deferred<Decoded>();
     const decodeB = deferred<Decoded>();
     loadDocumentFile.mockReturnValueOnce(decodeA.promise).mockReturnValueOnce(decodeB.promise);
@@ -306,13 +543,14 @@ describe('600/601 drop scenarios through the real provider', () => {
     bitmapGate = deferred<void>();
     await act(async () => decodeA.resolve(decoded('a.png', 30, 20)));
     await flush();
-    // B is dropped LATER (clean doc => approved at once) and decodes while A is still materialising
+    // B is dropped LATER (clean doc => approved at once) and does not decode while A is still materialising
     drop(png('b.png'));
-    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledTimes(2));
-    await act(async () => decodeB.resolve(decoded('b.png', 31, 21)));
     await flush();
+    expect(loadDocumentFile).toHaveBeenCalledTimes(1); // PEWORK-1504
     await act(async () => bitmapGate!.resolve());
     bitmapGate = null;
+    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledTimes(2));
+    await act(async () => decodeB.resolve(decoded('b.png', 31, 21)));
     await flush();
     expect(live().fileName).toBe('b.png');
   });
@@ -486,5 +724,46 @@ describe('even more 600/601 scenarios', () => {
     await flush();
     expect(logged).not.toHaveBeenCalled();
     for (const b of bitmaps.slice(n0)) expect(b.close).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('closing the last document (PEWORK-581)', () => {
+  it('gives the display backing back without building another document-sized canvas, and draws again after', async () => {
+    mountApp();
+    await flush();
+    newBlank('#ff0000', 200, 100);
+    await flush();
+    const canvas = probe.store.canvasRef.current!;
+    expect([canvas.width, canvas.height]).toEqual([200, 100]);
+
+    const errors = vi.spyOn(console, 'error');
+    const widths = vi.spyOn(HTMLCanvasElement.prototype, 'width', 'set');
+    const heights = vi.spyOn(HTMLCanvasElement.prototype, 'height', 'set');
+    // The renderer builds its copy of the old pixels as an OffscreenCanvas, which the setters above never see.
+    const offscreen: number[] = [];
+    const Offscreen = globalThis.OffscreenCanvas;
+    vi.stubGlobal(
+      'OffscreenCanvas',
+      class extends Offscreen {
+        constructor(width: number, height: number) {
+          offscreen.push(width, height);
+          super(width, height);
+        }
+      }
+    );
+    act(() => {
+      probe.dispatch({ type: 'CLOSE_LIVE_DOCUMENT' });
+    });
+    await flush();
+
+    expect(live().hasImage).toBe(false);
+    expect([canvas.width, canvas.height]).toEqual([1, 1]);
+    const sized = [...offscreen, ...[...widths.mock.calls, ...heights.mock.calls].map(([value]) => value)];
+    expect(Math.max(...sized)).toBeLessThanOrEqual(1);
+    expect(errors).not.toHaveBeenCalled();
+
+    newBlank('#0000ff', 60, 45);
+    await flush();
+    expect([canvas.width, canvas.height]).toEqual([60, 45]);
   });
 });

@@ -1080,4 +1080,32 @@ describe('QuickSelectionToolArea', () => {
     expect(actions.some((action) => action.type === 'COMMIT_DOCUMENT_EDIT')).toBe(false);
     expect(actions.some((action) => action.type === 'CANCEL_SELECTION_DRAFT')).toBe(true);
   });
+
+  it('applies each mode to pixels the same stroke already visited (add, Alt subtract, add again)', () => {
+    // Three 10px-wide columns of distinct colours, then one fourth colour for the rest.
+    const stripes = createImageData(IMAGE_SIZE.width, IMAGE_SIZE.height);
+    for (let i = 0; i < IMAGE_SIZE.width * IMAGE_SIZE.height; i++) {
+      stripes.data[i * 4] = Math.min(3, Math.floor((i % IMAGE_SIZE.width) / 10)) * 60;
+    }
+    getContextSpy!.mockReturnValue({ getImageData: vi.fn(() => stripes) } as unknown as CanvasRenderingContext2D);
+    toolState.toolArgs = { size: 1, tolerance: 0, mode: 'add', alpha: 1, toolName: 'quick-selection' };
+    const toolArea = renderQuickSelectionArea();
+
+    fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, clientX: 5, clientY: 5 });
+    fireEvent.pointerMove(toolArea, { pointerId: 1, clientX: 25, clientY: 5 });
+    fireEvent.pointerMove(toolArea, { pointerId: 1, clientX: 5, clientY: 5, altKey: true });
+    fireEvent.pointerMove(toolArea, { pointerId: 1, clientX: 15, clientY: 5 });
+    fireEvent.pointerUp(toolArea, { button: 0, pointerId: 1, clientX: 15, clientY: 5 });
+
+    const [mask] = createQuickSelectionPolygonMock.mock.calls.at(-1) as [Uint8Array];
+    const selectedColumns = Array.from({ length: IMAGE_SIZE.width }, (_, x) => x).filter(
+      (x) => mask[5 * IMAGE_SIZE.width + x] === 1
+    );
+    // Columns 20-29 were subtracted and never re-added.
+    expect(selectedColumns).toEqual(Array.from({ length: 20 }, (_, x) => x));
+    const commits = dispatchMock.mock.calls.filter(
+      ([action]) => (action as { type: string }).type === 'COMMIT_DOCUMENT_EDIT'
+    );
+    expect(commits).toHaveLength(1);
+  });
 });

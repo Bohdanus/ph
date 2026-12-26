@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent, MouseEvent } from 'react';
 import { domOverlayStyle, resolveTextKind, resolveTextStyle } from '../../tools/text.ts';
+import { caretAfterConversion } from '../../tools/textConvert.ts';
 import { calculateNewRect } from '../../util/rect.ts';
 import { containFit, type ContainDimensions } from '../../util/contain-fit.ts';
 import { readClientViewportRect } from '../../util/client-viewport.ts';
@@ -193,6 +194,9 @@ export const TextEditOverlay = () => {
   // A draft remains editable after the user deletes every character. The rectangle, not the
   // current string length, is the durable signal that an editor is open.
   const editing = Boolean(args?.rect);
+  const draftKind = args ? resolveTextKind(args) : null;
+  /** The kind of the draft this editor was last seeded with; `null` while there is no editor. */
+  const seededKindRef = useRef<typeof draftKind>(null);
 
   /**
    * The workspace's contain fit, as state rather than a ref, because the overlay's position IS its
@@ -303,14 +307,31 @@ export const TextEditOverlay = () => {
    */
   useEffect(() => {
     const host = hostRef.current;
-    if (!editing || !host) return;
+    if (!editing || !host) {
+      seededKindRef.current = null;
+      return;
+    }
+    // A draft changes kind only through Convert to Point / Paragraph Text. That is not a new entry:
+    // selecting everything would let the next keystroke replace the whole text.
+    const converted = seededKindRef.current !== null && seededKindRef.current !== draftKind;
+    seededKindRef.current = draftKind;
     const seed = args?.text ?? '';
+    if (converted) {
+      const caret = caretOffsetRef.current;
+      const previous = host.textContent ?? '';
+      if (previous !== seed) host.textContent = seed;
+      host.focus();
+      // A wrap can swallow several spaces into one break, which moves every offset after it.
+      restoreCaretOffset(host, caret === null ? seed.length : caretAfterConversion(previous, seed, caret));
+      caretOffsetRef.current = readCaretOffset(host);
+      return;
+    }
     if (host.textContent === seed) return;
     host.textContent = seed;
     caretOffsetRef.current = null;
     host.focus();
     selectAllIn(host);
-  }, [args?.text, editing]);
+  }, [args?.text, draftKind, editing, readCaretOffset, restoreCaretOffset]);
 
   /**
    * A canvas press may open a committed layer before this contenteditable exists. Carry the press
@@ -619,6 +640,12 @@ export const TextEditOverlay = () => {
     transformStr = `rotate(${args.angle}deg)`;
   }
 
+  const css = domOverlayStyle(measureCtx, style, scale);
+  // CSS refuses a negative padding, which a line step well above the ink asks for. An empty block before
+  // the text takes the negative part, so the box, its hit area and its rotation stay put.
+  const lift = Math.min(0, Number.parseFloat(css.paddingTop));
+  if (lift < 0) css.paddingTop = '0px';
+
   return (
     <div
       ref={hostRef}
@@ -631,12 +658,14 @@ export const TextEditOverlay = () => {
       aria-multiline="true"
       aria-label="Type layer text"
       spellCheck={false}
+      className={lift < 0 ? "before:block before:content-[''] before:mb-[var(--text-lift)]" : undefined}
       onInput={handleInput}
       onPaste={handlePaste}
       onKeyDown={handleKeyDown}
       onKeyUp={handleKeyUp}
       onClick={handleClick}
       style={{
+        ...(lift < 0 ? { ['--text-lift' as string]: `${lift}px` } : {}),
         pointerEvents: 'auto',
         position: 'absolute',
         left: `${(fit?.offsetX ?? 0) + rect.x1 * scale}px`,
@@ -656,7 +685,7 @@ export const TextEditOverlay = () => {
         // top edge. Clipping it would show less type than Photoshop shows, and the paragraph box is
         // allowed to overflow in Adobe anyway — that is what the overflow icon reports.
         overflow: 'visible',
-        ...domOverlayStyle(measureCtx, style, scale),
+        ...css,
         ...(canvasOwnsSmallCapsPreview
           ? {
               color: 'transparent',

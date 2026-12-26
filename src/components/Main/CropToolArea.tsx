@@ -4,6 +4,7 @@ import { ROTATE_HANDLE_OFFSET, useRect } from '../../hooks/useRect.ts';
 import { MAX_DOCUMENT_FRAME_SIDE, useLayers } from '../../contexts/useLayer.ts';
 import { sortRoundRect } from '../../util/rect.ts';
 import { HANDLE_SIZE, SET_DOCUMENT_FRAME_ACTION } from '../../util/constants.ts';
+import { commitCropDraft, cropDraftKey } from '../../tools/crop-commit.ts';
 import type { ContainDimensions } from '../../util/contain-fit.ts';
 import { CROP_OVERLAYS, type CropToolArgs, type CropOverlayType } from '../../tools/crop.ts';
 import { getCropOverlayGeometry, sampleCropGuideColor, type CropGuideSample } from '../../tools/crop-overlay.ts';
@@ -11,6 +12,7 @@ import { useStore } from '../../contexts/StoreContext.tsx';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
 import type { Pos, RectXYSorted, Size } from '../../contexts/general-types.ts';
 import type { DocumentFrameHistoryArgs, HistoryItem } from '../../contexts/history-types.ts';
+import { resizeOrigin, scaleLayerPos, type SkippedResize } from '../../contexts/image-size.ts';
 import {
   documentFrameFromSize,
   documentFrameSize,
@@ -20,6 +22,7 @@ import {
 import { drawLayersToCanvas } from '../../contexts/layer-renderer.ts';
 import { getSortedLayersArray } from '../../contexts/layer-utils.ts';
 import { useDevicePixelRatio } from '../../hooks/useDevicePixelRatio.ts';
+import { useDisplayBackingRevision } from '../../contexts/display-backing.ts';
 import { effectiveViewZoom } from '../../contexts/view-state.ts';
 
 type cropToolAreaProps = {
@@ -90,16 +93,20 @@ function getHistoryFrameBounds(
   historyIndex: number,
   currentFrame: DocumentFrame
 ): DocumentFrame {
-  let x = currentFrame.x;
-  let y = currentFrame.y;
-  let right = currentFrame.x + currentFrame.width;
-  let bottom = currentFrame.y + currentFrame.height;
+  let bounds: DocumentFrame | null = null;
+  let frame: DocumentFrame | null = null;
+  let skippedResize: SkippedResize = null;
   const includeFrame = (candidate: unknown) => {
     if (!isValidDocumentFrame(candidate)) return;
-    x = Math.min(x, candidate.x);
-    y = Math.min(y, candidate.y);
-    right = Math.max(right, candidate.x + candidate.width);
-    bottom = Math.max(bottom, candidate.y + candidate.height);
+    if (!bounds) {
+      bounds = candidate;
+      return;
+    }
+    const x = Math.min(bounds.x, candidate.x);
+    const y = Math.min(bounds.y, candidate.y);
+    const right = Math.max(bounds.x + bounds.width, candidate.x + candidate.width);
+    const bottom = Math.max(bounds.y + bounds.height, candidate.y + candidate.height);
+    bounds = { x, y, width: right - x, height: bottom - y };
   };
 
   for (const item of history.slice(0, historyIndex + 1)) {
@@ -107,11 +114,29 @@ function getHistoryFrameBounds(
     const args = item.args as DocumentFrameHistoryArgs | undefined;
     // A disabled frame action still establishes the replay baseline and its pixels remain in the
     // layer sources. Later active crops can therefore leave those original bounds recoverable.
-    includeFrame(args?.previousFrame);
-    includeFrame(args?.nextFrame);
+    if (!isValidDocumentFrame(args?.nextFrame)) continue;
+    const { previousFrame, nextFrame, resample } = args;
+    if (!frame && isValidDocumentFrame(previousFrame)) frame = previousFrame;
+    if (resample !== undefined && isValidDocumentFrame(previousFrame)) {
+      const origin = resizeOrigin(previousFrame, frame ?? previousFrame, skippedResize);
+      includeFrame(origin);
+      if (item.disabled) {
+        skippedResize = { recorded: nextFrame, actual: origin };
+        continue;
+      }
+      // Image Size scaled the retained pixels too, so the bounds before it are scaled with them.
+      if (bounds) bounds = scaleLayerPos(bounds, origin, nextFrame);
+    } else {
+      includeFrame(previousFrame);
+    }
+    includeFrame(nextFrame);
+    if (item.disabled) continue;
+    frame = nextFrame;
+    skippedResize = null;
   }
+  includeFrame(currentFrame);
 
-  return { x, y, width: right - x, height: bottom - y };
+  return bounds ?? currentFrame;
 }
 
 /** The fixed frame containing the visible frame and retained pixels used by the live preview. */
@@ -268,11 +293,23 @@ function cropOverhangPieces(
 
 export const CropToolArea = ({ className }: cropToolAreaProps) => {
   const [
-    { containerRef, toolOverlayRef, canvasRef, totalSize, documentFrame, layers, history, historyIndex, viewState },
+    {
+      containerRef,
+      toolOverlayRef,
+      canvasRef,
+      totalSize,
+      documentFrame,
+      documentId,
+      layers,
+      history,
+      historyIndex,
+      viewState,
+    },
   ] = useStore();
   const { toolArgs, setToolArgs } = useCurrentTool();
   const { applyDocumentCrop } = useLayers();
   const dpr = useDevicePixelRatio();
+  const backingRevision = useDisplayBackingRevision();
 
   const args = toolArgs as CropToolArgs;
   const {
@@ -347,10 +384,7 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
     cropKeysRef.current = {
       hasDraft: Boolean(args.rect || args.preRatioRect),
       commit: () => {
-        if (
-          args.rect &&
-          (args.angle === undefined ? applyDocumentCrop(args.rect) : applyDocumentCrop(args.rect, args.angle))
-        ) {
+        if (commitCropDraft(applyDocumentCrop, args, cropDraftKey(documentId, historyIndex, args))) {
           setToolArgs(clearDraft());
         }
       },
@@ -363,12 +397,16 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
+      // The Delete Cropped Pixels box keeps focus after a click, and Enter must still apply the crop.
       if (
-        event.target instanceof HTMLInputElement ||
+        (event.target instanceof HTMLInputElement && event.target.id !== 'crop-delete-pixels') ||
         event.target instanceof HTMLTextAreaElement ||
         event.target instanceof HTMLSelectElement
       )
         return;
+      // A dialog or the mobile menu owns the keyboard while it is open. This listener is at window capture, ahead
+      // of the modal's own handlers, so it would otherwise commit or cancel a crop behind it and swallow the key.
+      if (document.querySelector('[aria-modal="true"]')) return;
       if (event.key.toLowerCase() === 'o') {
         event.preventDefault();
         event.stopPropagation();
@@ -671,16 +709,17 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
   });
   const redrawCropChrome = rectHandles.redraw;
 
-  const previousDprRef = useRef(dpr);
+  const previousBackingRef = useRef(`${dpr}:${backingRevision}`);
   useEffect(() => {
-    if (previousDprRef.current === dpr) return;
-    previousDprRef.current = dpr;
+    const backing = `${dpr}:${backingRevision}`;
+    if (previousBackingRef.current === backing) return;
+    previousBackingRef.current = backing;
 
-    // Main resizes the shared overlay backing store when DPR changes. Canvas resize resets its
+    // Main resizes the shared overlay backing store when DPR changes, or later when memory allows. Canvas resize resets its
     // pixels, so restore rotated crop chrome in the next frame after that resize has run.
     const frame = requestAnimationFrame(redrawCropChrome);
     return () => cancelAnimationFrame(frame);
-  }, [dpr, redrawCropChrome]);
+  }, [dpr, backingRevision, redrawCropChrome]);
 
   // `painted` tracks pointer motion before `onChangeEnd` publishes the draft rect, so the crop box
   // and its retained-pixel preview can follow the pointer live. A committed/cancelled draft clears

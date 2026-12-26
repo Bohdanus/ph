@@ -9,6 +9,7 @@ import { documentFrameFromSize } from '../../contexts/document-frame.ts';
 import { textLayerEditTarget } from '../../contexts/text-layer-edit.ts';
 import { useApp } from '../../hooks/useApp.ts';
 import { canConvertBackgroundLayer } from '../../hooks/raster-command-refusal.ts';
+import { beginLayerWork } from '../../hooks/layer-work.ts';
 import { lockDragCursor, unlockDragCursor } from '../../hooks/dragCursorLock.ts';
 import { TrashIcon } from '../Icons/TrashIcon.tsx';
 import { EyeIcon } from '../Icons/EyeIcon.tsx';
@@ -420,7 +421,7 @@ function LayerOpacityControl({ layer, updateLayer, textEditActive }: LayerOpacit
 }
 
 export default function LayersTab() {
-  const [{ layers, activeLayerId, documentFrame, totalSize, previewLayers, hasImage }] = useStore();
+  const [{ documentId, layers, activeLayerId, documentFrame, totalSize, previewLayers, hasImage }] = useStore();
   const {
     toggleVisibility,
     removeLayer,
@@ -535,6 +536,12 @@ export default function LayersTab() {
   const dragImageRef = useRef<HTMLDivElement>(null);
   const dragImageNameRef = useRef<HTMLSpanElement>(null);
 
+  // The photo stays on screen while a name is being typed: leaving would drop the draft.
+  // A removed layer takes its unfinished name edit with it, so an undo cannot bring back an edit with nothing focused.
+  if (editingLayerId !== null && layers[editingLayerId] === undefined) setEditingLayerId(null);
+  const isRenaming = editingLayerId !== null && layers[editingLayerId] !== undefined;
+  useLayoutEffect(() => (isRenaming ? beginLayerWork(documentId) : undefined), [documentId, isRenaming]);
+
   useLayoutEffect(() => {
     if (!editingLayerId || !focusNameOnEditRef.current) return;
     focusNameOnEditRef.current = false;
@@ -624,7 +631,7 @@ export default function LayersTab() {
   // Keep the affordance in step with `convertBedrockLayer()` so hidden or
   // non-exclusive backing layers never show an action that would be refused. The predicate is
   // shared with the raster commands' refusal text, which points at this control only when it shows.
-  const canConvertBackground = canConvertBackgroundLayer(activeLayer, layers);
+  const canConvertBackground = canConvertBackgroundLayer(activeLayer);
 
   function handleConvertBackground(layerId: LayerId) {
     // `createImageBitmap` is the only step that can reject, and it rejects out of
@@ -638,13 +645,19 @@ export default function LayersTab() {
   function animateMove(layerToMoveId: LayerId, layerToPlaceAfterId?: LayerId) {
     if (!isMovableLayer(layerToMoveId)) return;
 
+    // The move runs after the animation, so the photo stays on screen until then.
+    const endLayerWork = beginLayerWork(documentId);
     // Start shrinking layerToMove
     setAnimatingLayerId(layerToMoveId);
     setIsShrinking(true);
 
     setTimeout(() => {
       // Perform actual move
-      moveLayerAfter(layerToMoveId, layerToPlaceAfterId); // put the layer at the bottom
+      try {
+        moveLayerAfter(layerToMoveId, layerToPlaceAfterId); // put the layer at the bottom
+      } finally {
+        endLayerWork();
+      }
       setIsShrinking(false);
       setIsExpanding(true);
 

@@ -1,4 +1,4 @@
-import { type PointerEvent, useCallback, useEffect, useLayoutEffect, useRef } from 'react';
+import { type PointerEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { usePointerPosition } from '../../hooks/usePointerPosition.ts';
 import { claimDocumentGesture, isDocumentGestureOpen, releaseDocumentGesture } from '../../hooks/document-gesture.ts';
 import { useStore } from '../../contexts/StoreContext.tsx';
@@ -9,18 +9,24 @@ import {
   readLayerImageData,
   samplePixelAt,
   COLOR_REPLACEMENT_MAX_STAGING_PIXELS,
+  COLOR_REPLACEMENT_MODE_DEFAULT,
+  isColorReplacementMode,
   type ColorReplacementToolArgs,
 } from '../../tools/colorReplacement.ts';
+import { releaseCanvas } from '../../util/release-canvas.ts';
 import type { Point } from '../../contexts/general-types.ts';
 import type { Layer } from '../../contexts/layer-types.ts';
 import { sameLayerExceptPresentation } from '../../contexts/layer-presentation.ts';
 import type { DocumentFrame } from '../../contexts/document-frame.ts';
 import {
+  ProcessorStagingBudgetError,
   processorPresentationBounds,
   stageProcessorInput,
   type ProcessorStaging,
 } from '../../contexts/presentation-evaluator.ts';
 import { canvasToDocumentPoint, documentFrameEquals, documentFrameFromSize } from '../../contexts/document-frame.ts';
+import { RasterCommandNotice } from '../ToolbarsRight/RasterCommandNotice.tsx';
+import type { RasterCommandRefusal } from '../../hooks/raster-command-refusal.ts';
 
 type ColorReplacementToolAreaProps = {
   className?: string;
@@ -35,6 +41,33 @@ type ColorReplacementToolAreaProps = {
 export const COLOR_REPLACEMENT_NO_LAYER_PIXELS = 'color-replacement-no-layer-pixels';
 export const COLOR_REPLACEMENT_READBACK_UNAVAILABLE = 'color-replacement-readback-unavailable';
 export const COLOR_REPLACEMENT_PRESENTATION_UNAVAILABLE = 'color-replacement-presentation-unavailable';
+/** A live Mode setting that names none of the four modes. Absent (undefined or null) is not this: it means the default. */
+export const COLOR_REPLACEMENT_INVALID_MODE = 'color-replacement-invalid-mode';
+
+/** A setting of any type as text for a message, without a way to throw (JSON.stringify refuses a bigint). */
+const describeMode = (mode: unknown): string => (typeof mode === 'string' ? JSON.stringify(mode) : typeof mode);
+
+/**
+ * The inline notice for a layer over the staging cap. It is not a console error: an over-cap layer is
+ * an expected refusal the user can act on, so it is shown in the tool area and never logged.
+ */
+const OVER_BUDGET_NOTICE: RasterCommandRefusal = Object.freeze({
+  code: 'over-pixel-limit',
+  message: `Color Replacement works on layers up to ${COLOR_REPLACEMENT_MAX_STAGING_PIXELS.toLocaleString()} pixels, and this layer is larger. Nothing was changed.`,
+});
+const SIZE_NOTICE_ID = 'color-replacement-size-notice';
+
+/**
+ * The pixels of a staged presentation, read once. A raster staged only for this read is given back here, before anything
+ * else runs; `own`, the layer's bitmap, is what staging hands through when it makes none, and is left alone.
+ */
+const readStaged = (staged: ProcessorStaging, own: NonNullable<Layer['bitmap']>): ImageData | null => {
+  try {
+    return readLayerImageData(staged.bitmap, staged.rasterSize);
+  } finally {
+    if (staged.bitmap !== own) releaseCanvas(staged.bitmap as OffscreenCanvas);
+  }
+};
 
 /**
  * The Color Replacement Tool: CLICK to choose the colour to replace, then DRAG to paint the
@@ -65,6 +98,20 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
   const { toolArgs, patchToolArgs } = useCurrentTool();
 
   const args = toolArgs as ColorReplacementToolArgs;
+  /**
+   * The notice belongs to one document, one layer and this tool. `noticeScope` names that scope, and the
+   * notice holds the scope of the layer that was refused: it shows only while that layer is the active one, a
+   * change of scope drops it during render, so it never carries over to another photo or layer, and a return
+   * to the same layer does not revive it.
+   */
+  const noticeScope = (layerId: string) => `${store.documentId}\u0000${layerId}\u0000${args.toolName}`;
+  const scopeKey = noticeScope(activeLayerId ?? '');
+  const [sizeNotice, setSizeNotice] = useState<string | null>(null);
+  const [sizeNoticeScope, setSizeNoticeScope] = useState(scopeKey);
+  if (sizeNoticeScope !== scopeKey) {
+    setSizeNoticeScope(scopeKey);
+    setSizeNotice(null);
+  }
   const pointsRef = useRef<Point[]>([]);
   const gestureModeRef = useRef<'idle' | 'sample' | 'replace'>('idle');
   const gesturePointerIdRef = useRef<number | null>(null);
@@ -139,8 +186,15 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
    */
   const stageLayerPresentation = (layer: Layer, bitmap: NonNullable<Layer['bitmap']>): ProcessorStaging | null => {
     try {
-      return stageProcessorInput(layer, bitmap, { maxPixelCount: COLOR_REPLACEMENT_MAX_STAGING_PIXELS });
+      const staged = stageProcessorInput(layer, bitmap, { maxPixelCount: COLOR_REPLACEMENT_MAX_STAGING_PIXELS });
+      if (sizeNotice !== null) setSizeNotice(null);
+      return staged;
     } catch (error) {
+      if (error instanceof ProcessorStagingBudgetError) {
+        // Not `scopeKey`: a drag keeps the layer it began on, which may no longer be the active one at the release.
+        setSizeNotice(noticeScope(layer.id));
+        return null;
+      }
       console.error(
         COLOR_REPLACEMENT_PRESENTATION_UNAVAILABLE,
         `the active layer ${layer.id} cannot be staged for ${args.toolName}`,
@@ -208,6 +262,16 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
 
     // Sampled already: this press opens a drag, and the points accumulate on pointer-move.
     if (args.sampleColor) {
+      // A stroke is refused here, before it claims anything, rather than throwing from the release after the drag:
+      // an absent mode is the default, anything else must be one of the four. Refused at any opacity, because a
+      // zero-opacity stroke commits nothing and would otherwise hide the corrupt setting until the opacity rose.
+      const mode = args.mode ?? COLOR_REPLACEMENT_MODE_DEFAULT;
+      if (!isColorReplacementMode(mode)) {
+        console.error(COLOR_REPLACEMENT_INVALID_MODE, `Color Replacement has no mode ${describeMode(mode)}`);
+        // Lets go of the pointer as well; nothing was claimed yet.
+        clearGesture();
+        return;
+      }
       if (!claimDocumentGesture('color-replacement', event.pointerId)) {
         releasePointer();
         clearGesture();
@@ -245,7 +309,7 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
     const staged = stageLayerPresentation(activeLayer, bitmap);
     if (!staged) return;
 
-    const imageData = readLayerImageData(staged.bitmap, staged.rasterSize);
+    const imageData = readStaged(staged, bitmap);
     if (!imageData) {
       console.error(COLOR_REPLACEMENT_READBACK_UNAVAILABLE, `${args.toolName} cannot read the active layer's pixels`);
       return;
@@ -297,7 +361,13 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
     const lastPoint = points[points.length - 1];
     if (!lastPoint || lastPoint.x !== coords.x || lastPoint.y !== coords.y) points.push(coords);
 
-    const commitArgs: ColorReplacementToolArgs = { ...gestureArgs, color: current.color, points };
+    // A new stroke always records its mode: an absent one means "drawn before Mode existed" to replay.
+    const commitArgs: ColorReplacementToolArgs = {
+      ...gestureArgs,
+      mode: gestureArgs.mode ?? COLOR_REPLACEMENT_MODE_DEFAULT,
+      color: current.color,
+      points,
+    };
 
     // Whether the drag replaced anything is decided HERE, on the same pixels, with the same
     // predicate and the same settings the processor will use. A drag that matched nothing ends the
@@ -316,7 +386,7 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
       const staged = stageLayerPresentation(layer, bitmap);
       if (!staged) return false;
 
-      const imageData = readLayerImageData(staged.bitmap, staged.rasterSize);
+      const imageData = readStaged(staged, bitmap);
       if (!imageData) {
         console.error(
           COLOR_REPLACEMENT_READBACK_UNAVAILABLE,
@@ -342,6 +412,8 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
   // tolerance scan plus flood per move. A cheaper overlay that painted the brush swath regardless
   // of tolerance would show colour over pixels the commit is about to leave alone, which is a worse
   // lie than none. The commit happens on pointer-up, like the fill tools'.
+  const showSizeNotice = sizeNotice === scopeKey && args.toolName === 'color-replacement';
+
   return (
     <div
       className={`${className} ${args.sampleColor ? 'cursor-crosshair' : 'cursor-cell'}`}
@@ -351,6 +423,12 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
       onPointerCancel={handlePointerCancel}
       onLostPointerCapture={handlePointerCancel}
       style={{ userSelect: 'none' }}
-    />
+    >
+      {showSizeNotice ? (
+        <div className="pointer-events-none absolute left-2 top-2 z-10">
+          <RasterCommandNotice id={SIZE_NOTICE_ID} refusal={OVER_BUDGET_NOTICE} />
+        </div>
+      ) : null}
+    </div>
   );
 };

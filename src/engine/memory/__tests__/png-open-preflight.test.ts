@@ -467,7 +467,77 @@ describe('seeded randomized prefixes', () => {
     big.fill(0xff, 33);
     const start = performance.now();
     expect(preflightPngHeader(big)).toEqual({ kind: 'png', width: 10, height: 20, rgba8Bytes: 800 });
-    expect(performance.now() - start).toBeLessThan(250);
+    expect(performance.now() - start).toBeLessThan(2500);
+  });
+});
+
+describe('work bound: the header preflight reads only its 33 bytes', () => {
+  /**
+   * A real Uint8Array with every numeric index read recorded. The preflight's type guard reads
+   * `Object.prototype.toString`, which reads `Symbol.toStringTag` through the proxy, so the proxy reports the tag a
+   * real Uint8Array has; every other access is forwarded to the real array. The preflight indexes bytes directly
+   * (no subarray or DataView), so the index reads are the honest thing to count.
+   */
+  function spyOnBytes(real: Uint8Array): { view: Uint8Array; reads: number[] } {
+    const reads: number[] = [];
+    const view = new Proxy(real, {
+      get(target, key) {
+        if (key === Symbol.toStringTag) return 'Uint8Array';
+        if (typeof key === 'string' && /^(?:0|[1-9]\d*)$/.test(key)) reads.push(Number(key));
+        return Reflect.get(target, key);
+      },
+    });
+    return { view, reads };
+  }
+
+  it('a header claiming the largest legal size is read at indexes 0..32 only, a bounded number of times', () => {
+    // 64 KiB behind the header, all hostile 0xff: nothing past byte 33 may influence or be read by the outcome.
+    const real = new Uint8Array(64 * 1024).fill(0xff);
+    real.set(header(PNG_MAX_DIMENSION, 1), 0);
+    const { view, reads } = spyOnBytes(real);
+    expect(preflightPngHeader(view)).toEqual({
+      kind: 'png',
+      width: PNG_MAX_DIMENSION,
+      height: 1,
+      rgba8Bytes: PNG_MAX_DIMENSION * 4,
+    });
+    expect(Math.max(...reads)).toBeLessThanOrEqual(PNG_HEADER_BYTES - 1);
+    expect(new Set(reads).size).toBe(PNG_HEADER_BYTES);
+    expect(reads.length).toBeLessThanOrEqual(64);
+  });
+
+  it('a corrupt CRC, a wrong signature, illegal fields and an admission refusal are each decided inside the same 33 bytes', () => {
+    const hostile = (head: Uint8Array): Uint8Array => {
+      const real = new Uint8Array(64 * 1024).fill(0xff);
+      real.set(head, 0);
+      return real;
+    };
+    const badCrc = Uint8Array.from(header(10, 20));
+    badCrc[32] ^= 0xff;
+    const wrongSignature = Uint8Array.from(header(10, 20));
+    wrongSignature[1] = 0x00;
+    const badFields = header(10, 20, { color: 1 });
+
+    const corrupt = spyOnBytes(hostile(badCrc));
+    expect(preflightPngHeader(corrupt.view)).toEqual({ kind: 'invalid', reason: 'crc-mismatch' });
+    const notPng = spyOnBytes(hostile(wrongSignature));
+    expect(preflightPngHeader(notPng.view)).toEqual({ kind: 'unsupported', reason: 'not-png' });
+    const illegal = spyOnBytes(hostile(badFields));
+    expect(preflightPngHeader(illegal.view)).toEqual({ kind: 'invalid', reason: 'ihdr-fields' });
+    const admitted = spyOnBytes(hostile(header(10, 20)));
+    expect(admitPngHeader(admitted.view, { maxWidth: 5 })).toMatchObject({ ok: false, reason: 'over-width' });
+
+    for (const { reads } of [corrupt, notPng, illegal, admitted]) {
+      expect(Math.max(...reads)).toBeLessThanOrEqual(PNG_HEADER_BYTES - 1);
+      expect(reads.length).toBeLessThanOrEqual(64);
+    }
+  });
+
+  it('negative control: the spy records a read past the header, so a tail read would fail the bound above', () => {
+    const { view, reads } = spyOnBytes(new Uint8Array(64 * 1024));
+    void view[PNG_HEADER_BYTES];
+    void view[40_000];
+    expect(Math.max(...reads)).toBeGreaterThan(PNG_HEADER_BYTES - 1);
   });
 });
 

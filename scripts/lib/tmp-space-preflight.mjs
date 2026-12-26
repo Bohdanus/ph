@@ -23,8 +23,12 @@ export const TMP_SPACE_EXIT_CODE = 73;
 export function resolveFloor(env = process.env) {
   const raw = env[TMP_SPACE_FLOOR_ENV];
   if (raw === undefined || raw === '') return TMP_SPACE_FLOOR_BYTES;
-  if (!/^\d+$/.test(raw)) throw new Error(`${TMP_SPACE_FLOOR_ENV} must be a non-negative integer number of bytes`);
-  return Number(raw);
+  const floor = typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : NaN;
+  if (!Number.isSafeInteger(floor) || floor < 0)
+    throw new Error(
+      `${TMP_SPACE_FLOOR_ENV} must be a non-negative integer number of bytes within the safe integer range`
+    );
+  return floor;
 }
 
 /**
@@ -35,6 +39,13 @@ export function resolveFloor(env = process.env) {
 function checkedDirs(tmpdir, env) {
   const tmpdirVariable = typeof env.TMPDIR === 'string' && env.TMPDIR !== '' ? env.TMPDIR : null;
   return [...new Set(tmpdirVariable === null ? [tmpdir(), '/tmp'] : [tmpdir(), tmpdirVariable])];
+}
+
+// Node may return numbers or bigints. Reject coercion and imprecise numbers before multiplying.
+function blockCount(value) {
+  if (typeof value === 'bigint') return value >= 0n ? value : null;
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return BigInt(value);
+  return null;
 }
 
 /**
@@ -57,17 +68,19 @@ export function checkTmpSpace({ statfs = statfsSync, tmpdir = os.tmpdir, env = p
     } catch {
       continue;
     }
-    const free = Number(stats?.bavail) * Number(stats?.bsize);
-    if (!Number.isFinite(free) || free < 0) {
+    const available = blockCount(stats?.bavail);
+    const blockSize = blockCount(stats?.bsize);
+    if (available === null || blockSize === null || blockSize === 0n) {
       return {
         ok: false,
         reason: `free space on ${dir} could not be determined (statfs returned no usable block counts); fix the temp directory or set TMPDIR to a real disk`,
       };
     }
-    if (free < floor) {
+    const free = available * blockSize;
+    if (free < BigInt(floor)) {
       return {
         ok: false,
-        reason: `${dir} has ${Math.floor(free / 1024 ** 2)} MiB free, below the ${Math.floor(floor / 1024 ** 2)} MiB floor; free space or set TMPDIR to a real disk`,
+        reason: `${dir} has ${free / 1024n ** 2n} MiB free, below the ${Math.floor(floor / 1024 ** 2)} MiB floor; free space or set TMPDIR to a real disk`,
       };
     }
   }

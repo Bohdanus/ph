@@ -29,6 +29,21 @@ class ImageElement {
 function installBrowser() {
   vi.stubGlobal('FileReader', Reader);
   vi.stubGlobal('HTMLImageElement', ImageElement);
+  vi.stubGlobal('createImageBitmap', async (image: ImageElement) => ({
+    width: 2,
+    height: 2,
+    close: vi.fn(),
+    source: image,
+  }));
+  class BrowserURL {
+    private static next = 0;
+    static createObjectURL() {
+      BrowserURL.next += 1;
+      return `blob:fixture/${BrowserURL.next}`;
+    }
+    static revokeObjectURL() {}
+  }
+  vi.stubGlobal('URL', BrowserURL);
   loadImageFile.mockImplementation(async (file: File) => {
     const reader = new Reader();
     reader.readAsDataURL(file);
@@ -47,19 +62,47 @@ describe('isolated decoder page', () => {
   it('records actual loader boundaries and restores both hooks', async () => {
     installBrowser();
     const read = Object.getOwnPropertyDescriptor(Reader.prototype, 'readAsDataURL');
+    const createObjectUrl = Object.getOwnPropertyDescriptor(URL, 'createObjectURL');
     const src = Object.getOwnPropertyDescriptor(ImageElement.prototype, 'src');
     prepareFile('AQID');
     const result = await measureFile({ width: 2, height: 2 }, loadImageFile);
     expect(result.boundaries.map((b) => b.marker)).toEqual([
       'fixture-ready',
       'load-start',
-      'read-start',
+      'source-start',
       'image-src',
       'image-loaded',
+      'bitmap-adopted',
     ]);
+    expect(result.loaderPath).toBe('data-url');
     expect(Object.getOwnPropertyDescriptor(Reader.prototype, 'readAsDataURL')).toEqual(read);
+    expect(Object.getOwnPropertyDescriptor(URL, 'createObjectURL')).toEqual(createObjectUrl);
     expect(Object.getOwnPropertyDescriptor(ImageElement.prototype, 'src')).toEqual(src);
     expect(loadImageFile).toHaveBeenCalledOnce();
+  });
+
+  it('records the current PNG Blob URL path without requiring a data URL copy', async () => {
+    installBrowser();
+    const createObjectUrl = Object.getOwnPropertyDescriptor(URL, 'createObjectURL');
+    loadImageFile.mockImplementation(async (file: File) => {
+      const image = new ImageElement();
+      image.src = URL.createObjectURL(file);
+      return { naturalWidth: 2, naturalHeight: 2 };
+    });
+    prepareFile('AQID');
+
+    const result = await measureFile({ width: 2, height: 2 }, loadImageFile);
+
+    expect(result.loaderPath).toBe('blob-url');
+    expect(Object.getOwnPropertyDescriptor(URL, 'createObjectURL')).toEqual(createObjectUrl);
+    expect(result.boundaries.map((entry) => entry.marker)).toEqual([
+      'fixture-ready',
+      'load-start',
+      'source-start',
+      'image-src',
+      'image-loaded',
+      'bitmap-adopted',
+    ]);
   });
   it('restores hooks after rejection and refuses mismatched dimensions', async () => {
     installBrowser();
@@ -78,7 +121,7 @@ describe('isolated decoder page', () => {
     expect(await runMalformedControl(fixture, loadImageFile)).toBe(true);
     loadImageFile.mockRejectedValueOnce(new Error('unrelated failure'));
     expect(await runMalformedControl(fixture, loadImageFile)).toBe(false);
-    await expect(measureFile()).rejects.toThrow('No prepared fixture');
+    await expect(measureFile(undefined, loadImageFile)).rejects.toThrow('No prepared fixture');
     expect(() => prepareFile('a'.repeat(6_000_001))).toThrow('cap');
   });
 });

@@ -4,6 +4,8 @@ import { join, relative, sep } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse as parseYaml } from 'yaml';
 
+import { E2E_SHARD_PLAN } from '../e2e-skip-baseline.mjs';
+
 const testDirectory = import.meta.dirname;
 const ciWorkflow = readFileSync(join(testDirectory, '../../.github/workflows/ci.yml'), 'utf8');
 const focusedE2EWorkflow = readFileSync(join(testDirectory, '../../.github/workflows/focused-e2e.yml'), 'utf8');
@@ -34,7 +36,7 @@ const minimumJobHeadroomMinutes = 10;
 // Playwright PR https://github.com/microsoft/playwright/pull/43605 disables TcpPortRandomizationWin starting in v1.65.0.
 const minimumWindowsSocketFixVersion = '1.65.0';
 const focusedRunnerExpression =
-  "${{ github.event.client_payload.platform == 'linux' && 'ubuntu-latest' || github.event.client_payload.platform == 'windows' && 'windows-latest' || github.event.client_payload.platform == 'macos' && 'macos-latest' || 'ubuntu-latest' }}";
+  "${{ github.event.client_payload.platform == 'windows' && 'windows-latest' || 'ubuntu-latest' }}";
 
 function compareVersions(left, right) {
   const leftParts = left.split('.').map(Number);
@@ -192,7 +194,11 @@ function readFixedJobTimeoutMinutes(jobBlock, jobName) {
 function readPlaywrightRunCommands(jobBlock) {
   return [...jobBlock.matchAll(/^[ \t]+run:[ \t]+([^\r\n]*)$/gm)]
     .map((match) => match[1])
-    .filter((command) => /(?:npx playwright test|scripts\/e2e-run\.mjs|test:e2e)/.test(command));
+    .filter(
+      (command) =>
+        /(?:npx playwright test|scripts\/e2e-run\.mjs|e2e-cap\/e2e-memory-cap\.mjs|test:e2e)/.test(command) ||
+        command.includes('@playwright/test/cli.js')
+    );
 }
 
 function readConditionalTestSkipCounts(testRoots, pattern, testFilePattern = /\.(?:test|spec)\.(?:[cm]?[jt]sx?)$/) {
@@ -218,6 +224,15 @@ function readConditionalTestSkipCounts(testRoots, pattern, testFilePattern = /\.
 }
 
 describe('E2E timeout contract', () => {
+  it('detects an unguarded direct Playwright invocation alongside a supervised one', () => {
+    const direct = 'node node_modules/@playwright/test/cli.js test --workers=1';
+    const guarded = 'node "$RUNNER_TEMP/e2e-cap/e2e-memory-cap.mjs" --receipt receipt.json -- ' + direct;
+    expect(readPlaywrightRunCommands('        run: ' + guarded + '\n        run: ' + direct)).toEqual([
+      guarded,
+      direct,
+    ]);
+  });
+
   it('recognizes Windows-only conditional suite skips and aliases', () => {
     const condition = ['process.platform', '!==', "'win32'"].join(' ');
     const suiteSkips = ['describe', 'suite'].map(
@@ -313,15 +328,19 @@ describe('E2E timeout contract', () => {
       'scripts/__tests__/path-identity.test.mjs': 1,
       'scripts/__tests__/quiet-command.test.mjs': 2,
       'scripts/__tests__/windows-command-shim.test.mjs': 9,
+      'scripts/__tests__/windows-job-supervisor.test.mjs': 1,
       'scripts/__tests__/worktree-inventory.test.mjs': 1,
     });
     expect(readConditionalTestSkipCounts(['scripts/__tests__'], WINDOWS_EXCLUDED_SKIP_PATTERN)).toEqual({
-      'scripts/__tests__/agent-board.test.mjs': 2,
+      'scripts/__tests__/agent-board.test.mjs': 3,
       'scripts/__tests__/ci-evidence-collector.test.mjs': 5,
       'scripts/__tests__/chat-search-zstd-ranking.test.mjs': 5,
       'scripts/__tests__/chat-search.tmpdir-allowlist.review.test.mjs': 1,
       'scripts/__tests__/check-ts-project-inventory.test.mjs': 1,
       'scripts/__tests__/ci-bisect.test.mjs': 1,
+      'scripts/__tests__/e2e-memory-cap.fake-linux.test.mjs': 1,
+      'scripts/__tests__/e2e-memory-cap.open-defect.test.mjs': 2,
+      'scripts/__tests__/e2e-memory-receipt-failure.test.mjs': 1,
       'scripts/__tests__/e2e-run-grace.test.mjs': 1,
       'scripts/__tests__/e2e-run.test.mjs': 1,
       'scripts/__tests__/free-chat-search-agent.test.mjs': 1,
@@ -331,11 +350,15 @@ describe('E2E timeout contract', () => {
       'scripts/__tests__/install-hook.test.mjs': 1,
       'scripts/__tests__/landing-attempt-fence.test.mjs': 1,
       'scripts/__tests__/main-landing-alert.test.mjs': 4,
+      'scripts/__tests__/main-landing-blocked-recovery.test.mjs': 1,
+      'scripts/__tests__/merge-release.test.mjs': 1,
+      'scripts/__tests__/main-landing-refreeze-landed.open-defect.test.mjs': 2,
       'scripts/__tests__/merge-takeover-guard.test.mjs': 11,
       'scripts/__tests__/path-identity.test.mjs': 3,
       'scripts/__tests__/ph-lock.test.mjs': 11,
       'scripts/__tests__/pinned-git-transport.test.mjs': 1,
       'scripts/__tests__/pinned-git-transport.review.test.mjs': 3,
+      'scripts/__tests__/process-candidates.test.mjs': 1,
       'scripts/__tests__/protection-profile.test.mjs': 1,
       'scripts/__tests__/publication-batch.test.mjs': 1,
       'scripts/__tests__/publication-graph.review.test.mjs': 2,
@@ -343,6 +366,7 @@ describe('E2E timeout contract', () => {
       'scripts/__tests__/publish-main.cli.review.test.mjs': 1,
       'scripts/__tests__/recover-stale-auto-merge.test.mjs': 3,
       'scripts/__tests__/repo-state-gate.test.mjs': 3,
+      'scripts/__tests__/review-preview-custody.test.mjs': 5,
       'scripts/__tests__/sync-agent-skills.test.mjs': 5,
       'scripts/__tests__/supervised-test.test.mjs': 1,
       'scripts/__tests__/tool-cache.test.mjs': 1,
@@ -457,12 +481,15 @@ describe('E2E timeout contract', () => {
     const matrix = readCiE2EMatrix();
     const playwrightTimeouts = readPlaywrightCiTimeouts();
 
-    const expectedMatrix = ['linux', 'macos', 'windows'].flatMap((platform) =>
-      Array.from({ length: 8 }, (_, index) => `${platform}/shard-${index + 1}`)
+    // Hosted macOS is paused; the matrix and the validator's plan must say the same.
+    expect(Object.keys(E2E_SHARD_PLAN)).toEqual(['linux', 'windows']);
+    const expectedMatrix = Object.entries(E2E_SHARD_PLAN).flatMap(([platform, shards]) =>
+      shards.map((shard) => `${platform}/shard-${shard}`)
     );
     expect(matrix.map(({ platform, shard }) => `${platform}/shard-${shard}`).sort()).toEqual(expectedMatrix.sort());
+    expect(ciWorkflow).not.toMatch(/macos-latest/);
     expect(readPlaywrightRunCommands(job)).toEqual([
-      'npx playwright test --shard=${{ matrix.shard }}/${{ matrix.shards }}',
+      'node "$RUNNER_TEMP/e2e-cap/e2e-memory-cap.mjs" --receipt e2e-memory-receipt.json -- node node_modules/@playwright/test/cli.js test --shard=${{ matrix.shard }}/${{ matrix.shards }}',
     ]);
 
     for (const entry of matrix) {
@@ -470,7 +497,6 @@ describe('E2E timeout contract', () => {
         {
           linux: 'ubuntu-latest',
           windows: 'windows-latest',
-          macos: 'macos-latest',
         }[entry.platform]
       );
       expect(entry.shards).toBe(8);
@@ -480,7 +506,7 @@ describe('E2E timeout contract', () => {
           : 'npm run test:e2e:install'
       );
 
-      const playwrightTimeoutMinutes = entry.platform === 'macos' ? playwrightTimeouts.macos : playwrightTimeouts.other;
+      const playwrightTimeoutMinutes = playwrightTimeouts.other;
       expect(entry.jobTimeoutMinutes - playwrightTimeoutMinutes).toBeGreaterThanOrEqual(minimumJobHeadroomMinutes);
     }
   });
@@ -513,8 +539,17 @@ describe('E2E timeout contract', () => {
     for (const [workflow, jobName] of workflows) {
       const job = readJobBlock(workflow, jobName);
       const validateTrustedPath = job.indexOf('- name: Validate trusted checkout path');
-      const trustedCheckout = job.indexOf('- name: Checkout trusted pinned-browser patcher');
-      const preservePatcher = job.indexOf('- name: Preserve trusted pinned-browser patcher');
+      const usesMemorySupervisor = job.includes('- name: Checkout trusted E2E helpers');
+      const trustedCheckout = job.indexOf(
+        usesMemorySupervisor
+          ? '- name: Checkout trusted E2E helpers'
+          : '- name: Checkout trusted pinned-browser patcher'
+      );
+      const preservePatcher = job.indexOf(
+        usesMemorySupervisor
+          ? '- name: Preserve trusted E2E helpers'
+          : '- name: Preserve trusted pinned-browser patcher'
+      );
       const applyOverride = job.indexOf('run: node "$RUNNER_TEMP/pin-playwright-browser-config.mjs" apply');
       const verifyResolvedBrowser = job.indexOf('run: node "$RUNNER_TEMP/pin-playwright-browser-config.mjs" verify');
       const verifyBrowserStep = job.indexOf('- name: Verify resolved pinned browser');
@@ -535,7 +570,23 @@ describe('E2E timeout contract', () => {
       );
       expect(preservePatcher).toBeGreaterThan(trustedCheckout);
       expect(checkoutBlock).toContain('ref: ${{ github.sha }}');
-      expect(checkoutBlock).toContain('sparse-checkout: scripts/pin-playwright-browser-config.mjs');
+      if (usesMemorySupervisor) {
+        expect(checkoutBlock).toContain('sparse-checkout: |');
+        for (const helper of [
+          'scripts/pin-playwright-browser-config.mjs',
+          'scripts/e2e-memory-cap.mjs',
+          'scripts/lib/e2e-memory-cap.mjs',
+          'scripts/e2e-run/windows-job.mjs',
+          'scripts/e2e-run/windows-memory-cap.mjs',
+          'scripts/e2e-run/windows-job-supervisor.cs',
+        ]) {
+          expect(checkoutBlock).toContain(helper);
+          expect(preserveBlock).toContain('trusted-workflow/' + helper);
+        }
+        expect(preserveBlock).toContain('"$RUNNER_TEMP/e2e-cap/');
+      } else {
+        expect(checkoutBlock).toContain('sparse-checkout: scripts/pin-playwright-browser-config.mjs');
+      }
       expect(preserveBlock).toContain('cp trusted-workflow/scripts/pin-playwright-browser-config.mjs');
       expect(preserveBlock).toContain('rm -rf -- trusted-workflow');
       expect(applyOverride).toBeGreaterThan(setupVerification);
@@ -574,15 +625,35 @@ describe('E2E timeout contract', () => {
     const job = readJobBlock(focusedE2EWorkflow, 'focused-e2e');
     const jobTimeoutMinutes = readFixedJobTimeoutMinutes(job, 'focused-e2e');
     const playwrightTimeouts = readPlaywrightCiTimeouts();
-    expect(readPlaywrightRunCommands(job)).toEqual(['npx playwright test --workers=1 "$E2E_SPEC"']);
+    expect(readPlaywrightRunCommands(job)).toEqual([
+      'node "$RUNNER_TEMP/e2e-cap/e2e-memory-cap.mjs" --receipt e2e-memory-receipt.json -- node node_modules/@playwright/test/cli.js test --workers=1 "$E2E_SPEC"',
+    ]);
     expect(readWorkflowScalar(job, 'runs-on').trim()).toBe(focusedRunnerExpression);
     const browserSetupMinutes = 5;
-    for (const platform of ['linux', 'windows', 'macos']) {
-      const playwrightTimeoutMinutes = platform === 'macos' ? playwrightTimeouts.macos : playwrightTimeouts.other;
-      expect(jobTimeoutMinutes - browserSetupMinutes - playwrightTimeoutMinutes).toBeGreaterThanOrEqual(
-        minimumJobHeadroomMinutes
-      );
-    }
+    expect(jobTimeoutMinutes - browserSetupMinutes - playwrightTimeouts.other).toBeGreaterThanOrEqual(
+      minimumJobHeadroomMinutes
+    );
+    expect(focusedE2EWorkflow).not.toMatch(/macos-latest/);
+    expect(focusedE2EWorkflow).toContain('[[ "$PLATFORM" != "macos" ]] || {');
+  });
+
+  it('checks the reports with the validator of the workflow commit, against the source baseline', () => {
+    const job = parseYaml(ciWorkflow).jobs['e2e-skip-baseline'];
+    const step = (name) => job.steps.find((candidate) => candidate.name === name);
+    const trusted = step('Checkout the trusted report validator').with;
+    expect(step('Checkout').with.ref).toBe('${{ needs.validate-dispatch.outputs.source_sha }}');
+    expect(trusted.ref).toBe('${{ github.sha }}');
+    expect(trusted.path).toBe('trusted-workflow');
+    expect(step('Enforce the reviewed E2E skip baseline').run).toBe(
+      'node trusted-workflow/scripts/e2e-skip-baseline.mjs --artifacts-dir playwright-artifacts'
+    );
+    // Every file the validator imports must be in the sparse checkout.
+    const validator = readFileSync(join(testDirectory, '../e2e-skip-baseline.mjs'), 'utf8');
+    const imports = [...validator.matchAll(/from '\.\/([^']+)'/g)].map((match) => `scripts/${match[1]}`);
+    expect(imports.length).toBeGreaterThan(0);
+    expect(trusted['sparse-checkout'].split('\n').filter(Boolean).sort()).toEqual(
+      ['scripts/e2e-skip-baseline.mjs', ...imports].sort()
+    );
   });
 
   it('keeps ten minutes of nominal job headroom after both Linux baseline-capture runs', () => {

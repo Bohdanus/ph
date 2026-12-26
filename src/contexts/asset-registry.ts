@@ -64,10 +64,11 @@ type MaterializationResult<Metadata> = Readonly<{
   metadata: Metadata;
 }>;
 
-export type DocumentReleaseFailure = Readonly<{ documentId: string; error: unknown }>;
+/** `documentId` is absent when the failure came from evicting a materialization that no document owns. */
+export type DocumentReleaseFailure = Readonly<{ documentId?: string; error: unknown }>;
 
 export type AssetRegistryOptions = Readonly<{
-  /** Called for every document release callback that threw. A throw from this callback is swallowed. */
+  /** Called for every failure recorded in `releaseFailures`. A throw from this callback is swallowed. */
   onReleaseError?: (failure: DocumentReleaseFailure) => void;
   maxCacheBytes?: number;
   maxCacheEntries?: number;
@@ -77,9 +78,32 @@ const DEFAULT_MAX_CACHE_BYTES = 64 * 1024 * 1024;
 const DEFAULT_MAX_CACHE_ENTRIES = 64;
 const MAX_RELEASE_FAILURES = 32;
 
+/**
+ * A cache byte count or limit must be a non-negative safe integer. `NaN` would poison `cacheBytes` permanently
+ * (every later comparison is false, so nothing is ever evicted), a negative size would under-count, and a value
+ * past `Number.MAX_SAFE_INTEGER` loses the exactness that eviction arithmetic relies on. Zero is valid: a zero
+ * byte budget evicts every released entry.
+ */
+function isValidByteCount(value: number): boolean {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+
+function requireByteCount(name: string, value: number): void {
+  if (!isValidByteCount(value)) {
+    throw new RangeError(`${name} must be a non-negative safe integer, received ${String(value)}`);
+  }
+}
+
 function bitmapDimension(bitmap: BitmapSource, dimension: 'width' | 'height'): number {
   const value = bitmap[dimension];
   return typeof value === 'number' && Number.isFinite(value) ? Math.max(1, Math.ceil(value)) : 1;
+}
+
+/** RGBA8 bytes of a produced bitmap, or NaN when its sides are not both positive integers. */
+function rasterByteCount(bitmap: BitmapSource): number {
+  const { width, height } = bitmap as Readonly<{ width: number; height: number }>;
+  const isSide = (side: number) => Number.isSafeInteger(side) && side > 0;
+  return isSide(width) && isSide(height) ? width * height * 4 : Number.NaN;
 }
 
 function sourceType(bitmap: BitmapSource): AssetRecord['sourceType'] {
@@ -121,6 +145,14 @@ function immutableRasterCopy(bitmap: BitmapSource): BitmapSource {
  * into a registry-owned immutable ImageBitmap before assigning an AssetId.
  * A mutable source object's identity represents that first snapshot while the
  * asset remains live; callers must use a new object to register revised pixels.
+ * Of overlapping async captures, the copy that settles first is that snapshot.
+ *
+ * Likewise the first registration of an external ImageBitmap fixes its ownership
+ * for every document sharing the asset; a later `ownership` is ignored. The one
+ * production registrar, `registerRaster` in `history-adapter.ts`, always passes
+ * `borrow` for layer rasters, which are not drawn into once published. A caller
+ * that needs to adopt a shared bitmap, or to re-register a redrawn canvas, must
+ * change this contract.
  */
 export class AssetRegistry {
   private readonly assets = new Map<AssetId, AssetEntry>();
@@ -129,6 +161,8 @@ export class AssetRegistry {
   private readonly documentInvalidationEpochs = new Map<string, number>();
   private readonly disposedDocuments = new Set<string>();
   private readonly documentReleases = new Map<string, Array<() => void>>();
+  /** Documents whose releases `disposeDocument` must leave attached until they are settled. */
+  private readonly heldReleases = new Set<string>();
   private readonly failedReleases: DocumentReleaseFailure[] = [];
   private readonly onReleaseError: ((failure: DocumentReleaseFailure) => void) | undefined;
   private readonly cache = new Map<string, CacheEntry>();
@@ -142,6 +176,8 @@ export class AssetRegistry {
   constructor(options: AssetRegistryOptions = {}) {
     this.maxCacheBytes = options.maxCacheBytes ?? DEFAULT_MAX_CACHE_BYTES;
     this.maxCacheEntries = options.maxCacheEntries ?? DEFAULT_MAX_CACHE_ENTRIES;
+    requireByteCount('maxCacheBytes', this.maxCacheBytes);
+    requireByteCount('maxCacheEntries', this.maxCacheEntries);
     this.onReleaseError = options.onReleaseError;
   }
 
@@ -173,10 +209,13 @@ export class AssetRegistry {
       rollback: () => {
         if (settled) return;
         settled = true;
+        // Detach every baseline before invoking any potentially throwing close callback.
+        const steps: Array<() => void> = [];
         for (const [assetId, entry] of this.assets) {
           if (existingAssets.has(assetId) || !entry.baselineDocuments.delete(documentId)) continue;
-          this.release(assetId);
+          steps.push(() => this.release(assetId));
         }
+        finishDisposals(steps);
       },
     };
   }
@@ -364,6 +403,8 @@ export class AssetRegistry {
     if (this.shutdownComplete) {
       throw new DOMException('Materialization refused after asset registry shutdown', 'AbortError');
     }
+    // Refuse an invalid explicit size before the producer runs or any document state is touched.
+    if (input.byteSize !== undefined) requireByteCount('byteSize', input.byteSize);
     const documentId = input.documentId;
     if (documentId !== undefined && !this.documentGenerations.has(documentId)) {
       this.documentGenerations.set(documentId, 0);
@@ -413,13 +454,22 @@ export class AssetRegistry {
           throw new DOMException('Materialization invalidated by document disposal', 'AbortError');
         }
 
+        // An override can raise the charge but never lower it below the pixels the cache would retain. `Math.max`
+        // keeps the NaN of invalid geometry, so a valid override cannot admit it.
+        const byteSize = Math.max(rasterByteCount(result.bitmap), input.byteSize ?? 0);
+        // Bad geometry or an overflowing size is only known now, and adding it to the running total can overflow too. The produced
+        // bitmap was never adopted, so it is disposed exactly once here and nothing is inserted.
+        if (!isValidByteCount(byteSize) || !Number.isSafeInteger(this.cacheBytes + byteSize)) {
+          disposeOwnedBitmap(result.bitmap);
+          throw new RangeError(`Materialization byte size is not a safe cache size: ${String(byteSize)}`);
+        }
+
         const entry: CacheEntry = {
           cacheKey,
           key: input.key,
           documentId,
           bitmap: result.bitmap,
-          byteSize:
-            input.byteSize ?? bitmapDimension(result.bitmap, 'width') * bitmapDimension(result.bitmap, 'height') * 4,
+          byteSize,
           metadata: result.metadata,
           // Reserve the first lease before cache eviction. Concurrent waiters
           // retain below after the shared producer resolves.
@@ -429,7 +479,11 @@ export class AssetRegistry {
         };
         this.cache.set(cacheKey, entry);
         this.cacheBytes += entry.byteSize;
-        this.evictCache();
+        // The new entry is already retained, so a throw here would strand it with no lease holder. A failed close of
+        // an older bitmap is recorded instead: that entry left the cache, but its memory may not have been freed.
+        this.evictCache((evicted) =>
+          this.runRelease(evicted.documentId, () => this.removeCacheEntry(evicted.cacheKey, evicted))
+        );
         return entry;
       })();
       this.pendingMaterializations.set(cacheKey, pending);
@@ -459,7 +513,32 @@ export class AssetRegistry {
     return lease;
   }
 
-  /** The most recent document release callbacks that threw (bounded, oldest dropped). Never cleared by dispose. */
+  /** Read-only view of every raster this registry holds, for a memory census. Takes no lease and copies no pixels. */
+  censusHoldings() {
+    return {
+      assets: [...this.assets.values()].map((entry) => ({
+        bitmap: entry.bitmap,
+        documentId: entry.record.documentId,
+        baselineDocumentIds: [...entry.baselineDocuments],
+        retainCount: entry.retainCount,
+      })),
+      cache: [...this.cache.values()].map((entry) => ({
+        cacheKey: entry.cacheKey,
+        key: entry.key,
+        bitmap: entry.bitmap,
+        documentId: entry.documentId,
+        metadata: entry.metadata,
+        retainCount: entry.retainCount,
+      })),
+      pendingMaterializations: this.pendingMaterializations.size,
+      releaseFailures: this.failedReleases.length,
+    };
+  }
+
+  /**
+   * The most recent document release callbacks, and bitmap closes during eviction for a new materialization, that
+   * threw (bounded, oldest dropped). Never cleared by dispose.
+   */
   get releaseFailures(): readonly DocumentReleaseFailure[] {
     return [...this.failedReleases];
   }
@@ -469,19 +548,28 @@ export class AssetRegistry {
    * registry already shut down, the id is disposed, or `expectedGeneration` is given and no longer equals
    * `getDocumentGeneration(documentId)` (the document was disposed and may have been reopened since the caller looked).
    * Never throws: a throwing release is recorded in `releaseFailures` and reported to `onReleaseError`.
+   *
+   * Returns the way to take `release` off a document that has not run it, for a caller that has settled it otherwise.
    */
-  attachDocumentRelease(documentId: string, release: () => void, expectedGeneration?: number): void {
+  attachDocumentRelease(documentId: string, release: () => void, expectedGeneration?: number): () => void {
     const stale = expectedGeneration !== undefined && expectedGeneration !== this.getDocumentGeneration(documentId);
     if (this.shutdownComplete || this.disposedDocuments.has(documentId) || stale) {
       this.runRelease(documentId, release);
-      return;
+      return () => {};
     }
-    const list = this.documentReleases.get(documentId);
-    if (list) list.push(release);
-    else this.documentReleases.set(documentId, [release]);
+    const list = this.documentReleases.get(documentId) ?? [];
+    list.push(release);
+    this.documentReleases.set(documentId, list);
+    return () => {
+      // A list no longer on the map is being run, or has been.
+      if (this.documentReleases.get(documentId) !== list) return;
+      const at = list.indexOf(release);
+      if (at >= 0) list.splice(at, 1);
+      if (!list.length) this.documentReleases.delete(documentId);
+    };
   }
 
-  private runRelease(documentId: string, release: () => void): void {
+  private runRelease(documentId: string | undefined, release: () => void): void {
     try {
       release();
     } catch (error) {
@@ -505,6 +593,21 @@ export class AssetRegistry {
     for (const release of list) this.runRelease(documentId, release);
   }
 
+  /**
+   * Keeps a document's releases (its memory charges) attached through `disposeDocument`, for a caller with more to let
+   * go of afterwards. Returning a charge first would admit new work against memory a failed close still holds.
+   * `shutdown` runs them regardless.
+   */
+  holdDocumentReleases(documentId: string): void {
+    this.heldReleases.add(documentId);
+  }
+
+  /** Runs the releases held for a document, once. Call when everything they pay for is gone. */
+  settleDocumentReleases(documentId: string): void {
+    this.heldReleases.delete(documentId);
+    this.runDocumentReleases(documentId);
+  }
+
   disposeDocument(documentId: string): void {
     this.documentInvalidationEpochs.set(documentId, (this.documentInvalidationEpochs.get(documentId) ?? 0) + 1);
     if (this.disposedDocuments.has(documentId)) return;
@@ -521,7 +624,7 @@ export class AssetRegistry {
       entry.invalidated = true;
       if (entry.retainCount === 0) steps.push(() => this.removeCacheEntry(key, entry));
     }
-    steps.push(() => this.runDocumentReleases(documentId));
+    if (!this.heldReleases.has(documentId)) steps.push(() => this.runDocumentReleases(documentId));
     finishDisposals(steps);
   }
 
@@ -532,14 +635,16 @@ export class AssetRegistry {
    */
   reconcileDocumentAssets(documentId: string, reachableAssetIds: ReadonlySet<AssetId>): void {
     this.documentInvalidationEpochs.set(documentId, (this.documentInvalidationEpochs.get(documentId) ?? 0) + 1);
-    let changed = false;
+    const steps: Array<() => void> = [];
     for (const entry of this.assets.values()) {
       if (!entry.baselineDocuments.has(documentId) || reachableAssetIds.has(entry.record.id)) continue;
       entry.baselineDocuments.delete(documentId);
-      this.release(entry.record.id);
-      changed = true;
+      const assetId = entry.record.id;
+      steps.push(() => this.release(assetId));
     }
-    if (changed) this.nextGeneration(documentId);
+    // Publish the new generation before callbacks can throw or re-enter the registry.
+    if (steps.length) this.nextGeneration(documentId);
+    finishDisposals(steps);
   }
 
   /** Releases every document baseline while respecting active leases. */
@@ -598,13 +703,13 @@ export class AssetRegistry {
     disposeOwnedBitmap(entry.bitmap);
   }
 
-  private evictCache() {
+  private evictCache(remove: (entry: CacheEntry) => void = (entry) => this.removeCacheEntry(entry.cacheKey, entry)) {
     while (this.cache.size > this.maxCacheEntries || this.cacheBytes > this.maxCacheBytes) {
       const candidate = [...this.cache.values()]
         .filter((entry) => entry.retainCount === 0)
         .sort((left, right) => left.lastUsed - right.lastUsed)[0];
       if (!candidate) break;
-      this.removeCacheEntry(candidate.cacheKey, candidate);
+      remove(candidate);
     }
   }
 }

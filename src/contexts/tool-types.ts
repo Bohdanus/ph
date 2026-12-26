@@ -6,7 +6,7 @@ import type { ColorsToolArgs } from '../tools/colors.ts';
 import type { TextToolArgs } from '../tools/text.ts';
 import type { BlurToolArgs } from '../tools/blur.ts';
 import type { LevelsToolArgs } from '../tools/levels.ts';
-import type { RepositionToolArgs } from '../tools/reposition.ts';
+import type { RepositionToolSettings } from '../tools/reposition.ts';
 import type { LassoToolArgs } from '../tools/polygonSelection.ts';
 import type { RectangularSelectionToolArgs } from '../tools/rectangularSelection.ts';
 import type { SingleColumnMarqueeToolArgs, SingleRowMarqueeToolArgs } from '../tools/singleRowColumnMarquee.ts';
@@ -36,7 +36,7 @@ import type { FilterToolArgs } from '../tools/filter.ts';
 import type { BitmapSource, Pos, Size } from './general-types.ts';
 
 export type ToolArgsByName = {
-  reposition: RepositionToolArgs;
+  reposition: RepositionToolSettings;
   blur: BlurToolArgs;
   color: ColorsToolArgs;
   levels: LevelsToolArgs;
@@ -160,6 +160,8 @@ export type BlankImageParams = {
 export type NewDocumentBlankParams = {
   color: string;
   opacity: number;
+  /** The new document's pixels per inch. It is the document's and never reaches the layer's source. */
+  resolution?: number;
 } & NewBedrockSize;
 
 export type FileImageParams = {

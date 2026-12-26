@@ -8,6 +8,7 @@ import {
   getSession,
   observeSession,
   openSession,
+  parkActiveSession,
   presentationTokenFor,
   updateSessionData,
   type SessionRegistry,
@@ -61,6 +62,15 @@ describe('session registry: identity and partition', () => {
     expect(getSession(next, a)?.data.pixels).toBe('A2');
     expect(getSession(next, a)?.revision).toBe(1);
     expect(getSession(next, b)).toBe(before);
+  });
+
+  it('refreshes display text only when an update supplies a new label', () => {
+    const { registry, a } = twoPhotos();
+    const next = mustOk(updateSessionData(registry, a, { data: doc('A2'), label: 'renamed.png' }));
+
+    expect(getSession(next, a)).toMatchObject({ label: 'renamed.png', revision: 1 });
+    const unchanged = mustOk(updateSessionData(next, a, { data: doc('A3') }));
+    expect(getSession(unchanged, a)).toMatchObject({ label: 'renamed.png', revision: 2 });
   });
 
   it('keeps one authoritative record per id: updating replaces the payload, it does not add a second', () => {
@@ -239,5 +249,34 @@ describe('session registry with the identity tokens', () => {
     const token = presentationTokenFor(registry, b)!;
 
     expect(checkPresentationToken(token, observeSession(registry, b))).toEqual({ ok: false, reason: 'not-active' });
+  });
+});
+
+describe('session registry: parking the active session with nothing taking its place (PEWORK-581)', () => {
+  it('saves the slice, leaves nothing active and advances the epoch once; the survivor is the same object', () => {
+    const { registry, a, b } = twoPhotos();
+    const survivor = getSession(registry, b);
+
+    const parked = mustOk(parkActiveSession(registry, a, doc('A-parked')));
+
+    expect(parked.activeId).toBeNull();
+    expect(parked.activationEpoch).toBe(registry.activationEpoch + 1);
+    expect(parked.sessions.map((session) => session.id)).toEqual([a, b]);
+    expect(getSession(parked, a)?.data.pixels).toBe('A-parked');
+    expect(getSession(parked, a)?.revision).toBe(getSession(registry, a)!.revision + 1);
+    expect(getSession(parked, b)).toBe(survivor);
+    expect(parked.closedIds).toEqual([]);
+  });
+
+  it('refuses a session that is not the active one, naming why, and changes nothing', () => {
+    const { registry, a, b } = twoPhotos();
+    const closed = mustOk(closeSession(registry, b));
+
+    expect(parkActiveSession(registry, b, doc('X'))).toEqual({ ok: false, reason: 'not-active', registry });
+    expect(parkActiveSession(closed, b, doc('X'))).toEqual({ ok: false, reason: 'closed', registry: closed });
+    expect(parkActiveSession(registry, 'session-99', doc('X'))).toMatchObject({ reason: 'missing-target' });
+    expect(parkActiveSession(registry, undefined, doc('X'))).toMatchObject({ reason: 'malformed-target' });
+    const shell = mustOk(parkActiveSession(registry, a, doc('A')));
+    expect(parkActiveSession(shell, a, doc('X'))).toEqual({ ok: false, reason: 'not-active', registry: shell });
   });
 });

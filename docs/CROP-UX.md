@@ -38,9 +38,16 @@ unconditional Photoshop behavior when Delete Cropped Pixels is enabled.
 
 ## App contract
 
-The app has no Delete Cropped Pixels toggle or Reveal All command. Its crop commits a document-frame
-change while retaining layer source pixels in the live document model, so it implements the
-non-destructive case as its default behavior.
+The app has no Reveal All command. Its crop commits a document-frame change while retaining layer
+source pixels in the live document model, so it implements the non-destructive case as its default
+behavior.
+
+**Delete Cropped Pixels** is off by default. With it on, the same single history entry also makes
+transparent what lies outside the new frame on every raster layer, hidden, locked and Background
+layers included; text and shape layers keep their source. Expanding the canvas does not bring those
+pixels back, and Undo does. A rotated crop, a layer with an editable operation, an unfinished edit
+and a document past the memory budget are refused with the reason in the Crop panel, leaving the
+document and the crop box as they were.
 
 - For the **axis-aligned crop flow covered by this task**, after applying a crop, making other edits,
   and selecting Crop again, retained source content outside the current document frame must appear

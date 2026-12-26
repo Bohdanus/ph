@@ -9,7 +9,8 @@ import { saveLastSettings } from '../util/settings.ts';
  * A Filter Gallery stack is a DRAFT bound to the layer it was first previewed on (PEWORK-240), and
  * so is a filter command's dialog session, `Filter ▸ Blur ▸ Gaussian Blur…` (PEWORK-245,
  * `useFilterDialog`). Both register here as draft owners, so the tool switch, the layer commands,
- * export and autosave treat a dialog's preview exactly as they treat the gallery's.
+ * export and autosave treat a dialog's preview exactly as they treat the gallery's. A large Smudge
+ * held for the user's answer (`SmudgeToolArea`, PEWORK-1375) registers its frozen partial preview too.
  *
  * Every other preview in the app is committed when the user moves on: `goToTool` runs an unscoped
  * `commitDirtyTool()`, which records Brightness/Contrast, Levels or Free Transform as a history
@@ -154,10 +155,17 @@ export type FilterGalleryDraftOwner = Readonly<{
    * slot in the same document (`ownsPreviewSlot`); otherwise `null`.
    */
   preview: () => LayerPreviewRecord | null;
+  /** Whether there is a draft to lose. An owner without this holds one for as long as it is registered. */
+  holdsDraft?: () => boolean;
 }>;
 
 /** The open galleries and filter dialogs, for the commands that must not commit a draft. */
 const draftOwners = new Set<FilterGalleryDraftOwner>();
+
+/** Whether a gallery or filter dialog currently owns an unsettled draft. An open gallery with no filter in it does not. */
+export function hasFilterGalleryDraftOwners(): boolean {
+  return [...draftOwners].some((owner) => owner.holdsDraft?.() ?? true);
+}
 
 /** Registers a mounted gallery or an open filter dialog; returns the unregister function. */
 export function registerFilterGalleryDraftOwner(owner: FilterGalleryDraftOwner): () => void {

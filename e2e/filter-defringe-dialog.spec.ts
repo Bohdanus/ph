@@ -9,6 +9,8 @@ import { expectNoDiscardPrompt } from './helpers/discard-prompt';
 import { getRedoButton, getUndoButton } from './helpers/history-helpers';
 import { waitForCommittedAnts } from './helpers/selection-ants';
 import { DEFAULT_TEST_TIMEOUT_MS } from './helpers/timeouts';
+import type { Selection } from '../src/contexts/general-types.ts';
+import type { Layer } from '../src/contexts/layer-types.ts';
 
 /**
  * PEWORK-1039 (DF-6): `Filter ▸ Other ▸ Reduce Color Fringing…` end to end, in the manner of
@@ -33,6 +35,26 @@ const SCENE_SEED = 2026;
 const FIXTURES_URL = '/src/util/__tests__/defringe-quality-fixtures.ts';
 const ORACLE_URL = '/src/filters/defringe-int.ts';
 const TITLE = 'Reduce Color Fringing';
+
+/** The part of a generated scene that becomes the photograph: a SIZE window at (x, y) of a width x height scene. */
+type SceneWindow = { width: number; height: number; x: number; y: number };
+const WHOLE_SCENE: SceneWindow = { ...SIZE, x: 0, y: 0 };
+/** A window whose top left corner holds a wide green rim: the filter changes every pixel of x 1..4, y 2..4. */
+const RIM_AT_ORIGIN: SceneWindow = { width: 1920, height: 1280, x: 240, y: 273 };
+
+/** A 3 x 2 pixel selection, rows 111 / 110 (packed LSB first), set half a pixel off the raster's grid. */
+const SOFT_MASK = { width: 3, height: 2, data: 'Hw==' };
+const SOFT_MASK_OFFSET = { x: 1.5, y: 2.5 };
+/** The coverage that selection gives, by hand: the area of each pixel it covers, of 255. Zero elsewhere. */
+const SOFT_COVERAGE = {
+  x: 1,
+  y: 2,
+  rows: [
+    [64, 128, 128, 64],
+    [128, 255, 191, 64],
+    [64, 128, 64, 0],
+  ],
+};
 
 type Params = { purpleAmount: number; greenAmount: number; fringeWidth: number; reach: number };
 type Edit = { key: keyof Params; text: string; valuetext: string };
@@ -93,17 +115,23 @@ async function recordRenderer(page: Page) {
 }
 
 /** The fringe photograph, as PNG bytes, built in the page from the quality contract's scene generator. */
-async function makeFringePhotoPng(page: Page): Promise<Buffer> {
+async function makeFringePhotoPng(page: Page, scene: SceneWindow): Promise<Buffer> {
   const base64 = await page.evaluate(
-    async ({ url, width, height, seed }) => {
+    async ({ url, width, height, seed, source }) => {
       const { photoLikeScene } = (await import(
         /* @vite-ignore */ url
       )) as typeof import('../src/util/__tests__/defringe-quality-fixtures.ts');
-      const scene = photoLikeScene(width, height, seed);
+      const generated = photoLikeScene(source.width, source.height, seed);
       const canvas = document.createElement('canvas');
       canvas.width = width;
       canvas.height = height;
-      canvas.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(scene.data), width, height), 0, 0);
+      canvas
+        .getContext('2d')!
+        .putImageData(
+          new ImageData(new Uint8ClampedArray(generated.data), source.width, source.height),
+          -source.x,
+          -source.y
+        );
       const blob = await new Promise<Blob>((resolve, reject) => {
         canvas.toBlob((value) => (value ? resolve(value) : reject(new Error('no PNG'))), 'image/png');
       });
@@ -112,16 +140,16 @@ async function makeFringePhotoPng(page: Page): Promise<Buffer> {
       for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
       return btoa(binary);
     },
-    { url: FIXTURES_URL, width: SIZE.width, height: SIZE.height, seed: SCENE_SEED }
+    { url: FIXTURES_URL, width: SIZE.width, height: SIZE.height, seed: SCENE_SEED, source: scene }
   );
   return Buffer.from(base64, 'base64');
 }
 
 /** Opens the fringe photograph through File ▸ Open, as a user opens a file. */
-async function openFringePhoto(page: Page) {
+async function openFringePhoto(page: Page, scene: SceneWindow = WHOLE_SCENE) {
   await page.goto('/');
   await expect(getWorkspaceCanvas(page)).toBeVisible();
-  const buffer = await makeFringePhotoPng(page);
+  const buffer = await makeFringePhotoPng(page, scene);
   const chooser = page.waitForEvent('filechooser');
   await page.getByTestId('header-file-menu-button').click();
   await page.getByTestId('header-file-open-button').click();
@@ -280,6 +308,180 @@ async function compareSelection(
     },
     { oracleUrl: ORACLE_URL, contractUrl: '/src/filters/filter-contract.ts', area: rect, values: params, edge: margin }
   );
+}
+
+/** The parts of the store this spec uses; the e2e project compiles no JSX, so it cannot import the real type. */
+type PageStoreState = {
+  layers: Record<string, Layer>;
+  activeLayerId: string | null;
+  selections: Selection[];
+  activeSelectionId: string | null;
+  documentFrame: { x: number; y: number; width: number; height: number };
+  history: { args?: unknown }[];
+  historyIndex: number;
+  branchRevision?: number;
+};
+type PageStore = [{ getCurrentState(): PageStoreState }, (action: { type: string; payload: unknown }) => void];
+/** `planHistoryAppend`, the planner every history writer calls; its real type does not compile here either. */
+type HistoryPlanner = {
+  planHistoryAppend(input: object): { entry: unknown; durableEntry: unknown; diagnostics: unknown };
+};
+
+/** Finds the running app's store (the StoreProvider's context value) from the React root, as `__defringeStore`. */
+async function exposeStore(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    type Fiber = { child: Fiber | null; sibling: Fiber | null; memoizedProps: { value?: unknown } | null };
+    const root = document.getElementById('root') as unknown as Record<string, Fiber>;
+    const key = Object.keys(root).find((name) => name.startsWith('__reactContainer'));
+    if (!key) throw new Error('no React root');
+    const pending: (Fiber | null)[] = [root[key]!];
+    while (pending.length > 0) {
+      const fiber = pending.pop();
+      if (!fiber) continue;
+      const value = fiber.memoizedProps?.value;
+      if (
+        Array.isArray(value) &&
+        typeof (value[0] as { getCurrentState?: unknown } | null)?.getCurrentState === 'function' &&
+        typeof value[1] === 'function'
+      ) {
+        (window as unknown as { __defringeStore: unknown }).__defringeStore = value;
+        return;
+      }
+      pending.push(fiber.sibling, fiber.child);
+    }
+    throw new Error('the store provider is not in the React tree');
+  });
+}
+
+/**
+ * Commits SOFT_MASK as the active selection, at the active layer's raster origin plus SOFT_MASK_OFFSET, and
+ * returns that origin. A gesture snaps to whole pixels, so this makes the edit the Magic Wand makes for a pixel
+ * selection (`useSelectionHistory`'s commit): the same constructor, history plan and store action.
+ */
+async function commitSoftSelection(page: Page): Promise<{ x: number; y: number; width: number; height: number }> {
+  await exposeStore(page);
+  return page.evaluate(
+    async ({ urls, mask, offset }) => {
+      const { stageProcessorInput } = (await import(
+        /* @vite-ignore */ urls.evaluator
+      )) as typeof import('../src/contexts/presentation-evaluator.ts');
+      const { createCommittedRasterSelection } = (await import(
+        /* @vite-ignore */ urls.selection
+      )) as typeof import('../src/util/selection.ts');
+      const { selectionSnapshot } = (await import(
+        /* @vite-ignore */ urls.baseline
+      )) as typeof import('../src/contexts/selection-baseline.ts');
+      const { planHistoryAppend } = (await import(/* @vite-ignore */ urls.append)) as HistoryPlanner;
+      const [store, dispatch] = (window as unknown as { __defringeStore: PageStore }).__defringeStore;
+      const state = store.getCurrentState();
+      const layer = state.layers[state.activeLayerId!]!;
+      const { bounds } = stageProcessorInput(layer, (layer.tmpCanvas ?? layer.bitmap)!);
+      const selection = createCommittedRasterSelection({
+        id: 'soft-selection',
+        rasterMask: mask,
+        pos: { x: bounds.x + offset.x, y: bounds.y + offset.y, width: mask.width, height: mask.height },
+        sourceTool: 'magic-wand',
+      });
+      if (!selection) throw new Error('the mask is not a canonical raster selection');
+      const before = selectionSnapshot(state.selections, state.activeSelectionId);
+      const after = { selections: [selection], activeSelectionId: selection.id };
+      const plan = planHistoryAppend({
+        item: {
+          actionName: 'selection',
+          layerId: 'selection',
+          args: { previousSelectionState: before, nextSelectionState: after },
+        },
+        id: crypto.randomUUID(),
+        timeline: { entries: state.history, cursor: state.historyIndex, branchRevision: state.branchRevision ?? 0 },
+        currentFrame: state.documentFrame,
+        currentSelections: before,
+      });
+      dispatch({
+        type: 'COMMIT_DOCUMENT_EDIT',
+        payload: {
+          updates: { ...after, selectionDraft: { status: 'idle' }, selectionCleared: null },
+          historyItem: plan.entry,
+          durableEntry: plan.durableEntry,
+          durableDiagnostics: plan.diagnostics,
+        },
+      });
+      return { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height };
+    },
+    {
+      urls: {
+        evaluator: '/src/contexts/presentation-evaluator.ts',
+        selection: '/src/util/selection.ts',
+        baseline: '/src/contexts/selection-baseline.ts',
+        append: '/src/contexts/history-append.ts',
+      },
+      mask: SOFT_MASK,
+      offset: SOFT_MASK_OFFSET,
+    }
+  );
+}
+
+/** The selection stored in the args of the history entry the document is at. */
+async function storedFilterSelection(page: Page): Promise<unknown> {
+  return page.evaluate(() => {
+    const [store] = (window as unknown as { __defringeStore: PageStore }).__defringeStore;
+    const { history, historyIndex } = store.getCurrentState();
+    return (history[historyIndex]?.args as { selection?: unknown } | undefined)?.selection ?? null;
+  });
+}
+
+type SoftBlend = { digest: string; pixels: number[][] };
+
+/**
+ * What the kept `original` must become under SOFT_COVERAGE: the integer oracle blended in by coverage k, with
+ * the arithmetic written out here for this opaque photograph, round((c0 (255 - k) + c1 k) / 255), so a fault in
+ * the app's own blend cannot move the expectation too. `threshold` gives the control: k is 255 from the
+ * threshold up and 0 below it. `pixels` is the RGBA of the coverage table's pixels, row by row.
+ */
+async function softBlend(page: Page, params: Params, threshold: number | null = null): Promise<SoftBlend> {
+  return page.evaluate(
+    async ({ url, values, coverage, hardFrom }) => {
+      const { reduceColorFringingInt } = (await import(
+        /* @vite-ignore */ url
+      )) as typeof import('../src/filters/defringe-int.ts');
+      const kept = (
+        window as unknown as {
+          __defringeKept: Record<string, { width: number; height: number; data: Uint8ClampedArray }>;
+        }
+      ).__defringeKept.original!;
+      const filtered = reduceColorFringingInt(kept, values);
+      const out = kept.data.slice();
+      const pixels: number[][] = [];
+      coverage.rows.forEach((row, dy) =>
+        row.forEach((exact, dx) => {
+          const k = hardFrom === null ? exact : exact >= hardFrom ? 255 : 0;
+          const i = ((coverage.y + dy) * kept.width + coverage.x + dx) * 4;
+          if (kept.data[i + 3] !== 255 || filtered[i + 3] !== 255) throw new Error('the photograph is not opaque');
+          for (let c = i; c < i + 3; c++) {
+            out[c] = Math.floor((kept.data[c]! * (255 - k) + filtered[c]! * k + 127) / 255);
+          }
+          pixels.push([...out.subarray(i, i + 4)]);
+        })
+      );
+      let hash = 0x811c9dc5;
+      for (let i = 0; i < out.length; i++) hash = Math.imul(hash ^ out[i]!, 0x01000193) >>> 0;
+      return { digest: hash.toString(16).padStart(8, '0'), pixels };
+    },
+    { url: ORACLE_URL, values: params, coverage: SOFT_COVERAGE, hardFrom: threshold }
+  );
+}
+
+/** The document's pixels under the coverage table, RGBA, row by row. */
+async function readSoftPixels(page: Page): Promise<number[][]> {
+  return getWorkspaceCanvas(page).evaluate((node, { x, y, rows }) => {
+    const { data } = (node as HTMLCanvasElement).getContext('2d')!.getImageData(x, y, rows[0]!.length, rows.length);
+    return Array.from({ length: data.length / 4 }, (_, i) => [...data.subarray(i * 4, i * 4 + 4)]);
+  }, SOFT_COVERAGE);
+}
+
+/** The pixels under the coverage table one by one, then every byte of the document. */
+async function expectSoftBlend(page: Page, expected: SoftBlend, message: string) {
+  await expect.poll(() => readSoftPixels(page), { message, timeout: 20_000 }).toEqual(expected.pixels);
+  await expectDocument(page, expected.digest, `${message}, and nothing else changed`);
 }
 
 async function lastFilterBackend(page: Page): Promise<string | null> {
@@ -460,6 +662,68 @@ test.describe('Filter ▸ Other ▸ Reduce Color Fringing… on a fringed photog
 
     await getUndoButton(page).click();
     await expectDocument(page, original, 'undo is exact');
+  });
+
+  // The pointer test above accepts any coverage at the edge, 0 and 255 included, so it would pass with the
+  // selection flattened to on/off. This one fixes the coverage of every pixel: a selection half a pixel off the
+  // raster's grid, over a fringe the filter changes throughout.
+  test('under a soft selection edge, preview, OK and redo replace each pixel by exactly the fraction selected', async ({
+    page,
+  }) => {
+    await openFringePhoto(page, RIM_AT_ORIGIN);
+    await recordRenderer(page);
+    await keepDocument(page, 'original');
+    const original: SoftBlend = { digest: await readDocument(page), pixels: await readSoftPixels(page) };
+
+    // A selection tool, as when a selection is drawn: a paint tool shows no selection border.
+    await page.keyboard.press('m');
+    const opened = await settledHistoryCount(page);
+    const origin = await commitSoftSelection(page);
+    expect(origin, 'the layer’s raster is the document, so raster and document pixels coincide').toEqual({
+      x: 0,
+      y: 0,
+      ...SIZE,
+    });
+    const before = await settledHistoryCount(page);
+    expect(before, 'the selection is one state of its own').toBe(opened + 1);
+
+    // The control: at every partly covered pixel the exact blend is neither the original nor the filtered
+    // pixel, the only two values an on/off mask can give, wherever it puts its threshold.
+    const expected = await softBlend(page, DEFAULTS);
+    const filtered = await softBlend(page, DEFAULTS, 0);
+    SOFT_COVERAGE.rows.flat().forEach((k, i) => {
+      expect(filtered.pixels[i], `the filter changes pixel ${i}`).not.toEqual(original.pixels[i]);
+      if (k === 0 || k === 255) return;
+      expect(expected.pixels[i], `pixel ${i} at coverage ${k} is not the original`).not.toEqual(original.pixels[i]);
+      expect(expected.pixels[i], `pixel ${i} at coverage ${k} is not the filtered`).not.toEqual(filtered.pixels[i]);
+    });
+    const hard = await softBlend(page, DEFAULTS, 128);
+    expect(hard.pixels, 'a hard mask gives other pixels').not.toEqual(expected.pixels);
+    expect(hard.digest).not.toBe(expected.digest);
+
+    await openDialog(page);
+    await expectFields(page, OPENING);
+    await expectSoftBlend(page, expected, 'the preview blends by coverage');
+    expect(await lastFilterBackend(page), 'the preview ran on the GPU').toBe('webgl2');
+
+    await page.getByTestId('filter-dialog-ok').click();
+    await expect(dialog(page)).toBeHidden();
+    await expect(historyRows(page), 'OK records exactly one state').toHaveCount(before + 1);
+    await expectSoftBlend(page, expected, 'OK commits the same blend');
+    const stored = {
+      points: [],
+      rasterMask: { ...SOFT_MASK, ...SOFT_MASK_OFFSET },
+      featherRadius: 0,
+      antiAlias: true,
+    };
+    expect(await storedFilterSelection(page), 'the state stores the selection in raster coordinates').toEqual(stored);
+
+    await getUndoButton(page).click();
+    await expectSoftBlend(page, original, 'undo is exact');
+    await getRedoButton(page).click();
+    await expectSoftBlend(page, expected, 'redo blends by the stored selection');
+    expect(await storedFilterSelection(page), 'redo is at the state with the stored selection').toEqual(stored);
+    await expect(historyRows(page), 'undo and redo add no state').toHaveCount(before + 1);
   });
 
   // PEWORK-1035 / PEWORK-1036: GPU-only (ADR 0011 D1). A context lost while the dialog is open (no restore):

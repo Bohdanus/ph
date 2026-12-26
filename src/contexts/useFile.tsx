@@ -1,4 +1,4 @@
-import React, {
+import {
   createContext,
   useCallback,
   useContext,
@@ -8,6 +8,8 @@ import React, {
   useState,
   type PropsWithChildren,
 } from 'react';
+import { rememberSaveFreshness } from './save-freshness.ts';
+import { createOpenDecodeLane, holdUpload, type OpenClaim, type OpenDropReason } from './open-decode-lane.ts';
 import { downloadBlob, loadDocumentFile, saveImageToDisk } from './image-load-save-utils.ts';
 import { exportCanvasSize, renderExportCanvas } from './export-canvas.ts';
 import {
@@ -48,6 +50,8 @@ export type ImageUploadResponse =
   | {
       image: HTMLImageElement;
       fileName: string;
+      /** Pixels per inch; absent when the file names none that is usable. */
+      resolution?: number;
     };
 
 export type ImageSaveInput = {
@@ -62,6 +66,11 @@ export type ImageSaveResponse = {
   fileName: string;
   format: string;
   quality?: number;
+  /**
+   * Set only when the live document is no longer the state the file holds (PEWORK-1429): `edited` when an edit or a
+   * History step landed while the Save ran, `replaced` when another document is live. Absent when nothing changed.
+   */
+  documentSinceSave?: 'edited' | 'replaced';
 };
 
 export interface FileContextType {
@@ -70,9 +79,43 @@ export interface FileContextType {
    * Settles with the data decoded from the file THIS request picked, or null. A decode that outlives a newer document
    * replacement still settles with its own data, so the caller takes `documentImportRevision()` when the request
    * starts and hands it to `setImageFromUpload` as `startedAtRevision`; that is what drops the late decode.
+   *
+   * With a `request`, the one decode custody (PEWORK-1504) stays held after this resolves with data: the caller must
+   * publish that data through `publishUpload`, or no later file is decoded. Without one it ends with the decode.
    */
-  openLoadImageDialog: () => Promise<ImageUploadResponse | null>;
+  openLoadImageDialog: (request?: OpenRequest) => Promise<ImageUploadResponse | null>;
+  /** The dropped-file half of that custody. The caller must `release` the claim once it has published or refused. */
+  decodeForOpen: (file: File, isWanted: () => boolean) => Promise<OpenClaim | null>;
   openSaveImageDialog: (data: ImageSaveInput) => Promise<ImageSaveResponse | null>;
+}
+
+export interface OpenRequest {
+  /** False once the document has been replaced since this request began, so its file is not worth decoding. */
+  isWanted: () => boolean;
+}
+
+interface WaitingUpload {
+  input: HTMLInputElement;
+  request: OpenRequest | undefined;
+  stopListening: () => void;
+  settle: (claim: OpenClaim | null) => void;
+}
+
+function createOpenFileInput(document: Document): HTMLInputElement {
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = 'image/*,.psd,.tif,.tiff,.bmp,.gif,.avif,.ico,.svg';
+  input.dataset.testid = 'file-open-input';
+  return input;
+}
+
+function openDropMessage(fileName: string, reason: OpenDropReason): string {
+  const notOpened = `"${fileName}" was not opened`;
+  if (reason === 'replaced') return `${notOpened} because you chose another file while an image was still loading.`;
+  if (reason === 'overtaken') {
+    return `${notOpened} because the open document changed first. Choose it again if you still want it.`;
+  }
+  return `${notOpened}: it could not be loaded.`;
 }
 
 type FileInputStoreSnapshot = Pick<
@@ -134,6 +177,24 @@ function currentLayersForFileInput(
   // dialog is open. Use the current records once their logical state is proven
   // identical, so export never reads the retired cache from the staged record.
   return current.layers;
+}
+
+/**
+ * Whether the live document moved on from the exported state while the encode ran. Uses the export's own freshness
+ * check, so a presentation-only change still counts as the same document and an unaccepted History step does not.
+ */
+function documentSinceSave(
+  current: StoreData | null,
+  opened: FileInputStoreSnapshot | null,
+  input: ImageSaveInput
+): ImageSaveResponse['documentSinceSave'] {
+  if (opened && current && current.documentId !== opened.documentId) return 'replaced';
+  try {
+    currentLayersForFileInput(current, opened, input);
+    return undefined;
+  } catch {
+    return 'edited';
+  }
 }
 
 /**
@@ -352,15 +413,48 @@ export const FileProvider = ({ children }: FileProviderProps) => {
     (snapshot: StoreData | null): StoreData | null => (latestStoreRef.current ? snapshot : null),
     []
   );
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  // PEWORK-581: asked before a dialog or picker is shown and before a picked file is decoded. The app's store sits below
+  // this provider, so the question reaches it over the same bridge as the live state.
+  const isWorkspaceShell = useCallback(
+    () => (latestStoreRef.current?.isWorkspaceShell ?? liveStoreReaderRef.current?.isWorkspaceShell)?.() === true,
+    []
+  );
+  const filePickerHostRef = useRef<HTMLSpanElement>(null);
   const fileInputStoreSnapshotRef = useRef<FileInputStoreSnapshot | null>(null);
 
   const [showNewDialog, setShowNewDialog] = useState(false);
   const [showSaveDialog, setShowSaveDialog] = useState(false);
   const [fileInput, setFileInput] = useState<ImageSaveInput | null>(null);
 
+  // PEWORK-1504: one decode at a time across the picker and drops; what was dropped is said here.
+  const [openNotices, setOpenNotices] = useState<string[]>([]);
+  const [openWaiting, setOpenWaiting] = useState<{ fileName: string; stuck: boolean } | null>(null);
+  const [openLane] = useState(() => {
+    const say = (message: string) =>
+      setOpenNotices((shown) => (shown.includes(message) ? shown : [...shown, message].slice(-3)));
+    return createOpenDecodeLane((file) => loadDocumentFile(file), {
+      started: () => setOpenNotices([]),
+      waiting: (fileName) => setOpenWaiting(fileName === null ? null : { fileName, stuck: false }),
+      stuck: (fileName) => setOpenWaiting({ fileName, stuck: true }),
+      dropped: (fileName, reason) => {
+        if (reason !== 'failed') return say(openDropMessage(fileName, reason));
+        // A lone failure stays as silent as it has been; after a dropped file it says why nothing opened.
+        const message = openDropMessage(fileName, reason);
+        setOpenNotices((shown) => (shown.length === 0 || shown.includes(message) ? shown : [...shown, message]));
+      },
+    });
+  });
+  useEffect(() => {
+    openLane.mount();
+    return () => openLane.unmount();
+  }, [openLane]);
+  const decodeForOpen = useCallback(
+    (file: File, isWanted: () => boolean) => openLane.enter(file, () => !isWorkspaceShell() && isWanted()),
+    [openLane, isWorkspaceShell]
+  );
+
   // Resolver refs allow promise-based API for consumers
-  const uploadResolverRef = useRef<((data: ImageUploadResponse | null) => void) | null>(null);
+  const uploadResolverRef = useRef<WaitingUpload | null>(null);
   const newResolverRef = useRef<((data: NewDocumentBlankParams | null) => void) | null>(null);
   const saveResolverRef = useRef<((res: ImageSaveResponse | null) => void) | null>(null);
   // Identity of the Save request the dialog currently serves: bumped by every open, so an encode that outlives
@@ -371,71 +465,64 @@ export const FileProvider = ({ children }: FileProviderProps) => {
   // from the file name alone otherwise) and cannot inherit the old request's `saving` or error state.
   const [saveDialogGeneration, setSaveDialogGeneration] = useState(0);
 
-  // Takes the Open request that is waiting for the picker out of the ref, so it can be settled exactly once and no
-  // later request can reach it (PEWORK-571). Returns the request's own resolver, or null when none is waiting.
-  const takeWaitingUpload = useCallback(() => {
-    const resolver = uploadResolverRef.current;
+  // Native input events can finish only the request that owns that element.
+  // Taking it before decoding preserves the separate in-flight decode lifetime.
+  const takeWaitingUpload = useCallback((input?: HTMLInputElement) => {
+    const waiting = uploadResolverRef.current;
+    if (!waiting || (input && waiting.input !== input)) return null;
     uploadResolverRef.current = null;
-    return resolver;
+    waiting.stopListening();
+    return waiting;
   }, []);
 
-  useEffect(() => {
-    const input = fileInputRef.current;
-    const cancel = () => takeWaitingUpload()?.(null);
-    input?.addEventListener('cancel', cancel);
-    return () => {
-      input?.removeEventListener('cancel', cancel);
-      // A request still waiting for the picker when the provider goes away is settled, never left hanging.
-      takeWaitingUpload()?.(null);
-    };
-  }, [takeWaitingUpload]);
+  const setFilePickerHost = useCallback(
+    (host: HTMLSpanElement | null) => {
+      filePickerHostRef.current = host;
+      if (!host) takeWaitingUpload()?.settle(null);
+      else if (!host.firstChild) host.append(createOpenFileInput(host.ownerDocument));
+    },
+    [takeWaitingUpload]
+  );
 
   // Pre-warm AVIF encoder WASM to eliminate first-encode fetch latency (~3.5MB)
   useEffect(() => {
     ensureAvifEncoderReady().catch((err: unknown) => console.warn('AVIF encoder pre-warm failed:', err));
   }, []);
 
-  const handleFileInputChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const input = event.target;
-    const file = input.files?.[0];
-    // The picker that fired this event belongs to the request waiting RIGHT NOW. It is taken before the decode
-    // starts, because a later Open can replace the ref while this file is still decoding, and that request must
-    // never receive this file (PEWORK-571). Every taken resolver is settled exactly once, below.
-    const resolver = takeWaitingUpload();
+  const handleFileInputChange = useCallback(
+    async (input: HTMLInputElement) => {
+      const waiting = takeWaitingUpload(input);
+      if (!waiting) return;
 
-    if (!file) {
-      // Cancelled picker: the request waiting for it settles with null.
-      resolver?.(null);
-      return;
-    }
-
-    // Reset the input at once so the same file can be chosen again by the next picker. The File object stays valid.
-    if (input) {
+      const file = input.files?.[0];
+      // The File stays valid after clearing the input.
       input.value = '';
-    }
+      if (!file || isWorkspaceShell()) {
+        waiting.settle(null);
+        return;
+      }
 
-    // No request is waiting (it was superseded, cancelled or the provider is going away): nothing can publish this
-    // file, so it is not decoded either.
-    if (!resolver) return;
-
-    try {
-      resolver(await loadDocumentFile(file));
-    } catch (error) {
-      console.error('Failed to load image:', error);
-      resolver(null);
-    }
-  };
+      try {
+        waiting.settle(await decodeForOpen(file, waiting.request?.isWanted ?? (() => true)));
+      } catch (error) {
+        console.error('Failed to load image:', error);
+        waiting.settle(null);
+      }
+    },
+    [decodeForOpen, isWorkspaceShell, takeWaitingUpload]
+  );
 
   const openNewImageDialog = useCallback(() => {
     // One New dialog at a time. A second request while one is shown is refused with null instead of overwriting the
     // first resolver: overwritten, the first caller would never settle and Create could only reach the newer one
     // (PEWORK-613). The refused caller treats it like a cancel; the shown dialog keeps its own request.
-    if (newResolverRef.current) return Promise.resolve<NewDocumentBlankParams | null>(null);
+    // No dialog in the workspace shell either, which can create nothing.
+    if (newResolverRef.current || isWorkspaceShell()) return Promise.resolve<NewDocumentBlankParams | null>(null);
     setShowNewDialog(true);
     return new Promise<NewDocumentBlankParams | null>((resolve) => {
       newResolverRef.current = resolve;
     });
-  }, []);
+  }, [isWorkspaceShell]);
 
   // A provider that goes away with a New dialog waiting settles that request as cancelled rather than leaving the
   // caller's promise pending for good.
@@ -448,23 +535,43 @@ export const FileProvider = ({ children }: FileProviderProps) => {
     []
   );
 
-  const openLoadImageDialog = useCallback(() => {
-    return new Promise<ImageUploadResponse | null>((resolve) => {
-      // A request still waiting for a picker that reported neither a choice nor a cancel is superseded by this one
-      // and settles with null; it is never overwritten and left hanging.
-      const input = fileInputRef.current;
-      if (!input) {
-        // No picker exists (the provider is unmounted): settle now rather than leave the request hanging.
-        resolve(null);
-        return;
-      }
-      const superseded = takeWaitingUpload();
-      uploadResolverRef.current = resolve;
-      superseded?.(null);
-      // trigger file picker
-      input.click();
-    });
-  }, [takeWaitingUpload]);
+  const openLoadImageDialog = useCallback(
+    (request?: OpenRequest) => {
+      const host = filePickerHostRef.current;
+      if (!host || isWorkspaceShell()) return Promise.resolve<ImageUploadResponse | null>(null);
+
+      // Each request uses a new element so an old chooser's event cannot target
+      // the new request. Attach and click synchronously to keep user activation.
+      return new Promise<ImageUploadResponse | null>((resolve) => {
+        takeWaitingUpload()?.settle(null);
+        const input = createOpenFileInput(host.ownerDocument);
+        const change = () => void handleFileInputChange(input);
+        const cancel = () => takeWaitingUpload(input)?.settle(null);
+        uploadResolverRef.current = {
+          input,
+          request,
+          stopListening: () => {
+            input.removeEventListener('change', change);
+            input.removeEventListener('cancel', cancel);
+          },
+          settle: (claim) => {
+            if (claim && request) holdUpload(claim);
+            else claim?.release();
+            resolve(claim?.data ?? null);
+          },
+        };
+        input.addEventListener('change', change);
+        input.addEventListener('cancel', cancel);
+        host.replaceChildren(input);
+        try {
+          input.click();
+        } catch {
+          cancel();
+        }
+      });
+    },
+    [handleFileInputChange, isWorkspaceShell, takeWaitingUpload]
+  );
 
   const openSaveImageDialog = useCallback(
     (input: ImageSaveInput) => {
@@ -495,8 +602,8 @@ export const FileProvider = ({ children }: FileProviderProps) => {
   );
 
   const value = useMemo(
-    () => ({ openNewImageDialog, openLoadImageDialog, openSaveImageDialog }),
-    [openNewImageDialog, openLoadImageDialog, openSaveImageDialog]
+    () => ({ openNewImageDialog, openLoadImageDialog, decodeForOpen, openSaveImageDialog }),
+    [openNewImageDialog, openLoadImageDialog, decodeForOpen, openSaveImageDialog]
   );
 
   async function handleImageSave({ fileName, format, quality }: ImageSaveResponse): Promise<ImageSaveResponse | null> {
@@ -517,6 +624,9 @@ export const FileProvider = ({ children }: FileProviderProps) => {
       const current = getCurrentStoreSnapshot();
       layers = currentLayersForFileInput(current, openedStoreSnapshot, input);
       exportLayers = layers;
+      // Only history changes it, and the line above has refused any other history than the opened one.
+      const resolution = current?.documentResolution ?? null;
+      const named: [resolution?: number] = resolution !== null ? [resolution] : [];
       // Durable export skips the runtime cache. Keep that fast path limited to
       // the exact layer map supplied to and captured by Save, still current at
       // export time. Otherwise export the current live records through legacy.
@@ -689,8 +799,8 @@ export const FileProvider = ({ children }: FileProviderProps) => {
         };
         refreshSnapshotBeforeRasterize();
         const buffer = exportFrame
-          ? await savePsd(exportLayers, exportSize, exportFrame, refreshSnapshotBeforeRasterize)
-          : await savePsd(exportLayers, exportSize, undefined, refreshSnapshotBeforeRasterize);
+          ? await savePsd(exportLayers, exportSize, exportFrame, refreshSnapshotBeforeRasterize, ...named)
+          : await savePsd(exportLayers, exportSize, undefined, refreshSnapshotBeforeRasterize, ...named);
         downloadBlob(new Blob([buffer], { type: 'image/vnd.adobe.photoshop' }), fileName, 'psd');
       } else {
         // Rendered here rather than handed in, so the encoded pixels are the DOCUMENT at
@@ -701,10 +811,24 @@ export const FileProvider = ({ children }: FileProviderProps) => {
           const exported = exportCanvasSize(exportSize, exportFrame);
           exportLease.ensure(exported.width, exported.height, { format, durable: durableExportSelected });
         }
-        await saveImageToDisk(renderExportCanvas(exportLayers, exportSize, exportFrame), fileName, format, quality);
+        await saveImageToDisk(
+          renderExportCanvas(exportLayers, exportSize, exportFrame),
+          fileName,
+          format,
+          quality,
+          ...named
+        );
       }
       if (isCurrentRequest()) {
-        saveResolverRef.current?.(quality === undefined ? { fileName, format } : { fileName, format, quality });
+        const sinceNow = () => documentSinceSave(getCurrentStoreSnapshot(), openedStoreSnapshot, input);
+        const since = sinceNow();
+        const response: ImageSaveResponse = {
+          fileName,
+          format,
+          ...(quality === undefined ? {} : { quality }),
+          ...(since ? { documentSinceSave: since } : {}),
+        };
+        saveResolverRef.current?.(rememberSaveFreshness(response, sinceNow));
         saveResolverRef.current = null;
         // The teardown belongs to the success branch, NOT to `finally`. A `finally` runs on
         // every exit, so it conflated "the attempt finished" with "the save worked" and tore
@@ -761,14 +885,7 @@ export const FileProvider = ({ children }: FileProviderProps) => {
   return (
     <FileContext.Provider value={value}>
       <SaveDialogLiveStoreContext.Provider value={connectLiveStore}>{children}</SaveDialogLiveStoreContext.Provider>
-      <input
-        type="file"
-        data-testid="file-open-input"
-        ref={fileInputRef}
-        onChange={handleFileInputChange}
-        accept="image/*,.psd,.tif,.tiff,.bmp,.gif,.avif,.ico,.svg"
-        style={{ display: 'none' }}
-      />
+      <span ref={setFilePickerHost} hidden />
       {showNewDialog && <NewImageDialog onClose={handleNewImageClose} onCreate={handleNewImageCreate} />}
       {showSaveDialog && (
         <SaveDialog
@@ -777,6 +894,36 @@ export const FileProvider = ({ children }: FileProviderProps) => {
           onClose={handleSaveClose}
           onSave={handleImageSave}
         />
+      )}
+      {(openNotices.length > 0 || openWaiting !== null) && (
+        // At the top, clear of the footer's photo carousel.
+        <div className="fixed top-14 left-1/2 z-[100] flex max-w-[min(90vw,32rem)] -translate-x-1/2 items-start gap-3 rounded bg-gray-900 px-4 py-2 text-sm text-white shadow-lg">
+          <span role="status" aria-live="polite" data-testid="file-open-notice">
+            {openNotices.map((notice) => (
+              <span className="block" key={notice}>
+                {notice}
+              </span>
+            ))}
+            {openWaiting !== null && (
+              <span className="block">
+                {openWaiting.stuck
+                  ? `"${openWaiting.fileName}" is still opening. Save your work and reload the page to open another file.`
+                  : `Waiting for "${openWaiting.fileName}" to finish opening.`}
+              </span>
+            )}
+          </span>
+          <button
+            type="button"
+            aria-label="Dismiss message"
+            className="font-semibold"
+            onClick={() => {
+              setOpenNotices([]);
+              setOpenWaiting(null);
+            }}
+          >
+            ×
+          </button>
+        </div>
       )}
     </FileContext.Provider>
   );

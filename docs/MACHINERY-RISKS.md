@@ -68,6 +68,33 @@ opt-in launcher receive none of its supervision. See [the documented limits](REV
 
 - Use the supervised fixture for mutating checks, inspect timeout and drain results, and investigate surviving processes
   by PID, parent, start time and command before terminating them.
+- **Housekeeping check (PEWORK-1438).** One agent per host runs `node scripts/process-housekeeping.mjs` at a task
+  boundary, after a timeout, or about hourly in a long session. It is read-only and never signals. It lists Node
+  processes that stayed busy across several samples, with pid and start token, parent, group, age, sampled CPU,
+  redacted command, working directory and live descendants. Parent pid 1, high CPU, age, the name `node`, a missing
+  heartbeat or an expired claim never prove a process is abandoned, and a zombie uses no CPU. A process is marked
+  `abandoned-owned` only when an exact receipt (`--receipt`, a JSON array of `{ pid, startToken, ticket, attempt,
+launcher }`) names the pid **and** the start token it had, the working directory is in this repository, the parent is
+  gone and nothing live runs under it. Everything else is `preserve-report` under the abandoned-process check.
+  Browsers, editors, dev servers and other agents are excluded.
+- **Abandoned-process revalidation.** Save the `--json` output, then run `--revalidate <file> --pid <pid>` immediately
+  before acting on an `abandoned-owned` result. It refuses if the pid, start token, command, parent or group changed, if
+  the process is gone, or if abandoned ownership is no longer proven. A person acting on that result may send TERM to
+  the verified pid. The helper is diagnosis-only on native Windows. WSL uses the command inside the distribution.
+- **Sustained Photo Editor Node.js CPU use (PEWORK-1491).** A paid agent must promptly terminate a positively identified
+  Photo Editor Node.js process when it has been running for **more than 90 minutes** and is **sustaining more than 50%
+  CPU**. This applies even when the originating agent is alive. Notify the owner when practical and proceed without
+  waiting for acknowledgment. Confirm the project and process role from the command, working directory or task receipt,
+  and use repeated short observations and CPU-time progression to distinguish sustained use from a single spike. The
+  read-only helper's verdict classifies abandoned processes. A live owner can yield `preserve-report` and still meet
+  this separate owner-authorized CPU rule. Free agents may gather and report evidence only.
+- **Single-process termination.** Identify the pid and start identity, assess the impact on the current invocation, and
+  revalidate the same identity and project attribution immediately before signaling. On POSIX, send TERM to that
+  specific pid, wait a bounded time and revalidate again before any escalation. On native Windows, use a supported
+  identity-safe single-process method or report that termination could not be verified and performed safely. Preserve
+  and report ambiguous or unrelated processes. Avoid name-based or group termination and leave locks alone. Confirm
+  termination and record the before and after, reason and signal, plus the sanitized initiating command or ticket
+  when known. The one-hour task ownership takeover rule continues to apply separately.
 - Evaluate OS-level containment and resource budgets for untrusted or expensive commands. On Windows the supervisor
   requires WSL. Never treat a successful receipt as proof that an escaped process was contained.
 

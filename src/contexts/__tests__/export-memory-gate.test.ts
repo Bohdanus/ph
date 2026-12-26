@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { IMAGE_FORMATS } from '../../constants/imageFormats.ts';
 import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
 import {
   ExportMemoryRefusal,
@@ -62,6 +63,14 @@ describe('estimateExportPeakBytes', () => {
 });
 
 describe('reserveExportMemory', () => {
+  it('reports a ledger out of holder entries as memory in use, not as a size it cannot compute', () => {
+    const full = policy(1e12);
+    for (let i = 0; i < 8192; i += 1) full.ledger.adopt({}, 0);
+    expect(() => reserveExportMemory(full, 10, 10)).toThrow(
+      expect.objectContaining({ reason: 'over-budget', message: expect.stringContaining('held in memory') })
+    );
+  });
+
   it('a budget exactly met is allowed and takes all of it; one byte less is refused', () => {
     const exact = policy(6_000_000);
     const lease = reserveExportMemory(exact, 1000, 500);
@@ -206,7 +215,8 @@ describe('review additions', () => {
     const good = policy(10 * MiB);
     setExportMemoryPolicy(good);
     expect(() => setExportMemoryPolicy({ ...good, encoderCopies: -1 })).toThrow(TypeError);
-    expect(getExportMemoryPolicy()).toBe(good);
+    expect(getExportMemoryPolicy()).toEqual(good);
+    expect(getExportMemoryPolicy()?.ledger).toBe(good.ledger);
   });
 });
 
@@ -287,7 +297,8 @@ describe('the policy holder', () => {
     expect(getExportMemoryPolicy()).toBeNull();
     const p = policy(10 * MiB);
     setExportMemoryPolicy(p);
-    expect(getExportMemoryPolicy()).toBe(p);
+    expect(getExportMemoryPolicy()).toEqual(p);
+    expect(getExportMemoryPolicy()?.ledger).toBe(p.ledger);
     setExportMemoryPolicy(null);
     expect(getExportMemoryPolicy()).toBeNull();
     expect(() => setExportMemoryPolicy({ ...p, canvasCopies: 0 })).toThrow(TypeError);
@@ -324,7 +335,12 @@ describe('PEDEC-27 admission profile', () => {
     expect(() =>
       reserveExportMemory(policy(1e9, { formats: { psd: { canvasCopies: 1, encoderCopies: 0 } } }), 10, 10)
     ).toThrow(TypeError);
-    expect(exportMemoryCoverage(p)).toEqual({ active: true, gated: ['image/png'], ungated: ['psd'] });
+    expect(exportMemoryCoverage(p)).toEqual({
+      active: true,
+      gated: ['image/png'],
+      ungated: [...IMAGE_FORMATS.map((f) => f.value).filter((v) => v !== 'image/png'), 'psd'],
+    });
+    expect(exportMemoryCoverage(policy(1e9)).ungated).toEqual(['psd']);
     expect(exportMemoryCoverage(null)).toEqual({ active: false, gated: [], ungated: [] });
   });
 

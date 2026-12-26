@@ -4,7 +4,9 @@ import {
   MAX_AFFINE_PIXELS,
   MAX_AVIF_PIXELS,
   MAX_CREATABLE_DOCUMENT_PIXELS,
+  MAX_IMAGE_SIZE_PIXELS,
   MAX_PSD_PIXELS,
+  MAX_PSD_SIDE,
   MAX_TIFF_BYTES,
   MAX_TIFF_PIXELS,
 } from '../raster-limits.ts';
@@ -14,6 +16,8 @@ describe('shared raster limits', () => {
     expect(MAX_CREATABLE_DOCUMENT_PIXELS).toBe(100_000_000);
     expect(MAX_AFFINE_PIXELS).toBe(64 * 1024 * 1024);
     expect(MAX_PSD_PIXELS).toBe(64 * 1024 * 1024);
+    expect(MAX_PSD_SIDE).toBe(30_000);
+    expect(MAX_IMAGE_SIZE_PIXELS).toBe(128 * 1024 * 1024);
     expect(MAX_AVIF_PIXELS).toBe(80_000_000);
   });
 

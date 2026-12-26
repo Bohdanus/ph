@@ -140,3 +140,61 @@ describe('AssetRegistry.attachDocumentRelease', () => {
     expect(inner).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('AssetRegistry held releases', () => {
+  it('keeps a held release attached through disposal and a repeated disposal, then runs it once on settle', () => {
+    const registry = new AssetRegistry();
+    const release = vi.fn();
+    registry.attachDocumentRelease('doc', release);
+    registry.holdDocumentReleases('doc');
+
+    registry.disposeDocument('doc');
+    registry.disposeDocument('doc');
+    expect(release).not.toHaveBeenCalled();
+
+    registry.settleDocumentReleases('doc');
+    registry.settleDocumentReleases('doc');
+    registry.disposeDocument('doc');
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('holds only the named document', () => {
+    const registry = new AssetRegistry();
+    const held = vi.fn();
+    const other = vi.fn();
+    registry.attachDocumentRelease('held', held);
+    registry.attachDocumentRelease('other', other);
+    registry.holdDocumentReleases('held');
+
+    registry.disposeDocument('held');
+    registry.disposeDocument('other');
+
+    expect(held).not.toHaveBeenCalled();
+    expect(other).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops holding once settled', () => {
+    const registry = new AssetRegistry();
+    registry.holdDocumentReleases('doc');
+    registry.settleDocumentReleases('doc');
+    const release = vi.fn();
+    registry.attachDocumentRelease('doc', release);
+
+    registry.disposeDocument('doc');
+
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('runs a held release on shutdown, once', () => {
+    const registry = new AssetRegistry();
+    const release = vi.fn();
+    registry.attachDocumentRelease('doc', release);
+    registry.holdDocumentReleases('doc');
+    registry.disposeDocument('doc');
+
+    registry.shutdown();
+    registry.settleDocumentReleases('doc');
+
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+});

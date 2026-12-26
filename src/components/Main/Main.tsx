@@ -1,8 +1,10 @@
+import { noteDocumentRequest } from '../../hooks/document-requests.ts';
 import { DocumentSurface } from './DocumentSurface.tsx';
 import { publishDocumentSurfaces } from '../../util/document-surfaces.ts';
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type Ref } from 'react';
 import { ImageChooserOptions } from '../ImageChooser/ImageChooser.tsx';
 import { useImageChooser } from '../ImageChooser/useImageChooser.ts';
+import { useParkedShell } from '../../contexts/WorkspaceContext.tsx';
 import { IMAGE_CHOOSER_DESCRIPTION } from '../ImageChooser/imageChooserPresets.ts';
 import { CropToolArea } from './CropToolArea.tsx';
 import { DrawToolArea } from './DrawToolArea.tsx';
@@ -41,12 +43,16 @@ import { useTheme } from '../../contexts/ThemeContext.tsx';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { documentImportRevision, useApp } from '../../hooks/useApp.ts';
 import { useAutoSave } from '../../contexts/AutoSaveContext.tsx';
-import { loadDocumentFile } from '../../contexts/image-load-save-utils.ts';
+import { useFile } from '../../contexts/useFile.tsx';
 import { MoveToolArea } from './MoveToolArea.tsx';
 import { SelectionMarchingAnts } from './SelectionMarchingAnts.tsx';
 import { useLayers } from '../../contexts/useLayer.ts';
 import { useUnsavedChanges } from '../../contexts/UnsavedChangesContext.tsx';
-import { resizeCanvas } from '../../util/canvas.ts';
+import {
+  applyDisplayBacking,
+  disposeDisplayBacking,
+  useDisplayBackingRevision,
+} from '../../contexts/display-backing.ts';
 import { absoluteViewZoom, DEFAULT_VIEW_STATE, effectiveViewZoom } from '../../contexts/view-state.ts';
 import { useDevicePixelRatio } from '../../hooks/useDevicePixelRatio.ts';
 import { useWorkspaceFitScale } from '../../hooks/useWorkspaceFitScale.ts';
@@ -54,6 +60,7 @@ import { isDocumentGestureOpen, subscribeDocumentGesture } from '../../hooks/doc
 import { beginTemporaryHandFromSpace, setTemporaryHandActive } from '../../hooks/temporary-hand.ts';
 import { useCanvasTouchNavigation } from '../../hooks/useCanvasTouchNavigation.ts';
 import { SELECTION_PRESERVING_TOOL_NAMES } from '../../util/selection-tool-support.ts';
+import { carriesFiles } from '../../util/file-drop-guard.ts';
 
 /**
  * The interaction modes whose tool owns a selection, which is every mode that can have a
@@ -94,6 +101,7 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
       containerRef,
       toolOverlayRef,
       rectOverlayRef,
+      selectionAntsOverlayRef,
       hasImage,
       documentId,
       documentRevision,
@@ -103,14 +111,37 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
       totalSize,
       documentFrame,
       viewState,
+      isWorkspaceShell,
     },
   ] = useStore();
   const { theme } = useTheme();
   const { isCheckingAutosave } = useAutoSave();
   const { setImageFromUpload } = useApp();
-  const latestDropRef = useRef(0);
+  const { decodeForOpen } = useFile();
   const imageChooser = useImageChooser();
-  const { confirmDiscard } = useUnsavedChanges();
+  const parkedShell = useParkedShell();
+  const shellHeadingRef = useRef<HTMLHeadingElement>(null);
+  const startHeadingRef = useRef<HTMLHeadingElement>(null);
+  const wasShellShown = useRef(false);
+  const shellShown = !hasImage && !isCheckingAutosave && parkedShell;
+  // The shell replaces the canvas and, once its last photo closes, the start page replaces it: lost focus follows.
+  useEffect(() => {
+    if (shellShown === wasShellShown.current) return;
+    wasShellShown.current = shellShown;
+    const focused = document.activeElement;
+    // Focus still on something outside this region is the user's: leave it.
+    if (focused && focused !== document.body && !containerRef.current?.contains(focused)) return;
+    const heading = (shellShown ? shellHeadingRef : startHeadingRef).current;
+    if (heading) return heading.focus();
+    // A photo was opened and whatever chose it is gone (PEWORK-581): the canvas area takes the focus.
+    const container = containerRef.current;
+    if (!container) return;
+    container.tabIndex = -1;
+    container.focus();
+  }, [shellShown, containerRef]);
+  const [dropRefused, setDropRefused] = useState(false);
+  if (!parkedShell && dropRefused) setDropRefused(false);
+  const { requestReplacement } = useUnsavedChanges();
   const { drawAllLayers } = useLayers();
   const documentGestureOpen = useSyncExternalStore(subscribeDocumentGesture, isDocumentGestureOpen, () => false);
 
@@ -145,7 +176,6 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
   }, [hasImage, toolName]);
 
   const toolCtxRef = useRef<CanvasRenderingContext2D | null>(null);
-  const selectionAntsOverlayRef = useRef<HTMLCanvasElement | null>(null);
 
   let interactionMode = 'idle';
   if (toolName === 'reposition') {
@@ -262,20 +292,30 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
     (SELECTION_PRESERVING_TOOL_NAMES.has(toolName) && selections.some((selection) => selection.isActive));
   const dpr = useDevicePixelRatio();
   const fitScale = useWorkspaceFitScale();
+  const backingRevision = useDisplayBackingRevision();
 
   useLayoutEffect(() => {
     publishDocumentSurfaces(canvasRef, documentId);
   }, [canvasRef, documentId]);
 
   useLayoutEffect(() => {
+    // Composing first copies the old canvas at its full size, so with no document give the backing store back before
+    // that copy (PEWORK-581). 1x1, not 0x0: a 0x0 canvas cannot be drawn from.
+    const canvas = canvasRef.current;
+    if (!hasImage && canvas) {
+      canvas.width = 1;
+      canvas.height = 1;
+    }
     drawAllLayers();
-  }, [documentFrame, drawAllLayers, layers]);
+  }, [canvasRef, documentFrame, drawAllLayers, hasImage, layers]);
+
+  useLayoutEffect(() => disposeDisplayBacking, []);
 
   useLayoutEffect(() => {
     const { width, height } = totalSize;
-    if (toolOverlayRef.current) {
-      resizeCanvas(toolOverlayRef.current, width, height, dpr);
+    applyDisplayBacking([toolOverlayRef, rectOverlayRef, selectionAntsOverlayRef], width, height, dpr);
 
+    if (toolOverlayRef.current) {
       const toolCtx = toolOverlayRef.current.getContext('2d');
       toolCtxRef.current = toolCtx;
       if (toolCtx) {
@@ -285,19 +325,15 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
     }
 
     if (rectOverlayRef.current) {
-      resizeCanvas(rectOverlayRef.current, width, height, dpr);
       const rectCtx = rectOverlayRef.current.getContext('2d');
       if (rectCtx) {
         rectCtx.imageSmoothingEnabled = false;
       }
     }
-    if (selectionAntsOverlayRef.current) {
-      resizeCanvas(selectionAntsOverlayRef.current, width, height, dpr);
-    }
-  }, [rectOverlayRef, toolOverlayRef, totalSize, dpr, documentId]);
+  }, [rectOverlayRef, selectionAntsOverlayRef, toolOverlayRef, totalSize, dpr, documentId, backingRevision]);
 
   const handleDragOver = (event: React.DragEvent) => {
-    if (event.dataTransfer.types.includes('Files')) {
+    if (carriesFiles(event.dataTransfer.types)) {
       event.preventDefault();
       setIsDragging(true);
     }
@@ -308,11 +344,17 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
   };
 
   const handleDrop = async (event: React.DragEvent) => {
-    if (event.dataTransfer.types.includes('Files')) {
+    if (carriesFiles(event.dataTransfer.types)) {
       event.preventDefault();
       setIsDragging(false);
       const file = event.dataTransfer.files?.[0];
       if (!file) return;
+      // Refused before any decode: with photos parked and none active the file would have no session (PEWORK-1421). The
+      // store is asked too (PEWORK-581), since it is what refuses the document.
+      if (parkedShell || isWorkspaceShell()) {
+        setDropRefused(true);
+        return;
+      }
       // The one destructive entry point a bare gesture reaches on a populated document:
       // unlike the empty-state buttons below, the drop handler is not gated on `!hasImage`.
       // Inside the `try`, so a rejection from the guard is reported through the same channel
@@ -322,16 +364,21 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
         // while the prompt is open or the file decodes (New, another open, a recovery) overtakes this drop, and
         // `setImageFromUpload` then opens nothing instead of replacing the newer document (PEWORK-600, PEWORK-601).
         const startedAtRevision = documentImportRevision();
-        if (!(await confirmDiscard('open-document'))) return;
-        // Overtaken while the prompt was open: do not spend a decode on a drop that can no longer open.
-        if (documentImportRevision() !== startedAtRevision) return;
-        // Latest APPROVED drop wins: the sequence is taken only once this drop has passed its prompt, so a later
-        // drop whose prompt is declined or refused (a prompt is already open) never cancels an approved one, and
-        // of two approved drops the later supersedes the earlier whichever finishes decoding first.
-        const dropId = ++latestDropRef.current;
-        const decoded = await loadDocumentFile(file);
-        if (dropId !== latestDropRef.current) return;
-        await setImageFromUpload(decoded, { startedAtRevision });
+        noteDocumentRequest();
+        const approval = await requestReplacement('open-document');
+        if (!approval) return;
+        // One decode at a time, shared with File > Open (PEWORK-1504); the latest APPROVED file wins. A drop enters
+        // only once it has passed its prompt, so a later drop that is declined or refused (a prompt is already open)
+        // never cancels an approved one. Overtaken while the prompt was open: no decode is spent on it.
+        const claim = await decodeForOpen(file, () => documentImportRevision() === startedAtRevision);
+        if (!claim) return;
+        try {
+          // Editing stays open while the file decodes, so the yes is re-checked where the document is replaced. A drop
+          // superseded by a later choice asks nothing and opens nothing.
+          await setImageFromUpload(claim.data, { startedAtRevision, approval: claim.guard(approval) });
+        } finally {
+          claim.release();
+        }
       } catch (error) {
         console.error('Failed to open file:', error);
       }
@@ -522,8 +569,8 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
           addressed by index in `Main.toolAreas.test.tsx`, and the ants belong
           above both so a border is never half-covered by a draft outline.
         */}
-        <canvas
-          ref={selectionAntsOverlayRef}
+        <DocumentSurface
+          surfaceRef={selectionAntsOverlayRef}
           data-testid="selection-ants-canvas"
           className="h-full w-full object-contain absolute pointer-events-none"
           style={{
@@ -586,6 +633,7 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
       // lets the e2e suite name that element instead of selecting a bare `main` tag and
       // trusting that it is the one the fit was computed from.
       data-testid="workspace-container"
+      data-file-drop-target=""
       data-view-pan-x={String((viewState ?? DEFAULT_VIEW_STATE).panX)}
       data-view-pan-y={String((viewState ?? DEFAULT_VIEW_STATE).panY)}
       data-view-zoom={String((viewState ?? DEFAULT_VIEW_STATE).zoom)}
@@ -609,6 +657,28 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
           >
             Loading your workspace…
           </div>
+        ) : parkedShell ? (
+          <section
+            aria-labelledby="parked-shell-title"
+            className="px-6 text-center text-sm text-gray-600 dark:text-gray-300"
+            data-testid="parked-shell"
+          >
+            <h1
+              className="text-xl font-semibold text-gray-900 dark:text-gray-100"
+              id="parked-shell-title"
+              ref={shellHeadingRef}
+              tabIndex={-1}
+            >
+              No photo is active
+            </h1>
+            <p className="mt-2">These photos are still open. Choose one to continue, or close photos to free memory.</p>
+            {dropRefused && (
+              <p className="mt-2 text-red-700 dark:text-red-300" role="alert">
+                That file was not opened because no photo is active. Choose an open photo or close them all, then drop
+                it again.
+              </p>
+            )}
+          </section>
         ) : (
           <section
             aria-labelledby="start-page-title"
@@ -622,6 +692,8 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
               <h1
                 className="text-3xl font-semibold tracking-tight text-gray-900 dark:text-gray-100"
                 id="start-page-title"
+                ref={startHeadingRef}
+                tabIndex={-1}
               >
                 Create a new image
               </h1>

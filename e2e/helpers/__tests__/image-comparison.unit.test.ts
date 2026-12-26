@@ -77,11 +77,16 @@ const NO_MOVEMENT: Record<ChannelName, ChannelDelta> = {
   a: { mean: 0, max: 0 },
 };
 
-const patchedPng = async (size: Size, background: Rgba, patches: Rect[]): Promise<Buffer> => {
+const patchedPng = async (
+  size: Size,
+  background: Rgba,
+  patches: Rect[],
+  patchColor = OPAQUE_GREEN
+): Promise<Buffer> => {
   const base = await solidPng(size, background);
   const composites = await Promise.all(
     patches.map(async ({ left, top, width, height }) => ({
-      input: await solidPng({ width, height }, OPAQUE_GREEN),
+      input: await solidPng({ width, height }, patchColor),
       left,
       top,
     }))
@@ -419,6 +424,27 @@ describe('Image Comparison Helpers', () => {
       expect(result.diffRatio).toBe(RATIO_AT_DEFAULT_LIMIT);
       expect(result.matches).toBe(false);
     });
+  });
+
+  it.each([
+    { side: 10, matches: true },
+    { side: 11, matches: false },
+  ])('counts a subtle $side×$side color patch under the export screenshot budget', async ({ side, matches }) => {
+    const size = { width: 800, height: 600 };
+    const blue = { r: 0, g: 0, b: 96, alpha: 1 };
+    const patch = { left: 20, top: 20, width: side, height: side };
+    const pixels = patch.width * patch.height;
+    const expected = await solidPng(size, blue);
+    const actual = await patchedPng(size, blue, [patch], { ...blue, g: 4 });
+
+    const result = await compareScreenshots(actual, expected, {
+      threshold: EXPORT_CALL_SITE_THRESHOLD,
+      maxDiffPixels: PIXELS_AT_DEFAULT_ALLOWANCE,
+    });
+
+    expect(result.matches).toBe(matches);
+    expect(result.diffPixels).toBe(pixels);
+    expect(result.diffRatio).toBe(pixels / (size.width * size.height));
   });
 
   describe('compareScreenshots - explicit maxDiffPixels boundary', () => {

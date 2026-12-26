@@ -12,10 +12,18 @@
  * memory of a 16-bit PNG: a grant says the final raster fits, not that the whole decode does.
  *
  * CANCELLATION. There is no AbortSignal: a caller that cancels after the grant exists must settle the grant itself
- * (`pending.fail()` or `pending.cancel()` then `drain()`), or the bytes stay held.
+ * (`pending.fail()` or `pending.cancel()` then `drain()`), or the bytes stay held. `scratch`, when asked for, is settled
+ * separately by the decoder (`scratch.drained()`).
  */
 import { admitPngHeader, type PngAdmissionLimits } from './png-open-preflight.ts';
-import { reserveForHolder, type PendingHolder, type ReservingLedger } from './workspace-holder-lease.ts';
+import {
+  reserveForHolder,
+  reserveForHolderWithScratch,
+  type PendingHolder,
+  type Refusal,
+  type ReservingLedger,
+  type ScratchHold,
+} from './workspace-holder-lease.ts';
 
 export type OpenRefusalReason =
   | 'incomplete'
@@ -32,7 +40,7 @@ export type OpenRefusal = Readonly<{
   reason: OpenRefusalReason;
   width?: number;
   height?: number;
-  /** Bytes the open needed (`over-budget`). */
+  /** Bytes the open needed (`over-budget`; absent when `detail` is `metadata-limit`). */
   needed?: number;
   /** Bytes still free (`over-budget`). Always bytes; never a pixel limit. */
   available?: number;
@@ -48,9 +56,17 @@ export type OpenGrant = Readonly<{
   finalBytes: number;
   peakExtraBytes: number;
   pending: PendingHolder;
+  /** Present when `scratchBytes` was asked for: charged until the decoder calls `drained()`, whatever happens to `pending`. */
+  scratch?: ScratchHold;
 }>;
 
-export type OpenAdmissionOptions = Readonly<{ limits?: PngAdmissionLimits; peakExtraBytes?: number }>;
+export type OpenAdmissionOptions = Readonly<{
+  limits?: PngAdmissionLimits;
+  /** Extra bytes gone by the time the bitmap is adopted; they are returned at adoption. */
+  peakExtraBytes?: number;
+  /** Extra bytes the decoder may still hold after adoption; only `grant.scratch.drained()` returns them. */
+  scratchBytes?: number;
+}>;
 
 export function admitPngOpen(
   header: Uint8Array,
@@ -60,6 +76,10 @@ export function admitPngOpen(
   const peakExtraBytes = options.peakExtraBytes ?? 0;
   if (!Number.isSafeInteger(peakExtraBytes) || peakExtraBytes < 0) {
     throw new RangeError(`peakExtraBytes must be a non-negative safe integer, got ${String(peakExtraBytes)}`);
+  }
+  const { scratchBytes } = options;
+  if (scratchBytes !== undefined && (!Number.isSafeInteger(scratchBytes) || scratchBytes < 0)) {
+    throw new RangeError(`scratchBytes must be a non-negative safe integer, got ${String(scratchBytes)}`);
   }
   const admission = admitPngHeader(header, options.limits);
   if (!admission.ok) {
@@ -100,7 +120,10 @@ export function admitPngOpen(
   }
 
   const { width, height, rgba8Bytes } = admission;
-  const reserved = reserveForHolder(ledger, rgba8Bytes, peakExtraBytes);
+  const reserved: Readonly<{ ok: true; pending: PendingHolder; scratch?: ScratchHold }> | Refusal =
+    scratchBytes === undefined
+      ? reserveForHolder(ledger, rgba8Bytes, peakExtraBytes)
+      : reserveForHolderWithScratch(ledger, rgba8Bytes, scratchBytes, peakExtraBytes);
   if (reserved.ok) {
     return {
       ok: true,
@@ -109,6 +132,7 @@ export function admitPngOpen(
       finalBytes: reserved.pending.finalBytes,
       peakExtraBytes: reserved.pending.peakExtraBytes,
       pending: reserved.pending,
+      ...(reserved.scratch ? { scratch: reserved.scratch } : {}),
     };
   }
   const base = {
@@ -121,10 +145,12 @@ export function admitPngOpen(
   switch (reserved.code) {
     case 'over-budget':
       return { ...base, reason: 'over-budget' };
+    case 'metadata-limit':
+      // The ledger is full of entries, not bytes, so there are no byte figures to report. It clears as holders let go.
+      return { ...base, reason: 'over-budget', detail: 'metadata-limit' };
     default:
-      // tryReserve answers only over-budget for a validated request (final bytes come from a checked header and
-      // peakExtraBytes is validated above); invalid-size, overflow and size-mismatch are unreachable, so they are
-      // defects and are rethrown rather than mapped.
+      // For a validated request (final bytes come from a checked header and peakExtraBytes is validated above)
+      // tryReserve answers only over-budget or metadata-limit. Any other code is a defect and is thrown, not mapped.
       throw new Error(`unexpected ledger refusal on open admission: ${reserved.code}: ${reserved.message}`);
   }
 }

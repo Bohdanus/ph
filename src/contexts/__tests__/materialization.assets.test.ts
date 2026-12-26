@@ -11,6 +11,13 @@ import type { VectorToolName } from '../tool-types.ts';
 import { createMaterializationKey, materializeDocument, materializeLayer } from '../materialization.ts';
 import type { MaterializationRequest } from '../materialization.ts';
 import { toolProcessors } from '../../tools/toolProcessors.ts';
+import * as rasterProcessorBacking from '../raster-processor-backing.ts';
+import {
+  bitmapFrom,
+  imageDataFrom,
+  readPixelSource,
+  stubPixelOffscreenCanvas,
+} from '../../__tests__/fixtures/pixelCanvas.ts';
 
 const defaultFrame: DocumentFrame = { x: 0, y: 0, width: 400, height: 300 };
 
@@ -794,6 +801,150 @@ describe('materialization text argument scaling', () => {
   });
 });
 
+describe('raster processor output ownership on backing restoration failure', () => {
+  it.each(['distinct', 'input'] as const)(
+    'retires the %s output exactly once after restoration fails',
+    async (kind) => {
+      const registry = new AssetRegistry();
+      const source = makeOwnedBitmap(20, 20);
+      const output = makeOwnedBitmap(10, 10);
+      const assetId = registry.registerBaseline('test-doc', source.bitmap, { ownership: 'borrow' });
+      let failRead = false;
+      const getContext = RecordingOffscreenCanvas.prototype.getContext;
+      vi.spyOn(RecordingOffscreenCanvas.prototype, 'getContext').mockImplementation(function (
+        this: RecordingOffscreenCanvas
+      ) {
+        const ctx = getContext.call(this);
+        if (ctx) {
+          vi.mocked(ctx.getImageData).mockImplementation((_x, _y, width, height) => {
+            if (failRead) throw new Error('injected restoration read failure');
+            return { width, height, data: new Uint8ClampedArray(width * height * 4) } as ImageData;
+          });
+        }
+        return ctx;
+      });
+      const processor = vi.spyOn(toolProcessors.blur, 'imageProcessor').mockImplementation((params) => () => {
+        failRead = true;
+        if (!('bitmap' in params)) throw new Error('Expected processor input');
+        return [kind === 'input' ? params.bitmap : output.bitmap];
+      });
+      const layer = makeLayer('layer-1', rasterSource(assetId, 20, 20), { x: 0, y: 0, width: 10, height: 10 }, [
+        {
+          kind: 'apply-raster-processor',
+          layerId: 'layer-1',
+          processorId: 'blur',
+          version: 1,
+          args: { toolName: 'blur', radius: 2 },
+        },
+      ]);
+      await expect(materializeLayer(layer, makeRequest(registry))).rejects.toThrow('injected restoration read failure');
+      expect(processor).toHaveBeenCalledTimes(1);
+      expect(recordedBitmaps).toHaveLength(1);
+      expect(recordedBitmaps[0].close).toHaveBeenCalledTimes(1);
+      expect(output.close).toHaveBeenCalledTimes(kind === 'distinct' ? 1 : 0);
+      expect(source.close).not.toHaveBeenCalled();
+      failRead = false;
+      processor.mockImplementation(() => () => [new OffscreenCanvas(10, 10)]);
+      const retry = await materializeLayer(layer, makeRequest(registry));
+      expect(processor).toHaveBeenCalledTimes(2);
+      expect([retry.bitmap.width, retry.bitmap.height]).toEqual([20, 20]);
+      retry.lease.release();
+      registry.shutdown();
+      expect(source.close).not.toHaveBeenCalled();
+    }
+  );
+
+  it('releases the staged input when the processor throws before returning an output', async () => {
+    const registry = new AssetRegistry();
+    const source = makeOwnedBitmap(10, 10);
+    const assetId = registry.registerBaseline('test-doc', source.bitmap, { ownership: 'borrow' });
+    vi.spyOn(toolProcessors.blur, 'imageProcessor').mockImplementation(() => () => {
+      throw new Error('processor failure');
+    });
+    const layer = makeLayer('layer-1', rasterSource(assetId, 10, 10), { x: 0, y: 0, width: 10, height: 10 }, [
+      {
+        kind: 'apply-raster-processor',
+        layerId: 'layer-1',
+        processorId: 'blur',
+        version: 1,
+        args: { toolName: 'blur', radius: 2 },
+      },
+    ]);
+    await expect(materializeLayer(layer, makeRequest(registry))).rejects.toThrow('processor failure');
+    expect(recordedBitmaps).toHaveLength(1);
+    expect(recordedBitmaps[0].close).toHaveBeenCalledTimes(1);
+    expect(source.close).not.toHaveBeenCalled();
+    registry.shutdown();
+  });
+
+  it('keeps a successful unbacked processor output alive until its cache is disposed', async () => {
+    const registry = new AssetRegistry();
+    const source = makeOwnedBitmap(10, 10);
+    const output = makeOwnedBitmap(10, 10);
+    const assetId = registry.registerBaseline('test-doc', source.bitmap, { ownership: 'borrow' });
+    vi.spyOn(toolProcessors.blur, 'imageProcessor').mockImplementation(() => () => [output.bitmap]);
+    const layer = makeLayer('layer-1', rasterSource(assetId, 10, 10), { x: 0, y: 0, width: 10, height: 10 }, [
+      {
+        kind: 'apply-raster-processor',
+        layerId: 'layer-1',
+        processorId: 'blur',
+        version: 1,
+        args: { toolName: 'blur', radius: 2 },
+      },
+    ]);
+    const result = await materializeLayer(layer, makeRequest(registry));
+    expect(result.bitmap).toBe(output.bitmap);
+    expect(output.close).not.toHaveBeenCalled();
+    result.lease.release();
+    registry.shutdown();
+    expect(output.close).toHaveBeenCalledTimes(1);
+    expect(source.close).not.toHaveBeenCalled();
+  });
+
+  it('preserves the current canvas-output contract when real inversion restoration fails', async () => {
+    const registry = new AssetRegistry();
+    const source = makeOwnedBitmap(20, 20);
+    const assetId = registry.registerBaseline('test-doc', source.bitmap, { ownership: 'borrow' });
+    let failRead = false;
+    const getContext = RecordingOffscreenCanvas.prototype.getContext;
+    vi.spyOn(RecordingOffscreenCanvas.prototype, 'getContext').mockImplementation(function (
+      this: RecordingOffscreenCanvas
+    ) {
+      const ctx = getContext.call(this);
+      if (ctx) {
+        vi.mocked(ctx.getImageData).mockImplementation((_x, _y, width, height) => {
+          if (failRead) throw new Error('injected restoration read failure');
+          return { width, height, data: new Uint8ClampedArray(width * height * 4) } as ImageData;
+        });
+      }
+      return ctx;
+    });
+    const realInvert = toolProcessors.invert.imageProcessor;
+    let produced: BitmapSource | undefined;
+    vi.spyOn(toolProcessors.invert, 'imageProcessor').mockImplementation((params) => (args) => {
+      const result = realInvert(params)(args);
+      produced = result[0];
+      failRead = true;
+      return result;
+    });
+    const layer = makeLayer('layer-1', rasterSource(assetId, 20, 20), { x: 0, y: 0, width: 10, height: 10 }, [
+      {
+        kind: 'apply-raster-processor',
+        layerId: 'layer-1',
+        processorId: 'invert',
+        version: 1,
+        args: { toolName: 'invert' },
+      },
+    ]);
+    await expect(materializeLayer(layer, makeRequest(registry))).rejects.toThrow('injected restoration read failure');
+    expect(produced).toBeInstanceOf(RecordingOffscreenCanvas);
+    expect((produced as unknown as { close?: unknown }).close).toBeUndefined();
+    expect(recordedBitmaps[0].close).toHaveBeenCalledTimes(1);
+    expect(source.close).not.toHaveBeenCalled();
+    registry.shutdown();
+  });
+});
+
 describe('materialization operation loop guards', () => {
   it.each([
     {
@@ -1440,6 +1591,581 @@ describe('document asset scope disposal', () => {
 
     first.lease.release();
     expect(firstBitmap.close).toHaveBeenCalledTimes(1);
+    registry.shutdown();
+  });
+});
+
+// PROPOSED SNIPPET (reviewer batch R, must pass at HEAD 5c32082cd). Paste at the END of
+// src/contexts/__tests__/materialization.assets.test.ts (it uses that file's helpers: RecordingOffscreenCanvas,
+// makeOwnedBitmap, makeLayer, rasterSource, makeRequest, recordedBitmaps).
+// Kills mutants G1-53 (transform also gets a backing), G1-54 (one oversampled axis is not enough), G1-55 (backing
+// scale 0 accepted), G1-56 (backing budget only enforced above 1x boundary), G1-66/G1-67 (durable backing budget),
+// G3-08 (processor output never closed after restoration), G3-11 (owned input closed when returned unchanged).
+// Not killable (equivalent): G1-58, G1-59, G3-07, G3-09 (redundant clause), G3-12 (a borrowed bitmap never reaches a processor).
+describe('durable raster backing restoration (reviewer proposals)', () => {
+  function zeroReads() {
+    const getContext = RecordingOffscreenCanvas.prototype.getContext;
+    vi.spyOn(RecordingOffscreenCanvas.prototype, 'getContext').mockImplementation(function (
+      this: RecordingOffscreenCanvas
+    ) {
+      const ctx = getContext.call(this);
+      if (ctx) {
+        vi.mocked(ctx.getImageData).mockImplementation(
+          (_x, _y, width, height) =>
+            ({
+              width,
+              height,
+              data: new Uint8ClampedArray(width * height * 4),
+            }) as ImageData
+        );
+      }
+      return ctx;
+    });
+  }
+  const paint = (width: number, height: number, backingScale: number): DurableLayerSource =>
+    Object.freeze({
+      kind: 'paint' as const,
+      toolName: 'draw' as const,
+      args: { toolName: 'draw' },
+      size: { width, height },
+      sourcePos: { x: 0, y: 0, width, height },
+      backingScale,
+    }) as unknown as DurableLayerSource;
+  const smudgeOperation = (processorId: string): DurableOperation => ({
+    kind: 'apply-raster-processor',
+    layerId: 'layer-1',
+    processorId,
+    version: 1,
+    args: { toolName: processorId },
+  });
+
+  const blurOperation: DurableOperation = {
+    kind: 'apply-raster-processor',
+    layerId: 'layer-1',
+    processorId: 'blur',
+    version: 1,
+    args: { toolName: 'blur', radius: 2 },
+  };
+
+  // The processor's own input, handed back and then replaced by the restoration, is retired by that replacement alone.
+  it('closes an aliased processor input exactly once when the backing restoration succeeds', async () => {
+    const registry = new AssetRegistry();
+    zeroReads();
+    const source = makeOwnedBitmap(20, 20);
+    const assetId = registry.registerBaseline('test-doc', source.bitmap, {
+      ownership: 'borrow',
+    });
+    const processor = vi
+      .spyOn(toolProcessors.blur, 'imageProcessor')
+      .mockImplementation((params) => () => [(params as { bitmap: BitmapSource }).bitmap]);
+    const layer = makeLayer('layer-1', rasterSource(assetId, 20, 20), { x: 0, y: 0, width: 10, height: 10 }, [
+      blurOperation,
+    ]);
+    const result = await materializeLayer(layer, makeRequest(registry));
+    expect(processor).toHaveBeenCalledTimes(1);
+    expect([result.bitmap.width, result.bitmap.height]).toEqual([20, 20]);
+    expect(recordedBitmaps[0]!.close).toHaveBeenCalledTimes(1);
+    result.lease.release();
+    registry.shutdown();
+    expect(source.close).not.toHaveBeenCalled();
+  });
+
+  it('closes the staged input once and keeps the aliased-input restoration published, whatever the close count', async () => {
+    const registry = new AssetRegistry();
+    zeroReads();
+    const source = makeOwnedBitmap(20, 20);
+    const assetId = registry.registerBaseline('test-doc', source.bitmap, {
+      ownership: 'borrow',
+    });
+    vi.spyOn(toolProcessors.blur, 'imageProcessor').mockImplementation((params) => () => [
+      (params as { bitmap: BitmapSource }).bitmap,
+    ]);
+    const layer = makeLayer('layer-1', rasterSource(assetId, 20, 20), { x: 0, y: 0, width: 10, height: 10 }, [
+      blurOperation,
+    ]);
+    const result = await materializeLayer(layer, makeRequest(registry));
+    expect([result.bitmap.width, result.bitmap.height]).toEqual([20, 20]);
+    expect(recordedBitmaps[0]!.close).toHaveBeenCalled();
+    expect(source.close).not.toHaveBeenCalled();
+    result.lease.release();
+    registry.shutdown();
+    expect(source.close).not.toHaveBeenCalled();
+  });
+
+  it('retires a distinct processor output exactly once when the backing restoration succeeds', async () => {
+    const registry = new AssetRegistry();
+    zeroReads();
+    const source = makeOwnedBitmap(20, 20);
+    const output = makeOwnedBitmap(10, 10);
+    const assetId = registry.registerBaseline('test-doc', source.bitmap, {
+      ownership: 'borrow',
+    });
+    vi.spyOn(toolProcessors.blur, 'imageProcessor').mockImplementation(() => () => [output.bitmap]);
+    const layer = makeLayer('layer-1', rasterSource(assetId, 20, 20), { x: 0, y: 0, width: 10, height: 10 }, [
+      blurOperation,
+    ]);
+    const result = await materializeLayer(layer, makeRequest(registry));
+    expect([result.bitmap.width, result.bitmap.height]).toEqual([20, 20]);
+    // The restored 20x20 raster replaces the processor output, which nothing else can retire.
+    expect(output.close).toHaveBeenCalledTimes(1);
+    expect(recordedBitmaps[0]!.close).toHaveBeenCalledTimes(1);
+    expect(result.bitmap).not.toBe(output.bitmap);
+    result.lease.release();
+    registry.shutdown();
+    expect(output.close).toHaveBeenCalledTimes(1);
+    expect(source.close).not.toHaveBeenCalled();
+  });
+
+  it('keeps an owned staged raster open when an unbacked processor returns it unchanged', async () => {
+    const registry = new AssetRegistry();
+    const source = makeOwnedBitmap(10, 10);
+    const assetId = registry.registerBaseline('test-doc', source.bitmap, {
+      ownership: 'borrow',
+    });
+    vi.spyOn(toolProcessors.blur, 'imageProcessor').mockImplementation((params) => () => [
+      (params as { bitmap: BitmapSource }).bitmap,
+    ]);
+    const layer = makeLayer('layer-1', rasterSource(assetId, 10, 10), { x: 0, y: 0, width: 10, height: 10 }, [
+      blurOperation,
+    ]);
+    const result = await materializeLayer(layer, makeRequest(registry));
+    // The staged raster is the borrowed source's owned copy; the processor handed it back, so it is the result.
+    expect(result.bitmap).toBe(recordedBitmaps[0]);
+    expect(recordedBitmaps[0]!.close).not.toHaveBeenCalled();
+    expect(source.close).not.toHaveBeenCalled();
+    result.lease.release();
+    registry.shutdown();
+    expect(recordedBitmaps[0]!.close).toHaveBeenCalledTimes(1);
+    expect(source.close).not.toHaveBeenCalled();
+  });
+
+  it('keeps the backing when only one axis of the source is oversampled', async () => {
+    const registry = new AssetRegistry();
+    zeroReads();
+    vi.spyOn(toolProcessors.draw, 'imageProcessor').mockImplementation(() => () => [new OffscreenCanvas(20, 10)]);
+    vi.spyOn(toolProcessors.smudge, 'imageProcessor').mockImplementation(() => () => [new OffscreenCanvas(10, 10)]);
+    const layer = makeLayer('layer-1', paint(10, 10, 2), { x: 0, y: 0, width: 10, height: 10 }, [
+      smudgeOperation('smudge'),
+    ]);
+    const result = await materializeLayer(layer, makeRequest(registry));
+    expect({
+      width: result.bitmap.width,
+      height: result.bitmap.height,
+    }).toEqual({ width: 20, height: 10 });
+    result.lease.release();
+    registry.shutdown();
+  });
+
+  it('hands a selection move the backing and keeps the raster it returns', async () => {
+    const registry = new AssetRegistry();
+    zeroReads();
+    vi.spyOn(toolProcessors.draw, 'imageProcessor').mockImplementation(() => () => [new OffscreenCanvas(20, 20)]);
+    const move = vi.fn((params: { backing?: BitmapSource }) => () => [params.backing!] as [BitmapSource]);
+    vi.spyOn(toolProcessors.reposition, 'imageProcessor').mockImplementation(
+      move as unknown as typeof toolProcessors.reposition.imageProcessor
+    );
+    const layer = makeLayer('layer-1', paint(10, 10, 2), { x: 0, y: 0, width: 10, height: 10 }, [
+      {
+        ...smudgeOperation('reposition'),
+        args: { toolName: 'reposition', selectionMove: { selectionId: 's' } },
+      } as DurableOperation,
+    ]);
+    const result = await materializeLayer(layer, makeRequest(registry));
+    expect(move.mock.calls[0]![0]).toMatchObject({
+      size: { width: 10, height: 10 },
+      backing: { width: 20, height: 20 },
+    });
+    expect({ width: result.bitmap.width, height: result.bitmap.height }).toEqual({ width: 20, height: 20 });
+    result.lease.release();
+    registry.shutdown();
+  });
+
+  it('tells a selection move where the layer sits at that step, after an earlier step moved it', async () => {
+    const registry = new AssetRegistry();
+    zeroReads();
+    vi.spyOn(toolProcessors.draw, 'imageProcessor').mockImplementation(() => () => [new OffscreenCanvas(10, 10)]);
+    const origins: unknown[] = [];
+    const patches = [{ x: 7, y: 9 }, undefined];
+    vi.spyOn(toolProcessors.reposition, 'imageProcessor').mockImplementation(((params: {
+        bitmap: BitmapSource;
+        layerOrigin?: unknown;
+      }) =>
+      () => {
+        origins.push(params.layerOrigin);
+        const patch = patches.shift();
+        return patch ? [params.bitmap, patch] : [params.bitmap];
+      }) as unknown as typeof toolProcessors.reposition.imageProcessor);
+    const moveOperation = {
+      ...smudgeOperation('reposition'),
+      args: { toolName: 'reposition', selectionMove: { selectionId: 's', layerBounds: { x: 50, y: 60 } } },
+    } as DurableOperation;
+    const layer = makeLayer('layer-1', paint(10, 10, 1), { x: 3, y: 4, width: 10, height: 10 }, [
+      moveOperation,
+      moveOperation,
+    ]);
+    const result = await materializeLayer(layer, makeRequest(registry));
+    // Not the (50, 60) the move recorded: the step before it put the layer at (7, 9), and that is where it grows from.
+    expect(origins).toEqual([
+      { x: 3, y: 4 },
+      { x: 7, y: 9 },
+    ]);
+    result.lease.release();
+    registry.shutdown();
+  });
+
+  it('stages a trapezoid transform at the logical grid without a backing', async () => {
+    const registry = new AssetRegistry();
+    zeroReads();
+    vi.spyOn(toolProcessors.draw, 'imageProcessor').mockImplementation(() => () => [new OffscreenCanvas(20, 20)]);
+    vi.spyOn(toolProcessors.transform, 'imageProcessor').mockImplementation(() => () => [new OffscreenCanvas(10, 10)]);
+    const layer = makeLayer('layer-1', paint(10, 10, 2), { x: 0, y: 0, width: 10, height: 10 }, [
+      smudgeOperation('transform'),
+    ]);
+    const result = await materializeLayer(layer, makeRequest(registry));
+    expect({
+      width: result.bitmap.width,
+      height: result.bitmap.height,
+    }).toEqual({ width: 10, height: 10 });
+    result.lease.release();
+    registry.shutdown();
+  });
+
+  it.each([0, -1, Number.NaN, Number.POSITIVE_INFINITY])('refuses a paint backing scale of %s', async (scale) => {
+    const registry = new AssetRegistry();
+    const creator = vi
+      .spyOn(toolProcessors.draw, 'imageProcessor')
+      .mockImplementation(() => () => [new OffscreenCanvas(10, 10)]);
+    const layer = makeLayer('layer-1', paint(10, 10, scale), {
+      x: 0,
+      y: 0,
+      width: 10,
+      height: 10,
+    });
+    await expect(materializeLayer(layer, makeRequest(registry))).rejects.toThrow('Invalid durable paint backing scale');
+    expect(creator).not.toHaveBeenCalled();
+    registry.shutdown();
+  });
+
+  it('refuses an oversized paint backing before the creator allocates it, at a fractional scale', async () => {
+    const registry = new AssetRegistry();
+    const creator = vi
+      .spyOn(toolProcessors.draw, 'imageProcessor')
+      .mockImplementation(() => () => [new OffscreenCanvas(10, 10)]);
+    // 10000 x 10000 logical at 1.5x is 15000 x 15000 = 225,000,000 pixels, above the 64 Mi backing budget.
+    const huge = makeLayer('layer-1', paint(10000, 10000, 1.5), {
+      x: 0,
+      y: 0,
+      width: 10000,
+      height: 10000,
+    });
+    await expect(materializeLayer(huge, makeRequest(registry))).rejects.toThrow(
+      'Raster backing exceeds the pixel budget'
+    );
+    expect(creator).not.toHaveBeenCalled();
+    // 4096 x 4096 at 1.5x is 37,748,736 pixels and is admitted.
+    const fits = makeLayer('layer-2', paint(4096, 4096, 1.5), {
+      x: 0,
+      y: 0,
+      width: 4096,
+      height: 4096,
+    });
+    const result = await materializeLayer(fits, makeRequest(registry));
+    expect(creator).toHaveBeenCalledTimes(1);
+    expect(creator).toHaveBeenCalledWith({
+      size: { width: 4096, height: 4096 },
+      backingScale: 1.5,
+    });
+    result.lease.release();
+    registry.shutdown();
+  });
+});
+
+describe('a layer resized by Image Size', () => {
+  it('materializes the earlier layer, resamples it, and keys the result by both', async () => {
+    stubPixelOffscreenCanvas();
+    vi.stubGlobal('createImageBitmap', undefined);
+    const registry = new AssetRegistry();
+    const image = imageDataFrom(2, 1, [
+      [0, 0, 10, 20, 30],
+      [1, 0, 40, 50, 60],
+    ]);
+    const assetId = registry.registerBorrowed('doc', bitmapFrom(image));
+    const before: DurableReplayLayer = {
+      snapshot: makeSnapshot(
+        'a',
+        { kind: 'raster', assetId, width: 2, height: 1 },
+        {
+          x: 0,
+          y: 0,
+          width: 2,
+          height: 1,
+        }
+      ),
+      operations: [],
+    };
+    const resized = (method: 'nearest' | 'smooth'): DurableReplayLayer => ({
+      snapshot: { ...before.snapshot, pos: { x: 0, y: 0, width: 4, height: 2 } },
+      operations: [],
+      resampledFrom: { layer: before, size: { width: 4, height: 2 }, method },
+    });
+    const request = {
+      documentId: 'doc',
+      documentRevision: 0,
+      durableRevision: 0,
+      assetRegistry: registry,
+    } as unknown as MaterializationRequest;
+
+    const materialized = await materializeLayer(resized('nearest'), request);
+    const pixels = readPixelSource(materialized.bitmap)!;
+    expect([pixels.width, pixels.height]).toEqual([4, 2]);
+    expect(Array.from({ length: 8 }, (_, index) => pixels.data[index * 4])).toEqual([10, 10, 40, 40, 10, 10, 40, 40]);
+    materialized.lease.release();
+
+    const keys = [before, resized('nearest'), resized('smooth')].map((layer) =>
+      createMaterializationKey(layer, request)
+    );
+    expect(new Set(keys).size).toBe(3);
+  });
+});
+
+describe('materialization cleanup continues past a throwing disposal', () => {
+  const releaseFailure = new Error('release failed');
+  const closeFailure = new Error('close failed');
+  const processingFailure = new Error('processing failed');
+  const pos = { x: 0, y: 0, width: 10, height: 10 };
+  const blur: DurableOperation = {
+    kind: 'apply-raster-processor',
+    layerId: 'layer-1',
+    processorId: 'blur',
+    version: 1,
+    args: { toolName: 'blur', radius: 2 },
+  };
+
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  });
+
+  /** Makes the listed ImageBitmaps, counted in creation order, throw when closed. */
+  function failCloses(...indexes: number[]) {
+    vi.stubGlobal(
+      'createImageBitmap',
+      vi.fn(async (source: { width: number; height: number }) => {
+        const fails = indexes.includes(recordedBitmaps.length);
+        const close = vi.fn(() => {
+          if (fails) throw closeFailure;
+        });
+        const bitmap = { width: source.width, height: source.height, close };
+        recordedBitmaps.push(bitmap);
+        return bitmap as unknown as ImageBitmap;
+      })
+    );
+  }
+
+  function borrowedAsset(registry: AssetRegistry, size = 10) {
+    const source = makeOwnedBitmap(size, size);
+    const assetId = registry.registerBaseline('test-doc', source.bitmap, { ownership: 'borrow' });
+    return { source, assetId };
+  }
+
+  function failSourceRelease(registry: AssetRegistry) {
+    const resolve = registry.resolve.bind(registry);
+    const release = vi.fn();
+    vi.spyOn(registry, 'resolve').mockImplementation(async (assetId, signal) => {
+      const lease = await resolve(assetId, signal);
+      release.mockImplementation(() => {
+        lease.release();
+        throw releaseFailure;
+      });
+      return { ...lease, release };
+    });
+    return release;
+  }
+
+  /** Records each delivered lease's release; the listed ones throw, and `refuseAt` is refused outright. */
+  function spyLeases(registry: AssetRegistry, failing: number[], refuseAt?: { index: number; error: unknown }) {
+    const releases: Array<ReturnType<typeof vi.fn>> = [];
+    const materialize = registry.materialize.bind(registry);
+    vi.spyOn(registry, 'materialize').mockImplementation((async (input: Parameters<typeof materialize>[0]) => {
+      const index = releases.length;
+      if (refuseAt?.index === index) throw refuseAt.error;
+      const lease = await materialize(input);
+      const release = vi.fn(() => {
+        lease.release();
+        if (failing.includes(index)) throw releaseFailure;
+      });
+      releases.push(release);
+      return { ...lease, release };
+    }) as typeof registry.materialize);
+    return releases;
+  }
+
+  const threeLayers = () =>
+    makeReplay(
+      Object.fromEntries(['a', 'b', 'c'].map((id) => [id, makeLayer(id, blankSource(10, 10), pos)])) as Record<
+        string,
+        DurableReplayLayer
+      >
+    );
+
+  it('releases every published layer when the document is aborted and a release throws', async () => {
+    const registry = new AssetRegistry();
+    const abort = new DOMException('stop', 'AbortError');
+    const releases = spyLeases(registry, [0], { index: 2, error: abort });
+
+    await expect(materializeDocument(threeLayers(), makeRequest(registry))).rejects.toBe(abort);
+
+    expect(releases).toHaveLength(2);
+    for (const release of releases) expect(release).toHaveBeenCalledTimes(1);
+    expect(console.error).toHaveBeenCalledWith(expect.any(String), releaseFailure);
+    registry.shutdown();
+  });
+
+  it('attempts every layer lease once from release() and ignores a second call', async () => {
+    const registry = new AssetRegistry();
+    const releases = spyLeases(registry, [0]);
+    const document = await materializeDocument(threeLayers(), makeRequest(registry));
+
+    expect(() => document.release()).toThrow(releaseFailure);
+    expect(() => document.release()).not.toThrow();
+
+    expect(releases).toHaveLength(3);
+    for (const release of releases) expect(release).toHaveBeenCalledTimes(1);
+    registry.shutdown();
+  });
+
+  it('closes the staged raster and keeps the processing error when the source release also throws', async () => {
+    const registry = new AssetRegistry();
+    const { source, assetId } = borrowedAsset(registry);
+    const release = failSourceRelease(registry);
+    vi.spyOn(toolProcessors.blur, 'imageProcessor').mockImplementation(() => () => {
+      throw processingFailure;
+    });
+    const layer = makeLayer('layer-1', rasterSource(assetId, 10, 10), pos, [blur]);
+
+    await expect(materializeLayer(layer, makeRequest(registry))).rejects.toBe(processingFailure);
+
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(recordedBitmaps).toHaveLength(1);
+    expect(recordedBitmaps[0]!.close).toHaveBeenCalledTimes(1);
+    expect(source.close).not.toHaveBeenCalled();
+    registry.shutdown();
+  });
+
+  it('resets its own frame scratch when the source release throws', async () => {
+    const registry = new AssetRegistry();
+    const { assetId } = borrowedAsset(registry);
+    failSourceRelease(registry);
+    const layer = makeLayer('layer-1', rasterSource(assetId, 10, 10), pos, [
+      { kind: 'apply-affine-transform', layerId: 'layer-1', transform: { a: 1, b: 0, c: 0, d: 1, e: 2, f: 2 } },
+    ]);
+    const request = makeRequest(registry, { pixelGridFrame: { x: 0, y: 0, width: 50, height: 40 } });
+
+    await expect(materializeLayer(layer, request)).rejects.toBe(releaseFailure);
+
+    expect(recordedContexts.map(({ canvas }) => [canvas.width, canvas.height])).toContainEqual([1, 1]);
+    expect(recordedBitmaps).toHaveLength(1);
+    expect(recordedBitmaps[0]!.close).toHaveBeenCalledTimes(1);
+    registry.shutdown();
+  });
+
+  it.each([
+    ['its own bounds', undefined, 1],
+    ['a document frame', { x: 0, y: 0, width: 20, height: 20 }, 2],
+  ])('closes what it produced on %s when the source release throws', async (_name, frame, count) => {
+    const registry = new AssetRegistry();
+    const { source, assetId } = borrowedAsset(registry);
+    failSourceRelease(registry);
+    const layer = makeLayer('layer-1', rasterSource(assetId, 10, 10), pos);
+
+    await expect(materializeLayer(layer, makeRequest(registry, frame ? { frame } : {}))).rejects.toBe(releaseFailure);
+
+    expect(recordedBitmaps).toHaveLength(count);
+    for (const bitmap of recordedBitmaps) expect(bitmap.close).toHaveBeenCalledTimes(1);
+    expect(source.close).not.toHaveBeenCalled();
+    registry.shutdown();
+  });
+
+  it('closes the frame raster when closing the presentation behind it throws', async () => {
+    const registry = new AssetRegistry();
+    const { assetId } = borrowedAsset(registry);
+    failCloses(0);
+    const layer = makeLayer('layer-1', rasterSource(assetId, 10, 10), pos);
+    const request = makeRequest(registry, { frame: { x: 0, y: 0, width: 20, height: 20 } });
+
+    await expect(materializeLayer(layer, request)).rejects.toBe(closeFailure);
+
+    expect(recordedBitmaps).toHaveLength(2);
+    for (const bitmap of recordedBitmaps) expect(bitmap.close).toHaveBeenCalledTimes(1);
+    registry.shutdown();
+  });
+
+  it('closes the replacement when closing the raster it replaces throws', async () => {
+    const registry = new AssetRegistry();
+    const { assetId } = borrowedAsset(registry);
+    const output = makeOwnedBitmap();
+    failCloses(0);
+    vi.spyOn(toolProcessors.blur, 'imageProcessor').mockImplementation(() => () => [output.bitmap]);
+    const layer = makeLayer('layer-1', rasterSource(assetId, 10, 10), pos, [blur]);
+
+    await expect(materializeLayer(layer, makeRequest(registry))).rejects.toBe(closeFailure);
+
+    expect(recordedBitmaps[0]!.close).toHaveBeenCalledTimes(1);
+    expect(output.close).toHaveBeenCalledTimes(1);
+    registry.shutdown();
+  });
+
+  it('retires a distinct processor output when closing the backed input throws', async () => {
+    const registry = new AssetRegistry();
+    const { assetId } = borrowedAsset(registry, 20);
+    const output = makeOwnedBitmap();
+    failCloses(0);
+    vi.spyOn(toolProcessors.blur, 'imageProcessor').mockImplementation(() => () => [output.bitmap]);
+    vi.spyOn(rasterProcessorBacking, 'restoreToolRasterBacking').mockReturnValue(makeOwnedBitmap(20, 20).bitmap);
+    const layer = makeLayer('layer-1', rasterSource(assetId, 20, 20), pos, [blur]);
+
+    await expect(materializeLayer(layer, makeRequest(registry))).rejects.toBe(closeFailure);
+
+    expect(output.close).toHaveBeenCalledTimes(1);
+    expect(recordedBitmaps[0]!.close).toHaveBeenCalledTimes(1);
+    registry.shutdown();
+  });
+
+  it('keeps the restoration error when closing the refused processor output throws', async () => {
+    const registry = new AssetRegistry();
+    const { assetId } = borrowedAsset(registry, 20);
+    const output = makeOwnedBitmap();
+    output.close.mockImplementation(() => {
+      throw closeFailure;
+    });
+    vi.spyOn(toolProcessors.blur, 'imageProcessor').mockImplementation(() => () => [output.bitmap]);
+    vi.spyOn(rasterProcessorBacking, 'restoreToolRasterBacking').mockImplementation(() => {
+      throw processingFailure;
+    });
+    const layer = makeLayer('layer-1', rasterSource(assetId, 20, 20), pos, [blur]);
+
+    await expect(materializeLayer(layer, makeRequest(registry))).rejects.toBe(processingFailure);
+
+    expect(output.close).toHaveBeenCalledTimes(1);
+    expect(recordedBitmaps[0]!.close).toHaveBeenCalledTimes(1);
+    registry.shutdown();
+  });
+
+  it('retires the processor output when releasing the sampled composite throws', async () => {
+    const registry = new AssetRegistry();
+    const { assetId } = borrowedAsset(registry);
+    const output = makeOwnedBitmap();
+    failCloses(1);
+    vi.spyOn(toolProcessors.blur, 'imageProcessor').mockImplementation(() => () => [output.bitmap]);
+    const sampled = makeReplay({ under: makeLayer('under', blankSource(10, 10), pos) });
+    const layer: DurableReplayLayer = {
+      ...makeLayer('layer-1', rasterSource(assetId, 10, 10), pos, [blur]),
+      documentSamples: { 0: sampled },
+    };
+
+    await expect(materializeLayer(layer, makeRequest(registry))).rejects.toBe(closeFailure);
+
+    expect(output.close).toHaveBeenCalledTimes(1);
+    for (const bitmap of recordedBitmaps) expect(bitmap.close).toHaveBeenCalledTimes(1);
     registry.shutdown();
   });
 });

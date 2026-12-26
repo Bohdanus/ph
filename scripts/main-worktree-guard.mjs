@@ -64,6 +64,7 @@ import { existsSync, lstatSync, readFileSync, realpathSync, writeFileSync } from
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { samePath } from './lib/path-identity.mjs';
+import { assertNativeWslCheckout, assertNativeWslDesignation } from './lib/wsl-task-fleet.mjs';
 
 /**
  * The environment variable that lets a commit be recorded in the main worktree.
@@ -112,6 +113,8 @@ export function registerMainWorktree(
 ) {
   const git = (args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   try {
+    // Before the first Git call or write, either of which on WSL could reach through to a Windows mount.
+    assertNativeWslCheckout(cwd, { roster: false });
     let branchRef = null;
     try {
       branchRef = git(['symbolic-ref', '--quiet', 'HEAD']);
@@ -151,22 +154,19 @@ export function registerMainWorktree(
     } catch {
       // The first main-worktree registration has no identity token yet.
     }
+    const knownGitDir = sameAsSaved(gitDir, { gitDir: registeredGitDir });
     if (
       branchRef !== 'refs/heads/main' &&
       (!allowDetached ||
         branchRef !== null ||
-        !samePath(registeredGitDir, gitDir) ||
-        (!samePath(registeredPath, worktreePath) && registeredIdentity !== readMainWorktreeIdentity(gitDir)))
+        !knownGitDir ||
+        (!sameAsSaved(worktreePath, { path: registeredPath }) &&
+          registeredIdentity !== readMainWorktreeIdentity(gitDir)))
     ) {
       return false;
     }
     const worktreeIdentity = readMainWorktreeIdentity(gitDir);
-    if (
-      !samePath(registeredGitDir, gitDir) ||
-      !registeredIdentity ||
-      !worktreeIdentity ||
-      registeredIdentity !== worktreeIdentity
-    ) {
+    if (!knownGitDir || !registeredIdentity || !worktreeIdentity || registeredIdentity !== worktreeIdentity) {
       registeredIdentity = randomUUID();
       writeFileSync(join(gitDir, MAIN_WORKTREE_ID_FILENAME), `${registeredIdentity}\n`, { mode: 0o600 });
       git(['config', '--local', MAIN_WORKTREE_ID_KEY, registeredIdentity]);
@@ -183,6 +183,17 @@ export function registerMainWorktree(
     }
     return false;
   }
+}
+
+// Comparing two paths resolves both, so a saved one that reaches a Windows mount is only compared as text.
+function sameAsSaved(actual, { path = null, gitDir = null }) {
+  const saved = path ?? gitDir;
+  try {
+    assertNativeWslDesignation(path, gitDir);
+  } catch {
+    return saved === actual;
+  }
+  return samePath(saved, actual);
 }
 
 /**
@@ -210,11 +221,27 @@ const REFUSAL = `gate: refusing to record a commit in the primary or MAIN worktr
 
   Move what you have already written:
 
+    git --no-pager diff --cached --name-only     # anything listed was staged by somebody else
     git add <only your paths>                    # never -A: main moves under you
-    git diff --cached > /tmp/task.patch
+    PATCH_DIR=$(mktemp -d "\${TMPDIR:-/var/tmp}/task-patch.XXXXXX"); echo "$PATCH_DIR"
+    git diff --cached --binary --full-index -- <only your paths> > "\${PATCH_DIR:?run these lines in one shell}/task.patch"
+    test -s "\${PATCH_DIR:?}/task.patch"           # stop here if this fails: the patch is empty
     git worktree add -b fix/task .kilo/worktrees/task
-    git -C .kilo/worktrees/task apply --index /tmp/task.patch
+    git -C .kilo/worktrees/task apply --index "\${PATCH_DIR:?}/task.patch"
     git -C .kilo/worktrees/task commit -m "Fix: <summary>" -m "Chat: <native-session-id>"
+
+  The index of this checkout is shared. If the first command lists a path, somebody
+  else staged it: leave it staged, do not commit it or unstage it, and name only your
+  own paths after "--". Only what is staged is carried, so stage last; a rename needs
+  both the old and the new path after "--".
+
+  The patch directory is unique to this run (mode 0700) and, unless TMPDIR says
+  otherwise, on disk; a fixed /tmp file can be overwritten by another agent, and /tmp
+  is often memory backed. Run the lines in one shell, since PATCH_DIR is a shell
+  variable; the echo above tells you where the patch is if you do not. Keep that
+  directory until the commit exists in the worktree and remove only that one
+  directory afterwards. If the apply fails or is interrupted, the patch may be the
+  only durable copy of your work: read it before you delete anything.
 
   Not git stash: one refs/stash is shared by every worktree, so a pop here can
   take another agent's entry, silently.
@@ -293,11 +320,13 @@ export function resolveWorktree(cwd = process.cwd()) {
       registerMainWorktree(cwd);
     }
     const hasRegisteredMainIdentity =
-      samePath(registeredMainGitDir, gitDir) &&
+      sameAsSaved(gitDir, { gitDir: registeredMainGitDir }) &&
       Boolean(registeredMainIdentity) &&
       registeredMainIdentity === readMainWorktreeIdentity(gitDir);
     const isDesignatedMainWorktree =
-      isMainWorktree || hasRegisteredMainIdentity || (branchRef === null && samePath(registeredMainPath, worktreePath));
+      isMainWorktree ||
+      hasRegisteredMainIdentity ||
+      (branchRef === null && sameAsSaved(worktreePath, { path: registeredMainPath }));
     return {
       gitDir,
       commonDir,

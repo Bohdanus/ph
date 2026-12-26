@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { BitmapSource } from '../general-types.ts';
+import type { Layer } from '../layer-types.ts';
 import { AssetRegistry } from '../asset-registry.ts';
+import { convertLayer } from '../history-adapter.ts';
 
 function createOwnedBitmap(width = 1, height = 1) {
   const close = vi.fn();
@@ -1280,5 +1282,303 @@ describe('AssetRegistry document disposal tombstone', () => {
       if (result.status === 'rejected') expect(result.reason).toMatchObject({ name: 'AbortError' });
     }
     expect(materialized.close).toHaveBeenCalledOnce();
+  });
+});
+
+describe('AssetRegistry byte accounting inputs (PEWORK-1226)', () => {
+  const invalid: Array<[string, number]> = [
+    ['NaN', Number.NaN],
+    ['negative', -1],
+    ['fractional', 1.5],
+    ['Infinity', Number.POSITIVE_INFINITY],
+    ['past the safe integer range', 2 ** 53],
+  ];
+
+  it.each(invalid)('rejects a %s maxCacheBytes and maxCacheEntries at construction', (_label, value) => {
+    expect(() => new AssetRegistry({ maxCacheBytes: value })).toThrow(RangeError);
+    expect(() => new AssetRegistry({ maxCacheEntries: value })).toThrow(RangeError);
+  });
+
+  it('accepts zero and the largest safe integer as limits, and the defaults when omitted', () => {
+    expect(() => new AssetRegistry({ maxCacheBytes: 0, maxCacheEntries: 0 })).not.toThrow();
+    expect(() => new AssetRegistry({ maxCacheBytes: Number.MAX_SAFE_INTEGER })).not.toThrow();
+    expect(() => new AssetRegistry({ maxCacheBytes: undefined, maxCacheEntries: undefined })).not.toThrow();
+    expect(() => new AssetRegistry()).not.toThrow();
+  });
+
+  it.each(invalid)('rejects a %s byteSize override before the producer runs', async (_label, value) => {
+    const registry = new AssetRegistry({ maxCacheBytes: 4 });
+    const producer = vi.fn(() => createOwnedBitmap().bitmap);
+
+    await expect(registry.materialize({ key: 'bad', producer, byteSize: value })).rejects.toBeInstanceOf(RangeError);
+
+    expect(producer).not.toHaveBeenCalled();
+    registry.shutdown();
+  });
+
+  it('keeps accounting exact after a rejected size, so a later valid entry still evicts under the budget', async () => {
+    const registry = new AssetRegistry({ maxCacheBytes: 4 });
+    const poisoned = vi.fn(() => createOwnedBitmap().bitmap);
+    await expect(registry.materialize({ key: 'nan', producer: poisoned, byteSize: Number.NaN })).rejects.toThrow();
+
+    const first = createOwnedBitmap();
+    const second = createOwnedBitmap();
+    (await registry.materialize({ key: 'first', producer: () => first.bitmap, byteSize: 4 })).release();
+    const secondLease = await registry.materialize({ key: 'second', producer: () => second.bitmap, byteSize: 4 });
+
+    // With a poisoned total (NaN) the comparison `cacheBytes > 4` is never true and `first` would stay open.
+    expect(first.close).toHaveBeenCalledOnce();
+    expect(second.close).not.toHaveBeenCalled();
+    secondLease.release();
+    registry.shutdown();
+  });
+
+  it('disposes an unadopted bitmap exactly once and inserts nothing when the computed size overflows', async () => {
+    const registry = new AssetRegistry({ maxCacheBytes: 1024 });
+    const huge = createOwnedBitmap(2 ** 28, 2 ** 28);
+    const producer = vi.fn(() => huge.bitmap);
+
+    await expect(registry.materialize({ key: 'huge', producer })).rejects.toBeInstanceOf(RangeError);
+
+    expect(huge.close).toHaveBeenCalledOnce();
+    // Nothing was cached: the same key produces again instead of hitting a poisoned entry.
+    const small = createOwnedBitmap(2, 2);
+    const lease = await registry.materialize({ key: 'huge', producer: () => small.bitmap });
+    expect(lease.byteSize).toBe(16);
+    expect(small.close).not.toHaveBeenCalled();
+    lease.release();
+    registry.shutdown();
+  });
+
+  it('settles every concurrent waiter on an overflowing size and still closes the bitmap once', async () => {
+    const registry = new AssetRegistry();
+    const huge = createOwnedBitmap(2 ** 28, 2 ** 28);
+    const gate = deferred<ImageBitmap>();
+    const producer = vi.fn(() => gate.promise);
+
+    const waiters = [1, 2, 3].map(() => registry.materialize({ key: 'huge', producer }));
+    gate.resolve(huge.bitmap);
+    const settled = await Promise.allSettled(waiters);
+
+    expect(settled.map((entry) => entry.status)).toEqual(['rejected', 'rejected', 'rejected']);
+    expect(producer).toHaveBeenCalledOnce();
+    expect(huge.close).toHaveBeenCalledOnce();
+    registry.shutdown();
+  });
+
+  it('refuses an entry whose size would push the running total past the safe range', async () => {
+    const registry = new AssetRegistry({ maxCacheBytes: Number.MAX_SAFE_INTEGER });
+    const first = createOwnedBitmap();
+    const second = createOwnedBitmap();
+    const heldLease = await registry.materialize({
+      key: 'first',
+      producer: () => first.bitmap,
+      byteSize: Number.MAX_SAFE_INTEGER,
+    });
+
+    await expect(
+      registry.materialize({ key: 'second', producer: () => second.bitmap, byteSize: 1 })
+    ).rejects.toBeInstanceOf(RangeError);
+
+    expect(second.close).toHaveBeenCalledOnce();
+    // The active lease is untouched by the rejection.
+    expect(first.close).not.toHaveBeenCalled();
+    expect(heldLease.byteSize).toBe(Number.MAX_SAFE_INTEGER);
+    heldLease.release();
+    registry.shutdown();
+  });
+
+  it.each([0, 4, 63])('charges a real bitmap its pixels when the override is a smaller %i', async (byteSize) => {
+    const registry = new AssetRegistry({ maxCacheBytes: 63 });
+    const { bitmap, close } = createOwnedBitmap(4, 4);
+
+    const lease = await registry.materialize({ key: 'under', producer: () => bitmap, byteSize });
+    expect(lease.byteSize).toBe(64);
+    lease.release();
+
+    expect(close).toHaveBeenCalledOnce();
+    registry.shutdown();
+  });
+
+  it('keeps an override larger than the pixels', async () => {
+    const registry = new AssetRegistry();
+    const { bitmap } = createOwnedBitmap(4, 4);
+
+    const lease = await registry.materialize({ key: 'over', producer: () => bitmap, byteSize: 100 });
+
+    expect(lease.byteSize).toBe(100);
+    lease.release();
+    registry.shutdown();
+  });
+
+  it.each([
+    ['zero width', 0, 4],
+    ['zero height', 4, 0],
+    ['negative width', -4, 4],
+    ['fractional height', 4, 1.5],
+    ['NaN width', Number.NaN, 4],
+    ['infinite height', 4, Number.POSITIVE_INFINITY],
+    ['an unsafe pixel product', 2 ** 28, 2 ** 28],
+  ])('refuses %s even with a valid override, closing the result once and caching nothing', async (_label, w, h) => {
+    const registry = new AssetRegistry();
+    const bad = createOwnedBitmap(w, h);
+
+    await expect(registry.materialize({ key: 'geometry', producer: () => bad.bitmap, byteSize: 4 })).rejects.toThrow(
+      RangeError
+    );
+
+    expect(bad.close).toHaveBeenCalledOnce();
+    expect(registry.censusHoldings().cache).toEqual([]);
+    registry.shutdown();
+    expect(bad.close).toHaveBeenCalledOnce();
+  });
+
+  it('keeps an entry that is exactly at the byte limit and evicts one byte over it', async () => {
+    const registry = new AssetRegistry({ maxCacheBytes: 4 });
+    const exact = createOwnedBitmap();
+    const over = createOwnedBitmap();
+
+    (await registry.materialize({ key: 'exact', producer: () => exact.bitmap, byteSize: 4 })).release();
+    expect(exact.close).not.toHaveBeenCalled();
+
+    (await registry.materialize({ key: 'over', producer: () => over.bitmap, byteSize: 1 })).release();
+    // Two 4-byte entries exceed 4, so the least recently used released entry goes, and only that one.
+    expect(exact.close).toHaveBeenCalledOnce();
+    expect(over.close).not.toHaveBeenCalled();
+    registry.shutdown();
+  });
+});
+
+describe('AssetRegistry source identity (PEWORK-1225)', () => {
+  it('keeps the first snapshot of a redrawn canvas until the asset is released', () => {
+    const registry = new AssetRegistry();
+    const canvas = document.createElement('canvas');
+    canvas.width = 10;
+
+    const id = registry.registerBaseline('document-a', canvas);
+    canvas.width = 20;
+
+    expect(registry.registerBaseline('document-a', canvas)).toBe(id);
+    expect(registry.registerBaseline('document-b', canvas)).toBe(id);
+    expect(registry.getRecord(id)?.width).toBe(10);
+
+    registry.disposeDocument('document-a');
+    registry.disposeDocument('document-b');
+    const recaptured = registry.registerBaseline('document-a', canvas);
+    expect(recaptured).not.toBe(id);
+    expect(registry.getRecord(recaptured)?.width).toBe(20);
+    registry.shutdown();
+  });
+
+  it('does not recapture a redrawn canvas on async re-registration', async () => {
+    const registry = new AssetRegistry();
+    const canvas = document.createElement('canvas');
+    canvas.width = 10;
+    const capture = vi.fn((source: HTMLCanvasElement) => Promise.resolve(createOwnedBitmap(source.width).bitmap));
+    vi.stubGlobal('createImageBitmap', capture);
+
+    const id = await registry.registerBaselineAsync('document-a', canvas);
+    canvas.width = 20;
+
+    await expect(registry.registerBaselineAsync('document-a', canvas)).resolves.toBe(id);
+    expect(registry.getRecord(id)?.width).toBe(10);
+    expect(capture).toHaveBeenCalledOnce();
+    registry.shutdown();
+  });
+
+  it.each([
+    ['earlier', 0, 10],
+    ['later', 1, 20],
+  ])('gives both overlapping captures the %s one when it settles first', async (_label, winner, width) => {
+    const registry = new AssetRegistry();
+    const canvas = document.createElement('canvas');
+    const captures: Array<{ settle: () => void; close: ReturnType<typeof vi.fn> }> = [];
+    vi.stubGlobal('createImageBitmap', (source: HTMLCanvasElement) => {
+      const pending = deferred<ImageBitmap>();
+      const { bitmap, close } = createOwnedBitmap(source.width);
+      captures.push({ settle: () => pending.resolve(bitmap), close });
+      return pending.promise;
+    });
+
+    canvas.width = 10;
+    const earlier = registry.registerBaselineAsync('document-a', canvas);
+    canvas.width = 20;
+    const later = registry.registerBaselineAsync('document-b', canvas);
+    const registrations = [earlier, later];
+    captures[winner]!.settle();
+    const id = await registrations[winner]!;
+    captures[1 - winner]!.settle();
+
+    await expect(registrations[1 - winner]).resolves.toBe(id);
+    expect(registry.getRecord(id)?.width).toBe(width);
+    expect(captures[1 - winner]!.close).toHaveBeenCalledOnce();
+    expect(captures[winner]!.close).not.toHaveBeenCalled();
+
+    registry.disposeDocument('document-a');
+    expect(captures[winner]!.close).not.toHaveBeenCalled();
+    registry.disposeDocument('document-b');
+    expect(captures[winner]!.close).toHaveBeenCalledOnce();
+    expect(captures[1 - winner]!.close).toHaveBeenCalledOnce();
+  });
+
+  it('never closes a bitmap first borrowed, even when another document later asks to adopt it', () => {
+    const registry = new AssetRegistry();
+    const { bitmap, close } = createOwnedBitmap();
+
+    const id = registry.registerBaseline('document-a', bitmap, { ownership: 'borrow' });
+    expect(registry.registerBaseline('document-b', bitmap, { ownership: 'adopt' })).toBe(id);
+    expect(registry.getRecord(id)?.ownership).toBe('borrow');
+
+    registry.disposeDocument('document-a');
+    registry.disposeDocument('document-b');
+    registry.shutdown();
+    expect(registry.getRecord(id)).toBeUndefined();
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it('closes a bitmap first adopted once, only after every document and lease let go', async () => {
+    const registry = new AssetRegistry();
+    const { bitmap, close } = createOwnedBitmap();
+
+    const id = registry.registerBaseline('document-a', bitmap, { ownership: 'adopt' });
+    expect(registry.registerBaseline('document-b', bitmap, { ownership: 'borrow' })).toBe(id);
+    expect(registry.getRecord(id)?.ownership).toBe('adopt');
+    const lease = await registry.resolve(id);
+
+    registry.disposeDocument('document-a');
+    registry.disposeDocument('document-b');
+    expect(close).not.toHaveBeenCalled();
+    lease.release();
+    lease.release();
+    registry.shutdown();
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it('borrows the layer raster that history conversion registers', () => {
+    const registry = new AssetRegistry();
+    const { bitmap, close } = createOwnedBitmap(4, 4);
+    const layer: Layer = {
+      id: 'layer',
+      name: 'Layer',
+      bitmap,
+      tmpCanvas: null,
+      isBedrock: false,
+      visible: true,
+      opacity: 1,
+      fillOpacity: 1,
+      locked: false,
+      blendMode: 'source-over',
+      order: 0,
+      pos: { x: 0, y: 0, width: 4, height: 4 },
+      presentationBounds: null,
+      operations: [],
+    };
+
+    const { source } = convertLayer(layer, 'document-a', registry);
+    if (source.kind !== 'raster') throw new Error(`Expected a raster source, got ${source.kind}`);
+    expect(registry.getRecord(source.assetId)?.ownership).toBe('borrow');
+
+    registry.shutdown();
+    expect(close).not.toHaveBeenCalled();
   });
 });

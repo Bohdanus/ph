@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import PhotoCarousel, { type PhotoCarouselPhoto } from '../PhotoCarousel.tsx';
 import { DWELL_MS, SCALE_BY_DISTANCE, scaleAt, SIDE_ROOM_PX, THUMB_SIZE } from '../magnification.ts';
@@ -21,6 +22,12 @@ function mount(photos: readonly PhotoCarouselPhoto[], activeId: string | null = 
 
 const tabs = () => screen.getAllByRole('tab');
 const closers = () => screen.getAllByTestId('photo-carousel-close');
+const captionsIn = (testId: string) =>
+  within(screen.getByTestId(testId))
+    .getAllByTestId('photo-carousel-caption')
+    .map((caption) => caption.textContent);
+/** The titles painted on the cells of the row. */
+const captions = () => captionsIn('photo-carousel');
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -52,12 +59,16 @@ describe('PhotoCarousel visibility', () => {
 describe('PhotoCarousel naming and identity', () => {
   it('distinguishes duplicate filenames by position', () => {
     mount([A, { id: 'x', label: 'cat.jpg', dirty: false }, B]);
-    expect(tabs().map((t) => t.textContent)).toEqual(['cat.jpg (1)', 'cat.jpg (2)', 'dog.jpg']);
+    expect(tabs().map((t) => t.title)).toEqual(['cat.jpg (1)', 'cat.jpg (2)', 'dog.jpg']);
+    expect(within(tabs()[0]).getByTestId('photo-carousel-ordinal')).toHaveTextContent('(1)');
+    expect(within(tabs()[1]).getByTestId('photo-carousel-ordinal')).toHaveTextContent('(2)');
+    expect(within(tabs()[2]).queryByTestId('photo-carousel-ordinal')).toBeNull();
   });
 
   it('does not add an ordinal to unique labels', () => {
     mount([A, B]);
-    expect(tabs().map((t) => t.textContent)).toEqual(['cat.jpg', 'dog.jpg']);
+    expect(tabs().map((t) => t.title)).toEqual(['cat.jpg', 'dog.jpg']);
+    expect(screen.queryAllByTestId('photo-carousel-ordinal')).toHaveLength(0);
   });
 
   it('keeps every generated name unique when a label already looks like an ordinal', () => {
@@ -66,7 +77,7 @@ describe('PhotoCarousel naming and identity', () => {
       { id: '2', label: 'IMG', dirty: false },
       { id: '3', label: 'IMG (2)', dirty: false },
     ]);
-    const texts = tabs().map((t) => t.textContent);
+    const texts = tabs().map((t) => t.title);
     expect(new Set(texts).size).toBe(3);
     expect(texts[2]).toBe('IMG (2)');
     const names = closers().map((c) => c.getAttribute('aria-label'));
@@ -108,11 +119,62 @@ describe('PhotoCarousel naming and identity', () => {
     const x = { id: 'x', label: 'cat.jpg', dirty: false };
     const { rerenderWith } = mount([A, x]);
     rerenderWith([x, A], 'a');
-    const names = tabs().map((t) => [t.getAttribute('data-photo-id'), t.textContent]);
+    const names = tabs().map((t) => [t.getAttribute('data-photo-id'), t.title]);
     expect(names).toEqual([
       ['x', 'cat.jpg (1)'],
       ['a', 'cat.jpg (2)'],
     ]);
+  });
+});
+
+describe('PhotoCarousel captions', () => {
+  it('paints the title on the cell and its lens twin, over a placeholder and over a thumbnail', () => {
+    mount([{ ...A, thumbnailUrl: 'blob:cat' }, B]);
+    expect(captions()).toEqual(['cat.jpg', 'dog.jpg']);
+    expect(captionsIn('photo-carousel-lens')).toEqual(['cat.jpg', 'dog.jpg']);
+    for (const caption of screen.getAllByTestId('photo-carousel-caption')) {
+      expect(caption.closest('.sr-only')).toBeNull();
+      expect(caption.querySelector('.sr-only')).toBeNull();
+    }
+  });
+
+  it('keeps the base title of duplicates and tells them apart, next to a literal "IMG (2)"', () => {
+    mount([
+      { id: '1', label: 'IMG', dirty: false },
+      { id: '2', label: 'IMG', dirty: false },
+      { id: '3', label: 'IMG (2)', dirty: false },
+    ]);
+    expect(captions()).toEqual(['IMG (1)', 'IMG (3)', 'IMG (2)']);
+    expect(captionsIn('photo-carousel-lens')).toEqual(captions());
+    expect(captions()).toEqual(tabs().map((tab) => tab.title));
+  });
+
+  it.each([
+    ['long Unicode', `${'写真🏞️'.repeat(40)}.png`],
+    ['right to left', 'صورة العائلة في الصيف الماضي عند البحر.png'],
+  ])('truncates only the base of a duplicated %s title', (_, label) => {
+    mount([
+      { id: '1', label, dirty: false },
+      { id: '2', label, dirty: false },
+    ]);
+    const [base, ordinal] = within(tabs()[1]).getByTestId('photo-carousel-caption').children;
+    expect(base).toHaveTextContent(label);
+    expect(base).toHaveClass('truncate', 'min-w-0');
+    expect(base).toHaveAttribute('dir', 'auto');
+    expect(ordinal).toHaveTextContent('(2)');
+    expect(ordinal).toHaveClass('shrink-0');
+    expect(tabs()[1]).toHaveAccessibleName(`${label} (2)`);
+  });
+
+  it('adds nothing to the accessible name and takes no pointer events', () => {
+    mount([{ ...A, dirty: true }, B]);
+    // jsdom applies no stylesheet, so it may join the two hidden texts without the space a browser puts between them.
+    expect(tabs()[0]).toHaveAccessibleName(/^cat\.jpg ?unsaved changes$/);
+    expect(tabs()[1]).toHaveAccessibleName('dog.jpg');
+    for (const caption of screen.getAllByTestId('photo-carousel-caption'))
+      expect(caption).toHaveClass('pointer-events-none');
+    expect(screen.getByTestId('photo-carousel-lens')).toHaveAttribute('aria-hidden', 'true');
+    expect(screen.getByTestId('photo-carousel-lens').querySelector('button, a, [tabindex]')).toBeNull();
   });
 });
 
@@ -143,9 +205,9 @@ describe('PhotoCarousel dirty state and close', () => {
     expect(parentClick).not.toHaveBeenCalled();
   });
 
-  it('names every close control "Close <name>", dirty or not, and announces the dirty state on the cell', () => {
+  it('warns that closing a dirty photo discards unsaved changes', () => {
     mount([{ ...A, dirty: true }, B]);
-    expect(closers()[0]).toHaveAccessibleName('Close cat.jpg');
+    expect(closers()[0]).toHaveAccessibleName('Close cat.jpg and discard unsaved changes');
     expect(closers()[1]).toHaveAccessibleName('Close dog.jpg');
     expect(within(tabs()[0]).getByText('unsaved changes')).toBeInTheDocument();
   });
@@ -196,22 +258,29 @@ describe('PhotoCarousel keyboard', () => {
     expect(onRequestClose).not.toHaveBeenCalled();
   });
 
-  it('Home and End jump to the ends', () => {
-    mount([A, B, C], 'b');
-    tabs()[1].focus();
-    fireEvent.keyDown(tabs()[1], { key: 'End' });
-    expect(tabs()[2]).toHaveFocus();
-    fireEvent.keyDown(tabs()[2], { key: 'Home' });
-    expect(tabs()[0]).toHaveFocus();
+  it('keeps an arrow it used from reaching the editor behind it, and passes every other key on', () => {
+    mount([A, B, C], 'a');
+    const seen: string[] = [];
+    const listen = (event: Event) => seen.push((event as globalThis.KeyboardEvent).key);
+    document.addEventListener('keydown', listen);
+    try {
+      for (const key of ['ArrowRight', 'ArrowLeft'])
+        expect(fireEvent.keyDown(tabs()[0], { key }), `${key} is consumed`).toBe(false);
+      expect(seen).toEqual([]);
+      for (const key of ['Home', 'End', 'Enter', ' ', 'ArrowUp'])
+        expect(fireEvent.keyDown(tabs()[0], { key }), `${key} keeps its default`).toBe(true);
+      expect(seen).toEqual(['Home', 'End', 'Enter', ' ', 'ArrowUp']);
+    } finally {
+      document.removeEventListener('keydown', listen);
+    }
   });
 
-  it('Enter and Space activate the focused tab only', () => {
+  it.each(['{Enter}', ' '])('%j on a focused tab activates it exactly once, as on any button', async (key) => {
+    const user = userEvent.setup();
     mount([A, B, C], 'a');
-    fireEvent.keyDown(tabs()[1], { key: 'Enter' });
-    expect(onActivate).toHaveBeenLastCalledWith('b');
-    fireEvent.keyDown(tabs()[2], { key: ' ' });
-    expect(onActivate).toHaveBeenLastCalledWith('c');
-    expect(onActivate).toHaveBeenCalledTimes(2);
+    act(() => tabs()[1].focus());
+    await user.keyboard(key);
+    expect(onActivate.mock.calls).toEqual([['b']]);
     expect(onRequestClose).not.toHaveBeenCalled();
   });
 
@@ -390,15 +459,14 @@ describe('PhotoCarousel thumbnails and size', () => {
     expect(tabs()[0]).toHaveTextContent('cat.jpg');
   });
 
-  it('shows a neutral placeholder, not the file name, until a thumbnail is ready', () => {
+  it('shows a neutral placeholder under the caption until a thumbnail is ready', () => {
     mount([A, B]);
     expect(screen.queryByTestId('photo-carousel-thumb')).toBeNull();
     // One in the row and one in the lens for each of the two photos.
     const placeholders = screen.getAllByTestId('photo-carousel-placeholder');
     expect(placeholders).toHaveLength(4);
     expect(placeholders.every((n) => n.textContent === '')).toBe(true);
-    // The name stays available to assistive technology, but nothing paints it.
-    expect(tabs()[1].querySelector('.sr-only')).toHaveTextContent('dog.jpg');
+    expect(captions()).toEqual(['cat.jpg', 'dog.jpg']);
   });
 
   it('renders thirty photos as thirty cells of one fixed size', () => {
@@ -745,5 +813,269 @@ describe('wheelScroll rules', () => {
     expect(stripWheelDelta(wheel(-120), { ...strip, scrollLeft: 0 })).toBe(0);
     expect(stripWheelDelta(wheel(120), { ...strip, scrollLeft: 1200 })).toBe(0);
     expect(stripWheelDelta(wheel(-120), { ...strip, scrollLeft: 1200 })).toBe(-120);
+  });
+});
+
+describe('a close control pressed twice, or renamed under the press', () => {
+  const lensClose = () =>
+    within(screen.getAllByTestId('photo-carousel-lens-item')[0]!).getByTestId('photo-carousel-lens-close');
+
+  it('ignores the second click of a double click, on the cell and on its magnified twin', () => {
+    mount([A, B, C]);
+    for (const control of [closers()[0]!, lensClose()]) {
+      fireEvent.click(control, { detail: 2 });
+      fireEvent.click(control, { detail: 3 });
+    }
+    expect(onRequestClose).not.toHaveBeenCalled();
+    fireEvent.click(closers()[0]!, { detail: 1 });
+    fireEvent.click(lensClose(), { detail: 1 });
+    expect(onRequestClose.mock.calls).toEqual([['a'], ['a']]);
+  });
+
+  it.each([
+    ['the cell, by pointer', () => closers()[0]!, (control: HTMLElement) => fireEvent.pointerDown(control)],
+    ['the cell, by Space', () => closers()[0]!, (control: HTMLElement) => fireEvent.keyDown(control, { key: ' ' })],
+    ['the twin', lensClose, (control: HTMLElement) => fireEvent.pointerDown(control)],
+  ])('asks for nothing when the photo turned dirty during a press on %s', (_, find, begin) => {
+    const { rerenderWith } = mount([A, B]);
+    const control = find();
+    begin(control);
+    rerenderWith([{ ...A, dirty: true }, B], 'a');
+    fireEvent.click(control);
+    expect(onRequestClose).not.toHaveBeenCalled();
+    begin(control);
+    fireEvent.click(control);
+    expect(onRequestClose.mock.calls).toEqual([['a']]);
+  });
+});
+
+describe('held or interrupted close gestures', () => {
+  it('does not let Space repeat reauthorize a clean-to-dirty close, but accepts a fresh Discard', () => {
+    const { rerenderWith } = mount([A, B]);
+    const control = closers()[0]!;
+    fireEvent.keyDown(control, { key: ' ', code: 'Space', repeat: false });
+    rerenderWith([{ ...A, dirty: true }, B], 'a');
+    expect(control).toHaveAttribute('aria-label', expect.stringContaining('discard unsaved changes'));
+    fireEvent.keyDown(control, { key: ' ', code: 'Space', repeat: true });
+    fireEvent.keyUp(control, { key: ' ', code: 'Space' });
+    fireEvent.click(control, { detail: 0 });
+    expect(onRequestClose).not.toHaveBeenCalled();
+    expect(tabs()).toHaveLength(2);
+
+    fireEvent.keyDown(control, { key: ' ', code: 'Space', repeat: false });
+    fireEvent.keyUp(control, { key: ' ', code: 'Space' });
+    fireEvent.click(control, { detail: 0 });
+    expect(onRequestClose).toHaveBeenCalledExactlyOnceWith('a');
+  });
+
+  it('prevents the repeated Enter default on the successor after a close and allows fresh Enter', () => {
+    const { rerenderWith } = mount([A, B, C]);
+    const first = closers()[0]!;
+    expect(fireEvent.keyDown(first, { key: 'Enter', code: 'Enter' })).toBe(true);
+    fireEvent.click(first, { detail: 0 });
+    expect(onRequestClose).toHaveBeenCalledExactlyOnceWith('a');
+
+    rerenderWith([B, C], 'b');
+    const successor = closers()[0]!;
+    act(() => successor.focus());
+    const defaultAllowed = fireEvent.keyDown(successor, { key: 'Enter', code: 'Enter', repeat: true });
+    if (defaultAllowed) fireEvent.click(successor, { detail: 0 });
+    expect(defaultAllowed).toBe(false);
+    expect(onRequestClose).toHaveBeenCalledExactlyOnceWith('a');
+
+    fireEvent.keyUp(successor, { key: 'Enter', code: 'Enter' });
+    expect(fireEvent.keyDown(successor, { key: 'Enter', code: 'Enter' })).toBe(true);
+    fireEvent.click(successor, { detail: 0 });
+    expect(onRequestClose.mock.calls).toEqual([['a'], ['b']]);
+  });
+
+  it.each(['strip', 'lens'] as const)('rejects retargeted %s clicks between same-name photos', (kind) => {
+    mount([A, { ...B, label: A.label }]);
+    // The lens closes use the same wording for two clean photos. That
+    // exercises the photo ID check independently of the strip's ordinals.
+    const [first, second] = kind === 'strip' ? closers() : screen.getAllByTestId('photo-carousel-lens-close');
+    fireEvent.pointerDown(first!, { pointerId: 7 });
+    fireEvent.click(second!, { detail: 1 });
+    expect(onRequestClose).not.toHaveBeenCalled();
+
+    fireEvent.pointerDown(second!, { pointerId: 8 });
+    fireEvent.click(second!, { detail: 1 });
+    expect(onRequestClose).toHaveBeenCalledExactlyOnceWith('b');
+  });
+
+  it('does not leave a cancelled pointer press pending for an assistive click', () => {
+    mount([A, B]);
+    const [first, second] = closers();
+    fireEvent.pointerDown(first!, { pointerId: 7, pointerType: 'touch' });
+    fireEvent.pointerCancel(first!, { pointerId: 7, pointerType: 'touch' });
+    fireEvent.click(second!, { detail: 0 });
+    expect(onRequestClose).toHaveBeenCalledExactlyOnceWith('b');
+  });
+
+  it('cancels the keyboard latch when its control loses focus without a click', () => {
+    mount([A, B]);
+    const [first, second] = closers();
+    act(() => first!.focus());
+    fireEvent.keyDown(first!, { key: ' ', code: 'Space' });
+    act(() => second!.focus());
+    fireEvent.click(second!, { detail: 0 });
+    expect(onRequestClose).toHaveBeenCalledExactlyOnceWith('b');
+  });
+});
+
+describe('a second kind of input while a key is held', () => {
+  // The keyboard's press and the pointer's are kept apart: neither replaces nor erases the other's.
+  it('refuses a held Space when a right-button press lands on the same control after it turned dirty', () => {
+    const { rerenderWith } = mount([A, B]);
+    const control = closers()[0]!;
+    fireEvent.keyDown(control, { key: ' ', code: 'Space' });
+    rerenderWith([{ ...A, dirty: true }, B], 'a');
+    fireEvent.pointerDown(control, { pointerId: 3, button: 2 });
+    fireEvent.keyUp(control, { key: ' ', code: 'Space' });
+    fireEvent.click(control, { detail: 0 });
+    expect(onRequestClose).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(control, { key: ' ', code: 'Space' });
+    fireEvent.keyUp(control, { key: ' ', code: 'Space' });
+    fireEvent.click(control, { detail: 0 });
+    expect(onRequestClose).toHaveBeenCalledExactlyOnceWith('a');
+  });
+
+  it('refuses a held Space when a primary press on the same control is cancelled', () => {
+    const { rerenderWith } = mount([A, B]);
+    const control = closers()[0]!;
+    fireEvent.keyDown(control, { key: ' ', code: 'Space' });
+    rerenderWith([{ ...A, dirty: true }, B], 'a');
+    fireEvent.pointerDown(control, { pointerId: 4, button: 0 });
+    fireEvent.pointerCancel(control, { pointerId: 4 });
+    fireEvent.keyUp(control, { key: ' ', code: 'Space' });
+    fireEvent.click(control, { detail: 0 });
+    expect(onRequestClose).not.toHaveBeenCalled();
+    expect(tabs()).toHaveLength(2);
+  });
+
+  it('ignores a non-primary button as the start of a press', () => {
+    const { rerenderWith } = mount([A, B]);
+    const control = closers()[0]!;
+    fireEvent.pointerDown(control, { pointerId: 5, button: 0 });
+    rerenderWith([{ ...A, dirty: true }, B], 'a');
+    fireEvent.pointerDown(control, { pointerId: 6, button: 2 });
+    fireEvent.click(control, { detail: 1 });
+    expect(onRequestClose).not.toHaveBeenCalled();
+  });
+
+  it('settles a click with the press of its own kind, and leaves a key press to its own control', () => {
+    const { rerenderWith } = mount([A, B]);
+    const [first, second] = closers();
+    fireEvent.keyDown(first!, { key: ' ', code: 'Space' });
+    rerenderWith([{ ...A, dirty: true }, B], 'a');
+    fireEvent.pointerDown(second!, { pointerId: 9, button: 0 });
+    fireEvent.click(second!, { detail: 1 });
+    expect(onRequestClose).toHaveBeenCalledExactlyOnceWith('b');
+    // The key press on the first control is still its own: a pointer click did not spend it.
+    fireEvent.keyUp(first!, { key: ' ', code: 'Space' });
+    fireEvent.click(first!, { detail: 0 });
+    expect(onRequestClose).toHaveBeenCalledExactlyOnceWith('b');
+  });
+
+  it('does not let a click without a detail on another control spend a held key press', () => {
+    const { rerenderWith } = mount([A, B]);
+    const [first, second] = closers();
+    fireEvent.keyDown(first!, { key: ' ', code: 'Space' });
+    rerenderWith([{ ...A, dirty: true }, B], 'a');
+    // An assistive or scripted click elsewhere is refused for the press it is not, and the held press survives it.
+    fireEvent.click(second!, { detail: 0 });
+    expect(onRequestClose).not.toHaveBeenCalled();
+    fireEvent.keyUp(first!, { key: ' ', code: 'Space' });
+    fireEvent.click(first!, { detail: 0 });
+    expect(onRequestClose).not.toHaveBeenCalled();
+  });
+
+  it('judges a click that reports a detail against a held key press when the pointer has none', () => {
+    const { rerenderWith } = mount([A, B]);
+    const control = closers()[0]!;
+    fireEvent.keyDown(control, { key: 'Enter', code: 'Enter' });
+    rerenderWith([{ ...A, dirty: true }, B], 'a');
+    fireEvent.click(control, { detail: 1 });
+    expect(onRequestClose).not.toHaveBeenCalled();
+  });
+});
+
+describe('two pointers on one close control', () => {
+  it('refuses the click of a press that a second pointer joined after the wording changed', () => {
+    const { rerenderWith } = mount([A, B]);
+    const control = closers()[0]!;
+    fireEvent.pointerDown(control, { pointerId: 1, button: 0 });
+    rerenderWith([{ ...A, dirty: true }, B], 'a');
+    fireEvent.pointerDown(control, { pointerId: 2, button: 0 });
+    fireEvent.click(control, { detail: 1 });
+    expect(onRequestClose).not.toHaveBeenCalled();
+
+    // The refusal ends with the click: a fresh press on the control the user can now see is accepted.
+    fireEvent.pointerDown(control, { pointerId: 3, button: 0 });
+    fireEvent.click(control, { detail: 1 });
+    expect(onRequestClose).toHaveBeenCalledExactlyOnceWith('a');
+  });
+
+  it('keeps refusing when the later of the two pointers is the one cancelled', () => {
+    const { rerenderWith } = mount([A, B]);
+    const control = closers()[0]!;
+    fireEvent.pointerDown(control, { pointerId: 1, button: 0 });
+    rerenderWith([{ ...A, dirty: true }, B], 'a');
+    fireEvent.pointerDown(control, { pointerId: 2, button: 0 });
+    fireEvent.pointerCancel(control, { pointerId: 2 });
+    fireEvent.click(control, { detail: 1 });
+    expect(onRequestClose).not.toHaveBeenCalled();
+  });
+
+  it('accepts a two-finger tap on one control, where both fingers began the same close', () => {
+    mount([A, B]);
+    const control = closers()[0]!;
+    fireEvent.pointerDown(control, { pointerId: 1, button: 0 });
+    fireEvent.pointerDown(control, { pointerId: 2, button: 0 });
+    fireEvent.click(control, { detail: 1 });
+    expect(onRequestClose).toHaveBeenCalledExactlyOnceWith('a');
+  });
+
+  it('refuses two fingers that began different closes', () => {
+    mount([A, B]);
+    const [first, second] = closers();
+    fireEvent.pointerDown(first!, { pointerId: 1, button: 0 });
+    fireEvent.pointerDown(second!, { pointerId: 2, button: 0 });
+    fireEvent.click(first!, { detail: 1 });
+    expect(onRequestClose).not.toHaveBeenCalled();
+  });
+
+  it('does not count a pointer that was lifted as a second one', () => {
+    mount([A, B]);
+    const control = closers()[0]!;
+    fireEvent.pointerDown(control, { pointerId: 1, button: 0 });
+    fireEvent.pointerUp(control, { pointerId: 1 });
+    fireEvent.pointerDown(control, { pointerId: 2, button: 0 });
+    fireEvent.click(control, { detail: 1 });
+    expect(onRequestClose).toHaveBeenCalledExactlyOnceWith('a');
+  });
+
+  it('does not count a pointer that was cancelled as a second one', () => {
+    mount([A, B]);
+    const control = closers()[0]!;
+    fireEvent.pointerDown(control, { pointerId: 1, button: 0 });
+    fireEvent.pointerCancel(control, { pointerId: 1 });
+    fireEvent.pointerDown(control, { pointerId: 2, button: 0 });
+    fireEvent.click(control, { detail: 1 });
+    expect(onRequestClose).toHaveBeenCalledExactlyOnceWith('a');
+  });
+});
+
+describe('a click with no press of its own', () => {
+  it('is judged by what the control says now, after an earlier press was refused', () => {
+    const { rerenderWith } = mount([A, B]);
+    fireEvent.pointerDown(closers()[0]!);
+    rerenderWith([{ ...A, dirty: true }, B], 'a');
+    fireEvent.click(closers()[0]!);
+    expect(onRequestClose).not.toHaveBeenCalled();
+    // As assistive technology clicks: no pointer or key comes first.
+    fireEvent.click(closers()[0]!);
+    expect(onRequestClose.mock.calls).toEqual([['a']]);
   });
 });

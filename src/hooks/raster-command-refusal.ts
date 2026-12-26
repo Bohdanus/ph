@@ -12,8 +12,9 @@ import { MAX_RASTER_SELECTION_PIXELS } from '../util/selection-mask.ts';
  * The three commands share one write path (`updateLayerByTool`) and one set of refusals, so the
  * reasons live here once instead of three times. `rasterCommandRefusal` answers before anything
  * runs, which is what lets a panel disable Apply with its reason and the menu disable Invert with
- * its reason. The two failure codes cover what can only be known by trying: staging the layer for
- * the selection mask, and the commit itself, which reports nothing but `false`.
+ * its reason. The two failure codes cover what can only be known by trying: reading the layer for a
+ * selection (its frame for Invert and Curves, its staged pixels for a filter), and the commit
+ * itself, which reports nothing but `false`.
  *
  * The background (bedrock) layer is not refused. As in Photoshop, these three commands edit the
  * Background's pixels in place and it stays the Background: one `TOOL_ACTION`, replayed on top of
@@ -37,7 +38,17 @@ export type RasterCommandRefusalCode =
   | 'cancelled'
   | 'over-memory-budget'
   | 'over-time-budget'
-  | 'over-replay-freeze-ceiling';
+  | 'over-replay-freeze-ceiling'
+  | 'background-layer'
+  | 'hidden-layer'
+  | 'not-raster'
+  | 'transformed-layer'
+  | 'empty-selection'
+  | 'filtered-text'
+  | 'text-not-editable'
+  | 'text-overflow'
+  | 'text-transformed'
+  | 'text-outside-canvas';
 
 export type RasterCommandRefusal = Readonly<{ code: RasterCommandRefusalCode; message: string }>;
 
@@ -53,12 +64,12 @@ const COMMAND_LABELS: Record<RasterCommand, string> = {
 
 /**
  * Whether the Layers panel offers `Layer from Background` for `layer`. `LayersTab` renders the
- * control from this predicate. It mirrors `convertBedrockLayer()`'s own refusals: a hidden backing
- * layer, or one with any other layer in the document, is refused there. No raster command depends
- * on it: Invert, Curves and Filter Gallery edit the Background in place.
+ * control from this predicate. A hidden backing layer is refused, as `convertBedrockLayer()`
+ * refuses it. No raster command depends on it: Invert, Curves and Filter Gallery edit the
+ * Background in place.
  */
-export function canConvertBackgroundLayer(layer: Layer | null | undefined, layers: LayersRecord): boolean {
-  return Boolean(layer?.isBedrock && layer.visible && Object.keys(layers).length === 1);
+export function canConvertBackgroundLayer(layer: Layer | null | undefined): boolean {
+  return Boolean(layer?.isBedrock && layer.visible);
 }
 
 /** The raster the command would stage for `layer`, in pixels: the size `tempUpdateLayer` checks. */

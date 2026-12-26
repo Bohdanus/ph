@@ -34,6 +34,7 @@ import {
   normalizeRectangleSelectionRect,
   normalizeSelectionPoints,
   createSelectionAlphaMask,
+  selectionCopySize,
   type SelectionCanvasSnapshot,
 } from '../selection.ts';
 import { makeMockCanvas, makeMockCtx, makeMockImageData, makeMockOffscreenCanvas } from '@/__tests__/canvas-mock.ts';
@@ -41,6 +42,7 @@ import { createPixelCanvasContext } from '../../test/setup.ts';
 import type { Point, Pos, RectXYSorted, Selection, Size } from '../../contexts/general-types.ts';
 import type { DocumentFrame } from '../../contexts/document-frame.ts';
 import { encodeRasterSelectionMask } from '../selection-mask.ts';
+import { PathPixelCanvas, stubPathPixelCanvas } from '@/__tests__/fixtures/pathPixelCanvas.ts';
 
 /** A shared-mock 2D context whose read-back and write-back entry points stay spyable. */
 type RecordedCtx = ReturnType<typeof makeMockCtx> & { getImageData: Mock; putImageData: Mock };
@@ -2096,5 +2098,52 @@ describe('raster-backed selections', () => {
         { antiAlias: false }
       )
     ).toEqual(Uint8Array.from([0, 0, 0, 0]));
+  });
+});
+
+describe('selectionCopySize', () => {
+  const imageSize = { width: 16, height: 16 };
+  const corners = [
+    { x: 0, y: 0 },
+    { x: 5.5, y: 0 },
+    { x: 5.5, y: 4 },
+    { x: 0, y: 4 },
+  ];
+  const lasso: Selection = {
+    id: 'copy-size',
+    isActive: true,
+    lifecycle: 'committed',
+    geometry: 'polygon',
+    sourceTool: 'freehand-lasso',
+    points: [corners],
+    pos: { x: 2, y: 3, width: 5.5, height: 4 },
+  };
+  const rectangle: Selection = { ...lasso, geometry: 'rectangle', sourceTool: 'rectangular-selection' };
+  const feathered = { metadata: { featherRadius: 2 } };
+  const mask = encodeRasterSelectionMask(new Uint8Array(20).fill(1), 5, 4, { x: 0, y: 0, width: 5, height: 4 })!;
+  const raster: Selection = { ...lasso, points: [], rasterMask: mask, sourceTool: 'magic-wand' };
+  const island = corners.map(({ x, y }) => ({ x: x + 8, y }));
+
+  it.each<[string, Selection]>([
+    ['a rectangle', rectangle],
+    ['a rectangle cut by the edge', { ...rectangle, pos: { x: 13.5, y: -1, width: 9, height: 4 } }],
+    ['a feathered rectangle', { ...rectangle, ...feathered }],
+    ['an anti-aliased lasso', lasso],
+    ['a hard-edged lasso', { ...lasso, metadata: { antiAlias: false } }],
+    ['a feathered lasso', { ...lasso, ...feathered }],
+    ['a polygon from another tool', { ...lasso, sourceTool: 'quick-selection' }],
+    ['two islands', { ...lasso, points: [corners, island] }],
+    ['a raster mask', raster],
+    ['a feathered raster mask', { ...raster, ...feathered }],
+    ['a selection outside the document', { ...rectangle, pos: { x: 40, y: 40, width: 3, height: 3 } }],
+    ['too few points', { ...lasso, points: [corners.slice(0, 2)] }],
+    ['a feather radius that is not finite', { ...lasso, metadata: { featherRadius: NaN } }],
+  ])('is the size of the copy of %s', (_name, subject) => {
+    stubPathPixelCanvas();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const copy = copySelectionToCanvas(new PathPixelCanvas(16, 16) as unknown as OffscreenCanvas, subject, imageSize);
+    expect(selectionCopySize(subject, imageSize)).toEqual(
+      copy && { width: copy.bitmap.width, height: copy.bitmap.height }
+    );
   });
 });

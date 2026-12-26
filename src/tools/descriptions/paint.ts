@@ -370,8 +370,9 @@ export const paintDescriptions: Record<
       {
         control: 'Mode',
         detail:
-          'The blend mode that decides which component of the pixel is transferred. Hue, Saturation, Color and Luminosity are the ones that make the tool a replacement rather than a paint; Adobe says to keep it set to Color, and the default options bar does. THIS APP DIVERGES: ColorReplacement.tsx renders NO Mode control. The tool substitutes luminance directly via replaceColorPreservingLuminance rather than using canvas composite modes.',
-        status: 'missing',
+          'The blend mode that decides which component of the pixel is transferred. Hue, Saturation, Color and Luminosity are the ones that make the tool a replacement rather than a paint; Adobe says to keep it set to Color, and the default options bar does. This app offers all four, Color by default, computed on the layer pixels with the W3C non-separable formulas (luminosity weights 0.3/0.59/0.11; Adobe does not publish its own). Hue and Saturation leave a neutral grey pixel unchanged. A stroke recorded before this control existed replays with its original Rec. 709 luminance offset.',
+        status: 'present',
+        appRef: 'src/components/ToolbarsRight/ColorReplacement/ColorReplacement.tsx',
       },
       {
         control: 'Opacity',
@@ -445,7 +446,7 @@ export const paintDescriptions: Record<
       'src/components/Common/AppKeyboardShortcuts.tsx',
     ],
     appNotes:
-      'A real substitution, and nothing like the spray can in black the previous version of this record described. The gesture is two steps in one area: a click with no sample yet is an eyedropper that reads the active layer\'s own pixels and stores the colour to replace (`ColorReplacementToolArea.tsx:108-116`), and every press after that opens a drag. The replacement colour is read off the live store at pointer-up (`ColorReplacementToolArea.tsx:141`) rather than mirrored into the args by a bar, so changing the foreground while the tool stays selected takes effect on the next stroke — which is why the options bar renders the foreground as a readout and writes no colour at all. What the commit writes is the substitution the tool is named for: `replaceColorPreservingLuminance` (`colorReplacement.ts:182`) applies a single luminance OFFSET, `out = replacement + (L - L_replacement)`, so each replaced pixel keeps its own shading and only its hue and chroma move. It edits the ACTIVE layer in place through `updateLayerByTool` (`ColorReplacementToolArea.tsx:166`) and never creates one, and Opacity is the strength of the substitution rather than a canvas `globalAlpha`, so a 50 percent replacement is a half-tint of the same shading rather than a half-transparent wash of a solid. Four of the controls are genuinely live and the region arithmetic behind them is real: Tolerance is a squared three-channel RGB distance, and Limits decides reach rather than membership, with Contiguous flooding out from every matching pixel the stroke touched, one call per region (`colorReplacement.ts:376-398`), and Discontiguous replacing only what is under the brush. Five things diverge. `Limits` offers two of Adobe\'s three entries, so Find Edges is unreachable, and the second is spelled `Discontinuous` where Adobe writes `Discontiguous` (`ColorReplacement.tsx:22`). `Tolerance` is an app-specific 0-100 scale, converted before it reaches the shared fill code; Adobe documents qualitative percentage behavior without numeric bounds, so exact parity is unverified. `Sampling` is rendered with wrong semantics ("current-layer" | "all-layers" instead of Continuous/Once/Background Swatch). `Mode` is absent entirely — the tool substitutes luminance directly rather than using canvas composite modes. `Smoothness` replaces Anti-aliased with a 0-50 slider. Size slider (1-200) on bar contradicts Adobe\'s popout placement. No Mode control means the tool always operates as a Color-mode replacement in spirit but with no user control. No Airbrush, no Brush Angle, no pressure, no Tool Preset Picker, no Brush Preset Picker popout. The two-gesture interaction (click to sample, drag to replace) is implemented and matches the documented behavior. Contiguous flood fill per region uses four-connected queue. Luminance-preserving substitution formula is correct.',
+      'A real substitution, and nothing like the spray can in black the previous version of this record described. The gesture is two steps in one area: a click with no sample yet is an eyedropper that reads the active layer\'s own pixels and stores the colour to replace (`ColorReplacementToolArea.tsx:108-116`), and every press after that opens a drag. The replacement colour is read off the live store at pointer-up (`ColorReplacementToolArea.tsx:141`) rather than mirrored into the args by a bar, so changing the foreground while the tool stays selected takes effect on the next stroke — which is why the options bar renders the foreground as a readout and writes no colour at all. What the commit writes is the substitution the tool is named for: `replaceColorPreservingLuminance` (`colorReplacement.ts:182`) applies a single luminance OFFSET, `out = replacement + (L - L_replacement)`, so each replaced pixel keeps its own shading and only its hue and chroma move. It edits the ACTIVE layer in place through `updateLayerByTool` (`ColorReplacementToolArea.tsx:166`) and never creates one, and Opacity is the strength of the substitution rather than a canvas `globalAlpha`, so a 50 percent replacement is a half-tint of the same shading rather than a half-transparent wash of a solid. Four of the controls are genuinely live and the region arithmetic behind them is real: Tolerance is a squared three-channel RGB distance, and Limits decides reach rather than membership, with Contiguous flooding out from every matching pixel the stroke touched, one call per region (`colorReplacement.ts:376-398`), and Discontiguous replacing only what is under the brush. Five things diverge. `Limits` offers two of Adobe\'s three entries, so Find Edges is unreachable, and the second is spelled `Discontinuous` where Adobe writes `Discontiguous` (`ColorReplacement.tsx:22`). `Tolerance` is an app-specific 0-100 scale, converted before it reaches the shared fill code; Adobe documents qualitative percentage behavior without numeric bounds, so exact parity is unverified. `Sampling` is rendered with wrong semantics ("current-layer" | "all-layers" instead of Continuous/Once/Background Swatch). `Smoothness` replaces Anti-aliased with a 0-50 slider. Size slider (1-200) on bar contradicts Adobe\'s popout placement. No Airbrush, no Brush Angle, no pressure, no Tool Preset Picker, no Brush Preset Picker popout. The two-gesture interaction (click to sample, drag to replace) is implemented and matches the documented behavior. Contiguous flood fill per region uses four-connected queue. Luminance-preserving substitution formula is correct.',
     sources: [
       'https://www.photoshopessentials.com/photo-editing/photoshop-color-replacement-tool-tutorial',
       'https://helpx.adobe.com/archive/en/photoshop/cc/2015/photoshop_reference.pdf',
@@ -765,7 +766,8 @@ export const paintDescriptions: Record<
         control: 'All Layers',
         detail:
           'A checkbox. On fills based on the merged color data of all visible layers rather than the active layer alone, which is what lets the bucket fill an empty layer from the artwork beneath it.',
-        status: 'missing',
+        status: 'present',
+        appRef: 'src/components/ToolbarsRight/MagicEraser/MagicEraser.tsx',
       },
     ],
     modifiers: [],
@@ -785,7 +787,7 @@ export const paintDescriptions: Record<
       'src/components/Common/AppKeyboardShortcuts.tsx',
     ],
     appNotes:
-      'The Paint Bucket shares its flood-fill implementation with the Magic Eraser and both run the same mask code. Tolerance 0-255, Contiguous 4-connected, Opacity scales alpha added. Fill dropdown (Foreground/Pattern) present but Pattern fills use a hardcoded checkerboard. Mode missing (default Normal). Anti-alias inert (disabled checkbox, flood fill produces hard threshold). All Layers missing. No Sample All Layers equivalent for bucket. G shortcut selects Paint Bucket; Shift+G cycles to Gradient. Tool shares slot with Gradient in Photoshop; this app has them on separate tiles.',
+      'The Paint Bucket shares its flood-fill implementation with the Magic Eraser and both run the same mask code. Tolerance 0-255, Contiguous 4-connected, Opacity scales alpha added. Fill dropdown (Foreground/Pattern) present but Pattern fills use a hardcoded checkerboard. Mode missing (default Normal). Anti-alias inert (disabled checkbox, flood fill produces hard threshold). All Layers, off by default, matches on the visible composite and paints the active layer only; the fill never grows that layer, so matched area outside its raster is dropped. G shortcut selects Paint Bucket; Shift+G cycles to Gradient. Tool shares slot with Gradient in Photoshop; this app has them on separate tiles.',
     sources: [
       'https://helpx.adobe.com/photoshop/using/tool-techniques/paint-bucket-tool.html',
       'https://helpx.adobe.com/photoshop/desktop/repair-retouch/clean-restore-images/fill-selections-with-color-or-pattern.html',
@@ -800,7 +802,7 @@ export const paintDescriptions: Record<
     summary:
       'Stamps a sampled source onto the destination: Alt/Option-click to set the source point, then drag to paint the sampled pixels into the active layer.',
     purpose:
-      'The Clone Stamp copies pixels from a source location and paints them at the destination. Aligned keeps the sampled offset continuous across successive strokes; with Aligned off, each stroke starts again from the Alt/Option-clicked source. Opacity caps the stroke, while Flow controls per-dab build-up beneath that ceiling. THIS APP implements both controls separately. Sample chooses which layers the source is read from (missing here). Mode is the blend mode for the stamped pixels (missing). Airbrush keeps stamping while stationary (missing). Ignore Adjustment Layers skips adjustment layers when sampling (missing). Clone Source panel manages multiple sources (missing).',
+      'The Clone Stamp copies pixels from a source location and paints them at the destination. Aligned keeps the sampled offset continuous across successive strokes; with Aligned off, each stroke starts again from the Alt/Option-clicked source. Opacity caps the stroke, while Flow controls per-dab build-up beneath that ceiling. THIS APP implements both controls separately. Sample chooses which layers the source is read from, and this app offers it. Mode is the blend mode for the stamped pixels (missing). Airbrush keeps stamping while stationary (missing). Ignore Adjustment Layers skips adjustment layers when sampling (missing). Clone Source panel manages multiple sources (missing).',
     options: [
       {
         control: 'Tool Preset Picker',
@@ -846,7 +848,7 @@ export const paintDescriptions: Record<
       {
         control: 'Aligned',
         detail:
-          'Checkbox controlling how the source point advances between strokes. Photoshop’s current guide distinguishes the most recent sampling point (on) from restarting at the original point (off), but does not state the default. The app defaults off; when on, it advances the source by each committed stroke displacement.',
+          'Checkbox controlling how the source point advances between strokes. Photoshop’s current guide distinguishes the most recent sampling point (on) from restarting at the original point (off), but does not state the default. The app defaults off; when on, the first stroke after Alt/Option-click fixes the source-to-cursor offset and later strokes keep it.',
         status: 'present',
         appRef: 'src/components/ToolbarsRight/CloneStamp/CloneStamp.tsx',
       },
@@ -859,8 +861,9 @@ export const paintDescriptions: Record<
       {
         control: 'Sample',
         detail:
-          'A dropdown: Current Layer, Current & Below, All Layers. Default Current Layer. This app renders no Sample control. Only samples the active layer (sourceData copied from active layer bitmap).',
-        status: 'missing',
+          'A dropdown: Current Layer, Current & Below, All Layers. Default Current Layer. The source is read from the chosen layers as they were when the stroke began; paint lands on the active layer only.',
+        status: 'present',
+        appRef: 'src/components/ToolbarsRight/CloneStamp/CloneStamp.tsx',
       },
       {
         control: 'Ignore Adjustment Layers',
@@ -946,7 +949,7 @@ export const paintDescriptions: Record<
       'src/components/Common/AppKeyboardShortcuts.tsx',
     ],
     appNotes:
-      'The app requires an Alt/Option-clicked source and a writable active raster layer; no source refuses the gesture, and bedrock or locked layers cannot be painted. A stroke previews on pointer move and commits one raster history action on release, respecting the active selection. Aligned advances the sampled source by each committed stroke displacement. With Aligned off, each new stroke returns to the original Alt/Option source. New actions persist per-stroke `samplingOffset` for deterministic history replay; legacy actions without that field retain their original offset calculation. Opacity controls the maximum source-over coverage, while the separate 1–100% Flow slider accumulates per-dab coverage up to Opacity; historical actions without Flow retain their original renderer. Size is limited to the app slider range (1–500 px), not Photoshop’s larger maximum. Sample is not exposed and reads the active layer only. Mode, Airbrush, Ignore Adjustment Layers, Clone Source panel, Brush Preset Picker, pressure controls, Smoothing and Brush Angle are absent. The app exposes Hardness and an Aligned checkbox. `S`, `[`, `]`, `0` and `1` are bound to the Clone Stamp.',
+      'The app requires an Alt/Option-clicked source and a writable active raster layer; no source refuses the gesture, and bedrock or locked layers cannot be painted. A stroke previews on pointer move and commits one raster history action on release, respecting the active selection. Aligned advances the sampled source by each committed stroke displacement. With Aligned off, each new stroke returns to the original Alt/Option source. New actions persist per-stroke `samplingOffset` for deterministic history replay; legacy actions without that field retain their original offset calculation. Opacity controls the maximum source-over coverage, while the separate 1–100% Flow slider accumulates per-dab coverage up to Opacity; historical actions without Flow retain their original renderer. Size is limited to the app slider range (1–500 px), not Photoshop’s larger maximum. Sample, Current Layer by default, can instead read the visible composite up to the active layer or all of it; a read off the document takes its nearest edge pixel, and both composite modes refuse a transformed active layer and a document over the pixel budget. Mode, Airbrush, Ignore Adjustment Layers, Clone Source panel, Brush Preset Picker, pressure controls, Smoothing and Brush Angle are absent. The app exposes Hardness and an Aligned checkbox. `S`, `[`, `]`, `0` and `1` are bound to the Clone Stamp.',
     sources: [
       'https://helpx.adobe.com/photoshop/using/tool-techniques/clone-stamp-tool.html',
       'https://helpx.adobe.com/photoshop/desktop/repair-retouch/clean-restore-images/clone-parts-of-an-image.html',
@@ -1085,7 +1088,7 @@ export const paintDescriptions: Record<
     summary:
       'Alt/Option-click to set a source, then drag to paint the sampled texture with luminance correction, like the Patch tool but stroke-based.',
     purpose:
-      "The Healing Brush is the stroke-based Patch tool: Alt-click sets a source point, then dragging paints the sampled texture with luminance correction so the repair blends into the destination's brightness. Aligned continues sampling from the most recent source position; with it off, each new stroke returns to the original Alt/Option-clicked source. Mode is the blend mode for the healed pixels. Sample chooses which layers the source is read from. Diffusion controls how far the sample pool extends. This app uses luminance correction like Patch tool. Alt/Option-click sets source point.",
+      "The Healing Brush is the stroke-based Patch tool: Alt-click sets a source point, then dragging paints the sampled texture with luminance correction so the repair blends into the destination's brightness. Aligned keeps the same source-to-cursor offset across strokes; with it off, each new stroke returns to the original Alt/Option-clicked source. Mode is the blend mode for the healed pixels. Sample chooses which layers the source is read from. Diffusion controls how far the sample pool extends. This app uses luminance correction like Patch tool. Alt/Option-click sets source point.",
     options: [
       {
         control: 'Tool Preset Picker',
@@ -1113,7 +1116,7 @@ export const paintDescriptions: Record<
       {
         control: 'Aligned',
         detail:
-          'A checkbox. With Aligned on, the app advances the source by each completed stroke displacement; with it off, each new stroke starts from the original Alt/Option-clicked source. Both modes keep the source offset fixed during a drag. New actions save that per-stroke offset for replay; older actions without it retain their original renderer.',
+          'A checkbox. With Aligned on, the first stroke after Alt/Option-click fixes the source-to-cursor offset and later strokes keep it; with it off, each new stroke starts from the original Alt/Option-clicked source. Both modes keep the source offset fixed during a drag. New actions save that per-stroke offset for replay; older actions without it retain their original renderer.',
         status: 'present',
         appRef: 'src/components/ToolbarsRight/HealingBrush/HealingBrush.tsx',
       },
@@ -1170,7 +1173,7 @@ export const paintDescriptions: Record<
       'src/components/Common/AppKeyboardShortcuts.tsx',
     ],
     appNotes:
-      'Healing Brush uses an Alt/Option-clicked source, copies texture with luminance correction and edits the active layer. Size, Hardness, Opacity and Aligned are present; Sample and Diffusion controls are absent, and Pattern source is unavailable. Aligned advances the source by each completed stroke displacement; with Aligned off, each stroke starts from the original Alt/Option source. Both modes use a fixed source offset within the stroke. New actions persist `samplingOffset` for deterministic history replay, while historical actions without that field keep their original renderer. J selects Healing Brush directly.',
+      'Healing Brush uses an Alt/Option-clicked source, copies texture with luminance correction and edits the active layer. Size, Hardness, Opacity and Aligned are present; Sample and Diffusion controls are absent, and Pattern source is unavailable. With Aligned on, the first stroke after Alt/Option-click fixes the source-to-cursor offset and later strokes keep it; with Aligned off, each stroke starts from the original Alt/Option source. Both modes use a fixed source offset within the stroke. New actions persist `samplingOffset` for deterministic history replay, while historical actions without that field keep their original renderer. J selects Healing Brush directly.',
     sources: [
       'https://helpx.adobe.com/photoshop/desktop/repair-retouch/clean-restore-images/healing-brush-tool.html',
       'https://helpx.adobe.com/photoshop/using/tool-techniques/healing-brush-tool.html',
@@ -1183,9 +1186,9 @@ export const paintDescriptions: Record<
 // These final appNotes supersede obsolete literal notes in the descriptors above: Adobe does
 // not publish the Color Replacement tolerance bounds, and the app's local range is not a PS spec.
 paintDescriptions['color-replacement'].appNotes = [
-  'A click samples the active layer color to replace; later drags use the live foreground color and commit the substitution to the active layer. The implementation preserves luminance with an additive offset, has no live preview, and returns no history operation when nothing matches.',
+  'A click samples the active layer color to replace; later drags use the live foreground color and commit the substitution to the active layer. Mode offers Hue, Saturation, Color (default) and Luminosity, using the W3C non-separable blend formulas; a stroke recorded without a mode replays with the earlier additive luminance offset. There is no live preview, and a stroke that would change nothing returns no history operation.',
   'Photoshop describes Tolerance qualitatively as a percentage: lower values select more similar colors and higher values widen the range. Adobe does not state numeric bounds, a default, or the matching algorithm. Third-party CS3/CS4 manual transcripts report 0-255 and third-party tutorials commonly cite 30%; neither numeric claim is established by Adobe. The app uses a 0-100 slider and squared RGB-distance threshold; exact Photoshop parity is unverified.',
-  'Limits offers Contiguous and misspelled Discontinuous but omits Find Edges. Sampling is a disabled dropdown with Current Layer/All Layers rather than Photoshop Continuous/Once/Background Swatch. Mode and Anti-aliased controls are absent; the app adds Smoothness and a 1-200 px Size slider on the bar, unlike the Photoshop Brush Preset picker placement. Opacity is live. The app has no tip pressure, Brush Angle, or Tool Preset Picker.',
+  'Limits offers Contiguous and misspelled Discontinuous but omits Find Edges. Sampling is a disabled dropdown with Current Layer/All Layers rather than Photoshop Continuous/Once/Background Swatch. The Anti-aliased control is absent; the app adds Smoothness and a 1-200 px Size slider on the bar, unlike the Photoshop Brush Preset picker placement. Opacity is live. The app has no tip pressure, Brush Angle, or Tool Preset Picker.',
 ].join(' ');
 
 paintDescriptions.brush.appNotes = `${paintDescriptions.brush.appNotes ?? ''} Adobe documents numeric Opacity/Flow bindings, but this app does not implement digits \`2\`–\`9\`, two-digit exact Opacity, or numeric Flow shortcuts; only \`0\` and \`1\` set Brush Opacity.`;

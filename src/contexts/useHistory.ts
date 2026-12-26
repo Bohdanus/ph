@@ -1,13 +1,13 @@
 import { restoreToolRasterBacking } from './raster-processor-backing.ts';
 import { useStore } from './StoreContext.tsx';
 import { useLayers } from './useLayer.ts';
-import type { LayersRecord } from './layer-types.ts';
+import type { Layer, LayersRecord } from './layer-types.ts';
 import type { HistoryItem } from './history-types.ts';
 import type { ToolArgs } from './tool-types.ts';
-import { findToolProcessor } from '../tools/toolProcessors.ts';
+import { findToolProcessor, type ToolResult } from '../tools/toolProcessors.ts';
 import { createLayerSource, getSortedLayersArray } from './layer-utils.ts';
 import { composeDocumentSample, drawLayersToCanvas } from './layer-renderer.ts';
-import { requiresDocumentSample } from '../tools/documentSample.ts';
+import { documentSampleStack, requiresDocumentSample } from '../tools/documentSample.ts';
 import { HistoryReplayEntryError, replayHistory } from './history-replay.ts';
 import {
   OPEN_DOCUMENT_ACTION,
@@ -21,10 +21,29 @@ import { updateHistoryTimeline } from './history-timeline.ts';
 import { documentFrameFromSize, type DocumentFrame } from './document-frame.ts';
 import type { MigrationDiagnostic } from './history-adapter.ts';
 import type { DurableDocument } from './history-model.ts';
-import { durableEntryTitle, selectionHistoryTitle, toolArgsHistoryTitle } from './history-provenance.ts';
+import {
+  durableEntryTitle,
+  documentFrameHistoryTitle,
+  selectionHistoryTitle,
+  toolArgsHistoryTitle,
+} from './history-provenance.ts';
 import { operationsRetainedAfterBake, stageProcessorInputForTool } from './presentation-evaluator.ts';
 import { useDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
 import { isTextToolArgs } from '../util/typeGuards.ts';
+import { releaseCanvas } from '../util/release-canvas.ts';
+import { eraser } from '../tools/eraser.ts';
+
+/**
+ * A live commit moves its raster from `tmpCanvas` into `bitmap` (`PROMOTE_LAYER_PRESENTATIONS`), and every later edit
+ * treats `tmpCanvas` as a cache it may drop: a move, a filter, a transform, a rotated crop. Replay promotes nothing, so
+ * a raster that only `tmpCanvas` holds goes into both fields, as `resizeLayers` does.
+ */
+function holdRaster(layer: Layer): Layer {
+  const { tmpCanvas } = layer;
+  if (!tmpCanvas) return layer;
+  // Text and shape layers too: their source can redraw them, but a brush or an eraser edits the raster.
+  return { ...layer, bitmap: tmpCanvas };
+}
 
 /** Undo/redo timing for Phase 0 replay budget measurement (ADR-0003). */
 const undoRedoTimings: number[] = [];
@@ -70,7 +89,7 @@ export function getHistoryItemTitle(item: HistoryItem) {
     return toolArgsHistoryTitle(args) ?? (args as ToolArgs).toolName;
   }
 
-  if (actionName === SET_DOCUMENT_FRAME_ACTION) return 'crop';
+  if (actionName === SET_DOCUMENT_FRAME_ACTION) return documentFrameHistoryTitle(args);
   if (actionName === SELECTION_ACTION) {
     const selectionArgs = args as { nextSelectionState?: unknown } | null | undefined;
     return selectionHistoryTitle(selectionArgs?.nextSelectionState);
@@ -339,7 +358,7 @@ export const useHistory = () => {
     }
     // A superseded replay can move the cursor without publishing pixels.
     const anchor = replayAnchor?.current;
-    const previousReplay =
+    const reusableAnchor =
       anchor &&
       hasPendingHistoryReplayPresentation?.(current.documentId, current.documentRevision) &&
       isHistoryReplayPresentationCurrent?.(anchor.attempt) &&
@@ -347,28 +366,48 @@ export const useHistory = () => {
       current.branchRevision === anchor.branch &&
       current.history.length === anchor.entries.length &&
       current.history.every((item, i) => item === anchor.entries[i])
-        ? anchor.rollback
-        : {
-            updates: {
-              layers: current.layers,
-              deletedLayers: current.deletedLayers,
-              activeLayerId: current.activeLayerId,
-              totalSize: current.totalSize,
-              documentFrame: current.documentFrame,
-              selections: current.selections,
-              activeSelectionId: current.activeSelectionId,
-              hasUnsavedChanges: current.hasUnsavedChanges,
-            },
-            timeline: {
-              entries: current.history,
-              cursor: current.historyIndex,
-              branchRevision: current.branchRevision,
-            },
-            preserveHasUnsavedChanges: true,
-          };
+        ? anchor
+        : null;
+    // An edit committed after a rollback threw sits on an unpainted state. It is kept, but it is no accepted state
+    // to roll back to: only the anchor's own target can still be one (PEWORK-1435). A healthy parked replay differs:
+    // an edit supersedes it, so the edited state is the rollback target like any other.
+    const unverified = reusableAnchor
+      ? Boolean(reusableAnchor.unverified)
+      : Boolean(
+          (anchor?.rollbackThrew || anchor?.unverified) &&
+          hasPendingHistoryReplayPresentation?.(current.documentId, current.documentRevision)
+        );
+    // A navigation that reuses the anchor takes the thrown rollback with it: the store it starts from is still
+    // unpainted. Its own restore of the anchor's target is verified and settles; ending without one does not.
+    const rollbackThrew = Boolean(reusableAnchor?.rollbackThrew);
+    const previousReplay = reusableAnchor
+      ? reusableAnchor.rollback
+      : {
+          updates: {
+            layers: current.layers,
+            deletedLayers: current.deletedLayers,
+            activeLayerId: current.activeLayerId,
+            totalSize: current.totalSize,
+            documentFrame: current.documentFrame,
+            documentResolution: current.documentResolution ?? null,
+            selections: current.selections,
+            activeSelectionId: current.activeSelectionId,
+            hasUnsavedChanges: current.hasUnsavedChanges,
+          },
+          timeline: {
+            entries: current.history,
+            cursor: current.historyIndex,
+            branchRevision: current.branchRevision,
+          },
+          preserveHasUnsavedChanges: true,
+        };
     let replayDispatched = false;
     let attemptId: number | null = null;
     const isCurrentAttempt = (id: number) => isHistoryReplayPresentationCurrent?.(id) ?? true;
+    // Ends an attempt that painted and restored nothing. Over an unpainted state it stays pending instead.
+    const release = (id: number) => {
+      if (!unverified && !rollbackThrew) cancelHistoryReplayPresentation?.(id);
+    };
     const isReplayTimelineCurrent = () => {
       const latest = getCurrentState();
       return (
@@ -390,11 +429,12 @@ export const useHistory = () => {
         targetIndex,
         current.totalSize,
         {
-          // Replay layers keep their tmpCanvas: a cache is promoted only when the
-          // user commits an edit, and the renderer draws from the canvas.
+          // Replay layers keep their tmpCanvas, and the renderer draws from it.
           createLayer: ({ layerId, layers: runtimeLayers, source, insertAfterLayerId }) => {
             const backingScale = source.kind === 'tool' ? (source.backingScale ?? dpr) : dpr;
-            return createLayerSource({ layerId, layers: runtimeLayers, source, insertAfterLayerId, backingScale });
+            return holdRaster(
+              createLayerSource({ layerId, layers: runtimeLayers, source, insertAfterLayerId, backingScale })
+            );
           },
           applyRasterTool: (layer, args, context) => {
             const bitmap = layer.tmpCanvas ?? layer.bitmap;
@@ -409,41 +449,70 @@ export const useHistory = () => {
             // `catch` below, exactly as one from the publication does — `drawReplay` runs the same
             // evaluation over the same layer — so it adds no failure class, only an earlier failure.
             const staged = stageProcessorInputForTool(layer, bitmap, processor, args.toolName !== 'transform');
-            // Sample All Layers: the document as replayed up to this stroke, which is what the
-            // live preview composited from the committed layers when the stroke was made.
-            const documentSample = requiresDocumentSample(args as unknown as Record<string, unknown>)
-              ? (composeDocumentSample(getSortedLayersArray(context.layers), context.documentFrame) ?? undefined)
-              : undefined;
-            const [canvas, patch] = processor.imageProcessor({
-              bitmap: staged.bitmap,
-              size: staged.rasterSize,
-              ...(documentSample ? { documentSample } : {}),
-            })(args);
-            // Published at the bounds that raster occupies, with the operations baked into it
-            // dropped from the list the renderer evaluates again. Keeping both was the double
-            // application: `getLayerBitmap()` prefers this canvas and `drawLayerSource()` then
-            // re-evaluated a transform and a filter the canvas already carried, at the layer's
-            // original `pos` instead of the evaluated one. The disabled entries survive, so
-            // `toggleDisabled()` still governs them.
-            return {
-              ...layer,
-              pos: patch ? { ...staged.bounds, ...patch } : { ...staged.bounds },
-              operations: operationsRetainedAfterBake(layer),
-              source: undefined,
-              tmpCanvas: restoreToolRasterBacking(
-                staged.backing,
-                canvas,
-                staged.bounds,
-                patch,
-                processor,
-                args,
-                staged.rasterSize
-              ),
-              presentationBounds: null,
-            };
+            // The processor's output, once it is known to be this step's alone: only the built-in eraser promises
+            // a canvas nobody else holds. Another one may hand back a cache or an input it only borrows.
+            let ownOutput: ToolResult[0] | undefined;
+            try {
+              // Sample All Layers: the document as replayed up to this stroke, which is what the
+              // live preview composited from the committed layers when the stroke was made.
+              const record = args as unknown as Record<string, unknown>;
+              const documentSample = requiresDocumentSample(record)
+                ? (composeDocumentSample(
+                    documentSampleStack(getSortedLayersArray(context.layers), record, ({ id }) => id === layer.id),
+                    context.documentFrame
+                  ) ?? undefined)
+                : undefined;
+              let processed: ToolResult;
+              try {
+                processed = processor.imageProcessor({
+                  bitmap: staged.bitmap,
+                  size: staged.rasterSize,
+                  ...(staged.backing ? { backing: staged.backing.canvas } : {}),
+                  ...(documentSample ? { documentSample } : {}),
+                  layerOrigin: { x: staged.bounds.x, y: staged.bounds.y },
+                  layerExtent: { width: staged.bounds.width, height: staged.bounds.height },
+                })(args);
+              } finally {
+                // Composited for this one stroke; no result borrows it.
+                if (documentSample) releaseCanvas(documentSample.bitmap as OffscreenCanvas);
+              }
+              const [canvas, patch] = processed;
+              if (Object.is(processor.imageProcessor, eraser)) ownOutput = canvas;
+              // Published at the bounds that raster occupies, with the operations baked into it
+              // dropped from the list the renderer evaluates again. Keeping both was the double
+              // application: `getLayerBitmap()` prefers this canvas and `drawLayerSource()` then
+              // re-evaluated a transform and a filter the canvas already carried, at the layer's
+              // original `pos` instead of the evaluated one. The disabled entries survive, so
+              // `toggleDisabled()` still governs them.
+              return holdRaster({
+                ...layer,
+                pos: patch ? { ...staged.bounds, ...patch } : { ...staged.bounds },
+                operations: operationsRetainedAfterBake(layer),
+                source: undefined,
+                tmpCanvas: restoreToolRasterBacking(
+                  staged.backing,
+                  canvas,
+                  staged.bounds,
+                  patch,
+                  processor,
+                  args,
+                  staged.rasterSize
+                ),
+                presentationBounds: null,
+              });
+            } catch (error) {
+              // PEWORK-1571: a refused step publishes nothing, so what was made for it goes back now. The layer's
+              // own raster is borrowed and stays.
+              const own = new Set([staged.bitmap, staged.backing?.canvas, ownOutput]);
+              own.delete(bitmap);
+              own.delete(undefined);
+              own.forEach((surface) => releaseCanvas(surface as OffscreenCanvas));
+              throw error;
+            }
           },
         },
-        initialFrame
+        initialFrame,
+        current.documentResolution ?? null
       );
       const sortedLayers = getSortedLayersArray(replay.layers);
       const nextActiveLayerId =
@@ -459,6 +528,7 @@ export const useHistory = () => {
             activeLayerId: nextActiveLayerId,
             totalSize: replay.totalSize,
             documentFrame: replay.documentFrame,
+            documentResolution: replay.documentResolution,
             selections: replay.selections,
             activeSelectionId: replay.activeSelectionId,
           },
@@ -477,13 +547,15 @@ export const useHistory = () => {
           cursor: targetIndex,
           branch: replayBranchRevision,
           entries: replayEntries,
+          unverified,
+          rollbackThrew,
         };
       }
       const outcome = publishDurableNavigationPresentation
         ? await publishDurableNavigationPresentation(attemptId)
         : { status: 'legacy-fallback' as const, reason: 'stale' as const, cursor: targetIndex };
-      if (outcome.status === 'stale' || !isCurrentAttempt(attemptId)) {
-        cancelHistoryReplayPresentation?.(attemptId);
+      if (!isCurrentAttempt(attemptId)) {
+        release(attemptId);
         return;
       }
       // A synchronous legacy fallback can resolve before React publishes the
@@ -492,7 +564,7 @@ export const useHistory = () => {
       // snapshot before painting: the finalizer runs too late to prevent stale
       // pixels or preview cleanup.
       if (!isReplayTimelineCurrent()) {
-        cancelHistoryReplayPresentation?.(attemptId);
+        release(attemptId);
         return;
       }
       const painted =
@@ -504,9 +576,14 @@ export const useHistory = () => {
                 drawLayersToCanvas(canvas, getSortedLayersArray(outcome.layers), outcome.frame, undefined, dpr, true)
               );
             })()
-          : drawReplay(replay.layers, replay.documentFrame);
+          : outcome.status === 'stale'
+            ? // Still this attempt and this timeline, so only the durable projection went stale: a Save that completes
+              // while it composes does that. Cancelling here would leave the moved cursor unpainted and no longer
+              // pending. Paint the store's own layers instead; a refused draw rolls back like any other.
+              drawReplay(getCurrentState().layers, getCurrentState().documentFrame)
+            : drawReplay(replay.layers, replay.documentFrame);
       if (!isCurrentAttempt(attemptId) || !isReplayTimelineCurrent()) {
-        cancelHistoryReplayPresentation?.(attemptId);
+        release(attemptId);
         return;
       }
       if (!painted) {
@@ -578,8 +655,26 @@ export const useHistory = () => {
       // failure path too before restoring the older snapshot or reporting that
       // the newer document is unavailable.
       if (replayDispatched && !isReplayTimelineCurrent()) {
-        if (attemptId !== null) cancelHistoryReplayPresentation?.(attemptId);
+        if (attemptId !== null) release(attemptId);
         return Promise.resolve();
+      }
+      let restoreAccepted = replayDispatched;
+      if (
+        attemptId === null &&
+        reusableAnchor &&
+        replayAnchor?.current === reusableAnchor &&
+        hasPendingHistoryReplayPresentation?.(replayDocumentId, replayDocumentRevision) &&
+        isCurrentAttempt(reusableAnchor.attempt) &&
+        getCurrentState() === current
+      ) {
+        // This replay failed before it dispatched, while the store still shows the unpainted target of an older
+        // navigation. Supersede that navigation, so its late completion can no longer paint or roll back, and restore
+        // the last accepted state. The anchor moves to the new attempt first: if the restore itself throws, the
+        // attempt stays pending (Save and autosave keep refusing) and the next navigation can still roll back to the
+        // accepted state instead of taking the unpainted one for it.
+        attemptId = beginHistoryReplayPresentation(replayDocumentId, replayDocumentRevision);
+        replayAnchor.current = { ...reusableAnchor, attempt: attemptId };
+        restoreAccepted = true;
       }
       if (attemptId === null && hasPendingHistoryReplayPresentation?.(replayDocumentId, replayDocumentRevision)) {
         // A newer request failed while a previously accepted replay is still
@@ -588,11 +683,17 @@ export const useHistory = () => {
         console.error('History replay is unavailable', error);
         return Promise.resolve();
       }
-      if (replayDispatched) {
-        // The replay has already moved logical state, but the final presentation
+      if (restoreAccepted) {
+        // This replay, or the older one it superseded, has already moved logical state, but the final presentation
         // can throw before it paints. Restore the prior cursor/layers before
         // reporting the failed target as unavailable.
-        dispatch({ type: 'APPLY_HISTORY_REPLAY', payload: previousReplay });
+        try {
+          dispatch({ type: 'APPLY_HISTORY_REPLAY', payload: previousReplay });
+        } catch (rollbackError) {
+          const held = replayAnchor?.current;
+          if (held && held.attempt === attemptId) held.rollbackThrew = true;
+          throw rollbackError;
+        }
       }
       // The entry that failed, when replay names one: it can lie before the navigation's target.
       const failed =
@@ -608,15 +709,27 @@ export const useHistory = () => {
         message: reason,
       };
       console.error('History replay is unavailable', error);
-      dispatch({ type: 'SET_DURABLE_STATUS', payload: { status: 'unavailable', diagnostics: [diagnostic] } });
-      if (attemptId !== null) {
-        const finalized = finalizeHistoryReplayPresentation?.({
-          attemptId,
-          documentId: replayDocumentId,
-          documentRevision: replayDocumentRevision,
-          branchRevision: previousReplay.timeline.branchRevision,
-          historyIndex: previousReplay.timeline.cursor,
-        });
+      // A rollback that throws leaves this block above and keeps its attempt pending, and so does an unverified restore
+      // below. From here a failing report or cleanup step must not leave the attempt pending for good.
+      try {
+        dispatch({ type: 'SET_DURABLE_STATUS', payload: { status: 'unavailable', diagnostics: [diagnostic] } });
+      } catch (statusError) {
+        console.error('History replay: reporting the unavailable presentation failed after the rollback', statusError);
+      }
+      if (attemptId !== null && !unverified) {
+        let finalized: boolean | undefined;
+        try {
+          finalized = finalizeHistoryReplayPresentation?.({
+            attemptId,
+            documentId: replayDocumentId,
+            documentRevision: replayDocumentRevision,
+            branchRevision: previousReplay.timeline.branchRevision,
+            historyIndex: previousReplay.timeline.cursor,
+          });
+        } catch (cleanupError) {
+          console.error('History replay: finalizing the presentation failed after the rollback', cleanupError);
+          finalized = false;
+        }
         if (finalized === false) cancelHistoryReplayPresentation?.(attemptId);
       }
     } finally {

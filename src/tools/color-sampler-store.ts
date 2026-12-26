@@ -152,8 +152,25 @@ export const syncColorSamplerFrame = (frame: ColorSamplerFrameIdentity): void =>
   publish([]);
 };
 
+/** The samplers of one photo with the document and frame they belong to. Opaque: it is only ever restored. */
+export type ColorSamplerSnapshot = Readonly<{ samplers: readonly ColorSampler[]; frameKey: string }>;
+
+/** The samplers as they are, to be put back when the photo that is about to leave the screen returns. */
+export const captureColorSamplers = (): ColorSamplerSnapshot => ({ samplers: current, frameKey });
+
 /**
- * A token that changes whenever the samplers are dropped for another frame. A gesture records it when
+ * Shows the samplers of the photo now on screen: its own, or none for a photo that has none yet. The frame they were placed on
+ * returns with them, so `syncColorSamplerFrame` still drops samplers that belong to another document or an earlier crop.
+ */
+export const restoreColorSamplers = (snapshot?: ColorSamplerSnapshot): void => {
+  frameKey = snapshot?.frameKey ?? '';
+  epoch += 1;
+  if (snapshot) publish(snapshot.samplers);
+  else clearColorSamplers();
+};
+
+/**
+ * A token that changes whenever the samplers are dropped or replaced for another frame. A gesture records it when
  * it picks a marker up and abandons itself if it changed, so a drag that outlives a document
  * replacement cannot move or delete a newly placed sampler that reuses the same number.
  */

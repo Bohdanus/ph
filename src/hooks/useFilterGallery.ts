@@ -2,7 +2,7 @@ import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { useStore } from '../contexts/StoreContext.tsx';
 import { useLayers } from '../contexts/useLayer.ts';
 import { sameLayerMaterializationInputs } from '../contexts/layer-presentation.ts';
-import { stageProcessorInput } from '../contexts/presentation-evaluator.ts';
+import { describeProcessorStaging } from '../contexts/presentation-evaluator.ts';
 import { MAX_RASTER_SELECTION_PIXELS } from '../util/selection-mask.ts';
 import { getActiveSelection, getSelectionProcessorSnapshot } from '../util/selection.ts';
 import { activeFilters, normalizeFilterStack, type FilterStack } from '../filters/filter-stack.ts';
@@ -203,6 +203,7 @@ export const useFilterGallery = ({
     mountedRef.current = true;
     const unregister = registerFilterGalleryDraftOwner({
       discard: (emptyPanel) => discardDraft(emptyPanel),
+      holdsDraft: () => draftRef.current !== null,
       preview: () => {
         const draft = draftRef.current;
         if (!draft) return null;
@@ -299,8 +300,10 @@ export const useFilterGallery = ({
       let selection: FilterToolArgs['selection'];
       if (activeSelection) {
         try {
-          const staged = stageProcessorInput(target, bitmap, { maxPixelCount: MAX_RASTER_SELECTION_PIXELS });
-          selection = { ...getSelectionProcessorSnapshot(activeSelection, staged.bounds) };
+          // The selection needs only the staged raster's frame: a run stages the pixels itself, and an Apply that
+          // publishes its preview's record, or that the gate refuses, stages none (PEWORK-1528).
+          const frame = describeProcessorStaging(target, bitmap, { maxPixelCount: MAX_RASTER_SELECTION_PIXELS });
+          selection = { ...getSelectionProcessorSnapshot(activeSelection, frame.bounds) };
         } catch (error) {
           console.error(`Filter Gallery cannot stage the active layer ${target.id}`, error);
           return { kind: 'refused', refusal: rasterCommandFailure('filter', 'stage-failed') };

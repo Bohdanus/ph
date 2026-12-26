@@ -1,9 +1,10 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useRef } from 'react';
 import { type ColorsToolArgs } from '../../../tools/colors.ts';
 import { defaultSettings } from '../../../tools/settings.ts';
 import { useLayers } from '../../../contexts/useLayer.ts';
 import { useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
 import { useStore } from '../../../contexts/StoreContext.tsx';
+import { useSliderFrame } from '../../../hooks/useSliderFrame.ts';
 import { SECONDARY_BUTTON } from '../buttonStyles.ts';
 
 const Color: React.FC<{}> = () => {
@@ -12,46 +13,25 @@ const Color: React.FC<{}> = () => {
   const [{ activeLayerId, previewLayers }] = useStore();
 
   const args = toolArgs as ColorsToolArgs;
-  const pendingUpdateRef = useRef<ColorsToolArgs | null>(null);
-  const rafIdRef = useRef<number | null>(null);
   const mergePendingRef = useRef(false);
 
-  useEffect(() => {
-    return () => {
-      if (rafIdRef.current !== null) {
-        cancelAnimationFrame(rafIdRef.current);
-        rafIdRef.current = null;
-      }
-    };
-  }, []);
+  // A refused preview applied nothing, so its value is not published either.
+  const frame = useSliderFrame<ColorsToolArgs>((next) => {
+    if (tempUpdateLayer({ toolArgs: next }) !== false) setToolArgs(next);
+  });
 
   /**
-   * `pendingUpdateRef.current` is the base for the next change, not the render-time
-   * `args`. Two sliders that move inside one animation frame are both built from
-   * the same render closure, so the second would carry the new second value over
-   * the stale first one and silently drop the first edit; merging onto the pending
-   * value makes each change inherit the one before it. `args` is the right base
-   * only for the first change of a frame, which is exactly when the pending value
-   * has already been cleared — by this callback on publish, and by
-   * `discardAdjustment()` on reset, so the ref holds the unpublished edits and
-   * nothing else.
+   * The value waiting for the frame is the base for the next change, not the render-time `args`. Two sliders that move
+   * inside one animation frame are both built from the same render closure, so the second would carry the new second
+   * value over the stale first one and silently drop the first edit.
    */
+  const queuedArgs = (): ColorsToolArgs | null => frame.waiting();
+
   const throttledOnChange = (newArgs: ColorsToolArgs) => {
     // A merge in flight captures the canvas asynchronously: a frame publishing a new preview during that capture
     // would make the merge refuse as dirty state, or land on the merged layer. Input waits for the merge to end.
     if (mergePendingRef.current) return;
-    pendingUpdateRef.current = newArgs;
-
-    if (rafIdRef.current === null) {
-      rafIdRef.current = requestAnimationFrame(() => {
-        if (pendingUpdateRef.current !== null) {
-          tempUpdateLayer({ toolArgs: pendingUpdateRef.current });
-          setToolArgs(pendingUpdateRef.current);
-          pendingUpdateRef.current = null;
-        }
-        rafIdRef.current = null;
-      });
-    }
+    frame.queue(newArgs);
   };
 
   /**
@@ -61,13 +41,8 @@ const Color: React.FC<{}> = () => {
    * queued it only clears an already-empty frame handle.
    */
   const flushPendingUpdate = (): boolean => {
-    if (rafIdRef.current !== null) {
-      cancelAnimationFrame(rafIdRef.current);
-      rafIdRef.current = null;
-    }
-    if (pendingUpdateRef.current !== null) {
-      const queued = pendingUpdateRef.current;
-      pendingUpdateRef.current = null;
+    const queued = frame.take();
+    if (queued !== null) {
       // A refused preview (locked layer, stale document, filter refusal) stages nothing, so publishing the args
       // would show values that were never applied and the merge would bake an older preview or none.
       if (tempUpdateLayer({ toolArgs: queued }) === false) return false;
@@ -78,19 +53,19 @@ const Color: React.FC<{}> = () => {
 
   const handleGrayscaleChange = (event: React.ChangeEvent<HTMLInputElement>) => {
     const grayscale = Number(event.target.value);
-    const base = pendingUpdateRef.current ?? args;
+    const base = queuedArgs() ?? args;
     throttledOnChange({ ...base, grayscale });
   };
 
   const handleSepiaChange = (event: React.ChangeEvent<HTMLInputElement>) => {
     const sepia = Number(event.target.value);
-    const base = pendingUpdateRef.current ?? args;
+    const base = queuedArgs() ?? args;
     throttledOnChange({ ...base, sepia });
   };
 
   const handleSaturationChange = (event: React.ChangeEvent<HTMLInputElement>) => {
     const saturation = Number(event.target.value);
-    const base = pendingUpdateRef.current ?? args;
+    const base = queuedArgs() ?? args;
     throttledOnChange({ ...base, saturation });
   };
 
@@ -148,11 +123,7 @@ const Color: React.FC<{}> = () => {
    * committed adjustment is a document operation, and that is `Cmd+Z`'s.
    */
   const discardAdjustment = () => {
-    if (rafIdRef.current !== null) {
-      cancelAnimationFrame(rafIdRef.current);
-      rafIdRef.current = null;
-    }
-    pendingUpdateRef.current = null;
+    frame.cancel();
 
     cancelLayerPreview?.();
     setToolArgs({ ...defaultSettings.color });

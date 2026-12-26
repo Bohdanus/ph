@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { assertNativeWslCaller, assertNativeWslFleet, windowsMounts } from '../lib/wsl-task-fleet.mjs';
+import {
+  assertNativeWslAdopt,
+  assertNativeWslCaller,
+  assertNativeWslFleet,
+  windowsMounts,
+} from '../lib/wsl-task-fleet.mjs';
 
 const mountInfo = [
   '1 0 0:1 / / rw - ext4 /dev/root rw',
@@ -7,8 +12,12 @@ const mountInfo = [
   '3 1 0:3 / /windows\\040share rw - drvfs drvfs rw',
 ].join('\n');
 
-function fixture({ links = {}, backlinks = {} } = {}) {
+// kinds: how a roster backlink looks to stat: 'file' (default), 'fifo' (not a regular file), 'big' (over the size
+// bound) or 'missing' (listed in the roster but gone).
+function fixture({ links = {}, backlinks = {}, kinds = {} } = {}) {
   const accesses = [];
+  const reads = [];
+  const nameOf = (path) => Object.keys(backlinks).find((key) => path === '/repo/.git/worktrees/' + key + '/gitdir');
   const guard = (path) => {
     accesses.push(path);
     if (path === '/mnt/c' || path.startsWith('/mnt/c/') || path.startsWith('/windows share')) {
@@ -17,6 +26,14 @@ function fixture({ links = {}, backlinks = {} } = {}) {
   };
   return {
     accesses,
+    reads,
+    statSync(path) {
+      guard(path);
+      const name = nameOf(path);
+      const kind = name === undefined ? 'missing' : (kinds[name] ?? 'file');
+      if (kind === 'missing') throw Object.assign(new Error('no such file: ' + path), { code: 'ENOENT' });
+      return { isFile: () => kind !== 'fifo', size: kind === 'big' ? 8193 : backlinks[name].length };
+    },
     lstatSync(path) {
       guard(path);
       return { isSymbolicLink: () => Object.hasOwn(links, path) };
@@ -35,7 +52,8 @@ function fixture({ links = {}, backlinks = {} } = {}) {
     },
     readFileSync(path) {
       guard(path);
-      const name = Object.keys(backlinks).find((key) => path === '/repo/.git/worktrees/' + key + '/gitdir');
+      reads.push(path);
+      const name = nameOf(path);
       if (!name) throw new Error('unexpected read: ' + path);
       return backlinks[name];
     },
@@ -122,6 +140,40 @@ describe('WSL task fleet preflight', () => {
     expect(() => assertNativeWslFleet(native, options(fixture({ backlinks: { old: 'C:\\repo\\.git' } })))).toThrow(
       /Windows-mounted/
     );
+  });
+
+  it('reads a roster backlink only when it is a small regular file', () => {
+    for (const kind of ['fifo', 'big']) {
+      const io = fixture({ backlinks: { task: '/repo/task/.git\n' }, kinds: { task: kind } });
+      expect(() => assertNativeWslFleet(native, options(io))).toThrow(/invalid native Git path pointer/);
+      // Nothing was read from it: a FIFO or a device left in the roster would block the read.
+      expect(io.reads).toEqual([]);
+    }
+    // A roster entry whose backlink file is gone is malformed metadata, not a raw ENOENT from a read.
+    const gone = fixture({ backlinks: { task: '/repo/task/.git\n' }, kinds: { task: 'missing' } });
+    expect(() => assertNativeWslFleet(native, options(gone))).toThrow(/invalid native worktree backlink/);
+    expect(gone.reads).toEqual([]);
+    // A backlink that is itself a link into a Windows mount is refused before it is statted or read.
+    const linked = fixture({
+      backlinks: { task: '/repo/task/.git\n' },
+      links: { '/repo/.git/worktrees/task/gitdir': '/mnt/c/old' },
+    });
+    expect(() => assertNativeWslFleet(native, options(linked))).toThrow(/Windows-mounted/);
+    expect(linked.accesses.some((path) => path.startsWith('/mnt/c'))).toBe(false);
+    expect(linked.reads).toEqual([]);
+    const fine = fixture({ backlinks: { task: '/repo/task/.git\n' } });
+    expect(() => assertNativeWslFleet(native, options(fine))).not.toThrow();
+    expect(fine.reads).toEqual(['/repo/.git/worktrees/task/gitdir']);
+  });
+
+  it('checks explicit adoption without probing foreign paths', () => {
+    const io = fixture({ links: { '/repo/link': '../mnt/c/old', '/repo/foreign': '/mnt/c/old' } });
+    for (const adopt of ['/mnt/c/old', 'link', 'unused/../foreign', 'C:\\old\\.git']) {
+      expect(() => assertNativeWslAdopt('/repo', adopt, options(io))).toThrow(/Windows-mounted/);
+    }
+    expect(io.accesses.some((path) => path.startsWith('/mnt/c'))).toBe(false);
+    expect(() => assertNativeWslAdopt('/repo', 'native/task', options(io))).not.toThrow();
+    expect(() => assertNativeWslAdopt('/repo', '/mnt/c/old', { wsl: false, io })).not.toThrow();
   });
 
   it('leaves non-WSL runtimes unchanged', () => {

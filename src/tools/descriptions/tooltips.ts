@@ -222,7 +222,7 @@ export const toolTooltips: Record<ToolName, ToolTooltipProjection> = {
   },
   crop: {
     summary:
-      'Frames a document boundary; extending past the image reveals retained pixels. Enter applies; Esc cancels. No Fill, Straighten or Delete Cropped Pixels.',
+      'Frames a document boundary; growing it reveals kept pixels unless Delete Cropped Pixels was on. Enter applies; Esc cancels. No Fill or Straighten.',
     implementation: 'partial',
     shortcut: 'C',
   },

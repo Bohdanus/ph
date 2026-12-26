@@ -20,6 +20,7 @@ import {
   REORDER_ACTION,
   REPLACE_LAYER_SOURCE_ACTION,
   SET_DOCUMENT_FRAME_ACTION,
+  SET_DOCUMENT_RESOLUTION_ACTION,
 } from '../util/constants.ts';
 import { readClientViewportRect } from '../util/client-viewport.ts';
 import { clearTextRasterCache } from '../tools/text.ts';
@@ -56,6 +57,7 @@ import {
   documentFrameSize,
   type DocumentFrame,
 } from './document-frame.ts';
+import { toDocumentResolution, type DocumentResolution } from './document-resolution.ts';
 import { createHistoryItem } from './history-utils.ts';
 import { getSortedLayersArray, reorderLayers } from './layer-utils.ts';
 import {
@@ -87,13 +89,16 @@ import {
   projectDurableRender,
   type DurableRenderProjection,
 } from './durable-render-projection.ts';
+import { UNINITIALIZED_DOCUMENT_ID } from '../engine/workspace/store-session.ts';
 import { getAssetRegistry, type DocumentAssetTransaction } from './asset-registry.ts';
 import { containFit } from '../util/contain-fit.ts';
 import { useResizeObserverRAF } from '../hooks/useResizeObserver.ts';
 import { captureDocumentSlice, applyDocumentSlice, isDocumentSlice, type DocumentSlice } from './document-slice.ts';
+import { SelectionClipboardCharge } from './selection-clipboard-charge.ts';
 import { useDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
 import { hydrateToolSettingsFromStorage } from '../util/tool-settings-storage.ts';
 import {
+  type BitmapLease,
   closePresentationBitmap,
   DocumentPresentationScope,
   isSamePresentationCanvas,
@@ -112,10 +117,10 @@ import {
  *
  * INVARIANT: `stale` must mean "the durable document is no longer a faithful
  * projection of the history", and nothing else. `buildDurableDocument` below
- * converts the history entries and reads exactly six pieces of store state as
+ * converts the history entries and reads exactly seven pieces of store state as
  * conversion inputs: `documentId`, `documentRevision`, `branchRevision`,
- * `totalSize` (as `initialSize`), `documentFrame` (as `initialFrame`), and
- * `durableDocument.durableRevision`. Those are the only inputs whose movement
+ * `totalSize` (as `initialSize`), `documentFrame` (as `initialFrame`),
+ * `documentResolution` (as `initialResolution`), and `durableDocument.durableRevision`. Those are the only inputs whose movement
  * can make a stored durable document unfaithful, so a transition that writes
  * none of them must not downgrade the status.
  *
@@ -131,7 +136,7 @@ import {
  *    can therefore only enter the document through a `SELECTION_ACTION` history
  *    entry, and a layer operation only through a history entry. This holds
  *    whichever rule seeds the baseline, because both read the timeline.
- * 2. Non-current statuses are sticky. Every action that writes one of the six
+ * 2. Non-current statuses are sticky. Every action that writes one of the seven
  *    inputs either marks a current shadow `stale` or reconverts and writes the
  *    resulting status, so no non-reconverting transition can clear a `stale`,
  *    `partial`, or `unavailable` state. A transition that stops marking `stale`
@@ -247,6 +252,7 @@ export type StoreData = {
   canvasRef: RefObject<HTMLCanvasElement | null>;
   toolOverlayRef: RefObject<HTMLCanvasElement | null>;
   rectOverlayRef: RefObject<HTMLCanvasElement | null>;
+  selectionAntsOverlayRef: RefObject<HTMLCanvasElement | null>;
   containerRef: RefObject<HTMLDivElement | null>;
 
   currentArgs: React.RefObject<ToolArgs>;
@@ -263,7 +269,7 @@ export type StoreData = {
   /** Internal presentation publication; logical layer state is checked by the store. */
   publishRuntimePresentation: (layers: LayersRecord) => void;
   /** Internal adoption registration; the action is not part of public dispatch. */
-  adoptLayerBitmaps: (bitmaps: readonly BitmapSource[]) => void;
+  adoptLayerBitmaps: (bitmaps: readonly BitmapSource[], lease?: BitmapLease) => void;
   publishDurableNavigationPresentation: (attemptId?: number) => Promise<DurableNavigationPresentationOutcome>;
   /** Starts a unique replay attempt scoped to a document generation. */
   beginHistoryReplayPresentation: (documentId: string, documentRevision: number) => number;
@@ -285,6 +291,8 @@ export type StoreData = {
   fileName: string;
   totalSize: Size;
   documentFrame: DocumentFrame;
+  /** Pixels per inch, or null when none is set (`document-resolution.ts`). */
+  documentResolution: DocumentResolution;
 
   // tool state (that changes not so frequently)
   toolName: ToolName;
@@ -472,7 +480,7 @@ export type Action =
     }
   /**
    * Make a PARKED document the live one, reinstating its own id, revision and history (not minting a new one), and park the
-   * document that was live. Refused with no state change unless `incoming` is a parked document.
+   * document that was live, if there is one. Refused with no state change unless `incoming` is a parked document.
    */
   | { type: 'SWITCH_DOCUMENT'; payload: { incoming: DocumentSlice } }
   /**
@@ -481,6 +489,12 @@ export type Action =
    * Refused with no state change when there is no real live document or a history replay is unpublished.
    */
   | { type: 'CLOSE_LIVE_DOCUMENT' }
+  /**
+   * Park the LIVE document and leave the store with no live one: the workspace shell (PEWORK-581). It allocates and disposes
+   * nothing; the caller captures the slice first, then ends that document with RELEASE_PARKED_DOCUMENT or returns to one with
+   * SWITCH_DOCUMENT. Refused with no state change when there is no real live document or a history replay is unpublished.
+   */
+  | { type: 'PARK_LIVE_DOCUMENT' }
   /** End a parked document's lifetime: its assets and presentation caches are released. Refused for a live or unknown id. */
   | { type: 'RELEASE_PARKED_DOCUMENT'; payload: { documentId: string } }
   | {
@@ -505,7 +519,7 @@ export type Action =
 
 type InternalAction =
   | { type: 'PUBLISH_RUNTIME_PRESENTATION'; payload: { layers: LayersRecord } }
-  | { type: 'ADOPT_LAYER_BITMAPS'; payload: { bitmaps: readonly BitmapSource[] } }
+  | { type: 'ADOPT_LAYER_BITMAPS'; payload: { bitmaps: readonly BitmapSource[]; lease?: BitmapLease } }
   | {
       type: 'SET_DURABLE_PRESENTATION';
       payload: DurablePresentationPublication & { projection: DurableRenderProjection | null };
@@ -521,11 +535,24 @@ type ReplayAnchor = {
   cursor: number;
   branch: number;
   entries: StoreData['history'];
+  /** A rollback for this attempt threw, so the store may still hold a state that was never painted. */
+  rollbackThrew?: boolean;
+  /** `rollback` was built on such a state: restoring it verifies nothing, only an accepted paint ends the attempt. */
+  unverified?: boolean;
 };
 type StoreContextState = StoreData & {
   replayAnchor?: { current: ReplayAnchor | null };
+  /** Read-only view, for a memory census, of what this store's presentation scope still holds. */
+  censusPresentationHoldings: () => ReturnType<DocumentPresentationScope['censusHoldings']>;
+  /** PEWORK-1538: the clipboard's hold on the memory ledger. Empty while there is no ledger. */
+  selectionClipboardCharge: SelectionClipboardCharge;
   getCurrentState: () => StoreData;
   isStoreMounted: () => boolean;
+  /**
+   * True while no document is live but others are parked, read from the dispatcher's own state. The store then refuses every
+   * action that `SHELL_ACTION_POLICY` does not allow.
+   */
+  isWorkspaceShell: () => boolean;
 };
 type StoreContextValue = [StoreContextState, StoreDispatch];
 
@@ -557,9 +584,62 @@ export const INTERCEPTED_STORE_ACTION_TYPES = [
   'SWITCH_DOCUMENT',
   'RELEASE_PARKED_DOCUMENT',
   'CLOSE_LIVE_DOCUMENT',
+  'PARK_LIVE_DOCUMENT',
 ] as const satisfies readonly StoreAction['type'][];
 
 const INTERCEPTED_STORE_ACTIONS: ReadonlySet<StoreAction['type']> = new Set(INTERCEPTED_STORE_ACTION_TYPES);
+
+/**
+ * What each action kind may do in the workspace shell, where no document is live but others are parked (PEWORK-581). There is
+ * nothing to edit there, and a document published there would be live beside parked photos without a session that owns it, so a
+ * kind is refused unless it is one of these:
+ *  - SWITCH_DOCUMENT and RELEASE_PARKED_DOCUMENT, the two ways out: make a parked photo live, or end one;
+ *  - the tool, the colours and the selection clipboard, which every photo shares and no document owns;
+ *  - PROMOTE_LAYER_PRESENTATIONS, which matches no layer here and so closes the late bitmap instead of leaking it;
+ *  - ADOPT_LAYER_BITMAPS, which changes no state but takes ownership of a raster whose edit was refused, so that it is closed
+ *    when a photo becomes live unless another document owns it too. A leased one stays under the document it names.
+ * The record is exhaustive, so a new kind does not compile until it is decided here.
+ */
+export const SHELL_ACTION_POLICY = {
+  SET_HAS_IMAGE: 'refused',
+  SET_HAS_UNSAVED_CHANGES: 'refused',
+  SET_FILE_NAME: 'refused',
+  SET_ORIGINAL_IMAGE: 'refused',
+  SET_SIZE: 'refused',
+  SET_TOOL_NAME: 'allowed',
+  SET_LAYERS: 'refused',
+  SET_ACTIVE_LAYER: 'refused',
+  ADD_LAYER: 'refused',
+  PROMOTE_LAYER_PRESENTATIONS: 'allowed',
+  REORDER_LAYERS: 'refused',
+  BATCH_UPDATES: 'refused',
+  COMMIT_DOCUMENT_EDIT: 'refused',
+  APPLY_HISTORY_REPLAY: 'refused',
+  REPLACE_DOCUMENT: 'refused',
+  SWITCH_DOCUMENT: 'allowed',
+  RELEASE_PARKED_DOCUMENT: 'allowed',
+  CLOSE_LIVE_DOCUMENT: 'refused',
+  PARK_LIVE_DOCUMENT: 'refused',
+  SET_DURABLE_STATUS: 'refused',
+  SET_COLOR: 'allowed',
+  SET_BACKGROUND_COLOR: 'allowed',
+  SWAP_COLORS: 'allowed',
+  RESET_COLORS: 'allowed',
+  SET_SELECTIONS: 'refused',
+  ADD_SELECTION: 'refused',
+  COMMIT_SELECTION: 'refused',
+  UPDATE_SELECTION: 'refused',
+  MOVE_SELECTION: 'refused',
+  SET_ACTIVE_SELECTION: 'refused',
+  START_SELECTION_DRAFT: 'refused',
+  CANCEL_SELECTION_DRAFT: 'refused',
+  SET_SELECTION_CLIPBOARD: 'allowed',
+  MARK_SELECTION_COPIED: 'refused',
+  CLEAR_SELECTIONS: 'refused',
+  PUBLISH_RUNTIME_PRESENTATION: 'refused',
+  ADOPT_LAYER_BITMAPS: 'allowed',
+  SET_DURABLE_PRESENTATION: 'refused',
+} as const satisfies Record<StoreAction['type'], 'allowed' | 'refused'>;
 
 type UninterceptedActionType = Exclude<StoreAction['type'], (typeof INTERCEPTED_STORE_ACTION_TYPES)[number]>;
 
@@ -573,6 +653,7 @@ const initialState: StoreData = {
   canvasRef: { current: null },
   toolOverlayRef: { current: null },
   rectOverlayRef: { current: null },
+  selectionAntsOverlayRef: { current: null },
   containerRef: { current: null },
   viewStateRef,
   viewState: DEFAULT_VIEW_STATE,
@@ -598,6 +679,7 @@ const initialState: StoreData = {
   fileName: '',
   totalSize: { width: 0, height: 0 },
   documentFrame: { x: 0, y: 0, width: 0, height: 0 },
+  documentResolution: null,
 
   toolName: (DEFAULT_TOOL as ToolName) ?? 'reposition',
 
@@ -825,6 +907,8 @@ function projectReplacedDocument(
     ...payload.updates,
     documentFrame: cloneDocumentFrame(nextFrame),
     totalSize: documentFrameSize(nextFrame),
+    // Never the outgoing document's: a replacement that names none has none.
+    documentResolution: toDocumentResolution(payload.updates.documentResolution),
     documentId: payload.documentId,
     documentRevision: state.documentRevision + 1,
     branchRevision: 0,
@@ -1020,7 +1104,13 @@ function reducer(state: StoreData, action: StoreAction): StoreData {
         ),
       };
     case 'SET_ACTIVE_LAYER':
-      if (state.activeLayerId === action.payload) {
+      if (
+        state.activeLayerId === action.payload ||
+        (action.payload !== null &&
+          (typeof action.payload !== 'string' ||
+            !Object.prototype.hasOwnProperty.call(state.layers, action.payload) ||
+            !state.layers[action.payload]))
+      ) {
         return state;
       }
       // Focus only. The converted document's active layer is derived from the
@@ -1179,7 +1269,9 @@ function reducer(state: StoreData, action: StoreAction): StoreData {
     // A release only touches the asset registry and the presentation scope, which the dispatcher owns.
     case 'RELEASE_PARKED_DOCUMENT':
       return state;
+    // Both leave the store with no live document; what becomes of the departing one is the dispatcher's.
     case 'CLOSE_LIVE_DOCUMENT':
+    case 'PARK_LIVE_DOCUMENT':
       return {
         ...applyDocumentSlice(state, captureDocumentSlice(initialState)),
         documentRevision: state.documentRevision + 1,
@@ -1303,6 +1395,7 @@ function buildDurableDocument(
       durableRevision: (state.durableStatus === 'current' ? (state.durableDocument?.durableRevision ?? 0) : 0) + 1,
       initialSize: state.totalSize,
       initialFrame: state.documentFrame,
+      initialResolution: state.documentResolution,
     });
     // A partial conversion may expose an exact prefix for diagnostics, but the
     // store has no partial authority. Release that independent asset owner
@@ -1399,7 +1492,8 @@ function isEligibleSourceBackedCreateAppend(history: readonly HistoryItem[], cur
 function collectLivePresentationBitmaps(
   next: LayersRecord,
   history: readonly HistoryItem[],
-  projection: DurableRenderProjection | null
+  projection: DurableRenderProjection | null,
+  held: LayersRecord = {}
 ): Set<BitmapSource> {
   const live = new Set<BitmapSource>();
   const add = (bitmap: BitmapSource | null | undefined) => {
@@ -1411,6 +1505,7 @@ function collectLivePresentationBitmaps(
     add(imageSourceBitmap(layer.source));
   };
   for (const layer of Object.values(next)) addLayerAliases(layer);
+  for (const layer of Object.values(held)) addLayerAliases(layer);
   if (projection) {
     for (const layer of Object.values(projection.layers)) addLayerAliases(layer);
   }
@@ -1433,19 +1528,35 @@ function collectLivePresentationBitmaps(
  * rasters: one can leave the store's reach through a history truncation without
  * ever appearing in a previous record. Candidacy now comes from the scope's own
  * published set, vetoed by the liveness set above.
+ *
+ * Every caller has already published its transition, so a failed disposal is
+ * reported here: thrown, it would make a committed edit look refused.
+ *
+ * `held` is the rollback anchor of an unaccepted navigation. A publication that keeps the timeline passes it, because that
+ * navigation can still restore those layers. An edit or a replacement ends that possibility and does not.
  */
 function retireDepartedPresentationBitmaps(
   presentationScope: DocumentPresentationScope,
   documentId: string,
-  state: StoreData
+  state: StoreData,
+  held?: ReplayAnchor | null
 ): void {
   // The thunk is the cost control, not a style choice: `state` is the post-transition
   // record, and a document the scope has published nothing for has nothing to
   // retire, so walking the unbounded history to answer a question that cannot change
   // the outcome is the regression this defers behind the scope's ownership check.
-  presentationScope.retireUnreferenced(documentId, () =>
-    collectLivePresentationBitmaps(state.layers, state.history, state.durableRenderProjection)
-  );
+  try {
+    presentationScope.retireUnreferenced(documentId, () =>
+      collectLivePresentationBitmaps(
+        state.layers,
+        state.history,
+        state.durableRenderProjection,
+        held?.rollback.updates.layers
+      )
+    );
+  } catch (error) {
+    console.error('Unable to retire departed presentation bitmaps; the transition is committed', error);
+  }
 }
 
 /** Ids whose candidate record is not the stored record, added or removed ids included. */
@@ -1466,6 +1577,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const toolOverlayRef = useRef<HTMLCanvasElement | null>(null);
   const rectOverlayRef = useRef<HTMLCanvasElement | null>(null);
+  const selectionAntsOverlayRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [, forceViewStateUpdate] = useState(0);
   const setViewState = (partial: Partial<ViewState>) => {
@@ -1613,6 +1725,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // A failed release remains unavailable for switching until its cleanup is retried.
   const releasingDocumentIdsRef = useRef<Set<string>>(new Set());
   const activeReleasesRef = useRef<Set<string>>(new Set());
+  // Photos with a release step that threw. Their memory charge stays until the provider goes.
+  const failedReleasesRef = useRef<Set<string>>(new Set());
+  // Documents the dispatcher disposed whose memory charge waits for their bitmaps to close.
+  const departedDocumentsRef = useRef<Set<string>>(new Set());
   const liveDisposalRef = useRef(false);
   const isStoreMountedRef = useRef(true);
   const replayAnchor = useRef<ReplayAnchor | null>(null);
@@ -1634,30 +1750,90 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       historyReplayAttemptDocumentRevisionRef.current = null;
     }
   };
+  // Stable, and reads refs only, so a route may keep it across renders and ask it again after an await.
+  const isWorkspaceShell = useCallback(
+    () => latestStateRef.current.documentId === UNINITIALIZED_DOCUMENT_ID && parkedDocumentIdsRef.current.size > 0,
+    []
+  );
+  // For the effect cleanups below, which run after the dispatcher has moved on: a document that left the render may be parked,
+  // or already live again (parked and reactivated before React flushed the cleanup). At unmount the live one goes too.
+  const isStillOpen = useCallback(
+    (documentId: string) =>
+      parkedDocumentIdsRef.current.has(documentId) ||
+      (isStoreMountedRef.current && latestStateRef.current.documentId === documentId),
+    []
+  );
   // Presentation ownership is provider-scoped, not document-scoped. A document
   // replacement commits in the same turn as a promotion requested just before
   // it, and imports can reuse a raster identity across documents. Promotion
   // admission uses the canvas identity token; resource release tracks all
   // document owners and closes only after the final owner exits.
   const presentationScope = useMemo(() => new DocumentPresentationScope(), []);
-  useEffect(() => () => presentationScope.dispose(), [presentationScope]);
+  const [selectionClipboardCharge] = useState(() => new SelectionClipboardCharge());
+  // Teardown closes every bitmap, so each open document's charge first starts waiting for its own.
   useEffect(() => {
-    const releasedDocumentId = storeState.documentId;
+    const parked = parkedDocumentIdsRef.current;
+    const failed = failedReleasesRef.current;
+    const departed = departedDocumentsRef.current;
     return () => {
-      if (parkedDocumentIdsRef.current.has(releasedDocumentId)) return;
-      presentationScope.releaseDocument(releasedDocumentId);
+      const registry = getAssetRegistry();
+      for (const documentId of new Set([latestStateRef.current.documentId, ...parked, ...departed])) {
+        // A release that already failed is settled by the parked teardown below.
+        if (failed.has(documentId)) continue;
+        registry.holdDocumentReleases(documentId);
+        presentationScope.whenClosed(documentId, () => registry.settleDocumentReleases(documentId));
+      }
+      departed.clear();
+      try {
+        presentationScope.dispose();
+      } catch (error) {
+        console.error('Unable to close every presentation bitmap at teardown; their memory stays charged', error);
+      }
     };
-  }, [presentationScope, storeState.documentId]);
+  }, [presentationScope]);
+  const releaseDepartedDocument = useCallback(
+    (documentId: string) => {
+      // The replacement is already committed; a cleanup that threw would take the tree down with it.
+      try {
+        presentationScope.releaseDocument(documentId);
+      } catch (error) {
+        console.error('Unable to release the replaced document presentation', error);
+      }
+      if (departedDocumentsRef.current.delete(documentId)) {
+        presentationScope.whenClosed(documentId, () => getAssetRegistry().settleDocumentReleases(documentId));
+      }
+    },
+    [presentationScope]
+  );
+  useEffect(() => {
+    const renderedDocumentId = storeState.documentId;
+    // A document that departed before it ever rendered has no cleanup of its own. It is drained here when the rendered
+    // id changes; a batch that leaves that id unchanged is not drained until the next document change.
+    for (const documentId of departedDocumentsRef.current) {
+      if (documentId !== renderedDocumentId) releaseDepartedDocument(documentId);
+    }
+    return () => {
+      if (!isStillOpen(renderedDocumentId)) releaseDepartedDocument(renderedDocumentId);
+    };
+  }, [releaseDepartedDocument, storeState.documentId, isStillOpen]);
   // Provider teardown ends every parked document too: nothing else holds them.
   useEffect(() => {
     const parked = parkedDocumentIdsRef.current;
+    const failed = failedReleasesRef.current;
     return () => {
-      const ids = [...parked];
+      // A failed release that a retry then removed is no longer parked, but its charge is still held.
+      const ids = [...new Set([...parked, ...failed])];
+      const failures = new Set(failed);
       parked.clear();
+      failed.clear();
       finishDisposals(
         ids.flatMap((documentId) => [
           () => getAssetRegistry().disposeDocument(documentId),
           () => presentationScope.releaseDocument(documentId),
+          // A release that failed earlier left its charge held; teardown drops the last references.
+          () => {
+            if (failures.has(documentId)) getAssetRegistry().settleDocumentReleases(documentId);
+          },
         ])
       );
     };
@@ -1862,7 +2038,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       // that their ImageBitmaps were already closed. The accepted append path
       // remains safe to retire here because its legacy frame is already visible.
       if (allowLegacySelector) {
-        retireDepartedPresentationBitmaps(presentationScope, state.documentId, latestStateRef.current);
+        // A late append can be accepted while a navigation back to its cursor is held.
+        retireDepartedPresentationBitmaps(
+          presentationScope,
+          state.documentId,
+          latestStateRef.current,
+          replayAnchor.current
+        );
       }
       detached = undefined;
       return { status: 'durable', layers: projection.layers, frame: projection.frame, cursor: durableCursor };
@@ -1894,10 +2076,38 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const publishDurableAppendPresentation = (state: StoreData, document: DurableDocument) =>
     publishDurablePresentation(state, document, document.cursor, true);
 
+  /**
+   * Disposes the live document that is being replaced or closed. Its memory charge stays held until the effect that
+   * follows the commit has closed its bitmaps. Throws if nothing was disposed; returns the fault of a disposal that
+   * started and then threw, for the caller to raise once it has committed the transition.
+   */
+  const disposeDepartingDocument = (documentId: string): { error: unknown } | undefined => {
+    const registry = getAssetRegistry();
+    const generation = registry.getDocumentGeneration(documentId);
+    registry.holdDocumentReleases(documentId);
+    liveDisposalRef.current = true;
+    try {
+      registry.disposeDocument(documentId);
+    } catch (error) {
+      // A tombstoned document cannot remain live after a partial disposal.
+      if (registry.getDocumentGeneration(documentId) === generation) throw error;
+      failedReleasesRef.current.add(documentId);
+      return { error };
+    } finally {
+      liveDisposalRef.current = false;
+    }
+    departedDocumentsRef.current.add(documentId);
+    return undefined;
+  };
+
   const dispatchAction = (action: StoreAction) => {
     // Legacy writers still submit HistoryItem; conversion and registry ownership
     // happen here so the reducer remains a pure atomic state transition.
-    if (liveDisposalRef.current && action.type !== 'RELEASE_PARKED_DOCUMENT') return;
+    // A leased adoption is never refused: dropping it would strand what its release holds.
+    const isLeasedAdoption = action.type === 'ADOPT_LAYER_BITMAPS' && action.payload.lease !== undefined;
+    if (liveDisposalRef.current && action.type !== 'RELEASE_PARKED_DOCUMENT' && !isLeasedAdoption) return;
+    // Before anything else, so no route can edit, or publish a document, while no photo is active.
+    if (isWorkspaceShell() && SHELL_ACTION_POLICY[action.type] !== 'allowed') return;
     const currentState = latestStateRef.current;
     if (!INTERCEPTED_STORE_ACTIONS.has(action.type)) {
       // The default transition, stated rather than fallen into. Every kind in
@@ -1921,7 +2131,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           presentationScope.trackPublished(currentState.documentId, bitmap);
           return true;
         }
-        closePresentationBitmap(bitmap);
+        // A failed close must not abort the filter: the promotions after this one still have to publish.
+        try {
+          closePresentationBitmap(bitmap);
+        } catch (error) {
+          console.error('Unable to close a superseded presentation bitmap', error);
+        }
         return false;
       });
       if (!promotions.length) return;
@@ -1938,7 +2153,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       // reference a history entry retains, so `history-replay` reads it back on
       // undo. Retiring by name here closed it under a live history entry, and
       // the next undo of the import then drew from a closed bitmap.
-      retireDepartedPresentationBitmaps(presentationScope, currentState.documentId, latestStateRef.current);
+      retireDepartedPresentationBitmaps(
+        presentationScope,
+        currentState.documentId,
+        latestStateRef.current,
+        replayAnchor.current
+      );
       return;
     }
     if (action.type === 'ADOPT_LAYER_BITMAPS') {
@@ -1948,8 +2168,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       // forwarded to it. The writer dispatches this AFTER the edit that published
       // the layer, so a registration is never filed under the document that has
       // just been replaced.
-      for (const bitmap of action.payload.bitmaps) {
-        presentationScope.trackPublished(currentState.documentId, bitmap);
+      // A leased raster names its own document, which may be parked by now, or gone, and then nothing can reach it.
+      const { bitmaps, lease } = action.payload;
+      for (const bitmap of bitmaps) {
+        if (!lease) presentationScope.trackPublished(currentState.documentId, bitmap);
+        else if (isStillOpen(lease.documentId)) {
+          presentationScope.trackPublishedLease(lease.documentId, bitmap, lease.release);
+        } else lease.release();
       }
       return;
     }
@@ -2114,8 +2339,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       // background only when the prefix before this commit already passes it;
       // the create cursor itself remains legacy-gated for navigation.
       const currentGateReason = durablePresentationGateReason(timeline.entries, timeline.cursor);
+      // A resolution changes no pixel, so there is nothing to compose for it.
       const allowBackgroundPresentation =
-        currentGateReason === null || isEligibleSourceBackedCreateAppend(timeline.entries, timeline.cursor);
+        action.payload.historyItem.actionName !== SET_DOCUMENT_RESOLUTION_ACTION &&
+        (currentGateReason === null || isEligibleSourceBackedCreateAppend(timeline.entries, timeline.cursor));
       // One append, one durable entry: the boundary's plan is published when the
       // store's durable document still describes the timeline it was planned
       // against, and the whole timeline is reconverted otherwise.
@@ -2384,6 +2611,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         releasingDocumentIdsRef.current.has(action.payload.documentId)
       )
         return;
+      // Parking keeps the outgoing state as accepted, so a navigation that may still be rolled back must settle first. A
+      // replacement that does not retain the outgoing document discards that state and is not held up.
+      if (
+        action.payload.retainOutgoing &&
+        currentState.documentId !== action.payload.documentId &&
+        hasPendingHistoryReplayPresentation(currentState.documentId, currentState.documentRevision)
+      )
+        return;
       const nextFrame = replacementFrame(currentState, action.payload);
       const converted = appendBoundaryDiagnostics(
         buildDurableDocument(
@@ -2393,6 +2628,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             documentRevision: currentState.documentRevision + 1,
             documentFrame: nextFrame,
             totalSize: documentFrameSize(nextFrame),
+            documentResolution: toDocumentResolution(action.payload.updates.documentResolution),
           },
           action.payload.history,
           action.payload.historyIndex ?? action.payload.history.length - 1,
@@ -2403,24 +2639,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const parked = parkedDocumentIdsRef.current;
       // Project first: a projection that throws must leave the parked set and the outgoing document's assets untouched.
       const nextState = projectReplacedDocument(currentState, action.payload, converted);
-      let disposalFailed = false;
-      let disposalError: unknown;
+      let disposalFault: { error: unknown } | undefined;
       if (currentState.documentId !== action.payload.documentId) {
         if (action.payload.retainOutgoing && canPark(currentState)) {
           parked.add(currentState.documentId);
         } else {
-          const registry = getAssetRegistry();
-          const generation = registry.getDocumentGeneration(currentState.documentId);
-          liveDisposalRef.current = true;
-          try {
-            registry.disposeDocument(currentState.documentId);
-          } catch (error) {
-            if (registry.getDocumentGeneration(currentState.documentId) === generation) throw error;
-            disposalFailed = true;
-            disposalError = error;
-          } finally {
-            liveDisposalRef.current = false;
-          }
+          disposalFault = disposeDepartingDocument(currentState.documentId);
         }
       }
       latestStateRef.current = nextState;
@@ -2446,7 +2670,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
       // Clear unbounded text raster cache on document replacement (ADR-0003: bounded cache)
       clearTextRasterCache();
-      if (disposalFailed) throw disposalError;
+      if (disposalFault) throw disposalFault.error;
       return;
     }
     if (action.type === 'SWITCH_DOCUMENT') {
@@ -2460,12 +2684,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       )
         return;
       // The live document is never in the parked set, so a switch to it is refused by the check above.
-      if (!canPark(currentState)) return;
+      // From the shell nothing departs: the placeholder has no replay to strand and must never be parked.
+      const departs = !isWorkspaceShell();
+      if (departs && !canPark(currentState)) return;
       // A replay that has not published yet belongs to the departing document; leaving would strand it.
-      if (hasPendingHistoryReplayPresentation(currentState.documentId, currentState.documentRevision)) return;
+      if (departs && hasPendingHistoryReplayPresentation(currentState.documentId, currentState.documentRevision))
+        return;
       // Compute first: a reducer that throws must leave the parked set and the live state exactly as they were.
       const next = reducer(currentState, action);
-      parked.add(currentState.documentId);
+      if (departs) parked.add(currentState.documentId);
       parked.delete(incoming.documentId);
       latestStateRef.current = next;
       // Transient drafts and the replay anchor belong to the document that left; the caller settles gestures before switching.
@@ -2476,35 +2703,36 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
     if (action.type === 'CLOSE_LIVE_DOCUMENT') {
       if (!canPark(currentState)) return;
-      // Closing the live document while others are parked would strand them (nothing could be switched to again).
+      // Only the last document closes this way. With others parked it leaves by a switch, or by PARK_LIVE_DOCUMENT, and is
+      // then released as a parked one.
       if (parkedDocumentIdsRef.current.size > 0) return;
       if (hasPendingHistoryReplayPresentation(currentState.documentId, currentState.documentRevision)) return;
       // The same departure as a replacement that does not retain: the document's assets and presentation caches end with it.
       // Compute first: a reducer that throws must leave the live document's assets undisposed.
       const next = reducer(currentState, action);
       if (liveDisposalRef.current) return;
-      liveDisposalRef.current = true;
-      const registry = getAssetRegistry();
-      const generation = registry.getDocumentGeneration(currentState.documentId);
-      let disposalFailed = false;
-      let disposalError: unknown;
-      try {
-        registry.disposeDocument(currentState.documentId);
-      } catch (error) {
-        // A tombstoned document cannot remain live after a partial disposal.
-        if (registry.getDocumentGeneration(currentState.documentId) === generation) throw error;
-        disposalFailed = true;
-        disposalError = error;
-      } finally {
-        liveDisposalRef.current = false;
-      }
+      const disposalFault = disposeDepartingDocument(currentState.documentId);
       latestStateRef.current = next;
       previewLayersRef.current = {};
       replayAnchor.current = null;
       viewStateRef.current = resetViewTransformPreservingPreferences(viewStateRef.current);
       rawDispatch(action);
       clearTextRasterCache();
-      if (disposalFailed) throw disposalError;
+      if (disposalFault) throw disposalFault.error;
+      return;
+    }
+    if (action.type === 'PARK_LIVE_DOCUMENT') {
+      if (!canPark(currentState)) return;
+      if (hasPendingHistoryReplayPresentation(currentState.documentId, currentState.documentRevision)) return;
+      // Compute first: a reducer that throws must leave the document live and not parked.
+      const next = reducer(currentState, action);
+      // Parked before React can run the cleanups keyed on the live id, so its assets and presentation caches stay.
+      parkedDocumentIdsRef.current.add(currentState.documentId);
+      latestStateRef.current = next;
+      previewLayersRef.current = {};
+      replayAnchor.current = null;
+      viewStateRef.current = resetViewTransformPreservingPreferences(viewStateRef.current);
+      rawDispatch(action);
       return;
     }
     if (action.type === 'RELEASE_PARKED_DOCUMENT') {
@@ -2521,6 +2749,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const registry = getAssetRegistry();
       const generation = registry.getDocumentGeneration(documentId);
       let releasePresentation = false;
+      // The photo's memory charge is returned only after every step below has succeeded, first time.
+      registry.holdDocumentReleases(documentId);
       try {
         finishDisposals([
           () => {
@@ -2537,8 +2767,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             if (releasePresentation) presentationScope.releaseDocument(documentId);
           },
         ]);
+        // The registry and the presentation scope forget a bitmap before closing it, so a retry after a failure
+        // succeeds without closing anything again. It may remove the photo, but proves nothing was freed.
+        // A bitmap another document still shows keeps the charge until that owner closes it.
+        if (!failedReleasesRef.current.has(documentId)) {
+          presentationScope.whenClosed(documentId, () => registry.settleDocumentReleases(documentId));
+        }
         parked.delete(documentId);
         releasing.delete(documentId);
+      } catch (error) {
+        failedReleasesRef.current.add(documentId);
+        throw error;
       } finally {
         // A failed release keeps its marker and parked id for a retry.
         activeReleases.delete(documentId);
@@ -2555,7 +2794,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     void _everyInterceptedKindReturns;
   };
   const dispatchInternalAction = (action: InternalAction) => dispatchAction(action);
-  const dispatch: StoreDispatch = (action) => dispatchAction(action);
+  const dispatch: StoreDispatch = (action) => {
+    try {
+      dispatchAction(action);
+    } finally {
+      // PEWORK-1538: whatever replaced or cleared the clipboard, its hold on the old raster goes with it.
+      selectionClipboardCharge.retain(latestStateRef.current.selectionClipboard?.bitmap);
+    }
+  };
   const publishDurableNavigation = (attemptId?: number): Promise<DurableNavigationPresentationOutcome> => {
     const latest = latestStateRef.current;
     if (attemptId !== undefined && !isHistoryReplayPresentationCurrent(attemptId)) {
@@ -2600,8 +2846,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   };
   const publishRuntimePresentation = (layers: LayersRecord) =>
     dispatchInternalAction({ type: 'PUBLISH_RUNTIME_PRESENTATION', payload: { layers } });
-  const adoptLayerBitmaps = (bitmaps: readonly BitmapSource[]) =>
-    dispatchInternalAction({ type: 'ADOPT_LAYER_BITMAPS', payload: { bitmaps } });
+  const adoptLayerBitmaps = (bitmaps: readonly BitmapSource[], lease?: BitmapLease) =>
+    dispatchInternalAction({ type: 'ADOPT_LAYER_BITMAPS', payload: { bitmaps, lease } });
   const promoteLayerPresentation = (request: LayerPresentationRequest | readonly LayerPresentationRequest[]) => {
     const requests = (Array.isArray(request) ? request : [request as LayerPresentationRequest]).filter(
       (candidate) => candidate.canvas
@@ -2637,27 +2883,33 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     () => () => {
       // The registry tombstones disposed document IDs, so this cleanup safely
       // backs up synchronous dispatch disposal and React development probes.
-      if (parkedDocumentIdsRef.current.has(storeState.documentId)) return;
+      if (isStillOpen(storeState.documentId)) return;
       getAssetRegistry().disposeDocument(storeState.documentId);
     },
-    [storeState.documentId]
+    [storeState.documentId, isStillOpen]
   );
   useLayoutEffect(() => {
     isStoreMountedRef.current = true;
+    selectionClipboardCharge.open();
     return () => {
       isStoreMountedRef.current = false;
+      selectionClipboardCharge.close();
     };
-  }, []);
+  }, [selectionClipboardCharge]);
   const store = {
     ...storeState,
     // Consumers that cross an async boundary can check freshness against the
     // dispatcher's synchronous state, before React publishes the next render.
     replayAnchor,
+    censusPresentationHoldings: () => presentationScope.censusHoldings(),
+    selectionClipboardCharge,
     getCurrentState: () => latestStateRef.current,
     isStoreMounted: () => isStoreMountedRef.current,
+    isWorkspaceShell,
     canvasRef,
     toolOverlayRef,
     rectOverlayRef,
+    selectionAntsOverlayRef,
     containerRef,
     currentArgs: currentArgsRef,
     currentArgsForCommit: currentArgsForCommitRef,

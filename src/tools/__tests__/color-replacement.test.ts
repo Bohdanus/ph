@@ -1,3 +1,4 @@
+import { omit } from 'lodash-es';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -38,8 +39,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+// No `mode`: this suite pins the math of a stroke recorded before Mode existed, which must not change. The modes have
+// their own suite, `color-replacement-modes.test.ts`.
 const BASE_ARGS: ColorReplacementToolArgs = {
-  ...defaultSettings['color-replacement'],
+  ...omit(defaultSettings['color-replacement'], 'mode'),
   color: '#ff0000',
   sampleColor: { r: 20, g: 20, b: 200, a: 255 },
   points: [{ x: 5.5, y: 5.5 }],

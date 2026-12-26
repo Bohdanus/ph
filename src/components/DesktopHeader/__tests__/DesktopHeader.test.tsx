@@ -1,3 +1,4 @@
+import { documentRequestCount } from '../../../hooks/document-requests.ts';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import DesktopHeader from '../DesktopHeader.tsx';
@@ -6,6 +7,11 @@ import { createMockLayer, createMockLayers } from '../../../__tests__/fixtures/l
 import { setViewportWidth } from '../../../test/setup.ts';
 import type { ToolArgs, ToolName } from '../../../contexts/tool-types.ts';
 import { DEFAULT_VIEW_STATE, type ViewState } from '../../../contexts/view-state.ts';
+import {
+  SECOND_PHOTO_UNAVAILABLE_REASON,
+  SecondPhotoOpenContext,
+  type SecondPhotoOpenContextValue,
+} from '../../../contexts/second-photo-open-context.ts';
 
 const committedLayers = createMockLayers(1);
 
@@ -16,6 +22,7 @@ const storeState = vi.hoisted(() => ({
   // `previewLayers.current` for an in-flight tool transaction. Without it the provider
   // throws `Cannot convert undefined or null to object` on `Object.keys`.
   previewLayers: { current: {} as Record<string, unknown> },
+  isWorkspaceShell: () => false,
   fileName: 'test.png',
   hasUnsavedChanges: false,
   totalSize: { width: 800, height: 600 },
@@ -70,6 +77,22 @@ const layers = vi.hoisted(() => ({
 const invertActiveLayer = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 const invert = vi.hoisted(() => ({ refusal: null as { code: string; message: string } | null }));
 
+const canvasSize = vi.hoisted(() => ({
+  documentId: 'first-document',
+  currentSize: { width: 800, height: 600 },
+  refusal: null as string | null,
+  applyCanvasSize: vi.fn(() => true),
+}));
+
+const imageSize = vi.hoisted(() => ({
+  documentId: 'first-document',
+  currentSize: { width: 800, height: 600 },
+  refusal: null as string | null,
+  currentResolution: 300,
+  refusalFor: vi.fn(() => null),
+  applyImageSize: vi.fn(() => null),
+}));
+
 const selectionHistory = vi.hoisted(() => ({ clearSelections: vi.fn() }));
 
 const themeState = vi.hoisted(() => ({ theme: 'light' as 'light' | 'dark', toggleTheme: vi.fn() }));
@@ -84,7 +107,10 @@ vi.mock('../../../tools/tool-visibility.ts', async (importOriginal) => {
   };
 });
 vi.mock('../../../contexts/useCurrentTool.tsx', () => ({ useCurrentTool: () => ({ patchToolArgs: vi.fn() }) }));
-vi.mock('../../../contexts/StoreContext.tsx', () => ({ useStore: () => [storeState, dispatch] }));
+// `getCurrentState`: an Open's approval (PEWORK-601) re-reads the store after the decode.
+vi.mock('../../../contexts/StoreContext.tsx', () => ({
+  useStore: () => [{ ...storeState, getCurrentState: () => storeState }, dispatch],
+}));
 vi.mock('../../../hooks/useApp.ts', () => ({
   useApp: () => app,
   documentImportRevision: () => importRevision.current,
@@ -96,6 +122,8 @@ vi.mock('../../../contexts/useSelectionHistory.ts', () => ({ useSelectionHistory
 vi.mock('../../../hooks/useInvertLayer.ts', () => ({
   useInvertLayer: () => ({ invertActiveLayer, refusal: invert.refusal }),
 }));
+vi.mock('../../../hooks/useCanvasSize.ts', () => ({ useCanvasSize: () => canvasSize }));
+vi.mock('../../../hooks/useImageSize.ts', () => ({ useImageSize: () => imageSize }));
 vi.mock('../../../hooks/useDevicePixelRatio.ts', () => ({ useDevicePixelRatio: () => 2 }));
 // The dialog's own behaviour is `FilterDialog.test.tsx`'s and `useFilterDialog.store.test.tsx`'s;
 // here it is only what the menu opens and closes.
@@ -131,6 +159,7 @@ const defaultStore = {
   canvasRef: { current: null as HTMLCanvasElement | null },
   currentArgs: { current: { toolName: 'draw' } as ToolArgs },
   previewLayers: { current: {} as Record<string, unknown> },
+  isWorkspaceShell: () => false,
   fileName: 'test.png',
   hasUnsavedChanges: false,
   totalSize: { width: 800, height: 600 },
@@ -155,17 +184,71 @@ const defaultStore = {
  * The real `UnsavedChangesProvider`, not a mock of it: the guard under test is the one the
  * provider owns, and it reads the same mocked `useStore` this file already installs.
  */
-function renderHeader() {
+function renderHeader(
+  secondPhoto: SecondPhotoOpenContextValue = {
+    enabled: false,
+    available: false,
+    busy: false,
+    unavailableReason: SECOND_PHOTO_UNAVAILABLE_REASON,
+    openPicker: vi.fn(),
+  }
+) {
   return render(
-    <UnsavedChangesProvider>
-      <DesktopHeader />
-    </UnsavedChangesProvider>
+    <SecondPhotoOpenContext.Provider value={secondPhoto}>
+      <UnsavedChangesProvider>
+        <DesktopHeader />
+      </UnsavedChangesProvider>
+    </SecondPhotoOpenContext.Provider>
   );
 }
 
 function openMenu(name: 'File' | 'Tools' | 'Image' | 'Select' | 'Edit' | 'View') {
   fireEvent.click(screen.getByRole('button', { name }));
 }
+
+describe('Add Photo', () => {
+  it.each([
+    ['another add is running', true, true],
+    ['there is no photo to add to', false, false],
+  ])('disables Add Photo while %s', (_when, busy, hasImage) => {
+    storeState.hasImage = hasImage;
+    try {
+      renderHeader({
+        enabled: true,
+        available: true,
+        busy,
+        unavailableReason: SECOND_PHOTO_UNAVAILABLE_REASON,
+        openPicker: vi.fn(),
+      });
+      openMenu('File');
+      expect(screen.getByTestId('header-file-add-photo-button')).toBeDisabled();
+    } finally {
+      storeState.hasImage = true;
+    }
+  });
+
+  it('hides Add Photo when the default-off feature flag is disabled', () => {
+    renderHeader();
+    openMenu('File');
+
+    expect(screen.queryByTestId('header-file-add-photo-button')).not.toBeInTheDocument();
+  });
+
+  it('shows Add Photo as unavailable when the flag is on but admission is not installed', () => {
+    renderHeader({
+      enabled: true,
+      available: false,
+      busy: false,
+      unavailableReason: SECOND_PHOTO_UNAVAILABLE_REASON,
+      openPicker: vi.fn(),
+    });
+    openMenu('File');
+
+    const addPhoto = screen.getByTestId('header-file-add-photo-button');
+    expect(addPhoto).toBeDisabled();
+    expect(addPhoto).toHaveAttribute('title', SECOND_PHOTO_UNAVAILABLE_REASON);
+  });
+});
 
 /**
  * `Image ▸ Adjustments` is a two-level menu, so reaching an item needs the host opened and
@@ -980,6 +1063,19 @@ describe('DesktopHeader', () => {
     await waitFor(() => expect(file.openLoadImageDialog).toHaveBeenCalledTimes(1));
   });
 
+  it.each(['header-file-new-button', 'header-file-open-button'])(
+    'counts %s as a request at the click, before the discard prompt is answered',
+    async (testId) => {
+      storeState.hasUnsavedChanges = true;
+      renderHeader();
+      const requests = documentRequestCount();
+      await openDiscardPrompt(testId);
+      // PEWORK-628: a photo still loading must give way to a choice made while this prompt is up.
+      expect(documentRequestCount()).toBe(requests + 1);
+      await declineDiscard();
+    }
+  );
+
   it('shows Confirm dialog when opening file with unsaved changes', async () => {
     storeState.hasUnsavedChanges = true;
     file.openLoadImageDialog.mockResolvedValue(undefined);
@@ -1103,12 +1199,119 @@ describe('DesktopHeader menu commands', () => {
     expect(screen.queryByTestId('header-image-menu')).toBeNull();
   });
 
-  it('hides unimplemented Image Size and Canvas Size commands by default', () => {
+  it('opens Image Size from the Image menu, applies it, and returns focus to the menu button', () => {
     renderHeader();
     openMenu('Image');
+    fireEvent.click(screen.getByTestId('image-menu-image-size-button'));
 
-    expect(screen.queryByTestId('image-menu-image-size-button')).toBeNull();
-    expect(screen.queryByTestId('image-menu-canvas-size-button')).toBeNull();
+    expect(screen.queryByTestId('header-image-menu')).toBeNull();
+    expect(screen.getByLabelText('Resolution (pixels/inch)')).toHaveValue(300);
+    fireEvent.change(screen.getByLabelText('Width'), { target: { value: '400' } });
+    fireEvent.click(screen.getByRole('button', { name: 'OK' }));
+
+    expect(imageSize.applyImageSize).toHaveBeenCalledExactlyOnceWith({ width: 400, height: 300 }, 'smooth');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByTestId('header-image-menu-button')).toHaveFocus();
+  });
+
+  it('disables Image Size without a document, and says why it is unavailable with one', () => {
+    storeState.hasImage = false;
+    const { unmount } = renderHeader();
+    openMenu('Image');
+    expect(screen.getByTestId('image-menu-image-size-button')).toBeDisabled();
+    unmount();
+
+    storeState.hasImage = true;
+    imageSize.refusal = 'A crop is not finished.';
+    try {
+      renderHeader();
+      openMenu('Image');
+      const item = screen.getByTestId('image-menu-image-size-button');
+      expect(item).toBeDisabled();
+      expect(item).toHaveAccessibleDescription('A crop is not finished.');
+    } finally {
+      imageSize.refusal = null;
+    }
+  });
+
+  it('closes Image Size for a phone viewport and when another document takes its place', () => {
+    renderHeader();
+    const open = () => {
+      openMenu('Image');
+      fireEvent.click(screen.getByTestId('image-menu-image-size-button'));
+      expect(screen.getByRole('dialog', { name: 'Image Size' })).toBeInTheDocument();
+    };
+    open();
+    act(() => setViewportWidth(500));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    act(() => setViewportWidth(1280));
+    open();
+    try {
+      imageSize.documentId = 'second-document';
+      openMenu('View');
+      expect(screen.queryByRole('dialog', { name: 'Image Size' })).toBeNull();
+    } finally {
+      imageSize.documentId = 'first-document';
+    }
+  });
+
+  it('closes Canvas Size when another document takes the place of the one it was opened for', () => {
+    renderHeader();
+    openMenu('Image');
+    fireEvent.click(screen.getByTestId('image-menu-canvas-size-button'));
+    try {
+      canvasSize.documentId = 'second-document';
+      openMenu('View');
+      expect(screen.queryByRole('dialog', { name: 'Canvas Size' })).toBeNull();
+    } finally {
+      canvasSize.documentId = 'first-document';
+    }
+  });
+
+  it('opens Canvas Size from the Image menu, applies it, and returns focus to the menu button', () => {
+    canvasSize.applyCanvasSize.mockClear();
+    renderHeader();
+    openMenu('Image');
+    fireEvent.click(screen.getByTestId('image-menu-canvas-size-button'));
+
+    expect(screen.queryByTestId('header-image-menu')).toBeNull();
+    expect(screen.getByRole('dialog', { name: 'Canvas Size' })).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Width (px)'), { target: { value: '900' } });
+    fireEvent.click(screen.getByRole('button', { name: 'OK' }));
+
+    expect(canvasSize.applyCanvasSize).toHaveBeenCalledExactlyOnceWith({ width: 900, height: 600 }, 'center');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByTestId('header-image-menu-button')).toHaveFocus();
+  });
+
+  it('disables Canvas Size without a document, and names the reason it is unavailable with one', () => {
+    storeState.hasImage = false;
+    const { unmount } = renderHeader();
+    openMenu('Image');
+    expect(screen.getByTestId('image-menu-canvas-size-button')).toBeDisabled();
+    unmount();
+
+    storeState.hasImage = true;
+    canvasSize.refusal = 'A crop is not finished.';
+    try {
+      renderHeader();
+      openMenu('Image');
+      const item = screen.getByTestId('image-menu-canvas-size-button');
+      expect(item).toBeDisabled();
+      expect(item).toHaveAccessibleDescription('A crop is not finished.');
+    } finally {
+      canvasSize.refusal = null;
+    }
+  });
+
+  it('closes Canvas Size when the viewport becomes a phone, which has no layout for it', () => {
+    renderHeader();
+    openMenu('Image');
+    fireEvent.click(screen.getByTestId('image-menu-canvas-size-button'));
+    act(() => setViewportWidth(500));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    act(() => setViewportWidth(1280));
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   it('routes Select > Deselect through the selection-history writer and closes the menu', () => {
@@ -1281,7 +1484,10 @@ describe('DesktopHeader File > Open', () => {
 
     await waitFor(() => expect(file.openLoadImageDialog).toHaveBeenCalledTimes(1));
     await waitFor(() =>
-      expect(app.setImageFromUpload).toHaveBeenCalledExactlyOnceWith(upload, { startedAtRevision: 0 })
+      expect(app.setImageFromUpload).toHaveBeenCalledExactlyOnceWith(upload, {
+        startedAtRevision: 0,
+        approval: expect.any(Object),
+      })
     );
     expect(screen.queryByTestId('header-file-open-button')).toBeNull();
   });
@@ -1313,7 +1519,10 @@ describe('DesktopHeader File > Open', () => {
 
       // `setImageFromUpload` compares the token with its live counter and opens nothing, so the newer document stays.
       await waitFor(() => expect(app.setImageFromUpload).toHaveBeenCalledTimes(1));
-      expect(app.setImageFromUpload).toHaveBeenCalledWith(upload, { startedAtRevision: 7 });
+      expect(app.setImageFromUpload).toHaveBeenCalledWith(upload, {
+        startedAtRevision: 7,
+        approval: expect.any(Object),
+      });
     });
 
     it('gives each of two overlapping Open requests the revision of its own click', async () => {
@@ -1339,8 +1548,14 @@ describe('DesktopHeader File > Open', () => {
       });
 
       await waitFor(() => expect(app.setImageFromUpload).toHaveBeenCalledTimes(2));
-      expect(app.setImageFromUpload).toHaveBeenNthCalledWith(1, fast, { startedAtRevision: 3 });
-      expect(app.setImageFromUpload).toHaveBeenNthCalledWith(2, slow, { startedAtRevision: 3 });
+      expect(app.setImageFromUpload).toHaveBeenNthCalledWith(1, fast, {
+        startedAtRevision: 3,
+        approval: expect.any(Object),
+      });
+      expect(app.setImageFromUpload).toHaveBeenNthCalledWith(2, slow, {
+        startedAtRevision: 3,
+        approval: expect.any(Object),
+      });
     });
 
     it('takes the revision before the discard prompt, so a replacement during it overtakes the Open', async () => {
@@ -1355,7 +1570,10 @@ describe('DesktopHeader File > Open', () => {
       await acceptDiscard();
 
       await waitFor(() => expect(app.setImageFromUpload).toHaveBeenCalledTimes(1));
-      expect(app.setImageFromUpload).toHaveBeenCalledWith(upload, { startedAtRevision: 5 });
+      expect(app.setImageFromUpload).toHaveBeenCalledWith(upload, {
+        startedAtRevision: 5,
+        approval: expect.any(Object),
+      });
     });
   });
 

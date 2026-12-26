@@ -13,10 +13,15 @@
  * and the caller resubmits from its own canonical store. `composite` does the same with every
  * tile it sends.
  *
+ * A request that cannot be sent leaves nothing behind (PEWORK-1483 for `execute`): a malformed
+ * one throws `WorkerProtocolError` before anything is copied or recorded, since the worker's
+ * answer to it names no operation and would leave it pending for good; and if `postMessage`
+ * itself throws, the pending entry and its queued bytes are released and the error is rethrown.
+ *
  * Composites (PEWORK-88 slice 4) end as exactly one of: a frame, `stale` (a newer revision
  * superseded it), `refused` (never a frame), `cancelled`, an error, `restarted` or `failed`. A
  * frame is used only if it answers the requested revision at the requested size with finite
- * samples. Cancel wins: once `cancel()` is called, the composite ends as `cancelled` even if its
+ * samples. Cancel wins: once a cancellation is sent, the composite ends as `cancelled` even if its
  * frame was already on its way.
  *
  * Tile identity (PEWORK-88 slice 6). A caller tile may carry a `tileId` and `tileVersion`; it
@@ -59,6 +64,18 @@
  *    wins for pixels. Otherwise it ends `cancelled` and nothing reached the canvas.
  *  - A frame's `presented` must match what was asked, and its pixels must be present exactly
  *    when asked for; anything else is `bad-result`.
+ *
+ * Bounds (PEWORK-1413). The client refuses a request before it copies, transfers or records
+ * anything, as an `error` outcome:
+ *  - `over-budget`: its tile content alone exceeds `maxQueuedBytes`;
+ *  - `queue-full`: `maxPending` operations are pending, or its content plus theirs would exceed
+ *    `maxQueuedBytes`. It can be sent again once some have ended.
+ * A resend is held to the byte budget too.
+ *
+ * Renewal. A worker that answered `operation-limit` accepts nothing more, so the client refuses
+ * later requests itself with that code; operations already pending still end normally. The owner
+ * renews, never the client: `renew()` replaces the worker only while nothing is pending and no
+ * canvas is held. With a canvas, the owner calls `restart()` and attaches a new one.
  */
 import {
   ALGORITHM_VERSIONS,
@@ -69,6 +86,7 @@ import {
   type CompositeTile,
   type FrameResponse,
   type MessageIdentity,
+  parseOperation,
   parseWorkerRequest,
   parseWorkerResponse,
   type TileId,
@@ -82,6 +100,7 @@ import {
   WorkerProtocolError,
   assertPremultipliedSamples,
   assertTilePayload,
+  requireId,
   requireTileStoreBytes,
   sameIdentity,
   WORKER_PROTOCOL_VERSION,
@@ -104,7 +123,7 @@ export type WorkerLike = {
 /** Endings shared by every operation kind. */
 type CommonOutcome =
   | { status: 'cancelled' }
-  | { status: 'error'; code: WorkerErrorCode | 'bad-result'; message: string }
+  | { status: 'error'; code: WorkerErrorCode | 'bad-result' | 'over-budget'; message: string }
   /** The worker was replaced or disposed before answering; resubmit from the canonical store. */
   | { status: 'restarted' }
   /** The worker crashed or failed to start; call `restart()` before trying again. */
@@ -162,6 +181,19 @@ export type CompositeInput = {
 /** Most tile ids the client remembers as sent; forgetting one only costs a resend of its content. */
 export const MAX_TRACKED_TILE_IDS = 262_144;
 
+/** Operations pending at once unless the options say otherwise. */
+export const DEFAULT_MAX_PENDING_OPERATIONS = 64;
+/** Tile content bytes pending at once unless the options say otherwise. */
+export const DEFAULT_MAX_QUEUED_BYTES = 1024 * 1024 * 1024;
+
+type Refusal = Extract<CommonOutcome, { status: 'error' }>;
+
+const EXHAUSTED: Refusal = {
+  status: 'error',
+  code: 'operation-limit',
+  message: 'worker generation operation limit reached; renew the client',
+};
+
 export type ProgressListener = (completedRows: number, totalRows: number) => void;
 
 export type ClientState = 'idle' | 'starting' | 'ready' | 'failed' | 'disposed';
@@ -173,6 +205,8 @@ type PendingBase = {
   height: number;
   accepted: boolean;
   cancelRequested: boolean;
+  /** Tile content bytes this operation was posted with. */
+  bytes: number;
 };
 
 type ExecutePending = PendingBase & {
@@ -217,6 +251,10 @@ export type RenderClientOptions = {
    * `WorkerProtocolError` for a value out of range.
    */
   tileStoreBytes?: number;
+  /** Most operations pending at once. Defaults to `DEFAULT_MAX_PENDING_OPERATIONS`. */
+  maxPending?: number;
+  /** Most tile content bytes pending at once, however many operations. Defaults to `DEFAULT_MAX_QUEUED_BYTES`. */
+  maxQueuedBytes?: number;
 };
 
 export function defaultCreateWorker(): WorkerLike {
@@ -233,6 +271,10 @@ export class RenderClient {
   private readonly startTimeoutMs: number;
   private readonly maxTrackedTileIds: number;
   private readonly tileStoreBytes: number | undefined;
+  private readonly maxPending: number;
+  private readonly maxQueuedBytes: number;
+  /** True once the current worker answered `operation-limit`. */
+  private exhausted = false;
   private worker: WorkerLike | null = null;
   private generation = 0;
   private state: ClientState = 'idle';
@@ -255,13 +297,16 @@ export class RenderClient {
   private startWaiter: { resolve: (ok: boolean) => void; timer: ReturnType<typeof setTimeout> } | null = null;
 
   constructor(options: RenderClientOptions) {
-    this.sessionId = options.sessionId;
-    this.documentId = options.documentId;
+    // Refused here: a worker that rejects `initialize` has no identity to answer as, so the start would only time out.
+    this.sessionId = requireId(options.sessionId, 'sessionId');
+    this.documentId = requireId(options.documentId, 'documentId');
     this.createWorker = options.createWorker ?? defaultCreateWorker;
     this.startTimeoutMs = options.startTimeoutMs ?? 10_000;
     this.maxTrackedTileIds = options.maxTrackedTileIds ?? MAX_TRACKED_TILE_IDS;
     this.tileStoreBytes =
       options.tileStoreBytes === undefined ? undefined : requireTileStoreBytes(options.tileStoreBytes);
+    this.maxPending = requireBound(options.maxPending ?? DEFAULT_MAX_PENDING_OPERATIONS, 'maxPending');
+    this.maxQueuedBytes = requireBound(options.maxQueuedBytes ?? DEFAULT_MAX_QUEUED_BYTES, 'maxQueuedBytes');
   }
 
   getState(): ClientState {
@@ -280,6 +325,51 @@ export class RenderClient {
   /** Identified tiles posted with content, posted as references, and resends after `unknown-tile`. */
   tileStats() {
     return { ...this.tileTraffic, trackedIds: this.sentTiles.size };
+  }
+
+  /** True once the current worker reached its operation limit: it accepts nothing more. */
+  isExhausted(): boolean {
+    return this.exhausted;
+  }
+
+  /**
+   * Replaces an exhausted worker if that loses nothing: no operation pending and no canvas held.
+   * Otherwise resolves false and does nothing.
+   */
+  renew(): Promise<boolean> {
+    if (!this.exhausted || this.pending.size > 0 || this.canvasPosted) return Promise.resolve(false);
+    return this.restart();
+  }
+
+  /**
+   * Why a request carrying `bytes` of tile content may not be posted now, or null. `resending`
+   * is a pending operation whose earlier post the worker refused, so it is not counted again.
+   */
+  private refusal(bytes: number, resending?: Pending): Refusal | null {
+    if (bytes > this.maxQueuedBytes) {
+      const message = `request carries ${bytes} bytes of tile content; at most ${this.maxQueuedBytes} may be queued`;
+      return { status: 'error', code: 'over-budget', message };
+    }
+    if (!resending && this.pending.size >= this.maxPending) {
+      return { status: 'error', code: 'queue-full', message: `at most ${this.maxPending} operations may be pending` };
+    }
+    let queued = bytes;
+    for (const p of this.pending.values()) if (p !== resending) queued += p.bytes;
+    if (queued > this.maxQueuedBytes) {
+      return { status: 'error', code: 'queue-full', message: `at most ${this.maxQueuedBytes} bytes may be queued` };
+    }
+    return null;
+  }
+
+  /** The content bytes `postComposite` would copy and transfer for `p` now. */
+  private wireBytes(p: CompositePending): number {
+    const gridChanged = !this.sentGrid || !sameGrid(this.sentGrid, p.grid);
+    let bytes = 0;
+    for (const t of contentTiles(p.full)) {
+      if ('tileId' in t && !gridChanged && this.sentTiles.get(t.tileId) === t.tileVersion) continue;
+      bytes += t.content.length * Float32Array.BYTES_PER_ELEMENT;
+    }
+    return bytes;
   }
 
   private identity(): MessageIdentity {
@@ -326,6 +416,11 @@ export class RenderClient {
     return this.start();
   }
 
+  /**
+   * Runs one operation on a copy of `tile` in the worker. Throws `WorkerProtocolError` for a
+   * malformed tile or operation, before anything is sent. Only the fields the protocol knows are
+   * sent.
+   */
   execute(
     operation: TileOperation,
     tile: TilePayload,
@@ -338,9 +433,14 @@ export class RenderClient {
     if (this.state !== 'ready' || !this.worker) {
       return { operationId, done: Promise.resolve({ status: 'failed', message: `client is ${this.state}` }) };
     }
+    if (this.exhausted) return { operationId, done: Promise.resolve({ ...EXHAUSTED }) };
     assertTilePayload(tile);
+    // The caller's object is not used again: what was validated is what is sent.
+    const parsed = parseOperation(operation);
+    const refused = this.refusal(tile.pixels.byteLength);
+    if (refused) return { operationId, done: Promise.resolve(refused) };
     const copy = new Float32Array(tile.pixels);
-    const algorithmVersion = ALGORITHM_VERSIONS[operation.kind];
+    const algorithmVersion = ALGORITHM_VERSIONS[parsed.kind];
     const done = new Promise<ExecuteOutcome>((resolve) => {
       this.pending.set(operationId, {
         kind: 'execute',
@@ -352,21 +452,28 @@ export class RenderClient {
         accepted: false,
         cancelRequested: false,
         lastCompletedRows: 0,
+        bytes: copy.byteLength,
         onProgress,
         resolve,
       });
     });
-    this.worker.postMessage(
-      {
-        ...this.identity(),
-        type: 'execute',
-        operationId,
-        algorithmVersion,
-        operation,
-        input: { width: tile.width, height: tile.height, pixels: copy },
-      },
-      [copy.buffer]
-    );
+    try {
+      this.worker.postMessage(
+        {
+          ...this.identity(),
+          type: 'execute',
+          operationId,
+          algorithmVersion,
+          operation: parsed,
+          input: { width: tile.width, height: tile.height, pixels: copy },
+        },
+        [copy.buffer]
+      );
+    } catch (e) {
+      // Nothing could ever settle this entry. The queued bytes are summed from pending entries, so they go with it.
+      this.pending.delete(operationId);
+      throw e;
+    }
     return { operationId, done };
   }
 
@@ -381,6 +488,7 @@ export class RenderClient {
     if (this.state !== 'ready' || !this.worker) {
       return { operationId, done: Promise.resolve({ status: 'failed', message: `client is ${this.state}` }) };
     }
+    if (this.exhausted) return { operationId, done: Promise.resolve({ ...EXHAUSTED }) };
     // Validates the caller's request, so a malformed one throws here and sends nothing. Samples
     // are scanned only for content that will be posted (see the file comment).
     const unscanned = new Set<TileId>();
@@ -426,11 +534,16 @@ export class RenderClient {
       height: parsed.grid.height,
       accepted: false,
       cancelRequested: false,
+      bytes: 0,
       resolve,
     };
+    p.bytes = this.wireBytes(p);
+    const refused = this.refusal(p.bytes);
+    if (refused) return { operationId, done: Promise.resolve(refused) };
     this.pending.set(operationId, p);
     try {
-      this.postComposite(p);
+      const sendFailure = this.postComposite(p);
+      if (sendFailure) throw sendFailure.error;
     } catch (e) {
       this.pending.delete(operationId);
       throw e;
@@ -443,7 +556,7 @@ export class RenderClient {
    * Throws, before posting or recording anything, if content it must now upload was not scanned
    * and breaks the colour policy.
    */
-  private postComposite(p: CompositePending): void {
+  private postComposite(p: CompositePending): { error: unknown } | undefined {
     const gridChanged = !this.sentGrid || !sameGrid(this.sentGrid, p.grid);
     if (p.unscanned.size > 0) {
       for (const t of contentTiles(p.full)) {
@@ -454,28 +567,26 @@ export class RenderClient {
         }
       }
     }
-    if (gridChanged) {
-      // The worker clears its tile store when the grid changes.
-      this.sentTiles.clear();
-      this.sentGrid = p.grid;
-    }
     const transfer: ArrayBuffer[] = [];
     const uploaded = new Map<TileId, number>();
+    const referenced = new Map<TileId, number>();
+    let uploads = 0;
+    let references = 0;
     const wire = (tiles: readonly CompositeTile[]): CompositeTile[] =>
       tiles.map((t): CompositeTile => {
         if (!('content' in t)) return t;
         if (typeof t.content === 'string') return { tx: t.tx, ty: t.ty, content: t.content };
         if ('tileId' in t) {
           const { tx, ty, tileId, tileVersion } = t;
-          if (this.sentTiles.get(tileId) === tileVersion) {
-            // A use refreshes recency, so a tile that is only ever referenced is not forgotten first.
-            this.sentTiles.delete(tileId);
-            this.sentTiles.set(tileId, tileVersion);
-            this.tileTraffic.references++;
+          if (!gridChanged && this.sentTiles.get(tileId) === tileVersion) {
+            // Keep the most recent use, without changing confirmed state before sending.
+            referenced.delete(tileId);
+            referenced.set(tileId, tileVersion);
+            references++;
             return { tx, ty, tileId, tileVersion };
           }
           uploaded.set(tileId, tileVersion);
-          this.tileTraffic.uploads++;
+          uploads++;
           const copy = new Float32Array(t.content);
           transfer.push(copy.buffer);
           return { tx, ty, content: copy, tileId, tileVersion };
@@ -488,7 +599,34 @@ export class RenderClient {
       p.full.mode === 'translate'
         ? { ...p.full, tiles: wire(p.full.tiles) }
         : { mode: 'normal', layers: p.full.layers.map((l) => ({ opacity: l.opacity, tiles: wire(l.tiles) })) };
-    // Recorded as soon as it is posted: the worker stores uploads from every composite it reads.
+    const worker = this.worker;
+    if (!worker) return { error: new Error('render worker is unavailable') };
+    try {
+      worker.postMessage(
+        {
+          ...this.identity(),
+          type: 'composite',
+          operationId: p.operationId,
+          revision: p.revision,
+          grid: p.grid,
+          spec,
+          output: p.output,
+        },
+        transfer
+      );
+    } catch (error) {
+      return { error };
+    }
+
+    // Only successful sends establish what the worker can see. A grid change clears its old tile store.
+    if (gridChanged) {
+      this.sentTiles.clear();
+      this.sentGrid = p.grid;
+    }
+    for (const [tileId, tileVersion] of referenced) {
+      this.sentTiles.delete(tileId);
+      this.sentTiles.set(tileId, tileVersion);
+    }
     for (const [tileId, tileVersion] of uploaded) {
       this.sentTiles.delete(tileId);
       this.sentTiles.set(tileId, tileVersion);
@@ -496,19 +634,9 @@ export class RenderClient {
         this.sentTiles.delete(this.sentTiles.keys().next().value as TileId);
       }
     }
+    this.tileTraffic.uploads += uploads;
+    this.tileTraffic.references += references;
     this.lastSentRevision = Math.max(this.lastSentRevision, p.revision);
-    this.worker?.postMessage(
-      {
-        ...this.identity(),
-        type: 'composite',
-        operationId: p.operationId,
-        revision: p.revision,
-        grid: p.grid,
-        spec,
-        output: p.output,
-      },
-      transfer
-    );
   }
 
   /** Answers an `unknown-tile` refusal: one resend with content for the named tiles, else an ending. */
@@ -529,13 +657,29 @@ export class RenderClient {
     for (const u of msg.unknownTiles) {
       if (this.sentTiles.get(u.tileId) === u.tileVersion) this.sentTiles.delete(u.tileId);
     }
+    const bytes = this.wireBytes(p);
+    const refused = this.refusal(bytes, p);
+    if (refused) {
+      this.settle(p, refused);
+      return;
+    }
+    p.bytes = bytes;
     this.pending.delete(p.operationId);
     p.operationId = `op-${this.generation}-${this.nextId++}`;
     p.resent = true;
-    this.tileTraffic.resends++;
     this.pending.set(p.operationId, p);
     try {
-      this.postComposite(p);
+      const sendFailure = this.postComposite(p);
+      if (sendFailure) {
+        // This refusal already ended the old worker request. Only this resend is affected.
+        const { error } = sendFailure;
+        this.settle(p, {
+          status: 'failed',
+          message: error instanceof Error ? error.message : 'could not send composite retry',
+        });
+        return;
+      }
+      this.tileTraffic.resends++;
     } catch (e) {
       // Content first scanned now (it went as a reference before) breaks the colour policy.
       this.settle(p, { status: 'error', code: 'invalid-request', message: e instanceof Error ? e.message : String(e) });
@@ -551,8 +695,9 @@ export class RenderClient {
       this.pending.get(operationId) ??
       [...this.pending.values()].find((q) => q.kind === 'composite' && q.callerOperationId === operationId);
     if (!p || !this.worker) return;
-    p.cancelRequested = true;
     this.worker.postMessage({ ...this.identity(), type: 'cancel', operationId: p.operationId }, []);
+    // A thrown send leaves the operation pending under its existing cancellation state.
+    p.cancelRequested = true;
   }
 
   /**
@@ -619,6 +764,7 @@ export class RenderClient {
     this.attaches.clear();
     // The canvas lived in the worker that just ended.
     this.canvasPosted = false;
+    this.exhausted = false;
   }
 
   private fail(generation: number, message: string): void {
@@ -770,6 +916,7 @@ export class RenderClient {
         this.settle(p, { status: 'cancelled' });
         return;
       case 'error':
+        if (msg.code === 'operation-limit') this.exhausted = true;
         this.settle(p, { status: 'error', code: msg.code, message: msg.message });
         return;
       case 'refused':
@@ -856,6 +1003,14 @@ export class RenderClient {
       }
     }
   }
+}
+
+/** A positive safe integer: anything else would silently switch the bound off or refuse everything. */
+function requireBound(value: number, name: string): number {
+  if (!Number.isSafeInteger(value) || value < 1) {
+    throw new WorkerProtocolError(`${name} must be a positive safe integer`);
+  }
+  return value;
 }
 
 function sameGrid(a: CompositeGrid, b: CompositeGrid): boolean {

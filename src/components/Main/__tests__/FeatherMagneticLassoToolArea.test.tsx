@@ -27,6 +27,7 @@ const h = vi.hoisted(() => ({
   rawShortcuts: new Map<string, MockShortcut>(),
   selections: [] as Selection[],
   canvas: null as HTMLCanvasElement | null,
+  documentFrame: { x: 30, y: 40, width: 200, height: 120 },
   toolArgs: {
     antiAlias: true,
     edgeContrast: 100,
@@ -78,7 +79,7 @@ vi.mock('../../../contexts/StoreContext.tsx', () => ({
       // than relying on an absent key. Non-zero on purpose: a zero-origin frame
       // makes document and canvas coordinates identical, so a conversion that
       // dropped the offset would still satisfy every assertion in this file.
-      documentFrame: { x: 30, y: 40, width: 200, height: 120 },
+      documentFrame: h.documentFrame,
       getCurrentState: () => ({
         activeSelectionId: h.activeSelectionId,
         selections: h.selections,
@@ -406,6 +407,29 @@ describe('FeatherMagneticLassoToolArea', () => {
 
     expect(h.dispatch).toHaveBeenCalledWith({ type: 'CANCEL_SELECTION_DRAFT' });
     expect(selectionEdits()).toEqual([]);
+  });
+
+  it('drops an unfinished lasso when the document frame changes under it', () => {
+    const { container, rerender } = render(<FeatherMagneticLassoToolArea overlayCtxRef={{ current: null }} />);
+    const toolArea = container.firstElementChild!;
+    for (const [x, y] of [
+      [10, 10],
+      [60, 10],
+      [60, 60],
+    ]) {
+      fireEvent.pointerDown(toolArea, { button: 0, clientX: x, clientY: y });
+    }
+    h.dispatch.mockClear();
+    const { documentFrame } = h;
+    try {
+      h.documentFrame = { ...documentFrame, width: 100, height: 60 };
+      rerender(<FeatherMagneticLassoToolArea overlayCtxRef={{ current: null }} />);
+      expect(h.dispatch).toHaveBeenCalledExactlyOnceWith({ type: 'CANCEL_SELECTION_DRAFT' });
+      act(() => h.shortcutHandlers.get('Enter')!());
+      expect(h.dispatch).toHaveBeenCalledOnce();
+    } finally {
+      h.documentFrame = documentFrame;
+    }
   });
 
   it('appends exactly one history entry for a multi-click, multi-pointermove lasso gesture', () => {

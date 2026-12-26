@@ -937,7 +937,7 @@ describe('file locks make one-file-one-agent real', () => {
     expect(() => b.holdFiles(['src/a.ts'])).toThrow(/held by another agent/);
     a.close();
     b.close();
-  }, 15_000);
+  }, 180_000);
 
   it('normalizes paths so the same file from two spellings is one lock', () => {
     const board = boardFor('a');
@@ -2375,7 +2375,7 @@ describe('separate processes, not just separate connections', () => {
     expect(winners[0].out).toContain(`claimed by ${holder}`);
     expect(after.events({ issue: id }).filter((event) => event.kind === 'claim.acquire')).toHaveLength(1);
     after.close();
-  }, 30_000);
+  }, 180_000);
 
   it('survives many processes opening a board that does not exist yet', async () => {
     /**
@@ -2402,7 +2402,7 @@ describe('separate processes, not just separate connections', () => {
     const after = new Board({ dir, identity: identityFor('audit') }).open();
     expect(after.listIssues()).toHaveLength(24);
     after.close();
-  }, 60_000);
+  }, 180_000);
 
   it('converts a fresh board to WAL once, and skips the conversion afterwards', async () => {
     // The name used to claim "whoever gets there first", which is a claim about
@@ -2418,7 +2418,7 @@ describe('separate processes, not just separate connections', () => {
     const again = new Board({ dir, identity: identityFor('wal') }).open();
     expect(again.currentJournalMode()).toBe('wal');
     again.close();
-  }, 15_000);
+  }, 180_000);
 });
 
 describe('durations', () => {
@@ -2443,6 +2443,103 @@ describe('identity defaults to the branch, which is the unit of work', () => {
     expect(resolveIdentity({ agent: 'reviewer', cwd: dir, env: {} }).agentId).toBe('reviewer');
     expect(resolveIdentity({ cwd: dir, env: { AGENT_BOARD_AGENT: 'from-env' } }).agentId).toBe('from-env');
   });
+
+  const named = (agent) => resolveIdentity({ agent, cwd: dir, env: {} }).agentId;
+
+  it('keeps a safe name exactly and never merges two different names (PEWORK-1295)', () => {
+    for (const safe of ['task/review_a', 'detached@1a2b3c4', 'a.b+c-d', 'from-env']) expect(named(safe)).toBe(safe);
+    const raw = [
+      'task/review%a',
+      'task/review_a',
+      'task/review a',
+      'task/review#a',
+      'task/r\u00e9view',
+      'task/r\u00e8view',
+    ];
+    const ids = raw.map(named);
+    expect(new Set(ids).size).toBe(raw.length);
+    for (const id of ids) expect(id).toMatch(/^[A-Za-z0-9._/@+~-]+$/);
+    for (const id of [ids[0], ids[2]]) expect(id).toMatch(/^task\/review_a~[0-9a-f]{12}$/);
+    // An identity as the board shows it, passed back in, is that same agent: holder recovery relies on it.
+    for (const id of ids) {
+      expect(named(id)).toBe(id);
+      expect(resolveIdentity({ cwd: dir, env: { AGENT_BOARD_AGENT: id } }).agentId).toBe(id);
+    }
+    // Only the exact shown form passes through; a lookalike is still sanitised.
+    expect(named('a%b~123456789012')).toMatch(/^a_b_123456789012~[0-9a-f]{12}$/);
+    expect(named('a~12')).toMatch(/^a_12~[0-9a-f]{12}$/);
+    // The same name is the same agent on every invocation, from any source.
+    expect(named('task/review%a')).toBe(ids[0]);
+    expect(resolveIdentity({ cwd: dir, env: { AGENT_BOARD_AGENT: 'task/review%a' } }).agentId).toBe(ids[0]);
+  });
+
+  it('does not let two real branches that once aliased share a claim or a lock (PEWORK-1295)', () => {
+    const repo = join(dir, 'alias-repo');
+    mkdirSync(repo);
+    const git = (...args) => execFileSync('git', args, { cwd: repo, stdio: 'ignore' });
+    git('init', '-q', '-b', 'task/review_a');
+    git('-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'x');
+    const first = resolveIdentity({ cwd: repo, env: {} });
+    git('checkout', '-q', '-b', 'task/review%a');
+    const second = resolveIdentity({ cwd: repo, env: {} });
+    expect(first.agentId).toBe('task/review_a');
+    expect(second.agentId).not.toBe(first.agentId);
+    expect(second.agentId).toBe('task/review_a~1b509aa0a1e3');
+    expect(resolveIdentity({ agent: 'chosen', cwd: repo, env: { AGENT_BOARD_AGENT: 'from-env' } }).agentId).toBe(
+      'chosen'
+    );
+    expect(resolveIdentity({ cwd: repo, env: { AGENT_BOARD_AGENT: 'from-env' } }).agentId).toBe('from-env');
+
+    const owner = boardFor(first.agentId);
+    const { id } = owner.createIssue({ title: 'owned' });
+    owner.claimIssue(id);
+    owner.holdFiles(['src/x.ts']);
+    const other = boardFor(second.agentId);
+    expect(() => other.claimIssue(id)).toThrow(/claimed by task\/review_a/);
+    expect(() => other.releaseClaim(id)).toThrow();
+    owner.claimIssue(id);
+    owner.releaseClaim(id);
+  });
+
+  /** A repository whose HEAD names a branch given as raw bytes, which no command line can spell. */
+  const resolveOnBranchBytes = (repo, branch) => {
+    const sha = execFileSync('git', ['rev-parse', 'refs/heads/main'], { cwd: repo, encoding: 'utf8' }).trim();
+    const ref = Buffer.concat([Buffer.from('refs/heads/'), Buffer.from(branch)]);
+    // packed-refs rather than a ref file: some filesystems refuse a file name that is not UTF-8.
+    writeFileSync(join(repo, '.git', 'packed-refs'), Buffer.concat([Buffer.from(`${sha} `), ref, Buffer.from('\n')]));
+    writeFileSync(join(repo, '.git', 'HEAD'), Buffer.concat([Buffer.from('ref: '), ref, Buffer.from('\n')]));
+    return resolveIdentity({ cwd: repo, env: {} });
+  };
+
+  // Windows Git converts ref names through UTF-16, so the bytes cannot be set up there.
+  it.skipIf(process.platform === 'win32')(
+    'keeps real branches apart when they differ only in bytes that decoding would merge (PEWORK-1295)',
+    () => {
+      const repo = join(dir, 'bytes-repo');
+      mkdirSync(repo);
+      const git = (...args) => execFileSync('git', args, { cwd: repo, stdio: 'ignore' });
+      git('init', '-q', '-b', 'main');
+      git('-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'x');
+
+      // Two invalid bytes, and the U+FFFD that both of them decode to.
+      const replacement = resolveOnBranchBytes(repo, [0x61, 0xef, 0xbf, 0xbd]);
+      const ids = [
+        resolveOnBranchBytes(repo, [0x61, 0xff]).agentId,
+        resolveOnBranchBytes(repo, [0x61, 0xfe]).agentId,
+        replacement.agentId,
+      ];
+      expect(new Set(ids).size).toBe(3);
+      for (const id of ids) expect(id).toMatch(/^a_~[0-9a-f]{12}$/);
+      // A valid branch keeps the identity of its name, and the same bytes stay the same agent.
+      expect(replacement.agentId).toBe(named('a\ufffd'));
+      expect(replacement.branch).toBe('a\ufffd');
+      expect(resolveOnBranchBytes(repo, [0x61, 0xff]).agentId).toBe(ids[0]);
+      // A trailing non-breaking space is part of the branch name, not padding around the output.
+      const padded = resolveOnBranchBytes(repo, [0x61, 0xc2, 0xa0]);
+      expect(padded.branch).toBe('a\u00a0');
+      expect(padded.agentId).not.toBe(resolveOnBranchBytes(repo, [0x61]).agentId);
+    }
+  );
 
   it('falls back to the session id when there is no repository at all', () => {
     const identity = resolveIdentity({ cwd: dir, env: { KILO_RUN_ID: '720a1945-a960-4ddc-ab57-5a5bc1b92960' } });
@@ -2987,7 +3084,7 @@ describe('the command line', () => {
     }
     expect(occurrences('first comment')).toBe(1);
     expect(occurrences('second comment')).toBe(1);
-  }, 30_000);
+  }, 180_000);
 
   it('lists what is ready, and nothing that is claimed or blocked', async () => {
     const open = JSON.parse((await cli(['new', 'open work', '--json'])).out);
@@ -3180,7 +3277,7 @@ describe('the command line', () => {
       expect(result.code, `${args.join(' ')} exited ${result.code}: ${result.err}`).toBe(0);
       expect(() => JSON.parse(result.out), `${args.join(' ')} printed non-JSON`).not.toThrow();
     }
-  }, 30_000);
+  }, 180_000);
 
   it('streams the event log as readable lines for `watch`', async () => {
     const { id } = JSON.parse((await cli(['new', 'watched', '--json'])).out);
@@ -3189,7 +3286,7 @@ describe('the command line', () => {
     expect(watched.code).toBe(0);
     expect(watched.out).toContain('issue.create');
     expect(watched.out).toContain('a line the swarm reads');
-  }, 120_000);
+  });
 
   /**
    * Every word typed must be a word stored, or the board is not telling the

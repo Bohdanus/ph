@@ -736,12 +736,20 @@ const realBarControlIds: readonly (readonly [ToolName, readonly string[]])[] = [
   ['eraser', ['eraser-flow', 'eraser-hardness', 'eraser-mode', 'eraser-opacity', 'eraser-size', 'eraser-spacing']],
   [
     'clone-stamp',
-    ['clone-stamp-aligned', 'clone-stamp-flow', 'clone-stamp-hardness', 'clone-stamp-opacity', 'clone-stamp-size'],
+    [
+      'clone-stamp-aligned',
+      'clone-stamp-flow',
+      'clone-stamp-hardness',
+      'clone-stamp-opacity',
+      'clone-stamp-sample',
+      'clone-stamp-size',
+    ],
   ],
   ['red-eye', ['red-eye-darken-amount', 'red-eye-pupil-size']],
   [
     'paint-bucket',
     [
+      'paint-bucket-all-layers',
       'paint-bucket-anti-aliased',
       'paint-bucket-contiguous',
       'paint-bucket-fill',
@@ -749,7 +757,7 @@ const realBarControlIds: readonly (readonly [ToolName, readonly string[]])[] = [
       'paint-bucket-tolerance',
     ],
   ],
-  ['gradient', ['gradient-color-a', 'gradient-color-b', 'gradient-opacity', 'gradient-type']],
+  ['gradient', ['gradient-color-a', 'gradient-color-b', 'gradient-opacity', 'gradient-reverse', 'gradient-type']],
   ['sharpen', ['sharpen-amount', 'sharpen-radius']],
   [
     'smudge',
@@ -780,6 +788,7 @@ const realBarControlIds: readonly (readonly [ToolName, readonly string[]])[] = [
     'color-replacement',
     [
       'color-replacement-limits',
+      'color-replacement-mode',
       'color-replacement-opacity',
       'color-replacement-sampling',
       'color-replacement-size',
@@ -992,6 +1001,10 @@ const unimplementedTools: readonly ToolName[] = [
 const paintWrapperTools: readonly PaintToolName[] = ['brush', 'pencil'];
 
 describe('toolProcessors processor identity', () => {
+  it('keeps the built-in Eraser identifiable for backing coverage ownership', () => {
+    expect(findToolProcessor('eraser')?.imageProcessor).toBe(eraser);
+  });
+
   it.each(directProcessorSources)('routes %s to its own module-level processor', (toolName, source) => {
     expect(findToolProcessor(toolName)!.imageProcessor).toBe(source);
   });

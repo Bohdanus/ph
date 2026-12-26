@@ -4,6 +4,7 @@ import { usePointerPosition } from '../../hooks/usePointerPosition.ts';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useWorkspaceFitScale } from '../../hooks/useWorkspaceFitScale.ts';
 import { useDevicePixelRatio } from '../../hooks/useDevicePixelRatio.ts';
+import { useDisplayBackingRevision } from '../../contexts/display-backing.ts';
 import { DEFAULT_VIEW_STATE, effectiveViewZoom } from '../../contexts/view-state.ts';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
 import { clearCanvasBackingStore, resetOverlayAlpha } from '../../util/canvas.ts';
@@ -11,6 +12,7 @@ import type { Point, Size } from '../../contexts/general-types.ts';
 import { RULER_ENDPOINT_HIT_RADIUS, constrainRulerAngle, type RulerMeasurement } from '../../tools/ruler.ts';
 import {
   clearRulerMeasurement,
+  rulerEpoch,
   setRulerMeasurement,
   syncRulerFrame,
   useRulerMeasurement,
@@ -167,6 +169,10 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
   });
 
   const draftRef = useRef<RulerDraft | null>(null);
+  /** `rulerEpoch()` when the gesture began. */
+  const draftEpochRef = useRef(0);
+  /** The gesture in progress, or none once the store shows another photo's line. */
+  const liveDraft = (): RulerDraft | null => (draftEpochRef.current === rulerEpoch() ? draftRef.current : null);
 
   // The overlay is drawn in document pixels and shown through the contain fit AND the view zoom, so a
   // rule that is one screen pixel wide divides by both (logical scale, not DPR: the backing-store ratio
@@ -174,6 +180,7 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
   // display-density change repaints the stationary line instead of leaving it at its drawn width.
   const fitScale = useWorkspaceFitScale();
   const devicePixelRatio = useDevicePixelRatio();
+  const backingRevision = useDisplayBackingRevision();
   const screenScale = fitScale * effectiveViewZoom(viewState ?? DEFAULT_VIEW_STATE);
 
   // Another document, or another origin or size of this one: the line is dropped rather than shown on
@@ -192,9 +199,9 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
     resetOverlayAlpha(ctx);
     clearCanvasBackingStore(ctx);
     if (measurement) drawRulerRule(ctx, measurement, screenScale);
-    // `devicePixelRatio` is a dependency without being read: a DPR change makes Main reset the overlay's
-    // backing store (which wipes the pixels), and this repaint runs after that layout effect.
-  }, [measurement, screenScale, devicePixelRatio, overlayCtxRef]);
+    // `devicePixelRatio` and `backingRevision` are dependencies without being read: on either, Main may reset the
+    // overlay's backing store (which wipes the pixels), and this repaint runs after that layout effect.
+  }, [measurement, screenScale, devicePixelRatio, backingRevision, overlayCtxRef]);
 
   // The overlay canvas is shared, so this area owns clearing what it drew. The size is read off the
   // canvas at call time rather than off `totalSize`, which is what keeps a resize from under-clearing.
@@ -248,6 +255,7 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
     if (toolArgs.toolName !== 'ruler') return;
     if (!isPointerDownValid(event)) return;
     event.preventDefault();
+    draftEpochRef.current = rulerEpoch();
 
     const pointer = getLocalCoords(event);
 
@@ -312,14 +320,14 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
 
   const handlePointerMove = (event: PointerEvent<HTMLDivElement>) => {
     if (!isPointerMoveValid(event)) return;
-    const draft = draftRef.current;
+    const draft = liveDraft();
     if (!draft) return;
     setRulerMeasurement(lineFor(draft, constrainedPoint(event, draft)));
   };
 
   const handlePointerUp = (event: PointerEvent<HTMLDivElement>) => {
     if (!isPointerUpValid(event)) return;
-    const draft = draftRef.current;
+    const draft = liveDraft();
     draftRef.current = null;
     if (!draft) return;
     const pointer = constrainedPoint(event, draft);
@@ -330,8 +338,8 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
       clearRulerMeasurement();
       return;
     }
-    // A gesture that ends where it began changes nothing: a protractor released at its vertex keeps the line it was
-    // pulled from (a zero-length leg is not a protractor), and a plain click returns the line it replaced rather
+    // A gesture that ends where it began changes nothing: a protractor released at its vertex keeps the measurement it
+    // was pulled from (a zero-length leg is not a protractor), and a plain click returns the line it replaced rather
     // than leaving a zero-length one.
     const collapsed =
       draft.mode === 'measure'
@@ -342,10 +350,9 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
             ? pointer.x === draft.from.x && pointer.y === draft.from.y
             : false;
     if (collapsed) {
-      // The line as it stood, in its own direction (`base` is stored from the pulled end, so it can be reversed).
-      if (draft.mode === 'protractor' && draft.before)
-        setRulerMeasurement({ start: draft.before.start, end: draft.before.end });
-      else restore(draft);
+      // The whole measurement as it stood, in its own direction and with its protractor leg if it had one: `base` is
+      // stored from the pulled end, so it can be reversed and carries no leg of the measurement that was there.
+      restore(draft);
       return;
     }
     // Published from the same expression as the last move, so a released line is exactly the line
@@ -355,7 +362,7 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
 
   /** A cancelled gesture (the browser took the pointer, or Escape) puts the previous measurement back. */
   const cancelGesture = () => {
-    const draft = draftRef.current;
+    const draft = liveDraft();
     draftRef.current = null;
     if (draft) restore(draft);
   };

@@ -17,7 +17,9 @@
  *   difference in uncorrected source space. With any lateral shift that difference is a pulse the width of
  *   the shift, so the "corrected" red and blue come out with an opposite-signed fringe instead of none.
  *   `difference-aligned` takes the difference between samples that are already aligned to the same scene
- *   point and restores the correction.
+ *   point and restores the correction on neutral edges. On an edge in green alone it still leaks the
+ *   cubic-minus-bilinear residue of green into red and blue with the opposite sign (about -0.028 for a unit
+ *   step). Neither approximation is a default: `per-channel` is, and the others run only when named.
  * - 16 + 4 + 4 taps against 48 is 50 percent fewer fetches, not the 58 percent the spec states.
  * - The spec's interface carries vignetteAmount and vignetteMidpoint but the vignette formula needs
  *   coefficients v1, v2, v3. The mapping between them is not specified, so only the coefficient form is
@@ -48,25 +50,69 @@ export type LensGeometry = Readonly<{
 
 export type VignetteCoefficients = Readonly<{ v1: number; v2: number; v3: number }>;
 
+export type LensInputErrorCode =
+  'invalid-geometry' | 'invalid-method' | 'invalid-option' | 'invalid-source' | 'over-budget';
+
+/** Every refusal of this module. It is thrown before any image buffer is allocated. */
+export class LensInputError extends RangeError {
+  readonly code: LensInputErrorCode;
+
+  constructor(code: LensInputErrorCode, message: string) {
+    super(message);
+    this.name = 'LensInputError';
+    this.code = code;
+  }
+}
+
+export type LensLimits = Readonly<{
+  /** Outline points per sensor side accepted by the auto-crop; each costs a Newton solve per channel. */
+  maxSamplesPerSide: number;
+  /** Source, output, coverage and difference planes together. Bounds the pixels resampled as well. */
+  maxWorkingBytes: number;
+}>;
+
+/** 1 GiB is about 38 megapixels for a whole frame (28 bytes per pixel); a larger source needs a region. */
+export const DEFAULT_LENS_LIMITS: LensLimits = { maxSamplesPerSide: 4096, maxWorkingBytes: 2 ** 30 };
+
+/** A caller can lower a limit, never raise it; NaN refuses everything. */
+const lensLimit = (limits: Partial<LensLimits> | undefined, key: keyof LensLimits): number =>
+  Math.min(limits?.[key] ?? DEFAULT_LENS_LIMITS[key], DEFAULT_LENS_LIMITS[key]);
+
 const VIGNETTE_MIN_DENOMINATOR = 0.15;
 const NEWTON_MAX_ITERATIONS = 60;
 const NEWTON_TOLERANCE = 1e-13;
 
 function assertGeometry(g: LensGeometry): void {
   if (!(g.width > 0) || !(g.height > 0) || !Number.isFinite(g.width) || !Number.isFinite(g.height)) {
-    throw new RangeError('Lens geometry needs a positive sensor size');
+    throw new LensInputError('invalid-geometry', 'Lens geometry needs a positive sensor size');
   }
   for (const value of [g.k1, g.k2, g.k3, g.p1, g.p2]) {
     if (!Number.isFinite(value)) {
-      throw new RangeError('Lens distortion coefficients must be finite');
+      throw new LensInputError('invalid-geometry', 'Lens distortion coefficients must be finite');
     }
   }
   if (!(g.tcaRedScale > 0) || !(g.tcaBlueScale > 0) || !Number.isFinite(g.tcaRedScale + g.tcaBlueScale)) {
-    throw new RangeError('Chromatic aberration scales must be positive and finite');
+    throw new LensInputError('invalid-geometry', 'Chromatic aberration scales must be positive and finite');
   }
   if (g.principal && !(Number.isFinite(g.principal[0]) && Number.isFinite(g.principal[1]))) {
-    throw new RangeError('The principal point must be finite');
+    throw new LensInputError('invalid-geometry', 'The principal point must be finite');
   }
+}
+
+function invertUpright(upright: Mat3): Mat3 {
+  if (upright.length !== 9 || !upright.every(Number.isFinite)) {
+    throw new LensInputError('invalid-geometry', 'The Upright homography must be nine finite numbers');
+  }
+  let inverse: Mat3;
+  try {
+    inverse = mat3Inverse(upright);
+  } catch {
+    throw new LensInputError('invalid-geometry', 'The Upright homography is singular');
+  }
+  if (!inverse.every(Number.isFinite)) {
+    throw new LensInputError('invalid-geometry', 'The Upright homography has no finite inverse');
+  }
+  return inverse;
 }
 
 type Frame = Readonly<{ cx: number; cy: number; focal: number; inverseUpright: Mat3 | null }>;
@@ -77,7 +123,7 @@ function frameOf(g: LensGeometry): Frame {
     cx: g.principal?.[0] ?? g.width / 2,
     cy: g.principal?.[1] ?? g.height / 2,
     focal: Math.hypot(g.width, g.height) / 2,
-    inverseUpright: g.upright ? mat3Inverse(g.upright) : null,
+    inverseUpright: g.upright ? invertUpright(g.upright) : null,
   };
 }
 
@@ -163,23 +209,29 @@ function onMonotoneBranch(root: Vec2, target: Vec2, g: Pick<LensGeometry, 'k1' |
     return false;
   }
   const limit = root[0] * root[0] + root[1] * root[1];
-  const slope = (s: number) => 1 + 3 * g.k1 * s + 5 * g.k2 * s * s + 7 * g.k3 * s * s * s;
-  // The minimum of a cubic on [0, limit] is at an end or at a root of its derivative
-  // 3 k1 + 10 k2 s + 21 k3 s^2.
-  const candidates = [limit];
-  const a = 21 * g.k3;
-  const b = 10 * g.k2;
-  const c = 3 * g.k1;
-  if (a === 0) {
-    if (b !== 0) candidates.push(-c / b);
-  } else {
-    const discriminant = b * b - 4 * a * c;
-    if (discriminant >= 0) {
-      const sq = Math.sqrt(discriminant);
-      candidates.push((-b - sq) / (2 * a), (-b + sq) / (2 * a));
+  return radialSlopeMinimum(g, 0, limit) > 0;
+}
+
+type Distortion = Pick<LensGeometry, 'k1' | 'k2' | 'k3' | 'p1' | 'p2'>;
+
+/** Exact minimum of 1 + c1 s + c2 s^2 + c3 s^3 on [from, to]: at an end or at a root of the derivative. */
+function cubicMinimum(c1: number, c2: number, c3: number, from: number, to: number): number {
+  const value = (s: number) => 1 + s * (c1 + s * (c2 + s * c3));
+  let lowest = Math.min(value(from), value(to));
+  const discriminant = 4 * c2 * c2 - 12 * c3 * c1;
+  if (discriminant >= 0) {
+    // The form without cancellation; it also covers c3 = 0. A root that does not exist comes out non-finite.
+    const q = -(c2 + (c2 < 0 ? -1 : 1) * (Math.sqrt(discriminant) / 2));
+    for (const s of [q / (3 * c3), c1 / q]) {
+      if (s > from && s < to) lowest = Math.min(lowest, value(s));
     }
   }
-  return candidates.every((s) => !(s > 0 && s <= limit) || slope(s) > 0);
+  return lowest;
+}
+
+/** Minimum over s = r^2 in [from, to] of the derivative of the radial map r (1 + k1 r^2 + k2 r^4 + k3 r^6). */
+function radialSlopeMinimum(g: Distortion, from: number, to: number): number {
+  return cubicMinimum(3 * g.k1, 5 * g.k2, 7 * g.k3, from, to);
 }
 
 /** Damped Newton for distortNormalized(u) = target from `start`. Returns the root or null; no branch check. */
@@ -229,11 +281,101 @@ function newtonInverse(
   return Math.hypot(rx, ry) < 1e-10 ? [x, y] : null;
 }
 
+const FOLD_MAX_CELLS = 4096;
+
+/**
+ * Lower bound of det J of the distortion over a box of normalised points. With s = r^2, a = p1 y + p2 x and
+ * b = p1 x - p2 y, the determinant is (slope(s) + 6 a)(radial(s) + 2 a) - 4 b^2, and s, a and b have exact
+ * ranges over a box.
+ */
+function jacobianLowerBound(g: Distortion, x0: number, x1: number, y0: number, y1: number): number {
+  const nearX = Math.max(x0, -x1, 0);
+  const nearY = Math.max(y0, -y1, 0);
+  const from = nearX * nearX + nearY * nearY;
+  const to = Math.max(x0 * x0, x1 * x1) + Math.max(y0 * y0, y1 * y1);
+  const a = Math.min(g.p1 * y0, g.p1 * y1) + Math.min(g.p2 * x0, g.p2 * x1);
+  const bLow = Math.min(g.p1 * x0, g.p1 * x1) - Math.max(g.p2 * y0, g.p2 * y1);
+  const bHigh = Math.max(g.p1 * x0, g.p1 * x1) - Math.min(g.p2 * y0, g.p2 * y1);
+  const along = radialSlopeMinimum(g, from, to) + 6 * a;
+  const across = cubicMinimum(g.k1, g.k2, g.k3, from, to) + 2 * a;
+  return along > 0 && across > 0 ? along * across - 4 * Math.max(bLow * bLow, bHigh * bHigh) : -Infinity;
+}
+
+/**
+ * Refuses a rectangle of output positions unless the forward map is finite and locally invertible at every
+ * point of it, on the branch connected to the optical centre: the Upright denominator keeps one sign, the
+ * radial map rises all the way out to the farthest point, and det J stays positive.
+ */
+function assertForwardBranch(g: LensGeometry, frame: Frame, rect: CropRect): void {
+  const m = frame.inverseUpright;
+  const normalized = (x: number, y: number): Vec2 => {
+    const [px, py] = m ? applyHomography(m, x, y) : [x, y];
+    return [(px - frame.cx) / frame.focal, (py - frame.cy) / frame.focal];
+  };
+  const cornersOf = (r: CropRect): Vec2[] => [
+    [r.x, r.y],
+    [r.x + r.width, r.y],
+    [r.x, r.y + r.height],
+    [r.x + r.width, r.y + r.height],
+  ];
+  const corners = cornersOf(rect);
+  if (m) {
+    // The denominator is affine, so its extremes over the rectangle are at the corners.
+    const w = corners.map(([x, y]) => m[6] * x + m[7] * y + m[8]);
+    if (!w.every((value) => value > 0) && !w.every((value) => value < 0)) {
+      throw new LensInputError('invalid-geometry', 'The Upright homography has its horizon inside the output');
+    }
+  }
+  // A projective map with one-signed denominator keeps the rectangle convex: the farthest point is a corner.
+  const s = Math.max(...corners.map(([x, y]) => normalized(x, y)).map(([x, y]) => x * x + y * y));
+  const tangential = Math.hypot(g.p1, g.p2);
+  const reach =
+    Math.sqrt(s) * (1 + s * (Math.abs(g.k1) + s * (Math.abs(g.k2) + s * Math.abs(g.k3)))) + 3 * tangential * s;
+  if (!Number.isFinite(reach * frame.focal * Math.max(1, g.tcaRedScale, g.tcaBlueScale))) {
+    throw new LensInputError('invalid-geometry', 'The lens model maps part of the output to infinity');
+  }
+  const folds = () =>
+    new LensInputError('invalid-geometry', 'The lens model folds over inside the output; check the coefficients');
+  const slope = radialSlopeMinimum(g, 0, s);
+  if (!(slope > 0)) {
+    throw folds();
+  }
+  // The tangential terms move the eigenvalues of J by at most 6 |p| r, which settles any ordinary lens.
+  if (slope > 6 * tangential * Math.sqrt(s) || tangential === 0) {
+    return;
+  }
+  // Near the fold, subdivide until every cell is proven positive or one centre is not.
+  const pending: CropRect[] = [rect];
+  for (let cells = 0; pending.length > 0; cells += 1) {
+    const { x, y, width, height } = pending.pop()!;
+    const [a, b, c, d] = distortionJacobian(normalized(x + width / 2, y + height / 2), g);
+    if (!(a * d - b * c > 0) || cells >= FOLD_MAX_CELLS) {
+      throw folds();
+    }
+    const box = cornersOf({ x, y, width, height }).map(([px, py]) => normalized(px, py));
+    const xs = box.map(([value]) => value);
+    const ys = box.map(([, value]) => value);
+    const isPoint = width === 0 && height === 0;
+    if (isPoint || jacobianLowerBound(g, Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)) > 0) {
+      continue;
+    }
+    const w = width / 2;
+    const h = height / 2;
+    pending.push({ x, y, width: w, height: h }, { x: x + w, y, width: w, height: h });
+    pending.push({ x, y: y + h, width: w, height: h }, { x: x + w, y: y + h, width: w, height: h });
+  }
+}
+
 export type ChannelPositions = Readonly<{ red: Vec2; green: Vec2; blue: Vec2 }>;
 
-/** Source sensor positions, in pixels, that feed output pixel position (x, y) for each colour channel. */
+/**
+ * Source sensor positions, in pixels, that feed output pixel position (x, y) for each colour channel. Throws
+ * when the map is singular at that point or the point lies past the fold of the lens model.
+ */
 export function sensorPositionsForOutput(g: LensGeometry, x: number, y: number): ChannelPositions {
-  return channelPositions(g, frameOf(g), x, y);
+  const frame = frameOf(g);
+  assertForwardBranch(g, frame, { x, y, width: 0, height: 0 });
+  return channelPositions(g, frame, x, y);
 }
 
 function channelPositions(g: LensGeometry, frame: Frame, x: number, y: number): ChannelPositions {
@@ -269,13 +411,14 @@ export type AutoCrop = Readonly<{
   polygon: ReadonlyArray<Vec2>;
 }>;
 
-function sensorPerimeter(width: number, height: number, samplesPerSide: number): Vec2[] {
-  const points: Vec2[] = [];
-  for (let i = 0; i < samplesPerSide; i += 1) points.push([(width * i) / samplesPerSide, 0]);
-  for (let i = 0; i < samplesPerSide; i += 1) points.push([width, (height * i) / samplesPerSide]);
-  for (let i = 0; i < samplesPerSide; i += 1) points.push([width - (width * i) / samplesPerSide, height]);
-  for (let i = 0; i < samplesPerSide; i += 1) points.push([0, height - (height * i) / samplesPerSide]);
-  return points;
+/** Point of the sensor perimeter at `t` in [0, 4 samplesPerSide), measured in samples from the origin corner. */
+function perimeterPoint(width: number, height: number, samplesPerSide: number, t: number): Vec2 {
+  const side = Math.floor(t / samplesPerSide);
+  const i = t - side * samplesPerSide;
+  if (side === 0) return [(width * i) / samplesPerSide, 0];
+  if (side === 1) return [width, (height * i) / samplesPerSide];
+  if (side === 2) return [width - (width * i) / samplesPerSide, height];
+  return [0, height - (height * i) / samplesPerSide];
 }
 
 function pointInPolygon(point: Vec2, polygon: ReadonlyArray<Vec2>): boolean {
@@ -333,6 +476,155 @@ function centredRect(g: LensGeometry, scale: number): CropRect {
   return { x: (g.width - width) / 2, y: (g.height - height) / 2, width, height };
 }
 
+// Polynomials on [0, 1] in Bernstein form: the coefficients bound the values, and the end ones are exact.
+
+function bernsteinProduct(a: readonly number[], b: readonly number[]): number[] {
+  const m = a.length - 1;
+  const n = b.length - 1;
+  const choose = (size: number, k: number): number => {
+    let value = 1;
+    for (let i = 1; i <= k; i += 1) value = (value * (size - k + i)) / i;
+    return value;
+  };
+  const out = new Array<number>(m + n + 1).fill(0);
+  for (let i = 0; i <= m; i += 1) {
+    for (let j = 0; j <= n; j += 1) {
+      out[i + j] += (choose(m, i) * choose(n, j) * a[i] * b[j]) / choose(m + n, i + j);
+    }
+  }
+  return out;
+}
+
+const BERNSTEIN_MAX_PIECES = 512;
+
+/** True when the polynomial is proven non-negative on [0, 1]; an unsettled case within the bound is false. */
+function bernsteinNonNegative(coefficients: readonly number[]): boolean {
+  const pending = [coefficients];
+  for (let pieces = 0; pending.length > 0; pieces += 1) {
+    const piece = pending.pop()!;
+    if (!(piece[0] >= 0) || !(piece[piece.length - 1] >= 0) || pieces >= BERNSTEIN_MAX_PIECES) {
+      return false;
+    }
+    if (piece.every((value) => value >= 0)) {
+      continue;
+    }
+    // De Casteljau split at the middle.
+    const left: number[] = [];
+    const right: number[] = [];
+    let row = [...piece];
+    while (row.length > 0) {
+      left.push(row[0]);
+      right.unshift(row[row.length - 1]);
+      row = row.slice(1).map((value, i) => (row[i] + value) / 2);
+    }
+    pending.push(left, right);
+  }
+  return true;
+}
+
+/** Slack of the containment proof, relative to the sensor size: above float64 noise, far below a pixel. */
+const CONTAINMENT_TOLERANCE = 1e-9;
+
+/**
+ * Proves, by the forward map and without sampling, that no channel reads past the sensor anywhere on the
+ * rectangle's boundary. Along an edge the source position is a polynomial of degree 7 over the seventh
+ * power of the Upright denominator. The sensor is convex, so with an unfolded map the interior follows.
+ */
+function boundaryStaysOnSensor(g: LensGeometry, frame: Frame, rect: CropRect): boolean {
+  const m: Mat3 = frame.inverseUpright ?? [1, 0, 0, 0, 1, 0, 0, 0, 1];
+  const homogeneous = ([x, y]: Vec2) => {
+    const w = m[6] * x + m[7] * y + m[8];
+    return {
+      x: (m[0] * x + m[1] * y + m[2] - frame.cx * w) / frame.focal,
+      y: (m[3] * x + m[4] * y + m[5] - frame.cy * w) / frame.focal,
+      w,
+    };
+  };
+  const right = rect.x + rect.width;
+  const bottom = rect.y + rect.height;
+  const ring: Vec2[] = [
+    [rect.x, rect.y],
+    [right, rect.y],
+    [right, bottom],
+    [rect.x, bottom],
+  ];
+  const slack = CONTAINMENT_TOLERANCE * Math.max(g.width, g.height);
+  const scales = new Set([1, g.tcaRedScale, g.tcaBlueScale]);
+  const times = bernsteinProduct;
+  const sum = (...terms: ReadonlyArray<readonly [number, readonly number[]]>): number[] =>
+    terms[0][1].map((_, i) => terms.reduce((total, [factor, poly]) => total + factor * poly[i], 0));
+  return ring.every((corner, side) => {
+    const p = homogeneous(corner);
+    const q = homogeneous(ring[(side + 1) % 4]);
+    // Dividing by the middle denominator leaves it positive exactly when it keeps one sign on the edge.
+    const middle = (p.w + q.w) / 2;
+    const w = [p.w / middle, q.w / middle];
+    if (!(w[0] > 0) || !(w[1] > 0)) {
+      return false;
+    }
+    const x = [p.x / middle, q.x / middle];
+    const y = [p.y / middle, q.y / middle];
+    const w2 = times(w, w);
+    const w4 = times(w2, w2);
+    const w5 = times(w4, w);
+    const w7 = times(w5, w2);
+    const xx = times(x, x);
+    const yy = times(y, y);
+    const xy = times(x, y);
+    const r2 = sum([1, xx], [1, yy]);
+    const r4 = times(r2, r2);
+    const radial = sum([1, times(w4, w2)], [g.k1, times(r2, w4)], [g.k2, times(r4, w2)], [g.k3, times(r4, r2)]);
+    const dx = sum([1, times(x, radial)], [1, times(w5, sum([2 * g.p1, xy], [3 * g.p2, xx], [g.p2, yy]))]);
+    const dy = sum([1, times(y, radial)], [1, times(w5, sum([2 * g.p2, xy], [3 * g.p1, yy], [g.p1, xx]))]);
+    return [...scales].every((scale) => {
+      const reach = frame.focal * scale;
+      return (
+        bernsteinNonNegative(sum([frame.cx + slack, w7], [reach, dx])) &&
+        bernsteinNonNegative(sum([g.width - frame.cx + slack, w7], [-reach, dx])) &&
+        bernsteinNonNegative(sum([frame.cy + slack, w7], [reach, dy])) &&
+        bernsteinNonNegative(sum([g.height - frame.cy + slack, w7], [-reach, dy]))
+      );
+    });
+  });
+}
+
+/**
+ * Refuses an Upright homography whose horizon meets the sensor outline, also between two samples. Every local
+ * minimum of the denominator, taken positive at the first sample, is followed down between its neighbours, so
+ * neither a crossing (a negative minimum) nor a touch on the bulge of a curved side passes unseen.
+ */
+function assertOutlineBeforeHorizon(upright: Mat3, ideals: ReadonlyArray<Vec2>, idealPixel: (t: number) => Vec2): void {
+  const denominator = ([x, y]: Vec2): number => upright[6] * x + upright[7] * y + upright[8];
+  const count = ideals.length;
+  const sign = Math.sign(denominator(ideals[0]));
+  const values = ideals.map((point) => sign * denominator(point));
+  const check = (value: number): number => {
+    if (!(value > 0)) {
+      throw new LensInputError(
+        'invalid-geometry',
+        'The Upright homography sends part of the sensor outline to infinity'
+      );
+    }
+    return value;
+  };
+  for (let i = 0; i < count; i += 1) {
+    if (!(values[i] < values[(i + count - 1) % count] && values[i] <= values[(i + 1) % count])) {
+      continue;
+    }
+    // Corners are samples, so each of the two intervals lies on one smooth side.
+    for (const start of [i - 1, i]) {
+      let low = start;
+      let high = start + 1;
+      for (let step = 0; step < 40; step += 1) {
+        const third = (high - low) / 3;
+        const at = (t: number): number => check(sign * denominator(idealPixel((t + count) % count)));
+        if (at(low + third) < at(high - third)) high -= third;
+        else low += third;
+      }
+    }
+  }
+}
+
 /**
  * Largest centred rectangle with the output frame's aspect ratio that lies inside the warped sensor
  * outline of every colour channel. The outline is the sensor perimeter, sampled at `samplesPerSide` points
@@ -340,29 +632,51 @@ function centredRect(g: LensGeometry, scale: number): CropRect {
  * Upright homography. Red and blue read the sensor at their own lateral-CA scale, so each channel has its
  * own outline: the perimeter scaled by 1 / scale about the principal point before inverting. The crop
  * must satisfy all three, otherwise red or blue would sample outside the sensor at the frame edge.
- * `polygon` reports the green outline. Discretising the outline limits the result's accuracy to the
- * chord sagitta between samples.
+ * `polygon` reports the green outline. Its chords can run outside the true outline by their sagitta, so the
+ * rectangle they give is proven against the forward map and shrunk until no channel leaves the sensor.
+ * Where the chords run inside, the result is smaller than the true maximum by at most that sagitta.
  */
-export function computeInscribedAutoCrop(g: LensGeometry, samplesPerSide = 64): AutoCrop {
+export function computeInscribedAutoCrop(
+  g: LensGeometry,
+  samplesPerSide = 64,
+  limits: Partial<LensLimits> = {}
+): AutoCrop {
   if (!Number.isInteger(samplesPerSide) || samplesPerSide < 2) {
-    throw new RangeError('samplesPerSide must be an integer of at least 2');
+    throw new LensInputError('invalid-option', 'samplesPerSide must be an integer of at least 2');
+  }
+  const maxSamplesPerSide = lensLimit(limits, 'maxSamplesPerSide');
+  if (!(samplesPerSide <= maxSamplesPerSide)) {
+    throw new LensInputError('over-budget', `samplesPerSide ${samplesPerSide} exceeds the limit ${maxSamplesPerSide}`);
   }
   const frame = frameOf(g);
+  const count = 4 * samplesPerSide;
   const outline = (channelScale: number): Vec2[] => {
-    const points: Vec2[] = [];
-    for (const [sx, sy] of sensorPerimeter(g.width, g.height, samplesPerSide)) {
+    const idealPixel = (t: number): Vec2 => {
+      const [sx, sy] = perimeterPoint(g.width, g.height, samplesPerSide, t);
       const ideal = undistortNormalized(
         [(sx - frame.cx) / frame.focal / channelScale, (sy - frame.cy) / frame.focal / channelScale],
         g
       );
       if (!ideal) {
-        throw new RangeError('The lens model does not invert over the full sensor; check the distortion coefficients');
+        throw new LensInputError(
+          'invalid-geometry',
+          'The lens model does not invert over the full sensor; check the distortion coefficients'
+        );
       }
-      const px = frame.cx + frame.focal * ideal[0];
-      const py = frame.cy + frame.focal * ideal[1];
+      return [frame.cx + frame.focal * ideal[0], frame.cy + frame.focal * ideal[1]];
+    };
+    const ideals = Array.from({ length: count }, (_, i) => idealPixel(i));
+    if (g.upright) {
+      assertOutlineBeforeHorizon(g.upright, ideals, idealPixel);
+    }
+    const points: Vec2[] = [];
+    for (const [px, py] of ideals) {
       const warped = g.upright ? applyHomography(g.upright, px, py) : [px, py];
       if (!Number.isFinite(warped[0]) || !Number.isFinite(warped[1])) {
-        throw new RangeError('The Upright homography sends part of the sensor outline to infinity');
+        throw new LensInputError(
+          'invalid-geometry',
+          'The Upright homography sends part of the sensor outline to infinity'
+        );
       }
       points.push([warped[0], warped[1]]);
     }
@@ -398,23 +712,32 @@ export function computeInscribedAutoCrop(g: LensGeometry, samplesPerSide = 64): 
 
   for (const ring of polygons) {
     if (!pointInPolygon([g.width / 2, g.height / 2], ring)) {
-      throw new RangeError('The warped sensor outline does not contain the frame centre');
+      throw new LensInputError('invalid-geometry', 'The warped sensor outline does not contain the frame centre');
     }
   }
-  if (contains(1)) {
-    return { scale: 1, rect: centredRect(g, 1), polygon };
-  }
-  let low = 0;
-  let high = 1;
-  for (let i = 0; i < 60; i += 1) {
-    const mid = (low + high) / 2;
-    if (contains(mid)) {
-      low = mid;
-    } else {
-      high = mid;
+  const largest = (limit: number, fits: (scale: number) => boolean): number => {
+    if (fits(limit)) {
+      return limit;
     }
+    let low = 0;
+    let high = limit;
+    for (let i = 0; i < 60; i += 1) {
+      const mid = (low + high) / 2;
+      if (fits(mid)) {
+        low = mid;
+      } else {
+        high = mid;
+      }
+    }
+    return low;
+  };
+  const scale = largest(largest(1, contains), (s) => boundaryStaysOnSensor(g, frame, centredRect(g, s)));
+  if (!(scale > 0)) {
+    throw new LensInputError('invalid-geometry', 'No centred crop stays on the sensor');
   }
-  return { scale: low, rect: centredRect(g, low), polygon };
+  const rect = centredRect(g, scale);
+  assertForwardBranch(g, frame, rect);
+  return { scale, rect, polygon };
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -423,7 +746,10 @@ export function computeInscribedAutoCrop(g: LensGeometry, samplesPerSide = 64): 
 
 export type LensWarpMethod = 'per-channel' | 'difference-spec' | 'difference-aligned';
 
-/** Texture fetches per output pixel for each method. */
+/**
+ * Texture fetches per output pixel for each method. `per-channel` is the reference and the default; the
+ * difference methods are approximations with known colour errors (see the top of the file).
+ */
 export const LENS_TAP_COUNTS: Readonly<Record<LensWarpMethod, number>> = {
   'per-channel': 48,
   'difference-spec': 24,
@@ -488,6 +814,7 @@ export type LensWarpOptions = Readonly<{
   /** Output window in pixels; defaults to the whole frame. */
   region?: CropRect;
   vignette?: VignetteCoefficients | null;
+  limits?: Partial<LensLimits>;
 }>;
 
 export type LensWarpResult = Readonly<{
@@ -503,7 +830,7 @@ export type LensWarpRegionBudget = Readonly<{ pixels: number; samples: number; b
 function checkedLensProduct(a: number, b: number, what: string): number {
   const product = a * b;
   if (!Number.isSafeInteger(product)) {
-    throw new RangeError(`The output region ${what} is too large to count exactly`);
+    throw new LensInputError('over-budget', `The output region ${what} is too large to count exactly`);
   }
   return product;
 }
@@ -511,7 +838,7 @@ function checkedLensProduct(a: number, b: number, what: string): number {
 function checkedLensSum(a: number, b: number, what: string): number {
   const sum = a + b;
   if (!Number.isSafeInteger(sum)) {
-    throw new RangeError(`The output region ${what} is too large to count exactly`);
+    throw new LensInputError('over-budget', `The output region ${what} is too large to count exactly`);
   }
   return sum;
 }
@@ -521,19 +848,23 @@ function checkedLensSum(a: number, b: number, what: string): number {
  * must be safe integers (a negative origin is legal: the output may pad past the sensor and read virtual
  * samples), the far corner must be a safe integer, and the pixel, RGB sample and byte totals of the output,
  * the coverage plane and, for `difference-spec`, the two sensor-sized difference planes must each be exact
- * safe integers; for `difference-spec` the sensor size must be positive safe integers. There is no caller policy for a smaller envelope, so no cap beyond exact arithmetic is set.
+ * safe integers; for `difference-spec` the sensor size must be positive safe integers. An unknown method is
+ * refused. The memory cap is applied by `admitLensWarp`, which also knows the source.
  */
 export function admitLensWarpRegion(
   region: CropRect,
   sensor: Readonly<{ width: number; height: number }>,
   method: LensWarpMethod
 ): LensWarpRegionBudget {
+  if (!Object.prototype.hasOwnProperty.call(LENS_TAP_COUNTS, method)) {
+    throw new LensInputError('invalid-method', `Unknown lens warp method: ${String(method)}`);
+  }
   const { x, y, width, height } = region;
   if (!Number.isInteger(x) || !Number.isInteger(y) || !Number.isInteger(width) || !Number.isInteger(height)) {
-    throw new RangeError('The output region must use integer pixels');
+    throw new LensInputError('invalid-option', 'The output region must use integer pixels');
   }
   if (width < 1 || height < 1) {
-    throw new RangeError('The output region must be at least one pixel wide and high');
+    throw new LensInputError('invalid-option', 'The output region must be at least one pixel wide and high');
   }
   if (
     !Number.isSafeInteger(x) ||
@@ -543,7 +874,7 @@ export function admitLensWarpRegion(
     !Number.isSafeInteger(x + width) ||
     !Number.isSafeInteger(y + height)
   ) {
-    throw new RangeError('The output region origin and size must be safe integers');
+    throw new LensInputError('invalid-option', 'The output region origin and size must be safe integers');
   }
   const pixels = checkedLensProduct(width, height, 'pixel count');
   const samples = checkedLensProduct(pixels, 3, 'RGB sample count');
@@ -559,7 +890,7 @@ export function admitLensWarpRegion(
       sensor.width < 1 ||
       sensor.height < 1
     ) {
-      throw new RangeError('The sensor size must be positive safe integers');
+      throw new LensInputError('invalid-geometry', 'The sensor size must be positive safe integers');
     }
     const planes = checkedLensProduct(
       checkedLensProduct(sensor.width, sensor.height, 'difference plane'),
@@ -571,27 +902,76 @@ export function admitLensWarpRegion(
   return { pixels, samples, bytes };
 }
 
-/** CPU reference of the single-pass lens, lateral CA and vignette resample. */
+export type LensWarpAdmission = LensWarpRegionBudget &
+  Readonly<{
+    method: LensWarpMethod;
+    region: CropRect;
+    /** `bytes` plus the source samples the caller holds during the warp. */
+    workingBytes: number;
+  }>;
+
+/**
+ * Everything `warpLensCorrected` checks before it allocates, from sizes alone: source shape, geometry, method,
+ * region, the memory limit, and that the forward map is finite and unfolded at every output pixel centre.
+ */
+export function admitLensWarp(
+  source: Readonly<{ width: number; height: number; data: Readonly<{ length: number; byteLength: number }> }>,
+  g: LensGeometry,
+  options: LensWarpOptions = {}
+): LensWarpAdmission {
+  const frame = frameOf(g);
+  if (
+    !Number.isSafeInteger(g.width) ||
+    !Number.isSafeInteger(g.height) ||
+    !Number.isSafeInteger(g.width * g.height * 3)
+  ) {
+    throw new LensInputError('invalid-geometry', 'The sensor size must be whole pixels to resample');
+  }
+  const { length, byteLength } = source.data;
+  if (
+    source.width !== g.width ||
+    source.height !== g.height ||
+    length !== g.width * g.height * 3 ||
+    !(Number.isSafeInteger(byteLength) && byteLength >= length)
+  ) {
+    throw new LensInputError('invalid-source', 'The source image must be RGB and match the lens geometry sensor size');
+  }
+  if (options.vignette) {
+    for (const value of [options.vignette.v1, options.vignette.v2, options.vignette.v3]) {
+      if (!Number.isFinite(value)) {
+        throw new LensInputError('invalid-option', 'Vignette coefficients must be finite');
+      }
+    }
+  }
+  const method = options.method ?? 'per-channel';
+  const region = options.region ?? { x: 0, y: 0, width: g.width, height: g.height };
+  const budget = admitLensWarpRegion(region, g, method);
+  const workingBytes = budget.bytes + byteLength;
+  const maxWorkingBytes = lensLimit(options.limits, 'maxWorkingBytes');
+  if (!(workingBytes <= maxWorkingBytes)) {
+    throw new LensInputError(
+      'over-budget',
+      `The lens warp needs ${workingBytes} bytes; the limit is ${maxWorkingBytes}. Render a smaller region`
+    );
+  }
+  assertForwardBranch(g, frame, {
+    x: region.x + 0.5,
+    y: region.y + 0.5,
+    width: region.width - 1,
+    height: region.height - 1,
+  });
+  return { ...budget, method, region, workingBytes };
+}
+
+/** CPU reference of the single-pass lens, lateral CA and vignette resample. Never writes to the source. */
 export function warpLensCorrected(
   source: LensRgbImage,
   g: LensGeometry,
   options: LensWarpOptions = {}
 ): LensWarpResult {
-  if (source.width !== g.width || source.height !== g.height || source.data.length !== g.width * g.height * 3) {
-    throw new RangeError('The source image must match the lens geometry sensor size');
-  }
-  const frame = frameOf(g);
-  if (options.vignette) {
-    for (const value of [options.vignette.v1, options.vignette.v2, options.vignette.v3]) {
-      if (!Number.isFinite(value)) {
-        throw new RangeError('Vignette coefficients must be finite');
-      }
-    }
-  }
-  const method = options.method ?? 'difference-aligned';
-  const region = options.region ?? { x: 0, y: 0, width: g.width, height: g.height };
   // Admit the exact output geometry before the first allocation, including the difference planes below.
-  admitLensWarpRegion(region, g, method);
+  const { method, region } = admitLensWarp(source, g, options);
+  const frame = frameOf(g);
 
   const out = new Float32Array(region.width * region.height * 3);
   const coverage = new Float32Array(region.width * region.height);

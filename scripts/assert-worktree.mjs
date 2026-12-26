@@ -17,6 +17,12 @@ import { touchActivity } from './lib/ownership/index.mjs';
 import { isIndependentHumanProfile, readProfile } from './lib/protection-profile.mjs';
 
 import { isEntryPoint } from './lib/entrypoint.mjs';
+/**
+ * Git's output without its record terminator and nothing else: a path may legally begin or end in whitespace, and
+ * trimming it would name a different directory (a task `main` against a main registered at `main `).
+ */
+const oneLine = (output) => (output.endsWith('\n') ? output.slice(0, -1) : output);
+
 function git(cwd, ...args) {
   const result = spawnSync('git', args, {
     cwd,
@@ -27,11 +33,12 @@ function git(cwd, ...args) {
   if (result.error) throw result.error;
   if (result.status !== 0)
     throw new Error((result.stderr || result.stdout || 'git ' + args.join(' ') + ' failed').trim());
-  return String(result.stdout ?? '').trim();
+  return oneLine(String(result.stdout ?? ''));
 }
 
+/** A local config path or `null` when it is not set; exit status 1 means unset, any other failure is an error. */
 function configPath(cwd, name) {
-  const result = spawnSync('git', ['config', '--local', '--path', '--get', name], {
+  const result = spawnSync('git', ['config', '--null', '--local', '--path', '--get', name], {
     cwd,
     encoding: 'utf8',
     windowsHide: true,
@@ -39,18 +46,43 @@ function configPath(cwd, name) {
   });
   if (result.error) throw result.error;
   if (result.status === 1) return null;
-  if (result.status !== 0) throw new Error((result.stderr || 'cannot read ' + name).trim());
-  const value = result.stdout.trim();
-  return value ? realpathSync(value) : null;
+  if (result.status !== 0) throw new Error((result.stderr || 'git config ' + name + ' failed').trim());
+  const output = String(result.stdout ?? '');
+  // One NUL-terminated record: the value is every byte before the terminator.
+  if (!output.endsWith('\0') || output.indexOf('\0') !== output.length - 1) {
+    throw new Error('git config ' + name + ' returned a malformed record');
+  }
+  return output.length > 1 ? output.slice(0, -1) : null;
+}
+
+/** The checked-out branch ref, or `null` when HEAD is detached. */
+function headRef(cwd) {
+  const result = spawnSync('git', ['symbolic-ref', '--quiet', 'HEAD'], {
+    cwd,
+    encoding: 'utf8',
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (result.error) throw result.error;
+  if (result.status === 1) return null;
+  if (result.status !== 0) throw new Error((result.stderr || 'git symbolic-ref HEAD failed').trim());
+  return oneLine(String(result.stdout ?? '')) || null;
 }
 
 export function inspectWorktree(cwd = process.cwd()) {
   const top = realpathSync(git(cwd, 'rev-parse', '--show-toplevel'));
   const commonDir = realpathSync(git(top, 'rev-parse', '--path-format=absolute', '--git-common-dir'));
   const currentGitDir = realpathSync(git(top, 'rev-parse', '--path-format=absolute', '--absolute-git-dir'));
+  // Only the checkout being used must resolve. A missing registered main path
+  // is a recovery issue, not permission to stop another task's gate or push.
   const mainPath = configPath(top, 'ph.mainWorktreePath');
-  const designatedMain = mainPath !== null && samePath(top, mainPath);
+  const mainGitDir = configPath(top, 'ph.mainWorktreeGitDir');
+  const branchRef = headRef(top);
   const primaryCheckout = samePath(currentGitDir, commonDir);
+  // The checked-out main branch is protected even when its registration is stale. An unregistered primary clone on
+  // main is not: it is the only checkout, and a fresh single clone may build (install-no-hooks.test.mjs).
+  const onMain = branchRef === 'refs/heads/main' && (mainPath !== null || mainGitDir !== null || !primaryCheckout);
+  const designatedMain = onMain || samePath(top, mainPath) || samePath(currentGitDir, mainGitDir);
   return { top, commonDir, currentGitDir, mainPath, designatedMain, primaryCheckout };
 }
 

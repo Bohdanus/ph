@@ -60,10 +60,15 @@ image). What changed, by design:
   when it is at least 0.912 L away (the range table's zero tail), when its own gate is at least 4051/4096, or
   when its weight rounds below half a unit. So an isolated gated pixel with no neighbour in range (a light
   fringe-coloured pixel on black, a dark purple pixel on white) is left alone, while the float version, whose
-  weights there are about 1e-5, moves it: by 24 levels in the worst case found (an 11x11 black field with
-  (200, 240, 184) at the centre and a blue pixel 2 px away, fringe width 2, reach 1) and by 4 for (4, 0, 9) on
-  white. Both cases are pinned byte for byte in `defringe-int.test.ts`. The fixtures of the contract contain no
-  such pixel; near-black pixels, whose Oklab hue is barely defined, can also differ by a few levels.
+  weights there are small but above its floor, moves it. **This difference has no small bound**: a review
+  found 255 levels on an adversarial 4 px cell mosaic (a pure magenta pixel whose reach-1 neighbours are all
+  gated stays magenta, the float version turns it to (0, 194, 42)), pinned in
+  `defringe-int-deviation-worst-case.test.ts`. The same review measured up to 133 levels where the integer
+  weight sum is tiny but not 0, and about 0.25 % of pixels more than 1 level apart on such mosaics; no test pins
+  those two figures. Two milder cases are pinned byte for byte in `defringe-int.test.ts`: 24 levels (an 11x11
+  black field with (200, 240, 184) at the centre and a blue pixel 2 px away, fringe width 2, reach 1) and 4
+  levels ((4, 0, 9) on white). The fixtures of the contract contain no such pixel; near-black pixels, whose
+  Oklab hue is barely defined, can also differ by a few levels.
 
 ## The quality contract (DF-1)
 
@@ -168,7 +173,7 @@ The cost in the app at 1, 4 and 12 MP is in ADR 0005, section "Reduce Color Frin
 bench rows are in `e2e/bench/filter-sharpen-processor.bench.ts` and `e2e/bench/filter-cost.bench.ts`.
 
 **It also runs in GitHub CI.** The default `playwright.config.ts` collects it (it is not one of the opt-in specs of
-`e2e/global-setup/opt-in-specs.ts`), so every CI e2e job (Linux, Windows and macOS, eight shards each) runs it on that
+`e2e/global-setup/opt-in-specs.ts`), so every CI e2e job (Linux and Windows, eight shards each; macOS is paused) runs it on that
 runner's software GL (SwiftShader, or WARP), as it runs the sibling filter dialog specs (ADR 0011 F5; taking the GPU
 specs out of default CI is the owner's open decision D-B1, not applied). A CI pass is wiring, not qualification:
 qualification is the local `npm run qualify:filters:local` run on hardware. What could fail on software GL: the integer

@@ -1,6 +1,6 @@
-import type { BitmapSource, Pos, Size } from '../contexts/general-types.ts';
+import type { BitmapSource, Point, Pos, Size } from '../contexts/general-types.ts';
 import type { ToolArgs, ToolArgsByName, ToolName } from '../contexts/tool-types.ts';
-import type { DocumentSample } from './documentSample.ts';
+import type { DocumentSample, DocumentSampleReadback } from './documentSample.ts';
 import { blur, isBlurStrokeArgs } from './blur.ts';
 import { cloneStamp } from './cloneStamp.ts';
 import { redEye } from './redEye.ts';
@@ -8,7 +8,11 @@ import { spotHealing } from './spotHealing.ts';
 import { healingBrush } from './healingBrush.ts';
 import { patch } from './patch.ts';
 import { colors } from './colors.ts';
-import { colorReplacement, COLOR_REPLACEMENT_MAX_STAGING_PIXELS } from './colorReplacement.ts';
+import {
+  colorReplacement,
+  COLOR_REPLACEMENT_MAX_STAGING_PIXELS,
+  validateColorReplacementArgs,
+} from './colorReplacement.ts';
 import { crop } from './crop.ts';
 import { burn, dodge } from './dodgeBurn.ts';
 import { draw, drawPaintWithSelection, type DrawToolArgs, type PaintToolArgs } from './draw.ts';
@@ -24,11 +28,18 @@ import { magicEraser, paintBucket } from './fill.ts';
 import { magicWand } from './magicWand.ts';
 import { quickSelection } from './quickSelection.ts';
 import { rectangularSelection } from './rectangularSelection.ts';
+import {
+  MAX_SELECTION_MOVE_PIXELS,
+  readSelectionMove,
+  validateSelectionMoveArgs,
+  type LiftOnce,
+} from './moveSelection.ts';
 import { reposition } from './reposition.ts';
 import { selection } from './selection.ts';
 import { shape } from './shape.ts';
 import { sharpen } from './sharpen.ts';
 import { smudgeTool } from './smudgeV2.ts';
+import type { SmudgePreviewSession } from './smudge-preview-session.ts';
 import { sponge } from './sponge.ts';
 import { text } from './text.ts';
 import { transform } from './transform.ts';
@@ -40,10 +51,34 @@ export type ProcessorToolParams = {
   bitmap: BitmapSource;
   backingScale?: number;
   /**
+   * The layer's own finer raster, when `bitmap` is a logical-size copy of it. Only a selection move reads it, and
+   * returns a raster at the same scale; every other processor edits `bitmap` and `restoreToolRasterBacking` merges.
+   */
+  backing?: BitmapSource;
+  /**
    * The visible document composite at stroke start, supplied only for a stroke that
    * `requiresDocumentSample` (Sample All Layers). See `src/tools/documentSample.ts`.
    */
   documentSample?: DocumentSample;
+  /** A live stroke only: `documentSample`'s pixels, kept between its renders. Never supplied to a replay. */
+  documentReadback?: DocumentSampleReadback;
+  /** Live Smudge preview only: state kept between pointer moves. Never supplied to a commit or a replay. */
+  smudgePreview?: SmudgePreviewSession;
+  /** Live preview of a selection move only: one cut reused for the whole drag. Never supplied to a commit or a replay. */
+  liftOnce?: LiftOnce;
+  /**
+   * Where the staged raster sits in the document right now: at a commit, the layer's presented position; in a replay,
+   * where THAT replay has put the layer. Only a selection move reads it: it grows the layer from here, because the
+   * position it recorded at press is stale once an earlier entry that moved the layer is switched off (PEWORK-1450).
+   */
+  layerOrigin?: Point;
+  /**
+   * The document-space size of that staged raster, supplied wherever `layerOrigin` is: what the raster occupies, not
+   * its pixel grid. `size` is the grid, which can differ from it (fractional logical bounds round up to the grid, and
+   * an oversampled source keeps its finer pixels in `backing`), so never derive one from the other. A Smudge stroke
+   * recorded before an earlier entry that grew or cut the layer was switched off carries a stale size (PEWORK-1575).
+   */
+  layerExtent?: Size;
 };
 
 export type CreatorToolParams = {
@@ -169,11 +204,15 @@ export const findToolProcessor = (toolName: ToolName): ToolProcessorDefinition |
  *
  * It is a pure function of `processor.commit` and `args`, so the durable converter, the append
  * boundary, the legacy replay and the live layer writers cannot reach different answers for the same
- * recorded entry. Only a `layer-operation` processor is ever reclassified, and only for Blur's own
- * stroke shape; `null`, `undefined` and any other args answer the registered commit.
+ * recorded entry. Two shapes are reclassified: Blur's own stroke, and the Move tool's selection move
+ * (`readSelectionMove`), which rewrites pixels where every other `reposition` only moves the layer.
+ * `null`, `undefined` and any other args answer the registered commit.
  */
 export const commitKindForArgs = (processor: Pick<ToolProcessorDefinition, 'commit'>, args: unknown): ToolCommitKind =>
-  processor.commit === 'layer-operation' && isBlurStrokeArgs(args) ? 'raster' : processor.commit;
+  (processor.commit === 'layer-operation' && isBlurStrokeArgs(args)) ||
+  (processor.commit === 'geometry' && readSelectionMove(args))
+    ? 'raster'
+    : processor.commit;
 
 const buildDrawArgs = (args: ToolArgs, penType: 'pen' | 'spray', lineWidth?: number): DrawToolArgs =>
   ({
@@ -215,6 +254,9 @@ const typedProcessor = <TName extends PixelToolName>(
 
 export const toolProcessors: Record<PixelToolName, ToolProcessorDefinition> = {
   reposition: {
+    // Both apply to a selection move only: a whole-layer move stages no raster.
+    maxStagingPixelCount: MAX_SELECTION_MOVE_PIXELS,
+    validateStoredArgs: validateSelectionMoveArgs,
     commit: 'geometry',
     replay: replay('geometry', false),
     // @ts-expect-error Each processor narrows ToolArgs to its own registered name.
@@ -461,11 +503,13 @@ export const toolProcessors: Record<PixelToolName, ToolProcessorDefinition> = {
     // params to the registry's own union and its args to the registry's own `ToolArgs`, so the
     // signature already matches without a cast. That is what a real processor looks like.
     imageProcessor: colorReplacement,
+    validateStoredArgs: validateColorReplacementArgs,
   },
   eraser: {
     commit: 'raster',
     replay: replay('raster-processor', true),
-    imageProcessor: (params) => (args) => eraser(params)(args),
+    // Preserve identity so backing restoration can retire the Eraser's private coverage output.
+    imageProcessor: eraser,
   },
   'magic-eraser': {
     maxStagingPixelCount: MAX_RASTER_SELECTION_PIXELS,

@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createMockImageBitmap, createMockOffscreenCanvas } from '../../__tests__/fixtures/canvas.ts';
 import { createImageHistoryItem } from '../../__tests__/fixtures/history.ts';
 import { createMockLayer, createMockLayers } from '../../__tests__/fixtures/layer.ts';
+import { AssetRegistry } from '../asset-registry.ts';
 import type { ImageLayerSource, Layer, LayerId, LayersRecord } from '../layer-types.ts';
 import type { BitmapSource } from '../general-types.ts';
 import type { HistoryItem } from '../history-types.ts';
@@ -552,6 +553,76 @@ describe('DocumentPresentationScope ownership', () => {
     expect(shared.close).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['retireUnreferenced', (scope: DocumentPresentationScope) => scope.retireUnreferenced('A', () => new Set())],
+    ['releaseDocument', (scope: DocumentPresentationScope) => scope.releaseDocument('A')],
+  ])('keeps a lease republished from inside a release callback during %s', async (_, retire) => {
+    // Zero cache entries: the registry closes a materialization with its last lease.
+    const registry = new AssetRegistry({ maxCacheEntries: 0 });
+    const raster = createMockImageBitmap();
+    const materializeY = () => registry.materialize({ key: 'y', producer: () => raster });
+    const x = await registry.materialize({ key: 'x', producer: () => createMockImageBitmap() });
+    const [first, second] = [await materializeY(), await materializeY()];
+    const releaseFirst = vi.fn(first.release);
+    const releaseSecond = vi.fn(second.release);
+    const scope = new DocumentPresentationScope();
+    scope.trackPublishedLease('A', x.bitmap, () => {
+      x.release();
+      scope.trackPublishedLease('A', raster, releaseSecond);
+    });
+    scope.trackPublishedLease('A', raster, releaseFirst);
+
+    retire(scope);
+
+    expect(releaseSecond).not.toHaveBeenCalled();
+    expect(raster.close).not.toHaveBeenCalled();
+
+    scope.releaseDocument('A');
+
+    expect(releaseFirst).toHaveBeenCalledTimes(1);
+    expect(releaseSecond).toHaveBeenCalledTimes(1);
+    expect(raster.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases a shared lease once when a release callback drops its other owner', () => {
+    const scope = new DocumentPresentationScope();
+    const shared = createMockImageBitmap();
+    const release = vi.fn();
+    scope.trackPublishedLease('A', createMockImageBitmap(), () => scope.releaseDocument('B'));
+    scope.trackPublishedLease('A', shared, release);
+    scope.trackPublished('B', shared);
+
+    scope.releaseDocument('A');
+
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(shared.close).not.toHaveBeenCalled();
+  });
+
+  it('does not report a bitmap closed while a release callback has claimed it again', () => {
+    const scope = new DocumentPresentationScope();
+    const raster = createMockImageBitmap();
+    const closedA = vi.fn();
+    const closedB = vi.fn();
+    // Document A's lease gives the raster up and, from inside that callback, document B claims it.
+    scope.trackPublishedLease('A', raster, () => scope.trackPublished('B', raster));
+    scope.whenClosed('A', closedA);
+
+    scope.releaseDocument('A');
+    // B published nothing before this point, so only now does it have a bitmap to wait for.
+    scope.whenClosed('B', closedB);
+
+    // Still open and still named by B, so neither document's charge may be returned yet.
+    expect(raster.close).not.toHaveBeenCalled();
+    expect(closedA).not.toHaveBeenCalled();
+    expect(closedB).not.toHaveBeenCalled();
+
+    scope.releaseDocument('B');
+
+    expect(raster.close).toHaveBeenCalledTimes(1);
+    expect(closedA).toHaveBeenCalledTimes(1);
+    expect(closedB).toHaveBeenCalledTimes(1);
+  });
+
   it('disposes a bitmap shared by documents exactly once', () => {
     const scope = new DocumentPresentationScope();
     const shared = createMockImageBitmap();
@@ -617,6 +688,67 @@ describe('DocumentPresentationScope ownership', () => {
     expect(publish).not.toHaveBeenCalled();
     expect(first.close).toHaveBeenCalledTimes(1);
     expect(second.close).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('a delivery callback that throws', () => {
+  const failure = new Error('injected delivery failure');
+
+  /** Runs one delivery to completion and returns what was reported; vitest fails the run on an unhandled rejection. */
+  async function reportedBy(deliver: () => void) {
+    const reported = vi.spyOn(console, 'error').mockImplementation(() => {});
+    deliver();
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 0);
+    });
+    return reported;
+  }
+
+  it('reports a throwing publish without rejecting or closing the adopted bitmap', async () => {
+    const scope = new DocumentPresentationScope();
+    const bitmap = createMockImageBitmap(4, 4);
+    const reported = await reportedBy(() =>
+      scope.deliver(Promise.resolve(bitmap), (value) => {
+        scope.trackPublished('doc', value);
+        throw failure;
+      })
+    );
+
+    expect(reported).toHaveBeenCalledWith(expect.any(String), failure);
+    expect(bitmap.close).not.toHaveBeenCalled();
+    scope.dispose();
+    expect(bitmap.close).toHaveBeenCalledOnce();
+  });
+
+  it('reports a throwing batch publish without rejecting or closing the adopted bitmap', async () => {
+    const scope = new DocumentPresentationScope();
+    const bitmap = createMockImageBitmap(4, 4);
+    const reported = await reportedBy(() =>
+      scope.deliverBatch(Promise.resolve([bitmap]), () => {
+        scope.trackPublished('doc', bitmap);
+        throw failure;
+      })
+    );
+
+    expect(reported).toHaveBeenCalledWith(expect.any(String), failure);
+    expect(bitmap.close).not.toHaveBeenCalled();
+  });
+
+  it('closes the rest of a late batch after the first close throws', async () => {
+    const scope = new DocumentPresentationScope();
+    const first = createMockImageBitmap(4, 4);
+    const second = createMockImageBitmap(4, 4);
+    vi.mocked(first.close).mockImplementationOnce(() => {
+      throw failure;
+    });
+    scope.dispose();
+    const publish = vi.fn();
+    const reported = await reportedBy(() => scope.deliverBatch(Promise.resolve([first, undefined, second]), publish));
+
+    expect(first.close).toHaveBeenCalledOnce();
+    expect(second.close).toHaveBeenCalledOnce();
+    expect(reported).toHaveBeenCalledWith(expect.any(String), failure);
+    expect(publish).not.toHaveBeenCalled();
   });
 });
 

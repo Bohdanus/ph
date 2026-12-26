@@ -159,6 +159,21 @@ export function closeSession<T>(registry: SessionRegistry<T>, target: unknown): 
   });
 }
 
+export type ParkResult<T> =
+  RegistryResult<T> | Readonly<{ ok: false; reason: 'not-active'; registry: SessionRegistry<T> }>;
+
+/**
+ * Leaves the workspace with NO active session while `target`, the one that was active, stays open holding `data` (PEWORK-581:
+ * the photo being closed at the memory limit cannot wait for a neighbour to be prepared). The epoch advances, so a callback that
+ * began under the parked session's activation cannot be accepted. Only the active session can be parked.
+ */
+export function parkActiveSession<T>(registry: SessionRegistry<T>, target: unknown, data: T): ParkResult<T> {
+  const saved = updateSessionData(registry, target, { data });
+  if (!saved.ok) return saved;
+  if (registry.activeId !== target) return Object.freeze({ ok: false, reason: 'not-active', registry });
+  return ok({ ...saved.registry, activeId: null, activationEpoch: registry.activationEpoch + 1 });
+}
+
 /**
  * Replaces the accepted state of exactly one session and advances ITS revision. A different branch (an undo that
  * rewrote the timeline, say) is reported with `branchChanged`, which advances the branch revision instead. Other
@@ -167,13 +182,14 @@ export function closeSession<T>(registry: SessionRegistry<T>, target: unknown): 
 export function updateSessionData<T>(
   registry: SessionRegistry<T>,
   target: unknown,
-  update: { data: T; branchChanged?: boolean }
+  update: { data: T; label?: string; branchChanged?: boolean }
 ): RegistryResult<T> {
   const found = locate(registry, target);
   if ('reason' in found) return refused(registry, found.reason);
   const current = registry.sessions[found.index];
   const next: SessionRecord<T> = Object.freeze({
     ...current,
+    label: update.label ?? current.label,
     data: update.data,
     revision: current.revision + 1,
     branchRevision: update.branchChanged ? current.branchRevision + 1 : current.branchRevision,

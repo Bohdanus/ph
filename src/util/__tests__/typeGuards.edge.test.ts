@@ -10,6 +10,7 @@ import {
   isLevelsToolArgs,
   isRepositionToolArgs,
   hasPendingText,
+  hasPendingCrop,
 } from '../typeGuards.ts';
 import type { ToolArgs } from '../../contexts/tool-types.ts';
 
@@ -25,6 +26,22 @@ const drawBase = {
 };
 
 describe('type guard edge cases', () => {
+  describe('hasPendingCrop', () => {
+    const box = { x1: 0, y1: 0, x2: 10, y2: 10 };
+
+    it.each([
+      ['a crop box', { toolName: 'crop', rect: box }, true],
+      ['the crop tool with no rect', { toolName: 'crop' }, false],
+      ['the crop tool with a null rect', { toolName: 'crop', rect: null }, false],
+      ['a text draft, which has a rect too', textBase, false],
+      ['another tool carrying a rect', { toolName: 'zoom', rect: box }, false],
+      ['null', null, false],
+      ['undefined', undefined, false],
+    ])('%s', (_name, args, expected) => {
+      expect(hasPendingCrop(args as ToolArgs | null | undefined)).toBe(expected);
+    });
+  });
+
   describe.each([
     ['isTextToolArgs', isTextToolArgs, textBase],
     ['isDrawToolArgs', isDrawToolArgs, drawBase],

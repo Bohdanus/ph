@@ -70,8 +70,9 @@ function withLayer(layer: unknown) {
 }
 
 describe('composite request parsing', () => {
-  it('speaks protocol version 5', () => {
-    expect(WORKER_PROTOCOL_VERSION).toBe(5);
+  // 6 added the 'operation-limit' error code, which a version 5 parser rejects and drops.
+  it('speaks protocol version 6', () => {
+    expect(WORKER_PROTOCOL_VERSION).toBe(6);
   });
 
   it('accepts translate and normal requests and keeps only known fields', () => {
@@ -518,7 +519,7 @@ describe('the sender skips samples it does not send (slice 8)', () => {
 });
 
 describe('tile store budget (protocol version 5)', () => {
-  const init = { ...ID, type: 'initialize', protocolVersion: 5 };
+  const init = { ...ID, type: 'initialize', protocolVersion: 6 };
 
   it('accepts initialize with or without a budget, from the floor to the ceiling', () => {
     expect(parseWorkerRequest(init)).toEqual(init);

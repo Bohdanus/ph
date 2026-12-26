@@ -735,7 +735,7 @@ than repeated in every section.
   - must not make a **locked** layer editable — `HAVE` on the canvas (`isLayerLocked()` in
     `useLayer.ts`, checked from `updateLayerByTool()` and `tempUpdateLayer()`).
   - must not make a **Background** layer movable — `HAVE` on the canvas
-    (`handlePointerDown()` and `handlePointerMove()` in `MoveToolArea.tsx`, the `handlePointerDown`
+    (`getMoveTarget()` and `handlePointerDown()` in `MoveToolArea.tsx`, the `handlePointerDown`
     bedrock guard in `useRect.ts`) and **`GAP` in this panel** (see
     [§12](#12-the-background-layer)).
   - opacity-less and maskable — `GAP`, both, and both are model gaps ([§9](#9-the-layer-model-the-panel-requires)).
@@ -776,7 +776,7 @@ From Background`, or clicking its padlock. (Adobe, primary.)
     durable behaviour.
 - `HAVE` — the flag is enforced at **thirteen** production sites, so this is not an unenforced field:
   four guards in `MoveToolArea.tsx` (`activeLayerRect`, the selected-layer effect,
-  `handlePointerDown()` and `handlePointerMove()` — a press on a bedrock layer is refused and the
+  `getMoveTarget()` and `updateHover()` — a press on a bedrock layer is refused and the
   selection
   cleared), the `handlePointerDown` bedrock guard in `useRect.ts`, `handlePointerDown()` in
   `FillToolArea.tsx`, and `isEnabled` in `EraserToolArea.tsx`,
@@ -791,14 +791,14 @@ From Background`, or clicking its padlock. (Adobe, primary.)
   `canConvertBackground` gate on the `Layer from Background` control, and now guards drag start and reorder gestures for bedrock
   rows. The delete control remains available by design; the panel does not treat the backing image
   as a Photoshop Background layer.
-- `HAVE` — the desktop panel exposes `convertBedrockLayer()` for a lone bedrock record and records
-  the conversion through the existing history boundary; the tonal paint tools still refuse the
-  backing layer until that explicit action is taken.
+- `HAVE` — the desktop panel exposes `convertBedrockLayer()` for a visible bedrock record, with or
+  without layers above it, and records the conversion through the existing history boundary; the
+  layer keeps its place at the bottom. The tonal paint tools still refuse the backing layer until
+  that explicit action is taken.
 - `HAVE` — Invert, Curves and the Filter Gallery edit the backing layer in place, as Photoshop
   edits a Background layer (operator decision of 2026-12-11, `HISTORY-MIGRATION.md` "Operator
   rulings"). Each apply is one `TOOL_ACTION` on that layer: it keeps its id, its row at the bottom
-  and its `isBedrock` flag, this panel still offers `Layer from Background` for it when it is the
-  only layer, and undo and redo replay the edit on top of the opened or blank source. The edit does
+  and its `isBedrock` flag, this panel still offers `Layer from Background` for it, and undo and redo replay the edit on top of the opened or blank source. The edit does
   not loosen the layer's other protections: it still cannot be dragged, reordered, moved, locked,
   or given another opacity, fill opacity or blend mode (the `isBedrock` guards in `useLayer.ts` and
   above). The three commands still refuse, and say why, a layer locked with this panel's lock,

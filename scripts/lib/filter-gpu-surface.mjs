@@ -38,11 +38,16 @@ export const FILTER_GPU_SURFACE_PATTERNS = Object.freeze([
   'src/tools/invert.ts',
   'src/util/selection.ts',
   'src/util/selection-mask.ts',
+  // The size limit selection.ts refuses a feathered copy with: it decides what the selection code outputs
+  // (PEWORK-1448).
+  'src/util/raster-limits.ts',
   'src/util/defringe.ts',
   'src/util/blend-mode-registry.ts',
   // Imported by the filter memory plan and the budget-profile digest (PEWORK-1028): the plan's byte
   // arithmetic and the profile's content hash decide admission, so a change to them changes behaviour.
   'src/engine/memory/architecture-workspace-memory-ledger.ts',
+  // Scoped live precompute accepts/refuses results based on the session token (PEWORK-1530).
+  'src/engine/workspace/session-identity.ts',
   'src/util/sha256.ts',
   // The processors, hooks and components below are surface ENTRIES: the import-closure test starts from
   // src/filters/** and the classifier only, so their own imports (contexts, history, UI) are not followed.
@@ -60,6 +65,11 @@ export const FILTER_GPU_SURFACE_PATTERNS = Object.freeze([
   'src/hooks/filter-gallery-draft.ts',
   'src/hooks/filter-layer-raster.ts',
   'src/hooks/raster-command-refusal.ts',
+  // Whether a filter runs at all: admission, the refusal the user sees, GPU state and the retry after a loss.
+  'src/hooks/filter-run-admission.ts',
+  'src/hooks/filter-gpu-refusal.ts',
+  'src/hooks/useGpuState.ts',
+  'src/hooks/useGpuRetryWhileRefused.ts',
   'src/components/FilterDialog/**',
   'src/components/ToolbarsRight/FilterGallery/**',
   // The qualification itself: what it runs, how it judges the renderer, and this definition.

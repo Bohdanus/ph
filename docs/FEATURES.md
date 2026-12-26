@@ -48,7 +48,7 @@ platform limit.
 
 | Area              | Status      | The gap in one line                                                                                          |
 | ----------------- | ----------- | ------------------------------------------------------------------------------------------------------------ |
-| Document model    | `partial`   | One document, no colour mode, no Image Size                                                                  |
+| Document model    | `partial`   | One document, no colour mode; Image Size cannot resample text, shapes and live filters                       |
 | Open / import     | `partial`   | No PSB, RAW, HEIF, PDF; 8-bit RGB PSD only                                                                   |
 | Export            | `partial`   | No PDF/HEIF/HDR; PSD writer drops groups, text and masks                                                     |
 | Selection         | `divergent` | Compound contours with derived masks, not a persistent alpha channel; no full selection commands or channels |
@@ -70,20 +70,59 @@ New time, and many documents open at once in tabs.
 
 **This app:** the canvas is a `DocumentFrame` — a `Pos` —
 `document-frame.ts` — `DocumentFrame` — plus a `Size` from
-`general-types.ts` — `Size`. New offers presets, a DPI field shown only for
-physical-unit presets (`NewImageDialog.tsx` — the `dpiInput` field),
+`general-types.ts` — `Size`. New offers presets, a resolution field shown only
+for physical-unit presets (`NewImageDialog.tsx` — the `dpiInput` field),
 background colour and opacity, and pixel dimensions clamped to 1–10000
 (`NewImageDialog.tsx` — the `widthInput` and `heightInput` `min`/`max`
 pairs). Opening a
 file replaces the whole document and mints a new `documentId`
 (`useApp.ts` — `setImageFromUpload()`).
 
+`Image > Canvas Size` (`CanvasSizeDialog.tsx`, `useLayer.ts` — `applyCanvasSize()`)
+changes the document frame only: an absolute or Relative size in pixels, held at one of
+nine anchors (`canvas-size.ts` — `CANVAS_ANCHORS`). No layer is resampled or rewritten,
+pixels outside a smaller canvas are kept, and added canvas is transparent, around a
+Background layer too. An odd change at a centred anchor puts the extra pixel on the right
+and bottom, for growth and for shrinking (this app's rule: Adobe does not document one).
+Growth past the PSD limits, 30,000 pixels per side or 67,108,864 in total, is refused. The
+total counts the canvas and every layer together, because autosave writes them all.
+
+`Image > Image Size` (`ImageSizeDialog.tsx`, `useLayer.ts` — `applyImageSize()`,
+`image-size.ts`) resamples the whole document to a width and height in pixels, percent, inches or centimetres,
+with the aspect ratio kept unless `Constrain aspect ratio` is switched off. Every raster
+layer, hidden and locked ones included, gets new pixels and a scaled place; its name, order,
+opacity, fill, blend mode and lock stay, and pixels outside the frame are kept. Nothing is
+flattened or cropped. Two methods are offered: `Nearest neighbour`, and `Smooth`, which is the
+browser's own high-quality canvas filter. Neither claims to match a Photoshop method. A text
+or shape layer, or a layer with an editable filter or transform, refuses the whole command,
+and the reason names the layer. An active selection is cleared by the same history entry, and
+undo brings it back. Before anything is allocated the command checks the PSD limits, which
+count the document and all its layers together because autosave writes a PSD, and a limit of
+134,217,728 pixels for the old and new layers together (`raster-limits.ts` —
+`MAX_IMAGE_SIZE_PIXELS`). Undo, redo and entry toggles compute the resize again from
+the size the image then has, under the same limits; a step that would pass them is refused. A
+lasso that is not finished when the frame changes is dropped. The Clone Stamp and Healing
+Brush forget their sampled source when the image is resampled, so it has to be clicked again.
+
+A document has a resolution in pixels per inch, or none (`document-resolution.ts` —
+`DocumentResolution`). It belongs to the document, changes no pixel, and is not a printer's DPI.
+A physical preset in New sets it; a size in pixels does not. With Resample off, Image Size keeps
+the pixels and changes only the resolution: 1200 × 600 at 300 is 4 × 2 inches, and at 150 it is
+8 × 4. With Resample on, the unit on show is what a new resolution keeps, so 4 × 2 inches at 150
+becomes 600 × 300 pixels. A change of the resolution alone is one history entry, reads no layer,
+keeps the selection, and works with text, shapes and live filters. Usable values are 1 to 32,767;
+anything else in a file counts as none, and so does a different value for each axis. A document
+without one is shown at an assumed 72 and saved without one, unless the user enters a resolution or
+a physical size. PSD and the autosave copy keep it exactly. PNG (`pHYs`) and JPEG (JFIF density)
+read and write it (`raster-density.ts`), rounded to whole pixels per metre and per inch.
+
 **Status:** `partial`
 
-**Gap:** One document at a time. No colour mode or bit depth. No Image Size or
-Canvas Size dialog. DPI is a one-shot conversion at New time and is never stored on
-the document (`NewImageDialog.tsx` — `NewImageDialogProps`, whose comment records why
-there is deliberately no `dpi` field). The source mode of a grayscale PSD is not
+**Gap:** One document at a time. No colour mode or bit depth.
+Image Size does not scale layer styles, which the app does not have. The resolution is not read
+from EXIF, where most cameras put it, nor from or into TIFF, WebP, AVIF, BMP or any other format.
+It has not been measured against Photoshop.
+Canvas Size has no units other than pixels and no canvas extension colour. The source mode of a grayscale PSD is not
 retained when it is converted to RGB on import (see Import), so mode-scoped Photoshop
 behaviour cannot be reproduced after import.
 
@@ -177,6 +216,13 @@ save retains layer pixels outside that frame, so reopening the PSD and expanding
 the crop can recover them. Flattened raster exports such as PNG and JPEG contain
 only the current frame.
 
+With **Delete Cropped Pixels** on in the Crop options (off by default), applying a
+crop also removes what lies outside the new frame from every raster layer, hidden,
+locked and Background layers included. Text and shape layers stay editable. One
+Undo restores the pixels; expanding the canvas does not. It is refused for a
+rotated crop, a layer with an editable operation, an unfinished edit or a document
+too large for the memory budget.
+
 ## Selection
 
 **Photoshop:** a selection is an 8-bit-per-pixel alpha channel. It combines (New /
@@ -257,9 +303,10 @@ rename and delete
 through the shared `drawLayerSource()` presentation path; the tablet drawer currently has no preview.
 Selecting a matching tool layer hydrates its arguments, and selecting text can re-enter text editing
 (`textLayerEditTarget()` / `beginTextLayerEdit()`), including for retained affine operations. Layers
-with filter operations remain outside that overlay path. Desktop and tablet expose opacity, the
-supported blend-mode menu, and one full-layer lock control; desktop also exposes `Layer from
-Background` for the lone backing layer.
+with filter operations remain outside that overlay path. The Type options bar converts a draft or a type layer
+between point and paragraph text without moving a line, or says why it cannot (`textConvert.ts` —
+`convertTextKind()`). Desktop and tablet expose opacity, the supported blend-mode menu, and one full-layer lock
+control; desktop also exposes `Layer from Background` for the lone backing layer.
 
 **Status:** `partial`
 
@@ -285,7 +332,7 @@ so a 6016 x 4016 camera photo is taken whole); with a selection active the layer
 larger than 16,777,216 pixels, the selection-mask bound (`MAX_RASTER_SELECTION_PIXELS`), which this
 limit does not raise; the Background is held to the same rules. None of them refuses silently: the Curves and Filter Gallery
 options bars show the reason beside Apply, which is disabled when the reason is known in advance
-and enabled again after a refused commit; `Image ▸ Adjustments ▸ Invert` is disabled with the reason
+and enabled again after a refused commit (Curves also keeps it disabled while its commit is in flight); `Image ▸ Adjustments ▸ Invert` is disabled with the reason
 underneath; and `Ctrl+I` shows it in the footer (`src/hooks/raster-command-refusal.ts`). The pixel
 limit is shown with the layer's own pixel count. Above 25,000,000 pixels the work needs tiling, which
 is separate work (`docs/adr/0005-filter-execution-model.md`, "Pixel cap").
@@ -347,8 +394,8 @@ Help. Adobe says Photoshop's legacy 3D features were removed as of July 2024
 **This app:** six menu hosts — `file`, `tools`, `image`, `edit`, `view`, `window`
 (`DesktopHeader.tsx` — the six hosts `menuHostRefs` addresses). File has New, Open,
 Save. Tools lists every rail tool. Image carries one submenu, `Adjustments`, holding
-Adobe's item list with **three enabled** — `Brightness/Contrast`, `Desaturate` and
-`Invert` — and nineteen **disabled** (`DesktopHeader.tsx` — `ADJUSTMENTS_ITEMS`); a disabled item
+Adobe's item list, `Image Size…` and `Canvas Size…`. The submenu has **four enabled** — `Brightness/Contrast`, `Curves`, `Desaturate` and
+`Invert` — and eighteen **disabled** (`DesktopHeader.tsx` — `ADJUSTMENTS_ITEMS`); a disabled item
 records a capability
 the app does not have rather than faking it. `Invert` is also disabled while the active layer
 cannot be inverted, and then names the reason under the item and in its tooltip. Edit holds one item, `Free Transform`,
@@ -359,9 +406,9 @@ the latter uses the active workspace fit and device-pixel ratio.
 **Status:** `divergent`
 
 **Gap:** The Layer, Type, Select, Filter and Help menus do not exist, and
-Image and Edit remain partial — Image has no Mode, Image Size, Canvas Size, Crop,
+Image and Edit remain partial — Image has no Mode, Crop,
 Trim or Canvas Rotation, and Edit has nothing but Free Transform. So Undo, Cut, Copy,
-Paste, Image Size, Canvas Size, Layer Mask, Clipping Mask, Group, Merge, Select All,
+Paste, Layer Mask, Clipping Mask, Group, Merge, Select All,
 Deselect (both on the keyboard only), Modify, the Filter gallery, Rulers, Guides and
 Print are unreachable from the menu bar — several are unreachable entirely. Legacy
 3D is not listed as a gap because Adobe removed those features.

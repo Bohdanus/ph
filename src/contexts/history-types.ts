@@ -4,12 +4,26 @@ import type { Size } from './general-types.ts';
 import type { ActionType } from '../util/constants.ts';
 import type { DocumentFrame } from './document-frame.ts';
 import type { AffineTransform } from './affine-transform.ts';
+import type { DocumentFrameCommand } from './history-model.ts';
+import type { ResampleMethod } from './image-size.ts';
+import type { ResolutionChange } from './document-resolution.ts';
 
 export type DocumentFrameHistoryArgs = {
   previousFrame?: DocumentFrame;
   nextFrame: DocumentFrame;
   transform?: AffineTransform;
+  /** The command that moved the frame, for the History panel's label. Absent means Crop. */
+  command?: DocumentFrameCommand;
+  /** Image Size: every layer is resampled this way, from `previousFrame` to `nextFrame`. */
+  resample?: ResampleMethod;
+  /** Crop only: raster layers lose the pixels outside `nextFrame`. Absent keeps them. */
+  deleteCropped?: true;
+  /** Image Size only: the document's resolution changed in the same step. */
+  resolution?: ResolutionChange;
 };
+
+/** `SET_DOCUMENT_RESOLUTION_ACTION`: Image Size with Resample off. No frame, layer or selection changes. */
+export type DocumentResolutionHistoryArgs = { resolution: ResolutionChange };
 
 export type NewHistoryItem = {
   actionName: ActionType;

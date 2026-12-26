@@ -1,3 +1,5 @@
+import { noteDocumentRequest } from '../../hooks/document-requests.ts';
+import { publishUpload } from '../../contexts/open-decode-lane.ts';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useTheme } from '../../contexts/ThemeContext.tsx';
 import HistoryControls from '../HistoryControls/HistoryControls';
@@ -31,9 +33,16 @@ import { useIsMobileViewport } from '../../hooks/useMediaQuery.ts';
 import { rasterCommandRefusal } from '../../hooks/raster-command-refusal.ts';
 import { filterMenuGpuRefusal } from '../../hooks/filter-gpu-refusal.ts';
 import { useGpuState } from '../../hooks/useGpuState.ts';
+import { useSecondPhotoOpen } from '../../contexts/second-photo-open-context.ts';
+import { useParkedShell } from '../../contexts/WorkspaceContext.tsx';
+import { PARKED_SHELL_NEW_OPEN_REASON } from '../Common/parked-shell-reason.ts';
 import { getActiveSelection } from '../../util/selection.ts';
 import { FILTER_MENU, getFilterDefinition, type FilterMenuType } from '../../filters/filter-registry.ts';
 import FilterDialog from '../FilterDialog/FilterDialog.tsx';
+import CanvasSizeDialog from '../CanvasSizeDialog/CanvasSizeDialog.tsx';
+import { useCanvasSize } from '../../hooks/useCanvasSize.ts';
+import ImageSizeDialog from '../ImageSizeDialog/ImageSizeDialog.tsx';
+import { useImageSize } from '../../hooks/useImageSize.ts';
 
 const TOOL_MENU_ITEMS: Array<{ toolName: ToolName; label: string; figure?: FigureType }> = [
   { toolName: 'reposition', label: 'Reposition' },
@@ -227,6 +236,9 @@ const FILTER_SUBMENUS: readonly Readonly<{ label: string; items: readonly Filter
 }, []);
 
 const DesktopHeader = () => {
+  const secondPhoto = useSecondPhotoOpen();
+  // With photos parked and none active there is no document: New, Open and every command on one are not offered (PEWORK-1421).
+  const parkedShell = useParkedShell();
   const [
     {
       fileName,
@@ -247,8 +259,10 @@ const DesktopHeader = () => {
   const { patchToolArgs } = useCurrentTool();
   const { openNewImageDialog, openLoadImageDialog, openSaveImageDialog } = useFile();
   const { clearSelections } = useSelectionHistory();
-  const { confirmDiscard } = useUnsavedChanges();
+  const { confirmDiscard, requestReplacement } = useUnsavedChanges();
   const { invertActiveLayer, refusal: invertRefusal } = useInvertLayer();
+  const canvasSize = useCanvasSize();
+  const imageSize = useImageSize();
 
   const { theme, toggleTheme } = useTheme();
   const fitScale = useWorkspaceFitScale();
@@ -261,8 +275,13 @@ const DesktopHeader = () => {
   // The open filter command's dialog. The header stays mounted below 768px (only hidden), so the
   // phone viewport closes the dialog here: there is no phone layout for it. Unmounting it cancels.
   const [filterDialog, setFilterDialog] = useState<FilterMenuType | null>(null);
+  // The document the open Canvas Size or Image Size dialog was opened for, so it never sizes the one that replaces it.
+  const [canvasSizeFor, setCanvasSizeFor] = useState<string | null>(null);
+  const [imageSizeFor, setImageSizeFor] = useState<string | null>(null);
   const isMobile = useIsMobileViewport();
   if (isMobile && filterDialog !== null) setFilterDialog(null);
+  if (canvasSizeFor !== null && (isMobile || canvasSizeFor !== canvasSize.documentId)) setCanvasSizeFor(null);
+  if (imageSizeFor !== null && (isMobile || imageSizeFor !== imageSize.documentId)) setImageSizeFor(null);
   const toolsMenuRef = useRef<HTMLLIElement>(null);
   const fileMenuRef = useRef<HTMLLIElement>(null);
   const imageMenuRef = useRef<HTMLLIElement>(null);
@@ -387,6 +406,18 @@ const DesktopHeader = () => {
     setFilterDialog(type);
   };
 
+  const canvasSizeRefusal = hasImage ? canvasSize.refusal : null;
+  const openCanvasSize = () => {
+    closeMenus();
+    setCanvasSizeFor(canvasSize.documentId);
+  };
+
+  const imageSizeRefusal = hasImage ? imageSize.refusal : null;
+  const openImageSize = () => {
+    closeMenus();
+    setImageSizeFor(imageSize.documentId);
+  };
+
   const handleAdjustmentCommand = (command: AdjustmentCommand) => {
     adjustmentCommands[command]();
     closeMenus();
@@ -498,10 +529,20 @@ const DesktopHeader = () => {
               className="absolute left-0 top-full z-10 m-0 min-w-[160px] list-none rounded bg-white py-2 shadow-lg dark:bg-gray-800"
               data-testid="header-file-menu"
             >
+              {parkedShell && (
+                <li
+                  className="max-w-[220px] px-4 py-1 text-xs text-gray-600 dark:text-gray-400"
+                  id="header-file-parked-reason"
+                >
+                  {PARKED_SHELL_NEW_OPEN_REASON}
+                </li>
+              )}
               <li>
                 <button
-                  className="w-full bg-transparent px-4 py-1 text-left text-gray-800 hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-gray-700"
+                  className="w-full bg-transparent px-4 py-1 text-left text-gray-800 hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50 dark:text-gray-200 dark:hover:bg-gray-700"
                   type="button"
+                  disabled={parkedShell}
+                  aria-describedby={parkedShell ? 'header-file-parked-reason' : undefined}
                   onClick={async () => {
                     try {
                       // Dismissing the menu is what activating an item means, so it happens
@@ -512,6 +553,7 @@ const DesktopHeader = () => {
                       // the mousedown that opened this state already fired inside
                       // `fileMenuRef`, so `!contains(target)` is false and it does not close.
                       setOpenMenu(null);
+                      noteDocumentRequest();
                       if (!(await confirmDiscard('new-document'))) return;
                       const data = await openNewImageDialog();
                       if (data) setBlankImage(data);
@@ -526,8 +568,10 @@ const DesktopHeader = () => {
               </li>
               <li>
                 <button
-                  className="w-full bg-transparent px-4 py-1 text-left text-gray-800 hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-gray-700"
+                  className="w-full bg-transparent px-4 py-1 text-left text-gray-800 hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50 dark:text-gray-200 dark:hover:bg-gray-700"
                   type="button"
+                  disabled={parkedShell}
+                  aria-describedby={parkedShell ? 'header-file-parked-reason' : undefined}
                   onClick={async () => {
                     try {
                       // Same ordering rule as New above, and for the same reason: the decline
@@ -538,9 +582,16 @@ const DesktopHeader = () => {
                       // overtakes this Open, and `setImageFromUpload` then opens nothing instead of replacing the
                       // newer document.
                       const startedAtRevision = documentImportRevision();
-                      if (!(await confirmDiscard('open-document'))) return;
-                      const data = await openLoadImageDialog();
-                      if (data) await setImageFromUpload(data, { startedAtRevision });
+                      noteDocumentRequest();
+                      const approval = await requestReplacement('open-document');
+                      if (!approval) return;
+                      const data = await openLoadImageDialog({
+                        isWanted: () => documentImportRevision() === startedAtRevision,
+                      });
+                      if (data)
+                        await publishUpload(data, (guard) =>
+                          setImageFromUpload(data, { startedAtRevision, approval: guard(approval) })
+                        );
                     } catch (error) {
                       console.error('Unable to open document', error);
                     }
@@ -550,10 +601,30 @@ const DesktopHeader = () => {
                   Open
                 </button>
               </li>
+              {secondPhoto.enabled && (
+                <li>
+                  <button
+                    className="w-full bg-transparent px-4 py-1 text-left text-gray-800 hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50 dark:text-gray-200 dark:hover:bg-gray-700"
+                    type="button"
+                    disabled={!hasImage || !secondPhoto.available || secondPhoto.busy}
+                    title={!secondPhoto.available ? secondPhoto.unavailableReason : undefined}
+                    aria-describedby={parkedShell ? 'header-file-parked-reason' : undefined}
+                    onClick={() => {
+                      setOpenMenu(null);
+                      secondPhoto.openPicker();
+                    }}
+                    data-testid="header-file-add-photo-button"
+                  >
+                    Add Photo…
+                  </button>
+                </li>
+              )}
               <li>
                 <button
-                  className="w-full bg-transparent px-4 py-1 text-left text-gray-800 hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-gray-700"
+                  className="w-full bg-transparent px-4 py-1 text-left text-gray-800 hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50 dark:text-gray-200 dark:hover:bg-gray-700"
                   type="button"
+                  disabled={parkedShell}
+                  aria-describedby={parkedShell ? 'header-file-parked-reason' : undefined}
                   onClick={async () => {
                     try {
                       if (!hasImage) return;
@@ -658,6 +729,14 @@ const DesktopHeader = () => {
                     className="absolute left-full top-0 z-20 m-0 min-w-[220px] list-none rounded border border-gray-300 bg-white py-2 shadow-lg dark:border-gray-600 dark:bg-gray-800"
                     data-testid="image-menu-adjustments"
                   >
+                    {parkedShell && (
+                      <li
+                        className="max-w-[260px] px-4 py-1 text-xs text-gray-600 dark:text-gray-400"
+                        id="image-menu-parked-reason"
+                      >
+                        {PARKED_SHELL_NEW_OPEN_REASON}
+                      </li>
+                    )}
                     {ADJUSTMENTS_ITEMS.filter(
                       (item) =>
                         toolVisibilityFlags.experimentalTools ||
@@ -676,9 +755,13 @@ const DesktopHeader = () => {
                           <button
                             className={MENU_ITEM_BUTTON}
                             type="button"
-                            disabled={(toolName === undefined && command === undefined) || refusal !== null}
+                            disabled={
+                              parkedShell || (toolName === undefined && command === undefined) || refusal !== null
+                            }
                             title={refusal ?? undefined}
-                            aria-describedby={refusal !== null ? reasonId : undefined}
+                            aria-describedby={
+                              parkedShell ? 'image-menu-parked-reason' : refusal !== null ? reasonId : undefined
+                            }
                             onClick={() => {
                               if (command !== undefined) handleAdjustmentCommand(command);
                               else if (toolName !== undefined) handleToolSelection(toolName);
@@ -702,31 +785,68 @@ const DesktopHeader = () => {
                   </ul>
                 )}
               </li>
-              {toolVisibilityFlags.experimentalTools && (
-                <>
-                  <li>
-                    <button
-                      className={MENU_ITEM_BUTTON}
-                      type="button"
-                      disabled
-                      data-testid="image-menu-image-size-button"
-                    >
-                      Image Size
-                    </button>
-                  </li>
-                  <li>
-                    <button
-                      className={MENU_ITEM_BUTTON}
-                      type="button"
-                      disabled
-                      data-testid="image-menu-canvas-size-button"
-                    >
-                      Canvas Size
-                    </button>
-                  </li>
-                </>
-              )}
+              <li>
+                <button
+                  className={MENU_ITEM_BUTTON}
+                  type="button"
+                  disabled={!hasImage || imageSizeRefusal !== null}
+                  title={imageSizeRefusal ?? undefined}
+                  aria-describedby={imageSizeRefusal !== null ? 'image-menu-image-size-reason' : undefined}
+                  onClick={openImageSize}
+                  data-testid="image-menu-image-size-button"
+                >
+                  Image Size…
+                </button>
+                {imageSizeRefusal !== null && (
+                  <p
+                    id="image-menu-image-size-reason"
+                    className="m-0 max-w-[260px] break-words px-4 pb-1 text-[11px] leading-snug text-gray-600 dark:text-gray-300"
+                    data-testid="image-menu-image-size-reason"
+                  >
+                    {imageSizeRefusal}
+                  </p>
+                )}
+              </li>
+              <li>
+                <button
+                  className={MENU_ITEM_BUTTON}
+                  type="button"
+                  disabled={!hasImage || canvasSizeRefusal !== null}
+                  title={canvasSizeRefusal ?? undefined}
+                  aria-describedby={canvasSizeRefusal !== null ? 'image-menu-canvas-size-reason' : undefined}
+                  onClick={openCanvasSize}
+                  data-testid="image-menu-canvas-size-button"
+                >
+                  Canvas Size…
+                </button>
+                {canvasSizeRefusal !== null && (
+                  <p
+                    id="image-menu-canvas-size-reason"
+                    className="m-0 max-w-[260px] px-4 pb-1 text-[11px] leading-snug text-gray-600 dark:text-gray-300"
+                    data-testid="image-menu-canvas-size-reason"
+                  >
+                    {canvasSizeRefusal}
+                  </p>
+                )}
+              </li>
             </ul>
+          )}
+          {imageSizeFor !== null && (
+            <ImageSizeDialog
+              currentSize={imageSize.currentSize}
+              currentResolution={imageSize.currentResolution}
+              refusalFor={imageSize.refusalFor}
+              onApply={imageSize.applyImageSize}
+              onClose={() => setImageSizeFor(null)}
+            />
+          )}
+          {canvasSizeFor !== null && (
+            <CanvasSizeDialog
+              currentSize={canvasSize.currentSize}
+              layers={canvasSize.layers}
+              onApply={canvasSize.applyCanvasSize}
+              onClose={() => setCanvasSizeFor(null)}
+            />
           )}
         </li>
         <li className="relative" ref={selectMenuRef}>
@@ -900,10 +1020,20 @@ const DesktopHeader = () => {
               className="absolute left-0 top-full z-10 m-0 min-w-[160px] list-none rounded bg-white py-2 shadow-lg dark:bg-gray-800"
               data-testid="header-edit-menu"
             >
+              {parkedShell && (
+                <li
+                  className="max-w-[220px] px-4 py-1 text-xs text-gray-600 dark:text-gray-400"
+                  id="header-edit-parked-reason"
+                >
+                  {PARKED_SHELL_NEW_OPEN_REASON}
+                </li>
+              )}
               <li>
                 <button
                   className={MENU_ITEM_BUTTON}
                   type="button"
+                  disabled={parkedShell}
+                  aria-describedby={parkedShell ? 'header-edit-parked-reason' : undefined}
                   onClick={handleFreeTransform}
                   data-testid="edit-menu-free-transform-button"
                 >

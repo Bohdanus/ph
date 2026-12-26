@@ -1057,6 +1057,31 @@ describe('decideDurableAppend', () => {
       { ...planned, provenance: { actionName: RENAME_LAYER_ACTION } },
       'the durable history provenance does not match the legacy entry',
     ],
+    [
+      'a crop recorded as a canvas size',
+      { ...planned, provenance: { actionName: SET_DOCUMENT_FRAME_ACTION, command: 'canvas-size' } },
+      'the durable history provenance does not match the legacy entry',
+    ],
+    [
+      'an unknown frame command',
+      { ...planned, provenance: { actionName: SET_DOCUMENT_FRAME_ACTION, command: 'trim' } },
+      'the planned durable history operation is missing or malformed',
+    ],
+    [
+      'a crop recorded as an image size',
+      { ...planned, provenance: { actionName: SET_DOCUMENT_FRAME_ACTION, command: 'image-size' } },
+      'the durable history provenance does not match the legacy entry',
+    ],
+    [
+      'a resampling the legacy entry does not have',
+      { ...planned, operation: { ...planned.operation, resample: 'nearest' } },
+      'the durable resampling does not match the legacy entry',
+    ],
+    [
+      'an unknown resampling method',
+      { ...planned, operation: { ...planned.operation, resample: 'bicubic' } },
+      'the durable set-document-frame operation does not have the canonical shape',
+    ],
     ['a different schema version', { ...planned, schemaVersion: 99 }, 'durable schema version 99'],
     [
       'a flipped enabled state',

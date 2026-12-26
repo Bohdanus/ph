@@ -13,7 +13,10 @@ import { useStore } from '../../../contexts/StoreContext.tsx';
 import { useLayers } from '../../../contexts/useLayer.ts';
 import { PRIMARY_BUTTON, SECONDARY_BUTTON } from '../buttonStyles.ts';
 import { refitRectWidthToAspect } from '../../../util/rect-aspect.ts';
-import { documentFrameFromSize } from '../../../contexts/document-frame.ts';
+import { canvasRectToDocumentFrame, documentFrameFromSize } from '../../../contexts/document-frame.ts';
+import { deleteCroppedCropRefusal } from '../../../contexts/delete-cropped.ts';
+import { commitCropDraft, cropDraftKey, useCropRefusal } from '../../../tools/crop-commit.ts';
+import { sortRoundRect } from '../../../util/rect.ts';
 
 const aspectRatios = [
   { label: 'Free', value: null },
@@ -35,7 +38,7 @@ const overlayLabels: Record<CropOverlayType, string> = {
 };
 
 const Crop: React.FC<{}> = () => {
-  const [{ totalSize, documentFrame }] = useStore();
+  const [{ totalSize, documentFrame, layers, documentId, historyIndex }] = useStore();
   const { applyDocumentCrop } = useLayers();
   const { toolArgs, setToolArgs } = useCurrentTool();
 
@@ -50,8 +53,17 @@ const Crop: React.FC<{}> = () => {
     overlayVisibility = 'always',
     gridDivisions = GRID_DIVISIONS_DEFAULT,
     angle,
+    deleteCroppedPixels = false,
   } = args;
   const currentFrame = documentFrame ?? documentFrameFromSize(totalSize);
+  const draft = cropDraftKey(documentId, historyIndex, args);
+  // Read from sizes on every render, so the reason is on screen before Apply or Enter is pressed.
+  const liveRefusal =
+    deleteCroppedPixels && rect
+      ? deleteCroppedCropRefusal(canvasRectToDocumentFrame(sortRoundRect(rect), currentFrame), angle ?? 0, layers)
+      : null;
+  const commitRefusal = useCropRefusal(draft);
+  const refusal = liveRefusal ?? commitRefusal;
   const originalAspectRatio =
     currentFrame.width > 0 && currentFrame.height > 0 ? currentFrame.width / currentFrame.height : null;
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -223,14 +235,35 @@ const Crop: React.FC<{}> = () => {
         )}
       </div>
 
+      <label className="flex items-center gap-2 whitespace-nowrap text-sm font-medium text-gray-700 dark:text-gray-300">
+        <input
+          id="crop-delete-pixels"
+          type="checkbox"
+          checked={deleteCroppedPixels}
+          onChange={(event) => onChange({ ...args, deleteCroppedPixels: event.target.checked })}
+        />
+        Delete Cropped Pixels
+      </label>
+
+      {refusal && (
+        <div
+          id="crop-refusal"
+          role="status"
+          aria-live="polite"
+          data-testid="crop-refusal"
+          className="max-w-72 rounded border border-amber-200 bg-amber-50 px-2 py-1 text-[10px] text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200"
+        >
+          {refusal}
+        </div>
+      )}
+
       <div className="flex gap-2">
         <button
           className={PRIMARY_BUTTON}
-          disabled={!rect}
+          disabled={!rect || liveRefusal !== null}
+          aria-describedby={refusal ? 'crop-refusal' : undefined}
           onClick={() => {
-            if (rect && (angle === undefined ? applyDocumentCrop(rect) : applyDocumentCrop(rect, angle))) {
-              onChange(clearDraft());
-            }
+            if (commitCropDraft(applyDocumentCrop, args, draft)) onChange(clearDraft());
           }}
         >
           Apply

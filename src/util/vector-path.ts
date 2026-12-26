@@ -61,9 +61,20 @@ function assertCoordinate(value: number, what: string): void {
   }
 }
 
-/** Throws RangeError for non-finite anchors/handles or magnitudes beyond MAX_VECTOR_COORDINATE. */
+/**
+ * Throws RangeError for non-finite anchors/handles, magnitudes beyond MAX_VECTOR_COORDINATE, and
+ * the subpath and anchor counts that parseVectorPath rejects.
+ */
 export function createVectorPath(subpaths: VectorSubpath[] = [], fillRule: FillRule = 'nonzero'): VectorPath {
+  if (subpaths.length > MAX_VECTOR_PATH_SUBPATHS) {
+    throw new RangeError(`A path is limited to ${MAX_VECTOR_PATH_SUBPATHS.toLocaleString()} subpaths`);
+  }
+  let anchorBudget = MAX_VECTOR_PATH_ANCHORS;
   for (const subpath of subpaths) {
+    anchorBudget -= subpath.anchors.length;
+    if (anchorBudget < 0) {
+      throw new RangeError(`A path is limited to ${MAX_VECTOR_PATH_ANCHORS.toLocaleString()} anchors`);
+    }
     for (const anchor of subpath.anchors) {
       assertCoordinate(anchor.x, 'Anchor x');
       assertCoordinate(anchor.y, 'Anchor y');
@@ -143,6 +154,13 @@ export function deserializeVectorPath(json: string): VectorPath | null {
 export const DEFAULT_FLATTEN_TOLERANCE = 0.05;
 /** Hard cap on segments per cubic; above it the stated tolerance is no longer guaranteed. */
 export const MAX_SEGMENTS_PER_CURVE = 4_096;
+/**
+ * Most polyline vertices one path (or one raw polygon set) may produce over all its subpaths:
+ * 1,048,576. It is derived from the coverage window budget: one vertex per 16 pixels keeps
+ * a flattened path in the same memory range as the largest coverage window (about 93 MB measured
+ * in Node, against 64 MiB). Every straight path that parses fits about ten times over.
+ */
+export const MAX_FLATTENED_VERTICES = MAX_RASTER_SELECTION_PIXELS / 16;
 
 export type FlattenedSubpath = {
   /** Polyline vertices. For closed subpaths the closing vertex is not repeated. */
@@ -188,6 +206,55 @@ export function evaluateCubic(p0: VectorPoint, p1: VectorPoint, p2: VectorPoint,
   return { x: a * p0.x + b * p1.x + c * p2.x + d * p3.x, y: a * p0.y + b * p1.y + c * p2.y + d * p3.y };
 }
 
+type CubicControls = [VectorPoint, VectorPoint, VectorPoint, VectorPoint];
+
+/** Control points of the segment from `a` to `b`, or null when both facing handles are zero (a straight line). */
+function segmentControls(a: VectorAnchor, b: VectorAnchor): CubicControls | null {
+  if (a.handleOut.x === 0 && a.handleOut.y === 0 && b.handleIn.x === 0 && b.handleIn.y === 0) return null;
+  return [
+    { x: a.x, y: a.y },
+    { x: a.x + a.handleOut.x, y: a.y + a.handleOut.y },
+    { x: b.x + b.handleIn.x, y: b.y + b.handleIn.y },
+    { x: b.x, y: b.y },
+  ];
+}
+
+/** A lower `maxVertices` tightens the limit; nothing raises it, and NaN refuses everything. */
+function assertVertexCount(count: number, maxVertices: number): void {
+  const limit = Math.min(maxVertices, MAX_FLATTENED_VERTICES);
+  if (!(count <= limit)) {
+    throw new RangeError(
+      `A path is limited to ${limit.toLocaleString()} flattened vertices; simplify it or use a larger tolerance`
+    );
+  }
+}
+
+/**
+ * Number of vertices flattenVectorPath emits for `path`, computed without producing any. Throws
+ * RangeError at the first segment that takes the total over the limit, so the scan is bounded too.
+ */
+export function countFlattenedVertices(
+  path: VectorPath,
+  tolerance?: number,
+  maxVertices: number = MAX_FLATTENED_VERTICES
+): number {
+  const tol = normalizeTolerance(tolerance);
+  let total = 0;
+  for (const { anchors, closed } of path.subpaths) {
+    if (anchors.length === 0) continue;
+    // A closed subpath omits the closing vertex, so its first vertex is not an extra one.
+    if (!closed) total += 1;
+    assertVertexCount(total, maxVertices);
+    const segmentCount = closed ? anchors.length : anchors.length - 1;
+    for (let index = 0; index < segmentCount; index += 1) {
+      const controls = segmentControls(anchors[index]!, anchors[(index + 1) % anchors.length]!);
+      total += controls ? cubicSegmentCount(...controls, tol) : 1;
+      assertVertexCount(total, maxVertices);
+    }
+  }
+  return total;
+}
+
 function flattenSubpath(subpath: VectorSubpath, tolerance: number): FlattenedSubpath {
   const { anchors, closed } = subpath;
   const points: VectorPoint[] = [];
@@ -195,38 +262,39 @@ function flattenSubpath(subpath: VectorSubpath, tolerance: number): FlattenedSub
   points.push({ x: anchors[0]!.x, y: anchors[0]!.y });
   const segmentCount = closed ? anchors.length : anchors.length - 1;
   for (let index = 0; index < segmentCount; index += 1) {
-    const a = anchors[index]!;
     const b = anchors[(index + 1) % anchors.length]!;
-    const isLastClosingSegment = closed && index === anchors.length - 1;
-    const straight = a.handleOut.x === 0 && a.handleOut.y === 0 && b.handleIn.x === 0 && b.handleIn.y === 0;
-    if (straight) {
-      if (!isLastClosingSegment) points.push({ x: b.x, y: b.y });
-      continue;
+    const controls = segmentControls(anchors[index]!, b);
+    if (controls) {
+      const n = cubicSegmentCount(...controls, tolerance);
+      for (let step = 1; step < n; step += 1) points.push(evaluateCubic(...controls, step / n));
     }
-    const p0 = { x: a.x, y: a.y };
-    const p1 = { x: a.x + a.handleOut.x, y: a.y + a.handleOut.y };
-    const p2 = { x: b.x + b.handleIn.x, y: b.y + b.handleIn.y };
-    const p3 = { x: b.x, y: b.y };
-    const n = cubicSegmentCount(p0, p1, p2, p3, tolerance);
-    for (let step = 1; step < n; step += 1) points.push(evaluateCubic(p0, p1, p2, p3, step / n));
-    if (!isLastClosingSegment) points.push(p3);
+    const isLastClosingSegment = closed && index === anchors.length - 1;
+    if (!isLastClosingSegment) points.push({ x: b.x, y: b.y });
   }
   return { points, closed };
 }
 
-/** Flatten every subpath to a polyline within `tolerance` (pixels) of the true curve. */
-export function flattenVectorPath(path: VectorPath, tolerance?: number): FlattenedSubpath[] {
+/**
+ * Flatten every subpath to a polyline within `tolerance` (pixels) of the true curve. Throws
+ * RangeError before producing any point when the whole path needs more than `maxVertices`
+ * vertices (at most MAX_FLATTENED_VERTICES); the tolerance is never loosened to make it fit.
+ */
+export function flattenVectorPath(path: VectorPath, tolerance?: number, maxVertices?: number): FlattenedSubpath[] {
+  countFlattenedVertices(path, tolerance, maxVertices);
   const tol = normalizeTolerance(tolerance);
   return path.subpaths.map((subpath) => flattenSubpath(subpath, tol));
 }
 
-/** Integer pixel bounds enclosing the flattened path, or null when it has no finite points. */
-export function vectorPathPixelBounds(path: VectorPath, tolerance?: number): Pos | null {
+/**
+ * Integer pixel bounds enclosing the flattened path, or null when it has no finite points.
+ * Throws RangeError over the vertex limit, as flattenVectorPath does.
+ */
+export function vectorPathPixelBounds(path: VectorPath, tolerance?: number, maxVertices?: number): Pos | null {
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
   let maxY = -Infinity;
-  for (const { points } of flattenVectorPath(path, tolerance)) {
+  for (const { points } of flattenVectorPath(path, tolerance, maxVertices)) {
     for (const p of points) {
       if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) continue;
       minX = Math.min(minX, p.x);
@@ -270,7 +338,12 @@ export type CoverageMask = PixelRect & { data: Float32Array };
  */
 export type CoverageMethod = 'exact' | 'accumulation';
 
-export type RasterizeOptions = { tolerance?: number; method?: CoverageMethod };
+export type RasterizeOptions = {
+  tolerance?: number;
+  method?: CoverageMethod;
+  /** Lowers MAX_FLATTENED_VERTICES for this call. */
+  maxVertices?: number;
+};
 
 /** Values within this distance of 0 or 1 are snapped, removing accumulation round-off. */
 const SNAP = 1e-9;
@@ -384,35 +457,34 @@ function isInside(rule: FillRule, winding: number): boolean {
   return rule === 'nonzero' ? winding !== 0 : Math.abs(winding) % 2 === 1;
 }
 
-/** Resolve the fill rule exactly on one pixel row (row-local y in [0, 1]) and accumulate it. */
+/**
+ * Resolve the fill rule exactly on one pixel row (row-local y in [0, 1]) and accumulate it. The
+ * caller has checked `count` against MAX_EXACT_ROW_EDGES, which also bounds the pair scan and the
+ * slabs made by edge ends; MAX_EXACT_ROW_WORK bounds the slabs added by crossings.
+ */
 function accumulateRowExact(acc: Float64Array, width: number, rule: FillRule, count: number, seg: Scratch): void {
-  if (count > MAX_EXACT_ROW_EDGES) {
-    throw new RangeError(
-      `Exact coverage is limited to ${MAX_EXACT_ROW_EDGES} edges crossing one pixel row (found ${count}); ` +
-        `use method: 'accumulation' or simplify the path`
-    );
-  }
   const { ya, yb, xa, slope, xMin, xMax, weight } = seg;
   const xAt = (i: number, y: number) => xa[i]! + slope[i]! * (y - ya[i]!);
 
   const breaks: number[] = [0, 1];
   for (let i = 0; i < count; i += 1) breaks.push(ya[i]!, yb[i]!);
-  const endBreaks = breaks.length;
+  let crossings = 0;
   for (let i = 0; i < count; i += 1) {
     for (let j = i + 1; j < count; j += 1) {
       if (xMax[i]! < xMin[j]! || xMax[j]! < xMin[i]!) continue;
       const dm = slope[i]! - slope[j]!;
       if (dm === 0) continue;
       const y = (xa[j]! - slope[j]! * ya[j]! - xa[i]! + slope[i]! * ya[i]!) / dm;
-      if (y > Math.max(ya[i]!, ya[j]!) && y < Math.min(yb[i]!, yb[j]!)) breaks.push(y);
+      if (!(y > Math.max(ya[i]!, ya[j]!) && y < Math.min(yb[i]!, yb[j]!))) continue;
+      crossings += 1;
+      if (crossings * count > MAX_EXACT_ROW_WORK) {
+        throw new RangeError(
+          `Exact coverage found at least ${crossings} edge crossings among ${count} edges in one pixel row (limit ${MAX_EXACT_ROW_WORK.toLocaleString()} crossing-edge steps); ` +
+            `use method: 'accumulation' or simplify the path`
+        );
+      }
+      breaks.push(y);
     }
-  }
-  const crossings = breaks.length - endBreaks;
-  if (crossings * count > MAX_EXACT_ROW_WORK) {
-    throw new RangeError(
-      `Exact coverage found ${crossings} edge crossings among ${count} edges in one pixel row (limit ${MAX_EXACT_ROW_WORK.toLocaleString()} crossing-edge steps); ` +
-        `use method: 'accumulation' or simplify the path`
-    );
   }
   breaks.sort((a, b) => a - b);
 
@@ -444,16 +516,26 @@ function accumulateRowExact(acc: Float64Array, width: number, rule: FillRule, co
  * Rasterize flattened polygons (implicitly closed) into exact area coverage over `bounds`.
  * Pure function of its inputs: no randomness, a fixed edge order, no input mutation.
  * Throws RangeError for non-finite points or |coordinate| > MAX_VECTOR_COORDINATE (no edge is
- * silently dropped), and for method 'exact' when a row exceeds MAX_EXACT_ROW_EDGES / _WORK.
+ * silently dropped), for more than `maxVertices` points in total (at most MAX_FLATTENED_VERTICES),
+ * and for method 'exact' when a row exceeds MAX_EXACT_ROW_EDGES / _WORK. An empty window returns an
+ * empty mask without reading the polygons.
  */
 export function rasterizePolygons(
   polygons: ReadonlyArray<ReadonlyArray<VectorPoint>>,
   fillRule: FillRule,
   bounds: PixelRect,
-  method: CoverageMethod = 'exact'
+  method: CoverageMethod = 'exact',
+  maxVertices: number = MAX_FLATTENED_VERTICES
 ): CoverageMask {
   validateRect(bounds);
   const { x: originX, y: originY, width, height } = bounds;
+  if (width > 0 && height > 0) {
+    let vertices = 0;
+    for (const polygon of polygons) {
+      vertices += polygon.length;
+      assertVertexCount(vertices, maxVertices);
+    }
+  }
   const data = new Float32Array(width * height);
   const result: CoverageMask = { x: originX, y: originY, width, height, data };
   if (width === 0 || height === 0) return result;
@@ -514,7 +596,15 @@ export function rasterizePolygons(
       if (nextEdge >= edgeCount) break;
       continue;
     }
-    if (active.length > scratch.ya.length) scratch = createScratch(Math.max(active.length, scratch.ya.length * 2));
+    // Every active edge has a positive height inside this row, so this is the row's edge count.
+    if (method === 'exact' && active.length > MAX_EXACT_ROW_EDGES) {
+      throw new RangeError(
+        `Exact coverage is limited to ${MAX_EXACT_ROW_EDGES} edges crossing one pixel row (found ${active.length}); ` +
+          `use method: 'accumulation' or simplify the path`
+      );
+    }
+    if (method === 'exact' && active.length > scratch.ya.length)
+      scratch = createScratch(Math.max(active.length, scratch.ya.length * 2));
 
     let count = 0;
     for (const edge of active) {
@@ -562,17 +652,28 @@ export function rasterizePolygons(
   return result;
 }
 
-/** Flatten `path` and rasterize its exact area coverage over `bounds`. */
+/**
+ * Flatten `path` and rasterize its exact area coverage over `bounds`. The window is validated
+ * first, and an empty window returns an empty mask without flattening the path.
+ */
 export function rasterizeVectorPath(path: VectorPath, bounds: PixelRect, options: RasterizeOptions = {}): CoverageMask {
-  const polygons = flattenVectorPath(path, options.tolerance).map((subpath) => subpath.points);
-  return rasterizePolygons(polygons, path.fillRule, bounds, options.method ?? 'exact');
+  validateRect(bounds);
+  const { method, tolerance, maxVertices } = options;
+  const isEmpty = bounds.width === 0 || bounds.height === 0;
+  const polygons = isEmpty ? [] : flattenVectorPath(path, tolerance, maxVertices).map((subpath) => subpath.points);
+  return rasterizePolygons(polygons, path.fillRule, bounds, method, maxVertices);
 }
 
 /**
  * Rasterize `bounds` in square tiles of at most `tileSize` pixels, so peak coverage memory is
  * one tile (plus the flattened path) regardless of the document size. The path is flattened
  * once. Tiles are produced in row-major order. Each tile is exact on its own, so the union of
- * tiles equals one whole-window rasterization.
+ * tiles equals one whole-window rasterization. An empty window produces no tiles and does not
+ * flatten the path.
+ *
+ * Not atomic: the window, tile count and vertex limits are checked before the first `onTile`, but
+ * an 'exact' row limit can refuse a later tile after earlier ones were delivered. Stage the tiles
+ * and publish them only after this function returns. An exception from `onTile` stops the loop.
  */
 export function forEachCoverageTile(
   path: VectorPath,
@@ -602,7 +703,9 @@ export function forEachCoverageTile(
       `Coverage bounds need more than ${MAX_COVERAGE_TILES.toLocaleString()} tiles; use a larger tileSize or smaller bounds`
     );
   }
-  const polygons = flattenVectorPath(path, options.tolerance).map((subpath) => subpath.points);
+  if (bw === 0 || bh === 0) return;
+  const { method, tolerance, maxVertices } = options;
+  const polygons = flattenVectorPath(path, tolerance, maxVertices).map((subpath) => subpath.points);
   for (let y = bounds.y; y < bounds.y + bounds.height; y += tileSize) {
     for (let x = bounds.x; x < bounds.x + bounds.width; x += tileSize) {
       const tile: PixelRect = {
@@ -611,7 +714,7 @@ export function forEachCoverageTile(
         width: Math.min(tileSize, bounds.x + bounds.width - x),
         height: Math.min(tileSize, bounds.y + bounds.height - y),
       };
-      onTile(rasterizePolygons(polygons, path.fillRule, tile, options.method ?? 'exact'));
+      onTile(rasterizePolygons(polygons, path.fillRule, tile, method, maxVertices));
     }
   }
 }

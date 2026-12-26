@@ -43,6 +43,7 @@ vi.mock('../StoreContext.tsx', () => ({
       canvasRef: { current: sourceCanvas },
       getCurrentState: () => storeState,
       isStoreMounted: () => storeState.isStoreMounted,
+      isWorkspaceShell: () => false,
       documentId: storeState.documentId,
       documentRevision: storeState.documentRevision,
       documentFrame: storeState.documentFrame,
@@ -266,11 +267,16 @@ describe('useSelectionClipboard', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Paste' }));
 
-    expect(createLayerFromBitmapMock).toHaveBeenCalledWith({
-      bitmap: expect.any(OffscreenCanvas),
-      name: 'Layer 1',
-      pos: { x: 35, y: 30, width: 30, height: 40 },
-    });
+    expect(createLayerFromBitmapMock).toHaveBeenCalledWith(
+      {
+        bitmap: expect.any(OffscreenCanvas),
+        name: 'Layer 1',
+        pos: { x: 35, y: 30, width: 30, height: 40 },
+      },
+      false,
+      undefined,
+      expect.any(Function)
+    );
     expect(createLayerFromBitmapMock.mock.calls[0][0].bitmap).not.toBe(clipboardBitmap);
   });
 
@@ -281,11 +287,19 @@ describe('useSelectionClipboard', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Paste System Image' }));
     await expect(lastPaste).resolves.toBe(true);
-    expect(createLayerFromBitmapMock).toHaveBeenCalledExactlyOnceWith({
-      bitmap,
-      name: 'Layer 1',
-      pos: { x: 40, y: 45, width: 20, height: 10 },
-    });
+    expect(createLayerFromBitmapMock).toHaveBeenCalledExactlyOnceWith(
+      {
+        bitmap,
+        name: 'Layer 1',
+        pos: { x: 40, y: 45, width: 20, height: 10 },
+      },
+      false,
+      undefined,
+      expect.any(Function),
+      undefined,
+      undefined,
+      expect.any(Function)
+    );
     expect(bitmap.close).not.toHaveBeenCalled();
   });
 
@@ -309,11 +323,19 @@ describe('useSelectionClipboard', () => {
 
     await expect(lastPaste).resolves.toBe(true);
     // Canvas (30, 25) in the live 80x60 frame, plus the live origin (-30, 15).
-    expect(createLayerFromBitmapMock).toHaveBeenCalledExactlyOnceWith({
-      bitmap,
-      name: 'Layer 1',
-      pos: { x: 0, y: 40, width: 20, height: 10 },
-    });
+    expect(createLayerFromBitmapMock).toHaveBeenCalledExactlyOnceWith(
+      {
+        bitmap,
+        name: 'Layer 1',
+        pos: { x: 0, y: 40, width: 20, height: 10 },
+      },
+      false,
+      undefined,
+      expect.any(Function),
+      undefined,
+      undefined,
+      expect.any(Function)
+    );
   });
 
   it('closes a clipboard image decoded for a document that was replaced during the read', async () => {
@@ -381,7 +403,13 @@ describe('useSelectionClipboard', () => {
     expect(createBitmap.mock.calls[0][0]).toBeInstanceOf(Blob);
     expect(createBitmap.mock.calls[0][0]).toHaveProperty('size', source.size);
     expect(createLayerFromBitmapMock).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ bitmap, pos: { x: 49, y: 49, width: 2, height: 2 } })
+      expect.objectContaining({ bitmap, pos: { x: 49, y: 49, width: 2, height: 2 } }),
+      false,
+      undefined,
+      expect.any(Function),
+      undefined,
+      undefined,
+      expect.any(Function)
     );
   });
 
@@ -565,22 +593,33 @@ describe('pasteSelectionClipboard', () => {
     storeState.documentFrame = { x: 12, y: 7, width: 100, height: 100 };
     const clipboardBitmap = createMockImageBitmap(30, 40);
     storeState.selectionClipboard = createClipboard({ bitmap: clipboardBitmap });
+    const appendedSizes: [number, number][] = [];
+    createLayerFromBitmapMock.mockImplementationOnce(async ({ bitmap }) => {
+      appendedSizes.push([bitmap.width, bitmap.height]);
+      return true;
+    });
     render(<ClipboardProbe />);
 
     await expect(paste()).resolves.toBe(true);
 
     expect(clonedCanvases).toHaveLength(1);
     expect(clonedCanvases[0].drawImage).toHaveBeenCalledExactlyOnceWith(clipboardBitmap, 0, 0);
-    expect(clonedCanvases[0].width).toBe(30);
-    expect(clonedCanvases[0].height).toBe(40);
+    expect(appendedSizes).toEqual([[30, 40]]);
+    // The paste's own surface is given back once the append has settled.
+    expect([clonedCanvases[0].width, clonedCanvases[0].height]).toEqual([0, 0]);
     // Canvas centre (35, 30) in the 100x100 visible frame, plus the frame origin (12, 7) once:
     // `createLayerSource` copies this DOCUMENT `pos` onto the layer verbatim, and the renderer
     // draws it at `pos - origin`, back at the canvas centre (PEWORK-1072).
-    expect(createLayerFromBitmapMock).toHaveBeenCalledExactlyOnceWith({
-      bitmap: clonedCanvases[0],
-      name: 'Layer 1',
-      pos: { x: 47, y: 37, width: 30, height: 40 },
-    });
+    expect(createLayerFromBitmapMock).toHaveBeenCalledExactlyOnceWith(
+      {
+        bitmap: clonedCanvases[0],
+        name: 'Layer 1',
+        pos: { x: 47, y: 37, width: 30, height: 40 },
+      },
+      false,
+      undefined,
+      expect.any(Function)
+    );
   });
 
   it('clamps a clipboard larger than the visible frame to the frame origin', async () => {
@@ -597,7 +636,10 @@ describe('pasteSelectionClipboard', () => {
     expect(createLayerFromBitmapMock).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         pos: { x: 12, y: 7, width: 300, height: 400 },
-      })
+      }),
+      false,
+      undefined,
+      expect.any(Function)
     );
   });
 
@@ -616,7 +658,10 @@ describe('pasteSelectionClipboard', () => {
     expect(createLayerFromBitmapMock).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         pos: { x: 75, y: 55, width: 30, height: 40 },
-      })
+      }),
+      false,
+      undefined,
+      expect.any(Function)
     );
   });
 
@@ -652,7 +697,10 @@ describe('pasteSelectionClipboard', () => {
 
     // Canvas (15, 5) in the live 60x50 frame, plus the live origin (-20, -10).
     expect(createLayerFromBitmapMock).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ pos: { x: -5, y: -5, width: 30, height: 40 } })
+      expect.objectContaining({ pos: { x: -5, y: -5, width: 30, height: 40 } }),
+      false,
+      undefined,
+      expect.any(Function)
     );
   });
 
@@ -668,7 +716,10 @@ describe('pasteSelectionClipboard', () => {
     expect(createLayerFromBitmapMock).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         pos: { x: 35, y: 30, width: 30, height: 40 },
-      })
+      }),
+      false,
+      undefined,
+      expect.any(Function)
     );
   });
 
@@ -684,7 +735,10 @@ describe('pasteSelectionClipboard', () => {
     expect(createLayerFromBitmapMock).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         pos: { x: 20, y: 30, width: 60, height: 40 },
-      })
+      }),
+      false,
+      undefined,
+      expect.any(Function)
     );
   });
 
@@ -771,7 +825,12 @@ describe('pasteSelectionClipboard', () => {
 
     await expect(paste()).resolves.toBe(true);
 
-    expect(createLayerFromBitmapMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: 'Layer 1' }));
+    expect(createLayerFromBitmapMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ name: 'Layer 1' }),
+      false,
+      undefined,
+      expect.any(Function)
+    );
   });
 
   it('numbers the pasted layer from the layer names, not the layer record keys', async () => {
@@ -784,7 +843,12 @@ describe('pasteSelectionClipboard', () => {
 
     await expect(paste()).resolves.toBe(true);
 
-    expect(createLayerFromBitmapMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: 'Layer 5' }));
+    expect(createLayerFromBitmapMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ name: 'Layer 5' }),
+      false,
+      undefined,
+      expect.any(Function)
+    );
   });
 
   it('starts the pasted layer numbering after the highest existing layer number', async () => {
@@ -798,7 +862,12 @@ describe('pasteSelectionClipboard', () => {
 
     await expect(paste()).resolves.toBe(true);
 
-    expect(createLayerFromBitmapMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: 'Layer 8' }));
+    expect(createLayerFromBitmapMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ name: 'Layer 8' }),
+      false,
+      undefined,
+      expect.any(Function)
+    );
   });
 
   describe('automatic layer numbers after extreme user renames (PEWORK-565)', () => {
@@ -888,7 +957,15 @@ describe('pasteSelectionClipboard', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Paste System Image' }));
       await expect(lastPaste).resolves.toBe(true);
 
-      expect(createLayerFromBitmapMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: 'Layer 6' }));
+      expect(createLayerFromBitmapMock).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ name: 'Layer 6' }),
+        false,
+        undefined,
+        expect.any(Function),
+        undefined,
+        undefined,
+        expect.any(Function)
+      );
     });
 
     describe('the persisted label, through the real name derivation', () => {

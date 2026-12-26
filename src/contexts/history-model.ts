@@ -4,6 +4,8 @@ import type { AffineTransform } from './affine-transform.ts';
 import type { LayerId } from './layer-types.ts';
 import type { ActionType } from '../util/constants.ts';
 import type { VectorToolName } from './tool-types.ts';
+import type { ResampleMethod } from './image-size.ts';
+import type { DocumentResolution, ResolutionChange } from './document-resolution.ts';
 
 /** An id is only meaningful through the runtime asset registry. */
 export type AssetId = string & { readonly __assetId: unique symbol };
@@ -152,7 +154,18 @@ export type DurableOperation =
       kind: 'set-document-frame';
       previous: DocumentFrame;
       next: DocumentFrame;
+      /**
+       * Image Size. Every layer is resampled from `previous` to `next` (`image-size.ts`) and the
+       * selection is cleared. Absent means only the frame moves, as for Crop and Canvas Size.
+       */
+      resample?: ResampleMethod;
+      /** Crop with Delete Cropped Pixels: raster layers lose what lies outside `next` (`delete-cropped.ts`). */
+      deleteCropped?: true;
+      /** Image Size changed the document's resolution in the same step. Absent means it stayed. */
+      resolution?: ResolutionChange;
     }>
+  /** Image Size with Resample off. It says nothing about the frame, so an earlier frame change can be switched off. */
+  | Readonly<{ kind: 'set-document-resolution'; resolution: ResolutionChange }>
   | Readonly<{
       kind: 'transform-document';
       previous: DocumentFrame;
@@ -201,15 +214,22 @@ export type DurableHistoryEntry<Op extends DurableOperation = DurableOperation> 
   operation: Op;
 }>;
 
+/** The commands other than Crop that move the document frame. */
+export type DocumentFrameCommand = 'canvas-size' | 'image-size';
+
 export type DurableEntryProvenance = Readonly<{
   actionName: ActionType;
   toolName?: string;
+  /** Which command moved the document frame. Absent means Crop. */
+  command?: DocumentFrameCommand;
 }>;
 
 export type HistoryEntry = DurableHistoryEntry;
 
 export type DurableBaseline = Readonly<{
   frame: DocumentFrame;
+  /** Optional in schema v1, like entry provenance: absent means the document has no resolution. */
+  resolution?: DocumentResolution;
   layers: readonly DurableLayerSnapshot[];
   selections: SelectionSnapshot;
   activeLayerId: LayerId | null;
@@ -275,6 +295,7 @@ export function collectDurableAssetIds(document: DurableDocument): ReadonlySet<A
       case 'apply-affine-transform':
       case 'apply-raster-processor':
       case 'set-document-frame':
+      case 'set-document-resolution':
       case 'transform-document':
       case 'set-selection':
         break;
@@ -428,7 +449,10 @@ function cloneOperation(operation: DurableOperation): DurableOperation {
         ...operation,
         previous: Object.freeze({ ...operation.previous }),
         next: Object.freeze({ ...operation.next }),
+        ...(operation.resolution ? { resolution: Object.freeze({ ...operation.resolution }) } : {}),
       });
+    case 'set-document-resolution':
+      return Object.freeze({ ...operation, resolution: Object.freeze({ ...operation.resolution }) });
     case 'transform-document':
       return Object.freeze({
         ...operation,
@@ -531,6 +555,7 @@ const ownDeepFrozenCopies = new WeakSet<DurableDocument>();
 export function freezeDurableDocument(document: DurableDocument): DurableDocument {
   const baseline: DurableBaseline = Object.freeze({
     frame: Object.freeze({ ...document.baseline.frame }),
+    ...(document.baseline.resolution != null ? { resolution: document.baseline.resolution } : {}),
     layers: Object.freeze(document.baseline.layers.map(cloneLayerSnapshot)),
     selections: cloneSelectionSnapshot(document.baseline.selections),
     activeLayerId: document.baseline.activeLayerId,

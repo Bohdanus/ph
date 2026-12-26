@@ -127,8 +127,8 @@ method: it fits two global parameters and has no mesh, no content-preserving ter
 
 [design] Inputs: image size, optional principal point and focal length (half-diagonal units, default 1), and a list of
 `LineConstraint { kind: 'straight' | 'horizontal' | 'vertical', points, weight? }` with points in source pixels.
-Outputs: `WideAngleParams { k1, blend }` plus `rmsBefore`, `rmsAfter`, iteration count, `converged`,
-`jacobianCondition`, and a rectilinear correction (`correctPoint`, `sourcePointForOutput`, `renderWideAngleCorrected`).
+Outputs: `WideAngleParams { k1, blend }` plus `rmsBefore`, `rmsAfter`, iteration count, `converged`, `identifiable`,
+`jacobianCondition`, `ignoredConstraints` (lines with fewer than two points), and a rectilinear correction (`correctPoint`, `sourcePointForOutput`, `renderWideAngleCorrected`).
 The principal point and focal length are passed to the render as its third argument, `{ principal, focal }`, and must be the
 ones the fit was made with; without it the render uses the image centre and a focal length of 1.
 
@@ -146,8 +146,25 @@ ones the fit was made with; without it the render uses the image centre and a fo
 - **Solve:** Levenberg-Marquardt over `(k1, blend)` with finite-difference Jacobian and a tiny ridge (1e-6), started
   from the best point of a fixed 45-point grid whose first entry is the identity. Bounds: `k1` in [-0.6, 0.6]. No
   randomness; parameters under 1e-9 snap to zero.
+- **Invalid input** throws `RangeError`: an image size that is not a positive integer pair, a non-finite principal
+  point, focal length or constraint coordinate, a weight or `ridge` that is not a finite number >= 0, and a
+  `maxIterations` that is not an integer >= 0.
+- **Work limits** (inclusive, `RangeError` above them; the `MAX_WIDE_ANGLE_*` constants): for the solver and the
+  renderer an image side of 30,000; for the renderer an area of 25,000,000 pixels; for the solver 256 constraints,
+  8192 points on one, 32,768 in all, and `maxIterations` 500. `correctPoint`, `sourcePointForOutput` and
+  `constraintRms` are not limited. The renderer also refuses a `k1` that is not finite and a `blend` outside 0 to 1.
+- **Cancellation:** `options.signal` on the solve and, as a fourth argument, on the render. An aborted call throws
+  `OperationAbortedError` and returns nothing. The signal is polled before each constraint of each evaluation and
+  before each output row. Both calls are synchronous, so an abort that needs the event loop to turn (a click, a timer,
+  a worker message) is not seen until they return.
+- **Fit status:** `converged` is true only at a minimum within the bounds (a solver that cannot step, or is held
+  against the fold of the radial model while the cost still slopes, reports false). `identifiable` is false when the
+  data rows of the Jacobian, without the ridge, do not determine both parameters; `jacobianCondition` includes the
+  ridge and does not show this.
 - **Render:** output grid to source through the forward model, one alpha-weighted bilinear sample per pixel. Identity
-  parameters copy the source byte for byte.
+  parameters copy the source byte for byte. `invalidPixels` on the result counts the output pixels with no valid
+  inverse mapping: those the model sends outside the source (transparent) and those past a barrel fold, which are
+  still painted with repeated content.
 
 [repo] On the noise-free synthetic scene in the tests (five horizontals, five verticals, diagonals, true
 `k1 = -0.2`, `blend = 0.6`) a probe run converged in 6 iterations to `k1 = -0.2001`, `blend = 0.5989`, constraint RMS
@@ -164,7 +181,8 @@ from 3.66 px to 0.0006 px, Jacobian condition about 50. Already-straight input r
 - Barrel models fold past `r^2 = 1 / (3 * |k1|)`; points beyond that return null and a candidate that cannot correct
   every constrained point is rejected.
 - The principal point and focal length are inputs, not estimated.
-- Straight constraints on one line with only two points constrain nothing; `horizontal` and `vertical` with two points do.
+- Straight constraints on one line with only two points constrain nothing. One two-point `horizontal` or `vertical` line
+  constrains only one combination of the two parameters (`identifiable` is false for either case).
 - No outlier handling: one wrong constraint pulls the fit (the weight test shows the pull is controllable, not removed).
 
 ### Corpus plan

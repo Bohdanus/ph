@@ -204,12 +204,42 @@ export function validateAffineTransform(transform: AffineTransform, size?: Size)
   return freezeTransform(transform);
 }
 
-function aroundCenter(linear: AffineTransform, size: Size): AffineTransform {
-  const center = { x: size.width / 2, y: size.height / 2 };
+/** The nine places of a box that Transform can hold still, in reading order. */
+export const TRANSFORM_REFERENCE_POINTS = [
+  'top-left',
+  'top',
+  'top-right',
+  'left',
+  'center',
+  'right',
+  'bottom-left',
+  'bottom',
+  'bottom-right',
+] as const;
+
+export type TransformReferencePoint = (typeof TRANSFORM_REFERENCE_POINTS)[number];
+
+export function isTransformReferencePoint(value: unknown): value is TransformReferencePoint {
+  return TRANSFORM_REFERENCE_POINTS.includes(value as TransformReferencePoint);
+}
+
+/**
+ * The point of the layer rectangle that stays fixed. The centre is always the centre of the untransformed
+ * rectangle. Any other point is taken from the axis-aligned box of the rectangle as `presented` shows it, so
+ * "top left" is the top left on screen after an earlier rotation or mirror.
+ */
+function pivotFor(point: TransformReferencePoint, size: Size, presented: AffineTransform): Point {
+  if (point === 'center') return { x: size.width / 2, y: size.height / 2 };
+  const box = getAffineBounds(presented, size);
+  const index = TRANSFORM_REFERENCE_POINTS.indexOf(point);
+  return { x: box.x + (box.width * (index % 3)) / 2, y: box.y + (box.height * Math.floor(index / 3)) / 2 };
+}
+
+function aroundPoint(linear: AffineTransform, pivot: Point): AffineTransform {
   return freezeTransform({
     ...linear,
-    e: center.x - linear.a * center.x - linear.c * center.y,
-    f: center.y - linear.b * center.x - linear.d * center.y,
+    e: pivot.x - linear.a * pivot.x - linear.c * pivot.y,
+    f: pivot.y - linear.b * pivot.x - linear.d * pivot.y,
   });
 }
 
@@ -217,10 +247,15 @@ function aroundCenter(linear: AffineTransform, size: Size): AffineTransform {
  * Converts the UI's normalized transform values into one immutable matrix.
  * The defined order is scale/mirror, then rotation, then skew. Positive
  * rotation is clockwise in the editor's y-down coordinate system. SkewX is
- * x += tan(skewX)*y and SkewY is y += tan(skewY)*x. All operations use the
- * untransformed layer center as their pivot.
+ * x += tan(skewX)*y and SkewY is y += tan(skewY)*x. All operations share one
+ * pivot, `args.referencePoint` (absent is the centre; see `pivotFor`).
+ * `presented` is what the layer's retained transforms already do to its rectangle.
  */
-export function transformToolArgsToAffine(args: TransformToolArgs, size: Size): AffineTransform | null {
+export function transformToolArgsToAffine(
+  args: TransformToolArgs,
+  size: Size,
+  presented: AffineTransform = IDENTITY_AFFINE_TRANSFORM
+): AffineTransform | null {
   const rotate = args.rotate ?? 0;
   const skewXDegrees = args.skewX ?? 0;
   const skewYDegrees = args.skewY ?? 0;
@@ -229,6 +264,8 @@ export function transformToolArgsToAffine(args: TransformToolArgs, size: Size): 
   const trapezoid = args.trapezoid ?? 0;
   const values = [rotate, skewXDegrees, skewYDegrees, resizeX, resizeY, trapezoid];
   if (!values.every((value) => Number.isFinite(value))) throw new Error('Transform values must be finite');
+  const referencePoint = args.referencePoint === undefined ? 'center' : args.referencePoint;
+  if (!isTransformReferencePoint(referencePoint)) throw new Error('Transform reference point is not recognised');
   if (trapezoid !== 0) {
     if (!isTrapezoidOnlyTransform(args)) {
       throw new Error('Trapezoid cannot be combined with retained affine transforms');
@@ -261,7 +298,7 @@ export function transformToolArgsToAffine(args: TransformToolArgs, size: Size): 
   };
   const skew: AffineTransform = { a: 1, b: skewY, c: skewX, d: 1, e: 0, f: 0 };
   const linear = multiplyAffineTransforms(skew, multiplyAffineTransforms(rotation, scale));
-  return validateAffineTransform(aroundCenter(linear, size), size);
+  return validateAffineTransform(aroundPoint(linear, pivotFor(referencePoint, size, presented)), size);
 }
 
 export function isTrapezoidOnlyTransform(args: TransformToolArgs): boolean {
@@ -316,11 +353,13 @@ export type RetainedTransformHistoryArgs = Readonly<{
   transform: AffineTransform;
 }>;
 
+/** The reference point is resolved into the matrix here, so history stores no field for it. */
 export function normalizeTransformHistoryArgs(
   args: TransformToolArgs,
-  size: Size
+  size: Size,
+  presented?: AffineTransform
 ): RetainedTransformHistoryArgs | null {
-  const transform = transformToolArgsToAffine(args, size);
+  const transform = transformToolArgsToAffine(args, size, presented);
   return transform ? Object.freeze({ toolName: 'transform', transform }) : null;
 }
 

@@ -505,6 +505,11 @@ const MONOTONE_SLOPE_MARGIN = 0.95;
 const bandLutCache = new Map<string, Float64Array>();
 let lastBandLut: { key: string; lut: Float64Array } | null = null;
 
+/** Read-only view of the cached tone tables, for a memory census. The last one used can outlive the cache's clear. */
+export function bandLutCacheHoldings(): readonly Float64Array[] {
+  return lastBandLut ? [...bandLutCache.values(), lastBandLut.lut] : [...bandLutCache.values()];
+}
+
 /**
  * The tonal-range weight of `range` at Oklab lightness `L = i / (size - 1)`, tilted so that the
  * dodge or burn it drives never reverses the order of two tones.

@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
 import { LINEAR_SRGB_WORKING } from '../../contracts/color';
-import { RasterStoreError, type RasterStoreErrorCode } from '../content';
+import { RasterStoreError, type ContentId, type RasterStoreErrorCode } from '../content';
 import { ContentStore } from '../content-store';
 import { tileKey, tilesOfRaster } from '../tile-address';
 import { createTileMap } from '../tile-map';
-import { descriptor, importUntiled, randomPixels } from './helpers';
+import { MemoryBacking, descriptor, importUntiled, randomPixels } from './helpers';
 
 const codeOf = (fn: () => unknown): RasterStoreErrorCode | 'no-error' => {
   try {
@@ -347,5 +347,56 @@ describe('addressing and partial tiles', () => {
     expect(map.idAt({ tx: -1, ty: -1 })).toBe(map.idAt({ tx: 0, ty: -1 }));
     expect(store.stats().contents).toBe(1);
     expect(store.refsOf(map.idAt({ tx: 0, ty: -1 })!)).toBe(2);
+  });
+});
+
+describe('a backing that fails to delete does not strand references', () => {
+  const THREE = { x: 0, y: 0, width: 768, height: 1 }; // three 1 KiB tiles
+  const build = () => {
+    const backing = new MemoryBacking();
+    const store = new ContentStore({ budgetBytes: 16 * 1024, backing });
+    const empty = createTileMap(store, descriptor(THREE));
+    const failNextDelete = (before: () => void = () => {}) => {
+      const remove = backing.delete.bind(backing);
+      backing.delete = () => {
+        backing.delete = remove;
+        before();
+        throw new Error('delete failed');
+      };
+    };
+    return { store, empty, failNextDelete };
+  };
+  const tile = (seed: number) => randomPixels('rgba8-unorm', 256, seed);
+
+  it('retire gives back every entry', () => {
+    const { store, empty, failNextDelete } = build();
+    const map = importUntiled(empty, randomPixels('rgba8-unorm', 768, 8));
+    failNextDelete();
+    expect(() => map.retire()).toThrow('delete failed');
+    expect(store.stats().contents).toBe(0);
+  });
+
+  it('abort gives back every staged tile and closes the edit', () => {
+    const { store, empty, failNextDelete } = build();
+    const edit = empty.beginEdit();
+    edit.writeTile({ tx: 0, ty: 0 }, tile(1));
+    edit.writeTile({ tx: 1, ty: 0 }, tile(2));
+    failNextDelete();
+    expect(() => edit.abort()).toThrow('delete failed');
+    expect(store.stats()).toMatchObject({ contents: 0, openEdits: 0 });
+    edit.abort();
+    expect(store.stats().openEdits).toBe(0);
+  });
+
+  it("re-staging a tile never releases another holder's reference", () => {
+    const { store, empty, failNextDelete } = build();
+    const edit = empty.beginEdit();
+    const coord = { tx: 0, ty: 0 };
+    edit.writeTile(coord, tile(1));
+    let theirs = '' as ContentId;
+    failNextDelete(() => (theirs = store.put(empty.metaAt(coord)!, tile(1))));
+    expect(() => edit.writeTile(coord, tile(2))).toThrow('delete failed');
+    expect(store.refsOf(theirs)).toBe(1);
+    expect(store.stats()).toMatchObject({ contents: 1, openEdits: 0 });
   });
 });

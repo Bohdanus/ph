@@ -17,6 +17,8 @@
 //  - close an episode without job-level proof that the SAME platform and job family
 //    passed in a NEWER run. The observer artifact lists only non-success jobs, so a
 //    skipped job is invisible in it: whole-run `success` alone is not that proof.
+//  - close an episode on a commit not known to contain the failed one (the same SHA
+//    or a descendant). Unknown ancestry leaves it open.
 //  - let a pull_request, fork or other-workflow run touch main's ledger.
 //  - guess test vs product vs infrastructure from prose. Classification is a small
 //    closed rule set over anchored literal markers; everything else is `unknown`.
@@ -154,7 +156,7 @@ function splitScope(scope) {
 
 /**
  * Wrap a `ci-analysis-<run>.json` artifact (or its `.analysis`) as an observation.
- * `jobs` (optional, [{name, conclusion, labels}]) is the full job list: it is the only
+ * `jobs` (optional, [{name, status?, conclusion, labels}]) is the full job list: it is the only
  * thing that can prove a particular platform/job passed, so only an observation that
  * carries it can close an episode.
  */
@@ -307,7 +309,16 @@ function runCoverage(obs, rows) {
 export function planLedger(input) {
   const { repo, workflowId } = input;
   const events = input.events ?? DEFAULT_EVENTS;
-  const isAncestor = input.isAncestor;
+  // A lookup that fails or does not answer `true` proves no ancestry and must not abort the plan.
+  const isAncestor =
+    input.isAncestor &&
+    ((ancestor, descendant) => {
+      try {
+        return input.isAncestor(ancestor, descendant) === true;
+      } catch {
+        return false;
+      }
+    });
   const ledger = { knownRuns: [], openEpisodes: [], ...(input.ledger ?? {}) };
   const findings = [];
   const ops = [];
@@ -355,7 +366,7 @@ export function planLedger(input) {
   }
   const baselineRuns = [...known.values()];
 
-  // Open episodes, replayed in run order. key -> {id|null, opOrdinal, scope, fp, lastSeen}
+  // Open episodes, replayed in run order. key -> {id|null, opOrdinal, scope, fp, lastSeen, lastSeenSha}
   const open = new Map();
   for (const e of ledger.openEpisodes) {
     open.set(`${e.scope_key}\u0000${e.fingerprint}`, {
@@ -364,6 +375,7 @@ export function planLedger(input) {
       scope: e.scope_key,
       fp: e.fingerprint,
       lastSeen: e.last_seen_run_id ?? 0,
+      lastSeenSha: known.get(e.last_seen_run_id)?.head_sha,
     });
   }
   const coverageByRun = new Map();
@@ -388,7 +400,8 @@ export function planLedger(input) {
 
     if (run.conclusion === 'success') {
       coverageByRun.set(run.id, { complete: true, reasons: [] });
-      if (isLatest) closeRepaired({ run, jobs: obs.jobs, open, ops, findings });
+      // The raw callback: closing reports a failed lookup apart from a negative answer.
+      if (isLatest) closeRepaired({ run, jobs: obs.jobs, open, ops, findings, isAncestor: input.isAncestor });
       continue;
     }
     const rows = classifyAll(analysis);
@@ -486,17 +499,45 @@ export function planLedger(input) {
           findings.push({ kind: 'no-headline-fingerprint-is-coarse', scope, fingerprint: incidentFp, run: run.id });
         }
         if (!EPISODE_CLASSES.has(cls)) continue;
-        if (!isLatest && (latestObs.get(run.id)?.run.conclusion ?? known.get(run.id)?.conclusion) === 'success') {
+        // A later attempt or a descendant green is a CANDIDATE for repair, never proof that the failing case ran and
+        // passed: the same standard `closeRepaired` applies when the order of arrival is chronological. Only a
+        // successor observation carrying job-level fingerprint proof for this platform and job family suppresses
+        // the episode; anything else leaves the failure unresolved and records which successor could not prove it.
+        // The shipped `plan` CLI builds observations from observer artifacts, which carry no successful-job
+        // fingerprint lists, so there every late failure stays unresolved. That is the intended fail-closed default;
+        // a caller with a trusted collector passes `jobs` through observationFromArtifact to earn suppression.
+        const laterAttemptSuccess =
+          !isLatest && (latestObs.get(run.id)?.run.conclusion ?? known.get(run.id)?.conclusion) === 'success';
+        if (laterAttemptSuccess) {
+          const successor = latestObs.get(run.id);
+          if (
+            successor &&
+            !lineageGap(run.head_sha, successor.run.head_sha, input.isAncestor) &&
+            passedFailureProof(successor.jobs, platform, jobKindOf(job), incidentFp)
+          ) {
+            findings.push({
+              kind: 'superseded-failure-no-episode',
+              run: run.id,
+              attempt: run.attempt,
+              fingerprint: incidentFp,
+              proof: 'job-fingerprint',
+              successorAttempt: successor.run.attempt,
+            });
+            continue;
+          }
           findings.push({
-            kind: 'superseded-failure-no-episode',
+            kind: 'late-failure-coverage-unproven',
+            reason: 'later-attempt-success',
             run: run.id,
             attempt: run.attempt,
+            scope,
             fingerprint: incidentFp,
+            successorRun: run.id,
+            successorAttempt: latestAttempt.get(run.id),
           });
-          continue;
         }
-        // A failure older than a known green on a descendant commit is already repaired.
-        const repaired = isAncestor
+        // A known green on a descendant commit carries only its conclusion and ancestry, so it can never prove it.
+        const descendantGreen = isAncestor
           ? baselineRuns.find(
               (r) =>
                 r.branch === run.head_branch &&
@@ -506,19 +547,24 @@ export function planLedger(input) {
                 isAncestor(run.head_sha, r.head_sha)
             )
           : null;
-        if (repaired) {
+        if (descendantGreen && !laterAttemptSuccess) {
           findings.push({
-            kind: 'late-failure-already-repaired',
+            kind: 'late-failure-coverage-unproven',
+            reason: 'descendant-green',
             run: run.id,
+            attempt: run.attempt,
+            scope,
             fingerprint: incidentFp,
-            greenRun: repaired.run_id,
+            successorRun: descendantGreen.run_id,
           });
-          continue;
         }
         const ek = `${scope}\u0000${incidentFp}`;
         const existing = open.get(ek);
         if (existing) {
-          existing.lastSeen = Math.max(existing.lastSeen, run.id);
+          if (run.id >= existing.lastSeen) {
+            existing.lastSeen = run.id;
+            existing.lastSeenSha = run.head_sha;
+          }
           findings.push({ kind: 'recurring-fingerprint', scope, fingerprint: incidentFp, run: run.id });
         } else {
           findings.push({ kind: 'new-signature', scope, fingerprint: incidentFp, run: run.id, class: cls });
@@ -527,7 +573,14 @@ export function planLedger(input) {
         // last_seen_run_id on a recurrence, so it is emitted either way.
         ops.push({ fn: 'ci.open_episode', args: { p_scope: scope, p_fp: incidentFp, p_run: run.id } });
         if (!existing) {
-          open.set(ek, { id: null, opOrdinal: ops.length - 1, scope, fp: incidentFp, lastSeen: run.id });
+          open.set(ek, {
+            id: null,
+            opOrdinal: ops.length - 1,
+            scope,
+            fp: incidentFp,
+            lastSeen: run.id,
+            lastSeenSha: run.head_sha,
+          });
         }
       }
     }
@@ -556,10 +609,38 @@ export function planLedger(input) {
   return { ops, findings, coverage: Object.fromEntries(coverageByRun), watermark };
 }
 
+// Job-level proof that a failure fingerprint passed: a SUCCESSFUL job of the same platform and job family whose
+// trusted collector listed the fingerprint. A green run, or a green job in the same family, is not proof.
+// A job that states a status other than completed contradicts its conclusion; legacy rows carry no status.
+function passedFailureProof(jobs, platform, kind, fingerprint) {
+  return (jobs ?? []).some(
+    (j) =>
+      (j.status === undefined || j.status === 'completed') &&
+      j.conclusion === 'success' &&
+      platformOf(j) === platform &&
+      jobKindOf(j) === kind &&
+      Array.isArray(j.passedFailureFingerprints) &&
+      j.passedFailureFingerprints.includes(fingerprint)
+  );
+}
+
+// Why `sha` is not known to contain the failed commit, or null when it is that commit or a descendant of it.
+function lineageGap(failedSha, sha, isAncestor) {
+  if (!failedSha) return 'prior-failure-sha-unknown';
+  if (sha === failedSha) return null;
+  if (!isAncestor) return 'ancestry-unavailable';
+  try {
+    return isAncestor(failedSha, sha) === true ? null : 'not-a-known-descendant';
+  } catch {
+    return 'ancestry-error';
+  }
+}
+
 // A repaired green: close an open episode only when this run is NEWER than the last
-// time the episode was seen AND job-level evidence shows the episode's platform and
-// job family succeeded in it. Without job-level evidence it is a candidate only.
-function closeRepaired({ run, jobs, open, ops, findings }) {
+// time the episode was seen, job-level evidence shows the episode's platform and
+// job family succeeded in it, AND its commit is the failed one or a known descendant.
+// Without job-level evidence it is a candidate only.
+function closeRepaired({ run, jobs, open, ops, findings, isAncestor }) {
   for (const [key, ep] of [...open]) {
     const { branch, platform, kind } = splitScope(ep.scope);
     if (branch !== run.head_branch) continue;
@@ -574,17 +655,21 @@ function closeRepaired({ run, jobs, open, ops, findings }) {
     }
     // A successful shard in the same family does not prove that the failing
     // test ran. Require explicit fingerprint-level proof from a trusted collector.
-    const proven = (jobs ?? []).some(
-      (j) =>
-        j.conclusion === 'success' &&
-        platformOf(j) === platform &&
-        jobKindOf(j) === kind &&
-        Array.isArray(j.passedFailureFingerprints) &&
-        j.passedFailureFingerprints.includes(ep.fp)
-    );
+    const proven = passedFailureProof(jobs, platform, kind, ep.fp);
     if (!proven) {
       findings.push({
         kind: 'episode-close-candidate-needs-fingerprint-evidence',
+        episode: ep.id ?? ep.fp,
+        scope: ep.scope,
+        run: run.id,
+      });
+      continue;
+    }
+    const gap = lineageGap(ep.lastSeenSha, run.head_sha, isAncestor);
+    if (gap) {
+      findings.push({
+        kind: 'episode-close-candidate-needs-ancestry-evidence',
+        reason: gap,
         episode: ep.id ?? ep.fp,
         scope: ep.scope,
         run: run.id,

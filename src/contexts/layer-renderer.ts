@@ -10,7 +10,9 @@ import type { ToolArgs } from './tool-types.ts';
 import { findToolProcessor, type CreatorToolParams } from '../tools/toolProcessors.ts';
 import type { DocumentSample } from '../tools/documentSample.ts';
 import { documentFrameSize, type DocumentFrame } from './document-frame.ts';
+import { forgetPaintedDocument } from './painted-document.ts';
 import { recordLayerRenderTelemetry, type LayerRenderOutcome } from './render-telemetry.ts';
+import { retireCanvas } from './retire-canvas.ts';
 import {
   CanvasFilterUnsupportedError,
   FilterArgumentUnrenderableError,
@@ -123,31 +125,28 @@ function createShapeSurface(size: Size): {
   context: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 } | null {
   let surface: SnapshotSurface | null = null;
+  let transferred = false;
   try {
     surface = createSnapshotSurface(size);
     let context = surface.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
     if (!context || typeof context.drawImage !== 'function') {
-      releaseShapeSurface(surface);
+      releaseRenderScratch(surface);
+      surface = null;
       const fallback = document.createElement('canvas');
+      // Owned before it is sized: a refused height must not strand the width it has already taken.
+      surface = fallback;
       fallback.width = size.width;
       fallback.height = size.height;
-      surface = fallback;
       context = fallback.getContext('2d');
     }
-    if (!context) {
-      releaseShapeSurface(surface);
-      return null;
-    }
+    if (!context) return null;
+    transferred = true;
     return { surface, context };
   } catch {
-    if (surface) releaseShapeSurface(surface);
     return null;
+  } finally {
+    if (!transferred) releaseRenderScratch(surface);
   }
-}
-
-function releaseShapeSurface(surface: SnapshotSurface): void {
-  surface.width = 0;
-  surface.height = 0;
 }
 
 function hasUsableRaster(bitmap: BitmapSource | null): bitmap is BitmapSource {
@@ -229,8 +228,8 @@ function bitmapMatchesShapeSource(bitmap: BitmapSource, source: object, args: Sh
   } catch {
     isSourceOnly = false;
   } finally {
-    if (sourceSurface) releaseShapeSurface(sourceSurface.surface);
-    if (compareSurface) releaseShapeSurface(compareSurface.surface);
+    if (sourceSurface) releaseRenderScratch(sourceSurface.surface);
+    if (compareSurface) releaseRenderScratch(compareSurface.surface);
   }
 
   if (immutableBitmap) sourceOnlyShapeBitmapCache.set(bitmapKey, { source, isSourceOnly });
@@ -403,7 +402,7 @@ export function drawLayerSource(
       } catch {
         // Failure in this optional sharp-render path must not hide a valid cached raster.
       } finally {
-        releaseShapeSurface(shapeSurface.surface);
+        releaseRenderScratch(shapeSurface.surface);
       }
       if (rendered) return true;
     }
@@ -433,30 +432,42 @@ export function drawLayerSource(
       : getLayerBitmap(layer, position, backingScale));
   if (!hasUsableRaster(bitmap)) return false;
 
+  // The shape tool draws a new canvas for each call, which is given back once drawn. A text surface stays: the text
+  // tool caches and shares it.
+  const madeForThisDraw =
+    !cachedRaster &&
+    bitmap !== layer.bitmap &&
+    source?.kind === 'tool' &&
+    RETAINED_VECTOR_TOOL_NAMES.has(source.args.toolName);
+
   // `position` and presentation operations use document-space CSS pixels. The destination
   // context already carries `backingScale`, so drawing a HiDPI bitmap at its raw pixel size
   // here applies that scale twice and shifts/scales the layer's pixels in the document.
   const sourceSize = { width: effectivePosition.width, height: effectivePosition.height };
 
-  const target: PresentationDrawTarget = { kind: 'document', frame: documentFrame };
-  const evaluation = evaluatePresentationForDraw(
-    {
-      position: effectivePosition,
-      sourceSize,
-      operations,
-      mode: 'layer-bounds',
-    },
-    // The `document` target is what makes the uncapped bounds safe here, and it is the same
-    // object the draw below uses, so the two cannot drift apart.
-    target
-  );
-  if (evaluation.filter !== 'none') requireLayerFilterSupport(layer.operations);
-
-  ctx.save();
   try {
-    drawEvaluatedPresentation(ctx, bitmap, evaluation, target);
+    const target: PresentationDrawTarget = { kind: 'document', frame: documentFrame };
+    const evaluation = evaluatePresentationForDraw(
+      {
+        position: effectivePosition,
+        sourceSize,
+        operations,
+        mode: 'layer-bounds',
+      },
+      // The `document` target is what makes the uncapped bounds safe here, and it is the same
+      // object the draw below uses, so the two cannot drift apart.
+      target
+    );
+    if (evaluation.filter !== 'none') requireLayerFilterSupport(layer.operations);
+
+    ctx.save();
+    try {
+      drawEvaluatedPresentation(ctx, bitmap, evaluation, target);
+    } finally {
+      ctx.restore();
+    }
   } finally {
-    ctx.restore();
+    if (madeForThisDraw) retireCanvas(bitmap);
   }
   return true;
 }
@@ -488,21 +499,28 @@ export function drawLayer(
 export function composeDocumentSample(layers: readonly Layer[], documentFrame: DocumentFrame): DocumentSample | null {
   const size = documentFrameSize(documentFrame);
   const canvas = new OffscreenCanvas(Math.max(1, size.width), Math.max(1, size.height));
-  const context = canvas.getContext('2d') as unknown as CanvasRenderingContext2D | null;
-  if (!context) return null;
-  context.imageSmoothingEnabled = false;
-  for (const layer of layers) {
-    if (!layer.visible) continue;
-    try {
-      // A layer the presentation would skip (no bitmap, a filter this browser cannot apply)
-      // contributes nothing here either.
-      drawLayer(context, layer, documentFrame, false, 1);
-    } catch (error) {
-      if (error instanceof FilterArgumentUnrenderableError || error instanceof CanvasFilterUnsupportedError) continue;
-      throw error;
+  let sampled = false;
+  try {
+    const context = canvas.getContext('2d') as unknown as CanvasRenderingContext2D | null;
+    if (!context) return null;
+    context.imageSmoothingEnabled = false;
+    for (const layer of layers) {
+      if (!layer.visible) continue;
+      try {
+        // A layer the presentation would skip (no bitmap, a filter this browser cannot apply)
+        // contributes nothing here either.
+        drawLayer(context, layer, documentFrame, false, 1);
+      } catch (error) {
+        if (error instanceof FilterArgumentUnrenderableError || error instanceof CanvasFilterUnsupportedError) continue;
+        throw error;
+      }
     }
+    sampled = true;
+    return { bitmap: canvas, x: documentFrame.x, y: documentFrame.y };
+  } finally {
+    // Without a sample no caller receives the surface, so nothing else can release it.
+    if (!sampled) retireCanvas(canvas);
   }
-  return { bitmap: canvas, x: documentFrame.x, y: documentFrame.y };
 }
 
 type SnapshotSurface = OffscreenCanvas | HTMLCanvasElement;
@@ -702,6 +720,7 @@ function drawLayersToCanvasAttempt(
         return false;
       }
       needsRestore = true;
+      forgetPaintedDocument(canvas);
       resizeCanvas(canvas, size.width, size.height, backingScale);
       const context = canvas.getContext('2d');
       if (!context) {

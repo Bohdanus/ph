@@ -1,0 +1,242 @@
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react';
+import { useStore } from './StoreContext.tsx';
+import { createStoreWorkspace, livePhotoSlot } from './store-workspace.ts';
+import { isDocumentGestureOpen } from '../hooks/document-gesture.ts';
+import { hasFilterGalleryDraftOwners } from '../hooks/filter-gallery-draft.ts';
+import { hasLayerWork } from '../hooks/layer-work.ts';
+import { currentDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
+import { captureColorSamplers, restoreColorSamplers } from '../tools/color-sampler-store.ts';
+import { captureRulerMeasurement, restoreRulerMeasurement } from '../tools/ruler-measurement-store.ts';
+import { readClientViewportRect } from '../util/client-viewport.ts';
+import { containFit } from '../util/contain-fit.ts';
+import { prepareDocumentSurfaces } from '../util/document-surfaces.ts';
+import { MAX_CREATABLE_DOCUMENT_PIXELS } from '../util/raster-limits.ts';
+import { hasPendingText } from '../util/typeGuards.ts';
+import { finishDisposals } from './disposal-errors.ts';
+import { documentFrameSize } from './document-frame.ts';
+import {
+  preserveViewScaleCompensationAcrossDisplayScaleChange,
+  viewStateForDocument,
+  viewStateRef,
+  viewTransformOf,
+} from './view-state.ts';
+
+export type EditorWorkspace = ReturnType<typeof createStoreWorkspace>;
+const WorkspaceContext = createContext<EditorWorkspace | null>(null);
+
+type StoreHost = { store: ReturnType<typeof useStore>[0]; dispatch: ReturnType<typeof useStore>[1] };
+
+/** Resolves once the browser has painted what is in the page now. A hidden page paints nothing, so it only yields. */
+function nextPaint(): Promise<void> {
+  return new Promise((resolve) => {
+    if (document.visibilityState === 'hidden') {
+      setTimeout(resolve, 0);
+      return;
+    }
+    const done = () => {
+      document.removeEventListener('visibilitychange', hidden);
+      setTimeout(resolve, 0);
+    };
+    // A page hidden while it waits is given no frame.
+    const hidden = () => {
+      if (document.visibilityState === 'hidden') done();
+    };
+    document.addEventListener('visibilitychange', hidden);
+    // The frame's callbacks run before its paint; a task queued from one runs after it.
+    requestAnimationFrame(done);
+  });
+}
+
+/** How the live photo is fitted into the canvas area now. Null while that area has no size. */
+function displayScale(store: StoreHost['store']): Readonly<{ fit: number; ratio: number }> | null {
+  const container = store.containerRef.current;
+  if (!container) return null;
+  const { width, height } = readClientViewportRect(container);
+  if (width <= 0 || height <= 0) return null;
+  const frame = documentFrameSize(store.getCurrentState().documentFrame);
+  return { fit: containFit({ width, height }, frame).scale, ratio: currentDevicePixelRatio() };
+}
+
+/** The view and the measurements of the live photo. The view preferences are the workspace's and are not included. */
+function capturePhotoView(host: () => StoreHost): () => void {
+  const transform = viewTransformOf(viewStateRef.current);
+  const before = displayScale(host().store);
+  const samplers = captureColorSamplers();
+  const ruler = captureRulerMeasurement();
+  const restoreTransform = () => {
+    const now = displayScale(host().store);
+    // The canvas area may have changed size while the photo was away (the row of photos appears with the second one). As for a
+    // photo that stayed, one that is not fitted to the screen keeps its magnification.
+    const fitScaleCompensation =
+      transform.fitToScreen || !before || !now
+        ? transform.fitScaleCompensation
+        : preserveViewScaleCompensationAcrossDisplayScaleChange(
+            transform.zoom,
+            transform.fitScaleCompensation,
+            before.fit,
+            now.fit,
+            before.ratio,
+            now.ratio
+          );
+    viewStateRef.current = viewStateForDocument(viewStateRef.current, { ...transform, fitScaleCompensation });
+  };
+  // Each is attempted whatever the others do, so that none is left showing the other photo's.
+  return () =>
+    finishDisposals([restoreTransform, () => restoreColorSamplers(samplers), () => restoreRulerMeasurement(ruler)]);
+}
+
+function resetPhotoView(): void {
+  finishDisposals([
+    () => {
+      viewStateRef.current = viewStateForDocument(viewStateRef.current, undefined);
+    },
+    () => restoreColorSamplers(),
+    () => restoreRulerMeasurement(),
+  ]);
+}
+
+function makeOwner(initial: StoreHost) {
+  let current = initial;
+  let composing = false;
+  /** The document React last committed. Null once the provider is gone. */
+  let committedId: string | null = null;
+  /** Photos published since that commit. The next one draws whichever is live by then, so it ends every wait. */
+  let awaitingCommit: (() => void)[] = [];
+  return {
+    /** The canvas area has drawn the document React just committed: this provider's layout effects run after its children's. */
+    committed(documentId: string | null) {
+      committedId = documentId;
+      const waiting = awaitingCommit;
+      awaitingCommit = [];
+      for (const resolve of waiting) resolve();
+    },
+    setComposing(value: boolean) {
+      composing = value;
+    },
+    update(next: StoreHost) {
+      current = next;
+    },
+    workspace: createStoreWorkspace({
+      canTransition: () => {
+        const live = current.store.getCurrentState();
+        return (
+          !composing &&
+          !isDocumentGestureOpen() &&
+          !hasFilterGalleryDraftOwners() &&
+          !hasLayerWork(live.documentId) &&
+          // The provider's own refs, which tools write. getCurrentState() holds the reducer's placeholders.
+          !hasPendingText(current.store.currentArgs.current) &&
+          Object.keys(current.store.previewLayers.current).length === 0 &&
+          live.selectionDraft.status === 'idle'
+        );
+      },
+      hasPendingHistory: () => {
+        const live = current.store.getCurrentState();
+        // The provider's own observation. getCurrentState() holds the reducer's placeholder, which always says no.
+        return current.store.hasPendingHistoryReplayPresentation(live.documentId, live.documentRevision);
+      },
+      getCurrentState: () => current.store.getCurrentState(),
+      dispatch: (action) => current.dispatch(action),
+      stageSurfaces: ({ documentId, totalSize: { width, height } }) => {
+        const ratio = currentDevicePixelRatio();
+        // Such a photo can be opened and shown, but is too large to stage. It must not be stranded, so its canvases are
+        // resized in place after the switch, as an ordinary switch does. They take the same memory.
+        if (Math.round(width * ratio) * Math.round(height * ratio) > MAX_CREATABLE_DOCUMENT_PIXELS)
+          return { cancel: () => undefined };
+        const { canvasRef, toolOverlayRef, rectOverlayRef } = current.store;
+        return prepareDocumentSurfaces([canvasRef, toolOverlayRef, rectOverlayRef], documentId, width, height, ratio);
+      },
+      capturePhotoView: () => capturePhotoView(() => current),
+      resetPhotoView,
+      afterPaint: (documentId) =>
+        new Promise<void>((resolve) => {
+          if (committedId === null || committedId === documentId) resolve();
+          else awaitingCommit.push(resolve);
+        }).then(nextPaint),
+    }),
+  };
+}
+
+/** A single workspace binding for the lifetime of the enclosing StoreProvider. */
+export function WorkspaceProvider({ children }: { children: ReactNode }) {
+  const [store, dispatch] = useStore();
+  const [owner] = useState(() => makeOwner({ store, dispatch }));
+  const { workspace } = owner;
+  useLayoutEffect(() => {
+    owner.update({ store, dispatch });
+    owner.committed(store.documentId);
+    const live = store.getCurrentState();
+    if (!live.hasImage || live.documentId === 'uninitialized') return;
+
+    const snapshot = workspace.workspace.getSnapshot();
+    if (snapshot.activeId === null) {
+      // The first real document may be restored or opened before the carousel is ever used. Register it before
+      // paint so the workspace and the editor never expose a document without its owning session.
+      if (snapshot.sessions.length === 0) workspace.adoptLive(live.fileName || 'Untitled');
+      return;
+    }
+
+    const active = snapshot.sessions.find((session) => session.id === snapshot.activeId);
+    if (active && active.data.documentId !== live.documentId) {
+      // Legacy File > Open / New routes replace just the live document. Keep their longstanding one-photo semantics,
+      // but refresh the active slot before the next browser event can switch or close using its old document id.
+      workspace.workspace.update(active.id, {
+        label: live.fileName || 'Untitled',
+        data: livePhotoSlot(live),
+      });
+    } else if (active && live.fileName && active.label !== live.fileName) {
+      // An accepted save or a decoded import names the live photo without replacing its document. Its session follows; the
+      // slot is kept as it is, and a photo that has no name of its own keeps the title it was opened under.
+      workspace.workspace.update(active.id, { label: live.fileName, data: active.data });
+    }
+  }, [owner, store, dispatch, workspace]);
+  useEffect(() => {
+    const start = () => owner.setComposing(true);
+    const end = () => owner.setComposing(false);
+    document.addEventListener('compositionstart', start, true);
+    document.addEventListener('compositionend', end, true);
+    return () => {
+      document.removeEventListener('compositionstart', start, true);
+      document.removeEventListener('compositionend', end, true);
+      owner.setComposing(false);
+      workspace.cancelPendingOperations();
+      owner.committed(null);
+    };
+  }, [owner, workspace]);
+  return <WorkspaceContext.Provider value={workspace}>{children}</WorkspaceContext.Provider>;
+}
+
+/** The workspace, or null outside a WorkspaceProvider, for state that is kept per open photo. */
+export function useOptionalWorkspace(): EditorWorkspace | null {
+  return useContext(WorkspaceContext);
+}
+
+export function useEditorWorkspace(): EditorWorkspace {
+  const workspace = useContext(WorkspaceContext);
+  if (!workspace) throw new Error('useEditorWorkspace must be used within WorkspaceProvider');
+  return workspace;
+}
+
+const subscribeNothing = () => () => {};
+
+/**
+ * True while photos are open and none is active (PEWORK-1421). There is then no document to replace: the store refuses one, so
+ * New, Open and drop must say so instead of offering it. False outside a WorkspaceProvider.
+ */
+export function useParkedShell(): boolean {
+  const owner = useContext(WorkspaceContext);
+  const read = () => {
+    if (!owner) return false;
+    const { activeId, sessions } = owner.workspace.getSnapshot();
+    return activeId === null && sessions.length > 0;
+  };
+  return useSyncExternalStore(owner?.workspace.subscribe ?? subscribeNothing, read, read);
+}

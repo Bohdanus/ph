@@ -547,6 +547,7 @@ describe('tool settings persistence', () => {
     vi.useFakeTimers();
     const { snapshots, unmount } = renderProviders();
 
+    act(() => snapshots.at(-1)!.tool.patchToolArgs('reposition', { autoSelect: false }));
     act(() => snapshots.at(-1)!.tool.patchToolArgs('dodge', { protectTones: false }));
     act(() => snapshots.at(-1)!.tool.patchToolArgs('burn', { protectTones: false }));
     act(() => snapshots.at(-1)!.tool.patchToolArgs('sponge', { sceneLinear: true, protectSkin: true }));
@@ -560,6 +561,7 @@ describe('tool settings persistence', () => {
     act(() => vi.advanceTimersByTime(500));
 
     const payload = JSON.parse(window.localStorage.getItem(TOOL_SETTINGS_STORAGE_KEY) ?? 'null');
+    expect(payload.tools.reposition).toEqual({ autoSelect: false });
     expect(payload.tools.dodge.protectTones).toBe(false);
     expect(payload.tools.burn.protectTones).toBe(false);
     expect(payload.tools.sponge.sceneLinear).toBe(true);
@@ -573,6 +575,7 @@ describe('tool settings persistence', () => {
     unmount();
     __resetToolSettingsPersistenceForTests();
     const reloaded = renderProviders();
+    expect(lastSavedSettings.reposition.autoSelect).toBe(false);
     expect(lastSavedSettings.dodge.protectTones).toBe(false);
     expect(lastSavedSettings.burn.protectTones).toBe(false);
     expect(lastSavedSettings.sponge.sceneLinear).toBe(true);

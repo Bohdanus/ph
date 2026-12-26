@@ -330,13 +330,13 @@ class World {
     } else if (o.status !== 'pending') {
       expect(result, where).toMatchObject({ ok: false, code: 'settled' });
       bump(this.stats, 'adopt:refused-settled');
-    } else if (w * h * 4 !== o.final) {
+    } else if (bitmap.width !== w || bitmap.height !== h || w * h * 4 !== o.final) {
       expect(result, where).toMatchObject({ ok: false, code: 'size-mismatch' });
-      o.status = 'failed';
+      // A refusal leaves the reservation for the bitmap's owner to return.
       bump(this.stats, 'adopt:size-mismatch');
     } else if (sharedBytes !== undefined && this.idents.has(bitmap) && this.idents.get(bitmap)?.bytes !== o.final) {
       expect(result, where).toMatchObject({ ok: false, code: 'size-mismatch' });
-      o.status = 'failed';
+      // A refusal leaves the reservation for the bitmap's owner to return.
       bump(this.stats, 'adopt:ledger-size-mismatch');
     } else {
       expect(result, where).toEqual({ ok: true });
@@ -651,7 +651,6 @@ describe('PEWORK-628 sequence model (independent oracle)', () => {
       'adopt:immediate-release:stale-generation',
       'adopt:shared-holder',
       'adopt:size-mismatch',
-      'adopt:ledger-size-mismatch',
       'adopt:refused-cancelled',
       'cancel',
       'settle',

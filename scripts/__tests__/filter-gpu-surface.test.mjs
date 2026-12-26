@@ -195,6 +195,32 @@ describe('the reviewed pattern list', () => {
     }
   });
 
+  it('a change to the raster size limits changes the digest, so earlier receipts stop matching (PEWORK-1448)', () => {
+    const tree = (limits, other) =>
+      parseLsTree(
+        lsTree([
+          ['100644', 'blob', limits, 'src/util/raster-limits.ts'],
+          ['100644', 'blob', other, 'src/util/zip.ts'],
+        ])
+      );
+    const base = computeSurfaceDigest(tree(A, B)).digest;
+    expect(computeSurfaceDigest(tree(C, B)).digest).not.toBe(base);
+    expect(computeSurfaceDigest(tree(A, C)).digest).toBe(base);
+  });
+
+  it('a change to session acceptance invalidates the previous GPU receipt (PEWORK-1530)', () => {
+    const tree = (session, other) =>
+      parseLsTree(
+        lsTree([
+          ['100644', 'blob', session, 'src/engine/workspace/session-identity.ts'],
+          ['100644', 'blob', other, 'src/util/zip.ts'],
+        ])
+      );
+    const base = computeSurfaceDigest(tree(A, B)).digest;
+    expect(computeSurfaceDigest(tree(C, B)).digest).not.toBe(base);
+    expect(computeSurfaceDigest(tree(A, C)).digest).toBe(base);
+  });
+
   it('includes the runner, the qualification definition and every qualification spec, and no unit test', () => {
     const list = [...FILTER_GPU_SURFACE_PATTERNS];
     expect(list).toContain('src/filters/**');
@@ -215,6 +241,8 @@ describe('the surface contains what src/filters imports (static value-import clo
     'src/util/draw.ts': 'brush and path drawing; selection.ts takes only pointsBoundingPos (bounds of a path)',
     'src/util/rect.ts': 'rectangle arithmetic of selection bounds, not pixel values',
     'src/util/canvas.ts': 'resetOverlayAlpha for the on-screen selection overlay, not filter output',
+    'src/util/release-canvas.ts':
+      'gives back the backing store of a canvas the caller is done with; no canvas whose pixels are returned is passed',
     'src/contexts/document-frame.ts': 'document-to-canvas coordinate mapping of selection paths',
   };
 
@@ -226,8 +254,9 @@ describe('the surface contains what src/filters imports (static value-import clo
     });
 
   const resolveImport = (from, specifier) => {
-    if (!specifier.startsWith('.')) return null; // packages are pinned by the lockfile, not the surface
-    const base = posix.normalize(posix.join(posix.dirname(from), specifier));
+    const alias = specifier.startsWith('@/'); // `@` is `src` (tsconfig.app.json, vite.config.ts)
+    if (!alias && !specifier.startsWith('.')) return null; // packages are pinned by the lockfile, not the surface
+    const base = alias ? `src/${specifier.slice(2)}` : posix.normalize(posix.join(posix.dirname(from), specifier));
     for (const candidate of [base, `${base}.ts`, `${base}.tsx`, `${base}/index.ts`])
       if (existsSync(join(ROOT, candidate)) && statSync(join(ROOT, candidate)).isFile()) return candidate;
     return `unresolved:${base}`;
@@ -249,6 +278,13 @@ describe('the surface contains what src/filters imports (static value-import clo
       } else if (!ts.isExportDeclaration(statement) || statement.isTypeOnly) continue;
       found.push(specifier.text);
     }
+    const dynamic = (node) => {
+      const [first] =
+        ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword ? node.arguments : [];
+      if (first && ts.isStringLiteral(first)) found.push(first.text);
+      ts.forEachChild(node, dynamic);
+    };
+    dynamic(source);
     return found;
   };
 
@@ -279,6 +315,16 @@ describe('the surface contains what src/filters imports (static value-import clo
       .map(([file, via]) => `${file} (imported by ${via})`);
     expect(outside).toEqual([]);
     expect(ROOTS).toContain('src/filters/webgl2-filter-runner.ts');
+  });
+
+  // Admission, refusal and retry live in hooks: they decide whether a filter runs at all, so a receipt taken before
+  // one of them changed must not stay valid (review follow-up of PEWORK-1029).
+  it('every module under src/hooks that imports from src/filters is in the surface', () => {
+    const hooks = walk('src/hooks').filter((file) =>
+      valueImports(file).some((specifier) => resolveImport(file, specifier)?.startsWith('src/filters/'))
+    );
+    expect(hooks.filter((file) => !FILTER_GPU_SURFACE_PATTERNS.some((p) => patternSelects(p, file)))).toEqual([]);
+    expect(hooks).toContain('src/hooks/useFilterDialog.ts');
   });
 
   it('explains only modules the closure actually reaches (no stale exclusions)', () => {

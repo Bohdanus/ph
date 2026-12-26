@@ -3,12 +3,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
 
 import { AutoSaveProvider, useAutoSave } from '../AutoSaveContext.tsx';
+import { isAutosaveRunning } from '../autosave-activity.ts';
 import type { AutosaveMetadata, AutosaveRecord } from '../autosave-storage.ts';
 import type { Layer, LayersRecord } from '../layer-types.ts';
 import type { Size } from '../general-types.ts';
 import type { DocumentFrame } from '../document-frame.ts';
 import type { ToolName } from '../tool-types.ts';
 import type { TextToolArgs } from '../../tools/text.ts';
+import type { DocumentImportOptions } from '../../hooks/useApp.ts';
 
 const TOTAL_SIZE: Size = { width: 800, height: 600 };
 const DOCUMENT_FRAME: DocumentFrame = { x: 0, y: 0, width: 800, height: 600 };
@@ -68,6 +70,7 @@ const {
     fileName: 'test.psd',
     totalSize: { width: 800, height: 600 } as Size,
     documentFrame: { x: 0, y: 0, width: 800, height: 600 } as DocumentFrame,
+    documentResolution: 300,
     documentId: 'test-doc-id',
     documentRevision: 1,
     branchRevision: 0,
@@ -102,6 +105,7 @@ vi.mock('../StoreContext.tsx', () => ({
       fileName: storeState.fileName,
       totalSize: storeState.totalSize,
       documentFrame: storeState.documentFrame,
+      documentResolution: storeState.documentResolution,
       documentId: storeState.documentId,
       documentRevision: storeState.documentRevision,
       branchRevision: storeState.branchRevision,
@@ -111,6 +115,7 @@ vi.mock('../StoreContext.tsx', () => ({
       backgroundColor: storeState.backgroundColor,
       layers: storeState.layers,
       getCurrentState: () => storeState,
+      isWorkspaceShell: () => false,
     },
     vi.fn(),
   ],
@@ -121,7 +126,13 @@ vi.mock('../useLayer.ts', () => ({
 }));
 
 vi.mock('../UnsavedChangesContext.tsx', () => ({
-  useUnsavedChanges: () => ({ confirmDiscard: confirmDiscardMock, isDocumentDirty: () => false }),
+  useUnsavedChanges: () => ({
+    confirmDiscard: confirmDiscardMock,
+    isDocumentDirty: () => false,
+    // Recovery asks through this (PEWORK-601); the answer is still `confirmDiscardMock`'s.
+    requestReplacement: async (reason: string) =>
+      (await confirmDiscardMock(reason)) ? { isCurrent: () => true, renew: async () => true } : null,
+  }),
 }));
 
 vi.mock('../useCurrentTool.tsx', () => ({
@@ -210,7 +221,10 @@ function setupCommonMocks() {
   clearAutosaveMock.mockResolvedValue(undefined);
   clearAutosaveIfCurrentMock.mockReset();
   clearAutosaveIfCurrentMock.mockResolvedValue({ status: 'deleted', deleted: baseMetadata });
-  setImageFromUploadMock.mockResolvedValue(true);
+  setImageFromUploadMock.mockImplementation(async (_data: unknown, options?: DocumentImportOptions) => {
+    options?.onPublished?.({ documentId: storeState.documentId });
+    return true;
+  });
   confirmDiscardMock.mockResolvedValue(true);
   loadPsdMock.mockResolvedValue({ size: TOTAL_SIZE, layers: {}, warnings: [] });
   // Drop queued once-values a failed test left behind, so it cannot feed the next test's startup read.
@@ -331,7 +345,13 @@ describe('AutoSaveProvider: save trigger', () => {
       await Promise.resolve();
     });
 
-    expect(savePsdMock).toHaveBeenCalledWith({ top, background }, storeState.totalSize, storeState.documentFrame);
+    expect(savePsdMock).toHaveBeenCalledWith(
+      { top, background },
+      storeState.totalSize,
+      storeState.documentFrame,
+      undefined,
+      300
+    );
     expect(saveAutosaveMock).toHaveBeenCalledTimes(1);
     expect(saveAutosaveMock.mock.calls[0]![0].metadata.background).toEqual({
       version: 1,
@@ -505,6 +525,40 @@ describe('AutoSaveProvider: save trigger', () => {
       await Promise.resolve();
     });
     expect(clearAutosaveMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['succeeds', (finish: (buffer: ArrayBuffer) => void) => finish(new ArrayBuffer(8))],
+    ['fails', (_finish: unknown, fail: (error: Error) => void) => fail(new Error('encode failed'))],
+  ])('says an autosave is running until its encode %s', async (_label, settle) => {
+    let finish!: (buffer: ArrayBuffer) => void;
+    let fail!: (error: Error) => void;
+    savePsdMock.mockImplementation(
+      () =>
+        new Promise<ArrayBuffer>((resolve, reject) => {
+          finish = resolve;
+          fail = reject;
+        })
+    );
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await mountChecked(() => {
+      storeState.hasUnsavedChanges = true;
+    });
+    expect(isAutosaveRunning()).toBe(false);
+
+    await act(async () => {
+      vi.advanceTimersByTime(1000);
+      await Promise.resolve();
+    });
+    expect(savePsdMock).toHaveBeenCalledTimes(1);
+    expect(isAutosaveRunning()).toBe(true);
+
+    await act(async () => {
+      settle(finish, fail);
+      for (let tick = 0; tick < 10; tick += 1) await Promise.resolve();
+    });
+    expect(isAutosaveRunning()).toBe(false);
+    logged.mockRestore();
   });
 
   it('does not persist a text draft when it is cancelled during serialization', async () => {
@@ -928,7 +982,7 @@ describe('AutoSaveProvider: recoverFromAutosave', () => {
     expect(loadPsdMock).toHaveBeenCalledWith(new ArrayBuffer(8), { background: undefined });
     expect(setImageFromUploadMock).toHaveBeenCalledWith(
       { fileName: baseMetadata.fileName, document: { size: TOTAL_SIZE, layers: psdLayers, warnings: [] } },
-      { hasUnsavedChanges: true, startedAtRevision: 0 }
+      { hasUnsavedChanges: true, startedAtRevision: 0, approval: expect.any(Object), onPublished: expect.any(Function) }
     );
     expect(clearAutosaveMock).not.toHaveBeenCalled();
     expect(api.autosaveMetadata).toBe(null);
@@ -1406,9 +1460,10 @@ describe('AutoSaveProvider: startup check window', () => {
     expect(api.autosaveMetadata).toEqual(baseMetadata);
 
     loadAutosaveMock.mockResolvedValue(STORED_A);
-    setImageFromUploadMock.mockImplementation(async () => {
+    setImageFromUploadMock.mockImplementation(async (_data: unknown, options: DocumentImportOptions) => {
       storeState.documentId = 'recovered-a';
       storeState.historyIndex = 7;
+      options.onPublished?.({ documentId: 'recovered-a' });
       return true;
     });
     await act(async () => {

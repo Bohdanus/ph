@@ -48,9 +48,9 @@
  *
  * ONE DELIBERATE DEVIATION from the float version (see `propagateChromaQ16()`): an isolated gated pixel
  * whose every neighbour carries integer weight 0 (all at least 0.912 L away, or themselves almost fully
- * gated) is left alone, where the float version, whose weights there are about 1e-5 against its 1e-9 floor,
- * moves it by up to 24 levels in the worst case found. That case is outside the quality contract and is
- * pinned by the tests as the deviation. Near-black pixels (every channel below about 10), whose Oklab hue is
+ * gated) is left alone, where the float version, whose weights there are small but above its 1e-9 floor,
+ * moves it. The difference has no small bound: 255 levels on an adversarial 4 px cell mosaic. It is outside
+ * the quality contract and pinned in `__tests__/defringe-int-deviation-worst-case.test.ts`. Near-black pixels (every channel below about 10), whose Oklab hue is
  * barely defined, can also differ by a few levels.
  *
  * ROUNDING. `>>` on a negative value is an arithmetic (flooring) shift in JavaScript and in GLSL ES 3.00

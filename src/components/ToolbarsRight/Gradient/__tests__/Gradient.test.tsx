@@ -55,6 +55,7 @@ const getType = () => screen.getByLabelText('Type') as HTMLSelectElement;
 const getOpacity = () => screen.getByLabelText('Opacity') as HTMLInputElement;
 const getColourA = () => screen.getByLabelText('Colour A') as HTMLInputElement;
 const getColourB = () => screen.getByLabelText('Colour B') as HTMLInputElement;
+const getReverse = () => screen.getByLabelText('Reverse') as HTMLInputElement;
 
 /** The visible caption of the control, label text plus live readout. */
 const caption = (slider: HTMLElement) => slider.parentElement?.textContent ?? '';
@@ -90,9 +91,10 @@ describe('Gradient toolbar', () => {
   it('renders exactly the controls the gradient args can hold', () => {
     render(<Gradient />);
 
-    // `GradientToolArgs` is `{ type, from, to, colorA, colorB, alpha }`. `from`/`to` are the
-    // drag rather than a preference, so they are not controls. Photoshop's Angle, Reflected,
-    // Diamond, reverse/loop/dither group and per-stop opacity have no field here.
+    // `GradientToolArgs` is `{ type, from, to, colorA, colorB, alpha, reverse }`. `from`/`to` are the
+    // drag rather than a preference, so they are not controls. Photoshop's Mode, Dither, Method
+    // and per-stop opacity have no field here.
+    expect(screen.getAllByRole('checkbox')).toHaveLength(1);
     expect(screen.getAllByRole('slider')).toHaveLength(1);
     expect(screen.getAllByRole('combobox')).toHaveLength(1);
     expect(screen.queryAllByRole('button')).toHaveLength(0);
@@ -109,16 +111,17 @@ describe('Gradient toolbar', () => {
     expect(caption(getOpacity())).toBe('Opacity100%');
   });
 
-  it('exposes exactly the two gradient types the args union can hold, in DOM order', () => {
+  it('exposes the five gradient types the args union holds, in DOM order', () => {
     render(<Gradient />);
 
-    // Photoshop ships five; the args type holds two, and an option the processor cannot be
-    // given is a value the bar would render and the tool would ignore.
     const options = Array.from(getType().options, (option) => [option.value, option.textContent]);
 
     expect(options).toEqual([
       ['linear', 'Linear'],
       ['radial', 'Radial'],
+      ['angle', 'Angle'],
+      ['reflected', 'Reflected'],
+      ['diamond', 'Diamond'],
     ]);
   });
 
@@ -155,9 +158,42 @@ describe('Gradient toolbar', () => {
 
       // The bar looks the value up in `GRADIENT_TYPES` and returns early on a miss, so a
       // value the processor has no case for can never reach the args.
-      fireEvent.change(getType(), { target: { value: 'angle' } });
+      fireEvent.change(getType(), { target: { value: 'spiral' } });
 
       expect(mockPatchToolArgs).not.toHaveBeenCalled();
+    });
+
+    it.each(['angle', 'reflected', 'diamond'])('writes %s through patchToolArgs', (type) => {
+      render(<Gradient />);
+
+      fireEvent.change(getType(), { target: { value: type } });
+
+      expect(mockPatchToolArgs).toHaveBeenCalledExactlyOnceWith('gradient', { type });
+      expect(getType()).toHaveValue(type);
+    });
+  });
+
+  describe('reverse', () => {
+    it('starts off, turns on, and turns off by clearing the field rather than writing false', () => {
+      render(<Gradient />);
+      expect(getReverse()).not.toBeChecked();
+
+      fireEvent.click(getReverse());
+      expect(mockPatchToolArgs).toHaveBeenLastCalledWith('gradient', { reverse: true });
+      expect(getReverse()).toBeChecked();
+
+      fireEvent.click(getReverse());
+      expect(lastPatch()).toStrictEqual({ reverse: undefined });
+      expect(getReverse()).not.toBeChecked();
+    });
+
+    it('leaves the two colour stops as they were: the swap is applied when the fill is painted', () => {
+      render(<Gradient />);
+
+      fireEvent.click(getReverse());
+
+      expect(getColourA()).toHaveValue('#000000');
+      expect(getColourB()).toHaveValue('#ffffff');
     });
   });
 
@@ -300,7 +336,7 @@ describe('Gradient toolbar', () => {
     it('gives every control a stable accessible name that does not move with the readout', () => {
       render(<Gradient />);
 
-      for (const name of ['Type', 'Opacity', 'Colour A', 'Colour B']) {
+      for (const name of ['Type', 'Opacity', 'Colour A', 'Colour B', 'Reverse']) {
         expect(screen.getByLabelText(name), name).toBeInTheDocument();
       }
 
@@ -326,7 +362,7 @@ describe('Gradient toolbar', () => {
     it('keeps every control reachable in tab order', () => {
       render(<Gradient />);
 
-      for (const get of [getType, getOpacity, getColourA, getColourB]) {
+      for (const get of [getType, getOpacity, getColourA, getColourB, getReverse]) {
         const control = get();
         expect(control.tabIndex).toBeGreaterThanOrEqual(0);
         control.focus();

@@ -196,8 +196,13 @@ export const PatchToolArea = ({ className }: PatchToolAreaProps) => {
           toolArgs: buildArgs(state.args, donorPoint, state.selectionPos, state.origin),
         })) !== false;
     } finally {
-      if (!committed) cancelLayerPreview(state.layerId);
-      releaseDocumentGesture('patch-tool', state.pointerId);
+      try {
+        if (!committed) cancelLayerPreview(state.layerId);
+      } catch (error) {
+        console.error(error);
+      } finally {
+        releaseDocumentGesture('patch-tool', state.pointerId);
+      }
     }
   };
 

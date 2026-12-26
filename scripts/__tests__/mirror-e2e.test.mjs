@@ -14,6 +14,7 @@ import {
   assertMirrorRemote,
   assertMirrorRemoteUrls,
   assertMirrorWorkflowCurrent,
+  mirrorTrustedPaths,
   fastForwardBaselineCommit,
   githubRepositoryFromRemote,
   isRetryableCommandError,
@@ -127,9 +128,7 @@ describe('Linux baseline promotion workflow', () => {
       expect(workflow).toContain('[[ "$WORKFLOW_SHA" == "$EXPECTED_WORKFLOW_SHA" ]]');
       expect(workflow).toContain('[[ "$REF" == "refs/heads/main" ]]');
     }
-    expect(focusedWorkflow).toContain(
-      '[[ "$PLATFORM" == "linux" || "$PLATFORM" == "windows" || "$PLATFORM" == "macos" ]]'
-    );
+    expect(focusedWorkflow).toContain('[[ "$PLATFORM" != "macos" ]] || { echo "::error::Hosted macOS E2E is paused');
   });
 
   it('attributes the generated commit to the native chat and pushes the tested branch tip', () => {
@@ -240,7 +239,7 @@ describe('cross-platform baseline artifact workflow', () => {
     expect(platformBaselineWorkflow).toContain('source_sha: ${{ steps.validate-target.outputs.source_sha }}');
     expect(platformBaselineWorkflow).toContain('platforms: ${{ steps.validate-target.outputs.platforms }}');
     expect(platformBaselineWorkflow).toContain('fromJSON(needs.validate.outputs.platforms)');
-    expect(platformBaselineWorkflow).toContain('all) platforms=\'["linux","windows","macos"]\'');
+    expect(platformBaselineWorkflow).toContain('all) platforms=\'["linux","windows"]\'');
     expect(platformBaselineWorkflow).toContain('linux) platforms=\'["linux"]\'');
     expect(platformBaselineWorkflow).toContain('windows) platforms=\'["windows"]\'');
     expect(platformBaselineWorkflow).toContain('macos) platforms=\'["macos"]\'');
@@ -528,6 +527,17 @@ describe('mirror remote and dispatch selection', () => {
       /mirror remote must point/
     );
     expect(() => assertMirrorRemoteUrls([], [mirrorUrl])).toThrow(/fetch and push URLs/);
+  });
+
+  it('also matches the files a full run takes from mirror main to judge the dispatched commit', () => {
+    const job = ciWorkflow.slice(ciWorkflow.indexOf('\n  e2e-skip-baseline:\n'), ciWorkflow.indexOf('\n  ci:\n'));
+    const checkedOut = job
+      .match(/sparse-checkout: \|\n((?: {12}\S+\n)+)/)[1]
+      .trim()
+      .split(/\s+/);
+    expect(checkedOut.length).toBeGreaterThan(1);
+    expect(mirrorTrustedPaths('full')).toEqual(['.github/workflows/ci.yml', ...checkedOut]);
+    expect(mirrorTrustedPaths('focused')).toEqual(['.github/workflows/focused-e2e.yml']);
   });
 
   it('requires the active mirror workflow to match the committed workflow before dispatch', () => {

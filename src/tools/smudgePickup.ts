@@ -1,5 +1,11 @@
 import { clampBrushTipSettings } from '../util/brush-engine.ts';
-import { smudgeDabs, type DirtyRect, type FloatRaster, type SmudgeBlendMode } from '../util/smudge-engine.ts';
+import {
+  smudgeDabs,
+  type DirtyRect,
+  type FloatRaster,
+  type SmudgeBlendMode,
+  type SmudgeEngineParams,
+} from '../util/smudge-engine.ts';
 import { guidedApron, splitLowHigh } from '../util/smudge-guided.ts';
 import {
   decodeSrgb8ToLinearPremul,
@@ -26,7 +32,8 @@ import type { ProcessorToolParams, ToolResult } from './toolProcessors.ts';
  * RESOURCE BUDGET. The engine works on a Float32 copy of the stroke's bounding region, about 37
  * bytes per pixel (about 113 with `preserveTexture`, measured 9 Dec 2026). A long stroke across a big canvas could
  * therefore need gigabytes, so a stroke whose region exceeds the budget below is handed to the
- * shipped `smudge` processor instead of risking an out-of-memory tab.
+ * shipped `smudge` processor instead of risking an out-of-memory tab. That fallback holds two
+ * RGBA8 copies of the stroke's bounding region, 8 bytes per region pixel.
  */
 export type SmudgePickupToolArgs = SmudgeToolArgs & {
   /** Start the stroke from the foreground colour, mixed in by `strength`. */
@@ -68,6 +75,8 @@ export type PixelRect = { x: number; y: number; width: number; height: number };
 export type SmudgePickupPlan = {
   /** Dabs in DOCUMENT coordinates. */
   dabs: Dab[];
+  /** Leading dabs that appending a point should not change (`emitResumableStrokeDabs`). Only a preview session reads it. */
+  stableDabCount?: number;
   /** The only part of the canvas that has to be read and written back. */
   region: PixelRect;
   diameter: number;
@@ -141,6 +150,22 @@ export const planSmudgePickup = (args: SmudgePickupToolArgs, canvas: Size): Smud
   };
 };
 
+/** The engine parameters of a planned stroke, shared by the full render and the resumed preview. */
+export const smudgeEngineParams = (plan: SmudgePickupPlan, args: SmudgePickupToolArgs): SmudgeEngineParams => {
+  const [r, g, b] = parseHexColorBytes(args.color ?? '#000000');
+  return {
+    diameter: plan.diameter,
+    hardness: plan.hardness,
+    strength: plan.strength,
+    flow: plan.flow,
+    fingerPainting: args.fingerPainting === true,
+    foreground: srgb8ToLinearPremulColor(r, g, b),
+    infiniteCarry: args.infiniteCarry === true,
+    mode: args.mode ?? 'normal',
+    preserveAlpha: args.preserveAlpha === true,
+  };
+};
+
 /**
  * Run a planned stroke over `pixels`, the straight-alpha sRGB8 RGBA bytes of `plan.region`
  * (so `region.width * region.height * 4` long). Modifies `pixels` in place and returns the
@@ -163,7 +188,15 @@ export const applySmudgePickupToRegion = (
   if (pixels.length < pixelCount * 4) return null;
   if (pickupPixels && pickupPixels.length < pixelCount * 4) return null;
 
-  const raster: FloatRaster = { width, height, data: new Float32Array(pixelCount * 4) };
+  // The raster carries the region's origin and the dabs stay in layer coordinates, so the floats do not
+  // depend on which region a stroke happens to need (`FloatRaster.x`).
+  const raster: FloatRaster = {
+    width,
+    height,
+    data: new Float32Array(pixelCount * 4),
+    x: plan.region.x,
+    y: plan.region.y,
+  };
   decodeSrgb8ToLinearPremul(pixels, raster.data, pixelCount);
   let pickupRaster: Float32Array | undefined;
   if (pickupPixels) {
@@ -182,24 +215,9 @@ export const applySmudgePickupToRegion = (
     high = split.high;
   }
 
-  const [r, g, b] = parseHexColorBytes(args.color ?? '#000000');
   const touched = new Uint8Array(pixelCount);
-  const localDabs: Dab[] = plan.dabs.map((dab) => ({
-    x: dab.x - plan.region.x,
-    y: dab.y - plan.region.y,
-    step: dab.step,
-  }));
-
-  const result = smudgeDabs(raster, localDabs, {
-    diameter: plan.diameter,
-    hardness: plan.hardness,
-    strength: plan.strength,
-    flow: plan.flow,
-    fingerPainting: args.fingerPainting === true,
-    foreground: srgb8ToLinearPremulColor(r, g, b),
-    infiniteCarry: args.infiniteCarry === true,
-    mode: args.mode ?? 'normal',
-    preserveAlpha: args.preserveAlpha === true,
+  const result = smudgeDabs(raster, plan.dabs, {
+    ...smudgeEngineParams(plan, args),
     touched,
     ...(pickupRaster ? { pickupRaster } : {}),
   });
@@ -388,7 +406,7 @@ const extent = (value: number): number => (Number.isFinite(value) ? Math.max(0, 
  * assigns it to `tmpCanvas`, so returning the source object would show no edit), and falls back
  * to the plain source when there is no pixel read-back to drag colour through.
  *
- * Unlike `smudge` it reads and writes back only the stroke's bounding region, not the whole
+ * Like `smudge` it reads and writes back only the stroke's bounding region, not the whole
  * layer, so the cost follows the stroke and not the document.
  */
 export const smudgePickup =

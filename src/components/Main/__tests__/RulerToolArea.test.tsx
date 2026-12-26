@@ -2,7 +2,11 @@ import { act, fireEvent, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { constrainRulerAngle, RULER_ENDPOINT_HIT_RADIUS, type RulerMeasurement } from '../../../tools/ruler.ts';
-import { resetRulerMeasurementForTest, useRulerMeasurement } from '../../../tools/ruler-measurement-store.ts';
+import {
+  resetRulerMeasurementForTest,
+  restoreRulerMeasurement,
+  useRulerMeasurement,
+} from '../../../tools/ruler-measurement-store.ts';
 import { RulerToolArea } from '../RulerToolArea.tsx';
 
 const h = vi.hoisted(() => ({
@@ -782,6 +786,65 @@ describe('RulerToolArea', () => {
       expect(lineAt(el)).toEqual(standing);
     });
 
+    it.each([
+      { name: 'the end the leg pivots on', press: { x: 300, y: 100 } },
+      { name: 'the start end of the standing line', press: { x: 100, y: 100 } },
+    ])('keeps both legs, and their direction, when an Alt-press on $name never moves', ({ press }) => {
+      const { container: el } = renderArea();
+      drawProtractor(el);
+      const protractor = lineAt(el);
+
+      drag(el, press, press, { altKey: true });
+
+      expect(lineAt(el)).toEqual(protractor);
+      expect(protractor).toEqual({ ...standing, legEnd: { x: 300, y: 200 } });
+    });
+
+    it.each([
+      { name: 'the vertex', press: { x: 100, y: 40 } },
+      { name: 'the first point', press: { x: 10, y: 20 } },
+    ])(
+      'keeps an asymmetric three-point measurement exactly when an Alt-press on $name never moves (PEWORK-1479)',
+      ({ press }) => {
+        const { container: el } = renderArea();
+        // Three points no symmetry could hide a swapped start and end, or a dropped leg, behind.
+        drag(el, { x: 10, y: 20 }, { x: 100, y: 40 });
+        drag(el, { x: 100, y: 40 }, { x: 120, y: 90 }, { altKey: true });
+        const asymmetric = { start: { x: 10, y: 20 }, end: { x: 100, y: 40 }, legEnd: { x: 120, y: 90 } };
+        expect(lineAt(el)).toEqual(asymmetric);
+        h.dispatch.mockClear();
+
+        drag(el, press, press, { altKey: true });
+
+        expect(lineAt(el)).toEqual(asymmetric);
+        // The ruler is a measurement, not a document edit: nothing reaches the document store.
+        expect(h.dispatch).not.toHaveBeenCalled();
+      }
+    );
+
+    it('keeps both legs when an Alt-drag from the vertex goes away and comes back to it before the release', () => {
+      const { container: el } = renderArea();
+      drawProtractor(el);
+      const protractor = lineAt(el);
+
+      const area = hold(el, { x: 300, y: 100 }, { x: 340, y: 170 }, { altKey: true });
+      expect(lineAt(el)).not.toEqual(protractor);
+      pointer(300, 100);
+      fireEvent.pointerMove(area, { pointerId: 1, altKey: true });
+      fireEvent.pointerUp(area, { button: 0, pointerId: 1, altKey: true });
+
+      expect(lineAt(el)).toEqual(protractor);
+    });
+
+    it('still pulls a new second leg from a protractor, which is not a collapsed gesture', () => {
+      const { container: el } = renderArea();
+      drawProtractor(el);
+
+      drag(el, { x: 300, y: 100 }, { x: 360, y: 100 }, { altKey: true });
+
+      expect(lineAt(el)).toEqual({ start: { x: 100, y: 100 }, end: { x: 300, y: 100 }, legEnd: { x: 360, y: 100 } });
+    });
+
     it('does not jump an end onto the pointer when the press lands a few pixels off it', () => {
       const { container: el } = renderArea();
       drawStanding(el);
@@ -822,6 +885,24 @@ describe('RulerToolArea', () => {
 
       fireEvent.keyDown(window, { key: 'Escape' });
       expect(lineAt(el)).toBeNull();
+    });
+
+    it('a gesture held while another photo is shown neither moves nor replaces the line of that photo', () => {
+      const { container: el, unmount } = renderArea();
+      drawStanding(el);
+      hold(el, { x: 300, y: 100 }, { x: 380, y: 260 });
+      const other = { start: { x: 1, y: 2 }, end: { x: 3, y: 4 } };
+      const frameKey = JSON.stringify(['document-b', 0, 0, 800, 600]);
+      act(() => restoreRulerMeasurement({ measurement: other, frameKey }));
+
+      pointer(500, 500);
+      fireEvent.pointerMove(areaOf(el), { pointerId: 1 });
+      expect(lineAt(el)).toEqual(other);
+
+      unmount();
+      storeState.documentId = 'document-b';
+      const { container: again } = renderArea();
+      expect(lineAt(again)).toEqual(other);
     });
 
     it('leaves no line behind when the first gesture is a plain click or is cancelled', () => {

@@ -1,3 +1,4 @@
+import { guardPlaywrightExecution } from './scripts/lib/e2e-memory-config-guard.mjs';
 import { defineConfig, devices } from '@playwright/test';
 import { getChromeForTestingExecutablePath } from './scripts/chrome-for-testing.ts';
 import { isCi } from './scripts/lib/ci-flag.mjs';
@@ -37,6 +38,8 @@ const browserSelection = usePinnedChromePath
   : useChromeForTestingFallback
     ? { launchOptions: { executablePath: getChromeForTestingExecutablePath() } }
     : { channel: configuredChannel ?? 'chrome' };
+
+guardPlaywrightExecution();
 
 export default defineConfig({
   testDir: './e2e',

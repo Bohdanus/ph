@@ -35,9 +35,15 @@
  * Version 5 (PEWORK-88, eviction in a real worker) added `initialize.tileStoreBytes`, the tile
  * store's byte budget (optional, within `MIN_TILE_STORE_BYTES` and `MAX_TILE_STORE_BYTES`), and
  * the tile store's occupancy in every frame's stats.
+ *
+ * Version 6 (PEWORK-1170) added the `operation-limit` error code, and bounded every identifier a
+ * message carries to `MAX_ID_LENGTH`.
  */
 
-export const WORKER_PROTOCOL_VERSION = 5;
+export const WORKER_PROTOCOL_VERSION = 6;
+
+/** Longest identifier (session, document, request or operation) a worker accepts or echoes. */
+export const MAX_ID_LENGTH = 256;
 
 /** The CPU tile operations the prototype worker can run. */
 export type TileOperationKind = 'invert-rgb' | 'gain-rgb';
@@ -179,6 +185,7 @@ export type WorkerErrorCode =
   | 'invalid-request'
   | 'queue-full'
   | 'duplicate-operation'
+  | 'operation-limit'
   | 'unsupported-operation'
   | 'algorithm-mismatch'
   | 'non-finite-output'
@@ -376,9 +383,16 @@ function requireString(value: unknown, field: string): string {
   return value;
 }
 
+/** An identifier that replies repeat, so its size is bounded where it enters. */
+export function requireId(value: unknown, field: string): string {
+  const id = requireString(value, field);
+  if (id.length > MAX_ID_LENGTH) throw new WorkerProtocolError(`${field} exceeds ${MAX_ID_LENGTH} characters`);
+  return id;
+}
+
 function requireIdentity(m: Record<string, unknown>): MessageIdentity {
-  const sessionId = requireString(m.sessionId, 'sessionId');
-  const documentId = requireString(m.documentId, 'documentId');
+  const sessionId = requireId(m.sessionId, 'sessionId');
+  const documentId = requireId(m.documentId, 'documentId');
   const generation = m.generation;
   if (typeof generation !== 'number' || !Number.isSafeInteger(generation) || generation < 1) {
     throw new WorkerProtocolError('generation must be a positive safe integer');
@@ -588,7 +602,11 @@ export function assertTilePayload(value: unknown): asserts value is TilePayload 
   }
 }
 
-function parseOperation(value: unknown): TileOperation {
+/**
+ * The rule for an operation the worker can run: a new frozen object holding only the known
+ * fields, or `WorkerProtocolError`. A sender applies it before posting (PEWORK-1483).
+ */
+export function parseOperation(value: unknown): TileOperation {
   if (!isRecord(value)) throw new WorkerProtocolError('operation must be an object');
   if (value.kind === 'invert-rgb') return Object.freeze({ kind: 'invert-rgb' });
   if (value.kind === 'gain-rgb') {
@@ -661,7 +679,7 @@ export function parseWorkerRequest(value: unknown, options: ParseRequestOptions 
       return {
         ...identity,
         type: 'attach-canvas',
-        requestId: requireString(value.requestId, 'requestId'),
+        requestId: requireId(value.requestId, 'requestId'),
         canvas: value.canvas,
       };
     }
@@ -671,7 +689,7 @@ export function parseWorkerRequest(value: unknown, options: ParseRequestOptions 
     case 'dispose':
       return { ...identity, type: 'dispose' };
     case 'probe-capabilities':
-      return { ...identity, type: 'probe-capabilities', requestId: requireString(value.requestId, 'requestId') };
+      return { ...identity, type: 'probe-capabilities', requestId: requireId(value.requestId, 'requestId') };
     default:
       throw new WorkerProtocolError(`unknown request type: ${String(value.type)}`);
   }
@@ -684,6 +702,7 @@ const ERROR_CODES: readonly WorkerErrorCode[] = [
   'invalid-request',
   'queue-full',
   'duplicate-operation',
+  'operation-limit',
   'unsupported-operation',
   'algorithm-mismatch',
   'non-finite-output',
@@ -907,11 +926,11 @@ export function parseWorkerResponse(value: unknown): WorkerResponse {
       return {
         ...identity,
         type: 'capabilities',
-        requestId: requireString(value.requestId, 'requestId'),
+        requestId: requireId(value.requestId, 'requestId'),
         report: value.report,
       };
     case 'canvas-attached':
-      return { ...identity, type: 'canvas-attached', requestId: requireString(value.requestId, 'requestId') };
+      return { ...identity, type: 'canvas-attached', requestId: requireId(value.requestId, 'requestId') };
     default:
       throw new WorkerProtocolError(`unknown response type: ${String(value.type)}`);
   }

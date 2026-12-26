@@ -1,12 +1,12 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, realpathSync, renameSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { Board } from '../lib/agent-board/db.mjs';
-import { formatReport, releaseBlocker, releaseMerged, releaseWorktree } from '../merge-release.mjs';
+import { formatReport, parseRoster, releaseBlocker, releaseMerged, releaseWorktree } from '../merge-release.mjs';
 
 /**
  * These drive a REAL git repository with REAL worktrees and a REAL board.
@@ -711,6 +711,705 @@ describe('releaseMerged — the whole sweep a merge triggers', () => {
   });
 });
 
+describe('release custody — the checkout must still be what was examined', () => {
+  /** A merged, clean branch holding one claim and one file lock. */
+  const landed = (name, options = {}) => {
+    const path = makeWorktree(name, { commit: true, ...options });
+    const previousBase = git(['rev-parse', 'main']);
+    git(['merge', '-q', '--no-ff', '-m', `land ${name}`, `feat/${name}`], repo);
+    const board = boardFor(`feat/${name}`, path);
+    const id = board.createIssue({ title: 'custody' }).id;
+    board.claimIssue(id, { leaseMs: 60_000 });
+    board.holdFiles([join(path, 'src/held.ts')], { issueId: id, leaseMs: 60_000 });
+    const request = { worktreePath: path, branch: `feat/${name}`, base: 'main', previousBase };
+    return { id, path, board, previousBase, request };
+  };
+  const held = (board, name) => ({
+    claims: board.listIssues({ claimedBy: `feat/${name}` }).length,
+    locks: board.locksHeldBy(`feat/${name}`).length,
+  });
+  /** The board, with something happening to the repository during one of its calls. */
+  const interfering = (board, method, happen) => {
+    const calls = [];
+    const wrapped = {};
+    for (const name of ['listIssues', 'locksHeldBy', 'releaseClaim', 'releaseFiles']) {
+      wrapped[name] = (...args) => {
+        calls.push(name);
+        const result = board[name](...args);
+        if (name === method && calls.filter((call) => call === name).length === 1) happen();
+        return result;
+      };
+    }
+    return { board: wrapped, calls };
+  };
+
+  it.each(['--assume-unchanged', '--skip-worktree'])('keeps everything when %s can hide an edit', (flag) => {
+    const { path, board, request } = landed('hidden');
+    git(['update-index', flag, 'file.txt'], path);
+    writeFileSync(join(path, 'file.txt'), 'follow-up that never landed\n');
+    expect(git(['status', '--porcelain'], path)).toBe('');
+
+    expect(releaseWorktree(board, request)).toMatchObject({ skipCode: 'index-flags' });
+    expect(held(board, 'hidden')).toEqual({ claims: 1, locks: 1 });
+  });
+
+  it('sees untracked work that the repository configuration hides', () => {
+    const { path, board, request } = landed('untracked');
+    git(['config', 'status.showUntrackedFiles', 'no']);
+    writeFileSync(join(path, 'new-work.txt'), 'not landed\n');
+
+    expect(releaseWorktree(board, request)).toMatchObject({ skipCode: 'dirty' });
+    expect(held(board, 'untracked')).toEqual({ claims: 1, locks: 1 });
+  });
+
+  it.each([
+    ['the checkout switches branch', (path) => git(['switch', '-q', '-c', 'feat/elsewhere'], path), 'head-changed'],
+    ['the branch advances', (path) => git(['commit', '-q', '--allow-empty', '-m', 'follow-up'], path), 'tip-moved'],
+  ])('releases nothing when %s after it was examined', (_what, happen, skipCode) => {
+    const { path, board, request } = landed('moving');
+    const run = interfering(board, 'locksHeldBy', () => happen(path));
+
+    expect(releaseWorktree(run.board, request)).toMatchObject({ skipCode });
+    expect(run.calls).not.toContain('releaseClaim');
+    expect(run.calls).not.toContain('releaseFiles');
+    expect(held(board, 'moving')).toEqual({ claims: 1, locks: 1 });
+  });
+
+  it('stops at the first doubt and reports only what it completed', () => {
+    const { id, path, board, request } = landed('partial');
+    const run = interfering(board, 'releaseClaim', () => writeFileSync(join(path, 'late.txt'), 'late\n'));
+
+    const result = releaseWorktree(run.board, request);
+
+    expect(result).toMatchObject({ releasedClaims: [id], releasedLocks: ['src/held.ts'] });
+    expect(result.stopped).toMatch(/dirty/);
+    expect(run.calls).not.toContain('releaseFiles');
+    expect(formatReport([result]).join('\n')).toMatch(/STOPPED before finishing/);
+  });
+
+  it('stops when work goes into the stash between two releases', () => {
+    const { path, board, request } = landed('stashing');
+    const run = interfering(board, 'releaseClaim', () => {
+      writeFileSync(join(path, 'file.txt'), 'follow-up\n');
+      git(['stash', 'push', '-q'], path);
+    });
+
+    expect(releaseWorktree(run.board, request).stopped).toMatch(/work in the stash/);
+    expect(run.calls).not.toContain('releaseFiles');
+  });
+
+  it('does not promise in a dry run what it would refuse', () => {
+    const { path, board, request } = landed('dry');
+    git(['update-index', '--assume-unchanged', 'file.txt'], path);
+
+    expect(releaseWorktree(board, { ...request, dryRun: true })).toMatchObject({ skipCode: 'index-flags' });
+  });
+
+  it('is not misled by a tag named MERGE_HEAD', () => {
+    const { id, board, request } = landed('marker');
+    git(['tag', 'MERGE_HEAD', 'main']);
+
+    expect(releaseWorktree(board, request)).toMatchObject({ releasedClaims: [id] });
+  });
+
+  it('does not take a file system monitor word that nothing changed', () => {
+    const { path, board, request } = landed('monitor');
+    const monitor = join(dir, 'silent-monitor.sh');
+    writeFileSync(monitor, '#!/bin/sh\nprintf "token\\0"\n', { mode: 0o755 });
+    git(['config', 'core.fsmonitor', monitor]);
+    git(['status'], path);
+    git(['status'], path);
+    writeFileSync(join(path, 'file.txt'), 'follow-up the monitor does not mention\n');
+
+    expect(releaseWorktree(board, request)).toMatchObject({ skipCode: 'dirty' });
+    expect(held(board, 'monitor')).toEqual({ claims: 1, locks: 1 });
+  });
+
+  it('refuses an unfinished merge that leaves the status empty', () => {
+    const { path, board, request } = landed('merging');
+    git(['switch', '-q', '-c', 'side'], path);
+    git(['commit', '-q', '--allow-empty', '-m', 'side'], path);
+    git(['switch', '-q', 'feat/merging'], path);
+    git(['merge', '-q', '-s', 'ours', '--no-commit', '--no-ff', 'side'], path);
+
+    expect(releaseWorktree(board, request)).toMatchObject({ skipCode: 'merge-in-progress' });
+    expect(held(board, 'merging')).toEqual({ claims: 1, locks: 1 });
+  });
+
+  it('sees a changed submodule that is configured to be ignored', () => {
+    const library = join(dir, 'library');
+    mkdirSync(library);
+    git(['init', '-q', '-b', 'main'], library);
+    writeFileSync(join(library, 'lib.txt'), 'v1\n');
+    git(['add', '.'], library);
+    git(['-c', 'user.email=t@e.com', '-c', 'user.name=T', 'commit', '-q', '-m', 'v1'], library);
+    const path = makeWorktree('sub');
+    git(['-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', library, 'library'], path);
+    git(['commit', '-q', '-m', 'add library'], path);
+    const previousBase = git(['rev-parse', 'main']);
+    git(['merge', '-q', '--no-ff', '-m', 'land sub', 'feat/sub'], repo);
+    const board = boardFor('feat/sub', path);
+    board.claimIssue(board.createIssue({ title: 'sub' }).id, { leaseMs: 60_000 });
+    git(['config', 'submodule.library.ignore', 'all']);
+    writeFileSync(join(path, 'library', 'lib.txt'), 'not landed\n');
+
+    const result = releaseWorktree(board, { worktreePath: path, branch: 'feat/sub', base: 'main', previousBase });
+
+    expect(result).toMatchObject({ skipCode: 'dirty' });
+  });
+
+  /** A separate repository with the same branch at the same tip. */
+  const cloneOf = (name) => {
+    const clone = join(dir, `clone-${name}`);
+    git(['clone', '-q', '--branch', `feat/${name}`, repo, clone], dir);
+    return clone;
+  };
+
+  it('refuses a checkout of another repository standing at the path', () => {
+    const { board, request } = landed('foreign');
+    const worktreePath = cloneOf('foreign');
+    const commonDir = realpathSync.native(join(repo, '.git'));
+
+    const currentBase = git(['rev-parse', 'main']);
+
+    expect(releaseWorktree(board, { ...request, worktreePath, commonDir, currentBase })).toMatchObject({
+      skipCode: 'identity-changed',
+    });
+    expect(held(board, 'foreign')).toEqual({ claims: 1, locks: 1 });
+  });
+
+  it('stops when another checkout takes the path between two releases', () => {
+    const { path, board, request } = landed('swapped');
+    const clone = cloneOf('swapped');
+    request.currentBase = git(['rev-parse', 'main']);
+    const run = interfering(board, 'releaseClaim', () => {
+      renameSync(path, `${path}-moved`);
+      renameSync(clone, path);
+    });
+
+    const result = releaseWorktree(run.board, request);
+
+    expect(result.stopped).toMatch(/not the checkout that was examined/);
+    expect(run.calls).not.toContain('releaseFiles');
+  });
+
+  it('refuses a branch that moved between the roster and its turn', () => {
+    const { path, board, previousBase } = landed('late');
+    const transition = { previousBase, newBase: git(['rev-parse', 'main']) };
+    const roster = () => {
+      const records = parseRoster(
+        execFileSync('git', ['worktree', 'list', '--porcelain', '-z'], { cwd: repo, encoding: 'utf8' })
+      );
+      git(['commit', '-q', '--allow-empty', '-m', 'follow-up'], path);
+      return records;
+    };
+
+    const results = releaseMerged({ repoRoot: repo, board, transition, roster });
+
+    expect(results.find((r) => r.branch === 'feat/late')).toMatchObject({ skipCode: 'tip-moved' });
+    expect(held(board, 'late')).toEqual({ claims: 1, locks: 1 });
+  });
+
+  it('asks about the branch, not a tag of the same name', () => {
+    const path = makeWorktree('tagged', { commit: true });
+    git(['tag', 'feat/tagged', 'main']);
+
+    expect(releaseBlocker({ worktreePath: path, branch: 'feat/tagged', base: 'main' })).toMatchObject({
+      code: 'not-on-base',
+    });
+  });
+
+  it('reports the files a claim release freed', () => {
+    const { path, board, request } = landed('freed');
+    const run = interfering(board, 'releaseClaim', () => writeFileSync(join(path, 'late.txt'), 'late\n'));
+
+    expect(releaseWorktree(run.board, request).releasedLocks).toEqual(['src/held.ts']);
+  });
+
+  it('keeps the report of what was released when the board refuses the rest', () => {
+    const { id, board, request } = landed('refused');
+    const second = board.createIssue({ title: 'second' }).id;
+    board.claimIssue(second, { leaseMs: 60_000 });
+    let calls = 0;
+    const wrapped = {
+      listIssues: (...args) => board.listIssues(...args),
+      locksHeldBy: (...args) => board.locksHeldBy(...args),
+      releaseFiles: (...args) => board.releaseFiles(...args),
+      releaseClaim: (...args) => {
+        calls += 1;
+        if (calls > 1) throw new Error('database is locked');
+        return board.releaseClaim(...args);
+      },
+    };
+
+    const result = releaseWorktree(wrapped, request);
+
+    expect(result.releasedClaims).toHaveLength(1);
+    expect([id, second]).toContain(result.releasedClaims[0]);
+    expect(result.stopped).toBe('database is locked');
+  });
+
+  it('goes on to the other worktrees when one cannot be examined', () => {
+    const { board, previousBase } = landed('broken');
+    const wrapped = {
+      listIssues: () => {
+        throw new Error('database is locked');
+      },
+      locksHeldBy: (...args) => board.locksHeldBy(...args),
+    };
+
+    const results = releaseMerged({
+      repoRoot: repo,
+      board: wrapped,
+      transition: { previousBase, newBase: git(['rev-parse', 'main']) },
+    });
+
+    expect(results).toHaveLength(2);
+    expect(results.find((r) => r.branch === 'feat/broken')).toMatchObject({ skipCode: 'examine-failed' });
+    expect(formatReport(results).join('\n')).toMatch(/INCOMPLETE — feat\/broken: .*database is locked/);
+  });
+
+  // Only a case-insensitive file system can name one directory two ways.
+  it.runIf(existsSync(tmpdir().toUpperCase()))('accepts a worktree path that differs only in case', () => {
+    const { id, path, board, request } = landed('cased');
+
+    expect(releaseWorktree(board, { ...request, worktreePath: path.replace('wt-cased', 'WT-CASED') })).toMatchObject({
+      releasedClaims: [id],
+    });
+  });
+
+  it('refuses a directory that is not the root of its own checkout', () => {
+    const { path, board, request } = landed('nested');
+    const inner = join(path, 'inner');
+    mkdirSync(inner);
+
+    expect(releaseWorktree(board, { ...request, worktreePath: inner })).toMatchObject({
+      skipCode: 'identity-changed',
+    });
+  });
+
+  it('releases from a worktree whose path has spaces and a newline', () => {
+    // Windows file names cannot hold a newline or end in a space.
+    const odd = join(dir, process.platform === 'win32' ? ' odd name' : ' odd name\nsecond line ');
+    git(['worktree', 'add', '-q', '-b', 'feat/odd', odd], repo);
+    writeFileSync(join(odd, 'file.txt'), 'odd\n');
+    git(['add', '.'], odd);
+    git(['commit', '-q', '-m', 'odd'], odd);
+    const previousBase = git(['rev-parse', 'main']);
+    git(['merge', '-q', '--no-ff', '-m', 'land odd', 'feat/odd'], repo);
+    const board = boardFor('feat/odd', odd);
+    const id = board.createIssue({ title: 'odd' }).id;
+    board.claimIssue(id, { leaseMs: 60_000 });
+
+    const results = releaseMerged({
+      repoRoot: repo,
+      board,
+      transition: { previousBase, newBase: git(['rev-parse', 'main']) },
+    });
+
+    expect(results.find((r) => r.branch === 'feat/odd')).toMatchObject({ releasedClaims: [id] });
+  });
+
+  it('asks each worktree about itself when the caller exported GIT_DIR', () => {
+    const { id, board, request } = landed('exported');
+    // main moves on, so this worktree read against the main checkout's index looks changed.
+    writeFileSync(join(repo, 'later.txt'), 'later\n');
+    git(['add', '.']);
+    git(['commit', '-q', '-m', 'later']);
+    vi.stubEnv('GIT_DIR', join(repo, '.git'));
+    try {
+      expect(releaseWorktree(board, request)).toMatchObject({ releasedClaims: [id] });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('reports an unreadable roster as incomplete instead of as an empty one', () => {
+    const { board, previousBase } = landed('roster');
+
+    const results = releaseMerged({
+      repoRoot: repo,
+      board,
+      transition: { previousBase, newBase: git(['rev-parse', 'main']) },
+      roster: () => null,
+    });
+
+    expect(results).toMatchObject([{ skipCode: 'roster-unreadable' }]);
+    expect(formatReport(results).join('\n')).toMatch(/INCOMPLETE/);
+    expect(held(board, 'roster')).toEqual({ claims: 1, locks: 1 });
+  });
+
+  it.each([
+    ['nothing', ''],
+    ['a cut off record', 'worktree /a\0HEAD abc\0'],
+    ['a record with no HEAD', 'worktree /a\0branch refs/heads/x\0\0'],
+    ['a record with no path', 'HEAD abc\0\0'],
+  ])('rejects a roster that is %s', (_what, text) => {
+    expect(parseRoster(text)).toBeNull();
+  });
+
+  // Each value points Git at something that is not this checkout, so a call that kept it would stop or misread.
+  it.each([
+    ['GIT_INDEX_FILE', () => join(dir, 'no-such-index')],
+    ['GIT_WORK_TREE', () => join(dir, 'no-such-tree')],
+    ['GIT_COMMON_DIR', () => join(dir, 'no-such-common')],
+    ['GIT_OBJECT_DIRECTORY', () => join(dir, 'no-such-objects')],
+  ])('asks each worktree about itself when the caller exported %s', (name, value) => {
+    const { id, board, request } = landed(`exported-${name.toLowerCase()}`);
+    vi.stubEnv(name, value());
+    try {
+      expect(releaseWorktree(board, request)).toMatchObject({ releasedClaims: [id] });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('refuses, in the whole sweep, a checkout of another repository standing at the roster path', () => {
+    const { board, previousBase } = landed('swept-foreign');
+    const clone = cloneOf('swept-foreign');
+    const roster = () =>
+      parseRoster(execFileSync('git', ['worktree', 'list', '--porcelain', '-z'], { cwd: repo, encoding: 'utf8' })).map(
+        (record) => (record.branch === 'feat/swept-foreign' ? { ...record, path: clone } : record)
+      );
+
+    const results = releaseMerged({
+      repoRoot: repo,
+      board,
+      transition: { previousBase, newBase: git(['rev-parse', 'main']) },
+      roster,
+    });
+
+    expect(results.find((r) => r.branch === 'feat/swept-foreign')).toMatchObject({ skipCode: 'identity-changed' });
+    expect(held(board, 'swept-foreign')).toEqual({ claims: 1, locks: 1 });
+  });
+
+  it('reports a roster entry whose directory no longer exists, in the whole sweep', () => {
+    const { board, previousBase } = landed('vanished');
+    const roster = () => [
+      { path: join(dir, 'nowhere'), head: git(['rev-parse', 'feat/vanished']), branch: 'feat/vanished' },
+    ];
+
+    const results = releaseMerged({
+      repoRoot: repo,
+      board,
+      transition: { previousBase, newBase: git(['rev-parse', 'main']) },
+      roster,
+    });
+
+    expect(results).toMatchObject([{ skipCode: 'directory-gone' }]);
+    expect(held(board, 'vanished')).toEqual({ claims: 1, locks: 1 });
+  });
+
+  // Git answering "no" is not the same as Git failing to answer. Each case makes one query fail and expects the
+  // claim to stay, with the reason the code names. The shim passes everything else to the real Git.
+  describe.skipIf(process.platform === 'win32')('when Git cannot answer one question', () => {
+    const shim = (failing, { afterCalls = 0 } = {}) => {
+      const original = process.env.PATH;
+      const bin = join(dir, 'shim-bin');
+      mkdirSync(bin, { recursive: true });
+      const counter = join(dir, 'shim-count');
+      writeFileSync(
+        join(bin, 'git'),
+        [
+          '#!/bin/sh',
+          'for arg in "$@"; do',
+          `  if [ "$arg" = "${failing}" ]; then`,
+          `    n=$(cat "${counter}" 2>/dev/null || echo 0); n=$((n + 1)); echo $n > "${counter}"`,
+          `    if [ $n -gt ${afterCalls} ]; then exit 1; fi`,
+          '  fi',
+          'done',
+          `PATH='${original}' exec git "$@"`,
+          '',
+        ].join('\n'),
+        { mode: 0o755 }
+      );
+      vi.stubEnv('PATH', `${bin}:${process.env.PATH}`);
+    };
+
+    it.each([
+      ['ls-files', 0, 'index-unreadable'],
+      ['stash', 0, 'stash-unreadable'],
+      ['--git-path', 0, 'merge-in-progress'],
+      ['status', 1, 'status-unreadable'],
+    ])('keeps everything when `%s` fails after %i good call(s)', (failing, afterCalls, skipCode) => {
+      const { board, request } = landed(`shim-${skipCode}`);
+      shim(failing, { afterCalls });
+      try {
+        expect(releaseWorktree(board, request)).toMatchObject({ skipCode });
+      } finally {
+        vi.unstubAllEnvs();
+      }
+      expect(held(board, `shim-${skipCode}`)).toEqual({ claims: 1, locks: 1 });
+    });
+  });
+
+  it('exits 0 and says why when the board cannot be opened, so that a landed merge is never blocked', () => {
+    const result = spawnSync(process.execPath, [MERGE_RELEASE_CLI], {
+      cwd: repo,
+      encoding: 'utf8',
+      env: { ...process.env, AGENT_BOARD_DIR: join(dir, 'no-such-board') },
+    });
+
+    expect(result.status).toBe(0);
+    expect(result.stderr).toMatch(/^merge-release: /m);
+  });
+
+  it('prints a dry run as JSON and changes nothing', () => {
+    clock = Date.now();
+    const { id, board, previousBase } = landed('cli');
+    const result = spawnSync(
+      process.execPath,
+      [
+        MERGE_RELEASE_CLI,
+        '--dry-run',
+        '--json',
+        '--previous-base',
+        previousBase,
+        '--new-base',
+        git(['rev-parse', 'main']),
+      ],
+      { cwd: repo, encoding: 'utf8', env: { ...process.env, AGENT_BOARD_DIR: boardDir } }
+    );
+
+    expect(result.status, result.stderr).toBe(0);
+    const rows = JSON.parse(result.stdout);
+    expect(rows.find((row) => row.branch === 'feat/cli')).toMatchObject({
+      wouldRelease: { claims: [id], locks: ['src/held.ts'] },
+    });
+    expect(held(board, 'cli')).toEqual({ claims: 1, locks: 1 });
+  });
+});
+
+describe('releaseMerged — ancestry alone does not prove a worktree’s work landed', () => {
+  const claimFor = (branch, path) => {
+    const owner = boardFor(branch, path);
+    const id = owner.createIssue({ title: branch }).id;
+    owner.claimIssue(id, { leaseMs: 60_000 });
+    return { owner, id };
+  };
+  const sweep = (board, branch) =>
+    releaseMerged({ repoRoot: repo, base: 'main', board }).find((result) => result.branch === branch);
+  const expectHeld = ({ owner, id }, branch, skipCode) => {
+    expect(sweep(owner, branch)).toMatchObject({ skipCode, held: { claims: [id] } });
+    expect(owner.listIssues({ claimedBy: branch }).map((issue) => issue.id)).toEqual([id]);
+  };
+
+  it.each(['--no-ff', '--ff-only'])('holds a fresh worktree created at the new base tip after a %s landing', (mode) => {
+    const landed = claimFor('feat/landed', makeWorktree('landed', { commit: true }));
+    git(['merge', '-q', mode, 'feat/landed']);
+    const fresh = claimFor('feat/fresh', makeWorktree('fresh'));
+
+    expectHeld(fresh, 'feat/fresh', 'no-landed-work');
+    // The same sweep still released the branch that did land.
+    expect(landed.owner.listIssues({ claimedBy: 'feat/landed' })).toEqual([]);
+  });
+
+  it('holds a worktree stacked on the landed branch that has no commit of its own', () => {
+    makeWorktree('landed', { commit: true });
+    const path = join(repo, '..', 'wt-stacked');
+    git(['worktree', 'add', '-q', '-b', 'feat/stacked', path, 'feat/landed']);
+    const stacked = claimFor('feat/stacked', path);
+    git(['merge', '-q', '--no-ff', '-m', 'land', 'feat/landed']);
+
+    expectHeld(stacked, 'feat/stacked', 'no-landed-work');
+  });
+
+  it.each([
+    ['merge', '--ff-only', 'main'],
+    ['rebase', 'main'],
+    ['reset', '-q', '--hard', 'main'],
+  ])('holds an idle worktree moved to the new base tip by git %s', (...command) => {
+    const path = makeWorktree('idle');
+    makeWorktree('landed', { commit: true });
+    git(['merge', '-q', '--no-ff', '-m', 'land', 'feat/landed']);
+    git(command, path);
+    expect(git(['rev-parse', 'feat/idle'])).toBe(git(['rev-parse', 'main']));
+
+    expectHeld(claimFor('feat/idle', path), 'feat/idle', 'no-landed-work');
+  });
+
+  it('holds a landed branch whose reflog is gone', () => {
+    const path = makeWorktree('no-reflog', { commit: true });
+    git(['merge', '-q', '--no-ff', '-m', 'land', 'feat/no-reflog']);
+    git(['reflog', 'expire', '--expire=all', 'refs/heads/feat/no-reflog']);
+
+    expectHeld(claimFor('feat/no-reflog', path), 'feat/no-reflog', 'no-landed-work');
+  });
+
+  it.each([
+    ['rebase', 'main'],
+    ['merge', '-q', '--no-edit', 'main'],
+    ['cherry-pick', 'main'],
+    ['commit', '-q', '--amend', '-m', 'amended: again'],
+  ])('releases a landed branch whose tip was made by git %s', (...command) => {
+    const path = makeWorktree('worked', { commit: true });
+    writeFileSync(join(repo, 'base.txt'), 'base advance\n');
+    git(['add', '.']);
+    git(['commit', '-q', '-m', 'advance base']);
+    git(command, path);
+    git(['merge', '-q', '--no-ff', '-m', 'land', 'feat/worked']);
+    const { owner, id } = claimFor('feat/worked', path);
+
+    expect(sweep(owner, 'feat/worked').releasedClaims).toEqual([id]);
+  });
+
+  it.each([[[]], [['-m', 'follow-up']]])('holds a landed branch with follow-up work in the stash (%j)', (message) => {
+    const path = makeWorktree('stashed', { commit: true });
+    git(['merge', '-q', '--no-ff', '-m', 'land', 'feat/stashed']);
+    writeFileSync(join(path, 'file.txt'), 'follow-up\n');
+    git(['stash', 'push', '-q', ...message], path);
+
+    expectHeld(claimFor('feat/stashed', path), 'feat/stashed', 'stashed-work');
+  });
+
+  it('ignores a stash taken on another branch, since every worktree shares one stash', () => {
+    const path = makeWorktree('mine', { commit: true });
+    const other = makeWorktree('mine-too', { commit: true, fileName: 'other.txt' });
+    writeFileSync(join(other, 'other.txt'), 'pending on feat/mine: not really\n');
+    git(['stash', 'push', '-q', '-m', 'On feat/mine: quoted'], other);
+    git(['merge', '-q', '--no-ff', '-m', 'land', 'feat/mine']);
+    const { owner, id } = claimFor('feat/mine', path);
+
+    expect(sweep(owner, 'feat/mine').releasedClaims).toEqual([id]);
+  });
+
+  it('holds a landed branch with an empty cherry-pick in progress', () => {
+    const path = makeWorktree('picking', { commit: true });
+    git(['merge', '-q', '--no-ff', '-m', 'land', 'feat/picking']);
+    expect(spawnSync('git', ['cherry-pick', 'feat/picking'], { cwd: path }).status).not.toBe(0);
+    expect(git(['status', '--porcelain'], path)).toBe('');
+
+    expectHeld(claimFor('feat/picking', path), 'feat/picking', 'operation-in-progress');
+  });
+
+  it('holds a landed branch whose cherry-pick sequence has picks left', () => {
+    const path = makeWorktree('sequence', { commit: true });
+    const own = git(['rev-parse', 'HEAD'], path);
+    writeFileSync(join(repo, 'later.txt'), 'later\n');
+    git(['add', '.']);
+    git(['commit', '-q', '-m', 'later pick']);
+    const later = git(['rev-parse', 'main']);
+    git(['merge', '-q', '--no-ff', '-m', 'land', 'feat/sequence']);
+    expect(spawnSync('git', ['cherry-pick', own, later], { cwd: path }).status).not.toBe(0);
+    // Resetting the stopped pick clears CHERRY_PICK_HEAD but keeps the remaining sequence.
+    git(['reset', '-q'], path);
+    expect(git(['status', '--porcelain'], path)).toBe('');
+
+    expectHeld(claimFor('feat/sequence', path), 'feat/sequence', 'operation-in-progress');
+  });
+
+  it('holds a landed branch with a failed git am in progress', () => {
+    const path = makeWorktree('mailing', { commit: true });
+    git(['merge', '-q', '--no-ff', '-m', 'land', 'feat/mailing']);
+    const patch = join(dir, 'own.patch');
+    writeFileSync(patch, `${git(['format-patch', '-1', '--stdout', 'feat/mailing'])}\n`);
+    expect(spawnSync('git', ['am', patch], { cwd: path }).status).not.toBe(0);
+    expect(git(['status', '--porcelain'], path)).toBe('');
+
+    expectHeld(claimFor('feat/mailing', path), 'feat/mailing', 'operation-in-progress');
+  });
+
+  it('holds a branch that committed earlier and was then reset onto the new base tip', () => {
+    const path = makeWorktree('abandoned', { commit: true });
+    makeWorktree('landed', { commit: true, fileName: 'landed.txt' });
+    git(['merge', '-q', '--no-ff', '-m', 'land', 'feat/landed']);
+    git(['reset', '-q', '--hard', 'main'], path);
+    expect(git(['rev-parse', 'feat/abandoned'])).toBe(git(['rev-parse', 'main']));
+
+    expectHeld(claimFor('feat/abandoned', path), 'feat/abandoned', 'no-landed-work');
+  });
+
+  it.each([
+    ['am', (path, patch) => git(['am', '-q', patch], path)],
+    ['revert', (path) => git(['revert', '--no-edit', 'HEAD'], path)],
+  ])('releases a landed branch whose tip was made by git %s', (name, make) => {
+    const source = makeWorktree('source', { commit: true, fileName: 'source.txt' });
+    const patch = join(dir, 'source.patch');
+    writeFileSync(patch, `${git(['format-patch', '-1', '--stdout', 'feat/source'], source)}\n`);
+    const path = makeWorktree('made', { commit: true });
+    if (name === 'am') git(['reset', '-q', '--hard', 'main'], path);
+    make(path, patch);
+    git(['merge', '-q', '--no-ff', '-m', 'land', 'feat/made']);
+    const { owner, id } = claimFor('feat/made', path);
+
+    expect(sweep(owner, 'feat/made').releasedClaims).toEqual([id]);
+  });
+
+  it('holds a worktree whose tip is a cherry-pick that only fast-forwarded to a commit on main', () => {
+    const path = makeWorktree('adopting');
+    makeWorktree('landed', { commit: true });
+    git(['merge', '-q', '--ff-only', 'feat/landed']);
+    git(['cherry-pick', '--ff', 'main'], path);
+    expect(git(['rev-parse', 'feat/adopting'])).toBe(git(['rev-parse', 'main']));
+
+    expectHeld(claimFor('feat/adopting', path), 'feat/adopting', 'no-landed-work');
+  });
+
+  it.each([
+    ['merge', 'pull'],
+    ['rebase', 'pull --rebase'],
+  ])('releases a landed branch brought up to date by a git %s that Git logged as `%s`', (command, action) => {
+    const path = makeWorktree('pulled', { commit: true });
+    writeFileSync(join(repo, 'base.txt'), 'base advance\n');
+    git(['add', '.']);
+    git(['commit', '-q', '-m', 'advance base']);
+    vi.stubEnv('GIT_REFLOG_ACTION', action);
+    try {
+      git(command === 'merge' ? ['merge', '-q', '--no-edit', 'main'] : ['rebase', 'main'], path);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    git(['merge', '-q', '--no-ff', '-m', 'land', 'feat/pulled']);
+    const { owner, id } = claimFor('feat/pulled', path);
+
+    expect(sweep(owner, 'feat/pulled').releasedClaims).toEqual([id]);
+  });
+});
+
+describe('the post-merge hook when main is a linked worktree', () => {
+  // Git exports GIT_DIR to a hook that runs in a linked worktree, so any git call that
+  // inherits it reads main's own state whatever its cwd is. Only a real hook shows that.
+  it.each([
+    ['--no-ff', 'idle', null],
+    ['--no-ff', 'picking', 'an unfinished cherry-pick'],
+    ['--ff-only', 'idle', null],
+    ['--ff-only', 'picking', 'an unfinished cherry-pick'],
+  ])('judges the candidate by its own git directory: %s, %s', (mode, state, reason) => {
+    git(['checkout', '-q', '-b', 'parking']);
+    const main = join(dir, 'main-linked');
+    git(['worktree', 'add', '-q', main, 'main']);
+    const path = makeWorktree('hooked', { commit: true });
+    if (state === 'picking') {
+      expect(spawnSync('git', ['cherry-pick', 'feat/hooked'], { cwd: path }).status).not.toBe(0);
+    }
+    // The hook is its own process on the real clock, so the lease must be live by it.
+    clock = Date.now();
+    const owner = boardFor('feat/hooked', path);
+    const id = owner.createIssue({ title: 'hooked' }).id;
+    owner.claimIssue(id, { leaseMs: 3_600_000 });
+
+    const hooks = join(dir, 'hooks');
+    mkdirSync(hooks);
+    writeFileSync(
+      join(hooks, 'post-merge'),
+      `#!/bin/sh\necho "GIT_DIR=$GIT_DIR"\nexec "${process.execPath}" "${MERGE_RELEASE_CLI}"\n`,
+      { mode: 0o755 }
+    );
+    const merge = spawnSync('git', ['-c', `core.hooksPath=${hooks}`, 'merge', mode, '--no-edit', 'feat/hooked'], {
+      cwd: main,
+      encoding: 'utf8',
+      env: { ...process.env, AGENT_BOARD_DIR: boardDir },
+    });
+    const output = `${merge.stdout}${merge.stderr}`;
+    expect(merge.status, output).toBe(0);
+    expect(output).toMatch(/GIT_DIR=.*worktrees.main-linked/);
+
+    const held = owner.listIssues({ claimedBy: 'feat/hooked' }).map((issue) => issue.id);
+    expect(held, output).toEqual(reason ? [id] : []);
+    if (reason) expect(output).toContain(reason);
+  });
+});
+
 describe('formatReport — the report the hook actually prints', () => {
   const text = (results, opts) => formatReport(results, opts).join('\n');
 
@@ -796,5 +1495,67 @@ describe('formatReport — the report the hook actually prints', () => {
     // `releaseMerged` builds the gone-directory row without one, so a report that read
     // `held` unconditionally would throw on a row its own sibling produces.
     expect(() => text([{ worktree: 'wt', branch: 'feat/x', skipped: 'the worktree directory is gone' }])).not.toThrow();
+  });
+});
+
+describe('parseRoster — the NUL separated roster round-trips what Git wrote', () => {
+  const record = (...fields) => `${fields.join('\0')}\0\0`;
+  const sha = 'a'.repeat(40);
+
+  it.each([
+    ['a newline', 'a\nb'],
+    ['a trailing space', 'trailing '],
+    ['a leading space', ' leading'],
+    ['a quote', 'say "hi"'],
+    ['an apostrophe', "it's"],
+    ['a backslash', 'back\\slash'],
+    ['a tab', 'tab\there'],
+    ['unicode', 'ünï-日本-é\u0301'],
+    ['a glob and a substitution', '*?[x]$(touch pwn)'],
+    ['the field names themselves', 'branch refs/heads/evil\nHEAD deadbeef'],
+  ])('keeps a path with %s literally', (_what, name) => {
+    const text = record(`worktree /w/${name}`, `HEAD ${sha}`, 'branch refs/heads/feat/x');
+    expect(parseRoster(text)).toEqual([{ path: `/w/${name}`, head: sha, branch: 'feat/x' }]);
+  });
+
+  it('reads every kind of record in one roster, in order', () => {
+    const text =
+      record('worktree /main', `HEAD ${sha}`, 'branch refs/heads/main') +
+      record('worktree /detached', `HEAD ${sha}`, 'detached') +
+      record('worktree /locked', `HEAD ${sha}`, 'branch refs/heads/fix/l', 'locked on a usb\nstick') +
+      record(
+        'worktree /prunable',
+        `HEAD ${sha}`,
+        'branch refs/heads/fix/p',
+        'prunable gitdir file points to non-existent location'
+      ) +
+      record('worktree /bare.git', 'bare');
+    expect(parseRoster(text)).toEqual([
+      { path: '/main', head: sha, branch: 'main' },
+      { path: '/detached', head: sha, branch: null },
+      { path: '/locked', head: sha, branch: 'fix/l' },
+      { path: '/prunable', head: sha, branch: 'fix/p' },
+      { path: '/bare.git', head: null, branch: null },
+    ]);
+  });
+
+  it('does not let a lock reason that looks like a field become the branch', () => {
+    const text = record('worktree /w', `HEAD ${sha}`, 'detached', 'locked branch refs/heads/evil');
+    expect(parseRoster(text)).toEqual([{ path: '/w', head: sha, branch: null }]);
+  });
+
+  it('strips only the leading refs/heads/, so a branch that is itself named like one stays whole', () => {
+    const text = record('worktree /w', `HEAD ${sha}`, 'branch refs/heads/refs/heads/x');
+    expect(parseRoster(text)[0].branch).toBe('refs/heads/x');
+  });
+
+  it.each([
+    ['a record with an empty path', record('worktree ', `HEAD ${sha}`, 'branch refs/heads/x')],
+    ['a missing final terminator', `worktree /a\0HEAD ${sha}\0branch refs/heads/x\0`],
+    ['a roster cut in the middle of a record', `worktree /a\0HEAD ${sha}\0branch refs/heads/x\0\0worktree /b\0HEA`],
+    ['a line oriented roster', `worktree /a\nHEAD ${sha}\nbranch refs/heads/x\n\n`],
+    ['a non-string', undefined],
+  ])('rejects %s', (_what, text) => {
+    expect(parseRoster(text)).toBeNull();
   });
 });

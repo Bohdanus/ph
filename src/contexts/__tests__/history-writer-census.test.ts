@@ -98,10 +98,17 @@ const EXPECTED_WRITERS: readonly WriterSite[] = [
   },
   {
     file: 'src/contexts/useLayer.ts',
-    symbol: 'applyDocumentCrop',
+    symbol: 'commitDocumentFrame',
     action: 'COMMIT_DOCUMENT_EDIT',
     writerClass: 'durable-routed',
-    reason: 'crop carries the planned document-frame operation',
+    reason: 'crop, canvas size and image size carry the planned document-frame operation',
+  },
+  {
+    file: 'src/contexts/useLayer.ts',
+    symbol: 'commitDocumentResolution',
+    action: 'COMMIT_DOCUMENT_EDIT',
+    writerClass: 'durable-routed',
+    reason: 'a resolution on its own carries the planned document-resolution operation',
   },
   {
     file: 'src/contexts/useLayer.ts',
@@ -371,7 +378,7 @@ describe('history writer census', () => {
       'conversion-only': writers.filter((writer) => writer.writerClass === 'conversion-only').length,
       'reconverts entirely': writers.filter((writer) => writer.writerClass === 'reconverts entirely').length,
     };
-    expect(counts).toEqual({ 'durable-routed': 7, 'conversion-only': 8, 'reconverts entirely': 6 });
+    expect(counts).toEqual({ 'durable-routed': 8, 'conversion-only': 8, 'reconverts entirely': 6 });
     console.info(`S9 history-writer census: ${writers.length} writers`, counts);
   }, 15_000);
 

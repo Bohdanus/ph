@@ -65,6 +65,7 @@ States: `opening` -> `active` or `background` -> `closing` -> `closed`. A sessio
    its own session. A closed session refuses the result.
 2. **Activate.** Increment the activation epoch. Swap per-session state into the store. Canvas publication
    takes a presentation token, so a render begun in A before A -> B -> A is refused after the round trip.
+   The store's token also carries the history cursor, so an Undo or a new edit in the same activation refuses it.
 3. **Background.** The session keeps its history, layers and assets. Its leases stay held, so the memory
    budget must count them. A background session runs no render loop and accepts no tool input.
 4. **Close.** Ask the dirty check for that session, not for the active one. Cancel pending operations,
@@ -116,7 +117,7 @@ A read-only review of the session owner code on local main found the following. 
 workspace store or dispatches the park, switch or close actions yet, so every item is latent until the binding is wired.
 The review was done by a model subagent, not the registered independent review; verify each item before acting.
 
-- **Effect cleanups can dispose a live document.** The provider cleanups keyed on the live document id decide from the
+- **Effect cleanups can dispose a live document.** Fixed under PEWORK-581, with a test. The provider cleanups keyed on the live document id decide from the
   parked set at cleanup time. The dispatcher edits that set synchronously, so a switch A to B followed by B to A before
   React flushes passive effects can run A's pending cleanup while A is live. Skip the cleanup when the dispatcher's
   current document id equals the released id, and add a test. Source verified; the React timing was not reproduced.
@@ -129,8 +130,33 @@ The review was done by a model subagent, not the registered independent review; 
 - **Unsaved parked photos.** The unload prompt reads only the live document's unsaved flag, and autosave has a single
   key, so a switch lets B overwrite A's autosave record.
 - **Smaller items.** Revisions are not unique across documents because a replacement sets live revision plus one. The
-  close decision for the active photo can read a stale synced slice. The switch does not call the open-gesture refusal.
-  View state and the colour sampler store are still single-document.
+  switch does not call the open-gesture refusal. View state and the colour sampler store are still single-document.
 - **Test defect.** The park-switch test that a presentation promotion begun for A cannot reach B passes with or without
   its guard, because the layer has no canvas and a fresh canvas matches nothing. Give the layer a real canvas and assert
   that a promotion with A's canvas succeeds while A is live.
+
+Two ownership rules the session owner now keeps:
+
+- **The active session holds no document content (PEWORK-1414).** Its registry slot names the live document; the live store
+  is the only owner of its layers, history and presentations. A full slice exists only while a photo is parked: it is
+  captured from the live store as the photo departs and dropped from the registry as it returns.
+- **Only accepted state is parked (PEWORK-1419).** Adding a photo, and any replacement that retains the outgoing document,
+  is refused while a History navigation of the live photo is still pending, as switching and closing it already were.
+  Closing an unrelated parked photo and a replacement that discards the outgoing document are not held up.
+
+Memory rules for showing a parked photo (PEWORK-581). They matter only while a workspace memory ledger is active:
+
+- **Closing the active photo asks first.** An ordinary close reserves what showing the neighbour takes before it switches. A
+  denial leaves the photo active and unchanged; it never turns into a close without a neighbour, which only the user may ask
+  for.
+- **Switching asks first too (PEWORK-1449).** A switch reserves the same amount for its target, once, before anything is
+  staged or dispatched. A denial changes nothing and also stops an earlier switch that is still preparing.
+- **The estimate counts every display canvas.** No ledger entry covers the canvases on screen, so `activation-admission.ts`
+  counts them in full, old and new, and deducts nothing that is about to be freed. The reservation is returned after the
+  photo is painted. Text and shape layers are drawn again from source, so each counts once for the photo when visible and once
+  for the layer list even when hidden.
+- **Without a ledger the workspace shell stays shut.** `closeActiveWithoutNeighbor()` and `activateFromShell()` refuse with
+  `no-ledger`, because nobody could admit the way back. Ordinary closing and switching do not need one.
+- **A failed release keeps the photo open.** Leaving the screen and releasing are two registry steps, so a photo whose release
+  failed stays listed, cannot be activated, and can be closed again. Closing another photo passes over it.
+- **Coming back overtakes imports.** One begun in the shell must not publish over the photo that returned.

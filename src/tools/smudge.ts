@@ -7,6 +7,7 @@ import {
 } from '../util/brush-engine.ts';
 import { blendPixel, clampPointToSize, pixelIndex, readRgba } from '../util/pixels.ts';
 import type { Point, Pos, Size } from '../contexts/general-types.ts';
+import { retireCanvas } from '../contexts/retire-canvas.ts';
 import type { ProcessorToolParams, ToolResult } from './toolProcessors.ts';
 
 /** Photoshop's Smudge `Mode` list, in the options bar's order. */
@@ -131,6 +132,12 @@ const toTipOpacity = (strength: number): number =>
   (Number.isFinite(strength) ? Math.min(SMUDGE_STRENGTH_MAX, Math.max(SMUDGE_STRENGTH_MIN, strength)) : 0) /
   SMUDGE_STRENGTH_SCALE;
 
+/** A pixel rectangle of the raster: `x`/`y` is its top-left pixel. */
+type SmudgeRegion = { x: number; y: number; width: number; height: number };
+
+/** The two working copies of a stroke's region and where that region sits in the raster. */
+type SmudgeBuffers = { source: Uint8ClampedArray; output: Uint8ClampedArray; region: SmudgeRegion };
+
 /**
  * One dab of smudge: for every pixel the tip covers at `target`, blend in the SOURCE
  * colour that sat at the same offset inside the tip at `source`, then step forward.
@@ -165,8 +172,7 @@ const toTipOpacity = (strength: number): number =>
  * edge the same soft edge the preview ring and every other paint-family tool draw.
  */
 const smudgeDab = (
-  sourceData: Uint8ClampedArray,
-  outputData: Uint8ClampedArray,
+  { source: sourceData, output: outputData, region }: SmudgeBuffers,
   raster: Size,
   source: Point,
   target: Point,
@@ -191,9 +197,65 @@ const smudgeDab = (
       if (!(weight > 0)) continue;
 
       const from = clampPointToSize({ x: Math.round(x + deltaX), y: Math.round(y + deltaY) }, raster);
-      blendPixel(outputData, pixelIndex(x, y, width), readRgba(sourceData, from.x, from.y, width), weight);
+      blendPixel(
+        outputData,
+        pixelIndex(x - region.x, y - region.y, region.width),
+        readRgba(sourceData, from.x - region.x, from.y - region.y, region.width),
+        weight
+      );
     }
   }
+};
+
+/**
+ * Pixels of slack beyond the tip radius on every side of the working region. The bound in
+ * `smudgeRegionForCenters` is already exact without it; the slack only keeps a future change to
+ * the rounding in `smudgeDab` from silently reading outside the copied region.
+ */
+const SMUDGE_REGION_SLACK = 1;
+
+/**
+ * The part of the raster a stroke can read or write: the bounding box of its dab centres grown
+ * by the tip radius, clamped onto the raster. `null` when no centre has a usable position.
+ *
+ * WHY THIS BOX HOLDS EVERY ACCESS. Dab `k` writes the pixels of `dabSpan(centers[k + 1])`, which
+ * lie within `radius` of that centre, and reads the texel at
+ * `round(p + centers[k] - centers[k + 1])` for each written `p`, which lies within `radius + 0.5`
+ * of `centers[k]` before `clampPointToSize` moves it onto the raster. Both centres are in the
+ * box, so the unclamped read is inside `[floor(min) - ceil(radius), ceil(max) + ceil(radius)]`,
+ * and clamping is monotone, so the clamped read is inside the same bounds clamped the same way.
+ *
+ * NON-FINITE CENTRES. `brushDabCenters` passes a non-finite input point through as a centre. A
+ * centre with a `NaN` coordinate neither writes (its span has `NaN` bounds, so no loop runs)
+ * nor reads (its displaced coordinate is `NaN`, which `readRgba` answers with transparent and
+ * `blendPixel` ignores), so it is skipped here. An infinite centre is kept: it writes nothing,
+ * but as the SOURCE of a dab it displaces the read to infinity, which `clampPointToSize` lands
+ * on the raster edge, and the infinite bound clamps to that same edge.
+ */
+const smudgeRegionForCenters = (centers: Point[], radius: number, raster: Size): SmudgeRegion | null => {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const center of centers) {
+    if (Number.isNaN(center.x) || Number.isNaN(center.y)) continue;
+    minX = Math.min(minX, center.x);
+    minY = Math.min(minY, center.y);
+    maxX = Math.max(maxX, center.x);
+    maxY = Math.max(maxY, center.y);
+  }
+  // No usable centre: `minX` is still `Infinity`, and no dab can touch a pixel.
+  if (minX > maxX || minY > maxY) return null;
+
+  const margin = Math.ceil(radius) + SMUDGE_REGION_SLACK;
+  const clampX = (value: number) => Math.min(raster.width - 1, Math.max(0, value));
+  const clampY = (value: number) => Math.min(raster.height - 1, Math.max(0, value));
+  const left = clampX(Math.floor(minX) - margin);
+  const top = clampY(Math.floor(minY) - margin);
+  const right = clampX(Math.ceil(maxX) + margin);
+  const bottom = clampY(Math.ceil(maxY) + margin);
+
+  return { x: left, y: top, width: right - left + 1, height: bottom - top + 1 };
 };
 
 /**
@@ -211,17 +273,26 @@ const smudgeDab = (
  * there is no order over rows that keeps a one-row buffer correct. Row-at-a-time here would
  * not be a bounded-memory optimization, it would be wrong.
  *
- * So the buffers are the two whole rasters: the source, because it is the immutable operand
- * every dab reads, and a copy of it to write into, because the output is a read-modify-write
- * (`blendPixel` composites over what is already there, and a smudge accumulates along the
- * stroke). Only the FINAL write is row-at-a-time, through the one `ImageData` the context
- * already owns.
+ * So the buffers are two copies of the stroke's working region (`smudgeRegionForCenters`): the
+ * source, because it is the immutable operand every dab reads, and a copy of it to write into,
+ * because the output is a read-modify-write (`blendPixel` composites over what is already there,
+ * and a smudge accumulates along the stroke). Nothing outside that region is read or written, so
+ * neither buffer needs the rest of the raster, and pixels outside it never pass through a
+ * read-back at all.
+ *
+ * Every coordinate stays in RASTER space and only the buffer offset is shifted by the region
+ * origin. That keeps the floating-point arithmetic of every weight and every displaced read the
+ * same as a whole-raster pass, which is what makes the bounded pass byte-identical to it.
+ *
+ * `origin` is where the raster's pixel (0, 0) sits on the canvas: (0, 0) for a whole layer, the
+ * window's corner for `smudgeOntoContext` callers that confine the stroke to part of one.
  */
 const smudgeStroke = (
   ctx: OffscreenCanvasRenderingContext2D,
   size: Size,
   points: Point[],
-  settings: BrushTipSettings
+  settings: BrushTipSettings,
+  origin: Point
 ): void => {
   if (points.length === 0 || !(settings.opacity > 0) || settings.size <= 0) return;
 
@@ -240,22 +311,50 @@ const smudgeStroke = (
   // one the drag uses. The pair is emitted rather than skipped so the click costs one dab
   // of the same work a drag does, and not zero.
   const centers = brushDabCenters(points, settings.size, settings.spacing);
-  if (centers.length === 0) return;
+  const region = smudgeRegionForCenters(centers, settings.size / 2, raster);
+  if (!region) return;
 
-  const image = ctx.getImageData(0, 0, raster.width, raster.height);
-  // A COPY, because the source is the immutable operand every dab reads and the buffer that
-  // comes back from `getImageData` is the one the dabs write into.
-  const sourceData = new Uint8ClampedArray(image.data);
-  const outputData = image.data;
+  const image = ctx.getImageData(origin.x + region.x, origin.y + region.y, region.width, region.height);
+  // A read-back that does not honour the requested rectangle cannot be addressed or written back as it.
+  if (image.width !== region.width || image.height !== region.height) return;
+  // The source is a COPY, because it is the immutable operand every dab reads and the buffer
+  // that comes back from `getImageData` is the one the dabs write into.
+  const buffers: SmudgeBuffers = { source: new Uint8ClampedArray(image.data), output: image.data, region };
 
   for (let i = 0; i + 1 < centers.length; i++) {
-    smudgeDab(sourceData, outputData, raster, centers[i], centers[i + 1], settings);
+    smudgeDab(buffers, raster, centers[i], centers[i + 1], settings);
   }
   if (centers.length === 1) {
-    smudgeDab(sourceData, outputData, raster, centers[0], centers[0], settings);
+    smudgeDab(buffers, raster, centers[0], centers[0], settings);
   }
 
-  ctx.putImageData(image, 0, 0);
+  ctx.putImageData(image, origin.x + region.x, origin.y + region.y);
+};
+
+/**
+ * Smudge the pixels already on `ctx`, in place, confined to the `size` rectangle at `origin`
+ * (whole canvas pixels). `args.points` are relative to that rectangle, and a dab hanging over its
+ * edge samples the nearest texel INSIDE it, exactly as at a layer's own edge.
+ *
+ * On a reduced canvas with no read-back there is no raster to drag pixels through, and what is
+ * already drawn is the honest answer rather than a throw (the readback-capability guard in `gradient`).
+ */
+export const smudgeOntoContext = (
+  ctx: OffscreenCanvasRenderingContext2D,
+  size: Size,
+  { size: tipSize, hardness, strength, points }: SmudgeToolArgs,
+  origin: Point = { x: 0, y: 0 }
+): void => {
+  if (typeof ctx.getImageData !== 'function' || typeof ctx.putImageData !== 'function') return;
+
+  const settings = clampBrushTipSettings({
+    size: tipSize,
+    hardness,
+    opacity: toTipOpacity(strength),
+    spacing: SMUDGE_SPACING_PERCENT,
+  });
+
+  smudgeStroke(ctx, size, points, settings, origin);
 };
 
 /**
@@ -279,27 +378,15 @@ const smudgeStroke = (
  */
 export const smudge =
   ({ bitmap, size }: ProcessorToolParams) =>
-  ({ size: tipSize, hardness, strength, points }: SmudgeToolArgs): ToolResult => {
+  (args: SmudgeToolArgs): ToolResult => {
     const canvas = new OffscreenCanvas(size.width, size.height);
-    const ctx = canvas.getContext('2d')!;
-
-    ctx.drawImage(bitmap, 0, 0);
-
-    if (points.length === 0) return [canvas];
-
-    // The reduced-canvas guard the raster processors already use
-    // (the readback-capability guard in `gradient`): with no read-back there is no raster to drag pixels
-    // through, and the source already drawn above is the honest answer rather than a throw.
-    if (typeof ctx.getImageData !== 'function' || typeof ctx.putImageData !== 'function') return [canvas];
-
-    const settings = clampBrushTipSettings({
-      size: tipSize,
-      hardness,
-      opacity: toTipOpacity(strength),
-      spacing: SMUDGE_SPACING_PERCENT,
-    });
-
-    smudgeStroke(ctx, size, points, settings);
-
-    return [canvas];
+    try {
+      const ctx = canvas.getContext('2d')!;
+      ctx.drawImage(bitmap, 0, 0);
+      smudgeOntoContext(ctx, size, args);
+      return [canvas];
+    } catch (error) {
+      retireCanvas(canvas);
+      throw error;
+    }
   };

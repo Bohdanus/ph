@@ -7,7 +7,7 @@ import {
   type FilterParams,
   type RegisteredFilterType,
 } from './filter-registry.ts';
-import { activeFilters } from './filter-stack.ts';
+import { activeFilters, MAX_FILTER_STACK_LENGTH } from './filter-stack.ts';
 import { gaussianWeights } from './gaussian.ts';
 import { studioUnitSize, type StudioFilterSpec } from './studio-bands.ts';
 
@@ -58,6 +58,12 @@ import { studioUnitSize, type StudioFilterSpec } from './studio-bands.ts';
  *   its ImageData (`getImageData`) 4N                                                analytic
  *   browser staging of `getImageData` / `putImageData` 4N                            analytic
  *   selection coverage mask (`createSelectionAlphaMask`) N, with a selection         analytic
+ * Building that mask happens after the canvas and ImageData exist and before any run, and is its own candidate peak.
+ * A request only says THAT there is a selection, so the worst phase any selection can reach is planned (PEWORK-1527):
+ * a feathered one holds its rasterized coverage N, two seed planes 2N and two Float32 distance planes 8N beside the
+ * result N (`createFeatheredAlphaMask`). Rasterizing a polygon (canvas 4N, its ImageData 4N, coverage N) holds no more
+ * than that. NOT counted: the decoded bytes of a raster selection's own mask, whose size the request does not carry
+ * (packed bits, at most `MAX_RASTER_SELECTION_PIXELS` / 8 = 2 MiB a decode).
  * The staging term follows ADR 0005 "Peak memory" (analytic ~275 MiB = 12N at 24 MP for "canvas,
  * ImageData and its staging"; +183 MiB measured in the renderer): the readback and the write-back each
  * go through a browser-side copy of the whole raster that JS never sees, and the larger of the two is
@@ -87,9 +93,10 @@ export type FilterPlanDomain = 'gpu' | 'cpu';
 export type FilterPlanBasis = 'recorded' | 'analytic';
 /**
  * `processor`: held for the whole processor call; `run`: allocated by one entry's runner call (one item per entry);
- * `final`: allocated after the last run (the selection's `replaceByCoverage` output).
+ * `mask`: held only while the selection's coverage is built, before the first run; `final`: allocated after the last run
+ * (the selection's `replaceByCoverage` output).
  */
-export type FilterPlanScope = 'run' | 'processor' | 'final';
+export type FilterPlanScope = 'run' | 'processor' | 'mask' | 'final';
 
 export type FilterPlanItem = Readonly<{
   label: string;
@@ -274,6 +281,10 @@ function readRequest(input: unknown): ReadRequest | FilterPlanRefusal {
     if (typeof stackLength !== 'number' || !Number.isSafeInteger(stackLength) || stackLength < 1) {
       return refuse('invalid-request', 'stackLength must be a positive safe integer');
     }
+    // Refused here: the planner builds one entry per unit of it before the strict stack reader would.
+    if (stackLength > MAX_FILTER_STACK_LENGTH) {
+      return refuse('invalid-request', `stackLength must be at most ${MAX_FILTER_STACK_LENGTH}`);
+    }
     return {
       type,
       version: version ?? 2,
@@ -389,6 +400,22 @@ function processorItems(n: number, hasSelection: boolean): Item[] {
   return items;
 }
 
+/** What building a selection's coverage holds beside the coverage itself, at its worst (see the header). */
+function selectionMaskItems(n: number): Item[] {
+  const item = (label: string, bytes: number): Item => ({
+    label,
+    bytes,
+    domain: 'cpu',
+    basis: 'analytic',
+    scope: 'mask',
+  });
+  return [
+    item('selection rasterized coverage', n),
+    item('selection feather seed planes', checkedMul(n, 2)),
+    item('selection feather distance planes', checkedMul(n, 8)),
+  ];
+}
+
 function studioItems(
   type: RegisteredFilterType,
   params: FilterParams,
@@ -465,6 +492,11 @@ function planEntries(
           scope: 'run',
         });
         items.push(...run);
+        if (hasSelection) {
+          const mask = selectionMaskItems(n);
+          items.push(...mask);
+          cpuPeaks.push(sumOf(mask, () => true));
+        }
         paths.push('gpu-v1-stack');
         runGpu.push(sumOf(run, (item) => item.domain === 'gpu'));
         cpuPeaks.push(sumOf(run, (item) => item.domain === 'cpu'));
@@ -510,7 +542,19 @@ function planEntries(
         );
       }
       if (hasSelection) {
-        // The last result and the coverage output, together.
+        const mask = selectionMaskItems(n);
+        items.push(...mask);
+        // A sliced run's input and output were computed before this call and stay offered until the run takes them,
+        // so both are still held while the mask is built.
+        const offered = paths.includes('cpu-sliced') ? checkedMul(raster, 2) : 0;
+        cpuPeaks.push(
+          checkedAdd(
+            offered,
+            sumOf(mask, () => true)
+          )
+        );
+        // The last result and the coverage output, together. Below the mask phase (11N) today, and planned on its own so
+        // that a cheaper mask builder cannot drop it.
         cpuPeaks.push(checkedMul(raster, 2));
         items.push({
           label: 'selection replaceByCoverage output',

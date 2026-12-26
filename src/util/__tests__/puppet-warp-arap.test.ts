@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  MAX_COORDINATE,
   MAX_FREE_VERTICES,
+  MAX_ITERATIONS,
+  MAX_TRIANGLES,
+  MAX_VERTICES,
   PuppetWarpValidationError,
   arapEnergy,
   findFoldedTriangles,
@@ -12,6 +16,7 @@ import {
   validatePins,
   validateSilhouette,
   type Point2,
+  type PinRequest,
   type PuppetPin,
   type Triangle,
   type TriangleMesh,
@@ -278,6 +283,126 @@ describe('pins', () => {
     expect(issues).toEqual([]);
     expect(pins[0].vertex).toBe(vertexAt(mesh, 0, 0));
   });
+
+  it('refuses oversized pin inputs before reading their elements', () => {
+    const point = { x: 0, y: 0 };
+    const request = { at: point, to: point };
+    expect(codes(validatePins(mesh, new Array<PuppetPin>(MAX_VERTICES + 1)))).toEqual(['too-many-pins']);
+    expect(resolvePinRequests(mesh, new Array<PinRequest>(MAX_VERTICES + 1))).toMatchObject({
+      pins: [],
+      issues: [{ code: 'too-many-pins' }],
+    });
+    expect(resolvePinRequests({ ...mesh, vertices: new Array<Point2>(MAX_VERTICES + 1) }, [request])).toMatchObject({
+      pins: [],
+      issues: [{ code: 'mesh-too-large' }],
+    });
+    expect(resolvePinRequests({ ...mesh, triangles: new Array<Triangle>(MAX_TRIANGLES + 1) }, [request])).toMatchObject(
+      {
+        pins: [],
+        issues: [{ code: 'mesh-too-large' }],
+      }
+    );
+  });
+
+  it('allows exactly four million triangle checks and refuses extra work without returning partial pins', () => {
+    const large = gridMesh(50, 50); // 5,000 triangles, checked in full for every outside point.
+    const outside = { x: -1, y: -1 };
+    const nearStart = { x: 0, y: 0 };
+    const misses = Array.from({ length: 800 }, () => ({ at: outside, to: outside }));
+    const atLimit = resolvePinRequests(large, misses);
+    expect(atLimit.pins).toEqual([]);
+    expect(codes(atLimit.issues)).toEqual(Array(800).fill('pin-outside-mesh'));
+
+    // The first request contributes one check and one pin. The next 800 would exceed the cap by one.
+    const overLimit = resolvePinRequests(large, [{ at: nearStart, to: nearStart }, ...misses]);
+    expect(overLimit.pins).toHaveLength(0);
+    expect(overLimit.issues).toHaveLength(1);
+    expect(overLimit.issues[0]).toMatchObject({ code: 'pin-search-budget', index: 800 });
+
+    // Charge actual triangle visits, so early hits are allowed even with a large theoretical search.
+    const earlyHits = Array.from({ length: 801 }, () => ({ at: nearStart, to: nearStart }));
+    const early = resolvePinRequests(large, earlyHits);
+    expect(early.pins).toEqual([{ vertex: vertexAt(large, 0, 0), target: nearStart }]);
+    expect(codes(early.issues)).toEqual(Array(800).fill('duplicate-pin'));
+  });
+});
+
+describe('rest mesh topology', () => {
+  const point = (x: number, y: number): Point2 => ({ x, y });
+
+  it('refuses crossing triangles with no contained vertex', () => {
+    const mesh: TriangleMesh = {
+      vertices: [point(0, 0), point(4, 0), point(2, 4), point(0, 3), point(2, -1), point(4, 3)],
+      triangles: [
+        [0, 1, 2],
+        [3, 4, 5],
+      ],
+    };
+    expect(codes(validateMesh(mesh))).toEqual(['overlapping-triangles']);
+    expect(() => solveArap(mesh, [{ vertex: 0, target: mesh.vertices[0] }])).toThrow(PuppetWarpValidationError);
+  });
+
+  it('refuses a contained triangle and a same-side shared edge', () => {
+    const vertices = [point(0, 0), point(8, 0), point(0, 8), point(1, 1), point(3, 1), point(1, 3)];
+    expect(
+      codes(
+        validateMesh({
+          vertices,
+          triangles: [
+            [0, 1, 2],
+            [3, 4, 5],
+          ],
+        })
+      )
+    ).toEqual(['overlapping-triangles']);
+    expect(
+      codes(
+        validateMesh({
+          vertices: vertices.slice(0, 4),
+          triangles: [
+            [0, 1, 2],
+            [0, 1, 3],
+          ],
+        })
+      )
+    ).toEqual(['overlapping-triangles']);
+  });
+
+  it('rejects a bow-tie vertex while allowing an edge-connected fan and a disconnected island', () => {
+    const vertices = [point(0, 0), point(1, 0), point(0, 1), point(-1, 0), point(0, -1)];
+    const mesh: TriangleMesh = {
+      vertices,
+      triangles: [
+        [0, 1, 2],
+        [0, 3, 4],
+      ],
+    };
+    expect(validateMesh(mesh)).toMatchObject([{ code: 'non-manifold-vertex', index: 0 }]);
+    expect(
+      validateMesh({
+        vertices,
+        triangles: [
+          [0, 1, 2],
+          [0, 2, 3],
+          [0, 3, 4],
+        ],
+      })
+    ).toEqual([]);
+    expect(validateMesh(gridMesh(3, 1, { skip: (column) => column === 1 }))).toEqual([]);
+  });
+
+  it('bounds validation of long diagonal strips without rejecting an ordinary large grid', () => {
+    const vertices: Point2[] = [];
+    const triangles: Triangle[] = [];
+    for (let i = 0; i < 2900; i += 1) {
+      const y = i * 3;
+      vertices.push(point(0, y), point(10000, 10000 + y), point(10000, 10001 + y));
+      triangles.push([i * 3, i * 3 + 1, i * 3 + 2]);
+    }
+    expect(validateMesh({ vertices: vertices.slice(0, 90), triangles: triangles.slice(0, 30) })).toEqual([]);
+    expect(codes(validateMesh({ vertices, triangles }))).toEqual(['topology-budget']);
+    expect(validateMesh(gridMesh(96, 96))).toEqual([]);
+  });
 });
 
 describe('silhouette and alpha mask inputs', () => {
@@ -409,14 +534,77 @@ describe('silhouette and alpha mask inputs', () => {
     expect(validateAlphaMask({ ...ok, alpha: [300, 0, 0] })[0].message).toMatch(/expected 4/);
   });
 
-  it('does not detect a hole nested inside another hole of the same region (documented gap)', () => {
-    // An island inside a void is not a hole of the solid. The checks only require every hole to lie inside
-    // the outer ring and no two rings to touch or cross, so this input is currently accepted.
-    expect(
-      validateSilhouette({
-        regions: [{ outer: outer(0, 0, 20), holes: [hole(2, 2, 10), hole(4, 4, 4)] }],
-      })
-    ).toEqual([]);
+  it('rejects nested holes regardless of their order', () => {
+    const holes = [hole(2, 2, 10), hole(4, 4, 4)];
+    for (const ordered of [holes, [...holes].reverse()]) {
+      expect(codes(validateSilhouette({ regions: [{ outer: outer(0, 0, 20), holes: ordered }] }))).toEqual([
+        'nested-holes',
+      ]);
+    }
+  });
+
+  it('rejects nested solid regions but accepts an island inside a hole', () => {
+    const enclosing = { outer: outer(0, 0, 20), holes: [hole(6, 6, 10)] };
+    const solidOverlap = { outer: outer(2, 2, 3), holes: [] };
+    const island = { outer: outer(8, 8, 6), holes: [hole(9, 9, 3)] };
+    const innerIsland = { outer: outer(10, 10, 1), holes: [] };
+    for (const regions of [
+      [enclosing, solidOverlap],
+      [solidOverlap, enclosing],
+    ]) {
+      expect(codes(validateSilhouette({ regions }))).toEqual(['overlapping-regions']);
+    }
+    expect(validateSilhouette({ regions: [island, enclosing, innerIsland] })).toEqual([]);
+  });
+
+  it('keeps winding and containment precise for small contours near the coordinate limit', () => {
+    const x = 1e9 - 10;
+    const valid = { outer: outer(x, x, 10), holes: [hole(x + 2, x + 2, 1)] };
+    expect(validateSilhouette({ regions: [valid] })).toEqual([]);
+    expect(codes(validateSilhouette({ regions: [{ ...valid, outer: outer(x, x, 11) }] }))).toEqual([
+      'ring-vertex-out-of-range',
+    ]);
+
+    const slantedOuter = [
+      { x, y: 0 },
+      { x: x + 1, y: 0 },
+      { x: x + 1 + 2 ** -23, y: 2 },
+      { x, y: 2 },
+    ];
+    const nearEdgeHole = [
+      { x: x + 1, y: 1 },
+      { x: x + 0.75, y: 0.75 },
+      { x: x + 0.75, y: 1.25 },
+    ];
+    expect(validateSilhouette({ regions: [{ outer: slantedOuter, holes: [nearEdgeHole] }] })).toEqual([]);
+  });
+
+  it('bounds contour intersection work even when long, disjoint edges share projected bounds', () => {
+    const comb = (teeth: number): Point2[] => {
+      const points: Point2[] = [];
+      const add = (x: number, y: number) => points.push({ x: x - y, y: x + y });
+      for (let i = 0; i < teeth; i += 1) {
+        add(0, i * 2);
+        add(10000, i * 2);
+        add(10000, i * 2 + 1);
+        add(0, i * 2 + 1);
+      }
+      add(-1, teeth * 2 - 1);
+      add(-1, 0);
+      return points;
+    };
+
+    expect(validateSilhouette({ regions: [{ outer: comb(5), holes: [] }] })).toEqual([]);
+    expect(codes(validateSilhouette({ regions: [{ outer: comb(1500), holes: [] }] }))).toEqual(['topology-budget']);
+  });
+
+  it('refuses excessive contour counts before reading any missing points', () => {
+    const emptyRing = new Array<Point2>(8193);
+    expect(codes(validateSilhouette({ regions: [{ outer: emptyRing, holes: [] }] }))).toEqual(['silhouette-too-large']);
+    const emptyHoles = new Array<readonly Point2[]>(256);
+    expect(codes(validateSilhouette({ regions: [{ outer: outer(0, 0, 20), holes: emptyHoles }] }))).toEqual([
+      'silhouette-too-large',
+    ]);
   });
 });
 
@@ -864,5 +1052,103 @@ describe('review fixes (9 Dec 2026)', () => {
       { x: far, y: far + 1 },
     ];
     expect(validateSilhouette({ regions: [{ outer: ring, holes: [] }] })).toEqual([]);
+  });
+});
+
+describe('bounds and input refusal (PEWORK-1388)', () => {
+  const quad = gridMesh(1, 1);
+  const pin: PuppetPin = { vertex: 0, target: { x: 0, y: 0 } };
+  const issuesOf = (run: () => unknown): string[] => {
+    try {
+      run();
+    } catch (error) {
+      expect(error).toBeInstanceOf(PuppetWarpValidationError);
+      return codes((error as PuppetWarpValidationError).issues);
+    }
+    return [];
+  };
+
+  it('lets a caller lower the free-vertex, vertex and triangle limits, never raise them', () => {
+    expect(issuesOf(() => solveArap(quad, [pin], { maxFreeVertices: 2 }))).toEqual(['invalid-option']);
+    expect(issuesOf(() => solveArap(quad, [pin], { maxFreeVertices: 3 }))).toEqual([]);
+    expect(issuesOf(() => solveArap(quad, [pin], { maxVertices: 3 }))).toEqual(['mesh-too-large']);
+    expect(issuesOf(() => solveArap(quad, [pin], { maxTriangles: 1 }))).toEqual(['mesh-too-large']);
+    for (const options of [
+      { maxFreeVertices: MAX_FREE_VERTICES + 1 },
+      { maxVertices: MAX_VERTICES + 1 },
+      { maxTriangles: MAX_TRIANGLES + 1 },
+      { maxFreeVertices: Number.NaN },
+      { maxVertices: -1 },
+      { maxTriangles: 1.5 },
+    ]) {
+      expect(issuesOf(() => solveArap(quad, [pin], options))).toEqual(['invalid-option']);
+    }
+  });
+
+  it('refuses an oversize mesh or pin list without reading its elements', () => {
+    // Holes only: reading any element would fail with a different error.
+    const vertices = new Array<Point2>(MAX_VERTICES + 1);
+    const triangles = new Array<Triangle>(MAX_TRIANGLES + 1);
+    expect(codes(validateMesh({ vertices, triangles: quad.triangles }))).toEqual(['mesh-too-large']);
+    expect(codes(validateMesh({ vertices: quad.vertices, triangles }))).toEqual(['mesh-too-large']);
+    expect(issuesOf(() => solveArap({ vertices, triangles: quad.triangles }, [pin]))).toEqual(['mesh-too-large']);
+    expect(issuesOf(() => solveArap(quad, new Array<PuppetPin>(MAX_VERTICES + 1)))).toEqual(['too-many-pins']);
+  });
+
+  it('bounds maxIterations', () => {
+    expect(issuesOf(() => solveArap(quad, [pin], { maxIterations: MAX_ITERATIONS + 1 }))).toEqual(['invalid-option']);
+    expect(issuesOf(() => solveArap(quad, [pin], { maxIterations: MAX_ITERATIONS }))).toEqual([]);
+  });
+
+  it('refuses a tolerance that would report convergence without converging', () => {
+    for (const tolerance of [1, 5, -1, Number.NaN]) {
+      expect(issuesOf(() => solveArap(quad, [pin], { tolerance }))).toEqual(['invalid-option']);
+    }
+  });
+
+  it('refuses finite coordinates outside the supported range', () => {
+    // Both cross-product terms overflow to Infinity, so the area is NaN and passed every area test.
+    const huge: TriangleMesh = {
+      vertices: [
+        { x: 0, y: 0 },
+        { x: 1e200, y: 1e200 },
+        { x: 1e200, y: 2e200 },
+      ],
+      triangles: [[0, 1, 2]],
+    };
+    expect(codes(validateMesh(huge))).toEqual(['vertex-out-of-range', 'vertex-out-of-range']);
+    const far = { x: MAX_COORDINATE * 2, y: 0 };
+    expect(codes(validatePins(quad, [{ vertex: 0, target: far }]))).toEqual(['pin-target-out-of-range']);
+    expect(codes(validatePins(quad, [{ vertex: 0, target: { x: 0, y: -MAX_COORDINATE } }]))).toEqual([]);
+    const initialPositions = [...quad.vertices];
+    initialPositions[3] = far;
+    expect(issuesOf(() => solveArap(quad, [pin], { initialPositions }))).toEqual(['invalid-initial-positions']);
+  });
+
+  it('refuses sparse initialPositions and triangles without exactly three indices', () => {
+    expect(issuesOf(() => solveArap(quad, [pin], { initialPositions: new Array<Point2>(4) }))).toEqual([
+      'invalid-initial-positions',
+    ]);
+    for (const bad of [
+      [0, 1],
+      [0, 1, 3, 2],
+    ]) {
+      const mesh = { vertices: quad.vertices, triangles: [bad as unknown as Triangle, ...quad.triangles] };
+      expect(codes(validateMesh(mesh))).toContain('triangle-index-out-of-range');
+    }
+  });
+
+  it('refuses a negative or non-finite minRelativeArea, which let collinear triangles through', () => {
+    const collinear: TriangleMesh = {
+      vertices: [
+        { x: 0, y: 0 },
+        { x: 1, y: 0 },
+        { x: 2, y: 0 },
+      ],
+      triangles: [[0, 1, 2]],
+    };
+    for (const minRelativeArea of [Number.NaN, -1, Infinity]) {
+      expect(codes(validateMesh(collinear, { minRelativeArea }))).toContain('invalid-option');
+    }
   });
 });

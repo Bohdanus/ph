@@ -2,15 +2,25 @@ import { type PointerEvent, type RefObject, useCallback, useEffect, useRef, useS
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useLayers } from '../../contexts/useLayer.ts';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
+import { settleAfter, useAlignedOffset } from '../../hooks/useAlignedOffset.ts';
 import { usePaintStroke } from '../../hooks/usePaintStroke.ts';
 import { usePointerPosition } from '../../hooks/usePointerPosition.ts';
 import { processorPresentationBounds } from '../../contexts/presentation-evaluator.ts';
 import { documentPointToLayerLocal, documentPointsToLayerLocal } from '../../util/layer-space.ts';
-import { canvasToDocumentPoint, documentFrameFromSize, documentToCanvasPoint } from '../../contexts/document-frame.ts';
+import {
+  canvasToDocumentPoint,
+  documentFrameFromSize,
+  documentToCanvasPoint,
+  documentFrameSize,
+} from '../../contexts/document-frame.ts';
 import type { DocumentFrame } from '../../contexts/document-frame.ts';
 import type { Point } from '../../contexts/general-types.ts';
-import { normalizeCloneStampFlow, type CloneStampToolArgs } from '../../tools/cloneStamp.ts';
+import { normalizeCloneStampFlow, type CloneStampSample, type CloneStampToolArgs } from '../../tools/cloneStamp.ts';
+import type { DocumentSampleReadback } from '../../tools/documentSample.ts';
+import { clearCommandStatus, commandStatusScope, reportCommandRefusal } from '../../hooks/command-status-store.ts';
+import type { RasterCommandRefusal } from '../../hooks/raster-command-refusal.ts';
 import { getActiveSelection, getSelectionProcessorSnapshot } from '../../util/selection.ts';
+import { isRasterSelectionSizeWithinBudget } from '../../util/selection-mask.ts';
 import { clearCanvasBackingStore } from '../../util/canvas.ts';
 
 type cloneStampToolAreaProps = {
@@ -192,25 +202,33 @@ const drawCloneSourceMarker = (
  * which is why the two live in different code paths and cannot be confused.
  */
 export const CloneStampToolArea = ({ className, overlayCtxRef }: cloneStampToolAreaProps) => {
-  const [
-    { containerRef, activeLayerId, layers, totalSize, documentFrame: currentFrame, selections, activeSelectionId },
-  ] = useStore();
+  const [store] = useStore();
+  const { containerRef, activeLayerId, layers, totalSize, selections, activeSelectionId, documentId } = store;
+  const { documentFrame: currentFrame, documentRevision, branchRevision, historyIndex } = store;
   const documentFrame = currentFrame ?? documentFrameFromSize(totalSize);
   const { tempUpdateLayer, updateLayerByTool, cancelLayerPreview } = useLayers();
   const { toolArgs, patchToolArgs } = useCurrentTool();
 
   const args = toolArgs as CloneStampToolArgs;
   const activeLayer = activeLayerId ? layers[activeLayerId] : undefined;
-  const alignedSourceRef = useRef<Point | null>(args.alignedSource ?? args.source);
-
-  useEffect(() => {
-    alignedSourceRef.current = args.alignedSource ?? args.source;
-  }, [args.alignedSource, args.source]);
+  const alignedOffset = useAlignedOffset({
+    stored: args.alignedOffset,
+    source: args.source,
+    scope: JSON.stringify([documentId, activeLayerId]),
+    active: args.toolName === 'clone-stamp',
+    publish: (offset) => patchToolArgs('clone-stamp', { alignedOffset: offset }),
+  });
+  /** The offset this stroke was pressed with: a write settling mid-drag must not move its source. */
+  const strokeOffsetRef = useRef<Point | null>(null);
+  /** The Sample mode this stroke was pressed with: the one `sampleRefusal` admitted. */
+  const strokeSampleRef = useRef<CloneStampSample | undefined>(undefined);
+  /** A composite-mode stroke's sample pixels, read by its first render and held until the stroke ends. */
+  const strokeReadbackRef = useRef<DocumentSampleReadback | null>(null);
 
   /**
    * Bedrock is the document's own backing image and is not addressable by a raster tool:
    * there is no layer to commit onto, so a stroke over it would have nowhere to go. A locked
-   * layer is also refused here, before a pointer gesture can move the aligned sampling point;
+   * layer is also refused here, before a pointer gesture can fix the aligned offset;
    * `useLayer` still enforces the same lock at preview and commit time.
    *
    * `source` is the final gate and it is the tool's own: with no source there is nothing to
@@ -318,9 +336,13 @@ export const CloneStampToolArea = ({ className, overlayCtxRef }: cloneStampToolA
     const strokeStart = points[0];
     if (!source || !activeLayer || !strokeStart) return null;
 
-    // Aligned continues from the last source point sampled by a committed stroke. With
-    // Aligned off, each new stroke starts at the original Alt/Option-clicked source.
-    const samplingSource = args.aligned ? (alignedSourceRef.current ?? args.alignedSource ?? source) : source;
+    // Aligned keeps the source-to-cursor offset that the first stroke after an Alt/Option-click
+    // fixed, wherever later strokes are pressed. Before that first stroke, and with Aligned off,
+    // the offset runs from this stroke's start to the clicked source.
+    const samplingOffset = (args.aligned ? strokeOffsetRef.current : null) ?? {
+      x: source.x - strokeStart.x,
+      y: source.y - strokeStart.y,
+    };
 
     // The presented raster's origin, not `pos`: a layer carrying a transform is handed a
     // buffer staged at its evaluated extent, and a rebase against `pos` would address a
@@ -328,20 +350,22 @@ export const CloneStampToolArea = ({ className, overlayCtxRef }: cloneStampToolA
     const origin = processorPresentationBounds(activeLayer);
 
     const processorArgs = { ...args, flow: normalizeCloneStampFlow(args.flow) };
-    // `alignedSource` is interactive options state. Only the resolved per-stroke offset is
+    // `alignedOffset` is interactive options state. Only the resolved per-stroke offset is
     // needed by the pure processor and durable history item.
-    delete processorArgs.alignedSource;
+    delete processorArgs.alignedOffset;
+    // Current Layer records nothing; a composite mode records itself and where the raster lay.
+    delete processorArgs.sample;
+    delete processorArgs.layerBounds;
+    const sample = strokeSampleRef.current;
 
     return {
       ...processorArgs,
       source: documentPointToLayerLocal(source, origin),
       // Persist the exact offset for replay; older committed actions have no offset and
       // continue through the processor's legacy compatibility path.
-      samplingOffset: {
-        x: samplingSource.x - strokeStart.x,
-        y: samplingSource.y - strokeStart.y,
-      },
+      samplingOffset,
       points: documentPointsToLayerLocal(points, origin),
+      ...(sample && sample !== 'current-layer' ? { sample, layerBounds: { ...origin } } : {}),
       ...(selectionSnapshotRef.current
         ? {
             selection: {
@@ -371,6 +395,9 @@ export const CloneStampToolArea = ({ className, overlayCtxRef }: cloneStampToolA
     {
       onStart: () => {
         previewLayerIdRef.current = activeLayerId;
+        strokeOffsetRef.current = alignedOffset.current();
+        strokeSampleRef.current = args.sample;
+        strokeReadbackRef.current = args.sample && args.sample !== 'current-layer' ? {} : null;
         const activeSelection = getActiveSelection(selections ?? [], activeSelectionId ?? null);
         selectionSnapshotRef.current = activeSelection
           ? {
@@ -386,9 +413,13 @@ export const CloneStampToolArea = ({ className, overlayCtxRef }: cloneStampToolA
         // `points` is the live array and keeps growing after this returns. `tempUpdateLayer`
         // runs the processor synchronously over the fresh array built above, which is the
         // documented way to consume it, and nothing here retains it.
-        tempUpdateLayer({ id: activeLayerId, toolArgs: layerArgs });
+        const documentReadback = strokeReadbackRef.current;
+        tempUpdateLayer({ id: activeLayerId, toolArgs: layerArgs, ...(documentReadback && { documentReadback }) });
       },
       onCommit: async (points) => {
+        // The commit keeps what it needs; the stroke is over, whatever the commit answers.
+        const documentReadback = strokeReadbackRef.current;
+        strokeReadbackRef.current = null;
         if (!activeLayerId) return;
         const layerArgs = buildLayerArgs(points);
         if (!layerArgs) return;
@@ -396,26 +427,18 @@ export const CloneStampToolArea = ({ className, overlayCtxRef }: cloneStampToolA
         selectionSnapshotRef.current = undefined;
         previewLayerIdRef.current = null;
 
-        if (args.aligned && args.source && points.length > 0) {
-          // Capture and publish the next source synchronously with pointer-up. The layer commit
-          // is awaited below; reading this ref after that await lets a later Alt-click race with
-          // the completed stroke and advance the newly selected source instead.
-          const samplingSource = alignedSourceRef.current ?? args.alignedSource ?? args.source;
-          const strokeStart = points[0]!;
-          const strokeEnd = points[points.length - 1]!;
-          const alignedSource = {
-            x: samplingSource.x + strokeEnd.x - strokeStart.x,
-            y: samplingSource.y + strokeEnd.y - strokeStart.y,
-          };
-          alignedSourceRef.current = alignedSource;
-          patchToolArgs('clone-stamp', { alignedSource });
-        }
+        const settleOffset =
+          args.aligned && layerArgs.samplingOffset ? alignedOffset.hold(layerArgs.samplingOffset) : null;
 
         // A fresh copy from the hook, so the history item this reaches does not alias a ref
         // the hook is about to reset.
-        await updateLayerByTool({ id: activeLayerId, toolArgs: layerArgs });
+        await settleAfter(
+          updateLayerByTool({ id: activeLayerId, toolArgs: layerArgs, ...(documentReadback && { documentReadback }) }),
+          settleOffset
+        );
       },
       onCancel: () => {
+        strokeReadbackRef.current = null;
         selectionSnapshotRef.current = undefined;
         const layerId = previewLayerIdRef.current;
         previewLayerIdRef.current = null;
@@ -423,6 +446,27 @@ export const CloneStampToolArea = ({ className, overlayCtxRef }: cloneStampToolA
       },
     }
   );
+
+  /** Why the composite Sample modes cannot start a stroke here. Asked before anything is composited. */
+  const sampleRefusal = (): RasterCommandRefusal | null => {
+    if (!args.sample || args.sample === 'current-layer') return null;
+    // A transformed layer is painted through a resampled raster that replay is not held to, so
+    // other layers are not copied onto it.
+    if (activeLayer?.operations.some(({ kind, enabled }) => enabled && kind === 'affine-transform')) {
+      return {
+        code: 'transformed-layer',
+        message: 'Clone Stamp cannot sample other layers onto a transformed layer. Set Sample to Current Layer.',
+      };
+    }
+    const composite = documentFrameSize(documentFrame);
+    if (!isRasterSelectionSizeWithinBudget(composite.width, composite.height)) {
+      return {
+        code: 'over-pixel-limit',
+        message: 'This document is too large to sample other layers. Set Sample to Current Layer.',
+      };
+    }
+    return null;
+  };
 
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
     // `event.altKey` is the authority for the gesture. The state is the same modifier state
@@ -438,9 +482,22 @@ export const CloneStampToolArea = ({ className, overlayCtxRef }: cloneStampToolA
       // canvas->document conversion is `canvasToDocumentPoint` — the same one
       // `usePaintStroke` applies to every stroke sample — and it is NOT duplicated here.
       const source = canvasToDocumentPoint(local, documentFrame);
-      alignedSourceRef.current = source;
-      patchToolArgs('clone-stamp', { source, alignedSource: source });
+      alignedOffset.reset();
+      patchToolArgs('clone-stamp', { source, alignedOffset: null });
       return;
+    }
+
+    if (event.button === 0 && isEnabled) {
+      clearCommandStatus();
+      const refusal = sampleRefusal();
+      if (refusal) {
+        event.preventDefault();
+        reportCommandRefusal(
+          refusal,
+          commandStatusScope({ documentId, documentRevision, branchRevision, historyIndex, activeLayerId })
+        );
+        return;
+      }
     }
 
     onPointerDown(event);

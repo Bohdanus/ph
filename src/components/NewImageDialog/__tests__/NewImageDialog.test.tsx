@@ -120,6 +120,23 @@ describe('NewImageDialog presets', () => {
     expect(heightInput().value).toBe(height);
   });
 
+  it('gives the document the resolution of a physical preset, and none for pixels', () => {
+    const { onCreate } = renderDialog();
+    const submit = () => fireEvent.click(screen.getByTestId('new-image-dialog-submit-button'));
+
+    fireEvent.change(presetSelect(), { target: { value: 'photo-4x6' } });
+    fireEvent.change(dpiInput(), { target: { value: '150' } });
+    submit();
+    expect(onCreate).toHaveBeenLastCalledWith(
+      expect.objectContaining({ size: { width: 600, height: 900 }, resolution: 150 })
+    );
+
+    // An edited side is no longer the preset, and hides the resolution.
+    fireEvent.change(widthInput(), { target: { value: '601' } });
+    submit();
+    expect(onCreate.mock.lastCall![0]).not.toHaveProperty('resolution');
+  });
+
   it('reveals the DPI field for a physical-unit preset and uses it for later changes', () => {
     renderDialog();
 
@@ -195,6 +212,7 @@ describe('NewImageDialog presets', () => {
       opacity: 1,
       size: { width: 1200, height: 1800 },
       isBedrock: true,
+      resolution: 300,
     });
   });
 });
@@ -780,6 +798,7 @@ describe('NewImageDialog preset tiles and details', () => {
       opacity: 1,
       size: { width: 1200, height: 1800 },
       isBedrock: true,
+      resolution: 300,
     });
   });
 
@@ -796,13 +815,13 @@ describe('NewImageDialog preset tiles and details', () => {
 
   it('shows the resolution field only for a physical preset', () => {
     renderDialog();
-    expect(screen.queryByLabelText('Resolution (DPI)')).toBeNull();
+    expect(screen.queryByLabelText('Resolution (pixels/inch)')).toBeNull();
 
     fireEvent.click(tile('a3'));
-    expect(screen.getByLabelText('Resolution (DPI)')).toBe(dpiInput());
+    expect(screen.getByLabelText('Resolution (pixels/inch)')).toBe(dpiInput());
 
     fireEvent.click(tile('custom'));
-    expect(screen.queryByLabelText('Resolution (DPI)')).toBeNull();
+    expect(screen.queryByLabelText('Resolution (pixels/inch)')).toBeNull();
   });
 
   it('closes from the footer Close button without creating', () => {
@@ -812,5 +831,18 @@ describe('NewImageDialog preset tiles and details', () => {
 
     expect(onClose).toHaveBeenCalled();
     expect(onCreate).not.toHaveBeenCalled();
+  });
+});
+
+describe('NewImageDialog, a preset too large for its resolution', () => {
+  it('records no resolution once a side is limited, and says so', () => {
+    const onCreate = vi.fn();
+    render(<NewImageDialog onClose={vi.fn()} onCreate={onCreate} />);
+    fireEvent.change(screen.getByTestId('new-image-preset-select'), { target: { value: 'us-letter' } });
+    fireEvent.change(screen.getByTestId('new-image-dpi-input'), { target: { value: '1200' } });
+    expect(screen.getByTestId('new-image-size-limited')).toHaveTextContent('10,000 px');
+    fireEvent.submit(screen.getByTestId('new-image-dialog-form'));
+    expect(onCreate.mock.lastCall![0]).toMatchObject({ size: { width: 10000, height: 10000 } });
+    expect(onCreate.mock.lastCall![0]).not.toHaveProperty('resolution');
   });
 });

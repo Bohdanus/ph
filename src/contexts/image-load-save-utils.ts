@@ -5,6 +5,8 @@ import type { ImageUploadResponse } from './useFile.tsx';
 import { resolveImageFormat, withFileExtension } from '../constants/imageFormats.ts';
 import { MAX_CREATABLE_DOCUMENT_PIXELS } from './raster-utils.ts';
 import { checkPngHeader } from './png-header-check.ts';
+import type { DocumentResolution } from './document-resolution.ts';
+import { readRasterResolution, withRasterResolution } from './raster-density.ts';
 import { MAX_SVG_SOURCE_BYTES } from './svg-utils.ts';
 
 const TIFF_MIME_TYPES = new Set(['image/tif', 'image/tiff', 'image/x-tiff']);
@@ -12,7 +14,10 @@ const BMP_MIME_TYPES = new Set(['image/bmp', 'image/x-bmp', 'image/x-ms-bmp']);
 const ICO_MIME_TYPES = new Set(['image/ico', 'image/x-icon', 'image/vnd.microsoft.icon']);
 const BROWSER_IMAGE_EXTENSIONS = /\.(?:avif|bmp|gif|ico|jpe?g|png|svg|webp)$/i;
 const GIF_HEADER_BYTES = 13;
-const MAX_GIF_BLOCKS = 65_536;
+// Opening a GIF has no encoded file-size limit, so this bounds the preflight walk. A full data sub-block is 256 bytes on
+// the wire, so 2^20 counted blocks admit about 256 MiB of ordinary animation (the size of the JPEG scan bound), while a
+// file of tiny sub-blocks is still refused after a fixed amount of work.
+const MAX_GIF_BLOCKS = 1_048_576;
 const SVG_DEFAULT_WIDTH = 300;
 const SVG_DEFAULT_HEIGHT = 150;
 const MAX_PNG_CHUNKS = 65_536;
@@ -2252,21 +2257,101 @@ export async function loadDocumentFile(file: File): Promise<ImageUploadResponse>
     const mimeType = mimeEssence(file.type) === 'image/svg+xml' ? file.type : 'image/svg+xml';
     return { fileName: file.name, image: await loadImageFile(file, mimeType) };
   }
-  return { fileName: file.name, image: await loadImageFile(file) };
+  const image = await loadImageFile(file);
+  const resolution = await readRasterResolution(file);
+  return { fileName: file.name, image, ...(resolution !== null ? { resolution } : {}) };
+}
+
+function reportDownloadCleanupFailure(action: string, error: unknown) {
+  try {
+    console.error(`downloadBlob: ${action} failed`, error);
+  } catch {
+    // Diagnostics must not replace the operation result.
+  }
+}
+
+function removeDownloadLink(link: HTMLAnchorElement) {
+  try {
+    link.remove();
+  } catch (removeError) {
+    try {
+      const parent = link.parentNode;
+      if (!parent) return;
+      parent.removeChild(link);
+    } catch (fallbackError) {
+      reportDownloadCleanupFailure('anchor removal', removeError);
+      reportDownloadCleanupFailure('anchor removal fallback', fallbackError);
+    }
+  }
 }
 
 export function downloadBlob(blob: Blob, fileName: string, extension: string) {
   const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = withFileExtension(fileName, extension);
-  document.body.appendChild(link);
+  let link: HTMLAnchorElement | null = null;
+  let clickAttempted = false;
+  let primaryFailure: { error: unknown } | null = null;
+
   try {
+    link = document.createElement('a');
+    link.href = url;
+    link.download = withFileExtension(fileName, extension);
+    document.body.appendChild(link);
+    clickAttempted = true;
     link.click();
+  } catch (error) {
+    primaryFailure = { error };
   } finally {
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    if (link) removeDownloadLink(link);
+    try {
+      setTimeout(() => {
+        try {
+          URL.revokeObjectURL(url);
+        } catch (error) {
+          reportDownloadCleanupFailure('object URL revocation', error);
+        }
+      }, 1000);
+    } catch (error) {
+      reportDownloadCleanupFailure('object URL revocation scheduling', error);
+      // Never revoke early after attempting the click: the browser may still need the URL.
+      // Use the independent interval API as a delayed fallback after any click attempt.
+      // If every asynchronous scheduler is unavailable, retaining the URL is safer than
+      // revoking it while the browser may still be consuming the download.
+      if (!clickAttempted) {
+        try {
+          URL.revokeObjectURL(url);
+        } catch (revokeError) {
+          reportDownloadCleanupFailure('object URL revocation', revokeError);
+        }
+      } else {
+        try {
+          let revocationAttempted = false;
+          const fallbackTimer = setInterval(() => {
+            if (revocationAttempted) return;
+            revocationAttempted = true;
+            try {
+              clearInterval(fallbackTimer);
+            } catch (clearError) {
+              reportDownloadCleanupFailure('object URL revocation fallback timer cleanup', clearError);
+              try {
+                clearTimeout(fallbackTimer);
+              } catch (fallbackClearError) {
+                reportDownloadCleanupFailure('object URL revocation fallback timeout cleanup', fallbackClearError);
+              }
+            }
+            try {
+              URL.revokeObjectURL(url);
+            } catch (revokeError) {
+              reportDownloadCleanupFailure('object URL revocation', revokeError);
+            }
+          }, 1000);
+        } catch (fallbackError) {
+          reportDownloadCleanupFailure('object URL revocation fallback scheduling', fallbackError);
+        }
+      }
+    }
   }
+
+  if (primaryFailure) throw primaryFailure.error;
 }
 
 export const loadImageFile = async (file: File, detectedMimeType?: string): Promise<HTMLImageElement> => {
@@ -2354,7 +2439,9 @@ export async function saveImageToDisk(
   canvas: HTMLCanvasElement,
   fileName: string,
   format: string,
-  quality?: number
+  quality?: number,
+  /** The document's pixels per inch. PNG and JPEG carry it; the other formats are written without it. */
+  resolution: DocumentResolution = null
 ): Promise<void> {
   const imageFormat = resolveImageFormat(format);
   if (imageFormat.encoding !== 'canvas') {
@@ -2413,9 +2500,16 @@ export async function saveImageToDisk(
           );
           return;
         }
-        try {
-          downloadBlob(blob, fileName, imageFormat.extension);
+        const download = (encoded: Blob) => {
+          downloadBlob(encoded, fileName, imageFormat.extension);
           resolve();
+        };
+        if (resolution !== null) {
+          withRasterResolution(blob, resolution).then(download).catch(reject);
+          return;
+        }
+        try {
+          download(blob);
         } catch (error) {
           reject(error);
         }

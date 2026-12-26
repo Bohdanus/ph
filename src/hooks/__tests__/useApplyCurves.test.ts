@@ -1,12 +1,16 @@
-import { renderHook } from '@testing-library/react';
+import { act, renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useApplyCurves } from '../useApplyCurves.ts';
-import { IDENTITY_CURVES, type CurvesAdjustment } from '../../util/curves-adjust.ts';
+import { MAX_CURVE_KNOTS, IDENTITY_CURVES, type CurvesAdjustment } from '../../util/curves-adjust.ts';
 
 const updateLayerByTool = vi.hoisted(() => vi.fn(async (): Promise<boolean> => true));
-const stageProcessorInput = vi.hoisted(() => vi.fn());
+const describeProcessorStaging = vi.hoisted(() => vi.fn());
 const getSelectionProcessorSnapshot = vi.hoisted(() => vi.fn());
 const storeState = vi.hoisted(() => ({
+  documentId: 'doc-1' as string | null,
+  documentRevision: 0,
+  branchRevision: 0,
+  historyIndex: 0,
   layers: {} as Record<string, unknown>,
   activeLayerId: null as string | null,
   selections: [] as unknown[],
@@ -16,10 +20,10 @@ const storeState = vi.hoisted(() => ({
 
 vi.mock('../../contexts/StoreContext.tsx', () => ({ useStore: () => [storeState, vi.fn()] }));
 vi.mock('../../contexts/useLayer.ts', () => ({ useLayers: () => ({ updateLayerByTool }) }));
-// Only staging is stubbed: the pixel-limit precheck reads the real presentation bounds.
+// Only the staged frame is stubbed: the pixel-limit precheck reads the real presentation bounds.
 vi.mock('../../contexts/presentation-evaluator.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../contexts/presentation-evaluator.ts')>()),
-  stageProcessorInput,
+  describeProcessorStaging,
 }));
 vi.mock('../../util/selection.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../util/selection.ts')>()),
@@ -53,6 +57,13 @@ const codeOf = (result: Awaited<ReturnType<typeof run>>) => (result.ok ? null : 
 
 beforeEach(() => {
   vi.clearAllMocks();
+  // clearAllMocks keeps implementations, so a throwing stub from one test must be dropped explicitly.
+  describeProcessorStaging.mockReset();
+  getSelectionProcessorSnapshot.mockReset();
+  storeState.documentId = 'doc-1';
+  storeState.documentRevision = 0;
+  storeState.branchRevision = 0;
+  storeState.historyIndex = 0;
   storeState.layers = { 'layer-1': { id: 'layer-1', bitmap, ...geometry } };
   storeState.activeLayerId = 'layer-1';
   storeState.selections = [];
@@ -64,7 +75,7 @@ describe('useApplyCurves', () => {
   it('applies the curves to the active layer as one tool action when nothing is selected', async () => {
     expect(await run(lift)).toEqual({ ok: true });
 
-    expect(stageProcessorInput).not.toHaveBeenCalled();
+    expect(describeProcessorStaging).not.toHaveBeenCalled();
     expect(updateLayerByTool).toHaveBeenCalledExactlyOnceWith({
       id: 'layer-1',
       toolArgs: { toolName: 'curves', curves: lift },
@@ -100,7 +111,7 @@ describe('useApplyCurves', () => {
     storeState.activeSelectionId = 'sel-1';
     const bounds = { x: 5, y: 7, width: 10, height: 10 };
     const points = [[{ x: 0, y: 0 }]];
-    stageProcessorInput.mockReturnValue({ bounds });
+    describeProcessorStaging.mockReturnValue({ bounds });
     getSelectionProcessorSnapshot.mockReturnValue({ points, featherRadius: 3, antiAlias: false });
 
     await run(lift);
@@ -152,7 +163,7 @@ describe('useApplyCurves', () => {
   it('logs and refuses with a reason when the active layer cannot be staged for a selection', async () => {
     storeState.selections = [selection];
     storeState.activeSelectionId = 'sel-1';
-    stageProcessorInput.mockImplementation(() => {
+    describeProcessorStaging.mockImplementation(() => {
       throw new Error('too large');
     });
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -162,5 +173,82 @@ describe('useApplyCurves', () => {
     expect(updateLayerByTool).not.toHaveBeenCalled();
     expect(error).toHaveBeenCalled();
     error.mockRestore();
+  });
+
+  it('turns a throwing layer edit into a commit-refused result and logs it, instead of rejecting', async () => {
+    updateLayerByTool.mockRejectedValueOnce(new Error('store unmounted'));
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    expect(codeOf(await run(lift))).toBe('commit-refused');
+    expect(error).toHaveBeenCalled();
+    error.mockRestore();
+  });
+
+  it('turns a throw outside the layer edit into a commit-refused result and records it, instead of rejecting', async () => {
+    storeState.selections = [selection];
+    storeState.activeSelectionId = 'sel-1';
+    describeProcessorStaging.mockReturnValue({ bounds: { x: 0, y: 0, width: 10, height: 10 } });
+    getSelectionProcessorSnapshot.mockImplementation(() => {
+      throw new Error('selection store changed under the snapshot');
+    });
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { result } = renderHook(() => useApplyCurves());
+
+    const applied = await act(async () => result.current.applyCurves(lift));
+
+    expect(codeOf(applied)).toBe('commit-refused');
+    expect(updateLayerByTool).not.toHaveBeenCalled();
+    expect(error).toHaveBeenCalled();
+    // The reason is recorded, so the panel's notice can show it beside the restored curve.
+    expect(result.current.status?.code).toBe('commit-refused');
+    error.mockRestore();
+  });
+
+  it('names the document and the layer a refusal belongs to, so a late one can be told from a current one', () => {
+    const { result, rerender } = renderHook(() => useApplyCurves());
+    const first = result.current.fence;
+
+    rerender();
+    expect(result.current.fence).toBe(first);
+
+    storeState.activeLayerId = 'layer-2';
+    storeState.layers = { ...storeState.layers, 'layer-2': { id: 'layer-2', bitmap, ...geometry } };
+    rerender();
+    const otherLayer = result.current.fence;
+    expect(otherLayer).not.toBe(first);
+
+    storeState.documentId = 'doc-2';
+    rerender();
+    expect(result.current.fence).not.toBe(otherLayer);
+    expect(result.current.fence).not.toBe(first);
+  });
+
+  it('treats a replacement document that reuses the id as another document, but not a move in history', () => {
+    const { result, rerender } = renderHook(() => useApplyCurves());
+    const first = result.current.fence;
+
+    // History moving under a refused commit must still let the curve come back.
+    storeState.historyIndex = 3;
+    storeState.branchRevision = 1;
+    rerender();
+    expect(result.current.fence).toBe(first);
+
+    storeState.documentRevision = 1;
+    rerender();
+    expect(result.current.fence).not.toBe(first);
+  });
+
+  it('can never store more knots than a curve may hold, so saved history never needs thinning on replay', async () => {
+    const many = Array.from({ length: 60 }, (_, i): [number, number] => [i / 59, (i / 59) ** 2]);
+
+    await run({ ...IDENTITY_CURVES, rgb: many, red: many });
+
+    const stored = (updateLayerByTool.mock.calls[0] as unknown as [{ toolArgs: { curves: CurvesAdjustment } }])[0]
+      .toolArgs.curves;
+    for (const channel of [stored.rgb, stored.red, stored.green, stored.blue]) {
+      expect(channel.length).toBeLessThanOrEqual(MAX_CURVE_KNOTS);
+    }
+    expect(stored.rgb[0]).toEqual([0, 0]);
+    expect(stored.rgb.at(-1)).toEqual([1, 1]);
   });
 });

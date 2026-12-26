@@ -4,7 +4,13 @@ import type { BitmapSource, Pos, Size } from './general-types.ts';
 import type { DocumentFrame } from './document-frame.ts';
 import type { DurableOperation } from './history-model.ts';
 import { AssetRegistry, type MaterializationLease } from './asset-registry.ts';
-import type { DurableReplayLayer, DurableReplayResult } from './durable-replay.ts';
+import {
+  operationAt,
+  placedAt,
+  startPos,
+  type DurableReplayLayer,
+  type DurableReplayResult,
+} from './durable-replay.ts';
 import { toolProcessors, type ToolProcessorDefinition } from '../tools/toolProcessors.ts';
 import { ProcessorVersionError, resolveToolProcessorVersion } from '../tools/processorVersions.ts';
 import { requireCanvasFilter } from '../util/canvas-filter.ts';
@@ -21,6 +27,10 @@ import {
   type PresentationOperation,
 } from './presentation-evaluator.ts';
 import { toOwnedBitmap } from './materialization-bitmap.ts';
+import { releaseCanvas } from '../util/release-canvas.ts';
+import { finishDisposals } from './disposal-errors.ts';
+import { resampleRaster, scaleLayerPos } from './image-size.ts';
+import { clipRaster, keptRasterRect } from './delete-cropped.ts';
 // A cycle by design: a Sample All Layers stroke composites the document it was made over, and that
 // composite materializes layers. Only called at run time, never during module evaluation.
 import { composeDurableDocument } from './durable-compositor.ts';
@@ -42,6 +52,8 @@ export type ResolvedLayerSourceBitmap = Readonly<{
   release: () => void;
   size: Size;
   borrowed: boolean;
+  /** Where the source arrives, when only its pixels could say (`DurablePlacement.start` is `null`). */
+  pos?: Pos;
 }>;
 
 export type MaterializedLayer = Readonly<{
@@ -109,10 +121,8 @@ function context2d(
 }
 
 function layerSize(layer: DurableReplayLayer): Size {
-  return {
-    width: layer.snapshot.pos.width,
-    height: layer.snapshot.pos.height,
-  };
+  const { width, height } = startPos(layer);
+  return { width, height };
 }
 
 function assertDocumentGeneration(request: MaterializationRequest): void {
@@ -190,9 +200,10 @@ function preflightFirstRasterProcessor(layer: DurableReplayLayer): void {
     if (isNoOpColorReplacement(operation)) continue;
     if (processor.maxStagingPixelCount === undefined) return;
 
+    const position = placedAt(startPos(layer), layer.placement, processorIndex);
     const evaluation = evaluatePresentation({
-      position: layer.snapshot.pos,
-      sourceSize: layerSize(layer),
+      position,
+      sourceSize: { width: position.width, height: position.height },
       operations: presentationOperations(layer.operations.slice(0, processorIndex)),
       mode: 'layer-bounds',
     });
@@ -204,15 +215,42 @@ function preflightFirstRasterProcessor(layer: DurableReplayLayer): void {
 
 /**
  * Resolves the raster a layer starts from, and says whether the caller may
- * publish it as this layer's own result. `borrowed` is true only for the
- * registry's asset, whose bitmap the registry — or the legacy runtime layer
- * behind a borrowed baseline — owns and may close. Every other source is created
+ * publish it as this layer's own result. `borrowed` is true for the registry's
+ * asset, whose bitmap the registry — or the legacy runtime layer behind a
+ * borrowed baseline — owns and may close, and for a text source, whose surface
+ * the text creator keeps in its own cache and answers again to the next layer
+ * that asks for the same text (PEWORK-1600). Every other source is created
  * here, so nothing outside this call can reach it.
  */
 export async function resolveLayerSourceBitmap(
   layer: DurableReplayLayer,
   request: MaterializationRequest
 ): Promise<ResolvedLayerSourceBitmap> {
+  if (layer.resampledFrom) {
+    const { layer: before, size, method, frames } = layer.resampledFrom;
+    const materialized = await materializeLayer(before, unframedRequest(request));
+    try {
+      const pos = frames && scaleLayerPos(materialized.bounds, frames.previous, frames.next);
+      const target = pos ? { width: pos.width, height: pos.height } : size;
+      const bitmap = resampleRaster(materialized.bitmap, target, method);
+      return { bitmap, release: () => undefined, size: target, borrowed: false, ...(pos ? { pos } : {}) };
+    } finally {
+      materialized.lease.release();
+    }
+  }
+  if (layer.clippedFrom) {
+    const { layer: before, frame } = layer.clippedFrom;
+    const materialized = await materializeLayer(before, unframedRequest(request));
+    try {
+      const bitmap = clipRaster(materialized.bitmap, keptRasterRect(materialized.bounds, materialized.bitmap, frame));
+      // `before`, not `layer`: an edit made after the trim adds a placement to `layer`, whose place is then its own.
+      const pos = before.placement ? materialized.bounds : undefined;
+      const size = pos ? { width: pos.width, height: pos.height } : layerSize(layer);
+      return { bitmap, release: () => undefined, size, borrowed: false, ...(pos ? { pos } : {}) };
+    } finally {
+      materialized.lease.release();
+    }
+  }
   const { source } = layer.snapshot;
   if (source.kind === 'raster') {
     const lease = await request.assetRegistry.resolve(source.assetId, request.signal);
@@ -267,7 +305,9 @@ export async function resolveLayerSourceBitmap(
       bitmap: created,
       release: () => undefined,
       size: { width: created.width, height: created.height },
-      borrowed: false,
+      // The text creator's surface is the cache's, not this replay's: giving it back (as every owned raster is, once a
+      // later step replaces it) would leave the next replay of the same text a surface with no pixels and no size.
+      borrowed: source.kind === 'text',
     };
   }
 }
@@ -279,16 +319,54 @@ export async function resolveLayerSourceBitmap(
  * evaluate the presentation, because the one caller that needs it is the
  * presentation whose extent the affine raster caps refuse.
  */
-async function copyOwnedBitmap(bitmap: BitmapSource, size: Size): Promise<BitmapSource> {
-  const copy = createCanvas(size.width, size.height);
-  context2d(copy).drawImage(bitmap as CanvasImageSource, 0, 0, size.width, size.height);
-  return toOwnedBitmap(copy);
+function copyOwnedBitmap(bitmap: BitmapSource, size: Size): Promise<BitmapSource> {
+  return ownedFromScratch(createCanvas(size.width, size.height), (ctx) =>
+    ctx.drawImage(bitmap as CanvasImageSource, 0, 0, size.width, size.height)
+  );
 }
 
+/**
+ * Paint a canvas made here and hand its pixels over as an owned bitmap. The canvas is given back once the conversion
+ * has settled, or as soon as a step fails; where the conversion answers the canvas itself (no `createImageBitmap`),
+ * it is the result and its owner retires it.
+ */
+async function ownedFromScratch(
+  canvas: OffscreenCanvas | HTMLCanvasElement,
+  paint: (context: ReturnType<typeof context2d>) => void
+): Promise<BitmapSource> {
+  let owned: BitmapSource | undefined;
+  try {
+    paint(context2d(canvas));
+    owned = await toOwnedBitmap(canvas);
+    return owned;
+  } finally {
+    if (owned !== canvas) releaseCanvas(canvas);
+  }
+}
+
+/** Retires a raster this replay owns: closes a bitmap, or gives a canvas's backing store back. */
 function closeOwnedBitmap(bitmap: BitmapSource) {
   if (typeof (bitmap as { close?: unknown }).close === 'function') {
     (bitmap as ImageBitmap).close();
+  } else if ('getContext' in bitmap) {
+    releaseCanvas(bitmap as HTMLCanvasElement);
   }
+}
+
+/** Cleanup after a failure: every step runs, and a refusal is reported so it never replaces that failure. */
+function disposeAfterFailure(steps: Iterable<() => void>) {
+  try {
+    finishDisposals(steps);
+  } catch (error) {
+    console.error('Unable to release every materialization resource', error);
+  }
+}
+
+/** The request a resampled layer's earlier state is materialized under: its own bounds, on no frame's grid. */
+function unframedRequest(request: MaterializationRequest): MaterializationRequest {
+  const { frame: _frame, pixelGridFrame: _pixelGridFrame, ...rest } = request;
+  void [_frame, _pixelGridFrame];
+  return rest;
 }
 
 /**
@@ -312,6 +390,11 @@ function documentSampleRequest(request: MaterializationRequest, sample: DurableR
 const nestedKeyIds = new Map<string, number>();
 let nextNestedKeyId = 0;
 const MAX_NESTED_KEY_IDS = 1024;
+
+/** Read-only view of the interned keys, for a memory census. */
+export function nestedMaterializationKeys(): readonly string[] {
+  return [...nestedKeyIds.keys()];
+}
 
 function internNestedKey(key: string): number {
   const existing = nestedKeyIds.get(key);
@@ -394,12 +477,31 @@ function computeMaterializationKey(
     operationSetRevision: request.operationSetRevision,
     operations,
     pos: layer.snapshot.pos,
+    ...(layer.placement ? { placement: layer.placement } : {}),
     affineRevision: operations.filter(
       (operation) => (operation as { kind?: string }).kind === 'apply-affine-transform'
     ),
     ...(request.frame ? { frame: request.frame } : {}),
     ...(request.pixelGridFrame ? { pixelGridFrame: request.pixelGridFrame } : {}),
     ...(documentSamples ? { documentSamples } : {}),
+    ...(layer.resampledFrom
+      ? {
+          resampledFrom: [
+            internNestedKey(materializationKeyWithMemo(layer.resampledFrom.layer, unframedRequest(request), memo)),
+            layer.resampledFrom.size,
+            layer.resampledFrom.method,
+            ...(layer.resampledFrom.frames ? [layer.resampledFrom.frames] : []),
+          ],
+        }
+      : {}),
+    ...(layer.clippedFrom
+      ? {
+          clippedFrom: [
+            internNestedKey(materializationKeyWithMemo(layer.clippedFrom.layer, unframedRequest(request), memo)),
+            layer.clippedFrom.frame,
+          ],
+        }
+      : {}),
   });
 }
 
@@ -420,11 +522,18 @@ export async function materializeLayer(
       preflightFirstRasterProcessor(layer);
       const source = await resolveLayerSourceBitmap(layer, request);
       let bitmap = source.bitmap;
-      // Layer.pos is the current logical presentation size. The source size
-      // remains intrinsic, while processors and final placement use the
-      // current geometry, matching the runtime layer renderer.
-      let size = layerSize(layer);
-      let origin = { x: layer.snapshot.pos.x, y: layer.snapshot.pos.y };
+      // The logical geometry the operations are walked from. The source size remains intrinsic, while
+      // processors and final placement use the geometry of their point in the timeline, as the runtime
+      // layer renderer does: a later move or resize applies only where `settle` reaches it.
+      const start = source.pos ?? startPos(layer);
+      let size: Size = { width: start.width, height: start.height };
+      let origin = { x: start.x, y: start.y };
+      const settle = (index: number) => {
+        const move = layer.placement?.moves[index];
+        if (!move) return;
+        origin = { x: move.x ?? origin.x, y: move.y ?? origin.y };
+        size = { width: move.width ?? size.width, height: move.height ?? size.height };
+      };
       let ownsBitmap = !source.borrowed;
       let frameSurface = sharedFrameSurface;
       let ownedFrameSurface: MaterializationCanvas | undefined;
@@ -432,11 +541,12 @@ export async function materializeLayer(
       const replaceOwnedBitmap = (next: BitmapSource) => {
         const previous = bitmap;
         const previousWasOwned = ownsBitmap;
-        if (previousWasOwned && previous !== next) closeOwnedBitmap(previous);
         bitmap = next;
         // A processor may return its input unchanged. Preserve the input's
         // ownership in that case rather than claiming a borrowed source.
         ownsBitmap = previous === next ? previousWasOwned : true;
+        // Adopt first: if closing the previous raster throws, the cleanup below still owns the next one.
+        if (previousWasOwned && previous !== next) closeOwnedBitmap(previous);
       };
 
       const getFrameSurface = (frame: DocumentFrame): MaterializationCanvas => {
@@ -476,58 +586,62 @@ export async function materializeLayer(
         const output = pixelGridBounds
           ? createCanvas(pixelGridBounds.width, pixelGridBounds.height)
           : createCanvas(evaluation.localBounds.width, evaluation.localBounds.height);
-        const ctx = context2d(output);
-        ctx.save();
-        try {
-          if (pixelGridBounds) {
-            ctx.translate(evaluation.bounds.x - pixelGridBounds.x, evaluation.bounds.y - pixelGridBounds.y);
-          }
-          // The evaluator composes affine operations first, then applies the
-          // joined filter string to that presentation.
-          drawEvaluatedPresentation(ctx, bitmap, evaluation, { kind: 'bounds' });
-        } finally {
-          ctx.restore();
-        }
-        if (pixelGridFrame && pixelGridBounds) {
-          // Rasterize visible pixels in document coordinates so this tight
-          // per-layer bitmap uses the same pixel phase as the legacy renderer.
-          // Preserve any off-frame portion from the bounded pass above.
-          const rasterizationSurface = getFrameSurface(pixelGridFrame);
-          const frameContext = context2d(rasterizationSurface);
-          frameContext.save();
+        const paint = (ctx: ReturnType<typeof context2d>) => {
+          ctx.save();
           try {
-            frameContext.globalAlpha = 1;
-            frameContext.globalCompositeOperation = 'source-over';
-            frameContext.filter = 'none';
-            frameContext.clearRect(0, 0, rasterizationSurface.width, rasterizationSurface.height);
-            drawEvaluatedPresentation(frameContext, bitmap, evaluation, {
-              kind: 'document',
-              frame: pixelGridFrame,
-            });
+            if (pixelGridBounds) {
+              ctx.translate(evaluation.bounds.x - pixelGridBounds.x, evaluation.bounds.y - pixelGridBounds.y);
+            }
+            // The evaluator composes affine operations first, then applies the
+            // joined filter string to that presentation.
+            drawEvaluatedPresentation(ctx, bitmap, evaluation, { kind: 'bounds' });
           } finally {
-            frameContext.restore();
+            ctx.restore();
           }
+          if (pixelGridFrame && pixelGridBounds) {
+            // Rasterize visible pixels in document coordinates so this tight
+            // per-layer bitmap uses the same pixel phase as the legacy renderer.
+            // Preserve any off-frame portion from the bounded pass above.
+            const rasterizationSurface = getFrameSurface(pixelGridFrame);
+            const frameContext = context2d(rasterizationSurface);
+            frameContext.save();
+            try {
+              frameContext.globalAlpha = 1;
+              frameContext.globalCompositeOperation = 'source-over';
+              frameContext.filter = 'none';
+              frameContext.clearRect(0, 0, rasterizationSurface.width, rasterizationSurface.height);
+              drawEvaluatedPresentation(frameContext, bitmap, evaluation, {
+                kind: 'document',
+                frame: pixelGridFrame,
+              });
+            } finally {
+              frameContext.restore();
+            }
 
-          const left = Math.max(pixelGridBounds.x, pixelGridFrame.x);
-          const top = Math.max(pixelGridBounds.y, pixelGridFrame.y);
-          const right = Math.min(pixelGridBounds.x + pixelGridBounds.width, pixelGridFrame.x + pixelGridFrame.width);
-          const bottom = Math.min(pixelGridBounds.y + pixelGridBounds.height, pixelGridFrame.y + pixelGridFrame.height);
-          if (right > left && bottom > top) {
-            const sourceX = left - pixelGridFrame.x;
-            const sourceY = top - pixelGridFrame.y;
-            const destinationX = left - pixelGridBounds.x;
-            const destinationY = top - pixelGridBounds.y;
-            // Both bounds share the frame origin, so these offsets stay integral on its pixel grid.
-            const width = Math.min(rasterizationSurface.width - sourceX, output.width - destinationX);
-            const height = Math.min(rasterizationSurface.height - sourceY, output.height - destinationY);
-            if (width > 0 && height > 0) {
-              // Replace the overlap exactly; drawImage can resample at fractional frame transitions.
-              const framePixels = frameContext.getImageData(sourceX, sourceY, width, height);
-              ctx.putImageData(framePixels, destinationX, destinationY);
+            const left = Math.max(pixelGridBounds.x, pixelGridFrame.x);
+            const top = Math.max(pixelGridBounds.y, pixelGridFrame.y);
+            const right = Math.min(pixelGridBounds.x + pixelGridBounds.width, pixelGridFrame.x + pixelGridFrame.width);
+            const bottom = Math.min(
+              pixelGridBounds.y + pixelGridBounds.height,
+              pixelGridFrame.y + pixelGridFrame.height
+            );
+            if (right > left && bottom > top) {
+              const sourceX = left - pixelGridFrame.x;
+              const sourceY = top - pixelGridFrame.y;
+              const destinationX = left - pixelGridBounds.x;
+              const destinationY = top - pixelGridBounds.y;
+              // Both bounds share the frame origin, so these offsets stay integral on its pixel grid.
+              const width = Math.min(rasterizationSurface.width - sourceX, output.width - destinationX);
+              const height = Math.min(rasterizationSurface.height - sourceY, output.height - destinationY);
+              if (width > 0 && height > 0) {
+                // Replace the overlap exactly; drawImage can resample at fractional frame transitions.
+                const framePixels = frameContext.getImageData(sourceX, sourceY, width, height);
+                ctx.putImageData(framePixels, destinationX, destinationY);
+              }
             }
           }
-        }
-        replaceOwnedBitmap(await toOwnedBitmap(output));
+        };
+        replaceOwnedBitmap(await ownedFromScratch(output, paint));
         origin = pixelGridBounds
           ? { x: pixelGridBounds.x, y: pixelGridBounds.y }
           : { x: evaluation.bounds.x, y: evaluation.bounds.y };
@@ -536,10 +650,26 @@ export async function materializeLayer(
           : { width: evaluation.bounds.width, height: evaluation.bounds.height };
       };
 
+      // Whatever this producer still owns when it ends, one independent step each.
+      const releaseInputs = [
+        () => source.release(),
+        () => {
+          if (ownsBitmap) closeOwnedBitmap(bitmap);
+        },
+        () => {
+          if (ownedFrameSurface) {
+            ownedFrameSurface.width = 1;
+            ownedFrameSurface.height = 1;
+          }
+        },
+      ];
+      let result: { bitmap: BitmapSource; metadata: Pos };
       try {
         let retainedOperations: DurableOperation[] = [];
-        for (const [operationIndex, operation] of layer.operations.entries()) {
+        for (let operationIndex = 0; operationIndex < layer.operations.length; operationIndex++) {
           if (request.signal?.aborted) throw new DOMException('Materialization aborted', 'AbortError');
+          settle(operationIndex);
+          const operation = operationAt(layer, operationIndex, { ...origin, ...size });
 
           if (operation.kind === 'apply-affine-transform' || operation.kind === 'apply-filter') {
             retainedOperations.push(operation);
@@ -572,85 +702,120 @@ export async function materializeLayer(
                 processor.maxStagingPixelCount
               )
             : undefined;
-          const bitmapMatchesLogicalRaster =
-            bitmap.width === logicalRasterSize.width && bitmap.height === logicalRasterSize.height;
-          // A borrowed source can be reused without resampling only when its pixel
-          // grid already matches the logical layer bounds. Copy it first so a
-          // processor that mutates its input cannot change the registry asset.
-          if (retainedOperations.length === 0 && !ownsBitmap && source.borrowed && bitmapMatchesLogicalRaster) {
-            const rasterSize = { width: bitmap.width, height: bitmap.height };
-            assertProcessorStagingBudget(rasterSize.width, rasterSize.height, processor.maxStagingPixelCount);
-            replaceOwnedBitmap(await copyOwnedBitmap(bitmap, rasterSize));
-          } else if (retainedOperations.length > 0 || !bitmapMatchesLogicalRaster || !ownsBitmap) {
-            // Bake retained operations and align resized sources or prior processor
-            // outputs to the current logical pixel grid before this processor.
-            await renderRetainedSegment(retainedOperations, true, undefined, processor.maxStagingPixelCount);
-          } else {
-            // A matching owned raster can be reused without allocation, but every
-            // processor still gets its own staging-budget check below.
-          }
-          retainedOperations = [];
-          const rasterSize = { width: bitmap.width, height: bitmap.height };
-          const backing = physicalBacking
-            ? captureRasterBacking(physicalBacking, bitmap, rasterSize, processor.maxStagingPixelCount, true)
-            : undefined;
-          // Check every processor against the raster it actually receives. An
-          // empty retained segment can reuse an owned bitmap without allocating,
-          // so the pre-allocation check above alone cannot cover that path.
-          assertProcessorStagingBudget(rasterSize.width, rasterSize.height, processor.maxStagingPixelCount);
-          // Sample All Layers: composite the document as it was at this operation with the same
-          // compositor the publication uses, and hand it to the processor beside this layer.
-          const capturedDocument = layer.documentSamples?.[operationIndex];
-          const composite = capturedDocument
-            ? await composeDurableDocument(capturedDocument, {
-                ...documentSampleRequest(request, capturedDocument),
-                frame: capturedDocument.frame,
-              })
-            : undefined;
-          let processed: BitmapSource | undefined;
-          let patch: Partial<Pos> | undefined;
+          // The backing grid is this step's own: given back when the step ends, unless it became the layer's raster.
           try {
-            [processed, patch] = processor.imageProcessor({
-              bitmap,
-              size: rasterSize,
-              ...(composite
-                ? { documentSample: { bitmap: composite.bitmap, x: composite.frame.x, y: composite.frame.y } }
-                : {}),
-            })(operation.args as ToolArgs);
+            const bitmapMatchesLogicalRaster =
+              bitmap.width === logicalRasterSize.width && bitmap.height === logicalRasterSize.height;
+            // A borrowed source can be reused without resampling only when its pixel
+            // grid already matches the logical layer bounds. Copy it first so a
+            // processor that mutates its input cannot change the registry asset or the text creator's cached surface.
+            if (retainedOperations.length === 0 && !ownsBitmap && source.borrowed && bitmapMatchesLogicalRaster) {
+              const rasterSize = { width: bitmap.width, height: bitmap.height };
+              assertProcessorStagingBudget(rasterSize.width, rasterSize.height, processor.maxStagingPixelCount);
+              replaceOwnedBitmap(await copyOwnedBitmap(bitmap, rasterSize));
+            } else if (retainedOperations.length > 0 || !bitmapMatchesLogicalRaster || !ownsBitmap) {
+              // Bake retained operations and align resized sources or prior processor
+              // outputs to the current logical pixel grid before this processor.
+              await renderRetainedSegment(retainedOperations, true, undefined, processor.maxStagingPixelCount);
+            } else {
+              // A matching owned raster can be reused without allocation, but every
+              // processor still gets its own staging-budget check below.
+            }
+            retainedOperations = [];
+            const rasterSize = { width: bitmap.width, height: bitmap.height };
+            const backing = physicalBacking
+              ? captureRasterBacking(physicalBacking, bitmap, rasterSize, processor.maxStagingPixelCount, true)
+              : undefined;
+            // Check every processor against the raster it actually receives. An
+            // empty retained segment can reuse an owned bitmap without allocating,
+            // so the pre-allocation check above alone cannot cover that path.
+            assertProcessorStagingBudget(rasterSize.width, rasterSize.height, processor.maxStagingPixelCount);
+            // Sample All Layers: composite the document as it was at this operation with the same
+            // compositor the publication uses, and hand it to the processor beside this layer.
+            const capturedDocument = layer.documentSamples?.[operationIndex];
+            const composite = capturedDocument
+              ? await composeDurableDocument(capturedDocument, {
+                  ...documentSampleRequest(request, capturedDocument),
+                  frame: capturedDocument.frame,
+                })
+              : undefined;
+            let processed: BitmapSource | undefined;
+            let patch: Partial<Pos> | undefined;
+            try {
+              [processed, patch] = processor.imageProcessor({
+                bitmap,
+                size: rasterSize,
+                ...(backing ? { backing: backing.canvas } : {}),
+                ...(composite
+                  ? { documentSample: { bitmap: composite.bitmap, x: composite.frame.x, y: composite.frame.y } }
+                  : {}),
+                layerOrigin: { x: origin.x, y: origin.y },
+                layerExtent: { width: size.width, height: size.height },
+              })(operation.args as ToolArgs);
+            } catch (error) {
+              disposeAfterFailure([() => composite?.release()]);
+              throw error;
+            }
+            try {
+              composite?.release();
+            } catch (error) {
+              const stranded = processed;
+              if (stranded && stranded !== bitmap) disposeAfterFailure([() => closeOwnedBitmap(stranded)]);
+              throw error;
+            }
+            if (!processed) throw new Error(`Raster processor ${operation.processorId} produced no raster`);
+            let restored: BitmapSource;
+            try {
+              restored = restoreToolRasterBacking(
+                backing,
+                processed,
+                { ...origin, ...size },
+                patch,
+                processor,
+                operation.args as ToolArgs,
+                rasterSize
+              );
+            } catch (error) {
+              // The processor can return a distinct owned bitmap. Restoration has
+              // not adopted it yet, so the outer bitmap cleanup cannot retire it.
+              const refused = processed;
+              if (refused !== bitmap) disposeAfterFailure([() => closeOwnedBitmap(refused)]);
+              throw error;
+            }
+            // An output that aliases the input is retired by the replacement, so compare against the input.
+            const input = bitmap;
+            const output = processed;
+            finishDisposals([
+              () => replaceOwnedBitmap(restored),
+              () => {
+                if (restored !== output && output !== input) closeOwnedBitmap(output);
+              },
+            ]);
+            origin = {
+              x: patch?.x ?? origin.x,
+              y: patch?.y ?? origin.y,
+            };
+            // Keep logical document bounds fractional while the processor works on
+            // the integer-sized bitmap. A processor can explicitly return new
+            // document bounds through its patch.
+            size = {
+              width: patch?.width ?? size.width,
+              height: patch?.height ?? size.height,
+            };
           } finally {
-            composite?.release();
+            if (physicalBacking && physicalBacking !== bitmap) releaseCanvas(physicalBacking);
           }
-          if (!processed) throw new Error(`Raster processor ${operation.processorId} produced no raster`);
-          const restored = restoreToolRasterBacking(
-            backing,
-            processed,
-            { ...origin, ...size },
-            patch,
-            processor,
-            operation.args as ToolArgs,
-            rasterSize
-          );
-          replaceOwnedBitmap(restored);
-          if (restored !== processed && processed !== bitmap) closeOwnedBitmap(processed);
-          origin = {
-            x: patch?.x ?? origin.x,
-            y: patch?.y ?? origin.y,
-          };
-          // Keep logical document bounds fractional while the processor works on
-          // the integer-sized bitmap. A processor can explicitly return new
-          // document bounds through its patch.
-          size = {
-            width: patch?.width ?? size.width,
-            height: patch?.height ?? size.height,
-          };
         }
+        settle(layer.operations.length);
         const area = size.width * size.height;
         const requiresSurface =
           retainedOperations.length > 0 ||
           !Number.isFinite(area) ||
           size.width <= 0 ||
           size.height <= 0 ||
-          (!ownsBitmap && area <= MAX_AFFINE_PIXELS);
+          // A borrowed registry raster is drawn once at its logical size so the cache owns the result. A text source is
+          // borrowed too, but it is published as before, unredrawn, through the one-to-one copy below.
+          (!ownsBitmap && layer.snapshot.source.kind !== 'text' && area <= MAX_AFFINE_PIXELS);
         const hasRetainedAffine = retainedOperations.some((operation) => operation.kind === 'apply-affine-transform');
         await renderRetainedSegment(
           retainedOperations,
@@ -665,53 +830,53 @@ export async function materializeLayer(
         // the registry's borrowed bitmap as the result, and either the registry
         // or the legacy runtime layer behind a borrowed baseline may close that
         // bitmap while this entry is still live. So an unrendered borrowed
-        // source is copied into one the cache owns; a bitmap created here (a
-        // blank or creator source) and anything an operation already replaced
+        // source (a registry raster, or the text creator's cached surface) is
+        // copied into one the cache owns; a bitmap created here (a blank or
+        // other creator source) and anything an operation already replaced
         // are published as they are.
-        const publishesBorrowedSource = !ownsBitmap && source.borrowed;
-        const presentation = publishesBorrowedSource
-          ? await copyOwnedBitmap(bitmap, { width: bitmap.width, height: bitmap.height })
-          : bitmap;
-        const presentationIsOwned = ownsBitmap || publishesBorrowedSource;
-        ownsBitmap = false;
-        if (!request.frame) {
-          return { bitmap: presentation, metadata: bounds };
+        if (!ownsBitmap && source.borrowed) {
+          replaceOwnedBitmap(await copyOwnedBitmap(bitmap, { width: bitmap.width, height: bitmap.height }));
         }
-
-        try {
-          const frameRenderSurface = createCanvas(request.frame.width, request.frame.height);
-          const frameContext = context2d(frameRenderSurface);
-          const pixelGridFrame = request.pixelGridFrame;
-          const frameAlreadyRasterized = Boolean(
-            hasRetainedAffine &&
-            pixelGridFrame &&
-            pixelGridFrame.x === request.frame.x &&
-            pixelGridFrame.y === request.frame.y &&
-            pixelGridFrame.width === request.frame.width &&
-            pixelGridFrame.height === request.frame.height &&
-            frameSurface
-          );
-          if (frameAlreadyRasterized && frameSurface) {
-            // renderRetainedSegment already drew the affine presentation in this
-            // exact frame's pixel grid. Copy those pixels without shifting them
-            // through a second fractional frame transform.
-            frameContext.imageSmoothingEnabled = false;
-            frameContext.drawImage(frameSurface as CanvasImageSource, 0, 0);
-          } else {
-            const frameEvaluation = evaluatePresentation({
-              position: bounds,
-              sourceSize: { width: bounds.width, height: bounds.height },
-              operations: [],
-              frame: request.frame,
-              mode: 'frame-bounds',
-            });
-            drawEvaluatedPresentation(frameContext, presentation, frameEvaluation, {
-              kind: 'document',
-              frame: request.frame,
-            });
-          }
-          return {
-            bitmap: await toOwnedBitmap(frameRenderSurface),
+        const presentation = bitmap;
+        if (!request.frame) {
+          // Handed to the cache, so the cleanup below must leave it alone.
+          ownsBitmap = false;
+          result = { bitmap: presentation, metadata: bounds };
+        } else {
+          const documentFrame = request.frame;
+          const paint = (frameContext: ReturnType<typeof context2d>) => {
+            const pixelGridFrame = request.pixelGridFrame;
+            const frameAlreadyRasterized = Boolean(
+              hasRetainedAffine &&
+              pixelGridFrame &&
+              pixelGridFrame.x === documentFrame.x &&
+              pixelGridFrame.y === documentFrame.y &&
+              pixelGridFrame.width === documentFrame.width &&
+              pixelGridFrame.height === documentFrame.height &&
+              frameSurface
+            );
+            if (frameAlreadyRasterized && frameSurface) {
+              // renderRetainedSegment already drew the affine presentation in this
+              // exact frame's pixel grid. Copy those pixels without shifting them
+              // through a second fractional frame transform.
+              frameContext.imageSmoothingEnabled = false;
+              frameContext.drawImage(frameSurface as CanvasImageSource, 0, 0);
+            } else {
+              const frameEvaluation = evaluatePresentation({
+                position: bounds,
+                sourceSize: { width: bounds.width, height: bounds.height },
+                operations: [],
+                frame: documentFrame,
+                mode: 'frame-bounds',
+              });
+              drawEvaluatedPresentation(frameContext, presentation, frameEvaluation, {
+                kind: 'document',
+                frame: documentFrame,
+              });
+            }
+          };
+          result = {
+            bitmap: await ownedFromScratch(createCanvas(documentFrame.width, documentFrame.height), paint),
             metadata: {
               x: request.frame.x,
               y: request.frame.y,
@@ -719,17 +884,19 @@ export async function materializeLayer(
               height: request.frame.height,
             },
           };
-        } finally {
-          if (presentationIsOwned) closeOwnedBitmap(presentation);
         }
-      } finally {
-        source.release();
-        if (ownsBitmap) closeOwnedBitmap(bitmap);
-        if (ownedFrameSurface) {
-          ownedFrameSurface.width = 1;
-          ownedFrameSurface.height = 1;
-        }
+      } catch (error) {
+        disposeAfterFailure(releaseInputs);
+        throw error;
       }
+      try {
+        finishDisposals(releaseInputs);
+      } catch (error) {
+        // The producer is about to reject, so nothing will ever adopt the result.
+        disposeAfterFailure([() => closeOwnedBitmap(result.bitmap)]);
+        throw error;
+      }
+      return result;
     },
   });
   if (request.signal?.aborted) {
@@ -745,6 +912,10 @@ export async function materializeLayer(
     blendMode: layer.snapshot.blendMode,
     lease,
   };
+}
+
+function leaseReleases(layers: Readonly<Record<string, MaterializedLayer>>): Array<() => void> {
+  return Object.values(layers).map((layer) => () => layer.lease.release());
 }
 
 export async function materializeDocument(
@@ -790,7 +961,7 @@ export async function materializeDocument(
       assertDocumentGeneration(request);
     }
   } catch (error) {
-    for (const layer of Object.values(materialized)) layer.lease.release();
+    disposeAfterFailure(leaseReleases(materialized));
     throw error;
   } finally {
     if (ownsFrameSurface && frameSurface) {
@@ -805,7 +976,7 @@ export async function materializeDocument(
     release: () => {
       if (released) return;
       released = true;
-      for (const layer of Object.values(materialized)) layer.lease.release();
+      finishDisposals(leaseReleases(materialized));
     },
   };
 }

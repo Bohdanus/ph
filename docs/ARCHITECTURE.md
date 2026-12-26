@@ -11,7 +11,7 @@ This page is about how.
 **`store.durableDocument` is a complete, correctly-typed, fully-populated
 document whose authority is surface-specific during the staged cutover.**
 
-It has thirteen operation kinds, a versioned schema, deep-frozen clones, an asset
+It has fourteen operation kinds, a versioned schema, deep-frozen clones, an asset
 registry with generation counters and a memoizing materialization cache. It is
 rebuilt on every commit and every navigation. Successful supported navigation,
 eligible committed append/reorder presentation, and export consume its materialized
@@ -86,23 +86,30 @@ trusting a figure stored here.
 
 - `reducer(state: StoreData, action: StoreAction)`, wired by
   `useReducer(reducer, initialState)`.
-- `Action` is the public union of **34** kinds, with `StoreDispatch` exported beside
+- `Action` is the public union of **35** kinds, with `StoreDispatch` exported beside
   it. `InternalAction` has **3** kinds, `PUBLISH_RUNTIME_PRESENTATION`,
   `ADOPT_LAYER_BITMAPS` and `SET_DURABLE_PRESENTATION`. The reducer accepts
   `StoreAction = Action | InternalAction`; `PublicAction` aliases `Action`, and
   `StoreDispatch` dispatches `PublicAction`.
-- **The reducer has 37 case arms**, covering the public and internal kinds. The
+- **The reducer has 38 case arms**, covering the public and internal kinds. The
   dispatcher registers `ADOPT_LAYER_BITMAPS` and returns without forwarding it.
   `SET_ORIGINAL_IMAGE` is a public typed no-op with no production writer or
   corresponding store field. The reducer's `never` guard makes missing arms a
   typecheck error.
-- **The dispatcher intercepts ten kinds** in `INTERCEPTED_STORE_ACTION_TYPES`:
+- **The dispatcher intercepts eleven kinds** in `INTERCEPTED_STORE_ACTION_TYPES`:
   `PROMOTE_LAYER_PRESENTATIONS`, `ADOPT_LAYER_BITMAPS`,
   `PUBLISH_RUNTIME_PRESENTATION`, `REORDER_LAYERS`, `COMMIT_DOCUMENT_EDIT`,
   `APPLY_HISTORY_REPLAY`, `REPLACE_DOCUMENT`, `SWITCH_DOCUMENT`,
-  `RELEASE_PARKED_DOCUMENT`, `CLOSE_LIVE_DOCUMENT`. Its default calls `reducer()`
+  `RELEASE_PARKED_DOCUMENT`, `CLOSE_LIVE_DOCUMENT`, `PARK_LIVE_DOCUMENT`. Its default calls `reducer()`
   outside React against the current state before `rawDispatch`, so a second
   dispatch in the same batch sees the first transition.
+- **The workspace shell** is the state with no live document while others are
+  parked. `PARK_LIVE_DOCUMENT` enters it, dispatched only by
+  `closeActiveWithoutNeighbor()` in `src/contexts/store-workspace.ts`, which closes
+  the active photo without the memory a neighbour would need. `activateFromShell()`
+  is the only way back; `WorkspaceCarousel` calls both. `dispatchAction()` then refuses every kind that `SHELL_ACTION_POLICY` does
+  not allow, `REPLACE_DOCUMENT` included, so no route can publish a document that
+  no session owns.
 
 `StoreData` has **48** top-level fields. These comprise nine refs, eleven
 function-valued handles, five file/image fields, one tool field, three layer fields,
@@ -272,9 +279,18 @@ the comment above the `useMemo` that builds one `presentationScope` in
 `StoreContext.tsx`. Document teardown uses
 `DocumentPresentationScope.releaseDocument()`, and normal transitions retire only
 unreferenced identities through `DocumentPresentationScope.retireUnreferenced()`.
+A promotion or a background append publication also counts the layers of the held
+navigation's `replayAnchor` as referenced, because a refused draw restores them.
 When multiple documents publish the same bitmap, its leases and bitmap remain live
 until the final owning document releases it; same-id replacement retires against
 the replacement record because the document-change effect does not run.
+A release callback may publish again: the scope drops every departing claim before
+the first callback, so a reclaimed bitmap stays live and keeps its old leases
+beside the new ones.
+A departing document's memory charge is held by `AssetRegistry.holdDocumentReleases()`
+and settled through `DocumentPresentationScope.whenClosed()`, which waits until every
+bitmap that document published has actually closed; after a close that throws it
+is not returned by the live provider.
 
 The guard that makes a promotion safe is `layersDifferOnlyByPresentation()`
 over `PRESENTATION_FIELDS = ['bitmap', 'tmpCanvas', 'presentationBounds']`: a
@@ -310,10 +326,11 @@ counter, not a branch, and `updateHistoryTimeline()` in
 
 ### The durable document — the shadow
 
-Typed in `src/contexts/history-model.ts`: thirteen operation kinds
+Typed in `src/contexts/history-model.ts`: fourteen operation kinds
 (`create-layer`, `remove-layer`, `set-layer-properties`, `reposition-layer`,
 `reorder-layers`, `apply-filter`, `apply-affine-transform`,
-`apply-raster-processor`, `set-document-frame`, `transform-document`, `replace-layer-source`,
+`apply-raster-processor`, `set-document-frame`, `set-document-resolution`, `transform-document`,
+`replace-layer-source`,
 `merge-document`, `set-selection`), wrapped in a versioned entry, deep-frozen on
 every write by `freezeDurableDocument()` — or, for a write that only moves the
 cursor or appends to the tip, by `refreezeDurableDocument()`, which reuses the

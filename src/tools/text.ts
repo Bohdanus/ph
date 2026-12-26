@@ -72,20 +72,19 @@ export const TRACKING_MAX = 1000;
  * `JustificationProperties.autoLeadingAmount` defaults to `120` and is configured in the
  * Paragraph panel's flyout under *Justification…*, not in Preferences
  * (https://developer.adobe.com/photoshop/uxp/2022/ps_reference/objects/options/justificationproperties/).
- * This app's `lineHeight` is a ratio rather than an absolute baseline-to-baseline distance, so
- * the default reproduces the 120% and the semantics stay divergent.
+ * This app's `lineHeight` is a ratio, so the default reproduces the 120%. A fixed distance is the
+ * separate `leading` field, and its absence is this app's Auto.
  */
 export const AUTO_LEADING = 1.2;
 export const NEUTRAL_TEXT_ANGLE = 0;
 
 /**
- * The leading range the options bar offers, and the bounds a corrupt record is folded into.
+ * The range of the Line Height RATIO the options bar offers.
  *
  * **A RECONSTRUCTION, NOT AN ADOBE FIGURE.** Adobe's leading is an absolute baseline-to-baseline
- * distance or *Auto*, not a multiplier, so there is no Adobe range to copy — the requirement doc
- * (`TEXT_TOOL_REQUIREMENTS.md` §5, §16 item 9) carries the divergence and the case for making it
- * a length. The numbers are the app's own, and they live here rather than inline in the bar
- * because `resolveTextStyle` needs the same two numbers to fold a corrupt record into, and two
+ * distance or *Auto*, not a multiplier, so there is no Adobe range to copy — the distance is the
+ * `leading` field, bounded by {@link LEADING_MAX}. The numbers are the app's own, and they live
+ * here rather than inline in the bar because the settings validator needs the same two, and two
  * copies of a range is one copy too many.
  *
  * The floor is not arbitrary in the way it looks: below roughly `0.85` the line step falls under
@@ -96,6 +95,14 @@ export const NEUTRAL_TEXT_ANGLE = 0;
  */
 export const MIN_LINE_HEIGHT = 0.5;
 export const MAX_LINE_HEIGHT = 2.25;
+
+/**
+ * A fixed leading is a baseline-to-baseline distance in the unit `fontSize` is in. The maximum is
+ * Adobe's `CharacterStyle.leading`, `0..4999.99`. Adobe's minimum is 0; this app's is the size
+ * field's, so that every value the field takes keeps the lines apart.
+ */
+export const LEADING_MIN = 0.01;
+export const LEADING_MAX = 4999.99;
 
 /**
  * The text a new type layer is born with, and the text that is **selected** when it appears.
@@ -196,6 +203,11 @@ export type TextToolArgs = {
   fontSize: number;
   italic: boolean;
   lineHeight: number;
+  /**
+   * A fixed baseline-to-baseline distance, in the unit of `fontSize`. Absent means the distance is
+   * `fontSize * lineHeight`. The key is stored only while the user has set a value.
+   */
+  leading?: number;
   text?: string;
   rect?: RectXYSorted | null;
   /** Per-layer rotation in degrees; the active tool resets it when the draft closes. */
@@ -246,6 +258,8 @@ export type ResolvedTextStyle = {
   fontFamily: string;
   fontSize: number;
   italic: boolean;
+  /** Present only when a fixed leading is set; read the line step through {@link textLineStep}. */
+  leading?: number;
   lineHeight: number;
   smallCaps: boolean;
   strikethrough: boolean;
@@ -293,6 +307,10 @@ function finiteInRangeOr(value: number | undefined, min: number, max: number, fa
 }
 
 export function resolveTextStyle(args: TextToolArgs): ResolvedTextStyle {
+  // A record with no usable number has no fixed leading; a number outside the range is clamped.
+  const leading = Number.isFinite(args.leading)
+    ? finiteInRangeOr(args.leading, LEADING_MIN, LEADING_MAX, LEADING_MIN)
+    : undefined;
   return {
     align: args.align,
     allCaps: args.allCaps ?? false,
@@ -309,6 +327,7 @@ export function resolveTextStyle(args: TextToolArgs): ResolvedTextStyle {
     // non-finite leading is undrawable, and it is undrawable SILENTLY: every baseline becomes
     // `NaN` and `fillText` draws nothing at all.
     lineHeight: finiteOr(args.lineHeight, AUTO_LEADING),
+    ...(leading === undefined ? {} : { leading }),
     smallCaps: args.smallCaps ?? false,
     strikethrough: args.strikethrough ?? false,
     // Range-folded too, and the reason is concrete: `tracking: 1e9` produced a `trackingPx` of
@@ -319,6 +338,11 @@ export function resolveTextStyle(args: TextToolArgs): ResolvedTextStyle {
     tracking: finiteInRangeOr(args.tracking, TRACKING_MIN, TRACKING_MAX, 0),
     underline: args.underline ?? false,
   };
+}
+
+/** The baseline-to-baseline distance: the fixed leading when one is set, else `fontSize * lineHeight`. */
+export function textLineStep(style: Pick<ResolvedTextStyle, 'fontSize' | 'lineHeight' | 'leading'>): number {
+  return style.leading ?? style.fontSize * style.lineHeight;
 }
 
 /**
@@ -570,7 +594,7 @@ function finiteMetric(value: number | undefined, fallbackEm: number, fontSize: n
 /**
  * Distance from the top of a line box down to that line's baseline.
  *
- * The line box is `fontSize * lineHeight` tall and the font's own ascent fills it from the top, so
+ * The font's own ascent fills the first line from the top, whatever the line step, so
  * the baseline is `ascent` below the line's top. `fontBoundingBoxAscent` is the font's ascent as
  * Chrome reports it (58px for Arial at 64px, 0.90625em) and it is size-dependent, which is why it
  * is measured per render rather than assumed to be a constant fraction.
@@ -793,6 +817,8 @@ function trimTrailingCollapsibleSpace(candidate: string): string {
 /** One hard-broken line's greedy wrap, and whether any token in it outgrew the box. */
 type WrapLineResult = {
   lines: string[];
+  /** The same lines cut from the text as typed, before All Caps uppercased what is measured. */
+  sourceLines: string[];
   /** True when a single token is wider than `wrapWidth` and so had to overflow unbroken. */
   widthOverflowed: boolean;
 };
@@ -825,31 +851,87 @@ type WrapLineResult = {
  *   Photoshop's Every-line and Single-line composers are paragraph-level and are not exposed in
  *   Adobe's API at all. Measured cost of the naive breaker on this path is ~2µs per paragraph.
  */
-function wrapLine(ctx: Ctx2D, line: string, wrapWidth: number, spacing: number): WrapLineResult {
+function wrapLine(ctx: Ctx2D, line: string, source: string, wrapWidth: number, spacing: number): WrapLineResult {
   const fits = (candidate: string) => inkWidth(ctx, trimTrailingCollapsibleSpace(candidate), spacing) <= wrapWidth;
-  if (fits(line)) return { lines: [line], widthOverflowed: false };
+  if (fits(line)) return { lines: [line], sourceLines: [source], widthOverflowed: false };
 
   // A single token that cannot fit is not broken. It is emitted alone and overflows, and the
   // caller is told so — this is Adobe's off-by-default hyphenation, not a failure, and the
   // overflow flag is what puts Adobe's overflow icon on screen for it.
   const tokens = line.split(BREAK_OPPORTUNITY);
+  // Uppercasing neither makes nor removes whitespace, so the two splits stay in step.
+  const sourceTokens = source.split(BREAK_OPPORTUNITY);
   const wrapped: string[] = [];
+  const wrappedSource: string[] = [];
   let current = '';
+  let currentSource = '';
   let widthOverflowed = false;
-  for (const token of tokens) {
+  tokens.forEach((token, index) => {
+    const sourceToken = sourceTokens[index]!;
     const candidate = current === '' ? token : `${current}${BREAK_OPPORTUNITY_REPLACEMENT}${token}`;
     if (current !== '' && !fits(candidate)) {
       wrapped.push(current);
+      wrappedSource.push(currentSource);
       current = token;
+      currentSource = sourceToken;
     } else {
+      currentSource = current === '' ? sourceToken : `${currentSource}${BREAK_OPPORTUNITY_REPLACEMENT}${sourceToken}`;
       current = candidate;
     }
     // The token is never subdivided, so a NBSP inside it keeps it whole without a further check:
     // `BREAK_OPPORTUNITY` does not match NBSP.
     if (!fits(token)) widthOverflowed = true;
-  }
+  });
   wrapped.push(current);
-  return { lines: wrapped, widthOverflowed };
+  wrappedSource.push(currentSource);
+  return { lines: wrapped, sourceLines: wrappedSource, widthOverflowed };
+}
+
+/**
+ * Every hard-broken line wrapped, or `null` when there is nothing to wrap against: an unbounded
+ * width (point type), or a box with no usable interior.
+ */
+function wrapHardLines(ctx: Ctx2D, style: ResolvedTextStyle, text: string, wrapWidth: number): WrapLineResult[] | null {
+  // `wrapWidth > 0` and not merely finite. A box narrower than twice `TEXT_PADDING` makes
+  // `textWrapWidth` NEGATIVE, and `fits('')` is then false — so an empty hard-break line reported a
+  // width overflow it could not possibly have, and Adobe's icon appeared for a body with no ink in
+  // it. A box with no usable interior cannot overflow horizontally. `calculateNewRect` floors a
+  // paragraph box at that padding anyway, so this is a guard on the public function rather than on
+  // the production path.
+  if (!Number.isFinite(wrapWidth) || wrapWidth <= 0) return null;
+  const spacing = trackingPx(style);
+  const sources = text.split('\n');
+  const measured = (style.allCaps ? text.toUpperCase() : text).split('\n');
+  // Styled here rather than left to the caller, because this is the layout AUTHORITY and it
+  // measures: `wrapLine` calls `measureText`, and a context still wearing the workspace canvas's
+  // `10px sans-serif` wraps a 1042px line at 163px. `withTextStyle` brackets, so a caller that has
+  // already styled — `renderText` draws in the draft's face and `getTextWidth` measures in it — gets
+  // its own styling back rather than this function's.
+  return withTextStyle(ctx, style, () =>
+    measured.map((line, index) => wrapLine(ctx, line, sources[index]!, wrapWidth, spacing))
+  );
+}
+
+/**
+ * A paragraph's lines as point text holds them: each soft wrap a real line break, in the text's own
+ * case. A line that wraps loses what the paragraph never drew: the whitespace at the break, any
+ * before its first word, and all but one space of a run inside it. A line that fits is kept as typed.
+ */
+export function unwrapParagraphText(ctx: Ctx2D, style: ResolvedTextStyle, text: string, wrapWidth: number): string {
+  return (
+    wrapHardLines(ctx, style, text, wrapWidth)
+      ?.flatMap((result) => result.sourceLines)
+      .join('\n') ?? text
+  );
+}
+
+/** The narrowest wrap width that wraps none of the text's hard lines. */
+export function widestUnwrappedLine(ctx: Ctx2D, style: ResolvedTextStyle, text: string): number {
+  const spacing = trackingPx(style);
+  const lines = (style.allCaps ? text.toUpperCase() : text).split('\n');
+  return withTextStyle(ctx, style, () =>
+    lines.reduce((widest, line) => Math.max(widest, inkWidth(ctx, trimTrailingCollapsibleSpace(line), spacing)), 0)
+  );
 }
 
 /**
@@ -874,28 +956,14 @@ export function layoutText(
   wrapWidth: number,
   boxHeight?: number
 ): TextLayout {
-  const spacing = trackingPx(style);
   // An unbounded width makes every line fit by construction, so the breaker is not merely a no-op
   // there — running it would measure each line twice, once to prove it fits and once to place it,
   // and the measurement is the expensive half. Point type therefore skips it entirely and the
   // caller's single measurement per line stands.
-  const hardBroken = (style.allCaps ? text.toUpperCase() : text).split('\n');
-  // Styled here rather than left to the caller, because this is the layout AUTHORITY and it
-  // measures: `wrapLine` calls `measureText`, and a context still wearing the workspace canvas's
-  // `10px sans-serif` wraps a 1042px line at 163px. `withTextStyle` brackets, so a caller that has
-  // already styled — `renderText` draws in the draft's face and `getTextWidth` measures in it — gets
-  // its own styling back rather than this function's.
-  // `wrapWidth > 0` and not merely finite. A box narrower than twice `TEXT_PADDING` makes
-  // `textWrapWidth` NEGATIVE, and `fits('')` is then false — so an empty hard-break line reported a
-  // width overflow it could not possibly have, and Adobe's icon appeared for a body with no ink in
-  // it. A box with no usable interior cannot overflow horizontally. `calculateNewRect` floors a
-  // paragraph box at that padding anyway, so this is a guard on the public function rather than on
-  // the production path.
-  const wrapped =
-    Number.isFinite(wrapWidth) && wrapWidth > 0
-      ? withTextStyle(ctx, style, () => hardBroken.flatMap((line) => wrapLine(ctx, line, wrapWidth, spacing)))
-      : null;
-  const lines = wrapped ? wrapped.flatMap((result) => result.lines) : hardBroken;
+  const wrapped = wrapHardLines(ctx, style, text, wrapWidth);
+  const lines = wrapped
+    ? wrapped.flatMap((result) => result.lines)
+    : (style.allCaps ? text.toUpperCase() : text).split('\n');
 
   // Adobe's condition is "more text than can fit within a paragraph boundary", which is about the
   // BOUNDARY and not about the number of lines: a single token too wide for the box overflows it
@@ -917,6 +985,10 @@ export function layoutText(
 /**
  * The height a box has to be to hold `lineCount` lines of this type, padding included.
  *
+ * With a fixed leading the first line keeps the box it has without one, and each further line adds
+ * exactly one leading: a leading is the distance BETWEEN baselines, so it moves no single line, and
+ * a small one cannot crop the last line.
+ *
  * **The box has to contain the INK, and the ink is taller than the line spacing whenever the leading
  * is under the font's own ascent.** The first baseline sits at `y1 + TEXT_PADDING + ascent`, so a
  * leading whose step is under that ascent put the baseline BELOW the box the layer is sized from —
@@ -934,11 +1006,15 @@ export function requiredHeightForLines(
   style: ResolvedTextStyle,
   lineCount: number
 ): number {
-  const lineStep = style.fontSize * style.lineHeight;
   // Styled for the same reason `layoutText` is: the ink term is the font's own ascent, so measuring
   // it on an unstyled context returns the ascent of whatever face that context happens to wear.
   const ink = ctx ? withTextStyle(ctx, style, () => inkHeight(ctx, style)) : 0;
-  return Math.max(lineCount * lineStep, ink) + TEXT_PADDING * 2;
+  const lineStep = textLineStep(style);
+  const lines =
+    style.leading === undefined
+      ? Math.max(lineCount * lineStep, ink)
+      : (lineCount - 1) * lineStep + Math.max(style.fontSize * style.lineHeight, ink);
+  return lines + TEXT_PADDING * 2;
 }
 
 /**
@@ -1039,7 +1115,7 @@ function renderTextInto(
   applyTextStyle(ctx, style);
   ctx.fillStyle = style.color;
   const spacing = trackingPx(style);
-  const lineStep = style.fontSize * style.lineHeight;
+  const lineStep = textLineStep(style);
   const boxLeft = rect.x1 + TEXT_PADDING;
   const boxRight = rect.x2 - TEXT_PADDING;
   const underlineTop = UNDERLINE_BELOW_BASELINE_EM * style.fontSize;
@@ -1245,7 +1321,7 @@ export type DomOverlayStyle = {
  * families.
  */
 function overlayPaddingTop(ctx: Ctx2D, style: ResolvedTextStyle): number {
-  const lineStep = style.fontSize * style.lineHeight;
+  const lineStep = textLineStep(style);
   // Called from inside `withTextStyle`, so the ascent and descent it needs are the FONT's. An
   // unstyled context measures whatever face it happens to wear — the trap `layoutText` and
   // `requiredHeightForLines` are both written around.
@@ -1274,7 +1350,7 @@ function overlayPaddingTop(ctx: Ctx2D, style: ResolvedTextStyle): number {
  * controls are the thing to look at, not the ink.
  */
 export function domOverlayStyle(ctx: Ctx2D | null | undefined, style: ResolvedTextStyle, scale = 1): DomOverlayStyle {
-  const lineStep = style.fontSize * style.lineHeight;
+  const lineStep = textLineStep(style);
   const padding = TEXT_PADDING * scale;
   const decoration: string[] = [];
   if (style.underline) decoration.push('underline');
@@ -1318,6 +1394,11 @@ export function clearTextRasterCache(): void {
   textRasterCache.clear();
 }
 
+/** Read-only view of the cached text surfaces and their keys, for a memory census. */
+export function textRasterCacheHoldings(): readonly (string | OffscreenCanvas)[] {
+  return [...textRasterCache].flat();
+}
+
 function textCacheKey(size: { width: number; height: number }, args: TextToolArgs, backingScale: number): string {
   return JSON.stringify({
     size,
@@ -1331,6 +1412,7 @@ function textCacheKey(size: { width: number; height: number }, args: TextToolArg
     fontSize: args.fontSize,
     italic: args.italic,
     lineHeight: args.lineHeight,
+    leading: args.leading,
     allCaps: args.allCaps ?? false,
     smallCaps: args.smallCaps ?? false,
     strikethrough: args.strikethrough ?? false,

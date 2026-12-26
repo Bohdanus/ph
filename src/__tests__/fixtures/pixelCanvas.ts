@@ -18,8 +18,9 @@ import { vi } from 'vitest';
  *
  * WHAT IS REAL AND WHAT IS RECORDED. Everything a document's pixels are made of is real here:
  * `fillRect`, `clearRect`, `putImageData` at an offset, and `drawImage` under
- * `globalAlpha`/`source-over` with a full affine transform. Two things are NOT modelled, and a
- * test that compares pixels across them is comparing nothing:
+ * `globalAlpha`/`source-over` with a full affine transform (`fillRect` and `clearRect` share one
+ * coverage rule, whose limits are on `PixelContext` — `coveredRuns()`). Two things are NOT
+ * modelled, and a test that compares pixels across them is comparing nothing:
  *
  * 1. `ctx.filter` is RECORDED (`filterAssignments`), never applied. jsdom has no filter
  *    pipeline, so a blurred or desaturated draw lands identical to an unfiltered one and every
@@ -70,6 +71,17 @@ const applyMatrix = (matrix: PixelMatrix, x: number, y: number) => ({
   x: matrix[0] * x + matrix[2] * y + matrix[4],
   y: matrix[1] * x + matrix[3] * y + matrix[5],
 });
+
+/** The float noise a quarter turn or a scale leaves on a value that is mathematically whole, or zero. */
+const EDGE_NOISE = 1e-9;
+const snapEdge = (value: number): number =>
+  Math.abs(value - Math.round(value)) < EDGE_NOISE ? Math.round(value) : value;
+
+/** Whether the matrix keeps a rectangle's sides on the pixel grid: a translation, an axis scale or a quarter turn. */
+const keepsRectanglesAxisAligned = ([a, b, c, d]: PixelMatrix): boolean => {
+  const noise = EDGE_NOISE * Math.max(Math.abs(a), Math.abs(b), Math.abs(c), Math.abs(d));
+  return (Math.abs(b) <= noise && Math.abs(c) <= noise) || (Math.abs(a) <= noise && Math.abs(d) <= noise);
+};
 
 const clampChannel = (value: number): number => (Number.isFinite(value) ? Math.min(255, Math.max(0, value)) : 0);
 const clampUnit = (value: number): number => (Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0);
@@ -478,35 +490,76 @@ export class PixelContext {
     pixels[index + 3] = outAlpha * 255;
   }
 
+  /**
+   * The device pixels a user-space rectangle covers under the current transform, as at most one `[from, to)` run of
+   * pixel indexes per row. `fillRect` and `clearRect` share it, so a clear is the rectangle a fill of the same
+   * arguments paints. A negative width or height spans backwards from the origin. A non-finite or zero-sized
+   * rectangle, or a singular or non-finite transform, covers nothing.
+   *
+   * Under a translation, an axis scale or a quarter turn, every pixel the device rectangle touches is covered WHOLE.
+   * NOT SUPPORTED: fractional device edges. There is no partial coverage, so do not compare the pixels on such an
+   * edge with a browser's (nor with `drawImage` here, which samples at pixel centres). Under any other rotation or a
+   * shear a pixel is covered when its centre maps inside, again without partial coverage. `clip()` is not applied. A
+   * browser ignores a transform call with a non-finite argument; here it poisons the transform until it is reset or
+   * restored, and nothing is covered.
+   */
+  private coveredRuns(x: number, y: number, width: number, height: number): Array<readonly [number, number]> {
+    this.syncToHost();
+    if (![x, y, width, height].every(Number.isFinite) || width === 0 || height === 0) return [];
+    const inverse = invertMatrix(this.matrix);
+    if (!inverse) return [];
+
+    const userLeft = Math.min(x, x + width);
+    const userRight = Math.max(x, x + width);
+    const userTop = Math.min(y, y + height);
+    const userBottom = Math.max(y, y + height);
+    const corners = [
+      applyMatrix(this.matrix, userLeft, userTop),
+      applyMatrix(this.matrix, userRight, userTop),
+      applyMatrix(this.matrix, userRight, userBottom),
+      applyMatrix(this.matrix, userLeft, userBottom),
+    ];
+    const identity = this.matrix.every((value, index) => value === IDENTITY_MATRIX[index]);
+    const edge = identity ? (value: number) => value : snapEdge;
+    const left = Math.max(0, Math.floor(edge(Math.min(...corners.map((corner) => corner.x)))));
+    const right = Math.min(this.ownWidth, Math.ceil(edge(Math.max(...corners.map((corner) => corner.x)))));
+    const top = Math.max(0, Math.floor(edge(Math.min(...corners.map((corner) => corner.y)))));
+    const bottom = Math.min(this.ownHeight, Math.ceil(edge(Math.max(...corners.map((corner) => corner.y)))));
+    const runs: Array<readonly [number, number]> = [];
+    // Also refuses a NaN bound. A negative end would otherwise count from the back of the buffer.
+    if (!(left < right && top < bottom)) return runs;
+
+    const wholeBounds = keepsRectanglesAxisAligned(this.matrix);
+    const inside = (column: number, row: number): boolean => {
+      const user = applyMatrix(inverse, column + 0.5, row + 0.5);
+      return user.x >= userLeft && user.x < userRight && user.y >= userTop && user.y < userBottom;
+    };
+    for (let row = top; row < bottom; row += 1) {
+      let from = left;
+      let to = right;
+      if (!wholeBounds) {
+        while (from < to && !inside(from, row)) from += 1;
+        while (to > from && !inside(to - 1, row)) to -= 1;
+      }
+      if (from < to) runs.push([row * this.ownWidth + from, row * this.ownWidth + to]);
+    }
+    return runs;
+  }
+
+  /**
+   * Zeroes all four channels of the covered pixels, whatever the alpha, fill style and composite mode are. A
+   * source-over blend of a transparent colour would leave them.
+   */
   clearRect(x: number, y: number, width: number, height: number): void {
-    this.fillRectRaw(x, y, width, height, 0, 0, 0, 0);
+    for (const [from, to] of this.coveredRuns(x, y, width, height)) this.pixels.fill(0, from * 4, to * 4);
   }
 
   fillRect(x: number, y: number, width: number, height: number): void {
-    this.syncToHost();
+    const runs = this.coveredRuns(x, y, width, height);
     const [red, green, blue, alpha] = parsePixelColor(this.fillStyleValue);
-    this.fillRectRaw(x, y, width, height, red, green, blue, (alpha / 255) * this.alphaValue);
-  }
-
-  private fillRectRaw(
-    x: number,
-    y: number,
-    width: number,
-    height: number,
-    red: number,
-    green: number,
-    blue: number,
-    alpha: number
-  ): void {
-    this.syncToHost();
-    const left = Math.max(0, Math.floor(x));
-    const top = Math.max(0, Math.floor(y));
-    const right = Math.min(this.ownWidth, Math.ceil(x + width));
-    const bottom = Math.min(this.ownHeight, Math.ceil(y + height));
-    for (let row = top; row < bottom; row += 1) {
-      for (let column = left; column < right; column += 1) {
-        this.blendPixel((row * this.ownWidth + column) * 4, red, green, blue, alpha);
-      }
+    const sourceAlpha = (alpha / 255) * this.alphaValue;
+    for (const [from, to] of runs) {
+      for (let pixel = from; pixel < to; pixel += 1) this.blendPixel(pixel * 4, red, green, blue, sourceAlpha);
     }
   }
 

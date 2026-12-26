@@ -27,13 +27,13 @@ const settle = (page: Page) =>
   );
 
 const measure = async (page: Page) => ({
-  footer: await page.locator('[data-chrome="footer"]').boundingBox(),
+  footer: await page.locator('footer[data-chrome="footer"]').boundingBox(),
   workspace: await getWorkspaceCanvas(page).boundingBox(),
 });
 
 test.describe('Footer layout', () => {
-  // 768 is the narrowest width that shows the footer (it is hidden below md); 1280 is the
-  // desktop size the selection specs pin.
+  // 768 is the narrowest width that shows the whole footer (below md only a command's refusal
+  // appears, PEWORK-1347); 1280 is the desktop size the selection specs pin.
   for (const width of [768, 1280]) {
     test(`at ${width}px a long dev status line neither wraps the footer nor resizes the workspace`, async ({
       page,

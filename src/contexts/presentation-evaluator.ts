@@ -10,6 +10,7 @@ import type { DocumentFrame } from './document-frame.ts';
 import type { BitmapSource, Pos, Size } from './general-types.ts';
 import type { Layer, LayerOperation } from './layer-types.ts';
 import { assertBackingBudget, captureRasterBacking } from './raster-backing.ts';
+import { releaseCanvas } from '../util/release-canvas.ts';
 import type { ToolProcessorDefinition } from '../tools/toolProcessors.ts';
 import { FilterArgumentUnrenderableError } from '../util/canvas-filter.ts';
 import { buildBlurFilter, buildColorsFilter, buildLevelsFilter } from '../tools/functions.ts';
@@ -104,10 +105,13 @@ export function scaleTextArgs<T extends Record<string, unknown>>(
   const fontScale = Math.sqrt(Math.abs(scaleX * scaleY));
   const scaled = { ...args } as T & {
     fontSize?: number;
+    leading?: number;
     rect?: { x1: number; y1: number; x2: number; y2: number } | null;
   };
 
   if (typeof scaled.fontSize === 'number') scaled.fontSize *= fontScale;
+  // A fixed leading is a length in the same unit, so it follows the size. The ratio needs no scaling.
+  if (typeof scaled.leading === 'number') scaled.leading *= fontScale;
   if (scaled.rect) {
     scaled.rect = {
       x1: scaled.rect.x1 * scaleX,
@@ -463,36 +467,99 @@ export function getProcessorRasterSize(bounds: Size): Size {
   };
 }
 
+/**
+ * The presented raster is larger than the processor's staging cap. The one expected refusal of
+ * staging: a tool that can show the user why it did nothing matches on this class, not on the text.
+ * Other `RangeError`s from staging are invalid inputs and stay plain.
+ */
+export class ProcessorStagingBudgetError extends RangeError {
+  readonly maxPixelCount: number;
+
+  constructor(maxPixelCount: number) {
+    super(`Presented raster exceeds the ${maxPixelCount} pixel staging budget`);
+    this.name = 'ProcessorStagingBudgetError';
+    this.maxPixelCount = maxPixelCount;
+  }
+}
+
 export function assertProcessorStagingBudget(width: number, height: number, maxPixelCount: number | undefined): void {
   if (maxPixelCount === undefined) return;
-  const pixelCount = width * height;
   if (
     !Number.isSafeInteger(maxPixelCount) ||
     maxPixelCount < 0 ||
     !Number.isSafeInteger(width) ||
     width < 0 ||
     !Number.isSafeInteger(height) ||
-    height < 0 ||
-    !Number.isSafeInteger(pixelCount) ||
-    pixelCount > maxPixelCount
+    height < 0
   ) {
-    throw new RangeError(`Presented raster exceeds the ${maxPixelCount} pixel staging budget`);
+    throw new RangeError('Presented raster has no valid size for the staging budget');
+  }
+  const pixelCount = width * height;
+  if (!Number.isSafeInteger(pixelCount) || pixelCount > maxPixelCount) {
+    throw new ProcessorStagingBudgetError(maxPixelCount);
   }
 }
 
-function hasUsableRaster(bitmap: BitmapSource | null | undefined): bitmap is BitmapSource {
+export function hasUsableRaster(bitmap: BitmapSource | null | undefined): bitmap is BitmapSource {
   return Boolean(
     bitmap && Number.isFinite(bitmap.width) && bitmap.width > 0 && Number.isFinite(bitmap.height) && bitmap.height > 0
   );
 }
 
 /** The renderer uses this cache and skips layer operations when its raster is present. */
-function getBakedPresentationBounds(layer: Layer): Pos | null {
+export function getBakedPresentationBounds(layer: Layer): Pos | null {
   const bounds = layer.presentationBounds;
   if (!bounds) return null;
   const hasBakedRaster =
     hasUsableRaster(layer.tmpCanvas) || (layer.tmpCanvas === null && hasUsableRaster(layer.bitmap));
   return hasBakedRaster ? { ...bounds } : null;
+}
+
+/**
+ * The staging decision without the raster: where the staged input sits and how many pixels it has, under the same cap.
+ * `evaluation` is null when the layer's own bitmap serves. Allocates no surface.
+ */
+function planProcessorStaging(layer: Layer, bitmap: BitmapSource, maxPixelCount: number | undefined) {
+  const retainedOperations = retainedPresentationOperations(layer);
+  const bakedBounds = getBakedPresentationBounds(layer);
+  const operations = bakedBounds ? [] : retainedOperations;
+  const position = bakedBounds ?? layer.pos;
+  const untransformedRasterSize = getProcessorRasterSize(position);
+  const shared = {
+    retainedOperations,
+    untransformedRasterSize,
+    presentationIsBaked: bakedBounds !== null || operations.length > 0,
+  };
+  const needsPresentationSurface =
+    operations.length > 0 ||
+    bitmap.width !== untransformedRasterSize.width ||
+    bitmap.height !== untransformedRasterSize.height;
+  if (!needsPresentationSurface) {
+    assertProcessorStagingBudget(untransformedRasterSize.width, untransformedRasterSize.height, maxPixelCount);
+    return { ...shared, evaluation: null, rasterSize: untransformedRasterSize, bounds: { ...position } };
+  }
+  const evaluation = evaluatePresentation({
+    position,
+    sourceSize: { width: position.width, height: position.height },
+    operations,
+    mode: 'layer-bounds',
+  });
+  const rasterSize = getProcessorRasterSize(evaluation.localBounds);
+  assertProcessorStagingBudget(rasterSize.width, rasterSize.height, maxPixelCount);
+  return { ...shared, evaluation, rasterSize, bounds: { ...evaluation.bounds } };
+}
+
+/**
+ * What `stageProcessorInput` would report as the staged raster's frame and size, without making the raster, and with the
+ * same refusals. For a caller that needs only the frame, such as a selection expressed in it (PEWORK-1528).
+ */
+export function describeProcessorStaging(
+  layer: Layer,
+  bitmap: BitmapSource,
+  options: Pick<ProcessorStagingOptions, 'maxPixelCount'> = {}
+): Readonly<{ bounds: Pos; rasterSize: Size }> {
+  const { bounds, rasterSize } = planProcessorStaging(layer, bitmap, options.maxPixelCount);
+  return { bounds, rasterSize };
 }
 
 /**
@@ -512,66 +579,54 @@ export function stageProcessorInput(
   bitmap: BitmapSource,
   options: ProcessorStagingOptions = {}
 ): ProcessorStaging {
-  const retainedOperations = retainedPresentationOperations(layer);
-  const bakedBounds = getBakedPresentationBounds(layer);
-  const operations = bakedBounds ? [] : retainedOperations;
-  const position = bakedBounds ?? layer.pos;
-  const untransformedRasterSize = getProcessorRasterSize(position);
-  const needsPresentationSurface =
-    operations.length > 0 ||
-    bitmap.width !== untransformedRasterSize.width ||
-    bitmap.height !== untransformedRasterSize.height;
-  if (!needsPresentationSurface) {
-    assertProcessorStagingBudget(untransformedRasterSize.width, untransformedRasterSize.height, options.maxPixelCount);
-    return {
-      bitmap,
-      rasterSize: untransformedRasterSize,
-      bounds: { ...position },
-      presentationIsBaked: bakedBounds !== null || operations.length > 0,
-      operations: retainedOperations,
-    };
+  const plan = planProcessorStaging(layer, bitmap, options.maxPixelCount);
+  const { evaluation, rasterSize, untransformedRasterSize, retainedOperations, presentationIsBaked } = plan;
+  if (!evaluation) {
+    return { bitmap, rasterSize, bounds: plan.bounds, presentationIsBaked, operations: retainedOperations };
   }
-
-  const evaluation = evaluatePresentation({
-    position,
-    sourceSize: { width: position.width, height: position.height },
-    operations,
-    mode: 'layer-bounds',
-  });
-  const rasterSize = getProcessorRasterSize(evaluation.localBounds);
-  assertProcessorStagingBudget(rasterSize.width, rasterSize.height, options.maxPixelCount);
-  const surface =
-    typeof OffscreenCanvas !== 'undefined'
-      ? new OffscreenCanvas(rasterSize.width, rasterSize.height)
-      : (() => {
-          if (typeof document === 'undefined') throw new Error('No canvas implementation is available');
-          const canvas = document.createElement('canvas');
-          canvas.width = rasterSize.width;
-          canvas.height = rasterSize.height;
-          return canvas;
-        })();
-  const context = surface.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
-  if (!context) throw new Error('A 2D canvas context is required to stage a presented raster');
-
-  context.save();
+  // Each surface made here belongs to this call until the staging is handed over: a step that fails gives them back.
+  const made: { width: number; height: number }[] = [];
   try {
-    drawEvaluatedPresentation(context, bitmap, evaluation, { kind: 'bounds' });
-  } finally {
-    context.restore();
-  }
+    const surface =
+      typeof OffscreenCanvas !== 'undefined'
+        ? new OffscreenCanvas(rasterSize.width, rasterSize.height)
+        : (() => {
+            if (typeof document === 'undefined') throw new Error('No canvas implementation is available');
+            const canvas = document.createElement('canvas');
+            canvas.width = rasterSize.width;
+            canvas.height = rasterSize.height;
+            return canvas;
+          })();
+    made.push(surface);
+    const context = surface.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
+    if (!context) throw new Error('A 2D canvas context is required to stage a presented raster');
 
-  const physical = options.preserveBacking
-    ? renderRasterBacking(bitmap, untransformedRasterSize, evaluation, options.maxPixelCount)
-    : undefined;
-  const backing = physical && captureRasterBacking(physical, surface, rasterSize, options.maxPixelCount, true);
-  return {
-    bitmap: surface as BitmapSource,
-    rasterSize,
-    bounds: { ...evaluation.bounds },
-    presentationIsBaked: bakedBounds !== null || operations.length > 0,
-    operations: retainedOperations,
-    ...(backing ? { backing } : {}),
-  };
+    context.save();
+    try {
+      drawEvaluatedPresentation(context, bitmap, evaluation, { kind: 'bounds' });
+    } finally {
+      context.restore();
+    }
+
+    const physical = options.preserveBacking
+      ? renderRasterBacking(bitmap, untransformedRasterSize, evaluation, options.maxPixelCount)
+      : undefined;
+    if (physical) made.push(physical);
+    const backing = physical && captureRasterBacking(physical, surface, rasterSize, options.maxPixelCount, true);
+    // A physical raster no larger than the logical one is not kept as a backing: nobody else holds it.
+    if (physical && backing?.canvas !== physical) releaseCanvas(physical);
+    return {
+      bitmap: surface as BitmapSource,
+      rasterSize,
+      bounds: plan.bounds,
+      presentationIsBaked,
+      operations: retainedOperations,
+      ...(backing ? { backing } : {}),
+    };
+  } catch (error) {
+    made.forEach(releaseCanvas);
+    throw error;
+  }
 }
 
 /** Render the same presentation on its source's backing grid before a raster edit. */
@@ -593,18 +648,23 @@ export function renderRasterBacking(
   const height = Math.round(target.height * (transformed ? Math.max(scaleX, scaleY) : scaleY));
   assertBackingBudget(width, height, limit);
   const physical = new OffscreenCanvas(width, height);
-  const ctx = physical.getContext('2d');
-  if (!ctx) throw new Error('A 2D canvas context is required to stage a raster backing');
-  if (
-    evaluation.affine === IDENTITY_AFFINE_TRANSFORM &&
-    evaluation.filter === 'none' &&
-    width === bitmap.width &&
-    height === bitmap.height
-  ) {
-    ctx.drawImage(bitmap, 0, 0, width, height);
-  } else {
-    ctx.setTransform(width / target.width, 0, 0, height / target.height, 0, 0);
-    drawEvaluatedPresentation(ctx, bitmap, evaluation, { kind: 'bounds' });
+  try {
+    const ctx = physical.getContext('2d');
+    if (!ctx) throw new Error('A 2D canvas context is required to stage a raster backing');
+    if (
+      evaluation.affine === IDENTITY_AFFINE_TRANSFORM &&
+      evaluation.filter === 'none' &&
+      width === bitmap.width &&
+      height === bitmap.height
+    ) {
+      ctx.drawImage(bitmap, 0, 0, width, height);
+    } else {
+      ctx.setTransform(width / target.width, 0, 0, height / target.height, 0, 0);
+      drawEvaluatedPresentation(ctx, bitmap, evaluation, { kind: 'bounds' });
+    }
+  } catch (error) {
+    releaseCanvas(physical);
+    throw error;
   }
   return physical;
 }

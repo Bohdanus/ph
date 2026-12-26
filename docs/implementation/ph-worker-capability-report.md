@@ -41,7 +41,7 @@ Deferred to later cards:
 
 ## Messages
 
-`WORKER_PROTOCOL_VERSION` is 5. A worker and a client of different versions refuse each other at
+`WORKER_PROTOCOL_VERSION` is 6 (version 6 added the `operation-limit` error). A worker and a client of different versions refuse each other at
 `initialize`. Version 2 added composites; version 3 added tile identity and frame stats; version
 4 added presenting to a canvas; version 5 added the tile store budget in `initialize` and the
 store's occupancy in frame stats (see
@@ -60,6 +60,8 @@ Every message carries `sessionId`, `documentId` and `generation`. Operation mess
 - **One identity:** one worker serves one identity, which `initialize` fixes.
 - **Other identities:** a message with another identity gets `wrong-identity` and is otherwise ignored.
 - **Operation IDs:** each operation ID is accepted once per worker, even after it finishes.
+- **Generation limit:** a worker retains every accepted ID, at most 65,536 (`maxAcceptedOperations`), and evicts none. Beyond that it replies `operation-limit`. Work already accepted still finishes. After the first such reply the client refuses later requests itself with the same code, sending nothing (`isExhausted()`). The owner renews, never the client: `renew()` restarts only while no operation is pending and no canvas is held, and does nothing otherwise. With a canvas, the owner calls `restart()` and attaches a new one. Nothing restarts by itself.
+- **Identifier size:** session, document, request and operation IDs are at most `MAX_ID_LENGTH` (256) characters. These limits bound what the worker retains and sends back. They do not bound what arrives: `postMessage` has cloned a message before the worker can refuse it, so the sender has to bound its own requests.
 - **Algorithm version:** an `execute` whose algorithm version differs from the worker's gets `algorithm-mismatch`.
 - **Queue bound:** at most `maxQueued` operations (default 8) are waiting or running. Beyond that the worker replies `queue-full`.
 
@@ -70,6 +72,7 @@ Every message carries `sessionId`, `documentId` and `generation`. Operation mess
   - it answers an operation the client is still waiting for;
   - it arrives in order: `accepted`, then non-decreasing `progress` for the requested tile height, then exactly one final reply.
 - **Dropped replies:** anything else is dropped and counted in `stats()`.
+- **Sender bounds:** at most `maxPending` operations (default 64) and `maxQueuedBytes` bytes of tile content (default 1 GiB, independent of the operation count) are pending at once. A request over either is refused before anything is copied, transferred or recorded: `over-budget` if its content alone exceeds the byte budget, else `queue-full`. An `unknown-tile` resend is held to the byte budget too.
 - **Restart:** the client starts a new worker with the next generation. Operations still pending end as `restarted`. The replaced worker's listener is detached and the worker terminated. Even a reply that still got through is dropped as stale.
 - **Cancel:**
   - A cancel always wins. If the result was already on its way, the operation still ends as `cancelled` and the output is discarded.

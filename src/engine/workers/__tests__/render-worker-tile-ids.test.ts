@@ -385,6 +385,59 @@ describe('tile identity through the render worker (loopback)', () => {
     expect(lb.tileStoreStats().entries).toBe(12);
   });
 
+  it('keeps the uploads of a composite refused for its operation ID (PEWORK-1170)', async () => {
+    const posted: WorkerResponse[] = [];
+    const worker = createRenderWorkerCore((m) => posted.push(m), { maxAcceptedOperations: 1 });
+    const identity = { sessionId: 's1', documentId: 'd1', generation: 1 };
+    const request = (revision: number) => ({
+      ...identity,
+      ...translate(revision, idTiles(source, 1, 'src')),
+      type: 'composite',
+      operationId: 'same',
+      output: { pixels: true, present: false },
+    });
+    await worker.handle({ ...identity, type: 'initialize', protocolVersion: WORKER_PROTOCOL_VERSION });
+    await worker.handle(request(1));
+    const held = worker.tileStoreStats().entries;
+    await worker.handle({ ...request(2), spec: { ...request(2).spec, tiles: idTiles(other, 1, 'other') } });
+    expect(posted.at(-1)).toMatchObject({ type: 'error', code: 'duplicate-operation' });
+    // The client records an upload as soon as it posts it, refused or not.
+    expect(worker.tileStoreStats().entries).toBe(held * 2);
+  });
+
+  it('leaves an exhausted worker to its owner: typed refusal, no restart of its own (PEWORK-1170)', async () => {
+    const workers: Loopback[] = [];
+    const client = new RenderClient({
+      sessionId: 's1',
+      documentId: 'd1',
+      createWorker: () => {
+        workers.push(createLoopback({ maxAcceptedOperations: 1 }));
+        return workers[workers.length - 1];
+      },
+    });
+    const started = client.start();
+    await workers[0].settle();
+    expect(await started).toBe(true);
+    const pixels = () => ({ width: 1, height: 1, pixels: new Float32Array([0.25, 0.5, 0.75, 1]) });
+
+    const accepted = client.execute({ kind: 'invert-rgb' }, pixels());
+    const refused = client.execute({ kind: 'invert-rgb' }, pixels());
+    await workers[0].settle();
+    // The operation already accepted still completes.
+    expect((await accepted.done).status).toBe('done');
+    expect(await refused.done).toMatchObject({ status: 'error', code: 'operation-limit' });
+    expect(workers).toHaveLength(1);
+    expect(client.getGeneration()).toBe(1);
+
+    const restarted = client.restart();
+    await workers[1].settle();
+    expect(await restarted).toBe(true);
+    const again = client.execute({ kind: 'invert-rgb' }, pixels());
+    await workers[1].settle();
+    expect((await again.done).status).toBe('done');
+    expect(client.getGeneration()).toBe(2);
+  });
+
   it('renders identified tiles on the CPU path too, with no GPU counts', async () => {
     const lb = createLoopback();
     const { client } = await readyClient(lb);

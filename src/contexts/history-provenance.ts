@@ -5,8 +5,9 @@ import {
   SET_LAYER_OPACITY_ACTION,
   TOOL_ACTION,
 } from '../util/constants.ts';
-import type { DurableEntryProvenance, DurableOperation } from './history-model.ts';
+import type { DocumentFrameCommand, DurableEntryProvenance, DurableOperation } from './history-model.ts';
 import type { HistoryItem } from './history-types.ts';
+import { readSelectionMove } from '../tools/moveSelection.ts';
 import { getFilterDefinition, isRegisteredFilterType } from '../filters/filter-registry.ts';
 
 const SELECTION_HISTORY_TITLE = 'selection';
@@ -24,6 +25,17 @@ export function selectionHistoryTitle(snapshot: unknown): string {
   return selections.length === 0 ? 'deselect' : 'change selection';
 }
 
+/** The command that wrote a document frame entry, or undefined for a crop, which carries no name. */
+function documentFrameCommand(args: unknown): DocumentFrameCommand | undefined {
+  const command = readDataProperty(args, 'command');
+  return command === 'canvas-size' || command === 'image-size' ? command : undefined;
+}
+
+/** The History panel's name for a document frame entry, from its args or its durable provenance. */
+export function documentFrameHistoryTitle(source: unknown): string {
+  return documentFrameCommand(source)?.replace('-', ' ') ?? 'crop';
+}
+
 /**
  * Carries only the legacy identity needed to reproduce a history-panel label.
  * It is metadata for the durable entry, not another replay operation.
@@ -39,9 +51,12 @@ export function durableEntryProvenance(item: HistoryItem): DurableEntryProvenanc
         ? readDataProperty(readDataProperty(item, 'args'), 'toolName')
         : undefined;
   const toolName = typeof sourceToolName === 'string' ? sourceToolName : undefined;
+  const command =
+    actionName === SET_DOCUMENT_FRAME_ACTION ? documentFrameCommand(readDataProperty(item, 'args')) : undefined;
   return Object.freeze({
     actionName: actionName as HistoryItem['actionName'],
     ...(toolName !== undefined ? { toolName } : {}),
+    ...(command !== undefined ? { command } : {}),
   });
 }
 
@@ -54,6 +69,7 @@ export function durableEntryProvenance(item: HistoryItem): DurableEntryProvenanc
 export function toolArgsHistoryTitle(args: unknown): string | undefined {
   const toolName = readDataProperty(args, 'toolName');
   if (typeof toolName !== 'string') return undefined;
+  if (readSelectionMove(args)) return 'move selection';
   if (toolName !== 'filter') return toolName;
   const stack = readDataProperty(args, 'stack');
   const filters = readDataProperty(stack, 'filters');
@@ -78,7 +94,7 @@ export function durableEntryTitle(
       : provenance.toolName;
   }
   if (provenance.actionName === TOOL_ACTION) return undefined;
-  if (provenance.actionName === SET_DOCUMENT_FRAME_ACTION) return 'crop';
+  if (provenance.actionName === SET_DOCUMENT_FRAME_ACTION) return documentFrameHistoryTitle(provenance);
   if (provenance.actionName === SELECTION_ACTION) {
     if (operation?.kind === 'set-selection') return selectionHistoryTitle(operation.after);
     return SELECTION_HISTORY_TITLE;

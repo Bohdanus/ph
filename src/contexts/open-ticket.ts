@@ -27,8 +27,9 @@ export type OpenTicketAdoptResult = Readonly<{ ok: true }> | OpenTicketRefusal;
 export type OpenTicket = Readonly<{
   readonly state: OpenTicketState;
   /**
-   * Charge the decoded bitmap and bind its release to the document. A refusal leaves the bitmap uncharged and, unless
-   * the ticket was already settled or cancelled, returns the reservation. `expectedGeneration` is the document's
+   * Charge the decoded bitmap and bind its release to the document. A refusal leaves the bitmap uncharged and the
+   * reservation as it was: the bitmap is still decoded, so the caller closes it and only then calls `fail` (or
+   * `decodeSettled` after a cancel). `expectedGeneration` is the document's
    * `getDocumentGeneration` as the caller saw it once the document was live; if the document was disposed (or disposed
    * and reopened) since, the charge is released immediately and `ok` is still returned with `state` reading `released`.
    */
@@ -69,9 +70,17 @@ export function createOpenTicket(
       return refuse('cancelled', 'the open was cancelled; the decoded bitmap is not charged');
     }
     if (current !== 'pending') return refuse('settled', `the open is already ${current}`);
-    const decodedBytes = width * height * 4;
-    if (!Number.isFinite(decodedBytes) || decodedBytes !== pending.finalBytes) {
-      pending.fail();
+    const decodedBytes = identity.width * identity.height * 4;
+    if (
+      !Number.isSafeInteger(identity.width) ||
+      identity.width <= 0 ||
+      !Number.isSafeInteger(identity.height) ||
+      identity.height <= 0 ||
+      !Number.isSafeInteger(decodedBytes) ||
+      decodedBytes !== pending.finalBytes ||
+      width !== identity.width ||
+      height !== identity.height
+    ) {
       return {
         ...refuse(
           'size-mismatch',
@@ -83,8 +92,6 @@ export function createOpenTicket(
     }
     const acquired = pending.acquire(identity);
     if (!acquired.ok) {
-      // Any refusal other than a settled or cancelled reservation leaves it pending: return it so it cannot stay reserved.
-      if (pending.state === 'pending') pending.fail();
       const { ok, ...rest } = acquired;
       void ok;
       return { ok: false, ...rest };

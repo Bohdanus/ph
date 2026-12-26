@@ -36,6 +36,8 @@ import { git, isBisecting, makeRepo, makeTempDir, removeDir } from './fixtures/c
 vi.setConfig({ testTimeout: 30_000 });
 
 const ok = (value) => ({ status: 0, stdout: JSON.stringify(value), stderr: '' });
+/** One page of the documented jobs response, where `total_count` is a required field. */
+const jobsPage = (jobs, totalCount = jobs.length) => ok({ total_count: totalCount, jobs });
 const fail = (stderr, status = 1) => ({ status, stdout: '', stderr });
 
 /** A fake `run` that answers from a queue and remembers how it was called. */
@@ -268,7 +270,7 @@ describe('analyzeRun', () => {
     };
     const { run, calls } = scripted(
       ok(workflowRun),
-      ok({ jobs: [job] }),
+      jobsPage([job]),
       fail('HTTP 502: Actions log service temporarily unavailable'),
       { status: 0, stdout: '##[error] recovered log excerpt', stderr: '' }
     );
@@ -295,7 +297,7 @@ describe('analyzeRun', () => {
       head_sha: '1'.repeat(40),
     };
     const job = { id: 456, name: 'CI checks', conclusion: 'failure', steps: [] };
-    const { run, calls } = scripted(ok(workflowRun), ok({ jobs: [job] }), fail('HTTP 401 Bad credentials'));
+    const { run, calls } = scripted(ok(workflowRun), jobsPage([job]), fail('HTTP 401 Bad credentials'));
     const sleep = vi.fn();
 
     const result = analyzeRun('123', 'o/r', { run, sleep });
@@ -316,7 +318,7 @@ describe('analyzeRun', () => {
     const job = { id: 456, name: 'CI checks', conclusion: 'failure', steps: [] };
     const { run, calls } = scripted(
       ok(workflowRun),
-      ok({ jobs: [job] }),
+      jobsPage([job]),
       fail('HTTP 502 temporary log failure'),
       fail('HTTP 503 temporary log failure'),
       fail('HTTP 504 temporary log failure'),
@@ -354,7 +356,7 @@ describe('analyzeRun', () => {
       completed_at: '2026-12-10T10:01:00Z',
       steps: [{ name: 'Run Playwright specs', number: 12, conclusion: 'failure' }],
     };
-    const { run, calls } = scripted(ok(workflowRun), ok({ jobs: [job] }), {
+    const { run, calls } = scripted(ok(workflowRun), jobsPage([job]), {
       status: 0,
       stdout: 'e2e\tRun Playwright specs\t##[error] AssertionError: expected 1 to be 2',
       stderr: '',
@@ -407,7 +409,7 @@ describe('analyzeRun', () => {
     const cancelledBeforeStart = { id: 654, name: 'e2e shard 4', conclusion: 'cancelled', started_at: null, steps: [] };
     const { run, calls } = scripted(
       ok(workflowRun),
-      ok({ jobs: [failed, cancelled, cancelledAfterFailure, cancelledBeforeStart] }),
+      jobsPage([failed, cancelled, cancelledAfterFailure, cancelledBeforeStart]),
       {
         status: 0,
         stdout: '##[error] FAIL src/example.test.mjs > reports the failure before supersession',
@@ -480,7 +482,7 @@ describe('analyzeRun', () => {
       conclusion: 'timed_out',
       steps: [{ name: 'Run Playwright specs', number: 12, conclusion: 'timed_out' }],
     };
-    const { run, calls } = scripted(ok(workflowRun), ok({ jobs: [timedOut] }), {
+    const { run, calls } = scripted(ok(workflowRun), jobsPage([timedOut]), {
       status: 0,
       stdout: '##[error] Test timeout while running e2e/spec.ts',
       stderr: '',
@@ -513,7 +515,7 @@ describe('analyzeRun', () => {
       status: 'in_progress',
     };
     const job = { id: 456, name: 'e2e-unit', conclusion: 'failure', steps: [] };
-    const { run, calls } = scripted(ok(workflowRun), ok({ jobs: [job] }), {
+    const { run, calls } = scripted(ok(workflowRun), jobsPage([job]), {
       status: 0,
       stdout: '##[error] Failed Tests 1\nFAIL e2e/helpers/example.test.ts > detects failure',
       stderr: '',
@@ -537,7 +539,7 @@ describe('analyzeRun', () => {
       conclusion: 'failure',
       head_sha: 'a'.repeat(40),
     };
-    const { run, calls } = scripted(ok(workflowRun), ok({ jobs: [] }));
+    const { run, calls } = scripted(ok(workflowRun), jobsPage([]));
 
     expect(() => analyzeRun('123', 'o/r', { run, runAttempt: 2, expectedHeadSha: 'b'.repeat(40) })).toThrow(
       /head SHA different from the event/
@@ -565,7 +567,7 @@ describe('analyzeRun', () => {
       head_sha: 'b'.repeat(40),
     };
     const cancelled = { id: 789, name: 'queued cancelled shard', conclusion: 'cancelled', started_at: null, steps: [] };
-    const { run, calls } = scripted(ok(workflowRun), ok({ jobs: [cancelled] }));
+    const { run, calls } = scripted(ok(workflowRun), jobsPage([cancelled]));
 
     const result = analyzeRun('123', 'o/r', { run });
 
@@ -595,7 +597,7 @@ describe('analyzeRun', () => {
       stdout: `##[error] failure evidence ${index + 1}`,
       stderr: '',
     }));
-    const { run, calls } = scripted(ok(workflowRun), ok({ jobs: failures }), ...logs);
+    const { run, calls } = scripted(ok(workflowRun), jobsPage(failures), ...logs);
 
     const result = analyzeRun('123', 'o/r', { run });
 
@@ -636,7 +638,7 @@ describe('analyzeRun', () => {
       stdout: `##[error] failure evidence ${index + 1}`,
       stderr: '',
     }));
-    const { run, calls } = scripted(ok(workflowRun), ok({ jobs: [...failures, ...cancelled] }), ...logs);
+    const { run, calls } = scripted(ok(workflowRun), jobsPage([...failures, ...cancelled]), ...logs);
 
     const result = analyzeRun('123', 'o/r', { run });
 
@@ -708,7 +710,7 @@ describe('analyzeRun', () => {
     };
     const { run, calls } = scripted(
       ok(workflowRun),
-      ok({ jobs: [job] }),
+      jobsPage([job]),
       { status: 0, stdout: 'cleanup completed without a recognized failure marker', stderr: '' },
       ok({ total_count: 1, artifacts: [artifact] })
     );
@@ -740,7 +742,7 @@ describe('analyzeRun', () => {
     };
     const { run } = scripted(
       ok(workflowRun),
-      ok({ jobs: [job] }),
+      jobsPage([job]),
       { status: 0, stdout: 'no recognized markers', stderr: '' },
       { status: 1, stdout: '', stderr: 'HTTP 403 artifact access denied' }
     );
@@ -752,6 +754,142 @@ describe('analyzeRun', () => {
       strategy: 'tail-fallback',
       artifactLookup: 'unavailable',
     });
+  });
+});
+
+describe('analyzeRun job inventory', () => {
+  const headSha = 'a'.repeat(40);
+  const workflowRun = { id: 123, run_attempt: 2, status: 'completed', conclusion: 'failure', head_sha: headSha };
+  const jobsFrom = (first, count) =>
+    Array.from({ length: count }, (_, index) => ({
+      id: first + index,
+      run_id: 123,
+      run_attempt: 2,
+      name: `job ${first + index}`,
+      conclusion: 'success',
+      steps: [],
+    }));
+  // A failed job on the first page: accepting the inventory would request its log.
+  const failed = { ...jobsFrom(1, 1)[0], conclusion: 'failure' };
+  const hundred = [failed, ...jobsFrom(2, 99)];
+  const pageCall = (page) => ['api', `/repos/o/r/actions/runs/123/attempts/2/jobs?per_page=100&page=${page}`];
+  const log = { status: 0, stdout: '##[error] failure evidence', stderr: '' };
+
+  beforeEach(() => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function analyze(pages, runDetails = workflowRun) {
+    const { run, calls } = scripted(ok(runDetails), ...pages, log);
+    let result = null;
+    let error = null;
+    try {
+      result = analyzeRun('123', 'o/r', { run, sleep: vi.fn(), runAttempt: 2, expectedHeadSha: headSha });
+    } catch (caught) {
+      error = caught;
+    }
+    return { result, error, commands: calls.slice(1).map((call) => call.args) };
+  }
+
+  it.each([
+    ['101 unique jobs over two pages', [jobsPage(hundred, 101), jobsPage(jobsFrom(101, 1), 101)], 101],
+    ['exactly 100 jobs', [jobsPage(hundred, 100), jobsPage([], 100)], 100],
+    ['a short page that is followed by the rest', [jobsPage([failed], 2), jobsPage(jobsFrom(2, 1), 2)], 2],
+  ])('accepts %s', (_name, pages, count) => {
+    const { result, error, commands } = analyze(pages);
+    expect(error).toBeNull();
+    expect(new Set(result.jobs.map((job) => job.id)).size).toBe(count);
+    expect(result.jobs).toHaveLength(count);
+    expect(commands).toEqual([
+      pageCall(1),
+      pageCall(2),
+      ['api', '--allow-escape-sequences', '/repos/o/r/actions/jobs/1/logs'],
+    ]);
+  });
+
+  it('accepts a run with zero jobs', () => {
+    const { result, commands } = analyze([jobsPage([])]);
+    expect(result.jobs).toEqual([]);
+    expect(commands).toEqual([pageCall(1)]);
+  });
+
+  it.each([
+    ['an ID repeated on a later page', [jobsPage(hundred, 101), jobsPage([failed], 101)], /repeats job ID 1\b/],
+    ['an ID repeated within a page', [jobsPage([failed, failed], 2)], /repeats job ID 1\b/],
+    ['a total that changes', [jobsPage(hundred, 102), jobsPage(jobsFrom(101, 1), 101)], /changed from 102 to 101/],
+    ['a total below the returned jobs', [jobsPage([failed, ...jobsFrom(2, 1)], 1)], /2 jobs.*total_count is 1\b/],
+    [
+      'an empty page before the total',
+      [jobsPage(hundred, 101), jobsPage([], 101)],
+      /100 of 101 jobs; page 2 was empty/,
+    ],
+    ['a missing total', [ok({ jobs: [failed] })], /no valid total_count/],
+    ['a negative total', [jobsPage([], -1)], /no valid total_count/],
+    ['a total sent as text', [jobsPage([failed], '1')], /no valid total_count/],
+    ['another attempt', [jobsPage([{ ...failed, run_attempt: 1 }])], /different run attempt/],
+    ['another run', [jobsPage([{ ...failed, run_id: 124 }])], /different run\b/],
+  ])('rejects %s before any log request', (_name, pages, reason) => {
+    const { error, commands } = analyze(pages);
+    expect(error?.message).toMatch(reason);
+    expect(error.message).toMatch(/job inventory rejected/);
+    expect(commands).toEqual(pages.map((_page, index) => pageCall(index + 1)));
+  });
+
+  it.each([
+    ['missing', undefined],
+    ['null', null],
+    ['zero', 0],
+    ['negative', -1],
+    ['fractional', 1.5],
+    ['unsafe', 2 ** 53],
+    ['textual', 'not-an-id'.repeat(200)],
+  ])('rejects a %s job ID without echoing it', (_name, id) => {
+    const { error, commands } = analyze([jobsPage([{ ...failed, id }])]);
+    expect(error?.message).toMatch(/job without a valid ID/);
+    expect(error.message.length).toBeLessThan(300);
+    expect(error.message).not.toContain('not-an-id');
+    expect(commands).toEqual([pageCall(1)]);
+  });
+
+  it('stops at the pagination cap without reading logs', () => {
+    const pages = Array.from({ length: 100 }, (_, index) => jobsPage(jobsFrom(index * 100 + 1, 100), 10_001));
+    const { error, commands } = analyze(pages);
+    expect(error?.message).toMatch(/pagination cap reached/);
+    expect(commands).toEqual(pages.map((_page, index) => pageCall(index + 1)));
+  });
+
+  it('reports an active run whose inventory changes between pages as unavailable', () => {
+    const { error, commands } = analyze([jobsPage(hundred, 101), jobsPage(jobsFrom(101, 2), 102)], {
+      ...workflowRun,
+      status: 'in_progress',
+      conclusion: null,
+    });
+    expect(error?.message).toMatch(/job inventory unavailable while the run is active: .*changed from 101 to 102/);
+    expect(commands).toEqual([pageCall(1), pageCall(2)]);
+  });
+
+  it('still yields a fallback receipt after a rejected inventory', () => {
+    const reportDir = makeTempDir('ph-ci-job-inventory-');
+    try {
+      expect(analyze([jobsPage([failed, failed], 2)]).error).not.toBeNull();
+      expect(
+        ensureReportReceipt({
+          runId: '123',
+          headSha,
+          runAttempt: 2,
+          checkoutOutcome: 'success',
+          setupOutcome: 'success',
+          installOutcome: 'success',
+          analysisOutcome: 'failure',
+          reportDir,
+        })
+      ).toMatchObject({ status: 'fallback-receipt-verified', failedStage: 'analysis' });
+    } finally {
+      removeDir(reportDir);
+    }
   });
 });
 
@@ -923,6 +1061,19 @@ describe('ensureReportReceipt', () => {
 });
 
 describe('CI Failure Analysis workflow artifact contract', () => {
+  it('keeps failure analysis event-driven without a scheduled trigger', () => {
+    const workflow = parseYaml(
+      readFileSync(join(import.meta.dirname, '..', '..', '.github', 'workflows', 'ci-failure-analysis.yml'), 'utf8')
+    );
+
+    expect(Object.keys(workflow.on).sort()).toEqual(['workflow_dispatch', 'workflow_run']);
+    expect(workflow.on.workflow_run).toEqual({ workflows: ['CI'], types: ['completed'], branches: ['main'] });
+    expect(workflow.on).not.toHaveProperty('schedule');
+    expect(workflow.jobs['reconcile-evidence'].if).toBe(
+      "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'"
+    );
+  });
+
   it('keeps refused shadow plans for diagnosis and rejects malformed output', () => {
     const workflow = parseYaml(
       readFileSync(join(import.meta.dirname, '..', '..', '.github', 'workflows', 'ci-failure-analysis.yml'), 'utf8')

@@ -55,7 +55,7 @@ carries a `layerId`, an `EditableDurableLayerSource` and the layer's `pos`, and
 `source` and `pos` travel together deliberately: a source edit re-measures the
 layer box, so a legacy entry that moved both must produce ONE operation or the
 legacy-to-durable cursor map grows by two for one edit. `DurableOperation` holds
-thirteen kinds. The operation is derived by `deriveReplaceLayerSourceEntry()`
+fourteen kinds. The operation is derived by `deriveReplaceLayerSourceEntry()`
 (`history-adapter.ts`), reached from `legacyHistoryToDurable`, planned at the
 append boundary (`history-append.ts`), replayed by the `'replace-layer-source'`
 case in `durable-replay.ts`, and deep-frozen by `cloneOperation`
@@ -85,9 +85,9 @@ no recorded override for this requirement; agents must not invent one or write
 
 The earlier proposal for an automatic `rasterize-layer` escape hatch — one more
 durable operation, whichever number it would have taken — is superseded.
-`DurableOperation` now holds thirteen kinds: eleven from the finalisation audit,
-the authorized `replace-layer-source`, and `transform-document` for atomic rotated
-crop replay. The source-edit operation preserves editable text and shape sources;
+`DurableOperation` now holds fourteen kinds: eleven from the finalisation audit,
+the authorized `replace-layer-source`, `transform-document` for atomic rotated
+crop replay, and `set-document-resolution` for a change of the pixels per inch alone. The source-edit operation preserves editable text and shape sources;
 the document transform stays behind the frame-presentation gate until its browser
 pixel parity is proven. Count the union in `history-model.ts`, not from this
 sentence.
@@ -128,8 +128,9 @@ Burn, Sponge, Dodge, Smudge, Clone Stamp, Gradient, Eraser, and Fill still
 refuse a bedrock layer through their tool-area enabled predicates and
 `usePaintStroke()`'s disabled path. New and opened documents start with one
 bedrock layer, and the desktop Layers panel now exposes an explicit conversion
-action for a lone bedrock record. Their pixel kernels and generic durable
-`apply-raster-processor` representation are not the blocker.
+action for a visible bedrock layer, with or without layers above it. Their pixel
+kernels and generic durable `apply-raster-processor` representation are not the
+blocker.
 
 Filter Gallery, Invert and Curves are the exception, by the operator decision of
 2026-12-11 below. As in Photoshop, they edit the bedrock layer in place: one
@@ -150,7 +151,7 @@ the bedrock gate for any other tool, or requiring flatten before every tonal
 edit, would be a product deviation and cannot be implemented without an operator
 decision; the 2026-12-11 decision covers Filter Gallery, Invert and Curves only.
 
-The first implementation slice deliberately supports a lone bedrock layer. It
+The conversion
 reuses the existing `NEW_LAYER_ACTION` boundary rather than Flatten: naming the
 bedrock layer's own id makes `replayHistory`'s create arm replace the record
 instead of adding a second one, so the panel keeps its row, `activeLayerId`
@@ -159,15 +160,12 @@ entry. The durable shadow derives the same `create-layer` operation from the sam
 entry. `pos` is copied verbatim and the document frame is never touched, which is
 what preserves the pixels.
 
-It refuses to flatten a multi-layer stack, and `convertBedrockLayer()` names why
-in its own doc comment: both layer constructors place a created layer at
-`maxOrder + 1`, so converting under any other layer would stack an opaque copy of
-the whole frame on top of it and do so identically on every replay. Atomic
-multi-layer Background conversion is therefore a separate requirement, and it is
-sharper than "a source-replacement requirement": `replace-layer-source` admits
-only `EditableDurableLayerSource`, so it deliberately cannot carry the raster a
-Background conversion needs. Widening the action needs a raster-admitting
-variant or an equivalent atomic history action.
+Layers above the Background are left alone (PEWORK-1345): a create that names a
+layer already in the document takes that layer's order instead of `maxOrder + 1`
+(`deriveLayerNameAndOrder()`, shared by legacy replay and the durable shadow), so
+the converted layer stays where the Background was with no second reorder entry.
+If the opening image row is switched off, the named layer is absent at replay; the conversion's image
+source carries `fromBackground`, which puts it underneath the other layers.
 
 ## Sequencing
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { WorkspaceMemoryLedger } from '../architecture-workspace-memory-ledger.ts';
+import { MAX_LEDGER_METADATA_UNITS, WorkspaceMemoryLedger } from '../architecture-workspace-memory-ledger.ts';
 import { admitPngOpen, type OpenGrant } from '../open-admission.ts';
 
 /** A real, CRC-correct 33-byte PNG header (signature + IHDR) synthesized for the given size. */
@@ -43,6 +43,25 @@ describe('admitPngOpen', () => {
     const refusal = admitPngOpen(pngHeader(64, 64), ledger);
     expect(refusal).toMatchObject({ ok: false, reason: 'over-budget', needed: 16384, available: 16383 });
     expect(ledger.snapshot()).toEqual(before);
+  });
+
+  it('refuses, and does not throw, when the ledger is out of metadata entries though bytes are free', () => {
+    const ledger = new WorkspaceMemoryLedger(IMAGE);
+    const holders = Array.from({ length: MAX_LEDGER_METADATA_UNITS / 2 }, (_, i) => ledger.adopt(`zero-${i}`, 0));
+    const before = ledger.snapshot();
+    expect(before.availableBytes).toBe(IMAGE);
+    expect(admitPngOpen(pngHeader(64, 64), ledger)).toEqual({
+      ok: false,
+      reason: 'over-budget',
+      detail: 'metadata-limit',
+      width: 64,
+      height: 64,
+    });
+    expect(ledger.snapshot()).toEqual(before);
+    holders[0].release();
+    expect(admitPngOpen(pngHeader(64, 64), ledger)).toMatchObject({ ok: false, detail: 'metadata-limit' }); // 2 of 3 units
+    holders[1].release();
+    expect(admitPngOpen(pngHeader(64, 64), ledger).ok).toBe(true);
   });
 
   it('refuses the second of two opens made before either settles', () => {

@@ -439,24 +439,21 @@ describe('a real edit between the captured export and its acknowledgment', () =>
     expect(screen.getByTestId('save-dialog-error').textContent).toMatch(/changed while the Save dialog was open/);
   });
 
-  it.fails(
-    'TRIPWIRE (raster): a real edit made while a raster export encodes is not marked clean by that export',
-    async () => {
-      await mountDirtyDocument();
-      markClean();
-      const finisher = await startRasterExport();
-      realEdit();
-      expect(harness.store.hasUnsavedChanges).toBe(true);
-      await act(async () => {
-        finisher.resolve();
-      });
-      await flush();
+  it('raster: a real edit made while a raster export encodes is not marked clean by that export (PEWORK-1429)', async () => {
+    await mountDirtyDocument();
+    markClean();
+    const finisher = await startRasterExport();
+    realEdit();
+    expect(harness.store.hasUnsavedChanges).toBe(true);
+    await act(async () => {
+      finisher.resolve();
+    });
+    await flush();
 
-      expect(settlements).toHaveLength(1);
-      expect(harness.store.fileName).toBe((settlements[0] as ImageSaveResponse).fileName); // the save is acknowledged
-      expect(harness.store.hasUnsavedChanges).toBe(true); // the newer edit is not in the file
-    }
-  );
+    expect(settlements).toHaveLength(1);
+    expect(harness.store.fileName).toBe((settlements[0] as ImageSaveResponse).fileName); // the save is acknowledged
+    expect(harness.store.hasUnsavedChanges).toBe(true); // the newer edit is not in the file
+  });
 
   it.fails(
     'TRIPWIRE (raster): failure -> retry success is acknowledged: the document is named and clean, written once',

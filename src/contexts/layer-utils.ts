@@ -19,9 +19,10 @@ export function getSortedLayersArray(layersRecord: Record<LayerId, Layer>): Laye
 }
 
 export function insertLayerRecordAfter(layers: LayersRecord, layer: Layer, afterLayerId?: LayerId): LayersRecord {
-  const entries = Object.entries(layers).filter(([id]) => id !== layer.id);
-  if (afterLayerId === undefined) return Object.fromEntries([...entries, [layer.id, layer]]);
+  // A record replacing one with its own id keeps that key's position, which breaks equal-order ties.
+  if (afterLayerId === undefined) return { ...layers, [layer.id]: layer };
 
+  const entries = Object.entries(layers).filter(([id]) => id !== layer.id);
   const anchorIndex = entries.findIndex(([id]) => id === afterLayerId);
   if (anchorIndex < 0) throw new Error(`Cannot insert a layer after missing layer "${afterLayerId}"`);
   entries.splice(anchorIndex + 1, 0, [layer.id, layer]);
@@ -59,7 +60,7 @@ export function layersArrayToRecord(layersArray: Layer[]): Record<LayerId, Layer
   }, Object.create(null));
 }
 
-export const minLayerOrder = (layers: LayersRecord) => {
+export const minLayerOrder = (layers: LayerOrderRecord) => {
   const values = Object.values(layers);
   if (values.length === 0) return 0;
   return values.reduce((min, layer) => Math.min(min, layer.order), Infinity);
@@ -237,9 +238,21 @@ function orderImmediatelyAfter(layers: LayerOrderRecord, afterLayerId: LayerId):
   return target.order;
 }
 
-export function deriveLayerNameAndOrder(layers: LayerOrderRecord, source: LayerSource, insertAfterLayerId?: LayerId) {
+export function deriveLayerNameAndOrder(
+  layers: LayerOrderRecord,
+  source: LayerSource,
+  insertAfterLayerId?: LayerId,
+  layerId?: LayerId
+) {
   const maxOrder = maxLayerOrder(layers);
-  const order = insertAfterLayerId !== undefined ? orderImmediatelyAfter(layers, insertAfterLayerId) : maxOrder + 1;
+  // A create naming a layer that is already there replaces it where it sits (Layer from Background).
+  const replaced = layerId !== undefined && Object.hasOwn(layers, layerId) ? layers[layerId] : undefined;
+  // With the Background's opening row switched off there is nothing to replace: it still goes underneath.
+  const underneath = source.kind === 'image' && source.fromBackground === true && Object.keys(layers).length > 0;
+  const order =
+    insertAfterLayerId !== undefined
+      ? orderImmediatelyAfter(layers, insertAfterLayerId)
+      : (replaced?.order ?? (underneath ? minLayerOrder(layers) - 1 : maxOrder + 1));
   const existingNames = new Set(Object.values(layers).flatMap((layer) => (layer.name ? [layer.name] : [])));
   const baseName = getNameFromSource(source);
   let nameOrder = Math.max(1, Math.ceil(maxOrder + 1));
@@ -251,6 +264,13 @@ export function deriveLayerNameAndOrder(layers: LayerOrderRecord, source: LayerS
   return { name, order };
 }
 
+/**
+ * The name a layer has once its source is replaced by `replacement`. A type layer keeps its own:
+ * editing or converting its text is not a rename, and the user may have chosen the name.
+ */
+export const nameAfterSourceReplacement = (layer: Layer, replacement: Layer): string =>
+  replacement.source?.kind === 'tool' && replacement.source.args.toolName === 'text' ? layer.name : replacement.name;
+
 export function createLayerSource({
   layerId: idFromHistory,
   layers,
@@ -261,7 +281,7 @@ export function createLayerSource({
   const { kind, isBedrock } = source;
   const backingScale = requestedBackingScale ?? (source.kind === 'tool' ? (source.backingScale ?? 1) : 1);
   const id = idFromHistory ?? uuidv4(); // when layer is re-created from history it should get the saved id
-  const { name, order } = deriveLayerNameAndOrder(layers, source, insertAfterLayerId);
+  const { name, order } = deriveLayerNameAndOrder(layers, source, insertAfterLayerId, idFromHistory);
 
   let pos: Pos;
   if (isBedrock) {

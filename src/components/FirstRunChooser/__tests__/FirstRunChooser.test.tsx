@@ -8,7 +8,7 @@ const setBlankImage = vi.hoisted(() => vi.fn());
 const setImageFromUpload = vi.hoisted(() => vi.fn());
 const openLoadImageDialog = vi.hoisted(() => vi.fn());
 const openNewImageDialog = vi.hoisted(() => vi.fn());
-const storeState = vi.hoisted(() => ({ hasImage: false }));
+const storeState = vi.hoisted(() => ({ hasImage: false, isWorkspaceShell: () => false }));
 
 vi.mock('../../../contexts/StoreContext.tsx', () => ({ useStore: () => [storeState, vi.fn()] }));
 vi.mock('../../../hooks/useApp.ts', () => ({

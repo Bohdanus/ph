@@ -69,6 +69,12 @@ export const MAX_LIQUIFY_DAB_DELTA = 65536;
 export const MAX_LIQUIFY_TWIRL_ANGLE = 10000;
 /** Largest number of dabs one `pushStroke` may emit; longer or finer strokes throw `RangeError`. */
 export const MAX_LIQUIFY_STROKE_DABS = 4096;
+/**
+ * Most pixels one `pushStroke` may visit, summed over the clipped rectangles of its dabs (`2^28`). A stroke with the
+ * default spacing across the diagonal of a 4096 x 4096 field needs about half of it at the worst radius;
+ * a fine spacing with a huge brush, which could visit `4096 * 4096 * 4096` pixels, throws `RangeError`.
+ */
+export const MAX_LIQUIFY_STROKE_PIXELS = 2 ** 28;
 
 /** Half-open pixel rectangle: `x0 <= x < x1`, `y0 <= y < y1`. */
 export type LiquifyRect = { x0: number; y0: number; x1: number; y1: number };
@@ -125,12 +131,20 @@ export function liquifyFieldBytes(width: number, height: number): number {
   return width * height * LIQUIFY_FIELD_CHANNELS * Float32Array.BYTES_PER_ELEMENT;
 }
 
-/** A zero (identity) field. Throws `RangeError` for non-integer, non-positive or over-cap sizes. */
-export function createLiquifyField(width: number, height: number): LiquifyField {
+/**
+ * A zero (identity) field. Throws `RangeError` for non-integer, non-positive or over-cap sizes. `maxPixels` can only
+ * lower the `MAX_LIQUIFY_FIELD_PIXELS` cap.
+ */
+export function createLiquifyField(
+  width: number,
+  height: number,
+  maxPixels: number = MAX_LIQUIFY_FIELD_PIXELS
+): LiquifyField {
   assertDimension('width', width);
   assertDimension('height', height);
-  if (width * height > MAX_LIQUIFY_FIELD_PIXELS) {
-    throw new RangeError(`liquify: ${width}x${height} exceeds the ${MAX_LIQUIFY_FIELD_PIXELS} pixel field cap`);
+  const cap = Math.min(MAX_LIQUIFY_FIELD_PIXELS, maxPixels);
+  if (!(width * height <= cap)) {
+    throw new RangeError(`liquify: ${width}x${height} exceeds the ${cap} pixel field cap`);
   }
   return { width, height, data: new Float32Array(width * height * LIQUIFY_FIELD_CHANNELS), dirty: null };
 }
@@ -392,6 +406,8 @@ export type PushStrokeOptions = LiquifyFalloffOptions &
   Pick<LiquifyDabOptions, 'radius' | 'strength' | 'freeze'> & {
     /** Dab spacing as a fraction of the radius, clamped to `0.01..1` (default 0.25). */
     spacing?: number;
+    /** Lowers the `MAX_LIQUIFY_STROKE_PIXELS` limit; it cannot raise it. */
+    maxWorkPixels?: number;
   };
 
 /** Push along the segment `from -> to` as equal steps of at most `spacing * radius`, each centred at its end. */
@@ -411,10 +427,20 @@ export function pushStroke(field: LiquifyField, from: Point, to: Point, options:
   const steps = rawSteps;
   const stepX = (to.x - from.x) / steps;
   const stepY = (to.y - from.y) / steps;
+  const centerAt = (i: number): Point => ({ x: from.x + stepX * i, y: from.y + stepY * i });
+  const maxPixels = Math.min(MAX_LIQUIFY_STROKE_PIXELS, options.maxWorkPixels ?? MAX_LIQUIFY_STROKE_PIXELS);
+  let pixels = 0;
+  for (let i = 1; i <= steps; i++) {
+    const rect = prepareDab(field, { ...options, center: centerAt(i) })?.rect;
+    if (rect) pixels += (rect.x1 - rect.x0) * (rect.y1 - rect.y0);
+    if (!(pixels <= maxPixels)) {
+      throw new RangeError(`liquify: stroke visits more than ${maxPixels} pixels`);
+    }
+  }
   for (let i = 1; i <= steps; i++) {
     pushDab(field, {
       ...options,
-      center: { x: from.x + stepX * i, y: from.y + stepY * i },
+      center: centerAt(i),
       delta: { x: stepX, y: stepY },
     });
   }

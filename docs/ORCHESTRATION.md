@@ -193,9 +193,11 @@ hooks.
 ### Current task worktree and landing commands
 
 - Start in an isolated task worktree with `npm run task:start -- <slug> [--base main] [--host kilo|codex|copilot] [--deps none|ci] [--json]`. Use `--adopt <path>` for a host-created registered worktree. Continue only from the absolute worktree path the command prints.
+- Before claiming a ticket, run `node scripts/ticket-prior-work.mjs PEWORK-<n> [--ticket-file <path>]` to list remote and local branches and commits that already exist for it; it is read-only and always exits 0, so read its result line.
 - Reusing a worktree's owner record is allowed only when the requested host and native chat ID match exactly; conflicting ownership fails closed.
 - Make tracked edits and run npm/Git commands only in `.kilo/worktrees/`. Provisioning verifies the designated main checkout and freezes it as a read-only mirror. Do not edit files or resolve conflicts in main.
 - Check `npm run main:landing -- status --json` and the scoped `npm run repo:state -- --for-landing <branch>` before landing. Land only with `npm run main:landing -- land --main-sha ... --incoming-sha ... --tree-sha ... --branch ... --chat ...`; never run `git merge`, fast-forward, squash, or `update-ref` on main directly.
+- If the global roster is unreadable or would traverse a damaged unrelated checkout, use `npm run repo:state -- --for-landing <branch> --source-worktree <absolute-source-root> --json`. This is a read-only selected-path diagnostic: it checks the exact source branch/worktree and registered main in the same repository without enumerating siblings. Its `coverage: "selected-only"` does not attest to any other checkout or globally unique branch placement. A selected checkout that cannot be read, has conflicting operation state, or fails main registration/status/freeze verification still refuses. Pass the original reviewed pins to the existing landing wrapper; this diagnostic is not landing or publication authority. When the selected main itself cannot be used, follow the publication recovery guidance rather than deleting metadata or bypassing the gate. It refuses to run while a Git routing variable (`GIT_DIR`, `GIT_INDEX_FILE`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, the object-store and `GIT_CONFIG*` overrides) is set, because such a variable can point Git at a different index than the selected checkout's: unset it and run again.
 - The default landing mode remains `legacy` while CAS shadow results accumulate. Do not select `cas` until at least 10 consecutive `shadow-ok` results and no I1-I10 failure. During this transition the pinned legacy wrapper temporarily thaws main for its reviewed operation, refreezes it when Git is clean, and leaves failed merge state writable for recovery. CAS landings update the main ref atomically and converge the mirror afterward.
 - During a mirror heal, ignored paths that may collide with the target tree are checked using case- and Unicode-normalized candidates, then verified against filesystem identity before archiving. Git may report an ignored directory instead of its contents, so descendant checks query only target-tracked paths; unrelated ignored siblings are not archived. Colliding data is archived and hash-checked before being moved aside; convergence then uses a non-forcing checkout that refuses to overwrite a newly created ignored path. A failed checkout leaves the recovery marker and archive for inspection, and retries refuse any newly appeared collision until it is manually preserved. If a target file would replace an ignored directory, convergence fails closed so local descendants remain in place. Distinct names on case-sensitive filesystems remain ignored; ambiguous symbolic-link aliases fail closed rather than entering the archive.
 - Use the host's base-branch picker for host-created worktrees; it is not shared across Kilo, Codex, and Copilot. Do not relocate or move existing worktrees as part of ordinary task setup.
@@ -424,7 +426,9 @@ takeover. The recoverable shapes are now two, and who may act is split:
 Detection is read only and safe for any agent. `status` and every refused landing attempt (and the
 detached watcher on each poll) record the observation of a clean `MERGE_HEAD` on the lease with the
 same continuity rule as `AUTO_MERGE`: the signature `mainSha:incomingSha:treeSha` must be unchanged
-and the previous observation no older than 90 seconds, otherwise the window restarts. The same
+and the previous observation no older than 90 seconds, otherwise the window restarts. Recorded times
+that are unreadable, out of order or later than the clock (a rollback or a damaged record) never count:
+neither recovery is eligible on them and the next observation restarts the window. The same
 callers post one loud board note per signature per 10 minutes once a recovery is possible. It names
 the one command below. Free agents must not run it. A report-only state also posts one note, but only
 after the owner is proven stopped, and it names no recovery command.
@@ -451,13 +455,15 @@ heartbeat; the owner's heartbeat and lease updates also retry a busy owner-contr
 A paid agent that has checked the owner process tree clears the blocker with one command:
 
 ```sh
+MODEL='<the model this agent runs on>'
 npm run main:landing -- recover-blocked --token "$LEASE" \
-  --chat "$CHAT_ID" --model gpt-6-luna --reasoning xhigh \
+  --chat "$CHAT_ID" --model "$MODEL" \
   --confirm-owner-stopped --confirm-paid-actor
 ```
 
-The attestation mirrors `takeover`: a native chat ID (see `CHAT-ID.md`), `gpt-6-luna` and `xhigh`,
-plus both confirmation flags. They are self-attested policy, not enforcement: nothing authenticates
+The attestation mirrors `takeover`: a native chat ID (see `CHAT-ID.md`), the model the agent runs on
+(any paid model, Haiku included) and, when its provider has one, `--reasoning`, plus the
+confirmation flags. They are self-attested policy, not enforcement: nothing authenticates
 the host or the model, so the launcher must really be a paid, confirmed agent. The chat, model and
 reasoning are recorded on the lease and printed in the receipt. Like the four-hour alert, the board
 notes do not print these arguments as a copy-paste default. The command works without waiting for four hours. It refuses (changing
@@ -475,9 +481,51 @@ sign of life from the dead owner; after a replacement exists a failure keeps the
 recovery process was the live owner then, so its heartbeat stays) and both paths for the four-hour
 path, and no second replacement is created.
 
+If the recovery lands the reviewed commit and then cannot finish (typically the replacement checkout
+cannot be made read-only again), it reports `LANDED as <sha>`, exits non-zero and keeps the lease, and
+`status` shows the same commit. Do not repeat the recovery or the landing. Fix the reported cause, then
+run `release-stale` for that lease from the replacement and `npm run main:freeze`, in that order
+(`main:freeze` refuses while the lease exists).
+
+The ordinary `land` path behaves the same way when the reviewed commit is on `refs/heads/main` and only
+refreezing the designated main checkout failed: it reports `LANDED as <sha>`, exits non-zero, keeps the
+lease (`status` shows the commit) and says not to run the landing again. The fix is the same two steps,
+run from the designated main checkout. If Git is read and main is still at the reviewed tip, nothing
+landed and the lease is released as before. If main cannot be read back after the refreeze failed, or
+its tip is neither the reviewed tip nor exactly the landing commit, the landing action had returned, so
+main may have moved: the lease is kept and marked `landingUnverified`, the command says so and prints
+the `git show` check to run and the values to compare, `status` and `recover-blocked` say the same, and
+nothing automatic recovers, retries or releases it. Run that check, then use the same two steps (and
+retry the landing only if main is still at the reviewed tip).
+
+The same holds for every step after the landing action returned (not only the refreeze), and for the
+`recover-blocked` and watcher-replacement paths: when Git cannot say whether the landing is on main,
+the lease is kept and marked `landingUnverified` rather than reported as a plain failure. The watcher
+also never releases a lease on the grounds that an orphan AUTO_MERGE cleared while the lander it names
+is still running, because a landing that has just committed looks exactly like that.
+
+Every owner-confirmed way of ending or taking over such a lease repeats what the lease records.
+`release-stale`, the four-hour takeover and the recovery `release` print it (a landed commit, or a landing Git
+could not confirm), `release-stale` and the takeover also put it in their board note, and each says what comes
+next: `npm run main:freeze`, and for an unconfirmed landing a check that `refs/heads/main` is still the reviewed tip
+(nothing landed) or that its parents and tree read as the pinned values (it landed), with the values spelled out,
+before any new landing. `status` names the action that works: `release-stale` for a landing lease, `release` once
+the lease was taken over (`release-stale` refuses a recovery lease). The 15-minute board alert for such a lease
+adds the record to its usual "do not wait or take over". The four-hour alert, instead of offering the paid
+recovery agent below, tells the reader not to run `recover-blocked` (and, for an unconfirmed landing, not to repeat
+the landing before main has been checked) and to finish with `release-stale` and `main:freeze`. A takeover is
+needed only when a recorded PID was reused by an unrelated process; it carries the record to the recovery lease.
+A prepared merge seen on such a lease is reported and noted as report only, never as recoverable, because
+`recover-blocked` refuses the lease. A lease that records no landing gets the same words as before.
+
 If the orphan marker clears before the threshold and main is clean, the watcher releases the landing
-lease and tells the operator to retry the same pinned landing. If it changes into any other dirty or
-unmerged state, retain the lease and use the four-hour recovery path below.
+lease and tells the operator to retry the same pinned landing, unless the lease records a landing
+(a landed commit, or an unverified one) by the time it is released: the release re-reads the lease under
+the owner-control lock and leaves such a lease in place with no retry note. The same re-read leaves a
+lease in place while the lander it names, or the child it started, is still running, because a landing
+that has just committed looks exactly like a cleared orphan; the watcher keeps looking and releases it
+once the lander has stopped. If it changes into any other dirty or unmerged state, retain the lease and
+use the four-hour recovery path below.
 
 When `land` arms this wait, it prints `landing pending` and exits with code 75; this is not a
 successful landing. Code 75 is returned only after the detached watcher reads the matching lease
@@ -526,14 +574,15 @@ preservation and recovery.
 At four hours, an agent that sees the alert must check the owning chat's structured host liveness
 and the full holder process tree without opening transcripts. The reported PIDs are direct
 processes, not proof that every descendant has exited. If the chat is confirmed dead and the
-landing process tree has stopped, launch the required Luna 6 (`gpt-6-luna`, `xhigh`) recovery subagent. This is
+landing process tree has stopped, launch a paid recovery subagent, on any paid model (not for a lease that records a landing:
+see above, it is ended with `release-stale` after the checks described there). This is
 the user-authorized paid recovery exception; research and routine reviews remain free-first. The
-`takeover` command records a new recovery lease only after the agent supplies both confirmations
-and the old lease token. A live owner or child PID can be overridden only with its separate
+`takeover` command records a new recovery lease only after the agent supplies the confirmations
+(`--confirm-owner-stopped`, `--confirm-chat-dead` and `--confirm-paid-actor`) and the old lease token. A live owner or child PID can be overridden only with its separate
 `--confirm-owner-pid-reused` or `--confirm-child-pid-reused` flag after verifying that PID belongs to
 an unrelated process and the full landing process tree is stopped. The model and PID-reuse flags
 are assertions, not host authentication; the agent launcher must actually
-use Luna xhigh. Create and verify a dedicated recovery task worktree before launching Luna, and
+be a paid, confirmed agent: a free agent only observes and reports. Create and verify a dedicated recovery task worktree before launching it, and
 give it the absolute path, old lease token, and a recovery-only write set. Resolve the new chat ID
 with the current host's instructions in `docs/CHAT-ID.md`.
 
@@ -542,8 +591,8 @@ same lease and owner are still reported, main has only the exact orphan `AUTO_ME
 unmerged paths, the owner chat is dead, and the full landing-holder process tree is stopped. Preserve
 unrelated repository findings; use the scoped landing report before the eventual landing.
 
-From Luna's recovery task worktree, set `OLD_LEASE` to the exact `leaseId` from status,
-`RECOVERY_BRANCH` to the branch checked out in that task worktree, and `RECOVERY_CHAT_ID` to Luna's
+From the recovery agent's task worktree, set `OLD_LEASE` to the exact `leaseId` from status,
+`RECOVERY_BRANCH` to the branch checked out in that task worktree, and `RECOVERY_CHAT_ID` to the agent's
 verified host-native ID from `docs/CHAT-ID.md`. If a recorded owner/child PID exists but is proven to
 belong to an unrelated process, add only the matching PID-reuse confirmation flag after verifying
 the holder tree stopped. Replace the two quoted placeholders with the verified values; do not run
@@ -553,19 +602,20 @@ them literally. Then claim the lease with:
 OLD_LEASE='<verified leaseId from status>'
 RECOVERY_BRANCH="$(git branch --show-current)"
 RECOVERY_CHAT_ID='<verified native session ID from docs/CHAT-ID.md>'
-export RECOVERY_BRANCH RECOVERY_CHAT_ID
+RECOVERY_MODEL='<the model this agent runs on>'
+export RECOVERY_BRANCH RECOVERY_CHAT_ID RECOVERY_MODEL
 npm run main:landing -- takeover \
   --token "$OLD_LEASE" \
   --branch "$RECOVERY_BRANCH" \
   --chat "$RECOVERY_CHAT_ID" \
-  --model gpt-6-luna \
-  --reasoning xhigh \
+  --model "$RECOVERY_MODEL" \
   --confirm-owner-stopped \
-  --confirm-chat-dead
+  --confirm-chat-dead \
+  --confirm-paid-actor
 ```
 
 The takeover changes no Git files, refs, index, or operation markers. Verify that status now names
-Luna, its recovery branch, and the native chat ID. Preserve the old worktree and its administrative
+the paid recovery agent, its recovery branch, and the native chat ID. Preserve the old worktree and its administrative
 Git directory. Do not reuse `OLD_LEASE` as the new lease token. The
 preferred recovery is to establish a new clean main landing worktree while leaving the occupied
 worktree untouched:
@@ -594,7 +644,7 @@ git rev-parse --show-toplevel
 git rev-parse --git-dir --git-common-dir
 git status --short
 npm run main:landing -- status --json
-NEW_LEASE="$(npm run --silent main:landing -- status --json | node -e 'const s=JSON.parse(require("node:fs").readFileSync(0,"utf8")); if (!s.occupied || !s.leaseId || s.owner?.script !== "Luna recovery agent" || s.owner?.branch !== process.env.RECOVERY_BRANCH || s.owner?.chatId !== process.env.RECOVERY_CHAT_ID) process.exit(1); process.stdout.write(s.leaseId);')"
+NEW_LEASE="$(npm run --silent main:landing -- status --json | node -e 'const s=JSON.parse(require("node:fs").readFileSync(0,"utf8")); if (!s.occupied || !s.leaseId || s.owner?.script !== "paid recovery agent" || s.owner?.branch !== process.env.RECOVERY_BRANCH || s.owner?.chatId !== process.env.RECOVERY_CHAT_ID) process.exit(1); process.stdout.write(s.leaseId);')"
 test -n "$NEW_LEASE"
 ```
 
@@ -1016,11 +1066,13 @@ Read the exact worktree paths and operation markers it reports. Do not run
 `--abort`, clear markers, resolve conflicts, or otherwise alter another worktree
 without first establishing its owner and following that worktree's recovery
 procedure. The `--for-landing` form still reports every finding, but exits non-zero only when
-the registered main checkout or selected candidate branch has operation state, or when a finding
-is unreadable or cannot be assigned to a known branch. An operation in another known branch remains
-visible and untouched; its index and operation markers are worktree-local. An unreadable finding,
-a finding without a known branch, or a missing/ambiguous main or candidate worktree remains a hard
-stop. A zero exit means only that the operation scope is clear; it does not certify a clean diff,
+the registered main checkout or the one selected candidate worktree has operation state or cannot
+be read, or when the main or candidate worktree is missing or ambiguous. Every other finding stays
+visible and untouched whatever its state: an operation in another branch, a detached checkout in a
+bisect or rebase, a worktree whose private Git directory or registration cannot be read. Its index and
+operation markers are worktree-local, so a damaged sibling does not stop an independent landing. A
+candidate that is itself damaged still stops it, and so does a scan that fails as a whole. A zero
+exit means only that the operation scope is clear; it does not certify a clean diff,
 passing gates, a reviewed candidate, or valid landing pins. The command also
 recognizes only the designated-main orphan `AUTO_MERGE` shape as eligible for the pinned
 `main:landing` recovery path; that wrapper revalidates the marker and all landing pins. Re-run the
@@ -1499,6 +1551,10 @@ nothing to salvage or redo. `active` is never reported abandoned: recency is
 checked before the shape of the last turn, because a live machine's most recent
 turn always ends in a tool call.
 
+`chats.unverifiedQuestions` lists chats that met a waiting question and then moved on
+to a later turn with no recorded answer. They are not `blocked`: check the question
+before acting on it.
+
 ### Who wrote here, who read it, and who is writing now
 
 `chats` is keyed on `session.directory` and is windowed, so it answers "who was
@@ -1626,6 +1682,9 @@ their own numbering, so re-running files only what is new.
   identified by commit, so advancing the commit splits one agent into two. Working
   outside a dedicated worktree — on `main`, or detached — pass `--agent` or set
   `AGENT_BOARD_AGENT`, or you and the next agent are the same agent to the board.
+  A name containing other characters (anything outside letters, digits and `._/@+-`) is shown as
+  the name with `_` in their place plus `~` and a digest, so two such names never share an identity.
+  A claim made under the earlier `_`-only form is not transferred; it lapses with its lease.
 - **A claim lives while your worktree does — there is no heartbeat to forget.**
   `npm run swarm -- claim ph-12` holds it for 45 minutes, and every later command
   renews it automatically, because your worktree is still on disk. `swarm
@@ -1767,7 +1826,12 @@ with the previous entry in that branch's reflog; if they disagree or either is u
 it reports the transition as unproven and releases nothing. Otherwise it considers only clean
 branches newly reachable from the captured base-tip snapshot. It refuses duplicate branch
 checkouts because the board keys by branch, and a concurrent later landing cannot widen the
-captured snapshot. Board heartbeat age is not evidence that an editor stopped: a chat can
+captured snapshot. Ancestry alone is not enough: the branch's reflog must show that it made
+its tip, so a worktree created at or fast-forwarded to the new base for its next task keeps
+its claim, as does one with an unfinished Git operation or a stash taken on the branch.
+Work committed on a detached HEAD and attached with `git checkout -B` is held too: the branch
+reflog records only the reset, so that claim must be released by hand or left to its lease.
+Board heartbeat age is not evidence that an editor stopped: a chat can
 remain open without running a swarm command. The script releases only the merged branch's
 own claims and locks, and the board refuses rows owned by another identity. A task checkout
 that fast-forwarded from `main`, or a later merge that sees an older landed branch, therefore

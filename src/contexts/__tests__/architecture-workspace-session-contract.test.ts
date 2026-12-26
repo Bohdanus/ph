@@ -898,6 +898,7 @@ const ACTION_OWNERSHIP = {
   SWITCH_DOCUMENT: 'session',
   RELEASE_PARKED_DOCUMENT: 'session',
   CLOSE_LIVE_DOCUMENT: 'session',
+  PARK_LIVE_DOCUMENT: 'session',
   SET_COLOR: 'app',
   SET_BACKGROUND_COLOR: 'app',
   SWAP_COLORS: 'app',
@@ -921,6 +922,7 @@ const FIELD_OWNERSHIP = {
   canvasRef: 'surface',
   toolOverlayRef: 'surface',
   rectOverlayRef: 'surface',
+  selectionAntsOverlayRef: 'surface',
   containerRef: 'surface',
   currentArgs: 'app',
   currentArgsForCommit: 'session',
@@ -941,6 +943,7 @@ const FIELD_OWNERSHIP = {
   fileName: 'session',
   totalSize: 'session',
   documentFrame: 'session',
+  documentResolution: 'session',
   toolName: 'app',
   layers: 'session',
   deletedLayers: 'session',
@@ -985,14 +988,41 @@ const MODULE_STATE: Readonly<Record<string, readonly [ModuleStateVerdict, string
     'app-global',
     'one IndexedDB connection; per-session autosave slots are not decided here',
   ],
+  'src/contexts/display-backing.ts revision': ['app-global', 'a count of retried overlay resizes on the one display'],
+  'src/contexts/display-backing.ts keptScale': [
+    'app-global',
+    'the scale the one set of overlays was left at by a refused growth, whichever photo they show',
+  ],
+  'src/contexts/display-backing.ts stopWaiting': ['app-global', 'removes the listeners that retry a refused growth'],
   'src/contexts/export-memory-gate.ts activePolicy': [
     'app-global',
     'the one injected export-memory policy; off (null) by default and set by the owner, not per session',
   ],
+  'src/contexts/layer-pixel-hit.ts probeContext': [
+    'app-global',
+    'one 1x1 scratch surface, cleared before every read and holding no document state between reads',
+  ],
   'src/contexts/materialization.ts nextNestedKeyId': ['app-global', 'a monotonic key counter'],
+  'src/contexts/painted-document.ts paints': ['app-global', 'a monotonic count of marked canvas paints'],
   'src/contexts/render-telemetry.ts lastNotificationAt': ['app-global', 'telemetry'],
+  'src/contexts/autosave-activity.ts running': [
+    'app-global',
+    'how many autosaves are encoding or writing, whichever photo they were taken from',
+  ],
+  'src/contexts/second-photo-open-admission.ts installedEvidence': [
+    'app-global',
+    'the reviewed decoder evidence for this browser, shared by every photo',
+  ],
+  'src/contexts/second-photo-open-admission.ts installedObserver': [
+    'app-global',
+    'reads the live browser runtime, installed with the evidence it is compared to',
+  ],
   'src/contexts/render-telemetry.ts latestSummary': ['app-global', 'telemetry'],
   'src/contexts/render-telemetry.ts nextWriteIndex': ['app-global', 'telemetry'],
+  'src/contexts/useLayer.ts snapshotsNumbered': [
+    'app-global',
+    'a monotonic counter ordering store snapshots; only renders of one store are compared, so sharing it is safe',
+  ],
   'src/contexts/render-telemetry.ts pendingNotification': ['app-global', 'telemetry'],
   'src/contexts/render-telemetry.ts recordCount': ['app-global', 'telemetry'],
   'src/hooks/command-status-store.ts current': ['app-global', "the status line shows the active session's command"],
@@ -1006,6 +1036,7 @@ const MODULE_STATE: Readonly<Record<string, readonly [ModuleStateVerdict, string
     'session-gated',
     'one document-committing gesture at a time: the model refuses activation, close and replace of the active session while it is open',
   ],
+  'src/hooks/document-requests.ts requestCount': ['app-global', 'a monotonic count of replacement requests'],
   'src/hooks/dragCursorLock.ts liveLocks': ['app-global', 'a cursor lock count'],
   'src/hooks/selection-drag-preview.ts preview': [
     'session-gated',
@@ -1034,6 +1065,11 @@ const MODULE_STATE: Readonly<Record<string, readonly [ModuleStateVerdict, string
  * A populated literal table (`new Set([...])`) is a read-only lookup and is not a container here.
  */
 const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, string]>> = {
+  'src/contexts/display-backing.ts charges': [
+    'app-global',
+    'the ledger charges of the one set of overlay canvases, keyed by their surface refs and returned with the canvas',
+  ],
+  'src/contexts/display-backing.ts listeners': ['app-global', 'subscribers to the retry count'],
   'src/contexts/history-model.ts ownDeepFrozenCopies': [
     'app-global',
     'a WeakSet keyed by object identity: the proof that a document was frozen by this module, not session data',
@@ -1046,9 +1082,25 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
     'app-global',
     'a WeakMap keyed by bitmap identity, memoizing a pure comparison',
   ],
+  'src/contexts/workspace-memory-charge.ts owners': [
+    'app-global',
+    'a WeakMap keyed by a workspace canvas ref: one memory-charge holder for each workspace, shared by its photos',
+  ],
   'src/contexts/materialization.ts nestedKeyIds': [
     'app-global',
     'a key-string to id intern table, content-addressed (nearest verdict: app-global) and bounded by eviction',
+  ],
+  'src/contexts/save-freshness.ts checks': [
+    'app-global',
+    'a WeakMap keyed by one Save result object; the check compares the document that result was written from',
+  ],
+  'src/contexts/open-decode-lane.ts heldUploads': [
+    'app-global',
+    "a WeakMap keyed by one decoded upload object, ending that request's decode custody when it is published",
+  ],
+  'src/contexts/painted-document.ts painted': [
+    'app-global',
+    'a WeakMap keyed by canvas element identity; the value names the document drawn on it',
   ],
   'src/contexts/render-telemetry.ts listeners': ['app-global', 'subscribers to render telemetry'],
   'src/contexts/render-telemetry.ts ring': ['app-global', 'a fixed-size telemetry ring buffer'],
@@ -1060,9 +1112,17 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
     'app-global',
     'a WeakMap keyed by canvas element identity, not by session',
   ],
+  'src/contexts/useLayer.ts previewStagedFrom': [
+    'app-global',
+    'a WeakMap keyed by preview record identity, holding the snapshot number it was staged from',
+  ],
+  'src/contexts/useLayer.ts snapshotNumbers': [
+    'app-global',
+    'a WeakMap keyed by store snapshot identity, not by session',
+  ],
   'src/contexts/view-state.ts viewStateRef': [
     'session-scoped-required',
-    'one shared view-state box for whichever document is displayed, while view state is session data; needs owner decision on how activation swaps it',
+    'one shared view-state box for whichever document is displayed; the workspace swaps its transform on activation and keeps a parked one per document',
   ],
   'src/filters/filter-admission.ts activeProfile': [
     'app-global',
@@ -1108,6 +1168,10 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
     'app-global',
     'the shared WebGL2 runner with its canvas and context listeners, created on first use and replaced within the lifecycle budget; a device resource, not session data',
   ],
+  'src/filters/webgl2-filter-runner.ts liveRunResources': [
+    'app-global',
+    'how many GPU runs hold textures right now, read by the memory census; a device resource, not session data',
+  ],
   'src/filters/webgl2-filter-runner.ts lifecycle': [
     'app-global',
     'the GPU lifecycle (available, lost, restoring, blocked) and its creation budget; a device state, not session data',
@@ -1119,6 +1183,10 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
   'src/hooks/filter-gallery-draft.ts draftOwners': [
     'session-gated',
     'the open galleries and filter dialogs of the active session only, consulted by commands that must not commit a draft',
+  ],
+  'src/hooks/layer-work.ts running': [
+    'session-gated',
+    'pastes, merges and conversions in flight, each with its document id: activation, close and add are refused while the live one has any',
   ],
   'src/hooks/useFilterDialog.ts rememberedParams': [
     'app-global',
@@ -1135,15 +1203,15 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
   ],
   'src/tools/color-sampler-store.ts current': [
     'session-scoped-required',
-    'one sampler list for the displayed document, dropped when the frame identity changes rather than kept per session (needs owner decision)',
+    'one sampler list for the displayed document, dropped when the frame identity changes; the workspace swaps it on activation',
   ],
   'src/tools/color-sampler-store.ts epoch': [
     'session-scoped-required',
-    'bumps when the samplers are dropped for another frame; follows the sampler list (needs owner decision)',
+    'bumps when the samplers are dropped or swapped; follows the sampler list',
   ],
   'src/tools/color-sampler-store.ts frameKey': [
     'session-scoped-required',
-    'the frame identity the sampler list belongs to; follows the sampler list (needs owner decision)',
+    'the frame identity the sampler list belongs to; swapped with the sampler list',
   ],
   'src/tools/color-sampler-store.ts listeners': ['app-global', 'subscribers to the sampler store'],
   'src/tools/filter.ts lastBackend': [
@@ -1154,13 +1222,22 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
     'app-global',
     'a test-only override of the processor table, installed and restored around a callback; empty in the app',
   ],
+  'src/tools/crop-commit.ts listeners': ['app-global', 'subscribers to the crop refusal store'],
+  'src/tools/crop-commit.ts refusal': [
+    'app-global',
+    'why the last pixel-deleting crop was refused, shown only while the document id, history position and draft it names are the current ones',
+  ],
   'src/tools/ruler-measurement-store.ts current': [
     'session-scoped-required',
-    'one measuring line for the displayed document, dropped when the document id or frame changes rather than kept per session (needs owner decision)',
+    'one measuring line for the displayed document, dropped when the document id or frame changes; the workspace swaps it on activation',
+  ],
+  'src/tools/ruler-measurement-store.ts epoch': [
+    'session-scoped-required',
+    'bumps when the line is dropped or swapped; follows the line',
   ],
   'src/tools/ruler-measurement-store.ts frameKey': [
     'session-scoped-required',
-    'the document and frame identity the line belongs to; follows the line (needs owner decision)',
+    'the document and frame identity the line belongs to; swapped with the line',
   ],
   'src/tools/ruler-measurement-store.ts listeners': ['app-global', 'subscribers to the ruler store'],
   'src/tools/settings.ts savedArgsPerFigure': [
@@ -1270,12 +1347,12 @@ describe('census: the store actions, fields and module state, classified', () =>
     expect(new Set(actions).size).toBe(actions.length);
     expect(actions.filter((a) => !Object.hasOwn(ACTION_OWNERSHIP, a))).toEqual([]);
     expect(Object.keys(ACTION_OWNERSHIP).filter((a) => !actions.includes(a))).toEqual([]);
-    expect(actions.length).toBe(37);
+    expect(actions.length).toBe(38);
   });
 
-  it('30 actions are session-owned, six are app-owned, and one is a typed no-op', () => {
+  it('31 actions are session-owned, six are app-owned, and one is a typed no-op', () => {
     const count = (kind: string) => Object.values(ACTION_OWNERSHIP).filter((v) => v === kind).length;
-    expect(count('session')).toBe(30);
+    expect(count('session')).toBe(31);
     expect(count('app')).toBe(6);
     expect(count('no-op')).toBe(1);
   });
@@ -1317,11 +1394,17 @@ describe('census: the store actions, fields and module state, classified', () =>
     }
   });
 
-  it('the four canvas refs are surface-bound, re-bound on activation and never session state', () => {
+  it('the surface refs are surface-bound, re-bound on activation and never session state', () => {
     const surface = Object.entries(FIELD_OWNERSHIP)
       .filter(([, v]) => v === 'surface')
       .map(([k]) => k);
-    expect(surface).toEqual(['canvasRef', 'toolOverlayRef', 'rectOverlayRef', 'containerRef']);
+    expect(surface).toEqual([
+      'canvasRef',
+      'toolOverlayRef',
+      'rectOverlayRef',
+      'selectionAntsOverlayRef',
+      'containerRef',
+    ]);
   });
 
   it('the scanner finds exported and plain module-level lets and nothing indented', () => {
@@ -1342,7 +1425,7 @@ describe('census: the store actions, fields and module state, classified', () =>
     const lets = moduleLevelLets();
     expect(lets.filter((l) => !Object.hasOwn(MODULE_STATE, l))).toEqual([]);
     expect(Object.keys(MODULE_STATE).filter((l) => !lets.includes(l))).toEqual([]);
-    expect(lets.length).toBe(22);
+    expect(lets.length).toBe(32);
     expect(read('src/contexts/useFile.tsx')).not.toMatch(/lastExportMarker|getLastExportMarker|exportMarkerSeq/);
   });
 
@@ -1367,7 +1450,7 @@ describe('census: the store actions, fields and module state, classified', () =>
     const containers = moduleLevelContainers();
     expect(containers.filter((c) => !Object.hasOwn(MODULE_CONTAINERS, c))).toEqual([]);
     expect(Object.keys(MODULE_CONTAINERS).filter((c) => !containers.includes(c))).toEqual([]);
-    expect(containers.length).toBe(42);
+    expect(containers.length).toBe(55);
   });
 
   it('the known mutable tables are still declared in source', () => {

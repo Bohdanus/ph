@@ -143,7 +143,8 @@ describe('RedEyeToolArea', () => {
     const pixels = new Uint8ClampedArray(9 * 8 * 4);
     pixels.set([240, 24, 18, 255], (4 * 9 + 4) * 4);
     const readbacks: Uint8ClampedArray[] = [];
-    const drawImage = vi.fn();
+    let offset: [number, number] = [0, 0];
+    const drawImage = vi.fn((_source: unknown, dx: number, dy: number) => void (offset = [dx, dy]));
     class PixelReadbackCanvas {
       readonly width: number;
       readonly height: number;
@@ -157,7 +158,11 @@ describe('RedEyeToolArea', () => {
         return {
           drawImage,
           getImageData: vi.fn(() => {
-            const data = new Uint8ClampedArray(pixels);
+            const data = new Uint8ClampedArray(this.width * this.height * 4);
+            for (let row = 0; row < this.height; row++) {
+              const start = ((row - offset[1]) * 9 - offset[0]) * 4;
+              data.set(pixels.subarray(start, start + this.width * 4), row * this.width * 4);
+            }
             readbacks.push(data);
             return { width: this.width, height: this.height, data } as ImageData;
           }),
@@ -192,11 +197,110 @@ describe('RedEyeToolArea', () => {
       clientY: 24,
     });
 
-    expect(drawImage).toHaveBeenCalledWith(cachedRaster, 0, 0, 9, 8);
+    expect(drawImage).toHaveBeenCalledWith(cachedRaster, -2, -2, 9, 8);
     expect(readbacks).toHaveLength(1);
-    expect([...readbacks[0]!.slice((4 * 9 + 4) * 4, (4 * 9 + 4) * 4 + 4)]).toEqual([12, 12, 9, 255]);
+    expect([...readbacks[0]!.slice((2 * 5 + 2) * 4, (2 * 5 + 2) * 4 + 4)]).toEqual([12, 12, 9, 255]);
     expect(updates).toEqual([
       { toolArgs: { toolName: 'red-eye', pupilSize: 50, darkenAmount: 50, point: { x: 4, y: 4 }, algorithm: 2 } },
+    ]);
+  });
+
+  // The raster of this layer covers document x 100..<108.5 and y 100..<108: 9 x 8 pixels from (100, 100).
+  it.each([
+    ['left of it', 99.5, 104, false],
+    ['above it', 104, 99.5, false],
+    ['on its right edge', 109, 104, false],
+    ['on its bottom edge', 104, 108, false],
+    ['far from it', 1, 1, false],
+    ['on its first pixel', 100, 100, true],
+    ['just inside its fractional right edge', 108.75, 107.75, true],
+  ])('stages a transformed raster only for a press that can reach it: %s', (_name, clientX, clientY, reaches) => {
+    const allocations: Array<[number, number]> = [];
+    class CountingCanvas {
+      constructor(width: number, height: number) {
+        allocations.push([width, height]);
+      }
+
+      getContext() {
+        return null;
+      }
+    }
+    vi.stubGlobal('OffscreenCanvas', CountingCanvas);
+    const layer: Layer = {
+      ...makeLargeLayer(),
+      bitmap: { width: 4, height: 4 } as ImageBitmap,
+      pos: { x: 100, y: 100, width: 4.25, height: 4 },
+      presentationBounds: null,
+      operations: [
+        { id: 'scale', kind: 'affine-transform', transform: { a: 2, b: 0, c: 0, d: 2, e: 0, f: 0 }, enabled: true },
+      ],
+    };
+    storeState.layers = { large: layer };
+    storeState.activeLayerId = 'large';
+    toolState.toolArgs = { toolName: 'red-eye', pupilSize: 50, darkenAmount: 50 };
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { container } = render(<RedEyeToolArea className="area" />);
+
+    fireEvent.pointerDown(container.firstElementChild as HTMLElement, { button: 0, clientX, clientY });
+
+    expect(allocations.length > 0).toBe(reaches);
+    // The stub cannot draw, so a press that does stage says so; one that cannot reach the raster is silent.
+    expect(consoleErrorSpy.mock.calls.length > 0).toBe(reaches);
+    expect(updates).toHaveLength(0);
+  });
+
+  it.each([
+    ['drawn at its own size', { width: 2000, height: 1000 }, []],
+    // Staging first redraws a resampled source at the layer's size, so the partial read is still 1:1.
+    ['resampled', { width: 1460, height: 730 }, [[2000, 1000]]],
+  ])('reads only the search square around the click of a layer %s', (_name, bitmapSize, staging) => {
+    const allocations: Array<[number, number]> = [];
+    const draws: unknown[][] = [];
+    class RegionCanvas {
+      readonly width: number;
+      readonly height: number;
+
+      constructor(width: number, height: number) {
+        this.width = width;
+        this.height = height;
+        allocations.push([width, height]);
+      }
+
+      getContext() {
+        const context: Record<string | symbol, unknown> = {
+          drawImage: (...args: unknown[]) => void draws.push(args.slice(1)),
+          getImageData: () => {
+            const data = new Uint8ClampedArray(this.width * this.height * 4);
+            // One red pixel three to the right of the click: found only when the search radius follows the layer's
+            // size, not the small square's.
+            const [dx, dy] = draws.at(-1) as [number, number];
+            data.set([240, 24, 18, 255], ((400 + dy) * this.width + 603 + dx) * 4);
+            return { width: this.width, height: this.height, data } as ImageData;
+          },
+        };
+        // Staging also saves, transforms and restores; none of that matters here.
+        return new Proxy(context, { get: (target, key) => target[key] ?? (() => undefined) });
+      }
+    }
+    vi.stubGlobal('OffscreenCanvas', RegionCanvas as unknown as typeof OffscreenCanvas);
+    storeState.layers = {
+      large: {
+        ...makeLargeLayer(),
+        bitmap: bitmapSize as ImageBitmap,
+        pos: { x: 0, y: 0, width: 2000, height: 1000 },
+      },
+    };
+    storeState.activeLayerId = 'large';
+    toolState.toolArgs = { toolName: 'red-eye', pupilSize: 50, darkenAmount: 50, point: null };
+    const { container } = render(<RedEyeToolArea className="area" />);
+
+    fireEvent.pointerDown(container.firstElementChild as HTMLElement, { button: 0, clientX: 600, clientY: 400 });
+
+    // radius = round(1000 * 0.0175) = 18, so the square is 37 pixels a side.
+    expect(allocations).toEqual([...staging, [37, 37]]);
+    expect(draws.at(-1)).toEqual([-582, -382, 2000, 1000]);
+    expect(updates).toEqual([
+      { toolArgs: { toolName: 'red-eye', pupilSize: 50, darkenAmount: 50, point: { x: 600, y: 400 }, algorithm: 2 } },
     ]);
   });
 });

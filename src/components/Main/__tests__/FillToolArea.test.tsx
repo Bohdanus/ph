@@ -452,6 +452,67 @@ describe('FillToolArea', () => {
     expect(committed).toEqual([]);
   });
 
+  // A 4x4 layer at (1,1) in the 6x6 document covers [1,5) on both axes.
+  it.each([
+    ['left', 0, 2],
+    ['above', 2, 0],
+    ['on the exclusive right edge', 5, 2],
+    ['on the exclusive bottom edge', 2, 5],
+    ['a fraction left of the first column', 0.999, 2],
+  ])('refuses a click %s of the active layer without reading its pixels (PEWORK-1410)', (_where, x, y) => {
+    installPixelCanvases();
+    storeState.layers = { base: makeLayer('base', { x: 1, y: 1, width: 4, height: 4 }) };
+
+    click(renderArea(), x, y);
+
+    expect(getContextSpy).not.toHaveBeenCalled();
+    expect(committed).toEqual([]);
+    expect(consoleErrorSpy).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['first', 1, 1, { x: 0, y: 0 }],
+    ['last', 4.999, 4.999, { x: 3.999, y: 3.999 }],
+  ])('still fills from the %s pixel inside an offset layer (PEWORK-1410)', (_which, x, y, seed) => {
+    installPixelCanvases();
+    storeState.layers = { base: makeLayer('base', { x: 1, y: 1, width: 4, height: 4 }) };
+
+    click(renderArea(), x, y);
+
+    expect(committed).toHaveLength(1);
+    const pos = committed[0].toolArgs.pos as { x: number; y: number };
+    expect(pos.x).toBeCloseTo(seed.x);
+    expect(pos.y).toBeCloseTo(seed.y);
+  });
+
+  it('judges the click against the staged raster, not the layer stored position', () => {
+    installPixelCanvases();
+    // Stored at the origin, presented 2 px to the right: (5,1) is off the stored box and on the raster.
+    storeState.layers = {
+      base: {
+        ...makeLayer('base', { x: 0, y: 0, width: 4, height: 4 }),
+        presentationBounds: { x: 2, y: 0, width: 4, height: 4 },
+      },
+    };
+
+    click(renderArea(), 5, 1);
+
+    expect(committed).toHaveLength(1);
+    expect(committed[0].toolArgs.pos).toEqual({ x: 3, y: 1 });
+  });
+
+  it('bounds each axis by its own raster side on a layer that is not square', () => {
+    installPixelCanvases();
+    storeState.layers = { base: makeLayer('base', { x: 0, y: 0, width: 4, height: 2 }) };
+    const toolArea = renderArea();
+
+    click(toolArea, 1, 2);
+    expect(getContextSpy).not.toHaveBeenCalled();
+
+    click(toolArea, 3, 1);
+    expect(committed).toHaveLength(1);
+  });
+
   it('ignores non-primary mouse buttons', () => {
     installPixelCanvases();
     const toolArea = renderArea();

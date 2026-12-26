@@ -24,6 +24,7 @@ const pasteSystemClipboardImage = vi.hoisted(() => vi.fn());
 const layerViaCopy = vi.hoisted(() => vi.fn());
 const arrangeLayer = vi.hoisted(() => vi.fn());
 const nudgeLayerByKeyboard = vi.hoisted(() => vi.fn(() => true));
+const nudgeSelection = vi.hoisted(() => vi.fn());
 const undo = vi.hoisted(() => vi.fn());
 const redo = vi.hoisted(() => vi.fn());
 const canUndo = vi.hoisted(() => vi.fn(() => false));
@@ -123,6 +124,8 @@ vi.mock('../../../contexts/useLayer.ts', () => ({
   useLayers: () => ({ arrangeLayer, commitDirtyTool, nudgeLayerByKeyboard }),
 }));
 
+vi.mock('../../../hooks/useMoveSelectionGesture.ts', () => ({ useMoveSelectionNudge: () => nudgeSelection }));
+
 vi.mock('../../../contexts/useCurrentTool.tsx', () => ({
   useCurrentTool: () => ({
     toolArgs: toolState.toolArgs,
@@ -211,6 +214,40 @@ beforeEach(() => {
     locked: false,
   };
   toolState.toolArgs = { toolName: 'brush' } as ToolArgs;
+});
+
+describe('Move tool selection nudge shortcuts', () => {
+  beforeEach(() => {
+    nudgeSelection.mockClear();
+    nudgeLayerByKeyboard.mockClear();
+    storeState.toolName = 'reposition';
+  });
+
+  it.each([
+    ['ArrowLeft', false, { x: -1, y: 0 }],
+    ['ArrowRight', false, { x: 1, y: 0 }],
+    ['ArrowUp', true, { x: 0, y: -10 }],
+    ['ArrowDown', true, { x: 0, y: 10 }],
+  ])('%s with Shift %s moves the selected pixels, not the layer', (key, shiftKey, delta) => {
+    renderShortcuts();
+    expect(press(key, { shiftKey })).toBe(true);
+    expect(nudgeSelection).toHaveBeenCalledExactlyOnceWith(delta);
+    expect(nudgeLayerByKeyboard).not.toHaveBeenCalled();
+  });
+
+  it('still asks when the layer cannot move, so the refusal is shown', () => {
+    storeState.layers['layer-1']!.locked = true;
+    renderShortcuts();
+    expect(press('ArrowLeft')).toBe(true);
+    expect(nudgeSelection).toHaveBeenCalledOnce();
+  });
+
+  it('leaves the arrow keys to other tools', () => {
+    storeState.toolName = 'brush';
+    renderShortcuts();
+    expect(press('ArrowLeft')).toBe(false);
+    expect(nudgeSelection).not.toHaveBeenCalled();
+  });
 });
 
 describe('Move tool layer nudge shortcuts', () => {
@@ -432,26 +469,21 @@ describe('Move tool layer nudge shortcuts', () => {
     }
   });
 
-  it.each([
-    'active selection',
-    'no document',
-    'locked layer',
-    'bedrock layer',
-    'missing active layer',
-    'missing layer record',
-  ] as const)('does not consume or move the active layer with %s', (reason) => {
-    enableNudging();
-    if (reason === 'active selection') clipboardState.hasActiveSelection = true;
-    if (reason === 'no document') storeState.hasImage = false;
-    if (reason === 'locked layer') storeState.layers['layer-1']!.locked = true;
-    if (reason === 'bedrock layer') storeState.layers['layer-1']!.isBedrock = true;
-    if (reason === 'missing active layer') storeState.activeLayerId = null;
-    if (reason === 'missing layer record') storeState.activeLayerId = 'missing-layer';
-    renderShortcuts();
+  it.each(['no document', 'locked layer', 'bedrock layer', 'missing active layer', 'missing layer record'] as const)(
+    'does not consume or move the active layer with %s',
+    (reason) => {
+      enableNudging();
+      if (reason === 'no document') storeState.hasImage = false;
+      if (reason === 'locked layer') storeState.layers['layer-1']!.locked = true;
+      if (reason === 'bedrock layer') storeState.layers['layer-1']!.isBedrock = true;
+      if (reason === 'missing active layer') storeState.activeLayerId = null;
+      if (reason === 'missing layer record') storeState.activeLayerId = 'missing-layer';
+      renderShortcuts();
 
-    expect(press('ArrowLeft')).toBe(false);
-    expect(nudgeLayerByKeyboard).not.toHaveBeenCalled();
-  });
+      expect(press('ArrowLeft')).toBe(false);
+      expect(nudgeLayerByKeyboard).not.toHaveBeenCalled();
+    }
+  );
 });
 
 describe('Layers panel visibility shortcut', () => {
@@ -900,6 +932,106 @@ describe('AppKeyboardShortcuts clipboard', () => {
     }
   });
 
+  it.each([{ metaKey: true }, { ctrlKey: true }])(
+    'reports a thrown Copy once and allows the next press (%j)',
+    (modifiers) => {
+      const failure = new Error('copy failed');
+      copyActiveSelection.mockImplementationOnce(() => {
+        throw failure;
+      });
+      const report = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      try {
+        renderShortcuts();
+        expect(press('c', modifiers)).toBe(true);
+        expect(press('c', { ...modifiers, repeat: true })).toBe(true);
+        expect(copyActiveSelection).toHaveBeenCalledTimes(1);
+        expect(report).toHaveBeenCalledExactlyOnceWith('Failed to copy selection', failure);
+        expect(press('c', modifiers)).toBe(true);
+        expect(copyActiveSelection).toHaveBeenCalledTimes(2);
+        expect(report).toHaveBeenCalledTimes(1);
+      } finally {
+        report.mockRestore();
+      }
+    }
+  );
+
+  it.each([
+    ['internal', 'throw'],
+    ['internal', 'reject'],
+    ['system', 'throw'],
+    ['system', 'reject'],
+  ] as const)('contains a %s Paste %s and permits retry', async (stage, fault) => {
+    const failure = new Error('paste failed');
+    const failingMock = stage === 'internal' ? pasteSelectionClipboard : pasteSystemClipboardImage;
+    if (stage === 'system') pasteSelectionClipboard.mockResolvedValueOnce(false);
+    let rejectPaste!: (error: Error) => void;
+    if (fault === 'throw') {
+      failingMock.mockImplementationOnce(() => {
+        throw failure;
+      });
+    } else {
+      failingMock.mockImplementationOnce(
+        () =>
+          new Promise<boolean>((_, reject) => {
+            rejectPaste = reject;
+          })
+      );
+    }
+    const report = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const unhandled = vi.fn();
+    // In jsdom Node, a leaked promise is reported by the process, not window.
+    process.on('unhandledRejection', unhandled);
+    try {
+      renderShortcuts();
+      expect(press('v', { ctrlKey: true })).toBe(true);
+      expect(press('v', { ctrlKey: true, repeat: true })).toBe(true);
+      await flushAsync();
+      expect(pasteSelectionClipboard).toHaveBeenCalledTimes(1);
+      const expectedSystemCalls = stage === 'system' ? 1 : 0;
+      expect(pasteSystemClipboardImage).toHaveBeenCalledTimes(expectedSystemCalls);
+      if (stage === 'system') {
+        expect(pasteSystemClipboardImage).toHaveBeenCalledExactlyOnceWith({
+          documentId: 'document-1',
+          documentRevision: 0,
+        });
+      }
+      if (fault === 'reject') {
+        expect(report).not.toHaveBeenCalled();
+        rejectPaste(failure);
+      }
+      // A microtask flush alone cannot observe Node's unhandled-rejection event.
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      expect(report).toHaveBeenCalledExactlyOnceWith('Failed to paste clipboard', failure);
+      expect(unhandled).not.toHaveBeenCalled();
+      expect(pasteSystemClipboardImage).toHaveBeenCalledTimes(expectedSystemCalls);
+
+      expect(press('v', { metaKey: true })).toBe(true);
+      await flushAsync();
+      expect(pasteSelectionClipboard).toHaveBeenCalledTimes(2);
+      expect(pasteSystemClipboardImage).toHaveBeenCalledTimes(expectedSystemCalls);
+      expect(report).toHaveBeenCalledTimes(1);
+    } finally {
+      process.off('unhandledRejection', unhandled);
+      report.mockRestore();
+    }
+  });
+
+  it('leaves Copy and Paste to a text field without invoking editor commands', () => {
+    renderShortcuts();
+    const input = document.createElement('input');
+    document.body.append(input);
+    input.focus();
+    try {
+      expect(press('c', { metaKey: true }, input)).toBe(false);
+      expect(press('v', { ctrlKey: true }, input)).toBe(false);
+      expect(copyActiveSelection).not.toHaveBeenCalled();
+      expect(pasteSelectionClipboard).not.toHaveBeenCalled();
+      expect(pasteSystemClipboardImage).not.toHaveBeenCalled();
+    } finally {
+      input.remove();
+    }
+  });
+
   it('duplicates through the clipboard with Meta+J', () => {
     renderShortcuts();
 
@@ -927,6 +1059,41 @@ describe('AppKeyboardShortcuts clipboard', () => {
       expect(layerViaCopy).toHaveBeenCalledTimes(1);
       expect(consoleErrorSpy).toHaveBeenCalledExactlyOnceWith('Failed to create a layer from the active selection');
     } finally {
+      consoleErrorSpy.mockRestore();
+    }
+  });
+
+  it('reports the original Layer via Copy rejection once from Meta+J', async () => {
+    const failure = new Error('selection snapshot readback failed');
+    let rejectCopy!: (error: Error) => void;
+    layerViaCopy.mockReturnValueOnce(
+      new Promise<boolean>((_, reject) => {
+        rejectCopy = reject;
+      })
+    );
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const unhandled = vi.fn();
+    window.addEventListener('unhandledrejection', unhandled);
+
+    try {
+      renderShortcuts();
+
+      expect(press('j', { metaKey: true })).toBe(true);
+      expect(press('j', { metaKey: true, repeat: true })).toBe(true);
+      expect(layerViaCopy).toHaveBeenCalledTimes(1);
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
+
+      rejectCopy(failure);
+      await flushAsync();
+
+      expect(consoleErrorSpy).toHaveBeenCalledExactlyOnceWith(
+        'Failed to create a layer from the active selection',
+        failure
+      );
+      expect(consoleErrorSpy.mock.calls[0]?.[1]).toBe(failure);
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('unhandledrejection', unhandled);
       consoleErrorSpy.mockRestore();
     }
   });

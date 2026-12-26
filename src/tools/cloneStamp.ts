@@ -9,8 +9,30 @@ import { blendPixel, clampPointToSize, forEachPixelInRect, pixelIndex, readRgba 
 import { createSelectionAlphaMask } from '../util/selection.ts';
 import { advanceFlowCoverage, FLOW_COVERAGE_SCALE } from '../util/flow-coverage.ts';
 import { PAINT_FLOW_MAX, PAINT_FLOW_MIN } from '../util/brush-airbrush.ts';
-import type { Point, PositionedRasterSelectionMask, SelectionPointPaths, Size } from '../contexts/general-types.ts';
+import { retireCanvas } from '../contexts/retire-canvas.ts';
+import {
+  DocumentSampleMissingError,
+  requiresDocumentSample,
+  type DocumentSample,
+  type DocumentSampleReadback,
+} from './documentSample.ts';
+import type {
+  Point,
+  Pos,
+  PositionedRasterSelectionMask,
+  SelectionPointPaths,
+  Size,
+} from '../contexts/general-types.ts';
 import type { ProcessorToolParams, ToolResult } from './toolProcessors.ts';
+
+/** Photoshop's Sample menu, in its order; the first is the default. */
+export const CLONE_STAMP_SAMPLES = [
+  { value: 'current-layer', label: 'Current Layer' },
+  { value: 'current-and-below', label: 'Current & Below' },
+  { value: 'all-layers', label: 'All Layers' },
+] as const;
+
+export type CloneStampSample = (typeof CLONE_STAMP_SAMPLES)[number]['value'];
 
 export type CloneStampToolArgs = {
   size: number;
@@ -19,7 +41,7 @@ export type CloneStampToolArgs = {
   /** The Alt/Option-clicked sampling origin; stays fixed when Aligned is disabled. */
   source: Point | null;
   /** Most recent aligned sample point; absent in older saved settings and history. */
-  alignedSource?: Point | null;
+  alignedOffset?: Point | null;
   aligned: boolean;
   /** Flow percentage; absent on historical actions that use the pre-Flow renderer. */
   flow?: number;
@@ -27,6 +49,16 @@ export type CloneStampToolArgs = {
   samplingOffset?: Point;
   points: Point[];
   toolName: 'clone-stamp';
+  /**
+   * The layers the source is read from; paint always lands on the active layer. Committed only for
+   * the composite modes, so a Current Layer action records what it always did.
+   */
+  sample?: CloneStampSample;
+  /**
+   * Composite modes only: the document bounds of the raster the points address, at stroke start. A
+   * replay places that raster in the composite by them, so a layer moved since clones the same pixels.
+   */
+  layerBounds?: Pos;
   /** Selection snapshot in processor-raster coordinates. */
   selection?: {
     points: SelectionPointPaths;
@@ -93,8 +125,8 @@ const dabSpan = (center: Point, radius: number, width: number, height: number): 
  * Legacy source offset for history written before Photoshop-style alignment was added.
  *
  * New interactions store `samplingOffset` on the commit args: both modes sample from the
- * source position under the first dab, while Aligned advances its source point across
- * successive strokes in `CloneStampToolArea`. Older history has no such field and must
+ * source position under the first dab, while Aligned keeps one source-to-cursor offset
+ * across successive strokes (`CloneStampToolArea`). Older history has no such field and must
  * retain the exact renderer it was committed with, including the former end-anchored
  * unaligned behavior. `points` is non-empty here because `cloneStroke` checks it first.
  */
@@ -106,6 +138,44 @@ const legacyCloneOffset = (source: Point, points: Point[], aligned: boolean): Po
 
 const isFinitePoint = (point: Point | null | undefined): point is Point =>
   Boolean(point && Number.isFinite(point.x) && Number.isFinite(point.y));
+
+/**
+ * The texels a stroke copies from, as they were when it started. Raster texel `(x, y)` lies at
+ * `(x + left, y + top)` in them: at itself for Current Layer, and at its document position in the
+ * composite for the other modes.
+ */
+type CloneSource = Readonly<Size & { data: Uint8ClampedArray; left: number; top: number }>;
+
+/** What a composite-mode stroke copies from, and where it keeps those pixels between renders. */
+type CompositeRead = Readonly<{ sample: DocumentSample; layerBounds: Point; readback: DocumentSampleReadback }>;
+
+const readComposite = ({ bitmap }: DocumentSample): ImageData => {
+  const { width, height } = bitmap;
+  const copy = new OffscreenCanvas(width, height);
+  try {
+    const context = copy.getContext('2d')!;
+    context.drawImage(bitmap as CanvasImageSource, 0, 0);
+    return context.getImageData(0, 0, width, height);
+  } finally {
+    retireCanvas(copy);
+  }
+};
+
+/**
+ * The composite as a clone source. Its pixel grid is the document's, so the raster's origin is
+ * rounded to it once, like the stroke offset.
+ */
+const compositeSource = ({ sample, layerBounds, readback }: CompositeRead): CloneSource => {
+  const { data, width, height } = (readback.pixels ??= readComposite(sample));
+
+  return {
+    data,
+    width,
+    height,
+    left: Math.round(layerBounds.x - sample.x),
+    top: Math.round(layerBounds.y - sample.y),
+  };
+};
 
 /**
  * One dab of clone stamp: for every texel the tip covers at `center`, composite in the
@@ -127,9 +197,9 @@ const isFinitePoint = (point: Point | null | undefined): point is Point =>
  * transparent region leaves the destination transparent rather than painting it opaque
  * black, which is what a straight colour composite would do.
  *
- * **`sourceData` is never the buffer being written.** That is guaranteed by the caller
- * handing this function a COPY (`cloneStroke`), and every `readRgba` below is indexed
- * into `sourceData` while every `blendPixel` is indexed into `outputData`. Sampling the
+ * **The source is never the buffer being written.** That is guaranteed by the caller
+ * handing this function a COPY or the composite (`cloneStroke`), and every `readRgba` below is
+ * indexed into `from.data` while every `blendPixel` is indexed into `outputData`. Sampling the
  * output instead would make each dab read the copy the previous dab just laid down, which
  * compounds: a stroke carries its own tail forward and a drag that overlaps its own source
  * degenerates into one colour smeared along the path. The offset is constant per stroke
@@ -147,12 +217,13 @@ const isFinitePoint = (point: Point | null | undefined): point is Point =>
  * **`clampPointToSize` on the READ is the same choice the Smudge makes**
  * (`smudgeStroke()`): a dab whose footprint hangs over an edge samples the nearest
  * real texel rather than reading out of range, and `clampPointToSize` also guarantees the
- * integer coordinate `readRgba` needs. It clamps against `raster`, the reduced document
- * extents, which is what keeps a `Size` that disagrees with the buffer from wrapping a read
- * onto another row.
+ * integer coordinate `readRgba` needs. It clamps against the source's own extents, which is what
+ * keeps a `Size` that disagrees with the buffer from wrapping a read onto another row: the reduced
+ * raster for Current Layer, the document for the composite modes, so a read off the document takes
+ * its nearest edge pixel.
  */
 const cloneDab = (
-  sourceData: Uint8ClampedArray,
+  from: CloneSource,
   outputData: Uint8ClampedArray,
   raster: Size,
   center: Point,
@@ -164,8 +235,8 @@ const cloneDab = (
   const span = dabSpan(center, radius, raster.width, raster.height);
   if (!span) return;
 
-  const deltaX = Math.round(offset.x);
-  const deltaY = Math.round(offset.y);
+  const deltaX = Math.round(offset.x) + from.left;
+  const deltaY = Math.round(offset.y) + from.top;
 
   forEachPixelInRect(raster, span, (x, y, byteOffset) => {
     const distanceX = x - center.x;
@@ -179,8 +250,8 @@ const cloneDab = (
     const selectionCoverage = selectionMask ? selectionMask[y * raster.width + x] / 255 : 1;
     if (!(selectionCoverage > 0)) return;
 
-    const from = clampPointToSize({ x: x + deltaX, y: y + deltaY }, raster);
-    blendPixel(outputData, byteOffset, readRgba(sourceData, from.x, from.y, raster.width), weight * selectionCoverage);
+    const at = clampPointToSize({ x: x + deltaX, y: y + deltaY }, from);
+    blendPixel(outputData, byteOffset, readRgba(from.data, at.x, at.y, from.width), weight * selectionCoverage);
   });
 };
 
@@ -196,7 +267,8 @@ type CloneCoverageTile = { coverage: Uint16Array };
  * composition, while accumulated Flow coverage remains bounded by the tool's Opacity ceiling.
  */
 const cloneDabWithFlow = (
-  sourceData: Uint8ClampedArray,
+  from: CloneSource,
+  baseData: Uint8ClampedArray,
   outputData: Uint8ClampedArray,
   raster: Size,
   center: Point,
@@ -210,8 +282,8 @@ const cloneDabWithFlow = (
   const span = dabSpan(center, radius, raster.width, raster.height);
   if (!span) return;
 
-  const deltaX = Math.round(offset.x);
-  const deltaY = Math.round(offset.y);
+  const deltaX = Math.round(offset.x) + from.left;
+  const deltaY = Math.round(offset.y) + from.top;
   const tileColumns = Math.ceil(raster.width / FLOW_TILE_SIZE);
 
   for (let y = span.top; y <= span.bottom; y++) {
@@ -242,13 +314,13 @@ const cloneDabWithFlow = (
       if (nextUnits === previousUnits) continue;
       tile.coverage[localIndex] = nextUnits;
 
-      const offsetPoint = clampPointToSize({ x: x + deltaX, y: y + deltaY }, raster);
-      const source = readRgba(sourceData, offsetPoint.x, offsetPoint.y, raster.width);
+      const at = clampPointToSize({ x: x + deltaX, y: y + deltaY }, from);
+      const source = readRgba(from.data, at.x, at.y, from.width);
       const destinationIndex = pixelIndex(x, y, raster.width);
-      outputData[destinationIndex] = sourceData[destinationIndex]!;
-      outputData[destinationIndex + 1] = sourceData[destinationIndex + 1]!;
-      outputData[destinationIndex + 2] = sourceData[destinationIndex + 2]!;
-      outputData[destinationIndex + 3] = sourceData[destinationIndex + 3]!;
+      outputData[destinationIndex] = baseData[destinationIndex]!;
+      outputData[destinationIndex + 1] = baseData[destinationIndex + 1]!;
+      outputData[destinationIndex + 2] = baseData[destinationIndex + 2]!;
+      outputData[destinationIndex + 3] = baseData[destinationIndex + 3]!;
       blendPixel(outputData, destinationIndex, source, (nextUnits / FLOW_COVERAGE_SCALE) * selectionCoverage);
     }
   }
@@ -262,9 +334,10 @@ const cloneDabWithFlow = (
  * source row `n` alone. A clone dab has no such locality: dab `k` writes the disc around
  * `centers[k]` and reads the disc around `centers[k] + offset`, and with a constant offset
  * the two discs OVERLAP — dab `k+1`'s reads sit inside dab `k`'s writes. There is no order
- * over rows that keeps a one-row buffer correct. So both buffers are whole: `sourceData` is
- * a fresh copy of the read-back because it is the immutable operand every dab reads, and
- * `outputData` is the one the dabs accumulate into.
+ * over rows that keeps a one-row buffer correct. So the buffers are whole: `baseData` is
+ * a fresh copy of the read-back because it is the immutable destination Flow recomposites from
+ * (and, for Current Layer, what every dab reads), and `outputData` is the one the dabs accumulate
+ * into. The composite modes read the composite instead.
  *
  * The copy is what makes the self-reference guarantee structural rather than a promise: the
  * buffer the reads are indexed into is a different object from the buffer the writes are
@@ -279,7 +352,8 @@ const cloneStroke = (
   samplingOffset: Point | undefined,
   flow: number | undefined,
   settings: BrushTipSettings,
-  selectionMask: Uint8Array | null
+  selectionMask: Uint8Array | null,
+  composite: CompositeRead | null
 ): void => {
   if (points.length === 0 || !(settings.opacity > 0) || settings.size <= 0) return;
 
@@ -298,9 +372,9 @@ const cloneStroke = (
   if (centers.length === 0) return;
 
   const image = ctx.getImageData(0, 0, raster.width, raster.height);
-  // A COPY, because the source is the immutable operand every dab reads and the buffer that
+  // A COPY, because the destination as it was is immutable to every dab and the buffer that
   // comes back from `getImageData` is the one the dabs write into. See `cloneDab`.
-  const sourceData = new Uint8ClampedArray(image.data);
+  const baseData = new Uint8ClampedArray(image.data);
   const outputData = image.data;
 
   // New commits carry their exact stroke offset so durable replay does not depend on
@@ -313,11 +387,15 @@ const cloneStroke = (
         : null;
   if (!offset) return;
 
+  const from = composite
+    ? compositeSource(composite)
+    : { data: baseData, width: raster.width, height: raster.height, left: 0, top: 0 };
+
   if (flow === undefined) {
     // Older saved actions, including actions created after Aligned was added but before Flow,
     // retain their exact per-dab renderer.
     for (const center of centers) {
-      cloneDab(sourceData, outputData, raster, center, offset, settings, selectionMask);
+      cloneDab(from, outputData, raster, center, offset, settings, selectionMask);
     }
   } else {
     const flowRate = normalizeCloneStampFlow(flow) / CLONE_STAMP_FLOW_MAX;
@@ -326,7 +404,8 @@ const cloneStroke = (
     const coverageTiles = new Map<number, CloneCoverageTile>();
     for (const center of centers) {
       cloneDabWithFlow(
-        sourceData,
+        from,
+        baseData,
         outputData,
         raster,
         center,
@@ -376,18 +455,27 @@ const cloneStroke = (
  * holding the very object it already had, and the preview would show no edit at all.
  */
 export const cloneStamp =
-  ({ bitmap, size }: ProcessorToolParams) =>
-  ({
-    size: tipSize,
-    hardness,
-    alpha,
-    source,
-    aligned,
-    flow,
-    samplingOffset,
-    points,
-    selection,
-  }: CloneStampToolArgs): ToolResult => {
+  ({ bitmap, size, documentSample, documentReadback }: ProcessorToolParams) =>
+  (args: CloneStampToolArgs): ToolResult => {
+    const {
+      size: tipSize,
+      hardness,
+      alpha,
+      source,
+      aligned,
+      flow,
+      samplingOffset,
+      points,
+      selection,
+      layerBounds,
+    } = args;
+    // Fail closed: copying from the layer instead would paint other pixels than the stroke showed.
+    let composite: CompositeRead | null = null;
+    if (requiresDocumentSample(args)) {
+      if (!documentSample || !layerBounds) throw new DocumentSampleMissingError('clone-stamp');
+      composite = { sample: documentSample, layerBounds, readback: documentReadback ?? {} };
+    }
+
     const canvas = new OffscreenCanvas(size.width, size.height);
     const ctx = canvas.getContext('2d')!;
 
@@ -408,7 +496,7 @@ export const cloneStamp =
     });
 
     const selectionMask = selection ? createSelectionAlphaMask(selection, size, selection) : null;
-    cloneStroke(ctx, size, source, points, aligned, samplingOffset, flow, settings, selectionMask);
+    cloneStroke(ctx, size, source, points, aligned, samplingOffset, flow, settings, selectionMask, composite);
 
     return [canvas];
   };

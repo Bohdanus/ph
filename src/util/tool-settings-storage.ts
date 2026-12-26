@@ -2,12 +2,17 @@ import { cloneDeep } from 'lodash-es';
 
 import { savedDrawPerPen, defaultSettings, lastSavedSettings } from '../tools/settings.ts';
 import { isPaintBlendMode } from '../tools/brush.ts';
+import { COLOR_REPLACEMENT_MODES } from '../tools/colorReplacement.ts';
 import { CROP_OVERLAYS, GRID_DIVISIONS_MAX, GRID_DIVISIONS_MIN } from '../tools/crop.ts';
 import { isMarqueeStyle, isValidMarqueeRatio, isValidMarqueeSize } from '../tools/ellipticalSelection.ts';
+import { TRANSFORM_REFERENCE_POINTS } from '../contexts/affine-transform.ts';
+import { CLONE_STAMP_SAMPLES } from '../tools/cloneStamp.ts';
 import {
   FONT_FAMILIES,
   FONT_SIZE_MAX,
   FONT_SIZE_MIN,
+  LEADING_MAX,
+  LEADING_MIN,
   MAX_LINE_HEIGHT,
   MIN_LINE_HEIGHT,
   TRACKING_MAX,
@@ -56,6 +61,9 @@ const isCropOverlayOrientation: Validator = numberBetween(0, 7, true);
 const isPaintBlendModeValue: Validator = (value) => isPaintBlendMode(value);
 
 const TOOL_FIELDS: Partial<Record<ToolName, FieldValidators>> = {
+  reposition: { autoSelect: isBoolean },
+  // Centre is the default and is stored as no field at all.
+  transform: { referencePoint: oneOf(...TRANSFORM_REFERENCE_POINTS.filter((point) => point !== 'center')) },
   // The legacy Draw bar and the pen presets are separate in-memory stores. `color` is
   // the live foreground swatch; points, point times, and processor flags are gesture state.
   // Per-pen settings live in drawPresets. Persist only which pen is active here so a
@@ -155,6 +163,7 @@ const TOOL_FIELDS: Partial<Record<ToolName, FieldValidators>> = {
     fontSize: numberBetween(FONT_SIZE_MIN, FONT_SIZE_MAX),
     italic: isBoolean,
     lineHeight: numberBetween(MIN_LINE_HEIGHT, MAX_LINE_HEIGHT),
+    leading: numberBetween(LEADING_MIN, LEADING_MAX),
     allCaps: isBoolean,
     smallCaps: isBoolean,
     strikethrough: isBoolean,
@@ -216,10 +225,11 @@ const TOOL_FIELDS: Partial<Record<ToolName, FieldValidators>> = {
     mode: oneOf('add', 'subtract'),
   },
   gradient: {
-    type: oneOf('linear', 'radial'),
+    type: oneOf('linear', 'radial', 'angle', 'reflected', 'diamond'),
     alpha: numberBetween(0, 1),
     colorA: isHexColor,
     colorB: isHexColor,
+    reverse: oneOf(true),
   },
   blur: { radius: numberBetween(0, 100) },
   color: {
@@ -272,6 +282,7 @@ const TOOL_FIELDS: Partial<Record<ToolName, FieldValidators>> = {
     alpha: numberBetween(0, 1),
     flow: numberBetween(1, 100),
     aligned: isBoolean,
+    sample: oneOf(...CLONE_STAMP_SAMPLES.map(({ value }) => value)),
   },
   'red-eye': {
     pupilSize: numberBetween(0, 100),
@@ -295,6 +306,7 @@ const TOOL_FIELDS: Partial<Record<ToolName, FieldValidators>> = {
     tolerance: numberBetween(0, 100),
     smoothness: numberBetween(0, 50),
     limits: oneOf('contiguous', 'discontinuous'),
+    mode: oneOf(...COLOR_REPLACEMENT_MODES),
   },
   'magic-eraser': {
     tolerance: numberBetween(0, 255, true),
@@ -305,6 +317,7 @@ const TOOL_FIELDS: Partial<Record<ToolName, FieldValidators>> = {
     tolerance: numberBetween(0, 255, true),
     alpha: numberBetween(0, 1),
     contiguous: isBoolean,
+    sampleAllLayers: isBoolean,
   },
   eyedropper: { sampleSize: oneOf(1, 3, 5, 11, 31, 51, 101) },
   'color-sampler': { sampleSize: oneOf(1, 3, 5, 11, 31, 51, 101) },

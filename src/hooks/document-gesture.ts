@@ -94,7 +94,17 @@ function notifyDocumentGestureListeners(): void {
   notificationQueued = true;
   queueMicrotask(() => {
     notificationQueued = false;
-    documentGestureListeners.forEach((listener) => listener());
+    // A failed UI observer must not strand a later release waiter. Preserve the first
+    // asynchronous error, but report it only after every listener had its notification.
+    let failure: { error: unknown } | undefined;
+    for (const listener of documentGestureListeners) {
+      try {
+        listener();
+      } catch (error) {
+        failure ??= { error };
+      }
+    }
+    if (failure) throw failure.error;
   });
 }
 
@@ -102,6 +112,18 @@ function notifyDocumentGestureListeners(): void {
 export function subscribeDocumentGesture(listener: () => void): () => void {
   documentGestureListeners.add(listener);
   return () => documentGestureListeners.delete(listener);
+}
+
+/** Resolves once no claim is open: at once when none is, otherwise after the release. */
+export function documentGestureEnd(): Promise<void> {
+  if (openGesture === null) return Promise.resolve();
+  return new Promise((resolve) => {
+    const unsubscribe = subscribeDocumentGesture(() => {
+      if (openGesture !== null) return;
+      unsubscribe();
+      resolve();
+    });
+  });
 }
 
 /**

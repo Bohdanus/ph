@@ -45,6 +45,14 @@ export function durableLayerPresentationMismatch(
       .map(({ kind }) => kind)
       .join(', ')})`;
   }
+  if (replayLayer.resampledFrom) return 'a resampled layer is not pixel-parity approved';
+  if (replayLayer.clippedFrom) return 'a trimmed layer is not pixel-parity approved';
+  // A resized or high-density layer holds more pixels than a picture of it at `bounds`, and the next raster edit would
+  // be made on that picture.
+  const own = existing.bitmap ?? existing.tmpCanvas;
+  if (own && (own.width > Math.ceil(bounds.width) || own.height > Math.ceil(bounds.height))) {
+    return 'the layer holds more pixels than its durable picture';
+  }
   if (
     !isEqual(
       {

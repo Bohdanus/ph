@@ -306,6 +306,8 @@ export function saveDocumentBackedToolSettings(previousArgs: ToolArgs, currentAr
 /** Saves only explicitly changed Text toolbar options, never layer-derived args. */
 export function saveTextToolPreferences(changes: Partial<TextToolArgs>): void {
   Object.assign(lastSavedSettings.text, changes);
+  // A cleared fixed leading leaves no key behind, so a later draft does not carry one.
+  if ('leading' in changes && changes.leading === undefined) delete (lastSavedSettings.text as TextToolArgs).leading;
   scheduleExplicitToolSettingsStorageWrite('text', changes);
 }
 

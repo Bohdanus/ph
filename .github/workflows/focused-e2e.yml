@@ -14,7 +14,8 @@ permissions:
 
 jobs:
   focused-e2e:
-    runs-on: ${{ github.event.client_payload.platform == 'linux' && 'ubuntu-latest' || github.event.client_payload.platform == 'windows' && 'windows-latest' || github.event.client_payload.platform == 'macos' && 'macos-latest' || 'ubuntu-latest' }}
+    # Hosted macOS is paused (PEDEC-48): a macOS request is refused below, on a Linux runner.
+    runs-on: ${{ github.event.client_payload.platform == 'windows' && 'windows-latest' || 'ubuntu-latest' }}
     timeout-minutes: 45
     env:
       PLAYWRIGHT_CHROME_VERSION: '156.0.8078.80'
@@ -34,7 +35,8 @@ jobs:
           [[ "$WORKFLOW_SHA" == "$EXPECTED_WORKFLOW_SHA" ]] || { echo "Mirror main advanced after workflow preflight" >&2; exit 1; }
           [[ "$REQUEST_ID" =~ ^[a-fA-F0-9]{32}$ ]] || { echo "request_id must be 32 hexadecimal characters" >&2; exit 1; }
           [[ "$SOURCE_SHA" =~ ^([a-fA-F0-9]{40}|[a-fA-F0-9]{64})$ ]] || { echo "source_sha must be a full Git object ID" >&2; exit 1; }
-          [[ "$PLATFORM" == "linux" || "$PLATFORM" == "windows" || "$PLATFORM" == "macos" ]] || { echo "Unsupported E2E platform" >&2; exit 1; }
+          [[ "$PLATFORM" != "macos" ]] || { echo "::error::Hosted macOS E2E is paused: deferred, not run. Run the spec on a local Mac." >&2; exit 1; }
+          [[ "$PLATFORM" == "linux" || "$PLATFORM" == "windows" ]] || { echo "Unsupported E2E platform" >&2; exit 1; }
 
       - name: Checkout exact source commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -50,23 +52,34 @@ jobs:
             exit 1
           fi
 
-      - name: Checkout trusted pinned-browser patcher
+      - name: Checkout trusted E2E helpers
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           path: trusted-workflow
-          sparse-checkout: scripts/pin-playwright-browser-config.mjs
+          sparse-checkout: |
+            scripts/pin-playwright-browser-config.mjs
+            scripts/e2e-memory-cap.mjs
+            scripts/lib/e2e-memory-cap.mjs
+            scripts/e2e-run/windows-job.mjs
+            scripts/e2e-run/windows-memory-cap.mjs
+            scripts/e2e-run/windows-job-supervisor.cs
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
-      - name: Preserve trusted pinned-browser patcher
+      - name: Preserve trusted E2E helpers
         shell: bash
         run: |
           cp trusted-workflow/scripts/pin-playwright-browser-config.mjs "$RUNNER_TEMP/pin-playwright-browser-config.mjs"
+          mkdir -p "$RUNNER_TEMP/e2e-cap/lib"
+          cp trusted-workflow/scripts/e2e-memory-cap.mjs "$RUNNER_TEMP/e2e-cap/e2e-memory-cap.mjs"
+          cp trusted-workflow/scripts/lib/e2e-memory-cap.mjs "$RUNNER_TEMP/e2e-cap/lib/e2e-memory-cap.mjs"
+          mkdir -p "$RUNNER_TEMP/e2e-cap/e2e-run"
+          cp trusted-workflow/scripts/e2e-run/windows-job.mjs trusted-workflow/scripts/e2e-run/windows-memory-cap.mjs trusted-workflow/scripts/e2e-run/windows-job-supervisor.cs "$RUNNER_TEMP/e2e-cap/e2e-run/"
           rm -rf -- trusted-workflow
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.nvmrc'
           cache: 'npm'
@@ -102,6 +115,20 @@ jobs:
         shell: bash
         run: node "$RUNNER_TEMP/pin-playwright-browser-config.mjs" verify
 
+      - name: Prepare Linux E2E memory boundary
+        if: ${{ runner.os == 'Linux' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          uid=$(id -u)
+          sudo systemctl start "user@${uid}.service"
+          export XDG_RUNTIME_DIR="/run/user/${uid}"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR}/bus"
+          systemctl --user start dbus.socket
+          systemd-run --user --wait --pipe --collect --property=MemoryMax=8589934592 --property=MemorySwapMax=0 /usr/bin/true
+          echo "XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR}" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=${DBUS_SESSION_BUS_ADDRESS}" >> "$GITHUB_ENV"
+
       - name: Run focused Playwright spec
         env:
           E2E_SPEC: ${{ github.event.client_payload.spec }}
@@ -111,7 +138,7 @@ jobs:
           # which the full CI run in ci.yml leaves out). It changes nothing for any other spec.
           PH_LEAK_AUDIT: '1'
         shell: bash
-        run: npx playwright test --workers=1 "$E2E_SPEC"
+        run: node "$RUNNER_TEMP/e2e-cap/e2e-memory-cap.mjs" --receipt e2e-memory-receipt.json -- node node_modules/@playwright/test/cli.js test --workers=1 "$E2E_SPEC"
 
       - name: Restore checked-out Playwright config
         if: ${{ always() }}
@@ -124,6 +151,7 @@ jobs:
         with:
           name: focused-e2e-${{ github.event.client_payload.platform }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
+            e2e-memory-receipt.json
             playwright-report/
             test-results/
           retention-days: 7

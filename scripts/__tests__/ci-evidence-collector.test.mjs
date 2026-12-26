@@ -729,7 +729,10 @@ describe('deterministic CI evidence collector', () => {
 
   it('refuses to emit a truncated packet when normalized evidence exceeds one MiB', () => {
     const failureCount = 700;
-    const errorText = 'synthetic bounded assertion detail '.repeat(60);
+    // The excerpt of an error is cut at 768 characters, so text beyond that adds nothing to the packet and only makes the
+    // collector slow: 2.1 KB per error took about half a second per pass here and seconds under a busy gate, past the 5 s
+    // processing budget. 875 characters per error still takes the packet to about 1.4 MB, over the one MiB limit.
+    const errorText = 'synthetic bounded assertion detail '.repeat(25);
     const report = {
       stats: { expected: 0, unexpected: failureCount, flaky: 0, skipped: 0, interrupted: 0 },
       suites: [
@@ -1091,6 +1094,8 @@ describe('H1 behavior against the five bounded H0 fixture cases', () => {
     const events = [];
     let prompt = '';
     let calls = 0;
+    let routeValidations = 0;
+    let validatedRoute;
     const interpretation = await interpretUnresolvedQuestion({
       packet: result.packet,
       question: {
@@ -1103,6 +1108,11 @@ describe('H1 behavior against the five bounded H0 fixture cases', () => {
       },
       route: { provider: 'kilo', model },
       validatorReceipt,
+      validateRoute: async (requestedRoute) => {
+        routeValidations += 1;
+        validatedRoute = requestedRoute;
+        return validatorReceipt;
+      },
       journal: makeJournal(events),
       policy: { maximumCalls: 1 },
       environment: { fixture: 'synthetic-h0' },
@@ -1141,6 +1151,8 @@ describe('H1 behavior against the five bounded H0 fixture cases', () => {
     expect(prompt).toContain('Expected available; received no-adapter.');
     expect(prompt).not.toContain('UNSELECTED_ONLY_SENTINEL');
     expect(calls).toBe(1);
+    expect(routeValidations).toBe(1);
+    expect(validatedRoute).toEqual({ provider: 'kilo', model });
     expect(events.map(([name]) => name)).toEqual(['reserve', 'record']);
   });
 });

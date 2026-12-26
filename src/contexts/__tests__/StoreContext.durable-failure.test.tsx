@@ -277,6 +277,7 @@ describe('StoreContext buildDurableDocument fail-closed boundary', () => {
       durableRevision: 1,
       initialSize: { width: 400, height: 300 },
       initialFrame: defaultFrame,
+      initialResolution: null,
     });
     expect(getProbe().store.durableStatus).toBe('current');
   });

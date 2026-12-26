@@ -54,13 +54,25 @@ current conversation by running:
 FIND_SESSION_VERBOSE=1 npm run --silent session:id -- "distinctive phrase copied verbatim from the current user request"
 ```
 
+Records whose stored JSON is unreadable are skipped rather than failing the lookup. The helper counts those in
+top-level sessions inside the time window and says so on stderr; records in a child session or outside the window are
+not counted and are not mentioned. A skipped record can only change the answer if it belongs to a top-level session that ranks ahead of the newest
+readable match (a newer update time, or the same time and a larger session id), because it could be a text part that
+holds the phrase. Then the helper prints no session ID, lists those sessions on stderr and exits with status 2: look
+at them yourself, or take the ID from the host. Skipped records in an older session or in the matching session itself
+leave the answer unchanged, and a warning still says how many were skipped.
+A "no matching session" answer (status 1) after records were skipped may be an incomplete search rather than a clean
+miss. Ties on the update time resolve to the larger session id, so the answer does not depend on row order. The lookup
+reads in one transaction, so a write that lands while it runs cannot make its parts disagree.
+
 The verbose candidate list is written to stderr while the resolved ID stays on stdout. If the current
 chat is absent, the phrase is ambiguous, or the selected row identifies another chat, choose a more
 distinctive phrase from this request and retry; never take the newest unrelated result.
 
 When no phrase is given, the helper falls back to the most recent top-level session across all
 repositories. Do not use that fallback for a commit trailer. If the database cannot be opened or no
-session matches, the helper exits non-zero with a message on stderr.
+session matches, the helper exits with status 1 and a message on stderr. Status 0 means an ID was printed; status 2
+means the newest readable match cannot be trusted (see above). Nothing is printed to stdout in either failure case.
 
 Phrase searches are time-bounded to the last 7 days by default (override with
 `FIND_SESSION_DAYS=N`); this keeps the query fast on multi-gigabyte databases where a full scan

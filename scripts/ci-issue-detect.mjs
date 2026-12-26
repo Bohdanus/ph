@@ -343,8 +343,23 @@ export function ensureReportReceipt({
   return { status: 'fallback-receipt-verified', ...paths, failedStage };
 }
 
-function getRunJobs(runId, repo, { attempt: runAttempt, ...options } = {}) {
+/**
+ * Every job of the run attempt, or an error when the pages do not describe one consistent list.
+ *
+ * `id`, `run_id` and `total_count` are required fields of GitHub's jobs response, `run_attempt` is
+ * optional. A job missing from the list would silently drop its evidence, so a repeated ID, a total
+ * that moves, or a count that differs from it fails the analysis before any log is requested.
+ * Messages carry only validated integers, never raw response text.
+ */
+function getRunJobs(runId, repo, { attempt: runAttempt, active = false, ...options } = {}) {
+  const reject = (reason) => {
+    throw new Error(
+      `GitHub Actions job inventory ${active ? 'unavailable while the run is active' : 'rejected'}: ${reason}`
+    );
+  };
   const jobs = [];
+  const seenIds = new Set();
+  let totalCount = null;
   const endpoint = runAttempt
     ? `/repos/${repo}/actions/runs/${runId}/attempts/${runAttempt}/jobs`
     : `/repos/${repo}/actions/runs/${runId}/jobs`;
@@ -353,12 +368,27 @@ function getRunJobs(runId, repo, { attempt: runAttempt, ...options } = {}) {
     if (!Array.isArray(result.jobs))
       throw new Error(`GitHub Actions jobs response for page ${page} is missing the jobs array`);
     const pageJobs = result.jobs;
-    jobs.push(...pageJobs);
-    const totalCount = Number.isSafeInteger(result.total_count) ? result.total_count : null;
-    if (pageJobs.length < 100 && (totalCount === null || jobs.length >= totalCount)) return { ...result, jobs };
-    if (pageJobs.length === 0) {
-      throw new Error(`GitHub Actions returned ${jobs.length} of ${totalCount} jobs; page ${page} was empty`);
+    const pageTotal = result.total_count;
+    if (!Number.isSafeInteger(pageTotal) || pageTotal < 0) reject(`page ${page} has no valid total_count`);
+    if (totalCount !== null && pageTotal !== totalCount) {
+      reject(`total_count changed from ${totalCount} to ${pageTotal} on page ${page}`);
     }
+    totalCount = pageTotal;
+    for (const job of pageJobs) {
+      if (!Number.isSafeInteger(job?.id) || job.id < 1) reject(`page ${page} has a job without a valid ID`);
+      if (seenIds.has(job.id)) reject(`page ${page} repeats job ID ${job.id}`);
+      if (job.run_id !== undefined && String(job.run_id) !== String(runId)) {
+        reject(`job ${job.id} belongs to a different run`);
+      }
+      if (runAttempt && job.run_attempt !== undefined && job.run_attempt !== runAttempt) {
+        reject(`job ${job.id} belongs to a different run attempt`);
+      }
+      seenIds.add(job.id);
+      jobs.push(job);
+    }
+    if (jobs.length > totalCount) reject(`received ${jobs.length} jobs but total_count is ${totalCount}`);
+    if (pageJobs.length < 100 && jobs.length === totalCount) return { ...result, jobs };
+    if (pageJobs.length === 0) reject(`received ${jobs.length} of ${totalCount} jobs; page ${page} was empty`);
   }
   throw new Error(`GitHub Actions returned ${MAX_JOB_PAGES * 100} or more jobs; pagination cap reached`);
 }
@@ -482,7 +512,8 @@ export function analyzeRun(
     repository_full_name: String(rawRunDetails.repository?.full_name ?? ''),
     head_repository_full_name: String(rawRunDetails.head_repository?.full_name ?? ''),
   };
-  const jobs = getRunJobs(runId, repo, { run, attempt: Number(runAttempt), sleep });
+  const active = typeof rawRunDetails.status === 'string' && rawRunDetails.status !== 'completed';
+  const jobs = getRunJobs(runId, repo, { run, attempt: Number(runAttempt), active, sleep });
 
   const nonSuccessJobs = jobs.jobs.filter((job) =>
     ['failure', 'timed_out', 'cancelled', 'startup_failure', 'action_required'].includes(job.conclusion)

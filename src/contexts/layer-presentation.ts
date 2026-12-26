@@ -5,6 +5,9 @@ import type { BitmapSource } from './general-types.ts';
 import type { Layer, LayerId, LayerSource, LayersRecord } from './layer-types.ts';
 import { isIdentityAffineTransform } from './affine-transform.ts';
 
+/** How an adopted raster is let go of: `release` runs instead of the close, under the document that published it. */
+export type BitmapLease = Readonly<{ documentId: string; release: () => void }>;
+
 /**
  * A request to promote a disposable presentation canvas into the published
  * runtime layer. `canvas` is the identity token: the promotion is refused
@@ -201,7 +204,28 @@ export class DocumentPresentationScope {
   private readonly published = new Map<string, Set<BitmapSource>>();
   private readonly owners = new Map<BitmapSource, Set<string>>();
   private readonly leases = new Map<BitmapSource, Set<() => void>>();
+  /** Per document, every bitmap it published that is not yet confirmed closed, whoever still claims it. */
+  private readonly unclosed = new Map<string, Set<BitmapSource>>();
+  private readonly awaitingClose = new Map<string, () => void>();
   private disposed = false;
+
+  /**
+   * Read-only view, for a memory census, of every bitmap published here and not yet confirmed closed, with the documents
+   * that published it and the leases pinning it.
+   */
+  censusHoldings() {
+    const holdings = new Map<BitmapSource, Set<string>>();
+    for (const byDocument of [this.published, this.unclosed]) {
+      for (const [documentId, bitmaps] of byDocument) {
+        for (const bitmap of bitmaps) holdings.set(bitmap, (holdings.get(bitmap) ?? new Set()).add(documentId));
+      }
+    }
+    return [...holdings].map(([bitmap, documentIds]) => ({
+      bitmap,
+      documentIds: [...documentIds],
+      leases: this.leases.get(bitmap)?.size ?? 0,
+    }));
+  }
 
   /** Records a bitmap the store just published, keyed by owning document. */
   trackPublished(documentId: string, bitmap: BitmapSource): void {
@@ -216,6 +240,9 @@ export class DocumentPresentationScope {
     const owners = this.owners.get(bitmap) ?? new Set<string>();
     owners.add(documentId);
     this.owners.set(bitmap, owners);
+    const unclosed = this.unclosed.get(documentId) ?? new Set<BitmapSource>();
+    unclosed.add(bitmap);
+    this.unclosed.set(documentId, unclosed);
   }
 
   /** Records a materialization lease alongside its presentation bitmap. */
@@ -230,11 +257,22 @@ export class DocumentPresentationScope {
     this.leases.set(bitmap, bitmapLeases);
   }
 
-  /** Drops one document's claim and disposes only after the last owner leaves. */
-  private releaseOwner(documentId: string, bitmap: BitmapSource): void {
-    const bitmapOwners = this.owners.get(bitmap);
-    bitmapOwners?.delete(documentId);
-    if (bitmapOwners?.size) return;
+  /**
+   * Drops one document's claim on every bitmap, then disposes those nobody owns.
+   * Every claim leaves before the first release callback runs, so a publication
+   * made from inside a callback is a new claim that this pass cannot drain.
+   */
+  private releaseOwners(documentId: string, bitmaps: readonly BitmapSource[]): void {
+    for (const bitmap of bitmaps) this.owners.get(bitmap)?.delete(documentId);
+    finishDisposals(bitmaps.map((bitmap) => () => this.disposeUnowned(bitmap)));
+  }
+
+  /**
+   * A reclaimed bitmap keeps its old leases beside the new ones. A missing owner
+   * set means a reentrant release has already disposed it.
+   */
+  private disposeUnowned(bitmap: BitmapSource): void {
+    if (this.owners.get(bitmap)?.size !== 0) return;
     this.owners.delete(bitmap);
 
     const releases = this.leases.get(bitmap);
@@ -244,6 +282,28 @@ export class DocumentPresentationScope {
     } else {
       closePresentationBitmap(bitmap);
     }
+    // Not reached when a release threw. A release callback may have reclaimed the bitmap, which then is still open.
+    if (!this.owners.has(bitmap)) this.confirmClosed(bitmap);
+  }
+
+  private confirmClosed(bitmap: BitmapSource): void {
+    for (const [documentId, bitmaps] of this.unclosed) {
+      if (!bitmaps.delete(bitmap) || bitmaps.size) continue;
+      this.unclosed.delete(documentId);
+      const done = this.awaitingClose.get(documentId);
+      this.awaitingClose.delete(documentId);
+      done?.();
+    }
+  }
+
+  /**
+   * Calls `done` once nothing this scope published for `documentId` is still open: now if that is already so, else when
+   * the last close succeeds, which for a shared bitmap waits for its last owner. A close that threw is never retried, so
+   * `done` is then never called.
+   */
+  whenClosed(documentId: string, done: () => void): void {
+    if (this.unclosed.has(documentId)) this.awaitingClose.set(documentId, done);
+    else done();
   }
 
   /**
@@ -278,7 +338,7 @@ export class DocumentPresentationScope {
     if (!departed.length) return;
     for (const bitmap of departed) owned.delete(bitmap);
     if (!owned.size) this.published.delete(documentId);
-    finishDisposals(departed.map((bitmap) => () => this.releaseOwner(documentId, bitmap)));
+    this.releaseOwners(documentId, departed);
   }
 
   /** Closes every published cache of a document that is being replaced. */
@@ -286,7 +346,7 @@ export class DocumentPresentationScope {
     const owned = this.published.get(documentId);
     if (!owned) return;
     this.published.delete(documentId);
-    finishDisposals([...owned].map((bitmap) => () => this.releaseOwner(documentId, bitmap)));
+    this.releaseOwners(documentId, [...owned]);
   }
 
   /**
@@ -294,19 +354,18 @@ export class DocumentPresentationScope {
    * result that arrives after teardown is closed here instead.
    */
   deliver(task: Promise<BitmapSource | undefined>, publish: (bitmap: BitmapSource) => void): void {
-    void task.then(
-      (bitmap) => {
+    void task
+      .then((bitmap) => {
         if (!bitmap) return;
         if (this.disposed) {
           closePresentationBitmap(bitmap);
           return;
         }
         publish(bitmap);
-      },
-      (error) => {
+      })
+      .catch((error) => {
         console.error('Unable to request a layer presentation promotion', error);
-      }
-    );
+      });
   }
 
   /**
@@ -317,20 +376,17 @@ export class DocumentPresentationScope {
     task: Promise<readonly (BitmapSource | undefined)[]>,
     publish: (bitmaps: readonly (BitmapSource | undefined)[]) => void
   ): void {
-    void task.then(
-      (bitmaps) => {
+    void task
+      .then((bitmaps) => {
         if (this.disposed) {
-          for (const bitmap of bitmaps) {
-            if (bitmap) closePresentationBitmap(bitmap);
-          }
+          finishDisposals(bitmaps.map((bitmap) => () => bitmap && closePresentationBitmap(bitmap)));
           return;
         }
         publish(bitmaps);
-      },
-      (error) => {
+      })
+      .catch((error) => {
         console.error('Unable to request a layer presentation promotion', error);
-      }
-    );
+      });
   }
 
   dispose(): void {

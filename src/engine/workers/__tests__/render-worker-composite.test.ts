@@ -390,6 +390,47 @@ describe('composite rules in the worker core', () => {
     return { posted, handle: c.handle, gpu };
   }
 
+  it('shares the generation limit and duplicate IDs across execute and composite requests', async () => {
+    const posted: WorkerResponse[] = [];
+    const worker = createRenderWorkerCore((m) => posted.push(m), {
+      maxAcceptedOperations: 2,
+      composite: fakeGpu().options,
+    });
+    const execute = (operationId: string) => ({
+      ...ID,
+      type: 'execute',
+      operationId,
+      algorithmVersion: 1,
+      operation: { kind: 'invert-rgb' },
+      input: { width: 1, height: 1, pixels: new Float32Array(4) },
+    });
+    await worker.handle(init);
+    await worker.handle(execute('tile'));
+    await worker.handle(composite('tile', 1));
+    expect(posted.at(-1)).toMatchObject({ type: 'error', code: 'duplicate-operation' });
+    await worker.handle(composite('frame', 1));
+    expect(posted.some((m) => m.type === 'accepted' && m.operationId === 'frame')).toBe(true);
+    await worker.handle(execute('frame'));
+    expect(posted.at(-1)).toMatchObject({ type: 'error', code: 'duplicate-operation' });
+    await worker.handle(composite('overflow', 2));
+    expect(posted.at(-1)).toMatchObject({ type: 'error', code: 'operation-limit' });
+  });
+
+  it('finishes the composite in flight when the generation is exhausted (PEWORK-1170)', async () => {
+    const posted: WorkerResponse[] = [];
+    const gpu = fakeGpu();
+    const worker = createRenderWorkerCore((m) => posted.push(m), { maxAcceptedOperations: 1, composite: gpu.options });
+    await worker.handle(init);
+    gpu.hold(1);
+    await worker.handle(composite('live', 1));
+    await flush();
+    await worker.handle(composite('over', 2));
+    expect(posted.at(-1)).toMatchObject({ type: 'error', code: 'operation-limit', operationId: 'over' });
+    gpu.release();
+    await flush();
+    expect(posted.filter((m) => m.type === 'frame').map((m) => m.operationId)).toEqual(['live']);
+  });
+
   it('dispose destroys the session device and posts nothing for the render in flight', async () => {
     const { posted, handle, gpu } = core();
     gpu.hold(1);

@@ -11,8 +11,8 @@ import { estimateReplayMs, readFilterCostModel, type FilterCostModel } from './r
  * to the hardware it was measured on; anything that does not bind is refused and the gate stays inactive.
  *
  * WHAT `qualifyFilterBudgetProfile` CHECKS, in order (the first failure names itself and stops):
- *   input        read once into bounded plain data (accessors, Proxies, symbols, cycles, -0 and non-finite
- *                numbers are refused), so what is checked is what is returned
+ *   input        read once into bounded plain data (accessors, symbols, extra array fields, cycles, -0 and
+ *                non-finite numbers are refused; unreadable objects also fail), so what is checked is what is returned
  *   profile      schema, fingerprint, limits, cost model, derivation rule, receipt digests (exact keys)
  *   digest       sha256 of the profile's canonical JSON equals the reviewed `expectedDigest` (a committed value)
  *   receipts     each is a well-formed `ph.filter-stress-receipt/1`; the SET of their digests equals the
@@ -158,43 +158,81 @@ const MAX_DEPTH = 8;
 const MAX_NODES = 200_000;
 const MAX_ARRAY = 10_000;
 const MAX_TEXT = 512;
+/** Metadata envelope, not a measured device memory budget. Applies to a whole qualification input,
+ * including its receipts. Bound escaped canonical JSON before constructing it or its UTF-8 bytes;
+ * the independent per-diagnostics limit still applies. */
+const MAX_CANONICAL_JSON_CHARS = 16 * 1024 * 1024;
 
 class NotPlain extends Error {}
 
+type PlainBudget = { nodes: number; jsonChars: number };
+
+function chargeJson(budget: PlainBudget, chars: number): void {
+  budget.jsonChars += chars;
+  if (budget.jsonChars > MAX_CANONICAL_JSON_CHARS) throw new NotPlain('too many canonical JSON characters');
+}
+
 /** A null-prototype deep copy of own enumerable DATA properties, bounded; throws `NotPlain` for anything else. */
-function plainCopy(value: unknown, depth: number, budget: { nodes: number }): unknown {
+function plainCopy(value: unknown, depth: number, budget: PlainBudget): unknown {
   budget.nodes += 1;
   if (budget.nodes > MAX_NODES) throw new NotPlain('too many values');
   if (depth > MAX_DEPTH) throw new NotPlain('nested too deeply');
   const type = typeof value;
-  if (value === null || type === 'boolean') return value;
-  if (type === 'string') {
-    if ((value as string).length > MAX_TEXT) throw new NotPlain('a string that is too long');
+  if (value === null || type === 'boolean') {
+    chargeJson(budget, value === null || value === true ? 4 : 5);
     return value;
   }
-  if (type === 'number') {
-    if (!Number.isFinite(value as number)) throw new NotPlain('a non-finite number');
+  if (typeof value === 'string') {
+    if (value.length > MAX_TEXT) throw new NotPlain('a string that is too long');
+    // Count escaping as well as delimiters; the individual string is already bounded.
+    chargeJson(budget, JSON.stringify(value).length);
+    return value;
+  }
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) throw new NotPlain('a non-finite number');
     if (Object.is(value, -0)) throw new NotPlain('negative zero');
+    chargeJson(budget, JSON.stringify(value).length);
     return value;
   }
   if (type !== 'object') throw new NotPlain(`a ${type} is not plain data`);
   if (Array.isArray(value)) {
-    if (value.length > MAX_ARRAY) throw new NotPlain('an array that is too long');
+    if (Object.getPrototypeOf(value) !== Array.prototype) throw new NotPlain('not a plain array');
+    const lengthDescriptor = Object.getOwnPropertyDescriptor(value, 'length');
+    const length: unknown = lengthDescriptor && 'value' in lengthDescriptor ? lengthDescriptor.value : undefined;
+    if (typeof length !== 'number' || !Number.isSafeInteger(length) || length < 0 || length > MAX_ARRAY) {
+      throw new NotPlain('an invalid or oversized array');
+    }
+    // An ordinary dense JSON array has exactly length + one own keys (the indices and length).
+    // Missing indices are checked below; extra keys, even symbols or nonenumerable keys, are refused.
+    const ownKeys = Reflect.ownKeys(value);
+    if (ownKeys.length !== length + 1) throw new NotPlain('extra or missing array properties');
+    const keys = new Set(ownKeys);
+    chargeJson(budget, 2 + Math.max(0, length - 1));
     const copy: unknown[] = [];
-    for (let i = 0; i < value.length; i += 1) {
-      const d = Object.getOwnPropertyDescriptor(value, i);
-      if (d === undefined || !('value' in d)) throw new NotPlain('a hole or an accessor in an array');
+    for (let i = 0; i < length; i += 1) {
+      const key = String(i);
+      if (!keys.has(key)) throw new NotPlain('missing array index');
+      const d = Object.getOwnPropertyDescriptor(value, key);
+      if (d === undefined || !('value' in d) || !d.enumerable)
+        throw new NotPlain('a hole or a non-plain array property');
       copy.push(plainCopy(d.value, depth + 1, budget));
     }
     return copy;
   }
   const proto = Object.getPrototypeOf(value) as unknown;
   if (proto !== null && proto !== Object.prototype) throw new NotPlain('not a plain object');
+  const keys = Reflect.ownKeys(value as object);
+  if (keys.length > MAX_NODES - budget.nodes) throw new NotPlain('too many values');
+  chargeJson(budget, 2 + Math.max(0, keys.length - 1));
   const copy = Object.create(null) as Record<string, unknown>;
-  for (const key of Reflect.ownKeys(value as object)) {
+  for (const key of keys) {
     if (typeof key === 'symbol') throw new NotPlain('a symbol key');
-    const d = Object.getOwnPropertyDescriptor(value, key)!;
-    if (!('value' in d) || !d.enumerable) throw new NotPlain(`property ${key} is not a plain data property`);
+    if (key.length > MAX_TEXT) throw new NotPlain('a property key that is too long');
+    // The key's JSON string and colon; reordering keys for the digest does not change this total.
+    chargeJson(budget, JSON.stringify(key).length + 1);
+    const d = Object.getOwnPropertyDescriptor(value, key);
+    if (d === undefined || !('value' in d) || !d.enumerable)
+      throw new NotPlain(`property ${key} is not a plain data property`);
     copy[key] = plainCopy(d.value, depth + 1, budget);
   }
   return copy;
@@ -202,7 +240,7 @@ function plainCopy(value: unknown, depth: number, budget: { nodes: number }): un
 
 function readPlain(value: unknown): unknown {
   try {
-    return plainCopy(value, 0, { nodes: 0 });
+    return plainCopy(value, 0, { nodes: 0, jsonChars: 0 });
   } catch (error) {
     if (error instanceof NotPlain) throw error;
     // A Proxy trap or a getter that throws: refused like any other non-plain value.

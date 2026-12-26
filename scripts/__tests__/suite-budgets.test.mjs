@@ -82,9 +82,13 @@ const MINIMUM_FACTOR = 3;
 
 /** The suites this guard knows about, kept so the derived set has something to equal. */
 const BUDGETED = [
+  'fleet-capacity.test.mjs',
+  'process-candidates.test.mjs',
+  'review-preview-custody.test.mjs',
   'agent-board.test.mjs',
   'agent-commit-profile.test.mjs',
   'agents-citations.test.mjs',
+  'assert-worktree.test.mjs',
   'audit-merge-loss.test.mjs',
   'chat-loose-end-scan.test.mjs',
   'check-export-baseline-provenance.test.mjs',
@@ -97,21 +101,31 @@ const BUDGETED = [
   'ci-push-guard.test.mjs',
   'ci-issue-detect.test.mjs',
   'ci-prompts.test.mjs',
+  'ci-regression-boundary.test.mjs',
   'docs-index.test.mjs',
   'dispose-worktree.test.mjs',
   'dispose-worktree-salvage-bytes.test.mjs',
+  'e2e-clean.test.mjs',
+  'e2e-memory-cap.test.mjs',
+  'e2e-memory-cap.fake-linux.test.mjs',
+  'e2e-memory-platforms.test.mjs',
+  'e2e-memory-receipt.test.mjs',
+  'e2e-memory-receipt-failure.test.mjs',
   'e2e-run-grace.test.mjs',
   'e2e-run.test.mjs',
   'hook-dispatcher.test.mjs',
+  'install-e2e-browser.test.mjs',
   'install-hook.test.mjs',
   'entrypoint.test.mjs',
   'fenced-landing.test.mjs',
+  'find-session-id.test.mjs',
   'free-chat-search-agent.test.mjs',
   'free-model-kilo.test.mjs',
   'free-model-pool.test.mjs',
   'gated-command.test.mjs',
   'git-operation-marker-status.test.mjs',
   'king-card-size.test.mjs',
+  'king-landed.test.mjs',
   'king-pickup-report.test.mjs',
   'install-no-hooks.test.mjs',
   'landing-cas.test.mjs',
@@ -119,13 +133,16 @@ const BUDGETED = [
   'landing-crash.test.mjs',
   'main-landing-alert.test.mjs',
   'main-landing-blocked-recovery.test.mjs',
+  'main-landing-refreeze-landed.open-defect.test.mjs',
   'main-worktree-guard.test.mjs',
+  'main-worktree-guard-recipe.test.mjs',
   'mirror-e2e.test.mjs',
   'merge-release.test.mjs',
   'merge-takeover-guard.test.mjs',
   'merge-takeover-guard-install.test.mjs',
   'landing-attempt-fence.test.mjs',
   'mutation-fixture.test.mjs',
+  'named-path-receipt.test.mjs',
   'nightly-hardening-drain.test.mjs',
   'orphan-branches.test.mjs',
   'ownership-orchestration.test.mjs',
@@ -149,10 +166,13 @@ const BUDGETED = [
   'publication-graph.test.mjs',
   'publish-main-ssh.test.mjs',
   'publish-main.cli.review.test.mjs',
+  'qualify-filters-source-identity.test.mjs',
+  'filter-gpu-surface.git.review.test.mjs',
   'quiet-command.test.mjs',
   'reconcile-report.test.mjs',
   'recover-stale-auto-merge.test.mjs',
   'reference-transaction.test.mjs',
+  'repo-state-directed-landing.test.mjs',
   'repo-state-gate.test.mjs',
   'review-builder.test.mjs',
   'review-dossier.test.mjs',
@@ -164,11 +184,16 @@ const BUDGETED = [
   'skills-mirrors.test.mjs',
   'supervised-test.test.mjs',
   'sync-agent-skills.test.mjs',
+  'test-staged.test.mjs',
+  'ticket-prior-work.test.mjs',
   'tsc-guard.test.mjs',
   'task-start.test.mjs',
   'tool-cache.test.mjs',
+  'windows-job-supervisor.test.mjs',
   'worktree-inventory.test.mjs',
   'wsl-setup.test.mjs',
+  'wsl-checkout-preflight.test.mjs',
+  'wsl-landing-preflight.test.mjs',
 ];
 
 /**
@@ -313,7 +338,7 @@ describe('the scripts suites declare a budget their own work fits inside', () =>
           'what actually applies to that test.'
       ).toBeGreaterThanOrEqual(DEFAULT_TIMEOUT * MINIMUM_FACTOR);
     }
-  }, 15_000);
+  }, 180_000);
 });
 
 /**

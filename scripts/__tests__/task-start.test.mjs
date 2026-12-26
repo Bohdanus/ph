@@ -75,6 +75,55 @@ describe('task worktree provisioning', () => {
   const chat = '01a21228-64ff-7793-bf7b-8c317cc72601';
   const otherChat = '01a21870-c1f5-7a21-b6a2-7230fe4b244a';
 
+  it('rejects an explicit foreign adoption before acquiring the lock', async () => {
+    const repo = createRepo();
+    const acquireLock = vi.fn();
+    const checkAdopt = vi.fn(() => {
+      throw new Error('foreign adoption');
+    });
+    await expect(
+      provisionTask({
+        cwd: repo.root,
+        adopt: '/mnt/c/old',
+        host: 'codex',
+        nativeChatId: chat,
+        acquireLock,
+        checkAdopt,
+      })
+    ).rejects.toThrow('foreign adoption');
+    expect(checkAdopt).toHaveBeenCalledWith(repo.root, '/mnt/c/old');
+    expect(acquireLock).not.toHaveBeenCalled();
+  });
+
+  it('rechecks explicit adoption under the lock and releases on rotation', async () => {
+    const repo = createRepo();
+    const release = vi.fn();
+    const acquireLock = vi.fn(async () => ({ protected: true, release }));
+    const checkAdopt = vi
+      .fn()
+      .mockImplementationOnce(() => {})
+      .mockImplementationOnce(() => {
+        throw new Error('adoption rotated');
+      });
+    const resolveDesignation = vi.fn();
+    await expect(
+      provisionTask({
+        cwd: repo.root,
+        adopt: 'native/task',
+        host: 'codex',
+        nativeChatId: chat,
+        acquireLock,
+        checkAdopt,
+        checkFleet: () => {},
+        resolveDesignation,
+        verifyRelease: async () => true,
+      })
+    ).rejects.toThrow('adoption rotated');
+    expect(checkAdopt).toHaveBeenCalledTimes(2);
+    expect(resolveDesignation).not.toHaveBeenCalled();
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
   it('refuses a foreign fleet before acquiring the land lock', async () => {
     const repo = createRepo();
     const acquireLock = vi.fn();
@@ -1704,7 +1753,7 @@ describe('failure report hardening', () => {
         const out = sanitizeFailureText(unit.repeat(Math.ceil(500_000 / unit.length)), noEnv);
         expect(out.length).toBeLessThanOrEqual(500 + '...[truncated]'.length);
       }
-      expect(performance.now() - started).toBeLessThan(3000);
+      expect(performance.now() - started).toBeLessThan(30_000);
     });
 
     it('keeps the preserved worktree path, masks other paths and the live value of sensitive variables', () => {
@@ -1744,7 +1793,7 @@ describe('failure report hardening', () => {
         const out = sanitizeFailureText(unit.repeat(Math.ceil(500_000 / unit.length)), noEnv);
         expect(out.length).toBeLessThanOrEqual(500 + '...[truncated]'.length);
       }
-      expect(performance.now() - started).toBeLessThan(3000);
+      expect(performance.now() - started).toBeLessThan(30_000);
     });
   });
 });

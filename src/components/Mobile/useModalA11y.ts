@@ -42,6 +42,10 @@ const getFocusable = (panel: HTMLElement) =>
  * handling (PEWORK-636). Because the stop happens at document CAPTURE, the event never
  * reaches its target or React's root listener: an `onKeyDown` inside an `ownsKeyboard` drawer
  * will never fire, so key handling for such a drawer has to go through this hook.
+ *
+ * A key from inside another `aria-modal` dialog is left alone in both modes: such a dialog is
+ * stacked above the drawer (the recovery prompt can arrive while the menu is open) and owns its
+ * own Escape, Tab wrap and shortcut suppression.
  */
 export function useModalA11y(
   isOpen: boolean,
@@ -65,11 +69,15 @@ export function useModalA11y(
     if (!activeElement || !panel?.contains(activeElement)) panel?.focus();
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      const dialog = event.target instanceof Element ? event.target.closest('[aria-modal="true"]') : null;
+      if (dialog && !dialog.contains(panel)) return;
       if (ownsKeyboard) event.stopPropagation();
 
       if (event.key === 'Escape') {
         event.preventDefault();
-        onCloseRef.current();
+        // A prompt stacked over the drawer keeps Escape even when its disabled buttons left the focus on the body.
+        const alerts = [...document.querySelectorAll('[role="alertdialog"][aria-modal="true"]')];
+        if (alerts.every((alert) => alert.contains(panel))) onCloseRef.current();
         return;
       }
 

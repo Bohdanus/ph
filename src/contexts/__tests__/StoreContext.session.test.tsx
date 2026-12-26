@@ -7,11 +7,11 @@ import type { HistoryItem } from '../history-types.ts';
 import type { Layer } from '../layer-types.ts';
 import { OPEN_DOCUMENT_ACTION, TOOL_ACTION } from '../../util/constants.ts';
 import { useHistory } from '../useHistory.ts';
-import { checkPresentationToken } from '../../engine/workspace/session-identity.ts';
 import {
   captureStoreDataToken,
   captureStorePresentationToken,
   checkStoreDataToken,
+  checkStorePresentationToken,
   observeStoreSession,
   SINGLE_SESSION_ACTIVATION_EPOCH,
 } from '../../engine/workspace/store-session.ts';
@@ -135,7 +135,7 @@ describe('the real store read as one workspace session (PEWORK-574 slice 2)', ()
     expect(app.store().history.map((row) => row.id)).toEqual(aRowIds);
     expect(aRowIds).toEqual(['baseline']);
     expect(checkStoreDataToken(data, app.store())).toEqual({ ok: false, reason: 'other-session' });
-    expect(checkPresentationToken(presentation, observeStoreSession(app.store(), EPOCH))).toEqual({
+    expect(checkStorePresentationToken(presentation, app.store(), observeStoreSession(app.store(), EPOCH))).toEqual({
       ok: false,
       reason: 'other-session',
     });

@@ -17,7 +17,7 @@ function heapBytes(): number | null {
 
 // Prepare separately so transport buffers are outside the measured loader interval.
 let prepared: File | null = null;
-let retainedImage: HTMLImageElement | null = null;
+let retainedBitmap: ImageBitmap | null = null;
 let readyBoundary: Boundary | null = null;
 const boundary = (marker: string): Boundary => ({
   marker,
@@ -32,13 +32,14 @@ export function prepareFile(base64: string): void {
 }
 export function clearFile(): void {
   prepared = null;
-  retainedImage = null;
+  retainedBitmap?.close();
+  retainedBitmap = null;
   readyBoundary = null;
 }
 
 // Scope all prototype hooks to this isolated page and the exact synthetic file.
 export function finishFile(): Boundary {
-  if (!retainedImage) throw new Error('No retained image');
+  if (!retainedBitmap) throw new Error('No retained bitmap');
   return boundary('release');
 }
 
@@ -61,33 +62,64 @@ export async function measureFile(
   if (!file) throw new Error('No prepared fixture');
   const readerProto = FileReader.prototype;
   const readDescriptor = Object.getOwnPropertyDescriptor(readerProto, 'readAsDataURL');
+  const createObjectUrlDescriptor = Object.getOwnPropertyDescriptor(URL, 'createObjectURL');
   const srcDescriptor = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src');
-  if (!readDescriptor?.value || !srcDescriptor?.set || !readDescriptor.configurable || !srcDescriptor.configurable)
+  if (
+    !readDescriptor?.value ||
+    !createObjectUrlDescriptor?.value ||
+    !srcDescriptor?.set ||
+    !readDescriptor.configurable ||
+    !createObjectUrlDescriptor.configurable ||
+    !srcDescriptor.configurable
+  )
     throw new Error('Browser does not support scoped decoder instrumentation');
   const boundaries: Boundary[] = readyBoundary ? [readyBoundary] : [];
   const mark = (marker: string) => boundaries.push(boundary(marker));
   const originalRead = readDescriptor.value as FileReader['readAsDataURL'];
+  const originalCreateObjectURL = createObjectUrlDescriptor.value as typeof URL.createObjectURL;
   const originalSet = srcDescriptor.set;
-  let readerSeen = false;
-  const state: { reader: FileReader | null } = { reader: null };
+  let sourceSeen = false;
+  const state: { reader: FileReader | null; sourceUrl: string | null; loaderPath: 'blob-url' | 'data-url' | null } = {
+    reader: null,
+    sourceUrl: null,
+    loaderPath: null,
+  };
   let srcSeen = false;
   Object.defineProperty(readerProto, 'readAsDataURL', {
     ...readDescriptor,
     value(this: FileReader, blob: Blob) {
       if (blob === file) {
-        if (readerSeen) throw new Error('Unexpected repeated PNG read');
-        readerSeen = true;
+        if (sourceSeen) throw new Error('Unexpected repeated PNG source read');
+        sourceSeen = true;
+        state.loaderPath = 'data-url';
         state.reader = this;
-        mark('read-start');
+        mark('source-start');
       }
       return originalRead.call(this, blob);
     },
   });
   try {
+    Object.defineProperty(URL, 'createObjectURL', {
+      ...createObjectUrlDescriptor,
+      value(this: typeof URL, blob: Blob) {
+        if (blob === file) {
+          if (sourceSeen) throw new Error('Unexpected repeated PNG source read');
+          sourceSeen = true;
+          state.loaderPath = 'blob-url';
+          mark('source-start');
+          state.sourceUrl = originalCreateObjectURL.call(this, blob);
+          return state.sourceUrl;
+        }
+        return originalCreateObjectURL.call(this, blob);
+      },
+    });
     Object.defineProperty(HTMLImageElement.prototype, 'src', {
       ...srcDescriptor,
       set(this: HTMLImageElement, value: string) {
-        if (readerSeen && !srcSeen && state.reader?.result === value && value.startsWith('data:image/png')) {
+        const isDataUrl =
+          typeof value === 'string' && state.reader?.result === value && value.startsWith('data:image/png');
+        const isBlobUrl = state.sourceUrl !== null && state.sourceUrl === value;
+        if (sourceSeen && !srcSeen && (isDataUrl || isBlobUrl)) {
           srcSeen = true;
           state.reader = null;
           mark('image-src');
@@ -99,15 +131,27 @@ export async function measureFile(
     mark('load-start');
     const image = await loadImageFile(file);
     mark('image-loaded');
-    if (!readerSeen || !srcSeen || boundaries.length !== (readyBoundary ? 5 : 4))
-      throw new Error('PNG loader did not follow the expected FileReader/DataURL path');
+    if (!sourceSeen || !srcSeen || state.loaderPath === null || boundaries.length !== (readyBoundary ? 5 : 4))
+      throw new Error('PNG loader did not follow an observed data URL or Blob URL path');
     if (expected && (image.naturalWidth !== expected.width || image.naturalHeight !== expected.height))
       throw new Error('Decoded dimensions differ from the fixture');
-    retainedImage = image;
-    return { boundaries, elapsedMs: performance.now() - start, width: image.naturalWidth, height: image.naturalHeight };
+    // The application converts the loader's mutable HTMLImageElement to an immutable ImageBitmap before adopting
+    // it into a document layer. Exercise that real allocation boundary too: onload alone does not prove pixel residency.
+    retainedBitmap = await createImageBitmap(image);
+    mark('bitmap-adopted');
+    if (retainedBitmap.width !== image.naturalWidth || retainedBitmap.height !== image.naturalHeight)
+      throw new Error('Materialized bitmap dimensions differ from the decoded image');
+    return {
+      boundaries,
+      elapsedMs: performance.now() - start,
+      width: image.naturalWidth,
+      height: image.naturalHeight,
+      loaderPath: state.loaderPath,
+    };
   } finally {
     state.reader = null;
     Object.defineProperty(readerProto, 'readAsDataURL', readDescriptor);
+    Object.defineProperty(URL, 'createObjectURL', createObjectUrlDescriptor);
     Object.defineProperty(HTMLImageElement.prototype, 'src', srcDescriptor);
   }
 }

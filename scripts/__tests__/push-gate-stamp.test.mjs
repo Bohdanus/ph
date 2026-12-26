@@ -3,7 +3,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { PUSH_GATE_COMMANDS, runPushGate } from '../gate-push.mjs';
+import { PUBLISH_GATE_COMMANDS, PUSH_GATE_COMMANDS, gateCommandsFor, runPushGate } from '../gate-push.mjs';
 import { runCheck } from '../lib/push-gate-stamp-cli.mjs';
 import {
   STAMP_DIRNAME,
@@ -82,7 +82,17 @@ describe('gateDefinitionHash', () => {
   it('is stable and changes with any command', () => {
     expect(gateDefinitionHash(PUSH_GATE_COMMANDS)).toBe(gateDefinitionHash(structuredClone(PUSH_GATE_COMMANDS)));
     expect(gateDefinitionHash([...PUSH_GATE_COMMANDS, ['npm', ['run', 'extra']]])).not.toBe(GATE);
-    expect(gateDefinitionHash(PUSH_GATE_COMMANDS.slice(0, 1))).not.toBe(GATE);
+    expect(gateDefinitionHash(PUBLISH_GATE_COMMANDS)).not.toBe(GATE);
+  });
+});
+
+describe('gateCommandsFor', () => {
+  it.each([
+    ['set to 1', { PH_HEAVY_REQUIRE_PROTECTION: '1' }, PUBLISH_GATE_COMMANDS],
+    ['empty', { PH_HEAVY_REQUIRE_PROTECTION: '' }, PUSH_GATE_COMMANDS],
+    ['unset', {}, PUSH_GATE_COMMANDS],
+  ])('picks the list when the protection variable is %s', (_name, env, commands) => {
+    expect(gateCommandsFor(env)).toBe(commands);
   });
 });
 
@@ -456,6 +466,25 @@ describe('runPushGate', () => {
     expect(checkPush({ cwd: repo.dir, shas: [repo.head()], gateHash: GATE, env: {} })).toMatchObject({ reuse: true });
   });
 
+  it('runs the publication list for a push to main, and only its stamp vouches for such a push', async () => {
+    const repo = makeRepo();
+    const feature = { PH_HEAVY_REQUIRE_PROTECTION: '' };
+    const publication = { PH_HEAVY_REQUIRE_PROTECTION: '1' };
+    const gate = async (env) => {
+      const ran = [];
+      const run = async (command, args) => (ran.push([command, args]), 0);
+      expect(await runPushGate({ cwd: repo.dir, env, run, write: () => {} })).toBe(0);
+      return ran;
+    };
+    const reuse = (env) => runCheck([repo.head()], { cwd: repo.dir, env, write: () => {} });
+
+    expect(await gate(feature)).toEqual(PUSH_GATE_COMMANDS);
+    expect(reuse(publication)).toBe(1);
+    expect(reuse(feature)).toBe(0);
+    expect(await gate(publication)).toEqual(PUBLISH_GATE_COMMANDS);
+    expect(reuse(publication)).toBe(0);
+  });
+
   it('runs every command in the checkout it snapshots', async () => {
     const repo = makeRepo();
     const seen = [];
@@ -473,7 +502,8 @@ describe('runPushGate', () => {
     const ran = [];
     const status = await runPushGate({
       cwd: repo.dir,
-      env: {},
+      // The publication list, so there is a later command that must not run.
+      env: { PH_HEAVY_REQUIRE_PROTECTION: '1' },
       run: async (command, args) => (ran.push(args), ran.length === 1 ? 7 : 0),
       write: () => {},
     });
@@ -516,7 +546,7 @@ describe('push-gate-stamp check (CLI)', () => {
     spawnSync(process.execPath, [join(SCRIPTS, 'push-gate-stamp.mjs'), ...args], {
       cwd: repo.dir,
       encoding: 'utf8',
-      env: { ...process.env, PH_PUSH_GATE_FORCE: '', ...env },
+      env: { ...process.env, PH_PUSH_GATE_FORCE: '', PH_HEAVY_REQUIRE_PROTECTION: '', ...env },
     });
 
   it('exits 0 and says so when the tree has a fresh stamp', () => {
@@ -564,6 +594,7 @@ describe('push-gate-stamp check (CLI)', () => {
   it('runCheck answers 1 and says why when the stamp check itself throws', () => {
     const lines = [];
     const status = runCheck(['a'.repeat(40)], {
+      env: {},
       write: (line) => lines.push(line),
       check: () => {
         throw new Error('boom');
@@ -576,7 +607,7 @@ describe('push-gate-stamp check (CLI)', () => {
   it('runCheck returns the exit code and prints through the injected writer', () => {
     const repo = makeRepo();
     const lines = [];
-    expect(runCheck([repo.head()], { cwd: repo.dir, write: (line) => lines.push(line) })).toBe(1);
+    expect(runCheck([repo.head()], { cwd: repo.dir, env: {}, write: (line) => lines.push(line) })).toBe(1);
     expect(lines).toHaveLength(1);
   });
 });

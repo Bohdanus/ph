@@ -2,7 +2,9 @@ import { renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createMockCanvas, createMockImageBitmap } from '@/__tests__/fixtures/canvas.ts';
+import { PathPixelCanvas, stubPathPixelCanvas } from '@/__tests__/fixtures/pathPixelCanvas.ts';
 import { stubPixelOffscreenCanvas } from '@/__tests__/fixtures/pixelCanvas.ts';
+import { encodeRasterSelectionMask } from '../../util/selection-mask.ts';
 import type { Selection, SelectionClipboard } from '../general-types.ts';
 import type { DocumentFrame } from '../document-frame.ts';
 import * as selectionUtils from '../../util/selection.ts';
@@ -47,6 +49,7 @@ vi.mock('../StoreContext.tsx', () => ({
       canvasRef: storeState.canvasRef,
       getCurrentState: () => storeState,
       isStoreMounted: () => storeState.isStoreMounted,
+      isWorkspaceShell: () => false,
       documentId: storeState.documentId,
       documentRevision: storeState.documentRevision,
       documentFrame: storeState.documentFrame,
@@ -185,6 +188,60 @@ describe('useSelectionClipboard copy guards', () => {
     // The passed selection is the one marked as copied, not the active one.
     expect(dispatchMock).toHaveBeenCalledWith({ type: 'MARK_SELECTION_COPIED', payload: { id: 'selection-2' } });
     expect(dispatchMock).not.toHaveBeenCalledWith({ type: 'MARK_SELECTION_COPIED', payload: { id: 'selection-1' } });
+  });
+
+  it.each([
+    ['inside a frame with a negative origin', { x: -4, y: -3 }, { x: -1, y: 0, width: 9, height: 9 }],
+    ['cut by a cropped frame', { x: 3, y: 2 }, { x: 3, y: 2, width: 6, height: 7 }],
+  ])('copies one feathered coverage for every representation %s', async (_label, origin, expectedPos) => {
+    stubPathPixelCanvas();
+    const source = new PathPixelCanvas(16, 16);
+    source.pixels.fill(255);
+    storeState.canvasRef = { current: source };
+    storeState.documentFrame = { ...origin, width: 16, height: 16 };
+    storeState.totalSize = { width: 16, height: 16 };
+
+    const box = origin.x < 0 ? { x: 1, y: 2 } : { x: 2, y: 2 };
+    const pos = { ...box, width: 5, height: 5 };
+    const corners = [
+      { x: 0, y: 0 },
+      { x: 5, y: 0 },
+      { x: 5, y: 5 },
+      { x: 0, y: 5 },
+    ];
+    const metadata = { featherRadius: 2 };
+    const lasso = polygonSelection({ pos, points: [corners], metadata });
+    const mask = encodeRasterSelectionMask(new Uint8Array(25).fill(1), 5, 5, { x: 0, y: 0, width: 5, height: 5 })!;
+    const selections = [
+      lasso,
+      { ...lasso, geometry: 'rectangle', sourceTool: 'rectangular-selection' } satisfies Selection,
+      { ...lasso, points: [], rasterMask: mask, sourceTool: 'magic-wand' } satisfies Selection,
+    ];
+
+    // Alpha only: a transparent pixel's colour does not survive a canvas round trip.
+    const alphaOf = (bitmap: unknown) =>
+      Array.from((bitmap as PathPixelCanvas).pixels).filter((_, index) => index % 4 === 3);
+    const copies: { pos: unknown; alpha: number[] }[] = [];
+    for (const selection of selections) {
+      storeState.selections = [selection];
+      dispatchMock.mockClear();
+      createLayerFromBitmapMock.mockClear();
+      const api = renderProbe();
+      expect(api.copyActiveSelection()).toBe(true);
+      await expect(api.layerViaCopy()).resolves.toBe(true);
+
+      const { bitmap, pos: copiedPos } = dispatchMock.mock.calls[0][0].payload;
+      const [layer] = createLayerInputs();
+      const alpha = alphaOf(bitmap);
+      expect(layer.pos).toEqual(copiedPos);
+      expect(alphaOf(layer.bitmap)).toEqual(alpha);
+      copies.push({ pos: copiedPos, alpha });
+    }
+
+    expect(copies[0].pos).toEqual(expectedPos);
+    expect(copies[0].alpha.some((value) => value > 0 && value < 255)).toBe(true);
+    expect(copies[1]).toEqual(copies[0]);
+    expect(copies[2]).toEqual(copies[0]);
   });
 
   it('uses logical bounds and backing scale for Copy and Layer Via Copy', async () => {

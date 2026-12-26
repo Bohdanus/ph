@@ -17,7 +17,7 @@ import type { BlurToolArgs } from './blur.ts';
 import { DEFAULT_POLYGON_SIDES, DEFAULT_STAR_RATIO } from './shape.ts';
 import type { FigureType, ShapeToolSettings, ShapeToolArgs } from './shape.ts';
 import type { ToolArgsByName } from '../contexts/tool-types.ts';
-import type { RepositionToolArgs } from './reposition.ts';
+import type { RepositionToolSettings } from './reposition.ts';
 import type { LassoToolArgs, PolygonSelectionToolSettings } from './polygonSelection.ts';
 import type { RectangularSelectionToolArgs } from './rectangularSelection.ts';
 import type { SingleColumnMarqueeToolArgs, SingleRowMarqueeToolArgs } from './singleRowColumnMarquee.ts';
@@ -33,6 +33,7 @@ import {
   COLOR_REPLACEMENT_SMOOTHNESS_DEFAULT,
   COLOR_REPLACEMENT_TOLERANCE_DEFAULT,
   type ColorReplacementToolArgs,
+  COLOR_REPLACEMENT_MODE_DEFAULT,
 } from './colorReplacement.ts';
 import type { EyedropperToolArgs } from './eyedropper.ts';
 import type { ColorSamplerToolArgs } from './colorSampler.ts';
@@ -157,7 +158,7 @@ export const defaultSettings = {
 
     toolName: 'text',
   } satisfies TextToolArgs,
-  reposition: { move: { x: 0, y: 0 }, toolName: 'reposition' } satisfies RepositionToolArgs,
+  reposition: { move: { x: 0, y: 0 }, autoSelect: true, toolName: 'reposition' } satisfies RepositionToolSettings,
   'polygonal-lasso': {
     alpha: 1,
     lineWidth: 3,
@@ -245,6 +246,7 @@ export const defaultSettings = {
     alpha: 1,
     lineWidth: 18,
     color: '#000000',
+    mode: COLOR_REPLACEMENT_MODE_DEFAULT,
     tolerance: COLOR_REPLACEMENT_TOLERANCE_DEFAULT,
     limits: 'contiguous',
     sampling: 'current-layer',
@@ -391,7 +393,7 @@ export const defaultSettings = {
     alpha: 1,
     flow: CLONE_STAMP_FLOW_DEFAULT,
     source: null,
-    alignedSource: null,
+    alignedOffset: null,
     aligned: false,
     points: [],
     toolName: 'clone-stamp',
@@ -414,7 +416,7 @@ export const defaultSettings = {
     hardness: 0,
     opacity: 1,
     source: null,
-    alignedSource: null,
+    alignedOffset: null,
     aligned: true,
     points: [],
     toolName: 'healing-brush',
@@ -481,7 +483,7 @@ export type SavedSettings =
   | CurvesToolArgs
   | TransformToolArgs
   | CropToolArgs
-  | RepositionToolArgs
+  | RepositionToolSettings
   | RectangularSelectionToolArgs
   | MagicWandToolSettings
   | FeatherMagneticLassoToolSettings

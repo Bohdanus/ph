@@ -51,7 +51,14 @@ export const readColorSampler = (
 ): ColorSamplerReadback => {
   if (!canvas) return { ok: false, reason: COLOR_SAMPLER_READBACK_UNAVAILABLE };
 
-  const ctx = canvas.getContext('2d');
+  // Asking for the context can itself throw: a canvas whose control moved to an OffscreenCanvas answers
+  // `InvalidStateError`. That is the same refusal as no context, and only this call is guarded.
+  let ctx: CanvasRenderingContext2D | null;
+  try {
+    ctx = canvas.getContext('2d');
+  } catch {
+    return { ok: false, reason: COLOR_SAMPLER_READBACK_UNAVAILABLE };
+  }
   if (!ctx || typeof ctx.getImageData !== 'function') {
     return { ok: false, reason: COLOR_SAMPLER_READBACK_UNAVAILABLE };
   }

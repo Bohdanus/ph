@@ -5,6 +5,7 @@ import {
   createSessionRegistry,
   getSession,
   openSession,
+  parkActiveSession,
   updateSessionData,
   type SessionRegistry,
 } from '../session-registry.ts';
@@ -24,7 +25,7 @@ const deferred = <V>() => {
 };
 
 /** Two or three photos with identical labels. Photo `a` is active. */
-function harness(photos = 2) {
+function harness(photos = 2, fromEmpty = false) {
   let registry: SessionRegistry<Doc> = createSessionRegistry<Doc>();
   const ids: string[] = [];
   for (let index = 0; index < photos; index++) {
@@ -39,7 +40,11 @@ function harness(photos = 2) {
   const publish = vi.fn((prepared: string, target: { id: string }) => {
     published.push({ id: target.id, prepared });
   });
+  const publishFromEmpty = vi.fn((prepared: string, target: { id: string }) => {
+    published.push({ id: target.id, prepared });
+  });
   const switcher = createSessionSwitcher<Doc, string>({
+    ...(fromEmpty ? { publishFromEmpty } : {}),
     getRegistry: () => registry,
     setRegistry: (next) => {
       registry = next;
@@ -65,6 +70,7 @@ function harness(photos = 2) {
     switcher,
     published,
     publish,
+    publishFromEmpty,
     discarded,
     signals,
     gateFor,
@@ -159,6 +165,33 @@ describe('session switch: prepare, then publish synchronously', () => {
     expect(h.registry().activeId).toBe(a);
     expect(h.signals[0]!.aborted).toBe(true);
     expect(h.discarded).toEqual(['B-canvas']);
+  });
+
+  it('cancels a pending switch and discards a late preparation without publishing', async () => {
+    const h = harness();
+    const [a, b] = h.ids;
+    const pending = h.switcher.switchTo(b);
+    h.switcher.cancelPending();
+    expect(h.signals[0]!.aborted).toBe(true);
+    h.gateFor(b).resolve('late');
+    await expect(pending).resolves.toEqual({ ok: false, reason: 'superseded' });
+    expect(h.registry().activeId).toBe(a);
+    expect(h.publish).not.toHaveBeenCalled();
+    expect(h.discarded).toEqual(['late']);
+  });
+
+  it('permits a later switch after cancellation and handles a rejected preparation', async () => {
+    const h = harness();
+    const [, b] = h.ids;
+    const first = h.switcher.switchTo(b);
+    h.switcher.cancelPending();
+    h.switcher.cancelPending();
+    h.gateFor(b).reject(new Error('aborted'));
+    await expect(first).resolves.toEqual({ ok: false, reason: 'superseded' });
+    const second = h.switcher.switchTo(b);
+    h.gateFor(b, 1).resolve('fresh');
+    await expect(second).resolves.toEqual({ ok: true });
+    expect(h.published).toEqual([{ id: b, prepared: 'fresh' }]);
   });
 
   it('rapid selections: only the last request may publish, the earlier one is superseded', async () => {
@@ -378,5 +411,108 @@ describe('session switch: prepare, then publish synchronously', () => {
 
     h.set((closeSession(h.registry(), b) as { registry: SessionRegistry<Doc> }).registry);
     await expect(h.switcher.switchTo(b)).resolves.toMatchObject({ reason: 'closed' });
+  });
+});
+
+describe('session switch from a workspace with nothing active (PEWORK-581)', () => {
+  /** Photos 0..n open, the active one parked with nothing in its place. */
+  function shell(photos = 2) {
+    const h = harness(photos, true);
+    const parked = parkActiveSession(h.registry(), h.ids[0], { name: 'photo-0' });
+    if (!parked.ok) throw new Error('setup');
+    h.set(parked.registry);
+    return h;
+  }
+
+  it('activates the target and publishes it together, with no outgoing photo', async () => {
+    const h = shell();
+    const [, b] = h.ids;
+    const before = h.registry();
+
+    const result = h.switcher.switchTo(b);
+    await flush();
+    expect(h.registry()).toBe(before);
+    h.gateFor(b).resolve('B-canvas');
+
+    await expect(result).resolves.toEqual({ ok: true });
+    expect(h.registry().activeId).toBe(b);
+    expect(h.registry().activationEpoch).toBe(before.activationEpoch + 1);
+    expect(h.publishFromEmpty).toHaveBeenCalledExactlyOnceWith('B-canvas', getSession(before, b));
+    expect(h.publish).not.toHaveBeenCalled();
+    expect(h.discarded).toEqual([]);
+  });
+
+  it('is not used while a photo is active: the ordinary publish gets the outgoing photo', async () => {
+    const h = harness(2, true);
+    const [, b] = h.ids;
+
+    const result = h.switcher.switchTo(b);
+    h.gateFor(b).resolve('B-canvas');
+
+    await expect(result).resolves.toEqual({ ok: true });
+    expect(h.publish).toHaveBeenCalledTimes(1);
+    expect(h.publishFromEmpty).not.toHaveBeenCalled();
+  });
+
+  it('a throwing publish leaves nothing active, the registry as it was, and releases the preparation', async () => {
+    const h = shell();
+    const [, b] = h.ids;
+    const before = h.registry();
+    const error = new Error('store refused');
+    h.publishFromEmpty.mockImplementationOnce(() => {
+      throw error;
+    });
+
+    const result = h.switcher.switchTo(b);
+    h.gateFor(b).resolve('B-canvas');
+
+    await expect(result).resolves.toEqual({ ok: false, reason: 'publish-failed', error });
+    expect(h.registry()).toBe(before);
+    expect(h.discarded).toEqual(['B-canvas']);
+  });
+
+  it.each([
+    ['another photo became active', (r: SessionRegistry<Doc>, c: string) => ({ ...r, activeId: c })],
+    [
+      'nothing is active again, but at a later epoch',
+      (r: SessionRegistry<Doc>) => ({ ...r, activationEpoch: r.activationEpoch + 2 }),
+    ],
+  ])('while the target prepared, %s: the late result is stale-active', async (_name, move) => {
+    const h = shell(3);
+    const [, b, c] = h.ids;
+
+    const result = h.switcher.switchTo(b);
+    const moved = move(h.registry(), c);
+    h.set(moved);
+    h.gateFor(b).resolve('B-canvas');
+
+    await expect(result).resolves.toEqual({ ok: false, reason: 'stale-active' });
+    expect(h.registry()).toBe(moved);
+    expect(h.publishFromEmpty).not.toHaveBeenCalled();
+    expect(h.discarded).toEqual(['B-canvas']);
+  });
+
+  it('closing another parked photo while the target prepares does not cancel the switch', async () => {
+    const h = shell(3);
+    const [, b, c] = h.ids;
+
+    const result = h.switcher.switchTo(b);
+    h.set((closeSession(h.registry(), c) as { registry: SessionRegistry<Doc> }).registry);
+    h.gateFor(b).resolve('B-canvas');
+
+    await expect(result).resolves.toEqual({ ok: true });
+    expect(h.registry().sessions.map((session) => session.id)).toEqual([h.ids[0], b]);
+  });
+
+  it('a target closed while it prepared is stale-target', async () => {
+    const h = shell(3);
+    const [, b] = h.ids;
+
+    const result = h.switcher.switchTo(b);
+    h.set((closeSession(h.registry(), b) as { registry: SessionRegistry<Doc> }).registry);
+    h.gateFor(b).resolve('B-canvas');
+
+    await expect(result).resolves.toEqual({ ok: false, reason: 'stale-target' });
+    expect(h.registry().activeId).toBeNull();
   });
 });

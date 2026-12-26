@@ -14,7 +14,10 @@ const LANDING_KEY = 'lightshopy_landing_viewed';
 const setBlankImage = vi.hoisted(() => vi.fn());
 const openNewImageDialog = vi.hoisted(() => vi.fn());
 const openLoadImageDialog = vi.hoisted(() => vi.fn());
-const storeState = vi.hoisted(() => ({ hasImage: false, toolName: null as string | null }));
+const storeState = vi.hoisted(() => {
+  const state = { hasImage: false, toolName: null as string | null, documentId: 'uninitialized' };
+  return Object.assign(state, { getCurrentState: () => state, isWorkspaceShell: () => false });
+});
 const autosaveState = vi.hoisted(() => ({
   isCheckingAutosave: false,
   autosaveMetadata: null as object | null,
@@ -28,6 +31,7 @@ const passthrough = vi.hoisted(
 vi.mock('../hooks/useApp.ts', () => ({
   useApp: () => ({ setBlankImage, setImageFromUpload: vi.fn() }),
   documentImportRevision: () => 0,
+  overtakeDocumentImports: vi.fn(),
 }));
 vi.mock('../contexts/useFile.tsx', () => ({
   FileProvider: passthrough,

@@ -1,11 +1,12 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   MAX_REPEAT,
   assertCleanTree,
+  bisectContinue,
   bisectReplay,
   bisectReset,
   bisectRun,
@@ -274,18 +275,18 @@ describe('flaky tests', () => {
 });
 
 describe('restoring the checkout', () => {
-  it('a test that dirties a tracked file does not strand HEAD on an endpoint: the checkout is restored', () => {
+  it('preserves tracked changes made by a test and refuses an unsafe restore', () => {
     const repo = makeRepo({ commits: 5, badFrom: 3 });
     track(repo.dir);
-    const before = head(repo.dir);
-    const outcomes = verifyEndpoints(
-      { good: repo.shas[0], bad: repo.shas[4], testScript: 'echo dirty >> step.txt; test ! -f broken' },
-      makeContext(repo.dir)
-    );
-    expect(outcomes.bad.bad).toBe(1);
-    expect(head(repo.dir)).toBe(before);
-    expect(branch(repo.dir)).toBe('main');
-    expect(git(repo.dir, ['status', '--porcelain', '--untracked-files=no']).stdout).toBe('');
+    expect(() =>
+      verifyEndpoints(
+        { good: repo.shas[0], bad: repo.shas[4], testScript: 'echo dirty >> step.txt; test ! -f broken' },
+        makeContext(repo.dir)
+      )
+    ).toThrow(/uncommitted changes/);
+    expect(head(repo.dir)).toBe(repo.shas[0]);
+    expect(readFileSync(join(repo.dir, 'step.txt'), 'utf8')).toContain('dirty');
+    expect(git(repo.dir, ['status', '--porcelain', '--untracked-files=no']).stdout).not.toBe('');
   });
 
   it('a refused endpoint after a dirtying test still restores and still reports the real reason', () => {
@@ -296,19 +297,16 @@ describe('restoring the checkout', () => {
         { good: repo.shas[3], bad: repo.shas[4], testScript: 'echo dirty >> step.txt; test ! -f broken' },
         makeContext(repo.dir)
       )
-    ).toThrow(/already fails/);
-    expect(branch(repo.dir)).toBe('main');
-    expect(git(repo.dir, ['status', '--porcelain', '--untracked-files=no']).stdout).toBe('');
+    ).toThrow(/uncommitted changes/);
+    expect(head(repo.dir)).toBe(repo.shas[3]);
+    expect(readFileSync(join(repo.dir, 'step.txt'), 'utf8')).toContain('dirty');
   });
 
   it('works from a detached HEAD', () => {
     const repo = makeRepo({ commits: 5, badFrom: 3 });
     track(repo.dir);
     git(repo.dir, ['checkout', '-q', '--detach', repo.shas[1]]);
-    verifyEndpoints(
-      { good: repo.shas[0], bad: repo.shas[4], testScript: 'echo dirty >> step.txt; test ! -f broken' },
-      makeContext(repo.dir)
-    );
+    verifyEndpoints({ good: repo.shas[0], bad: repo.shas[4], testScript: 'test ! -f broken' }, makeContext(repo.dir));
     expect(head(repo.dir)).toBe(repo.shas[1]);
     expect(branch(repo.dir)).toBe('HEAD');
   });
@@ -445,13 +443,16 @@ describe('command line', () => {
 });
 
 describe('buildBisectScript', () => {
-  const run = (testScript, repeat) => {
+  // The repeated wrapper compares the working tree between trials, so it runs inside a throwaway repository, as it does
+  // under `git bisect run`; the wrapper file itself and any counters live outside it.
+  const run = (testScript, repeat, commits = 1) => {
     const dir = track(makeTempDir('ph-ci-script-'));
+    const work = track(makeRepo({ commits, badFrom: commits + 1 }).dir);
     const file = join(dir, 'wrapper.sh');
     writeFileSync(file, buildBisectScript(testScript, { repeat }));
     chmodSync(file, 0o755);
-    const result = spawnSync('bash', [file], { encoding: 'utf8' });
-    return { status: result.status, stderr: result.stderr };
+    const result = spawnSync('bash', [file], { cwd: work, encoding: 'utf8' });
+    return { status: result.status, stderr: result.stderr, work };
   };
 
   it('keeps the historical single-run wrapper byte for byte', () => {
@@ -469,6 +470,40 @@ describe('buildBisectScript', () => {
     expect(run('true # trailing comment', 2).status).toBe(0); // a comment cannot swallow the subshell's closing paren
   });
 
+  it('gives no verdict, at once, for an infrastructure exit in any trial instead of counting it as one more failure', () => {
+    const dir = track(makeTempDir('ph-ci-counter-'));
+    for (const code of [124, 126, 127]) {
+      for (const then of [0, 1]) {
+        const counter = join(dir, `n-${code}-${then}`);
+        // First trial: the infrastructure exit. Later trials would pass (then=0) or fail (then=1).
+        const script = `c='${counter}'; n=$(cat "$c" 2>/dev/null || echo 0); echo $((n + 1)) > "$c"; [ "$n" -eq 0 ] && exit ${code}; exit ${then}`;
+        const outcome = run(script, 3);
+        expect({ code, then, status: outcome.status }).toEqual({ code, then, status: 128 }); // not 125 (skip) and not 1 (bad)
+        expect(outcome.stderr).toContain(`infrastructure exit ${code} in trial 1`);
+        expect(readFileSync(counter, 'utf8').trim()).toBe('1'); // the later trials never ran
+      }
+    }
+  });
+
+  it('gives no verdict when a trial is killed by a signal', () => {
+    // The child shell kills itself, as a test killed by the OOM killer or a timeout wrapper would die.
+    expect(run("sh -c 'kill -9 $$'", 3).status).toBeGreaterThanOrEqual(128);
+  });
+
+  it('aborts when a trial moves HEAD, not only when it changes files', () => {
+    const outcome = run('git checkout -q --detach HEAD~1', 3, 2);
+    expect(outcome.status).toBe(128);
+    expect(outcome.stderr).toContain('trial 1 changed the working tree');
+  });
+
+  it('aborts when a trial leaves the working tree different, and leaves what it left alone', () => {
+    const outcome = run('echo trial >> leftover.log', 3);
+    expect(outcome.status).toBe(128);
+    expect(outcome.stderr).toContain('trial 1 changed the working tree');
+    expect(readFileSync(join(outcome.work, 'leftover.log'), 'utf8')).toBe('trial\n'); // only the first trial ran
+    expect(run('true', 3).status).toBe(0); // control: a clean trial is not mistaken for contamination
+  });
+
   it('skips mixed results in either order and stops early', () => {
     const dir = track(makeTempDir('ph-ci-counter-'));
     for (const failFirst of [true, false]) {
@@ -482,6 +517,72 @@ describe('buildBisectScript', () => {
 });
 
 describe('guards', () => {
+  it('runs the pinned safety runner after checkout removes the original scripts', () => {
+    const repo = makeRepo({ commits: 5, badFrom: 3 });
+    track(repo.dir);
+    const ctx = makeContext(repo.dir);
+    bisectStart({ good: repo.shas[0], bad: repo.shas[4], testScript: 'test ! -f broken' }, ctx);
+    const runner = join(ctx.stateDir, 'ci-bisect.mjs');
+    const run = spawnSync(process.execPath, [runner, 'run'], { cwd: repo.dir, encoding: 'utf8' });
+    expect(run.status).toBe(0);
+    expect(readConfig(ctx).firstBadCommit).toBe(repo.shas[2]);
+    const reset = spawnSync(process.execPath, [runner, 'reset'], { cwd: repo.dir, encoding: 'utf8' });
+    expect(reset.status).toBe(0);
+    expect(existsSync(ctx.stateDir)).toBe(false);
+  });
+
+  it('pins range refs and refuses to reset to a moved original branch', () => {
+    const repo = makeRepo({ commits: 5, badFrom: 5 });
+    track(repo.dir);
+    const ctx = makeContext(repo.dir);
+    bisectStart({ good: repo.shas[0], bad: 'main', testScript: 'true' }, ctx);
+    expect(readConfig(ctx).bad).toBe(repo.shas[4]);
+    git(repo.dir, ['update-ref', 'refs/heads/main', repo.shas[3]]);
+    expect(() => bisectReset(ctx)).toThrow(/Original branch moved/);
+    expect(existsSync(ctx.configPath)).toBe(true);
+    expect(isBisecting(repo.dir)).toBe(true);
+  });
+
+  it.each([false, true])('refuses a colliding untracked or ignored file before checkout (ignored=%s)', (ignored) => {
+    const repo = makeRepo({ commits: 5, badFrom: 5 });
+    track(repo.dir);
+    git(repo.dir, ['checkout', '-q', '--detach', repo.shas[0]]);
+    if (ignored) writeFileSync(join(repo.dir, '.git', 'info', 'exclude'), 'broken\n');
+    writeFileSync(join(repo.dir, 'broken'), 'private bytes');
+    expect(() =>
+      bisectStart({ good: repo.shas[0], bad: repo.shas[4], testScript: 'true' }, makeContext(repo.dir))
+    ).toThrow(/overwrite untracked or ignored/);
+    expect(head(repo.dir)).toBe(repo.shas[0]);
+    expect(readFileSync(join(repo.dir, 'broken'), 'utf8')).toBe('private bytes');
+    expect(isBisecting(repo.dir)).toBe(false);
+  });
+
+  it('aborts automatic bisect before checkout when the test creates a colliding ignored file', () => {
+    const repo = makeRepo({ commits: 5, badFrom: 5 });
+    track(repo.dir);
+    git(repo.dir, ['checkout', '-q', '--detach', repo.shas[0]]);
+    writeFileSync(join(repo.dir, '.git', 'info', 'exclude'), 'broken\n');
+    const ctx = makeContext(repo.dir);
+    bisectStart({ good: repo.shas[0], bad: repo.shas[4], testScript: 'printf private > broken; exit 1' }, ctx);
+    expect(() => bisectRun(ctx)).toThrow(/without a result/);
+    expect(readFileSync(join(repo.dir, 'broken'), 'utf8')).toBe('private');
+    expect(() => bisectReset(ctx)).toThrow(/overwrite untracked or ignored/);
+    expect(existsSync(ctx.configPath)).toBe(true);
+    expect(isBisecting(repo.dir)).toBe(true);
+  });
+
+  it.each([124, 126, 127])('aborts hosted-style run for infrastructure exit %s', (code) => {
+    const repo = makeRepo({ commits: 5, badFrom: 5 });
+    track(repo.dir);
+    const ctx = makeContext(repo.dir);
+    bisectStart({ good: repo.shas[0], bad: repo.shas[4], testScript: `exit ${code}` }, ctx);
+    expect(() => bisectRun(ctx)).toThrow(
+      new RegExp(`without a result \\(exit 128\\): ci-bisect: infrastructure exit ${code}; aborting`)
+    );
+    expect(readConfig(ctx).firstBadCommit).toBeUndefined();
+    bisectReset(ctx);
+  });
+
   it('refuses to start over uncommitted changes to tracked files and starts nothing', () => {
     const repo = makeRepo({ commits: 5, badFrom: 3 });
     track(repo.dir);
@@ -511,5 +612,471 @@ describe('guards', () => {
     // The ceiling itself is part of the contract: each repeat multiplies the cost of every bisect step.
     expect(MAX_REPEAT).toBe(9);
     expect(() => normalizeRepeat(10)).toThrow(/--repeat/);
+  });
+});
+
+/** Exits `code` on its first run and 0 afterwards. The counter lives outside the repository, so it is no change to the tree. */
+function failsOnceScript(counterPath, code) {
+  return `c='${counterPath}'; n=$(cat "$c" 2>/dev/null || echo 0); echo $((n + 1)) > "$c"; [ "$n" -eq 0 ] && exit ${code}; exit 0`;
+}
+
+const answersIn = (ctx) => JSON.parse(readFileSync(ctx.logPath, 'utf8')).filter((entry) => entry.action === 'continue');
+
+describe('the journal of tested commits (PEWORK-1174)', () => {
+  it('manual continue records the commit that was tested, apart from the one git offers next', () => {
+    const repo = makeRepo({ commits: 5, badFrom: 3 });
+    track(repo.dir);
+    const ctx = makeContext(repo.dir);
+    bisectStart({ good: repo.shas[0], bad: repo.shas[4], testScript: 'true' }, ctx);
+    const tested = head(repo.dir);
+    bisectContinue('bad', ctx);
+    const [entry] = answersIn(ctx);
+    expect(entry).toMatchObject({ result: 'bad', commit: tested, testedCommit: tested, nextCommit: head(repo.dir) });
+    expect(entry.nextCommit).not.toBe(tested);
+    bisectReset(ctx);
+  });
+
+  it('auto-run records the tested commit and the next one as well', () => {
+    const repo = makeRepo({ commits: 5, badFrom: 3 });
+    track(repo.dir);
+    const ctx = makeContext(repo.dir);
+    bisectStart({ good: repo.shas[0], bad: repo.shas[4], testScript: 'test ! -f broken', autoRun: true }, ctx);
+    const entries = answersIn(ctx);
+    expect(entries[0]).toMatchObject({ result: 'bad', testedCommit: repo.shas[2], nextCommit: repo.shas[1] });
+    for (const entry of entries) expect(entry.commit).toBe(entry.testedCommit);
+    bisectReset(ctx);
+  });
+
+  it('replays an answer only at the commit it was given for', () => {
+    const repo = makeRepo({ commits: 5, badFrom: 3 });
+    track(repo.dir);
+    const ctx = makeContext(repo.dir);
+    bisectStart({ good: repo.shas[0], bad: repo.shas[4], testScript: 'true' }, ctx);
+    bisectContinue('bad', ctx);
+    const afterAnswer = head(repo.dir);
+    bisectReplay(ctx);
+    expect(head(repo.dir)).toBe(afterAnswer);
+    bisectReset(ctx);
+  });
+
+  it('stops a replay that is offered another commit than the one an answer was given for, and discards nothing', () => {
+    const repo = makeRepo({ commits: 5, badFrom: 3 });
+    track(repo.dir);
+    const ctx = makeContext(repo.dir);
+    bisectStart({ good: repo.shas[0], bad: repo.shas[4], testScript: 'true' }, ctx);
+    bisectContinue('bad', ctx);
+    const log = JSON.parse(readFileSync(ctx.logPath, 'utf8'));
+    log.find((entry) => entry.action === 'continue').testedCommit = repo.shas[0];
+    writeFileSync(ctx.logPath, JSON.stringify(log));
+    expect(() => bisectReplay(ctx)).toThrow(
+      /Replay diverged at log answer 1: it was "bad" for [0-9a-f]{40}, but git offered/
+    );
+    expect(isBisecting(repo.dir)).toBe(true);
+    bisectReset(ctx);
+  });
+
+  it('refuses a log from an older runner before it changes anything', () => {
+    const repo = makeRepo({ commits: 5, badFrom: 3 });
+    track(repo.dir);
+    const ctx = makeContext(repo.dir);
+    bisectStart({ good: repo.shas[0], bad: repo.shas[4], testScript: 'true' }, ctx);
+    bisectContinue('bad', ctx);
+    // What the older runner wrote: no tested commit, and `commit` was HEAD after the step.
+    const log = JSON.parse(readFileSync(ctx.logPath, 'utf8'));
+    for (const entry of log) {
+      if (entry.action !== 'continue') continue;
+      delete entry.testedCommit;
+      delete entry.nextCommit;
+    }
+    writeFileSync(ctx.logPath, JSON.stringify(log));
+    const before = { head: head(repo.dir), bisectLog: git(repo.dir, ['bisect', 'log']).stdout };
+    expect(() => bisectReplay(ctx)).toThrow(/does not record the commit it was tested at/);
+    expect(head(repo.dir)).toBe(before.head);
+    expect(git(repo.dir, ['bisect', 'log']).stdout).toBe(before.bisectLog);
+    bisectReset(ctx);
+  });
+});
+
+describe('auto-run and the git step (PEWORK-1174)', () => {
+  it('stops at once when git refuses an answer, and records no answer for it', () => {
+    const repo = makeRepo({ commits: 5, badFrom: 3 });
+    track(repo.dir);
+    const ctx = makeContext(repo.dir);
+    // A lock the test leaves behind makes the checkout that the answer triggers fail, with HEAD and the tree untouched.
+    expect(() =>
+      bisectStart(
+        {
+          good: repo.shas[0],
+          bad: repo.shas[4],
+          testScript: 'touch "$(git rev-parse --git-path index.lock)"; true',
+          autoRun: true,
+        },
+        ctx
+      )
+    ).toThrow(/git bisect good failed at [0-9a-f]{40} \(exit \d+\).*index\.lock.*Nothing was reset/s);
+    expect(answersIn(ctx)).toEqual([]);
+    expect(isBisecting(repo.dir)).toBe(true);
+  });
+
+  it('refuses to answer for a commit the test moved HEAD away from', () => {
+    const repo = makeRepo({ commits: 5, badFrom: 3 });
+    track(repo.dir);
+    const ctx = makeContext(repo.dir);
+    expect(() =>
+      bisectStart({ good: repo.shas[0], bad: repo.shas[4], testScript: 'git checkout -q main', autoRun: true }, ctx)
+    ).toThrow(/The test moved HEAD from [0-9a-f]{40} to [0-9a-f]{40}; no answer was recorded/);
+    expect(answersIn(ctx)).toEqual([]);
+    expect(head(repo.dir)).toBe(repo.shas[4]); // left where the test put it, not reset
+  });
+
+  it('replays a session that auto-run stopped on, even though git exits 2 for its last skip', () => {
+    const repo = makeRepo({ commits: 3, badFrom: 3 });
+    track(repo.dir);
+    const ctx = makeContext(repo.dir);
+    const options = {
+      good: repo.shas[0],
+      bad: repo.shas[2],
+      testScript: 'if [ "$(cat step.txt)" = "2" ]; then exit 125; fi; test ! -f broken',
+      autoRun: true,
+    };
+    expect(() => bisectStart(options, ctx)).toThrow(/only skipped commits are left/);
+    expect(() => bisectReplay(ctx)).not.toThrow();
+    expect(isBisecting(repo.dir)).toBe(true);
+    bisectReset(ctx);
+  });
+});
+
+describe('repeated trials stay independent (PEWORK-1174)', () => {
+  const leftover = 'echo trial >> leftover.log';
+
+  it('auto-run: a trial that leaves a file behind gives no verdict, and the file is kept as it was left', () => {
+    const repo = makeRepo({ commits: 5, badFrom: 3 });
+    track(repo.dir);
+    const ctx = makeContext(repo.dir);
+    expect(() =>
+      bisectStart({ good: repo.shas[0], bad: repo.shas[4], testScript: leftover, autoRun: true, repeat: 2 }, ctx)
+    ).toThrow(
+      /aborted without classifying [0-9a-f]{40} \(exit 128\).*trial 1 of 2 changed the working tree \(\?\? leftover\.log\)/s
+    );
+    expect(readFileSync(join(repo.dir, 'leftover.log'), 'utf8')).toBe('trial\n'); // the second trial never ran
+    expect(answersIn(ctx)).toEqual([]);
+    expect(isBisecting(repo.dir)).toBe(true);
+    bisectReset(ctx);
+    expect(readFileSync(join(repo.dir, 'leftover.log'), 'utf8')).toBe('trial\n');
+  });
+
+  it('auto-run: a change one trial staged is not carried into the next, and the index is left as the test made it', () => {
+    const repo = makeRepo({ commits: 5, badFrom: 3 });
+    track(repo.dir);
+    const ctx = makeContext(repo.dir);
+    expect(() =>
+      bisectStart(
+        {
+          good: repo.shas[0],
+          bad: repo.shas[4],
+          testScript: 'echo staged > staged.txt; git add staged.txt',
+          autoRun: true,
+          repeat: 2,
+        },
+        ctx
+      )
+    ).toThrow(/trial 1 of 2 changed the working tree \(.*staged\.txt\)/);
+    expect(git(repo.dir, ['diff', '--cached', '--name-only']).stdout).toBe('staged.txt');
+    expect(git(repo.dir, ['show', ':staged.txt']).stdout).toBe('staged');
+    expect(answersIn(ctx)).toEqual([]);
+  });
+
+  it('auto-run: a trial that moves HEAD gives no verdict either', () => {
+    const repo = makeRepo({ commits: 5, badFrom: 3 });
+    track(repo.dir);
+    const ctx = makeContext(repo.dir);
+    expect(() =>
+      bisectStart(
+        { good: repo.shas[0], bad: repo.shas[4], testScript: 'git checkout -q main', autoRun: true, repeat: 2 },
+        ctx
+      )
+    ).toThrow(/trial 1 of 2 changed the working tree \(HEAD moved from [0-9a-f]{12} to [0-9a-f]{12}\)/);
+    expect(answersIn(ctx)).toEqual([]);
+  });
+
+  it('endpoint verification: refused with the real reason, the checkout restored, the file kept', () => {
+    const repo = makeRepo({ commits: 5, badFrom: 3 });
+    track(repo.dir);
+    const ctx = makeContext(repo.dir);
+    expect(() =>
+      verifyEndpoints({ good: repo.shas[0], bad: repo.shas[4], testScript: leftover, repeat: 2 }, ctx)
+    ).toThrow(/Trial 1 of 2 at the good endpoint [0-9a-f]{40} changed the working tree/);
+    expect(head(repo.dir)).toBe(repo.shas[4]);
+    expect(branch(repo.dir)).toBe('main');
+    expect(readFileSync(join(repo.dir, 'leftover.log'), 'utf8')).toBe('trial\n');
+  });
+
+  it('run: the repeated wrapper aborts the bisect and says why', () => {
+    const repo = makeRepo({ commits: 5, badFrom: 3 });
+    track(repo.dir);
+    const ctx = makeContext(repo.dir);
+    bisectStart({ good: repo.shas[0], bad: repo.shas[4], testScript: leftover, repeat: 2 }, ctx);
+    expect(() => bisectRun(ctx)).toThrow(/without a result \(exit 128\): ci-bisect: trial 1 changed the working tree/);
+    expect(console.error.mock.calls.flat().join('\n')).toContain('trial 1 changed the working tree');
+    expect(readFileSync(join(repo.dir, 'leftover.log'), 'utf8')).toBe('trial\n');
+    expect(readConfig(ctx).firstBadCommit).toBeUndefined();
+    bisectReset(ctx);
+  });
+
+  it.each([1, 2])('a trial that does not touch the tree is judged as before (--repeat %i)', (repeat) => {
+    const repo = makeRepo({ commits: 5, badFrom: 3 });
+    track(repo.dir);
+    const ctx = makeContext(repo.dir);
+    bisectStart(
+      {
+        good: repo.shas[0],
+        bad: repo.shas[4],
+        testScript: 'test ! -f broken',
+        autoRun: true,
+        repeat,
+      },
+      ctx
+    );
+    expect(readConfig(ctx).firstBadCommit).toBe(repo.shas[2]);
+    bisectReset(ctx);
+  });
+});
+
+describe('a test that could not run gives no verdict, in every path (PEWORK-1174)', () => {
+  it.each([124, 126, 127])('exit %s aborts auto-run at the first trial, even when repeated', (code) => {
+    const repo = makeRepo({ commits: 5, badFrom: 3 });
+    track(repo.dir);
+    const ctx = makeContext(repo.dir);
+    const counter = join(track(makeTempDir('ph-ci-counter-')), 'n');
+    expect(() =>
+      bisectStart(
+        { good: repo.shas[0], bad: repo.shas[4], testScript: failsOnceScript(counter, code), autoRun: true, repeat: 2 },
+        ctx
+      )
+    ).toThrow(new RegExp(`aborted without classifying [0-9a-f]{40} \\(exit ${code}\\)`));
+    expect(readFileSync(counter, 'utf8').trim()).toBe('1'); // not [127, 0] -> skip, and not [127, 1] -> bad
+    expect(answersIn(ctx)).toEqual([]);
+    bisectReset(ctx);
+  });
+
+  it.each([124, 126, 127])('exit %s aborts the repeated hosted-style run at the first trial', (code) => {
+    const repo = makeRepo({ commits: 5, badFrom: 3 });
+    track(repo.dir);
+    const ctx = makeContext(repo.dir);
+    const counter = join(track(makeTempDir('ph-ci-counter-')), 'n');
+    bisectStart({ good: repo.shas[0], bad: repo.shas[4], testScript: failsOnceScript(counter, code), repeat: 2 }, ctx);
+    expect(() => bisectRun(ctx)).toThrow(/without a result/);
+    expect(readFileSync(counter, 'utf8').trim()).toBe('1');
+    expect(readConfig(ctx).firstBadCommit).toBeUndefined();
+    bisectReset(ctx);
+  });
+
+  describe('a test killed by a signal', () => {
+    const killed = 'kill -9 $$';
+    const fresh = () => {
+      const repo = makeRepo({ commits: 5, badFrom: 3 });
+      track(repo.dir);
+      return { repo, ctx: makeContext(repo.dir) };
+    };
+
+    it('is no verdict in endpoint verification', () => {
+      const { repo, ctx } = fresh();
+      expect(() => verifyEndpoints({ good: repo.shas[0], bad: repo.shas[4], testScript: killed }, ctx)).toThrow(
+        /no verdict at the good endpoint [0-9a-f]{40} \(exit \d+\)/
+      );
+      expect(head(repo.dir)).toBe(repo.shas[4]);
+    });
+
+    it('is no verdict in auto-run', () => {
+      const { repo, ctx } = fresh();
+      expect(() =>
+        bisectStart({ good: repo.shas[0], bad: repo.shas[4], testScript: killed, autoRun: true }, ctx)
+      ).toThrow(/aborted without classifying [0-9a-f]{40} \(exit \d+\)/);
+      expect(answersIn(ctx)).toEqual([]);
+    });
+
+    it('is no verdict in the hosted-style run', () => {
+      const { repo, ctx } = fresh();
+      bisectStart({ good: repo.shas[0], bad: repo.shas[4], testScript: killed }, ctx);
+      expect(() => bisectRun(ctx)).toThrow(/without a result/);
+      expect(readConfig(ctx).firstBadCommit).toBeUndefined();
+      bisectReset(ctx);
+    });
+  });
+
+  it('a product failure (1) and a pass (0) keep their meaning', () => {
+    const repo = makeRepo({ commits: 5, badFrom: 3 });
+    track(repo.dir);
+    const ctx = makeContext(repo.dir);
+    bisectStart(
+      { good: repo.shas[0], bad: repo.shas[4], testScript: 'if [ -f broken ]; then exit 1; fi', autoRun: true },
+      ctx
+    );
+    expect(readConfig(ctx).firstBadCommit).toBe(repo.shas[2]);
+    expect(answersIn(ctx).map((entry) => entry.result)).toEqual(['bad', 'good']);
+    bisectReset(ctx);
+  });
+});
+
+describe('the state directory (PEWORK-1174)', () => {
+  it('reset removes only what the runner generated, and the next start works beside a note left there', () => {
+    const repo = makeRepo({ commits: 5, badFrom: 3 });
+    track(repo.dir);
+    const ctx = makeContext(repo.dir);
+    const options = { good: repo.shas[0], bad: repo.shas[4], testScript: 'true' };
+    bisectStart(options, ctx);
+    const note = join(ctx.stateDir, 'NOTES.txt');
+    writeFileSync(note, 'mine\n');
+    bisectReset(ctx);
+    expect(readFileSync(note, 'utf8')).toBe('mine\n');
+    expect(existsSync(ctx.configPath)).toBe(false);
+    expect(existsSync(join(ctx.stateDir, 'lib'))).toBe(false);
+    expect(existsSync(join(ctx.stateDir, 'ci-bisect.mjs'))).toBe(false);
+    bisectStart(options, ctx); // used to throw: the state directory already existed
+    expect(isBisecting(repo.dir)).toBe(true);
+    expect(readFileSync(note, 'utf8')).toBe('mine\n');
+    bisectReset(ctx);
+    expect(readFileSync(note, 'utf8')).toBe('mine\n');
+  });
+
+  it('a start over a session that is recorded but no longer bisecting is refused with its files untouched', () => {
+    const repo = makeRepo({ commits: 5, badFrom: 3 });
+    track(repo.dir);
+    const ctx = makeContext(repo.dir);
+    const options = { good: repo.shas[0], bad: repo.shas[4], testScript: 'true' };
+    bisectStart(options, ctx);
+    git(repo.dir, ['bisect', 'reset']); // Git alone ends the bisect; the recorded session stays
+    // And the branch moves on meanwhile, which used to make `reset` refuse as well: nothing could clear the session.
+    writeFileSync(join(repo.dir, 'later.txt'), 'later\n');
+    git(repo.dir, ['add', 'later.txt']);
+    git(repo.dir, ['commit', '-q', '-m', 'later']);
+    const recorded = readFileSync(ctx.configPath, 'utf8');
+    expect(() => bisectStart(options, ctx)).toThrow(/previous CI bisect session is still recorded/);
+    expect(readFileSync(ctx.configPath, 'utf8')).toBe(recorded);
+    expect(isBisecting(repo.dir)).toBe(false);
+    bisectReset(ctx); // the named way out
+    expect(existsSync(ctx.stateDir)).toBe(false);
+    expect(readFileSync(join(repo.dir, 'later.txt'), 'utf8')).toBe('later\n');
+    options.bad = 'main'; // the branch moved on, so the new session can name it
+    bisectStart(options, ctx);
+    bisectReset(ctx);
+  });
+
+  it('a start that fails leaves no session behind, keeps what is not its own, and can be retried', () => {
+    const repo = makeRepo({ commits: 5, badFrom: 3 });
+    track(repo.dir);
+    const ctx = makeContext(repo.dir);
+    const options = { good: repo.shas[0], bad: repo.shas[4], testScript: 'true' };
+    // A stale lock makes the checkout that `git bisect good` performs fail, after the runner is installed.
+    const lock = join(repo.dir, '.git', 'index.lock');
+    writeFileSync(lock, '');
+    expect(() => bisectStart(options, ctx)).toThrow(/git bisect good [0-9a-f]{40} failed .*index\.lock/s);
+    expect(existsSync(ctx.configPath)).toBe(false);
+    expect(existsSync(ctx.logPath)).toBe(false);
+    expect(existsSync(join(ctx.stateDir, 'ci-bisect.mjs'))).toBe(false);
+    expect(head(repo.dir)).toBe(repo.shas[4]);
+    // Git could not undo its own half-started bisect while the lock was held; the warning says what to run.
+    expect(console.error.mock.calls.flat().join('\n')).toContain('run "git bisect reset" yourself');
+    rmSync(lock);
+    git(repo.dir, ['bisect', 'reset']);
+    bisectStart(options, ctx);
+    expect(readConfig(ctx).good).toBe(repo.shas[0]);
+    bisectReset(ctx);
+  });
+});
+
+describe('what the runner must not follow or believe (PEWORK-1174)', () => {
+  it('run takes the first bad commit from git, never from the test output, and not from an aborted run', () => {
+    const repo = makeRepo({ commits: 5, badFrom: 3 });
+    track(repo.dir);
+    const ctx = makeContext(repo.dir);
+    const forged = `echo "${repo.shas[1]} is the first bad commit"`;
+    bisectStart({ good: repo.shas[0], bad: repo.shas[4], testScript: `${forged}; exit 128` }, ctx);
+    expect(() => bisectRun(ctx)).toThrow(/without a result \(exit 128\)/);
+    expect(readConfig(ctx).firstBadCommit).toBeUndefined();
+    bisectReset(ctx);
+    // Control: a run that finishes names what git found, whatever else the test printed.
+    bisectStart({ good: repo.shas[0], bad: repo.shas[4], testScript: `${forged}; test ! -f broken` }, ctx);
+    bisectRun(ctx);
+    expect(readConfig(ctx).firstBadCommit).toBe(repo.shas[2]);
+    bisectReset(ctx);
+  });
+
+  it.each(['the state directory', 'its lib directory'])('refuses to write through a link at %s', (where) => {
+    const repo = makeRepo({ commits: 5, badFrom: 3 });
+    track(repo.dir);
+    const ctx = makeContext(repo.dir);
+    const other = track(makeTempDir('ph-ci-other-'));
+    writeFileSync(join(other, 'entrypoint.mjs'), 'not the runner\n');
+    if (where === 'the state directory') {
+      symlinkSync(other, ctx.stateDir, 'junction');
+    } else {
+      mkdirSync(ctx.stateDir);
+      symlinkSync(other, join(ctx.stateDir, 'lib'), 'junction');
+    }
+    expect(() => bisectStart({ good: repo.shas[0], bad: repo.shas[4], testScript: 'true' }, ctx)).toThrow(
+      /is not a plain directory; refusing to write/
+    );
+    expect(readFileSync(join(other, 'entrypoint.mjs'), 'utf8')).toBe('not the runner\n');
+    expect(existsSync(join(other, 'bisect-safety.mjs'))).toBe(false);
+    expect(isBisecting(repo.dir)).toBe(false);
+  });
+
+  it('reset does not delete through a link that replaced lib, and still clears the session', () => {
+    const repo = makeRepo({ commits: 5, badFrom: 3 });
+    track(repo.dir);
+    const ctx = makeContext(repo.dir);
+    bisectStart({ good: repo.shas[0], bad: repo.shas[4], testScript: 'true' }, ctx);
+    const other = track(makeTempDir('ph-ci-other-'));
+    writeFileSync(join(other, 'entrypoint.mjs'), 'not the runner\n');
+    rmSync(join(ctx.stateDir, 'lib'), { recursive: true });
+    symlinkSync(other, join(ctx.stateDir, 'lib'), 'junction');
+    bisectReset(ctx);
+    expect(readFileSync(join(other, 'entrypoint.mjs'), 'utf8')).toBe('not the runner\n');
+    expect(existsSync(ctx.configPath)).toBe(false);
+    expect(isBisecting(repo.dir)).toBe(false);
+  });
+
+  it('a tag named like the original branch does not make reset think the branch moved', () => {
+    const repo = makeRepo({ commits: 5, badFrom: 3 });
+    track(repo.dir);
+    const ctx = makeContext(repo.dir);
+    bisectStart({ good: repo.shas[0], bad: repo.shas[4], testScript: 'true' }, ctx);
+    git(repo.dir, ['tag', 'main', repo.shas[0]]); // `main` now also names an older commit
+    bisectReset(ctx);
+    expect(isBisecting(repo.dir)).toBe(false);
+    expect(git(repo.dir, ['symbolic-ref', 'HEAD']).stdout).toBe('refs/heads/main');
+    expect(head(repo.dir)).toBe(repo.shas[4]);
+  });
+
+  it('the guard between git steps fails closed: through a linked directory it still refuses a collision', () => {
+    const repo = makeRepo({ commits: 5, badFrom: 5 });
+    track(repo.dir);
+    const ctx = makeContext(repo.dir);
+    const options = { good: repo.shas[0], bad: repo.shas[4], testScript: 'true' };
+    bisectStart(options, ctx);
+    const start = readConfig(ctx);
+    writeFileSync(join(repo.dir, 'broken'), 'private bytes'); // what a test might leave, in the way of a later commit
+    const holder = track(makeTempDir('ph-ci-link-'));
+    const linked = join(holder, 'repo');
+    symlinkSync(repo.dir, linked, 'junction');
+    const args = [repo.dir, start.good, start.bad, start.originalCommit];
+    const guard = (base) =>
+      spawnSync(process.execPath, [join(base, '.ci-bisect-state', 'lib', 'bisect-safety.mjs'), ...args], {
+        encoding: 'utf8',
+      });
+    for (const base of [repo.dir, linked]) {
+      const outcome = guard(base);
+      expect({ base: base === repo.dir ? 'real' : 'linked', status: outcome.status }).toEqual({
+        base: base === repo.dir ? 'real' : 'linked',
+        status: 128,
+      });
+      expect(outcome.stderr).toContain('could overwrite untracked or ignored path: broken');
+    }
+    // Too few arguments is not a pass either.
+    expect(spawnSync(process.execPath, [join(repo.dir, '.ci-bisect-state', 'lib', 'bisect-safety.mjs')]).status).toBe(
+      128
+    );
+    expect(readFileSync(join(repo.dir, 'broken'), 'utf8')).toBe('private bytes');
   });
 });

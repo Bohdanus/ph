@@ -1,4 +1,4 @@
-import type { BlendMode, Layer as PsdLayer } from 'ag-psd';
+import type { BlendMode, ImageResources, Layer as PsdLayer, Psd } from 'ag-psd';
 import { v4 as uuidv4 } from 'uuid';
 
 import type { Size } from './general-types.ts';
@@ -6,13 +6,23 @@ import { LAYER_BLEND_MODES, type LayersRecord } from './layer-types.ts';
 import { drawLayerSource } from './layer-renderer.ts';
 import { getLayerPresentationBounds } from './affine-transform.ts';
 import { documentFrameSize, resolveDocumentFrame, type DocumentFrame } from './document-frame.ts';
-import { MAX_PSD_PIXELS } from '../util/raster-limits.ts';
+import { squareResolution, toDocumentResolution, type DocumentResolution } from './document-resolution.ts';
+import { MAX_PSD_PIXELS, MAX_PSD_SIDE } from '../util/raster-limits.ts';
 import { psdLayerOrder, readPsdBackgroundMarker, type PsdBackgroundMarker } from './psd-background.ts';
+import { visitPsdRecords } from './psd-preflight.ts';
+import { inflatePsdChannel } from './psd-zip-channel.ts';
+
+const MAX_PSD_LAYERS = 2000;
+
+/** The most bytes `ag-psd` allocates to stand in for data a file claims past its own end. */
+const CODEC_PADDING_BYTES = 100 * 1024 * 1024;
 
 export interface PsdDocument {
   size: Size;
   layers: LayersRecord;
   warnings: string[];
+  /** Pixels per inch; absent when the file names none that is usable. */
+  resolution?: number;
 }
 
 const blendModes = Object.fromEntries(LAYER_BLEND_MODES.map(({ value, psd }) => [psd, value])) as Partial<
@@ -25,20 +35,36 @@ function validateSize({ width, height }: Size) {
     !Number.isInteger(height) ||
     width < 1 ||
     height < 1 ||
-    width > 30000 ||
-    height > 30000 ||
+    width > MAX_PSD_SIDE ||
+    height > MAX_PSD_SIDE ||
     width * height > MAX_PSD_PIXELS
   )
     throw new Error('Unsupported PSD dimensions (1..30000 pixels per side, at most 64 megapixels)');
 }
 
-function canvas2d(width: number, height: number) {
+/** A canvas with its 2D context. `owned` takes the canvas before anything can fail, so the caller can retire it. */
+function canvas2d(width: number, height: number, owned?: HTMLCanvasElement[]) {
   const canvas = document.createElement('canvas');
+  owned?.push(canvas);
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('PSD requires a 2D canvas context');
   return { canvas, ctx };
+}
+
+/** Resets a canvas the export created. It never throws, so the export's own result or error stands. */
+function retireCanvas(canvas: HTMLCanvasElement) {
+  try {
+    canvas.width = 0;
+  } catch {
+    // The other dimension is still worth trying.
+  }
+  try {
+    canvas.height = 0;
+  } catch {
+    // Garbage collection remains the final owner.
+  }
 }
 
 export interface LoadPsdOptions {
@@ -86,8 +112,105 @@ export function validatePsdHeader(buffer: ArrayBuffer): Size {
   return size;
 }
 
+/**
+ * Applies the importer's layer and raster limits to the records in the file, before the codec builds
+ * anything from them. The importer applies them again to what the codec returns.
+ */
+function admitPsdLayers(buffer: ArrayBuffer, size: Size) {
+  let pixels = size.width * size.height;
+  let count = 0;
+  visitPsdRecords(buffer, ({ kind, width, height }) => {
+    if (++count > MAX_PSD_LAYERS) throw new Error('PSD has too many layers (maximum 2000)');
+    if (kind === 'group') return;
+    const raster = { width: Math.max(1, width), height: Math.max(1, height) };
+    validateSize(raster);
+    pixels += raster.width * raster.height;
+    if (pixels > MAX_PSD_PIXELS) throw new Error('PSD exceeds the 64 megapixel total raster budget');
+  });
+}
+
+/**
+ * Turns the codec's log into import warnings, and stops it from allocating padding without limit.
+ * With `debug` on, `ag-psd` logs each read past the end of the file before it allocates the padding,
+ * so throwing here refuses that read. The padding shares the RGBA byte size of the raster budget.
+ */
+function codecLog(warnings: string[]) {
+  let padding = 0;
+  return (...messages: unknown[]) => {
+    const message = messages.join(' ');
+    if (message === 'Reading bytes exceeding buffer length') {
+      padding += CODEC_PADDING_BYTES;
+      if (padding > MAX_PSD_PIXELS * 4) throw new Error('PSD claims too much data past the end of the file');
+      return;
+    }
+    // Emitted only because `debug` is on.
+    if (message === 'Exceeded section limits' || message === 'Unread section data') return;
+    // Patterns are left unread on purpose; see `totalMemoryLimit` below.
+    if (/^Unread \d+ bytes left for additional info: Pat[t23]$/.test(message)) return;
+    warnings.push(`PSD reader: ${message}`);
+  };
+}
+
+/**
+ * Returns a function that gives a layer to the codec with its ZIP channels already inflated, within
+ * bounds, because the codec inflates them without any. The channels of all layers share the RGBA byte
+ * size of the raster budget, which only a file that repeats channels can exceed; a layer is charged
+ * before any of it is inflated. ZIP channels that never reach the layer's pixels are dropped unread.
+ */
+function boundedZipDecoder() {
+  let bytes = 0;
+  return (layer: PsdLayer, width: number, height: number): PsdLayer => {
+    const { rawData } = layer;
+    // Compression 2 is ZIP, 3 is ZIP with prediction.
+    const isZip = ({ compression }: { compression: number }) => compression === 2 || compression === 3;
+    if (!rawData?.channels.some(isZip)) return layer;
+    const pixels = width * height;
+    // Transparency is -1; red (or gray), green and blue are 0 to 2. The rest are masks and spot channels.
+    const isUsed = ({ id }: { id: number }) => pixels > 0 && id >= -1 && id <= 2;
+    bytes += pixels * rawData.channels.filter((channel) => channel.data && isZip(channel) && isUsed(channel)).length;
+    if (bytes > MAX_PSD_PIXELS * 4) throw new Error('PSD ZIP channels exceed the total raster budget');
+    const channels = rawData.channels.map((channel) => {
+      if (!channel.data || !isZip(channel)) return channel;
+      const data = isUsed(channel)
+        ? inflatePsdChannel(channel.data, width, height, channel.compression === 3)
+        : undefined;
+      return { ...channel, compression: 0, data };
+    });
+    // A copy, so that the inflated samples are released with it once the layer has its canvas.
+    return { ...layer, rawData: { ...rawData, channels } };
+  };
+}
+
+/** Document-level content the codec reads and the importer drops. Empty and default values are not losses. */
+function documentLosses({ imageResources = {}, annotations }: Psd): string[] {
+  const losses: [boolean, string][] = [
+    [!!imageResources.gridAndGuidesInformation?.guides?.length, 'Guides are not preserved.'],
+    [!!imageResources.layerComps?.list.length, 'Layer comps are not preserved.'],
+    [
+      (imageResources.animations?.frames.length ?? 0) > 1 || !!imageResources.timelineInformation?.enabled,
+      'Animation is not preserved.',
+    ],
+    [!!annotations?.length, 'Notes are not preserved.'],
+    [
+      (imageResources.pixelAspectRatio?.aspect ?? 1) !== 1,
+      'Non-square pixels are shown as square; appearance may differ.',
+    ],
+  ];
+  return losses.filter(([lost]) => lost).map(([, message]) => message);
+}
+
+/**
+ * The file's resolution (resource 1005), or null when it has none, a malformed one, or one for each
+ * axis. PSD stores both values in pixels per inch; the unit beside each says only how to show it.
+ */
+function psdResolution({ imageResources }: Psd): DocumentResolution {
+  const info = imageResources?.resolutionInfo;
+  return squareResolution(info?.horizontalResolution, info?.verticalResolution);
+}
+
 export async function loadPsd(buffer: ArrayBuffer, options: LoadPsdOptions = {}): Promise<PsdDocument> {
   const size = validatePsdHeader(buffer);
+  admitPsdLayers(buffer, size);
   const { readPsd, getLayerImageData, getCompositeImageData } = await import('ag-psd');
   const layers: LayersRecord = {};
   const warnings: string[] = [];
@@ -96,16 +219,22 @@ export async function loadPsd(buffer: ArrayBuffer, options: LoadPsdOptions = {})
     skipThumbnail: true,
     skipLinkedFilesData: true,
     logMissingFeatures: true,
-    log: (...messages: unknown[]) => warnings.push(`PSD reader: ${messages.join(' ')}`),
+    debug: true,
+    log: codecLog(warnings),
+    // With raw pixel data this limits only pattern rasters, which the importer never uses. A finite
+    // limit would not hold: a pattern with inverted bounds has a negative size and raises it.
+    totalMemoryLimit: -Infinity,
   });
   if (psd.colorMode === 1) warnings.push('Grayscale PSD converted to RGB.');
+  warnings.push(...documentLosses(psd));
   const marker = readPsdBackgroundMarker(options.background);
   const backgroundLayer = marker ? markedBackgroundLayer(psd.children ?? [], marker, size) : undefined;
   let pixels = size.width * size.height;
   let count = 0;
+  const withInflatedChannels = boundedZipDecoder();
   function visit(children: PsdLayer[], visible = true, opacity = 1, locked = false) {
     for (const source of children) {
-      if (++count > 2000) throw new Error('PSD has too many layers (maximum 2000)');
+      if (++count > MAX_PSD_LAYERS) throw new Error('PSD has too many layers (maximum 2000)');
       const name = source.name ?? 'Layer';
       const warn = (message: string) => warnings.push(`"${name}": ${message}`);
       for (const key of [
@@ -130,6 +259,7 @@ export async function loadPsd(buffer: ArrayBuffer, options: LoadPsdOptions = {})
       }
       if (source.text) warn('Text is imported as a raster preview; editable text is not preserved.');
       if (source.placedLayer) warn('Smart object is imported as a raster preview; object data is not preserved.');
+      if (source.linkGroup) warn('The link to other layers is not preserved.');
       const ranges = source.blendingRanges;
       if (
         ranges &&
@@ -164,7 +294,7 @@ export async function loadPsd(buffer: ArrayBuffer, options: LoadPsdOptions = {})
       const declaredPixels = Math.max(1, width) * Math.max(1, height);
       pixels += declaredPixels;
       if (pixels > MAX_PSD_PIXELS) throw new Error('PSD exceeds the 64 megapixel total raster budget');
-      const image = getLayerImageData(source);
+      const image = getLayerImageData(withInflatedChannels(source, width, height));
       if (image) {
         validateSize(image);
         // Keep the declared charge even if the decoder returns a smaller raster.
@@ -261,23 +391,36 @@ export async function loadPsd(buffer: ArrayBuffer, options: LoadPsdOptions = {})
         operations: [],
       };
       warnings.push('No leaf layers; imported the flattened composite image.');
+      // An RGB file has three colour channels, a grayscale one has one. From four channels on the codec reads the first
+      // extra one as alpha, even if it is a saved selection, and skips the rest; with fewer it skips every extra one.
+      const channels = psd.channels ?? 0;
+      if (channels > (psd.colorMode === 1 ? 1 : 3)) {
+        warnings.push(
+          channels > 3
+            ? 'Extra channels are not preserved, and the first is applied to the composite as transparency.'
+            : 'Extra channels are not preserved.'
+        );
+      }
     }
   }
-  return { size, layers, warnings };
+  const resolution = psdResolution(psd);
+  return { size, layers, warnings, ...(resolution !== null ? { resolution } : {}) };
 }
 
 export async function savePsd(
   layers: LayersRecord,
   size: Size,
   frame?: DocumentFrame,
-  beforeRasterize?: () => LayersRecord | undefined
+  beforeRasterize?: () => LayersRecord | undefined,
+  /** Pixels per inch. Without one the file names none, as the format allows. */
+  resolution: DocumentResolution = null
 ): Promise<ArrayBuffer> {
   validateSize(size);
   const documentFrame = resolveDocumentFrame(size, frame);
   const exportSize = documentFrameSize(documentFrame);
   validateSize(exportSize);
   const sorted = psdLayerOrder(layers);
-  if (sorted.length > 2000) throw new Error('PSD has too many layers (maximum 2000)');
+  if (sorted.length > MAX_PSD_LAYERS) throw new Error('PSD has too many layers (maximum 2000)');
   let pixels = exportSize.width * exportSize.height;
   const prepared = sorted.map((layer) => {
     if (![layer.pos.x, layer.pos.y].every((n) => Number.isFinite(n) && Math.abs(n) <= 0x7fffffff - 30000)) {
@@ -321,41 +464,64 @@ export async function savePsd(
         return prepared.map((entry) => ({ ...entry, layer: liveLayers[entry.layer.id]! }));
       })()
     : prepared;
-  const { canvas, ctx } = canvas2d(exportSize.width, exportSize.height);
-  const children = rasterizationPlan.map(
-    ({ layer, fillOpacity: layerFillOpacity, blendMode, left, top, width, height }): PsdLayer => {
-      const source = layer.tmpCanvas ?? layer.bitmap;
-      const raster = canvas2d(source ? width : 1, source ? height : 1);
-      // Rasterize fractional editor geometry inside enclosing integer PSD bounds.
-      if (source) {
-        drawLayerSource(raster.ctx, layer, layer.pos, {
-          x: documentFrame.x + left,
-          y: documentFrame.y + top,
-          width,
-          height,
-        });
+  // Only canvases this export creates. Layer rasters are borrowed and never listed.
+  const scratch: HTMLCanvasElement[] = [];
+  try {
+    const { canvas, ctx } = canvas2d(exportSize.width, exportSize.height, scratch);
+    const children = rasterizationPlan.map(
+      ({ layer, fillOpacity: layerFillOpacity, blendMode, left, top, width, height }): PsdLayer => {
+        const source = layer.tmpCanvas ?? layer.bitmap;
+        const raster = canvas2d(source ? width : 1, source ? height : 1, scratch);
+        // Rasterize fractional editor geometry inside enclosing integer PSD bounds.
+        if (source) {
+          drawLayerSource(raster.ctx, layer, layer.pos, {
+            x: documentFrame.x + left,
+            y: documentFrame.y + top,
+            width,
+            height,
+          });
+        }
+        // PSD stores opacity in one byte; composite uses the same quantized value.
+        const opacity = Math.round(layer.opacity * 255) / 255;
+        const fillOpacity = Math.round(layerFillOpacity * 255) / 255;
+        if (layer.visible) {
+          ctx.globalAlpha = opacity * fillOpacity;
+          ctx.globalCompositeOperation = layer.blendMode;
+          ctx.drawImage(raster.canvas, left, top);
+        }
+        return {
+          name: layer.name,
+          left,
+          top,
+          canvas: raster.canvas,
+          hidden: !layer.visible,
+          opacity,
+          fillOpacity,
+          blendMode,
+          transparencyProtected: layer.locked,
+          protected: { transparency: false, composite: layer.locked, position: layer.locked },
+        };
       }
-      // PSD stores opacity in one byte; composite uses the same quantized value.
-      const opacity = Math.round(layer.opacity * 255) / 255;
-      const fillOpacity = Math.round(layerFillOpacity * 255) / 255;
-      if (layer.visible) {
-        ctx.globalAlpha = opacity * fillOpacity;
-        ctx.globalCompositeOperation = layer.blendMode;
-        ctx.drawImage(raster.canvas, left, top);
-      }
-      return {
-        name: layer.name,
-        left,
-        top,
-        canvas: raster.canvas,
-        hidden: !layer.visible,
-        opacity,
-        fillOpacity,
-        blendMode,
-        transparencyProtected: layer.locked,
-        protected: { transparency: false, composite: layer.locked, position: layer.locked },
-      };
-    }
-  );
-  return writePsd({ ...exportSize, canvas, children }, { trimImageData: false, noBackground: true });
+    );
+    const ppi = toDocumentResolution(resolution);
+    const imageResources: ImageResources | undefined =
+      ppi === null
+        ? undefined
+        : {
+            resolutionInfo: {
+              horizontalResolution: ppi,
+              horizontalResolutionUnit: 'PPI',
+              widthUnit: 'Inches',
+              verticalResolution: ppi,
+              verticalResolutionUnit: 'PPI',
+              heightUnit: 'Inches',
+            },
+          };
+    return writePsd(
+      { ...exportSize, canvas, children, ...(imageResources ? { imageResources } : {}) },
+      { trimImageData: false, noBackground: true }
+    );
+  } finally {
+    scratch.forEach(retireCanvas);
+  }
 }

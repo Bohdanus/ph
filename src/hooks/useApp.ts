@@ -1,7 +1,9 @@
 import { prepareDocumentSurfaces } from '../util/document-surfaces.ts';
+import { documentSinceSaveAtApply } from '../contexts/save-freshness.ts';
 import { currentDevicePixelRatio } from './useDevicePixelRatio.ts';
 import type { BitmapSource, Size } from '../contexts/general-types.ts';
 import { useStore, type StoreMetadataUpdates } from '../contexts/StoreContext.tsx';
+import type { ReplacementApproval } from '../contexts/UnsavedChangesContext.tsx';
 import type { Layer, LayersRecord } from '../contexts/layer-types.ts';
 import type { NewDocumentBlankParams, ToolName } from '../contexts/tool-types.ts';
 import { useLayers } from '../contexts/useLayer.ts';
@@ -14,6 +16,7 @@ import { setRefValue } from '../util/ref.ts';
 import { createHistoryItem } from '../contexts/history-utils.ts';
 import { documentFrameFromSize } from '../contexts/document-frame.ts';
 import { appendSelectionClear } from '../contexts/useSelectionHistory.ts';
+import { finishDisposals } from '../contexts/disposal-errors.ts';
 import { preservesSelectionOnToolSwitch } from '../util/selection-tool-support.ts';
 import { cancelDocumentOperation, isDocumentGestureOpen } from './document-gesture.ts';
 import { discardFilterGalleryDrafts } from './filter-gallery-draft.ts';
@@ -37,13 +40,24 @@ async function immutableRaster(bitmap: BitmapSource): Promise<{ bitmap: BitmapSo
   return { bitmap: await globalThis.createImageBitmap(bitmap as CanvasImageSource), owned: true };
 }
 
+/**
+ * Releases the rasters an abandoned import created. Each is attempted once even if another refuses to
+ * close, and a refusal is reported here so it never replaces the import's own outcome.
+ */
 function closeOwnedRasters(rasters: readonly { bitmap: BitmapSource; owned: boolean }[]) {
-  for (const raster of rasters) {
-    if (raster.owned) (raster.bitmap as ImageBitmap).close();
+  try {
+    finishDisposals(rasters.flatMap((raster) => (raster.owned ? [() => (raster.bitmap as ImageBitmap).close()] : [])));
+  } catch (error) {
+    console.error('Unable to release every raster of an abandoned PSD import', error);
   }
 }
 
 let imageImportRevision = 0;
+
+/** Names the document an import made live. The id is minted for that import, so no other document ever has it. */
+export interface DocumentImportReceipt {
+  readonly documentId: string;
+}
 
 export interface DocumentImportOptions {
   /** Open a layered document as unsaved work instead of a clean file (crash recovery). */
@@ -53,11 +67,25 @@ export interface DocumentImportOptions {
    * document replacement has begun since, this import has been overtaken and opens nothing.
    */
   startedAtRevision?: number;
+  /** The user's yes to discarding the current document. Content that changed since is asked about again (PEWORK-601). */
+  approval?: ReplacementApproval;
+  /**
+   * Called once, synchronously, when the store has accepted the document of a layered (`document`) import, and never for an
+   * import that published nothing. By the time the import's promise resolves another document may be live, so a caller
+   * that binds something to the imported document uses this and not the live one (PEWORK-1425). A single-image import
+   * publishes inside `useLayers` and reports no receipt.
+   */
+  onPublished?: (receipt: DocumentImportReceipt) => void;
 }
 
 /** A token that changes whenever a document replacement (open, import, new) begins. */
 export function documentImportRevision(): number {
   return imageImportRevision;
+}
+
+/** For a route that publishes a document without going through this hook: imports already in flight are overtaken. */
+export function overtakeDocumentImports(): void {
+  imageImportRevision++;
 }
 
 /**
@@ -76,6 +104,8 @@ export const useApp = (): UseAppType => {
       rectOverlayRef,
       clearPreviewLayers,
       adoptLayerBitmaps,
+      isStoreMounted,
+      isWorkspaceShell,
     },
     dispatch,
   ] = useStore();
@@ -87,7 +117,16 @@ export const useApp = (): UseAppType => {
     }
   }
 
-  function handleImageSave({ fileName }: ImageSaveResponse) {
+  function handleImageSave(response: ImageSaveResponse) {
+    const { fileName } = response;
+    const documentSinceSave = documentSinceSaveAtApply(response);
+    // The file belongs to a document that is no longer live: neither its name nor its save state applies here.
+    if (documentSinceSave === 'replaced') return;
+    // The live state is newer than the file: it takes the name but stays unsaved (PEWORK-1429).
+    if (documentSinceSave === 'edited') {
+      _setFileName(fileName);
+      return;
+    }
     // Save state is the only thing a batch is allowed to carry.
     const metadata: StoreMetadataUpdates = { fileName, hasUnsavedChanges: false };
     dispatch({ type: 'BATCH_UPDATES', payload: metadata });
@@ -97,22 +136,34 @@ export const useApp = (): UseAppType => {
     dispatch({ type: 'SET_FILE_NAME', payload: fileName });
   }
 
-  function setBlankImage(params: NewDocumentBlankParams, options: { hasUnsavedChanges?: boolean } = {}) {
+  function setBlankImage(
+    { resolution, ...params }: NewDocumentBlankParams,
+    options: { hasUnsavedChanges?: boolean } = {}
+  ) {
+    // PEWORK-581: with photos parked and none active the store refuses a new document, so nothing may be resized (that would
+    // re-allocate a released backing store) and no import in flight may be overtaken.
+    if (isWorkspaceShell()) return;
     assertWithinDocumentPixelBudget(params.size, 'Document');
     imageImportRevision++;
     handleImageCreate(params.size);
-    if (options.hasUnsavedChanges === false) {
-      createBlankLayer({ ...params }, true, undefined, { hasUnsavedChanges: false });
+    if (options.hasUnsavedChanges === false || resolution !== undefined) {
+      createBlankLayer({ ...params }, true, undefined, {
+        ...(options.hasUnsavedChanges === false ? { hasUnsavedChanges: false } : {}),
+        ...(resolution !== undefined ? { resolution } : {}),
+      });
     } else {
       createBlankLayer({ ...params }, true);
     }
   }
 
   async function setImageFromUpload(data: ImageUploadResponse, options: DocumentImportOptions = {}): Promise<boolean> {
+    // A torn-down provider opens nothing, and its late call must not overtake a live provider's import.
+    // Nor does the workspace shell, where the store refuses the replacement: ask before prompting or materializing anything.
+    if (!isStoreMounted() || isWorkspaceShell()) return false;
     const { fileName } = data;
     if (options.startedAtRevision !== undefined && options.startedAtRevision !== imageImportRevision) return false;
     if ('document' in data) {
-      const { size, layers, warnings } = data.document;
+      const { size, layers, warnings, resolution } = data.document;
       if (warnings.length && !window.confirm(`PSD import limitations:\n\n${warnings.join('\n')}\n\nOpen anyway?`))
         return false;
       const importRevision = ++imageImportRevision;
@@ -132,7 +183,19 @@ export const useApp = (): UseAppType => {
         closeOwnedRasters(createdRasters);
         throw failedRaster.reason;
       }
-      if (importRevision !== imageImportRevision) {
+      const isOvertaken = () => !isStoreMounted() || isWorkspaceShell() || importRevision !== imageImportRevision;
+      // PEWORK-601: the commit point. Once the approval holds, nothing below awaits before the replacement.
+      let declined = false;
+      try {
+        while (!declined && !isOvertaken() && options.approval && !options.approval.isCurrent()) {
+          declined = !(await options.approval.renew());
+        }
+      } catch (error) {
+        // Asking again failed: nothing was published, so the rasters made above still belong to this import alone.
+        closeOwnedRasters(createdRasters);
+        throw error;
+      }
+      if (declined || isOvertaken()) {
         closeOwnedRasters(createdRasters);
         return false;
       }
@@ -158,6 +221,16 @@ export const useApp = (): UseAppType => {
         })
       ) as LayersRecord;
       const documentId = uuidv4();
+      let receiptGiven = false;
+      const reportPublished = () => {
+        if (receiptGiven) return;
+        receiptGiven = true;
+        try {
+          options.onPublished?.({ documentId });
+        } catch (receiptError) {
+          console.error('A document import receipt handler failed; the document stays open', receiptError);
+        }
+      };
       let surfaces: ReturnType<typeof prepareDocumentSurfaces> | undefined;
       try {
         const activeLayerId = Object.values(immutableLayers).sort((a, b) => b.order - a.order)[0]?.id ?? null;
@@ -188,6 +261,7 @@ export const useApp = (): UseAppType => {
               fileName,
               totalSize: size,
               documentFrame: documentFrameFromSize(size),
+              documentResolution: resolution ?? null,
               layers: immutableLayers,
               activeLayerId,
               deletedLayers: {},
@@ -203,6 +277,7 @@ export const useApp = (): UseAppType => {
           },
         });
         if (getCurrentState().documentId !== documentId) throw new Error('Document replacement was refused');
+        reportPublished();
         setRefValue(currentArgsRef, {} as typeof currentArgsRef.current);
         clearPreviewLayers?.();
         // Every raster this import produced is adopted into the store's presentation
@@ -223,10 +298,15 @@ export const useApp = (): UseAppType => {
         // it committed is classified correctly too. A post-publication failure (the scope adoption) is reported, the rasters
         // stay open under the document, and the import is not claimed to have rolled back.
         if (getCurrentState().documentId !== documentId) {
-          surfaces?.cancel();
           closeOwnedRasters(createdRasters);
+          try {
+            surfaces?.cancel();
+          } catch (cancelError) {
+            console.error('Unable to discard the surfaces staged for an abandoned PSD import', cancelError);
+          }
           throw error;
         }
+        reportPublished();
         try {
           setRefValue(currentArgsRef, {} as typeof currentArgsRef.current);
           clearPreviewLayers?.();
@@ -249,12 +329,15 @@ export const useApp = (): UseAppType => {
       return true;
     }
     const importRevision = ++imageImportRevision;
-    const { image } = data;
+    const { image, resolution } = data;
     const size = { width: image.width, height: image.height };
     const created = await createLayerFromBitmap(
       { bitmap: image, name: fileName, size, isBedrock: true },
       true,
-      () => importRevision === imageImportRevision
+      () => importRevision === imageImportRevision,
+      undefined,
+      options.approval,
+      ...(resolution !== undefined ? [resolution] : [])
     );
     if (!created) return false;
     handleImageCreate(size);

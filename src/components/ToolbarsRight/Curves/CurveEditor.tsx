@@ -30,9 +30,11 @@ const toPlotY = (y: number) => (1 - y) * PLOT_SIZE;
  */
 const CurveEditor: React.FC<CurveEditorProps> = ({ knots, onChange, label, stroke = 'currentColor' }) => {
   const svgRef = useRef<SVGSVGElement | null>(null);
-  const draggingRef = useRef<number | null>(null);
+  const draggingRef = useRef<{ index: number; pointerId: number } | null>(null);
+  // Whether each of the last two presses added a point: together they are the presses of a double-click.
+  const recentInsertsRef = useRef<[boolean, boolean]>([false, false]);
 
-  const toCurveSpace = (event: React.PointerEvent<SVGElement>): { x: number; y: number } | null => {
+  const toCurveSpace = (event: React.MouseEvent<SVGElement>): { x: number; y: number } | null => {
     const rect = svgRef.current?.getBoundingClientRect();
     if (!rect || rect.width === 0 || rect.height === 0) return null;
     return {
@@ -42,30 +44,52 @@ const CurveEditor: React.FC<CurveEditorProps> = ({ knots, onChange, label, strok
   };
 
   const handlePointerDown = (event: React.PointerEvent<SVGSVGElement>) => {
+    // Only the primary button of the primary pointer edits: a right-click or a second finger must
+    // not add a point. Browsers set `isPrimary` true for a mouse and for a first touch.
+    // One drag at a time: a mouse and a pen are each primary, and the second must not take the first one's point. A
+    // press by the pointer that owns the drag means its release never arrived, so the new press starts afresh.
+    const stale = draggingRef.current;
+    if (event.button > 0 || !event.isPrimary || (stale !== null && stale.pointerId !== event.pointerId)) return;
+    // Cleared here and not only when a knot is taken: a press that lands on no knot ends the lost gesture too.
+    draggingRef.current = null;
     const point = toCurveSpace(event);
     if (!point) return;
     let index = nearestKnot(knots, point.x, point.y, PICK_RADIUS);
+    recentInsertsRef.current = [recentInsertsRef.current[1], index === null];
     if (index === null) {
       const inserted = insertKnot(knots, point.x, point.y);
       index = inserted.index;
       if (index !== null) onChange(inserted.knots);
     }
     if (index === null) return;
-    draggingRef.current = index;
+    draggingRef.current = { index, pointerId: event.pointerId };
     event.currentTarget.setPointerCapture?.(event.pointerId);
   };
 
   const handlePointerMove = (event: React.PointerEvent<SVGSVGElement>) => {
-    const index = draggingRef.current;
-    if (index === null) return;
+    const drag = draggingRef.current;
+    if (drag === null || drag.pointerId !== event.pointerId) return;
     const point = toCurveSpace(event);
-    if (point) onChange(moveKnot(knots, index, point.x, point.y));
+    if (point) onChange(moveKnot(knots, drag.index, point.x, point.y));
   };
 
   const endDrag = (event: React.PointerEvent<SVGSVGElement>) => {
-    if (draggingRef.current === null) return;
+    if (draggingRef.current?.pointerId !== event.pointerId) return;
     draggingRef.current = null;
     event.currentTarget.releasePointerCapture?.(event.pointerId);
+  };
+
+  const handleLostPointerCapture = (event: React.PointerEvent<SVGSVGElement>) => {
+    if (draggingRef.current?.pointerId === event.pointerId) draggingRef.current = null;
+  };
+
+  // On the SVG, not the point: the press captures the pointer here, so the browser aims `dblclick` here too.
+  const handleDoubleClick = (event: React.MouseEvent<SVGSVGElement>) => {
+    // A double-click on empty plot adds a point; it must not take it straight back.
+    if (recentInsertsRef.current.includes(true)) return;
+    const point = toCurveSpace(event);
+    const index = point && nearestKnot(knots, point.x, point.y, PICK_RADIUS);
+    if (index !== null) onChange(removeKnot(knots, index));
   };
 
   const handleKeyDown = (event: React.KeyboardEvent<SVGCircleElement>, index: number) => {
@@ -105,6 +129,8 @@ const CurveEditor: React.FC<CurveEditorProps> = ({ knots, onChange, label, strok
       onPointerMove={handlePointerMove}
       onPointerUp={endDrag}
       onPointerCancel={endDrag}
+      onLostPointerCapture={handleLostPointerCapture}
+      onDoubleClick={handleDoubleClick}
     >
       {[25, 50, 75].map((line) => (
         <React.Fragment key={line}>
@@ -158,7 +184,6 @@ const CurveEditor: React.FC<CurveEditorProps> = ({ knots, onChange, label, strok
           aria-valuetext={`input ${Math.round(knot[0] * 255)}, output ${Math.round(knot[1] * 255)}`}
           data-testid="curve-knot"
           onKeyDown={(event) => handleKeyDown(event, index)}
-          onDoubleClick={() => onChange(removeKnot(knots, index))}
         />
       ))}
       <title>{`${label}, up to ${MAX_CURVE_KNOTS} points`}</title>

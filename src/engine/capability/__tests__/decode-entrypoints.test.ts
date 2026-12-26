@@ -100,6 +100,15 @@ const bitmapCopy = (file: string, symbol: string, count: number, reason: string)
 
 /** The reviewed list. The comparer below fails on anything that is not here, and on anything here that is gone. */
 const ALLOWED_SITES: readonly Entry[] = [
+  // ---- ADD PHOTO: a second static PNG, admitted by its header before the loader runs (PEWORK-628) -
+  typeOnly('src/contexts/SecondPhotoProvider.tsx', 'SecondPhotoProvider'),
+  bitmapCopy(
+    'src/contexts/SecondPhotoProvider.tsx',
+    'SecondPhotoProvider',
+    2,
+    'Feature check and copy of the <img> loadDocumentFile already decoded from a header-admitted static PNG; this call opens no file.'
+  ),
+
   // ---- OPEN, DROP and PASTE: the loaders ---------------------------------------------------------
   {
     file: 'src/contexts/image-load-save-utils.ts',
@@ -246,7 +255,7 @@ const ALLOWED_SITES: readonly Entry[] = [
     count: 1,
     kind: 'preview-only',
     reason:
-      'Photo carousel thumbnails (PEWORK-1024): decodes a Blob at a size of at most 256 px on the long edge so a cell can show the photo, then encodes that to a small WebP for an object URL. It is a display preview: the result is never loaded into a document, a layer or a saved file, so a 16-bit source reduced to 8 bits here loses nothing that is kept. Nothing feeds it yet; the owner of the multi-image work chooses the source.',
+      'Photo carousel thumbnails (PEWORK-1024): decodes a Blob at a size of at most 256 px on the long edge so a cell can show the photo, then encodes that to a small WebP for an object URL. It is a display preview: the result is never loaded into a document, a layer or a saved file, so a 16-bit source reduced to 8 bits here loses nothing that is kept. The carousel does not feed it a Blob: its source is a small canvas copied from the live document canvas (useWorkspaceThumbnails.ts).',
   },
   // ---- OPEN and DROP: what happens to the decoded image ------------------------------------------
   {
@@ -381,13 +390,15 @@ const ALLOWED_SITES: readonly Entry[] = [
   readback('src/components/Main/CropToolArea.tsx', 1),
   readback('src/components/Main/DrawToolArea.tsx', 1),
   readback('src/components/Main/FillToolArea.tsx', 2),
+  readback('src/contexts/delete-cropped.ts', 1),
+  readback('src/contexts/layer-pixel-hit.ts', 2),
   readback('src/contexts/layer-renderer.ts', 2),
   readback('src/contexts/materialization.ts', 1),
   readback('src/contexts/raster-backing.ts', 3),
   readback('src/hooks/filter-layer-raster.ts', 1),
   readback('src/hooks/useRect.ts', 1),
   readback('src/tools/blur.ts', 2),
-  readback('src/tools/cloneStamp.ts', 2),
+  readback('src/tools/cloneStamp.ts', 3),
   readback('src/tools/color-sampler-readback.ts', 2),
   readback('src/tools/colorReplacement.ts', 2),
   readback('src/tools/curves.ts', 1),
@@ -398,6 +409,7 @@ const ALLOWED_SITES: readonly Entry[] = [
   readback('src/tools/gradient.ts', 2),
   readback('src/tools/healingBrush.ts', 2),
   readback('src/tools/invert.ts', 1),
+  readback('src/tools/moveSelection.ts', 1),
   readback('src/tools/patch.ts', 2),
   readback('src/tools/redEye.ts', 1),
   readback('src/tools/sharpen.ts', 3),
@@ -409,7 +421,7 @@ const ALLOWED_SITES: readonly Entry[] = [
   readback('src/tools/text.ts', 1),
   readback('src/tools/transform.ts', 1),
   readback('src/util/canvas-image-data.ts', 2),
-  readback('src/util/selection.ts', 3),
+  readback('src/util/selection.ts', 2),
 ];
 
 /**
@@ -422,7 +434,7 @@ const REVIEWED_PACKAGES: Readonly<Record<string, string>> = {
   uuid: 'identifiers',
   'lodash-es': 'object helpers',
   'css-tree': 'CSS parsing for SVG sanitising; does not decode pixels',
-  pako: 'inflate for TIFF compression (Deflate, LZW-adjacent); it decompresses bytes, it does not produce pixels',
+  pako: 'inflate for TIFF Deflate and PSD ZIP channels; it decompresses bytes, it does not produce pixels',
   gifenc: 'GIF encoder only',
   utif: 'TIFF decode and encode',
   'ag-psd': 'PSD decode and encode',
@@ -887,7 +899,7 @@ describe('the repository decode sites', () => {
       'src/contexts/useSelectionClipboard.ts|decodePreflightedClipboardImage|createImageBitmap|',
       'src/contexts/tiff-utils.ts|<module>|decoder-import|utif',
       'src/contexts/psd-utils.ts|loadPsd|decoder-import|ag-psd',
-      'src/tools/eraser.ts|eraser|getImageData|',
+      'src/tools/eraser.ts|eraseInto|getImageData|',
     ]) {
       expect(keys.has(must), must).toBe(true);
     }

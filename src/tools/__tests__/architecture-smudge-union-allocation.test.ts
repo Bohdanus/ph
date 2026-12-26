@@ -18,7 +18,7 @@
  * What this file is: the measurement, an independent estimate of that size that it is checked
  * against across placements, and the repair's acceptance cases. What it is not: a
  * memory measurement (the canvases here are sparse, and a real host's allocation is a separate
- * question), or a claim about the legacy renderer, whose whole-layer readback is PEWORK-221.
+ * question), or a claim about the legacy renderer, whose read-back bound `smudge.region.test.ts` covers.
  *
  * Not covered here and why: the selection mask is applied by the gesture around the processor, not
  * in it, so it cannot change what the processor allocates; a dropped (lost) GPU texture is not part

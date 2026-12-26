@@ -117,7 +117,13 @@ function setup(warnings: string[] = []) {
     }
   });
   mocks.useStore.mockReturnValue([
-    { ...state, getCurrentState: () => state, adoptLayerBitmaps: mocks.adoptLayerBitmaps },
+    {
+      ...state,
+      getCurrentState: () => state,
+      adoptLayerBitmaps: mocks.adoptLayerBitmaps,
+      isStoreMounted: () => true,
+      isWorkspaceShell: () => false,
+    },
     dispatch,
   ]);
   return { document, state, dispatch, adoptLayerBitmaps: mocks.adoptLayerBitmaps };
@@ -168,6 +174,7 @@ describe('useApp PSD replacement', () => {
         updates: {
           fileName: 'design.psd',
           documentFrame: { x: 0, y: 0, ...document.size },
+          documentResolution: null,
           totalSize: document.size,
           layers: document.layers,
           activeLayerId: 'top',
@@ -222,6 +229,26 @@ describe('useApp PSD replacement', () => {
     }
     expect(mocks.commitDirtyTool).not.toHaveBeenCalled();
     expect(mocks.createLayerFromBitmap).not.toHaveBeenCalled();
+  });
+
+  it('shows every import warning before anything is replaced, and asks nothing when there is none (PEWORK-1334)', async () => {
+    const lossy = setup(['Masks are unsupported', 'Guides are not preserved.']);
+    const confirm = vi.spyOn(window, 'confirm').mockImplementation(() => {
+      expect(lossy.dispatch).not.toHaveBeenCalled();
+      return true;
+    });
+    await useApp().setImageFromUpload({ fileName: 'design.psd', document: lossy.document });
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(
+      'PSD import limitations:\n\nMasks are unsupported\nGuides are not preserved.\n\nOpen anyway?'
+    );
+    expect(lossy.dispatch).toHaveBeenCalled();
+
+    // So a loss without a warning reaches the user nowhere.
+    confirm.mockClear();
+    const silent = setup();
+    await useApp().setImageFromUpload({ fileName: 'design.psd', document: silent.document });
+    expect(confirm).not.toHaveBeenCalled();
+    expect(silent.dispatch).toHaveBeenCalled();
   });
 
   it('opens the PSD after its warnings are accepted', async () => {
@@ -362,7 +389,9 @@ describe('useApp PSD replacement', () => {
         isBedrock: true,
       },
       true,
-      expect.any(Function)
+      expect.any(Function),
+      undefined,
+      undefined
     );
     expect(mocks.createLayerFromBitmap.mock.calls[0][2]?.()).toBe(true);
     expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: 'SET_FILE_NAME', payload: 'photo.png' });

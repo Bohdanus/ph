@@ -1,4 +1,5 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { PHOTO_STAGE_ENV, PHOTO_SPEC_GLOB, photoStage, PHOTO_SIZES } from '../../global-setup/photo-stage';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,6 +8,8 @@ import type { PlaywrightTestConfig } from '@playwright/test';
 import {
   LEAK_AUDIT_ENV,
   LEAK_AUDIT_SPEC_GLOB,
+  PATCH_PHOTO_POC_ENV,
+  PATCH_PHOTO_POC_SPEC_GLOB,
   REAL_PHOTO_ENV,
   REAL_PHOTO_SPEC_GLOB,
   optInSpecIgnores,
@@ -33,49 +36,90 @@ function specFiles(directory: string): string[] {
   });
 }
 
-async function loadConfig(value: string | undefined): Promise<PlaywrightTestConfig> {
+async function loadConfig(value: string | undefined, patch?: string): Promise<PlaywrightTestConfig> {
   vi.resetModules();
   vi.stubEnv(LEAK_AUDIT_ENV, value);
   vi.stubEnv(REAL_PHOTO_ENV, undefined);
+  vi.stubEnv(PHOTO_STAGE_ENV, undefined);
+  vi.stubEnv(PATCH_PHOTO_POC_ENV, patch);
   return (await import('../../../playwright.config.ts')).default;
 }
 
 describe('optInSpecIgnores', () => {
-  it('ignores the leak audit unless the variable is exactly 1', () => {
-    expect(optInSpecIgnores({})).toEqual([LEAK_AUDIT_SPEC_GLOB, REAL_PHOTO_SPEC_GLOB]);
-    expect(optInSpecIgnores({ [LEAK_AUDIT_ENV]: undefined })).toEqual([LEAK_AUDIT_SPEC_GLOB, REAL_PHOTO_SPEC_GLOB]);
-    for (const value of ['', '0', 'true', 'yes', ' 1', '1 ', '2']) {
-      expect(optInSpecIgnores({ [LEAK_AUDIT_ENV]: value }), `PH_LEAK_AUDIT=${JSON.stringify(value)}`).toEqual([
+  it('omits all optional specs by default', () => {
+    expect(optInSpecIgnores({})).toEqual([
+      PHOTO_SPEC_GLOB,
+      LEAK_AUDIT_SPEC_GLOB,
+      REAL_PHOTO_SPEC_GLOB,
+      PATCH_PHOTO_POC_SPEC_GLOB,
+    ]);
+  });
+
+  it('collects only the requested photo stage and rejects unknown values', () => {
+    for (const stage of ['poc', 'initial']) {
+      expect(optInSpecIgnores({ [PHOTO_STAGE_ENV]: stage })).toEqual([
         LEAK_AUDIT_SPEC_GLOB,
         REAL_PHOTO_SPEC_GLOB,
+        PATCH_PHOTO_POC_SPEC_GLOB,
       ]);
     }
-    expect(optInSpecIgnores({ [LEAK_AUDIT_ENV]: '1' })).toEqual([REAL_PHOTO_SPEC_GLOB]);
+    for (const stage of ['0', 'true', 'POC', 'initial ']) {
+      expect(() => photoStage(stage)).toThrow(PHOTO_STAGE_ENV);
+    }
+    expect(PHOTO_SIZES.poc.width * PHOTO_SIZES.poc.height).toBe(12_000_000);
+    expect(PHOTO_SIZES.initial.width * PHOTO_SIZES.initial.height).toBe(24_000_000);
+    expect(PHOTO_SPEC_GLOB).toBe('**/photo-lifecycle.spec.ts');
+    expect(specFiles(join(REPO_ROOT, 'e2e')).filter((f) => f.endsWith('/photo-lifecycle.spec.ts'))).toEqual([
+      'e2e/photo-lifecycle.spec.ts',
+    ]);
   });
 
-  it('collects the real-photo spec for any non-empty PH_REAL_PHOTO_PATH, and only that', () => {
+  it('collects the Patch qualification only on an explicit opt-in', async () => {
+    expect(PATCH_PHOTO_POC_SPEC_GLOB).toBe('**/patch-photo-poc.spec.ts');
+    for (const value of ['', '0', 'true', ' 1']) {
+      expect(optInSpecIgnores({ [PATCH_PHOTO_POC_ENV]: value })).toContain(PATCH_PHOTO_POC_SPEC_GLOB);
+    }
+    const config = await loadConfig(undefined, '1');
+    expect(config.testIgnore).not.toContain(PATCH_PHOTO_POC_SPEC_GLOB);
+    expect(config.testIgnore).toContain(PHOTO_SPEC_GLOB);
+    expect(config.testIgnore).toContain(LEAK_AUDIT_SPEC_GLOB);
+    expect(specFiles(join(REPO_ROOT, 'e2e')).filter((f) => f.endsWith('/patch-photo-poc.spec.ts'))).toEqual([
+      'e2e/patch-photo-poc.spec.ts',
+    ]);
+  });
+
+  it('keeps the existing opt-ins independent', () => {
+    expect(optInSpecIgnores({ [LEAK_AUDIT_ENV]: '1' })).toEqual([
+      PHOTO_SPEC_GLOB,
+      REAL_PHOTO_SPEC_GLOB,
+      PATCH_PHOTO_POC_SPEC_GLOB,
+    ]);
+    for (const value of ['', '0', 'true', ' 1']) {
+      expect(optInSpecIgnores({ [LEAK_AUDIT_ENV]: value })).toContain(LEAK_AUDIT_SPEC_GLOB);
+    }
+    expect(optInSpecIgnores({ [REAL_PHOTO_ENV]: '/photos/photo.jpg' })).toEqual([
+      PHOTO_SPEC_GLOB,
+      LEAK_AUDIT_SPEC_GLOB,
+      PATCH_PHOTO_POC_SPEC_GLOB,
+    ]);
+    expect(
+      optInSpecIgnores({
+        [LEAK_AUDIT_ENV]: '1',
+        [REAL_PHOTO_ENV]: '/photos/photo.jpg',
+        [PHOTO_STAGE_ENV]: 'poc',
+        [PATCH_PHOTO_POC_ENV]: '1',
+      })
+    ).toEqual([]);
     expect(REAL_PHOTO_ENV).toBe('PH_REAL_PHOTO_PATH');
-    expect(optInSpecIgnores({ [REAL_PHOTO_ENV]: '' })).toContain(REAL_PHOTO_SPEC_GLOB);
-    expect(optInSpecIgnores({ [REAL_PHOTO_ENV]: undefined })).toContain(REAL_PHOTO_SPEC_GLOB);
-    expect(optInSpecIgnores({ [REAL_PHOTO_ENV]: '/photos/khwa-ttu.jpg' })).toEqual([LEAK_AUDIT_SPEC_GLOB]);
-    expect(optInSpecIgnores({ [LEAK_AUDIT_ENV]: '1', [REAL_PHOTO_ENV]: '/photos/khwa-ttu.jpg' })).toEqual([]);
-  });
-
-  it('names the real-photo spec by one exact file name, and that file is the only spec with that name', () => {
-    expect(REAL_PHOTO_SPEC_GLOB).toBe(`**/${PHOTO_SPEC}`);
-    const withThatName = specFiles(join(REPO_ROOT, 'e2e')).filter((file) => file.endsWith(`/${PHOTO_SPEC}`));
-    expect(withThatName).toEqual([`e2e/${PHOTO_SPEC}`]);
-  });
-
-  it('names the variable PH_LEAK_AUDIT', () => {
     expect(LEAK_AUDIT_ENV).toBe('PH_LEAK_AUDIT');
-  });
-
-  it('is a glob of one exact file name, and that file is the only spec with that name', () => {
-    expect(LEAK_AUDIT_SPEC_GLOB).toBe(`**/${SPEC}`);
-    expect(existsSync(join(REPO_ROOT, 'e2e', SPEC))).toBe(true);
-    const withThatName = specFiles(join(REPO_ROOT, 'e2e')).filter((file) => file.endsWith(`/${SPEC}`));
-    expect(withThatName).toEqual([`e2e/${SPEC}`]);
+    expect(REAL_PHOTO_SPEC_GLOB).toBe('**/filter-real-photo.spec.ts');
+    expect(LEAK_AUDIT_SPEC_GLOB).toBe('**/gpu-harness-leak-audit.spec.ts');
+    expect(specFiles(join(REPO_ROOT, 'e2e')).filter((f) => f.endsWith('/filter-real-photo.spec.ts'))).toEqual([
+      'e2e/filter-real-photo.spec.ts',
+    ]);
+    expect(specFiles(join(REPO_ROOT, 'e2e')).filter((f) => f.endsWith('/gpu-harness-leak-audit.spec.ts'))).toEqual([
+      'e2e/gpu-harness-leak-audit.spec.ts',
+    ]);
   });
 });
 
@@ -94,8 +138,10 @@ describe('playwright.config.ts', () => {
       '**/__tests__/**',
       '**/*.unit.spec.ts',
       '**/*.unit.test.ts',
+      PHOTO_SPEC_GLOB,
       `**/${SPEC}`,
       `**/${PHOTO_SPEC}`,
+      PATCH_PHOTO_POC_SPEC_GLOB,
     ]);
   });
 
@@ -105,7 +151,9 @@ describe('playwright.config.ts', () => {
       '**/__tests__/**',
       '**/*.unit.spec.ts',
       '**/*.unit.test.ts',
+      PHOTO_SPEC_GLOB,
       `**/${PHOTO_SPEC}`,
+      PATCH_PHOTO_POC_SPEC_GLOB,
     ]);
   });
 
@@ -117,21 +165,53 @@ describe('playwright.config.ts', () => {
   });
 });
 
+/** A Windows checkout can have CRLF line ends, which the `\n` and `$` below would not match. */
+const withLf = (text: string) => text.replaceAll('\r\n', '\n');
+
+/** The focused workflow sets the opt-in on the very step that runs the one named spec under Playwright. */
+function expectFocusedStep(text: string): void {
+  const workflow = withLf(text);
+  expect(workflow).toMatch(/^ {10}PH_LEAK_AUDIT: '1'$/m);
+  const start = workflow.indexOf('      - name: Run focused Playwright spec');
+  expect(start).toBeGreaterThanOrEqual(0);
+  const end = workflow.indexOf('\n      - ', start + 1);
+  expect(end).toBeGreaterThan(start);
+  const step = workflow.slice(start, end);
+  const env = step.match(/^ {8}env:\n((?: {10}.*\n)*)/m)?.[1];
+  expect(env).toMatch(/^ {10}PH_LEAK_AUDIT: '1'$/m);
+  const run = step.match(/^ {8}run: (.+)$/m)?.[1];
+  expect(run).toMatch(/playwright/i);
+  expect(run).toContain('--workers=1');
+  expect(run).toContain('$E2E_SPEC');
+}
+
 describe('who sets PH_LEAK_AUDIT', () => {
-  const read = (path: string) => readFileSync(join(REPO_ROOT, path), 'utf8');
+  const read = (path: string) => withLf(readFileSync(join(REPO_ROOT, path), 'utf8'));
+  const focusedWorkflow = () => read('.github/workflows/focused-e2e.yml');
 
   it('is set by the npm script that runs the leak audit, which names the spec', () => {
     const scripts = (JSON.parse(read('package.json')) as { scripts: Record<string, string> }).scripts;
     expect(scripts['test:e2e:leak-audit']).toBe(`PH_LEAK_AUDIT=1 node scripts/e2e-run.mjs e2e/${SPEC}`);
   });
 
-  it('is set by the focused workflow, which runs one named spec', () => {
-    const workflow = read('.github/workflows/focused-e2e.yml');
-    expect(workflow).toMatch(/^ {10}PH_LEAK_AUDIT: '1'$/m);
-    // On the run step that names the spec, not somewhere unrelated.
-    const step = workflow.slice(workflow.indexOf('- name: Run focused Playwright spec'));
-    expect(step.indexOf("PH_LEAK_AUDIT: '1'")).toBeGreaterThan(-1);
-    expect(step.indexOf("PH_LEAK_AUDIT: '1'")).toBeLessThan(step.indexOf('npx playwright test --workers=1'));
+  it.each([
+    ['LF', '\n'],
+    ['CRLF', '\r\n'],
+  ])('is set by the focused workflow, which runs one named spec (%s checkout)', (_name, lineEnd) => {
+    expectFocusedStep(focusedWorkflow().replaceAll('\n', lineEnd));
+  });
+
+  const optIn = "          PH_LEAK_AUDIT: '1'\n";
+  it.each<[string, (workflow: string) => string]>([
+    ['the opt-in is missing', (w) => w.replace(optIn, '')],
+    ['the opt-in moves to another step', (w) => `${w.replace(optIn, '')}      - name: Other\n        env:\n${optIn}`],
+    ['the workers change', (w) => w.replaceAll('--workers=1', '--workers=2')],
+    ['no spec is named', (w) => w.replaceAll('$E2E_SPEC', 'e2e')],
+  ])('the focused workflow check fails when %s', (_name, change) => {
+    const workflow = focusedWorkflow();
+    const changed = change(workflow);
+    expect(changed).not.toBe(workflow);
+    expect(() => expectFocusedStep(changed)).toThrow();
   });
 
   it('is never set by the full CI workflow, so the default shards do not run the audit', () => {

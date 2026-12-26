@@ -3,8 +3,12 @@
 PEDEC-43 supersedes PEDEC-21: one paid model, regardless of provider, may act as the sole publisher for canonical `origin/main` and normal `mirror/main` through the existing protected process. Other sessions may prepare/review and hand off; no other session merges or pushes either main. Every publication still follows the guard below.
 
 One decision, reached by every supported way of publishing `main`, **before** any expensive check or ref write.
-Mirror CI cancels the previous `main` push run when a new push lands, so an unguarded push while CI is busy,
-unregistered or unreadable destroys the evidence the previous publication was waiting for.
+A new push must not destroy the CI evidence of the previous publication. `ci.yml` gives every `main` push a
+concurrency group of its own, so it cancels nothing. For a candidate whose `ci.yml` has that exact group line and no
+other `concurrency` key, `publish-main` does not wait for running CI runs; it still requires the prior mirror `main`
+push to be registered, which shows that CI is creating runs. For any other candidate it also waits for CI to be idle,
+because that push can cancel the previous `main` run. Runs of successive `main` pushes can therefore be queued or
+running together and share the hosted runner limits with pull requests.
 
 ## Outcomes
 
@@ -22,9 +26,15 @@ With the opt-in `--until-delivered` (see "Waiting for a delivery") `ALREADY-DELI
 `RECONCILE` and `BUSY` speak about the caller's **landing commit**, not the candidate: the candidate is never
 published by that wait, and a `BUSY` that ends the wait says "wait budget ... ended" in its reason.
 
+A `DEFERRED` for a CI wait that ended says which state it ended in. When the GitHub API was rate-limited it says
+when the limit resets (or that this is unknown) and how long the wait lasted, rounded down, and an immediate
+defer says so instead of claiming the whole wait budget; the reason holds only those numbers and the state word,
+never a provider message.
+
 Exit 75 (`EX_TEMPFAIL`) means "not delivered, new evidence is needed": do **not** retry in a loop and never
-bypass. A wait that ends is never permission; only two quiet snapshots in which the prior mirror `main` push
-run is **registered** and no `push`/`repository_dispatch` run is active release a publication.
+bypass. A wait that ends is never permission; only two snapshots in which the prior mirror `main` push run is
+**registered** release a publication, and for a push that could cancel a run they must also show no active
+`push`/`repository_dispatch` run.
 
 Exit 73 (`EX_CANTCREAT`) is the temp-space preflight (`scripts/lib/tmp-space-preflight.mjs`). It checks free space on
 `os.tmpdir()` and on `TMPDIR` when that is set; `/tmp` is checked too only when `TMPDIR` is unset or empty, so pointing
@@ -60,7 +70,8 @@ node scripts/publish-main.mjs --sha <40hex>   # from a clean task worktree whose
    their objects from the same URLs. Refuse multiple URLs or further URL rewriting before any gate or push. Both
    legs must be ordinary fast-forwards. A candidate that merges a diverged origin and mirror qualifies. A mirror
    commit that is in neither origin nor the candidate refuses.
-2. Run the full gate (`npm run gate:push`) **once**, before the first ref write, on a checkout that is clean and at
+2. Run the publication gate (`npm run gate:push` with `PH_HEAVY_REQUIRE_PROTECTION=1`: `test:meta`, `tsc`,
+   `build`, `test:smoke`) **once**, before the first ref write, on a checkout that is clean and at
    the candidate both before and after. Record the proof (`ph-publication-batch.json` in the git common dir): commit,
    tree, both starting tips, digests of both push destinations, gate definition, environment and time.
 3. One bounded CI wait, then re-read the live tips. A remote that moved after the gate stops the publication.
@@ -110,23 +121,24 @@ node scripts/publish-main.mjs --sha <candidate> --until-delivered <landing-sha> 
   permission: that round takes no lease (or, under a won lease, gives it back) and is retried at the next poll; if it
   persists to the end of the budget the result is `DEFERRED` (75).
 - The wait sits outside the lease and only retries acquisition. It never gates, pushes or polls CI by itself, so the
-  lease, the full gate, the CI guard, the ancestry rules, the pre-push proof and every exit code are unchanged. It is
+  lease, the publication gate, the CI guard, the ancestry rules, the pre-push proof and every exit code are unchanged. It is
   bounded by the clock and by a pause count derived from the budget (at most 120), so it cannot run forever.
 
-## Preparing a candidate (what repeatedly costs a 20-minute gate run)
+## Preparing a candidate (what repeatedly costs a gate run or a red CI)
 
 The publisher refuses before the gate when `origin/main` is not an ancestor of the candidate ("origin/main is not an ancestor of
 the reviewed commit"): another agent published since your local `main` last merged. Cheap recipe, in a clean task worktree
 created from local `main` (`npm run task:start -- publish-<date> --deps ci --chat <chat> --json`; `--deps ci` gives a real
-`node_modules`, a symlinked one is fine for specs but not for the full gate):
+`node_modules`, a symlinked one is fine for specs but not for the gate's build):
 
 ```sh
 git fetch origin main && git merge --no-ff --no-commit origin/main   # resolve conflicts, then commit "Merge origin/main into local main for publication"
 npx tsc -b && node scripts/publish-main.mjs --sha "$(git rev-parse HEAD)"
 ```
 
-The commit gate only runs tests for the files you changed; the full gate also runs suites that read your change from the
-outside. Run these two before publishing, they have failed the full gate after otherwise green commits:
+The commit gate runs no unit test, the publication gate runs only the meta and smoke tests, and hosted CI runs the full
+suite after publication. Run the tests for what you changed, and these two, which have failed a gate after otherwise
+green commits:
 
 - `npm run docs:tools` when a tool description or note changed (`docs/TOOLS.md` is generated and compared byte for byte);
 - `npx vitest --run scripts/__tests__/test-write-boundaries.test.mjs` when a script test was added or gained subprocess/filesystem
@@ -298,8 +310,8 @@ observed to hold and when, and for each required name the strongest result with 
 ## Known limits (recorded by the independent review, not hidden)
 
 - The hook is the one tracked in the worktree that pushes: a checkout older than PEWORK-410 still has the old hook,
-  and `--no-verify` or `HUSKY=0` skips any hook. The proof is a convenience between cooperating processes, not a
-  security boundary. Two clones publishing at once are still not serialised.
+  and `--no-verify` skips any hook (the dispatcher no longer honours `HUSKY=0`, see `scripts/__tests__/hook-dispatcher.test.mjs`).
+  The proof is a convenience between cooperating processes, not a security boundary. Two clones publishing at once are still not serialised.
 - The lease is per clone (git common dir). A killed publisher's lease is released at once (dead pid); a live holder is
   never displaced. PID reuse by an unrelated live process would hold it until that process exits.
 - A GitHub re-run of an old main run keeps its original `created_at`, so one older than the lookback window is invisible.

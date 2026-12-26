@@ -9,10 +9,11 @@ on:
   repository_dispatch:
     types: [mirror-e2e-full]
 
-# Superseded automatic runs are pointless work. Branch updates enter through pull_request;
-# direct push runs are limited to main. Mirror repository dispatches are never cancelled.
+# A newer pull_request run supersedes the older one. Every main push has a group of its own, so it cancels
+# nothing and the publisher need not wait for the previous run (scripts/lib/ci-push-guard.mjs reads this line).
+# Mirror repository dispatches are never cancelled.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'repository_dispatch' && github.event.client_payload.request_id || 'automatic' }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'push' && github.sha || github.event_name == 'repository_dispatch' && github.event.client_payload.request_id || 'automatic' }}
   cancel-in-progress: ${{ github.event_name != 'repository_dispatch' }}
 
 # Read-only by default. No job in this workflow needs to write to the repository,
@@ -132,7 +133,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           # Read from .nvmrc rather than repeated here, so the runner and every
           # developer resolve the same major from one file.
@@ -143,12 +144,49 @@ jobs:
         run: npm ci
 
       - name: Reject new line-number citations
+        # The batch base is the pull request's base commit, or the push's `before`. A mirror dispatch carries no
+        # base field and an all-zero `before` (branch creation) names no commit, so both use the merge base with
+        # origin/main. The base must be an ancestor of the tested commit and differ from it; anything else fails,
+        # including a `before` that a force push left unreachable. The one exception is a dispatch of a commit
+        # origin/main already holds, which has no unpublished batch and says so in a notice.
+        # Failing is deliberate: an empty or unrelated range shows no citation because it shows no batch.
         env:
-          CITATION_DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before || 'origin/main' }}
+          CITATION_PR_BASE: ${{ github.event.pull_request.base.sha }}
+          CITATION_PUSH_BEFORE: ${{ github.event.before }}
+          CITATION_SOURCE_SHA: ${{ needs.validate-dispatch.outputs.source_sha }}
         shell: bash
         run: |
-          if [[ "$CITATION_DIFF_BASE" =~ ^0+$ ]]; then CITATION_DIFF_BASE=origin/main; fi
-          node scripts/check-new-line-citations.mjs --base "$CITATION_DIFF_BASE"
+          set -euo pipefail
+          refuse() { echo "::error::Line-number citations were not checked: $1" >&2; exit 1; }
+          head_sha="$(git rev-parse --verify 'HEAD^{commit}')"
+          source_sha="$(printf '%s' "$CITATION_SOURCE_SHA" | tr 'A-F' 'a-f')"
+          [[ "$head_sha" == "$source_sha" ]] || refuse "checked out $head_sha, expected '$source_sha'"
+          base=""
+          from_main=""
+          case "$GITHUB_EVENT_NAME" in
+            pull_request) base="$CITATION_PR_BASE" ;;
+            push)
+              base="$CITATION_PUSH_BEFORE"
+              if [[ "$base" =~ ^0+$ ]]; then from_main=1; fi
+              ;;
+            repository_dispatch) from_main=1 ;;
+            *) refuse "no batch base is defined for the $GITHUB_EVENT_NAME event" ;;
+          esac
+          if [[ -n "$from_main" ]]; then
+            base="$(git merge-base refs/remotes/origin/main "$head_sha")" || refuse "$head_sha has no merge base with origin/main"
+            if [[ "$base" == "$head_sha" ]]; then
+              # A dispatched commit that main already holds has no unpublished batch: its push run checked it.
+              if [[ "$GITHUB_EVENT_NAME" == repository_dispatch ]]; then
+                echo "::notice::No line-number citation check: $head_sha is already in origin/main; its push run covers it"
+                exit 0
+              fi
+              refuse "$head_sha is already contained in origin/main, so no batch base can be derived"
+            fi
+          fi
+          [[ -n "$base" ]] || refuse "the $GITHUB_EVENT_NAME event supplied no base commit"
+          git cat-file -e "$base^{commit}" || refuse "base $base is not in this checkout (a force push can leave it unreachable)"
+          git merge-base --is-ancestor "$base" "$head_sha" || refuse "base $base is not an ancestor of $head_sha"
+          node scripts/check-new-line-citations.mjs --base "$base" --strict-range
 
       - name: Verify export baseline provenance
         # Post-push only: a pull request or mirror dispatch never reaches this check, and nothing here
@@ -229,7 +267,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.nvmrc'
           cache: 'npm'
@@ -246,6 +284,7 @@ jobs:
           --coverage.thresholds.branches=0
           --coverage.thresholds.statements=0
           --shard=${{ matrix.shard }}/4
+          --reporter=dot
           --reporter=blob
           --outputFile=vitest-reports/blob-${{ matrix.shard }}.json
 
@@ -276,7 +315,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.nvmrc'
           cache: 'npm'
@@ -341,7 +380,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.nvmrc'
           cache: 'npm'
@@ -398,7 +437,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.nvmrc'
           cache: 'npm'
@@ -448,7 +487,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.nvmrc'
           cache: 'npm'
@@ -463,7 +502,7 @@ jobs:
   # Cross-platform e2e
   #
   # A GATE, and the only one for the e2e specs themselves. A matrix runs the
-  # same headless suite on Linux (Linux export baselines), Windows and macOS.
+  # same headless suite on Linux (Linux export baselines) and Windows. macOS is deferred, as noted above.
   #
   # It was `continue-on-error: true` on the stated grounds that "5 of the 97 tests
   # fail": 2 CDP capture-size specs, 2 `levels.spec.ts` canvas-lookup specs, and a
@@ -500,6 +539,8 @@ jobs:
   # Linux baselines are captured on ubuntu-latest and committed only by the
   # isolated promotion job in capture-linux-baselines.yml. Missing images remain
   # a hard failure; do not skip the visual-regression spec.
+  # Hosted macOS shards are paused by owner decision (PEDEC-48): deferred, not passed. The specs and the local
+  # macOS tooling stay. docs/TESTING.md lists what to change to restore them.
   e2e:
     strategy:
       # One platform failing must not cancel the others; each runner can expose
@@ -519,12 +560,6 @@ jobs:
             shards: 8
             timeout: 40
             install-command: npm run test:e2e:install
-          - platform: macos
-            os: macos-latest
-            shard: 1
-            shards: 8
-            timeout: 40
-            install-command: npm run test:e2e:install
           - platform: linux
             os: ubuntu-latest
             shard: 2
@@ -537,12 +572,6 @@ jobs:
             shards: 8
             timeout: 40
             install-command: npm run test:e2e:install
-          - platform: macos
-            os: macos-latest
-            shard: 2
-            shards: 8
-            timeout: 40
-            install-command: npm run test:e2e:install
           - platform: linux
             os: ubuntu-latest
             shard: 3
@@ -551,12 +580,6 @@ jobs:
             install-command: npx playwright install-deps chromium && npm run test:e2e:install
           - platform: windows
             os: windows-latest
-            shard: 3
-            shards: 8
-            timeout: 40
-            install-command: npm run test:e2e:install
-          - platform: macos
-            os: macos-latest
             shard: 3
             shards: 8
             timeout: 40
@@ -569,12 +592,6 @@ jobs:
             install-command: npx playwright install-deps chromium && npm run test:e2e:install
           - platform: windows
             os: windows-latest
-            shard: 4
-            shards: 8
-            timeout: 40
-            install-command: npm run test:e2e:install
-          - platform: macos
-            os: macos-latest
             shard: 4
             shards: 8
             timeout: 40
@@ -587,12 +604,6 @@ jobs:
             install-command: npx playwright install-deps chromium && npm run test:e2e:install
           - platform: windows
             os: windows-latest
-            shard: 5
-            shards: 8
-            timeout: 40
-            install-command: npm run test:e2e:install
-          - platform: macos
-            os: macos-latest
             shard: 5
             shards: 8
             timeout: 40
@@ -605,12 +616,6 @@ jobs:
             install-command: npx playwright install-deps chromium && npm run test:e2e:install
           - platform: windows
             os: windows-latest
-            shard: 6
-            shards: 8
-            timeout: 40
-            install-command: npm run test:e2e:install
-          - platform: macos
-            os: macos-latest
             shard: 6
             shards: 8
             timeout: 40
@@ -623,12 +628,6 @@ jobs:
             install-command: npx playwright install-deps chromium && npm run test:e2e:install
           - platform: windows
             os: windows-latest
-            shard: 7
-            shards: 8
-            timeout: 40
-            install-command: npm run test:e2e:install
-          - platform: macos
-            os: macos-latest
             shard: 7
             shards: 8
             timeout: 40
@@ -641,12 +640,6 @@ jobs:
             install-command: npx playwright install-deps chromium && npm run test:e2e:install
           - platform: windows
             os: windows-latest
-            shard: 8
-            shards: 8
-            timeout: 40
-            install-command: npm run test:e2e:install
-          - platform: macos
-            os: macos-latest
             shard: 8
             shards: 8
             timeout: 40
@@ -669,23 +662,34 @@ jobs:
             exit 1
           fi
 
-      - name: Checkout trusted pinned-browser patcher
+      - name: Checkout trusted E2E helpers
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           path: trusted-workflow
-          sparse-checkout: scripts/pin-playwright-browser-config.mjs
+          sparse-checkout: |
+            scripts/pin-playwright-browser-config.mjs
+            scripts/e2e-memory-cap.mjs
+            scripts/lib/e2e-memory-cap.mjs
+            scripts/e2e-run/windows-job.mjs
+            scripts/e2e-run/windows-memory-cap.mjs
+            scripts/e2e-run/windows-job-supervisor.cs
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
-      - name: Preserve trusted pinned-browser patcher
+      - name: Preserve trusted E2E helpers
         shell: bash
         run: |
           cp trusted-workflow/scripts/pin-playwright-browser-config.mjs "$RUNNER_TEMP/pin-playwright-browser-config.mjs"
+          mkdir -p "$RUNNER_TEMP/e2e-cap/lib"
+          cp trusted-workflow/scripts/e2e-memory-cap.mjs "$RUNNER_TEMP/e2e-cap/e2e-memory-cap.mjs"
+          cp trusted-workflow/scripts/lib/e2e-memory-cap.mjs "$RUNNER_TEMP/e2e-cap/lib/e2e-memory-cap.mjs"
+          mkdir -p "$RUNNER_TEMP/e2e-cap/e2e-run"
+          cp trusted-workflow/scripts/e2e-run/windows-job.mjs trusted-workflow/scripts/e2e-run/windows-memory-cap.mjs trusted-workflow/scripts/e2e-run/windows-job-supervisor.cs "$RUNNER_TEMP/e2e-cap/e2e-run/"
           rm -rf -- trusted-workflow
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.nvmrc'
           cache: 'npm'
@@ -732,8 +736,23 @@ jobs:
           mkdir -p test-inventory
           npx playwright test --list --reporter=json > test-inventory/results.json
 
+      - name: Prepare Linux E2E memory boundary
+        if: ${{ runner.os == 'Linux' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          uid=$(id -u)
+          sudo systemctl start "user@${uid}.service"
+          export XDG_RUNTIME_DIR="/run/user/${uid}"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR}/bus"
+          systemctl --user start dbus.socket
+          systemd-run --user --wait --pipe --collect --property=MemoryMax=8589934592 --property=MemorySwapMax=0 /usr/bin/true
+          echo "XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR}" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=${DBUS_SESSION_BUS_ADDRESS}" >> "$GITHUB_ENV"
+
       - name: Run Playwright specs
-        # `npx playwright test` directly, NOT `npm run test:e2e`. That script is
+        # Run Playwright directly under the trusted memory supervisor, avoiding
+        # `npm run test:e2e`. That script is
         # `scripts/e2e-run.mjs`, which takes an advisory swarm lock and gives each
         # run a private port and output directory — correct for a machine where
         # several agents run suites at once, and wrong here: this job owns its
@@ -753,7 +772,8 @@ jobs:
         # give.
         env:
           PLAYWRIGHT_CHANNEL: chrome
-        run: npx playwright test --shard=${{ matrix.shard }}/${{ matrix.shards }}
+        shell: bash
+        run: node "$RUNNER_TEMP/e2e-cap/e2e-memory-cap.mjs" --receipt e2e-memory-receipt.json -- node node_modules/@playwright/test/cli.js test --shard=${{ matrix.shard }}/${{ matrix.shards }}
 
       - name: Restore checked-out Playwright config
         if: ${{ always() }}
@@ -793,6 +813,7 @@ jobs:
         with:
           name: playwright-report-${{ matrix.platform }}-shard-${{ matrix.shard }}-${{ github.run_id }}-attempt-${{ github.run_attempt }}
           path: |
+            e2e-memory-receipt.json
             e2e-provenance.json
             playwright-report/
             test-results/
@@ -805,10 +826,10 @@ jobs:
           # this workflow already treat a missing report as an error.
           if-no-files-found: error
 
-  # Every platform runs eight shards (the macOS runner is memory-bound, so a shard must stay small
-  # rather than run long; GitHub queues what exceeds its concurrent macOS limit). Compare all
-  # twenty-four reports and each platform's full test inventory so a missing or duplicated
-  # identity cannot produce false green.
+  # Linux and Windows run eight shards each. Compare all sixteen reports and each platform's full test
+  # inventory so a missing or duplicated identity cannot produce false green. The validator comes from the
+  # workflow's commit, which owns the matrix; the baseline and the reports are the source's. A dispatched source
+  # may be older than the matrix.
   e2e-skip-baseline:
     name: E2E skip baseline
     needs: [validate-dispatch, e2e]
@@ -822,8 +843,27 @@ jobs:
           ref: ${{ needs.validate-dispatch.outputs.source_sha }}
           persist-credentials: false
 
+      - name: Validate trusted checkout path
+        shell: bash
+        run: |
+          if [[ -e trusted-workflow || -L trusted-workflow ]]; then
+            echo "Refusing to overlay the trusted validator on a source-controlled path" >&2
+            exit 1
+          fi
+
+      - name: Checkout the trusted report validator
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: trusted-workflow
+          sparse-checkout: |
+            scripts/e2e-skip-baseline.mjs
+            scripts/lib/entrypoint.mjs
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.nvmrc'
 
@@ -840,7 +880,7 @@ jobs:
           E2E_EXPECTED_WORKFLOW_SHA: ${{ github.sha }}
           E2E_EXPECTED_RUN_ID: ${{ github.run_id }}
           E2E_EXPECTED_RUN_ATTEMPT: ${{ github.run_attempt }}
-        run: node scripts/e2e-skip-baseline.mjs --artifacts-dir playwright-artifacts
+        run: node trusted-workflow/scripts/e2e-skip-baseline.mjs --artifacts-dir playwright-artifacts
 
   # Keep the existing `ci` status check as a final gate. The expensive jobs run
   # in parallel; this small job propagates any failure into the same check that
@@ -865,6 +905,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          echo "::notice title=macOS E2E deferred::Hosted macOS shards are paused and did not run. This result covers Linux and Windows only."
           [[ "$VALIDATE_DISPATCH_RESULT" == "success" ]] || { echo "::error::Source validation ended with $VALIDATE_DISPATCH_RESULT"; exit 1; }
           [[ "$CI_CHECKS_RESULT" == "success" ]] || { echo "::error::CI checks ended with $CI_CHECKS_RESULT"; exit 1; }
           [[ "$UNIT_TESTS_RESULT" == "success" ]] || { echo "::error::Unit tests ended with $UNIT_TESTS_RESULT"; exit 1; }

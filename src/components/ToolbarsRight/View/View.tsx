@@ -95,7 +95,13 @@ export function Hand() {
   );
 }
 
+/** Keyed so that a slider held on one photo lets go when another replaces it. */
 export function Zoom() {
+  const [{ documentId, documentRevision }] = useStore();
+  return <PhotoZoom key={`${documentId}:${documentRevision}`} />;
+}
+
+function PhotoZoom() {
   const [{ viewState, setViewState, documentFrame }] = useStore();
   const fitScale = useWorkspaceFitScale();
   const devicePixelRatio = useDevicePixelRatio();

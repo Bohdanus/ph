@@ -72,7 +72,7 @@ forgotten it. Two rows have weaker coverage than the table implies:
   headed command.
 
 The Claude desktop app's built-in Browser pane is not a headed test browser: it is an in-app panel with the real
-GPU, and it is the only place an agent can run GPU code from the agent shell on this Mac. Use it through your own tab as described
+GPU, and it is the only way an agent on this Mac can run code on the real GPU (through the browser tools; the agent shell cannot reach it). Use it through your own tab as described
 in [real-GPU verification](GPU-VERIFICATION.md); it is not a substitute for the Playwright specs and a pane run must
 be reported as a pane run.
 
@@ -144,7 +144,7 @@ drop.
 - `npm run test` is `pool: 'vmThreads'`, `maxWorkers: 4`. Flood-fill scaling is a
   timing-sensitive measurement, so its dedicated spec is excluded from the parallel suite
   and run through `npm run test:performance` with one Vitest worker after the unit suite in
-  the push gate and Linux app CI job. The 900/2250 dimensions compare 6.25-fold pixel growth using Node 24 per-thread CPU time; the small-size batch is repeated until it measures at least 16ms, then both sizes use the same repeat count with a 24x median paired-ratio bound.
+  the Linux app CI job. The 900/2250 dimensions compare 6.25-fold pixel growth using Node 24 per-thread CPU time; the small-size batch is repeated until it measures at least 16ms, then both sizes use the same repeat count with a 24x median paired-ratio bound.
 
 ### Windows / WSL test execution
 
@@ -159,8 +159,8 @@ CRLF-sensitive fixtures. Full runs consume shared resources.
 - Use `npm run test:e2e:mirror` for headless Playwright on Linux runners
 - For local iteration, run focused tests only: `npx vitest run src/path/to/specific.test.ts`
 
-The pre-push hook runs the full suite by default. On Windows this will hang.
-Run focused tests while you work: `npm run test:staged` or `npx vitest related`. They do not replace the hook; it still runs the full suite on push.
+The pre-push hook does not run the full suite.
+Run focused tests while you work: `npm run test:staged` or `npx vitest related`. They do not replace the hook or hosted CI.
 
 The commit gate (`npm run gate:commit`) intentionally runs **no app unit tests** —
 only lint, typecheck, and build. This is the correct local gate.
@@ -308,14 +308,19 @@ of linked worktrees. Hook opt-out remains restricted to standalone clones.
   repository, and so does any diagnostic git writes to stderr during that check (`GIT_TRACE=1`, for example),
   because the check cannot then tell an absent `main` from a damaged one.
 
-- **The push gate is not run twice for one tree.** After a full `gate:push` pass on a clean checkout,
+- **The push gate's list depends on the push.** A push that updates a `main` (`PH_HEAVY_REQUIRE_PROTECTION=1`,
+  set by the hook and by the publisher) runs `test:meta`, `tsc`, `build` and `test:smoke`
+  (`scripts/gate-smoke.mjs`, whose manifest names the smoke tests). Any other push runs `test:meta` alone and
+  is not CI-tested by it. Neither runs `npm test` or `test:performance`; hosted CI does, on the published SHA.
+- **The push gate is not run twice for one tree.** After a `gate:push` pass on a clean checkout,
   `scripts/gate-push.mjs` writes a pass stamp for the commit's tree under the repository's common git
   directory (`ph-push-gate-stamps/`, shared by every worktree). The next push whose every pushed ref has a tip
-  commit with a fresh stamped tree ends in the hook without re-running the suite: that is the mirror push right
-  after the origin push of the same commit, or a repeat push after a network failure. (Only each ref's tip
+  commit with a fresh stamped tree ends in the hook without re-running the gate: a repeat push after a network
+  failure, for example. (Only each ref's tip
   commit is considered, which is what git gives the hook; the gate never tested the commits in between.) A stamp
   is valid for two hours, for the same platform, architecture and Node major version, and for the same gate
-  definition (`PUSH_GATE_COMMANDS`). It is not written when git reports uncommitted changes at the start or end
+  definition (the command list that push needs, so a feature-push stamp never vouches for a push to
+  `main`). It is not written when git reports uncommitted changes at the start or end
   of the gate (including files marked assume-unchanged or skip-worktree, and unmerged entries), or when HEAD
   moved. Anything else (no stamp, another tree, an older stamp, a deletion-only push, any token that is not a
   full object id) runs the gate exactly as before; `PH_PUSH_GATE_FORCE=1` always runs it. A reused pass still
@@ -327,13 +332,13 @@ of linked worktrees. Hook opt-out remains restricted to standalone clones.
   not part of the tree. See `scripts/lib/push-gate-stamp.mjs`.
 
 - The commit and push gates buffer successful subprocess output. Lint, typecheck, build,
-  and unit-test output is replayed on failure, so a successful hook stays quiet (apart from the one-line pass-stamp
+  meta and smoke test output is replayed on failure, so a successful hook stays quiet (apart from the one-line pass-stamp
   messages from `pre-push`) without hiding diagnostics from a failed check.
 
 - `test:e2e:unit` is a Node Vitest suite for e2e helpers, not a browser run or
   commit-gate step. It is the blocking `e2e-unit` CI job; run it when touching
   `e2e/`.
-- **The commit gate runs no app unit test, and that is deliberate.** `npm run test` is the whole-tree unit check; `gate:push` runs it followed by the dedicated `npm run test:performance` scaling spec. Run either script on demand. The scoped fan-out that used to sit in the gate is a command now — see below. Accepted cost: a test that was already failing before the commit started is caught at push, in CI, or when someone runs the suite.
+- **The commit gate runs no app unit test, and that is deliberate.** `npm run test` is the whole-tree unit check and `npm run test:performance` the dedicated scaling spec; hosted CI runs both and neither local gate does. Run either script on demand. The scoped fan-out that used to sit in the gate is a command now — see below. Accepted cost: a test that was already failing before the commit started is caught in CI, or when someone runs the suite.
 - `*.{ts,tsx}` uses ESLint + Prettier;
   `*.{js,jsx,mjs,cjs,scss,css,jsonc,yml,yaml,md,json}` uses Prettier only. **Do
   not add ESLint for the latter group**: no config covers it, and doing so breaks
@@ -366,7 +371,9 @@ of linked worktrees. Hook opt-out remains restricted to standalone clones.
 
 ### `test:staged` is a command, not a gate
 
-`npm run test:staged` runs the tests that transitively import the staged paths. It
+`npm run test:staged` (`scripts/test-staged.mjs`) runs the tests that transitively
+import the staged paths. It fails without running anything when the staged list cannot
+be read or is too long for one command line. It
 is **deliberately not in the commit gate**; `npm run test` is the whole-tree check.
 
 It was in the gate and was taken out, because its cost is a function of a file's
@@ -401,9 +408,8 @@ publishes next. A change to any of those nine files' subjects (a new test under
 tool description) should run it before landing.
 
 It runs without the heavy slot on purpose: it is seconds of work and must not queue
-behind a gate. It is the first command of the push gate, so drift fails in seconds
-instead of after the full suite; the same files run again inside `npm test`, so
-nothing was removed from the gate. Pair it with `npm run test:staged` (or
+behind a gate. It is the first command of both push gate lists, so drift fails in seconds,
+and the same files run again inside hosted CI's unit suite. Pair it with `npm run test:staged` (or
 `vitest related <files> --run`) for the tests that import what you changed. Neither
 replaces the whole-tree run.
 
@@ -439,8 +445,7 @@ contributors with repository write access as trusted workflow authors.
   and are not all cross-validated on Windows. The script and focused steps set
   `PH_ALLOW_WIN32=1`; production commands remain guarded.
 - `audit`: `npm audit --audit-level=high`, a non-blocking vulnerability-advisory check.
-- `e2e`: headless Playwright on Linux, Windows and macOS (eight shards each, so a shard stays small on the memory-bound macOS runner),
-  with each platform using its declared `--shard=N/total` positions, `fail-fast: false` and
+- `e2e`: headless Playwright on Linux and Windows (eight shards each), with each platform using its declared `--shard=N/total` positions, `fail-fast: false` and
   `retries: 2` (three total attempts). `failOnFlakyTests`
   makes a test that passes only after a retry fail the job, so investigate it as a
   defect rather than treating it as a pass. `darwin/`, `win32/`, and Linux
@@ -452,8 +457,14 @@ contributors with repository write access as trusted workflow authors.
   Playwright retains its default sandbox when launching the browser. Windows CI installs
   under `ProgramFiles` so the sandbox can access the executable; local Windows installs
   use `LOCALAPPDATA`.
-- `e2e-skip-baseline`: downloads all twenty-four Playwright report artifacts and compares
-  their per-platform skipped-test identities with `e2e/skip-baseline.json`.
+  Hosted macOS is paused by owner decision: macOS coverage is deferred, not passed. The specs,
+  the `darwin` baselines and local macOS runs stay. To restore it, add the platform back to the
+  `ci.yml` matrix and to `E2E_SHARD_PLAN` in `scripts/e2e-skip-baseline.mjs`, remove the deferral
+  notice in the `ci` job, and allow `macos` again in `focused-e2e.yml`, `scripts/mirror-e2e.mjs` and
+  the `all` choice of `capture-platform-export-baselines.yml`.
+- `e2e-skip-baseline`: downloads all sixteen Playwright report artifacts and compares
+  their per-platform skipped-test identities with `e2e/skip-baseline.json`, using the validator
+  from the workflow's commit and the baseline from the source's.
 - `ci`: lightweight summary check that fails unless `ci-checks`, `unit-tests`, `unit-coverage`, `e2e-unit`,
   `windows-platform-tests`, `e2e`, and `e2e-skip-baseline` all succeed. The expensive jobs still run in
   parallel; their results are collected here so skip-baseline failures reach the
@@ -476,6 +487,39 @@ defaults and does not apply to Photoshop references, colour-accuracy, tool-outpu
 or visual-regression baseline tests. Report the measured delta on each passing
 parity assertion. See [`adr/0002-everyday-parity-bar.md`](adr/0002-everyday-parity-bar.md).
 
+## E2E memory boundary
+
+Linux and WSL Playwright runs use a cgroup v2 memory boundary with an 8 GiB
+maximum and swap disabled. The runner requires a working systemd user manager
+with the memory controller delegated. Check `systemctl --user status` if
+startup is refused. Unsupported enforcement fails the run.
+
+Windows runs use a Job Object with an 8 GiB aggregate committed-memory limit
+and kill-on-close. The supervisor gates the test process until the job is
+assigned. The Windows metric differs from Linux cgroup memory accounting.
+Windows limit notifications are best effort, so an absent notification cannot
+prove that no allocation was refused. The native helper requires the 64-bit
+.NET Framework compiler. A failed job assignment or verification fails the run.
+macOS is exempt from memory qualification.
+
+Use `npm run test:e2e -- <spec>` for local runs. The raw npm route and the
+benchmark route also enter the boundary. Bare Playwright test invocations on
+Linux and Windows require a verified boundary and are refused when it is
+absent. Test inventory using `--list` remains available.
+
+The supervisor prints an `E2E_MEMORY_CAP_RECEIPT` with the effective limit,
+peak and exit classification, plus Linux event deltas or Windows notification
+counts. To save a receipt explicitly, use
+`node scripts/e2e-memory-cap.mjs --receipt <path> -- <command>`. CI uploads
+the receipt with the shard or focused-run artifacts. A missing or unsupported
+receipt cannot establish memory qualification.
+
+Receipt version 2 also records run, attempt, job, shard, source and workflow
+SHAs (null when unavailable), backend, metric, swap policy, enforcement status,
+the child exit and signal, completeness and every contributing cause. A Linux
+`max` delta without `oom` or `oom_kill` is reported as
+`memory-limit-pressure`, not as OOM.
+
 ## E2E failures
 
 - Read `e2e/OPEN_PROBLEMS.md` first. A new failure is a new defect.
@@ -491,7 +535,9 @@ parity assertion. See [`adr/0002-everyday-parity-bar.md`](adr/0002-everyday-pari
   (`capture-platform-export-baselines.yml`) includes a `browser-version.txt`
   sidecar in each platform artifact; preserve it with that artifact when
   reviewing or promoting the corresponding capture.
-- **Changing the Chrome for Testing pin.** On push events (the `CI checks` job),
+- **Changing the Chrome for Testing pin.** While hosted macOS is paused, the capture workflow's `all`
+  leaves out `darwin`, which the provenance record still requires: start a separate `macos` capture.
+  On push events (the `CI checks` job),
   `scripts/check-export-baseline-provenance.mjs` checks
   `e2e/export/visual-regression.spec.ts-snapshots/export-baselines/provenance.json`: `schema: 1`, the
   old and new pin, and for each of `darwin`, `linux` and `win32` the exact browser version, the
@@ -541,7 +587,10 @@ parity assertion. See [`adr/0002-everyday-parity-bar.md`](adr/0002-everyday-pari
   mismatch green.
 - `npm run test:e2e:clean` deletes the per-test output directories under
   `test-results/` and `playwright-report/`, and keeps `test-results/results.json`,
-  so a run's machine-readable result survives it. A run through the wrapper writes
+  so a run's machine-readable result survives it. It refuses, exits 1 and says why
+  when a run holds the `suite` or `e2e` slot or may still be active, when either
+  directory is a link or contains one, or when something changes while it works;
+  whatever it had not removed yet stays. A run through the wrapper writes
   under `test-results/runs/<run-id>/` and prints that path before the suite starts.
 - **The latest recorded local full headless run (2026-11-18) reported 695 passed
   and 9 failed.** See the machine-specific observations in
@@ -553,8 +602,8 @@ parity assertion. See [`adr/0002-everyday-parity-bar.md`](adr/0002-everyday-pari
   skips on a CI runner must be a reviewed entry in `e2e/skip-baseline.json`. The three-viewport viewport-drawing pixel assertion is active
   again with its exact derived bound and no retries; its historical failure and verification
   status are in `TEST-FLAKES.md` §12.
-- The CI skip baseline check recombines the JSON reports from all three platforms
-  and both shards before comparing them with `e2e/skip-baseline.json`. Each reviewed
+- The CI skip baseline check recombines the JSON reports from the hosted platforms
+  and all their shards before comparing them with `e2e/skip-baseline.json`. Each reviewed
   skip must appear exactly once per platform; adding or removing one requires a
   matching baseline review.
 - Read failures from `test-results/`. Do not open `trace.zip` in a trace viewer,

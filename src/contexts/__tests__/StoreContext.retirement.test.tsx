@@ -1386,3 +1386,119 @@ describe('retirement when a promotion replaces an adopted raster', () => {
     expect(closeOf(adopted)).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('a disposal that throws after the transition is published', () => {
+  const failure = new Error('injected close failure');
+  const current = (store: () => StoreData) => (store() as ReturnType<typeof useStore>[0]).getCurrentState();
+
+  /** Two published caches whose first close throws, so one transition has a failing and a later disposal. */
+  async function openWithFailingCache() {
+    const cacheA = createMockImageBitmap(100, 80);
+    const cacheB = createMockImageBitmap(100, 80);
+    const survivor = createMockImageBitmap(100, 80);
+    const stagedA = createMockOffscreenCanvas(100, 80);
+    const stagedB = createMockOffscreenCanvas(100, 80);
+    const stagedC = createMockOffscreenCanvas(100, 80);
+    stubPromotion(
+      new Map([
+        [stagedA, cacheA],
+        [stagedB, cacheB],
+        [stagedC, survivor],
+      ])
+    );
+    closeOf(cacheA).mockImplementationOnce(() => {
+      throw failure;
+    });
+    const probe = renderWithProbe();
+    replaceDocument(probe.dispatch(), {
+      [layerId]: layerWithCanvas(layerId, stagedA),
+      [secondLayerId]: layerWithCanvas(secondLayerId, stagedB),
+      [thirdLayerId]: layerWithCanvas(thirdLayerId, stagedC),
+    });
+    await publish(probe.store(), [
+      { layerId, canvas: stagedA },
+      { layerId: secondLayerId, canvas: stagedB },
+      { layerId: thirdLayerId, canvas: stagedC },
+    ]);
+    const reported = vi.spyOn(console, 'error').mockImplementation(() => {});
+    return { ...probe, cacheA, cacheB, survivor, reported };
+  }
+
+  it('commits once, attempts every close and reports the failure', async () => {
+    const { store, dispatch, cacheA, cacheB, survivor, reported } = await openWithFailingCache();
+    const before = current(store);
+
+    commit(
+      dispatch(),
+      {
+        layers: { [thirdLayerId]: layerAt(store, thirdLayerId) },
+        deletedLayers: { [layerId]: layerAt(store, layerId), [secondLayerId]: layerAt(store, secondLayerId) },
+      },
+      REMOVE_ACTION
+    );
+
+    const after = current(store);
+    expect(Object.keys(after.layers)).toEqual([thirdLayerId]);
+    expect(store().layers).toBe(after.layers);
+    expect(store().history).toEqual(after.history);
+    expect(after.history).toHaveLength(before.history.length + 1);
+    expect(after.historyIndex).toBe(before.historyIndex + 1);
+    expect(store().documentRevision).toBe(after.documentRevision);
+    expect(closeOf(cacheA)).toHaveBeenCalledTimes(1);
+    expect(closeOf(cacheB)).toHaveBeenCalledTimes(1);
+    expect(closeOf(survivor)).not.toHaveBeenCalled();
+    expect(reported).toHaveBeenCalledWith(expect.any(String), failure);
+  });
+
+  it('does not report a committed same-id replacement as failed', async () => {
+    const { store, dispatch, cacheA, cacheB, reported } = await openWithFailingCache();
+
+    replaceDocument(dispatch(), { [layerId]: layerWithCanvas(layerId, null) });
+
+    expect(Object.keys(current(store).layers)).toEqual([layerId]);
+    expect(store().layers).toBe(current(store).layers);
+    expect(closeOf(cacheA)).toHaveBeenCalledTimes(1);
+    expect(closeOf(cacheB)).toHaveBeenCalledTimes(1);
+    expect(reported).toHaveBeenCalledWith(expect.any(String), failure);
+  });
+
+  it('does not throw out of the effect cleanup when another document replaces this one', async () => {
+    const { store, dispatch, cacheA, cacheB, survivor, reported } = await openWithFailingCache();
+
+    replaceDocument(dispatch(), { [layerId]: layerWithCanvas(layerId, null) }, 'doc-2');
+
+    expect(current(store).documentId).toBe('doc-2');
+    expect(store().layers).toBe(current(store).layers);
+    for (const cache of [cacheA, cacheB, survivor]) expect(closeOf(cache)).toHaveBeenCalledTimes(1);
+    expect(reported).toHaveBeenCalledWith(expect.any(String), failure);
+  });
+
+  it('publishes the valid promotion when closing a superseded one fails', async () => {
+    const stale = createMockImageBitmap(100, 80);
+    const live = createMockImageBitmap(100, 80);
+    const staged = createMockOffscreenCanvas(100, 80);
+    closeOf(stale).mockImplementationOnce(() => {
+      throw failure;
+    });
+    const probe = renderWithProbe();
+    replaceDocument(probe.dispatch(), { [layerId]: layerWithCanvas(layerId, staged) });
+    const reported = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    act(() => {
+      probe.dispatch()({
+        type: 'PROMOTE_LAYER_PRESENTATIONS',
+        payload: {
+          promotions: [
+            { layerId: secondLayerId, canvas: createMockOffscreenCanvas(100, 80), bitmap: stale },
+            { layerId, canvas: staged, bitmap: live },
+          ],
+        },
+      });
+    });
+
+    expect(probe.store().layers[layerId]?.bitmap).toBe(live);
+    expect(closeOf(stale)).toHaveBeenCalledTimes(1);
+    expect(closeOf(live)).not.toHaveBeenCalled();
+    expect(reported).toHaveBeenCalledWith(expect.any(String), failure);
+  });
+});

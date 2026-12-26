@@ -7,17 +7,36 @@
  * themselves, and the browser may re-decode when it evicts them. The editor already treats memory as the scarce thing
  * (a photo is closed under pressure rather than allocating another canvas), so the carousel must not add to it.
  *
- * WHAT IT COSTS INSTEAD. One decode per photo, ever, and the decode is asked to produce the small size directly
- * (`createImageBitmap` with resize options lets the decoder scale while decoding, which for JPEG is a fraction of a full
- * decode and runs off the main thread). The result is a bitmap of at most `THUMBNAIL_MAX_EDGE` px, about 100-250 KB
- * decoded and 5-20 KB encoded, so thirty photos add a few megabytes. Only the active photo can change, so a refresh
- * after edits is a single `drawImage` down-scale of the document's canvas into a small canvas, debounced.
+ * WHAT IT COSTS INSTEAD. The carousel's source is a canvas of at most `THUMBNAIL_MAX_EDGE` px copied from the live
+ * photo's document canvas (`useWorkspaceThumbnails.ts`), so no file is decoded for it. Each copy is at most 256 KB of
+ * pixels (its encoded WebP is kept beside it), so thirty photos add under ten megabytes of pixels. Only the active photo
+ * can change. A new copy of it is taken on every committed paint, not debounced, also while it is the only photo and the
+ * feature is on; only the encode is debounced.
+ *
+ * A Blob source is also accepted and decoded with resize options. That bounds what is kept, not what the decoder may
+ * allocate on the way: a browser is free to decode in full and then scale.
  *
  * RULES (the carousel contract): thumbnails are bounded derived data; nothing is allocated for a photo that was closed;
  * a result that arrives after a close or after newer pixels is thrown away; nothing new is started while `paused`
  * (a pressure close is running); work is serial, never a burst; every object URL is revoked.
+ *
+ * SERIAL COUNTS DECODES, NOT A FLAG (PEWORK-1128). `dispose` retires a generation, and a decode that already started
+ * cannot be cancelled: it keeps running and settles later. So "one at a time" is counted on the decodes themselves
+ * (`inFlight`), across the generations of one cache, and not on a flag that `dispose` could clear. A cache reused after
+ * `dispose` (an effect cleanup and its re-run: a development double mount, a hidden and shown subtree) waits for the
+ * retired decode to settle before it starts the next one, and the retired decode never publishes. The guarantee is per
+ * cache instance: two separate caches, such as a fresh one made by a real unmount and mount, do not coordinate.
+ *
+ * TURNS (PEWORK-1471). The encoder takes the due photo that has waited longest. A photo joins the back of the line when
+ * it is opened and again when its own encode settles (published, stale or failed), so one that is edited faster than it
+ * encodes cannot hold the others back. THE BOUND: with N photos open, a photo that is due and stays due starts after at
+ * most N - 1 other encodes, the one already running included. A pause adds time, not turns. It costs one number per
+ * open photo.
  */
 import { useEffect, useState, useSyncExternalStore } from 'react';
+import { releaseCanvas } from '../../util/release-canvas.ts';
+
+export { releaseCanvas };
 
 /** Longest edge of a thumbnail. A 88 px cell magnified 1.5x on a 2x display needs 264 device px; 256 is enough. */
 export const THUMBNAIL_MAX_EDGE = 256;
@@ -52,14 +71,15 @@ export async function renderInBrowser(source: ThumbnailSource, width: number, he
   let bitmap: ImageBitmap | null = null;
   let drawable: CanvasImageSource;
   if (typeof Blob !== 'undefined' && source instanceof Blob) {
-    // The decoder produces the small size itself; the full-size pixels never exist.
+    // Asks the decoder for the small size. This is a request, not a bound on the decoder's own peak memory.
     bitmap = await createImageBitmap(source, { resizeWidth: width, resizeHeight: height, resizeQuality: 'medium' });
     drawable = bitmap;
   } else {
     drawable = source as CanvasImageSource;
   }
+  let canvas: HTMLCanvasElement | null = null;
   try {
-    const canvas = document.createElement('canvas');
+    canvas = document.createElement('canvas');
     canvas.width = width;
     canvas.height = height;
     const ctx = canvas.getContext('2d');
@@ -67,15 +87,21 @@ export async function renderInBrowser(source: ThumbnailSource, width: number, he
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(drawable, 0, 0, width, height);
+    const surface = canvas;
     return await new Promise<Blob>((resolve, reject) => {
-      canvas.toBlob(
-        (blob) => (blob ? resolve(blob) : reject(new Error('Thumbnail encoding failed'))),
+      surface.toBlob(
+        (made) => (made ? resolve(made) : reject(new Error('Thumbnail encoding failed'))),
         'image/webp',
         0.82
       );
     });
   } finally {
-    bitmap?.close();
+    if (canvas) releaseCanvas(canvas);
+    try {
+      bitmap?.close();
+    } catch {
+      // The encode result stays authoritative if bitmap cleanup fails.
+    }
   }
 }
 
@@ -105,6 +131,8 @@ type Entry = {
   failedVersion?: number | string;
   timer: ReturnType<typeof setTimeout> | null;
   ready: boolean;
+  /** Place in the line for the encoder; the smallest due one goes next. */
+  turn: number;
 };
 
 /**
@@ -116,7 +144,10 @@ export class ThumbnailCache {
   private requests = new Map<string, ThumbnailRequest>();
   private listeners = new Set<() => void>();
   private snapshot: ReadonlyMap<string, string> = new Map();
-  private running = false;
+  /** Decodes that have started and not yet settled, whatever generation started them. At most one. */
+  private inFlight = 0;
+  /** The last place in line given out. */
+  private turns = 0;
   private paused = false;
   private generation = 0;
 
@@ -144,7 +175,7 @@ export class ThumbnailCache {
     for (const [id, entry] of this.entries) {
       if (next.has(id)) continue;
       if (entry.timer !== null) clearTimeout(entry.timer);
-      if (entry.url !== null) this.deps.revokeObjectURL(entry.url);
+      if (entry.url !== null) this.revoke(entry.url);
       this.entries.delete(id);
       changed = true;
     }
@@ -152,7 +183,8 @@ export class ThumbnailCache {
     for (const request of requests) {
       const entry = this.entries.get(request.id);
       if (!entry) {
-        this.entries.set(request.id, { version: request.version, url: null, timer: null, ready: true });
+        const turn = ++this.turns;
+        this.entries.set(request.id, { version: request.version, url: null, timer: null, ready: true, turn });
       } else if (entry.version !== request.version) {
         entry.version = request.version;
         // New pixels: keep showing the old thumbnail and redraw once edits have settled. A photo that never had one
@@ -176,12 +208,21 @@ export class ThumbnailCache {
     this.generation += 1;
     for (const entry of this.entries.values()) {
       if (entry.timer !== null) clearTimeout(entry.timer);
-      if (entry.url !== null) this.deps.revokeObjectURL(entry.url);
+      if (entry.url !== null) this.revoke(entry.url);
     }
     this.entries.clear();
     this.requests.clear();
-    this.running = false;
+    // A decode already running is not cancelled and is not forgotten: `inFlight` stays up until it settles.
     this.publish();
+  }
+
+  /** `sync` and `dispose` run in effects, where a throw would take the editor down. */
+  private revoke(url: string): void {
+    try {
+      this.deps.revokeObjectURL(url);
+    } catch (error) {
+      console.error('Unable to release a thumbnail URL', error);
+    }
   }
 
   private publish(): void {
@@ -191,16 +232,19 @@ export class ThumbnailCache {
     for (const listener of this.listeners) listener();
   }
 
-  /** Starts the next render, if one is due and nothing is running. */
+  /**
+   * Starts the due render that has waited longest, if no decode is still in flight, whichever generation started it.
+   */
   private pump(): void {
-    if (this.running || this.paused) return;
+    if (this.inFlight > 0 || this.paused) return;
+    let next: { id: string; entry: Entry; request: ThumbnailRequest } | null = null;
     for (const [id, entry] of this.entries) {
       const request = this.requests.get(id);
       if (!request || !entry.ready || entry.failedVersion === entry.version) continue;
       if (entry.url !== null && entry.renderedVersion === entry.version) continue;
-      void this.render(id, entry, request);
-      return;
+      if (next === null || entry.turn < next.entry.turn) next = { id, entry, request };
     }
+    if (next !== null) void this.render(next.id, next.entry, next.request);
   }
 
   private async render(id: string, entry: Entry, request: ThumbnailRequest): Promise<void> {
@@ -209,18 +253,18 @@ export class ThumbnailCache {
       entry.failedVersion = request.version;
       return this.pump();
     }
-    this.running = true;
     const generation = this.generation;
     const version = request.version;
     entry.ready = false;
+    this.inFlight += 1;
     try {
       const blob = await this.deps.render(request.source, size.width, size.height);
       const url = this.deps.createObjectURL(blob);
       // Thrown away if the photo closed, the cache was disposed, or newer pixels were requested meanwhile.
       if (generation !== this.generation || this.entries.get(id) !== entry || entry.version !== version) {
-        this.deps.revokeObjectURL(url);
+        this.revoke(url);
       } else {
-        if (entry.url !== null) this.deps.revokeObjectURL(entry.url);
+        if (entry.url !== null) this.revoke(entry.url);
         entry.url = url;
         entry.renderedVersion = version;
         entry.failedVersion = undefined;
@@ -229,10 +273,11 @@ export class ThumbnailCache {
     } catch {
       if (generation === this.generation && this.entries.get(id) === entry) entry.failedVersion = version;
     } finally {
-      if (generation === this.generation) {
-        this.running = false;
-        this.pump();
-      }
+      this.inFlight -= 1;
+      // To the back of the line, behind whatever started waiting while this one was encoding.
+      entry.turn = ++this.turns;
+      // Also for a retired generation: a cache reused after `dispose` has requests waiting for exactly this.
+      this.pump();
     }
   }
 }

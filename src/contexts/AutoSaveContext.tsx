@@ -1,3 +1,4 @@
+import { noteDocumentRequest } from '../hooks/document-requests.ts';
 import {
   createContext,
   useCallback,
@@ -13,6 +14,7 @@ import { useStore } from './StoreContext.tsx';
 import { useUnsavedChanges } from './UnsavedChangesContext.tsx';
 import { useLayers } from './useLayer.ts';
 import { useCurrentTool } from './useCurrentTool.tsx';
+import { useEditorWorkspace, type EditorWorkspace } from './WorkspaceContext.tsx';
 import { documentImportRevision, useApp } from '../hooks/useApp.ts';
 import { savePsd, loadPsd } from './psd-utils.ts';
 import { psdBackgroundMarker } from './psd-background.ts';
@@ -24,6 +26,7 @@ import {
   isAutosaveAvailable,
 } from './autosave-storage.ts';
 import type { AutosaveMetadata } from './autosave-storage.ts';
+import { beginAutosaveActivity } from './autosave-activity.ts';
 import { textLayerEditTarget } from './text-layer-edit.ts';
 import AutoSaveRecoveryBanner from '../components/AutoSaveRecoveryBanner/AutoSaveRecoveryBanner.tsx';
 import { isTextToolArgs } from '../util/typeGuards.ts';
@@ -31,10 +34,22 @@ import type { TextToolArgs } from '../tools/text.ts';
 
 const AUTOSAVE_DEBOUNCE_MS = 1000;
 const AUTOSAVE_MIN_INTERVAL_MS = 10_000;
+// While a History navigation has moved the logical state but its pixels are not accepted yet (PEWORK-302), the
+// store state is provisional: autosave neither captures nor writes it. The end of that navigation is a ref flip
+// in the store with no render, so autosave asks again at this interval until it has ended.
+const AUTOSAVE_PROVISIONAL_RECHECK_MS = 500;
+// A navigation that never settles (an error path in the store that leaves its attempt pending) must not make autosave
+// ask every 500 ms forever without a word. After this long on one document revision the provider says so once and
+// asks at the slower interval; the last accepted state stays stored, and the end of the navigation, a newer revision
+// or a replaced document ends the wait.
+const AUTOSAVE_PROVISIONAL_ADVISORY_AFTER_MS = 60_000;
+const AUTOSAVE_PROVISIONAL_SLOW_RECHECK_MS = 5000;
 // Backoff for retrying a failed startup read of the stored slot (PEWORK-66): doubles from the base up
 // to the cap, for as long as the provider is mounted.
 const STARTUP_READ_RETRY_BASE_MS = 500;
 const STARTUP_READ_RETRY_MAX_MS = 30_000;
+// PEWORK-1569: how long the editor waits, visibly, for the first startup read. It is not a failure limit.
+const STARTUP_CHECK_WAIT_MS = 10_000;
 // Shown on the recovery prompt when retiring a replaced document's copy failed (PEWORK-1067).
 const RETIRE_FAILED_MESSAGE = 'Could not clear the recovery copy of the replaced document. Please try again.';
 
@@ -62,6 +77,21 @@ function textDraftContentKey(args: TextToolArgs): string {
 function sameTextRect(left: TextToolArgs['rect'], right: TextToolArgs['rect']): boolean {
   if (!left || !right) return left === right;
   return left.x1 === right.x1 && left.y1 === right.y1 && left.x2 === right.x2 && left.y2 === right.y2;
+}
+
+/** The document a Recover published, and the stored copy it was opened from (PEWORK-1425). */
+interface RecoveredImport {
+  readonly documentId: string;
+  readonly metadata: AutosaveMetadata;
+}
+
+/** The multi-photo workspace, or null where the provider is mounted without one. */
+function useOptionalWorkspace(): EditorWorkspace | null {
+  try {
+    return useEditorWorkspace();
+  } catch {
+    return null;
+  }
 }
 
 export interface AutoSaveContextType {
@@ -92,12 +122,12 @@ function useVersionedDirtyKey(
 export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
   const [
     {
-      getCurrentState,
       hasImage,
       hasUnsavedChanges,
       fileName,
       totalSize,
       documentFrame,
+      documentResolution,
       documentId,
       documentRevision,
       branchRevision = 0,
@@ -106,6 +136,8 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
       color,
       backgroundColor,
       layers,
+      hasPendingHistoryReplayPresentation,
+      isWorkspaceShell,
     },
   ] = useStore();
   const { toolArgs, getToolArgsForCommit } = useCurrentTool();
@@ -140,6 +172,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     fileName,
     totalSize,
     documentFrame,
+    documentResolution,
     documentId,
     documentRevision,
     branchRevision,
@@ -149,16 +182,26 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     backgroundColor,
     layers,
   });
+  const hasPendingReplayRef = useRef(hasPendingHistoryReplayPresentation);
 
   const { getLayersForAutosave } = useLayers();
   const getLayersForAutosaveRef = useRef(getLayersForAutosave);
 
   const { setImageFromUpload } = useApp();
   const setImageFromUploadRef = useRef(setImageFromUpload);
-  const { confirmDiscard } = useUnsavedChanges();
-  const confirmDiscardRef = useRef(confirmDiscard);
+  const { requestReplacement } = useUnsavedChanges();
+  const requestReplacementRef = useRef(requestReplacement);
+
+  const workspace = useOptionalWorkspace();
+  // PEWORK-1425: set when a Recover publishes its document, until the save effect has decided whose the copy is. It is
+  // decided from committed documents compared with the receipt's own id, never from whichever document is live later.
+  const pendingImportRef = useRef<RecoveredImport | null>(null);
+  // The import whose Recover has finished. The commit that carries it shows every replacement made before that point.
+  const [finishedImport, setFinishedImport] = useState<RecoveredImport | null>(null);
 
   const [autosaveMetadata, setAutosaveMetadata] = useState<AutosaveMetadata | null>(null);
+  // Set when an edit takes the offer down, so a Recover that then opens nothing can put it back.
+  const offerTakenDownRef = useRef(false);
   const [isCheckingAutosave, setIsCheckingAutosave] = useState(() => isAutosaveAvailable());
   // PEWORK-66: the stored slot may hold a copy from an earlier session that the user has not been able
   // to act on yet. While this hold is set, nothing in this session may overwrite or delete that slot:
@@ -190,6 +233,13 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
   const storedVersionRef = useRef<string | null>(null);
   const lastSaveTimeRef = useRef(0);
   const savingRef = useRef(false);
+  const unmountedRef = useRef(false);
+  const provisionalWaitRef = useRef<{
+    documentId: string;
+    documentRevision: number;
+    since: number;
+    advised: boolean;
+  } | null>(null);
   const saveAgainRef = useRef(false);
   const recoveringRef = useRef(false);
   const prevHadUnsavedWorkRef = useRef(hasUnsavedWork);
@@ -202,7 +252,6 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
   // replaced (an explicit Discard then New, Open or drop, or a Recover of another copy) exactly this copy is retired,
   // by an atomic compare-delete, whether or not the replacement is itself unsaved work. Nothing else is deleted.
   const ownedCopyRef = useRef<{ documentId: string; metadata: AutosaveMetadata } | null>(null);
-  const getCurrentStateRef = useRef(getCurrentState);
   // PEWORK-1067: a replaced document's copy whose retirement FAILED while newer unsaved work was live. There is no
   // non-blocking notice surface in the app, and the recovery prompt is a modal, so it is not put over that work.
   // Instead the copy stays in the slot (a reload still offers it), the failure is logged, and it is retried: the
@@ -236,6 +285,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
       fileName,
       totalSize,
       documentFrame,
+      documentResolution,
       documentId,
       documentRevision,
       branchRevision,
@@ -245,16 +295,17 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
       backgroundColor,
       layers,
     };
+    hasPendingReplayRef.current = hasPendingHistoryReplayPresentation;
     getLayersForAutosaveRef.current = getLayersForAutosave;
     setImageFromUploadRef.current = setImageFromUpload;
-    confirmDiscardRef.current = confirmDiscard;
-    getCurrentStateRef.current = getCurrentState;
+    requestReplacementRef.current = requestReplacement;
   }, [
     hasImage,
     hasUnsavedChanges,
     fileName,
     totalSize,
     documentFrame,
+    documentResolution,
     documentId,
     documentRevision,
     branchRevision,
@@ -263,10 +314,10 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     color,
     backgroundColor,
     layers,
+    hasPendingHistoryReplayPresentation,
     getLayersForAutosave,
     setImageFromUpload,
-    confirmDiscard,
-    getCurrentState,
+    requestReplacement,
   ]);
 
   useEffect(() => {
@@ -279,10 +330,15 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     // the hold: no write and no clear until a read succeeds. The read is retried with a capped backoff;
     // a retry that finds the copy offers it exactly as a first read would, and one that confirms the
     // slot is empty lifts the hold.
+    // A read that does not settle at all (an open queued behind another tab's pending delete or upgrade
+    // fires no event) ends the visible check too, after `STARTUP_CHECK_WAIT_MS`, on the same terms: the
+    // hold stays, nothing is retried or opened again, and the same read's late answer is handled as usual.
+    const waitTimer = setTimeout(() => setIsCheckingAutosave(false), STARTUP_CHECK_WAIT_MS);
     const check = () => {
       loadAutosave().then(
         (record) => {
           if (cancelled) return;
+          clearTimeout(waitTimer);
           setIsCheckingAutosave(false);
           if (record) {
             // A found copy keeps the hold until the save effect has decided it (see `decideHoldRef`).
@@ -295,6 +351,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
         (error) => {
           if (cancelled) return;
           if (failures === 0) console.error('AutoSave: Failed to check for existing autosave', error);
+          clearTimeout(waitTimer);
           setIsCheckingAutosave(false);
           const delay = Math.min(STARTUP_READ_RETRY_BASE_MS * 2 ** failures, STARTUP_READ_RETRY_MAX_MS);
           failures += 1;
@@ -305,6 +362,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     check();
     return () => {
       cancelled = true;
+      clearTimeout(waitTimer);
       if (retryTimer) clearTimeout(retryTimer);
     };
   }, [setRecoveryHold]);
@@ -350,6 +408,21 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
         if (result.status !== 'error') {
           if (owned && ownedCopyRef.current === owned) ownedCopyRef.current = null;
           if (failedRetireRef.current === earlierFailure) failedRetireRef.current = null;
+          // PEWORK-1422: with the slot left empty, nothing counts as stored, so a photo switched back to (same dirty
+          // key as before) is written again. Another tab's copy in the slot is left alone.
+          if (result.status !== 'other-copy') {
+            storedVersionRef.current = null;
+            lastSavedVersionRef.current = null;
+            // Not after unmount, nor under the recovery hold, where lifting the hold schedules it.
+            const maySchedule = !unmountedRef.current && !recoveryHoldRef.current;
+            if (maySchedule && hasUnsavedWorkRef.current && !saveTimerRef.current) {
+              setPendingAutosave(true);
+              saveTimerRef.current = setTimeout(() => {
+                saveTimerRef.current = null;
+                performAutosaveRef.current?.();
+              }, AUTOSAVE_DEBOUNCE_MS);
+            }
+          }
           return;
         }
         console.error('AutoSave: Failed to retire the replaced document’s recovery copy', result.cause);
@@ -378,6 +451,37 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
 
     const replacedDocumentId = prevDocumentIdRef.current;
     const documentChanged = replacedDocumentId !== documentId;
+
+    const imported = pendingImportRef.current;
+    if (imported) {
+      const wasReplaced =
+        documentChanged &&
+        replacedDocumentId === imported.documentId &&
+        // A parked photo is still open: leaving it is not giving up its copy.
+        !workspace?.workspace.getSnapshot().sessions.some(({ data }) => data.documentId === imported.documentId);
+      if (wasReplaced || finishedImport === imported) {
+        pendingImportRef.current = null;
+        recoveringRef.current = false;
+        if (wasReplaced || documentId === imported.documentId) {
+          if (wasReplaced) {
+            // Shown, then replaced before Recover finished: its copy goes with it, as for any replaced document.
+            retireReplacedCopy(imported.documentId, imported.metadata);
+          } else {
+            // The recovered copy is the opened document's only durable copy until its own autosave replaces it, so it
+            // is that document's to retire if it is replaced in turn.
+            ownedCopyRef.current = { documentId: imported.documentId, metadata: imported.metadata };
+          }
+          setAutosaveMetadata(null);
+          setRecoveryHold(false);
+        } else {
+          // Another document is live and the imported one was parked or never shown. The copy belongs to neither the live
+          // document nor this session, so it is offered again and nothing may write over it until the user answers.
+          setRecoveryHold(true);
+          setAutosaveMetadata(imported.metadata);
+        }
+      }
+    }
+
     // A replaced document's copy is retired now, also when the replacement is itself unsaved work (File > New starts
     // dirty): waiting for the replacement's first write left the discarded copy in the slot for up to 11 s, and a
     // reload in that window offered it again (PEWORK-1067). The copy on offer is retired with it only on the
@@ -454,6 +558,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     // effect body, which `react-hooks/set-state-in-effect` rejects.
     const dismissRecoveryBanner = () => {
       if (autosaveMetadata) {
+        offerTakenDownRef.current = true;
         setAutosaveMetadata(null);
         setDismissError(null); // defensive, as in the clean branch above
       }
@@ -491,15 +596,53 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     clearStoredAutosave,
     retireReplacedCopy,
     recoveryHold,
+    setRecoveryHold,
+    finishedImport,
+    workspace,
   ]);
+
+  /** True while a History navigation of the current document has moved the state but not yet had its pixels accepted. */
+  const isStateProvisional = useCallback(() => {
+    const current = storeRef.current;
+    return hasPendingReplayRef.current?.(current.documentId, current.documentRevision) === true;
+  }, []);
+
+  /** Ask again shortly: the end of a navigation changes a ref, not the store state, so nothing re-renders. */
+  const recheckAfterProvisional = useCallback(() => {
+    if (unmountedRef.current) return;
+    const { documentId: waitingDocumentId, documentRevision: waitingRevision } = storeRef.current;
+    const now = Date.now();
+    let wait = provisionalWaitRef.current;
+    if (wait?.documentId !== waitingDocumentId || wait.documentRevision !== waitingRevision) {
+      wait = { documentId: waitingDocumentId, documentRevision: waitingRevision, since: now, advised: false };
+      provisionalWaitRef.current = wait;
+    }
+    if (!wait.advised && now - wait.since >= AUTOSAVE_PROVISIONAL_ADVISORY_AFTER_MS) {
+      wait.advised = true;
+      console.warn(
+        'AutoSave: a History navigation of this document has not settled for over a minute. The last accepted state stays stored; nothing newer is saved until it settles or the document changes.'
+      );
+    }
+    setPendingAutosave(true);
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = setTimeout(
+      () => {
+        saveTimerRef.current = null;
+        performAutosaveRef.current?.();
+      },
+      wait.advised ? AUTOSAVE_PROVISIONAL_SLOW_RECHECK_MS : AUTOSAVE_PROVISIONAL_RECHECK_MS
+    );
+  }, []);
 
   const performAutosave = useCallback(() => {
     if (recoveringRef.current || recoveryHoldRef.current) return;
     if (!hasUnsavedWorkRef.current) {
+      provisionalWaitRef.current = null;
       setPendingAutosave(false);
       return;
     }
     if (dirtyKeyRef.current === storedVersionRef.current) {
+      provisionalWaitRef.current = null;
       setPendingAutosave(false);
       return;
     }
@@ -507,6 +650,12 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
       saveAgainRef.current = true;
       return;
     }
+    // A provisional state is never captured: nothing is encoded, queued or written for it (PEWORK-302).
+    if (isStateProvisional()) {
+      recheckAfterProvisional();
+      return;
+    }
+    provisionalWaitRef.current = null;
     savingRef.current = true;
     setPendingAutosave(true);
 
@@ -530,15 +679,30 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     }
     // The PSD cannot say which layer is the Background, so the record says it beside the PSD.
     const background = psdBackgroundMarker(autosaveLayers);
+    const endActivity = beginAutosaveActivity();
 
     void Promise.resolve()
-      .then(() => savePsd(autosaveLayers, currentStore.totalSize, currentStore.documentFrame))
+      .then(() =>
+        savePsd(
+          autosaveLayers,
+          currentStore.totalSize,
+          currentStore.documentFrame,
+          undefined,
+          currentStore.documentResolution
+        )
+      )
       .then(async (buffer) => {
         if (
           generation !== autosaveGenerationRef.current ||
           currentDirtyKey !== dirtyKeyRef.current ||
           !hasUnsavedWorkRef.current
         ) {
+          return;
+        }
+        // A navigation began while this accepted state was being encoded: do not queue it. The finally block
+        // asks again once the navigation has ended.
+        if (isStateProvisional()) {
+          saveAgainRef.current = true;
           return;
         }
         const metadata: AutosaveMetadata = {
@@ -563,6 +727,11 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
           ) {
             return;
           }
+          // Re-checked at the last point before the storage transaction starts.
+          if (isStateProvisional()) {
+            saveAgainRef.current = true;
+            return;
+          }
           await saveAutosave({ metadata, buffer });
           // Committed: this is now the copy in the slot, and it belongs to the document it was taken from. It also
           // superseded any copy whose retirement failed earlier: the slot holds one record.
@@ -573,7 +742,10 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
           }
           writeSucceeded = true;
         });
+        // Only a state that was really written counts as saved: a refused provisional state must neither mark
+        // itself saved nor restart the minimum interval, or the accepted state after it would wait for that.
         if (
+          writeSucceeded &&
           generation === autosaveGenerationRef.current &&
           currentDirtyKey === dirtyKeyRef.current &&
           hasUnsavedWorkRef.current
@@ -586,6 +758,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
         console.error('AutoSave: Failed to serialize or store document', error);
       })
       .finally(() => {
+        endActivity();
         savingRef.current = false;
         setPendingAutosave(false);
         const shouldSaveAgain = saveAgainRef.current;
@@ -598,63 +771,87 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
           performAutosaveRef.current?.();
         }
       });
-  }, [enqueueStorageOperation]);
+  }, [enqueueStorageOperation, isStateProvisional, recheckAfterProvisional]);
 
   useEffect(() => {
     performAutosaveRef.current = performAutosave;
   }, [performAutosave]);
 
   const recoverFromAutosave = useCallback(async () => {
-    if (!autosaveMetadata || recoveringRef.current) return;
+    // PEWORK-581: the workspace shell takes no recovered document; the offer and its copy stay.
+    if (!autosaveMetadata || recoveringRef.current || isWorkspaceShell()) return;
+    noteDocumentRequest();
     // Under the recovery hold the current document's unsaved work was never autosaved, so replacing
     // it silently would lose it: ask exactly as opening any other document does.
-    setAskingDiscard(true);
-    let discard: boolean;
-    try {
-      discard = await confirmDiscardRef.current('open-document');
-    } finally {
-      setAskingDiscard(false);
-    }
-    if (!discard || recoveringRef.current) return;
+    // The banner steps aside for the question, here and when it is asked again.
+    const whileAsking = async <T,>(question: () => Promise<T>): Promise<T> => {
+      setAskingDiscard(true);
+      try {
+        return await question();
+      } finally {
+        setAskingDiscard(false);
+      }
+    };
+    const approval = await whileAsking(() => requestReplacementRef.current('open-document'));
+    if (!approval || recoveringRef.current) return;
 
     // Any document replacement the user starts after this point wins over this recovery.
     const startedAtRevision = documentImportRevision();
     setDismissError(null);
     setRecovering(true);
     recoveringRef.current = true;
+    offerTakenDownRef.current = false;
+    // Until the copy is opened, or found to be gone, it is still the one on offer.
+    let copyUnopened = true;
+    let published: RecoveredImport | null = null;
     try {
       const record = await loadAutosave();
-      if (!record) return;
+      if (!record) copyUnopened = false;
+      // Parked while the copy was read: decode nothing.
+      if (!record || isWorkspaceShell()) return;
 
       const {
         size,
         layers: psdLayers,
         warnings,
+        resolution,
       } = await loadPsd(record.buffer, {
         background: record.metadata.background,
       });
       // The recovered document is still unsaved work, so the stored copy is kept: it is the only
       // durable copy until a newer autosave of this document commits over it, or the user saves
       // or explicitly dismisses. Clearing it here lost the work on the next reload.
-      const opened = await setImageFromUploadRef.current(
-        { fileName: record.metadata.fileName, document: { size, layers: psdLayers, warnings } },
-        { hasUnsavedChanges: true, startedAtRevision }
+      // A declined import warning or a newer open publishes nothing: keep the prompt and the copy.
+      await setImageFromUploadRef.current(
+        { fileName: record.metadata.fileName, document: { size, layers: psdLayers, warnings, resolution } },
+        {
+          hasUnsavedChanges: true,
+          startedAtRevision,
+          // Editing stays open while the copy decodes, so the yes is re-checked where the document is replaced.
+          approval: { isCurrent: approval.isCurrent, renew: () => whileAsking(approval.renew) },
+          onPublished: ({ documentId: publishedId }) => {
+            copyUnopened = false;
+            published = { documentId: publishedId, metadata: record.metadata };
+            pendingImportRef.current = published;
+          },
+        }
       );
-      // A declined import warning or a newer open replaced nothing: keep the prompt and the copy.
-      if (opened) {
-        // The recovered copy is the opened document's only durable copy until its own autosave replaces it, so it
-        // is that document's to retire if it is replaced in turn.
-        ownedCopyRef.current = { documentId: getCurrentStateRef.current().documentId, metadata: record.metadata };
-        setAutosaveMetadata(null);
-        setRecoveryHold(false);
-      }
     } catch (error) {
       console.error('AutoSave: Failed to recover document', error);
     } finally {
-      recoveringRef.current = false;
+      // Declined, cancelled or failed after an edit: that edit's autosave must not take the slot of the copy the user
+      // asked to recover, so hold the copy and offer it again.
+      if (copyUnopened && offerTakenDownRef.current) {
+        setRecoveryHold(true);
+        setAutosaveMetadata(autosaveMetadata);
+      }
+      // Published, also when the import then failed: the save effect decides whose the copy is and ends the recovery. Until
+      // then nothing may write or clear the slot. With nothing left to decide, the effect still runs and re-arms autosave.
+      if (published) setFinishedImport(published);
+      if (!pendingImportRef.current) recoveringRef.current = false;
       setRecovering(false);
     }
-  }, [autosaveMetadata, setRecoveryHold]);
+  }, [autosaveMetadata, isWorkspaceShell, setRecoveryHold]);
 
   const dismissAutosave = useCallback(async () => {
     // Deleting mid-recovery could destroy the only copy if that recovery is then declined or fails.
@@ -697,7 +894,9 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
   );
 
   useEffect(() => {
+    unmountedRef.current = false;
     return () => {
+      unmountedRef.current = true;
       if (saveTimerRef.current) {
         clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;

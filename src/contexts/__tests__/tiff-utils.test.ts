@@ -1315,3 +1315,173 @@ describe('TIFF raster byte budget', () => {
     });
   });
 });
+
+describe('loadTiffFile raster staging (PEWORK-1280)', () => {
+  // A 2x1 raster that starts 4 bytes into a larger buffer, with sentinel bytes on both sides.
+  const backing = () => {
+    const whole = new Uint8Array([9, 9, 9, 9, 1, 2, 3, 4, 5, 6, 7, 8, 9, 9, 9, 9]);
+    return { whole, rgba: whole.subarray(4, 12) };
+  };
+
+  class ImageDataStub {
+    readonly data: Uint8ClampedArray;
+    readonly width: number;
+    readonly height: number;
+    constructor(data: Uint8ClampedArray, width: number, height: number) {
+      this.data = data;
+      this.width = width;
+      this.height = height;
+    }
+  }
+
+  async function open(rgba: Uint8Array, orientation?: number) {
+    installImageHarness();
+    const page = {
+      width: 2,
+      height: 1,
+      t256: [2],
+      t257: [1],
+      t258: [8, 8, 8, 8],
+      t259: [1],
+      t262: [2],
+      t273: [0],
+      t277: [4],
+      t338: [2],
+      ...(orientation ? { t274: [orientation] } : {}),
+    };
+    decode.mockReturnValue([page] as never);
+    toRGBA8.mockReturnValue(rgba);
+    const createImageData = vi.spyOn(
+      HTMLCanvasElement.prototype.getContext('2d') as CanvasRenderingContext2D,
+      'createImageData'
+    );
+    const pending = loadTiffFile(new Blob([new Uint8Array(8)]));
+    await vi.waitFor(() => expect(imageStub).not.toBeNull());
+    imageStub!.onload!.call(imageStub!, new Event('load'));
+    await pending;
+    return { createImageData, put: putImageData.mock.calls[0][0] };
+  }
+
+  it('hands an unrotated raster to the canvas without a second JavaScript copy', async () => {
+    vi.stubGlobal('ImageData', ImageDataStub);
+    const { whole, rgba } = backing();
+    const { createImageData, put } = await open(rgba);
+    expect(createImageData).not.toHaveBeenCalled();
+    expect(put.data.buffer).toBe(whole.buffer);
+    expect([put.data.byteOffset, put.data.byteLength, put.width, put.height]).toEqual([4, 8, 2, 1]);
+    expect(Array.from(put.data)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(Array.from(whole)).toEqual([9, 9, 9, 9, 1, 2, 3, 4, 5, 6, 7, 8, 9, 9, 9, 9]);
+  });
+
+  it('still copies when the platform refuses to wrap the decoded buffer', async () => {
+    vi.stubGlobal(
+      'ImageData',
+      class {
+        constructor() {
+          throw new TypeError('unsupported');
+        }
+      }
+    );
+    const { whole, rgba } = backing();
+    const { createImageData, put } = await open(rgba);
+    expect(createImageData).toHaveBeenCalledExactlyOnceWith(2, 1);
+    expect(put.data.buffer).not.toBe(whole.buffer);
+    expect(Array.from(put.data)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+  });
+
+  it('still builds a separate oriented raster for a rotated page', async () => {
+    vi.stubGlobal('ImageData', ImageDataStub);
+    const { whole, rgba } = backing();
+    const { createImageData, put } = await open(rgba, 2);
+    expect(createImageData).toHaveBeenCalledExactlyOnceWith(2, 1);
+    expect(put.data.buffer).not.toBe(whole.buffer);
+    expect(Array.from(put.data)).toEqual([5, 6, 7, 8, 1, 2, 3, 4]);
+  });
+
+  describe('guards around the staging', () => {
+    afterEach(() => {
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+    });
+
+    const stagePage = (rgba: Uint8Array) => {
+      installImageHarness();
+      // A stub that finishes on its own, so a case that wrongly resolves fails its assertion instead of hanging.
+      vi.stubGlobal(
+        'Image',
+        class {
+          onload: (() => void) | null = null;
+          onerror: (() => void) | null = null;
+          set src(_value: string) {
+            queueMicrotask(() => this.onload?.());
+          }
+        }
+      );
+      const page: Record<string, unknown> = {
+        width: 2,
+        height: 1,
+        t256: [2],
+        t257: [1],
+        t258: [8, 8, 8, 8],
+        t259: [1],
+        t262: [2],
+        t273: [0],
+        t277: [4],
+        t338: [2],
+      };
+      decode.mockReturnValue([page] as never);
+      toRGBA8.mockReturnValue(rgba);
+      const createImageData = vi.spyOn(
+        HTMLCanvasElement.prototype.getContext('2d') as CanvasRenderingContext2D,
+        'createImageData'
+      );
+      return { page, createImageData };
+    };
+
+    it.each([4, 7, 9, 16])('refuses a %i byte raster for a 2x1 page before it is wrapped or copied', async (length) => {
+      vi.stubGlobal('ImageData', ImageDataStub);
+      const { createImageData } = stagePage(new Uint8Array(length));
+      await expect(loadTiffFile(new Blob([new Uint8Array(8)]))).rejects.toThrow(
+        'TIFF image conversion produced an invalid RGBA buffer.'
+      );
+      expect(putImageData).not.toHaveBeenCalled();
+      expect(createImageData).not.toHaveBeenCalled();
+    });
+
+    it('has released the decoder raster by the time the pixels are handed to the canvas', async () => {
+      vi.stubGlobal('ImageData', ImageDataStub);
+      const { page } = stagePage(backing().rgba);
+      let decoderRasterAtPut: unknown = 'not reached';
+      putImageData.mockImplementation(() => {
+        decoderRasterAtPut = page.data;
+      });
+      await loadTiffFile(new Blob([new Uint8Array(8)]));
+      expect(decoderRasterAtPut).toBeUndefined();
+    });
+
+    it.each([
+      ['a wrapped raster', ImageDataStub],
+      [
+        'a copied raster',
+        class {
+          constructor() {
+            throw new TypeError('unsupported');
+          }
+        },
+      ],
+    ])('puts %s at the canvas origin', async (_name, imageData) => {
+      vi.stubGlobal('ImageData', imageData);
+      stagePage(backing().rgba);
+      await loadTiffFile(new Blob([new Uint8Array(8)]));
+      expect(putImageData).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ width: 2, height: 1 }), 0, 0);
+    });
+
+    it('copies when the platform has no ImageData constructor at all', async () => {
+      vi.stubGlobal('ImageData', undefined);
+      const { createImageData } = stagePage(backing().rgba);
+      await loadTiffFile(new Blob([new Uint8Array(8)]));
+      expect(createImageData).toHaveBeenCalledExactlyOnceWith(2, 1);
+      expect(Array.from(putImageData.mock.calls[0][0].data)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    });
+  });
+});

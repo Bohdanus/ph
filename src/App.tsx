@@ -1,3 +1,4 @@
+import WorkspaceCarousel from './components/PhotoCarousel/WorkspaceCarousel.tsx';
 import { useEffect, useRef, useState } from 'react';
 import Menu from './components/Menu/Menu';
 import Footer from './components/Footer/Footer';
@@ -8,6 +9,8 @@ import { MobileShell } from './components/Mobile/MobileShell.tsx';
 
 import { ThemeProvider } from './contexts/ThemeContext';
 import { StoreProvider, useStore } from './contexts/StoreContext.tsx';
+import { WorkspaceProvider, useEditorWorkspace } from './contexts/WorkspaceContext.tsx';
+import { SecondPhotoProvider } from './contexts/SecondPhotoProvider.tsx';
 import { UnsavedChangesProvider } from './contexts/UnsavedChangesContext.tsx';
 import { AutoSaveProvider, useAutoSave } from './contexts/AutoSaveContext.tsx';
 import { CurrentToolProvider } from './contexts/useCurrentTool.tsx';
@@ -28,6 +31,7 @@ import { useApp } from './hooks/useApp.ts';
 import { E2E_DEFAULT_DOCUMENT_STORAGE_KEY } from './testing/e2e-startup.ts';
 import { LandingPage } from './components/LandingPage/LandingPage.tsx';
 import { FirstRunChooser } from './components/FirstRunChooser/FirstRunChooser.tsx';
+import { guardStrayFileDrops } from './util/file-drop-guard.ts';
 
 const LANDING_PAGE_VIEWED_KEY = 'lightshopy_landing_viewed';
 
@@ -112,10 +116,11 @@ function AppContainer({ firstRun }: { firstRun: boolean }) {
     .filter((region) => !visibility[region])
     .map((region) => HIDE_CHROME_CLASS[region])
     .join(' ');
-  const rightPanelPlacement = edgePlacement(
-    layout.dockSide,
-    !toolName || !hasImage || layout.dockSide !== layout.toolsSide ? 'full' : 'bottom'
-  );
+  const isDockFullHeight = !toolName || !hasImage || layout.dockSide !== layout.toolsSide;
+  const rightPanelPlacement = edgePlacement(layout.dockSide, isDockFullHeight ? 'full' : 'bottom');
+  // A full-height dock also takes the footer row, where the photo notices are. While one is up, the dock ends above that
+  // row, so its bottom buttons and the notice are both in reach (PEWORK-1421).
+  const dockClearsNotices = isDockFullHeight ? '[&:has([data-photo-notice])>#right-panel]:[grid-row:3/4]' : '';
 
   // Close both mobile surfaces on leaving the mobile band.
   //
@@ -159,7 +164,7 @@ function AppContainer({ firstRun }: { firstRun: boolean }) {
           underneath for the visitor to return to, but nothing in it can be reached or activated. */}
       <div
         inert={firstRunChooserOpen}
-        className={`grid h-full grid-rows-[auto_auto_1fr_auto] grid-cols-[auto_1fr_auto] [grid-template-areas:'header_header_header''toolbar_toolbar_toolbar''left_main_right''footer_footer_footer'] max-md:grid-cols-1 max-md:grid-rows-[auto_1fr_auto] max-md:[grid-template-areas:'header''main''bottom'] dark:bg-gray-900 ${hiddenChromeClasses}`}
+        className={`grid h-full grid-rows-[auto_auto_1fr_auto] grid-cols-[auto_1fr_auto] [grid-template-areas:'header_header_header''toolbar_toolbar_toolbar''left_main_right''footer_footer_footer'] max-md:grid-cols-1 max-md:grid-rows-[auto_1fr_auto] max-md:[grid-template-areas:'header''main''bottom'] dark:bg-gray-900 ${hiddenChromeClasses} ${dockClearsNotices}`}
       >
         <AppKeyboardShortcuts />
         <SelectionShortcuts />
@@ -188,7 +193,20 @@ function AppContainer({ firstRun }: { firstRun: boolean }) {
         >
           <SidebarRight />
         </ErrorBoundary>
-        <Footer />
+        {/* Below 768px the carousel takes the bottom row. The margins lift it clear of the fixed bar, over the
+          padding <main> already reserves for that bar; with no carousel they cancel out. The collapsed tool sheet
+          (present with a document and a tool) floats above the bar, so a carousel clears that too. */}
+        <div
+          data-chrome="footer"
+          className={`[grid-area:footer] min-w-0 max-md:relative max-md:-mt-[calc(4rem+env(safe-area-inset-bottom,0px))] max-md:mb-[calc(4rem+env(safe-area-inset-bottom,0px))] max-md:[grid-area:bottom] ${
+            toolName && hasImage
+              ? 'max-md:has-[[data-testid=photo-carousel-root]]:mb-[calc(7.5rem+env(safe-area-inset-bottom,0px))]'
+              : ''
+          }`}
+        >
+          <WorkspaceCarousel />
+          <Footer />
+        </div>
 
         {/* Mounted unconditionally and hidden with `md:hidden`, rather than swapped in by a
           `isMobile` ternary.
@@ -218,6 +236,11 @@ function AppContainer({ firstRun }: { firstRun: boolean }) {
   );
 }
 
+function WorkspaceUnsavedChangesProvider({ children }: { children: React.ReactNode }) {
+  const { workspace } = useEditorWorkspace();
+  return <UnsavedChangesProvider workspace={workspace}>{children}</UnsavedChangesProvider>;
+}
+
 function EditorApp({ firstRun }: { firstRun: boolean }) {
   return (
     <FileProvider>
@@ -230,23 +253,27 @@ function EditorApp({ firstRun }: { firstRun: boolean }) {
               `currentArgs` and `previewLayers` from it. Above every component that can
               replace the document — the desktop header, the mobile drawer, `Main`'s drop
               handler — and below nothing that needs it. */}
-          <UnsavedChangesProvider>
-            <KeyboardEventsProvider>
-              <CurrentToolProvider>
-                <AutoSaveProvider>
-                  {/* Above `RightPanelVisibilityProvider` and beside it: both are shell state, and
-                       neither reads the store. Order between them does not matter. */}
-                  <PanelLayoutProvider>
-                    <ScreenModeProvider>
-                      <RightPanelVisibilityProvider>
-                        <AppContainer firstRun={firstRun} />
-                      </RightPanelVisibilityProvider>
-                    </ScreenModeProvider>
-                  </PanelLayoutProvider>
-                </AutoSaveProvider>
-              </CurrentToolProvider>
-            </KeyboardEventsProvider>
-          </UnsavedChangesProvider>
+          <WorkspaceProvider>
+            <SecondPhotoProvider>
+              <WorkspaceUnsavedChangesProvider>
+                <KeyboardEventsProvider>
+                  <CurrentToolProvider>
+                    <AutoSaveProvider>
+                      {/* Above `RightPanelVisibilityProvider` and beside it: both are shell state, and
+                         neither reads the store. Order between them does not matter. */}
+                      <PanelLayoutProvider>
+                        <ScreenModeProvider>
+                          <RightPanelVisibilityProvider>
+                            <AppContainer firstRun={firstRun} />
+                          </RightPanelVisibilityProvider>
+                        </ScreenModeProvider>
+                      </PanelLayoutProvider>
+                    </AutoSaveProvider>
+                  </CurrentToolProvider>
+                </KeyboardEventsProvider>
+              </WorkspaceUnsavedChangesProvider>
+            </SecondPhotoProvider>
+          </WorkspaceProvider>
         </StoreProvider>
       </ThemeProvider>
     </FileProvider>
@@ -265,6 +292,9 @@ function App() {
   // True only for the visit on which Start was clicked. Nothing about it is stored: the landing flag keeps its
   // meaning ("the intro was seen") and a later visit finds no trace of the chooser.
   const [firstRun, setFirstRun] = useState(false);
+
+  // Above the landing page and the editor: every state needs it.
+  useEffect(() => guardStrayFileDrops(), []);
 
   const handleStartClick = () => {
     setFirstRun(true);

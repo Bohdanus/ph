@@ -5,11 +5,20 @@ import { useStore } from '../../contexts/StoreContext.tsx';
 import { useLayers } from '../../contexts/useLayer.ts';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
 import type { Point } from '../../contexts/general-types.ts';
-import { processorPresentationBounds, stageProcessorInputForTool } from '../../contexts/presentation-evaluator.ts';
+import {
+  getProcessorRasterSize,
+  processorPresentationBounds,
+  stageProcessorInputForTool,
+} from '../../contexts/presentation-evaluator.ts';
 import { canvasToDocumentPoint, documentFrameFromSize } from '../../contexts/document-frame.ts';
 import { readLayerImageData } from '../../tools/colorReplacement.ts';
 import { findToolProcessor } from '../../tools/toolProcessors.ts';
-import { correctRedEyePixels, RED_EYE_DARKEN_ALGORITHM, type RedEyeToolArgs } from '../../tools/redEye.ts';
+import {
+  correctRedEyePixels,
+  RED_EYE_DARKEN_ALGORITHM,
+  redEyeSearchRegion,
+  type RedEyeToolArgs,
+} from '../../tools/redEye.ts';
 
 type RedEyeToolAreaProps = { className?: string };
 
@@ -54,6 +63,10 @@ export const RedEyeToolArea = ({ className }: RedEyeToolAreaProps) => {
     const processor = findToolProcessor(args.toolName);
     if (!processor) return;
 
+    // Staging can build a canvas of the whole presented raster, so a press that cannot reach that raster stops here.
+    const point = toLayerPoint(getLocalCoords(event));
+    if (rasterBounds && !redEyeSearchRegion(getProcessorRasterSize(rasterBounds), point, args.pupilSize)) return;
+
     let staged;
     try {
       staged = stageProcessorInputForTool(activeLayer, bitmap, processor);
@@ -62,15 +75,26 @@ export const RedEyeToolArea = ({ className }: RedEyeToolAreaProps) => {
       return;
     }
 
+    // Deciding whether there is anything to correct needs only the pixels the search can reach.
+    // The staged bitmap is always at `rasterSize`, so this partial read is a 1:1 copy of those pixels;
+    // a partial draw that also resampled would not read the same bytes.
     const size = staged.rasterSize;
-    const image = readLayerImageData(staged.bitmap, size);
+    const region = redEyeSearchRegion(size, point, args.pupilSize);
+    if (!region) return;
+    const image = readLayerImageData(staged.bitmap, size, region);
     if (!image) {
       console.error(RED_EYE_READBACK_UNAVAILABLE, `the active layer ${activeLayer.id} cannot be read`);
       return;
     }
 
-    const point = toLayerPoint(getLocalCoords(event));
-    const correction = correctRedEyePixels(image, point, args.pupilSize, args.darkenAmount, RED_EYE_DARKEN_ALGORITHM);
+    const correction = correctRedEyePixels(
+      image,
+      { x: point.x - region.x, y: point.y - region.y },
+      args.pupilSize,
+      args.darkenAmount,
+      RED_EYE_DARKEN_ALGORITHM,
+      size
+    );
     if (correction.status === 'too-large') {
       console.error(RED_EYE_REGION_TOO_LARGE, `the red region at ${point.x}, ${point.y} exceeds the correction limit`);
       return;

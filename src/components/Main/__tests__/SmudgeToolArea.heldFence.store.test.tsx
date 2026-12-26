@@ -14,6 +14,10 @@ import type { ToolArgs } from '../../../contexts/tool-types.ts';
 import type { SmudgeToolArgs } from '../../../tools/smudge.ts';
 import { toolProcessors } from '../../../tools/toolProcessors.ts';
 import { resetDocumentGestures } from '../../../hooks/document-gesture.ts';
+import {
+  discardFilterGalleryDraftsBeforeLayerCommand,
+  hasFilterGalleryDraftOwners,
+} from '../../../hooks/filter-gallery-draft.ts';
 import { LOCK_LAYER_ACTION, OPEN_DOCUMENT_ACTION, TOOL_ACTION } from '../../../util/constants.ts';
 
 /**
@@ -636,24 +640,149 @@ describe('SmudgeToolArea held large stroke against the real store (PEWORK-1047)'
     });
   });
 
-  describe('residual outside SmudgeToolArea: an unscoped flush while the dialog is open', () => {
-    it('the flush publishes the frozen partial preview (useLayer commitDirtyTool), and Wait then writes nothing more', async () => {
+  /**
+   * PEWORK-1375: the frozen preview shows only part of the stroke, so nothing but the user's answer may settle it. The
+   * unscoped flush here is the real one that tool switch, export and the layer commands run.
+   */
+  describe('an implicit flush never publishes the frozen partial preview (PEWORK-1375)', () => {
+    const smudgeRows = () =>
+      live().history.filter((entry) => (entry.args as { toolName?: string } | undefined)?.toolName === 'smudge');
+    const flush = () => {
+      let returned: LayersRecord | null = null;
+      act(() => {
+        returned = P().layers.commitDirtyTool();
+      });
+      return returned as LayersRecord | null;
+    };
+
+    it.each(['dialog-open', 'post-wait'] as const)(
+      'a flush in the %s window records nothing, and the accepted stroke then commits once, in full',
+      async (window) => {
+        const { surface } = mount();
+        const own = holdHugeStroke(surface);
+        const before = live();
+        if (window === 'post-wait') clickWait();
+
+        const flushed = flush();
+        expect(flushed?.target?.tmpCanvas).toBeNull();
+        expect(live().history).toBe(before.history);
+        expect(live().layers.target).toBe(before.layers.target);
+        expect(previews().target).toBe(own);
+
+        if (window === 'dialog-open') clickWait();
+        await releasePaint();
+
+        expect(live().history).toHaveLength(before.history.length + 1);
+        expect(smudgeRows()).toHaveLength(1);
+        expect((live().history.at(-1)!.args as SmudgeToolArgs).points).toHaveLength(4);
+        expect(previews().target).toBeUndefined();
+      }
+    );
+
+    it('a flush and then Cancel records nothing and drops the preview', async () => {
+      const { surface } = mount();
+      holdHugeStroke(surface);
+      const before = live();
+      flush();
+      fireEvent.click(screen.getByTestId('confirm-dialog-cancel-button'));
+      await releasePaint();
+      expect(live().history).toBe(before.history);
+      expect(previews().target).toBeUndefined();
+    });
+
+    it.each(['dialog-open', 'post-wait'] as const)(
+      'the autosave snapshot in the %s window leaves the partial pixels out and the preview in place',
+      (window) => {
+        const { surface } = mount();
+        const own = holdHugeStroke(surface);
+        if (window === 'post-wait') clickWait();
+        const snapshot = P().layers.getLayersForAutosave();
+        expect(snapshot?.target?.tmpCanvas).toBeNull();
+        expect(previews().target).toBe(own);
+      }
+    );
+
+    it.each(['dialog-open', 'post-wait'] as const)(
+      'a tool switch (flush, then unmount) in the %s window records nothing and leaves no preview or owner',
+      async (window) => {
+        const { surface } = mount();
+        holdHugeStroke(surface);
+        const before = live();
+        if (window === 'post-wait') clickWait();
+        flush();
+        hideSurface();
+        expect(previews().target).toBeUndefined();
+        expect(hasFilterGalleryDraftOwners()).toBe(false);
+        await releasePaint();
+        expect(live().history).toBe(before.history);
+        expect(heldStrokeRenders()).toEqual([]);
+      }
+    );
+
+    it.each(['dialog-open', 'post-wait'] as const)(
+      'New Layer in the %s window records only the new layer',
+      async (window) => {
+        const { surface } = mount();
+        holdHugeStroke(surface);
+        const before = live();
+        if (window === 'post-wait') clickWait();
+        act(() => {
+          P().layers.createBlankLayer({ name: 'New', pos: { x: 0, y: 0, width: 200, height: 120 } } as never);
+        });
+        expect(live().history).toHaveLength(before.history.length + 1);
+        expect(smudgeRows()).toEqual([]);
+        expect(previews().target).toBeUndefined();
+        expect(screen.queryByRole('dialog')).toBeNull();
+        const after = live();
+        await releasePaint();
+        expect(live().history).toBe(after.history);
+      }
+    );
+
+    it('a layer command that discards drafts after Wait drops the partial pixels but keeps the accepted stroke', async () => {
+      const { surface } = mount();
+      holdHugeStroke(surface);
+      const before = live();
+      clickWait();
+      act(() => discardFilterGalleryDraftsBeforeLayerCommand());
+      expect(previews().target).toBeUndefined();
+      await releasePaint();
+      expect(live().history).toHaveLength(before.history.length + 1);
+      expect((live().history.at(-1)!.args as SmudgeToolArgs).points).toHaveLength(4);
+    });
+
+    it("another layer's preview is still flushed, and only the held one is kept", () => {
+      const { surface } = mount();
+      const own = holdHugeStroke(surface);
+      const before = live();
+      act(() => {
+        P().layers.tempUpdateLayer({ id: 'other', toolArgs: { ...hugeArgs(), size: 3, points: [{ x: 1, y: 1 }] } });
+      });
+      flush();
+      expect(live().history).toHaveLength(before.history.length + 1);
+      expect(live().history.at(-1)).toMatchObject({ actionName: TOOL_ACTION, layerId: 'other' });
+      expect(previews()).toEqual({ target: own });
+    });
+
+    it('a newer preview on the held layer is not the held one and is flushed', () => {
       const { surface } = mount();
       holdHugeStroke(surface);
       act(() => {
-        P().layers.commitDirtyTool();
+        P().layers.tempUpdateLayer({ id: 'target', toolArgs: { ...hugeArgs(), size: 3, points: [{ x: 1, y: 1 }] } });
       });
-      const flushed = live();
-      // The tool-switch / unscoped-flush path, not this component, records the frozen two-point preview.
-      expect(flushed.history.at(-1)).toMatchObject({ actionName: TOOL_ACTION, layerId: 'target' });
-      expect((flushed.history.at(-1)!.args as SmudgeToolArgs).points).toHaveLength(2);
+      flush();
+      expect(live().history.at(-1)).toMatchObject({ actionName: TOOL_ACTION, layerId: 'target' });
+      expect((live().history.at(-1)!.args as SmudgeToolArgs).points).toEqual([{ x: 1, y: 1 }]);
+    });
 
-      clickWait();
+    it.each(['Wait', 'Cancel'] as const)('%s releases ownership of the preview', async (answer) => {
+      const { surface } = mount();
+      holdHugeStroke(surface);
+      expect(hasFilterGalleryDraftOwners()).toBe(true);
+      if (answer === 'Wait') clickWait();
+      else fireEvent.click(screen.getByTestId('confirm-dialog-cancel-button'));
       await releasePaint();
-
-      // The held stroke is refused: no second smudge on top of the partial one.
-      expect(live().history).toBe(flushed.history);
-      expect(heldStrokeRenders()).toEqual([]);
+      expect(hasFilterGalleryDraftOwners()).toBe(false);
     });
   });
 });

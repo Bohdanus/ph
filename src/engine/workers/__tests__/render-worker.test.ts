@@ -330,6 +330,121 @@ describe('render worker core rules', () => {
     ...extra,
   });
 
+  it('bounds accepted IDs without evicting completed, cancelled or released operations', async () => {
+    const { posted, handle } = core({ maxAcceptedOperations: 3 });
+    await handle(init);
+    await handle(exec('completed'));
+    for (let i = 0; i < 50 && !posted.some((m) => m.type === 'result' && m.operationId === 'completed'); i++) {
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 1);
+      });
+    }
+    expect(posted.some((m) => m.type === 'result' && m.operationId === 'completed')).toBe(true);
+    await handle(exec('cancelled'));
+    await handle({ ...ID, type: 'cancel', operationId: 'cancelled' });
+    await handle(exec('released'));
+    await handle({ ...ID, type: 'release', operationId: 'released' });
+    const cancelled = () => posted.some((m) => m.type === 'cancelled' && m.operationId === 'cancelled');
+    for (let i = 0; i < 50 && !cancelled(); i++) {
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 1);
+      });
+    }
+    expect(cancelled()).toBe(true);
+    await handle(exec('overflow'));
+    expect(posted.at(-1)).toMatchObject({ type: 'error', code: 'operation-limit', operationId: 'overflow' });
+    for (const id of ['completed', 'cancelled', 'released']) {
+      await handle(exec(id));
+      expect(posted.at(-1)).toMatchObject({ type: 'error', code: 'duplicate-operation', operationId: id });
+    }
+  });
+
+  it('does not retain refused IDs and rejects oversized IDs', async () => {
+    const { posted, handle } = core({ maxAcceptedOperations: 1 });
+    await handle(init);
+    await handle(exec('retry', { algorithmVersion: 9 }));
+    expect(posted.at(-1)).toMatchObject({ code: 'algorithm-mismatch' });
+    // 256 characters is still an ordinary ID.
+    const { posted: longest, handle: other } = core({ maxAcceptedOperations: 1 });
+    await other(init);
+    await other(exec('y'.repeat(256)));
+    expect(longest.some((m) => m.type === 'accepted')).toBe(true);
+    await handle(exec('x'.repeat(257)));
+    // Refused before it is hashed or echoed back.
+    expect(posted.at(-1)).toMatchObject({ code: 'invalid-request', operationId: null });
+    expect(JSON.stringify(posted.at(-1))).not.toContain('xxxx');
+    await handle(exec('retry'));
+    expect(posted.some((m) => m.type === 'accepted' && m.operationId === 'retry')).toBe(true);
+  });
+
+  it('caps what a refusal sends back, whichever refusal it is (PEWORK-1170)', async () => {
+    const huge = 'x'.repeat(100_000);
+    const { posted, handle } = core();
+    await handle(exec('a'));
+    await handle(exec(huge));
+    expect(posted.at(-1)).toMatchObject({ code: 'not-initialized', operationId: null });
+    await handle(init);
+    await handle(exec(huge, { sessionId: 'other' }));
+    expect(posted.at(-1)).toMatchObject({ code: 'wrong-identity', operationId: null });
+    await handle({ ...ID, type: huge });
+    expect(posted.at(-1)).toMatchObject({ code: 'invalid-request' });
+    for (const message of posted) expect(JSON.stringify(message).length).toBeLessThan(1_000);
+  });
+
+  it('retains 65,536 accepted IDs by default and then refuses (PEWORK-1170)', async () => {
+    const { posted, handle } = core();
+    await handle(init);
+    for (let n = 1; n <= 65_536; n++) {
+      await handle(exec(`op-${n}`));
+      await handle({ ...ID, type: 'cancel', operationId: `op-${n}` });
+    }
+    expect(posted.some((m) => m.type === 'error')).toBe(false);
+    await handle(exec('one-over'));
+    expect(posted.at(-1)).toMatchObject({ type: 'error', code: 'operation-limit' });
+  });
+
+  it.each([0, -1, 1.5, Number.POSITIVE_INFINITY])('rejects a generation limit of %s', (maxAcceptedOperations) => {
+    expect(() => core({ maxAcceptedOperations })).toThrow('maxAcceptedOperations');
+  });
+
+  it.each(['sessionId', 'documentId'])('never repeats an oversized %s (PEWORK-1170)', async (field) => {
+    const huge = { [field]: 'x'.repeat(100_000) };
+    const { posted, handle } = core();
+    await handle(exec('before', huge));
+    await handle({ ...init, ...huge });
+    // Without an identity of its own the worker has nothing to answer as.
+    expect(posted).toEqual([]);
+    await handle(init);
+    await handle(exec('after', huge));
+    await handle({ ...ID, type: 'probe-capabilities', requestId: 'x'.repeat(100_000) });
+    expect(posted.slice(1)).toEqual([
+      expect.objectContaining({ code: 'invalid-request' }),
+      expect.objectContaining({ code: 'invalid-request' }),
+    ]);
+    for (const message of posted) expect(JSON.stringify(message).length).toBeLessThan(1_000);
+  });
+
+  it('refuses a protocol 5 client at initialize, with a code that client can read (PEWORK-1170)', async () => {
+    const { posted, handle } = core();
+    await handle({ ...init, protocolVersion: 5 });
+    expect(posted).toEqual([expect.objectContaining({ type: 'error', code: 'protocol-mismatch', operationId: null })]);
+  });
+
+  it('does not count a queue-full refusal against the generation limit (PEWORK-1170)', async () => {
+    const { posted, handle } = core({ maxQueued: 1, maxAcceptedOperations: 2 });
+    await handle(init);
+    await handle(exec('first'));
+    await handle(exec('second'));
+    expect(posted.at(-1)).toMatchObject({ code: 'queue-full', operationId: 'second' });
+    for (let i = 0; i < 50 && !posted.some((m) => m.type === 'result'); i++) {
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 1);
+      });
+    }
+    await handle(exec('second'));
+    expect(posted.some((m) => m.type === 'accepted' && m.operationId === 'second')).toBe(true);
+  });
+
   it('refuses work before initialize and a second identity after it', async () => {
     const { posted, handle } = core();
     await handle(exec('a'));

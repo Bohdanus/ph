@@ -1,6 +1,7 @@
-import React, { useEffect, useRef, type ChangeEvent } from 'react';
+import React, { type ChangeEvent } from 'react';
 import { useLayers } from '../../../contexts/useLayer.ts';
 import { useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
+import { useSliderFrame } from '../../../hooks/useSliderFrame.ts';
 import {
   SHARPEN_AMOUNT_MAX,
   SHARPEN_AMOUNT_MIN,
@@ -66,18 +67,11 @@ const Sharpen: React.FC<{}> = () => {
   const { toolArgs, setToolArgs } = useCurrentTool();
 
   const args = toolArgs as SharpenToolArgs;
-  const pendingUpdateRef = useRef<SharpenToolArgs | null>(null);
-  const rafIdRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (rafIdRef.current !== null) {
-        cancelAnimationFrame(rafIdRef.current);
-        rafIdRef.current = null;
-      }
-      pendingUpdateRef.current = null;
-    };
-  }, []);
+  // No `id`: `tempUpdateLayer` defaults to `activeLayerId`. A refused preview applied nothing, so its value is not
+  // published either.
+  const frame = useSliderFrame<SharpenToolArgs>((next) => {
+    if (tempUpdateLayer({ toolArgs: next }) !== false) setToolArgs(next);
+  });
 
   /**
    * Each handler hands over ONE field, and the frame is the unit of coalescing — so the
@@ -87,24 +81,8 @@ const Sharpen: React.FC<{}> = () => {
    * the first control's field back to its pre-frame value. This is the merge `Levels.tsx` —
    * `throttledOnChange()` — already uses for its two sliders.
    */
-  const throttledOnChange = (newArgs: Partial<SharpenToolArgs>) => {
-    pendingUpdateRef.current = { ...(pendingUpdateRef.current ?? args), ...newArgs };
-
-    if (rafIdRef.current === null) {
-      rafIdRef.current = requestAnimationFrame(() => {
-        const pending = pendingUpdateRef.current;
-        pendingUpdateRef.current = null;
-        if (pending) {
-          // No `id`: `tempUpdateLayer` defaults to `activeLayerId` and returns early without
-          // one, which is exactly the no-layer case. Naming it here would only add a
-          // non-null assertion that the function already does not need.
-          tempUpdateLayer({ toolArgs: pending });
-          setToolArgs(pending);
-        }
-        rafIdRef.current = null;
-      });
-    }
-  };
+  const throttledOnChange = (newArgs: Partial<SharpenToolArgs>) =>
+    frame.queue({ ...(frame.waiting() ?? args), ...newArgs });
 
   const handleAmountChange = (event: ChangeEvent<HTMLInputElement>) => {
     throttledOnChange({ amount: Number(event.target.value) });

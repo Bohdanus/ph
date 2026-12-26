@@ -60,9 +60,93 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import * as fs from 'node:fs';
+import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { pathIdentityKey, samePath } from './path-identity.mjs';
+import { isWslRuntime } from './wsl-task-fleet.mjs';
+
+// Bound each Git diagnostic, not the entire fleet scan. SIGKILL avoids waiting
+// for a process that ignores SIGTERM; an uninterruptible kernel I/O wait on a
+// foreign filesystem still cannot be made safe by a synchronous timeout.
+export const GIT_DIAGNOSTIC_TIMEOUT_MS = 15_000;
+export const GIT_METADATA_MAX_BYTES = 8192;
+
+function diagnosticGit(args, options, execute = execFileSync) {
+  return execute('git', args, { ...options, timeout: GIT_DIAGNOSTIC_TIMEOUT_MS, killSignal: 'SIGKILL' });
+}
+
+function metadataError(message, code = 'EINVAL') {
+  return Object.assign(new Error(message), { code });
+}
+
+/**
+ * Read one small regular Git metadata file, never a known FIFO/device/link.
+ * O_NOFOLLOW/O_NONBLOCK where supported, fstat the opened descriptor and read
+ * at most cap + 1 bytes even if the file grows. This reduces TOCTOU exposure;
+ * parent-directory replacement, remote mount I/O and platforms without these
+ * flags are not a race-proof security boundary. Null means initial ENOENT only.
+ */
+export function readBoundedGitMetadata(path, io = fs) {
+  let before;
+  try {
+    before = io.lstatSync(path);
+  } catch (error) {
+    if (error?.code === 'ENOENT') return null;
+    throw error;
+  }
+  if (!before.isFile() || before.size > GIT_METADATA_MAX_BYTES) {
+    // A directory keeps the code a plain read would report.
+    throw metadataError('not a bounded regular Git metadata file', before.isDirectory?.() ? 'EISDIR' : undefined);
+  }
+  const flags = fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0) | (fs.constants.O_NOFOLLOW ?? 0);
+  const fd = io.openSync(path, flags);
+  try {
+    const opened = io.fstatSync(fd);
+    if (
+      !opened.isFile() ||
+      opened.size > GIT_METADATA_MAX_BYTES ||
+      opened.dev !== before.dev ||
+      opened.ino !== before.ino
+    ) {
+      throw metadataError('Git metadata changed before open');
+    }
+    const buffer = Buffer.alloc(GIT_METADATA_MAX_BYTES + 1);
+    let used = 0;
+    while (used < buffer.length) {
+      const count = io.readSync(fd, buffer, used, buffer.length - used, null);
+      if (count === 0) break;
+      used += count;
+    }
+    if (used > GIT_METADATA_MAX_BYTES) throw metadataError('Git metadata grew past the read bound');
+    let text;
+    try {
+      text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buffer.subarray(0, used));
+    } catch {
+      throw metadataError('invalid UTF-8 in Git metadata');
+    }
+    if (text.includes('\0')) throw metadataError('NUL in Git metadata');
+    return text.trim();
+  } finally {
+    io.closeSync(fd);
+  }
+}
+
+// A visible Windows/drive-mounted path under WSL must not be synchronously
+// traversed by this global diagnostic. Alias/foreign mount discovery is the
+// separate WSL native-fleet preflight; this only handles obvious spellings.
+function knownForeignPath(path) {
+  return isWslRuntime() && (/^[a-z]:[\\/]|^\\\\/i.test(path) || /^\/mnt\/[a-z](?:\/|$)/i.test(path));
+}
+
+/** Why a listed worktree is reported without being opened, or null when it can be. */
+function untraversableReason(path) {
+  if (knownForeignPath(path)) {
+    return 'worktree names a foreign WSL path; not traversed (check a Windows checkout with Windows Git and Node, docs/WINDOWS-GOTCHAS.md)';
+  }
+  // Git before 2.48 prints a damaged registration's content as the path.
+  return path && isAbsolute(path) ? null : 'Git listed it without an absolute path';
+}
 
 /**
  * Where git records each operation, and what to call it.
@@ -98,10 +182,8 @@ export const OPERATION_MARKERS = [
  * in the report: it names the commit an unattended `git commit` would land alongside
  * this worktree's own.
  *
- * Only for a `file` marker, and the `statSync` guard is why. A row carrying both
- * `dir` and `value` would make `readFileSync` throw `EISDIR`, the catch swallow it,
- * and the value silently become `null` — the exact bug the `MERGE_HEAD` note above
- * describes having been fixed.
+ * Only for a `file` marker; a row carrying both `dir` and `value` has no value.
+ * Refuse oversized or nonregular metadata before reading it.
  */
 const MAX_VALUE_CHARS = 40;
 
@@ -109,9 +191,8 @@ const MAX_VALUE_CHARS = 40;
 function readMarkerValue(gitDir, marker) {
   if (!marker.value || marker.dir) return null;
   try {
-    if (!statSync(join(gitDir, marker.file)).isFile()) return null;
-    const trimmed = readFileSync(join(gitDir, marker.file), 'utf8').trim();
-    if (trimmed === '') return null;
+    const trimmed = readBoundedGitMetadata(join(gitDir, marker.file));
+    if (!trimmed) return null;
     return trimmed.length > MAX_VALUE_CHARS ? `${trimmed.slice(0, MAX_VALUE_CHARS)}…` : trimmed;
   } catch {
     // Fail-OPEN for the value and fail-CLOSED for the operation: the row is still
@@ -261,7 +342,7 @@ const UNMERGED_LISTING_MAX_BYTES = 256 * 1024 * 1024;
  * by being unable to tell.
  */
 export function unmergedPaths(cwd) {
-  const out = execFileSync('git', ['ls-files', '--unmerged', '--full-name', '-z', '--', ':/'], {
+  const out = diagnosticGit(['ls-files', '--unmerged', '--full-name', '-z', '--', ':/'], {
     cwd,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -286,7 +367,7 @@ export function unmergedPaths(cwd) {
  */
 export function resolveGitDir(cwd) {
   try {
-    return execFileSync('git', ['rev-parse', '--absolute-git-dir'], {
+    return diagnosticGit(['rev-parse', '--absolute-git-dir'], {
       cwd,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -299,7 +380,7 @@ export function resolveGitDir(cwd) {
 /** The shared `.git` directory every worktree's own directory hangs off. */
 export function resolveCommonDir(cwd) {
   try {
-    return execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], {
+    return diagnosticGit(['rev-parse', '--path-format=absolute', '--git-common-dir'], {
       cwd,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -382,7 +463,7 @@ function adminDirs(commonDir) {
  * answer: git has dropped it, or it was never a linked worktree.
  */
 export function resolveAdminDirFor(commonDir, worktreePath) {
-  if (!commonDir) return null;
+  if (!commonDir || knownForeignPath(worktreePath)) return null;
   const wanted = realpathIfPresent(worktreePath) ?? worktreePath;
   for (const record of adminDirRecords(commonDir).dirs) {
     if (record.owner !== null && samePath(realpathIfPresent(record.owner) ?? record.owner, wanted)) return record.path;
@@ -419,23 +500,25 @@ function adminDirRecords(commonDir) {
     dirs: dirs.map((dir) => {
       let contents;
       try {
-        contents = readFileSync(join(dir, 'gitdir'), 'utf8').trim();
+        contents = readBoundedGitMetadata(join(dir, 'gitdir'));
       } catch (error) {
-        // `ENOENT` MEANS "NOT A WORKTREE", not "unreadable". A directory under the admin
-        // root with no `gitdir` file is a stray directory — an interrupted
-        // `git worktree add`, a temp directory, an editor artefact — and reporting it as a
-        // lost registration asserts git's intent that was never measured. That made a
-        // healthy repository permanently red.
-        if (error?.code === 'ENOENT') return { path: dir, owner: null, readError: null, notAWorktree: true };
-        return { path: dir, owner: null, readError: `its gitdir file could not be read (${error?.code ?? 'unknown'})` };
+        // Only initial ENOENT is a normal stray directory. Disappearance after
+        // lstat or any other read failure remains an unreadable diagnostic.
+        // EINVAL is this module's own refusal, so its sentence says which one.
+        const why =
+          error?.code === 'EINVAL' ? `EINVAL: ${error.message}` : (error?.code ?? error?.message ?? 'unknown');
+        return { path: dir, owner: null, readError: `its gitdir file could not be read (${why})` };
       }
-      if (contents === '') {
+      if (contents === null || contents === '') {
         // A directory with an EMPTY gitdir file is not a worktree git manages. Reporting
         // it as one is how a stray directory — an interrupted `git worktree add`, a temp
         // dir, an editor artefact — turned a healthy repository permanently red.
         return { path: dir, owner: null, readError: null, notAWorktree: true };
       }
       const absolute = isAbsolute(contents) ? contents : resolve(dir, contents);
+      if (knownForeignPath(contents) || knownForeignPath(absolute)) {
+        return { path: dir, owner: null, readError: 'its gitdir file names a foreign WSL path; not traversed' };
+      }
       return { path: dir, owner: dirname(absolute), readError: null };
     }),
   };
@@ -443,11 +526,40 @@ function adminDirRecords(commonDir) {
 
 /** `realpathSync` when the path exists, and null when it does not — never a throw. */
 function realpathIfPresent(path) {
+  if (knownForeignPath(path)) return null;
   try {
     return realpathSync(path);
   } catch {
     return null;
   }
+}
+
+/** One record of `git worktree list --porcelain -z`, its NUL-ended lines without the empty one. */
+function isWholeWorktreeRecord(record) {
+  const [first, ...lines] = record.split('\0');
+  if (!first.startsWith('worktree ') || lines.some((line) => line.startsWith('worktree '))) return false;
+  const heads = lines.filter((line) => line === 'HEAD' || line.startsWith('HEAD '));
+  const refs = lines.filter((line) => line === 'detached' || line === 'branch' || line.startsWith('branch '));
+  if (lines.includes('bare')) return heads.length === 0 && refs.length === 0;
+  if (heads.length !== 1 || !/^HEAD (?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(heads[0])) return false;
+  // A worktree whose HEAD Git cannot resolve has neither, and its id is zero or whatever part of
+  // one was read. That is damage to report for that worktree, not a broken listing.
+  return refs.length === 0 || (refs.length === 1 && (refs[0] === 'detached' || refs[0].length > 'branch '.length));
+}
+
+/**
+ * What shows that the listing is not one Git printed in full, or null. Every line ends in NUL and
+ * an empty line ends each record; a record is its path, then either `bare`, or one `HEAD` object id
+ * with at most one of `branch` and `detached`. Other attributes (`locked`, `prunable`, whatever a
+ * later Git adds) are not judged here.
+ */
+function brokenWorktreeListing(listing) {
+  if (!listing.endsWith('\0\0')) return 'the listing stops in the middle of a record';
+  const broken = listing
+    .slice(0, -2)
+    .split('\0\0')
+    .find((record) => !isWholeWorktreeRecord(record));
+  return broken === undefined ? null : `Git cannot have printed this record: ${JSON.stringify(broken.split('\0'))}`;
 }
 
 /**
@@ -564,7 +676,9 @@ function unclaimedAdminDirs(commonDir, entries) {
     const registeredEntry =
       ownerKey === null
         ? null
-        : (entries.find((entry) => samePath(realpathIfPresent(entry.path) ?? entry.path, ownerKey)) ?? null);
+        : (entries.find(
+            (entry) => !knownForeignPath(entry.path) && samePath(realpathIfPresent(entry.path) ?? entry.path, ownerKey)
+          ) ?? null);
     if (registeredEntry && ownerGroup?.paths.length === 1) continue;
 
     if (registeredEntry && ownerGroup && ownerGroup.paths.length > 1) {
@@ -635,23 +749,34 @@ function unclaimedAdminDirs(commonDir, entries) {
  * this module's whole argument is that it does not report health it has not
  * established.
  */
-export function scanRepository(cwd = process.cwd(), { unmergedOf = unmergedPaths } = {}) {
+export function scanRepository(cwd = process.cwd(), { unmergedOf = unmergedPaths, gitExec = execFileSync } = {}) {
   let listing;
   try {
-    listing = execFileSync('git', ['worktree', 'list', '--porcelain', '-z'], {
-      cwd,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-  } catch (error) {
-    try {
-      // `safe.bareRepository=explicit` disables repository discovery from inside a
-      // bare repository; naming its git directory explicitly keeps bare scans usable.
-      listing = execFileSync('git', [`--git-dir=${cwd}`, 'worktree', 'list', '--porcelain', '-z'], {
+    listing = diagnosticGit(
+      ['worktree', 'list', '--porcelain', '-z'],
+      {
         cwd,
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
-      });
+      },
+      gitExec
+    );
+  } catch (error) {
+    if (error?.code === 'ETIMEDOUT') {
+      return { ok: false, reason: 'git worktree list timed out', detail: error.message, worktrees: [] };
+    }
+    try {
+      // `safe.bareRepository=explicit` disables repository discovery from inside a
+      // bare repository; naming its git directory explicitly keeps bare scans usable.
+      listing = diagnosticGit(
+        [`--git-dir=${cwd}`, 'worktree', 'list', '--porcelain', '-z'],
+        {
+          cwd,
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+        },
+        gitExec
+      );
     } catch (fallbackError) {
       return {
         ok: false,
@@ -671,9 +796,19 @@ export function scanRepository(cwd = process.cwd(), { unmergedOf = unmergedPaths
       worktrees: [],
     };
   }
+  const broken = brokenWorktreeListing(listing);
+  if (broken) {
+    return {
+      ok: false,
+      reason: 'git worktree list produced malformed worktree records',
+      detail: broken,
+      worktrees: [],
+    };
+  }
   const bareRoot =
     entries.length === 1 &&
     entries[0].bare === true &&
+    !knownForeignPath(entries[0].path) &&
     samePath(realpathIfPresent(entries[0].path) ?? entries[0].path, realpathIfPresent(cwd) ?? cwd);
   const commonDir = bareRoot ? entries[0].path : resolveCommonDir(cwd);
 
@@ -718,6 +853,21 @@ export function scanRepository(cwd = process.cwd(), { unmergedOf = unmergedPaths
           ]),
       ...entries.map((entry) => {
         const name = basename(entry.path);
+        const untraversable = untraversableReason(entry.path);
+        if (untraversable) {
+          return {
+            name,
+            path: entry.path,
+            branch: entry.branch ?? null,
+            detached: entry.detached === true,
+            bare: entry.bare === true,
+            present: false,
+            gitDir: null,
+            operations: [],
+            unmerged: [],
+            readError: untraversable,
+          };
+        }
         const present = existsSync(entry.path);
 
         if (!present) {

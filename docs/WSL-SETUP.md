@@ -110,6 +110,116 @@ baselines are already committed, and WSL uses those Linux baselines. Do not
 update them locally; baseline updates go through the documented mirror workflow
 in [`E2E-MIRROR.md`](E2E-MIRROR.md).
 
+## Native WSL clone and recovery
+
+`scripts/wsl-setup.sh` and the hook installer that `npm install` runs check the
+checkout before their first Git command. They stop if it, or a linked worktree
+Git would list, reaches a Windows mount, or if a worktree record could block
+Git. A linked worktree record that is merely incomplete is reported and left
+alone. When they stop, work from a native clone as below.
+
+`scripts/main-landing.mjs` and main-worktree registration check the caller's
+checkout the same way, and the saved main-worktree path and Git directory before
+following them. They never list linked worktrees, and when a landing re-runs the
+hook installer while a sibling is unsafe it only refreshes the dispatchers, so a
+broken sibling does not stop a normal landing. Orphan `AUTO_MERGE` recovery adds a
+replacement worktree, so it refuses unless every sibling is safe.
+
+For an agent fleet, create a separate clone under the Linux filesystem. Its Git
+common directory, worktree registration, hooks, and landing designation belong
+to that clone. A Windows clone may finish its existing work, but must not add or
+adopt WSL worktrees or share Git metadata or `node_modules` with them. Repository
+locks are clone-local. Host-wide resource queues can still coordinate checks
+across clones.
+
+1. Use a clean WSL shell on the Linux filesystem. Check for inherited Git
+   overrides such as `GIT_DIR`, `GIT_COMMON_DIR`, `GIT_WORK_TREE`,
+   `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, and
+   `GIT_ALTERNATE_OBJECT_DIRECTORIES`. Remove unintended overrides before
+   cloning. Check for injected Git configuration and hook paths that point
+   at an older checkout. Use the existing WSL credential manager or SSH setup.
+2. Clone the canonical origin with `main` checked out, then add the approved
+   mirror as a separate remote. Do not copy an old `.git` directory, hooks,
+   credentials, or object alternates. Before running setup, `npm ci`, or any
+   command that enumerates worktrees, verify the paths below from the new clone.
+
+   ```bash
+   pwd -P
+   git branch --show-current
+   git rev-parse --path-format=absolute --show-toplevel
+   git rev-parse --path-format=absolute --git-dir
+   git rev-parse --path-format=absolute --git-common-dir
+   findmnt -T "$PWD" -n -o FSTYPE,TARGET
+   findmnt -T "$(git rev-parse --path-format=absolute --git-common-dir)" -n -o FSTYPE,TARGET
+   test ! -s "$(git rev-parse --git-path objects/info/alternates)"
+   ```
+
+   The checkout and common Git directory must belong to this fresh Linux
+   clone, on a native Linux filesystem. The branch must be `main`, and the
+   alternates file must be absent or empty. Stop if any path points to an old
+   clone, a Windows mount, or shared object storage. Only then inspect the
+   roster with `git worktree list --porcelain` and confirm both remote tips
+   with `git ls-remote origin refs/heads/main` and
+   `git ls-remote mirror refs/heads/main`.
+
+3. Run `npm ci` in the verified clone. Its prepare step installs the repository
+   hooks. Check `npm run main:landing -- status --json`, then start a named
+   task with the host's real native chat ID. The task-start receipt must
+   identify the new worktree and owner. For Codex, with the current native
+   chat ID supplied in `PH_NATIVE_CHAT_ID`, use
+
+   ```bash
+   npm run --silent task:start -- wsl-native-smoke --host codex --chat "$PH_NATIVE_CHAT_ID" --deps none --json
+   ```
+
+   Change to the returned absolute worktree path before running `npm ci`, and use the returned
+   branch for `npm run repo:state -- --for-landing "$TASK_BRANCH"`. Verify
+   the task and landing locks are released after setup. Choose the actual host
+   for other clients. See the [orchestration guide](ORCHESTRATION.md).
+   Never invent a chat ID or reuse another agent's owner record.
+
+Before any cutover, inventory the old checkout's refs, staged, unstaged and
+untracked work, index, journals, active owners and publication operation.
+Preserve that custody and obtain explicit acknowledgment that the old publisher
+has retired before authorizing one new publisher. Separate clone locks cannot
+enforce fleet-wide publisher exclusivity.
+
+If a checkout or operation is stuck, record its exact path, branch, HEAD, index
+and working-tree status, operation markers, owner, and lock receipt. Preserve
+dirty files and refs. Stop only an operation you own when it is safe to do so.
+Use the [Git metadata recovery guide](ORCHESTRATION.md#recovering-git-metadata)
+and the [landing guard](PUBLICATION-GUARD.md) for the specific marker and owner.
+Do not prune, reset, or move old worktrees as a shortcut. If the Linux filesystem
+is unavailable, stop retrying through `/mnt/c` and route the exact command, host,
+and path class to the coordinator. Verify the candidate SHA and both remote main
+refs after the [guarded publication](PUBLICATION-GUARD.md) completes.
+
+The separate clone reduces shared-metadata failures. It does not by itself
+enforce fleet-wide ownership or prevent every incorrect registration. Follow
+the current landing guard. PEWORK-1187 tracks additional executable barriers.
+Check its current status before relying on them.
+
+## Scratch space
+
+On WSL, `/tmp` is often memory-backed and shared by every agent, while `/var/tmp`
+is on the Linux disk. A full `/tmp` makes the temp-space preflight of
+`publish-main` refuse to start (exit 73; see [publication guard](PUBLICATION-GUARD.md)).
+
+- Make your own scratch directory for patches, probe output and copied trees with
+  `mktemp -d "${TMPDIR:-/var/tmp}/<purpose>.XXXXXX"`. Keep `TMPDIR` on a real disk and
+  outside your home directory; see the TMPDIR entry in
+  [lessons learned](LESSONS-LEARNED.md). Never use a fixed shared name such as
+  `/tmp/task.patch`.
+- Remove only a directory you created, after your child processes have exited. Do
+  not remove by age, owner id or name pattern: another agent's directory looks the
+  same. Anything you cannot prove is yours, or that holds the only durable copy of
+  unshipped work, stays in place and is reported.
+- Keep a patch until the commit made from it exists. After a failed or interrupted
+  apply it may be the only durable copy. The refusal that the main-worktree guard
+  prints shows the exact commands.
+- Do not delete `/tmp` wholesale, purge caches or stop processes to make room. The
+  `publish-main` temp-space preflight is unchanged.
+
 ## Notes
 
 - Keep the WSL checkout, `node_modules`, and Git operations inside the Linux

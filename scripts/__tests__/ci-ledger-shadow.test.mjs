@@ -500,14 +500,25 @@ describe('episodes, fingerprints and attempts', () => {
     expect(plan.findings).toContainEqual({ kind: 'duplicate-observation', run: 21, attempt: 1, kept: 'first' });
   });
 
-  it('records a late failed attempt but opens no episode when the latest attempt is green', () => {
+  it('records a late failed attempt and keeps it UNRESOLVED when the latest attempt is green without job-level proof', () => {
     const failed = obs(run(22, 'failure', 'a'), [jobA(1)]);
     const green = { run: { ...run(22, 'success', 'a'), attempt: 2 } };
     const plan = planLedger({ repo: REPO, workflowId: WF, observations: [green, failed] });
     expect(fns(plan, 'ci.record_attempt').map((o) => o.args.p_attempt)).toEqual([1, 2]);
+    // The historical failure stays recorded, and an aggregate green rerun does not suppress its episode.
     expect(fns(plan, 'ci.record_failure')).toHaveLength(1);
-    expect(fns(plan, 'ci.open_episode')).toHaveLength(0);
-    expect(plan.findings).toContainEqual(expect.objectContaining({ kind: 'superseded-failure-no-episode' }));
+    expect(fns(plan, 'ci.open_episode')).toHaveLength(1);
+    expect(plan.findings).toContainEqual(
+      expect.objectContaining({
+        kind: 'late-failure-coverage-unproven',
+        reason: 'later-attempt-success',
+        run: 22,
+        attempt: 1,
+        successorRun: 22,
+        successorAttempt: 2,
+      })
+    );
+    expect(plan.findings).not.toContainEqual(expect.objectContaining({ kind: 'superseded-failure-no-episode' }));
   });
 
   it('closes an open episode on a repaired green run, citing the run, when the same platform and job family passed', () => {
@@ -527,6 +538,7 @@ describe('episodes, fingerprints and attempts', () => {
         },
       ],
       ledger: {
+        knownRuns: [{ run_id: 20, head_sha: 'g', branch: 'main', conclusion: 'failure' }],
         openEpisodes: [
           {
             id: 7,
@@ -747,7 +759,15 @@ describe('review findings: closing episodes needs a newer, job-level green', () 
   it('review findings: only a SUCCESSFUL job of the same platform AND family on the same branch closes (PEWORK-310)', () => {
     const closes = (observation) =>
       fns(
-        planLedger({ repo: REPO, workflowId: WF, observations: [observation], ledger: { openEpisodes: [ep()] } }),
+        planLedger({
+          repo: REPO,
+          workflowId: WF,
+          observations: [observation],
+          ledger: {
+            knownRuns: [{ run_id: 50, head_sha: 'g', branch: 'main', conclusion: 'failure' }],
+            openEpisodes: [ep()],
+          },
+        }),
         'ci.close_episode'
       ).length;
     // same platform, different job family
@@ -922,6 +942,7 @@ describe('review findings: closing episodes needs a newer, job-level green', () 
           ],
         },
       ],
+      isAncestor: (a, b) => a === 'a' && b === 'b',
     });
     const openIdx = plan.ops.findIndex((o) => o.fn === 'ci.open_episode');
     const close = fns(plan, 'ci.close_episode')[0];
@@ -940,13 +961,16 @@ describe('review findings: closing episodes needs a newer, job-level green', () 
         },
         failLinux(10, 'a'),
       ],
-      ledger: { openEpisodes: [{ id: 3, scope_key: 'main|linux|e2e', fingerprint: fp, last_seen_run_id: 3 }] },
+      ledger: {
+        knownRuns: [{ run_id: 3, head_sha: 'g', branch: 'main', conclusion: 'failure' }],
+        openEpisodes: [{ id: 3, scope_key: 'main|linux|e2e', fingerprint: fp, last_seen_run_id: 3 }],
+      },
     });
     expect(fns(plan, 'ci.close_episode')).toHaveLength(1);
     expect(plan.findings).toContainEqual(expect.objectContaining({ kind: 'new-signature', fingerprint: fp }));
   });
 
-  it('a late failure older than a known descendant green opens no episode (needs ancestry)', () => {
+  it('a late failure older than a known descendant green still opens its episode, and says the green proved nothing', () => {
     const ledger = { knownRuns: [{ run_id: 8, head_sha: 'later', branch: 'main', conclusion: 'success' }] };
     const withAnc = planLedger({
       repo: REPO,
@@ -955,22 +979,245 @@ describe('review findings: closing episodes needs a newer, job-level green', () 
       ledger,
       isAncestor: (a, b) => a === 'early' && b === 'later',
     });
-    expect(fns(withAnc, 'ci.open_episode')).toHaveLength(0);
+    // A known run carries only its conclusion and ancestry, which cannot show the named case ran and passed.
+    expect(fns(withAnc, 'ci.open_episode')).toHaveLength(1);
     expect(withAnc.findings).toContainEqual(
-      expect.objectContaining({ kind: 'late-failure-already-repaired', greenRun: 8 })
+      expect.objectContaining({
+        kind: 'late-failure-coverage-unproven',
+        reason: 'descendant-green',
+        run: 5,
+        successorRun: 8,
+        scope: 'main|linux|e2e',
+        fingerprint: testFingerprint('e2e/a.spec.ts > case'),
+      })
     );
+    expect(withAnc.findings).not.toContainEqual(expect.objectContaining({ kind: 'late-failure-already-repaired' }));
     const without = planLedger({ repo: REPO, workflowId: WF, observations: [failLinux(5, 'early')], ledger });
     expect(fns(without, 'ci.open_episode')).toHaveLength(1);
+    // Without ancestry there is no successor to name, so no unproven-coverage finding is invented.
+    expect(without.findings).not.toContainEqual(expect.objectContaining({ kind: 'late-failure-coverage-unproven' }));
   });
 
-  it('a late attempt 1 failure whose attempt 2 the ledger already knows green opens no episode', () => {
+  it('a late attempt 1 failure whose attempt 2 the ledger already knows green stays unresolved', () => {
     const plan = planLedger({
       repo: REPO,
       workflowId: WF,
       observations: [failLinux(5, 'a')],
       ledger: { knownRuns: [{ run_id: 5, head_sha: 'a', branch: 'main', conclusion: 'success', latest_attempt: 2 }] },
     });
-    expect(fns(plan, 'ci.open_episode')).toHaveLength(0);
+    expect(fns(plan, 'ci.open_episode')).toHaveLength(1);
+    expect(plan.findings).toContainEqual(
+      expect.objectContaining({
+        kind: 'late-failure-coverage-unproven',
+        reason: 'later-attempt-success',
+        successorAttempt: 2,
+      })
+    );
+  });
+});
+
+describe('late failures and the same standard of proof as chronological closing (PEWORK-1294)', () => {
+  const fp = testFingerprint('e2e/a.spec.ts > case');
+  const SCOPE = 'main|linux|e2e';
+  const rerunGreen = (jobs) => ({ run: { ...run(30, 'success', 'a'), attempt: 2 }, jobs });
+  const greenJob = (name, fingerprints, conclusion = 'success') => ({
+    name,
+    conclusion,
+    passedFailureFingerprints: fingerprints,
+  });
+  const failed = () => failLinux(30, 'a');
+  const plan = (observations, extra = {}) => planLedger({ repo: REPO, workflowId: WF, observations, ...extra });
+
+  it('suppresses the episode only for a rerun green with the named fingerprint passed in the same platform and family', () => {
+    const result = plan([failed(), rerunGreen([greenJob(LINUX_E2E, [fp])])]);
+
+    expect(fns(result, 'ci.record_failure')).toHaveLength(1);
+    expect(fns(result, 'ci.open_episode')).toHaveLength(0);
+    expect(result.findings).toContainEqual(
+      expect.objectContaining({
+        kind: 'superseded-failure-no-episode',
+        fingerprint: fp,
+        proof: 'job-fingerprint',
+        successorAttempt: 2,
+      })
+    );
+    expect(result.findings).not.toContainEqual(expect.objectContaining({ kind: 'late-failure-coverage-unproven' }));
+  });
+
+  it.each([
+    ['a different fingerprint passed', [greenJob(LINUX_E2E, [testFingerprint('other.spec.ts > x')])]],
+    ['no fingerprint list at all', [{ name: LINUX_E2E, conclusion: 'success' }]],
+    ['a green job of another platform', [greenJob(MAC_E2E, [fp])]],
+    ['a green job of another job family', [greenJob('Unit tests (linux, ubuntu-latest)', [fp])]],
+    ['a non-success job that lists the fingerprint', [greenJob(LINUX_E2E, [fp], 'failure')]],
+    ['no jobs at all', []],
+  ])('keeps the failure unresolved when the rerun green offers %s', (_label, jobs) => {
+    const result = plan([failed(), rerunGreen(jobs)]);
+
+    expect(fns(result, 'ci.record_failure')).toHaveLength(1);
+    expect(fns(result, 'ci.open_episode')).toHaveLength(1);
+    expect(result.findings).toContainEqual(
+      expect.objectContaining({
+        kind: 'late-failure-coverage-unproven',
+        reason: 'later-attempt-success',
+        scope: SCOPE,
+        fingerprint: fp,
+        successorRun: 30,
+        successorAttempt: 2,
+      })
+    );
+  });
+
+  it('gives the same answer whatever the order the failure and the green arrive in', () => {
+    const jobs = [greenJob(LINUX_E2E, [])];
+    const forward = plan([failed(), rerunGreen(jobs)]);
+    const backward = plan([rerunGreen(jobs), failed()]);
+
+    expect(fns(forward, 'ci.open_episode')).toHaveLength(1);
+    expect(fns(backward, 'ci.open_episode')).toHaveLength(1);
+    expect(fns(backward, 'ci.close_episode')).toHaveLength(0);
+    // The planner orders observations itself, so the whole plan, not a selection of it, must be identical.
+    expect(backward.ops).toEqual(forward.ops);
+    expect(backward.findings).toEqual(forward.findings);
+  });
+
+  it('matches chronological processing: an earlier batch opened the episode, a later proofless green keeps it open', () => {
+    const chronological = plan([rerunGreen([greenJob(LINUX_E2E, [])])], {
+      ledger: { openEpisodes: [{ id: 3, scope_key: SCOPE, fingerprint: fp, last_seen_run_id: 29 }] },
+    });
+    const outOfOrder = plan([failed(), rerunGreen([greenJob(LINUX_E2E, [])])]);
+
+    expect(fns(chronological, 'ci.close_episode')).toHaveLength(0);
+    expect(chronological.findings).toContainEqual(
+      expect.objectContaining({ kind: 'episode-close-candidate-needs-fingerprint-evidence', run: 30 })
+    );
+    expect(fns(outOfOrder, 'ci.close_episode')).toHaveLength(0);
+    // Both end with the episode for this scope and fingerprint open.
+    expect(fns(outOfOrder, 'ci.open_episode').map((op) => op.args.p_fp)).toEqual([fp]);
+  });
+
+  it('extends an episode that is already open instead of opening a second one, and still names the successor', () => {
+    const result = plan([failed(), rerunGreen([])], {
+      ledger: { openEpisodes: [{ id: 3, scope_key: SCOPE, fingerprint: fp, last_seen_run_id: 12 }] },
+    });
+
+    expect(result.findings).toContainEqual(expect.objectContaining({ kind: 'recurring-fingerprint', fingerprint: fp }));
+    expect(result.findings).toContainEqual(expect.objectContaining({ kind: 'late-failure-coverage-unproven' }));
+    expect(fns(result, 'ci.open_episode').map((op) => op.args.p_fp)).toEqual([fp]);
+  });
+
+  it('records one unproven finding per named failure fingerprint, not one per run', () => {
+    const two =
+      '##[error]  1) [Google Chrome] › e2e/a.spec.ts:1:1 › case\n##[error]  2) [Google Chrome] › e2e/b.spec.ts:1:1 › other';
+    const result = plan([failLinux(30, 'a', two), rerunGreen([])]);
+
+    const unproven = result.findings.filter((finding) => finding.kind === 'late-failure-coverage-unproven');
+    expect(unproven.map((finding) => finding.fingerprint).sort()).toEqual(
+      [testFingerprint('e2e/a.spec.ts > case'), testFingerprint('e2e/b.spec.ts > other')].sort()
+    );
+  });
+
+  it('closes nothing and invents no proof for a failure whose descendant green is known only by conclusion', () => {
+    const ledger = { knownRuns: [{ run_id: 40, head_sha: 'later', branch: 'main', conclusion: 'success' }] };
+    const result = plan([failLinux(30, 'a')], { ledger, isAncestor: (a, b) => a === 'a' && b === 'later' });
+
+    expect(fns(result, 'ci.close_episode')).toHaveLength(0);
+    expect(fns(result, 'ci.open_episode')).toHaveLength(1);
+    expect(result.findings).toContainEqual(
+      expect.objectContaining({ kind: 'late-failure-coverage-unproven', reason: 'descendant-green', successorRun: 40 })
+    );
+  });
+
+  it('opens the episode for an earlier failed attempt whose latest attempt also failed, beside a descendant green', () => {
+    const attempt2 = { run: { ...run(30, 'failure', 'a'), attempt: 2 }, jobs: [] };
+    const ledger = { knownRuns: [{ run_id: 40, head_sha: 'later', branch: 'main', conclusion: 'success' }] };
+    const result = plan([failed(), attempt2], { ledger, isAncestor: () => true });
+
+    expect(fns(result, 'ci.open_episode').map((op) => op.args.p_fp)).toEqual([fp]);
+    expect(result.findings).toContainEqual(
+      expect.objectContaining({
+        kind: 'late-failure-coverage-unproven',
+        reason: 'descendant-green',
+        attempt: 1,
+        successorRun: 40,
+      })
+    );
+    expect(result.findings).not.toContainEqual(expect.objectContaining({ kind: 'superseded-failure-no-episode' }));
+  });
+
+  it('does not report a descendant green as unproven when the same failure is already named for a later attempt', () => {
+    const ledger = { knownRuns: [{ run_id: 40, head_sha: 'later', branch: 'main', conclusion: 'success' }] };
+    const result = plan([failed(), rerunGreen([])], { ledger, isAncestor: () => true });
+
+    const unproven = result.findings.filter((finding) => finding.kind === 'late-failure-coverage-unproven');
+    expect(unproven).toHaveLength(1);
+    expect(unproven[0].reason).toBe('later-attempt-success');
+  });
+});
+
+describe('job status and same-run attempt ordering (PEWORK-1294)', () => {
+  const fp = testFingerprint('e2e/a.spec.ts > case');
+  const openEpisode = { id: 3, scope_key: 'main|linux|e2e', fingerprint: fp, last_seen_run_id: 29 };
+  const proofJob = (extra = {}) => ({
+    name: LINUX_E2E,
+    conclusion: 'success',
+    passedFailureFingerprints: [fp],
+    ...extra,
+  });
+  const attempt = (number, conclusion, jobs) => ({ run: { ...run(30, conclusion, 'a'), attempt: number }, jobs });
+  const knownRuns = [{ run_id: 29, head_sha: 'a', branch: 'main', conclusion: 'failure' }];
+  const plan = (observations, extra = {}) => planLedger({ repo: REPO, workflowId: WF, observations, ...extra });
+
+  it.each(['in_progress', 'queued', 'cancelled', '', null])(
+    'accepts no proof from a success-concluded job whose status is %j',
+    (status) => {
+      const late = plan([failLinux(30, 'a'), attempt(2, 'success', [proofJob({ status })])]);
+      const chronological = plan([attempt(1, 'success', [proofJob({ status })])], {
+        ledger: { openEpisodes: [openEpisode] },
+      });
+
+      expect(fns(late, 'ci.open_episode')).toHaveLength(1);
+      expect(late.findings).not.toContainEqual(expect.objectContaining({ kind: 'superseded-failure-no-episode' }));
+      expect(fns(chronological, 'ci.close_episode')).toHaveLength(0);
+    }
+  );
+
+  it.each([
+    ['completed', { status: 'completed' }],
+    ['absent', {}],
+  ])('accepts proof from a success-concluded job whose status is %s', (_label, extra) => {
+    const late = plan([failLinux(30, 'a'), attempt(2, 'success', [proofJob(extra)])]);
+    const chronological = plan([attempt(1, 'success', [proofJob(extra)])], {
+      ledger: { openEpisodes: [openEpisode], knownRuns },
+    });
+
+    expect(fns(late, 'ci.open_episode')).toHaveLength(0);
+    expect(fns(chronological, 'ci.close_episode')).toHaveLength(1);
+  });
+
+  it('lets a proven attempt 2 success close an attempt 1 failure in either arrival order', () => {
+    const failure = failLinux(30, 'a');
+    const success = attempt(2, 'success', [proofJob({ status: 'completed' })]);
+    const forward = plan([failure, success], { ledger: { openEpisodes: [openEpisode], knownRuns } });
+    const backward = plan([success, failure], { ledger: { openEpisodes: [openEpisode], knownRuns } });
+
+    expect(backward.ops).toEqual(forward.ops);
+    expect(backward.findings).toEqual(forward.findings);
+    expect(fns(forward, 'ci.open_episode')).toHaveLength(0);
+    expect(fns(forward, 'ci.close_episode')).toHaveLength(1);
+  });
+
+  it('does not let an attempt 1 success close anything when attempt 2 failed, in either arrival order', () => {
+    const success = attempt(1, 'success', [proofJob({ status: 'completed' })]);
+    const base = failLinux(30, 'a');
+    const failure = { ...base, run: { ...base.run, attempt: 2 } };
+    const forward = plan([success, failure], { ledger: { openEpisodes: [openEpisode] } });
+    const backward = plan([failure, success], { ledger: { openEpisodes: [openEpisode] } });
+
+    expect(backward.ops).toEqual(forward.ops);
+    expect(backward.findings).toEqual(forward.findings);
+    expect(fns(forward, 'ci.close_episode')).toHaveLength(0);
+    expect(fns(forward, 'ci.open_episode').map((op) => op.args.p_fp)).toEqual([fp]);
   });
 });
 
@@ -1147,5 +1394,103 @@ describe('review findings: fingerprints and classification', () => {
 
   it('a hex-looking word is not a sha', () => {
     expect(normalizeLine('the defaced face')).toBe('the defaced face');
+  });
+});
+
+describe('a repaired green must contain the failed commit (PEWORK-1470)', () => {
+  const fp = testFingerprint('e2e/a.spec.ts > case');
+  const episode = { id: 3, scope_key: 'main|linux|e2e', fingerprint: fp, last_seen_run_id: 20 };
+  const failedRun = { run_id: 20, head_sha: 'bad', branch: 'main', conclusion: 'failure' };
+  const green = (id, sha) => greenWith(id, sha, [LINUX_E2E], [fp]);
+  const descends = (a, b) => a === 'bad' && b === 'fix';
+  const plan = (observations, { openEpisodes = [episode], knownRuns = [failedRun], ...extra } = {}) =>
+    planLedger({ repo: REPO, workflowId: WF, observations, ledger: { openEpisodes, knownRuns }, ...extra });
+  const keptOpen = (result, reason) => {
+    expect(fns(result, 'ci.close_episode')).toHaveLength(0);
+    expect(result.findings).toContainEqual(
+      expect.objectContaining({ kind: 'episode-close-candidate-needs-ancestry-evidence', reason, episode: 3, run: 30 })
+    );
+  };
+
+  it('keeps the episode open for a newer green on an unrelated commit', () => {
+    keptOpen(plan([green(30, 'other')], { isAncestor: descends }), 'not-a-known-descendant');
+  });
+
+  it('closes on a known descendant of the failed commit', () => {
+    expect(fns(plan([green(30, 'fix')], { isAncestor: descends }), 'ci.close_episode')).toHaveLength(1);
+  });
+
+  it('closes on a later run of the same commit without an ancestry callback', () => {
+    expect(fns(plan([green(30, 'bad')]), 'ci.close_episode')).toHaveLength(1);
+  });
+
+  it('keeps the episode open when ancestry is unknown', () => {
+    keptOpen(plan([green(30, 'fix')]), 'ancestry-unavailable');
+    for (const answer of [undefined, null, 'yes', 1]) {
+      keptOpen(plan([green(30, 'fix')], { isAncestor: () => answer }), 'not-a-known-descendant');
+    }
+  });
+
+  it('keeps the episode open, without aborting the plan, when the ancestry lookup fails', () => {
+    const isAncestor = () => {
+      throw new Error('git unavailable');
+    };
+    const result = plan([failLinux(25, 'bad'), green(30, 'fix')], {
+      knownRuns: [failedRun, { run_id: 24, head_sha: 'old', branch: 'main', conclusion: 'success' }],
+      isAncestor,
+    });
+
+    keptOpen(result, 'ancestry-error');
+    expect(result.watermark).toBeDefined();
+  });
+
+  it.each([
+    ['the failing run is not known', { knownRuns: [] }],
+    ['the failing run has no SHA', { knownRuns: [{ ...failedRun, head_sha: undefined }] }],
+    ['the episode records no last sighting', { openEpisodes: [{ ...episode, last_seen_run_id: undefined }] }],
+    ['the failing run is not authoritative', { knownRuns: [{ ...failedRun, event: 'pull_request' }] }],
+  ])('keeps the episode open when %s', (_label, ledger) => {
+    keptOpen(plan([green(30, 'fix')], { ...ledger, isAncestor: () => true }), 'prior-failure-sha-unknown');
+  });
+
+  it('still needs the named fingerprint on a descendant green', () => {
+    const result = plan([greenWith(30, 'fix', [LINUX_E2E])], { isAncestor: descends });
+
+    expect(fns(result, 'ci.close_episode')).toHaveLength(0);
+    expect(result.findings).toContainEqual(
+      expect.objectContaining({ kind: 'episode-close-candidate-needs-fingerprint-evidence' })
+    );
+  });
+
+  it('judges a green against the newest sighting, not the first one', () => {
+    keptOpen(plan([failLinux(25, 'moved'), green(30, 'fix')], { isAncestor: descends }), 'not-a-known-descendant');
+    // An older sighting that arrives late does not replace the newer failed commit.
+    expect(
+      fns(plan([failLinux(15, 'moved'), green(30, 'fix')], { isAncestor: descends }), 'ci.close_episode')
+    ).toHaveLength(1);
+  });
+
+  it.each([
+    ['an unrelated', false, 0],
+    ['a descendant', true, 1],
+  ])('gives %s green the same verdict in one batch and across batches', (_label, related, closes) => {
+    const isAncestor = () => related;
+    const together = plan([green(30, 'fix'), failLinux(20, 'bad')], { openEpisodes: [], knownRuns: [], isAncestor });
+    const apart = plan([green(30, 'fix')], { isAncestor });
+
+    expect(fns(together, 'ci.open_episode')).toHaveLength(1);
+    expect(fns(together, 'ci.close_episode')).toHaveLength(closes);
+    expect(fns(apart, 'ci.close_episode')).toHaveLength(closes);
+  });
+
+  it('does not let a later attempt that reports another commit suppress the late failure', () => {
+    const rerun = green(30, 'other');
+    rerun.run.attempt = 2;
+    const result = plan([failLinux(30, 'bad'), rerun], { openEpisodes: [], knownRuns: [] });
+
+    expect(fns(result, 'ci.open_episode')).toHaveLength(1);
+    expect(result.findings).toContainEqual(
+      expect.objectContaining({ kind: 'late-failure-coverage-unproven', reason: 'later-attempt-success' })
+    );
   });
 });

@@ -187,3 +187,88 @@ describe('Poisson connected components', () => {
     expect(correctionAt(limited, 4, 2, 0)).toBe(0);
   });
 });
+
+describe('Poisson work budget with several components (PEWORK-1168)', () => {
+  const WIDTH = 90;
+  const HEIGHT = 40;
+  const SIDE = 20;
+
+  type Block = { left: number; top: number; side: number };
+  const ANCHORED: Block = { left: 1, top: 1, side: SIDE };
+  const SECOND: Block = { left: 30, top: 1, side: SIDE };
+  /** Far from the others and ringed by transparent destination, so it has no border. */
+  const ISLAND: Block = { left: 57, top: 3, side: 30 };
+
+  /** Solves the given blocks; only `anchored` ones get an opaque, uneven ring around them. */
+  const solveBlocks = (anchored: Block[], unanchored: Block[], workBudget: number) => {
+    const inBlock = (block: Block, x: number, y: number) =>
+      x >= block.left && x < block.left + block.side && y >= block.top && y < block.top + block.side;
+    const destination = new Uint8ClampedArray(WIDTH * HEIGHT * 4);
+    for (const block of anchored)
+      for (let y = block.top - 1; y <= block.top + block.side; y += 1)
+        for (let x = block.left - 1; x <= block.left + block.side; x += 1) {
+          if (inBlock(block, x, y)) continue;
+          // Offsets within the block, so two anchored blocks get the same ring.
+          const dx = x - block.left + 1;
+          const dy = y - block.top + 1;
+          destination.set([(dx * 37 + dy * 11) % 251, (dx * dx) % 241, (dy * 53) % 239, 255], (y * WIDTH + x) * 4);
+        }
+    const blocks = [...anchored, ...unanchored];
+    return solvePoissonCorrection({
+      width: WIDTH,
+      height: HEIGHT,
+      span: {
+        left: Math.min(...blocks.map((block) => block.left)),
+        top: Math.min(...blocks.map((block) => block.top)),
+        right: Math.max(...blocks.map((block) => block.left + block.side - 1)),
+        bottom: Math.max(...blocks.map((block) => block.top + block.side - 1)),
+      },
+      isInside: (x, y) => blocks.some((block) => inBlock(block, x, y)),
+      destination,
+      guidance: (_x, _y, out) => {
+        out[0] = out[1] = out[2] = 50;
+        out[3] = 255;
+      },
+      workBudget,
+    })!;
+  };
+
+  const pixels = (result: ReturnType<typeof solveBlocks>, block: Block) => {
+    const values: number[] = [];
+    for (let y = block.top; y < block.top + block.side; y += 1)
+      for (let x = block.left; x < block.left + block.side; x += 1)
+        for (let c = 0; c < 3; c += 1) values.push(correctionAt(result, x, y, c));
+    return values;
+  };
+
+  /** The fewest CG iterations with which one anchored block converges on its own. */
+  const iterationsAlone = () => {
+    for (let iterations = 1; iterations <= 200; iterations += 1)
+      if (solveBlocks([ANCHORED], [], SIDE * SIDE * iterations).converged) return iterations;
+    throw new Error('the anchored block never converged');
+  };
+
+  it('solves an anchored block exactly as if the unanchored island were not there, at the exact budget', () => {
+    const budget = SIDE * SIDE * iterationsAlone();
+    const alone = solveBlocks([ANCHORED], [], budget);
+    const withIsland = solveBlocks([ANCHORED], [ISLAND], budget);
+
+    expect(alone.converged).toBe(true);
+    expect(withIsland.converged).toBe(true);
+    expect(pixels(withIsland, ANCHORED)).toEqual(pixels(alone, ANCHORED));
+    expect(pixels(withIsland, ISLAND).every((value) => value === 0)).toBe(true);
+    expect(solveBlocks([ANCHORED], [ISLAND], budget - 1).converged).toBe(false);
+  });
+
+  it('shares one budget between anchored blocks instead of giving each all of it', () => {
+    const iterations = iterationsAlone();
+    const budget = 2 * SIDE * SIDE * iterations;
+    const both = solveBlocks([ANCHORED, SECOND], [ISLAND], budget);
+    const alone = solveBlocks([ANCHORED], [], SIDE * SIDE * iterations);
+
+    expect(both.converged).toBe(true);
+    expect(pixels(both, ANCHORED)).toEqual(pixels(alone, ANCHORED));
+    expect(pixels(both, SECOND)).toEqual(pixels(alone, ANCHORED));
+    expect(solveBlocks([ANCHORED, SECOND], [ISLAND], budget - 1).converged).toBe(false);
+  });
+});

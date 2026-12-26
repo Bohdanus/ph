@@ -1,3 +1,5 @@
+import { noteDocumentRequest } from '../../hooks/document-requests.ts';
+import { publishUpload } from '../../contexts/open-decode-lane.ts';
 import React, { useRef } from 'react';
 import { flushSync } from 'react-dom';
 
@@ -8,6 +10,9 @@ import { useFile } from '../../contexts/useFile.tsx';
 import { useLayers } from '../../contexts/useLayer.ts';
 import { useUnsavedChanges } from '../../contexts/UnsavedChangesContext.tsx';
 import { useModalA11y } from './useModalA11y.ts';
+import { useSecondPhotoOpen } from '../../contexts/second-photo-open-context.ts';
+import { useParkedShell } from '../../contexts/WorkspaceContext.tsx';
+import { PARKED_SHELL_NEW_OPEN_REASON } from '../Common/parked-shell-reason.ts';
 
 export interface MobileMenuDrawerProps {
   isOpen: boolean;
@@ -22,8 +27,10 @@ export const MobileMenuDrawer: React.FC<MobileMenuDrawerProps> = ({ isOpen, onCl
   const { setBlankImage, setImageFromUpload, handleImageSave } = useApp();
   const { openNewImageDialog, openLoadImageDialog, openSaveImageDialog } = useFile();
   const { commitDirtyTool } = useLayers();
-  const { confirmDiscard } = useUnsavedChanges();
+  const { confirmDiscard, requestReplacement } = useUnsavedChanges();
   const { theme, toggleTheme } = useTheme();
+  const secondPhoto = useSecondPhotoOpen();
+  const parkedShell = useParkedShell();
   const panelRef = useRef<HTMLDivElement>(null);
 
   // The navigation menu has no text field and no key handling of its own, so it owns the
@@ -50,6 +57,7 @@ export const MobileMenuDrawer: React.FC<MobileMenuDrawerProps> = ({ isOpen, onCl
   const handleNew = async () => {
     try {
       onClose();
+      noteDocumentRequest();
       if (!(await confirmDiscard('new-document'))) return;
       const data = await openNewImageDialog();
       if (data) setBlankImage(data);
@@ -63,9 +71,14 @@ export const MobileMenuDrawer: React.FC<MobileMenuDrawerProps> = ({ isOpen, onCl
       onClose();
       // The revision this Open began under, taken before the prompt, the picker and the decode (see `DesktopHeader`).
       const startedAtRevision = documentImportRevision();
-      if (!(await confirmDiscard('open-document'))) return;
-      const data = await openLoadImageDialog();
-      if (data) await setImageFromUpload(data, { startedAtRevision });
+      noteDocumentRequest();
+      const approval = await requestReplacement('open-document');
+      if (!approval) return;
+      const data = await openLoadImageDialog({ isWanted: () => documentImportRevision() === startedAtRevision });
+      if (data)
+        await publishUpload(data, (guard) =>
+          setImageFromUpload(data, { startedAtRevision, approval: guard(approval) })
+        );
     } catch (error) {
       console.error('Failed to open file:', error);
     }
@@ -125,23 +138,63 @@ export const MobileMenuDrawer: React.FC<MobileMenuDrawerProps> = ({ isOpen, onCl
         )}
 
         <div className="flex-1 overflow-y-auto px-3 py-4 space-y-1">
-          <button type="button" onClick={handleNew} data-testid="mobile-menu-new-button" className={ITEM_CLASS}>
+          {parkedShell && (
+            <p className="px-3 pb-2 text-xs text-gray-600 dark:text-gray-400" id="mobile-menu-parked-reason">
+              {PARKED_SHELL_NEW_OPEN_REASON}
+            </p>
+          )}
+          <button
+            type="button"
+            disabled={parkedShell}
+            aria-describedby={parkedShell ? 'mobile-menu-parked-reason' : undefined}
+            onClick={handleNew}
+            data-testid="mobile-menu-new-button"
+            className={ITEM_CLASS}
+          >
             <span aria-hidden="true" className="text-lg">
               📄
             </span>
             <span>New Document...</span>
           </button>
 
-          <button type="button" onClick={handleOpen} data-testid="mobile-menu-open-button" className={ITEM_CLASS}>
+          <button
+            type="button"
+            disabled={parkedShell}
+            aria-describedby={parkedShell ? 'mobile-menu-parked-reason' : undefined}
+            onClick={handleOpen}
+            data-testid="mobile-menu-open-button"
+            className={ITEM_CLASS}
+          >
             <span aria-hidden="true" className="text-lg">
               📂
             </span>
             <span>Open Image...</span>
           </button>
 
+          {secondPhoto.enabled && (
+            <button
+              type="button"
+              disabled={!hasImage || !secondPhoto.available || secondPhoto.busy}
+              title={!secondPhoto.available ? secondPhoto.unavailableReason : undefined}
+              aria-describedby={parkedShell ? 'mobile-menu-parked-reason' : undefined}
+              onClick={() => {
+                onClose();
+                secondPhoto.openPicker();
+              }}
+              data-testid="mobile-menu-add-photo-button"
+              className={ITEM_CLASS}
+            >
+              <span aria-hidden="true" className="text-lg">
+                🖼️
+              </span>
+              <span>Add Photo...</span>
+            </button>
+          )}
+
           <button
             type="button"
             disabled={!hasImage}
+            aria-describedby={parkedShell ? 'mobile-menu-parked-reason' : undefined}
             onClick={handleSave}
             data-testid="mobile-menu-save-button"
             className={ITEM_CLASS}

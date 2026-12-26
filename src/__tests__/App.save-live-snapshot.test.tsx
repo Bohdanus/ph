@@ -1,6 +1,6 @@
 /**
- * PEWORK-1075: the Save dialog's freshness guard and current-presentation rebind (and, as tripwires, the not yet
- * delivered stale-acknowledgement protection of acceptance (5)), through the REAL
+ * PEWORK-1075: the Save dialog's freshness guard and current-presentation rebind (and the
+ * stale-acknowledgement protection of acceptance (5), PEWORK-1429), through the REAL
  * `App` composition (`EditorApp` mounts `FileProvider` OUTSIDE `StoreProvider`; see `save-dialog-live-store.tsx`).
  *
  * REAL: `App`, every provider in the order `EditorApp` mounts them, `DesktopHeader`'s File > Save, `commitDirtyTool`,
@@ -39,7 +39,26 @@ const captured = vi.hoisted(() => ({
   layers: null as unknown,
   history: null as unknown,
   optionalStoreResults: [] as unknown[],
+  /** When set, `handleImageSave` calls are parked here instead of running, to hold the acknowledgement. */
+  heldAcknowledgements: null as null | Array<() => void>,
 }));
+
+vi.mock('../hooks/useApp.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../hooks/useApp.ts')>();
+  return {
+    ...actual,
+    useApp: () => {
+      const value = actual.useApp();
+      return {
+        ...value,
+        handleImageSave: (data: Parameters<typeof value.handleImageSave>[0]) => {
+          if (captured.heldAcknowledgements) captured.heldAcknowledgements.push(() => value.handleImageSave(data));
+          else value.handleImageSave(data);
+        },
+      };
+    },
+  };
+});
 
 vi.mock('../contexts/StoreContext.tsx', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../contexts/StoreContext.tsx')>();
@@ -417,13 +436,10 @@ describe('(4) cancel/reopen and a tool-driven Save keep their normal semantics',
 });
 
 /**
- * ACCEPTANCE (5) IS NOT DELIVERED by PEWORK-1075. TRIPWIRES (`it.fails`, the convention of
- * architecture-export-retry-settlement.test.tsx): each encodes the required end state of acceptance (5) and fails today
- * for ONE reason, the export finishing and then acknowledging (naming and marking clean) whatever document is live when
- * the encode ends. Everything asserted before that (the accepted export completes, the dialog closes) already holds.
- * Stale-acknowledgement protection is blocked on wiring PEWORK-580's pinned-save acknowledgement
- * (src/engine/workspace/pinned-save.ts) into the Save flow, which changes the Save settlement contract: an OWNER
- * DECISION, out of this card's scope. Flip them to `it` when that lands.
+ * ACCEPTANCE (5) of PEWORK-1075, delivered by PEWORK-1429: the Save tells `handleImageSave` when the live document is no
+ * longer the exported state, so a late acknowledgement neither names another photo nor marks a newer edit clean. It does
+ * not use PEWORK-580's pinned-save acknowledgement (src/engine/workspace/pinned-save.ts): a photo that was switched away
+ * from during its export stays unsaved in its own session.
  */
 describe('(5) an export already accepted keeps going; a stale acknowledgement does not clear other or later edits', () => {
   beforeEach(() => {
@@ -457,28 +473,25 @@ describe('(5) an export already accepted keeps going; a stale acknowledgement do
     });
   }
 
-  it.fails(
-    'TRIPWIRE (5): the active photo changes during the encode: the export finishes, the other photo stays dirty and keeps its name',
-    async () => {
-      const exportedLayers = await startAcceptedRasterExport();
-      const a = live().documentId;
-      const binding = workspaceOverLiveStore();
-      act(() => {
-        binding.adoptLive('a.png');
-        expect(binding.addPhoto({ label: 'b.png', payload: replacementPayload('photo-b', true) }).ok).toBe(true);
-      });
-      expect(live().documentId).toBe('photo-b');
-      await finishEncode();
+  it('the active photo changes during the encode: the export finishes, the other photo stays dirty and keeps its name', async () => {
+    const exportedLayers = await startAcceptedRasterExport();
+    const a = live().documentId;
+    const binding = workspaceOverLiveStore();
+    act(() => {
+      binding.adoptLive('a.png');
+      expect(binding.addPhoto({ label: 'b.png', payload: replacementPayload('photo-b', true) }).ok).toBe(true);
+    });
+    expect(live().documentId).toBe('photo-b');
+    await finishEncode();
 
-      expect(saveImageToDisk).toHaveBeenCalledTimes(1);
-      expect(Object.keys(exportedLayers).length).toBeGreaterThan(0);
-      expect(screen.queryByTestId('save-dialog')).toBeNull(); // the accepted export completed normally
-      expect(live().documentId).toBe('photo-b');
-      expect(live().hasUnsavedChanges).toBe(true);
-      expect(live().fileName).toBe('photo-b.png');
-      expect(a).not.toBe('photo-b');
-    }
-  );
+    expect(saveImageToDisk).toHaveBeenCalledTimes(1);
+    expect(Object.keys(exportedLayers).length).toBeGreaterThan(0);
+    expect(screen.queryByTestId('save-dialog')).toBeNull(); // the accepted export completed normally
+    expect(live().documentId).toBe('photo-b');
+    expect(live().hasUnsavedChanges).toBe(true);
+    expect(live().fileName).toBe('photo-b.png');
+    expect(a).not.toBe('photo-b');
+  });
 
   it('CONTROL: activation alone is not a new edit: A to B and back to A during the encode still acknowledges A', async () => {
     await startAcceptedRasterExport();
@@ -498,20 +511,73 @@ describe('(5) an export already accepted keeps going; a stale acknowledgement do
     expect(live().fileName).toMatch(/\(copy\)/);
   });
 
-  it.fails(
-    'TRIPWIRE (5): a later edit to the same photo during the encode is not marked clean by the earlier export',
-    async () => {
-      await startAcceptedRasterExport();
-      dispatch({ type: 'SET_HAS_UNSAVED_CHANGES', payload: false });
-      realEdit();
-      expect(live().hasUnsavedChanges).toBe(true);
-      await finishEncode();
+  it('a later edit to the same photo during the encode is not marked clean by the earlier export', async () => {
+    await startAcceptedRasterExport();
+    dispatch({ type: 'SET_HAS_UNSAVED_CHANGES', payload: false });
+    realEdit();
+    expect(live().hasUnsavedChanges).toBe(true);
+    await finishEncode();
 
-      expect(saveImageToDisk).toHaveBeenCalledTimes(1);
-      expect(screen.queryByTestId('save-dialog')).toBeNull();
-      expect(live().hasUnsavedChanges).toBe(true);
-    }
-  );
+    expect(saveImageToDisk).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('save-dialog')).toBeNull();
+    expect(live().hasUnsavedChanges).toBe(true);
+  });
+
+  async function finishEncodeHoldingAcknowledgement() {
+    captured.heldAcknowledgements = [];
+    await finishEncode();
+    expect(captured.heldAcknowledgements).toHaveLength(1);
+    const [deliver] = captured.heldAcknowledgements;
+    captured.heldAcknowledgements = null;
+    return () => act(() => deliver!());
+  }
+
+  it('the photo changes after the encode but before the acknowledgement: the other photo is left alone', async () => {
+    await startAcceptedRasterExport();
+    const deliver = await finishEncodeHoldingAcknowledgement();
+    const binding = workspaceOverLiveStore();
+    act(() => {
+      binding.adoptLive('a.png');
+      expect(binding.addPhoto({ label: 'b.png', payload: replacementPayload('photo-b', true) }).ok).toBe(true);
+    });
+    await deliver();
+    expect(live().documentId).toBe('photo-b');
+    expect(live().hasUnsavedChanges).toBe(true);
+    expect(live().fileName).toBe('photo-b.png');
+  });
+
+  it('an edit made after the encode but before the acknowledgement stays unsaved', async () => {
+    await startAcceptedRasterExport();
+    const deliver = await finishEncodeHoldingAcknowledgement();
+    dispatch({ type: 'SET_HAS_UNSAVED_CHANGES', payload: false });
+    realEdit();
+    await deliver();
+    expect(live().hasUnsavedChanges).toBe(true);
+  });
+
+  it('an undo after the encode but before the acknowledgement stays unsaved', async () => {
+    await mountApp();
+    realEdit();
+    await openSaveFromFileMenu();
+    await pressSave();
+    const deliver = await finishEncodeHoldingAcknowledgement();
+    await act(async () => {
+      await (captured.history as { undo: () => unknown }).undo();
+    });
+    await deliver();
+    expect(live().hasUnsavedChanges).toBe(true);
+  });
+
+  it('a document that replaces the saved one before the acknowledgement keeps its name and save state', async () => {
+    await startAcceptedRasterExport();
+    const deliver = await finishEncodeHoldingAcknowledgement();
+    dispatch({ type: 'REPLACE_DOCUMENT', payload: replacementPayload('photo-c', true) });
+    const name = live().fileName;
+    await deliver();
+    expect(live().documentId).toBe('photo-c');
+    expect(live().fileName).toBe(name);
+    expect(live().hasUnsavedChanges).toBe(true);
+  });
 
   it('CONTROL: nothing changes during the encode, so the export is acknowledged as before', async () => {
     await startAcceptedRasterExport();

@@ -221,10 +221,23 @@ Constants: `LIQUIFY_FIELD_CHANNELS`, `MAX_LIQUIFY_FIELD_PIXELS`, `LIQUIFY_OUTSID
   (a `RangeError` carrying the plan) and writes nothing; the step is never clamped or stretched. The plan ignores `bounds`, so an
   off-canvas drag is charged like an on-canvas one. Any step across a 4096 px document's diagonal passes from radius 3.4 px up;
   a caller that must accept longer steps splits the segment into several dabs. The 2^27 limit counts window pixels; it was not
-  calibrated against time or memory. Without `bounds`, a dab accepted at the limit still blocks its thread for tens of seconds and
-  adds hundreds of MiB of tiles (radius 300 with 280 substeps, a plan of about 104 Mpx, wrote 79 M pixels in about 15 s on a
+  calibrated against time or memory. Before the limits of PEWORK-1384 below, a dab accepted at the limit without `bounds` blocked its thread for tens of seconds and
+  added hundreds of MiB of tiles (radius 300 with 280 substeps, a plan of about 104 Mpx, wrote 79 M pixels in about 15 s on a
   developer Mac; an independent review measured 30 to 50 s at the limit for radius 100, 300 and 1024). With `bounds` the cost is
   capped by the document geometry instead, so a caller that needs a responsive thread passes `bounds` and splits long steps.
+- Work and memory limits (PEWORK-1384; tests in `src/util/__tests__/liquify-budget.test.ts`). Every limit is checked before the first
+  allocation or write it protects, a refusal is a `RangeError` and leaves the field unchanged, and a caller can lower a limit but not raise it.
+  - `SparseDisplacementField` and `FreezeMask` hold at most `LIQUIFY_MAX_TILES` (320 tiles: 160 MiB of displacement, 20 MiB of mask) over their
+    whole life, or the constructor's lower `maxTiles`. 320 is what a canvas inside the dense cap with sides up to 16384 px can touch.
+    A narrower and longer canvas can be refused.
+  - `applyLiquifyDab` walks the windows a dab will run and throws `LiquifyBudgetError` when they exceed the coordinate limit (`2^24`), the scratch of
+    one window (about 162 MiB at the largest radius), `LIQUIFY_MAX_RUN_PIXELS` (2^26, windows that miss `bounds` are free) or the tiles left.
+    The tile count is an upper bound: a tile the disk reaches counts even if its values would stay zero. `options.limits` lowers the limits per dab.
+  - `readWindow` refuses a window larger than the tile budget; `denseFieldFromSparse` checks every site and the size before it allocates, but still
+    allocates the whole canvas (128 MiB at the cap) next to the sparse tiles.
+  - The dense `pushStroke` refuses a stroke that visits more than `MAX_LIQUIFY_STROKE_PIXELS` (2^28).
+  - Not bounded: time. A dab at the run limit is one synchronous call that takes seconds. There is no session object, so there is no cumulative work
+    budget across dabs, no cancellation and no stale-generation check; the session that wires the tool must add them between dabs, which are atomic.
 - Brush strength is a unitless 0..1, not Adobe's pressure/rate/density; the mapping is open.
 
 ## 4. Verification run

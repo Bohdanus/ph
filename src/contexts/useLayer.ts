@@ -1,11 +1,20 @@
 import { restoreToolRasterBacking } from './raster-processor-backing.ts';
+import { releaseCanvas } from '../util/release-canvas.ts';
 import { captureDataToken, checkDataToken } from '../engine/workspace/session-identity.ts';
 import { useCallback, useEffect, useRef } from 'react';
 import { v4 as uuidv4 } from 'uuid';
 import { isEqual } from 'lodash-es';
 import { useStore, type StoreData } from './StoreContext.tsx';
-import type { BitmapSource, Ctx2D, RectXY } from './general-types.ts';
+import type { ReplacementApproval } from './UnsavedChangesContext.tsx';
+import type { BitmapSource, Ctx2D, Pos, RectXY, Size } from './general-types.ts';
 import { useSetToolArgs } from './set-tool-args.ts';
+import { admitAppendCopy } from './append-admission.ts';
+import {
+  carryAppendRefusal,
+  commandStatusScope,
+  reportAppendRefusal,
+  retireAppendRefusal,
+} from '../hooks/command-status-store.ts';
 import {
   isUnpromotedCropRasterLayer,
   isLayerBlendMode,
@@ -23,18 +32,31 @@ import {
   createAffineLayerOperation,
   createLayerSource,
   deriveLayerNameAndOrder,
+  nameAfterSourceReplacement,
   getSortedLayersArray,
   insertLayerRecordAfter,
 } from './layer-utils.ts';
 import { composeDocumentSample, drawLayerSource, drawLayersToCanvas } from './layer-renderer.ts';
-import { requiresDocumentSample, type DocumentSample } from '../tools/documentSample.ts';
+import { markPaintedDocument } from './painted-document.ts';
+import { createSmudgePreviewSession, type SmudgePreviewSession } from '../tools/smudge-preview-session.ts';
+import {
+  documentSampleStack,
+  requiresDocumentSample,
+  type DocumentSample,
+  type DocumentSampleReadback,
+} from '../tools/documentSample.ts';
 import { useDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
 import { isDocumentGestureOpen } from '../hooks/document-gesture.ts';
 import {
   discardFilterGalleryDraftsBeforeLayerCommand,
   filterGalleryDraftPreviews,
 } from '../hooks/filter-gallery-draft.ts';
+import { beginLayerWork } from '../hooks/layer-work.ts';
 import { assertWithinDocumentPixelBudget } from './raster-utils.ts';
+import { type CanvasAnchor, canvasSizeFrame, canvasSizeRefusal } from './canvas-size.ts';
+import { toDocumentResolution, type DocumentResolution, type ResolutionChange } from './document-resolution.ts';
+import { imageSizeRefusal, type ResampleMethod, resizeLayers } from './image-size.ts';
+import { clipLayersToFrame, deleteCroppedCropRefusal, hasCroppedPixels } from './delete-cropped.ts';
 
 import type { BlankImageParams, FileImageParams, FullArgs, ToolArgs, ToolName } from './tool-types.ts';
 import {
@@ -57,6 +79,12 @@ import { isTextToolArgs } from '../util/typeGuards.ts';
 import { isValidTextLayerGeometry } from './text-layer-edit.ts';
 import { getActiveSelection } from '../util/selection.ts';
 import {
+  readSelectionMove,
+  selectionsAfterToolArgs,
+  type LiftOnce,
+  type SelectionLift,
+} from '../tools/moveSelection.ts';
+import {
   type ActionType,
   HIDE_LAYER_ACTION,
   LOCK_LAYER_ACTION,
@@ -65,9 +93,11 @@ import {
   REMOVE_ACTION,
   REPLACE_LAYER_SOURCE_ACTION,
   SET_DOCUMENT_FRAME_ACTION,
+  SET_DOCUMENT_RESOLUTION_ACTION,
   SET_LAYER_BLEND_MODE_ACTION,
   SET_LAYER_FILL_OPACITY_ACTION,
   SET_LAYER_OPACITY_ACTION,
+  RENAME_LAYER_ACTION,
   SHOW_LAYER_ACTION,
   TOOL_ACTION,
   UNLOCK_LAYER_ACTION,
@@ -79,11 +109,16 @@ import { normalizeBlurToolArgs } from '../tools/blur.ts';
 import { canvasRectToLocal } from '../util/rect.ts';
 import type { RepositionToolArgs } from '../tools/reposition.ts';
 import type { TransformToolArgs } from '../tools/transform.ts';
-import type { HistoryItem, NewHistoryItem } from './history-types.ts';
+import type {
+  DocumentFrameHistoryArgs,
+  DocumentResolutionHistoryArgs,
+  HistoryItem,
+  NewHistoryItem,
+} from './history-types.ts';
 import { createHistoryItem } from './history-utils.ts';
 import { planHistoryAppend } from './history-append.ts';
-import { derivedLayerPropertyPatch, isSetLayerPropertiesAction } from './history-adapter.ts';
-import type { LayerPresentationRequest } from './layer-presentation.ts';
+import { derivedLayerPropertyPatch, isSetLayerPropertiesAction, layerPropertyKeyFor } from './history-adapter.ts';
+import type { BitmapLease, LayerPresentationRequest } from './layer-presentation.ts';
 import {
   drawEvaluatedPresentation,
   evaluatePresentation,
@@ -102,6 +137,7 @@ import {
 } from './document-frame.ts';
 import {
   documentAffineToLayerLocal,
+  getLayerAffineTransform,
   isIdentityAffineTransform,
   isTrapezoidOnlyTransform,
   normalizeTransformHistoryArgs,
@@ -109,6 +145,7 @@ import {
   rasterizeBounds,
   transformToolArgsToAffine,
   validateAffineTransform,
+  type AffineTransform,
 } from './affine-transform.ts';
 
 type LayerDrawResult = 'rendered' | 'deferred' | 'failed';
@@ -134,6 +171,8 @@ export type LayerEditParams = {
   toolArgs: ToolArgs;
   /** Strict cache-commit path. A stale token refuses without changing any preview. */
   expectedPreview?: ExpectedLayerPreview;
+  /** A sampling stroke's kept composite pixels, handed to the processor. See `DocumentSampleReadback`. */
+  documentReadback?: DocumentSampleReadback;
 };
 
 function createPresentationCanvas(width: number, height: number): OffscreenCanvas | HTMLCanvasElement {
@@ -163,7 +202,13 @@ function transformLayerForDocument(
     return { ...layer, operations, tmpCanvas: null, presentationBounds: null };
   }
 
-  if (isUnpromotedCropRasterLayer(layer)) {
+  // Without `presentationBounds` the cache is not a picture at its own size: it is the layer's raster, held in `bitmap`
+  // too (replay leaves one so) and possibly in device pixels, or it does not show the layer's operations. Transforming
+  // it by this one alone would misplace it or hide them. The renderer applies the operations to it.
+  if (
+    isUnpromotedCropRasterLayer(layer) ||
+    (!layer.presentationBounds && (layer.bitmap === layer.tmpCanvas || layer.operations.some(({ enabled }) => enabled)))
+  ) {
     return { ...layer, operations, presentationBounds: null };
   }
 
@@ -188,6 +233,8 @@ type EditableToolLayerSource = {
   args: ToolArgs;
   pos: Layer['pos'];
   isBedrock?: false;
+  /** Raster scale of the source being replaced, when the replacement must keep it. */
+  backingScale?: number;
 };
 
 function isTransformArgs(args: ToolArgs): args is TransformToolArgs {
@@ -201,10 +248,11 @@ function normalizeToolArgs(args: ToolArgs): ToolArgs {
   return args;
 }
 
-function normalizeCommittedToolArgs(layer: Layer, args: ToolArgs): ToolArgs | object | null {
+/** `baseLayer` is the layer without this edit: a reference point is placed on what it already presents. */
+function normalizeCommittedToolArgs(layer: Layer, args: ToolArgs, baseLayer: Layer): ToolArgs | object | null {
   args = normalizeToolArgs(args);
   if (!isTransformArgs(args)) return args;
-  const retained = normalizeTransformHistoryArgs(args, layer.pos);
+  const retained = normalizeTransformHistoryArgs(args, layer.pos, getLayerAffineTransform(baseLayer));
   if (retained && isIdentityAffineTransform(retained.transform)) return null;
   return retained ?? args;
 }
@@ -290,12 +338,69 @@ type KeyboardNudgeContinuation = {
   expectedLayers: LayersRecord;
 };
 
+/**
+ * Renders are numbered by the store snapshot they saw, and each preview record keeps the number it
+ * was staged from. A refused edit uses this to leave alone a preview staged from a later snapshot
+ * than its own. Comparing store values cannot tell that: a store that changes and changes back makes
+ * an old render look current again. A record that is not listed here is treated as leftover.
+ */
+const snapshotNumbers = new WeakMap<object, number>();
+const previewStagedFrom = new WeakMap<LayerPreviewRecord, number>();
+let snapshotsNumbered = 0;
+function numberOfSnapshot(snapshot: object): number {
+  let number = snapshotNumbers.get(snapshot);
+  if (number === undefined) {
+    snapshotsNumbered += 1;
+    number = snapshotsNumbered;
+    snapshotNumbers.set(snapshot, number);
+  }
+  return number;
+}
+
+/**
+ * Reads a layer property patch once, through its own data descriptors, and
+ * returns a fresh plain object holding exactly those values. Getters, proxies
+ * and a revoked proxy cannot change what the validator, the planner and the
+ * runtime layer see: they all use this snapshot and never the caller's object.
+ * A non-rename patch must carry only the property it names; a rename may carry
+ * extra data fields, which the derived operation ignores. Returns null on any
+ * refusal, including a throw while reflecting on the caller's object.
+ */
+function snapshotLayerPatch(patch: unknown, key: string, allowExtraFields: boolean): Partial<Layer> | null {
+  if (typeof patch !== 'object' || patch === null) return null;
+  try {
+    const keys = Reflect.ownKeys(patch);
+    if (!keys.includes(key)) return null;
+    if (!allowExtraFields && keys.length !== 1) return null;
+    const snapshot: Record<string, unknown> = {};
+    for (const own of keys) {
+      if (typeof own !== 'string') return null;
+      const descriptor = Object.getOwnPropertyDescriptor(patch, own);
+      if (!descriptor?.enumerable || !('value' in descriptor)) {
+        if (own === key || !allowExtraFields) return null;
+        continue;
+      }
+      Object.defineProperty(snapshot, own, {
+        value: descriptor.value,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+    return snapshot as Partial<Layer>;
+  } catch {
+    return null;
+  }
+}
+
 export const useLayers = () => {
+  const storeContext = useStore();
   const [
     {
       canvasRef,
       getCurrentState,
       isStoreMounted,
+      isWorkspaceShell,
       toolOverlayRef,
       layers,
       activeLayerId,
@@ -319,7 +424,8 @@ export const useLayers = () => {
       adoptLayerBitmaps: storeAdoptLayerBitmaps,
     },
     dispatch,
-  ] = useStore();
+  ] = storeContext;
+  const renderedFrom = numberOfSnapshot(storeContext[0]);
 
   const setToolArgs = useSetToolArgs();
   const setFallbackToolArgs = (args: ToolArgs) => {
@@ -333,23 +439,59 @@ export const useLayers = () => {
   const smallCapsPresentationRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const smallCapsPresentationRetryAttemptRef = useRef(0);
   const bedrockConversionClaimsRef = useRef(new Set<string>());
-  // One slot: the Sample All Layers composite of the committed layers record a stroke is
-  // previewing against. Every pointer move of a stroke reuses it; the next commit replaces the
-  // record and the next stroke rebuilds it.
+  // One slot: the composite of the committed layers record a sampling stroke is previewing
+  // against. Every pointer move of a stroke and its commit reuse it; `depth` tells a Current & Below
+  // composite from a deeper one. The hook owns the composed surface and nothing it was drawn from.
+  // Processors run synchronously, so no release below can land while one is reading it; replay
+  // composes its own.
   const documentSampleRef = useRef<{
     layers: LayersRecord;
     frame: DocumentFrame;
+    depth: number;
     sample: DocumentSample | null;
   } | null>(null);
-  const documentSampleFor = (layersRecord: LayersRecord, frame: DocumentFrame): DocumentSample | undefined => {
+  const releaseDocumentSample = useCallback(() => {
+    const surface = documentSampleRef.current?.sample?.bitmap as OffscreenCanvas | undefined;
+    documentSampleRef.current = null;
+    // Every caller has work to finish after this: a commit, a cancel's redraw, the next composite.
+    if (surface) releaseCanvas(surface);
+  }, []);
+  // A replaced document or an unmount ends any gesture. Selecting another layer does not: a held
+  // stroke still commits against the composite it was previewed with.
+  useEffect(() => releaseDocumentSample, [documentId, documentRevision, releaseDocumentSample]);
+  const documentSampleFor = (
+    layersRecord: LayersRecord,
+    frame: DocumentFrame,
+    args: Readonly<Record<string, unknown>>,
+    paintedId: LayerId
+  ): DocumentSample | undefined => {
+    const stack = documentSampleStack(getSortedLayersArray(layersRecord), args, ({ id }) => id === paintedId);
     const cached = documentSampleRef.current;
-    if (cached && cached.layers === layersRecord && documentFrameEquals(cached.frame, frame)) {
+    if (
+      cached &&
+      cached.layers === layersRecord &&
+      cached.depth === stack.length &&
+      documentFrameEquals(cached.frame, frame)
+    ) {
       return cached.sample ?? undefined;
     }
-    const sample = composeDocumentSample(getSortedLayersArray(layersRecord), frame);
-    documentSampleRef.current = { layers: layersRecord, frame, sample };
+    releaseDocumentSample();
+    const sample = composeDocumentSample(stack, frame);
+    documentSampleRef.current = { layers: layersRecord, frame, depth: stack.length, sample };
     return sample ?? undefined;
   };
+  // Lets a live Smudge preview resume from the previous pointer move (`smudge-preview-session.ts`). It decides by
+  // value whether its state still applies; releasing it here is only about giving the memory back.
+  const smudgePreviewRef = useRef<SmudgePreviewSession | null>(null);
+  /** The pixels a selection move is dragging, cut once from the committed layer it names. */
+  const selectionLiftRef = useRef<{ layer: Layer; selection: object; lift: SelectionLift | null } | null>(null);
+  const releasePreviewScratch = useCallback(() => {
+    smudgePreviewRef.current?.release();
+    const held = selectionLiftRef.current;
+    if (held?.lift) releaseCanvas(held.lift.moved);
+    selectionLiftRef.current = null;
+  }, []);
+  useEffect(() => releasePreviewScratch, [documentId, documentRevision, activeLayerId, releasePreviewScratch]);
   const keyboardNudgeContinuationRef = useRef<KeyboardNudgeContinuation | null>(null);
   const drawAllLayersRef = useRef<((reportFailure?: boolean) => LayerDrawResult) | null>(null);
 
@@ -371,10 +513,11 @@ export const useLayers = () => {
    * bitmap, so an import registered before its `REPLACE_DOCUMENT` would be filed
    * under the outgoing document id and closed by that document's release.
    */
-  const adoptLayerBitmaps = (bitmaps: readonly BitmapSource[]) => {
+  const adoptLayerBitmaps = (bitmaps: readonly BitmapSource[], lease?: BitmapLease) => {
     const distinct = [...new Set(bitmaps)];
     if (!distinct.length) return;
-    storeAdoptLayerBitmaps(distinct);
+    if (lease) storeAdoptLayerBitmaps(distinct, lease);
+    else storeAdoptLayerBitmaps(distinct);
   };
 
   /**
@@ -417,6 +560,23 @@ export const useLayers = () => {
     clearCanvasBackingStore(overlayCtx);
   }
 
+  // Dispatch can publish the edit and then throw during retirement. In that
+  // case the history entry already owns the raster and it must remain live.
+  const isPublishedImage = (
+    layerId: LayerId,
+    bitmap: ImageLayerSource['bitmap'],
+    previousHistory: ReturnType<typeof getCurrentState>['history']
+  ) => {
+    const current = getCurrentState();
+    const entry = current.history[current.historyIndex];
+    return (
+      current.history !== previousHistory &&
+      entry?.layerId === layerId &&
+      entry.layerSource?.kind === 'image' &&
+      entry.layerSource.bitmap === bitmap
+    );
+  };
+
   const _addLayer = (
     layer: Layer,
     historyItem: NewHistoryItem,
@@ -424,6 +584,7 @@ export const useLayers = () => {
       size: { width: number; height: number };
       hasUnsavedChanges: boolean;
       fileName: string;
+      resolution?: DocumentResolution;
     },
     currentLayers: LayersRecord = layers
   ) => {
@@ -441,6 +602,7 @@ export const useLayers = () => {
             deletedLayers: {},
             totalSize: { ...newDocument.size },
             documentFrame: documentFrameFromSize(newDocument.size),
+            documentResolution: newDocument.resolution ?? null,
             fileName: newDocument.fileName,
             hasImage: true,
             hasUnsavedChanges: newDocument.hasUnsavedChanges,
@@ -494,12 +656,19 @@ export const useLayers = () => {
     );
   };
 
+  const installPreview = (layerId: LayerId, record: LayerPreviewRecord) => {
+    previewStagedFrom.set(record, renderedFrom);
+    previewLayersRef.current[layerId] = record;
+  };
+
   const createBlankLayer = (
     params: BlankImageParams,
     replaceDocument = false,
     insertAfterLayerId?: LayerId,
-    newDocumentOptions: { hasUnsavedChanges?: boolean } = { hasUnsavedChanges: true }
+    newDocumentOptions: { hasUnsavedChanges?: boolean; resolution?: number } = { hasUnsavedChanges: true }
   ) => {
+    // PEWORK-581: the store refuses both a new document and a new layer in the workspace shell.
+    if (isWorkspaceShell()) return;
     if ('size' in params && params.size.width > 0 && params.size.height > 0) {
       assertWithinDocumentPixelBudget(params.size, 'Document');
     }
@@ -554,6 +723,7 @@ export const useLayers = () => {
             size: 'size' in params ? params.size : { width: params.pos.width, height: params.pos.height },
             hasUnsavedChanges: newDocumentOptions.hasUnsavedChanges ?? true,
             fileName: '',
+            resolution: newDocumentOptions.resolution,
           }
         : undefined,
       currentLayers
@@ -563,21 +733,35 @@ export const useLayers = () => {
   const createLayerFromBitmap = async (
     params: FileImageParams,
     replaceDocument = false,
-    isCurrentRequest?: () => boolean
+    isCurrentRequest?: () => boolean,
+    // A position that depends on the document (a centred paste) is resolved from the state the layer
+    // is published into: the frame can move (a crop) while the raster below is still materialising.
+    // Kept out of `params`, which is recorded as the layer's source.
+    resolvePos?: (state: ReturnType<typeof getCurrentState>) => Pos,
+    // For a replacement only: the user's yes to discarding the document, re-checked at the point of publication.
+    approval?: ReplacementApproval,
+    // For a replacement only: the file's pixels per inch, which is the document's and not the layer's.
+    resolution?: number,
+    // Called once the published document references the raster, which the caller must then leave open. This can happen
+    // before a later step throws, so a caller that closes a refused raster needs it as well as the result.
+    onBitmapAccepted?: () => void
   ) => {
     // A document gesture owns its in-flight preview until its pointer-up/cancel
     // path decides whether to publish it. Do not let an append commit that draft
     // or change activeLayerId underneath the gesture.
     if (!replaceDocument && isDocumentGestureOpen()) return false;
+    // PEWORK-581: the store refuses the layer in the workspace shell, so materialize nothing and report nothing added.
+    if (isWorkspaceShell()) return false;
 
     const requestState = getCurrentState();
     const requestDocumentId = requestState.documentId;
     const requestDocumentRevision = requestState.documentRevision;
+    const ownsMaterializedBitmap = typeof (params.bitmap as { close?: unknown }).close !== 'function';
+    const renderIsCurrent = !replaceDocument && renderSnapshotIsCurrent(requestState);
     if (!replaceDocument) {
       // Staged tool state belongs to this render, but cache-only publications may
       // have advanced the live layer records. Admit only the logical snapshot and
       // commit onto the live record so unrelated caches are preserved.
-      const renderIsCurrent = renderSnapshotIsCurrent(requestState);
       if (
         !isStoreMounted() ||
         requestState.documentId !== documentId ||
@@ -586,6 +770,41 @@ export const useLayers = () => {
       ) {
         return false;
       }
+    }
+
+    // PEWORK-1443: asked before the copy, and before the flush below, which a refusal could not take back.
+    const admission = !replaceDocument && ownsMaterializedBitmap ? admitAppendCopy(params.bitmap) : null;
+    if (admission && !admission.ok) {
+      reportAppendRefusal(admission.refusal, commandStatusScope(requestState));
+      return false;
+    }
+    if (!replaceDocument) retireAppendRefusal();
+    const charge = admission?.charge;
+
+    let bitmap: ImageLayerSource['bitmap'] | undefined;
+    let publication: {
+      layerId: LayerId;
+      history: ReturnType<typeof getCurrentState>['history'];
+      statusScope: string;
+    } | null = null;
+    let transferred = false;
+    // A new layer goes to the document it was asked for, so that one stays on screen until the raster is ready.
+    const endWork = replaceDocument ? undefined : beginLayerWork(requestDocumentId);
+    // The published raster changes hands: the presentation scope gets it, and its charge with it.
+    const handOver = (published: ImageLayerSource['bitmap']) => {
+      const release = charge?.keep(published as ImageBitmap);
+      // A replacement leaves the document a reason was about, so it takes none with it.
+      if (publication && !replaceDocument) {
+        carryAppendRefusal(publication.statusScope, commandStatusScope(getCurrentState()));
+      }
+      try {
+        onBitmapAccepted?.();
+      } finally {
+        // The layer, source and history aliases name the same raster.
+        adoptLayerBitmaps([published], release && { documentId: requestDocumentId, release });
+      }
+    };
+    try {
       // When the render is stale but there is no staged tool work, the dirty
       // commit would be a no-op. Skip that stale closure and let the append below
       // use the live layer record after raster materialization. A staged preview
@@ -595,57 +814,75 @@ export const useLayers = () => {
         discardFilterGalleryDraftsBeforeLayerCommand();
         if (commitDirtyTool(false, undefined, { baseLayers: requestState.layers }) === null) return false;
       }
-    }
+      bitmap = await immutableRaster(params.bitmap);
 
-    const ownsMaterializedBitmap = typeof (params.bitmap as { close?: unknown }).close !== 'function';
-    const bitmap = await immutableRaster(params.bitmap);
-    const latestState = getCurrentState();
-    const requestIsCurrent =
-      latestState.documentId === requestDocumentId && latestState.documentRevision === requestDocumentRevision;
-    if (
-      !isStoreMounted() ||
-      (isCurrentRequest && !isCurrentRequest()) ||
-      (!replaceDocument && (!requestIsCurrent || isDocumentGestureOpen()))
-    ) {
-      if (ownsMaterializedBitmap) (bitmap as ImageBitmap).close();
-      return false;
-    }
+      // PEWORK-601: an edit made while the raster materialised is asked about. A request that can no longer open is not.
+      while (
+        approval &&
+        !approval.isCurrent() &&
+        isStoreMounted() &&
+        !isWorkspaceShell() &&
+        (!isCurrentRequest || isCurrentRequest())
+      ) {
+        if (!(await approval.renew())) return false;
+      }
 
-    // Bitmap preparation yields, so the render snapshot captured when the request
-    // started may no longer be the document's layer set. Rebase the create against
-    // the dispatcher's synchronous state immediately before publishing its history
-    // row; otherwise two successful imports can append both entries while the
-    // second full layer-map update erases the first layer.
-    const currentLayers = replaceDocument ? {} : latestState.layers;
-    const source: ImageLayerSource = {
-      kind: 'image',
-      ...params,
-      bitmap,
-    };
-    const newLayer = createLayerSource({ layers: currentLayers, source });
+      const latestState = getCurrentState();
+      const requestIsCurrent =
+        latestState.documentId === requestDocumentId && latestState.documentRevision === requestDocumentRevision;
+      if (
+        !isStoreMounted() ||
+        // Parked while the raster was materialized: a replacement has no request identity of its own to catch this.
+        isWorkspaceShell() ||
+        (isCurrentRequest && !isCurrentRequest()) ||
+        (!replaceDocument && (!requestIsCurrent || isDocumentGestureOpen()))
+      ) {
+        return false;
+      }
 
-    _addLayer(
-      newLayer,
-      {
+      // Rebase concurrent valid appends onto the live layer record.
+      const currentLayers = replaceDocument ? {} : latestState.layers;
+      const source: ImageLayerSource = {
+        kind: 'image',
+        ...params,
+        ...(resolvePos ? { pos: resolvePos(latestState) } : {}),
+        bitmap,
+      };
+      const newLayer = createLayerSource({ layers: currentLayers, source });
+      publication = {
         layerId: newLayer.id,
-        actionName: NEW_LAYER_ACTION,
-        layerSource: source,
-      },
-      replaceDocument
-        ? {
-            size: params.isBedrock ? params.size : { width: params.pos.width, height: params.pos.height },
-            hasUnsavedChanges: false,
-            fileName: params.name ?? '',
-          }
-        : undefined,
-      currentLayers
-    );
-    // One registration covers all three aliases the raster now has: `layer.bitmap`,
-    // `layer.source.bitmap` (the `source` object is stored verbatim on the layer) and
-    // the live history entry's `layerSource.bitmap`. They are the same object, and
-    // `trackPublished` keys on a `Set`.
-    adoptLayerBitmaps([source.bitmap]);
-    return true;
+        history: latestState.history,
+        statusScope: commandStatusScope(latestState),
+      };
+      _addLayer(
+        newLayer,
+        { layerId: newLayer.id, actionName: NEW_LAYER_ACTION, layerSource: source },
+        replaceDocument
+          ? {
+              size: params.isBedrock ? params.size : { width: params.pos.width, height: params.pos.height },
+              hasUnsavedChanges: false,
+              fileName: params.name ?? '',
+              resolution,
+            }
+          : undefined,
+        currentLayers
+      );
+      transferred = true;
+      handOver(bitmap);
+      return true;
+    } finally {
+      endWork?.();
+      if (!transferred && bitmap) {
+        if (publication && isPublishedImage(publication.layerId, bitmap, publication.history)) {
+          // A post-publication failure leaves the new layer and history live.
+          handOver(bitmap);
+        } else if (ownsMaterializedBitmap) {
+          (bitmap as ImageBitmap).close();
+        }
+      }
+      // Only now that the copy is gone or was never made; a no-op once the charge moved to the published copy.
+      charge?.abandon();
+    }
   };
   const buildLayerFromTool = (
     sourceArgs: Optional<FullArgs, 'pos'>,
@@ -755,7 +992,7 @@ export const useLayers = () => {
     }
     return {
       ...layer,
-      name: rebuilt.name,
+      name: nameAfterSourceReplacement(layer, rebuilt),
       source: rebuilt.source,
       pos: { ...rebuilt.pos },
       bitmap: rebuilt.bitmap,
@@ -818,20 +1055,37 @@ export const useLayers = () => {
     return nextLayer;
   };
 
-  const updateLayerByTool = async ({
+  /** A commit ends its gesture whatever it answers, so the gesture's composite goes with it. */
+  const updateLayerByTool = async (params: LayerEditParams): Promise<boolean> => {
+    try {
+      return commitLayerByTool(params);
+    } finally {
+      releaseDocumentSample();
+    }
+  };
+
+  const commitLayerByTool = ({
     id = activeLayerId,
     toolArgs: inputToolArgs,
     expectedPreview,
-  }: LayerEditParams): Promise<boolean> => {
+    documentReadback,
+  }: LayerEditParams): boolean => {
     let ownsStagedPreview = false;
     const refuse = () => {
       const current = getCurrentState();
+      const record = id ? previewLayersRef.current[id] : undefined;
+      // A writer the store has moved past may drop its leftovers, but not a preview staged from a
+      // later snapshot than its own: that one belongs to a newer edit.
+      const replaced =
+        record !== undefined &&
+        (previewStagedFrom.get(record) ?? 0) > renderedFrom &&
+        !renderSnapshotIsCurrent(current);
       if (
         !expectedPreview &&
         id &&
         current.documentId === documentId &&
         current.documentRevision === documentRevision &&
-        (ownsStagedPreview || previewLayersRef.current[id])
+        (ownsStagedPreview || (record && !replaced))
       ) {
         cancelLayerPreview(id);
       }
@@ -857,6 +1111,10 @@ export const useLayers = () => {
     // broken, and leave the user with a state they cannot reason about.
     if (isLayerLocked(layers[id])) return refuse();
     if (processor.commit === 'document-operation') return refuse();
+    // The entry moves pixels and outline together, so it needs the outline it names.
+    const selectionMove = readSelectionMove(toolArgs);
+    if (selectionMove && !initialState.selections.some((selection) => selection.id === selectionMove.selectionId))
+      return refuse();
 
     // Same reason as the lock above, and checked here for the same reason: `updateLayerByTool` is
     // the function that appends the `TOOL_ACTION` history entry, so a tool refused only at the
@@ -907,7 +1165,9 @@ export const useLayers = () => {
     // A strict Filter Gallery commit publishes the record already in the owned preview slot.
     // Ordinary tool commits still stage their raster through `tempUpdateLayer` as before.
     if (!expectedPreview) {
-      if (!tempUpdateLayer({ id, toolArgs })) return refuse();
+      // The committed pixels are always rendered from the source, never from kept preview state.
+      releasePreviewScratch();
+      if (!tempUpdateLayer({ id, toolArgs, documentReadback }, 'commit')) return refuse();
       ownsStagedPreview = true;
     }
     // should pick that dirty later and do all hardening. `id` is the ownership scope: this
@@ -945,7 +1205,7 @@ export const useLayers = () => {
     // Merge the owned edit onto the live record so unrelated presentation-cache
     // publications that landed during this synchronous window are preserved.
     const outgoingLayers = { ...latestState.layers, [id]: committedLayerWithCurrentCache };
-    const committedArgs = normalizeCommittedToolArgs(committedLayerWithCurrentCache, toolArgs);
+    const committedArgs = normalizeCommittedToolArgs(committedLayerWithCurrentCache, toolArgs, latestLayer);
     if (!committedArgs) return refuse();
     const item = { layerId: id, actionName: TOOL_ACTION, args: committedArgs } as const;
     let planned: ReturnType<typeof planHistoryAppend> | undefined;
@@ -972,7 +1232,10 @@ export const useLayers = () => {
     dispatch({
       type: 'COMMIT_DOCUMENT_EDIT',
       payload: {
-        updates: { layers: outgoingLayers },
+        updates: {
+          layers: outgoingLayers,
+          ...(selectionMove ? { selections: selectionsAfterToolArgs(latestState.selections, toolArgs) } : {}),
+        },
         historyItem: planned?.entry ?? createHistoryItem(item),
         durableEntry: planned?.durableEntry,
         ...(planned ? { durableDiagnostics: planned.diagnostics } : {}),
@@ -1339,14 +1602,16 @@ export const useLayers = () => {
     // exact record an open gallery's draft installed out of the layers it returns and the history
     // it records, and keeps it previewing in its slot (PEWORK-262). Any other record is flushed.
     const galleryDrafts = ownedLayerId ? null : filterGalleryDraftPreviews();
-    const keptGalleryDrafts: Record<LayerId, LayerPreviewRecord> = {};
+    const keptDrafts: Record<LayerId, LayerPreviewRecord> = {};
     for (const [id, preview] of Object.entries(previewLayersRef.current)) {
       // The ownership scope, ahead of the publication boundary below: a preview the caller does
       // not own is still a draft, and a draft the caller did not stage must not become published
       // state on this caller's history entry.
       if (ownedLayerId && id !== ownedLayerId) continue;
-      if (galleryDrafts?.has(preview)) {
-        keptGalleryDrafts[id] = preview;
+      // So is a selection move still being dragged: its release commits pixels and outline together,
+      // and publishing the pixels alone here (Save mid-drag) would leave the outline behind.
+      if (galleryDrafts?.has(preview) || (!ownedLayerId && readSelectionMove(preview.toolArgs))) {
+        keptDrafts[id] = preview;
         continue;
       }
       // The publication boundary, not a second copy of the preview guard: `commitDirtyTool` is
@@ -1402,7 +1667,7 @@ export const useLayers = () => {
       committedLayers[id] = layer;
       hasPreviewLayers = true;
       if (preview.toolArgs) {
-        const committedArgs = normalizeCommittedToolArgs(layer, preview.toolArgs);
+        const committedArgs = normalizeCommittedToolArgs(layer, preview.toolArgs, liveLayer);
         if (committedArgs) pendingToolEdits.push({ layerId: id, args: committedArgs });
       }
       if (layer.tmpCanvas) pendingPresentations.set(id, layer);
@@ -1410,7 +1675,7 @@ export const useLayers = () => {
     // Autosave snapshots preserve previews because they return layers without publishing history.
     if (!preservePreviewState) {
       if (ownedLayerId) delete previewLayersRef.current[ownedLayerId];
-      else previewLayersRef.current = keptGalleryDrafts;
+      else previewLayersRef.current = keptDrafts;
     }
 
     // Find every remaining dirty layer and save detached copies. A document-scoped
@@ -1661,8 +1926,24 @@ export const useLayers = () => {
   const updateLayer = (id: LayerId, patch: Partial<Layer>, actionName: ActionType) => {
     const current = getCurrentLayerWriteState();
     if (!current) return;
+    if (typeof id !== 'string' || !Object.hasOwn(current.layers, id)) return;
     const layer = current.layers[id];
     if (!layer) return;
+    const key = layerPropertyKeyFor(actionName);
+    if (!key) return;
+    // Everything below reads this snapshot, never the caller's object again.
+    const snapshot = snapshotLayerPatch(patch, key, actionName === RENAME_LAYER_ACTION);
+    if (!snapshot) return;
+    const value: unknown = (snapshot as Record<string, unknown>)[key];
+    if (
+      ((key === 'opacity' || key === 'fillOpacity') &&
+        (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1)) ||
+      (key === 'blendMode' && !isLayerBlendMode(value)) ||
+      (key === 'visible' && value !== (actionName === SHOW_LAYER_ACTION)) ||
+      (key === 'locked' && value !== (actionName === LOCK_LAYER_ACTION))
+    ) {
+      return;
+    }
     if (
       (actionName === SET_LAYER_OPACITY_ACTION ||
         actionName === SET_LAYER_FILL_OPACITY_ACTION ||
@@ -1671,19 +1952,19 @@ export const useLayers = () => {
     ) {
       return;
     }
-    if (actionName === SET_LAYER_BLEND_MODE_ACTION && !isLayerBlendMode(patch.blendMode)) return;
+    if (actionName === SET_LAYER_BLEND_MODE_ACTION && !isLayerBlendMode(snapshot.blendMode)) return;
     if (
       actionName === SET_LAYER_FILL_OPACITY_ACTION &&
-      (typeof patch.fillOpacity !== 'number' ||
-        !Number.isFinite(patch.fillOpacity) ||
-        patch.fillOpacity < 0 ||
-        patch.fillOpacity > 1)
+      (typeof snapshot.fillOpacity !== 'number' ||
+        !Number.isFinite(snapshot.fillOpacity) ||
+        snapshot.fillOpacity < 0 ||
+        snapshot.fillOpacity > 1)
     ) {
       return;
     }
     if (
-      (actionName === LOCK_LAYER_ACTION && patch.locked !== true) ||
-      (actionName === UNLOCK_LAYER_ACTION && patch.locked !== false) ||
+      (actionName === LOCK_LAYER_ACTION && snapshot.locked !== true) ||
+      (actionName === UNLOCK_LAYER_ACTION && snapshot.locked !== false) ||
       ((actionName === LOCK_LAYER_ACTION || actionName === UNLOCK_LAYER_ACTION) && layer.isBedrock)
     ) {
       return;
@@ -1691,7 +1972,7 @@ export const useLayers = () => {
     if (actionName === LOCK_LAYER_ACTION && activeTextEditArgs()) {
       return;
     }
-    const item = { layerId: id, actionName, args: patch };
+    const item = { layerId: id, actionName, args: snapshot };
     let planned: ReturnType<typeof planHistoryAppend> | undefined;
     if (isSetLayerPropertiesAction(actionName)) {
       try {
@@ -1714,10 +1995,10 @@ export const useLayers = () => {
     // The runtime layer takes the DERIVED patch, not the caller's: the durable
     // entry is what the store will publish, and letting a caller reach the live
     // layer with fields legacy replay would ignore makes the layer change on
-    // commit and not revert. Falls back to the caller's patch only when the
+    // commit and not revert. Falls back to the validated snapshot only when the
     // derivation refused, which keeps the pre-derivation behaviour for a
     // malformed rename.
-    const runtimePatch = derivedLayerPropertyPatch(planned?.durableEntry) ?? patch;
+    const runtimePatch = derivedLayerPropertyPatch(planned?.durableEntry) ?? snapshot;
     const newLayers = { ...current.layers, [id]: { ...layer, ...runtimePatch } } as LayersRecord;
     dispatch({
       type: 'COMMIT_DOCUMENT_EDIT',
@@ -1796,7 +2077,10 @@ export const useLayers = () => {
   // The `boolean` is load-bearing: `updateLayerByTool` appends the `TOOL_ACTION` history entry
   // only after this succeeds. Filter args are normalized before rendering, and the same args
   // are recorded in history.
-  function tempUpdateLayer({ id = activeLayerId, toolArgs: inputToolArgs }: LayerEditParams): boolean {
+  function tempUpdateLayer(
+    { id = activeLayerId, toolArgs: inputToolArgs, documentReadback }: LayerEditParams,
+    purpose: 'preview' | 'commit' = 'preview'
+  ): boolean {
     const toolArgs = normalizeToolArgs(inputToolArgs);
     if (!id) return false;
 
@@ -1853,7 +2137,7 @@ export const useLayers = () => {
 
     if (isTransformArgs(toolArgs) && toolArgs.trapezoid === 0) {
       try {
-        const transform = transformToolArgsToAffine(toolArgs, layer.pos);
+        const transform = transformToolArgsToAffine(toolArgs, layer.pos, getLayerAffineTransform(layer));
         if (!transform) return false;
         const previewLayer = {
           ...layer,
@@ -1861,7 +2145,7 @@ export const useLayers = () => {
           tmpCanvas: null,
           presentationBounds: null,
         };
-        previewLayersRef.current[id] = { layer: previewLayer, baseLayer: previewBaseLayer, toolArgs };
+        installPreview(id, { layer: previewLayer, baseLayer: previewBaseLayer, toolArgs });
         drawAllLayers();
         return true;
       } catch (error) {
@@ -1877,12 +2161,12 @@ export const useLayers = () => {
         tmpCanvas: null,
         presentationBounds: null,
       };
-      previewLayersRef.current[id] = { layer: previewLayer, baseLayer: previewBaseLayer, toolArgs };
+      installPreview(id, { layer: previewLayer, baseLayer: previewBaseLayer, toolArgs });
       drawAllLayers();
       return true;
     }
 
-    if (processor.commit === 'geometry') {
+    if (commit === 'geometry') {
       const { move, resize } = toolArgs as RepositionToolArgs;
       const positionPatch = resize ?? move;
       if (!positionPatch) return false;
@@ -1892,7 +2176,7 @@ export const useLayers = () => {
         tmpCanvas: null,
         presentationBounds: null,
       };
-      previewLayersRef.current[id] = { layer: previewLayer, baseLayer: previewBaseLayer, toolArgs };
+      installPreview(id, { layer: previewLayer, baseLayer: previewBaseLayer, toolArgs });
       drawAllLayers();
       return true;
     }
@@ -1904,7 +2188,8 @@ export const useLayers = () => {
     // committed raster, which is exactly what the commit does. The price is work proportional to the
     // stroke length on EVERY pointer move (so quadratic over a stroke) plus a full-raster read-back
     // and write-back; no cap or throttle is chosen, see docs/implementation/ph-tonal-preview-cost.md
-    // (PEWORK-397) for the measurements and the open decision.
+    // (PEWORK-397) for the measurements and the open decision. Smudge avoids most of that price without that
+    // drift: it still plans the whole stroke, and reuses engine state only for dabs that came out identical.
     const bitmap = layer.tmpCanvas ?? layer.bitmap;
     if (!bitmap && (commit === 'raster' || !processor.creator)) {
       console.error('No active layer or bitmap to update preview');
@@ -1918,28 +2203,57 @@ export const useLayers = () => {
     // trapezoid, a non-invertible homography, degenerate affine bounds). Without the
     // guard the throw escapes `tempUpdateLayer` into a React event handler.
     let result: ToolResult;
-    let input: ReturnType<typeof stageProcessorInputForTool> | null;
+    let input: ReturnType<typeof stageProcessorInputForTool> | null = null;
+    let processed: ToolResult[0] | undefined;
+    // The staged copies and a replaced processor output are this call's working surfaces. The layer's own raster,
+    // handed over unstaged, is only borrowed, and what is published belongs to the preview record.
+    const releaseWorkingSurfaces = (published?: ToolResult[0]) => {
+      for (const surface of new Set([input?.bitmap, input?.backing?.canvas, processed])) {
+        if (surface && surface !== bitmap && surface !== published) releaseCanvas(surface as OffscreenCanvas);
+      }
+    };
     try {
       input = bitmap
         ? stageProcessorInputForTool(layer, bitmap, processor, commit === 'raster' && !isTransformArgs(toolArgs))
         : null;
       // Sample All Layers reads the COMMITTED document (previews live outside state), so every
       // preview of a stroke and its commit see the same stroke-start composite.
+      const argsRecord = toolArgs as unknown as Record<string, unknown>;
       const documentSample =
-        input && requiresDocumentSample(toolArgs as unknown as Record<string, unknown>)
+        input && requiresDocumentSample(argsRecord)
           ? documentSampleFor(
               currentState.layers,
-              currentState.documentFrame ?? documentFrameFromSize(currentState.totalSize)
+              currentState.documentFrame ?? documentFrameFromSize(currentState.totalSize),
+              argsRecord,
+              id
             )
           : undefined;
+      const liftOnce: LiftOnce = (selection, cut) => {
+        const held = selectionLiftRef.current;
+        if (held?.layer === layer && held.selection === selection) return held.lift;
+        // Only previews of this hook draw from the held cut, so a superseded one is given back here.
+        if (held?.lift) releaseCanvas(held.lift.moved);
+        selectionLiftRef.current = null;
+        const lift = cut();
+        selectionLiftRef.current = { layer, selection, lift };
+        return lift;
+      };
       const processorParams: ProcessorToolParams | CreatorToolParams = input
         ? ({
             bitmap: input.bitmap,
             size: input.rasterSize,
-            ...(documentSample ? { documentSample } : {}),
+            ...(input.backing ? { backing: input.backing.canvas } : {}),
+            ...(documentSample ? { documentSample, documentReadback } : {}),
+            layerOrigin: { x: input.bounds.x, y: input.bounds.y },
+            layerExtent: { width: input.bounds.width, height: input.bounds.height },
+            ...(toolArgsToolName === 'smudge' && purpose === 'preview'
+              ? { smudgePreview: (smudgePreviewRef.current ??= createSmudgePreviewSession()) }
+              : {}),
+            ...(purpose === 'preview' && readSelectionMove(toolArgs) ? { liftOnce } : {}),
           } as ProcessorToolParams)
         : ({ size: layer.pos } as CreatorToolParams);
       result = processor.imageProcessor(processorParams)(toolArgs);
+      processed = result[0];
       if (input?.backing) {
         result[0] = restoreToolRasterBacking(
           input.backing,
@@ -1953,6 +2267,7 @@ export const useLayers = () => {
       }
     } catch (error) {
       console.error(error);
+      releaseWorkingSurfaces();
       return false;
     }
 
@@ -1973,13 +2288,16 @@ export const useLayers = () => {
       tmpCanvas: canvas,
       presentationBounds: null,
     };
-    previewLayersRef.current[id] = { layer: previewLayer, baseLayer: previewBaseLayer, toolArgs };
+    installPreview(id, { layer: previewLayer, baseLayer: previewBaseLayer, toolArgs });
+    releaseWorkingSurfaces(canvas);
 
     drawAllLayers();
     return true;
   }
 
   function cancelLayerPreview(id = activeLayerId) {
+    releasePreviewScratch();
+    releaseDocumentSample();
     if (id) delete previewLayersRef.current[id];
     drawAllLayers();
   }
@@ -1987,7 +2305,7 @@ export const useLayers = () => {
   const beginTextLayerEdit = (id: LayerId) => {
     const layer = layers[id];
     if (!layer || isLayerLocked(layer)) return;
-    previewLayersRef.current[id] = {
+    installPreview(id, {
       // Hide the committed source while its live editor preview is visible. Clearing only the
       // runtime raster lets drawLayerSource recreate retained text from its source args, which
       // leaves the old glyphs underneath newly typed text; the visibility override exists only in
@@ -2000,7 +2318,7 @@ export const useLayers = () => {
         presentationBounds: null,
       },
       toolArgs: undefined,
-    };
+    });
     drawAllLayers();
   };
 
@@ -2065,6 +2383,8 @@ export const useLayers = () => {
             canvas,
             previewLayerIds.some((id) => previewLayersRef.current[id]?.previewType === 'small-caps-text-draft')
           );
+          // A preview is provisional: only committed pixels may be read back as this document's.
+          if (!hasPreview) markPaintedDocument(canvas, documentId);
           setDevPaintState(durableProjection ? 'durable' : 'legacy', durableProjection?.historyCursor ?? historyIndex);
           return 'rendered';
         } else {
@@ -2135,7 +2455,7 @@ export const useLayers = () => {
             preview.toolArgs === undefined &&
             preview.previewType === undefined;
           if (!alreadyHidden) {
-            previewLayersRef.current[editingLayerId] = {
+            const hidden: LayerPreviewRecord = {
               layer: {
                 ...layer,
                 visible: false,
@@ -2145,13 +2465,15 @@ export const useLayers = () => {
               },
               toolArgs: undefined,
             };
+            previewStagedFrom.set(hidden, snapshotsNumbered);
+            previewLayersRef.current[editingLayerId] = hidden;
             changed = true;
           }
         } else if (layer && editLayerMode === 'show-committed' && preview) {
           delete previewLayersRef.current[editingLayerId];
           changed = true;
         } else if (preview && layer && preview.layer.tmpCanvas === smallCapsDraftCanvasRef.current) {
-          previewLayersRef.current[editingLayerId] = {
+          const hidden: LayerPreviewRecord = {
             layer: {
               ...layer,
               visible: false,
@@ -2161,6 +2483,8 @@ export const useLayers = () => {
             },
             toolArgs: undefined,
           };
+          previewStagedFrom.set(hidden, snapshotsNumbered);
+          previewLayersRef.current[editingLayerId] = hidden;
           changed = true;
         }
       }
@@ -2282,7 +2606,7 @@ export const useLayers = () => {
     if (!layerId || !layer) {
       return clearAndReportUnavailable();
     }
-    previewLayersRef.current[layerId] = {
+    installPreview(layerId, {
       layer: {
         ...layer,
         pos: { ...position },
@@ -2293,7 +2617,7 @@ export const useLayers = () => {
       },
       toolArgs: undefined,
       previewType: 'small-caps-text-draft',
-    };
+    });
     const drawResult = drawAllLayers();
     if (drawResult === 'failed') {
       const canvas = canvasRef.current;
@@ -2308,7 +2632,152 @@ export const useLayers = () => {
     return drawResult;
   }
 
-  const applyDocumentCrop = (rect: { x1: number; y1: number; x2: number; y2: number }, angle = 0): boolean => {
+  /** The one history writer for a document frame change, shared by Crop, Canvas Size and Image Size. */
+  const commitDocumentFrame = (
+    current: ReturnType<typeof getCurrentState>,
+    nextFrame: DocumentFrame,
+    {
+      documentTransform,
+      command,
+      resample,
+      resolution,
+      deleteCropped,
+    }: { documentTransform?: AffineTransform } & Pick<
+      DocumentFrameHistoryArgs,
+      'command' | 'resample' | 'resolution' | 'deleteCropped'
+    > = {}
+  ): boolean => {
+    const currentFrame = current.documentFrame ?? documentFrameFromSize(current.totalSize);
+    // The append boundary derives the same durable entry as the adapter. The
+    // store publishes it only when its preconditions prove the durable shadow
+    // still describes this legacy append; otherwise it rebuilds the shadow.
+    const item = {
+      layerId: 'document',
+      actionName: SET_DOCUMENT_FRAME_ACTION,
+      args: {
+        previousFrame: currentFrame,
+        nextFrame,
+        ...(documentTransform ? { transform: documentTransform } : {}),
+        ...(command ? { command } : {}),
+        ...(resample ? { resample } : {}),
+        ...(resolution ? { resolution } : {}),
+        ...(deleteCropped ? { deleteCropped } : {}),
+      },
+    } as const;
+    let planned: ReturnType<typeof planHistoryAppend> | undefined;
+    try {
+      planned = planHistoryAppend({
+        item,
+        timeline: {
+          entries: current.history,
+          cursor: current.historyIndex,
+          branchRevision: current.branchRevision ?? 0,
+        },
+        currentFrame,
+      });
+    } catch (error) {
+      // A frame change is a legacy document edit. If its optional durable plan fails,
+      // still append the exact frame change and let StoreContext rebuild the
+      // shadow from the authoritative history.
+      console.error('Unable to plan durable history for a document frame change', error);
+    }
+    const entry = planned?.entry ?? createHistoryItem(item);
+    let nextLayers = current.layers;
+    if (documentTransform) {
+      try {
+        nextLayers = Object.fromEntries(
+          Object.values(current.layers).map((layer) => [
+            layer.id,
+            transformLayerForDocument(layer, documentTransform, `${entry.id}:${layer.id}`),
+          ])
+        );
+      } catch (error) {
+        console.warn('applyDocumentCrop refused a document rotation that exceeds layer transform limits', error);
+        return false;
+      }
+    }
+    if (resample) {
+      try {
+        nextLayers = resizeLayers(current.layers, currentFrame, nextFrame, resample);
+      } catch (error) {
+        console.warn('applyImageSize could not resample every layer, so nothing was changed', error);
+        return false;
+      }
+    }
+    if (deleteCropped) {
+      try {
+        nextLayers = clipLayersToFrame(current.layers, nextFrame);
+      } catch (error) {
+        console.warn('applyDocumentCrop could not delete the cropped pixels, so nothing was changed', error);
+        return false;
+      }
+    }
+    dispatch({
+      type: 'COMMIT_DOCUMENT_EDIT',
+      payload: {
+        updates: {
+          documentFrame: nextFrame,
+          totalSize: documentFrameSize(nextFrame),
+          ...(resolution ? { documentResolution: resolution.next } : {}),
+          ...(documentTransform || resample || deleteCropped ? { layers: nextLayers } : {}),
+          // An unfinished selection is in the old coordinates; its tool drops it when the frame changes.
+          ...(resample ? { selectionDraft: { status: 'idle' as const } } : {}),
+          // Replay clears the selection at this entry too, so undo brings it back.
+          ...(resample && current.selections.length > 0
+            ? {
+                selections: [],
+                activeSelectionId: null,
+                selectionCleared: { status: 'cleared' as const, version: (current.selectionCleared?.version ?? 0) + 1 },
+              }
+            : {}),
+        },
+        historyItem: entry,
+        ...(planned ? { durableEntry: planned.durableEntry, durableDiagnostics: planned.diagnostics } : {}),
+      },
+    });
+    if (resample || deleteCropped) {
+      requestPresentations(Object.values(nextLayers).filter((layer) => layer !== current.layers[layer.id]));
+    }
+    return true;
+  };
+
+  /** The history writer for a resolution on its own. It reads and writes no frame, layer or selection. */
+  const commitDocumentResolution = (current: ReturnType<typeof getCurrentState>, resolution: ResolutionChange) => {
+    const item = {
+      layerId: 'document',
+      actionName: SET_DOCUMENT_RESOLUTION_ACTION,
+      args: { resolution } satisfies DocumentResolutionHistoryArgs,
+    } as const;
+    const planned = planHistoryAppend({
+      item,
+      timeline: {
+        entries: current.history,
+        cursor: current.historyIndex,
+        branchRevision: current.branchRevision ?? 0,
+      },
+      currentFrame: current.documentFrame ?? documentFrameFromSize(current.totalSize),
+    });
+    dispatch({
+      type: 'COMMIT_DOCUMENT_EDIT',
+      payload: {
+        updates: { documentResolution: resolution.next },
+        historyItem: planned.entry,
+        durableEntry: planned.durableEntry,
+        durableDiagnostics: planned.diagnostics,
+      },
+    });
+  };
+
+  /**
+   * The Crop tool's commit. Layers keep their pixels unless `deleteCropped` is on, which trims every
+   * raster layer to the new frame in the same entry. That option can be refused: `onRefused` then
+   * gets the reason, nothing changes and the caller keeps its crop box.
+   */
+  const applyDocumentCrop = (
+    rect: { x1: number; y1: number; x2: number; y2: number },
+    angle = 0,
+    { deleteCropped, onRefused }: { deleteCropped?: true; onRefused?: (reason: string) => void } = {}
+  ): boolean => {
     const current = getCurrentState();
     if (
       !isStoreMounted() ||
@@ -2330,7 +2799,7 @@ export const useLayers = () => {
     // and derives the extent from the rounded edges, so a rect reaching past an edge grows the
     // frame and a rect reaching before the origin anchors the frame negatively. A rect that
     // overlaps nothing is accepted too — Photoshop hands back an empty canvas, and undo restores
-    // this one because a crop here keeps the pixels instead of discarding them.
+    // this one: by default the pixels are kept, and Delete Cropped Pixels is undone by replay.
     const { x, y, width, height } = sortRoundRect(rect);
     if (width <= 0 || height <= 0) return false;
     if (
@@ -2349,73 +2818,127 @@ export const useLayers = () => {
 
     const nextFrame = canvasRectToDocumentFrame({ x, y, width, height }, currentFrame);
     if (!isValidDocumentFrame(nextFrame)) return false;
+    if (deleteCropped) {
+      // An edit that is still open would be left outside the trim, or commit its old pixels over it.
+      const reason =
+        isDocumentGestureOpen() || hasPendingDirtyToolState()
+          ? 'Delete Cropped Pixels cannot run now. Finish the current edit, then try again.'
+          : deleteCroppedCropRefusal(nextFrame, angle, current.layers);
+      if (reason !== null) {
+        onRefused?.(reason);
+        return false;
+      }
+    }
+    // A deleting crop is never rotated: a full turn is no turn.
     const transform =
-      angle === 0
+      angle === 0 || deleteCropped
         ? undefined
         : rotationAffineAroundPoint((-angle * Math.PI) / 180, {
             x: nextFrame.x + nextFrame.width / 2,
             y: nextFrame.y + nextFrame.height / 2,
           });
     const documentTransform = transform && !isIdentityAffineTransform(transform) ? transform : undefined;
-    if (!documentTransform && documentFrameEquals(currentFrame, nextFrame)) return false;
+    // The same frame still edits the document when a layer holds pixels outside it.
+    if (
+      !documentTransform &&
+      documentFrameEquals(currentFrame, nextFrame) &&
+      !(deleteCropped && hasCroppedPixels(current.layers, nextFrame))
+    ) {
+      return false;
+    }
 
-    // The append boundary derives the same durable entry as the adapter. The
-    // store publishes it only when its preconditions prove the durable shadow
-    // still describes this legacy append; otherwise it rebuilds the shadow.
-    const item = {
-      layerId: 'document',
-      actionName: SET_DOCUMENT_FRAME_ACTION,
-      args: {
-        previousFrame: currentFrame,
-        nextFrame,
-        ...(documentTransform ? { transform: documentTransform } : {}),
-      },
-    } as const;
-    let planned: ReturnType<typeof planHistoryAppend> | undefined;
-    try {
-      planned = planHistoryAppend({
-        item,
-        timeline: {
-          entries: current.history,
-          cursor: current.historyIndex,
-          branchRevision: current.branchRevision ?? 0,
-        },
-        currentFrame,
-      });
-    } catch (error) {
-      // Cropping is a legacy document edit. If its optional durable plan fails,
-      // still append the exact frame change and let StoreContext rebuild the
-      // shadow from the authoritative history.
-      console.error('Unable to plan durable history for a document frame change', error);
+    const applied = commitDocumentFrame(current, nextFrame, { documentTransform, deleteCropped });
+    if (!applied && deleteCropped) {
+      onRefused?.('The cropped pixels could not be deleted. There may not be enough memory.');
     }
-    const entry = planned?.entry ?? createHistoryItem(item);
-    let nextLayers = current.layers;
-    if (documentTransform) {
-      try {
-        nextLayers = Object.fromEntries(
-          Object.values(current.layers).map((layer) => [
-            layer.id,
-            transformLayerForDocument(layer, documentTransform, `${entry.id}:${layer.id}`),
-          ])
-        );
-      } catch (error) {
-        console.warn('applyDocumentCrop refused a document rotation that exceeds layer transform limits', error);
-        return false;
-      }
+    return applied;
+  };
+
+  /**
+   * `Image > Canvas Size`: gives the document frame a new size around `anchor`. No layer is read or
+   * written, so pixels left outside a smaller canvas stay on their layers, and the area a larger
+   * one adds is transparent wherever no layer has pixels, around a Background layer too.
+   *
+   * Returns false, with nothing changed, when the size is refused or the document is busy. A size
+   * equal to the current one is accepted and records nothing. Another tool's finished but
+   * uncommitted edit is committed first, as its own entry, as for the other document commands.
+   */
+  const applyCanvasSize = (size: Size, anchor: CanvasAnchor): boolean => {
+    const requested = getCurrentState();
+    if (!isStoreMounted() || isDocumentGestureOpen() || !renderSnapshotIsCurrent(requested)) return false;
+    if (canvasSizeRefusal(size, requested.totalSize, requested.layers) !== null) return false;
+    if (size.width === requested.totalSize.width && size.height === requested.totalSize.height) return true;
+    // A crop box is stored relative to the frame, so moving the frame would move it over the content.
+    const toolArgs = currentArgsRef.current;
+    if (toolArgs?.toolName === 'crop' && toolArgs.rect) return false;
+
+    discardFilterGalleryDraftsBeforeLayerCommand();
+    if (commitDirtyTool(false, undefined, { baseLayers: requested.layers }) === null) return false;
+    const current = getCurrentState();
+    // The edit just committed can have enlarged a layer.
+    if (canvasSizeRefusal(size, current.totalSize, current.layers) !== null) return false;
+    const currentFrame = current.documentFrame ?? documentFrameFromSize(current.totalSize);
+    return commitDocumentFrame(current, canvasSizeFrame(currentFrame, size, anchor), { command: 'canvas-size' });
+  };
+
+  /**
+   * `Image > Image Size`: resamples every layer, hidden and locked ones included, and scales its place,
+   * as one entry. Pixels outside the frame are kept. An active selection is cleared by the same entry.
+   *
+   * Returns null when it is done, or the reason nothing was changed. All sizes are checked before
+   * anything is allocated, and also before another tool's finished edit is committed: that edit can
+   * itself be what Image Size cannot resize. The edit then becomes its own entry, as for Canvas Size.
+   *
+   * `method` null is Resample off: `size` must be the size the document has. `resolution` (ppi) is set
+   * in the same entry when it is given and differs. When only the resolution changes, whatever the
+   * method, no layer is read, copied or refused, and the selection stays.
+   */
+  const applyImageSize = (size: Size, method: ResampleMethod | null, resolution?: number): string | null => {
+    const busy = 'The image could not be resized now. Finish the current edit, then try again.';
+    const requested = getCurrentState();
+    if (!isStoreMounted() || isDocumentGestureOpen() || !renderSnapshotIsCurrent(requested)) return busy;
+    // A crop box is stored relative to the frame, and an open text box would become a text layer.
+    const toolArgs = currentArgsRef.current;
+    if ((toolArgs?.toolName === 'crop' || toolArgs?.toolName === 'text') && toolArgs.rect) return busy;
+    const ppi = resolution === undefined ? null : toDocumentResolution(resolution);
+    if (resolution !== undefined && ppi === null) return 'The resolution is not usable.';
+    const resolutionChangeIn = (state: typeof requested): ResolutionChange | undefined => {
+      const previous = state.documentResolution ?? null;
+      return ppi !== null && ppi !== previous ? { previous, next: ppi } : undefined;
+    };
+    if (size.width === requested.totalSize.width && size.height === requested.totalSize.height) {
+      if (!resolutionChangeIn(requested)) return null;
+      discardFilterGalleryDraftsBeforeLayerCommand();
+      if (commitDirtyTool(false, undefined, { baseLayers: requested.layers }) === null) return busy;
+      const current = getCurrentState();
+      commitDocumentResolution(current, resolutionChangeIn(current)!);
+      return null;
     }
-    dispatch({
-      type: 'COMMIT_DOCUMENT_EDIT',
-      payload: {
-        updates: {
-          documentFrame: nextFrame,
-          totalSize: documentFrameSize(nextFrame),
-          ...(documentTransform ? { layers: nextLayers } : {}),
-        },
-        historyItem: entry,
-        ...(planned ? { durableEntry: planned.durableEntry, durableDiagnostics: planned.diagnostics } : {}),
-      },
-    });
-    return true;
+    if (method === null) return 'The number of pixels can only change with Resample on.';
+
+    const refusalIn = (state: typeof requested, staged: LayersRecord) =>
+      imageSizeRefusal(size, state.documentFrame ?? documentFrameFromSize(state.totalSize), staged);
+    // A filter draft is discarded below, never committed, so it does not count.
+    const drafts = filterGalleryDraftPreviews();
+    const staged = { ...requested.layers };
+    for (const [id, preview] of Object.entries(previewLayersRef.current)) {
+      if (staged[id] && !drafts.has(preview)) staged[id] = preview.layer;
+    }
+    const refusal = refusalIn(requested, staged);
+    if (refusal !== null) return refusal;
+
+    discardFilterGalleryDraftsBeforeLayerCommand();
+    if (commitDirtyTool(false, undefined, { baseLayers: requested.layers }) === null) return busy;
+    const current = getCurrentState();
+    const committedRefusal = refusalIn(current, current.layers);
+    if (committedRefusal !== null) return committedRefusal;
+    const { x, y } = current.documentFrame ?? documentFrameFromSize(current.totalSize);
+    const applied = commitDocumentFrame(
+      current,
+      { x, y, ...size },
+      { command: 'image-size', resample: method, resolution: resolutionChangeIn(current) }
+    );
+    return applied ? null : 'The image could not be resized. There may not be enough memory.';
   };
 
   async function mergeLayers(name: string): Promise<Layer | null> {
@@ -2512,7 +3035,12 @@ export const useLayers = () => {
   }
 
   async function mergeAllLayers(): Promise<Layer | null> {
-    return mergeLayers('Merged Layer');
+    const endWork = beginLayerWork(documentId);
+    try {
+      return await mergeLayers('Merged Layer');
+    } finally {
+      endWork();
+    }
   }
 
   /**
@@ -2538,14 +3066,11 @@ export const useLayers = () => {
    * touched, which is what preserves the pixels: a non-bedrock source is positioned
    * by `pos` alone, where `createLayerSource` re-pins a bedrock one to the origin.
    *
-   * Refused unless the backing layer is the entire stack. Both layer constructors
-   * place a created layer at `maxOrder + 1` (`createLayerSource` in the live path,
-   * `sourceToRuntimeLayer` in the durable one), so converting under any other layer
-   * would stack an opaque copy of the whole frame on top of it — and do so
-   * identically on every replay, which is what makes this a rule rather than a
-   * nicety. Widening it needs a stacking seam this one action does not have: either
-   * a second `REORDER_ACTION` entry, or a source-edit operation that admits a
-   * raster, which `replace-layer-source` deliberately does not.
+   * The layer keeps its place in the stack, as in Photoshop: a create that names a
+   * layer already there takes its order instead of `maxOrder + 1`
+   * (`deriveLayerNameAndOrder`, shared by `createLayerSource` in the live path and
+   * legacy replay and by `sourceToRuntimeLayer` in the durable one). So layers
+   * above stay above it, with no second reorder entry.
    */
   async function convertBedrockLayer(id?: LayerId | null): Promise<Layer | null> {
     const bedrockId = id ?? activeLayerId ?? undefined;
@@ -2563,8 +3088,7 @@ export const useLayers = () => {
       !renderSnapshotIsCurrent(requestState) ||
       renderSelector.source === 'pending' ||
       !requestLayer?.isBedrock ||
-      !requestLayer.visible ||
-      Object.keys(requestState.layers).length !== 1
+      !requestLayer.visible
     ) {
       return null;
     }
@@ -2574,12 +3098,14 @@ export const useLayers = () => {
     const claimKey = `${requestState.documentId}:${requestState.documentRevision}:${bedrockId}`;
     if (bedrockConversionClaimsRef.current.has(claimKey)) return null;
     bedrockConversionClaimsRef.current.add(claimKey);
+    const endWork = beginLayerWork(requestState.documentId);
 
     let bitmap: ImageLayerSource['bitmap'] | null = null;
     let ownsBitmap = false;
     let adopted = false;
+    let publicationHistory: ReturnType<typeof getCurrentState>['history'] | null = null;
     let rasterCanvas: OffscreenCanvas | HTMLCanvasElement | null = null;
-    let sourcePosition: Layer['pos'] | null = null;
+    let sourcePosition: Layer['pos'];
     try {
       // Flush a completed preview before capturing the source pixels. An open
       // gesture was refused above because its draft still belongs to its owner, and a
@@ -2598,7 +3124,6 @@ export const useLayers = () => {
         hasPendingDirtyToolState() ||
         conversionState.documentId !== requestState.documentId ||
         conversionState.documentRevision !== requestState.documentRevision ||
-        Object.keys(conversionState.layers).length !== 1 ||
         !bedrock?.isBedrock ||
         !layersDifferOnlyByPresentation(committedLayers, conversionState.layers)
       ) {
@@ -2705,7 +3230,6 @@ export const useLayers = () => {
         latestState.documentRevision !== conversionState.documentRevision ||
         !timelineUnchanged ||
         !documentGeometryUnchanged ||
-        Object.keys(latestState.layers).length !== 1 ||
         !latestBedrock?.isBedrock ||
         !layersDifferOnlyByPresentation(conversionState.layers, latestState.layers)
       ) {
@@ -2716,12 +3240,14 @@ export const useLayers = () => {
         kind: 'image',
         bitmap,
         name: latestBedrock.name,
-        pos: { ...sourcePosition! },
+        pos: { ...sourcePosition },
         isBedrock: false,
+        fromBackground: true,
       };
 
       const converted = createLayerSource({ layerId: bedrockId, layers: latestState.layers, source });
 
+      publicationHistory = latestState.history;
       _addLayer(
         converted,
         { layerId: bedrockId, actionName: NEW_LAYER_ACTION, layerSource: source },
@@ -2730,17 +3256,24 @@ export const useLayers = () => {
       );
       // One registration covers all three aliases the raster now has:
       // `layer.bitmap`, `layer.source.bitmap` and the entry's `layerSource.bitmap`.
-      adoptLayerBitmaps([bitmap]);
       adopted = true;
+      adoptLayerBitmaps([bitmap]);
       drawAllLayers();
       return converted;
     } finally {
+      endWork();
       bedrockConversionClaimsRef.current.delete(claimKey);
       if (rasterCanvas) {
         rasterCanvas.width = 0;
         rasterCanvas.height = 0;
       }
-      if (bitmap && ownsBitmap && !adopted) (bitmap as ImageBitmap).close();
+      if (bitmap && !adopted) {
+        if (publicationHistory && isPublishedImage(bedrockId, bitmap, publicationHistory)) {
+          adoptLayerBitmaps([bitmap]);
+        } else if (ownsBitmap) {
+          (bitmap as ImageBitmap).close();
+        }
+      }
     }
   }
 
@@ -2770,6 +3303,8 @@ export const useLayers = () => {
     mergeAllLayers,
     convertBedrockLayer,
     applyDocumentCrop,
+    applyCanvasSize,
+    applyImageSize,
     publishSmallCapsTextDraftPreview,
     clearSmallCapsTextDraftPreview,
   };

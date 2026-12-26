@@ -286,14 +286,33 @@ describe('GIF frame geometry admission', () => {
     expect(image).not.toHaveBeenCalled();
   });
 
+  it('opens a large ordinary animation of 55 frames and about 19 MiB in full-size sub-blocks', async () => {
+    const frame = imageFrame(0, 0, 8, 8, { payload: new Uint8Array(360_000) });
+    const file = gif(
+      8,
+      8,
+      Array.from({ length: 55 }, () => frame)
+    );
+    expect(file.size).toBeGreaterThan(18.9 * 1024 * 1024);
+    const image = mockImageLoad();
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:large-animation');
+    const slice = vi.spyOn(file, 'slice');
+
+    await expect(loadImageFile(file)).resolves.toMatchObject({ width: 8, height: 8 });
+    expect(image).toHaveBeenCalledOnce();
+    expect(slice.mock.calls.every(([start, end]) => Number(end) - Number(start) <= 4 * 1024)).toBe(true);
+  }, 30_000);
+
   it('bounds block traversal before native decode', async () => {
-    const manyExtensions = Array.from({ length: 32_768 }, () => Uint8Array.of(0x21, 0xfe, 0));
-    const file = gif(1, 1, manyExtensions);
+    // Empty comment extensions count two blocks each, so these and the trailer are one block over the budget.
+    const manyExtensions = new Uint8Array(3 * 524_288);
+    for (let offset = 0; offset < manyExtensions.length; offset += 3) manyExtensions.set([0x21, 0xfe, 0], offset);
+    const file = gif(1, 1, [manyExtensions]);
     const createUrl = vi.spyOn(URL, 'createObjectURL');
     const image = vi.spyOn(globalThis, 'Image');
 
     await expect(loadImageFile(file)).rejects.toThrow('GIF has too many blocks to inspect');
     expect(createUrl).not.toHaveBeenCalled();
     expect(image).not.toHaveBeenCalled();
-  });
+  }, 30_000);
 });

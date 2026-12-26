@@ -904,38 +904,35 @@ who meets the second phrasing is not surprised; no change.
 | Tool Preset Picker         | The saved-tool-preset drop-down at the left end of the bar; ships one, "Circular Rainbow"              | 1 preset              | `missing`  | —                                                                                      |
 | Tool Mode                  | Live gradient vs Classic gradient; changes which options follow (24.5+)                                | Gradient              | `missing`  | —                                                                                      |
 | Gradient preset picker     | Click the swatch for the Gradient Editor, its arrow for the presets library                            | the shipped library   | `missing`  | —                                                                                      |
-| Gradient Type              | Linear, Radial, Angular, Reflected, Diamond                                                            | Linear                | `partial`  | `src/components/ToolbarsRight/Gradient/Gradient.tsx` — `GRADIENT_TYPES`                |
+| Gradient Type              | Linear, Radial, Angular, Reflected, Diamond                                                            | Linear                | `present`  | `src/components/ToolbarsRight/Gradient/Gradient.tsx` — `GRADIENT_TYPES`                |
 | Mode                       | Blend mode the gradient composites with — **Classic tool only**                                        | Normal                | `missing`  | —                                                                                      |
 | Opacity                    | Opacity of the whole fill, multiplied over the gradient's own alpha ramp — **Classic tool only**       | 100%, 0–100           | `partial`  | `src/components/ToolbarsRight/Gradient/Gradient.tsx` — `Gradient()`'s `Opacity` slider |
 | Dither                     | Noise the interpolation to break 8-bit banding                                                         | not stated            | `missing`  | —                                                                                      |
 | Transparency               | Applies the gradient's opacity stops — **Classic tool only**                                           | off                   | `missing`  | —                                                                                      |
-| Reverse                    | Swap the gradient ends                                                                                 | off                   | `missing`  | —                                                                                      |
+| Reverse                    | Swap the gradient ends                                                                                 | off                   | `present`  | `src/components/ToolbarsRight/Gradient/Gradient.tsx` — the `Reverse` checkbox          |
 | Method                     | Perceptual (OKLab) / Linear / Classic interpolation                                                    | Perceptual since 23.0 | `missing`  | —                                                                                      |
 | On-canvas gradient handles | Two end handles and a midpoint, draggable on canvas; dragging the line itself moves the whole gradient | —                     | `missing`  | —                                                                                      |
 
-**App verdict: the fill is right, everything around it is thinner, and the handles are gone.** Four
-controls against Photoshop's eleven, and the app's four do not even include the one Photoshop's bar
-opens with. `GradientToolArgs` holds exactly `type`, `from`, `to`,
-`colorA`, `colorB`, `alpha` and nothing else (`src/tools/gradient.ts` — `GradientToolArgs`), which is
-the structural reason for most of the rows above. The `Type` select carries **two** entries, Linear
-and Radial (`src/components/ToolbarsRight/Gradient/Gradient.tsx` — `GRADIENT_TYPES`); Angle,
-Reflected and Diamond have no
-representation in a fixed `from`/`to` pair. `Method` is the most consequential omission of the three
-missing options, because the app interpolates the two stops as plain
-per-channel RGB (`src/tools/gradient.ts` — `sampleStop()`, one stop sampled at `t` in each channel),
-which is
-closest to the Classic behaviour Photoshop stopped defaulting to in 23.0 — so every gradient this
-editor paints is one dropdown away from a different ramp. `Opacity` is the
-one control the app carries that the current tool's bar does not: Photoshop has moved it onto
-the Gradient Fill layer, and the app still shows it as a bar slider, which is what its `partial` status
-records. The preset picker and the Gradient Editor are absent entirely, so there are
-no multi-stop gradients, no per-stop opacity or position, no midpoints, and no gradient styles. The
-two stops are two colour inputs in the bar (`src/components/ToolbarsRight/Gradient/Gradient.tsx` —
-`Gradient()`'s `Colour A` and `Colour B` inputs) rather than a picker, and
-they are the tool's only gradient state — there is no Foreground-to-Background preset and nothing
-to reset to. **The verdict is `partial` and not `placeholder`** because the fill does reach the
-document as a real raster with a real history entry; what it commits is simply a narrower, uneditable
-gradient than Photoshop's tool commits, which is the definition `partial` is for.
+**App verdict: the fill is right, everything around it is thinner, and the handles are gone.** Five
+controls against Photoshop's eleven, and the app's five do not include the one Photoshop's bar
+opens with. `GradientToolArgs` holds `type`, `from`, `to`, `colorA`, `colorB`, `alpha` and `reverse`,
+the last stored only when on (`src/tools/gradient.ts` — `GradientToolArgs`). The `Type` select carries
+all five entries (`src/components/ToolbarsRight/Gradient/Gradient.tsx` — `GRADIENT_TYPES`). Angle,
+Reflected and Diamond are built from Adobe's short definitions; no shape has been measured against
+Photoshop. `Method` is the most consequential omission of the missing options, because the app
+interpolates the two stops as plain per-channel RGB (`src/tools/gradient.ts` — `sampleStop()`, one stop
+sampled at `t` in each channel), which is closest to the Classic behaviour Photoshop stopped defaulting
+to in 23.0 — so every gradient this editor paints is one dropdown away from a different ramp. `Opacity`
+is the one control the app carries that the current tool's bar does not: Photoshop has moved it onto the
+Gradient Fill layer, and the app still shows it as a bar slider, which is what its `partial` status
+records. The preset picker and the Gradient Editor are absent entirely, so there are no multi-stop
+gradients, no per-stop opacity or position, no midpoints, and no gradient styles. The two stops are two
+colour inputs in the bar (`src/components/ToolbarsRight/Gradient/Gradient.tsx` — `Gradient()`'s
+`Colour A` and `Colour B` inputs) rather than a picker, and with `Reverse` they are the tool's only
+colour state — there is no Foreground-to-Background preset and nothing to reset to. **The verdict is
+`partial` and not `placeholder`** because the fill does reach the document as a real raster with a real
+history entry; what it commits is simply a narrower, uneditable gradient than Photoshop's tool commits,
+which is the definition `partial` is for.
 
 **The handles are genuinely absent, and I checked carefully.** `GradientToolArea` accepts
 `overlayCtxRef` and **never draws to it** — the `GradientToolArea` JSDoc in

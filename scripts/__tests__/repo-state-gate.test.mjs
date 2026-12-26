@@ -37,6 +37,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -44,11 +45,14 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, isAbsolute, join, relative as relativePath } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative as relativePath } from 'node:path';
 import { relativePathInside, samePath } from '../lib/path-identity.mjs';
 
 import {
   OPERATION_MARKERS,
+  GIT_DIAGNOSTIC_TIMEOUT_MS,
+  GIT_METADATA_MAX_BYTES,
+  readBoundedGitMetadata,
   abortCommand,
   findings,
   parseWorktreeListing,
@@ -970,57 +974,6 @@ describe('the report says which remedy applies, and warns about the destructive 
     );
   });
 
-  it('blocks unknown or unreadable operation state in a scoped landing report', () => {
-    const worktrees = [
-      {
-        name: 'registered-main',
-        path: '/registered-main',
-        branch: 'main',
-        present: true,
-        gitDir: '/registered-main/.git',
-        operations: [],
-        unmerged: [],
-      },
-      {
-        name: 'candidate',
-        path: '/candidate',
-        branch: 'wt/candidate',
-        present: true,
-        gitDir: '/candidate/.git',
-        operations: [],
-        unmerged: [],
-      },
-      {
-        name: 'unknown',
-        path: '/unknown',
-        branch: null,
-        present: false,
-        gitDir: '/unknown/.git',
-        operations: [],
-        unmerged: [],
-        readError: 'administrative directory could not be described',
-      },
-    ];
-    const out = [];
-    const err = [];
-    const r = run({
-      landing: {
-        sourceBranch: 'wt/candidate',
-        mainPath: '/registered-main',
-        mainGitDir: '/registered-main/.git',
-        mainIdentity: 'test-main-identity',
-      },
-      scan: () => ({ ok: true, reason: null, roster: worktrees.length, worktrees }),
-      out: { write: (text) => out.push(text) },
-      err: { write: (text) => err.push(text) },
-    });
-
-    expect(r.code).toBe(1);
-    expect(out.join('')).toContain('landing scope BLOCKED');
-    expect(err.join('')).toContain('unknown');
-    expect(err.join('')).toContain('BLOCKS selected landing');
-  });
-
   it('matches a registered main checkout reached through a filesystem alias', () => {
     const root = scratch();
     const mainPath = join(root, 'main');
@@ -1810,5 +1763,510 @@ describe('unmergedPaths returns exactly what `git diff --name-only --diff-filter
 
     expect(unmergedPaths(repo)).toEqual(paths);
     expect(unmergedPaths(repo)).toEqual(diffUnmerged(repo));
+  });
+});
+
+describe('a landing scope blocks only on the selected source and the registered main checkout', () => {
+  const landingFor = (repo, sourceBranch = 'wt/candidate') => ({
+    sourceBranch,
+    mainPath: realpathSync(repo),
+    mainGitDir: resolveGitDir(repo),
+    mainIdentity: 'test-main-identity',
+  });
+
+  /** The scoped report with its structured result, which `report` drops. */
+  function scoped(repo, options = {}) {
+    const out = [];
+    const err = [];
+    const result = run({
+      cwd: repo,
+      out: { write: (text) => out.push(text) },
+      err: { write: (text) => err.push(text) },
+      ...options,
+      landing: options.landing ?? landingFor(repo),
+    });
+    return { out: out.join(''), err: err.join(''), code: result.code, landing: result.landing };
+  }
+
+  /** Every file under the given directories, by relative name and content, so a read-only run can be proven read-only. */
+  function fingerprint(...dirs) {
+    return dirs.map((dir) =>
+      readdirSync(dir, { recursive: true, withFileTypes: true })
+        .filter((entry) => entry.isFile())
+        .map((entry) => {
+          const file = join(entry.parentPath, entry.name);
+          return `${relativePath(dir, file)}\u0000${createHash('sha256').update(readFileSync(file)).digest('hex')}`;
+        })
+        .sort()
+    );
+  }
+
+  const unrelatedPaths = (r) => r.landing.unrelated.map(({ path }) => path);
+
+  it('lets a detached sibling in a real bisect, which has no branch, stand beside the landing', () => {
+    const repo = makeRepo();
+    addWorktree(repo, 'candidate');
+    const sibling = join(scratch(), 'detached');
+    git(repo, 'worktree', 'add', '--detach', sibling);
+    git(sibling, 'bisect', 'start');
+    expect(existsSync(join(resolveGitDir(sibling), 'BISECT_LOG'))).toBe(true);
+    expect(report(repo).code).toBe(1);
+    const before = fingerprint(sibling, resolveGitDir(sibling));
+
+    const r = scoped(repo);
+
+    expect(r.code).toBe(0);
+    expect(r.out).toContain('landing scope clear for wt/candidate');
+    expect(r.err).toContain('BISECT_LOG');
+    expect(r.err).toContain('unrelated worktree; preserved and non-blocking');
+    expect(unrelatedPaths(r).some((path) => samePath(path, sibling))).toBe(true);
+    expect(fingerprint(sibling, resolveGitDir(sibling))).toEqual(before);
+  });
+
+  it('lets a detached sibling mid-rebase on the same commit as the candidate stand beside the landing', () => {
+    const repo = addConflictingBranch(makeRepo(), 'theirs');
+    const candidate = addWorktree(repo, 'candidate');
+    const sibling = join(scratch(), 'same-tip');
+    git(repo, 'worktree', 'add', '--detach', sibling, 'main');
+    expect(git(sibling, 'rev-parse', 'HEAD')).toBe(git(candidate, 'rev-parse', 'HEAD'));
+    expect(gitAllowingExit(sibling, 'rebase', 'theirs').status).not.toBe(0);
+    expect(existsSync(join(resolveGitDir(sibling), 'rebase-merge'))).toBe(true);
+    const before = fingerprint(sibling, resolveGitDir(sibling));
+
+    const r = scoped(repo);
+
+    expect(r.code).toBe(0);
+    expect(r.err).toContain('rebase');
+    expect(unrelatedPaths(r).some((path) => samePath(path, sibling))).toBe(true);
+    expect(fingerprint(sibling, resolveGitDir(sibling))).toEqual(before);
+  });
+
+  it('lets a named sibling with a dirty merge and an untracked file stand beside the landing', () => {
+    const repo = addConflictingBranch(makeRepo(), 'theirs');
+    addWorktree(repo, 'candidate');
+    const sibling = addWorktree(repo, 'dirty');
+    mergeThatConflicts(sibling, 'theirs');
+    writeFileSync(join(sibling, 'notes.txt'), 'unsaved\n');
+    const before = fingerprint(sibling, resolveGitDir(sibling));
+
+    const r = scoped(repo);
+
+    expect(r.code).toBe(0);
+    expect(r.err).toContain('MERGE_HEAD');
+    expect(fingerprint(sibling, resolveGitDir(sibling))).toEqual(before);
+  });
+
+  it('lets a sibling whose private git directory cannot be read stand beside the landing', () => {
+    const repo = makeRepo();
+    addWorktree(repo, 'candidate');
+    const sibling = addWorktree(repo, 'unreadable');
+    rmSync(join(resolveGitDir(sibling), 'HEAD'));
+    const unreadable = report(repo);
+    expect(unreadable.code).toBe(1);
+    expect(unreadable.err).toContain('NOT READ');
+
+    const r = scoped(repo);
+
+    expect(r.code).toBe(0);
+    expect(r.out).toContain('landing scope clear for wt/candidate');
+    expect(r.err).toContain('NOT READ');
+    expect(r.landing.unrelated.map(({ name }) => name)).toEqual(['unreadable']);
+    expect(r.landing.blockers).toEqual([]);
+  });
+
+  it('lets a sibling whose registration is malformed stand beside the landing', () => {
+    const repo = makeRepo();
+    addWorktree(repo, 'candidate');
+    const sibling = addWorktree(repo, 'malformed');
+    const admin = resolveGitDir(sibling);
+    rmSync(join(admin, 'gitdir'));
+    mkdirSync(join(admin, 'gitdir'));
+
+    const r = scoped(repo);
+
+    expect(r.code).toBe(0);
+    expect(r.err).toContain('NOT READ');
+    expect(r.err).toContain('could not be read (EISDIR)');
+    expect(r.landing.unrelated.map(({ name }) => name)).toEqual(['malformed']);
+    expect(r.landing.blockers).toEqual([]);
+    expect(existsSync(join(admin, 'gitdir'))).toBe(true);
+  });
+
+  it('lets an injected unreadable sibling with no branch stand beside the landing', () => {
+    const base = { operations: [], unmerged: [], present: true };
+    const worktrees = [
+      { ...base, name: 'registered-main', path: '/registered-main', branch: 'main', gitDir: '/registered-main/.git' },
+      { ...base, name: 'candidate', path: '/candidate', branch: 'wt/candidate', gitDir: '/candidate/.git' },
+      {
+        ...base,
+        name: 'unknown',
+        path: '/unknown',
+        branch: null,
+        present: false,
+        gitDir: '/unknown/.git',
+        readError: 'administrative directory could not be described',
+      },
+    ];
+
+    const r = scoped('/registered-main', {
+      landing: {
+        sourceBranch: 'wt/candidate',
+        mainPath: '/registered-main',
+        mainGitDir: '/registered-main/.git',
+        mainIdentity: 'test-main-identity',
+      },
+      scan: () => ({ ok: true, reason: null, roster: worktrees.length, worktrees }),
+    });
+
+    expect(r.code).toBe(0);
+    expect(r.err).toContain('unknown');
+    expect(r.err).toContain('NOT READ');
+    expect(r.landing.unrelated).toEqual([{ name: 'unknown', path: '/unknown' }]);
+    expect(r.landing.blockers).toEqual([]);
+  });
+
+  describe('still blocks what the landing actually depends on', () => {
+    const healthy = (overrides = {}) => {
+      const base = { operations: [], unmerged: [], present: true, readError: null };
+      return [
+        { ...base, name: 'registered-main', path: '/registered-main', branch: 'main', gitDir: '/registered-main/.git' },
+        { ...base, name: 'candidate', path: '/candidate', branch: 'wt/candidate', gitDir: '/candidate/.git' },
+      ].map((record) => ({ ...record, ...(overrides[record.name] ?? {}) }));
+    };
+    const landing = {
+      sourceBranch: 'wt/candidate',
+      mainPath: '/registered-main',
+      mainGitDir: '/registered-main/.git',
+      mainIdentity: 'test-main-identity',
+    };
+    const through = (worktrees, over = {}) =>
+      scoped('/registered-main', {
+        landing,
+        scan: () => ({ ok: true, reason: null, roster: worktrees.length, worktrees }),
+        ...over,
+      });
+
+    it('blocks a selected source that cannot be read', () => {
+      const r = through(healthy({ candidate: { readError: 'its HEAD could not be read' } }));
+
+      expect(r.code).toBe(1);
+      expect(r.landing.blockers).toEqual([{ name: 'candidate', path: '/candidate' }]);
+      expect(r.err).toContain('BLOCKS selected landing');
+    });
+
+    it('blocks a selected source with an operation in progress', () => {
+      const r = through(
+        healthy({ candidate: { operations: [{ operation: 'rebase', marker: 'rebase-merge', value: null }] } })
+      );
+
+      expect(r.code).toBe(1);
+      expect(r.landing.blockers).toEqual([{ name: 'candidate', path: '/candidate' }]);
+    });
+
+    it('blocks when no worktree is on the source branch', () => {
+      const r = through(healthy(), {
+        landing: { ...landing, sourceBranch: 'wt/missing' },
+      });
+
+      expect(r.code).toBe(1);
+      expect(r.landing.errors).toContain('source branch does not identify exactly one present, non-bare worktree');
+    });
+
+    it('blocks when the source checkout is detached, so no record identifies it', () => {
+      const r = through(healthy({ candidate: { branch: null } }));
+
+      expect(r.code).toBe(1);
+      expect(r.landing.errors).toContain('source branch does not identify exactly one present, non-bare worktree');
+    });
+
+    it('blocks a registered main checkout that cannot be read', () => {
+      const r = through(healthy({ 'registered-main': { readError: 'its index could not be read' } }));
+
+      expect(r.code).toBe(1);
+      expect(r.landing.errors.join(' ')).toContain('registered main checkout could not be read');
+    });
+
+    it('blocks a registered main checkout with an operation in progress', () => {
+      const r = through(
+        healthy({ 'registered-main': { operations: [{ operation: 'merge', marker: 'MERGE_HEAD', value: null }] } })
+      );
+
+      expect(r.code).toBe(1);
+      expect(r.landing.blockers).toEqual([{ name: 'registered-main', path: '/registered-main' }]);
+    });
+
+    it('blocks without naming a branchless sibling when no source branch was given', () => {
+      const r = through(
+        [
+          ...healthy(),
+          {
+            operations: [],
+            unmerged: [],
+            present: true,
+            name: 'bisect',
+            path: '/bisect',
+            branch: null,
+            gitDir: '/bisect/.git',
+            readError: null,
+          },
+        ].map((record) =>
+          record.name === 'bisect'
+            ? { ...record, operations: [{ operation: 'bisect', marker: 'BISECT_LOG', value: null }] }
+            : record
+        ),
+        { landing: { ...landing, sourceBranch: null } }
+      );
+
+      expect(r.code).toBe(1);
+      expect(r.landing.errors).toContain('source branch must identify a non-main candidate branch');
+      expect(r.landing.blockers).toEqual([]);
+      expect(r.landing.unrelated).toEqual([{ name: 'bisect', path: '/bisect' }]);
+    });
+
+    it('blocks every record that claims the source branch or shares its path when more than one does', () => {
+      const claim = { operations: [], unmerged: [], present: true, readError: null };
+      const worktrees = [
+        ...healthy(),
+        {
+          ...claim,
+          name: 'twin',
+          path: '/twin',
+          branch: 'wt/candidate',
+          gitDir: '/twin/.git',
+          operations: [{ operation: 'merge', marker: 'MERGE_HEAD', value: null }],
+        },
+        {
+          ...claim,
+          name: 'ghost',
+          path: undefined,
+          branch: 'wt/candidate',
+          gitDir: '/ghost/.git',
+          readError: 'unreadable',
+        },
+        { ...claim, name: 'shadow', path: '/twin', branch: null, gitDir: '/shadow/.git', readError: 'unreadable' },
+        { ...claim, name: 'bystander', path: '/bystander', branch: null, gitDir: '/bystander/.git', readError: 'x' },
+      ];
+
+      const r = through(worktrees);
+
+      expect(r.code).toBe(1);
+      expect(r.landing.errors).toContain('source branch does not identify exactly one present, non-bare worktree');
+      expect(r.landing.blockers.map(({ name }) => name).sort()).toEqual(['ghost', 'shadow', 'twin']);
+      expect(r.landing.unrelated).toEqual([{ name: 'bystander', path: '/bystander' }]);
+    });
+
+    it('blocks a main identity that was not verified', () => {
+      const r = through(healthy(), { landing: { ...landing, mainIdentity: '' } });
+
+      expect(r.code).toBe(1);
+      expect(r.landing.errors).toContain('registered main identity was not verified against its private Git directory');
+    });
+
+    it('blocks a record that reuses the selected source checkout path, whatever branch it claims', () => {
+      const worktrees = [
+        ...healthy(),
+        {
+          operations: [],
+          unmerged: [],
+          present: true,
+          name: 'shadow',
+          path: '/candidate',
+          branch: null,
+          gitDir: '/shadow/.git',
+          readError: 'its HEAD could not be read',
+        },
+      ];
+
+      const r = through(worktrees);
+
+      expect(r.code).toBe(1);
+      expect(r.landing.blockers).toEqual([{ name: 'shadow', path: '/candidate' }]);
+    });
+  });
+});
+
+describe('bounded diagnostic metadata reads (PEWORK-1508)', () => {
+  function fakeMetadata(
+    bytes,
+    { kind = 'file', size = bytes.length, openedKind = kind, changed = false, missing = false, openError = null } = {}
+  ) {
+    const calls = [];
+    let offset = 0;
+    const stat = (type, ino = 7) => ({ isFile: () => type === 'file', size, dev: 1, ino });
+    const io = {
+      lstatSync() {
+        calls.push('lstat');
+        if (missing) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+        return stat(kind);
+      },
+      openSync() {
+        calls.push('open');
+        if (openError) throw openError;
+        return 42;
+      },
+      fstatSync() {
+        calls.push('fstat');
+        return stat(openedKind, changed ? 8 : 7);
+      },
+      readSync(fd, target, start, length) {
+        calls.push('read');
+        expect(fd).toBe(42);
+        expect(start + length).toBeLessThanOrEqual(GIT_METADATA_MAX_BYTES + 1);
+        // Model short reads, too, not just a single read returning all bytes.
+        const count = Math.min(37, bytes.length - offset, length);
+        bytes.copy(target, start, offset, offset + count);
+        offset += count;
+        return count;
+      },
+      closeSync(fd) {
+        expect(fd).toBe(42);
+        calls.push('close');
+      },
+    };
+    return { io, calls };
+  }
+
+  it.each(['fifo', 'device', 'directory', 'symlink', 'unknown'])('refuses %s before open or read', (kind) => {
+    const { io, calls } = fakeMetadata(Buffer.from('not read'), { kind });
+    expect(() => readBoundedGitMetadata('synthetic', io)).toThrow(/bounded regular/);
+    expect(calls).toEqual(['lstat']);
+  });
+
+  it('refuses an oversized regular file before open', () => {
+    const { io, calls } = fakeMetadata(Buffer.alloc(0), { size: GIT_METADATA_MAX_BYTES + 1 });
+    expect(() => readBoundedGitMetadata('synthetic', io)).toThrow(/bounded regular/);
+    expect(calls).toEqual(['lstat']);
+  });
+
+  it('keeps initial missing and empty metadata distinct from a failed open', () => {
+    const missing = fakeMetadata(Buffer.alloc(0), { missing: true });
+    expect(readBoundedGitMetadata('synthetic', missing.io)).toBeNull();
+    expect(missing.calls).toEqual(['lstat']);
+    const empty = fakeMetadata(Buffer.alloc(0));
+    expect(readBoundedGitMetadata('synthetic', empty.io)).toBe('');
+    expect(empty.calls.at(-1)).toBe('close');
+    const gone = fakeMetadata(Buffer.alloc(0), { openError: Object.assign(new Error('raced'), { code: 'ENOENT' }) });
+    expect(() => readBoundedGitMetadata('synthetic', gone.io)).toThrow(/raced/);
+  });
+
+  it('preserves bounded relative and newline-containing native paths', () => {
+    const { io, calls } = fakeMetadata(Buffer.from('../../../path\nwith spaces/.git\n'));
+    expect(readBoundedGitMetadata('synthetic', io)).toBe('../../../path\nwith spaces/.git');
+    expect(calls.at(-1)).toBe('close');
+  });
+
+  it('reads at most the cap plus one byte even if the opened file grows', () => {
+    const { io, calls } = fakeMetadata(Buffer.alloc(GIT_METADATA_MAX_BYTES + 1, 65), { size: 12 });
+    expect(() => readBoundedGitMetadata('synthetic', io)).toThrow(/grew past/);
+    expect(calls.at(-1)).toBe('close');
+    const exact = fakeMetadata(Buffer.alloc(GIT_METADATA_MAX_BYTES, 65));
+    expect(readBoundedGitMetadata('synthetic', exact.io)).toHaveLength(GIT_METADATA_MAX_BYTES);
+  });
+
+  it.each([{ changed: true }, { openedKind: 'fifo' }])('refuses changed descriptor before read: %j', (options) => {
+    const { io, calls } = fakeMetadata(Buffer.from('x'), options);
+    expect(() => readBoundedGitMetadata('synthetic', io)).toThrow(/changed before open/);
+    expect(calls).toEqual(['lstat', 'open', 'fstat', 'close']);
+  });
+
+  it.each([Buffer.from([0xc3, 0x28]), Buffer.from('path\0tail')])(
+    'rejects invalid metadata bytes and closes',
+    (bytes) => {
+      const { io, calls } = fakeMetadata(bytes);
+      expect(() => readBoundedGitMetadata('synthetic', io)).toThrow(/invalid UTF-8|NUL/);
+      expect(calls.at(-1)).toBe('close');
+    }
+  );
+
+  it('bounds a stuck roster subprocess and does not repeat it through bare fallback', () => {
+    const executions = [];
+    const result = scanRepository('/synthetic', {
+      gitExec(command, args, options) {
+        executions.push({ command, args, options });
+        throw Object.assign(new Error('injected timeout'), { code: 'ETIMEDOUT' });
+      },
+    });
+    expect(result).toMatchObject({ ok: false, reason: 'git worktree list timed out', worktrees: [] });
+    expect(executions).toHaveLength(1);
+    expect(executions[0].options).toMatchObject({ timeout: GIT_DIAGNOSTIC_TIMEOUT_MS, killSignal: 'SIGKILL' });
+  });
+
+  it('bounds the explicit bare fallback too', () => {
+    const executions = [];
+    const result = scanRepository('/synthetic', {
+      gitExec(command, args, options) {
+        executions.push({ command, args, options });
+        throw Object.assign(new Error('injected failure'), { code: executions.length === 1 ? 'EINVAL' : 'ETIMEDOUT' });
+      },
+    });
+    expect(result).toMatchObject({ ok: false, reason: 'git worktree list failed', worktrees: [] });
+    expect(executions).toHaveLength(2);
+    expect(executions[1].options).toMatchObject({ timeout: GIT_DIAGNOSTIC_TIMEOUT_MS, killSignal: 'SIGKILL' });
+  });
+
+  it.each(['worktree\0', 'worktree \0', 'worktree relative\0', 'worktree /truncated'])(
+    'reports malformed roster output without scanning paths: %j',
+    (listing) => {
+      const result = scanRepository('/synthetic', { gitExec: () => listing });
+      expect(result).toMatchObject({ ok: false, worktrees: [] });
+    }
+  );
+
+  const oid = 'a'.repeat(40);
+  const whole = `worktree /repo\0HEAD ${oid}\0branch refs/heads/main\0\0`;
+  it.each([
+    ['a path and nothing else', 'worktree /repo\0'],
+    ['a record with no HEAD', 'worktree /repo\0\0'],
+    ['a HEAD that is not an object id', 'worktree /repo\0HEAD bad\0branch refs/heads/main\0\0'],
+    ['both a branch and detached', `worktree /repo\0HEAD ${oid}\0branch refs/heads/main\0detached\0\0`],
+    ['a branch with no name', `worktree /repo\0HEAD ${oid}\0branch \0\0`],
+    ['bare with a HEAD', `worktree /repo\0bare\0HEAD ${oid}\0\0`],
+    ['no end of record', `worktree /repo\0HEAD ${oid}\0detached\0`],
+    ['two paths in one record', `worktree /repo\0HEAD ${oid}\0detached\0worktree /other\0\0`],
+    ['a good record and then a cut one', `${whole}worktree /other\0`],
+  ])('refuses a listing with %s', (_, listing) => {
+    const result = scanRepository('/synthetic', { gitExec: () => listing });
+    expect(result).toEqual({
+      ok: false,
+      reason: 'git worktree list produced malformed worktree records',
+      detail: expect.stringMatching(/record/),
+      worktrees: [],
+    });
+  });
+
+  it('reports a whole record without an absolute path on that worktree, not on the listing', () => {
+    const repo = makeRepo();
+    const extra = `worktree relative\0HEAD ${oid}\0detached\0\0`;
+
+    const scanned = scanRepository(repo, {
+      gitExec: (command, args, options) => execFileSync(command, args, options) + extra,
+    });
+
+    expect(scanned.ok).toBe(true);
+    const relative = scanned.worktrees.find((worktree) => worktree.path === 'relative');
+    expect(relative).toMatchObject({ readError: 'Git listed it without an absolute path' });
+  });
+
+  it('accepts what git prints for unborn, detached, locked and damaged worktrees', () => {
+    const repo = makeRepo();
+    const base = dirname(repo);
+    const at = (name) => join(base, `${basename(repo)}-${name}`);
+    git(repo, 'worktree', 'add', '--detach', at('detached'));
+    git(repo, 'worktree', 'add', '-b', 'locked', at('with space'));
+    git(repo, 'worktree', 'lock', '--reason', 'two\nlines', at('with space'));
+    git(repo, 'worktree', 'add', '-b', 'damaged', at('damaged'));
+    const head = join(repo, '.git', 'worktrees', basename(at('damaged')), 'HEAD');
+    const current = git(repo, 'rev-parse', 'HEAD').trim();
+
+    // A cut object id prints as a partial, non-zero id with neither a branch nor `detached`.
+    for (const damage of ['garbage', 'abc', current.slice(0, -1), `${current}junk`]) {
+      writeFileSync(head, `${damage}\n`);
+      const scanned = scanRepository(repo);
+      expect(scanned.ok, damage).toBe(true);
+      expect(scanned.worktrees).toHaveLength(4);
+    }
+    const unborn = scratch();
+    git(unborn, 'init', '--initial-branch=main');
+    expect(scanRepository(unborn).ok).toBe(true);
   });
 });

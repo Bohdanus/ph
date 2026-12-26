@@ -34,6 +34,7 @@ vi.mock('../../../contexts/StoreContext.tsx', () => ({
       containerRef: { current: null },
       toolOverlayRef: { current: null },
       rectOverlayRef: { current: null },
+      selectionAntsOverlayRef: { current: null },
       hasImage: false,
       hasUnsavedChanges: false,
       currentArgs: { current: null },

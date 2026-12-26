@@ -25,7 +25,8 @@ import { trialClosure } from './closure-trial.mjs';
  * ANCESTRY IS NOT ATTRIBUTION (review PEMSG-1288). A commit being an ancestor of origin/main says only that it is in
  * history: a row can cite a base commit it merely started from, another card's commit, a commit that was later
  * reverted, or a SHA inside a blob URL. So each resolved commit also gets an `attribution` for THIS row's code:
- *   trailer        a `Ticket:` or `Work-Item:` trailer line of the commit names the code (explicit provenance).
+ *   trailer        a `Ticket:` or `Work-Item:` trailer line of the commit names the code (explicit provenance). Its
+ *                  value must be one code or a comma-separated list of codes; anything else is not a trailer.
  *   subject        the commit subject names the code, not negated ("Not related to PEWORK-n" does not count).
  *   merge-subject  the merge that introduced the commit names the code in its subject (landings are merge commits).
  *   other-card     the subject names other cards and not this one: a wrong-ticket citation. Codes are listed.
@@ -227,15 +228,34 @@ const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const KING_CODE = /(?<![A-Za-z0-9])(?:PEWORK|PEDEC|PEMSG)-\d+(?![0-9])/gi;
 const TRAILER_LINE = /^(?:Ticket|Work-Item):[ \t]*(.+?)[ \t]*$/gim;
-const NEGATION_BEFORE =
-  /(?:\b(?:not|no|never|without|unrelated|except|excluding|instead of|other than)\b|n't\b)[^.;\n]*$/i;
-const NEGATION_WINDOW = 48;
+const CODE_LIST = /^(?:PEWORK|PEDEC|PEMSG)-\d+(?:[ \t]*,[ \t]*(?:PEWORK|PEDEC|PEMSG)-\d+)*$/i;
+// A negation reaches a code only through words that are still about it: "not related to", "does not fully fix",
+// "except PEWORK-1 and". In "not test names alone (PEWORK-1215)" it negates the test names, not the card.
+const NEGATOR = String.raw`\b(?:not|no|never|without|unrelated|except|excluding|instead of|other than|[a-z]+n't)\b`;
+// Words that speak of delivering a card. Only after one of these does a negation reach into a "(PEWORK-n)" tag.
+// Not "close": in an editor a dialog or a path closes, so "no longer closes (PEWORK-n)" describes the behaviour.
+const DELIVERS =
+  'fix|fixes|fixed|resolve|resolves|resolved|solve|solves|solved|address|addresses|addressed|deliver|delivers|' +
+  'delivered|implement|implements|implemented|complete|completes|completed|finish|finishes|done|finished|part|' +
+  'related|relevant';
+const LINKING =
+  DELIVERS +
+  '|close|closes|closed|closing|out|full|proper|real|' +
+  'connected|same|to|of|for|with|from|in|as|a|an|the|this|that|any|do|does|did|be|been|is|yet|fully|longer|actually|' +
+  'entirely|completely|quite|really|still|currently|directly|partially|fixing|change|changes|changed|changing|touch|' +
+  'touches|touched|touching|include|includes|included|including|cover|covers|covered|ticket|card|work';
+const WORDS = String.raw`(?:\s+(?:${LINKING})\b)*`;
+const CODES = String.raw`\s*:?\s*(?:(?:PEWORK|PEDEC|PEMSG)-\d+\s*(?:,|\band\b|\bor\b|\bnor\b)\s*)*$`;
+const NEGATION_BEFORE = new RegExp(NEGATOR + WORDS + CODES, 'i');
+const NEGATED_TAG = new RegExp(String.raw`${NEGATOR}${WORDS}\s+(?:${DELIVERS})\b${WORDS}\s*\(` + CODES, 'i');
+const NEGATION_WINDOW = 80;
 
 /** Card codes (upper case, unique, sorted) named by `Ticket:` / `Work-Item:` trailer lines of a commit body. */
 export function trailerCodes(body) {
   const found = new Set();
   for (const line of String(body ?? '').matchAll(TRAILER_LINE)) {
-    for (const code of line[1].match(KING_CODE) ?? []) found.add(code.toUpperCase());
+    if (!CODE_LIST.test(line[1])) continue;
+    for (const code of line[1].match(KING_CODE)) found.add(code.toUpperCase());
   }
   return [...found].sort();
 }
@@ -245,13 +265,13 @@ export function codesNamed(text) {
   return [...new Set((String(text ?? '').match(KING_CODE) ?? []).map((c) => c.toUpperCase()))].sort();
 }
 
-/** True when `text` names `code` at least once without a negation word earlier in the same clause. */
+/** True when `text` names `code` at least once without a negation that applies to it. */
 export function namesCodePositively(text, code) {
   const re = new RegExp(`(?<![A-Za-z0-9])${escapeRegex(code)}(?![0-9])`, 'gi');
   const source = String(text ?? '');
   for (const hit of source.matchAll(re)) {
     const before = source.slice(Math.max(0, hit.index - NEGATION_WINDOW), hit.index);
-    if (!NEGATION_BEFORE.test(before)) return true;
+    if (!NEGATION_BEFORE.test(before) && !NEGATED_TAG.test(before)) return true;
   }
   return false;
 }
@@ -284,19 +304,97 @@ export function attributionOf(code, candidate, { urlBase = false } = {}) {
 
 const SEARCH_LIMIT = 50;
 
+// A merge that brings main into a branch carries the branch's card but delivers nothing of its own.
+// Only words that qualify which main may stand between the verb and it, so "Merge the main menu fix" is not one.
+export const SYNC_MERGE =
+  /^(?:merge:\s*(?:(?:merge|sync)\s+)?|(?:merge|sync)\s+)(?:(?:the\s+(?:latest|current)|latest|current|local|canonical|published|protected|designated|remote-tracking|branch|origin|mirror)\s+)*'?(?:(?:origin|mirror)\/)?main(?![-\w/])|^sync\b(?:(?!\binto\b).)*\bwith\s+(?:(?:latest|current|published|protected|canonical|origin|mirror)\s+)*(?:(?:origin|mirror)\/)?main$/i;
+const isSync = (commit) => commit.merge === true && SYNC_MERGE.test(commit.subject);
+
+const recordsOf = (stdout) =>
+  String(stdout ?? '')
+    .split('\x1e')
+    .map((record) => record.replace(/^\n/, ''))
+    .filter((record) => record.trim() !== '')
+    .map((record) => record.split('\x1f'));
+
+/** The commits a merge brought in, itself included. Nothing for a commit that is not a merge or cannot be read. */
+function broughtBy(sha, git) {
+  const parents = call(git, ['log', '-1', '--format=%P', sha]);
+  if (
+    parents.status !== 0 ||
+    !String(parents.stdout ?? '')
+      .trim()
+      .includes(' ')
+  )
+    return [];
+  const brought = call(git, ['log', '--format=%H', `${sha}^1..${sha}`]);
+  return brought.status === 0 ? lines(brought.stdout).map((line) => line.trim()) : [];
+}
+
+/**
+ * Sets `revertedBy` on the commits a later commit on `revs` undid: by name, or by reverting the merge that brought one
+ * in. A merge is undone too when the naming commits it brought are, or when it brought none that name the card and
+ * something it brought was reverted later. `contested` marks one whose revert was itself reverted: messages cannot say
+ * where that left it. Returns an error text, or nothing.
+ */
+function markUndone(commits, git, revs) {
+  const found = call(git, [
+    'log',
+    ...revs,
+    '--fixed-strings',
+    '--grep=This reverts commit',
+    '--format=%H%x1f%s%x1f%b%x1e',
+  ]);
+  if (found.status !== 0) return `log --grep (reverts) failed (${found.status})`;
+  const revertOf = new Map();
+  for (const [sha = '', subject = '', body = ''] of recordsOf(found.stdout)) {
+    for (const target of body.matchAll(/This reverts commit ([0-9a-f]{40})/g)) {
+      if (!revertOf.has(target[1])) revertOf.set(target[1], { sha: sha.trim(), subject: subject.trim() });
+    }
+  }
+  if (revertOf.size === 0) return;
+  const undo = (commit, revert) => {
+    if (commit.revertedBy || !revert) return;
+    if (revertOf.has(revert.sha)) commit.contested = true;
+    else commit.revertedBy = revert;
+  };
+  for (const commit of commits) undo(commit, revertOf.get(commit.sha));
+  for (const [target, revert] of revertOf) {
+    const brought = new Set(broughtBy(target, git));
+    for (const commit of commits) if (brought.has(commit.sha)) undo(commit, revert);
+  }
+  // Oldest first, so that an outer merge sees what was decided about an inner one.
+  for (const merge of commits.filter((commit) => commit.merge && !isSync(commit)).reverse()) {
+    const brought = new Set(broughtBy(merge.sha, git));
+    brought.delete(merge.sha);
+    // An attempt reverted inside the same branch says nothing about what the branch delivered in the end.
+    const named = commits.filter((commit) => brought.has(commit.sha) && !brought.has(commit.revertedBy?.sha));
+    if (named.some((commit) => !commit.revertedBy && !commit.contested)) continue;
+    if (named.some((commit) => commit.contested)) {
+      merge.contested = true;
+      continue;
+    }
+    // A revert the merge brought along is part of the work; only one made after it counts.
+    const later = [...brought].map((sha) => revertOf.get(sha)).find((revert) => revert && !brought.has(revert.sha));
+    undo(merge, named[0]?.revertedBy ?? later);
+  }
+}
+
 /**
  * Commits on `ref` whose message mentions the card code, sorted newest first by git. Each is classified by WHERE the
  * code is: the subject or a trailer ties the commit to the card (`commits`); a mention anywhere else in the body
  * ("Not related to PEWORK-n") does not (`mentions`). A revert never counts, and neither does a negated subject.
+ * `ref` may also be a list of revision arguments, to search several refs at once.
  */
-function cardCommitsOf(code, git, ref) {
+export function cardCommitsOf(code, git, ref) {
+  const revs = [ref].flat();
   const result = call(git, [
     'log',
-    ref,
+    ...revs,
     '--extended-regexp',
     '-i',
     `--grep=${escapeRegex(code)}([^0-9]|$)`,
-    '--format=%H%x1f%s%x1f%b%x1e',
+    '--format=%H%x1f%s%x1f%b%x1f%P%x1e',
     '-n',
     String(SEARCH_LIMIT),
   ]);
@@ -304,45 +402,31 @@ function cardCommitsOf(code, git, ref) {
   const commits = [];
   const mentions = [];
   const wanted = String(code).toUpperCase();
-  const records = String(result.stdout ?? '')
-    .split('\x1e')
-    .map((r) => r.replace(/^\n/, ''))
-    .filter((r) => r.trim() !== '');
-  for (const record of records) {
-    const [sha = '', subject = '', body = ''] = record.split('\x1f');
+  const records = recordsOf(result.stdout);
+  for (const [sha = '', subject = '', body = '', parents = ''] of records) {
     const entry = { sha: sha.trim(), subject: subject.trim() };
     const ties =
-      !/^revert\b/i.test(entry.subject) &&
+      // `Reapply "..."` is git's subject for a revert of a revert; a hand-written "Reapply the filter" is work.
+      !/^(?:revert\b|reapply ")/i.test(entry.subject) &&
       (trailerCodes(body).includes(wanted) || namesCodePositively(entry.subject, code));
     (ties ? commits : mentions).push(
       ties ? { ...entry, via: trailerCodes(body).includes(wanted) ? 'trailer' : 'subject' } : entry
     );
+    if (ties && parents.trim().includes(' ')) commits.at(-1).merge = true;
   }
-  const kept = commits.slice(0, MAX_CARD_COMMITS);
-  if (kept.length > 0) {
-    // Which of these did a later commit on the same ref revert? Then they are not a delivery that survives.
-    const undone = call(git, [
-      'log',
-      ref,
-      '--fixed-strings',
-      ...kept.map((c) => `--grep=This reverts commit ${c.sha}`),
-      '--format=%H%x1f%s%x1f%b%x1e',
-    ]);
-    if (undone.status !== 0) return { error: `log --grep (reverts) failed (${undone.status})` };
-    for (const record of String(undone.stdout ?? '').split('\x1e')) {
-      const [sha = '', subject = '', body = ''] = record.replace(/^\n/, '').split('\x1f');
-      for (const target of body.matchAll(/This reverts commit ([0-9a-f]{40})/g)) {
-        const hit = kept.find((c) => c.sha === target[1]);
-        if (hit && !hit.revertedBy) hit.revertedBy = { sha: sha.trim(), subject: subject.trim() };
-      }
-    }
+  // A sync merge stands in only when nothing else names the card.
+  const delivering = commits.some((commit) => !isSync(commit)) ? commits.filter((commit) => !isSync(commit)) : commits;
+  if (delivering.length > 0) {
+    const error = markUndone(delivering, git, revs);
+    if (error) return { error };
   }
+  const kept = delivering.slice(0, MAX_CARD_COMMITS).map(({ merge: _merge, ...commit }) => commit);
   return {
     commits: kept,
     mentions: mentions.slice(0, MAX_CARD_COMMITS),
     truncated: records.length >= SEARCH_LIMIT,
     // More hits than are listed: only the newest MAX_CARD_COMMITS of each kind are kept, so say so.
-    capped: commits.length > MAX_CARD_COMMITS || mentions.length > MAX_CARD_COMMITS,
+    capped: delivering.length > MAX_CARD_COMMITS || mentions.length > MAX_CARD_COMMITS,
   };
 }
 

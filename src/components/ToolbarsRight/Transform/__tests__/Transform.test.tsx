@@ -37,7 +37,8 @@ vi.mock('../../../../contexts/useCurrentTool.tsx', () => ({
   }),
 }));
 
-function resetToolArgs(overrides: Partial<typeof toolArgs> = {}) {
+function resetToolArgs(overrides: Partial<typeof toolArgs> & { referencePoint?: string } = {}) {
+  delete (toolArgs as { referencePoint?: string }).referencePoint;
   Object.assign(toolArgs, {
     toolName: 'transform',
     rotate: 0,
@@ -121,6 +122,63 @@ describe('Transform toolbar', () => {
       'Mirror Vertical',
     ]);
     expect(screen.getAllByRole('button')).toHaveLength(5);
+  });
+
+  describe('reference point picker', () => {
+    const point = (name: string) => screen.getByRole('radio', { name });
+    const lastArgs = () => mockSetToolArgs.mock.lastCall?.[0] as Record<string, unknown>;
+
+    it('offers the nine points with the centre chosen', () => {
+      render(<Transform />);
+
+      expect(screen.getByRole('radiogroup', { name: 'Reference point location' })).toBeInTheDocument();
+      expect(screen.getAllByRole('radio').map((radio) => radio.getAttribute('aria-label'))).toEqual([
+        'Top left',
+        'Top',
+        'Top right',
+        'Left',
+        'Center',
+        'Right',
+        'Bottom left',
+        'Bottom',
+        'Bottom right',
+      ]);
+      expect(point('Center')).toBeChecked();
+    });
+
+    it('stores the chosen point without previewing or committing anything', async () => {
+      const user = userEvent.setup();
+      render(<Transform />);
+
+      await user.click(point('Bottom right'));
+
+      expect(lastArgs()).toStrictEqual({ ...toolArgs, referencePoint: 'bottom-right' });
+      expect(mockTempUpdateLayer).not.toHaveBeenCalled();
+      expect(mockCommitDirtyTool).not.toHaveBeenCalled();
+    });
+
+    it('stores no field for the centre', async () => {
+      const user = userEvent.setup();
+      resetToolArgs({ referencePoint: 'left' });
+      render(<Transform />);
+      expect(point('Left')).toBeChecked();
+
+      await user.click(point('Center'));
+
+      expect(lastArgs()).not.toHaveProperty('referencePoint');
+    });
+
+    it('carries the point into the next edit and keeps it through Escape', async () => {
+      const user = userEvent.setup();
+      resetToolArgs({ referencePoint: 'top', rotate: 30 });
+      render(<Transform />);
+
+      await user.click(rotateRightButton());
+      expect(previewArgs().toolArgs).toMatchObject({ rotate: 120, referencePoint: 'top' });
+
+      await user.keyboard('{Escape}');
+      expect(lastArgs()).toMatchObject({ rotate: 0, referencePoint: 'top' });
+    });
   });
 
   it('names the rotation slider for assistive technology', () => {
