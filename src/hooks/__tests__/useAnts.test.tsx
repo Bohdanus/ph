@@ -66,6 +66,87 @@ describe('useMarchingAnts', () => {
    * rate slows down with it. This is the whole of defect D3: the marquee in `useRect` has always
    * divided by the contain fit (`2 / scale`), and these two painters did not.
    */
+  it.each([false, true])('clears a detached Move overlay (painted: %s)', (painted) => {
+    const { result, ctx, overlayRef, containerRef } = setup(1);
+    const overlay = overlayRef.current;
+    const layer = createMockLayer({ pos: { x: 10, y: 20, width: 30, height: 40 } });
+    act(() => result.current.draw(layer));
+    expect(containerRef.current.classList.contains('cursor-grab')).toBe(true);
+    if (painted) frame();
+    overlayRef.current = null;
+    frame();
+    expect(containerRef.current.classList.contains('cursor-grab')).toBe(false);
+    expect(rafMocks.frames.size).toBe(0);
+    if (painted) expect(ctx.clearRect).toHaveBeenLastCalledWith(9, 19, 32, 42);
+
+    overlayRef.current = overlay;
+    act(() => result.current.draw(layer));
+    frame();
+    expect(containerRef.current.classList.contains('cursor-grab')).toBe(true);
+    expect(rafMocks.frames.size).toBe(1);
+  });
+
+  it.each([0, NaN, Infinity, Number.MIN_VALUE, 2e-308, Number.MAX_VALUE])(
+    'ends a painted Move outline when scale becomes %s',
+    (invalid) => {
+      const zoom = { current: 2 };
+      const { result, ctx, containerRef, scaleRef } = setup(1, zoom);
+      const layer = createMockLayer({ pos: { x: 10, y: 20, width: 30, height: 40 } });
+      act(() => result.current.draw(layer));
+      frame();
+      scaleRef!.current = invalid;
+      frame();
+      expect(ctx.setLineDash).toHaveBeenCalledTimes(1);
+      expect(ctx.clearRect).toHaveBeenLastCalledWith(9.5, 19.5, 31, 41);
+      expect(containerRef.current.classList.contains('cursor-grab')).toBe(false);
+      expect(rafMocks.frames.size).toBe(0);
+      scaleRef!.current = 1;
+      act(() => result.current.draw(layer));
+      frame();
+      expect(ctx.setLineDash).toHaveBeenLastCalledWith([3, 3]);
+      expect(rafMocks.frames.size).toBe(1);
+    }
+  );
+
+  it('refuses overflowing erase bounds before drawing', () => {
+    const { result, ctx, containerRef } = setup(1e-305);
+    const layer = createMockLayer({ pos: { x: 0, y: 0, width: Number.MAX_VALUE, height: 40 } });
+    act(() => result.current.draw(layer));
+    frame();
+    expect(ctx.strokeRect).not.toHaveBeenCalled();
+    expect(ctx.clearRect).not.toHaveBeenCalled();
+    expect(containerRef.current.classList.contains('cursor-grab')).toBe(false);
+    expect(rafMocks.frames.size).toBe(0);
+  });
+
+  it.each(['context', 'draw'] as const)('clears the failed %s frame and can draw again', (failure) => {
+    const { result, ctx, overlayRef, containerRef, unmount } = setup(1);
+    const layer = createMockLayer({ pos: { x: 10, y: 20, width: 30, height: 40 } });
+    const error = new Error('injected canvas failure');
+    act(() => result.current.draw(layer));
+    frame();
+    if (failure === 'draw') {
+      vi.mocked(ctx.strokeRect).mockImplementationOnce(() => {
+        throw error;
+      });
+    } else {
+      vi.mocked(overlayRef.current!.getContext).mockImplementationOnce(() => {
+        throw error;
+      });
+    }
+    expect(frame).toThrow(error);
+    expect(containerRef.current.classList.contains('cursor-grab')).toBe(false);
+    expect(rafMocks.frames.size).toBe(0);
+    expect(ctx.restore).toHaveBeenCalledTimes(failure === 'draw' ? 2 : 1);
+    expect(ctx.clearRect).toHaveBeenLastCalledWith(9, 19, 32, 42);
+
+    act(() => result.current.draw(layer));
+    frame();
+    expect(rafMocks.frames.size).toBe(1);
+    unmount();
+    expect(rafMocks.frames.size).toBe(0);
+  });
+
   it('divides its dash, gap and line width by the contain scale', () => {
     const { result, ctx } = setup(0.5);
     act(() =>

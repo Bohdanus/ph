@@ -62,16 +62,15 @@ export function useMarchingAnts({ overlayRef, containerRef, scaleRef, viewZoomRe
   const animationIdRef = useRef<number | null>(null);
   const dashOffsetRef = useRef(0);
   const outlineRef = useRef<Outline | null>(null);
-  const paintedRef = useRef<{ ctx: CanvasRenderingContext2D; bounds: Pos; lineWidth: number } | null>(null);
+  const paintedRef = useRef<{ ctx: CanvasRenderingContext2D; bounds: Pos } | null>(null);
   const cursorContainerRef = useRef<HTMLDivElement | null>(null);
 
   const erase = useCallback(() => {
     const painted = paintedRef.current;
     if (!painted) return;
     const { x, y, width, height } = painted.bounds;
-    const { lineWidth } = painted;
-    painted.ctx.clearRect(x - lineWidth, y - lineWidth, width + lineWidth * 2, height + lineWidth * 2);
     paintedRef.current = null;
+    painted.ctx.clearRect(x, y, width, height);
   }, []);
 
   const clear = useCallback(() => {
@@ -83,44 +82,91 @@ export function useMarchingAnts({ overlayRef, containerRef, scaleRef, viewZoomRe
     erase();
   }, [erase]);
 
+  const stopFrame = () => {
+    dashOffsetRef.current = 0;
+    clear();
+  };
+
   const animate = () => {
     animationIdRef.current = null;
-    const outline = outlineRef.current;
-    const ctx = overlayRef.current?.getContext('2d');
-    erase();
-    if (!outline || !ctx) return;
+    try {
+      const outline = outlineRef.current;
+      const ctx = overlayRef.current?.getContext('2d');
+      if (!outline || !ctx) {
+        stopFrame();
+        return;
+      }
 
-    const viewZoom = viewZoomRef?.current;
-    const scale =
-      (scaleRef?.current ?? 1) *
-      (typeof viewZoom === 'number' && Number.isFinite(viewZoom) && viewZoom > 0 ? viewZoom : 1);
-    const lineWidth = LINE_WIDTH / scale;
-    const dashLength = DASH_LENGTH / scale;
-    const gapLength = GAP_LENGTH / scale;
+      const viewZoom = viewZoomRef?.current;
+      const scale =
+        (scaleRef?.current ?? 1) *
+        (typeof viewZoom === 'number' && Number.isFinite(viewZoom) && viewZoom > 0 ? viewZoom : 1);
+      const lineWidth = LINE_WIDTH / scale;
+      const dashLength = DASH_LENGTH / scale;
+      const gapLength = GAP_LENGTH / scale;
+      const step = SPEED / scale;
+      const period = dashLength + gapLength;
+      const { x, y, width, height } = outline.bounds;
+      const eraseBounds = {
+        x: x - lineWidth,
+        y: y - lineWidth,
+        width: width + lineWidth * 2,
+        height: height + lineWidth * 2,
+      };
+      const offset = Number.isFinite(dashOffsetRef.current) ? dashOffsetRef.current : 0;
+      const whiteOffset = offset + dashLength;
+      const nextOffset = (offset - step) % period;
+      if (
+        ![scale, lineWidth, dashLength, gapLength, step, period].every(
+          (value) => Number.isFinite(value) && value > 0
+        ) ||
+        !Number.isFinite(whiteOffset) ||
+        !Number.isFinite(nextOffset) ||
+        !hasUsableBounds(eraseBounds, true)
+      ) {
+        stopFrame();
+        return;
+      }
 
-    const { x, y, width, height } = outline.bounds;
-    ctx.save();
-    resetOverlayAlpha(ctx);
-    ctx.lineWidth = lineWidth;
-    ctx.lineJoin = 'round';
-    ctx.lineCap = 'butt';
-    ctx.setLineDash([dashLength, gapLength]);
-    ctx.strokeStyle = 'black';
-    ctx.lineDashOffset = dashOffsetRef.current;
-    if (outline.path) ctx.stroke(outline.path);
-    else ctx.strokeRect(x, y, width, height);
-    ctx.strokeStyle = 'white';
-    ctx.lineDashOffset = dashOffsetRef.current + dashLength;
-    if (outline.path) ctx.stroke(outline.path);
-    else ctx.strokeRect(x, y, width, height);
-    ctx.restore();
+      erase();
+      ctx.save();
+      // A failed draw can still leave pixels. Record the clear area before painting.
+      paintedRef.current = { ctx, bounds: eraseBounds };
+      try {
+        resetOverlayAlpha(ctx);
+        ctx.lineWidth = lineWidth;
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'butt';
+        ctx.setLineDash([dashLength, gapLength]);
+        ctx.strokeStyle = 'black';
+        ctx.lineDashOffset = offset;
+        if (outline.path) ctx.stroke(outline.path);
+        else ctx.strokeRect(x, y, width, height);
+        ctx.strokeStyle = 'white';
+        ctx.lineDashOffset = whiteOffset;
+        if (outline.path) ctx.stroke(outline.path);
+        else ctx.strokeRect(x, y, width, height);
+      } catch (error) {
+        try {
+          ctx.restore();
+        } catch {
+          // A restore failure must not replace the error from painting.
+        }
+        throw error;
+      }
+      ctx.restore();
 
-    paintedRef.current = { ctx, bounds: outline.bounds, lineWidth };
-    // The crawl rate is a screen speed, so it is divided by the same factor as the dash it walks
-    // along. At scale 1 this is the original `SPEED`; below it the ants keep the same apparent pace
-    // instead of crawling in slow motion.
-    dashOffsetRef.current = (dashOffsetRef.current - SPEED / scale) % (dashLength + gapLength);
-    animationIdRef.current = requestAnimationFrame(animate);
+      // The crawl rate is a screen speed like the dash length and uses the same scale.
+      dashOffsetRef.current = nextOffset;
+      animationIdRef.current = requestAnimationFrame(animate);
+    } catch (error) {
+      try {
+        stopFrame();
+      } catch {
+        // Clearing a partial frame is best-effort, and the original error still propagates.
+      }
+      throw error;
+    }
   };
 
   const schedule = (outline: Outline, grabCursor = false) => {
