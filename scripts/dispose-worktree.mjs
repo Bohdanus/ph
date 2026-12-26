@@ -114,7 +114,8 @@ import {
   unmergedPaths,
 } from './lib/git-operation-state.mjs';
 import { readOperationsForSafety } from './lib/git-operation-marker-status.mjs';
-import { listWorktrees } from './lib/worktree-inventory/git.mjs';
+import { assertWorktreePathsSafe, assertWorktreeRosterSafe, listWorktrees } from './lib/worktree-inventory/git.mjs';
+import { assertNativeWslAdopt, assertNativeWslCheckout, isWslRuntime } from './lib/wsl-task-fleet.mjs';
 import { assertSupportedPlatform } from './lib/platform.mjs';
 import {
   archiveRefFor,
@@ -747,19 +748,42 @@ export const PLACEHOLDER_BRANCHES = new Set(['(detached)', '(unknown)']);
 export function readGitState(
   cwd,
   target,
-  { run = defaultRun, list = listWorktrees, resolveMainRoot = resolveMainWorktreeRoot } = {}
+  {
+    run = defaultRun,
+    list = listWorktrees,
+    resolveMainRoot = resolveMainWorktreeRoot,
+    wslOptions = {},
+    realpath = realpathSync,
+  } = {}
 ) {
+  const wsl = wslOptions.wsl ?? isWslRuntime();
+  const byBasename = wsl && target !== '.' && target !== '..' && !/[\\/:]/.test(target);
+  try {
+    if (!byBasename) assertNativeWslAdopt(cwd, target, wslOptions);
+  } catch (err) {
+    return { found: false, listError: firstLine(err), listErrorCode: 'WSL_WORKTREE_TARGET_UNSAFE' };
+  }
   let entries;
   try {
-    entries = list(cwd);
+    entries = list(cwd, { wslOptions });
+    if (Array.isArray(entries)) assertWorktreePathsSafe(cwd, entries, wslOptions);
   } catch (err) {
-    return { found: false, listError: firstLine(err) };
+    return { found: false, listError: firstLine(err), ...(err?.code ? { listErrorCode: err.code } : {}) };
   }
   if (!Array.isArray(entries)) return { found: false, listError: 'git worktree list returned invalid data' };
   if (entries.length === 0) return { found: false, listError: 'git worktree list returned no worktrees' };
 
-  const wanted = realpathIfExists(resolve(cwd, target));
-  let match = entries.find((e) => realpathIfExists(e.path) === wanted);
+  let match;
+  if (!byBasename) {
+    // The explicit target need not be listed. It can change while Git runs.
+    try {
+      assertNativeWslAdopt(cwd, target, wslOptions);
+    } catch (err) {
+      return { found: false, listError: firstLine(err), listErrorCode: 'WSL_WORKTREE_TARGET_UNSAFE' };
+    }
+    const wanted = realpathIfExists(resolve(cwd, target), realpath);
+    match = entries.find((entry) => realpathIfExists(entry.path, realpath) === wanted);
+  }
   // A bare NAME is what the inventory, the curated table and every document use,
   // and resolving it against cwd is wrong whenever cwd is itself a worktree: from
   // inside `.kilo/worktrees/task`, `task` resolves to a path that cannot exist.
@@ -788,17 +812,34 @@ export function readGitState(
   if (!match) return { found: false, known: entries.map((e) => basename(e.path)) };
 
   const absolutePath = match.path;
+  try {
+    assertNativeWslCheckout(absolutePath, { ...wslOptions, roster: false });
+  } catch (err) {
+    return { found: false, listError: firstLine(err), listErrorCode: 'WSL_WORKTREE_TARGET_UNSAFE' };
+  }
   let commonDir = '';
   let gitDir = '';
   try {
-    commonDir = realpathSync(
-      run(absolutePath, ['rev-parse', '--path-format=absolute', '--git-common-dir']).stdout.trim()
-    );
-    gitDir = realpathSync(run(absolutePath, ['rev-parse', '--absolute-git-dir']).stdout.trim());
-  } catch {
+    const reportedCommon = run(absolutePath, ['rev-parse', '--path-format=absolute', '--git-common-dir']).stdout.trim();
+    const reportedGitDir = run(absolutePath, ['rev-parse', '--absolute-git-dir']).stdout.trim();
+    assertWorktreePathsSafe(cwd, [{ path: reportedCommon }, { path: reportedGitDir }], wslOptions);
+    commonDir = realpath(reportedCommon);
+    gitDir = realpath(reportedGitDir);
+  } catch (err) {
+    if (err?.code === 'WSL_WORKTREE_ROSTER_UNSAFE') {
+      return { found: false, listError: firstLine(err), listErrorCode: 'WSL_WORKTREE_TARGET_UNSAFE' };
+    }
     /* detection failure is reported as "not primary" below, which is the fail-open
        direction and matches main-worktree-guard.mjs: policy fails closed, detection
        fails open, and the two are different questions. */
+  }
+
+  if (wsl && (!commonDir || !gitDir)) {
+    return {
+      found: false,
+      listError: 'Could not verify the native worktree Git directories',
+      listErrorCode: 'WSL_WORKTREE_TARGET_UNSAFE',
+    };
   }
 
   // After removal, the invoking cwd may be the directory Git just deleted.
@@ -817,7 +858,7 @@ export function readGitState(
     // absent, partial, stale, or points at a different checkout.
     let designatedMainPath = null;
     try {
-      designatedMainPath = resolveMainRoot(cwd, { run, parse: () => entries });
+      designatedMainPath = resolveMainRoot(cwd, { run, parse: () => entries, worktrees: entries, wslOptions });
     } catch {
       // A resolver failure is unknown main identity, never permission to guess.
     }
@@ -832,9 +873,14 @@ export function readGitState(
   let mainWorktreePath = null;
   if (registeredMainPath && existsSync(registeredMainPath) && commonDir) {
     try {
-      const mainCommonDir = realpathIfExists(
-        run(registeredMainPath, ['rev-parse', '--path-format=absolute', '--git-common-dir']).stdout.trim()
-      );
+      assertNativeWslCheckout(registeredMainPath, { ...wslOptions, roster: false });
+      const mainCommon = run(registeredMainPath, [
+        'rev-parse',
+        '--path-format=absolute',
+        '--git-common-dir',
+      ]).stdout.trim();
+      assertWorktreePathsSafe(cwd, [{ path: mainCommon }], wslOptions);
+      const mainCommonDir = realpathIfExists(mainCommon);
       const mainBranch = run(registeredMainPath, ['symbolic-ref', '--quiet', '--short', 'HEAD']).stdout.trim();
       if (mainBranch === 'main' && samePath(mainCommonDir, commonDir)) mainWorktreePath = registeredMainPath;
     } catch {
@@ -959,7 +1005,12 @@ export function resolveOrphanDirectory(
   target,
   { run = defaultRun, lstat = lstatSync, realpath = realpathSync } = {}
 ) {
-  const repositoryRoot = resolveRepositoryRoot(cwd, { run, realpath });
+  let repositoryRoot;
+  try {
+    repositoryRoot = resolveRepositoryRoot(cwd, { run, realpath });
+  } catch (err) {
+    return { found: false, reason: 'unreadable', path: cwd, error: firstLine(err) };
+  }
   if (!repositoryRoot) {
     return {
       found: false,
@@ -973,6 +1024,7 @@ export function resolveOrphanDirectory(
 
   let rootStat;
   try {
+    assertWorktreePathsSafe(cwd, [{ path: worktreesRoot }, { path: candidate }]);
     rootStat = lstat(worktreesRoot);
   } catch (err) {
     return {
@@ -1655,6 +1707,7 @@ export function dispose(
     deleteReason = null,
     expectedBaseHead = null,
     checkOperations = assertNoGitOperation,
+    wslOptions = {},
   } = {}
 ) {
   const steps = [];
@@ -1672,6 +1725,18 @@ export function dispose(
     };
   }
   const mainWorktreeCwd = gitState.mainWorktreePath ?? cwd;
+  const checkNativeRemoval = () => {
+    assertWorktreeRosterSafe(cwd, wslOptions);
+    assertWorktreePathsSafe(
+      cwd,
+      [gitState.absolutePath, gitState.commonDir, mainWorktreeCwd].map((path) => ({ path })),
+      wslOptions
+    );
+    for (const checkout of new Set([gitState.absolutePath, mainWorktreeCwd])) {
+      assertNativeWslCheckout(checkout, { ...wslOptions, roster: false });
+    }
+  };
+  checkNativeRemoval();
   // Keep ref operations bound to the captured repository even if that checkout
   // path is replaced after readGitState validates it.
   const runInRepository = (args) => run(mainWorktreeCwd, ['--git-dir', gitState.commonDir, ...args]);
@@ -1818,6 +1883,7 @@ export function dispose(
   // override", which is the flag this program exists to deny, so it is reported
   // as text an operator reads rather than as an exception an agent routes around.
   try {
+    checkNativeRemoval();
     checkOperations(gitState.absolutePath);
     run(cwd, ['worktree', 'remove', gitState.absolutePath]);
     steps.push(`removed worktree ${gitState.absolutePath}`);
@@ -1928,9 +1994,9 @@ export function disposalExitCode(result, { keepBranch = false } = {}) {
   return result.branchDeleted && result.branchKept === false ? 0 : 2;
 }
 
-function realpathIfExists(p) {
+function realpathIfExists(p, realpath = realpathSync) {
   try {
-    return realpathSync(p);
+    return realpath(p);
   } catch {
     return p;
   }
@@ -2164,7 +2230,10 @@ export function disposeOwnedSelf({
   getAncestors = currentAncestorPids,
   inspectProcesses = findProcessesInWorktree,
 } = {}) {
-  const root = realpathSync(defaultRun(cwd, ['rev-parse', '--show-toplevel']).stdout.trim());
+  assertWorktreeRosterSafe(cwd);
+  const reportedRoot = defaultRun(cwd, ['rev-parse', '--show-toplevel']).stdout.trim();
+  assertWorktreePathsSafe(cwd, [{ path: reportedRoot }]);
+  const root = realpathSync(reportedRoot);
   const state = readGitState(root, root);
   if (!state.found) throw new Error('current directory is not a registered Git worktree');
   if (state.isPrimary || state.branch === 'main') throw new Error(REFUSALS['main-worktree']());
@@ -2248,7 +2317,7 @@ export function disposeOwnedSelf({
   if (!archivePlan.needed && freshStatus.trim())
     throw new Error('worktree became dirty after preflight; preserving it');
   const freshState = readGitState(root, root);
-  if (freshState.statusError || freshState.ignoredWork?.length) {
+  if (!freshState.found || freshState.statusError || freshState.ignoredWork?.length) {
     throw new Error('worktree status or ignored content changed after preflight; preserving it');
   }
   const freshPids = getAncestors();
@@ -2280,6 +2349,9 @@ export function disposeOwnedSelf({
   }).stdout;
   if (finalStatus.trim()) throw new Error('worktree did not become clean after archival; preserving it');
 
+  assertWorktreeRosterSafe(root);
+  assertWorktreePathsSafe(root, [{ path: root }, { path: state.mainWorktreePath }]);
+  assertNativeWslCheckout(state.mainWorktreePath, { roster: false });
   assertNoGitOperation(root, { allowStaleAutoMerge: true });
   process.chdir(state.mainWorktreePath);
   defaultRun(state.mainWorktreePath, ['worktree', 'remove', '--', root]);
@@ -2554,7 +2626,7 @@ function main(argv) {
   if (!gitState.found) {
     if (gitState.listError) {
       process.stderr.write(
-        `dispose: cannot establish whether "${target}" is registered because \`git worktree list\` failed: ${gitState.listError}\n`
+        `dispose: cannot establish whether "${target}" is registered because worktree preflight failed: ${gitState.listError}\n`
       );
       return 1;
     }
