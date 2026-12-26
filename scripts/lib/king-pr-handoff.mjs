@@ -127,6 +127,12 @@ function pullRequest(raw, kinds) {
   };
 }
 
+/** The heads a ticket has been noted as delivered at. */
+function deliveredHeads(card, key) {
+  const prefix = `PR-Intake-Note: delivered ${key}@`;
+  return [...card.lines].filter((line) => line.startsWith(prefix)).map((line) => line.slice(prefix.length));
+}
+
 function leadDetails(number, lead) {
   const scopeId = lead.scopeId ?? null;
   if (scopeId !== null && !SCOPE_ID.test(scopeId)) invalid('lead scopeId');
@@ -282,7 +288,8 @@ export function planPullRequestHandoff(input, { now = Date.now() } = {}) {
             { message: `PR${number} head changed` }
           );
         }
-        if (entry.mode === 'deliver' && row.draft === true && card.state !== 'Done') {
+        const finished = card.state === 'Done' || deliveredHeads(card, key).length > 0;
+        if (entry.mode === 'deliver' && row.draft === true && !finished) {
           noted(
             card,
             'draft',
@@ -295,20 +302,27 @@ export function planPullRequestHandoff(input, { now = Date.now() } = {}) {
             { message: `PR${number} is a draft again` }
           );
         }
-        if (row.disposition === 'known-delivered-or-superseded' && entry.head === headSha) {
-          const proof = row.delivery;
+        // Judged alone: another card's owner or block must not leave a delivered ticket on offer.
+        const proof = evidence.get(number)?.delivery;
+        if (proof && entry.head === headSha) {
+          const alone = classify(
+            prs.filter((pr) => pr.number === number),
+            mappingsFor(number, new Set(cards.filter((other) => other !== card).map((other) => other.code)))
+          ).rows[0];
+          if (alone.disposition !== 'known-delivered-or-superseded') continue;
           // One PR can carry several scopes, so a proof counts only for the ticket it names.
-          if (evidence.get(number).delivery.key !== key) {
+          if (proof.key !== key) {
             held.push({ number, key, reason: 'delivery-proof-names-another-scope', cards: [card.code] });
             continue;
           }
+          const { kind, commitSha, scopeReceipt, reviewReceipt, ciReceipt } = alone.delivery;
           noted(
             card,
             'delivered',
             key,
             headSha,
             [
-              `Not eligible for pickup: ${proof.kind} by ${proof.commitSha} on both mains. Scope ${proof.scopeReceipt}; review ${proof.reviewReceipt}; CI ${proof.ciReceipt}. The card owner decides its state.`,
+              `Not eligible for pickup: ${kind} by ${commitSha} on both mains. Scope ${scopeReceipt}; review ${reviewReceipt}; CI ${ciReceipt}. The card owner decides its state.`,
             ],
             // In evidence, where the picking query and the dispatch check both stop offering the card.
             { once: true, column: 'evidence' }
@@ -360,6 +374,11 @@ export function planPullRequestHandoff(input, { now = Date.now() } = {}) {
       held.push({ number, key, reason: 'unreviewed-reference', cards: unreviewed });
       continue;
     }
+    if (existing && deliveredHeads(existing, key).some((head) => head !== headSha)) {
+      // Its evidence keeps it unpickable, so a later head would otherwise wait forever without a word.
+      held.push({ number, key, reason: 'delivered-ticket-is-parked', cards: [existing.code] });
+      continue;
+    }
     const probe = classify(
       prs.filter((pr) => pr.number === number),
       mappingsFor(number, withheld)
@@ -399,8 +418,7 @@ export function planPullRequestHandoff(input, { now = Date.now() } = {}) {
   for (const card of cards) {
     for (const [key, entry] of card.keys) {
       // Closed is not proof of delivery or replacement, so this only asks for that proof.
-      const settled =
-        card.state === 'Done' || [...card.lines].some((l) => l.startsWith(`PR-Intake-Note: delivered ${key}@`));
+      const settled = card.state === 'Done' || deliveredHeads(card, key).length > 0;
       if (!open.has(entry.number) && !settled)
         held.push({ number: entry.number, key, reason: 'pr-not-open', cards: [card.code] });
     }

@@ -108,6 +108,7 @@ Exit 3 (truncated, incomplete or older than 30 minutes) plans nothing: retry on 
 - `ready-but-ticket-not-open`: a draft became ready after its review ticket was claimed or finished.
 - `delivery-proof-names-another-scope`: a delivery note needs `delivery.key` equal to the ticket's key.
 - `wording-would-hide-the-ticket`: the scope or a path uses a word the picking query skips (such as "hold"); reword the scope.
+- `delivered-ticket-is-parked`: the PR moved after that scope was delivered. Offer the new work under a new `lead.scopeId`, listing the old ticket in `distinctFrom`.
 - `parent-is-a-ticket-for-this-pr`: name the original parent card instead.
 - `pr-not-open`: the PR closed. Delivery or replacement needs proof before the card changes; the planner cannot record it.
 

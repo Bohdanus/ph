@@ -261,6 +261,18 @@ describe('PR handoff to King replenishment (PEWORK-1534)', () => {
         ancestry: pair(sha(7), contained),
       },
     });
+    // Another owner, on the sibling ticket or on a blocked card naming the PR, does not leave it on offer.
+    const busy = mockKing([
+      { code: PARENT, state: 'Review', owner: null, body: 'Parent.' },
+      { code: 'PEWORK-1550', state: 'Blocked', owner: OWNER, body: 'PR7 notes' },
+    ]);
+    busy.apply(plan(busy, [pull(7)], [lead(7, { scopeId: 'brush', distinctFrom: ['PEWORK-1550'] })]).actions);
+    const offered = plan(busy, [pull(7)], [proof('brush')]);
+    assert.deepEqual(
+      offered.actions.map((action) => [action.note, action.code]),
+      [['delivered', 'PEWORK-9001']]
+    );
+
     // A ticket with no recorded head has not been checked against the proven one, so it gets the head first.
     const headless = mockKing([
       { code: PARENT, state: 'Review', owner: null, body: 'Parent.' },
@@ -288,6 +300,17 @@ describe('PR handoff to King replenishment (PEWORK-1534)', () => {
     assert.deepEqual(plan(king, [pull(7)], [proof('brush')]).actions, []);
     assert.equal(king.rows[1].state, 'Proposed');
     assert.match(king.rows[1].evidence, /Not eligible for pickup/);
+    // A later head of a delivered scope is reported, not left parked in silence.
+    const moved = [pull(7, { headRefOid: sha(8) })];
+    const again = lead(7, { head: sha(8), scopeId: 'brush', distinctFrom: ['PEWORK-9002'] });
+    king.apply(plan(king, moved, [again]).actions);
+    const parked = plan(king, moved, [again]);
+    assert.ok(parked.held.some((entry) => entry.reason === 'delivered-ticket-is-parked'));
+    assert.ok(!parked.actions.some((action) => action.code === 'PEWORK-9001'));
+    // And a delivered ticket is not told that its PR went back to draft.
+    const drafted = plan(king, [pull(7, { headRefOid: sha(8), isDraft: true })], []);
+    assert.ok(!drafted.actions.some((action) => action.code === 'PEWORK-9001'));
+
     // Delivered and then closed: nothing left to prove for that ticket.
     assert.deepEqual(
       plan(king, []).held.map((entry) => entry.cards),
