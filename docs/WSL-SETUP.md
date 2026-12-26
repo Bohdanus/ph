@@ -219,8 +219,8 @@ candidate and require fresh synchronization and review.
 If the command fails, preserve and inspect the new clone. A nonzero result
 after CAS may mean the commit exists but confirmation failed; read back the ref,
 tree, parents and fence result, reconcile with King, and do not repeat landing
-blindly. If an authoritative held object is missing from this fresh clone,
-the existing fence refuses rather than assume it is unrelated. Obtain verified
+blindly. If held ancestry cannot be proven from available objects and complete history,
+the fence refuses rather than assume the entry is unrelated. Obtain verified
 object/ancestry evidence without dropping the held-list check. An unavailable
 authority is not permission. Only after confirmed local landing prepare a
 clean task snapshot at the exact landed SHA and use the ordinary paired

@@ -17,7 +17,7 @@ const BRANCH = 'task/original-reviewed';
 const digest = (value) => createHash('sha256').update(value).digest('hex');
 const roots = [];
 
-function fixture({ staleAttempt = false, missingHeld = false, raceAfterCas = false } = {}) {
+function fixture({ staleAttempt = false, unavailableHeld = false, raceAfterCas = false } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'ph-recovery-land-')));
   const old = join(root, 'old');
   const recovery = join(root, 'recovery');
@@ -138,7 +138,7 @@ export function createLandingAuthority(context) {
       assert.deepEqual(request, ${JSON.stringify({ branch: BRANCH, incoming, chatId: CHAT })});
       return claim;
     },
-    held: async () => ${JSON.stringify(missingHeld ? ['f'.repeat(40)] : [])},
+    held: async () => ${JSON.stringify(unavailableHeld ? null : [])},
     read: async (ticket) => {
       assert.equal(ticket, ${JSON.stringify(TICKET)});
       const snapshot = ${JSON.stringify(snapshot)};
@@ -246,7 +246,7 @@ describe.skipIf(process.platform === 'win32')('fenced recovery landing in an ind
 
   it.each([
     [{ staleAttempt: true }, /stale-attempt/],
-    [{ missingHeld: true }, /ancestry-unavailable/],
+    [{ unavailableHeld: true }, /ancestry-unavailable/],
   ])('preserves refusals at the actual attempt-fence boundary %j', (fixtureOptions, reason) => {
     const repo = fixture(fixtureOptions);
     const result = repo.land();
