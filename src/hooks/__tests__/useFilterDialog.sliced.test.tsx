@@ -967,10 +967,13 @@ describe('a job that was planned and has not started', () => {
   beforeEach(() => {
     watched = watchJobs();
     banded.read.mockReset();
-    banded.read.mockImplementation(async (_layer: unknown, yieldBetween: () => Promise<void>) => {
-      await yieldBetween();
-      return raster();
-    });
+    banded.read.mockImplementation(
+      async (_layer: unknown, yieldBetween: () => Promise<void>, _budget: unknown, signal: AbortSignal) => {
+        await yieldBetween();
+        signal.throwIfAborted();
+        return raster();
+      }
+    );
   });
   afterEach(() => watched.restore());
 
@@ -985,6 +988,39 @@ describe('a job that was planned and has not started', () => {
     await run.release();
     return { ...opened, history, run };
   }
+
+  it.each([
+    ['inside the read', 0],
+    ['before the plan', 1],
+  ] as const)('Cancel ends a wait %s at once, and nothing is planned', async (_where, woken) => {
+    dialogOptions = { readRaster: undefined, slicedRun: slicedRun(gatedYield) };
+    const { result } = openDialog();
+    setSurface(result);
+    const history = actions(result);
+    const run = await startOk(result);
+    for (let wake = 0; wake < woken; wake++) await run.release();
+    expect(run.outcome()).toBeUndefined();
+    act(() => dialog(result).cancel());
+    await settle();
+    expect(codeOf(run.outcome())).toBe('cancelled');
+    expect(watched.jobs).toEqual([]);
+    expect(actions(result)).toEqual(history);
+  });
+
+  it('is not started when the layer changes and the wake arrives before the next render', async () => {
+    const { result, background, run } = await startToPlanned();
+    const wake = gates.shift()!;
+    await act(async () => {
+      result.current.layers.setActiveLayer(background);
+      wake();
+      await Promise.resolve();
+    });
+    await settle();
+    await releaseAll(run);
+    expect(codeOf(run.outcome())).toBe('nothing-to-apply');
+    expect(watched.jobs).toEqual([{ units: 0, disposed: 1 }]);
+    expect(runs).toEqual([]);
+  });
 
   it.each([
     ['Cancel', 'cancelled', (result: Harness) => act(() => dialog(result).cancel())],

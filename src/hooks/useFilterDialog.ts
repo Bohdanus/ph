@@ -592,7 +592,7 @@ export const useFilterDialog = ({
         } else {
           // Three tasks, not one: the readback in bands, then the plan, then the first slice. A 12 MP layer made
           // these one 222 ms task inside the submit event (CI run 49239384203, macOS shard 2).
-          raster = await readLayerFilterRasterInBands(layer, yieldTask, undefined, controller.signal);
+          raster = await readLayerFilterRasterInBands(layer, pause, undefined, controller.signal);
           if (!closedRef.current && !isCurrentSession(session)) close();
           if (closedRef.current || controller.signal.aborted) throw new RunLeftError();
           await pause();
