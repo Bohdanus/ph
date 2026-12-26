@@ -6,8 +6,8 @@
  *
  *  1. `grant = await reserveSecondPhotoOpen(file, outgoing)`. A refusal or a throw holds nothing.
  *  2. Decode, `adopt` the bitmap through the ticket, stage the canvases, publish B.
- *  3. As soon as B is the live document, `grant.outgoing.commit()`, also on the paths where publication reported an
- *     error but B is live. From then on `rollback` answers false; it also does before `commit`, once B's bitmap is
+ *  3. As soon as B is the live document, `grant.outgoing.commit(B's document id)`, also on the paths where publication
+ *     reported an error but B is live. From then on `rollback` answers false; it also does before `commit`, once B's bitmap is
  *     adopted and a document other than A is on screen.
  *  4. At the point where the scratch is really gone (decode settled, and every staged or replaced canvas freed:
  *     `stagedSurfaces.whenSettled`), `grant.outgoing.drain()`. It charges the canvases now on screen and only then
@@ -91,10 +91,10 @@ export type SecondPhotoAdmissionRefusal = Readonly<{
 export type OutgoingPhotoHold = Readonly<{
   bytes: OutgoingCharge['bytes'];
   /**
-   * The second photo is the live one. Answers false, and changes nothing, before its bitmap is adopted or after a
-   * rollback.
+   * The second photo is published as `secondDocumentId`; a commit that comes after a switch away from it still names it.
+   * Answers false, and changes nothing, before its bitmap is adopted, after a rollback, or for the outgoing photo's id.
    */
-  commit: () => boolean;
+  commit: (secondDocumentId: string) => boolean;
   /** Charges the canvases on screen, then returns the scratch. Idempotent once the scratch is back. */
   drain: () => DisplayChargeResult;
   /**
@@ -215,7 +215,7 @@ function withOutgoing(
   ledger: WorkspaceMemoryLedger
 ): OpenGrant & Readonly<{ outgoing: OutgoingPhotoHold }> {
   const raw = grant.scratch!;
-  sources.registry.attachDocumentRelease(documentId, charge.releasePhoto, generation);
+  const detachPhoto = sources.registry.attachDocumentRelease(documentId, charge.releasePhoto, generation);
   let current: Pick<ScratchHold, 'drained'> = raw;
   const lender: RoomLender = {
     lend: () => current.drained(),
@@ -259,11 +259,11 @@ function withOutgoing(
   });
   const outgoing: OutgoingPhotoHold = Object.freeze({
     bytes: charge.bytes,
-    commit: () => {
-      if (outcome === 'open' && grant.pending.state === 'materialized') {
+    commit: (secondDocumentId) => {
+      if (outcome === 'open' && grant.pending.state === 'materialized' && secondDocumentId !== documentId) {
         // Recorded first: a release that throws inside the commit must not leave the hold open to a rollback.
         outcome = 'committed';
-        charge.commit();
+        charge.commit(secondDocumentId);
       }
       return outcome === 'committed';
     },
@@ -275,6 +275,8 @@ function withOutgoing(
       if (state === 'pending' || state === 'cancelled' || !returned) return false;
       outcome = 'rolled-back';
       charge.rollback();
+      // Nothing is left for the outgoing photo's disposal to return.
+      detachPhoto();
       return true;
     },
   });

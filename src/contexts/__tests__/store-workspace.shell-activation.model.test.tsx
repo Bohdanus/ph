@@ -1044,9 +1044,15 @@ describe('closing the last photo before the display took its stage', () => {
     const w = await lastPhotoWithAnUntakenStage();
     try {
       w.control.failClose = true;
+      const reported = vi.spyOn(console, 'error').mockImplementation(() => {});
       await act(async () => {
-        await expect(w.binding.closePhoto(w.activeId(), async () => 'discard')).rejects.toThrow('the close faulted');
+        expect((await w.binding.closePhoto(w.activeId(), async () => 'discard')).ok).toBe(true);
       });
+      expect(reported).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ message: 'the close faulted' })
+      );
+      reported.mockRestore();
       expect(w.stages[0]!.cancels).toBe(1);
       expect(w.binding.workspace.getSnapshot().sessions).toHaveLength(0);
       await w.paint();

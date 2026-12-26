@@ -73,6 +73,8 @@ export class WorkspaceCharge {
   private readonly photos = new Map<string, () => void>();
   /** For each open photo of this workspace's admissions, the largest canvas bytes seen with it on screen. */
   private readonly marks = new Map<string, number>();
+  /** The largest canvas bytes seen with any document on screen, for a photo tracked only after it left the screen. */
+  private readonly seen = new Map<string, number>();
   private published = false;
   private claims = 0;
   private closed = false;
@@ -103,12 +105,18 @@ export class WorkspaceCharge {
     if (!this.closed) this.marks.set(documentId, Math.max(bytes, this.marks.get(documentId) ?? 0));
   }
 
-  /** The canvases hold `bytes` with this photo on screen. Says nothing about a photo that is not tracked. */
+  seenOf(documentId: string): number {
+    return this.seen.get(documentId) ?? 0;
+  }
+
+  /** The canvases hold `bytes` with this document on screen. It holds nothing up until the document is tracked. */
   observe(documentId: string, bytes: number) {
+    this.seen.set(documentId, Math.max(bytes, this.seen.get(documentId) ?? 0));
     if (this.marks.has(documentId)) this.track(documentId, bytes);
   }
 
   forget(documentId: string): boolean {
+    this.seen.delete(documentId);
     return this.marks.delete(documentId);
   }
 
@@ -181,6 +189,7 @@ export class WorkspaceCharge {
     if (this.closed) return;
     if (!this.isCharging) {
       this.marks.clear();
+      this.seen.clear();
       this.dropDisplay();
     } else if (undo) {
       if (undo.mark === undefined) this.marks.delete(undo.documentId);
@@ -215,6 +224,7 @@ export class WorkspaceCharge {
     this.display = null;
     this.committed = [];
     this.marks.clear();
+    this.seen.clear();
     releaseLeases(held);
   }
 }
@@ -268,18 +278,23 @@ export function forgetPhoto(owner: WorkspaceCharge, sources: WorkspaceSources, d
   if (size < owner.displayBytes) owner.setDisplay(size);
 }
 
-/** Call while the second photo is the live one: its canvas size is then covered until its document is disposed. */
+/**
+ * Call once the second photo is published as `documentId`: the canvas size it was on screen with is then covered until
+ * its document is disposed. It may have left the screen since.
+ */
 export function trackPublishedPhoto(
   owner: WorkspaceCharge,
-  sources: Pick<PhotoCensusSources, 'store' | 'registry'>
+  sources: Pick<PhotoCensusSources, 'store' | 'registry'>,
+  documentId: string
 ): void {
   const { registry, store } = sources;
-  const { documentId } = store.getCurrentState();
   const bytes = measureCanvases(sources);
-  owner.track(documentId, typeof bytes === 'number' ? bytes : 0);
+  owner.track(documentId, Math.max(typeof bytes === 'number' ? bytes : 0, owner.seenOf(documentId)));
   try {
     const generation = registry.getDocumentGeneration(documentId);
     registry.attachDocumentRelease(documentId, () => forgetPhoto(owner, sources, documentId), generation);
+    // Off screen, a recharge since may have left the entry below this photo's size. A refusal keeps it as it is.
+    if (store.getCurrentState().documentId !== documentId) chargeLiveDisplay(owner, sources);
   } catch {
     // B is already published, so this cannot refuse it. Unwatched, its size can hold the entry up: an overcount.
   }

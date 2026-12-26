@@ -548,16 +548,25 @@ export class AssetRegistry {
    * registry already shut down, the id is disposed, or `expectedGeneration` is given and no longer equals
    * `getDocumentGeneration(documentId)` (the document was disposed and may have been reopened since the caller looked).
    * Never throws: a throwing release is recorded in `releaseFailures` and reported to `onReleaseError`.
+   *
+   * Returns the way to take `release` off a document that has not run it, for a caller that has settled it otherwise.
    */
-  attachDocumentRelease(documentId: string, release: () => void, expectedGeneration?: number): void {
+  attachDocumentRelease(documentId: string, release: () => void, expectedGeneration?: number): () => void {
     const stale = expectedGeneration !== undefined && expectedGeneration !== this.getDocumentGeneration(documentId);
     if (this.shutdownComplete || this.disposedDocuments.has(documentId) || stale) {
       this.runRelease(documentId, release);
-      return;
+      return () => {};
     }
-    const list = this.documentReleases.get(documentId);
-    if (list) list.push(release);
-    else this.documentReleases.set(documentId, [release]);
+    const list = this.documentReleases.get(documentId) ?? [];
+    list.push(release);
+    this.documentReleases.set(documentId, list);
+    return () => {
+      // A list no longer on the map is being run, or has been.
+      if (this.documentReleases.get(documentId) !== list) return;
+      const at = list.indexOf(release);
+      if (at >= 0) list.splice(at, 1);
+      if (!list.length) this.documentReleases.delete(documentId);
+    };
   }
 
   private runRelease(documentId: string | undefined, release: () => void): void {
