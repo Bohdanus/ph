@@ -68,7 +68,7 @@ import { confirmFencedOutcome, loadLandingAuthority, prepareLandingFence } from 
 import { acquire as acquirePhLock, DARWIN_GROUP_IDENTITY_REQUIRED } from './lib/ph-lock/index.mjs';
 
 import { isEntryPoint } from './lib/entrypoint.mjs';
-import { assertNativeWslCheckout, assertNativeWslDesignation } from './lib/wsl-task-fleet.mjs';
+import { assertNativeWslCheckout, assertNativeWslDesignation, assertNativeWslRoster } from './lib/wsl-task-fleet.mjs';
 const OWNER_FILE = 'owner.json';
 const LOCK_DIR = 'main-landing-occupancy';
 const HEARTBEAT_MS = 30_000;
@@ -2032,6 +2032,8 @@ export async function createReplacementMainWorktree(
     'main-landing-recovery-' + new Date().toISOString().replace(/[:.]/g, '-') + '-' + process.pid + '-' + randomUUID()
   );
   if (existsSync(recoveryPath)) throw new Error('the replacement main landing path already exists');
+  // `worktree add` walks every sibling, so on WSL they must all be safe first.
+  assertNativeWslRoster(paths.commonDir);
   owner.autoMergeRecoveryPath = recoveryPath;
   owner.originalMainPath ??= paths.mainPath;
   const gitWorktree = await run('git', ['-C', paths.mainPath, 'worktree', 'add', '--force', recoveryPath, 'main'], {

@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -13,6 +13,7 @@ import { registerMainWorktree, resolveWorktree } from '../main-worktree-guard.mj
 vi.mock('../lib/wsl-task-fleet.mjs', () => ({
   assertNativeWslCheckout: vi.fn(),
   assertNativeWslDesignation: vi.fn(),
+  assertNativeWslRoster: vi.fn(),
 }));
 vi.setConfig({ testTimeout: 30_000 });
 
@@ -22,7 +23,15 @@ const refuse = () => {
 
 let root;
 let repo;
-const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' };
+const env = {
+  ...process.env,
+  GIT_CONFIG_GLOBAL: '/dev/null',
+  GIT_CONFIG_SYSTEM: '/dev/null',
+  GIT_AUTHOR_NAME: 'test',
+  GIT_AUTHOR_EMAIL: 'test@example.invalid',
+  GIT_COMMITTER_NAME: 'test',
+  GIT_COMMITTER_EMAIL: 'test@example.invalid',
+};
 const git = (...args) => execFileSync('git', args, { cwd: repo, env, encoding: 'utf8' }).trim();
 const config = () => git('config', '--local', '--list');
 
@@ -56,24 +65,26 @@ describe('registering the designated main worktree on WSL', () => {
 describe('a saved registration that reaches Windows', () => {
   const saved = () => join(root, 'foreign');
 
-  it('is checked before registration compares or replaces it', () => {
+  it('is replaced by registration without being resolved', () => {
     git('config', '--local', 'ph.mainWorktreePath', saved());
     git('config', '--local', 'ph.mainWorktreeGitDir', join(saved(), '.git'));
     vi.mocked(assertNativeWslDesignation).mockImplementation(refuse);
-    const before = config();
 
-    expect(registerMainWorktree(repo)).toBe(false);
-    expect(assertNativeWslDesignation).toHaveBeenCalledWith(saved(), join(saved(), '.git'));
-    expect(config()).toBe(before);
-    expect(existsSync(join(repo, '.git', 'kilo-main-worktree-identity'))).toBe(false);
+    expect(registerMainWorktree(repo, { required: true })).toBe(true);
+    expect(assertNativeWslDesignation).toHaveBeenCalledWith(null, join(saved(), '.git'));
+    expect(git('config', '--local', '--get', 'ph.mainWorktreePath')).toBe(repo);
   });
 
-  it('is checked before the commit guard compares it, and main stays protected', () => {
+  it('is only compared as text by the commit guard, which still protects a match', () => {
+    git('commit', '--allow-empty', '-m', 'initial');
+    git('checkout', '--detach');
+    git('config', '--local', 'ph.mainWorktreePath', repo);
+    git('config', '--local', 'ph.mainWorktreeGitDir', join(saved(), '.git'));
     vi.mocked(assertNativeWslDesignation).mockImplementation(refuse);
 
-    expect(resolveWorktree(repo)).toMatchObject({ isMainWorktree: true, isProtectedWorktree: true });
-    expect(assertNativeWslDesignation).toHaveBeenCalledWith(null, join(saved(), '.git'));
-    expect(assertNativeWslDesignation).toHaveBeenCalledWith(saved(), null);
+    expect(resolveWorktree(repo)).toMatchObject({ isMainWorktree: false, isDesignatedMainWorktree: true });
+    expect(assertNativeWslDesignation).toHaveBeenCalledWith(repo, null);
+    git('checkout', 'main');
   });
 });
 
@@ -122,6 +133,13 @@ describe('the landing command on WSL', () => {
       env: { ...env, PATH: nothing, Path: nothing },
     });
   };
+
+  it('checks the siblings before orphan recovery adds a replacement worktree', () => {
+    const source = readFileSync(join(import.meta.dirname, '..', 'main-landing.mjs'), 'utf8');
+    const check = source.indexOf('assertNativeWslRoster(paths.commonDir);');
+    expect(check).toBeGreaterThan(-1);
+    expect(check).toBeLessThan(source.indexOf("'worktree', 'add', '--force'"));
+  });
 
   it('checks the checkout before taking the land lock', () => {
     const refused = land("throw new Error('preflight-stop')");

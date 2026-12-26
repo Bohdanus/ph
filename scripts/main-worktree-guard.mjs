@@ -154,24 +154,19 @@ export function registerMainWorktree(
     } catch {
       // The first main-worktree registration has no identity token yet.
     }
-    // Every comparison below resolves the saved paths, so they are checked first.
-    assertNativeWslDesignation(registeredPathRaw, registeredGitDirRaw);
+    const knownGitDir = sameAsSaved(gitDir, { gitDir: registeredGitDir });
     if (
       branchRef !== 'refs/heads/main' &&
       (!allowDetached ||
         branchRef !== null ||
-        !samePath(registeredGitDir, gitDir) ||
-        (!samePath(registeredPath, worktreePath) && registeredIdentity !== readMainWorktreeIdentity(gitDir)))
+        !knownGitDir ||
+        (!sameAsSaved(worktreePath, { path: registeredPath }) &&
+          registeredIdentity !== readMainWorktreeIdentity(gitDir)))
     ) {
       return false;
     }
     const worktreeIdentity = readMainWorktreeIdentity(gitDir);
-    if (
-      !samePath(registeredGitDir, gitDir) ||
-      !registeredIdentity ||
-      !worktreeIdentity ||
-      registeredIdentity !== worktreeIdentity
-    ) {
+    if (!knownGitDir || !registeredIdentity || !worktreeIdentity || registeredIdentity !== worktreeIdentity) {
       registeredIdentity = randomUUID();
       writeFileSync(join(gitDir, MAIN_WORKTREE_ID_FILENAME), `${registeredIdentity}\n`, { mode: 0o600 });
       git(['config', '--local', MAIN_WORKTREE_ID_KEY, registeredIdentity]);
@@ -190,15 +185,15 @@ export function registerMainWorktree(
   }
 }
 
-// A saved path that reaches a Windows mount cannot be this native checkout, so it is never compared: comparing two
-// paths resolves both.
-function followable(path, gitDir) {
+// Comparing two paths resolves both, so a saved one that reaches a Windows mount is only compared as text.
+function sameAsSaved(actual, { path = null, gitDir = null }) {
+  const saved = path ?? gitDir;
   try {
     assertNativeWslDesignation(path, gitDir);
-    return true;
   } catch {
-    return false;
+    return saved === actual;
   }
+  return samePath(saved, actual);
 }
 
 /**
@@ -324,14 +319,14 @@ export function resolveWorktree(cwd = process.cwd()) {
       // shared designation back from the explicitly installed replacement.
       registerMainWorktree(cwd);
     }
-    const savedGitDir = followable(null, registeredMainGitDir) ? registeredMainGitDir : null;
-    const savedPath = followable(registeredMainPath, null) ? registeredMainPath : null;
     const hasRegisteredMainIdentity =
-      samePath(savedGitDir, gitDir) &&
+      sameAsSaved(gitDir, { gitDir: registeredMainGitDir }) &&
       Boolean(registeredMainIdentity) &&
       registeredMainIdentity === readMainWorktreeIdentity(gitDir);
     const isDesignatedMainWorktree =
-      isMainWorktree || hasRegisteredMainIdentity || (branchRef === null && samePath(savedPath, worktreePath));
+      isMainWorktree ||
+      hasRegisteredMainIdentity ||
+      (branchRef === null && sameAsSaved(worktreePath, { path: registeredMainPath }));
     return {
       gitDir,
       commonDir,
