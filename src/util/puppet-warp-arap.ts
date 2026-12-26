@@ -71,6 +71,7 @@ export type PinIssueCode =
   | 'non-finite-pin-target'
   | 'pin-target-out-of-range'
   | 'duplicate-pin'
+  | 'pin-search-budget'
   | 'pin-outside-mesh'
   | 'non-finite-pin-request';
 
@@ -135,6 +136,7 @@ export const MAX_ITERATIONS = 10_000;
 /** Largest absolute vertex, pin target or warm-start coordinate, in layer pixels. */
 export const MAX_COORDINATE = 1e9;
 const POINT_LOCATION_TOLERANCE = 1e-9;
+const MAX_PIN_TRIANGLE_CHECKS = 4_000_000;
 const ROTATION_DEGENERATE_EPSILON = 1e-300;
 
 const isFinitePoint = (point: Point2): boolean => Number.isFinite(point.x) && Number.isFinite(point.y);
@@ -351,11 +353,18 @@ export function meshComponents(mesh: TriangleMesh): {
 // Pins
 // ---------------------------------------------------------------------------------------------
 
+const tooManyPins = (count: number): PuppetWarpIssue => ({
+  code: 'too-many-pins',
+  message: `${count} pins exceed the limit of ${MAX_VERTICES}`,
+});
+
 /**
  * Checks vertex-indexed pins against a mesh. At least one pin is required; two or more pins on one
  * connected component deform it, one pin translates it.
  */
 export function validatePins(mesh: TriangleMesh, pins: readonly PuppetPin[]): PuppetWarpIssue[] {
+  if (pins.length > MAX_VERTICES) return [tooManyPins(pins.length)];
+
   const issues: PuppetWarpIssue[] = [];
   if (pins.length === 0) {
     issues.push({ code: 'no-pins', message: 'at least one pin is required' });
@@ -401,18 +410,34 @@ export function validatePins(mesh: TriangleMesh, pins: readonly PuppetPin[]): Pu
  * that falls in a hole or in the gap between regions) is reported as `pin-outside-mesh`. Triangle
  * choice is the lowest triangle index containing the point; the vertex is the nearest of that
  * triangle's corners, ties going to the lower vertex index. Two requests that resolve to one vertex
- * are reported as `duplicate-pin`. The mesh must itself be valid.
+ * are reported as `duplicate-pin`. The mesh must itself be valid. A size or search-budget
+ * refusal returns no pins, even if an earlier request in the batch was resolved.
  */
 export function resolvePinRequests(
   mesh: TriangleMesh,
   requests: readonly PinRequest[]
 ): { pins: PuppetPin[]; issues: PuppetWarpIssue[] } {
+  const { vertices, triangles } = mesh;
+  if (vertices.length > MAX_VERTICES || triangles.length > MAX_TRIANGLES) {
+    return {
+      pins: [],
+      issues: [
+        {
+          code: 'mesh-too-large',
+          message: `mesh has ${vertices.length} vertices and ${triangles.length} triangles, the limits are ${MAX_VERTICES} and ${MAX_TRIANGLES}`,
+        },
+      ],
+    };
+  }
+  if (requests.length > MAX_VERTICES) return { pins: [], issues: [tooManyPins(requests.length)] };
+
   const pins: PuppetPin[] = [];
   const issues: PuppetWarpIssue[] = [];
   if (requests.length === 0) {
     issues.push({ code: 'no-pins', message: 'at least one pin is required' });
   }
   const claimed = new Set<number>();
+  let triangleChecks = 0;
   for (let r = 0; r < requests.length; r += 1) {
     const { at, to } = requests[r];
     if (!isFinitePoint(at) || !isFinitePoint(to)) {
@@ -424,11 +449,23 @@ export function resolvePinRequests(
       continue;
     }
     let found = -1;
-    for (let t = 0; t < mesh.triangles.length && found < 0; t += 1) {
-      const [ia, ib, ic] = mesh.triangles[t];
-      const a = mesh.vertices[ia];
-      const b = mesh.vertices[ib];
-      const c = mesh.vertices[ic];
+    for (let t = 0; t < triangles.length && found < 0; t += 1) {
+      if (++triangleChecks > MAX_PIN_TRIANGLE_CHECKS) {
+        return {
+          pins: [],
+          issues: [
+            {
+              code: 'pin-search-budget',
+              index: r,
+              message: `pin requests require more than ${MAX_PIN_TRIANGLE_CHECKS} triangle checks`,
+            },
+          ],
+        };
+      }
+      const [ia, ib, ic] = triangles[t];
+      const a = vertices[ia];
+      const b = vertices[ib];
+      const c = vertices[ic];
       const area2 = triangleCross(a, b, c);
       if (!(area2 > 0)) {
         continue;
@@ -1016,9 +1053,7 @@ export function solveArap(mesh: TriangleMesh, pins: readonly PuppetPin[], option
     ]);
   }
   if (pins.length > MAX_VERTICES) {
-    throw new PuppetWarpValidationError([
-      { code: 'too-many-pins', message: `${pins.length} pins exceed the limit of ${MAX_VERTICES}` },
-    ]);
+    throw new PuppetWarpValidationError([tooManyPins(pins.length)]);
   }
 
   const initial = options.initialPositions;
