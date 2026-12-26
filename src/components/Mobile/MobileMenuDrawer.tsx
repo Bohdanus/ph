@@ -1,4 +1,5 @@
 import { noteDocumentRequest } from '../../hooks/document-requests.ts';
+import { publishUpload } from '../../contexts/open-decode-lane.ts';
 import React, { useRef } from 'react';
 import { flushSync } from 'react-dom';
 
@@ -73,8 +74,11 @@ export const MobileMenuDrawer: React.FC<MobileMenuDrawerProps> = ({ isOpen, onCl
       noteDocumentRequest();
       const approval = await requestReplacement('open-document');
       if (!approval) return;
-      const data = await openLoadImageDialog();
-      if (data) await setImageFromUpload(data, { startedAtRevision, approval });
+      const data = await openLoadImageDialog({ isWanted: () => documentImportRevision() === startedAtRevision });
+      if (data)
+        await publishUpload(data, (guard) =>
+          setImageFromUpload(data, { startedAtRevision, approval: guard(approval) })
+        );
     } catch (error) {
       console.error('Failed to open file:', error);
     }

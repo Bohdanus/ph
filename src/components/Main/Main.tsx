@@ -43,7 +43,7 @@ import { useTheme } from '../../contexts/ThemeContext.tsx';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { documentImportRevision, useApp } from '../../hooks/useApp.ts';
 import { useAutoSave } from '../../contexts/AutoSaveContext.tsx';
-import { loadDocumentFile } from '../../contexts/image-load-save-utils.ts';
+import { useFile } from '../../contexts/useFile.tsx';
 import { MoveToolArea } from './MoveToolArea.tsx';
 import { SelectionMarchingAnts } from './SelectionMarchingAnts.tsx';
 import { useLayers } from '../../contexts/useLayer.ts';
@@ -113,7 +113,7 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
   const { theme } = useTheme();
   const { isCheckingAutosave } = useAutoSave();
   const { setImageFromUpload } = useApp();
-  const latestDropRef = useRef(0);
+  const { decodeForOpen } = useFile();
   const imageChooser = useImageChooser();
   const parkedShell = useParkedShell();
   const shellHeadingRef = useRef<HTMLHeadingElement>(null);
@@ -364,19 +364,18 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
         noteDocumentRequest();
         const approval = await requestReplacement('open-document');
         if (!approval) return;
-        // Overtaken while the prompt was open: do not spend a decode on a drop that can no longer open.
-        if (documentImportRevision() !== startedAtRevision) return;
-        // Latest APPROVED drop wins: the sequence is taken only once this drop has passed its prompt, so a later
-        // drop whose prompt is declined or refused (a prompt is already open) never cancels an approved one, and
-        // of two approved drops the later supersedes the earlier whichever finishes decoding first.
-        const dropId = ++latestDropRef.current;
-        const decoded = await loadDocumentFile(file);
-        if (dropId !== latestDropRef.current) return;
-        // Editing stays open while the file decodes, so the yes is re-checked where the document is replaced.
-        const renew = async () =>
-          // A drop superseded by a later one asks nothing and opens nothing.
-          dropId === latestDropRef.current && (await approval.renew()) && dropId === latestDropRef.current;
-        await setImageFromUpload(decoded, { startedAtRevision, approval: { isCurrent: approval.isCurrent, renew } });
+        // One decode at a time, shared with File > Open (PEWORK-1504); the latest APPROVED file wins. A drop enters
+        // only once it has passed its prompt, so a later drop that is declined or refused (a prompt is already open)
+        // never cancels an approved one. Overtaken while the prompt was open: no decode is spent on it.
+        const claim = await decodeForOpen(file, () => documentImportRevision() === startedAtRevision);
+        if (!claim) return;
+        try {
+          // Editing stays open while the file decodes, so the yes is re-checked where the document is replaced. A drop
+          // superseded by a later choice asks nothing and opens nothing.
+          await setImageFromUpload(claim.data, { startedAtRevision, approval: claim.guard(approval) });
+        } finally {
+          claim.release();
+        }
       } catch (error) {
         console.error('Failed to open file:', error);
       }

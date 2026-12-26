@@ -1,6 +1,8 @@
 import { useRef, useState } from 'react';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useFile } from '../../contexts/useFile.tsx';
+import { publishUpload } from '../../contexts/open-decode-lane.ts';
+import type { ReplacementApproval } from '../../contexts/UnsavedChangesContext.tsx';
 import { documentImportRevision, useApp } from '../../hooks/useApp.ts';
 import type { StartImagePreset } from './imageChooserPresets.ts';
 
@@ -85,11 +87,13 @@ export function useImageChooser({ onComplete }: { onComplete?: () => void } = {}
       // begins while the file decodes (another Open, a drop, a New, a recovery) overtakes this Open, and
       // `setImageFromUpload` then opens nothing instead of replacing the newer document.
       const startedAtRevision = documentImportRevision();
-      const data = await openLoadImageDialog();
+      const data = await openLoadImageDialog({ isWanted: () => documentImportRevision() === startedAtRevision });
       if (data) {
         setImporting(true);
         try {
-          if (await setImageFromUpload(data, { startedAtRevision })) onComplete?.();
+          const publish = (guard: () => ReplacementApproval | undefined) =>
+            setImageFromUpload(data, { startedAtRevision, approval: guard() });
+          if (await publishUpload(data, publish)) onComplete?.();
         } finally {
           setImporting(false);
         }

@@ -108,6 +108,9 @@ export const UnsavedChangesProvider = ({
     useStore();
   const [prompt, setPrompt] = useState<DiscardReason | null>(null);
   const resolverRef = useRef<((answer: boolean) => void) | null>(null);
+  // Counts the times the user was asked again about changed content and kept it. A yes given before one of those no
+  // longer covers its replacement: it is asked again (PEWORK-1504).
+  const keptRef = useRef(0);
 
   // Both refs are read HERE rather than captured into the callback's dependency list,
   // because a tool mid-drag writes `previewLayers` and `currentArgs` without dispatching
@@ -236,8 +239,9 @@ export const UnsavedChangesProvider = ({
         });
       };
       let approved: readonly unknown[] = [];
+      let keptAtApproval = 0;
       const isCurrent = () => {
-        if (isDocumentGestureOpen()) return false;
+        if (isDocumentGestureOpen() || keptRef.current !== keptAtApproval) return false;
         const content = readContent();
         return content.length === approved.length && content.every((part, index) => part === approved[index]);
       };
@@ -245,18 +249,25 @@ export const UnsavedChangesProvider = ({
         const asked = readContent();
         if (!(await ask(reason, isDirty))) return false;
         approved = asked;
+        keptAtApproval = keptRef.current;
         return true;
       };
       if (!(await approve(isDocumentDirty))) return null;
       const renew = async () => {
         // A stroke's points exist only in its tool area until it ends, so there is nothing to ask about before that.
-        if (!isDocumentGestureOpen()) return approve(isDirtyNow);
+        if (!isDocumentGestureOpen()) {
+          // A refusal the user was not asked for (another question already up) keeps nothing they decided to keep.
+          const canAsk = !resolverRef.current && !isWorkspaceShell();
+          const yes = await approve(isDirtyNow);
+          if (!yes && canAsk) keptRef.current += 1;
+          return yes;
+        }
         await documentGestureEnd();
         return true;
       };
       return { isCurrent, renew };
     },
-    [ask, currentArgs, getCurrentState, isDocumentDirty, previewLayers]
+    [ask, currentArgs, getCurrentState, isDocumentDirty, isWorkspaceShell, previewLayers]
   );
 
   const value = useMemo(
