@@ -932,3 +932,191 @@ describe('history', () => {
     expect(taken.at(-1), 'replay runs the reference, it has nothing to take').toBeNull();
   });
 });
+
+/** Counts what happens to each planned job; the job itself does its real work. */
+function watchJobs() {
+  const sliced = getFilterDefinition('blur.surface').algorithms[1].sliced!;
+  const plan = sliced.plan.bind(sliced);
+  const jobs: { units: number; disposed: number }[] = [];
+  const spy = vi.spyOn(sliced, 'plan').mockImplementation((...args) => {
+    const job = plan(...args);
+    const seen = { units: 0, disposed: 0 };
+    jobs.push(seen);
+    return {
+      ...job,
+      runUnit: (index: number) => {
+        seen.units += 1;
+        job.runUnit(index);
+      },
+      dispose: () => {
+        seen.disposed += 1;
+        job.dispose();
+      },
+    };
+  });
+  return { jobs, restore: () => spy.mockRestore() };
+}
+
+/** Lets the run go on for as long as it is waiting at a gate. */
+async function releaseAll(run: Awaited<ReturnType<typeof startOk>>) {
+  while (run.outcome() === undefined && run.gates() > 0) await run.release();
+}
+
+describe('a job that was planned and has not started', () => {
+  let watched: ReturnType<typeof watchJobs>;
+  beforeEach(() => {
+    watched = watchJobs();
+    banded.read.mockReset();
+    banded.read.mockImplementation(async (_layer: unknown, yieldBetween: () => Promise<void>) => {
+      await yieldBetween();
+      return raster();
+    });
+  });
+  afterEach(() => watched.restore());
+
+  /** To the wait that follows the plan: after the read's own wait and the one before the plan. */
+  async function startToPlanned(yieldToEventLoop = gatedYield) {
+    dialogOptions = { readRaster: undefined, slicedRun: slicedRun(yieldToEventLoop) };
+    const opened = openDialog();
+    setSurface(opened.result);
+    const history = actions(opened.result);
+    const run = await startOk(opened.result);
+    await run.release();
+    await run.release();
+    return { ...opened, history, run };
+  }
+
+  it.each([
+    ['Cancel', 'cancelled', (result: Harness) => act(() => dialog(result).cancel())],
+    ['closing', 'nothing-to-apply', (_result: Harness, close: () => void) => close()],
+  ] as const)('%s ends it at once, without the wake, and disposes it once', async (_how, code, leave) => {
+    const { result, history, run, close } = await startToPlanned();
+    expect(watched.jobs).toEqual([{ units: 0, disposed: 0 }]);
+    leave(result, close);
+    await settle();
+    expect(codeOf(run.outcome())).toBe(code);
+    expect(watched.jobs).toEqual([{ units: 0, disposed: 1 }]);
+    expect(actions(result)).toEqual(history);
+    expect(runs).toEqual([]);
+    expect(hasPrecomputedFilterResult()).toBe(false);
+  });
+
+  it('is disposed, with nothing run, when the active layer changes before it starts', async () => {
+    const { result, background, run } = await startToPlanned();
+    act(() => {
+      result.current.layers.setActiveLayer(background);
+    });
+    const history = actions(result);
+    await releaseAll(run);
+    expect(codeOf(run.outcome())).toBe('nothing-to-apply');
+    expect(watched.jobs).toEqual([{ units: 0, disposed: 1 }]);
+    expect(actions(result)).toEqual(history);
+    expect(runs).toEqual([]);
+  });
+
+  it('is disposed when the wait after the plan fails', async () => {
+    const failed = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let waits = 0;
+    const thirdFails = () => (++waits === 3 ? Promise.reject(new Error('the scheduler stopped')) : Promise.resolve());
+    dialogOptions = { readRaster: undefined, slicedRun: slicedRun(thirdFails) };
+    const { result } = openDialog();
+    setSurface(result);
+    const history = actions(result);
+    expect(codeOf(await okToEnd(result))).toBe('stage-failed');
+    expect(watched.jobs).toEqual([{ units: 0, disposed: 1 }]);
+    expect(actions(result)).toEqual(history);
+    failed.mockRestore();
+  });
+
+  it('is left to the runner once it starts, which disposes it once', async () => {
+    const { result, history, run } = await startToPlanned();
+    await releaseAll(run);
+    expect(codeOf(run.outcome())).toBe('ok');
+    expect(watched.jobs).toHaveLength(1);
+    expect(watched.jobs[0]!.units).toBeGreaterThan(0);
+    expect(watched.jobs[0]!.disposed).toBe(1);
+    expect(actions(result)).toHaveLength(history.length + 1);
+  });
+});
+
+describe('the wait between the last slice and the commit', () => {
+  /** Every gate inside the run is opened; the one left is the wait before the commit. */
+  async function startToCommit() {
+    const inRun = Math.ceil(unitCount() / 2) - 1;
+    dialogOptions = { slicedRun: slicedRun(gatedYield) };
+    const opened = openDialog();
+    setSurface(opened.result);
+    const history = actions(opened.result);
+    const run = await startOk(opened.result);
+    for (let slice = 0; slice < inRun; slice++) await run.release();
+    expect(run.outcome()).toBeUndefined();
+    expect(run.gates()).toBe(1);
+    return { ...opened, history, run };
+  }
+
+  it('Cancel ends the run without the wake, a retry works, and the old wake changes nothing', async () => {
+    const { result, history, run } = await startToCommit();
+    const held = gates.shift()!;
+    act(() => dialog(result).cancel());
+    await settle();
+    expect(codeOf(run.outcome())).toBe('cancelled');
+    expect(dialog(result).progress).toBeNull();
+    expect(actions(result)).toEqual(history);
+    expect(runs).toEqual([]);
+    expect(hasPrecomputedFilterResult()).toBe(false);
+
+    const retry = await startOk(result);
+    await releaseAll(retry);
+    expect(codeOf(retry.outcome())).toBe('ok');
+    await act(async () => {
+      held();
+      await Promise.resolve();
+    });
+    await settle();
+    expect(actions(result)).toHaveLength(history.length + 1);
+    expect(runs).toHaveLength(1);
+  });
+
+  it('closing ends the run without the wake and publishes nothing', async () => {
+    const { result, history, run, close } = await startToCommit();
+    close();
+    await settle();
+    expect(codeOf(run.outcome())).toBe('nothing-to-apply');
+    expect(actions(result)).toEqual(history);
+    expect(runs).toEqual([]);
+    expect(hasPrecomputedFilterResult()).toBe(false);
+  });
+
+  it.each([
+    ['before any Cancel is a failed run', false, 'commit-refused'],
+    ['after a Cancel is ignored', true, 'cancelled'],
+  ] as const)('a scheduler failure %s', async (_name, cancelFirst, code) => {
+    const failed = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const inRun = Math.ceil(unitCount() / 2) - 1;
+    let waits = 0;
+    let fail!: (error: Error) => void;
+    const lastHeld = () => {
+      waits += 1;
+      if (waits <= inRun) return Promise.resolve();
+      return new Promise<void>((_resolve, reject) => {
+        fail = reject;
+      });
+    };
+    dialogOptions = { slicedRun: slicedRun(lastHeld) };
+    const { result } = openDialog();
+    setSurface(result);
+    const history = actions(result);
+    const run = await startOk(result);
+    expect(run.outcome()).toBeUndefined();
+    if (cancelFirst) act(() => dialog(result).cancel());
+    await act(async () => {
+      fail(new Error('the scheduler stopped'));
+      await Promise.resolve();
+    });
+    await settle();
+    expect(codeOf(run.outcome())).toBe(code);
+    expect(actions(result)).toEqual(history);
+    expect(runs).toEqual([]);
+    failed.mockRestore();
+  });
+});

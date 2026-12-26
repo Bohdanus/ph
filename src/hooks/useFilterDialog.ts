@@ -22,7 +22,7 @@ import {
   type RegisteredFilterType,
 } from '../filters/filter-registry.ts';
 import { clearPrecomputedFilterResult, offerPrecomputedFilterResult } from '../filters/precomputed-filter-result.ts';
-import { runSliced, yieldToEventLoop, type SlicedRunOptions } from '../filters/sliced-runner.ts';
+import { runSliced, waitForScheduler, yieldToEventLoop, type SlicedRunOptions } from '../filters/sliced-runner.ts';
 import type { FilterToolArgs } from '../tools/filter.ts';
 import {
   RASTER_COMMAND_OK,
@@ -580,8 +580,11 @@ export const useFilterDialog = ({
       const controller = new AbortController();
       abortRef.current = controller;
       const yieldTask = live.slicedRun?.yieldToEventLoop ?? yieldToEventLoop;
+      // Between the stages there is only the scheduler to wait for, so Cancel and close do not wait for its wake.
+      const pause = () => waitForScheduler(yieldTask, controller.signal);
       let raster: FilterRaster;
-      let job: ReturnType<NonNullable<typeof algorithm.sliced>['plan']>;
+      // A planned job holds the input and a full-size output. runSliced disposes what it is given; until then, we do.
+      let job: ReturnType<NonNullable<typeof algorithm.sliced>['plan']> | undefined;
       try {
         if (live.readRaster) {
           raster = live.readRaster(layer);
@@ -592,27 +595,26 @@ export const useFilterDialog = ({
           raster = await readLayerFilterRasterInBands(layer, yieldTask, undefined, controller.signal);
           if (!closedRef.current && !isCurrentSession(session)) close();
           if (closedRef.current || controller.signal.aborted) throw new RunLeftError();
-          await yieldTask();
+          await pause();
           if (!closedRef.current && !isCurrentSession(session)) close();
           if (closedRef.current || controller.signal.aborted) throw new RunLeftError();
           job = algorithm.sliced.plan(raster, entry.params, built.stack.edge);
-          await yieldTask();
+          await pause();
+          if (!closedRef.current && !isCurrentSession(session)) close();
         }
+        if (closedRef.current || controller.signal.aborted) throw new RunLeftError();
       } catch (error) {
         abortRef.current = null;
+        try {
+          job?.dispose();
+        } catch (failure) {
+          console.error(`${label} could not release a job that never ran`, failure);
+        }
         if (!closedRef.current && !isCurrentSession(session)) close();
         if (closedRef.current) return stale;
         if (error instanceof RunLeftError || controller.signal.aborted) return fail('cancelled');
         console.error(`${label} cannot read the active layer ${layer.id}`, error);
         return fail('stage-failed');
-      }
-      if (closedRef.current) {
-        abortRef.current = null;
-        return stale;
-      }
-      if (controller.signal.aborted) {
-        abortRef.current = null;
-        return fail('cancelled');
       }
 
       const now = live.slicedRun?.now ?? (() => performance.now());
@@ -638,7 +640,7 @@ export const useFilterDialog = ({
         // The last slice and the commit are two tasks, not one: the commit stages, compares and records
         // a raster of the layer's size, which is as long as the biggest slice and not to be added to it.
         // Cancel still works across this yield, so the run stays cancellable until the commit starts.
-        if (outcome.status === 'done') await (live.slicedRun?.yieldToEventLoop ?? yieldToEventLoop)();
+        if (outcome.status === 'done') await pause();
       } catch (error) {
         console.error(`${label} failed while running`, error);
         return fail('commit-refused');
