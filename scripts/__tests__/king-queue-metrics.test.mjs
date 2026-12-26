@@ -108,15 +108,15 @@ it.each(['2026-02-30T12:00:00Z', '2026-12-22T24:00:00Z', '2026-12-22T12:00:00'])
 it('reports malformed replacement and recovery without re-emitting a stale report', () => {
   const stdout = { write: vi.fn() };
   const stderr = { write: vi.fn() };
-  const statuses: number[] = [];
+  const statuses = [];
   const watch = vi.fn();
   const unwatch = vi.fn();
   let bytes = JSON.stringify({ items: [], events: [], rules });
   const stop = watchSnapshot('snapshot.json', {
     watch,
     unwatch,
-    readSnapshot: (argv: string[]) => run(argv, { read: () => bytes, stdout, stderr }),
-    onStatus: (status: number) => statuses.push(status),
+    readSnapshot: (argv) => run(argv, { read: () => bytes, stdout, stderr }),
+    onStatus: (status) => statuses.push(status),
   });
   const refresh = watch.mock.calls[0][2];
   bytes = '{';
