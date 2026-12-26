@@ -307,7 +307,8 @@ test('keyed recovery: a damaged payload can be discarded, behind the same fences
       word(await api.read(payload)),
     ];
     const kind = await damaged({ kind: 'something-else' });
-    const unknownFormat = await damaged({ format: 2 });
+    // With a readable record, so that nothing but the format can be what refuses the write.
+    const unknownFormat = await damaged({ format: 2, record: record(4, 3) });
     const unknownGeneration = await damaged({ generation: -1 });
     return {
       reportedGeneration: reported.status === 'refused' ? reported.generation : reported.status,
