@@ -9,7 +9,8 @@ type Row = RecoveryAuthority & { format: 1 } & RecoverySnapshot;
 type Refusal = 'invalid-input' | 'unknown-creation' | 'missing' | 'foreign' | 'stale-generation' | 'invalid-record';
 export type RecoveryResult<T> =
   | { status: 'ok'; value: T }
-  | { status: 'refused'; reason: Refusal }
+  // `generation` comes with a row whose payload does not read: the one a discard of it has to name.
+  | { status: 'refused'; reason: Refusal; generation?: number }
   | { status: 'storage-error'; cause: unknown; quota: boolean };
 
 const ok = <T>(value: T): RecoveryResult<T> => ({ status: 'ok', value });
@@ -62,7 +63,7 @@ function decodeRow(value: unknown, authority: RecoveryAuthority): RecoveryResult
   const row = envelope.value;
   if (row.kind === 'reserved' && row.generation === 0) return ok(row);
   if (row.kind === 'committed' && row.generation > 0 && validRecord(row.record)) return ok(row);
-  return refuse('invalid-record');
+  return { status: 'refused', reason: 'invalid-record', generation: row.generation };
 }
 
 type TransactionWork<T> = (
@@ -106,8 +107,10 @@ function run<T>(
           : storageError(failure)
       );
     tx.onerror = (event) => {
-      failure ??= (event.target as IDBRequest | null)?.error ?? tx.error ?? new Error('Recovery request failed');
-      // Keep native error propagation/default abort; never preventDefault.
+      failure ??= tx.error ?? (event.target as IDBRequest | null)?.error ?? new Error('Recovery request failed');
+      // Settle here too: a connection the browser force-closes can fire this and never `abort`. Nothing
+      // calls preventDefault, so the transaction cannot commit after it.
+      resolve(storageError(failure));
     };
     tx.onabort = () => resolve(storageError(failure ?? tx.error ?? new Error('Recovery transaction aborted')));
     try {

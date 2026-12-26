@@ -286,7 +286,7 @@ test('keyed recovery: two connections, both write and discard orderings, and a r
 test('keyed recovery: a damaged payload can be discarded, behind the same fences', async ({ page }) => {
   await openProbe(page);
   const seen = await page.evaluate(async () => {
-    const { createKeyedRecoveryStorage, open, put, raw } = (window as unknown as { probe: Probe }).probe;
+    const { createKeyedRecoveryStorage, open, record, put, raw } = (window as unknown as { probe: Probe }).probe;
     const db = await open();
     const api = createKeyedRecoveryStorage(db);
     const word = (result: Answer) => (result.status === 'ok' ? 'ok' : 'reason' in result ? result.reason : 'error');
@@ -298,6 +298,7 @@ test('keyed recovery: a damaged payload can be discarded, behind the same fences
     };
     const payload = await damaged({ record: { metadata: null, buffer: null } });
     const stranger = api.issue();
+    const reported = await api.read(payload);
     const steps = [
       word(await api.read(payload)),
       word(await api.discard(payload, 2)),
@@ -309,9 +310,12 @@ test('keyed recovery: a damaged payload can be discarded, behind the same fences
     const unknownFormat = await damaged({ format: 2 });
     const unknownGeneration = await damaged({ generation: -1 });
     return {
+      reportedGeneration: reported.status === 'refused' ? reported.generation : reported.status,
       steps,
       kind: [word(await api.read(kind)), word(await api.discard(kind, 3))],
       quarantined: [
+        word(await api.write(unknownFormat, 3, 4, record(4, 1))),
+        word(await api.write(unknownGeneration, 3, 4, record(4, 1))),
         word(await api.discard(unknownFormat, 3)),
         word(await api.discard(unknownGeneration, 3)),
         (await raw(db, unknownFormat.key)) !== undefined,
@@ -320,9 +324,10 @@ test('keyed recovery: a damaged payload can be discarded, behind the same fences
     };
   });
   expect(seen).toEqual({
+    reportedGeneration: 3,
     steps: ['invalid-record', 'stale-generation', 'foreign', 'ok', 'missing'],
     kind: ['invalid-record', 'ok'],
-    quarantined: ['invalid-record', 'invalid-record', true, true],
+    quarantined: ['invalid-record', 'invalid-record', 'invalid-record', 'invalid-record', true, true],
   });
 });
 
