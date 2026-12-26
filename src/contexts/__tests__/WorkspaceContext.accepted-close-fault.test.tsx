@@ -1,16 +1,15 @@
 /**
- * TRIPWIRES for open defects in how a close treats a store that acted and then threw (PEWORK-1500). Each `it.fails` passes while the
- * defect is open and starts failing when it is fixed: then remove the `.fails` and keep the test as the regression test.
+ * PEWORK-1500: a close whose store acted and then threw has happened, so it resolves, reports the store error and leaves
+ * the view as a completed close does.
  *
  * REAL: StoreProvider, WorkspaceProvider and the memory ledger. A dispatch wrapper calls the real dispatch and then throws, which is
  * the shape of a disposal fault in the store (it throws after the new state is in place).
  *
- * 1. Closing the only photo, when CLOSE_LIVE_DOCUMENT took effect and then threw: the close has completed, yet the close is rejected
- *    with the store's error and the view reset is skipped, so the closed photo's ruler line and sampler marker stay in their
- *    stores. A switch that took effect and then threw is reported and succeeds; a view fault in the same close is reported and
- *    the close succeeds.
- * 2. FIXED (PEWORK-1535), kept as regression tests: closing the active photo without a neighbour, when PARK_LIVE_DOCUMENT took
- *    effect and then threw, rolled the registry back, so it named the photo active while the store showed nothing live.
+ * 1. Closing the only photo, when CLOSE_LIVE_DOCUMENT took effect and then threw.
+ * 2. Closing the active photo without a neighbour, when PARK_LIVE_DOCUMENT took effect and then threw (PEWORK-1535).
+ *
+ * Fails if: either close is rejected or reports nothing, the closed photo's ruler line or sampler marker stays, or the
+ * registry names a photo the store does not show.
  */
 import { useLayoutEffect } from 'react';
 import { act, render } from '@testing-library/react';
@@ -174,20 +173,20 @@ describe('closing the only photo when the store took the close and then threw', 
     return { env, outcome, thrown, reported };
   }
 
-  it('the photo is closed whatever else happens (this holds today)', async () => {
+  it('the photo is closed whatever else happens', async () => {
     const { env } = await closeOnly();
     expect(env.registry()).toMatchObject({ activeId: null, sessions: [] });
     expect(env.live().hasImage).toBe(false);
   });
 
-  it.fails('does not reject a close that completed, and reports the store error instead', async () => {
+  it('does not reject a close that completed, and reports the store error instead', async () => {
     const { outcome, thrown, reported } = await closeOnly();
     expect(thrown).toBeUndefined();
     expect(outcome).toMatchObject({ ok: true, activeId: null });
     expect(reported).toHaveBeenCalledWith(expect.any(String), wrapper.error);
   });
 
-  it.fails('still clears the ruler line and the sampler marker of the photo that closed', async () => {
+  it('still clears the ruler line and the sampler marker of the photo that closed', async () => {
     await closeOnly();
     expect(captureRulerMeasurement().measurement).toBeNull();
     expect(captureColorSamplers().samplers).toEqual([]);

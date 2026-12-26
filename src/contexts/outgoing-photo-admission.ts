@@ -57,8 +57,8 @@ export type OutgoingCharge = Readonly<{
   abort: () => boolean;
   /** The second photo was not published: both parts go back. */
   rollback: () => boolean;
-  /** The second photo was published: the workspace part passes to the workspace's holder. */
-  commit: () => boolean;
+  /** The second photo was published under this id: the workspace part passes to the workspace's holder. */
+  commit: (secondDocumentId: string) => boolean;
   /** Makes the display entry cover the canvases now on screen. See `chargeLiveDisplay`. */
   chargeDisplay: (lender?: RoomLender) => DisplayChargeResult;
 }>;
@@ -161,9 +161,9 @@ export function observeOutgoingPhoto(outgoing: OutgoingPhoto): ObservedOutgoingP
       },
       abort: () => settle(giveBack(before)),
       rollback: () => settle(giveBack()),
-      commit: () =>
+      commit: (secondDocumentId: string) =>
         settle(() => {
-          trackPublishedPhoto(workspace, sources);
+          trackPublishedPhoto(workspace, sources, secondDocumentId);
           workspace.publish(documentId, leases.workspace, releasePhotoLeases);
         }),
       chargeDisplay: (lender?: RoomLender) => chargeLiveDisplay(workspace, sources, lender),

@@ -180,6 +180,8 @@ function fileB(hold = false) {
 
 /** What a test took and may still hold, given back after it so that the next one starts from an empty ledger. */
 const cleanups: (() => void)[] = [];
+/** The document id `publishB` last gave B. */
+let incomingId = 'incoming-unpublished';
 
 function reserve(file: File, photo?: OutgoingPhoto) {
   return reserveSecondPhotoOpen(file, photo).then((result) => {
@@ -189,7 +191,7 @@ function reserve(file: File, photo?: OutgoingPhoto) {
         if (photo) releaseWorkspaceCharge(photo.sources);
         if (result.pending.state === 'pending') result.pending.fail();
         result.scratch?.drained();
-        if (result.outgoing && !result.outgoing.rollback()) result.outgoing.commit();
+        if (result.outgoing && !result.outgoing.rollback()) result.outgoing.commit(incomingId);
       });
     }
     return result;
@@ -327,6 +329,7 @@ function switchTo(a: Photo, documentId: string, changes: Partial<DocumentSlice> 
 /** Adopts B's bitmap, makes B the live document and ties its raster to B's disposal, as the provider does. */
 function publishB(a: Photo, grant: Grant) {
   const documentId = `incoming-${++sequence}`;
+  incomingId = documentId;
   opened.push(documentId);
   const raster = bitmap(3, 2);
   const adopted = grant.pending.acquire(raster);
@@ -344,7 +347,7 @@ async function published(width: number, height: number, spare = 1_000_000) {
   const grant = await admit(a.picked());
   const documentId = publishB(a, grant);
   showCanvases(a, width, height);
-  expect(grant.outgoing.commit()).toBe(true);
+  expect(grant.outgoing.commit(incomingId)).toBe(true);
   return { a, cost, grant, documentId, budget: cost.total + B_BYTES + spare };
 }
 
@@ -619,7 +622,7 @@ describe('rollback after a commit', () => {
     const before = ledger.snapshot();
 
     expect(grant.outgoing.rollback()).toBe(false);
-    expect(grant.outgoing.commit()).toBe(true);
+    expect(grant.outgoing.commit(incomingId)).toBe(true);
 
     expect(ledger.snapshot()).toEqual(before);
     expect(a.store().getCurrentState().documentId).toBe(a.documentId);
@@ -645,12 +648,12 @@ describe('rollback after a commit', () => {
     const first = await admit(a.picked());
     const second = await admit(a.picked());
     publishB(a, first);
-    expect(first.outgoing.commit()).toBe(true);
+    expect(first.outgoing.commit(incomingId)).toBe(true);
     publishB(a, second);
 
     // The second admission replaces the first one's holdings, and releasing them fails.
     failing = true;
-    expect(() => second.outgoing.commit()).toThrow('release broke');
+    expect(() => second.outgoing.commit(incomingId)).toThrow('release broke');
     failing = false;
     switchTo(a, a.documentId);
     showCanvases(a, 30, 20);
@@ -661,7 +664,7 @@ describe('rollback after a commit', () => {
     expect(second.outgoing.rollback()).toBe(false);
 
     expect(ledger.snapshot()).toEqual(held);
-    expect(second.outgoing.commit()).toBe(true);
+    expect(second.outgoing.commit(incomingId)).toBe(true);
     ledger.assertConsistent();
   });
 });

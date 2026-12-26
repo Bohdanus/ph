@@ -485,7 +485,7 @@ describe('beside the outgoing-photo census', () => {
       if (!charged.ok) throw new Error(`${charged.reason}: ${charged.detail}`);
       charge = charged;
     });
-    expect(charge.commit()).toBe(true);
+    expect(charge.commit(DOC)).toBe(true);
     mine.push(() => {
       releaseWorkspaceCharge(sources);
       charge.releasePhoto();

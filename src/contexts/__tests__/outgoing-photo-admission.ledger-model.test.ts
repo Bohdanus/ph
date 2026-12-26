@@ -360,6 +360,8 @@ type Holder = {
   display: number;
   /** For each photo admitted or published through this workspace: the largest canvas size seen with it on screen. */
   marks: Map<string, number>;
+  /** The largest canvas size a charge of the canvases saw with each document on screen. */
+  seen: Map<string, number>;
   claims: number;
   published: boolean;
   closed: boolean;
@@ -462,6 +464,10 @@ class Sim {
             model();
           } else doc.releases.push({ fn, model });
           if (fault && fault.at === call) throw new Error('injected attach fault');
+          return () => {
+            const at = doc.releases.findIndex((release) => release.fn === fn);
+            if (at >= 0) doc.releases.splice(at, 1);
+          };
         },
       },
       openDocumentIds: () => [...world.docs.values()].filter((d) => d.open).map((d) => d.id),
@@ -476,6 +482,7 @@ class Sim {
     const holder: Holder = {
       display: 0,
       marks: new Map(),
+      seen: new Map(),
       claims: 0,
       published: false,
       closed: false,
@@ -563,6 +570,7 @@ class Sim {
 
   /** The photo is gone: the display entry may come down to what the screen and the other photos need. */
   forget(h: Holder, doc: string) {
+    h.seen.delete(doc);
     if (!h.marks.delete(doc) || !this.isCharging(h)) return;
     const measured = this.measure();
     if (typeof measured !== 'number') return;
@@ -575,12 +583,17 @@ class Sim {
     if (!this.isCharging(h)) return null;
     const measured = this.measure();
     if (typeof measured !== 'number') return measured;
-    if (h.marks.has(world.screen)) h.marks.set(world.screen, Math.max(measured, h.marks.get(world.screen)!));
+    this.observe(h, measured);
     const target = this.sizeFor(h, measured);
     if (target === h.display) return null;
     if (target > this.available() + h.display + lend) return 'over-budget';
     h.display = target;
     return null;
+  }
+
+  observe(h: Holder, measured: number) {
+    h.seen.set(world.screen, Math.max(measured, h.seen.get(world.screen) ?? 0));
+    if (h.marks.has(world.screen)) h.marks.set(world.screen, Math.max(measured, h.marks.get(world.screen)!));
   }
 
   published(g: Grant) {
@@ -595,6 +608,7 @@ class Sim {
     if (h.closed) return;
     if (!this.isCharging(h)) {
       h.marks.clear();
+      h.seen.clear();
       h.display = 0;
     } else if (undo) {
       if (undo.mark === undefined) h.marks.delete(g.outDoc);
@@ -840,23 +854,38 @@ class Sim {
   commit(op: Op) {
     const g = this.pickGrant(op);
     if (!g) return;
-    const watching = world.screen;
+    // B by its own id, whatever is on screen by now.
+    const second = g.bDoc ?? 'unpublished';
     if (op.watchFault) world.attachFault = { at: world.attaches, when: op.watchFault };
     const wasOpen = g.outcome === 'open' && g.raster === 'materialized';
+    const tracked = () => {
+      const measured = this.measure();
+      const h = g.holder;
+      return Math.max(typeof measured === 'number' ? measured : 0, h.marks.get(second) ?? 0, h.seen.get(second) ?? 0);
+    };
+    let releasedAtOnce = false;
     if (wasOpen) {
       const h = g.holder;
-      world.nextModel = () => this.forget(h, watching);
+      world.nextModel = () => {
+        // Called during the commit only when B is already gone: it was marked, and is forgotten at once.
+        if (g.outcome === 'open' && !world.docs.get(second)!.open) {
+          releasedAtOnce = true;
+          if (!h.closed) h.marks.set(second, tracked());
+        }
+        this.forget(h, second);
+      };
     }
-    const answer = g.real.outgoing!.commit();
+    const answer = g.real.outgoing!.commit(second);
     world.attachFault = null;
     world.nextModel = null;
     this.trace.push(`commit#${g.k}${op.watchFault ? `[watch ${op.watchFault}]` : ''}->${answer}`);
     if (wasOpen) {
       g.outcome = 'committed';
       const h = g.holder;
-      if (!h.closed) {
-        const measured = this.measure();
-        h.marks.set(watching, Math.max(typeof measured === 'number' ? measured : 0, h.marks.get(watching) ?? 0));
+      if (!h.closed && !releasedAtOnce) h.marks.set(second, tracked());
+      if (!op.watchFault && world.screen !== second) {
+        this.chargeLive(h, 0);
+        reach('a commit after B left the screen');
       }
       h.claims -= 1;
       if (h.closed) g.wsState = 'released';
@@ -910,9 +939,7 @@ class Sim {
         // the canvas size seen with the photo on screen was noted before the charge was tried
         const h = g.holder;
         const measured = this.measure();
-        if (this.isCharging(h) && typeof measured === 'number' && h.marks.has(world.screen)) {
-          h.marks.set(world.screen, Math.max(measured, h.marks.get(world.screen)!));
-        }
+        if (this.isCharging(h) && typeof measured === 'number') this.observe(h, measured);
         reach('a fault while charging the canvases');
         this.checkUnchanged(before, 'a fault while charging the canvases');
         this.check('after the fault');
@@ -1045,6 +1072,7 @@ class Sim {
       if (h.committed) h.committed.wsState = 'released';
       h.committed = null;
       h.marks.clear();
+      h.seen.clear();
     }
     this.holder = null;
     this.trace.push('release workspace');
@@ -1110,7 +1138,7 @@ class Sim {
       const drained = g.real.outgoing!.drain();
       if (!drained.ok) this.fail(`#${g.k} could not be drained after the workspace went: ${JSON.stringify(drained)}`);
     }
-    for (const g of this.grants) if (!g.real.outgoing!.rollback()) g.real.outgoing!.commit();
+    for (const g of this.grants) if (!g.real.outgoing!.rollback()) g.real.outgoing!.commit(g.bDoc ?? 'unpublished');
     for (const doc of this.openDocs()) {
       doc.open = false;
       doc.gen += 1;
@@ -1210,6 +1238,7 @@ describe('the workspace ledger against an independent model', () => {
         'a second photo published',
         'a commit',
         'a commit whose watch the registry refused',
+        'a commit after B left the screen',
         'a drain that returned the scratch',
         'a drain that kept the scratch',
         'a rollback that returned the holdings',
