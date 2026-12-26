@@ -324,9 +324,162 @@ describe('runSliced', () => {
       );
       expect(outcome).toEqual({ status: 'cancelled', unitsDone: 4, slices: 1 });
       expect(trace.ran).toEqual([0, 1, 2, 3]);
-      expect(trace.yields).toBe(1);
+      expect(trace.yields).toBe(0);
       expect(trace.resultCalls).toBe(0);
       expect(trace.disposed).toBe(1);
+    });
+
+    it.each(['resolve', 'reject'] as const)(
+      'settles while a scheduler is still pending, even if it later %ss',
+      async (late) => {
+        const trace = makeTrace();
+        const controller = new AbortController();
+        let release!: () => void;
+        let fail!: (error: Error) => void;
+        const deferred = new Promise<void>((resolve, reject) => {
+          release = resolve;
+          fail = reject;
+        });
+        const add = vi.spyOn(controller.signal, 'addEventListener');
+        const remove = vi.spyOn(controller.signal, 'removeEventListener');
+        const run = runSliced(
+          makeJob(10, 3, trace),
+          optionsFor(trace, {
+            signal: controller.signal,
+            yieldToEventLoop: () => {
+              trace.yields += 1;
+              return deferred;
+            },
+          })
+        );
+        // Observe a macrotask after cancellation while the scheduler remains deliberately unresolved.
+        // Always release the injected gate even on a red-before failure, so this test cannot hang.
+        const pending = Symbol('still awaiting scheduler');
+        try {
+          expect(trace.ran).toEqual([0, 1, 2, 3]);
+          expect(trace.disposed).toBe(0);
+          controller.abort();
+          const outcome = await Promise.race([
+            run,
+            new Promise((resolve) => {
+              setTimeout(() => resolve(pending), 0);
+            }),
+          ]);
+          expect(outcome).toEqual({ status: 'cancelled', unitsDone: 4, slices: 1 });
+          expect(trace.disposed).toBe(1);
+          expect(trace.resultCalls).toBe(0);
+          expect(trace.yields).toBe(1);
+          expect(add).toHaveBeenCalledTimes(1);
+          expect(remove).toHaveBeenCalledWith('abort', add.mock.calls[0][1]);
+
+          if (late === 'resolve') release();
+          else fail(new Error('late scheduler failure after cancellation'));
+          await Promise.resolve();
+          // Another job can complete, and a late scheduler settlement cannot resume the cancelled run.
+          const next = makeTrace();
+          expect(await runSliced(makeJob(3, 5, next), optionsFor(next))).toMatchObject({ status: 'done' });
+          expect(trace.ran).toEqual([0, 1, 2, 3]);
+          expect(trace.disposed).toBe(1);
+          expect(trace.resultCalls).toBe(0);
+        } finally {
+          release();
+          await run.catch(() => undefined);
+          add.mockRestore();
+          remove.mockRestore();
+        }
+      }
+    );
+
+    it('does not resume on a synthetic abort event; a real cancel still settles', async () => {
+      const trace = makeTrace();
+      const controller = new AbortController();
+      let release!: () => void;
+      const deferred = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const add = vi.spyOn(controller.signal, 'addEventListener');
+      const run = runSliced(
+        makeJob(10, 3, trace),
+        optionsFor(trace, { signal: controller.signal, yieldToEventLoop: () => deferred })
+      );
+      try {
+        // Invoke the registered callback rather than dispatching a DOM Event into a potentially
+        // different native Node AbortSignal realm (the repository uses jsdom vmThreads).
+        const listener = add.mock.calls[0]?.[1];
+        if (typeof listener !== 'function') throw new Error('Expected the runner abort listener');
+        listener.call(controller.signal, new Event('abort'));
+        await new Promise((resolve) => {
+          setTimeout(resolve, 0);
+        });
+        expect(controller.signal.aborted).toBe(false);
+        expect(trace.ran).toEqual([0, 1, 2, 3]);
+        expect(trace.disposed).toBe(0);
+        controller.abort();
+        const pending = Symbol('still awaiting scheduler');
+        expect(
+          await Promise.race([
+            run,
+            new Promise((resolve) => {
+              setTimeout(() => resolve(pending), 0);
+            }),
+          ])
+        ).toEqual({
+          status: 'cancelled',
+          unitsDone: 4,
+          slices: 1,
+        });
+        expect(trace.disposed).toBe(1);
+      } finally {
+        release();
+        await run;
+        add.mockRestore();
+      }
+    });
+
+    it.each(['throw', 'reject'] as const)(
+      'observes a scheduler that cancels reentrantly and then %ss',
+      async (mode) => {
+        const trace = makeTrace();
+        const controller = new AbortController();
+        const failure = new Error('after cancel');
+        const run = runSliced(
+          makeJob(10, 3, trace),
+          optionsFor(trace, {
+            signal: controller.signal,
+            yieldToEventLoop: () => {
+              controller.abort();
+              if (mode === 'throw') throw failure;
+              return Promise.reject(failure);
+            },
+          })
+        );
+        expect(await run).toEqual({ status: 'cancelled', unitsDone: 4, slices: 1 });
+        expect(trace.ran).toEqual([0, 1, 2, 3]);
+        expect(trace.disposed).toBe(1);
+        expect(trace.resultCalls).toBe(0);
+      }
+    );
+
+    it('removes its abort listener at each normal scheduler wake', async () => {
+      const trace = makeTrace();
+      const controller = new AbortController();
+      const add = vi.spyOn(controller.signal, 'addEventListener');
+      const remove = vi.spyOn(controller.signal, 'removeEventListener');
+      try {
+        expect(await runSliced(makeJob(10, 3, trace), optionsFor(trace, { signal: controller.signal }))).toEqual({
+          status: 'done',
+          value: 'result',
+          slices: 3,
+        });
+        expect(trace.yields).toBe(2);
+        expect(add).toHaveBeenCalledTimes(2);
+        expect(remove).toHaveBeenCalledTimes(2);
+        for (const [, listener] of add.mock.calls) expect(remove).toHaveBeenCalledWith('abort', listener);
+        expect(trace.disposed).toBe(1);
+      } finally {
+        add.mockRestore();
+        remove.mockRestore();
+      }
     });
   });
 
@@ -375,6 +528,41 @@ describe('runSliced', () => {
       expect(yieldTrace.disposed).toBe(1);
       expect(yieldTrace.resultCalls).toBe(0);
     });
+
+    it.each(['throw', 'reject'] as const)(
+      'preserves scheduler %s before cancellation and removes the listener',
+      async (mode) => {
+        const trace = makeTrace();
+        const controller = new AbortController();
+        const error = new Error('original scheduler error');
+        const add = vi.spyOn(controller.signal, 'addEventListener');
+        const remove = vi.spyOn(controller.signal, 'removeEventListener');
+        try {
+          await expect(
+            runSliced(
+              makeJob(10, 3, trace),
+              optionsFor(trace, {
+                signal: controller.signal,
+                yieldToEventLoop: () => {
+                  if (mode === 'throw') throw error;
+                  return Promise.reject(error);
+                },
+              })
+            )
+          ).rejects.toBe(error);
+          expect(trace.disposed).toBe(1);
+          expect(trace.resultCalls).toBe(0);
+          expect(trace.ran).toEqual([0, 1, 2, 3]);
+          expect(add).toHaveBeenCalledTimes(1);
+          expect(remove).toHaveBeenCalledWith('abort', add.mock.calls[0][1]);
+          controller.abort();
+          expect(trace.disposed).toBe(1);
+        } finally {
+          add.mockRestore();
+          remove.mockRestore();
+        }
+      }
+    );
 
     it('refuses a budget that is not a positive number, and an impossible unit count, releasing the job', async () => {
       for (const budget of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
