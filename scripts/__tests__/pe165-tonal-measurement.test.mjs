@@ -55,18 +55,34 @@ describe('PEWORK-165 tonal accumulation measurement', () => {
     expect(classify(run(MODELS.coverage), 'burn')).toMatchObject({ model: 'inconclusive' });
   });
 
-  it('will not call a difference inside the repeat spread accumulation', () => {
-    const noisy = run(MODELS.distance);
-    noisy['dodge.pass-1'].spread = 40;
+  it('never reads a noisy comparison as no accumulation', () => {
+    const noisy = run(MODELS.coverage);
+    noisy['dodge.pass-3-quick'].spread = 6;
 
-    expect(classify(noisy, 'dodge')).toMatchObject({ model: 'inconclusive', tolerance: 41 });
+    expect(classify(noisy, 'dodge')).toMatchObject({ model: 'inconclusive', distance: 'undecided', time: 'no' });
   });
 
-  it('reports the cases two applications disagree on', () => {
-    const differences = compare(run(MODELS.coverage), run(MODELS.distance));
+  it('still reports an increase that clears the noise of its own two cases', () => {
+    const noisy = run(MODELS.distance);
+    noisy['dodge.hold-2s'].spread = 40;
 
-    expect(differences.map((item) => item.id)).toContain('dodge.pass-3-quick');
-    expect(differences.map((item) => item.id)).not.toContain('dodge.pass-1');
+    expect(classify(noisy, 'dodge')).toMatchObject({ model: 'inconclusive', distance: 'yes', time: 'undecided' });
+  });
+
+  it('does not judge a self-crossing from one repeat', () => {
+    const measured = run(MODELS.coverage);
+    measured['dodge.crossing'].repeats = 1;
+
+    expect(classify(measured, 'dodge')).toMatchObject({ model: 'coverage', selfCrossingAdds: 'undecided' });
+  });
+
+  it('compares how two applications accumulate, not how strong one pass is', () => {
+    const stronger = run((gesture) => 2 * MODELS.coverage(gesture));
+
+    expect(compare(run(MODELS.coverage), stronger)).toEqual([]);
+    const ids = compare(run(MODELS.coverage), run(MODELS.distance)).map((item) => item.id);
+    expect(ids).toContain('dodge.pass-3-quick');
+    expect(ids).not.toContain('dodge.pass-1');
   });
 
   it('measures the change from the fixture and refuses an image of another size', () => {

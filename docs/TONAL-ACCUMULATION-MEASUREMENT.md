@@ -73,12 +73,19 @@ between repeats and, per tool and airbrush setting, one of:
 | `combined`     | both                                  | both                                          |
 | `inconclusive` | a case is missing, unrepeated or flat | measure again                                 |
 
-A difference counts only when it exceeds one level plus the repeat spread. A time
-model must not depend on the display rate, the clock at replay or how the browser
-batched pointer events.
+A difference counts only when it exceeds one level plus the repeat spread of the
+two cases compared. It reads as "no accumulation" only if that margin is under half
+of one pass; otherwise the comparison is `undecided` and the model `inconclusive`.
+A time model must not depend on the display rate, the clock at replay or how the
+browser batched pointer events.
 
 To compare two applications, run the same cases in both and pass
-`--compare <other-results>`. This app's expected answer is `coverage`.
+`--compare <other-results>`. Each case is scaled by that application's own single
+pass first, so a different tone curve alone is not reported.
+
+This app has no airbrush button and no spacing setting for these three tools, so
+the `-airbrush` groups and the `spacing-1` and `spacing-100` variants cannot be run
+in it. For the other groups its expected answer is `coverage`.
 
 ## Limits
 
