@@ -1,10 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { checkoutAllowed } from '../assert-worktree.mjs';
+import { checkoutAllowed, inspectWorktree } from '../assert-worktree.mjs';
+
+vi.setConfig({ testTimeout: 30_000 });
 
 describe('checkout policy', () => {
   it('uses the build allowance for both build and dist lifecycle hooks', () => {
@@ -31,11 +32,12 @@ describe('checkout policy', () => {
   });
 });
 
-function withFleet(test) {
+/** `mainName` and `taskName` are directory names under the fixture root, so a test can make two differ only by whitespace. */
+function withFleet(test, { mainName = 'main', taskName = 'task' } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'ph-assert-worktree-')));
   const primary = join(root, 'primary');
-  const main = join(root, 'main');
-  const task = join(root, 'task');
+  const main = join(root, mainName);
+  const task = join(root, taskName);
   const env = {
     ...Object.fromEntries(
       Object.entries(process.env).filter(
@@ -46,7 +48,8 @@ function withFleet(test) {
     GIT_CONFIG_NOSYSTEM: '1',
   };
   const git = (cwd, ...args) =>
-    execFileSync('git', args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    // Only the record terminator comes off: a path may end in whitespace.
+    execFileSync('git', args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).replace(/\n$/, '');
   try {
     git(root, 'init', '-q', '-b', 'primary', primary);
     git(primary, 'config', 'user.name', 'Fixture');
@@ -61,11 +64,12 @@ function withFleet(test) {
     git(primary, 'config', 'ph.mainWorktreePath', main);
     git(primary, 'config', 'ph.mainWorktreeGitDir', mainGitDir);
     const guard = (cwd, purpose) => {
-      execFileSync(
-        process.execPath,
-        [fileURLToPath(new URL('../assert-worktree.mjs', import.meta.url)), ...(purpose ? ['--' + purpose] : [])],
-        { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }
-      );
+      execFileSync(process.execPath, [resolve('scripts/assert-worktree.mjs'), ...(purpose ? ['--' + purpose] : [])], {
+        cwd,
+        env,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
       return true;
     };
     test({ root, primary, main, task, mainGitDir, git, guard });
@@ -123,4 +127,73 @@ describe('guard against stale main registration', () => {
       expect(guard(task)).toBe(true);
     });
   });
+
+  it.each([
+    [
+      'unset',
+      (git, primary) =>
+        ['ph.mainWorktreePath', 'ph.mainWorktreeGitDir'].forEach((key) => git(primary, 'config', '--unset', key)),
+    ],
+    [
+      'empty',
+      (git, primary) =>
+        ['ph.mainWorktreePath', 'ph.mainWorktreeGitDir'].forEach((key) => git(primary, 'config', key, '')),
+    ],
+  ])('treats a registration that is %s as no registration, not as the current directory', (_label, clear) => {
+    withFleet(({ primary, main, task, git, guard }) => {
+      clear(git, primary);
+      expect(guard(task)).toBe(true);
+      expect(() => guard(main)).toThrow(/must run in a task worktree/);
+    });
+  });
+
+  it('does not protect an unregistered single clone on main, which is the only checkout it has', () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'ph-assert-worktree-single-')));
+    try {
+      const git = (...args) =>
+        execFileSync('git', args, {
+          cwd: root,
+          env: { ...process.env, GIT_CONFIG_GLOBAL: join(root, 'none'), GIT_CONFIG_NOSYSTEM: '1' },
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+      git('init', '-q', '-b', 'main');
+      const state = inspectWorktree(root);
+      expect(state.designatedMain).toBe(false);
+      expect(state.primaryCheckout).toBe(true);
+      expect(checkoutAllowed(state, 'build')).toBe(true);
+      expect(checkoutAllowed(state)).toBe(false);
+      // Any registration, even a stale one, makes the branch the protected main again.
+      git('config', 'ph.mainWorktreePath', join(root, 'gone'));
+      expect(inspectWorktree(root).designatedMain).toBe(true);
+      git('config', '--unset', 'ph.mainWorktreePath');
+      git('config', 'ph.mainWorktreeGitDir', join(root, 'gone-gitdir'));
+      expect(inspectWorktree(root).designatedMain).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // A path may legally begin or end in whitespace; trimming it names another directory (PEWORK-1580).
+  describe.each([
+    ['is missing', (root) => join(root, 'gone')],
+    ['is the space-suffixed main', (_root, main) => main],
+  ])(
+    'a task and a main whose directory names differ only by a trailing space, with the registered path that %s',
+    (_label, registered) => {
+      const options = { mainName: 'main ', taskName: 'main' };
+
+      it('classifies each checkout by its own path', () => {
+        withFleet(({ root, primary, main, task, mainGitDir, git, guard }) => {
+          git(primary, 'config', 'ph.mainWorktreePath', registered(root, main));
+          expect(inspectWorktree(main).top).toBe(main);
+          expect(inspectWorktree(task).top).toBe(task);
+          expect(inspectWorktree(main).designatedMain).toBe(true);
+          expect(inspectWorktree(task).designatedMain).toBe(false);
+          expect(() => guard(main)).toThrow(/must run in a task worktree/);
+          expect(guard(task)).toBe(true);
+          expect(git(main, 'rev-parse', '--absolute-git-dir')).toBe(mainGitDir);
+        }, options);
+      });
+    }
+  );
 });

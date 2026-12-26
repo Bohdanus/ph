@@ -88,6 +88,7 @@ const BUDGETED = [
   'agent-board.test.mjs',
   'agent-commit-profile.test.mjs',
   'agents-citations.test.mjs',
+  'assert-worktree.test.mjs',
   'audit-merge-loss.test.mjs',
   'chat-loose-end-scan.test.mjs',
   'check-export-baseline-provenance.test.mjs',

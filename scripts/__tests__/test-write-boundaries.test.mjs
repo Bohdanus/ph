@@ -35,8 +35,8 @@ const REVIEWED = {
   },
   'assert-worktree.test.mjs': {
     scope:
-      'Checkout policy assertions and a read of package.json; stale registration tests create disposable Git fleets under unique OS temporary directories, run Git and the guard only against those fixtures with inherited Git routing variables removed, then remove the fixture. The guard touches only its fixture activity marker.',
-    patterns: `filesystem-write:mkdtempSync=1 subprocess:execFileSync=2 filesystem-write:writeFileSync=3 filesystem-write:rmSync=1`,
+      'Checkout policy assertions and a read of package.json; stale registration tests create disposable Git fleets under unique OS temporary directories, run Git and the guard only against those fixtures with inherited Git routing variables removed, then remove the fixture. The guard touches only its fixture activity marker. One further test creates a single disposable repository the same way and removes it.',
+    patterns: `filesystem-write:mkdtempSync=2 subprocess:execFileSync=3 filesystem-write:writeFileSync=3 filesystem-write:rmSync=2`,
   },
   'review-cli.test.mjs': {
     scope:
