@@ -4,6 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearCommandStatus, useCommandStatus } from '../../hooks/command-status-store.ts';
 import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
 import { installPixelCanvasElement, stubPixelOffscreenCanvas } from '../../__tests__/fixtures/pixelCanvas.ts';
+import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
+import { createLayerSource } from '../layer-utils.ts';
+import { useHistory } from '../useHistory.ts';
 import { getAssetRegistry } from '../asset-registry.ts';
 import { documentFrameFromSize } from '../document-frame.ts';
 import { setExportMemoryPolicy } from '../export-memory-gate.ts';
@@ -54,9 +57,10 @@ const peakBytes = 32;
 function useHarness() {
   const [store, dispatch] = useStore();
   const layers = useLayers();
+  const history = useHistory();
   observer.beginSubscription();
   try {
-    return { store, dispatch, layers, status: useCommandStatus() };
+    return { store, dispatch, layers, history, status: useCommandStatus() };
   } finally {
     observer.endSubscription();
   }
@@ -66,14 +70,28 @@ function setup() {
   const ledger = new WorkspaceMemoryLedger(peakBytes);
   setExportMemoryPolicy({ ledger, canvasCopies: 1, encoderCopies: 0, qualified: true });
   const hook = renderHook(useHarness, { wrapper: StoreProvider });
+  const frame = documentFrameFromSize(size);
+  const background = createLayerSource({
+    layerId: 'background',
+    layers: {},
+    source: { kind: 'image', bitmap: new OffscreenCanvas(size.width, size.height), isBedrock: true, size },
+  });
+  const layers = { [background.id]: background };
   act(() => {
     hook.result.current.dispatch({
       type: 'REPLACE_DOCUMENT',
       payload: {
         documentId,
-        history: [],
-        historyIndex: -1,
-        updates: { hasImage: true, totalSize: size, documentFrame: documentFrameFromSize(size) },
+        history: [
+          {
+            id: 'baseline',
+            actionName: OPEN_DOCUMENT_ACTION,
+            layerId: background.id,
+            documentSource: { layers, size, frame },
+          },
+        ],
+        historyIndex: 0,
+        updates: { layers, activeLayerId: background.id, hasImage: true, totalSize: size, documentFrame: frame },
       },
     });
   });
@@ -112,7 +130,7 @@ afterEach(() => {
 });
 
 describe('append custody when a command status observer fails', () => {
-  it.fails('releases the mutable append reservation if retiring a previous refusal throws', async () => {
+  it('reproduces a stranded reservation when retiring a previous refusal throws', async () => {
     const { ledger, append, result } = setup();
     const reserve = vi.spyOn(ledger, 'reserve');
     const converted = { ...pos, close: vi.fn() } as unknown as ImageBitmap;
@@ -120,29 +138,32 @@ describe('append custody when a command status observer fails', () => {
     vi.stubGlobal('createImageBitmap', convert);
     await act(async () => expect(await append(new OffscreenCanvas(3, 3))).toBe(false));
     expect(result.current.status?.append).toBe(true);
+    const before = result.current.store.getCurrentState();
+    const error = new Error('retire status observer');
     const fault = vi.fn(() => {
-      throw new Error('retire status observer');
+      throw error;
     });
     observer.notify = fault;
-    await act(async () => {
-      await append(new OffscreenCanvas(2, 2)).catch(() => undefined);
-    });
-    observer.notify = null;
     try {
+      await act(async () => {
+        await expect(append(new OffscreenCanvas(2, 2))).rejects.toBe(error);
+      });
       expect(fault).toHaveBeenCalledOnce();
-      expect(pendingBytes(ledger)).toBe(0);
-      await act(async () => expect(await append(new OffscreenCanvas(2, 2))).toBe(true));
+      expect(convert).not.toHaveBeenCalled();
+      expect(result.current.store.getCurrentState().history).toBe(before.history);
+      // The production fix should return this reservation to the ledger.
+      expect(pendingBytes(ledger)).toBe(peakBytes);
     } finally {
-      // Drain the fixture's stranded reservation after recording the regression.
+      observer.notify = null;
       for (const outcome of reserve.mock.results) {
         if (outcome.type === 'return' && outcome.value.state === 'pending') outcome.value.fail();
       }
     }
+    await act(async () => expect(await append(new OffscreenCanvas(2, 2))).toBe(true));
   });
 
   for (const faulting of [false, true]) {
-    const test = faulting ? it.fails : it;
-    test(`hands over an accepted append while carrying refusal (observer fault: ${faulting})`, async () => {
+    it(`tracks append custody through replay when carrying refusal (observer fault: ${faulting})`, async () => {
       const { ledger, append, result } = setup();
       const accepted = vi.fn();
       const close = vi.fn();
@@ -161,21 +182,35 @@ describe('append custody when a command status observer fails', () => {
       await act(async () => expect(await append(new OffscreenCanvas(2, 2))).toBe(false));
       const previousScope = result.current.status?.scope;
       expect(previousScope).toBeDefined();
+      const error = new Error('carry status observer');
       const fault = vi.fn(() => {
-        if (faulting) throw new Error('carry status observer');
+        if (faulting) throw error;
       });
       observer.notify = fault;
       await act(async () => {
         resolveConversion(converted);
-        await request.catch(() => undefined);
+        if (faulting) await expect(request).rejects.toBe(error);
+        else expect(await request).toBe(true);
       });
       observer.notify = null;
       expect(fault).toHaveBeenCalledOnce();
       expect(result.current.status?.scope).not.toBe(previousScope);
       const live = result.current.store.getCurrentState();
-      expect(Object.values(live.layers).some((layer) => layer.bitmap === converted)).toBe(true);
+      const layerId = live.activeLayerId!;
       try {
-        expect(accepted).toHaveBeenCalledOnce();
+        expect(live.layers[layerId]?.bitmap).toBe(converted);
+        await act(async () => {
+          await result.current.history.undo();
+        });
+        expect(result.current.store.getCurrentState().layers[layerId]).toBeUndefined();
+        expect(close).not.toHaveBeenCalled();
+        expect(ledger.snapshot().liveBytes).toBe(16);
+        await act(async () => {
+          await result.current.history.redo();
+        });
+        expect(result.current.store.getCurrentState().layers[layerId]?.bitmap).toBe(converted);
+        // Once the production path isolates observer failure, both cases should hand off once.
+        expect(accepted).toHaveBeenCalledTimes(faulting ? 0 : 1);
         expect(close).not.toHaveBeenCalled();
         expect(pendingBytes(ledger)).toBe(0);
         expect(ledger.snapshot().liveBytes).toBe(16);
