@@ -68,8 +68,13 @@ function setup() {
   const hook = renderHook(useHarness, { wrapper: StoreProvider });
   act(() => {
     hook.result.current.dispatch({
-      type: 'BATCH_UPDATES',
-      payload: { documentId, hasImage: true, totalSize: size, documentFrame: documentFrameFromSize(size) },
+      type: 'REPLACE_DOCUMENT',
+      payload: {
+        documentId,
+        history: [],
+        historyIndex: -1,
+        updates: { hasImage: true, totalSize: size, documentFrame: documentFrameFromSize(size) },
+      },
     });
   });
   const append = (bitmap: OffscreenCanvas, accepted = vi.fn()) =>
@@ -142,8 +147,11 @@ describe('append custody when a command status observer fails', () => {
       const accepted = vi.fn();
       const close = vi.fn();
       const converted = { ...pos, close } as unknown as ImageBitmap;
-      const conversion = Promise.withResolvers<ImageBitmap>();
-      const convert = vi.fn().mockReturnValue(conversion.promise);
+      let resolveConversion!: (bitmap: ImageBitmap) => void;
+      const conversion = new Promise<ImageBitmap>((resolve) => {
+        resolveConversion = resolve;
+      });
+      const convert = vi.fn().mockReturnValue(conversion);
       vi.stubGlobal('createImageBitmap', convert);
       let request!: Promise<boolean>;
       act(() => {
@@ -158,7 +166,7 @@ describe('append custody when a command status observer fails', () => {
       });
       observer.notify = fault;
       await act(async () => {
-        conversion.resolve(converted);
+        resolveConversion(converted);
         await request.catch(() => undefined);
       });
       observer.notify = null;
