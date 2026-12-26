@@ -11,11 +11,7 @@ import { composeDocumentSample } from '../layer-renderer.ts';
 import type { Layer } from '../layer-types.ts';
 
 /**
- * Open defect, not fixed: a composite whose 2D context throws, rather than answering null, is never given back. The
- * context is asked for outside the guarded part of the function, so the canvas made one line earlier is held by nobody
- * when the exception leaves. A missing context and a failing draw are both given back; only the throwing context is not.
- *
- * `it.fails` turns green when the defect is fixed and this file must then be flipped to `it`.
+ * A composite whose 2D context throws, rather than answering null, is still given back: no caller receives it.
  */
 
 let made: readonly TrackedCanvas[] = [];
@@ -45,7 +41,7 @@ const layer: Layer = {
 };
 
 describe('composeDocumentSample whose context throws', () => {
-  it.fails('gives its canvas back once per side before the error leaves', () => {
+  it('gives its canvas back once per side before the error leaves', () => {
     armCanvasFaults([{ kind: 'contextThrows', ordinal: 0 }]);
 
     expect(() => composeDocumentSample([layer], { x: 0, y: 0, width: 4, height: 3 })).toThrow('context refused');

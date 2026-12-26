@@ -899,7 +899,7 @@ describe('the repository decode sites', () => {
       'src/contexts/useSelectionClipboard.ts|decodePreflightedClipboardImage|createImageBitmap|',
       'src/contexts/tiff-utils.ts|<module>|decoder-import|utif',
       'src/contexts/psd-utils.ts|loadPsd|decoder-import|ag-psd',
-      'src/tools/eraser.ts|eraser|getImageData|',
+      'src/tools/eraser.ts|eraseInto|getImageData|',
     ]) {
       expect(keys.has(must), must).toBe(true);
     }
