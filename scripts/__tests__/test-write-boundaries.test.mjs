@@ -525,7 +525,7 @@ const REVIEWED = {
   },
   'merge-release.test.mjs': {
     scope: 'Git and filesystem fixtures use a unique temporary repository.',
-    patterns: `filesystem-write:mkdirSync=5 filesystem-write:mkdtempSync=1 filesystem-write:renameSync=2 filesystem-write:rmSync=1 filesystem-write:writeFileSync=24 subprocess:execFileSync=5 subprocess:spawnSync=8`,
+    patterns: `filesystem-write:mkdirSync=6 filesystem-write:mkdtempSync=1 filesystem-write:renameSync=2 filesystem-write:rmSync=1 filesystem-write:writeFileSync=24 subprocess:execFileSync=6 subprocess:spawnSync=8`,
   },
   'install-no-hooks.test.mjs': {
     scope:
