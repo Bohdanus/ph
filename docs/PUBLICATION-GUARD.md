@@ -141,6 +141,118 @@ green commits:
 
 After `PUBLISHED`, land the same task branch onto local `main` so the next landing starts from the published tip.
 
+## Continuing delivery when a worktree is damaged (PEWORK-202)
+
+A damaged unrelated worktree is a diagnostic/recovery obligation, never a reason
+to stop an independently valid candidate from being published. The same applies
+to a missing, dirty or stuck designated main: preserve it and route delivery
+through a healthy checkout. Bypass the broken checkout, **not** the reviewed
+candidate, main ref protection, publication proof or paired endpoint checks.
+Any paid agent may perform Git recovery under the existing custody rules;
+free agents report findings and may write scratch output only.
+
+| Condition                                                                                      | Shortest safe route                                                                                                                                                                    |
+| ---------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Sibling operation or unreadable metadata; selected source and main are healthy                 | Existing scoped repository-state check, then pinned landing. If the roster itself cannot be read, use the directed selected-path diagnostic when available (PEWORK-1583).              |
+| Exact reviewed landing already exists and a clean task snapshot is available                   | Publish that exact SHA from the snapshot with the normal publisher. Do not retry the merge or wait for unrelated checkout cleanup (PEWORK-1512).                                       |
+| Exact reviewed landing exists but no usable snapshot can be provisioned                        | Import that commit into a clean independent clone and create a clean task snapshot from the pin (PEWORK-1584/1585).                                                                    |
+| Candidate is reviewed but not yet landed; designated main cannot safely accept it              | Import the original candidate branch into a clean independent clone from canonical main; use the existing pinned/owner-fenced landing, then the ordinary publisher (PEWORK-1584/1586). |
+| Exact commit/tree is unavailable from a healthy checkout, approved remote, or preserved bundle | Keep all available evidence, report the missing object/receipt and recover it. Do not reconstruct a guessed candidate or overwrite unowned work.                                       |
+
+### Independent-clone recovery, using existing commands
+
+This is a manual autonomous recovery route for the current publisher, not a
+claim that the automatic fallback is implemented. Follow the verified fresh-clone
+procedure in [WSL setup](WSL-SETUP.md)
+(or the equivalent native filesystem procedure on macOS). Do not use the broken
+clone as an object alternate, copy its Git directory, or borrow its index/hooks.
+Separate clones have separate publication locks: keep the current paid sole
+publisher, or perform the existing authorized handoff/takeover. The one-hour
+ownership inactivity rule is unchanged. Before changing publisher custody,
+reconcile any outstanding origin/mirror leg and its receipt; an old remote tip
+alone does not prove a previously unknown push was rejected.
+
+1. In a clean native shell, remove inherited Git routing overrides. Create a new
+   independent clone of the approved canonical origin, with `main` checked out,
+   and configure the approved mirror. Use `git clone --no-local --no-hardlinks`
+   for a local transport; never `--shared`. Verify root, private/common Git
+   directory, absence of alternates, canonical/mirror push destinations and live
+   main tips using the fresh-clone runbook. Do not touch the old clone.
+2. Recover the exact reviewed candidate via an already-published non-main ref
+   on an approved remote, or a separately preserved verified Git bundle. If
+   the source checkout still works but the commit is local-only, a paid owner can
+   preserve it on an ordinary feature/recovery branch or in a bundle. This is
+   candidate custody, not canonical publication. A bundle preserves committed
+   objects, not local index/working-tree edits.
+3. For an approved named source branch available on a configured remote, fetch
+   the exact branch into the fresh clone (never into `main` and never force).
+   Set these variables from the exact review/King receipt; do not infer pins
+   from the latest branch tip.
+
+   ```sh
+   # CANDIDATE_REMOTE is the approved configured origin or mirror.
+   # SOURCE_BRANCH is the original non-main branch; SHA and TREE are full reviewed pins.
+   (
+     set -eu
+     case "$CANDIDATE_REMOTE" in origin|mirror) ;; *) exit 1 ;; esac
+     test "$SOURCE_BRANCH" != main
+     git check-ref-format "refs/heads/$SOURCE_BRANCH"
+     git fetch --no-tags "$CANDIDATE_REMOTE" "refs/heads/$SOURCE_BRANCH:refs/heads/$SOURCE_BRANCH"
+     test "$(git rev-parse --verify "refs/heads/$SOURCE_BRANCH^{commit}")" = "$SHA"
+     test "$(git rev-parse --verify --end-of-options "$SHA^{tree}")" = "$TREE"
+   )
+   ```
+
+   Stop on any failed command or comparison. Use the actual stored Git object
+   graph, not replacement refs or grafts. If the original review base differs
+   from live canonical main for an unlanded candidate, sync and re-review in the
+   clean clone; do not reuse stale landing pins.
+
+4. Initialize the fresh clone's normal hooks/dependencies from its verified
+   canonical checkout as in WSL setup. For an **already-landed** reviewed SHA,
+   provision a clean task snapshot via the existing `task:start` command:
+
+   ```sh
+   npm run --silent task:start -- <unique-slug> --base "$SHA" --deps ci --host <actual-host> --chat <native-id> --json
+   # Switch to the exact worktreePath from the successful receipt.
+   (
+     set -eu
+     test "$(git rev-parse --verify HEAD)" = "$SHA"
+     test "$(git rev-parse --verify 'HEAD^{tree}')" = "$TREE"
+     status=$(git status --porcelain)
+     test -z "$status"
+     node scripts/publish-main.mjs --sha "$SHA"
+   )
+   ```
+
+   Verify clean HEAD and tree equal the reviewed commit before invoking the
+   publisher. The full commit/tree, the live paired endpoints, and the existing
+   protection proof still govern success. A stale base or unresolved previous
+   publication is handled by the existing publisher; never force a remote ref.
+
+5. For a **not-yet-landed** candidate, preserve the original reviewed source
+   branch, not a newly invented branch/claim identity. In the new clone, check
+   that branch out in a new managed linked worktree and adopt it with the
+   existing `task:start -- --adopt <absolute-path>` procedure under the valid
+   native identity. Use the ordinary scoped state check and existing
+   `main:landing land` with exact reviewed main/incoming/tree/branch/chat pins
+   (and the required ticket attempt fence). The new clean main can now accept
+   the ordinary guarded landing. Publish its resulting exact commit from a
+   clean task snapshot as above. If a valid claim or exact pin cannot be
+   established, do not manufacture one; preserve the candidate for the existing
+   owner/handoff/re-review flow.
+6. Read both approved push endpoints back and record the actual outcome in King.
+   A partial/unknown leg is not Done. Keep branch/PR delivery and other valid
+   work moving; schedule backlog/old-worktree recovery separately. Do not
+   delete, reset, prune, or re-register the damaged old fleet as part of this
+   publication.
+
+The cold-clone preparation (PEWORK-1584), already-landed publication (1585), and
+unlanded fenced landing (1586) are separately testable automation packages.
+Do not gate the existing smaller PE202 fixes on all three. No new publisher,
+cross-clone lock, takeover heuristic, or alternate main update mechanism is
+introduced by this procedure.
+
 ## Entrypoints and what each does
 
 - `scripts/publish-main.mjs`: the only way to publish `main`.
