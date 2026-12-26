@@ -9,8 +9,8 @@
  *    with the store's error and the view reset is skipped, so the closed photo's ruler line and sampler marker stay in their
  *    stores. A switch that took effect and then threw is reported and succeeds; a view fault in the same close is reported and
  *    the close succeeds.
- * 2. Closing the active photo without a neighbour, when PARK_LIVE_DOCUMENT took effect and then threw: the registry is rolled back,
- *    so it names the photo active while the store shows nothing live (tracked as PEWORK-1535).
+ * 2. FIXED (PEWORK-1535), kept as regression tests: closing the active photo without a neighbour, when PARK_LIVE_DOCUMENT took
+ *    effect and then threw, rolled the registry back, so it named the photo active while the store showed nothing live.
  */
 import { useLayoutEffect } from 'react';
 import { act, render } from '@testing-library/react';
@@ -196,27 +196,33 @@ describe('closing the only photo when the store took the close and then threw', 
 
 describe('closing the active photo without a neighbour when the store parked it and then threw', () => {
   async function closeAside() {
-    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const reported = vi.spyOn(console, 'error').mockImplementation(() => {});
     const env = mount(2);
     wrapper.after = 'PARK_LIVE_DOCUMENT';
+    const closedId = env.idOf('b');
     let thrown: unknown;
+    let outcome: unknown;
     act(() => {
       try {
-        env.api().owner.closeActiveWithoutNeighbor(env.idOf('b'));
+        outcome = env.api().owner.closeActiveWithoutNeighbor(closedId);
       } catch (error) {
         thrown = error;
       }
     });
-    return { env, thrown };
+    return { env, thrown, outcome, reported, closedId };
   }
 
-  it('the store shows nothing live and the error reaches the caller (this holds today)', async () => {
-    const { env, thrown } = await closeAside();
-    expect(thrown).toBe(wrapper.error);
+  it('the close completes: the store shows nothing live, and the error is reported rather than thrown', async () => {
+    const { env, thrown, outcome, reported, closedId } = await closeAside();
+    expect(thrown).toBeUndefined();
+    expect(outcome).toEqual({ ok: true, closedId });
     expect(env.live().hasImage).toBe(false);
+    expect(reported).toHaveBeenCalledWith(expect.any(String), wrapper.error);
+    // The closed photo is gone and the other one is still open.
+    expect(env.registry().sessions.map((session) => session.data.documentId)).toEqual(['a']);
   });
 
-  it.fails('the registry follows the store: no photo is active while none is live', async () => {
+  it('the registry follows the store: no photo is active while none is live', async () => {
     const { env } = await closeAside();
     expect(env.registry().activeId).toBeNull();
   });

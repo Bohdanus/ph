@@ -5,8 +5,8 @@
  * ONE ownership rule: the registry says WHICH photo is active; the store says what is LIVE; they are only ever changed together,
  * and a disagreement is a refusal, never a repair. For Add Photo and for a switch, leaving the shell included, the point of no
  * return is the store naming the new photo as live (PEWORK-1500): a fault after that is reported and the registry keeps the
- * photo; a fault before it changes nothing. Parking is not covered: a PARK_LIVE_DOCUMENT dispatch that acts and then throws
- * still rolls the registry back. No known route does that. Concretely:
+ * photo; a fault before it changes nothing. Parking for the shell has the same point, the store showing the shell
+ * (PEWORK-1535). Concretely:
  *  - `addPhoto` makes a new photo live (REPLACE_DOCUMENT, retaining the outgoing one) and registers it as the active session in one
  *    registry step, after saving the outgoing photo's latest slice into its own session;
  *  - a switch saves the outgoing photo's latest slice, then dispatches SWITCH_DOCUMENT with the target's saved slice, and proves
@@ -406,7 +406,13 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     try {
       workspace.commit(() => {
         workspace.parkActive(record.id, captureDocumentSlice(live));
-        host.dispatch({ type: 'PARK_LIVE_DOCUMENT' });
+        try {
+          host.dispatch({ type: 'PARK_LIVE_DOCUMENT' });
+        } catch (error) {
+          // The store showing the shell is the point of no return: undoing the park would name a photo that is not live.
+          if (host.getCurrentState().documentId !== UNINITIALIZED_DOCUMENT_ID) throw error;
+          reportAccepted(error);
+        }
         if (host.getCurrentState().documentId === documentId) throw refused;
       });
     } catch (error) {
