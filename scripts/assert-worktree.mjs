@@ -30,8 +30,8 @@ function git(cwd, ...args) {
   return String(result.stdout ?? '').trim();
 }
 
-function configPath(cwd, name) {
-  const result = spawnSync('git', ['config', '--local', '--path', '--get', name], {
+function optionalGit(cwd, ...args) {
+  const result = spawnSync('git', args, {
     cwd,
     encoding: 'utf8',
     windowsHide: true,
@@ -39,17 +39,21 @@ function configPath(cwd, name) {
   });
   if (result.error) throw result.error;
   if (result.status === 1) return null;
-  if (result.status !== 0) throw new Error((result.stderr || 'cannot read ' + name).trim());
-  const value = result.stdout.trim();
-  return value ? realpathSync(value) : null;
+  if (result.status !== 0) throw new Error((result.stderr || 'git ' + args.join(' ') + ' failed').trim());
+  return String(result.stdout ?? '').trim() || null;
 }
 
 export function inspectWorktree(cwd = process.cwd()) {
   const top = realpathSync(git(cwd, 'rev-parse', '--show-toplevel'));
   const commonDir = realpathSync(git(top, 'rev-parse', '--path-format=absolute', '--git-common-dir'));
   const currentGitDir = realpathSync(git(top, 'rev-parse', '--path-format=absolute', '--absolute-git-dir'));
-  const mainPath = configPath(top, 'ph.mainWorktreePath');
-  const designatedMain = mainPath !== null && samePath(top, mainPath);
+  // Only the checkout being used must resolve. A missing registered main path
+  // is a recovery issue, not permission to stop another task's gate or push.
+  const mainPath = optionalGit(top, 'config', '--local', '--path', '--get', 'ph.mainWorktreePath');
+  const mainGitDir = optionalGit(top, 'config', '--local', '--path', '--get', 'ph.mainWorktreeGitDir');
+  const branchRef = optionalGit(top, 'symbolic-ref', '--quiet', 'HEAD');
+  const designatedMain =
+    branchRef === 'refs/heads/main' || samePath(top, mainPath) || samePath(currentGitDir, mainGitDir);
   const primaryCheckout = samePath(currentGitDir, commonDir);
   return { top, commonDir, currentGitDir, mainPath, designatedMain, primaryCheckout };
 }
