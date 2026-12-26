@@ -1018,12 +1018,31 @@ describe('two pointers on one close control', () => {
   });
 
   it('keeps refusing when the later of the two pointers is the one cancelled', () => {
+    const { rerenderWith } = mount([A, B]);
+    const control = closers()[0]!;
+    fireEvent.pointerDown(control, { pointerId: 1, button: 0 });
+    rerenderWith([{ ...A, dirty: true }, B], 'a');
+    fireEvent.pointerDown(control, { pointerId: 2, button: 0 });
+    fireEvent.pointerCancel(control, { pointerId: 2 });
+    fireEvent.click(control, { detail: 1 });
+    expect(onRequestClose).not.toHaveBeenCalled();
+  });
+
+  it('accepts a two-finger tap on one control, where both fingers began the same close', () => {
     mount([A, B]);
     const control = closers()[0]!;
     fireEvent.pointerDown(control, { pointerId: 1, button: 0 });
     fireEvent.pointerDown(control, { pointerId: 2, button: 0 });
-    fireEvent.pointerCancel(control, { pointerId: 2 });
     fireEvent.click(control, { detail: 1 });
+    expect(onRequestClose).toHaveBeenCalledExactlyOnceWith('a');
+  });
+
+  it('refuses two fingers that began different closes', () => {
+    mount([A, B]);
+    const [first, second] = closers();
+    fireEvent.pointerDown(first!, { pointerId: 1, button: 0 });
+    fireEvent.pointerDown(second!, { pointerId: 2, button: 0 });
+    fireEvent.click(first!, { detail: 1 });
     expect(onRequestClose).not.toHaveBeenCalled();
   });
 

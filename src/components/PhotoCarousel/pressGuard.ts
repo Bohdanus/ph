@@ -31,13 +31,22 @@ export function usePressGuard() {
           // A second pointer going down while another is still down cannot be told apart from the first at the click,
           // so the press is refused rather than guessed: the click that follows names neither.
           const crowded = [...down.current].some((id) => id !== event.pointerId);
+          // Two fingers that both began the same close under the same wording agree on what they began, so they are not
+          // ambiguous; one that began something else, or whose earlier press is gone, is.
+          const before = pointed.current;
+          const agrees =
+            before !== null &&
+            !before.ambiguous &&
+            before.key === key &&
+            before.wording === wording &&
+            before.control === event.currentTarget;
           down.current.add(event.pointerId);
           pointed.current = {
             key,
             wording,
             control: event.currentTarget,
             pointerId: event.pointerId,
-            ambiguous: crowded,
+            ambiguous: crowded && !agrees,
           };
         },
         onPointerUp: (event: PointerEvent<HTMLElement>) => {
