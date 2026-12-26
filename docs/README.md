@@ -396,6 +396,7 @@ are **not current** and are not maintained as part of this hierarchy.
 | `briefs/patchmatch.md`                       | PatchMatch brief (PEWORK-102): integer NNF reference, valid sources, Jacobi passes, vote weights, mutation classes                      |
 | `briefs/review-dossier.md`                   | Review dossier brief (PEWORK-230): offline read-only Git facts, exact paths, holds, semantic digest, 8 KiB summary                      |
 | `briefs/filter-budget-admission.md`          | Filter budget brief (PEWORK-1028): exact allocation plan, admission gate, stack bound, replay freeze guard, profile qualification       |
+| `briefs/tile-archive-extraction.md`          | Tile archive extraction (PEWORK-1518): source crosswalk, bounded Blob reads, transaction completion and caller custody                  |
 | `RED-EYE.md`                                 | Region-based red-eye and pet-eye correction reference (PEWORK-197): algorithm, parameters, limits                                       |
 | `CONTENT-AWARE-SCALE.md`                     | Content-Aware Scale seam-carving reference brief (PEWORK-191): decisions, limits, open questions                                        |
 | `VECTOR-PATH-RASTER.md`                      | Vector path model, analytic coverage rasterizer and feather reference (PEWORK-194)                                                      |
