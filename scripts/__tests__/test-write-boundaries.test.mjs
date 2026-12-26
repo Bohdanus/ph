@@ -35,8 +35,8 @@ const REVIEWED = {
   },
   'assert-worktree.test.mjs': {
     scope:
-      'Checkout policy assertions and a read of the repository package.json to check lifecycle hooks; no writes or subprocesses.',
-    patterns: ``,
+      'Checkout policy assertions and a read of package.json; stale registration tests create disposable Git fleets under unique OS temporary directories, run Git and the guard only against those fixtures with inherited Git routing variables removed, then remove the fixture. The guard touches only its fixture activity marker.',
+    patterns: `filesystem-write:mkdtempSync=1 subprocess:execFileSync=2 filesystem-write:writeFileSync=3 filesystem-write:rmSync=1`,
   },
   'review-cli.test.mjs': {
     scope:

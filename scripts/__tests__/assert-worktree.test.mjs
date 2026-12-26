@@ -3,7 +3,8 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { assertWorktree, checkoutAllowed } from '../assert-worktree.mjs';
+import { fileURLToPath } from 'node:url';
+import { checkoutAllowed } from '../assert-worktree.mjs';
 
 describe('checkout policy', () => {
   it('uses the build allowance for both build and dist lifecycle hooks', () => {
@@ -35,8 +36,17 @@ function withFleet(test) {
   const primary = join(root, 'primary');
   const main = join(root, 'main');
   const task = join(root, 'task');
+  const env = {
+    ...Object.fromEntries(
+      Object.entries(process.env).filter(
+        ([key]) => !key.startsWith('GIT_') && key !== 'CI' && key !== 'PH_ALLOW_MAIN_NPM'
+      )
+    ),
+    GIT_CONFIG_GLOBAL: join(root, 'empty-global-config'),
+    GIT_CONFIG_NOSYSTEM: '1',
+  };
   const git = (cwd, ...args) =>
-    execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    execFileSync('git', args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   try {
     git(root, 'init', '-q', '-b', 'primary', primary);
     git(primary, 'config', 'user.name', 'Fixture');
@@ -50,7 +60,14 @@ function withFleet(test) {
     const mainGitDir = git(main, 'rev-parse', '--absolute-git-dir');
     git(primary, 'config', 'ph.mainWorktreePath', main);
     git(primary, 'config', 'ph.mainWorktreeGitDir', mainGitDir);
-    const guard = (cwd, purpose) => assertWorktree({ cwd, purpose, env: {} });
+    const guard = (cwd, purpose) => {
+      execFileSync(
+        process.execPath,
+        [fileURLToPath(new URL('../assert-worktree.mjs', import.meta.url)), ...(purpose ? ['--' + purpose] : [])],
+        { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }
+      );
+      return true;
+    };
     test({ root, primary, main, task, mainGitDir, git, guard });
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -66,7 +83,7 @@ describe('guard against stale main registration', () => {
       writeFileSync(join(moved, 'untracked.txt'), 'keep me\n');
       const status = git(moved, 'status', '--porcelain');
       const config = readFileSync(join(primary, '.git', 'config'), 'utf8');
-      expect(guard(task).ok).toBe(true);
+      expect(guard(task)).toBe(true);
       expect(git(moved, 'status', '--porcelain')).toBe(status);
       expect(readFileSync(join(moved, 'file.txt'), 'utf8')).toBe('unpublished main edit\n');
       expect(readFileSync(join(moved, 'untracked.txt'), 'utf8')).toBe('keep me\n');
@@ -89,10 +106,10 @@ describe('guard against stale main registration', () => {
     withFleet(({ root, primary, main, task, git, guard }) => {
       git(primary, 'config', 'ph.mainWorktreePath', join(root, 'missing-main'));
       git(primary, 'config', 'ph.mainWorktreeGitDir', join(root, 'missing-gitdir'));
-      expect(guard(task).ok).toBe(true);
+      expect(guard(task)).toBe(true);
       expect(() => guard(main)).toThrow(/must run in a task worktree/);
       expect(() => guard(primary)).toThrow(/must run in a task worktree/);
-      expect(guard(primary, 'build').ok).toBe(true);
+      expect(guard(primary, 'build')).toBe(true);
     });
   });
 
@@ -101,9 +118,9 @@ describe('guard against stale main registration', () => {
       git(main, 'switch', '-qc', 'recovery-inspection');
       git(primary, 'config', 'ph.mainWorktreeGitDir', join(root, 'missing-gitdir'));
       expect(() => guard(main)).toThrow(/must run in a task worktree/);
-      expect(guard(task).ok).toBe(true);
+      expect(guard(task)).toBe(true);
       git(task, 'switch', '-q', '--detach');
-      expect(guard(task).ok).toBe(true);
+      expect(guard(task)).toBe(true);
     });
   });
 });
