@@ -253,9 +253,13 @@ describe('the last close reaches the store and then throws while an approved PSD
     const pending = await holdImport(env);
     injected.arm = { type: 'CLOSE_LIVE_DOCUMENT', mode: 'after' };
 
+    const reported = vi.spyOn(console, 'error').mockImplementation(() => {});
+
     const ended = await env.close(A);
 
-    expect((ended as { rejected: unknown }).rejected).toBe(injected.error);
+    expect(ended).toMatchObject({ resolved: { ok: true, activeId: null } });
+    expect(reported).toHaveBeenCalledWith(expect.any(String), injected.error);
+    reported.mockRestore();
     const empty = { documentId: 'uninitialized', hasImage: false, hasUnsavedChanges: false, history: [] };
     const closed = env.live();
     expect(closed).toMatchObject(empty);
