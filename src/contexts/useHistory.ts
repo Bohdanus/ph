@@ -1,7 +1,7 @@
 import { restoreToolRasterBacking } from './raster-processor-backing.ts';
 import { useStore } from './StoreContext.tsx';
 import { useLayers } from './useLayer.ts';
-import { isToolSourceRematerializedAtBounds, type Layer, type LayersRecord } from './layer-types.ts';
+import type { Layer, LayersRecord } from './layer-types.ts';
 import type { HistoryItem } from './history-types.ts';
 import type { ToolArgs } from './tool-types.ts';
 import { findToolProcessor } from '../tools/toolProcessors.ts';
@@ -37,9 +37,9 @@ import { isTextToolArgs } from '../util/typeGuards.ts';
  * a raster that only `tmpCanvas` holds goes into both fields, as `resizeLayers` does.
  */
 function holdRaster(layer: Layer): Layer {
-  const { source, tmpCanvas } = layer;
-  // A text or shape source redraws its own raster, at whatever size the layer is given.
-  if (!tmpCanvas || (source?.kind === 'tool' && isToolSourceRematerializedAtBounds(source.args.toolName))) return layer;
+  const { tmpCanvas } = layer;
+  if (!tmpCanvas) return layer;
+  // Text and shape layers too: their source can redraw them, but a brush or an eraser edits the raster.
   return { ...layer, bitmap: tmpCanvas };
 }
 
