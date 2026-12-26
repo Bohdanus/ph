@@ -6,7 +6,14 @@ import { classifyCandidate } from '../lib/reconcile-report.mjs';
 
 const tip = 'a'.repeat(40);
 const sha = (n) => n.toString(16).padStart(40, 'b');
-const card = (n, extra = {}) => ({ code: 'PEWORK-' + n, state: 'Review', attempt: 1, owner: 'historical', custody: 'released', ...extra });
+const card = (n, extra = {}) => ({
+  code: 'PEWORK-' + n,
+  state: 'Review',
+  attempt: 1,
+  owner: 'historical',
+  custody: 'released',
+  ...extra,
+});
 const pr = (n, extra = {}) => ({
   repository: 'Bohdanus/PH',
   repositoryId: 123,
@@ -88,16 +95,29 @@ const one = (input) => classifyOpenPullRequests(input).rows[0];
 describe('PR intake classifier', () => {
   it('produces 19 distinct dispositions from a fixture shaped like the historical inventory', () => {
     const prs = Array.from({ length: 13 }, (_, index) => pr(index + 1));
-    prs.push(pr(34), pr(38), pr(41, { kind: 'dependency' }), pr(42, { kind: 'dependency' }),
-      pr(28, { kind: 'experimental' }), pr(50));
-    const cards = Array.from({ length: 13 }, (_, index) => card(index + 100, { state: 'Proposed', attempt: 0, owner: null, custody: 'unowned' }));
+    prs.push(
+      pr(34),
+      pr(38),
+      pr(41, { kind: 'dependency' }),
+      pr(42, { kind: 'dependency' }),
+      pr(28, { kind: 'experimental' }),
+      pr(50)
+    );
+    const cards = Array.from({ length: 13 }, (_, index) =>
+      card(index + 100, { state: 'Proposed', attempt: 0, owner: null, custody: 'unowned' })
+    );
     cards.push(card(50));
     const mappings = cards.slice(0, 13).map((child, index) => map(index + 1, child.code, 'child'));
     mappings.push(map(50, 'PEWORK-50'));
     const evidence = [delivered(34, sha(134), 'superseded'), delivered(38, sha(138), 'superseded'), receipt(50)];
     const report = classifyOpenPullRequests(snapshot({ prs, cards, mappings, evidence }));
     assert.equal(report.rows.length, 19);
-    assert.deepEqual(report.counts, { tracked: 13, separate: 3, 'known-delivered-or-superseded': 2, 'actionable-unowned-lead': 1 });
+    assert.deepEqual(report.counts, {
+      tracked: 13,
+      separate: 3,
+      'known-delivered-or-superseded': 2,
+      'actionable-unowned-lead': 1,
+    });
     assert.equal(new Set(report.rows.map((row) => row.key)).size, 19);
     assert.equal(report.rows.at(-1).lead.deliveryKey, 'bohdanus/ph#50:PEWORK-50');
     assert.deepEqual(report.rows.at(-1).lead.changedPaths, ['src/a.ts', 'src/b.ts']);
@@ -148,16 +168,26 @@ describe('PR intake classifier', () => {
   });
 
   it('respects active custody even when receipt suggests an unowned lead', () => {
-    assert.equal(one(snapshot({ cards: [card(1, { state: 'In progress', custody: 'active' })] })).reason, 'active-owner');
+    assert.equal(
+      one(snapshot({ cards: [card(1, { state: 'In progress', custody: 'active' })] })).reason,
+      'active-owner'
+    );
     assert.equal(one(snapshot({ cards: [card(1, { custody: 'unknown' })] })).reason, 'unknown-card-custody');
     assert.equal(one(snapshot({ cards: [] })).reason, 'unknown-card-custody');
-    assert.equal(one(snapshot({ evidence: [receipt(1, { lead: { ...receipt(1).lead, overlap: 'active' } })] })).reason,
-      'scope-or-ownership-unproved');
+    assert.equal(
+      one(snapshot({ evidence: [receipt(1, { lead: { ...receipt(1).lead, overlap: 'active' } })] })).reason,
+      'scope-or-ownership-unproved'
+    );
   });
 
   it('never promotes an existing child, supports several children and one card across PRs', () => {
     const cards = [card(1), card(2), card(3)];
-    const mappings = [map(1, 'PEWORK-1'), map(1, 'PEWORK-2', 'child'), map(1, 'PEWORK-3', 'child'), map(2, 'PEWORK-2', 'child')];
+    const mappings = [
+      map(1, 'PEWORK-1'),
+      map(1, 'PEWORK-2', 'child'),
+      map(1, 'PEWORK-3', 'child'),
+      map(2, 'PEWORK-2', 'child'),
+    ];
     const report = classifyOpenPullRequests(snapshot({ prs: [pr(1), pr(2)], cards, mappings }));
     assert.equal(report.rows[0].reason, 'existing-child');
     assert.equal(report.rows[0].mappings.length, 3);
@@ -206,12 +236,37 @@ describe('PR intake classifier', () => {
     assert.equal(one(snapshot({ evidence: [reverted] })).disposition, 'needs-evidence');
   });
 
-  it('does not infer cherry-pick equivalence from another landed commit', () => {
-    const proof = delivered(1, sha(2));
-    assert.equal(one(snapshot({ evidence: [proof] })).disposition, 'known-delivered-or-superseded');
+  for (const kind of ['delivered', 'superseded']) {
+    it('preserves explicit replacement proof in the ' + kind + ' report without inferring head ancestry', () => {
+      const proof = delivered(1, sha(2), kind);
+      const row = one(snapshot({ evidence: [proof] }));
+      assert.equal(row.disposition, 'known-delivered-or-superseded');
+      assert.deepEqual(row.ancestry, { origin: 'absent', mirror: 'absent' });
+      assert.deepEqual(row.delivery, {
+        kind,
+        headSha: sha(1),
+        commitSha: sha(2),
+        scopeReceipt: 'PEMSG-3',
+        reviewReceipt: 'PEMSG-4',
+        ciReceipt: 'CI exact verified run',
+        equivalenceReceipt: 'PEMSG-5',
+        ancestry: { originTip: tip, mirrorTip: tip, origin: 'contained', mirror: 'contained' },
+      });
+      delete proof.delivery.equivalenceReceipt;
+      // Prior delivery evidence is unresolved; a stale lead must not spawn redundant work.
+      const incomplete = one(snapshot({ evidence: [proof] }));
+      assert.equal(incomplete.reason, 'delivery-proof-incomplete');
+      assert.equal(incomplete.delivery, undefined);
+    });
+  }
+
+  it('does not imply equivalence was required or verified for direct delivery', () => {
+    const proof = delivered(1);
     delete proof.delivery.equivalenceReceipt;
-    // Prior delivery evidence is unresolved; a stale lead must not spawn redundant work.
-    assert.equal(one(snapshot({ evidence: [proof] })).reason, 'delivery-proof-incomplete');
+    const row = one(snapshot({ evidence: [proof] }));
+    assert.equal(row.disposition, 'known-delivered-or-superseded');
+    assert.equal(row.delivery.headSha, row.delivery.commitSha);
+    assert.equal(row.delivery.equivalenceReceipt, null);
   });
 
   it('reports explicit unknown paths without inventing scope or an owner', () => {
@@ -234,7 +289,8 @@ describe('PR intake classifier', () => {
       snapshot({ prs: [pr(1, { updatedAt: '2026-02-30T00:00:00Z' })] }),
       snapshot({ mappings: [map(1, 'PEWORK-1'), map(1, 'PEWORK-1')] }),
       snapshot({ prInventoryComplete: false, mappingInventoryComplete: 'true' }),
-    ]) assert.throws(() => classifyOpenPullRequests(input));
+    ])
+      assert.throws(() => classifyOpenPullRequests(input));
   });
 
   it('prints incomplete empty inventories with nonzero status, and never prints invalid input as empty', () => {
@@ -243,8 +299,16 @@ describe('PR intake classifier', () => {
       let stderr = '';
       const status = run(['-'], {
         readInput: () => input,
-        stdout: { write: (value) => { stdout += value; } },
-        stderr: { write: (value) => { stderr += value; } },
+        stdout: {
+          write: (value) => {
+            stdout += value;
+          },
+        },
+        stderr: {
+          write: (value) => {
+            stderr += value;
+          },
+        },
       });
       return { status, stdout, stderr };
     };
