@@ -7,6 +7,7 @@ import { StoreProvider, useStore } from '../../../contexts/StoreContext.tsx';
 import { useLayers } from '../../../contexts/useLayer.ts';
 import { useHistory } from '../../../contexts/useHistory.ts';
 import { resetDocumentGestures } from '../../../hooks/document-gesture.ts';
+import { findToolProcessor } from '../../../tools/toolProcessors.ts';
 import type { FillToolArgs } from '../../../tools/fill.ts';
 import type { Pos } from '../../../contexts/general-types.ts';
 import {
@@ -152,6 +153,20 @@ describe('a replay of a recorded All Layers fill gives back the document composi
 
     const alive = await leftAlive(() => now().history.redo());
 
+    expect(alive.map((canvas) => canvas.constructedAs.join('x'))).toEqual([]);
+  });
+
+  it('does when the replayed fill throws', async () => {
+    const env = await openDocument();
+    await env.click();
+    await run(() => now().history.undo());
+    const threw = vi.spyOn(findToolProcessor('paint-bucket')!, 'imageProcessor').mockImplementation(() => {
+      throw new Error('replay fault');
+    });
+
+    const alive = await leftAlive(() => now().history.redo());
+
+    expect(threw).toHaveBeenCalled();
     expect(alive.map((canvas) => canvas.constructedAs.join('x'))).toEqual([]);
   });
 });

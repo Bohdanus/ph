@@ -501,7 +501,8 @@ export const toolProcessors: Record<PixelToolName, ToolProcessorDefinition> = {
   eraser: {
     commit: 'raster',
     replay: replay('raster-processor', true),
-    imageProcessor: (params) => (args) => eraser(params)(args),
+    // Preserve identity so backing restoration can retire the Eraser's private coverage output.
+    imageProcessor: eraser,
   },
   'magic-eraser': {
     maxStagingPixelCount: MAX_RASTER_SELECTION_PIXELS,
