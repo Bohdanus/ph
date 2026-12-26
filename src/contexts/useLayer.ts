@@ -1995,10 +1995,9 @@ export const useLayers = () => {
     // The runtime layer takes the DERIVED patch, not the caller's: the durable
     // entry is what the store will publish, and letting a caller reach the live
     // layer with fields legacy replay would ignore makes the layer change on
-    // commit and not revert. Falls back to the validated snapshot only when the
-    // derivation refused, which keeps the pre-derivation behaviour for a
-    // malformed rename.
-    const runtimePatch = derivedLayerPropertyPatch(planned?.durableEntry) ?? snapshot;
+    // commit and not revert. When nothing could be derived it takes the named
+    // property alone, for the same reason: a rename may arrive with extra fields.
+    const runtimePatch = derivedLayerPropertyPatch(planned?.durableEntry) ?? { [key]: value };
     const newLayers = { ...current.layers, [id]: { ...layer, ...runtimePatch } } as LayersRecord;
     dispatch({
       type: 'COMMIT_DOCUMENT_EDIT',

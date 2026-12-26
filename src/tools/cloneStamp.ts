@@ -477,26 +477,32 @@ export const cloneStamp =
     }
 
     const canvas = new OffscreenCanvas(size.width, size.height);
-    const ctx = canvas.getContext('2d')!;
+    // The caller holds this canvas only once it is returned, so a stroke that throws gives it back here.
+    try {
+      const ctx = canvas.getContext('2d')!;
 
-    ctx.drawImage(bitmap, 0, 0);
+      ctx.drawImage(bitmap, 0, 0);
 
-    if (!source || points.length === 0) return [canvas];
+      if (!source || points.length === 0) return [canvas];
 
-    // The reduced-canvas guard the raster processors already use
-    // (the readback-capability guard in `smudgeStroke()`): with no read-back there is no raster to copy texels
-    // through, and the source already drawn above is the honest answer rather than a throw.
-    if (typeof ctx.getImageData !== 'function' || typeof ctx.putImageData !== 'function') return [canvas];
+      // The reduced-canvas guard the raster processors already use
+      // (the readback-capability guard in `smudgeStroke()`): with no read-back there is no raster to copy texels
+      // through, and the source already drawn above is the honest answer rather than a throw.
+      if (typeof ctx.getImageData !== 'function' || typeof ctx.putImageData !== 'function') return [canvas];
 
-    const settings = clampBrushTipSettings({
-      size: tipSize,
-      hardness,
-      opacity: alpha,
-      spacing: CLONE_STAMP_SPACING_PERCENT,
-    });
+      const settings = clampBrushTipSettings({
+        size: tipSize,
+        hardness,
+        opacity: alpha,
+        spacing: CLONE_STAMP_SPACING_PERCENT,
+      });
 
-    const selectionMask = selection ? createSelectionAlphaMask(selection, size, selection) : null;
-    cloneStroke(ctx, size, source, points, aligned, samplingOffset, flow, settings, selectionMask, composite);
+      const selectionMask = selection ? createSelectionAlphaMask(selection, size, selection) : null;
+      cloneStroke(ctx, size, source, points, aligned, samplingOffset, flow, settings, selectionMask, composite);
 
-    return [canvas];
+      return [canvas];
+    } catch (error) {
+      retireCanvas(canvas);
+      throw error;
+    }
   };
