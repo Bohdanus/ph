@@ -32,6 +32,15 @@ case "$filesystem_type" in
     ;;
 esac
 
+if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
+  echo "ERROR: Install Node.js and npm before running this setup." >&2
+  echo "Install the Node.js version specified by .nvmrc; see docs/WSL-SETUP.md." >&2
+  exit 1
+fi
+
+# Before the first Git command, which can hang on a checkout or sibling worktree on a Windows mount.
+node "$repo_root/scripts/wsl-preflight.mjs" "$repo_root" || exit 1
+
 inside_worktree="$(git -C "$repo_root" rev-parse --is-inside-work-tree 2>/dev/null)" || {
   echo "ERROR: Run this setup from a registered Git worktree." >&2
   exit 1
@@ -51,12 +60,6 @@ worktree_list="$(git -C "$repo_root" worktree list --porcelain 2>/dev/null)" || 
 }
 if ! grep -Fqx "worktree $repo_root" <<< "$worktree_list"; then
   echo "ERROR: This repository is not a registered Git worktree." >&2
-  exit 1
-fi
-
-if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
-  echo "ERROR: Install Node.js and npm before running this setup." >&2
-  echo "Install the Node.js version specified by .nvmrc; see docs/WSL-SETUP.md." >&2
   exit 1
 fi
 

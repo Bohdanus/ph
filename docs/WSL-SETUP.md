@@ -112,6 +112,12 @@ in [`E2E-MIRROR.md`](E2E-MIRROR.md).
 
 ## Native WSL clone and recovery
 
+`scripts/wsl-setup.sh` and the hook installer that `npm install` runs check the
+checkout before their first Git command. They stop if it, or a linked worktree
+Git would list, reaches a Windows mount, or if a worktree record could block
+Git. A linked worktree record that is merely incomplete is reported and left
+alone. When they stop, work from a native clone as below.
+
 For an agent fleet, create a separate clone under the Linux filesystem. Its Git
 common directory, worktree registration, hooks, and landing designation belong
 to that clone. A Windows clone may finish its existing work, but must not add or

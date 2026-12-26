@@ -35,7 +35,10 @@ function makeFixture() {
   const gitWorktreeListMarker = join(directory, 'git-worktree-list-was-run');
   mkdirSync(scriptsDirectory, { recursive: true });
   mkdirSync(fakeBin);
-  copyFileSync(join(import.meta.dirname, '..', 'wsl-setup.sh'), join(scriptsDirectory, 'wsl-setup.sh'));
+  mkdirSync(join(scriptsDirectory, 'lib'));
+  for (const script of ['wsl-setup.sh', 'wsl-preflight.mjs', 'lib/wsl-task-fleet.mjs']) {
+    copyFileSync(join(import.meta.dirname, '..', script), join(scriptsDirectory, script));
+  }
 
   const fakeStat = join(fakeBin, 'stat');
   writeFileSync(
@@ -93,6 +96,19 @@ describe('WSL setup worktree guard', () => {
       expect(result.stderr).toContain(`not a Windows mount (${filesystemType})`);
       expect(existsSync(fixture.gitMarker)).toBe(false);
     }
+  });
+
+  itOnLinux('stops at a refusing WSL preflight before any Git command', () => {
+    const fixture = makeFixture();
+    writeFileSync(
+      join(fixture.scriptsDirectory, 'wsl-preflight.mjs'),
+      "console.error('preflight-stop');\nprocess.exitCode = 1;\n"
+    );
+    const result = runSetup(fixture, 'ext4');
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('preflight-stop');
+    expect(existsSync(fixture.gitMarker)).toBe(false);
   });
 
   itOnLinux('allows a Linux filesystem through to Git worktree validation', () => {

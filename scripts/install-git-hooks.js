@@ -36,6 +36,7 @@ import { dispatcher } from './lib/hook-dispatcher.mjs';
 import { applySshKeepAlive } from './lib/ssh-keepalive.mjs';
 import { installHook } from './lib/install-hook.mjs';
 import { samePath } from './lib/path-identity.mjs';
+import { assertNativeWslCheckout, assertNativeWslRoster } from './lib/wsl-task-fleet.mjs';
 import { clearNoHooksMarker } from './install-no-hooks.mjs';
 import { readProfile, HOOK_NAMES } from './lib/protection-profile.mjs';
 import { refreshPrivateHooks } from './protection-profile.mjs';
@@ -169,6 +170,8 @@ function chooseMainWorktree(records, commonDir) {
 }
 
 function main() {
+  // Before the first Git command, which on WSL can hang on a checkout or sibling worktree on a Windows mount.
+  assertNativeWslCheckout(process.cwd());
   let commonDir;
   try {
     commonDir = git(['rev-parse', '--path-format=absolute', '--git-common-dir']);
@@ -190,6 +193,8 @@ function main() {
     console.log('gate: refreshed private linked-worktree hooks');
     return;
   }
+  // Again for the directory Git settled on, before it is enumerated.
+  assertNativeWslRoster(commonDir);
   const records = git(['worktree', 'list', '--porcelain']).split('\n\n');
   const mainPath = chooseMainWorktree(records, commonDir);
   const hasLinkedCheckout = !mainPath && hasLinkedWorktree(records, commonDir);
