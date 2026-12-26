@@ -45,11 +45,14 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, isAbsolute, join, relative as relativePath } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative as relativePath } from 'node:path';
 import { relativePathInside, samePath } from '../lib/path-identity.mjs';
 
 import {
   OPERATION_MARKERS,
+  GIT_DIAGNOSTIC_TIMEOUT_MS,
+  GIT_METADATA_MAX_BYTES,
+  readBoundedGitMetadata,
   abortCommand,
   findings,
   parseWorktreeListing,
@@ -2079,5 +2082,191 @@ describe('a landing scope blocks only on the selected source and the registered 
       expect(r.code).toBe(1);
       expect(r.landing.blockers).toEqual([{ name: 'shadow', path: '/candidate' }]);
     });
+  });
+});
+
+describe('bounded diagnostic metadata reads (PEWORK-1508)', () => {
+  function fakeMetadata(
+    bytes,
+    { kind = 'file', size = bytes.length, openedKind = kind, changed = false, missing = false, openError = null } = {}
+  ) {
+    const calls = [];
+    let offset = 0;
+    const stat = (type, ino = 7) => ({ isFile: () => type === 'file', size, dev: 1, ino });
+    const io = {
+      lstatSync() {
+        calls.push('lstat');
+        if (missing) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+        return stat(kind);
+      },
+      openSync() {
+        calls.push('open');
+        if (openError) throw openError;
+        return 42;
+      },
+      fstatSync() {
+        calls.push('fstat');
+        return stat(openedKind, changed ? 8 : 7);
+      },
+      readSync(fd, target, start, length) {
+        calls.push('read');
+        expect(fd).toBe(42);
+        expect(start + length).toBeLessThanOrEqual(GIT_METADATA_MAX_BYTES + 1);
+        // Model short reads, too, not just a single read returning all bytes.
+        const count = Math.min(37, bytes.length - offset, length);
+        bytes.copy(target, start, offset, offset + count);
+        offset += count;
+        return count;
+      },
+      closeSync(fd) {
+        expect(fd).toBe(42);
+        calls.push('close');
+      },
+    };
+    return { io, calls };
+  }
+
+  it.each(['fifo', 'device', 'directory', 'symlink', 'unknown'])('refuses %s before open or read', (kind) => {
+    const { io, calls } = fakeMetadata(Buffer.from('not read'), { kind });
+    expect(() => readBoundedGitMetadata('synthetic', io)).toThrow(/bounded regular/);
+    expect(calls).toEqual(['lstat']);
+  });
+
+  it('refuses an oversized regular file before open', () => {
+    const { io, calls } = fakeMetadata(Buffer.alloc(0), { size: GIT_METADATA_MAX_BYTES + 1 });
+    expect(() => readBoundedGitMetadata('synthetic', io)).toThrow(/bounded regular/);
+    expect(calls).toEqual(['lstat']);
+  });
+
+  it('keeps initial missing and empty metadata distinct from a failed open', () => {
+    const missing = fakeMetadata(Buffer.alloc(0), { missing: true });
+    expect(readBoundedGitMetadata('synthetic', missing.io)).toBeNull();
+    expect(missing.calls).toEqual(['lstat']);
+    const empty = fakeMetadata(Buffer.alloc(0));
+    expect(readBoundedGitMetadata('synthetic', empty.io)).toBe('');
+    expect(empty.calls.at(-1)).toBe('close');
+    const gone = fakeMetadata(Buffer.alloc(0), { openError: Object.assign(new Error('raced'), { code: 'ENOENT' }) });
+    expect(() => readBoundedGitMetadata('synthetic', gone.io)).toThrow(/raced/);
+  });
+
+  it('preserves bounded relative and newline-containing native paths', () => {
+    const { io, calls } = fakeMetadata(Buffer.from('../../../path\nwith spaces/.git\n'));
+    expect(readBoundedGitMetadata('synthetic', io)).toBe('../../../path\nwith spaces/.git');
+    expect(calls.at(-1)).toBe('close');
+  });
+
+  it('reads at most the cap plus one byte even if the opened file grows', () => {
+    const { io, calls } = fakeMetadata(Buffer.alloc(GIT_METADATA_MAX_BYTES + 1, 65), { size: 12 });
+    expect(() => readBoundedGitMetadata('synthetic', io)).toThrow(/grew past/);
+    expect(calls.at(-1)).toBe('close');
+    const exact = fakeMetadata(Buffer.alloc(GIT_METADATA_MAX_BYTES, 65));
+    expect(readBoundedGitMetadata('synthetic', exact.io)).toHaveLength(GIT_METADATA_MAX_BYTES);
+  });
+
+  it.each([{ changed: true }, { openedKind: 'fifo' }])('refuses changed descriptor before read: %j', (options) => {
+    const { io, calls } = fakeMetadata(Buffer.from('x'), options);
+    expect(() => readBoundedGitMetadata('synthetic', io)).toThrow(/changed before open/);
+    expect(calls).toEqual(['lstat', 'open', 'fstat', 'close']);
+  });
+
+  it.each([Buffer.from([0xc3, 0x28]), Buffer.from('path\0tail')])(
+    'rejects invalid metadata bytes and closes',
+    (bytes) => {
+      const { io, calls } = fakeMetadata(bytes);
+      expect(() => readBoundedGitMetadata('synthetic', io)).toThrow(/invalid UTF-8|NUL/);
+      expect(calls.at(-1)).toBe('close');
+    }
+  );
+
+  it('bounds a stuck roster subprocess and does not repeat it through bare fallback', () => {
+    const executions = [];
+    const result = scanRepository('/synthetic', {
+      gitExec(command, args, options) {
+        executions.push({ command, args, options });
+        throw Object.assign(new Error('injected timeout'), { code: 'ETIMEDOUT' });
+      },
+    });
+    expect(result).toMatchObject({ ok: false, reason: 'git worktree list timed out', worktrees: [] });
+    expect(executions).toHaveLength(1);
+    expect(executions[0].options).toMatchObject({ timeout: GIT_DIAGNOSTIC_TIMEOUT_MS, killSignal: 'SIGKILL' });
+  });
+
+  it('bounds the explicit bare fallback too', () => {
+    const executions = [];
+    const result = scanRepository('/synthetic', {
+      gitExec(command, args, options) {
+        executions.push({ command, args, options });
+        throw Object.assign(new Error('injected failure'), { code: executions.length === 1 ? 'EINVAL' : 'ETIMEDOUT' });
+      },
+    });
+    expect(result).toMatchObject({ ok: false, reason: 'git worktree list failed', worktrees: [] });
+    expect(executions).toHaveLength(2);
+    expect(executions[1].options).toMatchObject({ timeout: GIT_DIAGNOSTIC_TIMEOUT_MS, killSignal: 'SIGKILL' });
+  });
+
+  it.each(['worktree\0', 'worktree \0', 'worktree relative\0', 'worktree /truncated'])(
+    'reports malformed roster output without scanning paths: %j',
+    (listing) => {
+      const result = scanRepository('/synthetic', { gitExec: () => listing });
+      expect(result).toMatchObject({ ok: false, worktrees: [] });
+    }
+  );
+
+  const oid = 'a'.repeat(40);
+  const whole = `worktree /repo\0HEAD ${oid}\0branch refs/heads/main\0\0`;
+  it.each([
+    ['a path and nothing else', 'worktree /repo\0'],
+    ['a record with no HEAD', 'worktree /repo\0\0'],
+    ['a HEAD that is not an object id', 'worktree /repo\0HEAD bad\0branch refs/heads/main\0\0'],
+    ['both a branch and detached', `worktree /repo\0HEAD ${oid}\0branch refs/heads/main\0detached\0\0`],
+    ['a branch with no name', `worktree /repo\0HEAD ${oid}\0branch \0\0`],
+    ['bare with a HEAD', `worktree /repo\0bare\0HEAD ${oid}\0\0`],
+    ['no end of record', `worktree /repo\0HEAD ${oid}\0detached\0`],
+    ['two paths in one record', `worktree /repo\0HEAD ${oid}\0detached\0worktree /other\0\0`],
+    ['a good record and then a cut one', `${whole}worktree /other\0`],
+  ])('refuses a listing with %s', (_, listing) => {
+    const result = scanRepository('/synthetic', { gitExec: () => listing });
+    expect(result).toEqual({
+      ok: false,
+      reason: 'git worktree list produced malformed worktree records',
+      detail: expect.stringMatching(/record/),
+      worktrees: [],
+    });
+  });
+
+  it('reports a whole record without an absolute path on that worktree, not on the listing', () => {
+    const repo = makeRepo();
+    const extra = `worktree relative\0HEAD ${oid}\0detached\0\0`;
+
+    const scanned = scanRepository(repo, {
+      gitExec: (command, args, options) => execFileSync(command, args, options) + extra,
+    });
+
+    expect(scanned.ok).toBe(true);
+    const relative = scanned.worktrees.find((worktree) => worktree.path === 'relative');
+    expect(relative).toMatchObject({ readError: 'Git listed it without an absolute path' });
+  });
+
+  it('accepts what git prints for unborn, detached, locked and damaged worktrees', () => {
+    const repo = makeRepo();
+    const base = dirname(repo);
+    const at = (name) => join(base, `${basename(repo)}-${name}`);
+    git(repo, 'worktree', 'add', '--detach', at('detached'));
+    git(repo, 'worktree', 'add', '-b', 'locked', at('with space'));
+    git(repo, 'worktree', 'lock', '--reason', 'two\nlines', at('with space'));
+    git(repo, 'worktree', 'add', '-b', 'damaged', at('damaged'));
+    const head = join(repo, '.git', 'worktrees', basename(at('damaged')), 'HEAD');
+    const current = git(repo, 'rev-parse', 'HEAD').trim();
+
+    // A cut object id prints as a partial, non-zero id with neither a branch nor `detached`.
+    for (const damage of ['garbage', 'abc', current.slice(0, -1), `${current}junk`]) {
+      writeFileSync(head, `${damage}\n`);
+      const scanned = scanRepository(repo);
+      expect(scanned.ok, damage).toBe(true);
+      expect(scanned.worktrees).toHaveLength(4);
+    }
+    const unborn = scratch();
+    git(unborn, 'init', '--initial-branch=main');
+    expect(scanRepository(unborn).ok).toBe(true);
   });
 });
