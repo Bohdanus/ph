@@ -9,6 +9,7 @@ import type { Point } from '../../contexts/general-types.ts';
 import { processorPresentationBounds } from '../../contexts/presentation-evaluator.ts';
 import { canvasToDocumentPoint, documentFrameFromSize } from '../../contexts/document-frame.ts';
 import { getActiveSelection, getSelectionProcessorSnapshot } from '../../util/selection.ts';
+import { isBackgroundLayer } from '../../contexts/background-layer.ts';
 
 type EraserToolAreaProps = {
   className?: string;
@@ -34,9 +35,10 @@ type EraserToolAreaProps = {
  * Previewing by mutating the layer still makes the preview and commit use the same processor.
  */
 export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
-  const [
-    { containerRef, layers, activeLayerId, totalSize, documentFrame: currentFrame, selections, activeSelectionId },
-  ] = useStore();
+  const [store] = useStore();
+  const { containerRef, layers, activeLayerId, totalSize, selections, activeSelectionId } = store;
+  const { documentFrame: currentFrame, documentId, documentRevision, history } = store;
+  const gestureDocument = `${documentId}:${documentRevision}`;
   const documentFrame = currentFrame ?? documentFrameFromSize(totalSize);
   const { updateLayerByTool, tempUpdateLayer, cancelLayerPreview } = useLayers();
   const { toolArgs } = useCurrentTool();
@@ -70,6 +72,9 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
   const anchorBeforeGestureRef = useRef<Point | null>(null);
   const previewLayerIdRef = useRef<typeof activeLayerId>(null);
   const gestureLayerIdRef = useRef<typeof activeLayerId>(null);
+  const gestureDocumentRef = useRef('');
+  /** The background colour a stroke on the Background paints, fixed at the press; absent elsewhere. */
+  const backgroundColorRef = useRef<string | undefined>(undefined);
   const cancelLayerPreviewRef = useRef(cancelLayerPreview);
   useLayoutEffect(() => {
     cancelLayerPreviewRef.current = cancelLayerPreview;
@@ -83,14 +88,8 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
 
   const activeLayer = activeLayerId ? layers[activeLayerId] : undefined;
 
-  /**
-   * A raster edit to the BEDROCK layer is wrong, not merely surprising: bedrock is the document's
-   * own backing image — the floor every other layer composites over — and the Eraser is the one
-   * tool whose whole job is to punch holes. Erasing it changes the colour of the transparent
-   * regions the rest of the stack is judged against, and there is no layer left to restore it from.
-   * `MoveToolArea.tsx:35` reads the same flag for the same reason, as do the other raster tools.
-   */
-  const isEnabled = Boolean(activeLayerId && activeLayer && !activeLayer.isBedrock);
+  // The Background takes the stroke too, but as paint in the background colour: it stays opaque.
+  const isEnabled = Boolean(activeLayerId && activeLayer);
 
   /**
    * The processor addresses the PRESENTED LAYER's own raster, whose pixel (0, 0) is the origin of
@@ -124,6 +123,7 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
     // Historical commit args are never normalized here and continue through the legacy renderer.
     flow: args.flow ?? ERASER_FLOW_DEFAULT,
     points: toLayerPoints(points),
+    ...(backgroundColorRef.current === undefined ? {} : { backgroundPaint: backgroundColorRef.current }),
     ...(selectionSnapshotRef.current ? { selection: selectionSnapshotRef.current } : {}),
   });
 
@@ -167,6 +167,7 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
     }
     claimedPointerIdRef.current = event.pointerId;
     gestureLayerIdRef.current = activeLayerId;
+    gestureDocumentRef.current = gestureDocument;
     anchorBeforeGestureRef.current = anchorRef.current ? { ...anchorRef.current } : null;
     previewLayerIdRef.current = null;
 
@@ -176,6 +177,7 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
     if (!isEnabled) return;
 
     selectionSnapshotRef.current = snapshotSelection();
+    backgroundColorRef.current = isBackgroundLayer(activeLayer!, history) ? store.backgroundColor : undefined;
 
     const coords = getLocalCoords(event);
 
@@ -292,18 +294,18 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
 
   useLayoutEffect(() => {
     // Every preview and the eventual raster replacement must address the same
-    // active layer. If a second interaction changes that identity mid-stroke,
+    // active layer of the same document. If a second interaction changes that identity mid-stroke,
     // release the captured stream and roll its preview back before another move
     // or release can target the newly active layer.
     if (
       claimedPointerIdRef.current === null ||
       lineCommittedRef.current ||
-      gestureLayerIdRef.current === activeLayerId
+      (gestureLayerIdRef.current === activeLayerId && gestureDocumentRef.current === gestureDocument)
     ) {
       return;
     }
     cancelActiveGesture();
-  }, [activeLayerId, cancelActiveGesture]);
+  }, [activeLayerId, gestureDocument, cancelActiveGesture]);
 
   const handlePointerCancel = (event: PointerEvent<HTMLDivElement>) => {
     // Cancellation belongs to one pointer stream. A foreign pointer must not release the claim,

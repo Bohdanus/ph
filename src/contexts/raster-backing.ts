@@ -85,7 +85,9 @@ export function restoreRasterBacking(
   processed: BitmapSource,
   bounds: Pos,
   patch?: Partial<Pos>,
-  eraserCoverage?: BitmapSource
+  eraserCoverage?: BitmapSource,
+  /** A Background stroke: the colour that covers what the coverage says an erase would have removed. */
+  eraserPaint?: readonly [number, number, number]
 ): BitmapSource {
   if (!backing) return processed;
   const { baseline, scaleX, scaleY } = backing;
@@ -170,6 +172,18 @@ export function restoreRasterBacking(
           if (!changedAt(logicalX, logicalY)) continue;
           const source = (logicalY * processed.width + logicalX) * 4;
           const dest = (y * bandWidth + x) * 4;
+          if (coverage && eraserPaint) {
+            const weight = 1 - coverage.data[source + 3]! / 255;
+            const kept = (band.data[dest + 3]! / 255) * (1 - weight);
+            const total = weight + kept;
+            for (let channel = 0; channel < 3; channel++) {
+              band.data[dest + channel] = Math.round(
+                (eraserPaint[channel]! * weight + band.data[dest + channel]! * kept) / total
+              );
+            }
+            band.data[dest + 3] = Math.round(total * 255);
+            continue;
+          }
           if (coverage) {
             const alpha = Math.round((band.data[dest + 3]! * coverage.data[source + 3]!) / 255);
             band.data[dest + 3] = alpha;

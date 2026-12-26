@@ -22,7 +22,8 @@ import { cssPointToImage, imagePointToCss } from './helpers/screenshot-scale';
 import { waitForCommittedAnts } from './helpers/selection-ants';
 import { clickToolButton, expectToolSelected, openToolFlyout, selectFromFlyout } from './helpers/toolbar-helpers';
 
-import { DEFAULT_TEST_TIMEOUT_MS } from './helpers/timeouts';
+import { DEFAULT_TEST_TIMEOUT_MS, AUTOSAVE_RECOVERY_TEST_TIMEOUT_MS } from './helpers/timeouts';
+import { E2E_DEFAULT_DOCUMENT_STORAGE_KEY } from '../src/testing/e2e-startup.ts';
 /**
  * CONTROL CONTRACT for every bar this spec drives. There are no `data-testid`s in these
  * options bars, by repo convention: each control is a `<label htmlFor>` wrapping its own input,
@@ -1252,5 +1253,149 @@ test.describe('Eraser, fill tools and eyedropper', () => {
         timeout: 5_000,
       })
       .toBeLessThanOrEqual(8);
+  });
+});
+
+/** The autosaved history position, or -1 while no recovery copy is stored. */
+async function autosavedHistoryIndex(page: Page): Promise<number> {
+  return page.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('lightshop-autosave', 1);
+      request.onupgradeneeded = () => request.result.createObjectStore('documents', { keyPath: 'key' });
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    try {
+      return await new Promise<number>((resolve, reject) => {
+        const request = db.transaction('documents', 'readonly').objectStore('documents').get('current');
+        request.onsuccess = () => resolve(request.result?.metadata.historyIndex ?? -1);
+        request.onerror = () => reject(request.error);
+      });
+    } finally {
+      db.close();
+    }
+  });
+}
+
+test.describe('the Eraser on the Background', () => {
+  const PAINT = '#3366cc';
+  const isPaint = (color: Rgb): boolean =>
+    Math.abs(color.red - 51) <= 8 && Math.abs(color.green - 102) <= 8 && Math.abs(color.blue - 204) <= 8;
+  const isWhite = (color: Rgb): boolean => Math.min(color.red, color.green, color.blue) >= 250;
+  const centre = { x: DOC_LINE_CENTRE_X, y: DOC_LINE_Y };
+
+  async function armEraser(page: Page, colour: string, hardness = '100'): Promise<void> {
+    await page.getByTestId('background-color-input').fill(colour);
+    await selectBrushFamilyTool(page, 'brush', 'eraser', 'Eraser Tool');
+    await page.getByRole('slider', { name: /^Size/ }).fill('60');
+    await page.getByRole('slider', { name: /^Hardness/ }).fill(hardness);
+  }
+
+  const across = (page: Page, y: number) =>
+    stroke(page, { x: DOC_LINE_START_X, y }, { x: DOC_ERASE_LINE_END_X, y }, 12);
+
+  test('paints the background colour as one step that replays with the colour it started with', async ({ page }) => {
+    test.setTimeout(DEFAULT_TEST_TIMEOUT_MS);
+    await openWorkspace(page);
+    await armEraser(page, PAINT);
+    await across(page, DOC_LINE_Y);
+    await waitForPixel(page, centre, isPaint, 'the Background painted in the background colour');
+
+    await page.getByTestId('background-color-input').fill('#00ff00');
+    await page.getByTestId('undo-button').click();
+    await waitForPixel(page, centre, isWhite, 'the stroke undone');
+    await expect(page.getByTestId('undo-button'), 'the whole stroke was one history entry').toBeDisabled();
+    await page.getByTestId('redo-button').click();
+    await waitForPixel(page, centre, isPaint, 'the redo to paint the recorded colour, not the swatch');
+  });
+
+  test('mixes by Opacity, softens at the tip edge and does not build up past the Opacity', async ({ page }) => {
+    test.setTimeout(DEFAULT_TEST_TIMEOUT_MS);
+    await openWorkspace(page);
+    await armEraser(page, '#ff0000');
+    await page.getByRole('slider', { name: /^Opacity/ }).fill('50');
+    // Twice over the same pixels in one gesture: a stroke's Opacity is its ceiling.
+    const box = await canvasBox(page);
+    const from = documentToCanvasOffset(box, DOC_LINE_START_X, DOC_LINE_Y);
+    const to = documentToCanvasOffset(box, DOC_ERASE_LINE_END_X, DOC_LINE_Y);
+    await page.mouse.move(box.x + from.x, box.y + from.y);
+    await page.mouse.down();
+    await page.mouse.move(box.x + to.x, box.y + to.y, { steps: 12 });
+    await page.mouse.move(box.x + from.x, box.y + from.y, { steps: 12 });
+    await page.mouse.up();
+    const half = (color: Rgb) => color.red >= 250 && Math.abs(color.green - 128) <= 8;
+    await waitForPixel(page, centre, half, 'half of the colour over white');
+    // A second stroke over them is a new one: half of what is left.
+    await across(page, DOC_LINE_Y);
+    await waitForPixel(
+      page,
+      centre,
+      (color) => color.red >= 250 && Math.abs(color.green - 64) <= 8,
+      'two half strokes to leave three quarters of the colour'
+    );
+
+    await page.getByRole('slider', { name: /^Opacity/ }).fill('100');
+    await page.getByRole('slider', { name: /^Hardness/ }).fill('0');
+    await across(page, DOC_LINE_Y + 120);
+    await waitForPixel(
+      page,
+      { x: DOC_LINE_CENTRE_X, y: DOC_LINE_Y + 120 + 18 },
+      (color) => color.red >= 250 && color.green > 20 && color.green < 235,
+      'a partly covered pixel inside the soft edge'
+    );
+  });
+
+  test('paints only inside the selection', async ({ page }) => {
+    test.setTimeout(DEFAULT_TEST_TIMEOUT_MS);
+    await openWorkspace(page);
+    await clickToolButton(page, 'rectangular-selection');
+    await stroke(page, { x: 200, y: DOC_LINE_Y - 80 }, { x: DOC_LINE_CENTRE_X, y: DOC_LINE_Y + 80 });
+    await armEraser(page, PAINT);
+    await across(page, DOC_LINE_Y);
+
+    await waitForPixel(page, { x: DOC_LINE_CENTRE_X - 40, y: DOC_LINE_Y }, isPaint, 'paint inside the selection');
+    await waitForPixel(page, { x: DOC_LINE_CENTRE_X + 40, y: DOC_LINE_Y }, isWhite, 'nothing outside it');
+  });
+
+  test('leaves a locked layer and the history untouched', async ({ page }) => {
+    test.setTimeout(DEFAULT_TEST_TIMEOUT_MS);
+    await openWorkspace(page);
+    await drawSlab(page, BLACK, SLAB, hasDarkPixels);
+    await page.getByRole('button', { name: /^Lock draw/i }).click();
+    await armEraser(page, PAINT);
+    await across(page, DOC_LINE_Y);
+
+    // Two entries, the Draw stroke and the lock: the refused Eraser stroke added none.
+    await waitForPixel(page, centre, (color) => color.red < 40, 'the locked stroke to stay');
+    await page.getByTestId('undo-button').click();
+    await waitForPixel(page, centre, (color) => color.red < 40, 'only the lock undone');
+    await page.getByTestId('undo-button').click();
+    await waitForPixel(page, centre, isWhite, 'the Draw stroke undone');
+    await expect(page.getByTestId('undo-button')).toBeDisabled();
+  });
+
+  test('is still the Background after autosave recovery', async ({ page }) => {
+    test.setTimeout(AUTOSAVE_RECOVERY_TEST_TIMEOUT_MS);
+    await openWorkspace(page);
+    await armEraser(page, PAINT);
+    await across(page, DOC_LINE_Y);
+    await waitForPixel(page, centre, isPaint, 'the Background painted');
+    await expect.poll(() => autosavedHistoryIndex(page), { timeout: 20_000 }).toBe(1);
+
+    await page.addInitScript((key) => window.sessionStorage.removeItem(key), E2E_DEFAULT_DOCUMENT_STORAGE_KEY);
+    page.once('dialog', (dialog) => void dialog.accept());
+    await page.reload();
+    await page.getByTestId('autosave-recovery-recover-button').click();
+    await expect(getWorkspaceCanvas(page)).toBeVisible();
+    await waitForPixel(page, centre, isPaint, 'the recovered pixels');
+
+    await armEraser(page, '#ff0000');
+    await across(page, DOC_LINE_Y);
+    await waitForPixel(
+      page,
+      centre,
+      (color) => color.red >= 250 && color.green <= 8 && color.blue <= 8,
+      'the recovered layer painted again rather than erased'
+    );
   });
 });

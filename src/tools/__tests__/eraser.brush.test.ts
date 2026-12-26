@@ -827,3 +827,80 @@ describe('known limitations (it.fails tripwires)', () => {
     expect(height).toBe(1);
   });
 });
+
+describe('a Background stroke paints instead of erasing', () => {
+  const size = { width: 20, height: 9 };
+  const source = (pixel: [number, number, number, number]) => {
+    const pixels = new Uint8ClampedArray(size.width * size.height * 4);
+    for (let offset = 0; offset < pixels.length; offset += 4) pixels.set(pixel, offset);
+    return { pixels, width: size.width, height: size.height } as unknown as ImageBitmap;
+  };
+  const paint = (pixel: [number, number, number, number], overrides: Partial<EraserToolArgs> = {}) => {
+    const args: EraserToolArgs = {
+      toolName: 'eraser',
+      mode: 'brush',
+      hardness: 100,
+      lineWidth: 6,
+      alpha: 1,
+      spacing: 25,
+      flow: 100,
+      color: '#000000',
+      backgroundPaint: '#3366cc',
+      points: [{ x: 4, y: 4 }],
+      ...overrides,
+    };
+    const [canvas] = eraser({ bitmap: source(pixel), size })(args as unknown as ToolArgs);
+    const out = (canvas as unknown as { pixels: Uint8ClampedArray }).pixels;
+
+    return (x: number, y: number) => Array.from(out.subarray((y * size.width + x) * 4, (y * size.width + x) * 4 + 4));
+  };
+
+  beforeEach(() => {
+    // The recorder's own `fillRect` is inert; a Background stroke measures itself on an opaque white sheet.
+    vi.stubGlobal(
+      'OffscreenCanvas',
+      class extends RecordingOffscreenCanvas {
+        constructor(width: number, height: number) {
+          super(width, height);
+          vi.mocked(this.ctx.fillRect).mockImplementation(() => this.pixels.fill(255));
+        }
+      }
+    );
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('covers an opaque pixel with the colour and leaves the rest alone', () => {
+    const at = paint([200, 0, 0, 255]);
+
+    expect(at(4, 4)).toEqual([51, 102, 204, 255]);
+    expect(at(15, 4)).toEqual([200, 0, 0, 255]);
+  });
+
+  it('mixes by the stroke Opacity and stays opaque', () => {
+    const at = paint([200, 0, 0, 255], { alpha: 0.5 });
+    const [red, green, blue, alpha] = at(4, 4);
+
+    expect(alpha).toBe(255);
+    expect(Math.abs(red! - 126)).toBeLessThanOrEqual(1);
+    expect(Math.abs(green! - 51)).toBeLessThanOrEqual(1);
+    expect(Math.abs(blue! - 102)).toBeLessThanOrEqual(1);
+  });
+
+  it('never lowers alpha: a transparent pixel under the tip becomes the colour', () => {
+    const at = paint([200, 0, 0, 0]);
+
+    expect(at(4, 4)).toEqual([51, 102, 204, 255]);
+    // Untouched pixels keep their bytes, the colour channels of a transparent one included.
+    expect(at(15, 4)).toEqual([200, 0, 0, 0]);
+  });
+
+  it('paints only inside the selection', () => {
+    const bounds = { x: 0, y: 0, width: 4, height: 9 };
+    const rasterMask = { ...encodeRasterSelectionMask(new Uint8Array(4 * 9).fill(1), 4, 9, bounds)!, x: 0, y: 0 };
+    const selection = { points: [], rasterMask, featherRadius: 0, antiAlias: false };
+    const at = paint([200, 0, 0, 255], { selection });
+
+    expect(at(2, 4)).toEqual([51, 102, 204, 255]);
+    expect(at(5, 4)).toEqual([200, 0, 0, 255]);
+  });
+});
