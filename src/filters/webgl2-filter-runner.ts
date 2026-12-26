@@ -261,6 +261,31 @@ const compileShader = (gl: WebGL2RenderingContext, type: number, source: string,
   }
 };
 
+/** The most GL error flags one drain reads: WebGL keeps at most one per error code. */
+const MAX_DRAINED_GL_ERRORS = 8;
+
+/** Reads every error flag (bounded) and returns the worst: OUT_OF_MEMORY over any other, NO_ERROR for none. */
+const drainGlErrors = (gl: WebGL2RenderingContext): number => {
+  let worst: number = gl.NO_ERROR;
+  for (let read = 0; read < MAX_DRAINED_GL_ERRORS; read++) {
+    const error = gl.getError();
+    if (error === gl.NO_ERROR) break;
+    if (worst === gl.NO_ERROR || error === gl.OUT_OF_MEMORY) worst = error;
+  }
+  return worst;
+};
+
+/** Throws what has gone wrong since the last check: a lost context first, then OUT_OF_MEMORY, then any other error. */
+const requireNoGlError = (gl: WebGL2RenderingContext): void => {
+  if (gl.isContextLost()) throw new FilterGpuUnavailableError('context-lost', RUN_FAILURE_MESSAGES['context-lost']);
+  const error = drainGlErrors(gl);
+  if (error === gl.NO_ERROR) return;
+  throw new FilterGpuUnavailableError(
+    error === gl.OUT_OF_MEMORY ? 'out-of-memory' : 'gl-error',
+    `WebGL error 0x${error.toString(16)} while filtering`
+  );
+};
+
 /** Runs that hold pixel-sized textures. A runner between runs keeps only compiled programs and a vertex array. */
 let liveRunResources = 0;
 
@@ -304,6 +329,8 @@ class RunResources {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.texImage2D(gl.TEXTURE_2D, 0, internalFormat, width, height, 0, format, type, pixels);
+    // A refused allocation only sets a flag. Ask now, so nothing further is allocated on top of it.
+    requireNoGlError(gl);
     return texture;
   }
 
@@ -340,13 +367,26 @@ class RunResources {
     return created;
   }
 
+  /**
+   * Deletes everything the run made, each once. A step that throws stops none of the others and is not raised: it would
+   * replace the run's own failure, or discard a result already read back. Such a run stays counted as live, so a memory
+   * census knows it cannot measure.
+   */
   dispose() {
     const { gl } = this;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.bindVertexArray(null);
-    for (const target of this.targets) gl.deleteFramebuffer(target.framebuffer);
-    for (const texture of this.textures) gl.deleteTexture(texture);
-    liveRunResources -= 1;
+    let failed = false;
+    const attempt = (step: () => void) => {
+      try {
+        step();
+      } catch {
+        failed = true;
+      }
+    };
+    attempt(() => gl.bindFramebuffer(gl.FRAMEBUFFER, null));
+    attempt(() => gl.bindVertexArray(null));
+    for (const target of this.targets) attempt(() => gl.deleteFramebuffer(target.framebuffer));
+    for (const texture of this.textures) attempt(() => gl.deleteTexture(texture));
+    if (!failed) liveRunResources -= 1;
   }
 }
 
@@ -356,18 +396,10 @@ type PassInputs = {
   ints?: Readonly<Record<string, number>>;
 };
 
-/** The most GL error flags one drain reads: WebGL keeps at most one per error code. */
-const MAX_DRAINED_GL_ERRORS = 8;
-
 /** Why a run failed, from the context as it is now: a lost context first, then OUT_OF_MEMORY. */
 const classifyRunFailure = (gl: WebGL2RenderingContext, fallback: GpuFailureReason): GpuFailureReason => {
   if (gl.isContextLost()) return 'context-lost';
-  for (let read = 0; read < MAX_DRAINED_GL_ERRORS; read++) {
-    const error = gl.getError();
-    if (error === gl.NO_ERROR) break;
-    if (error === gl.OUT_OF_MEMORY) return 'out-of-memory';
-  }
-  return fallback;
+  return drainGlErrors(gl) === gl.OUT_OF_MEMORY ? 'out-of-memory' : fallback;
 };
 
 const RUN_FAILURE_MESSAGES: Record<GpuFailureReason, string> = {
@@ -517,8 +549,9 @@ class WebGL2FilterRunner {
     }
     const { gl } = this;
     this.requireCanRun(width, height);
-    // A flag an earlier run left (it threw before reading it) belongs to that run, not this one.
-    for (let read = 0; read < MAX_DRAINED_GL_ERRORS && gl.getError() !== gl.NO_ERROR; read++);
+    // A flag an earlier run left (it threw before reading it) belongs to that run, not this one. OUT_OF_MEMORY is not as
+    // harmless: GL leaves its state undefined after one, so this run is refused, once.
+    if (drainGlErrors(gl) === gl.OUT_OF_MEMORY) this.refuse('out-of-memory', RUN_FAILURE_MESSAGES['out-of-memory']);
 
     // Compile everything first, so a broken program fails before any GPU work.
     try {
@@ -550,17 +583,12 @@ class WebGL2FilterRunner {
       this.draw('pack', packed, { textures: { u_source: result } });
 
       gl.bindFramebuffer(gl.FRAMEBUFFER, packed.framebuffer);
+      // A draw that failed leaves nothing to read: refuse before reserving the readback.
+      requireNoGlError(gl);
       const output = new Uint8ClampedArray(width * height * 4);
       gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, output);
       // A context lost mid-run reads back zeros without throwing; refuse them.
-      if (gl.isContextLost()) throw new FilterGpuUnavailableError('context-lost', RUN_FAILURE_MESSAGES['context-lost']);
-      const error = gl.getError();
-      if (error !== gl.NO_ERROR) {
-        throw new FilterGpuUnavailableError(
-          error === gl.OUT_OF_MEMORY ? 'out-of-memory' : 'gl-error',
-          `WebGL error 0x${error.toString(16)} while filtering`
-        );
-      }
+      requireNoGlError(gl);
       return output;
     } catch (error) {
       // A lost context fails later calls in driver-specific ways (an incomplete framebuffer, a
