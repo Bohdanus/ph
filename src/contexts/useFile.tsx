@@ -9,7 +9,13 @@ import {
   type PropsWithChildren,
 } from 'react';
 import { rememberSaveFreshness } from './save-freshness.ts';
-import { createOpenDecodeLane, holdUpload, type OpenClaim, type OpenDropReason } from './open-decode-lane.ts';
+import {
+  createOpenDecodeLane,
+  holdUpload,
+  type OpenClaim,
+  type OpenDropReason,
+  type OpenReservation,
+} from './open-decode-lane.ts';
 import { downloadBlob, loadDocumentFile, saveImageToDisk } from './image-load-save-utils.ts';
 import { exportCanvasSize, renderExportCanvas } from './export-canvas.ts';
 import {
@@ -84,14 +90,30 @@ export interface FileContextType {
    * publish that data through `publishUpload`, or no later file is decoded. Without one it ends with the decode.
    */
   openLoadImageDialog: (request?: OpenRequest) => Promise<ImageUploadResponse | null>;
-  /** The dropped-file half of that custody. The caller must `release` the claim once it has published or refused. */
-  decodeForOpen: (file: File, isWanted: () => boolean) => Promise<OpenClaim | null>;
+  /**
+   * The dropped-file half of that custody. The caller must `release` the claim once it has published or refused. With the
+   * `reservation` its command took before its first question the file continues that hold; without one it takes the custody
+   * itself, or is refused when it is taken.
+   */
+  decodeForOpen: (
+    file: File,
+    isWanted: () => boolean,
+    reservation?: OpenReservation | null
+  ) => Promise<OpenClaim | null>;
+  /**
+   * Takes the one open custody (PEWORK-1642) synchronously, BEFORE a command's first question, chooser or request count, or
+   * returns `null` when another open or drop holds it (the user is told) or the workspace shell takes no document. The caller
+   * `release`s it from every exit, and hands it on in `OpenRequest` or to `decodeForOpen`.
+   */
+  reserveOpen: () => OpenReservation | null;
   openSaveImageDialog: (data: ImageSaveInput) => Promise<ImageSaveResponse | null>;
 }
 
 export interface OpenRequest {
   /** False once the document has been replaced since this request began, so its file is not worth decoding. */
   isWanted: () => boolean;
+  /** The hold the command took with `reserveOpen`; the file this request picks continues it. */
+  reservation?: OpenReservation | null;
 }
 
 interface WaitingUpload {
@@ -111,11 +133,24 @@ function createOpenFileInput(document: Document): HTMLInputElement {
 
 function openDropMessage(fileName: string, reason: OpenDropReason): string {
   const notOpened = `"${fileName}" was not opened`;
-  if (reason === 'replaced') return `${notOpened} because you chose another file while an image was still loading.`;
   if (reason === 'overtaken') {
     return `${notOpened} because the open document changed first. Choose it again if you still want it.`;
   }
   return `${notOpened}: it could not be loaded.`;
+}
+
+/**
+ * Said when a command finds the open custody taken: nothing was queued, so the user is told to try again. Held for a minute,
+ * only its ending or a reload frees it; before a file is chosen, a question or a chooser that is not showing is the cause.
+ */
+function openBusyMessage(holder: string | null, stuck: boolean): string {
+  if (!holder) {
+    return stuck
+      ? 'Another open is still waiting for a file or an answer. If nothing is showing, save your work and reload the page.'
+      : 'An image is still being opened. Try again once it has finished.';
+  }
+  if (stuck) return `"${holder}" is still opening. Save your work and reload the page to open another file.`;
+  return `"${holder}" is still being opened. Try again once it has finished.`;
 }
 
 type FileInputStoreSnapshot = Pick<
@@ -426,16 +461,17 @@ export const FileProvider = ({ children }: FileProviderProps) => {
   const [showSaveDialog, setShowSaveDialog] = useState(false);
   const [fileInput, setFileInput] = useState<ImageSaveInput | null>(null);
 
-  // PEWORK-1504: one decode at a time across the picker and drops; what was dropped is said here.
+  // PEWORK-1504: one decode at a time across the picker and drops; what was dropped or refused is said here.
   const [openNotices, setOpenNotices] = useState<string[]>([]);
-  const [openWaiting, setOpenWaiting] = useState<{ fileName: string; stuck: boolean } | null>(null);
+  // Who a refused command was told is opening; it goes away when the custody does.
+  const [openBusy, setOpenBusy] = useState<{ holder: string | null; stuck: boolean } | null>(null);
   const [openLane] = useState(() => {
     const say = (message: string) =>
       setOpenNotices((shown) => (shown.includes(message) ? shown : [...shown, message].slice(-3)));
     return createOpenDecodeLane((file) => loadDocumentFile(file), {
       started: () => setOpenNotices([]),
-      waiting: (fileName) => setOpenWaiting(fileName === null ? null : { fileName, stuck: false }),
-      stuck: (fileName) => setOpenWaiting({ fileName, stuck: true }),
+      busy: (holder, stuck) => setOpenBusy({ holder, stuck }),
+      idle: () => setOpenBusy(null),
       dropped: (fileName, reason) => {
         if (reason !== 'failed') return say(openDropMessage(fileName, reason));
         // A lone failure stays as silent as it has been; after a dropped file it says why nothing opened.
@@ -449,9 +485,11 @@ export const FileProvider = ({ children }: FileProviderProps) => {
     return () => openLane.unmount();
   }, [openLane]);
   const decodeForOpen = useCallback(
-    (file: File, isWanted: () => boolean) => openLane.enter(file, () => !isWorkspaceShell() && isWanted()),
+    (file: File, isWanted: () => boolean, reservation?: OpenReservation | null) =>
+      openLane.enter(file, () => !isWorkspaceShell() && isWanted(), reservation),
     [openLane, isWorkspaceShell]
   );
+  const reserveOpen = useCallback(() => (isWorkspaceShell() ? null : openLane.reserve()), [openLane, isWorkspaceShell]);
 
   // Resolver refs allow promise-based API for consumers
   const uploadResolverRef = useRef<WaitingUpload | null>(null);
@@ -503,7 +541,9 @@ export const FileProvider = ({ children }: FileProviderProps) => {
       }
 
       try {
-        waiting.settle(await decodeForOpen(file, waiting.request?.isWanted ?? (() => true)));
+        waiting.settle(
+          await decodeForOpen(file, waiting.request?.isWanted ?? (() => true), waiting.request?.reservation)
+        );
       } catch (error) {
         console.error('Failed to load image:', error);
         waiting.settle(null);
@@ -602,8 +642,8 @@ export const FileProvider = ({ children }: FileProviderProps) => {
   );
 
   const value = useMemo(
-    () => ({ openNewImageDialog, openLoadImageDialog, decodeForOpen, openSaveImageDialog }),
-    [openNewImageDialog, openLoadImageDialog, decodeForOpen, openSaveImageDialog]
+    () => ({ openNewImageDialog, openLoadImageDialog, decodeForOpen, reserveOpen, openSaveImageDialog }),
+    [openNewImageDialog, openLoadImageDialog, decodeForOpen, reserveOpen, openSaveImageDialog]
   );
 
   async function handleImageSave({ fileName, format, quality }: ImageSaveResponse): Promise<ImageSaveResponse | null> {
@@ -895,7 +935,7 @@ export const FileProvider = ({ children }: FileProviderProps) => {
           onSave={handleImageSave}
         />
       )}
-      {(openNotices.length > 0 || openWaiting !== null) && (
+      {(openNotices.length > 0 || openBusy !== null) && (
         // At the top, clear of the footer's photo carousel.
         <div className="fixed top-14 left-1/2 z-[100] flex max-w-[min(90vw,32rem)] -translate-x-1/2 items-start gap-3 rounded bg-gray-900 px-4 py-2 text-sm text-white shadow-lg">
           <span role="status" aria-live="polite" data-testid="file-open-notice">
@@ -904,13 +944,7 @@ export const FileProvider = ({ children }: FileProviderProps) => {
                 {notice}
               </span>
             ))}
-            {openWaiting !== null && (
-              <span className="block">
-                {openWaiting.stuck
-                  ? `"${openWaiting.fileName}" is still opening. Save your work and reload the page to open another file.`
-                  : `Waiting for "${openWaiting.fileName}" to finish opening.`}
-              </span>
-            )}
+            {openBusy !== null && <span className="block">{openBusyMessage(openBusy.holder, openBusy.stuck)}</span>}
           </span>
           <button
             type="button"
@@ -918,7 +952,7 @@ export const FileProvider = ({ children }: FileProviderProps) => {
             className="font-semibold"
             onClick={() => {
               setOpenNotices([]);
-              setOpenWaiting(null);
+              setOpenBusy(null);
             }}
           >
             ×

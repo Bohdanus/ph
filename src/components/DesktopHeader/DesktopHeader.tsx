@@ -258,7 +258,7 @@ const DesktopHeader = () => {
   const { commitDirtyTool } = useLayers();
   const { goToTool, setBlankImage, setImageFromUpload, handleImageSave } = useApp();
   const { patchToolArgs } = useCurrentTool();
-  const { openNewImageDialog, openLoadImageDialog, openSaveImageDialog } = useFile();
+  const { openNewImageDialog, openLoadImageDialog, openSaveImageDialog, reserveOpen } = useFile();
   const { clearSelections } = useSelectionHistory();
   const { requestReplacement } = useUnsavedChanges();
   const { invertActiveLayer, refusal: invertRefusal } = useInvertLayer();
@@ -578,10 +578,15 @@ const DesktopHeader = () => {
                   disabled={parkedShell}
                   aria-describedby={parkedShell ? 'header-file-parked-reason' : undefined}
                   onClick={async () => {
+                    let reservation: ReturnType<typeof reserveOpen> = null;
                     try {
                       // Same ordering rule as New above, and for the same reason: the decline
                       // path returns before the close used to run.
                       setOpenMenu(null);
+                      // The one open custody, taken before anything else changes: a second Open or a drop while this one
+                      // is asked about, in the picker or decoding is refused, and counts as no request (PEWORK-1642).
+                      reservation = reserveOpen();
+                      if (!reservation) return;
                       // The revision this Open began under, taken before the prompt, the picker and the decode. A
                       // replacement that begins while the file decodes (another Open, a drop, a New, a recovery)
                       // overtakes this Open, and `setImageFromUpload` then opens nothing instead of replacing the
@@ -592,6 +597,7 @@ const DesktopHeader = () => {
                       if (!approval) return;
                       const data = await openLoadImageDialog({
                         isWanted: () => documentImportRevision() === startedAtRevision,
+                        reservation,
                       });
                       if (data)
                         await publishUpload(data, (guard) =>
@@ -599,6 +605,9 @@ const DesktopHeader = () => {
                         );
                     } catch (error) {
                       console.error('Unable to open document', error);
+                    } finally {
+                      // Declined, cancelled, refused or failed before a decode took it over; a no-op after.
+                      reservation?.release();
                     }
                   }}
                   data-testid="header-file-open-button"

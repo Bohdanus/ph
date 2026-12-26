@@ -117,7 +117,7 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
   const { theme } = useTheme();
   const { isCheckingAutosave } = useAutoSave();
   const { setImageFromUpload } = useApp();
-  const { decodeForOpen } = useFile();
+  const { decodeForOpen, reserveOpen } = useFile();
   const imageChooser = useImageChooser();
   const parkedShell = useParkedShell();
   const shellHeadingRef = useRef<HTMLHeadingElement>(null);
@@ -355,6 +355,10 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
         setDropRefused(true);
         return;
       }
+      // The one open custody, taken before the request counts or anything is asked: a drop while an Open or another drop
+      // holds it is refused with nothing changed (PEWORK-1642).
+      const reservation = reserveOpen();
+      if (!reservation) return;
       // The one destructive entry point a bare gesture reaches on a populated document:
       // unlike the empty-state buttons below, the drop handler is not gated on `!hasImage`.
       // Inside the `try`, so a rejection from the guard is reported through the same channel
@@ -367,20 +371,22 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
         noteDocumentRequest();
         const approval = await requestReplacement('open-document');
         if (!approval) return;
-        // One decode at a time, shared with File > Open (PEWORK-1504); the latest APPROVED file wins. A drop enters
-        // only once it has passed its prompt, so a later drop that is declined or refused (a prompt is already open)
-        // never cancels an approved one. Overtaken while the prompt was open: no decode is spent on it.
-        const claim = await decodeForOpen(file, () => documentImportRevision() === startedAtRevision);
+        // One decode at a time, shared with File > Open (PEWORK-1504); the first command to take the custody wins and this
+        // drop continues its own hold. Overtaken while the prompt was open: no decode is spent on it.
+        const claim = await decodeForOpen(file, () => documentImportRevision() === startedAtRevision, reservation);
         if (!claim) return;
         try {
           // Editing stays open while the file decodes, so the yes is re-checked where the document is replaced. A drop
-          // superseded by a later choice asks nothing and opens nothing.
+          // is the only command that holds the open custody meanwhile: a later Open or drop is refused, not queued.
           await setImageFromUpload(claim.data, { startedAtRevision, approval: claim.guard(approval) });
         } finally {
           claim.release();
         }
       } catch (error) {
         console.error('Failed to open file:', error);
+      } finally {
+        // Declined, refused or failed before a decode took it over; a no-op after.
+        reservation.release();
       }
     }
   };

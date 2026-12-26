@@ -20,6 +20,19 @@ const setImageFromUploadMock = vi.hoisted(() => vi.fn());
 const handleImageSaveMock = vi.hoisted(() => vi.fn());
 // The import revision `documentImportRevision()` reports; a test moves it to model a replacement that began meanwhile.
 const importRevision = vi.hoisted(() => ({ current: 0 }));
+
+// The one open custody (PEWORK-1642): a test makes it `busy`, and counts the holds a command gave back.
+const custody = vi.hoisted(() => ({ busy: false, released: 0 }));
+const reserveOpen = vi.hoisted(
+  () => () =>
+    custody.busy
+      ? null
+      : {
+          release: () => {
+            custody.released += 1;
+          },
+        }
+);
 const commitDirtyToolMock = vi.hoisted(() => vi.fn(() => ({})));
 const dispatchMock = vi.hoisted(() => vi.fn());
 
@@ -57,6 +70,7 @@ vi.mock('../../../contexts/useFile.tsx', () => ({
     openNewImageDialog: openNewImageDialogMock,
     openLoadImageDialog: openLoadImageDialogMock,
     openSaveImageDialog: openSaveImageDialogMock,
+    reserveOpen,
   }),
 }));
 
@@ -113,6 +127,8 @@ describe('MobileMenuDrawer', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     importRevision.current = 0;
+    custody.busy = false;
+    custody.released = 0;
     storeStateMock.hasUnsavedChanges = false;
     storeStateMock.currentArgs.current = {};
     storeStateMock.previewLayers.current = {};
@@ -336,6 +352,35 @@ describe('MobileMenuDrawer', () => {
         { fileName: 'loaded.png' },
         { startedAtRevision: 0, approval: expect.any(Object) }
       );
+    });
+
+    it('takes the open custody before it counts the request, and gives it back when the discard question is declined', async () => {
+      const user = userEvent.setup();
+      storeStateMock.hasUnsavedChanges = true;
+      renderDrawer(true);
+      const requests = documentRequestCount();
+
+      await user.click(screen.getByRole('button', { name: /Open Image/ }));
+      expect(documentRequestCount()).toBe(requests + 1);
+      await user.click(await screen.findByTestId('confirm-dialog-cancel-button'));
+
+      await waitFor(() => expect(custody.released).toBe(1));
+      expect(openLoadImageDialogMock).not.toHaveBeenCalled();
+    });
+
+    it('is refused before it counts a request, asks a question or opens a chooser while another open holds the custody', async () => {
+      const user = userEvent.setup();
+      storeStateMock.hasUnsavedChanges = true;
+      custody.busy = true;
+      renderDrawer(true);
+      const requests = documentRequestCount();
+
+      await user.click(screen.getByRole('button', { name: /Open Image/ }));
+
+      expect(documentRequestCount()).toBe(requests);
+      expect(screen.queryByTestId('confirm-dialog')).not.toBeInTheDocument();
+      expect(openLoadImageDialogMock).not.toHaveBeenCalled();
+      expect(custody.released).toBe(0);
     });
 
     it('hands the import the revision observed when Open was tapped, not the one at the decode', async () => {

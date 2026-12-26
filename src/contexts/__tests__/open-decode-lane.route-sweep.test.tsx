@@ -1,6 +1,6 @@
 /**
- * PEWORK-1504: seeded sequences through the real File > Open, drop and discard-question routes, judged by rules that
- * hold whatever the order of the user's choices.
+ * PEWORK-1504, PEWORK-1642: seeded sequences through the real File > Open, drop and discard-question routes, judged by
+ * rules that hold whatever the order of the user's choices.
  *
  * The real FileProvider, StoreProvider, UnsavedChangesProvider, useApp, DesktopHeader and Main run. Only the decoder (a
  * promise the test settles), `createImageBitmap` (which a step may hold), the theme, the autosave status and the fit scale
@@ -9,12 +9,16 @@
  * switch, close or Add Photo does to the import counter), settle or fail a decode, hold or release the publication, let
  * a minute pass, dismiss the notice.
  *
- * Fails if: a decode starts while an earlier decode is unsettled or an earlier file is still being published; a file is
- * published after a later wanted choice entered the lane, or after the document changed since the file was chosen; the
- * document is replaced without a publication or a new document, or a declined question changes it; a notice says a file
- * that did open was not opened; a decoded raster that no document holds is left open (or the live one is closed); a
- * discard question or a decode is left pending once every step has been undone; or the lane still refuses the next file
- * after everything ended.
+ * The first command to take the custody wins. A command is judged on what can be seen: it is refused when a decode is
+ * running, a publication is held, a native picker is up or a discard question is open, and then it must change nothing (no
+ * request counted, no question, no chooser, no decode, no change to the document); on a free lane it must be admitted.
+ *
+ * Fails if: a decode starts while an earlier decode is unsettled or an earlier file is still being published; a file that
+ * was refused is decoded or published, or a file is published after the document changed since it was chosen; a command is
+ * refused on a free lane or changes something on a busy one; the document is replaced without a publication or a new
+ * document, or a declined question changes it; a notice says a file that did open was not opened; a decoded raster that no
+ * document holds is left open (or the live one is closed); a discard question or a decode is left pending once every step
+ * has been undone; or the lane still refuses the next file after everything ended.
  *
  * OPEN_ROUTE_SWEEP_SEEDS (default 6) sets how many seeded sequences run in each mode (a clean document, and one with
  * unsaved work that is asked about), OPEN_ROUTE_SWEEP_SEED_BASE (default 1) the first seed and OPEN_ROUTE_SWEEP_LENGTH
@@ -32,7 +36,8 @@ import { FileProvider } from '../useFile.tsx';
 import { CurrentToolProvider } from '../useCurrentTool.tsx';
 import { PanelLayoutProvider } from '../PanelLayout.tsx';
 import { RightPanelVisibilityProvider } from '../RightPanelVisibility.tsx';
-import { documentImportRevision, overtakeDocumentImports, useApp } from '../../hooks/useApp.ts';
+import { overtakeDocumentImports, useApp } from '../../hooks/useApp.ts';
+import { documentRequestCount } from '../../hooks/document-requests.ts';
 import { useLayers } from '../useLayer.ts';
 import { SaveDialogLiveStoreBridge } from '../save-dialog-live-store.tsx';
 import { OPEN_STUCK_AFTER_MS } from '../open-decode-lane.ts';
@@ -170,18 +175,20 @@ async function execute(steps: readonly Step[], dirty: boolean): Promise<{ failur
   let materialising = 0;
   let hold: { promise: Promise<void>; open: () => void } | null = null;
   let counter = 0;
-  const entered: string[] = [];
+  // The files whose command was admitted: only these may be decoded or published.
+  const admitted = new Set<string>();
   // Bumped by everything that replaces or overtakes the document: a file chosen before that must never be published.
   let generation = 0;
   const chosenAt = new Map<string, number>();
   const published: string[] = [];
   let seenName = '';
-  let pickerClickRevision: number | null = null;
-  // The picker request still waiting for a file: a second choice with no request waiting has nothing to open.
+  // A native picker is up for an admitted command: it holds the custody until a file is chosen or it is cancelled.
   let pickerWaiting = false;
+  let seenClicks = 0;
   let pickerClickGeneration = 0;
 
   loadDocumentFile.mockReset().mockImplementation((chosen: File) => {
+    if (!admitted.has(chosen.name)) violations.push(`${chosen.name} was decoded though its command was refused`);
     if (decodes.some((decode) => !decode.settled))
       violations.push(`a decode of ${chosen.name} started beside an unsettled one`);
     if (materialising > 0)
@@ -221,11 +228,16 @@ async function execute(steps: readonly Step[], dirty: boolean): Promise<{ failur
     })
   );
   const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const chooser = vi.spyOn(HTMLInputElement.prototype, 'click');
 
   const flush = async () => {
     for (let i = 0; i < 3; i++) await act(async () => void (await vi.advanceTimersByTimeAsync(0)));
   };
   const dialog = () => screen.queryByTestId('confirm-dialog');
+  const pickerInput = () => screen.queryByTestId('file-open-input');
+  /** What holds the custody, judged from what can be seen of it. */
+  const busy = () =>
+    decodes.some((decode) => !decode.settled) || materialising > 0 || pickerWaiting || dialog() !== null;
   const notice = () => screen.queryByTestId('file-open-notice')?.textContent ?? '';
   const watchPublication = () => {
     const name = live().fileName ?? '';
@@ -238,12 +250,7 @@ async function execute(steps: readonly Step[], dirty: boolean): Promise<{ failur
       violations.push(`${name} was published after the document changed since it was chosen`);
     }
     generation++; // an import that applies overtakes every file chosen before it
-    // With a discard question the moment a file enters the lane depends on the user's answer, so only a clean document is judged.
-    if (!dirty && entered.at(-1) !== name) {
-      violations.push(
-        `${name} was published after a later wanted choice (${entered.slice(-3).join(', ')}) entered the lane`
-      );
-    }
+    if (!admitted.has(name)) violations.push(`${name} was published though its command was refused`);
   };
 
   try {
@@ -262,34 +269,42 @@ async function execute(steps: readonly Step[], dirty: boolean): Promise<{ failur
       const step = steps[index];
       log.push(`step ${index} ${step.t}`);
       const before = { id: live().documentId, history: live().history, fileName: live().fileName };
+      const wasBusy = busy();
+      const seen = {
+        decodes: decodes.length,
+        requests: documentRequestCount(),
+        clicks: chooser.mock.calls.length,
+        question: dialog() !== null,
+      };
       switch (step.t) {
         case 'drop': {
           const name = `f${++counter}.png`;
           chosenAt.set(name, generation);
-          // A drop that asks first enters the lane once it is approved; with nothing to lose it enters at once.
-          if (!dirty) entered.push(name);
+          if (!wasBusy) admitted.add(name);
           fireEvent.drop(screen.getByRole('main'), { dataTransfer: { types: ['Files'], files: [file(name)] } });
           break;
         }
         case 'openMenu':
-          pickerClickRevision = documentImportRevision();
           pickerClickGeneration = generation;
-          pickerWaiting = true;
           fireEvent.click(screen.getByTestId('header-file-menu-button'));
           fireEvent.click(screen.getByTestId('header-file-open-button'));
           break;
         case 'choose': {
           const name = `f${++counter}.png`;
           chosenAt.set(name, pickerClickGeneration);
-          if (!dirty && pickerWaiting && pickerClickRevision === documentImportRevision()) entered.push(name);
+          // The picker belongs to an admitted command, so its file is admitted; an input that nobody is waiting on is ignored.
+          if (pickerWaiting) admitted.add(name);
           pickerWaiting = false;
-          fireEvent.change(screen.getByTestId('file-open-input'), { target: { files: [file(name)] } });
+          const input = pickerInput();
+          if (input) fireEvent.change(input, { target: { files: [file(name)] } });
           break;
         }
-        case 'cancelPicker':
+        case 'cancelPicker': {
           pickerWaiting = false;
-          fireEvent(screen.getByTestId('file-open-input'), new Event('cancel'));
+          const input = pickerInput();
+          if (input) fireEvent(input, new Event('cancel'));
           break;
+        }
         case 'confirm':
         case 'cancel': {
           if (!dialog()) break;
@@ -357,6 +372,27 @@ async function execute(steps: readonly Step[], dirty: boolean): Promise<{ failur
         }
       }
       await flush();
+      if (chooser.mock.calls.length > seenClicks) {
+        seenClicks = chooser.mock.calls.length;
+        pickerWaiting = true;
+      }
+      if (step.t === 'drop' || step.t === 'openMenu') {
+        const requests = documentRequestCount() - seen.requests;
+        if (wasBusy) {
+          count('refused');
+          const changed =
+            decodes.length !== seen.decodes ||
+            requests !== 0 ||
+            chooser.mock.calls.length !== seen.clicks ||
+            (dialog() !== null) !== seen.question ||
+            live().documentId !== before.id ||
+            live().history !== before.history;
+          if (changed) violations.push(`a ${step.t} refused for a busy lane changed something`);
+        } else {
+          count('admitted');
+          if (requests !== 1) violations.push(`a ${step.t} on a free lane was refused`);
+        }
+      }
       watchPublication();
       const after = live();
       if (after.documentId !== before.id && step.t !== 'newBlank' && after.fileName === before.fileName) {
@@ -366,7 +402,7 @@ async function execute(steps: readonly Step[], dirty: boolean): Promise<{ failur
         violations.push('a declined question changed the document');
       }
       if (dialog()) count('question');
-      if (notice().includes('Waiting for')) count('waiting');
+      if (notice().includes('still being opened')) count('busyNotice');
       if (notice().includes('still opening')) count('stuck');
       if (notice().includes('was not opened')) count('named');
       if (violations.length > 0) throw new Violation(`step ${index} ${step.t}: ${violations[0]}`);
@@ -383,7 +419,9 @@ async function execute(steps: readonly Step[], dirty: boolean): Promise<{ failur
         decode.settled = true;
         decode.resolve();
       }
-      fireEvent(screen.getByTestId('file-open-input'), new Event('cancel'));
+      const input = pickerInput();
+      if (input) fireEvent(input, new Event('cancel'));
+      pickerWaiting = false;
       await flush();
       watchPublication();
     }
@@ -425,6 +463,7 @@ async function execute(steps: readonly Step[], dirty: boolean): Promise<{ failur
     throw error;
   } finally {
     consoleError.mockRestore();
+    chooser.mockRestore();
     cleanup();
     vi.useRealTimers();
     vi.unstubAllGlobals();
@@ -479,6 +518,10 @@ describe('File > Open and drop through the real providers, whatever the order of
       }
       if (process.env.OPEN_ROUTE_SWEEP_STATS) process.stdout.write(`${JSON.stringify(tally)}\n`);
       expect(failures).toEqual([]);
+      // The sequences really exercise the lane: commands are admitted, refused while it is busy, and files are published.
+      if (SEEDS >= 6) {
+        for (const kind of ['admitted', 'refused', 'published']) expect(tally[kind] ?? 0, kind).toBeGreaterThan(0);
+      }
     },
     900_000
   );

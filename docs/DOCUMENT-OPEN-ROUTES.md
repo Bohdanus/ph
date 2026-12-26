@@ -33,13 +33,20 @@ otherwise resolves true at once for a document that is clean now (judged from th
 | Mobile menu Open      | `MobileMenuDrawer` `handleOpen`                                           | same as File > Open                                                                                      | as File > Open                                                                                                             | same; reachability unverified                                                                        |
 | Native picker input   | one hidden input in `contexts/useFile.tsx`, shared by the three above     | as above; e2e `setInputFiles` skips `confirmDiscard`                                                     | as above                                                                                                                   | as above                                                                                             |
 | File > Add Photo      | `DesktopHeader` or `MobileMenuDrawer`, `SecondPhotoProvider`              | bounded PNG header reservation, full static-PNG preflight, then native decode and bitmap materialization | candidate calls `workspace.addPhoto`; the existing photo remains parked                                                    | active-session/activation check and open ticket                                                      |
-| Drag and drop         | `Main.tsx` `handleDrop`, first file only, not gated on an image           | calls `loadDocumentFile` itself, then `setImageFromUpload`                                               | `confirmDiscard`, then silent replace                                                                                      | `startedAtRevision`; latest approved drop wins                                                       |
+| Drag and drop         | `Main.tsx` `handleDrop`, first file only, not gated on an image           | calls `loadDocumentFile` itself, then `setImageFromUpload`                                               | `confirmDiscard`, then silent replace                                                                                      | `startedAtRevision`; the first open or drop to take the custody wins                                 |
 | Paste                 | Mod+V, `useSelectionClipboard.ts` `pasteSystemClipboardImage`             | `loadDocumentFile` (PSD refused), then `createLayerFromBitmap(false)`                                    | adds a layer, no replacement                                                                                               | scoped by document id and revision                                                                   |
 | New document          | File menu, start-page presets, custom size, mobile, dev-only default      | no file read; `createBlankLayer` builds a canvas synchronously                                           | `requestReplacement` from the File menu and the mobile menu, re-read after the size dialog; the start-page presets skip it | bumps the revision; a New whose revision moved while its dialog was open is dropped                  |
 | Autosave recovery     | `contexts/AutoSaveContext.tsx` `recoverFromAutosave`                      | `loadAutosave` whole buffer, `loadPsd`, `setImageFromUpload`                                             | `confirmDiscard`, then replace                                                                                             | `recoveringRef` and `startedAtRevision`, asked again before `loadPsd` and at the codec's first yield |
 
-Every route that replaces the document calls `noteDocumentRequest()` (`hooks/document-requests.ts`) when the user
-asks, before any prompt or picker. File > Add Photo gives way to a request made while its photo is loading; a route
+File > Open (desktop, mobile, start page) and drop take the one open custody first (`reserveOpen` in
+`contexts/useFile.tsx`, `contexts/open-decode-lane.ts`; PEWORK-1642), synchronously, before they count a request, ask
+a question or open a chooser. The first command to take it wins: a later Open or drop is refused with a notice and
+changes nothing, and neither waits nor replaces the holder. The custody is held through the question, the native
+picker, the decode and the publication of the decoded image, and ends exactly once: when the command is declined,
+cancelled or fails before a decode, or when the publication has finished. Elapsed time never ends it (after a minute the
+notice says to reload). Every route that replaces the document calls `noteDocumentRequest()`
+(`hooks/document-requests.ts`) when the user asks, before any prompt or picker (an Open or drop only once it holds
+the custody). File > Add Photo gives way to a request made while its photo is loading; a route
 that skips the call can replace, and so destroy, the photo just added.
 
 Startup never restores automatically. It reads the whole stored recovery record (`loadAutosave`: the metadata and the
@@ -121,10 +128,16 @@ The first whole-file read is the decode entry; the `ImageBitmap` is always alloc
    (desktop, mobile) holds the same approval across its size dialog and re-reads it through
    `applyApprovedReplacement` in the task that calls `setBlankImage`. A recovery
    that opens nothing after an edit keeps its copy under the recovery hold. The start-page Open passes none: it runs only with no document.
-3. **Drop ordering is separate.** `Main.handleDrop` checks the import revision after the prompt and increments
-   `latestDropRef` only for an approved drop. After decode it drops a superseded sequence before calling
-   `setImageFromUpload`; the later approved drop wins regardless of decode completion order. This is a source-level
-   observation in this census, not a browser race result.
+3. **Open ordering: the first command wins (PEWORK-1504, PEWORK-1642).** One decode custody serves File > Open (desktop,
+   mobile, start page) and drop. `Main.handleDrop` and the Open handlers take it with `reserveOpen` before
+   `noteDocumentRequest`, the discard question and the chooser, and carry the same hold into `decodeForOpen` or
+   `openLoadImageDialog`. A command that finds it taken is refused with a notice (`busy`), and nothing else changes: no
+   request is counted, no question or chooser opens, nothing is decoded, and the holder's approval is not revoked. There
+   is no waiting slot and no latest-wins replacement. A hold that never reaches a decode is given back by its command
+   (decline, cancel, error) and by the provider going away; the physical decode keeps the custody until its result is
+   published or refused, even across an unmount. The tests are `open-decode-lane.*` in `src/contexts/__tests__` and
+   `e2e/open-one-decode.spec.ts`. Residual: a native picker that never reports `cancel` keeps the hold until the page is
+   reloaded; the browsers this app supports report it.
 4. **Routes still needing multi-photo wiring:** File > Open (desktop, mobile, empty state), drop, New and autosave
    recovery keep single-document replacement semantics. PEWORK-628 covers only the separate static-PNG `Add Photo`
    path: it does not reuse the Open resolver, accept other formats or change one-photo replacement. Paste adds a layer

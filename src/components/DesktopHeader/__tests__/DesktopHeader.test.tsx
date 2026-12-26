@@ -64,10 +64,24 @@ const app = vi.hoisted(() => ({
 // The import revision `documentImportRevision()` reports; a test moves it to model a replacement that began meanwhile.
 const importRevision = vi.hoisted(() => ({ current: 0 }));
 
+// The one open custody (PEWORK-1642): a test makes it `busy`, and counts the holds a command gave back.
+const custody = vi.hoisted(() => ({ busy: false, released: 0 }));
+const reserveOpen = vi.hoisted(
+  () => () =>
+    custody.busy
+      ? null
+      : {
+          release: () => {
+            custody.released += 1;
+          },
+        }
+);
+
 const file = vi.hoisted(() => ({
   openNewImageDialog: vi.fn(),
   openLoadImageDialog: vi.fn(),
   openSaveImageDialog: vi.fn(),
+  reserveOpen,
 }));
 
 const layers = vi.hoisted(() => ({
@@ -314,6 +328,8 @@ async function declineDiscard() {
 beforeEach(() => {
   vi.clearAllMocks();
   importRevision.current = 0;
+  custody.busy = false;
+  custody.released = 0;
   invert.refusal = null;
   storeState.canvasRef = { current: null };
   storeState.currentArgs = { current: { toolName: 'draw' } as ToolArgs };
@@ -1061,6 +1077,46 @@ describe('DesktopHeader', () => {
     await clickFileMenuItem('header-file-open-button');
 
     await waitFor(() => expect(file.openLoadImageDialog).toHaveBeenCalledTimes(1));
+  });
+
+  it('takes the open custody before it counts the request, and gives it back when the picker is cancelled', async () => {
+    file.openLoadImageDialog.mockResolvedValue(null);
+    renderHeader();
+    const requests = documentRequestCount();
+
+    await clickFileMenuItem('header-file-open-button');
+
+    await waitFor(() => expect(custody.released).toBe(1));
+    expect(documentRequestCount()).toBe(requests + 1);
+    expect(file.openLoadImageDialog).toHaveBeenCalledExactlyOnceWith({
+      isWanted: expect.any(Function),
+      reservation: expect.objectContaining({ release: expect.any(Function) }),
+    });
+  });
+
+  it('is refused before it counts a request, asks a question or opens a chooser while another open holds the custody', async () => {
+    custody.busy = true;
+    storeState.hasUnsavedChanges = true;
+    renderHeader();
+    const requests = documentRequestCount();
+
+    await clickFileMenuItem('header-file-open-button');
+
+    expect(documentRequestCount()).toBe(requests);
+    expect(screen.queryByTestId('confirm-dialog')).toBeNull();
+    expect(file.openLoadImageDialog).not.toHaveBeenCalled();
+    expect(custody.released).toBe(0);
+  });
+
+  it('gives the custody back when the discard question is declined', async () => {
+    storeState.hasUnsavedChanges = true;
+    renderHeader();
+
+    await openDiscardPrompt('header-file-open-button');
+    await declineDiscard();
+
+    expect(custody.released).toBe(1);
+    expect(file.openLoadImageDialog).not.toHaveBeenCalled();
   });
 
   it.each(['header-file-new-button', 'header-file-open-button'])(

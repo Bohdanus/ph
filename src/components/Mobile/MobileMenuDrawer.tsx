@@ -26,7 +26,7 @@ const ITEM_CLASS =
 export const MobileMenuDrawer: React.FC<MobileMenuDrawerProps> = ({ isOpen, onClose }) => {
   const [{ fileName, totalSize, hasImage, documentFrame }] = useStore();
   const { setBlankImage, setImageFromUpload, handleImageSave } = useApp();
-  const { openNewImageDialog, openLoadImageDialog, openSaveImageDialog } = useFile();
+  const { openNewImageDialog, openLoadImageDialog, openSaveImageDialog, reserveOpen } = useFile();
   const { commitDirtyTool } = useLayers();
   const { requestReplacement } = useUnsavedChanges();
   const { theme, toggleTheme } = useTheme();
@@ -72,20 +72,29 @@ export const MobileMenuDrawer: React.FC<MobileMenuDrawerProps> = ({ isOpen, onCl
   };
 
   const handleOpen = async () => {
+    let reservation: ReturnType<typeof reserveOpen> = null;
     try {
       onClose();
+      // The one open custody, taken before anything else changes (see `DesktopHeader`).
+      reservation = reserveOpen();
+      if (!reservation) return;
       // The revision this Open began under, taken before the prompt, the picker and the decode (see `DesktopHeader`).
       const startedAtRevision = documentImportRevision();
       noteDocumentRequest();
       const approval = await requestReplacement('open-document');
       if (!approval) return;
-      const data = await openLoadImageDialog({ isWanted: () => documentImportRevision() === startedAtRevision });
+      const data = await openLoadImageDialog({
+        isWanted: () => documentImportRevision() === startedAtRevision,
+        reservation,
+      });
       if (data)
         await publishUpload(data, (guard) =>
           setImageFromUpload(data, { startedAtRevision, approval: guard(approval) })
         );
     } catch (error) {
       console.error('Failed to open file:', error);
+    } finally {
+      reservation?.release();
     }
   };
 
