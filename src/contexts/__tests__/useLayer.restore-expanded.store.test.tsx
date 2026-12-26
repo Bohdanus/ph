@@ -17,12 +17,9 @@ import type { ToolArgs } from '../tool-types.ts';
 import { useLayers } from '../useLayer.ts';
 
 /**
- * Open defect, not fixed: a preview whose result grows past the frame of a layer that keeps more pixels than its frame
- * shows makes one more surface to hold the grown raster, and when the output cannot be read into it that surface is held
- * by nobody and never given back. The failure is inside the part of the call the refused-preview cleanup covers, but the
- * surface is made inside the restore, so the cleanup cannot see it.
- *
- * `it.fails` turns green when the defect is fixed and this file must then be flipped to `it`.
+ * A preview whose result grows past the frame of a layer that keeps more pixels than its frame shows makes one more
+ * surface to hold the grown raster. When the output cannot be read into it, the restore gives that surface back: the
+ * refused-preview cleanup cannot see a surface made inside the restore.
  */
 
 vi.mock('../layer-renderer.ts', async (importOriginal) => {
@@ -55,7 +52,7 @@ afterEach(() => {
 });
 
 describe('a preview that grows a layer whose raster is denser than its frame, then fails reading its output', () => {
-  it.fails('gives back every surface the call made, including the one made to hold the grown raster', async () => {
+  it('gives back every surface the call made, including the one made to hold the grown raster', async () => {
     const { result } = renderHook(useHarness, { wrapper: Providers });
     act(() => {
       result.current.store.canvasRef.current = document.createElement('canvas');

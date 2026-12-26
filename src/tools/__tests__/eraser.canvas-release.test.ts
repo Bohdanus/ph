@@ -1,13 +1,6 @@
 /**
- * Open defect, pinned so that fixing it flips this file: the Eraser makes its result canvas first and gives it back to
- * nobody when a later step throws. The call that asked for it (a stroke, or the coverage measured for a backing)
- * receives the exception and no canvas, so the surface stays with the garbage collector for as long as it lives.
- *
- * The restoration of a backing now gives back what it can reach (the opaque input and the coverage that the Eraser
- * returned), and says so: a processor that throws before it returns is "owned elsewhere". This is that elsewhere.
- *
- * `it.fails` passes while the defect is there. When the Eraser releases its canvas on a throw, the assertion holds,
- * `it.fails` turns red, and the marker should be removed.
+ * The Eraser makes its result canvas first. When a later step throws, the call that asked for it (a stroke, or the
+ * coverage measured for a backing) receives the exception and no canvas, so the Eraser gives the canvas back itself.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -69,11 +62,11 @@ const throwsAfterMakingItsCanvas = (flow: boolean) => {
 };
 
 describe('the Eraser, when a step after it made its canvas throws', () => {
-  it.fails('gives back the canvas it made when the tip path cannot read its pixels', () => {
+  it('gives back the canvas it made when the tip path cannot read its pixels', () => {
     throwsAfterMakingItsCanvas(false);
   });
 
-  it.fails('gives back the canvas it made when the flow path cannot read its pixels', () => {
+  it('gives back the canvas it made when the flow path cannot read its pixels', () => {
     throwsAfterMakingItsCanvas(true);
   });
 });
