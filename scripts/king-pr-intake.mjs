@@ -18,7 +18,7 @@ from missing objects. Evidence must record observedHeadSha and exact receipt
 pins, scope/ownership/CI receipts; title or branch text is not proof.
 No automatic ticket creation. Existing child mappings suppress new leads;
 an actionable-unowned-lead recommends a deduped ticket to the authorized owner,
-not permission to implement or merge. Refresh head and custody before acting.
+not permission to implement or merge. An actionable-draft-review-lead is review\nand qualification only (reviewLead, not lead); draft readiness is not granted.\nRefresh head and custody before acting.
 Exit 0 report produced with complete inventory and paired refs; 2 invalid or
 oversized input; 3 incomplete access or unpaired/missing refs (report printed).
 A needs-evidence disposition is not proof of no work. All inputs are caller
