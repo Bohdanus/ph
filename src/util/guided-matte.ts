@@ -272,7 +272,8 @@ export function colourLocks(
     const own = distance(value === 255 ? foreground : background, index);
     if (!(own <= tolerance)) continue;
     const other = distance(value === 255 ? background : foreground, index);
-    if (own <= 0.5 * other) locked[index] = 1;
+    // Identical class colours provide no evidence for a lock, even at zero distance.
+    if (other > 0 && own <= 0.5 * other) locked[index] = 1;
   }
   return locked;
 }

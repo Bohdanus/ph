@@ -390,3 +390,10 @@ describe('colourLocks', () => {
     for (const index of [0, 1, 2, 3, 4, 5, 8, 9, 10, 11]) expect(locked[index]).toBe(0);
   });
 });
+
+it('does not lock a hard label in the band when both class colours are identical', () => {
+  const plane = new Float32Array([0.25, 0.25, 0.25]);
+  const coverage = new Uint8Array([0, 255, 255]);
+  const band = new Uint8Array([0, 1, 0]);
+  expect(colourLocks([plane, plane, plane], coverage, band, 3, 1, 2, 0.05)[1]).toBe(0);
+});
