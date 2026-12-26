@@ -95,6 +95,15 @@ node scripts/king-pr-intake.mjs SNAPSHOT.json
 
 `--help` summarises the input; `repository` is required too, and `scripts/lib/king-pr-intake.mjs` gives the fields of each record. Exit 3 means access was incomplete, or the `origin` and `mirror` tips were missing or differ, so the report cannot show that nothing is waiting. A lead is a suggestion for the owner's normal intake: it creates no ticket, claim or skip. Read its card first, because the report can name a lead for an unowned card that is already in `Review`.
 
+To turn that report into tickets (the coordination loop's job, once per normal run), use the handoff. It plans and prints SQL; it runs nothing.
+
+1. `node scripts/king-pr-intake.mjs --cards-sql PEWORK-12,...` prints a read-only query; name the parent cards your leads use. Run it, and take `cards` and `cardTotal` from its result.
+2. `gh pr list -R Bohdanus/ph --state open --limit 200 --json <fields in --help>` gives `pullRequests`; record the limit used. Take `originTip` and `mirrorTip` from `git ls-remote <remote> refs/heads/main`.
+3. For each PR you have actually checked, add one evidence row: `number`, `observedHeadSha`, `kind`, the `ancestry` receipt, and a `lead` (parent card, scope, receipts, changed paths). A title is never evidence of kind or scope.
+4. `node scripts/king-pr-intake.mjs --handoff AGENT_UUID INPUT.json` prints `actions` with their `sql`, plus `held` and `skipped`. Run each statement as printed; sending one again after a lost reply does nothing. Read a new card back and check that it is `Proposed`, unowned and returned by the picking query above.
+
+Exit 3 (truncated, incomplete or older than 30 minutes) plans nothing: retry on the next run. `held` needs a person: `unreviewed-reference` means other cards already name the PR, so read them and, if the scope really is different, list them in `lead.distinctFrom` (cards being worked cannot be listed away); `pr-not-open` needs proof of delivery or replacement before the card changes. Two scopes of one PR under one parent need distinct `lead.scopeId` values. The planner never claims, closes, reassigns or changes a card's state.
+
 A card that passes still needs an overlap check (`git log` on its files, other agents' open branches) before the claim. `docs/handoffs/prescreen-triage-20261217.md` records the verdicts for the prescreen cards so they need no second triage. A shared view with the same predicate needs an owner-rehearsed schema change and is not part of this note.
 
 ## Implementation and publication
