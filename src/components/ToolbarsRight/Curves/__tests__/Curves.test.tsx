@@ -520,18 +520,58 @@ describe('Curves panel', () => {
       expect(mockSetToolArgs).not.toHaveBeenCalled();
     });
 
-    it('lets only the pointer that started a drag move or end it', () => {
+    it('keeps gesture ownership when another primary pointer presses, moves or releases', () => {
       state.toolArgs = { toolName: 'curves', curves: lifted };
       render(<Curves />);
       const plot = screen.getByTestId('curve-editor');
 
       fireEvent.pointerDown(plot, { clientX: 50, clientY: 30, pointerId: 1, isPrimary: true });
+      fireEvent.pointerDown(plot, { clientX: 90, clientY: 90, pointerId: 2, isPrimary: true, button: 0 });
       fireEvent.pointerMove(plot, { clientX: 90, clientY: 90, pointerId: 2 });
       fireEvent.pointerUp(plot, { pointerId: 2 });
       expect(mockSetToolArgs).not.toHaveBeenCalled();
 
       fireEvent.pointerMove(plot, { clientX: 55, clientY: 20, pointerId: 1, isPrimary: true });
       expect(mockSetToolArgs).toHaveBeenCalledTimes(1);
+    });
+
+    it('clears only the matching lost capture and accepts a fresh drag', () => {
+      state.toolArgs = { toolName: 'curves', curves: lifted };
+      render(<Curves />);
+      const plot = screen.getByTestId('curve-editor');
+      const press = (pointerId: number) =>
+        fireEvent.pointerDown(plot, { clientX: 50, clientY: 30, pointerId, isPrimary: true, button: 0 });
+      const move = (pointerId: number) => fireEvent.pointerMove(plot, { clientX: 55, clientY: 20, pointerId });
+      const lose = (pointerId: number) =>
+        fireEvent(plot, new PointerEvent('lostpointercapture', { bubbles: true, pointerId }));
+      press(1);
+      lose(2);
+      move(1);
+      expect(mockSetToolArgs).toHaveBeenCalledTimes(1);
+
+      mockSetToolArgs.mockClear();
+      lose(1);
+      move(1);
+      expect(mockSetToolArgs).not.toHaveBeenCalled();
+      press(3);
+      move(3);
+      expect(mockSetToolArgs).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not apply a previous channel drag after switching channels', () => {
+      state.toolArgs = { toolName: 'curves', curves: lifted };
+      render(<Curves />);
+      fireEvent.pointerDown(screen.getByTestId('curve-editor'), {
+        clientX: 50,
+        clientY: 30,
+        pointerId: 1,
+        isPrimary: true,
+        button: 0,
+      });
+      fireEvent.click(screen.getByTestId('curves-channel-red'));
+      mockSetToolArgs.mockClear();
+      fireEvent.pointerMove(screen.getByTestId('curve-editor'), { clientX: 55, clientY: 20, pointerId: 1 });
+      expect(mockSetToolArgs).not.toHaveBeenCalled();
     });
 
     // The press captures the pointer on the plot, so a browser aims `dblclick` at the plot, not at the point.
