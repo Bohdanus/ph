@@ -21,6 +21,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { thawCheckout } from '../lib/landing/converge.mjs';
 import { BATCH_FILE, BATCH_MAX_AGE_MS } from '../lib/publication-batch.mjs';
 import { pinnedGit } from '../lib/pinned-git-transport.mjs';
 import { createPublicationGuard, OUTCOME } from '../lib/publication-guard.mjs';
@@ -57,7 +58,9 @@ const publishMain = (sha, options = {}) =>
 
 const REPOSITORY = path.resolve(import.meta.dirname, '../..');
 const roots = [];
+const recoveryMains = [];
 afterEach(() => {
+  for (const cwd of recoveryMains.splice(0)) thawCheckout({ cwd, gitDir: path.join(cwd, '.git') });
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
@@ -74,7 +77,7 @@ process.exit(fs.existsSync(path.join(state, 'gate-fails')) ? 1 : 0);
 
 // Copy the actual entrypoints and their relative module imports into each disposable repository.
 // The hook invokes these scripts directly. Unrelated application scripts need not become Git objects.
-function copyPublicationScripts(work) {
+function copyPublicationScripts(work, recovery) {
   const seen = new Set();
   function copyModule(relative) {
     const source = path.resolve(REPOSITORY, relative);
@@ -97,9 +100,13 @@ function copyPublicationScripts(work) {
     'scripts/push-gate-stamp.mjs',
   ])
     copyModule(entry);
+  if (recovery) {
+    for (const entry of ['scripts/install-git-hooks.js', 'scripts/task-start.mjs', 'scripts/lib/ph-lock/keeper.pl'])
+      copyModule(entry);
+  }
 }
 
-function createFixture() {
+function createFixture({ recovery = false } = {}) {
   const root = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'ph-publish-pair-')));
   roots.push(root);
   const state = path.join(root, 'state');
@@ -117,6 +124,7 @@ function createFixture() {
     // The sentinel stands in for the whole gate, so an ordinary branch push in these fixtures runs it too.
     PH_PUSH_GATE_FORCE: '1',
   });
+  if (recovery) env.PH_LOCK_DIR = path.join(root, 'locks');
   const git = (cwd, ...args) => execFileSync('git', args, { cwd, env, encoding: 'utf8' }).trim();
 
   const origin = path.join(root, 'origin.git');
@@ -124,7 +132,8 @@ function createFixture() {
   const work = path.join(root, 'work');
   for (const bare of [origin, mirror]) git(root, 'init', '-q', '--bare', '-b', 'main', bare);
   git(root, 'init', '-q', '-b', 'main', work);
-  copyPublicationScripts(work);
+  copyPublicationScripts(work, recovery);
+  if (recovery) writeFileSync(path.join(work, '.gitignore'), '.kilo\n');
   mkdirSync(path.join(work, '.husky'));
   cpSync(path.join(REPOSITORY, '.husky/pre-push'), path.join(work, '.husky/pre-push'));
   writeFileSync(path.join(work, 'gate-sentinel.cjs'), SENTINEL);
@@ -205,6 +214,122 @@ function createFixture() {
   };
   return fixture;
 }
+
+function prepareRecoverySnapshot(f, expectedTree = f.git(f.work, 'rev-parse', `${f.candidate}^{tree}`)) {
+  const branch = 'reviewed-snapshot';
+  // Model an available reviewed feature ref without updating either main.
+  f.git(f.root, '--git-dir', f.origin, 'fetch', '-q', f.work, `refs/heads/main:refs/heads/${branch}`);
+
+  const recovery = path.join(f.root, 'recovery');
+  f.git(f.root, 'clone', '-q', '--no-local', '--single-branch', '--branch', 'main', f.origin, recovery);
+  f.git(recovery, 'remote', 'add', 'mirror', f.mirror);
+  f.git(recovery, 'fetch', '-q', 'origin', `refs/heads/${branch}:refs/heads/${branch}`);
+  const commonDir = path.join(recovery, '.git');
+  expect(f.git(recovery, 'rev-parse', 'HEAD')).toBe(f.base);
+  expect(f.git(recovery, 'rev-parse', `${branch}^{commit}`)).toBe(f.candidate);
+  if (f.git(recovery, 'rev-parse', `${branch}^{tree}`) !== expectedTree) {
+    throw new Error('Imported review tree does not match the expected recovery tree');
+  }
+  expect(existsSync(path.join(commonDir, 'objects', 'info', 'alternates'))).toBe(false);
+
+  const runNode = (...args) =>
+    execFileSync(process.execPath, args, {
+      cwd: recovery,
+      env: f.env,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  runNode('scripts/install-git-hooks.js');
+  recoveryMains.push(recovery);
+  const receipt = JSON.parse(
+    runNode(
+      'scripts/task-start.mjs',
+      'recovered-snapshot',
+      '--base',
+      f.candidate,
+      '--host',
+      'codex',
+      '--chat',
+      '01a21228-64ff-7793-bf7b-8c317cc72601',
+      '--deps',
+      'none',
+      '--json'
+    )
+  );
+  expect(receipt).toMatchObject({ ok: true, baseSha: f.candidate, host: 'codex', created: true });
+  const snapshot = receipt.worktreePath;
+  expect(f.git(snapshot, 'rev-parse', 'HEAD')).toBe(f.candidate);
+  expect(f.git(snapshot, 'rev-parse', 'HEAD^{tree}')).toBe(expectedTree);
+  expect(f.git(snapshot, 'status', '--porcelain')).toBe('');
+  expect(f.git(snapshot, 'rev-parse', '--path-format=absolute', '--git-common-dir')).toBe(commonDir);
+  expect(f.git(recovery, 'rev-parse', 'HEAD')).toBe(f.base);
+
+  const guard = createPublicationGuard({
+    gitCommonDir: commonDir,
+    env: { PH_CI_GUARD_TIMEOUT_MS: '5000', PH_CI_GUARD_POLL_MS: '5', PH_CI_GUARD_QUIET_MS: '5' },
+    read: () => async () => ({ registered: true, active: [] }),
+  });
+  return () => publishMain(f.candidate, { cwd: snapshot, env: f.env, dependencies: { guard } });
+}
+
+function dirtyCheckoutSnapshot(f) {
+  return {
+    refs: f.git(f.work, 'show-ref'),
+    head: f.git(f.work, 'rev-parse', 'HEAD'),
+    status: f.git(f.work, '--no-optional-locks', 'status', '--porcelain=v1'),
+    index: readFileSync(path.join(f.commonDir, 'index')),
+    files: ['change.txt', 'untracked.txt'].map((name) => readFileSync(path.join(f.work, name))),
+  };
+}
+
+describe.skipIf(process.platform === 'win32')('publication from an independent recovery checkout (PEWORK-1585)', () => {
+  it('publishes the pinned snapshot through one gate and leaves the old checkout untouched', async () => {
+    const f = createFixture({ recovery: true });
+    const publish = prepareRecoverySnapshot(f);
+    writeFileSync(path.join(f.work, 'change.txt'), 'staged change');
+    f.git(f.work, 'add', 'change.txt');
+    writeFileSync(path.join(f.work, 'change.txt'), 'worktree change');
+    writeFileSync(path.join(f.work, 'untracked.txt'), 'untracked change');
+    const before = dirtyCheckoutSnapshot(f);
+    expect(before.status).toBe('MM change.txt\n?? untracked.txt');
+    expect(f.tips()).toEqual([f.base, f.base]);
+
+    await expect(publish()).resolves.toMatchObject({
+      outcome: OUTCOME.PUBLISHED,
+      gateRuns: 1,
+      pushes: { origin: 1, mirror: 1 },
+    });
+
+    expect([f.gateStarts(), ...f.updates()]).toEqual([1, 1, 1]);
+    expect(f.tips()).toEqual([f.candidate, f.candidate]);
+    expect(dirtyCheckoutSnapshot(f)).toEqual(before);
+  });
+
+  it('refuses a mismatched review tree before installing hooks or provisioning a task', () => {
+    const f = createFixture({ recovery: true });
+    const wrongTree = f.git(f.work, 'rev-parse', `${f.base}^{tree}`);
+
+    expect(() => prepareRecoverySnapshot(f, wrongTree)).toThrow('does not match the expected recovery tree');
+
+    expect(existsSync(path.join(f.root, 'recovery', '.git', 'hooks-gate'))).toBe(false);
+    expect(existsSync(path.join(f.root, 'recovery', '.kilo'))).toBe(false);
+    expect([f.gateStarts(), ...f.updates()]).toEqual([0, 0, 0]);
+    expect(f.tips()).toEqual([f.base, f.base]);
+  });
+
+  it('refuses a divergent origin with no gate and no update to either main', async () => {
+    const f = createFixture({ recovery: true });
+    const publish = prepareRecoverySnapshot(f);
+    const divergent = f.sibling(f.base, 'unrelated canonical advance');
+    f.git(f.root, '--git-dir', f.origin, 'fetch', '-q', f.work, divergent);
+    f.git(f.root, '--git-dir', f.origin, 'update-ref', 'refs/heads/main', divergent, f.base);
+
+    await expect(publish()).rejects.toThrow(/fast.forward|ancestor|contain/i);
+
+    expect([f.gateStarts(), ...f.updates()]).toEqual([0, 0, 0]);
+    expect(f.tips()).toEqual([divergent, f.base]);
+  });
+});
 
 describe.skipIf(process.platform === 'win32')('one gate for the origin and mirror pair (PEWORK-410)', () => {
   it('happy path: one gate start, one update per remote, both confirmed', async () => {
