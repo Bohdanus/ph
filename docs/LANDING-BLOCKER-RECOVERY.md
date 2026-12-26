@@ -19,3 +19,14 @@ Keep ordinary edits in task worktrees and use the pinned landing wrapper. Exerci
 The CAS landing path accepts `--ticket PEWORK-123` with `PH_LANDING_MODE=cas`. Set `PH_LANDING_FENCE_ADAPTER` to an absolute, operator-approved runtime module. It must export `createLandingAuthority(context)`, returning `loadClaim`, `read` and `held` methods. The runtime binds the original claim event, authenticated actor, repository root and reviewed candidate to the branch and chat. It must supply a fresh normalized King snapshot and the complete current held-SHA list. No adapter is installed by this repository. A missing or unreadable source refuses the ticketed landing. Handoffs remain disabled until an authoritative handoff source is available.
 
 Set `PH_LANDING_REQUIRE_FENCE=1` in a managed runtime to reject unticketed landings. The default legacy path remains available for existing non-ticketed work. Ticketed CAS checks immediately before the ref update and confirms afterwards. An unconfirmed or raced result exits nonzero and leaves the landed commit in place for owner review. The King read and Git update remain separate operations, so a residual race exists. Do not retry or revert automatically.
+
+For a ticketed landing, the held-SHA test uses complete, bounded stored commit
+history for the pinned incoming commit and, if a held ancestor is found, the
+pinned base. A held SHA outside that complete graph is unrelated even if its
+object is not stored in a fresh recovery clone. An introduced held ancestor
+still refuses; an ancestor already in base does not. Shallow, missing-parent,
+malformed, truncated, timed-out or otherwise unreadable history refuses rather
+than turning into an empty result. The strict reader disables replacement refs,
+grafts, commit-graph parent shortcuts and lazy object fetches. It still obtains
+the authoritative held list and final current claim snapshot; this proof does
+not authorize a landing by itself.

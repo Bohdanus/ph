@@ -21,6 +21,7 @@
  */
 
 import { spawnSync } from 'node:child_process';
+import { publicationGraphEnv } from '../publication-git-graph.mjs';
 
 export const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -331,10 +332,35 @@ export function createKingReader({ select }) {
   };
 }
 
+// A strict landing needs a complete, bounded proof of reachable commit IDs.
+// The extra row is a truncation sentinel, never a successful partial result.
+const MAX_HISTORY_COMMITS = 100_000;
+const MAX_HISTORY_BYTES = 16 * 1024 * 1024;
+
 /** Git, as the fence needs it: argv arrays, no shell, explicit cwd. */
 export function createGitReader({ cwd, env = process.env, spawn = spawnSync, requireHeldObjects = false } = {}) {
+  // The existing strict-mode option now requires the complete stored history,
+  // not a locally stored object for each unrelated held SHA. In particular,
+  // replacement refs, grafts and commit-graph parent shortcuts cannot hide a
+  // held ancestor. Do not fetch a missing parent from a promisor remote.
+  const strictEnv = requireHeldObjects
+    ? {
+        ...publicationGraphEnv(env),
+        GIT_NO_LAZY_FETCH: '1',
+        GIT_ALLOW_PROTOCOL: '',
+      }
+    : env;
   const run = (args) => {
-    const result = spawn('git', args, { cwd, env, shell: false, encoding: 'utf8', windowsHide: true, timeout: 60_000 });
+    const gitArgs = requireHeldObjects ? ['-c', 'core.commitGraph=false', ...args] : args;
+    const result = spawn('git', gitArgs, {
+      cwd,
+      env: strictEnv,
+      shell: false,
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 60_000,
+      ...(requireHeldObjects ? { maxBuffer: MAX_HISTORY_BYTES } : {}),
+    });
     if (result.error) throw new Error(`git ${args[0]}: ${result.error.message}`);
     return {
       status: result.status ?? 1,
@@ -342,6 +368,44 @@ export function createGitReader({ cwd, env = process.env, spawn = spawnSync, req
       stderr: String(result.stderr ?? '').trim(),
     };
   };
+
+  // Each reader belongs to one landing fence. Cache only a completed proof
+  // keyed by an immutable full descendant object ID, not by a movable ref.
+  const provenHistories = new Map();
+  const completeHistory = (descendant) => {
+    if (!FULL_SHA.test(descendant)) throw new Error('held history requires an exact descendant SHA');
+    const prior = provenHistories.get(descendant);
+    if (prior) return prior;
+    const shallow = run(['rev-parse', '--is-shallow-repository']);
+    if (shallow.status !== 0 || shallow.stdout !== 'false')
+      throw new Error('held history is shallow or shallow state is unavailable');
+    const result = run(['rev-list', '--parents', '--max-count=' + (MAX_HISTORY_COMMITS + 1), descendant]);
+    if (result.status !== 0 || !result.stdout) throw new Error('held history rev-list failed or returned no commits');
+    const rows = result.stdout.split(/\r?\n/);
+    if (rows.length > MAX_HISTORY_COMMITS) throw new Error('held history exceeds the complete traversal budget');
+
+    // With no shallow boundary, replacements, grafts, commit-graph shortcut
+    // or promisor fetch, a successful unfiltered parent walk must be closed:
+    // every parent ID appears in the result. A missing physical parent, bad
+    // output, or budget exhaustion cannot become an "unrelated" verdict.
+    const commits = new Set();
+    const parents = new Set();
+    for (const row of rows) {
+      const [commit, ...previous] = row.split(' ');
+      if (
+        ![commit, ...previous].every((sha) => sha.length === descendant.length && FULL_SHA.test(sha)) ||
+        commits.has(commit)
+      )
+        throw new Error('held history traversal is malformed');
+      commits.add(commit);
+      for (const parent of previous) parents.add(parent);
+    }
+    if (!commits.has(descendant) || [...parents].some((parent) => !commits.has(parent)))
+      throw new Error('held history traversal is incomplete');
+    provenHistories.set(descendant, commits);
+    return commits;
+  };
+
   return {
     parentsOf(commit) {
       const result = run(['rev-list', '--parents', '-n', '1', commit]);
@@ -353,12 +417,14 @@ export function createGitReader({ cwd, env = process.env, spawn = spawnSync, req
       if (result.status !== 0) throw new Error(`git rev-list --max-parents=0 failed for ${commit}`);
       return result.stdout === '' ? [] : result.stdout.split(/\s+/);
     },
-    /** True or false. A commit this clone does not have cannot be in anyone's history here, so it is false. */
+    /** Strict admission proves membership from the complete history, not from local object presence. */
     isAncestor(ancestor, descendant) {
-      if (run(['cat-file', '-e', `${ancestor}^{commit}`]).status !== 0) {
-        if (requireHeldObjects) throw new Error(`held commit cannot be examined: ${ancestor}`);
-        return false;
+      if (requireHeldObjects) {
+        if (!FULL_SHA.test(ancestor) || ancestor.length !== descendant.length)
+          throw new Error('held history requires a matching full object ID');
+        return completeHistory(descendant).has(ancestor);
       }
+      if (run(['cat-file', '-e', `${ancestor}^{commit}`]).status !== 0) return false;
       const result = run(['merge-base', '--is-ancestor', ancestor, descendant]);
       if (result.status === 0) return true;
       if (result.status === 1) return false;
