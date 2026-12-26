@@ -1,0 +1,223 @@
+/**
+ * TRIPWIRES for open defects in how a close treats a store that acted and then threw (PEWORK-1500). Each `it.fails` passes while the
+ * defect is open and starts failing when it is fixed: then remove the `.fails` and keep the test as the regression test.
+ *
+ * REAL: StoreProvider, WorkspaceProvider and the memory ledger. A dispatch wrapper calls the real dispatch and then throws, which is
+ * the shape of a disposal fault in the store (it throws after the new state is in place).
+ *
+ * 1. Closing the only photo, when CLOSE_LIVE_DOCUMENT took effect and then threw: the close has completed, yet the close is rejected
+ *    with the store's error and the view reset is skipped, so the closed photo's ruler line and sampler marker stay in their
+ *    stores. A switch that took effect and then threw is reported and succeeds; a view fault in the same close is reported and
+ *    the close succeeds.
+ * 2. Closing the active photo without a neighbour, when PARK_LIVE_DOCUMENT took effect and then threw: the registry is rolled back,
+ *    so it names the photo active while the store shows nothing live (tracked as PEWORK-1535).
+ */
+import { useLayoutEffect } from 'react';
+import { act, render } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
+import type { Layer } from '../layer-types.ts';
+import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
+import { WorkspaceProvider, useEditorWorkspace } from '../WorkspaceContext.tsx';
+import { setExportMemoryPolicy } from '../export-memory-gate.ts';
+import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
+import { addColorSampler, captureColorSamplers, resetColorSamplersForTest } from '../../tools/color-sampler-store.ts';
+import {
+  captureRulerMeasurement,
+  resetRulerMeasurementForTest,
+  setRulerMeasurement,
+} from '../../tools/ruler-measurement-store.ts';
+
+vi.mock('../../util/document-surfaces.ts', () => ({
+  prepareDocumentSurfaces: () => ({ commit: () => {}, cancel: () => {} }),
+}));
+
+const wrapper = vi.hoisted(() => ({
+  /** The next dispatch of this type acts and then throws. */
+  after: null as string | null,
+  error: new Error('injected dispatch fault'),
+}));
+
+vi.mock('../StoreContext.tsx', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../StoreContext.tsx')>();
+  const { useCallback } = await import('react');
+  return {
+    ...actual,
+    useStore: () => {
+      const [store, dispatch] = actual.useStore();
+      const wrapped = useCallback(
+        (action: Parameters<typeof dispatch>[0]) => {
+          const throwAfter = wrapper.after === action.type;
+          if (throwAfter) wrapper.after = null;
+          dispatch(action);
+          if (throwAfter) throw wrapper.error;
+        },
+        [dispatch]
+      );
+      return [store, wrapped] as const;
+    },
+  };
+});
+
+afterEach(() => {
+  wrapper.after = null;
+  setExportMemoryPolicy(null);
+  resetColorSamplersForTest();
+  resetRulerMeasurementForTest();
+  vi.restoreAllMocks();
+});
+
+const size = { width: 8, height: 8 };
+const frame = { x: 0, y: 0, ...size };
+type Payload = Extract<Action, { type: 'REPLACE_DOCUMENT' }>['payload'];
+
+const layer = (): Layer => ({
+  id: 'L',
+  name: 'L',
+  isBedrock: true,
+  bitmap: null,
+  tmpCanvas: null,
+  visible: true,
+  opacity: 1,
+  locked: false,
+  blendMode: 'source-over',
+  order: 1,
+  pos: frame,
+  presentationBounds: null,
+  operations: [],
+  source: { kind: 'blank', color: '#ffffff', opacity: 1, size, isBedrock: true },
+});
+
+const photo = (documentId: string, hasUnsavedChanges: boolean): Payload => ({
+  documentId,
+  history: [
+    {
+      id: `open-${documentId}`,
+      layerId: 'L',
+      actionName: OPEN_DOCUMENT_ACTION,
+      documentSource: { layers: { L: layer() }, size, frame },
+    },
+  ],
+  historyIndex: 0,
+  updates: {
+    hasImage: true,
+    hasUnsavedChanges,
+    fileName: `${documentId}.png`,
+    totalSize: size,
+    documentFrame: frame,
+    layers: { L: layer() },
+    activeLayerId: 'L',
+  },
+});
+
+function mount(photos: 1 | 2) {
+  setExportMemoryPolicy({
+    ledger: new WorkspaceMemoryLedger(1_000_000_000),
+    canvasCopies: 1,
+    encoderCopies: 0,
+    qualified: true,
+  });
+  function useProbe() {
+    const [store, dispatch] = useStore();
+    return { store, dispatch, owner: useEditorWorkspace() };
+  }
+  let api!: ReturnType<typeof useProbe>;
+  function Probe() {
+    const probe = useProbe();
+    useLayoutEffect(() => {
+      api = probe;
+    });
+    return <canvas ref={probe.store.canvasRef} />;
+  }
+  render(
+    <StoreProvider>
+      <WorkspaceProvider>
+        <Probe />
+      </WorkspaceProvider>
+    </StoreProvider>
+  );
+  act(() => api.dispatch({ type: 'REPLACE_DOCUMENT', payload: photo('a', true) }));
+  if (photos === 2) {
+    act(() => {
+      expect(api.owner.addPhoto({ label: 'b.png', payload: photo('b', false) }).ok).toBe(true);
+    });
+  }
+  // The photo on screen has a ruler line and a sampler marker of its own.
+  act(() => {
+    setRulerMeasurement({ start: { x: 0, y: 0 }, end: { x: 5, y: 5 } });
+    addColorSampler({ x: 1, y: 1 }, '#ff0000');
+  });
+  return {
+    api: () => api,
+    live: () => api.store.getCurrentState(),
+    registry: () => api.owner.workspace.getSnapshot(),
+    idOf: (documentId: string) =>
+      api.owner.workspace.getSnapshot().sessions.find((session) => session.data.documentId === documentId)!.id,
+  };
+}
+
+describe('closing the only photo when the store took the close and then threw', () => {
+  async function closeOnly() {
+    const reported = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const env = mount(1);
+    wrapper.after = 'CLOSE_LIVE_DOCUMENT';
+    let outcome: unknown;
+    let thrown: unknown;
+    await act(async () => {
+      try {
+        outcome = await env.api().owner.closePhoto(env.idOf('a'), () => Promise.resolve('discard'));
+      } catch (error) {
+        thrown = error;
+      }
+    });
+    return { env, outcome, thrown, reported };
+  }
+
+  it('the photo is closed whatever else happens (this holds today)', async () => {
+    const { env } = await closeOnly();
+    expect(env.registry()).toMatchObject({ activeId: null, sessions: [] });
+    expect(env.live().hasImage).toBe(false);
+  });
+
+  it.fails('does not reject a close that completed, and reports the store error instead', async () => {
+    const { outcome, thrown, reported } = await closeOnly();
+    expect(thrown).toBeUndefined();
+    expect(outcome).toMatchObject({ ok: true, activeId: null });
+    expect(reported).toHaveBeenCalledWith(expect.any(String), wrapper.error);
+  });
+
+  it.fails('still clears the ruler line and the sampler marker of the photo that closed', async () => {
+    await closeOnly();
+    expect(captureRulerMeasurement().measurement).toBeNull();
+    expect(captureColorSamplers().samplers).toEqual([]);
+  });
+});
+
+describe('closing the active photo without a neighbour when the store parked it and then threw', () => {
+  async function closeAside() {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const env = mount(2);
+    wrapper.after = 'PARK_LIVE_DOCUMENT';
+    let thrown: unknown;
+    act(() => {
+      try {
+        env.api().owner.closeActiveWithoutNeighbor(env.idOf('b'));
+      } catch (error) {
+        thrown = error;
+      }
+    });
+    return { env, thrown };
+  }
+
+  it('the store shows nothing live and the error reaches the caller (this holds today)', async () => {
+    const { env, thrown } = await closeAside();
+    expect(thrown).toBe(wrapper.error);
+    expect(env.live().hasImage).toBe(false);
+  });
+
+  it.fails('the registry follows the store: no photo is active while none is live', async () => {
+    const { env } = await closeAside();
+    expect(env.registry().activeId).toBeNull();
+  });
+});

@@ -10,6 +10,7 @@ import type { DocumentFrame } from './document-frame.ts';
 import type { BitmapSource, Pos, Size } from './general-types.ts';
 import type { Layer, LayerOperation } from './layer-types.ts';
 import { assertBackingBudget, captureRasterBacking } from './raster-backing.ts';
+import { releaseCanvas } from '../util/release-canvas.ts';
 import type { ToolProcessorDefinition } from '../tools/toolProcessors.ts';
 import { FilterArgumentUnrenderableError } from '../util/canvas-filter.ts';
 import { buildBlurFilter, buildColorsFilter, buildLevelsFilter } from '../tools/functions.ts';
@@ -583,38 +584,49 @@ export function stageProcessorInput(
   if (!evaluation) {
     return { bitmap, rasterSize, bounds: plan.bounds, presentationIsBaked, operations: retainedOperations };
   }
-  const surface =
-    typeof OffscreenCanvas !== 'undefined'
-      ? new OffscreenCanvas(rasterSize.width, rasterSize.height)
-      : (() => {
-          if (typeof document === 'undefined') throw new Error('No canvas implementation is available');
-          const canvas = document.createElement('canvas');
-          canvas.width = rasterSize.width;
-          canvas.height = rasterSize.height;
-          return canvas;
-        })();
-  const context = surface.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
-  if (!context) throw new Error('A 2D canvas context is required to stage a presented raster');
-
-  context.save();
+  // Each surface made here belongs to this call until the staging is handed over: a step that fails gives them back.
+  const made: { width: number; height: number }[] = [];
   try {
-    drawEvaluatedPresentation(context, bitmap, evaluation, { kind: 'bounds' });
-  } finally {
-    context.restore();
-  }
+    const surface =
+      typeof OffscreenCanvas !== 'undefined'
+        ? new OffscreenCanvas(rasterSize.width, rasterSize.height)
+        : (() => {
+            if (typeof document === 'undefined') throw new Error('No canvas implementation is available');
+            const canvas = document.createElement('canvas');
+            canvas.width = rasterSize.width;
+            canvas.height = rasterSize.height;
+            return canvas;
+          })();
+    made.push(surface);
+    const context = surface.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
+    if (!context) throw new Error('A 2D canvas context is required to stage a presented raster');
 
-  const physical = options.preserveBacking
-    ? renderRasterBacking(bitmap, untransformedRasterSize, evaluation, options.maxPixelCount)
-    : undefined;
-  const backing = physical && captureRasterBacking(physical, surface, rasterSize, options.maxPixelCount, true);
-  return {
-    bitmap: surface as BitmapSource,
-    rasterSize,
-    bounds: plan.bounds,
-    presentationIsBaked,
-    operations: retainedOperations,
-    ...(backing ? { backing } : {}),
-  };
+    context.save();
+    try {
+      drawEvaluatedPresentation(context, bitmap, evaluation, { kind: 'bounds' });
+    } finally {
+      context.restore();
+    }
+
+    const physical = options.preserveBacking
+      ? renderRasterBacking(bitmap, untransformedRasterSize, evaluation, options.maxPixelCount)
+      : undefined;
+    if (physical) made.push(physical);
+    const backing = physical && captureRasterBacking(physical, surface, rasterSize, options.maxPixelCount, true);
+    // A physical raster no larger than the logical one is not kept as a backing: nobody else holds it.
+    if (physical && backing?.canvas !== physical) releaseCanvas(physical);
+    return {
+      bitmap: surface as BitmapSource,
+      rasterSize,
+      bounds: plan.bounds,
+      presentationIsBaked,
+      operations: retainedOperations,
+      ...(backing ? { backing } : {}),
+    };
+  } catch (error) {
+    made.forEach(releaseCanvas);
+    throw error;
+  }
 }
 
 /** Render the same presentation on its source's backing grid before a raster edit. */
@@ -636,18 +648,23 @@ export function renderRasterBacking(
   const height = Math.round(target.height * (transformed ? Math.max(scaleX, scaleY) : scaleY));
   assertBackingBudget(width, height, limit);
   const physical = new OffscreenCanvas(width, height);
-  const ctx = physical.getContext('2d');
-  if (!ctx) throw new Error('A 2D canvas context is required to stage a raster backing');
-  if (
-    evaluation.affine === IDENTITY_AFFINE_TRANSFORM &&
-    evaluation.filter === 'none' &&
-    width === bitmap.width &&
-    height === bitmap.height
-  ) {
-    ctx.drawImage(bitmap, 0, 0, width, height);
-  } else {
-    ctx.setTransform(width / target.width, 0, 0, height / target.height, 0, 0);
-    drawEvaluatedPresentation(ctx, bitmap, evaluation, { kind: 'bounds' });
+  try {
+    const ctx = physical.getContext('2d');
+    if (!ctx) throw new Error('A 2D canvas context is required to stage a raster backing');
+    if (
+      evaluation.affine === IDENTITY_AFFINE_TRANSFORM &&
+      evaluation.filter === 'none' &&
+      width === bitmap.width &&
+      height === bitmap.height
+    ) {
+      ctx.drawImage(bitmap, 0, 0, width, height);
+    } else {
+      ctx.setTransform(width / target.width, 0, 0, height / target.height, 0, 0);
+      drawEvaluatedPresentation(ctx, bitmap, evaluation, { kind: 'bounds' });
+    }
+  } catch (error) {
+    releaseCanvas(physical);
+    throw error;
   }
   return physical;
 }

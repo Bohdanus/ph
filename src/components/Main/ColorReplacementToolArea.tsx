@@ -12,6 +12,7 @@ import {
   COLOR_REPLACEMENT_MODE_DEFAULT,
   type ColorReplacementToolArgs,
 } from '../../tools/colorReplacement.ts';
+import { releaseCanvas } from '../../util/release-canvas.ts';
 import type { Point } from '../../contexts/general-types.ts';
 import type { Layer } from '../../contexts/layer-types.ts';
 import { sameLayerExceptPresentation } from '../../contexts/layer-presentation.ts';
@@ -49,6 +50,18 @@ const OVER_BUDGET_NOTICE: RasterCommandRefusal = Object.freeze({
   message: `Color Replacement works on layers up to ${COLOR_REPLACEMENT_MAX_STAGING_PIXELS.toLocaleString()} pixels, and this layer is larger. Nothing was changed.`,
 });
 const SIZE_NOTICE_ID = 'color-replacement-size-notice';
+
+/**
+ * The pixels of a staged presentation, read once. A raster staged only for this read is given back here, before anything
+ * else runs; `own`, the layer's bitmap, is what staging hands through when it makes none, and is left alone.
+ */
+const readStaged = (staged: ProcessorStaging, own: NonNullable<Layer['bitmap']>): ImageData | null => {
+  try {
+    return readLayerImageData(staged.bitmap, staged.rasterSize);
+  } finally {
+    if (staged.bitmap !== own) releaseCanvas(staged.bitmap as OffscreenCanvas);
+  }
+};
 
 /**
  * The Color Replacement Tool: CLICK to choose the colour to replace, then DRAG to paint the
@@ -280,7 +293,7 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
     const staged = stageLayerPresentation(activeLayer, bitmap);
     if (!staged) return;
 
-    const imageData = readLayerImageData(staged.bitmap, staged.rasterSize);
+    const imageData = readStaged(staged, bitmap);
     if (!imageData) {
       console.error(COLOR_REPLACEMENT_READBACK_UNAVAILABLE, `${args.toolName} cannot read the active layer's pixels`);
       return;
@@ -357,7 +370,7 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
       const staged = stageLayerPresentation(layer, bitmap);
       if (!staged) return false;
 
-      const imageData = readLayerImageData(staged.bitmap, staged.rasterSize);
+      const imageData = readStaged(staged, bitmap);
       if (!imageData) {
         console.error(
           COLOR_REPLACEMENT_READBACK_UNAVAILABLE,
