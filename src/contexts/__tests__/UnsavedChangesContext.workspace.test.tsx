@@ -17,6 +17,8 @@ const storeState = vi.hoisted(() => ({
   currentArgs: { current: { toolName: 'draw' } as ToolArgs },
   previewLayers: { current: {} as Record<string, unknown> },
   isWorkspaceShell: () => false,
+  // The provider reads the two booleans from the store's current state when it asks (PEWORK-1650), not from a render.
+  getCurrentState: () => storeState,
 }));
 
 vi.mock('../StoreContext.tsx', () => ({ useStore: () => [storeState, vi.fn()] }));
@@ -225,11 +227,11 @@ describe('UnsavedChangesProvider unload guard with a workspace (PEWORK-622)', ()
     expect(fireBeforeUnload().defaultPrevented).toBe(true);
   });
 
-  it('prompts on unload when the registry names a dirty active photo the render closure no longer shows', () => {
+  it('prompts on unload when the registry names a dirty active photo the live store no longer shows', () => {
     const { ws, a, b } = twoPhotos('A', true);
     ws.update(a, { data: { hasImage: true, hasUnsavedChanges: true, documentId: 'doc-a' } as never });
     ws.update(b, { data: { hasImage: true, hasUnsavedChanges: false, documentId: 'doc-b' } as never });
-    // The registry still says A (dirty) is active, but the last render read a clean B: a switch is in flight.
+    // The registry still says A (dirty) is active, but the live store reads a clean B: a switch is in flight.
     (storeState as Record<string, unknown>).documentId = 'doc-b';
     storeState.hasUnsavedChanges = false;
     const { rerender } = render(el(ws));

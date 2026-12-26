@@ -21,8 +21,8 @@ design in [MULTI-DOCUMENT-SESSION.md](MULTI-DOCUMENT-SESSION.md). Paths are unde
    are dropped.
 
 No open route has its own dirty check. The only guard is `confirmDiscard` in `contexts/UnsavedChangesContext.tsx`,
-called by some callers; it resolves true at once for a clean document and declines a second caller while a prompt is
-up.
+called by some callers; it declines a second caller while a prompt is up, whether or not the document reads clean, and
+otherwise resolves true at once for a document that is clean now (judged from the live store, not the caller's render).
 
 ## Routes
 

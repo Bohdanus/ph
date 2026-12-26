@@ -2896,6 +2896,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       selectionClipboardCharge.close();
     };
   }, [selectionClipboardCharge]);
+  // Stable, so a consumer that lists it as a dependency (the unload guard re-registers its listener) is not re-run by every
+  // render of this provider; it only reads a ref.
+  const getCurrentState = useCallback(() => latestStateRef.current, []);
   const store = {
     ...storeState,
     // Consumers that cross an async boundary can check freshness against the
@@ -2903,7 +2906,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     replayAnchor,
     censusPresentationHoldings: () => presentationScope.censusHoldings(),
     selectionClipboardCharge,
-    getCurrentState: () => latestStateRef.current,
+    getCurrentState,
     isStoreMounted: () => isStoreMountedRef.current,
     isWorkspaceShell,
     canvasRef,
