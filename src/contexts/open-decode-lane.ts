@@ -124,11 +124,15 @@ export function createOpenDecodeLane(
       release: () => {
         if (released) return;
         released = true;
-        if (refused) {
-          discard(data);
-          if (mounted) replaced(chosen);
+        // The custody is handed on even when freeing or naming the refused file throws.
+        try {
+          if (refused) {
+            discard(data);
+            if (mounted) replaced(chosen);
+          }
+        } finally {
+          next();
         }
-        next();
       },
     };
   }
@@ -153,9 +157,12 @@ export function createOpenDecodeLane(
       return null;
     }
     if (!isLatest()) {
-      discard(data);
-      if (mounted) replaced(chosen);
-      next();
+      try {
+        discard(data);
+        if (mounted) replaced(chosen);
+      } finally {
+        next();
+      }
       return null;
     }
     return claimOn(data, chosen, isLatest);
@@ -167,10 +174,22 @@ export function createOpenDecodeLane(
     const request = waiting;
     waiting = null;
     if (!request) return;
-    reports.waiting(null);
+    // The request is out of the queue: it is started or settled even when the notice about it throws.
+    try {
+      reports.waiting(null);
+    } finally {
+      take(request);
+    }
+  }
+
+  /** Gives the custody to the request that waited for it, or settles it when it can no longer open. */
+  function take(request: Waiting) {
     if (!request.isWanted()) {
-      reports.dropped(request.file.name, 'overtaken');
-      request.settle(null);
+      try {
+        reports.dropped(request.file.name, 'overtaken');
+      } finally {
+        request.settle(null);
+      }
       return;
     }
     run(request.file, request.sequence).then(request.settle, request.fail);
