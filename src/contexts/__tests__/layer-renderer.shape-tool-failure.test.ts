@@ -11,12 +11,11 @@ import {
 } from '../../__tests__/fixtures/canvasFaults.ts';
 
 /**
- * Open defect, not fixed, and in the shape tool rather than in the renderer: a retained shape that holds no cached
- * raster and is not drawn sharp (here because the cache is preferred) is drawn from a canvas that the shape tool makes
- * for the call. When the tool's own set-up fails after the canvas exists (the canvas has no 2D context, or the figure
- * cannot be drawn), the call throws and the canvas is dropped without its sides set to zero, so its backing store waits
- * for collection. The renderer gives back every canvas the tool hands out; the tool does not give back the one that it
- * made and could not hand out.
+ * A retained shape that holds no cached raster and is not drawn sharp (here because the cache is preferred) is drawn from
+ * a canvas that the shape tool makes for the call. When the tool's own set-up fails after the canvas exists (the canvas has
+ * no 2D context, or the figure cannot be drawn), the call throws, and the canvas the tool made and could not hand out is
+ * given back, once per side, like every canvas it does hand out. These cases were expected failures while the tool dropped
+ * that canvas without giving it back; they are ordinary tests now that it does not.
  */
 
 const position = { x: 4, y: 6, width: 100, height: 50 };
@@ -72,13 +71,13 @@ const drawWith = (faults: CanvasFault[]) => {
 };
 
 describe('the canvas the shape tool made and could not hand out', () => {
-  it.fails('is given back once per side when it has no 2D context', () => {
+  it('is given back once per side when it has no 2D context', () => {
     const made = drawWith([{ kind: 'nullContext', ordinal: 0 }]);
     expect(made).toHaveLength(1);
     expect(releaseAttempts(made[0]!)).toEqual({ width: 1, height: 1 });
   });
 
-  it.fails('is given back once per side when its context refuses to be asked', () => {
+  it('is given back once per side when its context refuses to be asked', () => {
     const made = drawWith([{ kind: 'contextThrows', ordinal: 0 }]);
     expect(made).toHaveLength(1);
     expect(releaseAttempts(made[0]!)).toEqual({ width: 1, height: 1 });

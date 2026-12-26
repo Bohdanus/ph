@@ -701,13 +701,15 @@ describe('valid input gives what it gave before the work bounds (PEWORK-1393)', 
   it('pins a representative solve and a small render', () => {
     const solution = solveWideAngleCorrection(geometry, throughLens(sceneLines(), TRUTH));
     if (!solution.ok) throw new Error(solution.reason);
-    expect(solution.params.k1).toBeCloseTo(-0.20013348211805923, 10);
-    expect(solution.params.blend).toBeCloseTo(0.5988964859015924, 10);
+    // The fit is iterative and moves with the last bit of the platform's trigonometry (about 1e-10 here on hosted Linux),
+    // so its answers are compared to 1e-8, not to the digits one platform printed. The residual before it is a closed form.
+    expect(solution.params.k1).toBeCloseTo(-0.20013348211805923, 8);
+    expect(solution.params.blend).toBeCloseTo(0.5988964859015924, 8);
     expect(solution.rmsBefore).toBeCloseTo(3.511933960263552, 10);
-    expect(solution.rmsAfter).toBeCloseTo(0.0006056014755817735, 10);
-    expect(solution.jacobianCondition).toBeCloseTo(50.335574576385596, 5);
+    expect(solution.rmsAfter).toBeCloseTo(0.0006056014755817735, 8);
+    expect(solution.jacobianCondition).toBeCloseTo(50.335574576385596, 4);
+    expect(solution.iterations).toBeLessThan(10);
     expect(solution).toMatchObject({
-      iterations: 4,
       converged: true,
       identifiable: true,
       residualCount: 108,
