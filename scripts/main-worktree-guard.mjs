@@ -154,6 +154,9 @@ export function registerMainWorktree(
     } catch {
       // The first main-worktree registration has no identity token yet.
     }
+    // This checkout's own identity marker is read and written below. A refusal about it stops registration here; the
+    // comparisons with the saved values only fall back to text, and would let it through.
+    assertNativeWslDesignation(null, gitDir);
     const knownGitDir = sameAsSaved(gitDir, { gitDir: registeredGitDir });
     if (
       branchRef !== 'refs/heads/main' &&
