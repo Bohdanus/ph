@@ -553,8 +553,8 @@ const REVIEWED = {
   },
   'landing-attempt-fence.test.mjs': {
     scope:
-      'The real-landing-boundary cases build disposable Git repositories under a unique OS temporary directory that is removed after each test; the only child process is git, run with that directory as its cwd, and no real repository, remote or board is touched (skipped on Windows).',
-    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=3 subprocess:execFileSync=1`,
+      'The real-landing-boundary cases build disposable Git repositories under a unique OS temporary directory that is removed after each test; the only child process is git, run with that directory as its cwd, including independent local clones and a fixture-only missing parent, and no real repository, hosted remote or board is touched (skipped on Windows).',
+    patterns: `filesystem-write:mkdtempSync=2 filesystem-write:rmSync=2 filesystem-write:writeFileSync=4 subprocess:execFileSync=1`,
   },
   'mutation-fixture.test.mjs': {
     scope:

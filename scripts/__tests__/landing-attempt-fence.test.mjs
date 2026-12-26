@@ -732,6 +732,57 @@ describe('createGitReader against a stubbed git', () => {
     expect(() => silent.parentsOf(sha(3))).toThrow(/rev-list failed/);
   });
 
+  it.each([
+    ['', /history/],
+    [sha(2) + ' ' + sha(1), /history/],
+    [sha(2) + '\n' + sha(2), /history/],
+    [sha(2) + ' not-an-oid', /history/],
+  ])('strict reader rejects incomplete or malformed traversal %j', (stdout, reason) => {
+    const spawn = (_command, args) =>
+      args.includes('--is-shallow-repository') ? { status: 0, stdout: 'false' } : { status: 0, stdout };
+    expect(() => createGitReader({ spawn, requireHeldObjects: true }).isAncestor(sha(7), sha(2))).toThrow(reason);
+  });
+
+  it('strict reader bounds output and rejects a failed traversal rather than treating it as absence', () => {
+    const spawn = vi.fn((_command, args) =>
+      args.includes('--is-shallow-repository')
+        ? { status: 0, stdout: 'false' }
+        : { error: new Error('maxBuffer exceeded') }
+    );
+    expect(() => createGitReader({ spawn, requireHeldObjects: true }).isAncestor(sha(7), sha(2))).toThrow(/maxBuffer/);
+    const call = spawn.mock.calls.find(([, args]) => args.includes('--parents'));
+    expect(call[1]).toContain('--max-count=100001');
+  });
+
+  it('strict reader rejects the explicit commit-count truncation sentinel', () => {
+    const stdout = Array.from({ length: 100_001 }, (_, index) => sha(index + 1)).join('\n');
+    const spawn = (_command, args) =>
+      args.includes('--is-shallow-repository') ? { status: 0, stdout: 'false' } : { status: 0, stdout };
+    expect(() => createGitReader({ spawn, requireHeldObjects: true }).isAncestor(sha(7), sha(2))).toThrow(/budget/);
+  });
+
+  it('strict reader uses one completed immutable history per descendant and disables graph substitutions', () => {
+    const spawn = vi.fn((_command, args) =>
+      args.includes('--is-shallow-repository')
+        ? { status: 0, stdout: 'false' }
+        : { status: 0, stdout: sha(2) + ' ' + sha(1) + '\n' + sha(1) }
+    );
+    const reader = createGitReader({
+      spawn,
+      requireHeldObjects: true,
+      env: { GIT_NO_REPLACE_OBJECTS: '0', GIT_GRAFT_FILE: '/old/grafts', GIT_ALLOW_PROTOCOL: 'https' },
+    });
+    expect(reader.isAncestor(sha(1), sha(2))).toBe(true);
+    expect(reader.isAncestor(sha(9), sha(2))).toBe(false);
+    expect(spawn).toHaveBeenCalledTimes(2);
+    expect(spawn.mock.calls[1][1].slice(0, 2)).toEqual(['-c', 'core.commitGraph=false']);
+    expect(spawn.mock.calls[1][2]).toMatchObject({
+      maxBuffer: 16 * 1024 * 1024,
+      timeout: 60_000,
+      env: { GIT_NO_REPLACE_OBJECTS: '1', GIT_GRAFT_FILE: '', GIT_ALLOW_PROTOCOL: '', GIT_NO_LAZY_FETCH: '1' },
+    });
+  });
+
   it('isAncestor: an absent object is false, exit 0 is true, exit 1 is false, and anything else throws', () => {
     const answer = (cat, base) =>
       createGitReader({
@@ -1041,7 +1092,7 @@ describe.skipIf(process.platform === 'win32')(
         const hook = createFenceHook({
           claim: claimOf(king, B, pin, { incoming, repositoryRoot: repo.repositoryRoot }),
           king: king.readOnly(),
-          git: createGitReader({ cwd: repo.root }),
+          git: createGitReader({ cwd: repo.root, requireHeldObjects: true }),
           held: [{ sha: heldTip, reason: 'attempt 1 withdrawn' }],
         });
         const before = mainOf(repo);
@@ -1062,11 +1113,62 @@ describe.skipIf(process.platform === 'win32')(
         const hook = createFenceHook({
           claim: claimOf(king, B, pin, { incoming, repositoryRoot: repo.repositoryRoot }),
           king: king.readOnly(),
-          git: createGitReader({ cwd: repo.root }),
+          git: createGitReader({ cwd: repo.root, requireHeldObjects: true }),
           held: [landedEarlier, sideTip, sha(0x5eed)],
         });
         const landed = await land(repo, pins, hook);
         expect(landed.status).toBe('landed');
+      });
+      it('proves an unrelated held object is absent from a complete independent clone, but refuses shallow history', async () => {
+        const repo = createRepo();
+        const unrelated = repo.commitOn('task/side', 'side.txt', 'unrelated\n');
+        const incoming = repo.commitOn('task/reviewed', 'reviewed.txt', 'reviewed\n');
+        const scratch = mkdtempSync(join(tmpdir(), 'ph-held-history-'));
+        roots.push(scratch);
+        const clone = join(scratch, 'recovery');
+        repo.git('clone', '-q', '--no-local', '--single-branch', '--branch', 'task/reviewed', repo.root, clone);
+        expect(() => repo.git('-C', clone, 'cat-file', '-e', unrelated + '^{commit}')).toThrow();
+        const complete = createGitReader({ cwd: clone, requireHeldObjects: true });
+        await expect(
+          findHeldHits({ git: complete, held: [unrelated], base: repo.repositoryRoot, incoming })
+        ).resolves.toEqual([]);
+
+        const shallow = join(scratch, 'shallow');
+        repo.git(
+          'clone',
+          '-q',
+          '--no-local',
+          '--depth=1',
+          '--single-branch',
+          '--branch',
+          'task/reviewed',
+          repo.root,
+          shallow
+        );
+        const incomplete = createGitReader({ cwd: shallow, requireHeldObjects: true });
+        expect(() => incomplete.isAncestor(unrelated, incoming)).toThrow(/shallow/);
+      });
+
+      it('does not trust an incomplete object graph or replacement/graft history', () => {
+        const repo = createRepo();
+        const held = repo.commitOn('task/held', 'held.txt', 'held\n');
+        const incoming = repo.commitOn('task/reviewed', 'reviewed.txt', 'reviewed\n', { merge: ['task/held'] });
+        const alternative = repo.git(
+          'commit-tree',
+          repo.git('rev-parse', incoming + '^{tree}'),
+          '-p',
+          repo.repositoryRoot,
+          '-m',
+          'hide held parent'
+        );
+        repo.git('replace', incoming, alternative);
+        writeFileSync(join(repo.commonDir, 'info', 'grafts'), incoming + ' ' + repo.repositoryRoot + '\n');
+        const strict = createGitReader({ cwd: repo.root, requireHeldObjects: true });
+        expect(strict.isAncestor(held, incoming)).toBe(true);
+        // A missing physical parent must not become a negative ancestry answer.
+        rmSync(join(repo.commonDir, 'objects', held.slice(0, 2), held.slice(2)), { force: true });
+        const incomplete = createGitReader({ cwd: repo.root, requireHeldObjects: true });
+        expect(() => incomplete.isAncestor(sha(999), incoming)).toThrow(/history|rev-list/);
       });
     });
 
