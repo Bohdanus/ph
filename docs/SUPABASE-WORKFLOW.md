@@ -54,32 +54,37 @@ changed by this documentation.
 
 ### Append-only log protection and recovery
 
-`messages`, `work_item_events` and `decisions` refuse row changes through their own
-triggers. Since migration `20261220075548` (PEWORK-235) they also refuse TRUNCATE
-through a statement trigger, and `service_role` holds neither TRUNCATE nor DELETE on
-them. The repository file of that name is the statement the ledger records; it is
-already applied, so do not apply it again. Its rollback is under `supabase/rollback/`
-and is run only on the owner's instruction.
+`messages` and `work_item_events` refuse row UPDATE and DELETE through their own
+triggers; `decisions` refuses DELETE and any change to an approved decision except
+superseding it. Since migration `20261220075548` (PEWORK-235) all three also refuse
+TRUNCATE through a statement trigger, and `service_role` holds neither TRUNCATE nor
+DELETE on them. The repository file of that name is the statement the ledger
+records; it is already applied, so do not apply it again. Its rollback is under
+`supabase/rollback/` and is run only on the owner's instruction.
 
 The guards stop accidents and service-key mistakes, not the owner role: `postgres`,
 which the SQL connector uses, can disable or drop a guard and then truncate
-(PEWORK-77 covers that). The other coordination tables still grant TRUNCATE and
-DELETE to `service_role`.
+(PEWORK-77 covers that). On 26 Dec 2026 the live catalog showed `service_role`
+still holding TRUNCATE and DELETE on the other coordination tables.
 
-**There is no automatic backup.** On 26 Dec 2026 the King organization was on the
+**There is no automatic backup.** On the same day the King organization was on the
 Free plan, for which Supabase keeps no restorable daily backups and recommends
 exporting the data yourself. A guard is not recovery: until the owner schedules a
 dump kept outside the project, or changes plan, a lost log cannot be restored. With
 the database password held by the owner:
 
 ```bash
-pg_dump -Fc -f king-$(date +%Y%m%d).dump "$KING_DATABASE_URL"
+pg_dump -Fc --schema=public -f king-$(date +%Y%m%d).dump "$KING_DATABASE_URL"
 ```
 
-Restore into a new, empty database and compare row counts before repointing anything.
-The restore drill in `scripts/integration/append-only-guards.integration.mjs` does
-this on a disposable cluster: data, guards, grants and sequence positions come back.
-The `King database guards` workflow runs it with PostgreSQL 17.
+This holds the `public` schema only: not roles, extensions, scheduled jobs or the
+migration ledger. Grants come back only where the roles they name already exist, as
+they do in a new Supabase project. Restore into a new project and compare row
+counts before repointing anything. The restore drill in
+`scripts/integration/append-only-guards.integration.mjs` runs a dump and restore on
+a disposable cluster that already has the roles: data, guards, grants and sequence
+positions come back. It has not been tried against a Supabase project. The
+`King database guards` workflow runs it with PostgreSQL 17.
 
 ### King runtime adapter
 

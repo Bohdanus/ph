@@ -151,8 +151,10 @@ test('the writes King makes still work', async () => {
 });
 
 test('applying the migration again changes nothing, and the rollback restores the previous grants', async () => {
+  const before = { acl: await acl(), guards: await truncateGuards(), rows: await contents() };
   await as('king_owner', migration);
-  const rows = await contents();
+  assert.deepEqual({ acl: await acl(), guards: await truncateGuards(), rows: await contents() }, before);
+  const rows = before.rows;
   await as('king_owner', rollback);
   assert.deepEqual(await acl(), originalAcl);
   assert.deepEqual(await truncateGuards(), []);
@@ -196,7 +198,7 @@ test('restore drill: a logical dump brings back a truncated log, its guards and 
 
   const dump = path.join(root, 'king.dump');
   let started = performance.now();
-  run('pg_dump', [...server, '-Fc', '-f', dump, 'postgres']);
+  run('pg_dump', [...server, '-Fc', '--schema=public', '-f', dump, 'postgres']);
   const dumpMs = performance.now() - started;
 
   // The accident the guards cannot stop: the owner switches one off first.
@@ -209,7 +211,8 @@ test('restore drill: a logical dump brings back a truncated log, its guards and 
 
   started = performance.now();
   run('createdb', [...server, 'restored']);
-  run('pg_restore', [...server, '--exit-on-error', '-d', 'restored', dump]);
+  // --clean --if-exists lets the dump's own `public` schema replace the new database's empty one.
+  run('pg_restore', [...server, '--clean', '--if-exists', '--exit-on-error', '-d', 'restored', dump]);
   const restoreMs = performance.now() - started;
 
   const restored = await connect('restored');
