@@ -73,6 +73,11 @@ export interface LoadPsdOptions {
    * and a marker that is missing, unknown or does not fit the file is ignored.
    */
   background?: unknown;
+  /**
+   * Asked once the codec has been fetched, which is a yield, and before it reads a byte. `false` abandons the load with an
+   * error, so a caller whose request was overtaken or torn down meanwhile does not pay for the decode (PEWORK-95).
+   */
+  isWanted?: () => boolean;
 }
 
 /**
@@ -212,6 +217,7 @@ export async function loadPsd(buffer: ArrayBuffer, options: LoadPsdOptions = {})
   const size = validatePsdHeader(buffer);
   admitPsdLayers(buffer, size);
   const { readPsd, getLayerImageData, getCompositeImageData } = await import('ag-psd');
+  if (options.isWanted && !options.isWanted()) throw new Error('The PSD load was superseded before it was decoded');
   const layers: LayersRecord = {};
   const warnings: string[] = [];
   const psd = readPsd(buffer, {
