@@ -217,6 +217,60 @@ describe.skipIf(process.platform === 'win32')('one gate for the origin and mirro
     expect(f.tips()).toEqual([f.candidate, f.candidate]);
   });
 
+
+  it('publishes the pinned isolated snapshot even while designated main is dirty (PEWORK-1512)', async () => {
+    const f = createFixture();
+    const writeMain = (name, contents) => writeFileSync(path.join(f.work, name), contents);
+    writeMain('change.txt', 'staged sentinel\n');
+    f.git(f.work, 'add', 'change.txt');
+    writeMain('change.txt', 'unstaged sentinel\n');
+    writeMain('untracked.txt', 'untracked sentinel\n');
+
+    // The designated checkout is not the gate checkout: capture both its staged
+    // and unstaged bytes, untracked data, branch and exact index observation.
+    const observeMain = () => ({
+      branch: f.git(f.work, 'symbolic-ref', 'HEAD'),
+      head: f.git(f.work, 'rev-parse', 'HEAD'),
+      status: f.git(f.work, 'status', '--porcelain=v1', '--untracked-files=all'),
+      index: f.git(f.work, 'show', ':change.txt'),
+      work: readFileSync(path.join(f.work, 'change.txt'), 'utf8'),
+      untracked: readFileSync(path.join(f.work, 'untracked.txt'), 'utf8'),
+    });
+    const dirty = observeMain();
+    expect(dirty.branch).toBe('refs/heads/main');
+    expect(dirty.status).toContain('MM change.txt');
+    expect(dirty.status).toContain('?? untracked.txt');
+
+    // The unrelated dirty checkout must not waive the publishing worktree's pin.
+    const next = f.sibling(f.candidate, 'next reviewed snapshot');
+    await expect(f.publish(next)).rejects.toThrow(/tests the checked-out tree/);
+    expect(f.tips()).toEqual([f.base, f.base]);
+    expect([f.gateStarts(), ...f.updates()]).toEqual([0, 0, 0]);
+    expect(observeMain()).toEqual(dirty);
+
+    const first = await f.publish();
+    expect(first).toMatchObject({ outcome: OUTCOME.PUBLISHED, gateRuns: 1, pushes: { origin: 1, mirror: 1 } });
+    expect(f.tips()).toEqual([f.candidate, f.candidate]);
+    expect([f.gateStarts(), ...f.updates()]).toEqual([1, 1, 1]);
+    expect(observeMain()).toEqual(dirty);
+
+    // A clean checkout of a divergent candidate is still not authorized.
+    const divergent = f.sibling(f.base, 'divergent snapshot');
+    f.git(f.worktree, 'checkout', '-q', '--detach', divergent);
+    await expect(f.publish(divergent)).rejects.toThrow(/not an ancestor|audit mirror-only history/);
+    expect(f.tips()).toEqual([f.candidate, f.candidate]);
+    expect([f.gateStarts(), ...f.updates()]).toEqual([1, 1, 1]);
+    expect(observeMain()).toEqual(dirty);
+
+    // A later valid pin is independently publishable, with main untouched.
+    f.git(f.worktree, 'checkout', '-q', '--detach', next);
+    const second = await f.publish(next);
+    expect(second).toMatchObject({ outcome: OUTCOME.PUBLISHED, gateRuns: 1, pushes: { origin: 1, mirror: 1 } });
+    expect(f.tips()).toEqual([next, next]);
+    expect([f.gateStarts(), ...f.updates()]).toEqual([2, 2, 2]);
+    expect(observeMain()).toEqual(dirty);
+  });
+
   it('a failing gate changes nothing', async () => {
     const f = createFixture();
     f.flag('gate-fails');
