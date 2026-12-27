@@ -228,6 +228,7 @@ describe('the filter determinism scan (every module, derived)', () => {
     // module is looked at (it is scanned either way, because the list is derived).
     expect(modules).toEqual([
       'src/engine/memory/architecture-workspace-memory-ledger.ts',
+      'src/engine/workspace/session-identity.ts',
       'src/filters/box-blur.ts',
       'src/filters/custom-kernel.ts',
       'src/filters/defringe-int.ts',

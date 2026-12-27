@@ -1,4 +1,5 @@
 import { drawLine } from '../util/draw.ts';
+import { releaseCanvas } from '../util/release-canvas.ts';
 import { setupDrawCtx, type DrawToolArgs } from './draw.ts';
 import {
   BRUSH_HARDNESS_MAX,
@@ -298,6 +299,83 @@ const eraseWithFlow = (
   ctx.putImageData(image, 0, 0);
 };
 
+const eraseInto = (canvas: OffscreenCanvas, params: ProcessorToolParams | CreatorToolParams, args: ToolArgs) => {
+  const { size } = params;
+  const eraserArgs = args as unknown as EraserToolArgs;
+  const ctx = canvas.getContext('2d')!;
+
+  // Always the committed layer raster, never a previous preview (PEWORK-234): each dab multiplies
+  // alpha by (1 - weight), so extending a preview with only the appended segment would erase the
+  // shared endpoint again and restart the dab spacing, and the preview would not match the commit.
+  const sourceBitmap = 'bitmap' in params ? params.bitmap : null;
+  if (sourceBitmap) ctx.drawImage(sourceBitmap, 0, 0, size.width, size.height);
+
+  const { mode } = eraserArgs;
+  const selectionMask = eraserArgs.selection
+    ? createSelectionAlphaMask(eraserArgs.selection, size, eraserArgs.selection)
+    : null;
+  const original = selectionMask ? ctx.getImageData(0, 0, size.width, size.height) : null;
+
+  // `setupDrawCtx` writes the composite operator, stroke and alpha and deliberately leaves them on
+  // the context, so the caller owns the bracket — the same contract `draw()` and `shape()` honour.
+  // It cannot live inside `setupDrawCtx`: `drawLine` reads exactly the values it wrote. The alpha
+  // is written at the tool's own value and never forced to 1, so a fresh canvas here still commits
+  // a faded stroke. Only the two hard modes need it: the tip path writes the destination alpha
+  // itself, so a context left carrying `destination-out` would be the only thing a later
+  // `drawImage` on the same canvas could pick up.
+  ctx.save();
+  try {
+    if (mode === 'brush') {
+      const brushArgs = args as unknown as EraserToolArgs;
+      if (typeof brushArgs.flow === 'number') {
+        eraseWithFlow(
+          ctx as OffscreenCanvasRenderingContext2D,
+          size,
+          brushArgs.points,
+          buildTipSettings(args),
+          brushArgs.flow
+        );
+      } else {
+        eraseWithTip(ctx as OffscreenCanvasRenderingContext2D, size, brushArgs.points, buildTipSettings(args));
+      }
+    } else if (mode === 'pencil' && typeof eraserArgs.flow === 'number') {
+      eraseWithFlow(
+        ctx as OffscreenCanvasRenderingContext2D,
+        size,
+        eraserArgs.points,
+        buildPencilTipSettings(args),
+        eraserArgs.flow
+      );
+    } else if (
+      mode === 'pencil' &&
+      (!Number.isFinite(eraserArgs.alpha) || eraserArgs.alpha < 0 || eraserArgs.alpha > 1)
+    ) {
+      // Canvas ignores invalid globalAlpha assignments, leaving its previous value in place.
+      // A fresh context would otherwise erase at full opacity for a malformed legacy stroke.
+    } else {
+      const strokeArgs = buildEraseArgs(args);
+      setupDrawCtx(ctx, strokeArgs);
+      drawLine({ args: strokeArgs, ctx });
+    }
+
+    if (selectionMask && original) {
+      const image = ctx.getImageData(0, 0, size.width, size.height);
+      for (let index = 0; index < selectionMask.length; index++) {
+        const offset = index * 4;
+        const coverage = selectionMask[index] / 255;
+        const erasedAlpha = original.data[offset + 3] - image.data[offset + 3];
+        image.data[offset + 3] = Math.round(original.data[offset + 3] - erasedAlpha * coverage);
+        image.data[offset] = original.data[offset];
+        image.data[offset + 1] = original.data[offset + 1];
+        image.data[offset + 2] = original.data[offset + 2];
+      }
+      ctx.putImageData(image, 0, 0);
+    }
+  } finally {
+    ctx.restore();
+  }
+};
+
 /**
  * One eraser stroke, as a layer-sized raster. The source is drawn back in first whenever the caller
  * supplied one: `commit: 'raster'` replaces the layer's pixels with this canvas
@@ -313,81 +391,13 @@ const eraseWithFlow = (
 export const eraser =
   (params: ProcessorToolParams | CreatorToolParams) =>
   (args: ToolArgs): ToolResult => {
-    const { size } = params;
-    const eraserArgs = args as unknown as EraserToolArgs;
-    const canvas = new OffscreenCanvas(size.width, size.height);
-    const ctx = canvas.getContext('2d')!;
-
-    // Always the committed layer raster, never a previous preview (PEWORK-234): each dab multiplies
-    // alpha by (1 - weight), so extending a preview with only the appended segment would erase the
-    // shared endpoint again and restart the dab spacing, and the preview would not match the commit.
-    const sourceBitmap = 'bitmap' in params ? params.bitmap : null;
-    if (sourceBitmap) ctx.drawImage(sourceBitmap, 0, 0, size.width, size.height);
-
-    const { mode } = eraserArgs;
-    const selectionMask = eraserArgs.selection
-      ? createSelectionAlphaMask(eraserArgs.selection, size, eraserArgs.selection)
-      : null;
-    const original = selectionMask ? ctx.getImageData(0, 0, size.width, size.height) : null;
-
-    // `setupDrawCtx` writes the composite operator, stroke and alpha and deliberately leaves them on
-    // the context, so the caller owns the bracket — the same contract `draw()` and `shape()` honour.
-    // It cannot live inside `setupDrawCtx`: `drawLine` reads exactly the values it wrote. The alpha
-    // is written at the tool's own value and never forced to 1, so a fresh canvas here still commits
-    // a faded stroke. Only the two hard modes need it: the tip path writes the destination alpha
-    // itself, so a context left carrying `destination-out` would be the only thing a later
-    // `drawImage` on the same canvas could pick up.
-    ctx.save();
+    const canvas = new OffscreenCanvas(params.size.width, params.size.height);
     try {
-      if (mode === 'brush') {
-        const brushArgs = args as unknown as EraserToolArgs;
-        if (typeof brushArgs.flow === 'number') {
-          eraseWithFlow(
-            ctx as OffscreenCanvasRenderingContext2D,
-            size,
-            brushArgs.points,
-            buildTipSettings(args),
-            brushArgs.flow
-          );
-        } else {
-          eraseWithTip(ctx as OffscreenCanvasRenderingContext2D, size, brushArgs.points, buildTipSettings(args));
-        }
-      } else if (mode === 'pencil' && typeof eraserArgs.flow === 'number') {
-        eraseWithFlow(
-          ctx as OffscreenCanvasRenderingContext2D,
-          size,
-          eraserArgs.points,
-          buildPencilTipSettings(args),
-          eraserArgs.flow
-        );
-      } else if (
-        mode === 'pencil' &&
-        (!Number.isFinite(eraserArgs.alpha) || eraserArgs.alpha < 0 || eraserArgs.alpha > 1)
-      ) {
-        // Canvas ignores invalid globalAlpha assignments, leaving its previous value in place.
-        // A fresh context would otherwise erase at full opacity for a malformed legacy stroke.
-      } else {
-        const strokeArgs = buildEraseArgs(args);
-        setupDrawCtx(ctx, strokeArgs);
-        drawLine({ args: strokeArgs, ctx });
-      }
-
-      if (selectionMask && original) {
-        const image = ctx.getImageData(0, 0, size.width, size.height);
-        for (let index = 0; index < selectionMask.length; index++) {
-          const offset = index * 4;
-          const coverage = selectionMask[index] / 255;
-          const erasedAlpha = original.data[offset + 3] - image.data[offset + 3];
-          image.data[offset + 3] = Math.round(original.data[offset + 3] - erasedAlpha * coverage);
-          image.data[offset] = original.data[offset];
-          image.data[offset + 1] = original.data[offset + 1];
-          image.data[offset + 2] = original.data[offset + 2];
-        }
-        ctx.putImageData(image, 0, 0);
-      }
-    } finally {
-      ctx.restore();
+      eraseInto(canvas, params, args);
+    } catch (error) {
+      // The caller never receives the canvas, so nothing else can release it.
+      releaseCanvas(canvas);
+      throw error;
     }
-
     return [canvas];
   };

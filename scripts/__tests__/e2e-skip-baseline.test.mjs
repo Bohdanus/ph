@@ -1,8 +1,8 @@
 import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 
 import { describe, expect, it } from 'vitest';
@@ -13,6 +13,7 @@ import {
   classifyE2EReport,
   collectSkippedTests,
   E2E_SHARD_PLAN,
+  HISTORICAL_EIGHT_SHARD_PLAN,
   HISTORICAL_TWO_SHARD_PLAN,
 } from '../e2e-skip-baseline.mjs';
 
@@ -214,7 +215,29 @@ describe('E2E skipped-test baseline', () => {
     ).toThrow(/baseline entry no longer skipped on linux:.*viewport-drawing\.spec\.ts/);
   });
 
-  it('requires all twenty-four current matrix reports and one full inventory per platform', () => {
+  it('refuses a report from a deferred platform and a plan of its own choosing', () => {
+    const macReport = { platform: 'macos', shard: 1, report: { stats: { skipped: 0 }, suites: [] } };
+    expect(() => assertE2ESkipBaselineAcrossShards([...currentEmptyReports(), macReport], baseline([]))).toThrow(
+      /is deferred and must not report: macos/
+    );
+    for (const shardPlan of [{ linux: [1] }, { windows: [1] }, { linux: [1], macos: [1] }, {}]) {
+      expect(() => assertE2ESkipBaselineAcrossShards([], baseline([]), { shardPlan })).toThrow(
+        /must contain exactly linux, windows, macos or exactly linux, windows/
+      );
+    }
+  });
+
+  it('does not count a baseline entry scoped only to a deferred platform as matched', () => {
+    const macOnly = { ...macKeyboard, platforms: ['macos'] };
+    expect(assertE2ESkipBaselineAcrossShards(currentEmptyReports(), baseline([macOnly]))).toEqual([]);
+    expect(() =>
+      assertE2ESkipBaselineAcrossShards(currentEmptyReports(), baseline([macOnly]), {
+        shardPlan: HISTORICAL_EIGHT_SHARD_PLAN,
+      })
+    ).toThrow(/Missing E2E shard report\(s\): macos shard 1/);
+  });
+
+  it('requires all sixteen current matrix reports and one full inventory per platform', () => {
     const reports = currentEmptyReports();
     expect(assertE2ESkipBaselineAcrossShards(reports, baseline([]), { requireInventory: true })).toEqual([]);
 
@@ -536,7 +559,7 @@ describe('E2E skipped-test baseline', () => {
     }
   }, 180_000);
 
-  it('accepts twenty-four current reports only with exact provenance and all three inventories', async () => {
+  it('accepts sixteen current reports only with exact provenance, both inventories and no macOS report', async () => {
     const tempDirectory = await mkdtemp(join(tmpdir(), 'e2e-skip-baseline-current-'));
     const artifactsDirectory = join(tempDirectory, 'artifacts');
     const baselinePath = join(tempDirectory, 'skip-baseline.json');
@@ -549,43 +572,63 @@ describe('E2E skipped-test baseline', () => {
 
     try {
       await mkdir(artifactsDirectory);
-      await writeFile(baselinePath, JSON.stringify(baseline([])));
-      for (const [platform, shards] of Object.entries(E2E_SHARD_PLAN)) {
-        for (const shard of shards) {
-          const artifactDirectory = join(
-            artifactsDirectory,
-            `playwright-report-${platform}-shard-${shard}-123456789-attempt-2`
-          );
-          const reportDirectory = join(artifactDirectory, 'test-results');
-          await mkdir(reportDirectory, { recursive: true });
-          await writeFile(join(reportDirectory, 'results.json'), JSON.stringify({ stats: { skipped: 0 }, suites: [] }));
-          await writeFile(
-            join(artifactDirectory, 'e2e-provenance.json'),
-            JSON.stringify({
-              schemaVersion: 1,
-              sourceSha: expected.E2E_EXPECTED_SOURCE_SHA,
-              workflowSha: expected.E2E_EXPECTED_WORKFLOW_SHA,
-              runId: expected.E2E_EXPECTED_RUN_ID,
-              runAttempt: 2,
-              platform,
-              shard,
-              totalShards: shards.length,
-            })
-          );
-          if (shard === 1) {
-            const inventoryDirectory = join(artifactDirectory, 'test-inventory');
-            await mkdir(inventoryDirectory);
-            await writeFile(join(inventoryDirectory, 'results.json'), JSON.stringify({ suites: [] }));
-          }
+      await writeFile(baselinePath, JSON.stringify(baseline([{ ...macKeyboard, platforms: ['macos'] }])));
+      // What CI checks out of the workflow's commit, and nothing else. It runs beside a source that has its own
+      // baseline and may have no validator, or an older one.
+      const trusted = join(tempDirectory, 'trusted-workflow');
+      for (const file of ['scripts/e2e-skip-baseline.mjs', 'scripts/lib/entrypoint.mjs']) {
+        await mkdir(dirname(join(trusted, file)), { recursive: true });
+        await copyFile(join(process.cwd(), file), join(trusted, file));
+      }
+      await mkdir(join(tempDirectory, 'e2e'));
+      await copyFile(baselinePath, join(tempDirectory, 'e2e', 'skip-baseline.json'));
+      const writeArtifact = async (platform, shard, shards) => {
+        const artifactDirectory = join(
+          artifactsDirectory,
+          `playwright-report-${platform}-shard-${shard}-123456789-attempt-2`
+        );
+        const reportDirectory = join(artifactDirectory, 'test-results');
+        await mkdir(reportDirectory, { recursive: true });
+        await writeFile(join(reportDirectory, 'results.json'), JSON.stringify({ stats: { skipped: 0 }, suites: [] }));
+        await writeFile(
+          join(artifactDirectory, 'e2e-provenance.json'),
+          JSON.stringify({
+            schemaVersion: 1,
+            sourceSha: expected.E2E_EXPECTED_SOURCE_SHA,
+            workflowSha: expected.E2E_EXPECTED_WORKFLOW_SHA,
+            runId: expected.E2E_EXPECTED_RUN_ID,
+            runAttempt: 2,
+            platform,
+            shard,
+            totalShards: shards,
+          })
+        );
+        if (shard === 1) {
+          const inventoryDirectory = join(artifactDirectory, 'test-inventory');
+          await mkdir(inventoryDirectory);
+          await writeFile(join(inventoryDirectory, 'results.json'), JSON.stringify({ suites: [] }));
         }
+      };
+      for (const [platform, shards] of Object.entries(E2E_SHARD_PLAN)) {
+        for (const shard of shards) await writeArtifact(platform, shard, shards.length);
       }
 
       const result = await execFileAsync(
         process.execPath,
-        [scriptPath, '--artifacts-dir', artifactsDirectory, baselinePath],
-        { env: { ...process.env, ...expected } }
+        [join(trusted, 'scripts', 'e2e-skip-baseline.mjs'), '--artifacts-dir', artifactsDirectory],
+        { cwd: tempDirectory, env: { ...process.env, ...expected } }
       );
-      expect(result.stdout).toContain('E2E skip baseline matches (0 skipped identities across 24 reports).');
+      expect(result.stdout).toContain('E2E skip baseline matches (0 skipped identities across 16 reports).');
+      expect(result.stdout).toContain('DEFERRED, not passed: macos E2E was not run or checked.');
+
+      const check = (env, ...args) =>
+        execFileAsync(process.execPath, [scriptPath, '--artifacts-dir', artifactsDirectory, ...args, baselinePath], {
+          env: { ...process.env, ...env },
+        });
+      const stderr = (text) => ({ stderr: expect.stringContaining(text) });
+      await expect(check({ ...expected, E2E_EXPECTED_SOURCE_SHA: 'c'.repeat(40) })).rejects.toMatchObject(
+        stderr('does not match the exact expected source/workflow/run/attempt')
+      );
 
       await expect(
         execFileAsync(process.execPath, [scriptPath, '--artifacts-dir', artifactsDirectory, baselinePath], {
@@ -603,6 +646,21 @@ describe('E2E skipped-test baseline', () => {
       ).rejects.toMatchObject({
         stderr: expect.stringContaining('does not match the exact expected source/workflow/run/attempt'),
       });
+
+      // A macOS artifact is refused by the current plan and only counted by the three-platform historical one,
+      // which needs the other macOS shards and every receipt.
+      await writeArtifact('macos', 1, 8);
+      await expect(check(expected)).rejects.toMatchObject(stderr('from a deferred platform'));
+      await expect(check(expected, '--plan', 'historical-8-8-8')).rejects.toMatchObject(
+        stderr('Missing E2E shard report(s): macos shard 2')
+      );
+      await writeFile(join(baselinePath), JSON.stringify(baseline([])));
+      for (let shard = 2; shard <= 8; shard += 1) await writeArtifact('macos', shard, 8);
+      expect((await check(expected, '--plan', 'historical-8-8-8')).stdout).toContain('across 24 reports).');
+      await rm(join(artifactsDirectory, 'playwright-report-macos-shard-3-123456789-attempt-2', 'e2e-provenance.json'));
+      await expect(check(expected, '--plan', 'historical-8-8-8')).rejects.toMatchObject(
+        stderr('E2E shard provenance receipt')
+      );
     } finally {
       await rm(tempDirectory, { recursive: true, force: true });
     }

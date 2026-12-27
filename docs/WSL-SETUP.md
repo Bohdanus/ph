@@ -112,6 +112,19 @@ in [`E2E-MIRROR.md`](E2E-MIRROR.md).
 
 ## Native WSL clone and recovery
 
+`scripts/wsl-setup.sh` and the hook installer that `npm install` runs check the
+checkout before their first Git command. They stop if it, or a linked worktree
+Git would list, reaches a Windows mount, or if a worktree record could block
+Git. A linked worktree record that is merely incomplete is reported and left
+alone. When they stop, work from a native clone as below.
+
+`scripts/main-landing.mjs` and main-worktree registration check the caller's
+checkout the same way, and the saved main-worktree path and Git directory before
+following them. They never list linked worktrees, and when a landing re-runs the
+hook installer while a sibling is unsafe it only refreshes the dispatchers, so a
+broken sibling does not stop a normal landing. Orphan `AUTO_MERGE` recovery adds a
+replacement worktree, so it refuses unless every sibling is safe.
+
 For an agent fleet, create a separate clone under the Linux filesystem. Its Git
 common directory, worktree registration, hooks, and landing designation belong
 to that clone. A Windows clone may finish its existing work, but must not add or
@@ -212,15 +225,16 @@ node scripts/recovery-land.mjs \
 Check the imported branch's exact commit/tree against the receipt **before**
 creating the source worktree. The recovery command rechecks independent
 metadata, the adopted worktree's exact branch/HEAD/tree, clean state and chat
-owner record, both approved endpoints, and the live canonical main tip. It uses
-the existing supervised CAS lander, not a second ref writer. By default it
+owner record, and both approved endpoints. It reads the live canonical tip by
+its pinned endpoint in an isolated Git transport with redirects disabled. It
+then uses the existing supervised CAS lander. By default it
 requires the approved ticketed authority. If the runtime already supports
 ordinary protected landings, the paid actor may explicitly add
 `--confirm-ordinary-recovery` instead: verify the current King ticket owner,
 attempt and exact reviewed pins, record any authorized takeover/handoff, and
 confirm the existing sole-publisher custody path before running the command.
-This confirmation is a human/paid-agent responsibility, not an automated King
-fence. The command refuses ordinary recovery when `PH_LANDING_REQUIRE_FENCE=1`;
+This confirmation records the caller's assertion. Authority comes from the
+verified claim and handoff. The command refuses ordinary recovery when `PH_LANDING_REQUIRE_FENCE=1`;
 never unset that setting, downgrade after an authority error, or present the
 ordinary receipt as an authenticated fence confirmation.
 It does not acquire fleet-wide publisher custody or push any ref. The local

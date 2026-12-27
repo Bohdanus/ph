@@ -114,6 +114,17 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+/** The size each staged raster had when the processor was given it: the hook gives that canvas back after the call. */
+function spyStagedSizes(result: OffscreenCanvas) {
+  const staged: number[][] = [];
+  const processor = vi.spyOn(toolProcessors.brush, 'imageProcessor').mockImplementation((params) => {
+    const { bitmap } = params as unknown as { bitmap: OffscreenCanvas };
+    staged.push([bitmap.width, bitmap.height]);
+    return () => [result];
+  });
+  return { processor, staged };
+}
+
 describe('useLayers commitDirtyTool presentation promotion', () => {
   it('gives a pixel processor the retained affine presentation and transformed bounds', () => {
     const raster = new OffscreenCanvas(80, 20);
@@ -127,7 +138,7 @@ describe('useLayers commitDirtyTool presentation promotion', () => {
         },
       ],
     });
-    const processor = vi.spyOn(toolProcessors.brush, 'imageProcessor').mockReturnValue(() => [raster]);
+    const { processor, staged } = spyStagedSizes(raster);
     const { result } = setup({ layers: { edited: source }, activeLayerId: 'edited' });
 
     act(() => {
@@ -142,8 +153,7 @@ describe('useLayers commitDirtyTool presentation promotion', () => {
       size: { width: number; height: number };
     };
     expect(params.bitmap).not.toBe(source.bitmap);
-    expect(params.bitmap.width).toBe(80);
-    expect(params.bitmap.height).toBe(20);
+    expect(staged).toEqual([[80, 20]]);
     expect(params.size).toEqual({ width: 80, height: 20 });
     processor.mockRestore();
   });
@@ -161,7 +171,7 @@ describe('useLayers commitDirtyTool presentation promotion', () => {
         },
       ],
     });
-    const processor = vi.spyOn(toolProcessors.brush, 'imageProcessor').mockReturnValue(() => [raster]);
+    const { processor, staged } = spyStagedSizes(raster);
     const { result } = setup({ layers: { edited: source }, activeLayerId: 'edited' });
 
     act(() => {
@@ -175,8 +185,7 @@ describe('useLayers commitDirtyTool presentation promotion', () => {
       bitmap: OffscreenCanvas;
       size: { width: number; height: number };
     };
-    expect(params.bitmap.width).toBe(41);
-    expect(params.bitmap.height).toBe(20);
+    expect(staged).toEqual([[41, 20]]);
     expect(params.size).toEqual({ width: 41, height: 20 });
     expect(result.current.store.previewLayers.current.edited!.layer.pos).toEqual({
       x: 10,
@@ -193,7 +202,7 @@ describe('useLayers commitDirtyTool presentation promotion', () => {
       bitmap: { width: 40, height: 20 } as ImageBitmap,
       pos: { x: 10, y: 5, width: 80, height: 40 },
     });
-    const processor = vi.spyOn(toolProcessors.brush, 'imageProcessor').mockReturnValue(() => [raster]);
+    const { processor, staged } = spyStagedSizes(raster);
     const { result } = setup({ layers: { edited: source }, activeLayerId: 'edited' });
 
     act(() => {
@@ -208,8 +217,7 @@ describe('useLayers commitDirtyTool presentation promotion', () => {
       size: { width: number; height: number };
     };
     expect(params.bitmap).not.toBe(source.bitmap);
-    expect(params.bitmap.width).toBe(80);
-    expect(params.bitmap.height).toBe(40);
+    expect(staged).toEqual([[80, 40]]);
     expect(params.size).toEqual({ width: 80, height: 40 });
     expect(result.current.store.previewLayers.current.edited!.layer.pos).toEqual(source.pos);
     processor.mockRestore();

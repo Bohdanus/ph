@@ -29,6 +29,7 @@ import {
 } from './helpers/discard-prompt';
 import { getRedoButton, getUndoButton } from './helpers/history-helpers';
 import { DEFAULT_TEST_TIMEOUT_MS } from './helpers/timeouts';
+import { decodeWorkspaceRaster, readReplacementWorkspaceRaster } from './helpers/workspace-raster-read';
 import {
   fillSaveDialog,
   INTEGRATION_TEST_TIMEOUT_MS,
@@ -285,9 +286,7 @@ async function readWorkspaceRaster(page: Page): Promise<ImageDataResult> {
   const dataUrl = await getWorkspaceCanvas(page).evaluate((canvas) =>
     (canvas as HTMLCanvasElement).toDataURL('image/png')
   );
-  const match = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
-  if (!match) throw new Error('Workspace canvas did not return a base64 PNG');
-  return loadImageData(Buffer.from(match[1], 'base64'));
+  return decodeWorkspaceRaster(dataUrl);
 }
 
 /** Reads the document dimensions published by the active tool for the workspace canvas. */
@@ -1104,16 +1103,26 @@ test('dirty File Open preserves the document on cancel and opens the selected fi
   );
 
   const expectedFixtureRaster = twoHalfRaster(FIXTURE_LEFT_RGB, FIXTURE_RIGHT_RGB);
+  const dpr = testInfo.project.use.deviceScaleFactor ?? 1;
   await expect
     .poll(async () => {
-      const openedRaster = await readWorkspaceDocumentRaster(page, await page.evaluate(() => window.devicePixelRatio));
-      return (
-        openedRaster.width === expectedFixtureRaster.width &&
-        openedRaster.height === expectedFixtureRaster.height &&
-        Buffer.from(openedRaster.data).equals(Buffer.from(expectedFixtureRaster.data))
+      const snapshot = await readReplacementWorkspaceRaster(page, {
+        width: expectedFixtureRaster.width,
+        height: expectedFixtureRaster.height,
+        dpr,
+        previousPaintCursor: dirtyHistoryCursor,
+      });
+      if (snapshot.state === 'pending') return snapshot.detail;
+      const openedRaster = downsampleCanvasBacking(
+        await decodeWorkspaceRaster(snapshot.dataUrl),
+        expectedFixtureRaster.width,
+        expectedFixtureRaster.height,
+        dpr
       );
+      expectRasterPixelsEqual(openedRaster, expectedFixtureRaster, 'the selected fixture after discard');
+      return 'ready';
     })
-    .toBe(true);
+    .toBe('ready');
 
   expect(await photoTabs.count()).toBeLessThanOrEqual(1);
   await expect(getUndoButton(page)).toBeDisabled();
@@ -1125,4 +1134,58 @@ test('dirty File Open preserves the document on cancel and opens the selected fi
   await cleanChooser;
   expect(choosers).toBe(2);
   await expectNoDiscardPrompt(page);
+});
+
+test('dirty Open raster read waits for one coherent paint at the target size', async ({ page }, testInfo) => {
+  const dpr = testInfo.project.use.deviceScaleFactor ?? 1;
+  const expected = { width: 64, height: 64, dpr, previousPaintCursor: '1' };
+  await page.setContent(`
+    <main data-testid="workspace-container" data-fit-document-width="800" data-fit-document-height="600">
+      <canvas data-testid="workspace-canvas" width="${64 * dpr}" height="${64 * dpr}"
+        data-presentation-paint-source="legacy" data-presentation-paint-cursor="1"></canvas>
+    </main>`);
+
+  const workspace = page.getByTestId('workspace-container');
+  const canvas = getWorkspaceCanvas(page);
+  await expect(readWorkspaceDocumentRaster(page, dpr)).rejects.toThrow(
+    'canvas backing width should match document width'
+  );
+  expect(await readReplacementWorkspaceRaster(page, expected)).toMatchObject({
+    state: 'pending',
+    detail: expect.stringContaining('document 800x600'),
+  });
+
+  await workspace.evaluate((element) => {
+    element.setAttribute('data-fit-document-width', '64');
+    element.setAttribute('data-fit-document-height', '64');
+  });
+  await canvas.evaluate((element, width) => ((element as HTMLCanvasElement).width = width), 800 * dpr);
+  expect(await readReplacementWorkspaceRaster(page, expected)).toMatchObject({
+    state: 'pending',
+    detail: expect.stringContaining(`backing ${800 * dpr}x${64 * dpr}`),
+  });
+
+  await canvas.evaluate((element, width) => ((element as HTMLCanvasElement).width = width), 64 * dpr);
+  expect(await readReplacementWorkspaceRaster(page, expected)).toMatchObject({
+    state: 'pending',
+    detail: expect.stringContaining('paint legacy at cursor 1'),
+  });
+
+  await canvas.evaluate((element) => {
+    const surface = element as HTMLCanvasElement;
+    const context = surface.getContext('2d');
+    if (!context) throw new Error('The control canvas has no 2D context');
+    context.fillStyle = '#ff0000';
+    context.fillRect(0, 0, surface.width / 2, surface.height);
+    context.fillStyle = '#0000ff';
+    context.fillRect(surface.width / 2, 0, surface.width / 2, surface.height);
+    surface.dataset.presentationPaintCursor = '0';
+  });
+  const sample = await readReplacementWorkspaceRaster(page, expected);
+  if (sample.state !== 'ready') throw new Error(sample.detail);
+  expectRasterPixelsEqual(
+    downsampleCanvasBacking(await decodeWorkspaceRaster(sample.dataUrl), expected.width, expected.height, expected.dpr),
+    twoHalfRaster(FIXTURE_LEFT_RGB, FIXTURE_RIGHT_RGB),
+    'the settled geometry control'
+  );
 });

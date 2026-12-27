@@ -276,24 +276,31 @@ describe('drawLayerSource at a destination backing scale', () => {
     ]);
   }
 
+  // The renderer gives the raster back after drawing it, so its size is read at the draw.
+  function drawnSizes(ctx: ReturnType<typeof createRecordingContext>) {
+    const sizes: number[][] = [];
+    vi.mocked(ctx.drawImage).mockImplementation((...args: unknown[]) => {
+      const raster = args[0] as { width: number; height: number };
+      sizes.push([raster.width, raster.height]);
+    });
+    return sizes;
+  }
+
   it.each([0.75, 1.5, 2, 3])('a retained vector layer is rematerialized at destination scale %s', (destination) => {
     const processor = mockLine();
     const ctx = createRecordingContext();
+    const sizes = drawnSizes(ctx);
 
     expect(drawLayerSource(ctx, lineLayer(), position, undefined, false, destination)).toBe(true);
     expect(processor).toHaveBeenCalledExactlyOnceWith({ size: position, backingScale: destination });
-    expect(ctx.drawImage).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ width: Math.ceil(20 * destination), height: Math.ceil(10 * destination) }),
-      4,
-      6,
-      20,
-      10
-    );
+    expect(sizes).toEqual([[Math.ceil(20 * destination), Math.ceil(10 * destination)]]);
+    expect(ctx.drawImage).toHaveBeenCalledExactlyOnceWith(expect.anything(), 4, 6, 20, 10);
   });
 
   it('a transformed retained vector layer is rematerialized at scale 2 and the move stays in document pixels', () => {
     const processor = mockLine();
     const ctx = createRecordingContext();
+    const sizes = drawnSizes(ctx);
     const layer = lineLayer([{ id: 'move', kind: 'affine-transform', enabled: true, transform: translate }] as never);
 
     expect(drawLayerSource(ctx, layer, position, undefined, false, 2)).toBe(true);
@@ -302,13 +309,8 @@ describe('drawLayerSource at a destination backing scale', () => {
     // origin, and the affine matrix is applied unscaled.
     expect(ctx.translate).toHaveBeenCalledExactlyOnceWith(4, 6);
     expect(ctx.transform).toHaveBeenCalledExactlyOnceWith(1, 0, 0, 1, 5, 7);
-    expect(ctx.drawImage).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ width: 40, height: 20 }),
-      0,
-      0,
-      20,
-      10
-    );
+    expect(ctx.drawImage).toHaveBeenCalledExactlyOnceWith(expect.anything(), 0, 0, 20, 10);
+    expect(sizes).toEqual([[40, 20]]);
   });
 
   it('a transformed promoted text layer is rematerialized at scale 2 and the move stays in document pixels', () => {

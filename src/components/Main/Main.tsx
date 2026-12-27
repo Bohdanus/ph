@@ -43,12 +43,16 @@ import { useTheme } from '../../contexts/ThemeContext.tsx';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { documentImportRevision, useApp } from '../../hooks/useApp.ts';
 import { useAutoSave } from '../../contexts/AutoSaveContext.tsx';
-import { loadDocumentFile } from '../../contexts/image-load-save-utils.ts';
+import { useFile } from '../../contexts/useFile.tsx';
 import { MoveToolArea } from './MoveToolArea.tsx';
 import { SelectionMarchingAnts } from './SelectionMarchingAnts.tsx';
 import { useLayers } from '../../contexts/useLayer.ts';
 import { useUnsavedChanges } from '../../contexts/UnsavedChangesContext.tsx';
-import { resizeCanvas } from '../../util/canvas.ts';
+import {
+  applyDisplayBacking,
+  disposeDisplayBacking,
+  useDisplayBackingRevision,
+} from '../../contexts/display-backing.ts';
 import { absoluteViewZoom, DEFAULT_VIEW_STATE, effectiveViewZoom } from '../../contexts/view-state.ts';
 import { useDevicePixelRatio } from '../../hooks/useDevicePixelRatio.ts';
 import { useWorkspaceFitScale } from '../../hooks/useWorkspaceFitScale.ts';
@@ -113,7 +117,7 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
   const { theme } = useTheme();
   const { isCheckingAutosave } = useAutoSave();
   const { setImageFromUpload } = useApp();
-  const latestDropRef = useRef(0);
+  const { decodeForOpen, reserveOpen } = useFile();
   const imageChooser = useImageChooser();
   const parkedShell = useParkedShell();
   const shellHeadingRef = useRef<HTMLHeadingElement>(null);
@@ -288,6 +292,7 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
     (SELECTION_PRESERVING_TOOL_NAMES.has(toolName) && selections.some((selection) => selection.isActive));
   const dpr = useDevicePixelRatio();
   const fitScale = useWorkspaceFitScale();
+  const backingRevision = useDisplayBackingRevision();
 
   useLayoutEffect(() => {
     publishDocumentSurfaces(canvasRef, documentId);
@@ -304,11 +309,13 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
     drawAllLayers();
   }, [canvasRef, documentFrame, drawAllLayers, hasImage, layers]);
 
+  useLayoutEffect(() => disposeDisplayBacking, []);
+
   useLayoutEffect(() => {
     const { width, height } = totalSize;
-    if (toolOverlayRef.current) {
-      resizeCanvas(toolOverlayRef.current, width, height, dpr);
+    applyDisplayBacking([toolOverlayRef, rectOverlayRef, selectionAntsOverlayRef], width, height, dpr);
 
+    if (toolOverlayRef.current) {
       const toolCtx = toolOverlayRef.current.getContext('2d');
       toolCtxRef.current = toolCtx;
       if (toolCtx) {
@@ -318,16 +325,12 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
     }
 
     if (rectOverlayRef.current) {
-      resizeCanvas(rectOverlayRef.current, width, height, dpr);
       const rectCtx = rectOverlayRef.current.getContext('2d');
       if (rectCtx) {
         rectCtx.imageSmoothingEnabled = false;
       }
     }
-    if (selectionAntsOverlayRef.current) {
-      resizeCanvas(selectionAntsOverlayRef.current, width, height, dpr);
-    }
-  }, [rectOverlayRef, selectionAntsOverlayRef, toolOverlayRef, totalSize, dpr, documentId]);
+  }, [rectOverlayRef, selectionAntsOverlayRef, toolOverlayRef, totalSize, dpr, documentId, backingRevision]);
 
   const handleDragOver = (event: React.DragEvent) => {
     if (carriesFiles(event.dataTransfer.types)) {
@@ -352,6 +355,10 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
         setDropRefused(true);
         return;
       }
+      // The one open custody, taken before the request counts or anything is asked: a drop while an Open or another drop
+      // holds it is refused with nothing changed (PEWORK-1642).
+      const reservation = reserveOpen();
+      if (!reservation) return;
       // The one destructive entry point a bare gesture reaches on a populated document:
       // unlike the empty-state buttons below, the drop handler is not gated on `!hasImage`.
       // Inside the `try`, so a rejection from the guard is reported through the same channel
@@ -364,21 +371,22 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
         noteDocumentRequest();
         const approval = await requestReplacement('open-document');
         if (!approval) return;
-        // Overtaken while the prompt was open: do not spend a decode on a drop that can no longer open.
-        if (documentImportRevision() !== startedAtRevision) return;
-        // Latest APPROVED drop wins: the sequence is taken only once this drop has passed its prompt, so a later
-        // drop whose prompt is declined or refused (a prompt is already open) never cancels an approved one, and
-        // of two approved drops the later supersedes the earlier whichever finishes decoding first.
-        const dropId = ++latestDropRef.current;
-        const decoded = await loadDocumentFile(file);
-        if (dropId !== latestDropRef.current) return;
-        // Editing stays open while the file decodes, so the yes is re-checked where the document is replaced.
-        const renew = async () =>
-          // A drop superseded by a later one asks nothing and opens nothing.
-          dropId === latestDropRef.current && (await approval.renew()) && dropId === latestDropRef.current;
-        await setImageFromUpload(decoded, { startedAtRevision, approval: { isCurrent: approval.isCurrent, renew } });
+        // One decode at a time, shared with File > Open (PEWORK-1504); the first command to take the custody wins and this
+        // drop continues its own hold. Overtaken while the prompt was open: no decode is spent on it.
+        const claim = await decodeForOpen(file, () => documentImportRevision() === startedAtRevision, reservation);
+        if (!claim) return;
+        try {
+          // Editing stays open while the file decodes, so the yes is re-checked where the document is replaced. A drop
+          // is the only command that holds the open custody meanwhile: a later Open or drop is refused, not queued.
+          await setImageFromUpload(claim.data, { startedAtRevision, approval: claim.guard(approval) });
+        } finally {
+          claim.release();
+        }
       } catch (error) {
         console.error('Failed to open file:', error);
+      } finally {
+        // Declined, refused or failed before a decode took it over; a no-op after.
+        reservation.release();
       }
     }
   };

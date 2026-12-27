@@ -1,0 +1,273 @@
+/**
+ * PEWORK-1504, PEWORK-1642: the one custody shared by File > Open and drag-and-drop, so two large images are never decoded at
+ * once. The first command to take it wins, and a command that finds it taken is refused with nothing changed: it does not count
+ * as a request, ask a question, open a chooser, queue, or invalidate the holder's approval.
+ *
+ * A command takes the custody synchronously with `reserve()`, BEFORE its first question or chooser, and carries the same
+ * reservation into `enter()`, which turns it into the physical decode custody. The custody is held until the decoded image has
+ * been published or refused: an `<img>` may defer its pixel decode to the `createImageBitmap` that publishing runs, so ending
+ * custody at the loader's promise would let the next decode overlap it. A reservation ends exactly once in effect: when its
+ * command is declined, cancelled or fails before a decode starts (`release()`), or when the decode custody it became ends.
+ * Elapsed time never ends a custody: a load may be stuck and still holding its memory, so once a custody has been held for
+ * `OPEN_STUCK_AFTER_MS` (counted from the hold, and again from the decode that takes it over) a refused command is only told
+ * that a reload is needed.
+ */
+import type { ReplacementApproval } from './UnsavedChangesContext.tsx';
+import type { ImageUploadResponse } from './useFile.tsx';
+
+/** How long the custody may be held before a refused command tells the user that only its ending, or a reload, opens another. */
+export const OPEN_STUCK_AFTER_MS = 60_000;
+
+/** `overtaken`: the document changed before this file could be decoded. */
+export type OpenDropReason = 'overtaken' | 'failed';
+
+export interface OpenClaim {
+  readonly data: ImageUploadResponse;
+  /** The approval to publish under. Once the provider is gone it neither asks anything nor allows it. */
+  guard: (approval?: ReplacementApproval) => ReplacementApproval;
+  /** Ends the custody, so the next command may take it. Safe to call twice. */
+  release: () => void;
+}
+
+/** A command's hold on the lane before it has a file: taken synchronously, before any question or chooser. */
+export interface OpenReservation {
+  /**
+   * Ends the hold when no decode took it over; a no-op once one did (the claim's `release` then ends the custody) and when
+   * called twice. Safe to call from every exit of the command, so none can strand the lane.
+   */
+  release: () => void;
+}
+
+export interface OpenDecodeLane {
+  /**
+   * Takes the custody for a command that has not chosen a file yet, or returns `null` when it is taken, and says so. Nothing
+   * else changes on a refusal.
+   */
+  reserve: () => OpenReservation | null;
+  /**
+   * Resolves with the claim on this file's decoded data, or `null` when it was dropped or refused. Rejects when the decode
+   * fails. `reservation` is the command's own hold; without one the file takes the custody itself, or is refused when it is
+   * taken. `isWanted` is asked before the decode starts.
+   */
+  enter: (file: File, isWanted: () => boolean, reservation?: OpenReservation | null) => Promise<OpenClaim | null>;
+  mount: () => void;
+  /**
+   * Ends the holds that have no decode and forgets nothing that is decoding: a decode already running cannot be stopped, it
+   * keeps the custody until it ends and its result is discarded.
+   */
+  unmount: () => void;
+}
+
+interface LaneReports {
+  dropped: (fileName: string, reason: OpenDropReason) => void;
+  /** A command was refused because the custody is taken: `holder` is the file being decoded, or null before a file is chosen. */
+  busy: (holder: string | null, stuck: boolean) => void;
+  /** A command took the custody of an idle lane: earlier reports are about finished business. */
+  started: () => void;
+  /** The custody ended, however it did: a notice that a command was refused for want of it is out of date. */
+  idle: () => void;
+}
+
+/** What holds the custody: a command that has not chosen a file, or the decode of one. */
+type Custody = { token: symbol; phase: 'reserved' } | { token: symbol; phase: 'decoding'; name: string };
+
+interface ReservationHandle extends OpenReservation {
+  readonly token: symbol;
+}
+
+/** Frees the pixels of a result that no document holds. */
+function discard(data: ImageUploadResponse) {
+  if ('image' in data) {
+    data.image.removeAttribute?.('src');
+    return;
+  }
+  if (!('document' in data)) return;
+  for (const layer of Object.values(data.document.layers)) {
+    const raster = layer.bitmap as { getContext?: unknown; width: number; height: number } | null | undefined;
+    if (!raster?.getContext) continue;
+    raster.width = 0;
+    raster.height = 0;
+  }
+}
+
+export function createOpenDecodeLane(
+  decode: (file: File) => Promise<ImageUploadResponse>,
+  reports: LaneReports
+): OpenDecodeLane {
+  let mounted = true;
+  /** Set before any report is made, so a report that re-enters or throws finds the custody taken and cannot strand it. */
+  let custody: Custody | null = null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  /** The decode has been waited on for the whole bound. */
+  let overdue = false;
+
+  function stopClock() {
+    clearTimeout(timer);
+    timer = undefined;
+    overdue = false;
+  }
+
+  /** Counts from now: a hold gets a bound of its own, and the decode that takes it over starts the count again. */
+  function startClock() {
+    stopClock();
+    timer = setTimeout(() => {
+      overdue = true;
+    }, OPEN_STUCK_AFTER_MS);
+  }
+
+  /** Ends the custody the token holds; one that is no longer held (ended before, or taken by another) is left alone. */
+  function end(token: symbol) {
+    if (custody?.token !== token) return;
+    custody = null;
+    stopClock();
+    try {
+      reports.idle();
+    } catch (error) {
+      // The custody is already free: a notice that fails strands nothing.
+      console.error('Open: the notice that the lane is free failed', error);
+    }
+  }
+
+  function refuse() {
+    try {
+      reports.busy(custody?.phase === 'decoding' ? custody.name : null, overdue);
+    } catch (error) {
+      console.error('Open: the notice about a refused command failed', error);
+    }
+  }
+
+  function reserve(): ReservationHandle | null {
+    if (!mounted) return null;
+    if (custody) {
+      refuse();
+      return null;
+    }
+    const token = Symbol('open-custody');
+    custody = { token, phase: 'reserved' };
+    startClock();
+    try {
+      reports.started();
+    } catch (error) {
+      // The custody is already taken and is the caller's to release: a notice that fails strands nothing.
+      console.error('Open: the notice about a started command failed', error);
+    }
+    return {
+      token,
+      release: () => {
+        if (custody?.token === token && custody.phase === 'reserved') end(token);
+      },
+    };
+  }
+
+  function claimOn(data: ImageUploadResponse, token: symbol): OpenClaim {
+    let released = false;
+    let refused = false;
+    const stillHeld = () => {
+      if (mounted && custody?.token === token) return true;
+      refused = true;
+      return false;
+    };
+    return {
+      data,
+      guard: (approval) => ({
+        isCurrent: () => stillHeld() && (approval?.isCurrent() ?? true),
+        renew: async () => stillHeld() && (approval ? await approval.renew() : true) && stillHeld(),
+      }),
+      release: () => {
+        if (released) return;
+        released = true;
+        // The custody is handed on even when freeing the refused file throws.
+        try {
+          if (refused) discard(data);
+        } finally {
+          end(token);
+        }
+      },
+    };
+  }
+
+  /** Turns the command's hold into the decode of `file`. It ends only when this load, and any publication of it, has ended. */
+  async function run(file: File, token: symbol): Promise<OpenClaim | null> {
+    custody = { token, phase: 'decoding', name: file.name };
+    startClock();
+    let data: ImageUploadResponse;
+    try {
+      data = await decode(file);
+    } catch (error) {
+      const current = mounted;
+      end(token);
+      if (current) {
+        reports.dropped(file.name, 'failed');
+        throw error;
+      }
+      console.error('Failed to load image:', error);
+      return null;
+    }
+    if (!mounted) {
+      try {
+        discard(data);
+      } finally {
+        end(token);
+      }
+      return null;
+    }
+    return claimOn(data, token);
+  }
+
+  return {
+    reserve,
+    enter: (file, isWanted, reservation) => {
+      if (!mounted) return Promise.resolve(null);
+      const handle = (reservation ?? reserve()) as ReservationHandle | null;
+      if (!handle) return Promise.resolve(null);
+      // A hold that ended meanwhile (the provider went away under it) starts nothing.
+      if (custody?.token !== handle.token || custody.phase !== 'reserved') return Promise.resolve(null);
+      // A request that can no longer open spends no decode, and gives the custody back, whatever the question does.
+      let wanted: boolean;
+      try {
+        wanted = isWanted();
+      } catch (error) {
+        handle.release();
+        throw error;
+      }
+      if (!wanted) {
+        try {
+          reports.dropped(file.name, 'overtaken');
+        } finally {
+          handle.release();
+        }
+        return Promise.resolve(null);
+      }
+      return run(file, handle.token);
+    },
+    mount: () => {
+      mounted = true;
+    },
+    unmount: () => {
+      mounted = false;
+      // A hold with no decode is only a promise to ask; its command is told by the provider going away. A decode keeps its custody.
+      if (custody?.phase === 'reserved') end(custody.token);
+    },
+  };
+}
+
+const heldUploads = new WeakMap<ImageUploadResponse, OpenClaim>();
+
+/** Keeps the custody with the data a picker request resolved with, until `publishUpload` has published it. */
+export function holdUpload(claim: OpenClaim) {
+  heldUploads.set(claim.data, claim);
+}
+
+/** Publishes what a picker request resolved with, then ends its custody, however publishing went. */
+export async function publishUpload<T>(
+  data: ImageUploadResponse,
+  publish: (guard: (approval?: ReplacementApproval) => ReplacementApproval | undefined) => Promise<T>
+): Promise<T> {
+  const claim = heldUploads.get(data);
+  heldUploads.delete(data);
+  try {
+    return await publish(claim ? claim.guard : (approval) => approval);
+  } finally {
+    claim?.release();
+  }
+}

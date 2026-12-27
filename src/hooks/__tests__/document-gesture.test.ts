@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   claimDocumentGesture,
+  documentGestureEnd,
   isDocumentGestureOpen,
   readDocumentGesture,
   releaseDocumentGesture,
@@ -44,6 +45,103 @@ describe('document-gesture', () => {
     await Promise.resolve();
     expect(listener).toHaveBeenCalledTimes(2);
     unsubscribe();
+  });
+
+  it.each([new Error('observer failure'), undefined])(
+    'settles a release waiter and notifies later subscribers despite an earlier fault: %s',
+    async (failure) => {
+      const queued: VoidFunction[] = [];
+      const queue = vi.spyOn(globalThis, 'queueMicrotask').mockImplementation((callback) => {
+        queued.push(callback);
+      });
+      const first = vi.fn(() => {
+        throw failure;
+      });
+      const second = vi.fn(() => {
+        throw new Error('later observer failure');
+      });
+      const last = vi.fn();
+      let unsubscribeFirst: (() => void) | undefined;
+      let unsubscribeSecond: (() => void) | undefined;
+      let unsubscribeLast: (() => void) | undefined;
+      let settled = false;
+      let waiting: Promise<void> | undefined;
+      try {
+        expect(claimDocumentGesture('brush-stroke', 1)).toBe(true);
+        expect(queued).toHaveLength(1);
+        queued.shift()!();
+        unsubscribeFirst = subscribeDocumentGesture(first);
+        waiting = documentGestureEnd().then(() => {
+          settled = true;
+        });
+        unsubscribeSecond = subscribeDocumentGesture(second);
+        unsubscribeLast = subscribeDocumentGesture(last);
+
+        releaseDocumentGesture('brush-stroke', 1);
+        expect(isDocumentGestureOpen()).toBe(false);
+        expect(first).not.toHaveBeenCalled();
+        expect(settled).toBe(false);
+        expect(queued).toHaveLength(1);
+        let thrown = false;
+        let observed: unknown;
+        try {
+          queued.shift()!();
+        } catch (error) {
+          thrown = true;
+          observed = error;
+        }
+        expect(thrown).toBe(true);
+        expect(observed).toBe(failure);
+        expect(first).toHaveBeenCalledOnce();
+        expect(second).toHaveBeenCalledOnce();
+        expect(last).toHaveBeenCalledOnce();
+        await Promise.resolve();
+        expect(settled).toBe(true);
+
+        unsubscribeFirst();
+        unsubscribeFirst = undefined;
+        unsubscribeSecond();
+        unsubscribeSecond = undefined;
+        // A later claim and release remain coalesced, and there is no stale waiter.
+        expect(claimDocumentGesture('brush-stroke', 2)).toBe(true);
+        releaseDocumentGesture('brush-stroke', 2);
+        expect(queued).toHaveLength(1);
+        queued.shift()!();
+        expect(last).toHaveBeenCalledTimes(2);
+      } finally {
+        unsubscribeFirst?.();
+        unsubscribeSecond?.();
+        unsubscribeLast?.();
+        resetDocumentGestures();
+        // Drain even on the red-before branch: a release waiter must not leak into another test.
+        if (waiting && !settled && claimDocumentGesture('brush-stroke', 3)) {
+          releaseDocumentGesture('brush-stroke', 3);
+        }
+        for (const callback of queued) callback();
+        await waiting;
+        queue.mockRestore();
+      }
+    }
+  );
+
+  it('does not settle the waiter while a new gesture is already open at the coalesced notification', async () => {
+    expect(claimDocumentGesture('brush-stroke', 1)).toBe(true);
+    let settled = false;
+    const waiting = documentGestureEnd().then(() => {
+      settled = true;
+    });
+    try {
+      releaseDocumentGesture('brush-stroke', 1);
+      expect(claimDocumentGesture('brush-stroke', 2)).toBe(true);
+      await Promise.resolve();
+      expect(settled).toBe(false);
+      releaseDocumentGesture('brush-stroke', 2);
+      await waiting;
+      expect(settled).toBe(true);
+    } finally {
+      resetDocumentGestures();
+      await waiting;
+    }
   });
 
   it('tracks a live elliptical marquee as a document gesture', () => {

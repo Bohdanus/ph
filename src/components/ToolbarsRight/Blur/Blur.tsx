@@ -1,11 +1,11 @@
-import React, { useRef } from 'react';
+import React from 'react';
 
 import { BLUR_RADIUS_SLIDER_RANGE, type BlurToolArgs } from '../../../tools/blur.ts';
 import { defaultSettings } from '../../../tools/settings.ts';
 import { useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
 import { useLayers } from '../../../contexts/useLayer.ts';
 import { useStore } from '../../../contexts/StoreContext.tsx';
-import { useDropQueuedFrame } from '../../../hooks/useDropQueuedFrame.ts';
+import { useSliderFrame } from '../../../hooks/useSliderFrame.ts';
 import { SECONDARY_BUTTON } from '../buttonStyles.ts';
 
 const Blur: React.FC<{}> = () => {
@@ -16,28 +16,13 @@ const Blur: React.FC<{}> = () => {
   const args = toolArgs as BlurToolArgs;
   const { radius } = args;
 
-  const pendingUpdateRef = useRef<BlurToolArgs | null>(null);
-  const rafIdRef = useRef<number | null>(null);
-
-  useDropQueuedFrame(rafIdRef, pendingUpdateRef);
-
-  const throttledOnChange = (newArgs: BlurToolArgs) => {
-    pendingUpdateRef.current = newArgs;
-
-    if (rafIdRef.current === null) {
-      rafIdRef.current = requestAnimationFrame(() => {
-        if (pendingUpdateRef.current !== null) {
-          // A refused preview applied nothing, so its value is not published either.
-          if (tempUpdateLayer({ toolArgs: pendingUpdateRef.current }) !== false) setToolArgs(pendingUpdateRef.current);
-          pendingUpdateRef.current = null;
-        }
-        rafIdRef.current = null;
-      });
-    }
-  };
+  // A refused preview applied nothing, so its value is not published either.
+  const frame = useSliderFrame<BlurToolArgs>((next) => {
+    if (tempUpdateLayer({ toolArgs: next }) !== false) setToolArgs(next);
+  });
 
   const handleChange = (event: React.ChangeEvent<HTMLInputElement>) => {
-    throttledOnChange({ radius: Number(event.target.value), toolName: 'blur' });
+    frame.queue({ radius: Number(event.target.value), toolName: 'blur' });
   };
 
   /**
@@ -75,11 +60,7 @@ const Blur: React.FC<{}> = () => {
    * operation, and that is `Cmd+Z`'s, not this panel's.
    */
   const discardAdjustment = () => {
-    if (rafIdRef.current !== null) {
-      cancelAnimationFrame(rafIdRef.current);
-      rafIdRef.current = null;
-    }
-    pendingUpdateRef.current = null;
+    frame.cancel();
 
     cancelLayerPreview?.();
     setToolArgs({ ...defaultSettings.blur });

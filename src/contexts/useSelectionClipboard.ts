@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef } from 'react';
-import type { Pos, Selection, Size } from './general-types.ts';
+import type { Pos, Selection, SelectionClipboard, Size } from './general-types.ts';
 import { useStore } from './StoreContext.tsx';
 import { useLayers } from './useLayer.ts';
 import {
@@ -10,8 +10,11 @@ import {
 } from '../util/selection.ts';
 import { admitAppendCopy, probeAppendCopy, type AppendCharge } from './append-admission.ts';
 import { getWorkspaceLedger } from './open-admission-gate.ts';
+import { probeSelectionCopy, reserveSelectionCopy } from './selection-copy-admission.ts';
+import { releaseCanvas } from '../util/release-canvas.ts';
 import { admitPngHeader, PNG_HEADER_BYTES } from '../engine/memory/png-open-preflight.ts';
-import { commandStatusScope, reportAppendRefusal } from '../hooks/command-status-store.ts';
+import { commandStatusScope, reportAppendRefusal, retireAppendRefusal } from '../hooks/command-status-store.ts';
+import type { RasterCommandRefusal } from '../hooks/raster-command-refusal.ts';
 import {
   canvasToDocumentPos,
   documentFrameFromSize,
@@ -23,7 +26,7 @@ import {
 import { assertWithinDocumentPixelBudget } from './raster-utils.ts';
 import { loadDocumentFile } from './image-load-save-utils.ts';
 import { preflightBmpFile } from './bmp-utils.ts';
-import { readImageFromClipboard } from '../util/clipboard.ts';
+import { ClipboardImageTurnedAway, readImageFromClipboard } from '../util/clipboard.ts';
 import { discardFilterGalleryDraftsBeforeLayerCommand } from '../hooks/filter-gallery-draft.ts';
 import { beginLayerWork } from '../hooks/layer-work.ts';
 
@@ -153,6 +156,7 @@ export const useSelectionClipboard = () => {
       totalSize,
       documentFrame: currentFrame,
       adoptLayerBitmaps,
+      selectionClipboardCharge,
     },
     dispatch,
   ] = useStore();
@@ -206,26 +210,54 @@ export const useSelectionClipboard = () => {
     return copySelectionToCanvas(sourceCanvas, inCanvasSpace(selection), imageSize, sourceScale);
   }
 
+  /** The size the snapshot of `selection` will have, or null when it would copy nothing. */
+  const snapshotSize = (selection: Selection) =>
+    selectionCopySize(inCanvasSpace(selection), documentFrameSize(documentFrame));
+
+  /** PEWORK-1538: false once the ledger has refused the copy, with the reason shown and nothing allocated. */
+  function answerCopy(refusal: RasterCommandRefusal | null | undefined): boolean {
+    if (refusal) reportAppendRefusal(refusal, commandStatusScope(getCurrentState()));
+    // A command that fits answers an earlier memory refusal, which nothing else would take down after a plain Copy.
+    else retireAppendRefusal();
+    return !refusal;
+  }
+
   function copySelection(selection: Selection | null | undefined = activeSelection): boolean {
     if (!selection) return false;
+    // PEWORK-1538: reserved beside whatever the clipboard still holds, so a refused copy keeps the clipboard, the
+    // selection and History as they were.
+    const size = snapshotSize(selection);
+    const reservation = size && reserveSelectionCopy(selection, size, 'keeps-the-snapshot');
+    if (!answerCopy(reservation?.refusal)) return false;
+    // Nothing to copy: taking the snapshot would still decode the selection's mask, with no room asked for it.
+    if (!size) return false;
+    const pending = reservation?.pending;
 
-    const snapshot = copySelectionSnapshot(selection);
-    if (!snapshot) return false;
+    try {
+      const snapshot = copySelectionSnapshot(selection);
+      if (!snapshot) return false;
 
-    dispatch({
-      type: 'SET_SELECTION_CLIPBOARD',
-      payload: {
+      const clipboard: SelectionClipboard = {
         bitmap: snapshot.bitmap,
         copiedAt: Date.now(),
         name: SELECTION_LAYER_NAME,
         pos: canvasToDocumentPos(snapshot.pos, documentFrame),
         sourceSelectionId: selection.id,
         sourceTool: selection.sourceTool,
-      },
-    });
-    dispatch({ type: 'MARK_SELECTION_COPIED', payload: { id: selection.id } });
+      };
+      if (pending) {
+        // In one step the snapshot's share becomes a hold on this very canvas and the scratch's share goes back.
+        const held = pending.acquire(snapshot.bitmap);
+        if (!held.ok) return false;
+        selectionClipboardCharge.hold(snapshot.bitmap, held.lease);
+      }
+      dispatch({ type: 'SET_SELECTION_CLIPBOARD', payload: clipboard });
+      dispatch({ type: 'MARK_SELECTION_COPIED', payload: { id: selection.id } });
 
-    return true;
+      return true;
+    } finally {
+      if (pending?.state === 'pending') pending.fail();
+    }
   }
 
   async function pasteSelectionClipboardForScope(scope: DocumentRequestScope): Promise<boolean> {
@@ -237,6 +269,8 @@ export const useSelectionClipboard = () => {
 
     // The paste's own surface. The append keeps an immutable copy of it, never the surface itself.
     let copy: ReturnType<typeof cloneBitmapToCanvas> | undefined;
+    // PEWORK-1538: this frame keeps the entry reachable until the paste ends, so its raster stays counted until then.
+    let giveBackSource: (() => void) | undefined;
     try {
       const width = currentClipboard.pos.width || currentClipboard.bitmap.width;
       const height = currentClipboard.pos.height || currentClipboard.bitmap.height;
@@ -248,6 +282,8 @@ export const useSelectionClipboard = () => {
         reportAppendRefusal(refusal, commandStatusScope(currentState));
         return false;
       }
+      const ledger = getWorkspaceLedger();
+      if (ledger) giveBackSource = selectionClipboardCharge.borrow(ledger, currentClipboard.bitmap);
       copy = cloneBitmapToCanvas(currentClipboard.bitmap);
       const created = await createLayerFromBitmapRef.current(
         {
@@ -264,10 +300,10 @@ export const useSelectionClipboard = () => {
       console.error('Unable to paste selection clipboard', error);
       return false;
     } finally {
-      if (copy) {
-        copy.width = 0;
-        copy.height = 0;
-      }
+      // The paste has ended, and its answer stands whatever the clone does now: each side is reset on its own, and a side
+      // that refuses is left to the garbage collector. The hold on the clipboard's raster goes back either way.
+      if (copy) releaseCanvas(copy);
+      giveBackSource?.();
     }
 
     return true;
@@ -292,7 +328,7 @@ export const useSelectionClipboard = () => {
   async function pasteSystemClipboardImageForScope(scope: DocumentRequestScope): Promise<boolean> {
     // What the returned PNG is charged, from before its decode until the document that takes it lets it go.
     const png: { charge?: AppendCharge } = {};
-    // Set when a PNG is turned away before its decode: no other encoding of the image is decoded in its place.
+    // Set when a PNG is turned away before its decode: no other encoding of the image is fetched or decoded in its place.
     let turnedAway = false;
 
     // PEWORK-1487: the ledger answers from the header, before the browser is given the file. The append takes an
@@ -301,7 +337,7 @@ export const useSelectionClipboard = () => {
       const header = getWorkspaceLedger() ? new Uint8Array(await blob.slice(0, PNG_HEADER_BYTES).arrayBuffer()) : null;
       if (isWorkspaceShell() || !isDocumentRequestCurrent(scope)) {
         turnedAway = true;
-        throw new Error('The document to paste into is no longer active');
+        throw new ClipboardImageTurnedAway('The document to paste into is no longer active');
       }
 
       const size = header && admitPngHeader(header);
@@ -310,7 +346,7 @@ export const useSelectionClipboard = () => {
       if (admission && !admission.ok) {
         turnedAway = true;
         reportAppendRefusal(admission.refusal, commandStatusScope(getCurrentState()));
-        throw new Error(admission.refusal.message);
+        throw new ClipboardImageTurnedAway(admission.refusal.message);
       }
 
       try {
@@ -331,8 +367,8 @@ export const useSelectionClipboard = () => {
       const image = await readImageFromClipboard({
         // The photo can be parked while the read waits on its permission prompt, so this asks again before decoding.
         decodeImage: async (blob, mimeType) => {
-          if (turnedAway) throw new Error('This clipboard image was turned away');
-          if (isWorkspaceShell()) throw new Error('No photo is active to paste into');
+          if (turnedAway) throw new ClipboardImageTurnedAway('This clipboard image was turned away');
+          if (isWorkspaceShell()) throw new ClipboardImageTurnedAway('No photo is active to paste into');
           return mimeEssence(mimeType) === 'image/png'
             ? decodePng(blob, mimeType)
             : decodePreflightedClipboardImage(blob, mimeType);
@@ -389,14 +425,11 @@ export const useSelectionClipboard = () => {
     if (!isDocumentRequestCurrent(scope)) return false;
     if (!activeSelection) return false;
 
-    // PEWORK-1443: the discard below cannot be taken back, so a full ledger has to refuse before it. Nothing from
-    // here to the append's own admission awaits, so what is answered now is what that admission gets.
-    const size = selectionCopySize(inCanvasSpace(activeSelection), documentFrameSize(documentFrame));
-    const refusal = size && probeAppendCopy(size);
-    if (refusal) {
-      reportAppendRefusal(refusal, commandStatusScope(getCurrentState()));
-      return false;
-    }
+    // PEWORK-1443, PEWORK-1538: the discard below cannot be taken back, so a full ledger has to refuse before it, for
+    // the copy's scratch and for the append. Nothing from here to the append's own admission awaits.
+    const size = snapshotSize(activeSelection);
+    if (!answerCopy(size && probeSelectionCopy(activeSelection, size, 'appends-a-layer'))) return false;
+    if (!size) return false;
 
     // The copy is taken from the composited canvas, so a Filter Gallery draft still on it would be
     // copied into the new layer and recorded with it. Discard the draft first, which also redraws
@@ -405,9 +438,10 @@ export const useSelectionClipboard = () => {
     const snapshot = copySelectionSnapshot(activeSelection);
     if (!snapshot) return false;
 
+    // The snapshot is this command's own surface: the append keeps an immutable copy of it, never the surface itself.
     try {
       const created = await createLayerFromBitmap({
-        bitmap: cloneBitmapToCanvas(snapshot.bitmap),
+        bitmap: snapshot.bitmap,
         name: getNextLayerName(Object.values(layers)),
         pos: canvasToDocumentPos(snapshot.pos, documentFrame),
       });
@@ -415,6 +449,8 @@ export const useSelectionClipboard = () => {
     } catch (error) {
       console.error('Unable to create a layer from the active selection', error);
       return false;
+    } finally {
+      releaseCanvas(snapshot.bitmap);
     }
 
     return true;

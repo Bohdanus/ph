@@ -317,7 +317,7 @@ describe('the discard question', () => {
 describe.each(['app', 'ancestor'] as const)('the native picker (%s provider order)', (tree) => {
   it('is not opened in the shell', async () => {
     enterShell(tree);
-    const click = vi.spyOn(fileInput(), 'click');
+    const click = vi.spyOn(HTMLInputElement.prototype, 'click');
     let answer: unknown = 'pending';
 
     await act(async () => {

@@ -129,7 +129,7 @@ beforeAll(async () => {
   for (const platform of platforms) {
     for (const shard of E2E_SHARD_PLAN[platform]) {
       writes.push(writeArtifact(full, platform, shard, 2));
-      // Two failed jobs reran. The other 22 successful artifacts belong to attempt 1.
+      // Two failed jobs reran. The other 14 successful artifacts belong to attempt 1.
       const reran = shard === 1 && (platform === 'linux' || platform === 'windows');
       writes.push(writeArtifact(reran ? partial : prior, platform, shard, reran ? 2 : 1));
     }
@@ -145,17 +145,17 @@ describe('E2E rerun coverage is attempt-specific', () => {
   it('accepts a complete current attempt with real inventories and reviewed skips', async () => {
     const result = await cli(full);
     expect(result.code, result.stderr).toBe(0);
-    expect(result.stdout).toContain('1 skipped identities across 24 reports');
+    expect(result.stdout).toContain('1 skipped identities across 16 reports');
   });
 
-  it('rejects a failed-jobs-only rerun even when 22 prior artifacts exist separately', async () => {
+  it('rejects a failed-jobs-only rerun even when 14 prior artifacts exist separately', async () => {
     const result = await cli(partial);
     expect(result.code).not.toBe(0);
     expect(result.stderr).toContain('INCOMPLETE COVERAGE');
-    expect(await readdir(prior)).toHaveLength(22);
+    expect(await readdir(prior)).toHaveLength(14);
     expect(await readdir(partial)).toHaveLength(2);
     const missing = result.stderr.match(/Missing E2E shard report\(s\): ([^\n]+)/)?.[1].split(', ');
-    expect(missing).toHaveLength(22);
+    expect(missing).toHaveLength(14);
     expect(missing).not.toContain('linux shard 1');
     expect(missing).not.toContain('windows shard 1');
     expect(result.stderr).toMatch(/run the entire workflow/i);
@@ -194,7 +194,7 @@ describe('E2E rerun coverage is attempt-specific', () => {
   });
 
   it('rejects a missing shard-1 inventory', async () => {
-    const inventory = join(full, artifactName('macos', 1, 2), 'test-inventory', 'results.json');
+    const inventory = join(full, artifactName('windows', 1, 2), 'test-inventory', 'results.json');
     const original = await readFile(inventory);
     try {
       await rm(inventory);

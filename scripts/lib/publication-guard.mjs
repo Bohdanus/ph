@@ -12,7 +12,8 @@
  *   RECONCILE          lineage is unknown or diverged: a human or the publisher decides
  *   TMP-SPACE-LOW      the temp directories are below the free-space floor: refused before any lease or gate
  *
- * A wait ending is never permission: only two quiet, registered CI snapshots release a publication.
+ * A wait ending is never permission: only two registered CI snapshots release a publication, and they must also be
+ * quiet unless the pushed commit's workflow cannot cancel an earlier push's run.
  */
 import path from 'node:path';
 
@@ -179,15 +180,24 @@ export function createPublicationGuard({
           : 'the publication lease is being written by another request',
       };
     },
-    async waitForCi({ priorMirrorSha }) {
+    async waitForCi({ priorMirrorSha, runsMayOverlap = false }) {
       try {
-        await wait({ read: makeReader(priorMirrorSha), ...settings, log });
+        const reader = makeReader(priorMirrorSha);
+        // The push cannot cancel a running run, so only the proof that CI registered the prior push still counts.
+        const registrationOnly = async (signal) => ({ ...(await reader(signal)), active: [] });
+        if (runsMayOverlap) log('This push cancels no run: running runs are not awaited, only the prior push in CI');
+        await wait({ read: runsMayOverlap ? registrationOnly : reader, ...settings, log });
         return { outcome: 'READY' };
       } catch (error) {
         if (error instanceof CiWaitBlocked) {
           return {
             outcome: OUTCOME.DEFERRED,
-            reason: deferReason(error.details, settings.timeoutMs),
+            reason: runsMayOverlap
+              ? deferReason(error.details, settings.timeoutMs).replace(
+                  'CI was not proven idle',
+                  'The prior mirror push was not proven registered in CI'
+                )
+              : deferReason(error.details, settings.timeoutMs),
             waitedMs: error.details?.waitedMs,
           };
         }

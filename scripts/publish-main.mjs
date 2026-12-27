@@ -26,6 +26,7 @@ import {
   exitCodeFor,
   OUTCOME,
 } from './lib/publication-guard.mjs';
+import { givesEveryMainPushItsOwnRun } from './lib/ci-push-guard.mjs';
 import { checkTmpSpace } from './lib/tmp-space-preflight.mjs';
 import { stampEnvironment } from './lib/push-gate-stamp.mjs';
 import { resolveKeepalive, sanitizeFailure } from './lib/ssh-origin-keepalive.mjs';
@@ -172,6 +173,16 @@ function fetchRemoteMain(remote, expectedSha, cwd, dependencies) {
     return fetchedSha.toLowerCase();
   } finally {
     if (fetched) dependencies.git(['update-ref', '-d', fetchRef], { cwd });
+  }
+}
+
+/** The pushed commit's own workflow decides which runs its push cancels. Unreadable means wait. */
+function pushCancelsNothing(sha, cwd, deps) {
+  try {
+    const workflow = deps.gitResult(['show', `${sha}:.github/workflows/ci.yml`], { cwd });
+    return workflow.status === 0 && givesEveryMainPushItsOwnRun(String(workflow.stdout));
+  } catch {
+    return false;
   }
 }
 
@@ -457,7 +468,8 @@ function mayNeedNoGate(target, sha, cwd, deps) {
  * The single protected publication entrypoint. Under PEDEC-43, one paid model may act as publisher.
  * Every path goes through the same decision before any CI poll or ref write:
  *   lease (a duplicate request is BUSY) -> fresh live refs -> ALREADY-DELIVERED (zero CI poll, zero push)
- *   -> lineage checks -> bounded CI wait (two quiet registered snapshots; a wait ending is never permission)
+ *   -> lineage checks -> bounded CI wait (two registered snapshots, quiet unless the push cancels nothing;
+ *      a wait ending is never permission)
  *   -> re-read the live refs after the wait (moved: start over, bounded) -> the pinned pushes.
  */
 export async function publishMain(
@@ -780,9 +792,13 @@ async function publishOnce(normalizedSha, cwd, deps, guard) {
   if (gated.stop) return gated.stop;
   const { batch } = gated;
 
-  // One bounded wait for the mirror CI to be idle and the prior mirror main to be registered. Origin and
-  // mirror are ONE batch: this is the only wait, before the first push, never between the two legs.
-  const ci = await guard.waitForCi({ priorMirrorSha: mirrorSha });
+  // One bounded wait for the prior mirror main to be registered in CI and, unless the candidate's push cannot
+  // cancel an earlier run, for CI to be idle. Origin and mirror are ONE batch: this is the only wait, before the
+  // first push, never between the two legs.
+  const ci = await guard.waitForCi({
+    priorMirrorSha: mirrorSha,
+    ...(pushCancelsNothing(normalizedSha, cwd, deps) && { runsMayOverlap: true }),
+  });
   if (ci.outcome !== 'READY') {
     return outcomeResult(ci.outcome ?? OUTCOME.DEFERRED, normalizedSha, ci.reason ?? 'CI was not proven idle', {
       origin: originSha,

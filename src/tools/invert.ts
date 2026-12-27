@@ -1,4 +1,5 @@
 import { createSelectionAlphaMask } from '../util/selection.ts';
+import { releaseCanvas } from '../util/release-canvas.ts';
 import type { ToolArgs } from '../contexts/tool-types.ts';
 import type { PositionedRasterSelectionMask, SelectionPointPaths } from '../contexts/general-types.ts';
 import type { CreatorToolParams, ProcessorToolParams, ToolResult } from './toolProcessors.ts';
@@ -48,18 +49,24 @@ export const invert =
   (args: ToolArgs): ToolResult => {
     const { size } = params;
     const canvas = new OffscreenCanvas(size.width, size.height);
-    const ctx = canvas.getContext('2d')!;
+    try {
+      const ctx = canvas.getContext('2d')!;
 
-    if (!('bitmap' in params)) return [canvas];
+      if (!('bitmap' in params)) return [canvas];
 
-    ctx.drawImage(params.bitmap, 0, 0, size.width, size.height);
-    const imageData = ctx.getImageData(0, 0, size.width, size.height);
+      ctx.drawImage(params.bitmap, 0, 0, size.width, size.height);
+      const imageData = ctx.getImageData(0, 0, size.width, size.height);
 
-    const { selection } = args as unknown as InvertToolArgs;
-    const selectionMask = selection ? createSelectionAlphaMask(selection, size, selection) : null;
+      const { selection } = args as unknown as InvertToolArgs;
+      const selectionMask = selection ? createSelectionAlphaMask(selection, size, selection) : null;
 
-    invertPixels(imageData.data, selectionMask);
-    ctx.putImageData(imageData, 0, 0);
+      invertPixels(imageData.data, selectionMask);
+      ctx.putImageData(imageData, 0, 0);
 
-    return [canvas];
+      return [canvas];
+    } catch (error) {
+      // No caller receives a canvas the run did not finish.
+      releaseCanvas(canvas);
+      throw error;
+    }
   };

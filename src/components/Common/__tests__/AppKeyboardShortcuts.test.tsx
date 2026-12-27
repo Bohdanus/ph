@@ -850,29 +850,65 @@ describe('AppKeyboardShortcuts clipboard', () => {
     expect(pasteSystemClipboardImage).not.toHaveBeenCalled();
   });
 
-  it('does not start the system clipboard fallback after the target document is replaced', async () => {
-    let resolveSelectionPaste!: (pasted: boolean) => void;
-    pasteSelectionClipboard.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          resolveSelectionPaste = resolve;
-        })
-    );
+  it.each([
+    ['document identity', 'incoming-document', 0],
+    ['document revision', 'document-1', 1],
+  ] as const)('does not fall back when only the %s changes during Paste', async (_field, documentId, revision) => {
+    let resolvePaste!: (pasted: boolean) => void;
+    const pending = new Promise<boolean>((resolve) => {
+      resolvePaste = resolve;
+    });
+    pasteSelectionClipboard.mockReturnValueOnce(pending);
     renderShortcuts();
 
-    press('v', { metaKey: true });
-    storeState.documentId = 'incoming-document';
-    storeState.documentRevision += 1;
-    resolveSelectionPaste(false);
+    expect(press('v', { metaKey: true })).toBe(true);
+    expect(pasteSelectionClipboard).toHaveBeenCalledTimes(1);
+    expect(pasteSystemClipboardImage).not.toHaveBeenCalled();
+
+    storeState.documentId = documentId;
+    storeState.documentRevision = revision;
+    resolvePaste(false);
     await flushAsync();
 
     expect(pasteSystemClipboardImage).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['disappears', true, false],
+    ['appears', false, true],
+  ] as const)(
+    'uses the request-start clipboard state when a local entry %s during Paste',
+    async (_change, presentAtStart, presentAtSettlement) => {
+      let resolvePaste!: (pasted: boolean) => void;
+      const pending = new Promise<boolean>((resolve) => {
+        resolvePaste = resolve;
+      });
+      const localEntry = { bitmap: {} };
+      storeState.selectionClipboard = presentAtStart ? localEntry : null;
+      pasteSelectionClipboard.mockReturnValueOnce(pending);
+      renderShortcuts();
+
+      expect(press('v', { ctrlKey: true })).toBe(true);
+      expect(pasteSelectionClipboard).toHaveBeenCalledTimes(1);
+      expect(pasteSystemClipboardImage).not.toHaveBeenCalled();
+
+      storeState.selectionClipboard = presentAtSettlement ? localEntry : null;
+      resolvePaste(false);
+      await flushAsync();
+
+      if (presentAtStart) {
+        expect(pasteSystemClipboardImage).not.toHaveBeenCalled();
+      } else {
+        expect(pasteSystemClipboardImage).toHaveBeenCalledExactlyOnceWith({
+          documentId: 'document-1',
+          documentRevision: 0,
+        });
+      }
+    }
+  );
+
   it('reports a Meta+C copy that returns false instead of dropping the failure', () => {
-    // The one call site with no `try` around it. `copySelection` returns `false` rather than
-    // throwing when no snapshot is possible, so before the boolean was read this press left
-    // nothing at all behind: no log, no UI change, and the key consumed by `preventDefault`.
+    // A missing snapshot returns false. The shortcut consumes the key and reports the failure.
     copyActiveSelection.mockReturnValue(false);
     const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
 
@@ -932,6 +968,108 @@ describe('AppKeyboardShortcuts clipboard', () => {
     }
   });
 
+  it.each([{ metaKey: true }, { ctrlKey: true }])(
+    'reports a thrown Copy once and allows the next press (%j)',
+    (modifiers) => {
+      const failure = new Error('copy failed');
+      copyActiveSelection.mockImplementationOnce(() => {
+        throw failure;
+      });
+      const report = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      try {
+        renderShortcuts();
+        expect(press('c', modifiers)).toBe(true);
+        expect(press('c', { ...modifiers, repeat: true })).toBe(true);
+        expect(copyActiveSelection).toHaveBeenCalledTimes(1);
+        expect(report).toHaveBeenCalledExactlyOnceWith('Failed to copy selection', failure);
+        expect(press('c', modifiers)).toBe(true);
+        expect(copyActiveSelection).toHaveBeenCalledTimes(2);
+        expect(report).toHaveBeenCalledTimes(1);
+      } finally {
+        report.mockRestore();
+      }
+    }
+  );
+
+  it.each([
+    ['internal', 'throw'],
+    ['internal', 'reject'],
+    ['system', 'throw'],
+    ['system', 'reject'],
+  ] as const)('contains a %s Paste %s and permits retry', async (stage, fault) => {
+    const failure = new Error('paste failed');
+    const failingMock = stage === 'internal' ? pasteSelectionClipboard : pasteSystemClipboardImage;
+    if (stage === 'system') pasteSelectionClipboard.mockResolvedValueOnce(false);
+    let rejectPaste!: (error: Error) => void;
+    if (fault === 'throw') {
+      failingMock.mockImplementationOnce(() => {
+        throw failure;
+      });
+    } else {
+      failingMock.mockImplementationOnce(
+        () =>
+          new Promise<boolean>((_, reject) => {
+            rejectPaste = reject;
+          })
+      );
+    }
+    const report = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const unhandled = vi.fn();
+    // In jsdom Node, a leaked promise is reported by the process, not window.
+    process.on('unhandledRejection', unhandled);
+    try {
+      renderShortcuts();
+      expect(press('v', { ctrlKey: true })).toBe(true);
+      expect(press('v', { ctrlKey: true, repeat: true })).toBe(true);
+      await flushAsync();
+      expect(pasteSelectionClipboard).toHaveBeenCalledTimes(1);
+      const expectedSystemCalls = stage === 'system' ? 1 : 0;
+      expect(pasteSystemClipboardImage).toHaveBeenCalledTimes(expectedSystemCalls);
+      if (stage === 'system') {
+        expect(pasteSystemClipboardImage).toHaveBeenCalledExactlyOnceWith({
+          documentId: 'document-1',
+          documentRevision: 0,
+        });
+      }
+      if (fault === 'reject') {
+        expect(report).not.toHaveBeenCalled();
+        rejectPaste(failure);
+      }
+      // A microtask flush alone cannot observe Node's unhandled-rejection event.
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 0);
+      });
+      expect(report).toHaveBeenCalledExactlyOnceWith('Failed to paste clipboard', failure);
+      expect(unhandled).not.toHaveBeenCalled();
+      expect(pasteSystemClipboardImage).toHaveBeenCalledTimes(expectedSystemCalls);
+
+      expect(press('v', { metaKey: true })).toBe(true);
+      await flushAsync();
+      expect(pasteSelectionClipboard).toHaveBeenCalledTimes(2);
+      expect(pasteSystemClipboardImage).toHaveBeenCalledTimes(expectedSystemCalls);
+      expect(report).toHaveBeenCalledTimes(1);
+    } finally {
+      process.off('unhandledRejection', unhandled);
+      report.mockRestore();
+    }
+  });
+
+  it('leaves Copy and Paste to a text field without invoking editor commands', () => {
+    renderShortcuts();
+    const input = document.createElement('input');
+    document.body.append(input);
+    input.focus();
+    try {
+      expect(press('c', { metaKey: true }, input)).toBe(false);
+      expect(press('v', { ctrlKey: true }, input)).toBe(false);
+      expect(copyActiveSelection).not.toHaveBeenCalled();
+      expect(pasteSelectionClipboard).not.toHaveBeenCalled();
+      expect(pasteSystemClipboardImage).not.toHaveBeenCalled();
+    } finally {
+      input.remove();
+    }
+  });
+
   it('duplicates through the clipboard with Meta+J', () => {
     renderShortcuts();
 
@@ -959,6 +1097,41 @@ describe('AppKeyboardShortcuts clipboard', () => {
       expect(layerViaCopy).toHaveBeenCalledTimes(1);
       expect(consoleErrorSpy).toHaveBeenCalledExactlyOnceWith('Failed to create a layer from the active selection');
     } finally {
+      consoleErrorSpy.mockRestore();
+    }
+  });
+
+  it('reports the original Layer via Copy rejection once from Meta+J', async () => {
+    const failure = new Error('selection snapshot readback failed');
+    let rejectCopy!: (error: Error) => void;
+    layerViaCopy.mockReturnValueOnce(
+      new Promise<boolean>((_, reject) => {
+        rejectCopy = reject;
+      })
+    );
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const unhandled = vi.fn();
+    window.addEventListener('unhandledrejection', unhandled);
+
+    try {
+      renderShortcuts();
+
+      expect(press('j', { metaKey: true })).toBe(true);
+      expect(press('j', { metaKey: true, repeat: true })).toBe(true);
+      expect(layerViaCopy).toHaveBeenCalledTimes(1);
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
+
+      rejectCopy(failure);
+      await flushAsync();
+
+      expect(consoleErrorSpy).toHaveBeenCalledExactlyOnceWith(
+        'Failed to create a layer from the active selection',
+        failure
+      );
+      expect(consoleErrorSpy.mock.calls[0]?.[1]).toBe(failure);
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('unhandledrejection', unhandled);
       consoleErrorSpy.mockRestore();
     }
   });

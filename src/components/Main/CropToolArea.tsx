@@ -22,6 +22,7 @@ import {
 import { drawLayersToCanvas } from '../../contexts/layer-renderer.ts';
 import { getSortedLayersArray } from '../../contexts/layer-utils.ts';
 import { useDevicePixelRatio } from '../../hooks/useDevicePixelRatio.ts';
+import { useDisplayBackingRevision } from '../../contexts/display-backing.ts';
 import { effectiveViewZoom } from '../../contexts/view-state.ts';
 
 type cropToolAreaProps = {
@@ -308,6 +309,7 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
   const { toolArgs, setToolArgs } = useCurrentTool();
   const { applyDocumentCrop } = useLayers();
   const dpr = useDevicePixelRatio();
+  const backingRevision = useDisplayBackingRevision();
 
   const args = toolArgs as CropToolArgs;
   const {
@@ -707,16 +709,17 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
   });
   const redrawCropChrome = rectHandles.redraw;
 
-  const previousDprRef = useRef(dpr);
+  const previousBackingRef = useRef(`${dpr}:${backingRevision}`);
   useEffect(() => {
-    if (previousDprRef.current === dpr) return;
-    previousDprRef.current = dpr;
+    const backing = `${dpr}:${backingRevision}`;
+    if (previousBackingRef.current === backing) return;
+    previousBackingRef.current = backing;
 
-    // Main resizes the shared overlay backing store when DPR changes. Canvas resize resets its
+    // Main resizes the shared overlay backing store when DPR changes, or later when memory allows. Canvas resize resets its
     // pixels, so restore rotated crop chrome in the next frame after that resize has run.
     const frame = requestAnimationFrame(redrawCropChrome);
     return () => cancelAnimationFrame(frame);
-  }, [dpr, redrawCropChrome]);
+  }, [dpr, backingRevision, redrawCropChrome]);
 
   // `painted` tracks pointer motion before `onChangeEnd` publishes the draft rect, so the crop box
   // and its retained-pixel preview can follow the pointer live. A committed/cancelled draft clears

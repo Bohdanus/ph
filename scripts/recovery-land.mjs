@@ -2,6 +2,7 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { lstatSync, realpathSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { parseArgs } from 'node:util';
 
@@ -9,6 +10,7 @@ import { isEntryPoint } from './lib/entrypoint.mjs';
 import { FULL_SHA } from './lib/landing/attempt-fence.mjs';
 import { isNativeChatId } from './lib/native-chat-id.mjs';
 import { readOwnerRecord } from './lib/ownership/index.mjs';
+import { pinnedGit } from './lib/pinned-git-transport.mjs';
 import { assertSupportedPlatform } from './lib/platform.mjs';
 import { publicationGraphEnv } from './lib/publication-git-graph.mjs';
 import { assertNativeWslAdopt, assertNativeWslCaller } from './lib/wsl-task-fleet.mjs';
@@ -61,6 +63,9 @@ export function verifyRecoveryLanding(options, { cwd, env }) {
   const root = realpathSync(cwd);
   const gitDir = join(root, '.git');
   const source = realpathSync(options.sourceWorktree);
+  assertNativeWslCaller(source, { env });
+  assertNativeWslAdopt(root, join(gitDir, 'objects'));
+  assertNativeWslAdopt(root, tmpdir());
   const graphEnv = publicationGraphEnv({ ...env, GIT_TERMINAL_PROMPT: '0' });
   const git = (where, label, ...args) => {
     const result = spawnSync('git', ['--no-optional-locks', '-c', 'http.followRedirects=false', ...args], {
@@ -71,7 +76,7 @@ export function verifyRecoveryLanding(options, { cwd, env }) {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     if (result.status !== 0) throw new Error('Recovery landing: ' + label + ' failed');
-    return result.stdout.trim();
+    return result.stdout.replace(/\n$/, '');
   };
   if (
     realpathSync(gitDir) !== gitDir ||
@@ -112,18 +117,29 @@ export function verifyRecoveryLanding(options, { cwd, env }) {
     throw new Error('Recovery landing: preserve unfinished work in the adopted source');
   git(root, 'reviewed ancestry', 'merge-base', '--is-ancestor', options.mainSha, options.incomingSha);
 
-  // The trusted fresh clone is single-writer. Recheck both configured endpoints,
-  // then read canonical main live, not the cached origin/main tracking ref.
+  // The trusted fresh clone is single-writer. Pin each exact configured
+  // endpoint and use the approved origin's live main as the review base.
+  let originEndpoint;
   for (const [remote, expected] of [
     ['origin', options.originDigest],
     ['mirror', options.mirrorDigest],
   ]) {
     const fetch = git(root, remote + ' fetch endpoint', 'remote', 'get-url', '--all', remote);
     const push = git(root, remote + ' push endpoint', 'remote', 'get-url', '--push', '--all', remote);
-    if (!fetch || /[\r\n]/.test(fetch) || fetch !== push || sha256(fetch) !== expected)
+    if (!fetch || /[\0\r\n]/.test(fetch) || fetch !== push || sha256(fetch) !== expected)
       throw new Error('Recovery landing: approved ' + remote + ' endpoint changed');
+    if (remote === 'origin') originEndpoint = fetch;
   }
-  const main = git(root, 'live canonical main', 'ls-remote', '--exit-code', 'origin', 'refs/heads/main');
+  let main;
+  try {
+    main = pinnedGit(['ls-remote', '--exit-code', '--', originEndpoint, 'refs/heads/main'], {
+      cwd: root,
+      env: graphEnv,
+      strictRead: true,
+    });
+  } catch {
+    throw new Error('Recovery landing: live canonical main read failed');
+  }
   if (main !== options.mainSha + '\trefs/heads/main')
     throw new Error('Recovery landing: canonical main moved; synchronize and re-review before landing');
   return { root, graphEnv };

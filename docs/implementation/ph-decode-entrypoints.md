@@ -24,6 +24,13 @@ the test is where that change will be visible.
 
 ## The three user actions
 
+Open and drop share one custody (`src/contexts/open-decode-lane.ts`, PEWORK-1504, PEWORK-1642): one of their
+files is decoded and published at a time, and the first command to take it wins. A command takes it before it asks a
+question or opens a chooser; a later one is refused with a notice, nothing waits, and nothing is replaced. Elapsed time
+never starts a second decode: after `OPEN_STUCK_AFTER_MS` the notice a refused command gets says to save and reload.
+Paste, Add Photo and autosave recovery do not take the custody, so each of those can still decode while an open or a
+drop does.
+
 All three end in one function, `loadDocumentFile` in `src/contexts/image-load-save-utils.ts`. It reads
 the first 64 bytes, then picks a loader by file extension, MIME type or byte signature, in this order:
 PSD, TIFF, BMP, AVIF, ICO, GIF, SVG, then everything else.

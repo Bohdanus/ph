@@ -346,9 +346,10 @@ describe('second-photo picker integration', () => {
 
   it('does not publish a photo whose charge was released as it was adopted', async () => {
     // What the registry does when the document was disposed, or it shut down, before the charge arrived.
-    const attach = vi
-      .spyOn(getAssetRegistry(), 'attachDocumentRelease')
-      .mockImplementation((_id, release) => release());
+    const attach = vi.spyOn(getAssetRegistry(), 'attachDocumentRelease').mockImplementation((_id, release) => {
+      release();
+      return () => {};
+    });
     try {
       renderHarness();
       fireEvent.click(screen.getByRole('button', { name: 'Seed A' }));

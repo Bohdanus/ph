@@ -84,6 +84,8 @@ vi.mock('../../contexts/useLayer.ts', () => ({
 vi.mock('../../contexts/presentation-evaluator.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../contexts/presentation-evaluator.ts')>()),
   stageProcessorInput,
+  // The filter hooks ask only for the staged frame; one double counts and fails both.
+  describeProcessorStaging: stageProcessorInput,
 }));
 
 const SIDE = 10;
@@ -489,11 +491,12 @@ const selectedStack = (): void => {
 };
 
 describe('Apply asks the gate about the selection too (review)', () => {
-  // With a selection the planner adds the mask: the v1 Invert stack on 10 x 10 needs 1,700 CPU bytes instead of 1,600.
+  // With a selection the planner adds the mask and building it: the v1 Invert stack on 10 x 10 needs 2,400 CPU bytes
+  // instead of 1,600.
   it('a recomputing Apply is admitted as a commit WITH its selection, and the budget bites on the mask', async () => {
     expect(planFilterStackPeak({ stack: invertStack, width: SIDE, height: SIDE, hasSelection: true })).toMatchObject({
       ok: true,
-      cpuBytes: STACK_CPU + 100,
+      cpuBytes: STACK_CPU + 800,
     });
     install({ maxCpuBytesPerRun: STACK_CPU });
     const { result } = renderGallery();

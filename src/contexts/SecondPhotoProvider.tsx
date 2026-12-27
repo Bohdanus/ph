@@ -6,6 +6,7 @@ import { leftSurfacesUnfreed, prepareDocumentSurfaces } from '../util/document-s
 import { createHistoryItem } from './history-utils.ts';
 import { documentFrameFromSize } from './document-frame.ts';
 import { createLayerSource } from './layer-utils.ts';
+import { retryDisplayBacking } from './display-backing.ts';
 import { getAssetRegistry } from './asset-registry.ts';
 import { loadDocumentFile } from './image-load-save-utils.ts';
 import { useStore } from './StoreContext.tsx';
@@ -301,6 +302,7 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
         const drain = () => {
           try {
             scratch?.drained();
+            retryDisplayBacking();
           } catch (error) {
             console.error('Decoder scratch stays charged: its release failed', error);
           }

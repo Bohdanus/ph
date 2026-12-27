@@ -64,6 +64,7 @@ import { existsSync, lstatSync, readFileSync, realpathSync, writeFileSync } from
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { samePath } from './lib/path-identity.mjs';
+import { assertNativeWslCheckout, assertNativeWslDesignation } from './lib/wsl-task-fleet.mjs';
 
 /**
  * The environment variable that lets a commit be recorded in the main worktree.
@@ -112,6 +113,8 @@ export function registerMainWorktree(
 ) {
   const git = (args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   try {
+    // Before the first Git call or write, either of which on WSL could reach through to a Windows mount.
+    assertNativeWslCheckout(cwd, { roster: false });
     let branchRef = null;
     try {
       branchRef = git(['symbolic-ref', '--quiet', 'HEAD']);
@@ -151,22 +154,19 @@ export function registerMainWorktree(
     } catch {
       // The first main-worktree registration has no identity token yet.
     }
+    const knownGitDir = sameAsSaved(gitDir, { gitDir: registeredGitDir });
     if (
       branchRef !== 'refs/heads/main' &&
       (!allowDetached ||
         branchRef !== null ||
-        !samePath(registeredGitDir, gitDir) ||
-        (!samePath(registeredPath, worktreePath) && registeredIdentity !== readMainWorktreeIdentity(gitDir)))
+        !knownGitDir ||
+        (!sameAsSaved(worktreePath, { path: registeredPath }) &&
+          registeredIdentity !== readMainWorktreeIdentity(gitDir)))
     ) {
       return false;
     }
     const worktreeIdentity = readMainWorktreeIdentity(gitDir);
-    if (
-      !samePath(registeredGitDir, gitDir) ||
-      !registeredIdentity ||
-      !worktreeIdentity ||
-      registeredIdentity !== worktreeIdentity
-    ) {
+    if (!knownGitDir || !registeredIdentity || !worktreeIdentity || registeredIdentity !== worktreeIdentity) {
       registeredIdentity = randomUUID();
       writeFileSync(join(gitDir, MAIN_WORKTREE_ID_FILENAME), `${registeredIdentity}\n`, { mode: 0o600 });
       git(['config', '--local', MAIN_WORKTREE_ID_KEY, registeredIdentity]);
@@ -183,6 +183,17 @@ export function registerMainWorktree(
     }
     return false;
   }
+}
+
+// Comparing two paths resolves both, so a saved one that reaches a Windows mount is only compared as text.
+function sameAsSaved(actual, { path = null, gitDir = null }) {
+  const saved = path ?? gitDir;
+  try {
+    assertNativeWslDesignation(path, gitDir);
+  } catch {
+    return saved === actual;
+  }
+  return samePath(saved, actual);
 }
 
 /**
@@ -309,11 +320,13 @@ export function resolveWorktree(cwd = process.cwd()) {
       registerMainWorktree(cwd);
     }
     const hasRegisteredMainIdentity =
-      samePath(registeredMainGitDir, gitDir) &&
+      sameAsSaved(gitDir, { gitDir: registeredMainGitDir }) &&
       Boolean(registeredMainIdentity) &&
       registeredMainIdentity === readMainWorktreeIdentity(gitDir);
     const isDesignatedMainWorktree =
-      isMainWorktree || hasRegisteredMainIdentity || (branchRef === null && samePath(registeredMainPath, worktreePath));
+      isMainWorktree ||
+      hasRegisteredMainIdentity ||
+      (branchRef === null && sameAsSaved(worktreePath, { path: registeredMainPath }));
     return {
       gitDir,
       commonDir,

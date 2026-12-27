@@ -117,6 +117,15 @@ type FillMatch = {
 type FillRegion = FillMatch & { imageData: ImageData };
 
 /**
+ * The recorded click is `point - origin`; adding the origin back can land one ulp under the whole number it started
+ * from when the raster starts on a fraction, and the seed is floored: that would ask about the neighbouring pixel.
+ */
+const snapToWhole = (value: number): number => {
+  const whole = Math.round(value);
+  return Math.abs(value - whole) < 1e-6 ? whole : value;
+};
+
+/**
  * All Layers. Matching runs on the composite, in document coordinates, so Tolerance and Contiguous mean
  * what the user sees: two parts of the layer joined only outside it are one region. Each raster pixel
  * then takes the verdict of the document pixel under its centre. Matched area outside the raster is
@@ -136,7 +145,10 @@ export const createAllLayersFillMask = (
     throw new RangeError('The document is too large to sample all layers for a fill');
   const region = createFloodFillMask(
     readSourcePixels(sample.bitmap, { width, height }),
-    { x: layerBounds.x + args.pos.x - sample.x, y: layerBounds.y + args.pos.y - sample.y },
+    {
+      x: snapToWhole(layerBounds.x + args.pos.x - sample.x),
+      y: snapToWhole(layerBounds.y + args.pos.y - sample.y),
+    },
     { tolerance: args.tolerance, contiguous: args.contiguous }
   );
   if (!region) return null;

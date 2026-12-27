@@ -53,7 +53,7 @@ function canvas2d(width: number, height: number, owned?: HTMLCanvasElement[]) {
   return { canvas, ctx };
 }
 
-/** Resets a canvas the export created. It never throws, so the export's own result or error stands. */
+/** Resets a canvas the import or the export created. It never throws, so their own result or error stands. */
 function retireCanvas(canvas: HTMLCanvasElement) {
   try {
     canvas.width = 0;
@@ -73,6 +73,11 @@ export interface LoadPsdOptions {
    * and a marker that is missing, unknown or does not fit the file is ignored.
    */
   background?: unknown;
+  /**
+   * Asked once the codec has been fetched, which is a yield, and before it reads a byte. `false` abandons the load with an
+   * error, so a caller whose request was overtaken or torn down meanwhile does not pay for the decode (PEWORK-95).
+   */
+  isWanted?: () => boolean;
 }
 
 /**
@@ -212,6 +217,7 @@ export async function loadPsd(buffer: ArrayBuffer, options: LoadPsdOptions = {})
   const size = validatePsdHeader(buffer);
   admitPsdLayers(buffer, size);
   const { readPsd, getLayerImageData, getCompositeImageData } = await import('ag-psd');
+  if (options.isWanted && !options.isWanted()) throw new Error('The PSD load was superseded before it was decoded');
   const layers: LayersRecord = {};
   const warnings: string[] = [];
   const psd = readPsd(buffer, {
@@ -232,6 +238,9 @@ export async function loadPsd(buffer: ArrayBuffer, options: LoadPsdOptions = {})
   let pixels = size.width * size.height;
   let count = 0;
   const withInflatedChannels = boundedZipDecoder();
+  // Every canvas the import makes for the document it is building, taken before anything can fail on it (PEWORK-1662).
+  // The document that is returned owns them; a failure returns nothing, so they are reset here instead.
+  const owned: HTMLCanvasElement[] = [];
   function visit(children: PsdLayer[], visible = true, opacity = 1, locked = false) {
     for (const source of children) {
       if (++count > MAX_PSD_LAYERS) throw new Error('PSD has too many layers (maximum 2000)');
@@ -302,7 +311,7 @@ export async function loadPsd(buffer: ArrayBuffer, options: LoadPsdOptions = {})
         pixels += Math.max(0, image.width * image.height - declaredPixels);
         if (pixels > MAX_PSD_PIXELS) throw new Error('PSD exceeds the 64 megapixel total raster budget');
       }
-      const { canvas, ctx } = canvas2d(image ? image.width : 1, image ? image.height : 1);
+      const { canvas, ctx } = canvas2d(image ? image.width : 1, image ? image.height : 1, owned);
       if (image) {
         const data = ctx.createImageData(image.width, image.height);
         data.data.set(image.data);
@@ -363,48 +372,54 @@ export async function loadPsd(buffer: ArrayBuffer, options: LoadPsdOptions = {})
       };
     }
   }
-  // ag-psd's reader/writer preserve PSD record order: bottom layer first.
-  visit(psd.children ?? []);
-  if (!Object.keys(layers).length) {
-    const image = getCompositeImageData(psd);
-    if (image) {
-      const { canvas, ctx } = canvas2d(size.width, size.height);
-      const data = ctx.createImageData(size.width, size.height);
-      data.data.set(image.data);
-      ctx.putImageData(data, 0, 0);
-      const id = uuidv4();
-      layers[id] = {
-        id,
-        name: 'Composite',
-        bitmap: canvas,
-        tmpCanvas: null,
-        isBedrock: false,
-        visible: true,
-        opacity: 1,
-        fillOpacity: 1,
-        locked: false,
-        blendMode: 'source-over',
-        order: 0,
-        pos: { x: 0, y: 0, ...size },
-        presentationBounds: null,
-        source: { kind: 'image', bitmap: canvas, name: 'Composite', isBedrock: true, size: { ...size } },
-        operations: [],
-      };
-      warnings.push('No leaf layers; imported the flattened composite image.');
-      // An RGB file has three colour channels, a grayscale one has one. From four channels on the codec reads the first
-      // extra one as alpha, even if it is a saved selection, and skips the rest; with fewer it skips every extra one.
-      const channels = psd.channels ?? 0;
-      if (channels > (psd.colorMode === 1 ? 1 : 3)) {
-        warnings.push(
-          channels > 3
-            ? 'Extra channels are not preserved, and the first is applied to the composite as transparency.'
-            : 'Extra channels are not preserved.'
-        );
+  try {
+    // ag-psd's reader/writer preserve PSD record order: bottom layer first.
+    visit(psd.children ?? []);
+    if (!Object.keys(layers).length) {
+      const image = getCompositeImageData(psd);
+      if (image) {
+        const { canvas, ctx } = canvas2d(size.width, size.height, owned);
+        const data = ctx.createImageData(size.width, size.height);
+        data.data.set(image.data);
+        ctx.putImageData(data, 0, 0);
+        const id = uuidv4();
+        layers[id] = {
+          id,
+          name: 'Composite',
+          bitmap: canvas,
+          tmpCanvas: null,
+          isBedrock: false,
+          visible: true,
+          opacity: 1,
+          fillOpacity: 1,
+          locked: false,
+          blendMode: 'source-over',
+          order: 0,
+          pos: { x: 0, y: 0, ...size },
+          presentationBounds: null,
+          source: { kind: 'image', bitmap: canvas, name: 'Composite', isBedrock: true, size: { ...size } },
+          operations: [],
+        };
+        warnings.push('No leaf layers; imported the flattened composite image.');
+        // An RGB file has three colour channels, a grayscale one has one. From four channels on the codec reads the first
+        // extra one as alpha, even if it is a saved selection, and skips the rest; with fewer it skips every extra one.
+        const channels = psd.channels ?? 0;
+        if (channels > (psd.colorMode === 1 ? 1 : 3)) {
+          warnings.push(
+            channels > 3
+              ? 'Extra channels are not preserved, and the first is applied to the composite as transparency.'
+              : 'Extra channels are not preserved.'
+          );
+        }
       }
     }
+    const resolution = psdResolution(psd);
+    return { size, layers, warnings, ...(resolution !== null ? { resolution } : {}) };
+  } catch (error) {
+    // Nothing is returned, so nothing else can reach these. Each is reset on its own; the original error stands.
+    owned.forEach(retireCanvas);
+    throw error;
   }
-  const resolution = psdResolution(psd);
-  return { size, layers, warnings, ...(resolution !== null ? { resolution } : {}) };
 }
 
 export async function savePsd(

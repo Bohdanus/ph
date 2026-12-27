@@ -12,6 +12,7 @@ import {
   classifyCandidate,
   extractCandidates,
   namesCodePositively,
+  SYNC_MERGE,
   reconcileRows,
   reconcileToCsv,
   trailerCodes,
@@ -553,8 +554,11 @@ describe('ancestry is not attribution', () => {
     expect(row.verdict).toBe('landed-unattributed');
     expect(row.candidates[0].attribution).toMatchObject({ kind: 'url-base', attributed: false });
     expect(row.reasons).toContain('unattributed:url-base');
-    // even if that base commit happens to name the row, it is still a base, not the delivery
-    expect(verdictOf(r, 'PEWORK-33', `https://github.com/o/r/blob/${P1}/x`).verdict).toBe('landed-unattributed');
+    // even if that base commit happens to name the row, it is still a base, not the delivery: its tag only makes it
+    // worth a look
+    const own = verdictOf(r, 'PEWORK-33', `https://github.com/o/r/blob/${P1}/x`);
+    expect(own.verdict).toBe('possibly-landed');
+    expect(own.candidates[0].attribution).toMatchObject({ kind: 'url-base', attributed: false });
   });
 
   it('a commit link is a citation of the commit, not a base; the same word in prose too is not a base', () => {
@@ -803,7 +807,66 @@ describe('attribution helpers', () => {
     expect(namesCodePositively('PEWORK-1x2', 'PEWORK-1.2')).toBe(false);
   });
 
-  it('negation applies within the same clause and the same 48 characters, and a positive mention elsewhere still counts', () => {
+  // Both subjects are on main; read as negated, their tickets looked undone.
+  it('a negation of something else in the subject does not negate the ticket tag after it', () => {
+    const ciBrief = 'feat(ci-brief): compare failure causes, not test names alone (PEWORK-1215, PEWORK-1218)';
+    const smudge = 'fix(smudge): a held partial stroke is not published by an unrelated flush (PEWORK-1375)';
+    expect(namesCodePositively(ciBrief, 'PEWORK-1215')).toBe(true);
+    expect(namesCodePositively(ciBrief, 'PEWORK-1218')).toBe(true);
+    expect(namesCodePositively(smudge, 'PEWORK-1375')).toBe(true);
+    expect(namesCodePositively('feat: nothing unrelated here (PEWORK-5)', 'PEWORK-5')).toBe(true);
+    expect(namesCodePositively('not only PEWORK-5', 'PEWORK-5')).toBe(true);
+    // A negation that ends its own sentence does not reach into the tag behind it.
+    expect(namesCodePositively('fix: close the lock when it should not (PEWORK-5)', 'PEWORK-5')).toBe(true);
+    expect(namesCodePositively('fix: skip files that do not change (PEWORK-5)', 'PEWORK-5')).toBe(true);
+    expect(namesCodePositively('fix: clicking outside no longer closes (PEWORK-5)', 'PEWORK-5')).toBe(true);
+  });
+
+  it('a negation that is about the ticket still applies, through its own words and a list of codes', () => {
+    for (const subject of [
+      'unrelated to PEWORK-5',
+      "this isn't part of PEWORK-5",
+      'not a fix for PEWORK-5',
+      'other than PEWORK-5',
+      'does not touch PEWORK-4, PEWORK-5',
+      'covers everything except PEWORK-4 and PEWORK-5',
+      'does not fully fix PEWORK-5',
+      'no longer closes PEWORK-5',
+      'no fix yet (PEWORK-5)',
+      'not a full fix for PEWORK-5',
+      'not closing out PEWORK-5',
+      'does not solve PEWORK-5',
+      'does not finish (PEWORK-5)',
+      'not fixed: PEWORK-5',
+      'partial, not done yet (PEWORK-4, PEWORK-5)',
+    ]) {
+      expect(namesCodePositively(subject, 'PEWORK-5'), subject).toBe(false);
+    }
+  });
+
+  it('tells a merge of main into a branch from a merge of work into main', () => {
+    for (const subject of [
+      'Merge main into task/pework-5-thing',
+      "Merge remote-tracking branch 'origin/main' into task/x",
+      'merge: main into the task branch before landing',
+      'merge: sync latest origin main',
+      'Merge origin/main',
+      'Sync main for export cancellation fix',
+      'Sync PEWORK-5 with published main',
+    ]) {
+      expect(SYNC_MERGE.test(subject), subject).toBe(true);
+    }
+    for (const subject of [
+      'Merge task/pework-5-thing into main',
+      'Merge the main menu fix into main (PEWORK-5)',
+      'Merge main-menu into main',
+      'Merge the thing into main',
+    ]) {
+      expect(SYNC_MERGE.test(subject), subject).toBe(false);
+    }
+  });
+
+  it('negation applies within the same clause, and a positive mention elsewhere still counts', () => {
     expect(namesCodePositively('Not related to PEWORK-5', 'PEWORK-5')).toBe(false);
     expect(namesCodePositively("doesn't change PEWORK-5", 'PEWORK-5')).toBe(false);
     expect(namesCodePositively('without PEWORK-5', 'PEWORK-5')).toBe(false);

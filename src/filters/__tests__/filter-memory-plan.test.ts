@@ -279,7 +279,7 @@ describe('planFilterPeak: exact hand-computed coefficients', () => {
     expect(plan.cpuBytes).toBe(16 * n + 65_536);
   });
 
-  it('Invert v2 holds 12N; with a selection the CPU adds the mask N and the coverage output 4N', () => {
+  it('Invert v2 holds 12N; with a selection the CPU adds the mask N and building it 11N', () => {
     const plan = ok(
       planFilterPeak({
         type: 'adjustment.invert',
@@ -291,8 +291,9 @@ describe('planFilterPeak: exact hand-computed coefficients', () => {
       })
     );
     expect(plan.gpuBytes).toBe(12 * 1000);
-    // processor 12N + mask N, then the larger of the run (readback 4N) and the end (result 4N + coverage 4N).
-    expect(plan.cpuBytes).toBe(12 * 1000 + 1000 + 8 * 1000);
+    // processor 12N + mask N, then the largest of: building the mask (11N), the run (readback 4N) and the end (result
+    // 4N + coverage 4N).
+    expect(plan.cpuBytes).toBe(12 * 1000 + 1000 + 11 * 1000);
   });
 
   it('Unsharp Mask adds the combine output 4N to the Gaussian', () => {

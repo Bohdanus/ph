@@ -208,6 +208,19 @@ describe('the reviewed pattern list', () => {
     expect(computeSurfaceDigest(tree(A, C)).digest).toBe(base);
   });
 
+  it('a change to session acceptance invalidates the previous GPU receipt (PEWORK-1530)', () => {
+    const tree = (session, other) =>
+      parseLsTree(
+        lsTree([
+          ['100644', 'blob', session, 'src/engine/workspace/session-identity.ts'],
+          ['100644', 'blob', other, 'src/util/zip.ts'],
+        ])
+      );
+    const base = computeSurfaceDigest(tree(A, B)).digest;
+    expect(computeSurfaceDigest(tree(C, B)).digest).not.toBe(base);
+    expect(computeSurfaceDigest(tree(A, C)).digest).toBe(base);
+  });
+
   it('includes the runner, the qualification definition and every qualification spec, and no unit test', () => {
     const list = [...FILTER_GPU_SURFACE_PATTERNS];
     expect(list).toContain('src/filters/**');
@@ -228,6 +241,8 @@ describe('the surface contains what src/filters imports (static value-import clo
     'src/util/draw.ts': 'brush and path drawing; selection.ts takes only pointsBoundingPos (bounds of a path)',
     'src/util/rect.ts': 'rectangle arithmetic of selection bounds, not pixel values',
     'src/util/canvas.ts': 'resetOverlayAlpha for the on-screen selection overlay, not filter output',
+    'src/util/release-canvas.ts':
+      'gives back the backing store of a canvas the caller is done with; no canvas whose pixels are returned is passed',
     'src/contexts/document-frame.ts': 'document-to-canvas coordinate mapping of selection paths',
   };
 

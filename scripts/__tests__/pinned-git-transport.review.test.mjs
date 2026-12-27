@@ -87,6 +87,12 @@ describe('pinnedGit refuses before it runs any git', () => {
     );
   });
 
+  it('limits strict transport to remote reads', () => {
+    expect(() => pinnedGit(['fetch', 'x'], { ...none, strictRead: true })).toThrow(
+      'strict pinned transport only supports ls-remote'
+    );
+  });
+
   it.each([
     ['a name that is not origin or mirror', ['push', 'x'], 'upstream'],
     ['an operation that is not a push', ['ls-remote', 'x'], 'origin'],
@@ -118,6 +124,9 @@ describe.skipIf(process.platform === 'win32')('pinnedGit isolation', () => {
     git(['config', `url.${other}.pushInsteadOf`, target]);
     expect(spawnSync('git', ['ls-remote', target, 'refs/heads/main'], { cwd, env, encoding: 'utf8' }).stdout).toBe('');
     expect(pinnedGit(['ls-remote', '--exit-code', target, 'refs/heads/main'], { cwd, env })).toContain(sha);
+    expect(
+      pinnedGit(['ls-remote', '--exit-code', '--', target, 'refs/heads/main'], { cwd, env, strictRead: true })
+    ).toBe(sha + '\trefs/heads/main');
 
     git(['commit', '-q', '--allow-empty', '-m', 'next']);
     const next = git(['rev-parse', 'HEAD']);
@@ -147,6 +156,7 @@ describe.skipIf(process.platform === 'win32')('pinnedGit isolation', () => {
       const out = pinnedGit(['ls-remote', '--exit-code', `ssh://fixture${target}`, 'refs/heads/main'], {
         cwd,
         env: { ...env, PATH: `${bin}${path.delimiter}${env.PATH}`, GIT_SSH_COMMAND: wanted, GIT_SSH_VARIANT: 'ssh' },
+        strictRead: true,
       });
       expect(out).toContain(sha);
       expect(readFileSync(receipt, 'utf8').trim().split('\n')).toEqual(['wanted']);

@@ -455,6 +455,26 @@ describe('an unfinished crop goes with the photo, and the offer says so', () => 
     expect(labels()).toEqual(['b']);
   });
 
+  it('refuses held Space when the same pressure offer acquires a crop-loss warning', async () => {
+    const alone = await refused(false, () => cropBox(null));
+    const first = discardOffer('a')!;
+    fireEvent.keyDown(first, { key: ' ', code: 'Space' });
+    drawCrop();
+    const warned = cropOffer('Discard changes to "a" and close')!;
+    expect(warned).toBe(first);
+    fireEvent.keyDown(warned, { key: ' ', code: 'Space', repeat: true });
+    fireEvent.keyUp(warned, { key: ' ', code: 'Space' });
+    await press(warned);
+    expect(alone).not.toHaveBeenCalled();
+    expect(labels()).toEqual(['a', 'b']);
+
+    fireEvent.keyDown(warned, { key: ' ', code: 'Space' });
+    fireEvent.keyUp(warned, { key: ' ', code: 'Space' });
+    await press(warned);
+    expect(alone).toHaveBeenCalledTimes(1);
+    expect(labels()).toEqual(['b']);
+  });
+
   // A real press begins before its click, so the wording noted at the start must be the one on the button.
   it('closes on a pointer press that began on the crop warning', async () => {
     const alone = await refused(false);
@@ -555,6 +575,27 @@ describe('what a notice may not do', () => {
     expect(screen.getByRole('alert').firstElementChild).toHaveClass(...above);
   });
 
+  it('marks every notice, so the shell can end a widened dock above it, and nothing else', async () => {
+    installLedger();
+    await withActive('a', 'a', 'b', 'c');
+    const marked = () => document.querySelectorAll('[data-photo-notice]');
+    expect(marked()).toHaveLength(0);
+    failNextRelease();
+    await press(closeButton('c'));
+    expect(screen.getByTestId('unfinished-close')).toHaveAttribute('data-photo-notice');
+    expect(marked()).toHaveLength(1);
+    exhaustMemory();
+    await press(closeButton('a'));
+    expect(anyOffer()!.closest('[role="alert"]')).toHaveAttribute('data-photo-notice');
+    expect(marked()).toHaveLength(2);
+    await press(tab('c'));
+    expect(screen.getByRole('alert')).toHaveAttribute('data-photo-notice');
+    expect(marked()).toHaveLength(2);
+    // The strip and its tiles are not notices.
+    expect(screen.getByTestId('photo-carousel-root').closest('[data-photo-notice]')).toBeNull();
+    expect(screen.getByTestId('photo-carousel-root').querySelector('[data-photo-notice]')).toBeNull();
+  });
+
   it('puts an error above the strip too', async () => {
     await withActive('a', 'a', 'b');
     vi.spyOn(handle.owner, 'closePhoto').mockResolvedValueOnce({ ok: false, reason: 'neighbor-failed' });
@@ -637,6 +678,35 @@ describe('a photo whose release failed', () => {
     await press(retry()!);
     expect(labels()).toEqual(['a']);
     expect(screen.queryByTestId('unfinished-close')).toBeNull();
+  });
+
+  it('gets a notice of its own for each unfinished photo, marked, with no clash of keys or ids', async () => {
+    installLedger();
+    await withActive('a', 'a', 'b', 'c');
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    failNextRelease();
+    await press(closeButton('b'));
+    failNextRelease();
+    await press(closeButton('c'));
+    const notices = screen.getAllByTestId('unfinished-close');
+    expect(notices.map((notice) => notice.textContent)).toEqual([
+      expect.stringContaining('"b": Could not finish closing'),
+      expect.stringContaining('"c": Could not finish closing'),
+    ]);
+    for (const notice of notices) expect(notice).toHaveAttribute('data-photo-notice');
+    const named = notices.map((notice) => notice.querySelector('span')!.id);
+    expect(new Set(named).size).toBe(2);
+    expect(
+      screen.getAllByRole('button', { name: 'Try closing again' }).map((b) => b.getAttribute('aria-describedby'))
+    ).toEqual(named);
+    expect(errors.mock.calls.filter(([message]) => String(message).includes('same key'))).toEqual([]);
+
+    // One of them closing leaves the other's notice where it was.
+    await press(screen.getAllByRole('button', { name: 'Try closing again' })[0]!);
+    expect(labels()).toEqual(['a', 'c']);
+    expect(screen.getAllByTestId('unfinished-close')).toHaveLength(1);
+    expect(screen.getByTestId('unfinished-close')).toHaveTextContent('"c": Could not finish closing');
+    expect(errors.mock.calls.filter(([message]) => String(message).includes('same key'))).toEqual([]);
   });
 
   it('left by a close without a neighbour it is not opened from the shell, and keeps the keyboard', async () => {

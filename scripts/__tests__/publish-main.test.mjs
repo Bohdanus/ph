@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { describeError, describeOutcome, describeTransport, parseArgs, publishMain } from '../publish-main.mjs';
 import { DELIVERY_WAIT, exitCodeFor, OUTCOME } from '../lib/publication-guard.mjs';
@@ -484,6 +485,49 @@ describe('publishMain temp-space preflight: it protects a gate run, never a no-o
     expect(leases).toEqual({ calls: 1, releases: 1 });
     expect(harness.gateRuns).toEqual([]);
     expect(harness.pushes).toEqual([]);
+  });
+
+  describe('the CI wait and the pushed commit\u2019s own workflow', () => {
+    const workflow = readFileSync('.github/workflows/ci.yml', 'utf8').replaceAll('\r\n', '\n');
+    const asks = async (shown) => {
+      const harness = createHarness();
+      const shownRefs = [];
+      const waits = [];
+      const gitResult = (args, options) =>
+        args[0] === 'show' ? (shownRefs.push(args[1]), shown) : harness.gitResult(args, options);
+      const guard = { ...readyGuard, waitForCi: async (request) => (waits.push(request), { outcome: 'READY' }) };
+      await run({ ...harness, gitResult }, { guard, tmpSpace: () => SPACE_OK });
+      return { shownRefs, waits };
+    };
+
+    it('lets runs overlap when the candidate gives every main push a run of its own', async () => {
+      const { shownRefs, waits } = await asks({ status: 0, stdout: workflow });
+      expect(shownRefs).toEqual([`${REVIEWED}:.github/workflows/ci.yml`]);
+      expect(waits).toEqual([{ priorMirrorSha: ORIGIN, runsMayOverlap: true }]);
+    });
+
+    it.each([
+      [
+        'the older group, which cancels the previous run',
+        { status: 0, stdout: workflow.replace("github.event_name == 'push' && github.sha || ", '') },
+      ],
+      ['a commented out group line', { status: 0, stdout: workflow.replace('  group: ci-', '  # group: ci-') }],
+      [
+        'a second concurrency block on a job',
+        { status: 0, stdout: `${workflow}\n    concurrency:\n      group: one\n      cancel-in-progress: true\n` },
+      ],
+      [
+        'the group line under another key',
+        {
+          status: 0,
+          stdout: workflow.replace('\nconcurrency:\n', '\nconcurrency:\n  cancel-in-progress: true\nenv:\n'),
+        },
+      ],
+      ['an unreadable workflow', { status: 128, stdout: '' }],
+    ])('asks for an idle CI with %s', async (_name, shown) => {
+      const { waits } = await asks(shown);
+      expect(waits).toEqual([{ priorMirrorSha: ORIGIN }]);
+    });
   });
 
   describe('with a proof from an earlier run of the same candidate', () => {

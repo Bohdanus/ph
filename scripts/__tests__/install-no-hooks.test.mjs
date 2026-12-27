@@ -26,6 +26,7 @@ vi.setConfig({ testTimeout: 60_000 });
 const SCRIPTS = path.resolve(import.meta.dirname, '..');
 const COPIED = [
   'install-git-hooks.js',
+  'lib/wsl-task-fleet.mjs',
   'protection-profile.mjs',
   'lib/protection-profile.mjs',
   'lib/entrypoint.mjs',

@@ -12,8 +12,9 @@ import { MAX_RASTER_SELECTION_PIXELS } from '../util/selection-mask.ts';
  * The three commands share one write path (`updateLayerByTool`) and one set of refusals, so the
  * reasons live here once instead of three times. `rasterCommandRefusal` answers before anything
  * runs, which is what lets a panel disable Apply with its reason and the menu disable Invert with
- * its reason. The two failure codes cover what can only be known by trying: staging the layer for
- * the selection mask, and the commit itself, which reports nothing but `false`.
+ * its reason. The two failure codes cover what can only be known by trying: reading the layer for a
+ * selection (its frame for Invert and Curves, its staged pixels for a filter), and the commit
+ * itself, which reports nothing but `false`.
  *
  * The background (bedrock) layer is not refused. As in Photoshop, these three commands edit the
  * Background's pixels in place and it stays the Background: one `TOOL_ACTION`, replayed on top of

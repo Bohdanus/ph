@@ -35,8 +35,8 @@ const REVIEWED = {
   },
   'assert-worktree.test.mjs': {
     scope:
-      'Checkout policy assertions and a read of the repository package.json to check lifecycle hooks; no writes or subprocesses.',
-    patterns: ``,
+      'Checkout policy assertions and a read of package.json; stale registration tests create disposable Git fleets under unique OS temporary directories, run Git and the guard only against those fixtures with inherited Git routing variables removed, then remove the fixture. The guard touches only its fixture activity marker. One further test creates a single disposable repository the same way and removes it.',
+    patterns: `filesystem-write:mkdtempSync=2 subprocess:execFileSync=3 filesystem-write:writeFileSync=3 filesystem-write:rmSync=2`,
   },
   'review-cli.test.mjs': {
     scope:
@@ -52,6 +52,11 @@ const REVIEWED = {
     scope:
       'Journal tests in unique OS temporary directories removed after each test; tests write stale, competing or guard lock files (one backdates the timestamps of a stale guard), a corrupt journal and torn or unterminated journal tails there to prove lock takeover and torn-tail recovery.',
     patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=8 filesystem-write:appendFileSync=2 filesystem-write:utimesSync=1`,
+  },
+  'review-store-recovery.test.mjs': {
+    scope:
+      'Packet store tests in unique OS temporary directories removed after each test; tests write spec files, truncate, damage or replace packet files and make one kept-copy path a directory there, and a partial node:fs mock refuses one write, sync or rename of the store temporary file. No child processes or network.',
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=7 filesystem-write:mkdirSync=1`,
   },
   'review-builder.test.mjs': {
     scope:
@@ -404,8 +409,8 @@ const REVIEWED = {
       'filesystem-write:mkdir=5 filesystem-write:writeFile=7 filesystem-write:mkdtemp=1 filesystem-write:rm=2 filesystem-write:rename=2',
   },
   'e2e-skip-baseline.test.mjs': {
-    scope: 'Baseline, report, provenance, and inventory fixtures use unique OS temporary directories.',
-    patterns: `filesystem-write:mkdtemp=5 filesystem-write:mkdir=8 filesystem-write:writeFile=11 filesystem-write:rm=5`,
+    scope: 'Baseline, report, provenance, inventory and validator-copy fixtures use unique OS temporary directories.',
+    patterns: `filesystem-write:mkdtemp=5 filesystem-write:mkdir=10 filesystem-write:writeFile=12 filesystem-write:rm=6 filesystem-write:copyFile=2`,
   },
   'e2e-report-outcome.test.mjs': {
     scope:
@@ -570,6 +575,16 @@ const REVIEWED = {
     scope:
       'Creates and removes unique temp directories under os.tmpdir() holding small Markdown fixtures and symlinks used to prove path containment; no repository writes, network or database access.',
     patterns: `filesystem-write:mkdtempSync=3 filesystem-write:mkdirSync=1 filesystem-write:writeFileSync=4 filesystem-write:rmSync=3 filesystem-write:symlinkSync=2`,
+  },
+  'king-pr-handoff.test.mjs': {
+    scope:
+      'Pure in-memory PR handoff planner, mock King rows and CLI reader/writers; no filesystem writes, subprocesses, network or database access.',
+    patterns: '',
+  },
+  'king-pr-intake.test.mjs': {
+    scope:
+      'Pure in-memory PR snapshot, injected reconciliation runner and CLI reader/writers; no filesystem writes, subprocesses, network or database access.',
+    patterns: '',
   },
   'king-pickup-report.test.mjs': {
     scope:
@@ -777,10 +792,20 @@ const REVIEWED = {
     scope: 'Git and filesystem fixtures use temporary repositories and directories.',
     patterns: `filesystem-write:chmodSync=2 filesystem-write:mkdirSync=5 filesystem-write:mkdtempSync=5 filesystem-write:rmSync=8 filesystem-write:symlinkSync=2 filesystem-write:writeFileSync=55 subprocess:execFileSync=2 subprocess:spawnSync=7`,
   },
+  'repo-state-directed-landing.test.mjs': {
+    scope:
+      'Creates and removes unique OS temporary Git fleets, freezes and thaws only the fixture main, and alters only fixture private Git metadata and index entries to exercise selected-path reports. Git setup and CLI children use isolated Git routing; no real repository or network is accessed. Further fixtures add a second repository with one linked worktree, a space-padded linked worktree, a whole fleet whose designated main checkout is itself space-padded, and directory, oversize and corrupt-reference variants of fixture metadata; each lives under the same temporary root and is removed with it.',
+    patterns: `filesystem-write:mkdirSync=7 filesystem-write:mkdtempSync=1 subprocess:execFileSync=1 filesystem-write:writeFileSync=16 subprocess:spawnSync=4 filesystem-write:rmSync=5`,
+  },
   'repo-state-gate.test.mjs': {
     scope:
       'Git and filesystem fixtures use temporary repositories, and the scoped-landing cases damage only the private Git directory of a sibling worktree inside them; review child cwd and environment.',
-    patterns: `filesystem-write:chmodSync=4 filesystem-write:mkdirSync=7 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=12 filesystem-write:symlinkSync=1 filesystem-write:utimesSync=1 filesystem-write:writeFileSync=28 subprocess:execFileSync=3 subprocess:spawnSync=13`,
+    patterns: `filesystem-write:chmodSync=4 filesystem-write:mkdirSync=7 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=12 filesystem-write:symlinkSync=1 filesystem-write:utimesSync=1 filesystem-write:writeFileSync=29 subprocess:execFileSync=4 subprocess:spawnSync=13`,
+  },
+  'repo-state-gate-bounds.test.mjs': {
+    scope:
+      'Git answers, the WSL runtime probe and one file-system open are injected; fixtures are unique OS temporary directories holding administrative-directory gitdir files, removed after each test; a spy on existence and real-path lookups proves foreign paths are never opened. No real Git runs.',
+    patterns: `filesystem-write:mkdirSync=2 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=2`,
   },
   'session-db-snapshot.test.mjs': {
     scope: 'Snapshot fixtures use temporary databases; copies are explicitly opened read-only.',
@@ -795,6 +820,11 @@ const REVIEWED = {
     scope:
       "Git and filesystem fixtures use a unique temporary repository; the real pre-push hook runs inside it with copies of the check and `npm`/`node` stubs written under that repository, all removed with it. Tests damage or make unreadable that repository's own main ref file (the permission change is restored in a finally block), one removes its `.git` to re-initialise it with 64-character object ids, and two run the check from empty temporary directories that are removed in finally blocks.",
     patterns: `subprocess:execFileSync=1 filesystem-write:writeFileSync=6 filesystem-write:mkdtempSync=3 filesystem-write:rmSync=4 subprocess:spawnSync=3 filesystem-write:mkdirSync=2 filesystem-write:chmodSync=2`,
+  },
+  'king-landed.test.mjs': {
+    scope:
+      'Git fixtures (two bare remotes, clones including a shallow one, and a detached worktree) live under one unique OS temporary directory with global and system config disabled, removed after the file; one untracked file is written in a fixture clone to prove the command leaves its git directory alone.',
+    patterns: `filesystem-write:mkdtempSync=1 subprocess:execFileSync=1 subprocess:spawnSync=2 filesystem-write:rmSync=1 filesystem-write:writeFileSync=3`,
   },
   'ticket-prior-work.test.mjs': {
     scope:
@@ -938,7 +968,7 @@ const REVIEWED = {
   'publication-batch.test.mjs': {
     scope:
       'Disposable work repository, linked worktree, two local bare remotes and their hooks, created under one unique OS temporary directory per test and removed afterwards; scripts are copied from this repository into it (read-only source). Children are git, npm, node and the fixture hooks, with an isolated HOME and git config and every inherited GIT_*/PH_* variable removed; the one hook that kills a process kills its own parent receive-pack. No network. Skipped on Windows.',
-    patterns: `filesystem-write:chmodSync=3 filesystem-write:cpSync=2 filesystem-write:mkdirSync=3 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=3 filesystem-write:writeFileSync=14 subprocess:execFileSync=1 subprocess:spawnSync=6`,
+    patterns: `filesystem-write:chmodSync=3 filesystem-write:cpSync=2 filesystem-write:mkdirSync=3 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=3 filesystem-write:writeFileSync=15 subprocess:execFileSync=1 subprocess:spawnSync=6`,
   },
   'pinned-git-transport.test.mjs': {
     scope:
@@ -1019,10 +1049,20 @@ const REVIEWED = {
       'Windows-only test fixtures create temporary files under unique OS temporary directories; skipped on non-Windows.',
     patterns: `filesystem-write:mkdtempSync=11 filesystem-write:writeFileSync=9 filesystem-write:rmSync=11 filesystem-write:mkdirSync=1`,
   },
+  'wsl-checkout-preflight.test.mjs': {
+    scope:
+      'Most cases run on an in-memory filesystem. The installer cases copy scripts/ under unique OS temporary directories and run it with no git on PATH, or in a disposable repository with global and system config disabled; the directories are removed afterwards.',
+    patterns: `filesystem-write:rmSync=1 filesystem-write:mkdtempSync=2 filesystem-write:cpSync=3 filesystem-write:writeFileSync=4 subprocess:spawnSync=4`,
+  },
+  'wsl-landing-preflight.test.mjs': {
+    scope:
+      'A disposable Git repository and copies of scripts/ live under one unique OS temporary directory with global and system config disabled, removed after the file; the copied landing command runs with no git on PATH.',
+    patterns: `subprocess:execFileSync=2 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:cpSync=2 filesystem-write:writeFileSync=2 subprocess:spawnSync=1`,
+  },
   'wsl-setup.test.mjs': {
     scope:
       'Linux-only test fixtures create temporary files under unique OS temporary directories; skipped on non-Linux.',
-    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:mkdirSync=2 filesystem-write:copyFileSync=1 filesystem-write:writeFileSync=2 filesystem-write:chmodSync=2 filesystem-write:rmSync=1 subprocess:spawnSync=1`,
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:mkdirSync=3 filesystem-write:copyFileSync=1 filesystem-write:writeFileSync=5 filesystem-write:chmodSync=3 filesystem-write:rmSync=1 subprocess:spawnSync=1`,
   },
   'secrets.test.mjs': {
     scope:

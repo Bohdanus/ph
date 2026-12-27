@@ -258,6 +258,30 @@ describe.skipIf(process.platform === 'win32')('fenced recovery landing in an ind
     }
   });
 
+  it('distinguishes a different endpoint whose path ends with a space', () => {
+    const repo = fixture();
+    const otherOrigin = repo.origin + ' ';
+    repo.git(repo.root, 'clone', '-q', '--bare', '--no-local', '--branch', 'main', repo.origin, otherOrigin);
+    repo.git(repo.recovery, 'remote', 'set-url', 'origin', otherOrigin);
+    expect(repo.git(otherOrigin, 'rev-parse', 'refs/heads/main')).toBe(repo.base);
+    const result = repo.land();
+    expect(result.status, result.stderr).toBe(2);
+    expect(result.stderr).toContain('approved origin endpoint changed');
+    expect(repo.git(repo.recovery, 'rev-parse', 'refs/heads/main')).toBe(repo.base);
+    repo.assertPreserved();
+  });
+
+  it.each(['url', 'pushurl'])('refuses multiple origin %s records before landing', (key) => {
+    const repo = fixture();
+    if (key === 'pushurl') repo.git(repo.recovery, 'config', '--add', 'remote.origin.pushurl', repo.origin);
+    repo.git(repo.recovery, 'config', '--add', 'remote.origin.' + key, repo.mirror);
+    const result = repo.land();
+    expect(result.status, result.stderr).toBe(2);
+    expect(result.stderr).toContain('approved origin endpoint changed');
+    expect(repo.git(repo.recovery, 'rev-parse', 'refs/heads/main')).toBe(repo.base);
+    repo.assertPreserved();
+  });
+
   it('refuses a live canonical base advance even when local main still matches the old review', () => {
     const repo = fixture();
     // Only the disposable bare endpoint is advanced; the old clone is not used.

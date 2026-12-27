@@ -9,6 +9,7 @@ import { blendPixel, clampPointToSize, forEachPixelInRect, pixelIndex, readRgba 
 import { createSelectionAlphaMask } from '../util/selection.ts';
 import { advanceFlowCoverage, FLOW_COVERAGE_SCALE } from '../util/flow-coverage.ts';
 import { PAINT_FLOW_MAX, PAINT_FLOW_MIN } from '../util/brush-airbrush.ts';
+import { retireCanvas } from '../contexts/retire-canvas.ts';
 import {
   DocumentSampleMissingError,
   requiresDocumentSample,
@@ -150,10 +151,14 @@ type CompositeRead = Readonly<{ sample: DocumentSample; layerBounds: Point; read
 
 const readComposite = ({ bitmap }: DocumentSample): ImageData => {
   const { width, height } = bitmap;
-  const context = new OffscreenCanvas(width, height).getContext('2d')!;
-  context.drawImage(bitmap as CanvasImageSource, 0, 0);
-
-  return context.getImageData(0, 0, width, height);
+  const copy = new OffscreenCanvas(width, height);
+  try {
+    const context = copy.getContext('2d')!;
+    context.drawImage(bitmap as CanvasImageSource, 0, 0);
+    return context.getImageData(0, 0, width, height);
+  } finally {
+    retireCanvas(copy);
+  }
 };
 
 /**

@@ -88,6 +88,7 @@ const BUDGETED = [
   'agent-board.test.mjs',
   'agent-commit-profile.test.mjs',
   'agents-citations.test.mjs',
+  'assert-worktree.test.mjs',
   'audit-merge-loss.test.mjs',
   'chat-loose-end-scan.test.mjs',
   'check-export-baseline-provenance.test.mjs',
@@ -124,6 +125,7 @@ const BUDGETED = [
   'gated-command.test.mjs',
   'git-operation-marker-status.test.mjs',
   'king-card-size.test.mjs',
+  'king-landed.test.mjs',
   'king-pickup-report.test.mjs',
   'install-no-hooks.test.mjs',
   'landing-cas.test.mjs',
@@ -171,6 +173,7 @@ const BUDGETED = [
   'recover-stale-auto-merge.test.mjs',
   'recovery-land.test.mjs',
   'reference-transaction.test.mjs',
+  'repo-state-directed-landing.test.mjs',
   'repo-state-gate.test.mjs',
   'review-builder.test.mjs',
   'review-dossier.test.mjs',
@@ -190,6 +193,8 @@ const BUDGETED = [
   'windows-job-supervisor.test.mjs',
   'worktree-inventory.test.mjs',
   'wsl-setup.test.mjs',
+  'wsl-checkout-preflight.test.mjs',
+  'wsl-landing-preflight.test.mjs',
 ];
 
 /**

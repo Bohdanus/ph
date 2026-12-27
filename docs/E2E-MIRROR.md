@@ -27,10 +27,13 @@ before changing repository visibility, runner type, or artifact retention.
 Run from a clean, committed, non-`main` branch:
 
 ```bash
-npm run test:e2e:mirror -- --spec e2e/<file>.spec.ts [--platform linux|windows|macos]
+npm run test:e2e:mirror -- --spec e2e/<file>.spec.ts [--platform linux|windows]
 npm run test:e2e:mirror -- --full
 npm run test:e2e:mirror -- --linux-baselines --chat-id <native-session-id>
 ```
+
+Hosted macOS E2E is paused: it is deferred, not passed. CI runs Linux and Windows only,
+and both focused routes refuse `macos`; run a macOS check on a local Mac.
 
 The CLI pushes only the current branch to `mirror`, then runs its exact SHA. It uses
 a normal fast-forward push; if the mirror branch has commits missing from the source
@@ -63,7 +66,8 @@ check/merge window cannot be excluded atomically.
 
 The manual `Capture export baseline artifacts` workflow fills the Windows and macOS
 capture gap. Run its workflow definition from `Bohdanus/ph` `main` and choose `all`,
-`linux`, `windows`, or `macos`. Leave `source_sha` blank to capture the selected main
+`linux`, `windows`, or `macos`. `all` means Linux and Windows while hosted macOS is
+paused; only an explicit `macos` choice starts a Mac runner. Leave `source_sha` blank to capture the selected main
 revision, or provide a full commit SHA already available in the mirror to capture that
 exact revision. It records and verifies the seven export images on each selected OS,
 then uploads OS-named artifacts and Playwright diagnostics for seven days; artifact

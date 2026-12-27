@@ -20,6 +20,7 @@
  * belong to the shape phase; refusals that need sibling order (`clip-without-base`, `pass-through-clip-base`) run in a
  * last phase, after depth, over the already-sorted child lists. A 1.0 document is validated exactly as in S01.
  */
+import { describeTopologyError } from './diagnostics.ts';
 import {
   MAX_TOPOLOGY_COORDINATE,
   MAX_TOPOLOGY_DEPTH,
@@ -581,6 +582,6 @@ export function validateTopology(input: unknown): TopologyResult<ValidatedTopolo
     return validateUnsafe(input);
   } catch (error) {
     // Only a hostile value (a Proxy whose traps throw, say) gets here: refuse it rather than let it escape.
-    return refuse([refusal('malformed', null, `document could not be read: ${String(error)}`)]);
+    return refuse([refusal('malformed', null, `document could not be read: ${describeTopologyError(error)}`)]);
   }
 }

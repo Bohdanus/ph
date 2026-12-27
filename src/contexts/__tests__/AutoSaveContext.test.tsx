@@ -979,7 +979,12 @@ describe('AutoSaveProvider: recoverFromAutosave', () => {
     });
 
     // A record written before the Background marker existed recovers without one, as before.
-    expect(loadPsdMock).toHaveBeenCalledWith(new ArrayBuffer(8), { background: undefined });
+    expect(loadPsdMock).toHaveBeenCalledWith(new ArrayBuffer(8), {
+      background: undefined,
+      isWanted: expect.any(Function),
+    });
+    // Asked at the codec's yield, nothing has overtaken this request: the decode goes on (PEWORK-95).
+    expect(loadPsdMock.mock.calls[0][1]?.isWanted?.()).toBe(true);
     expect(setImageFromUploadMock).toHaveBeenCalledWith(
       { fileName: baseMetadata.fileName, document: { size: TOTAL_SIZE, layers: psdLayers, warnings: [] } },
       { hasUnsavedChanges: true, startedAtRevision: 0, approval: expect.any(Object), onPublished: expect.any(Function) }
@@ -1000,7 +1005,7 @@ describe('AutoSaveProvider: recoverFromAutosave', () => {
       await api.recoverFromAutosave();
     });
 
-    expect(loadPsdMock).toHaveBeenCalledWith(new ArrayBuffer(8), { background });
+    expect(loadPsdMock).toHaveBeenCalledWith(new ArrayBuffer(8), { background, isWanted: expect.any(Function) });
   });
 
   it.each([

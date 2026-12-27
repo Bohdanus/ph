@@ -1,4 +1,5 @@
 import { restoreToolRasterBacking } from './raster-processor-backing.ts';
+import { releaseCanvas } from '../util/release-canvas.ts';
 import { captureDataToken, checkDataToken } from '../engine/workspace/session-identity.ts';
 import { useCallback, useEffect, useRef } from 'react';
 import { v4 as uuidv4 } from 'uuid';
@@ -421,6 +422,7 @@ export const useLayers = () => {
       promoteLayerPresentation,
       publishRuntimePresentation,
       adoptLayerBitmaps: storeAdoptLayerBitmaps,
+      hasPendingHistoryReplayPresentation,
     },
     dispatch,
   ] = storeContext;
@@ -452,9 +454,8 @@ export const useLayers = () => {
   const releaseDocumentSample = useCallback(() => {
     const surface = documentSampleRef.current?.sample?.bitmap as OffscreenCanvas | undefined;
     documentSampleRef.current = null;
-    if (!surface) return;
-    surface.width = 0;
-    surface.height = 0;
+    // Every caller has work to finish after this: a commit, a cancel's redraw, the next composite.
+    if (surface) releaseCanvas(surface);
   }, []);
   // A replaced document or an unmount ends any gesture. Selecting another layer does not: a held
   // stroke still commits against the composite it was previewed with.
@@ -487,6 +488,8 @@ export const useLayers = () => {
   const selectionLiftRef = useRef<{ layer: Layer; selection: object; lift: SelectionLift | null } | null>(null);
   const releasePreviewScratch = useCallback(() => {
     smudgePreviewRef.current?.release();
+    const held = selectionLiftRef.current;
+    if (held?.lift) releaseCanvas(held.lift.moved);
     selectionLiftRef.current = null;
   }, []);
   useEffect(() => releasePreviewScratch, [documentId, documentRevision, activeLayerId, releasePreviewScratch]);
@@ -585,14 +588,16 @@ export const useLayers = () => {
       resolution?: DocumentResolution;
     },
     currentLayers: LayersRecord = layers
-  ) => {
+  ): boolean => {
     const entry = createHistoryItem(historyItem);
     if (newDocument) {
+      const replacementId = uuidv4();
+      const outgoingPreviews = previewLayersRef.current;
       previewLayersRef.current = {};
       dispatch({
         type: 'REPLACE_DOCUMENT',
         payload: {
-          documentId: uuidv4(),
+          documentId: replacementId,
           history: [entry],
           updates: {
             layers: { [layer.id]: layer },
@@ -612,8 +617,13 @@ export const useLayers = () => {
           },
         },
       });
+      // A replacement the store refused leaves the live document as it was: its previews stay and its layer is not drawn over it.
+      if (getCurrentState().documentId !== replacementId) {
+        previewLayersRef.current = outgoingPreviews;
+        return false;
+      }
       requestPresentation(layer);
-      return;
+      return true;
     }
 
     dispatch({
@@ -627,6 +637,7 @@ export const useLayers = () => {
       },
     });
     requestPresentation(layer);
+    return true;
   };
 
   const hasPendingDirtyToolState = () =>
@@ -659,6 +670,13 @@ export const useLayers = () => {
     previewLayersRef.current[layerId] = record;
   };
 
+  /**
+   * A History replay whose pixels are not painted yet owns the live canvas and the preview state: a new document does not take
+   * their place, and nothing it would resize, clear or allocate is touched while that replay is outstanding (PEWORK-1660).
+   */
+  const hasUnpublishedReplay = (state: ReturnType<typeof getCurrentState>) =>
+    hasPendingHistoryReplayPresentation(state.documentId, state.documentRevision);
+
   const createBlankLayer = (
     params: BlankImageParams,
     replaceDocument = false,
@@ -667,6 +685,7 @@ export const useLayers = () => {
   ) => {
     // PEWORK-581: the store refuses both a new document and a new layer in the workspace shell.
     if (isWorkspaceShell()) return;
+    if (replaceDocument && hasUnpublishedReplay(getCurrentState())) return;
     if ('size' in params && params.size.width > 0 && params.size.height > 0) {
       assertWithinDocumentPixelBudget(params.size, 'Document');
     }
@@ -852,7 +871,7 @@ export const useLayers = () => {
         history: latestState.history,
         statusScope: commandStatusScope(latestState),
       };
-      _addLayer(
+      const taken = _addLayer(
         newLayer,
         { layerId: newLayer.id, actionName: NEW_LAYER_ACTION, layerSource: source },
         replaceDocument
@@ -865,6 +884,9 @@ export const useLayers = () => {
           : undefined,
         currentLayers
       );
+      // A replacement the store refused published nothing: no raster changes hands, the copy made for it is closed below,
+      // and the caller is told it was not opened.
+      if (!taken) return false;
       transferred = true;
       handOver(bitmap);
       return true;
@@ -2201,7 +2223,15 @@ export const useLayers = () => {
     // trapezoid, a non-invertible homography, degenerate affine bounds). Without the
     // guard the throw escapes `tempUpdateLayer` into a React event handler.
     let result: ToolResult;
-    let input: ReturnType<typeof stageProcessorInputForTool> | null;
+    let input: ReturnType<typeof stageProcessorInputForTool> | null = null;
+    let processed: ToolResult[0] | undefined;
+    // The staged copies and a replaced processor output are this call's working surfaces. The layer's own raster,
+    // handed over unstaged, is only borrowed, and what is published belongs to the preview record.
+    const releaseWorkingSurfaces = (published?: ToolResult[0]) => {
+      for (const surface of new Set([input?.bitmap, input?.backing?.canvas, processed])) {
+        if (surface && surface !== bitmap && surface !== published) releaseCanvas(surface as OffscreenCanvas);
+      }
+    };
     try {
       input = bitmap
         ? stageProcessorInputForTool(layer, bitmap, processor, commit === 'raster' && !isTransformArgs(toolArgs))
@@ -2221,6 +2251,9 @@ export const useLayers = () => {
       const liftOnce: LiftOnce = (selection, cut) => {
         const held = selectionLiftRef.current;
         if (held?.layer === layer && held.selection === selection) return held.lift;
+        // Only previews of this hook draw from the held cut, so a superseded one is given back here.
+        if (held?.lift) releaseCanvas(held.lift.moved);
+        selectionLiftRef.current = null;
         const lift = cut();
         selectionLiftRef.current = { layer, selection, lift };
         return lift;
@@ -2232,6 +2265,7 @@ export const useLayers = () => {
             ...(input.backing ? { backing: input.backing.canvas } : {}),
             ...(documentSample ? { documentSample, documentReadback } : {}),
             layerOrigin: { x: input.bounds.x, y: input.bounds.y },
+            layerExtent: { width: input.bounds.width, height: input.bounds.height },
             ...(toolArgsToolName === 'smudge' && purpose === 'preview'
               ? { smudgePreview: (smudgePreviewRef.current ??= createSmudgePreviewSession()) }
               : {}),
@@ -2239,6 +2273,7 @@ export const useLayers = () => {
           } as ProcessorToolParams)
         : ({ size: layer.pos } as CreatorToolParams);
       result = processor.imageProcessor(processorParams)(toolArgs);
+      processed = result[0];
       if (input?.backing) {
         result[0] = restoreToolRasterBacking(
           input.backing,
@@ -2252,6 +2287,7 @@ export const useLayers = () => {
       }
     } catch (error) {
       console.error(error);
+      releaseWorkingSurfaces();
       return false;
     }
 
@@ -2273,6 +2309,7 @@ export const useLayers = () => {
       presentationBounds: null,
     };
     installPreview(id, { layer: previewLayer, baseLayer: previewBaseLayer, toolArgs });
+    releaseWorkingSurfaces(canvas);
 
     drawAllLayers();
     return true;

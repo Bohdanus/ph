@@ -11,7 +11,6 @@
  *                    content the worker never received (healed, at the cost of a round trip, by the `unknown-tile`
  *                    resend: see the control below), skews `tileStats()`, and an older operation can be called `stale`
  *                    by a revision that never left.
- *   resendComposite  reports a failed resend as `error / invalid-request`: a transport failure called a malformed request.
  *   attachCanvas()   rejects (the contract is a boolean) and leaves `canvasPosted` set, so a retry is refused as
  *                    "already attached" although the worker holds no canvas.
  *   probeCapabilities() rejects instead of answering null (its documented "cannot answer").
@@ -20,8 +19,8 @@
  * Passing tests are controls that hold today (the success paths, the existing composite cleanup, the self-healing
  * reference resend, the caller-array fault classification, restart after a failed start). The `it.fails` tripwires pin
  * the defects: they pass while the defect exists and fail the day it is fixed, and the owner then flips them to `it`. A
- * candidate patch is in the PEWORK-312 evidence; no production file is edited here. Cancel is characterised, not
- * endorsed: when its post throws the caller sees the throw yet the operation stays marked cancelled. Not claimed: that
+ * candidate patch is in the PEWORK-312 evidence. A failed cancel post keeps the operation pending without recording
+ * a new cancellation. These tests do not establish that
  * product code can reach these throws today (source-derived), what a transferred canvas looks like after a thrown post
  * (the browser decides; nothing here promises it stays usable), or that a caller's arrays are transferred at all: the
  * client copies tile content, so a thrown post cannot detach the caller's arrays (not asserted: the fake never transfers).
@@ -73,7 +72,7 @@ function faulty() {
   return { worker, sent, state, failNext: (type: string) => armed.add(type) };
 }
 
-async function ready(options: { startTimeoutMs?: number } = {}) {
+async function ready(options: { startTimeoutMs?: number; maxTrackedTileIds?: number } = {}) {
   const f = faulty();
   const client = new RenderClient({ ...ids, createWorker: () => f.worker, ...options });
   const started = client.start();
@@ -139,23 +138,41 @@ describe('controls: the paths that already hold', () => {
     expect(Object.keys(r.composites()[0].spec!.tiles[0])).toContain('content');
   });
 
-  it('CURRENT: a reference sent after a failed post is healed by the unknown-tile resend, at the cost of one round trip', async () => {
+  it('a reference to an evicted worker tile is healed by resending its content', async () => {
     const r = await ready();
-    r.failNext('composite');
-    expect(() => r.client.composite(composite(1))).toThrow(boom);
-    const second = r.client.composite(composite(2)); // today: a reference to content the worker never received
-    expect(Object.keys(r.composites()[0].spec!.tiles[0])).not.toContain('content');
+    r.client.composite(composite(1));
+    const second = r.client.composite(composite(2));
+    expect(Object.keys(r.composites()[1].spec!.tiles[0])).not.toContain('content');
     r.unknownTile(second.operationId, 2);
-    expect(r.composites()).toHaveLength(2);
-    expect(Object.keys(r.composites()[1].spec!.tiles[0])).toContain('content'); // the resend carries the content
+    expect(r.composites()).toHaveLength(3);
+    expect(Object.keys(r.composites()[2].spec!.tiles[0])).toContain('content');
     expect(r.client.tileStats().resends).toBe(1);
   });
 
-  it('CURRENT: a cancel whose post throws is seen by the caller as a throw, yet the operation stays marked cancelled and ends as cancelled', async () => {
+  it('preserves pending work and allows a resend when the cancel post throws', async () => {
     const r = await ready();
     const run = r.client.composite(composite(1));
     r.failNext('cancel');
-    expect(() => r.client.cancel(run.operationId)).toThrow(boom); // the caller sees the failure
+    expect(() => r.client.cancel(run.operationId)).toThrow(boom);
+    expect(r.client.stats().pending).toBe(1);
+
+    r.unknownTile(run.operationId, 1);
+    expect(r.composites()).toHaveLength(2);
+    expect(r.client.stats().pending).toBe(1);
+
+    const sentAgain = r.composites()[1]!;
+    r.unknownTile(sentAgain.operationId as string, 1);
+    expect(await outcomeOf(run.done)).toMatchObject({ status: 'refused', reason: 'unknown-tile' });
+    expect(r.client.stats().pending).toBe(0);
+  });
+
+  it('keeps an earlier successfully sent cancellation when a repeated post throws', async () => {
+    const r = await ready();
+    const run = r.client.composite(composite(1));
+    r.client.cancel(run.operationId);
+    r.failNext('cancel');
+    expect(() => r.client.cancel(run.operationId)).toThrow(boom);
+
     r.unknownTile(run.operationId, 1);
     expect(await outcomeOf(run.done)).toEqual({ status: 'cancelled' });
     expect(r.client.stats().pending).toBe(0);
@@ -242,58 +259,80 @@ describe('KNOWN DEFECTS (it.fails tripwires; flip to it when render-client.ts is
     expect(r.client.stats().pending).toBe(0);
   });
 
-  it.fails(
-    'a composite whose post threw does not make the next composite send a REFERENCE to content the worker never got',
-    async () => {
-      const r = await ready();
-      r.failNext('composite');
-      expect(() => r.client.composite(composite(1))).toThrow(boom);
-      r.client.composite(composite(2)); // same grid, same tile id and version
-      const sentTile = r.composites().at(-1)!.spec!.tiles[0];
-      expect(Object.keys(sentTile)).toContain('content'); // today: a reference, so the worker answers unknown-tile
-    }
-  );
+  it('a composite whose post threw does not make the next composite send a REFERENCE to content the worker never got', async () => {
+    const r = await ready();
+    r.failNext('composite');
+    expect(() => r.client.composite(composite(1))).toThrow(boom);
+    r.client.composite(composite(2)); // same grid, same tile id and version
+    const sentTile = r.composites().at(-1)!.spec!.tiles[0];
+    expect(Object.keys(sentTile)).toContain('content');
+  });
 
-  it.fails(
-    'a failed GRID CHANGE does not make the retry on that grid send a reference to content the worker never got',
-    async () => {
-      const r = await ready();
-      r.client.composite(composite(1, gridA));
-      r.failNext('composite');
-      expect(() => r.client.composite(composite(2, gridB))).toThrow(boom);
-      r.client.composite(composite(3, gridB)); // the grid the failed post tried to introduce
-      expect(Object.keys(r.composites().at(-1)!.spec!.tiles[0])).toContain('content'); // today: a reference
-    }
-  );
+  it('a failed GRID CHANGE does not make the retry on that grid send a reference to content the worker never got', async () => {
+    const r = await ready();
+    r.client.composite(composite(1, gridA));
+    r.failNext('composite');
+    expect(() => r.client.composite(composite(2, gridB))).toThrow(boom);
+    r.client.composite(composite(3, gridB)); // the grid the failed post tried to introduce
+    expect(Object.keys(r.composites().at(-1)!.spec!.tiles[0])).toContain('content');
+  });
 
-  it.fails('a failed post is not counted as an upload in the tile traffic', async () => {
+  it.each([false, true])('updates tile recency only for a successful post (send fails: %s)', async (fails) => {
+    const r = await ready({ maxTrackedTileIds: 2 });
+    r.client.composite(composite(1, gridB, [tile('a')]));
+    r.client.composite(composite(2, gridB, [tile('b')]));
+    const send = () => r.client.composite(composite(3, gridB, [tile('a'), { ...tile('c'), tx: 1 }]));
+
+    if (fails) {
+      r.failNext('composite');
+      expect(send).toThrow(boom);
+      expect(r.client.tileStats()).toMatchObject({ references: 0, uploads: 2 });
+      r.client.composite(composite(4, gridB, [tile('c')]));
+    } else {
+      send();
+      expect(r.client.tileStats()).toMatchObject({ references: 1, uploads: 3 });
+    }
+
+    r.client.composite(composite(5, gridB, [tile('a'), { ...tile('b'), tx: 1 }]));
+    const [a, b] = r.composites().at(-1)!.spec!.tiles;
+    expect('content' in a).toBe(fails);
+    expect('content' in b).toBe(!fails);
+    r.client.dispose();
+  });
+
+  it('a failed post is not counted as an upload in the tile traffic', async () => {
     const r = await ready();
     r.failNext('composite');
     expect(() => r.client.composite(composite(1))).toThrow(boom);
     r.client.composite(composite(2));
-    expect(r.client.tileStats()).toMatchObject({ uploads: 1, references: 0 }); // today: uploads 1, references 1 (the failed post counted as an upload)
+    expect(r.client.tileStats()).toMatchObject({ uploads: 1, references: 0 });
   });
 
-  it.fails('a revision whose post threw does not make an older operation stale', async () => {
+  it('a revision whose post threw does not make an older operation stale', async () => {
     const r = await ready();
     const older = r.client.composite(composite(1));
     r.failNext('composite');
     expect(() => r.client.composite(composite(2))).toThrow(boom); // revision 2 never reached the worker
     r.unknownTile(older.operationId, 1);
-    // Today: lastSentRevision is already 2, so revision 1 is settled `stale` by a revision nobody will ever answer.
     expect(r.composites()).toHaveLength(2); // the original post and the resend of revision 1
   });
 
-  it.fails(
-    'a failed resend is not reported as an invalid-request (that code means the CALLER sent something malformed)',
-    async () => {
-      const r = await ready();
-      const run = r.client.composite(composite(1));
-      r.failNext('composite');
-      r.unknownTile(run.operationId, 1);
-      expect(await outcomeOf(run.done)).not.toMatchObject({ status: 'error', code: 'invalid-request' });
-    }
-  );
+  it('a failed resend is not reported as an invalid-request (that code means the CALLER sent something malformed)', async () => {
+    const r = await ready();
+    const run = r.client.composite(composite(1));
+    const unrelated = r.client.execute({ kind: 'invert-rgb' }, pixels());
+    r.failNext('composite');
+    r.unknownTile(run.operationId, 1);
+    expect(await outcomeOf(run.done)).toMatchObject({ status: 'failed' });
+    expect(r.client.tileStats()).toMatchObject({ uploads: 1, resends: 0 });
+    expect(r.client.stats().pending).toBe(1);
+    const next = r.client.composite(composite(2));
+    expect(Object.keys(r.composites().at(-1)!.spec!.tiles[0])).toContain('content');
+    expect(r.client.stats().pending).toBe(2);
+    r.client.dispose();
+    expect(await unrelated.done).toEqual({ status: 'restarted' });
+    expect(await next.done).toEqual({ status: 'restarted' });
+  });
 
   it.fails(
     'attachCanvas() resolves false when the post throws (its documented "the worker holds no canvas")',

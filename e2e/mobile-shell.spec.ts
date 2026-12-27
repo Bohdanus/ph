@@ -30,12 +30,13 @@ test.describe('Mobile shell', () => {
 
   test('the shell replaces the desktop chrome, and hides the footer with the rest of it', async ({ page }) => {
     // The shell's own contract: it renders no canvas of its own, so `Main` is still the one
-    // drawing. The footer's dimensions readout is `max-md:hidden`, so a phone cannot see it
+    // drawing. Below md the footer is hidden unless a command's refusal is in it (PEWORK-1347),
+    // and its dimensions readout stays hidden either way, so a phone cannot see it
     // — and asserting its text while it is `display: none` would pass on content no user
     // can reach, which is why the assertion is that it is hidden.
     await expect(getWorkspaceCanvas(page), 'the canvas is the desktop Main, still mounted').toBeVisible();
     await expect(bottomBar(page)).toBeVisible();
-    await expect(page.locator('footer'), 'the dimensions readout is desktop-only below md').toBeHidden();
+    await expect(page.locator('footer'), 'with no refusal to show, the footer is hidden below md').toBeHidden();
   });
 
   test('the bottom bar selects a tool, and marks exactly the active group', async ({ page }) => {

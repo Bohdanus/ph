@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useInvertLayer } from '../useInvertLayer.ts';
 
 const updateLayerByTool = vi.hoisted(() => vi.fn(async (): Promise<boolean> => true));
-const stageProcessorInput = vi.hoisted(() => vi.fn());
+const describeProcessorStaging = vi.hoisted(() => vi.fn());
 const getSelectionProcessorSnapshot = vi.hoisted(() => vi.fn());
 const storeState = vi.hoisted(() => ({
   layers: {} as Record<string, unknown>,
@@ -21,10 +21,10 @@ vi.mock('../../contexts/useLayer.ts', () => ({
   useLayers: () => ({ updateLayerByTool }),
 }));
 
-// Only staging is stubbed: the pixel-limit precheck reads the real presentation bounds.
+// Only the staged frame is stubbed: the pixel-limit precheck reads the real presentation bounds.
 vi.mock('../../contexts/presentation-evaluator.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../contexts/presentation-evaluator.ts')>()),
-  stageProcessorInput,
+  describeProcessorStaging,
 }));
 
 vi.mock('../../util/selection.ts', async (importOriginal) => ({
@@ -62,7 +62,7 @@ describe('useInvertLayer', () => {
   it('inverts the whole active layer as one tool action when nothing is selected', async () => {
     expect(await run()).toEqual({ ok: true });
 
-    expect(stageProcessorInput).not.toHaveBeenCalled();
+    expect(describeProcessorStaging).not.toHaveBeenCalled();
     expect(updateLayerByTool).toHaveBeenCalledExactlyOnceWith({ id: 'layer-1', toolArgs: { toolName: 'invert' } });
   });
 
@@ -71,7 +71,7 @@ describe('useInvertLayer', () => {
     storeState.activeSelectionId = 'sel-1';
     const bounds = { x: 5, y: 7, width: 10, height: 10 };
     const points = [[{ x: 0, y: 0 }]];
-    stageProcessorInput.mockReturnValue({ bounds });
+    describeProcessorStaging.mockReturnValue({ bounds });
     getSelectionProcessorSnapshot.mockReturnValue({ points, featherRadius: 3, antiAlias: false });
 
     await run();
@@ -117,7 +117,7 @@ describe('useInvertLayer', () => {
   it('records nothing when the layer cannot be staged for the selection mask', async () => {
     storeState.selections = [selection];
     storeState.activeSelectionId = 'sel-1';
-    stageProcessorInput.mockImplementation(() => {
+    describeProcessorStaging.mockImplementation(() => {
       throw new Error('too large');
     });
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);

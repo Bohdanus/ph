@@ -17,7 +17,10 @@ const store = vi.hoisted(() => ({
 }));
 
 vi.mock('../../../../contexts/StoreContext.tsx', () => ({
-  useStore: () => [{ activeLayerId: store.activeLayerId, previewLayers: store.previewLayers }, mockDispatch],
+  useStore: () => [
+    { activeLayerId: store.activeLayerId, previewLayers: store.previewLayers, getCurrentState: () => store },
+    mockDispatch,
+  ],
 }));
 
 vi.mock('../../../../contexts/useLayer.ts', () => ({
