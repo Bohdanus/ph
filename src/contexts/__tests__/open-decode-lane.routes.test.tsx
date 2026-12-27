@@ -220,10 +220,7 @@ describe('PEWORK-1748: startup preset and the shared Open lane', () => {
       probe.app.setBlankImage({ color: '#ffffff', opacity: 1, size: { width: 5, height: 4 }, isBedrock: true });
     });
 
-  it.fails.each([
-    ['startup preset', square],
-    ['direct blank creation', directNew],
-  ] as const)('does not let %s overtake a held drop on the empty editor', async (_, create) => {
+  async function expectHeldDropToWin(create: () => void) {
     render(tree);
     await flush();
     expect(live().hasImage).toBe(false);
@@ -271,6 +268,15 @@ describe('PEWORK-1748: startup preset and the shared Open lane', () => {
       materialized: ['first.png'],
     });
     expectOpened('first.png');
+  }
+
+  it('does not let the startup preset overtake a held drop on the empty editor', async () => {
+    await expectHeldDropToWin(square);
+  });
+
+  // PEWORK-1650 / PEWORK-1672: a chooser guard cannot protect the direct command entry point.
+  it.fails('does not let direct blank creation overtake a held drop on the empty editor', async () => {
+    await expectHeldDropToWin(directNew);
   });
 
   it('creates a fresh preset exactly once after a failed drop has settled', async () => {

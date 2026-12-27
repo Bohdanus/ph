@@ -43,16 +43,33 @@ export function useImageChooser({ onComplete }: { onComplete?: () => void } = {}
   // One action at a time: a second activation while a dialog, a picker or a decode is in flight is ignored.
   const busy = useRef(false);
 
+  /**
+   * Runs a New and says whether it created a document. `setBlankImage` answers nothing, and refuses without a word (a torn-down
+   * editor, the workspace shell, a History replay not yet painted); an admitted New moves the import revision, a refused one does not.
+   */
+  const created = (create: () => void) => {
+    const before = documentImportRevision();
+    create();
+    return documentImportRevision() !== before;
+  };
+
   const createPreset: ImageChooserController['createPreset'] = ({ width, height }) => {
     // PEWORK-581: the workspace shell shows no image either, but creates none, so it must not complete.
     if (busy.current || store.hasImage || store.isWorkspaceShell()) return;
-    setError(null);
+    // The one open custody, taken before anything else changes (PEWORK-1748): a preset replaces the document like a custom New
+    // does, so it waits for a drop or an Open that holds it instead of starting beside it.
+    const reservation = reserveOpen();
+    if (!reservation) return;
     try {
-      setBlankImage({ color: '#ffffff', opacity: 1, size: { width, height }, isBedrock: true });
-      onComplete?.();
+      setError(null);
+      if (created(() => setBlankImage({ color: '#ffffff', opacity: 1, size: { width, height }, isBedrock: true }))) {
+        onComplete?.();
+      }
     } catch (cause) {
       console.error('Failed to create document:', cause);
       setError('Could not create the document. Please try again.');
+    } finally {
+      reservation.release();
     }
   };
 
@@ -70,8 +87,7 @@ export function useImageChooser({ onComplete }: { onComplete?: () => void } = {}
       const data = await openNewImageDialog();
       // The hold must still be this command's (its lane may have been retired while the dialog was up).
       if (data && documentImportRevision() === startedAtRevision && reservation.isLive()) {
-        setBlankImage(data);
-        onComplete?.();
+        if (created(() => setBlankImage(data))) onComplete?.();
       }
     } catch (cause) {
       console.error('Failed to create document:', cause);

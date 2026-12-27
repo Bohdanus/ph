@@ -1,0 +1,181 @@
+import { act, renderHook } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { StoreProvider, useStore } from '../../../contexts/StoreContext.tsx';
+import { createOpenDecodeLane, type OpenDecodeLane } from '../../../contexts/open-decode-lane.ts';
+import { documentImportRevision } from '../../../hooks/useApp.ts';
+import { useImageChooser, type ImageChooserController } from '../useImageChooser.ts';
+
+/**
+ * A New from the empty editor's chooser (a preset, or the Custom size dialog) replaces the document, so it takes the one open
+ * custody like an Open does (PEWORK-1748). Through the real hook, store and `useApp`, and a real Open lane behind `reserveOpen`:
+ * while another command holds the custody (a hold taken before a file is chosen, or a dropped file decoding) a preset is refused
+ * with nothing changed, and the chooser reports completion only for a New that created a document. The Custom size dialog takes
+ * the same custody on its own path, which the neighbouring chooser tests cover.
+ */
+
+const host = vi.hoisted(() => ({
+  lane: null as OpenDecodeLane | null,
+  openNewImageDialog: vi.fn(),
+}));
+vi.mock('../../../contexts/useFile.tsx', () => ({
+  useFile: () => ({
+    openLoadImageDialog: vi.fn(),
+    openNewImageDialog: host.openNewImageDialog,
+    reserveOpen: () => host.lane!.reserve(),
+  }),
+}));
+
+const drawLayersToCanvas = vi.hoisted(() => vi.fn(() => true));
+vi.mock('../../../contexts/layer-renderer.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../contexts/layer-renderer.ts')>();
+  return { ...actual, drawLayersToCanvas };
+});
+
+const size = { width: 20, height: 10 };
+const blank = { color: '#ffffff', opacity: 1, size, isBedrock: true };
+/** The chooser's presets are a fixed set; the New under test only needs a size. */
+const presetOf = (dimensions: { width: number; height: number }) =>
+  dimensions as unknown as Parameters<ImageChooserController['createPreset']>[0];
+const preset = presetOf(size);
+const file = (name: string) => new File(['x'], name, { lastModified: 1 });
+
+let reports: { dropped: ReturnType<typeof vi.fn>; busy: ReturnType<typeof vi.fn> };
+
+function mount() {
+  const onComplete = vi.fn();
+  reports = { dropped: vi.fn(), busy: vi.fn() };
+  host.lane = createOpenDecodeLane(
+    () =>
+      new Promise(() => {
+        // A decode that never ends: the custody stays held.
+      }),
+    { ...reports, started: vi.fn(), idle: vi.fn() } as Parameters<typeof createOpenDecodeLane>[1]
+  );
+  const mounted = renderHook(() => ({ chooser: useImageChooser({ onComplete }), store: useStore()[0] }), {
+    wrapper: StoreProvider,
+  });
+  return { ...mounted, onComplete };
+}
+
+/** Whether the custody is free: a hold taken now is granted, and given back at once. */
+function custodyIsFree(): boolean {
+  const hold = host.lane!.reserve();
+  hold?.release();
+  return hold !== null;
+}
+
+beforeEach(() => {
+  vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  host.openNewImageDialog.mockReset();
+});
+
+afterEach(() => {
+  host.lane?.unmount();
+  host.lane = null;
+  vi.restoreAllMocks();
+});
+
+describe('a preset takes the open custody', () => {
+  it('creates the document and gives the custody back when nothing holds it (control)', () => {
+    const { result, onComplete } = mount();
+    const before = documentImportRevision();
+
+    act(() => result.current.chooser.createPreset(preset));
+
+    expect(result.current.store.hasImage).toBe(true);
+    expect(documentImportRevision()).toBe(before + 1);
+    expect(onComplete).toHaveBeenCalledTimes(1);
+    expect(custodyIsFree()).toBe(true);
+  });
+
+  it('is refused, with nothing changed, while another command holds the custody', () => {
+    const { result, onComplete } = mount();
+    const foreign = host.lane!.reserve()!;
+    const before = documentImportRevision();
+
+    act(() => result.current.chooser.createPreset(preset));
+
+    expect(result.current.store.hasImage).toBe(false);
+    expect(documentImportRevision()).toBe(before);
+    expect(onComplete).not.toHaveBeenCalled();
+    expect(reports.busy).toHaveBeenCalledTimes(1);
+    // The other command's hold is the one that stands, and the preset works once it ends.
+    expect(foreign.isLive()).toBe(true);
+    foreign.release();
+    act(() => result.current.chooser.createPreset(preset));
+    expect(result.current.store.hasImage).toBe(true);
+    expect(onComplete).toHaveBeenCalledTimes(1);
+  });
+
+  it('is refused while a dropped file is decoding', async () => {
+    const { result, onComplete } = mount();
+    void host.lane!.enter(file('drop.png'), () => true);
+    await act(async () => undefined);
+    const before = documentImportRevision();
+
+    act(() => result.current.chooser.createPreset(preset));
+
+    expect(result.current.store.hasImage).toBe(false);
+    expect(documentImportRevision()).toBe(before);
+    expect(onComplete).not.toHaveBeenCalled();
+    expect(reports.busy).toHaveBeenCalledWith('drop.png', false);
+  });
+
+  it('gives the custody back and reports no completion when the document is refused', () => {
+    const { result, onComplete } = mount();
+
+    act(() => result.current.chooser.createPreset(presetOf({ width: 100_000, height: 100_000 })));
+
+    expect(result.current.store.hasImage).toBe(false);
+    expect(result.current.chooser.error).toBe('Could not create the document. Please try again.');
+    expect(onComplete).not.toHaveBeenCalled();
+    expect(custodyIsFree()).toBe(true);
+  });
+
+  it('reports no completion for a New the editor refused because it was torn down', () => {
+    const { result, unmount, onComplete } = mount();
+    const { createPreset } = result.current.chooser;
+    unmount();
+    const before = documentImportRevision();
+
+    act(() => createPreset(preset));
+
+    expect(documentImportRevision()).toBe(before);
+    expect(onComplete).not.toHaveBeenCalled();
+    expect(custodyIsFree()).toBe(true);
+  });
+});
+
+describe('Custom size reports completion only for a New that created a document', () => {
+  it('completes when its New is admitted (control)', async () => {
+    host.openNewImageDialog.mockResolvedValue(blank);
+    const { result, onComplete } = mount();
+
+    await act(async () => result.current.chooser.openCustom());
+
+    expect(result.current.store.hasImage).toBe(true);
+    expect(onComplete).toHaveBeenCalledTimes(1);
+    expect(custodyIsFree()).toBe(true);
+  });
+
+  it('does not complete when the editor was torn down while the dialog was up', async () => {
+    let create!: (data: typeof blank) => void;
+    host.openNewImageDialog.mockReturnValue(
+      new Promise((resolve) => {
+        create = resolve;
+      })
+    );
+    const { result, unmount, onComplete } = mount();
+    const pending = result.current.chooser.openCustom();
+    unmount();
+    const before = documentImportRevision();
+
+    create(blank);
+    await act(async () => pending);
+
+    expect(documentImportRevision()).toBe(before);
+    expect(onComplete).not.toHaveBeenCalled();
+    expect(custodyIsFree()).toBe(true);
+  });
+});

@@ -45,6 +45,10 @@ beforeEach(() => {
   custody.retired = false;
   storeState.hasImage = false;
   importRevision.current = 0;
+  // An admitted New moves the import revision; the chooser reports completion only for one that did (PEWORK-1748).
+  setBlankImage.mockImplementation(() => {
+    importRevision.current += 1;
+  });
   setImageFromUpload.mockResolvedValue(true);
 });
 
