@@ -11,12 +11,18 @@ import {
 import { TrackedCanvas, usesAfterRelease } from '../../__tests__/fixtures/trackedCanvas.ts';
 import type { BitmapSource } from '../../contexts/general-types.ts';
 import { encodeRasterSelectionMask } from '../../util/selection-mask.ts';
-import { createSelectionMaskCanvas, drawPaintWithSelection, type DrawToolArgs } from '../draw.ts';
+import {
+  createSelectionMaskCanvas,
+  drawPaintWithSelection,
+  type DrawToolArgs,
+  type PaintSelectionSnapshot,
+} from '../draw.ts';
 
 const size = { width: 6, height: 4 };
-const selection = {
+const maskBounds = { x: 1, y: 1, width: 3, height: 2 };
+const selection: PaintSelectionSnapshot = {
   points: [],
-  rasterMask: encodeRasterSelectionMask(new Uint8Array(6).fill(1), 3, 2, { x: 1, y: 1, width: 3, height: 2 })!,
+  rasterMask: { ...encodeRasterSelectionMask(new Uint8Array(6).fill(1), 3, 2, maskBounds)!, ...maskBounds },
   antiAlias: false,
   featherRadius: 0,
 };
