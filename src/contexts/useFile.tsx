@@ -476,7 +476,7 @@ export const FileProvider = ({ children }: FileProviderProps) => {
   const [openLane] = useState(() => {
     const say = (message: string) =>
       setOpenNotices((shown) => (shown.includes(message) ? shown : [...shown, message].slice(-3)));
-    return createOpenDecodeLane((file) => loadDocumentFile(file), {
+    return createOpenDecodeLane((file, isWanted) => loadDocumentFile(file, { isWanted }), {
       started: () => setOpenNotices([]),
       busy: (holder, stuck) => setOpenBusy({ holder, stuck }),
       idle: () => setOpenBusy(null),

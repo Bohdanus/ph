@@ -2226,28 +2226,52 @@ function isSvgFile(file: File, signature: Uint8Array): boolean {
   );
 }
 
-export async function loadDocumentFile(file: File): Promise<ImageUploadResponse> {
+export interface LoadDocumentOptions {
+  /**
+   * False once the load is not wanted any more (the Open lane's provider was torn down): asked after each wait that comes
+   * before an expensive step, so a file whose sniff, loader import or payload read was still running spends no codec or
+   * decode on a result nobody will take. A read or decode that has already started cannot be stopped: it runs to its end and
+   * its owner frees what it made.
+   */
+  isWanted?: () => boolean;
+}
+
+const LOAD_SUPERSEDED = 'The file load was superseded before it was decoded';
+
+export async function loadDocumentFile(file: File, options: LoadDocumentOptions = {}): Promise<ImageUploadResponse> {
+  const { isWanted } = options;
+  const stillWanted = () => {
+    if (isWanted && !isWanted()) throw new Error(LOAD_SUPERSEDED);
+  };
   const signatureBuffer = await file.slice(0, 64).arrayBuffer();
+  stillWanted();
   const signature = new Uint8Array(signatureBuffer);
   if (/\.psd$/i.test(file.name) || asciiAt(signature, 0, 4) === '8BPS' || file.type === 'image/vnd.adobe.photoshop') {
     const { loadPsd, validatePsdHeader } = await import('./psd-utils.ts');
+    stillWanted();
     validatePsdHeader(signatureBuffer);
-    return { fileName: file.name, document: await loadPsd(await file.arrayBuffer()) };
+    const buffer = await file.arrayBuffer();
+    stillWanted();
+    return { fileName: file.name, document: await (isWanted ? loadPsd(buffer, { isWanted }) : loadPsd(buffer)) };
   }
   if (isTiffFile(file, signature)) {
     const { loadTiffFile } = await import('./tiff-utils.ts');
+    stillWanted();
     return { fileName: file.name, image: await loadTiffFile(file) };
   }
   if (isBmpFile(file, signature)) {
     const { loadBmpFile } = await import('./bmp-utils.ts');
+    stillWanted();
     return { fileName: file.name, image: await loadBmpFile(file) };
   }
   if (isAvifFile(file, signature)) {
     const { loadAvifFile } = await import('./avif-utils.ts');
+    stillWanted();
     return { fileName: file.name, image: await loadAvifFile(file) };
   }
   if (isIcoFile(file, signature)) {
     const { loadIcoFile } = await import('./ico-utils.ts');
+    stillWanted();
     return { fileName: file.name, image: await loadIcoFile(file) };
   }
   if (isGifFile(file, signature)) {
@@ -2258,6 +2282,13 @@ export async function loadDocumentFile(file: File): Promise<ImageUploadResponse>
     return { fileName: file.name, image: await loadImageFile(file, mimeType) };
   }
   const image = await loadImageFile(file);
+  try {
+    stillWanted();
+  } catch (error) {
+    // The decoded image is this load's own and nobody will take it.
+    image.removeAttribute('src');
+    throw error;
+  }
   const resolution = await readRasterResolution(file);
   return { fileName: file.name, image, ...(resolution !== null ? { resolution } : {}) };
 }

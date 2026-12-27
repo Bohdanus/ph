@@ -24,15 +24,17 @@ type Reports = Partial<Record<'dropped' | 'busy' | 'started' | 'idle', (...args:
 function rig(reports: Reports = {}) {
   const started: string[] = [];
   const results = new Map<string, { resolve: (data: ImageUploadResponse) => void; reject: (error: unknown) => void }>();
+  const predicates = new Map<string, () => boolean>();
   const lane = createOpenDecodeLane(
-    (chosen) =>
+    (chosen, isWanted) =>
       new Promise<ImageUploadResponse>((resolve, reject) => {
         started.push(chosen.name);
+        predicates.set(chosen.name, isWanted);
         results.set(chosen.name, { resolve, reject });
       }),
     { dropped: vi.fn(), busy: vi.fn(), started: vi.fn(), idle: vi.fn(), ...reports } as never
   );
-  return { lane, started, results };
+  return { lane, started, results, predicates };
 }
 
 const image = () => {
@@ -315,5 +317,42 @@ describe('holds', () => {
     const second = lane.reserve()!;
     expect(lane.holds(first)).toBe(false);
     expect(lane.holds(second)).toBe(true);
+  });
+});
+
+describe('the predicate the decoder is given', () => {
+  // PEWORK-1642 (PEMSG-7147): the decoder asks it before each expensive step, so a file whose sniff, import or read was still
+  // running when the provider went away spends nothing more. The physical custody stays with the decode until it ends.
+  it('is true while the lifetime the decode began in runs, and false after an unmount, even after a remount', async () => {
+    const { lane, started, predicates } = rig();
+    const decoding = lane.enter(file('a.png'), () => true);
+    await flush();
+    expect(started).toEqual(['a.png']);
+    const isWanted = predicates.get('a.png')!;
+    expect(isWanted()).toBe(true);
+
+    lane.unmount();
+    expect(isWanted()).toBe(false);
+    lane.mount();
+    expect(isWanted()).toBe(false);
+    // The old decode still holds the physical custody, so nothing else decodes beside it.
+    expect(lane.reserve()).toBeNull();
+    void decoding;
+  });
+
+  it('is its own for each decode: a later lifetime is not stopped by an earlier one ending', async () => {
+    const { lane, started, results, predicates } = rig();
+    void lane.enter(file('a.png'), () => true);
+    await flush();
+    lane.unmount();
+    lane.mount();
+    results.get('a.png')!.resolve(image().data);
+    await flush();
+
+    void lane.enter(file('b.png'), () => true);
+    await flush();
+    expect(started).toEqual(['a.png', 'b.png']);
+    expect(predicates.get('a.png')!()).toBe(false);
+    expect(predicates.get('b.png')!()).toBe(true);
   });
 });

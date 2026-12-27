@@ -157,7 +157,7 @@ describe('FileProvider picker boundary', () => {
       fireEvent.change(secondInput, { target: { files: [file] } });
       decodes.get(file)!.resolve(result);
       await waitFor(() => expect(second).toHaveBeenCalledExactlyOnceWith(result));
-      expect(loadDocumentFile).toHaveBeenCalledExactlyOnceWith(file);
+      expect(loadDocumentFile).toHaveBeenCalledExactlyOnceWith(file, { isWanted: expect.any(Function) });
     });
 
     it('refuses a legacy request with no hold while the custody is taken, and waits on nothing', async () => {

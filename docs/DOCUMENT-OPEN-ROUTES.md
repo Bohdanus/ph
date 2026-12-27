@@ -139,7 +139,10 @@ The first whole-file read is the decode entry; the `ImageBitmap` is always alloc
    request is counted, no question or chooser opens, nothing is decoded, and the holder's approval is not revoked. There
    is no waiting slot and no latest-wins replacement. A hold that never reaches a decode is given back by its command
    (decline, cancel, error) and by the provider going away; the physical decode keeps the custody until its result is
-   published or refused, even across an unmount. The tests are `open-decode-lane.*` in `src/contexts/__tests__` and
+   published or refused, even across an unmount. After an unmount the load stops at its next guard (PEWORK-1642:
+   `loadDocumentFile` asks the lane's lifetime after the bounded sniff, after each loader import and after the PSD payload
+   read, hands the same predicate to the PSD decoder, and frees a decoded raster nobody will take); a read or decode that
+   has already started is not stopped and stays charged until it ends. The tests are `open-decode-lane.*` in `src/contexts/__tests__` and
    `e2e/open-one-decode.spec.ts`. Residual: a native picker that never reports `cancel` keeps the hold until the page is
    reloaded; the browsers this app supports report it.
 4. **Routes still needing multi-photo wiring:** File > Open (desktop, mobile, empty state), drop, New and autosave

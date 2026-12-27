@@ -93,7 +93,7 @@ describe('FileProvider PSD integration', () => {
     const file = new File([], 'drawing.psd');
     fireEvent.change(input, { target: { files: [file] } });
     await waitFor(() => expect(resolved).toHaveBeenCalledWith(imported));
-    expect(loadDocumentFile).toHaveBeenCalledWith(file);
+    expect(loadDocumentFile).toHaveBeenCalledWith(file, { isWanted: expect.any(Function) });
   });
 
   it('resolves PSD encoding failure with null, no download, and a logged error', async () => {
@@ -203,7 +203,7 @@ describe('FileProvider PSD integration', () => {
     const file = new File([], 'drawing.psd');
     fireEvent.change(input, { target: { files: [file] } });
     await waitFor(() => expect(resolved).toHaveBeenCalledWith(null));
-    expect(loadDocumentFile).toHaveBeenCalledWith(file);
+    expect(loadDocumentFile).toHaveBeenCalledWith(file, { isWanted: expect.any(Function) });
     expect(console.error).toHaveBeenCalledWith('Failed to load image:', new Error('PSD load error'));
   });
 
@@ -1184,7 +1184,7 @@ describe('FileProvider overlapping Open requests (PEWORK-571)', () => {
 
     fireEvent.change(firstInput, { target: { files: [fileA] } });
     fireEvent.change(secondInput, { target: { files: [fileB] } });
-    expect(loadDocumentFile).toHaveBeenCalledExactlyOnceWith(fileB);
+    expect(loadDocumentFile).toHaveBeenCalledExactlyOnceWith(fileB, { isWanted: expect.any(Function) });
   });
 
   it('settles a throwing picker and lets the next Open choose the file', async () => {

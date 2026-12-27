@@ -1157,7 +1157,7 @@ describe('Main file drop', () => {
         { startedAtRevision: 0, approval: expect.any(Object) }
       )
     );
-    expect(loadDocumentFile).toHaveBeenCalledExactlyOnceWith(file);
+    expect(loadDocumentFile).toHaveBeenCalledExactlyOnceWith(file, expect.any(Function));
     expect(main.className).not.toContain('border-dashed');
     // A document at rest has nothing to discard, so `confirmDiscard` resolves `true` without
     // ever mounting a widget. Asserted after the load rather than instead of it: the load is

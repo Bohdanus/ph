@@ -66,8 +66,9 @@ export interface OpenDecodeLane {
   holds: (reservation: OpenReservation | null | undefined) => boolean;
   mount: () => void;
   /**
-   * Ends the holds that have no decode and forgets nothing that is decoding: a decode already running cannot be stopped, it
-   * keeps the custody until it ends and its result is discarded.
+   * Ends the holds that have no decode and forgets nothing that is decoding: a read or decode already running cannot be
+   * stopped, it keeps the custody until it ends and its result is discarded. The load is told (its `isWanted` turns false) and
+   * stops at its next guard, before the next expensive step.
    */
   unmount: () => void;
 }
@@ -121,7 +122,8 @@ function discard(data: ImageUploadResponse) {
 }
 
 export function createOpenDecodeLane(
-  decode: (file: File) => Promise<ImageUploadResponse>,
+  /** `isWanted` turns false once the lane was unmounted: a decode asks it before each expensive step and stops there. */
+  decode: (file: File, isWanted: () => boolean) => Promise<ImageUploadResponse>,
   reports: LaneReports
 ): OpenDecodeLane {
   let mounted = true;
@@ -234,7 +236,7 @@ export function createOpenDecodeLane(
     startClock();
     let data: ImageUploadResponse;
     try {
-      data = await decode(file);
+      data = await decode(file, () => alive(born));
     } catch (error) {
       const current = alive(born);
       end(token);
