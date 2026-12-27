@@ -33,3 +33,17 @@ These are control-flow results with injected ports. They establish the order of 
 3. **D4/D5, filter route.** Keep with PEWORK-1637, PEWORK-1503 and PEWORK-1530. Pause the after-readback and final precommit yields, exercise duplicate OK, Cancel and a stale target, and count offers, accepted appends and owned buffer retirement. Stale or refused results cannot publish args or consume another job. Apply remains the one writer. Existing synchronous/GPU previews need measured admission before any expansion. Preserve ordinary immediate parameter display, and verify that the latest accepted intent wins when the frame runs.
 
 Coordinate D3 and D6 with the existing PEDEC-50 workspace and tool owners before touching shared handlers. Reuse the token model and the PEWORK-1633 D1/D2 proof. Keep long-session performance P4.
+
+## Review follow-up: Move and direct Text entry
+
+At the same source pin, `src/components/Main/MoveToolArea.tsx` calls `claimDocumentGestureForPress` after it has started local interaction. The helper records a pointer only if acquisition succeeds; its caller does not branch on refusal. On a regular auto-select path, focus may already have changed. The resize-handle path starts the local interaction and can likewise leave it active without a pointer claim. The downstream preview geometry checks are separate from gesture ownership.
+
+Dot's controlled probe (PEMSG-7073) used the exact Move and gesture bodies. With a foreign held operation, a regular press requested selection and preview, and a resize press requested preview, while the foreign ticket stayed held. An idle press acquired its own claim and previewed. This identifies a source-order bypass. Mounted reachability and a committed stale pointer-up remain to be tested.
+
+`LayersTab.enterTextLayer` is a separate double-click entry. While already in Text it can request focus on the same edited layer, or flush the prior text edit and set selection, args and focus on another layer without calling `goToTool`. Test this direct entry in addition to the ordinary row selector.
+
+Add to the PEWORK-1656 mounted D3 tests with PEWORK-1645's shared admission in place:
+
+- Hold a real transferred operation while Move is already selected. Try ordinary auto-select and a resize handle. Assert unchanged active layer, preview, pointer ownership and history. After the owner settles, deliver pointer-up from the refused press and assert that it still commits nothing. A fresh press after settlement must acquire and preview normally. Keep empty-canvas, locked and backing-layer behavior as controls.
+- Hold an operation with Text already active and double-click the same edited row and then a different editable text row. Assert zero focus requests, dirty flushes, args changes and History writes while refused. After settlement, exercise both actions on fresh clicks.
+- Put admission before `useRect`/focus/preview effects, or acquire the existing capability first and roll back only that acquisition if startup fails. Keep Move's own authorized target selection working. Test against the real active owner before changing any shared reducer or introducing an additional lock.
