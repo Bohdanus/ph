@@ -99,10 +99,17 @@ const openLane = vi.hoisted(() => ({
   current: null as null | import('../../../contexts/open-decode-lane.ts').OpenDecodeLane,
 }));
 const decodeForOpen = vi.hoisted(
-  () => (file: File, isWanted: () => boolean) => openLane.current!.enter(file, isWanted)
+  () =>
+    (
+      file: File,
+      isWanted: () => boolean,
+      reservation?: import('../../../contexts/open-decode-lane.ts').OpenReservation | null
+    ) =>
+      openLane.current!.enter(file, isWanted, reservation)
 );
+const reserveOpen = vi.hoisted(() => () => openLane.current!.reserve());
 vi.mock('../../../contexts/useFile.tsx', () => ({
-  useFile: () => ({ openLoadImageDialog, openNewImageDialog, decodeForOpen }),
+  useFile: () => ({ openLoadImageDialog, openNewImageDialog, decodeForOpen, reserveOpen }),
 }));
 vi.mock('../../../contexts/AutoSaveContext.tsx', () => ({ useAutoSave: () => ({ isCheckingAutosave: false }) }));
 vi.mock('../../../contexts/useLayer.ts', () => ({ useLayers: () => ({ drawAllLayers }) }));
@@ -268,8 +275,8 @@ beforeEach(() => {
   openLane.current = createOpenDecodeLane(loadDocumentFile, {
     started: silent,
     dropped: silent,
-    waiting: silent,
-    stuck: silent,
+    busy: silent,
+    idle: silent,
   });
   setImageFromUpload.mockResolvedValue(undefined);
   setBlankImage.mockImplementation(() => {});
@@ -1008,7 +1015,10 @@ describe('Main empty-document actions', () => {
     // The click opens the dialog and nothing else: its one argument says whether the file is still wanted
     // (PEWORK-1504), never a path, a filter or the click event.
     await vi.waitFor(() =>
-      expect(openLoadImageDialog).toHaveBeenCalledExactlyOnceWith({ isWanted: expect.any(Function) })
+      expect(openLoadImageDialog).toHaveBeenCalledExactlyOnceWith({
+        isWanted: expect.any(Function),
+        reservation: expect.anything(),
+      })
     );
 
     expect(setImageFromUpload).not.toHaveBeenCalled();
@@ -1196,10 +1206,9 @@ describe('Main file drop', () => {
       );
     });
 
-    it('lets the later of two overlapping drops win, decoding it only after the earlier one', async () => {
+    it('lets the first of two overlapping drops win and refuses the second before it does anything', async () => {
       const first = deferred<{ fileName: string }>();
-      const second = deferred<{ fileName: string }>();
-      loadDocumentFile.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+      loadDocumentFile.mockReturnValueOnce(first.promise);
       render(<GuardedMain />);
       const main = screen.getByRole('main');
 
@@ -1209,15 +1218,14 @@ describe('Main file drop', () => {
       await act(async () => {
         await Promise.resolve();
       });
-      // PEWORK-1504: the second waits for the first decode, whose result is then discarded unpublished.
+      // PEWORK-1642: the second is refused at once, with nothing decoded for it and nothing for the first revoked.
       expect(loadDocumentFile).toHaveBeenCalledTimes(1);
-      second.resolve({ fileName: 'second.png' });
       first.resolve({ fileName: 'first.png' });
       await waitFor(() => expect(setImageFromUpload).toHaveBeenCalledTimes(1));
-      expect(loadDocumentFile).toHaveBeenCalledTimes(2);
+      expect(loadDocumentFile).toHaveBeenCalledTimes(1);
 
       expect(setImageFromUpload).toHaveBeenCalledExactlyOnceWith(
-        { fileName: 'second.png' },
+        { fileName: 'first.png' },
         { startedAtRevision: 7, approval: expect.any(Object) }
       );
     });
@@ -1237,7 +1245,7 @@ describe('Main file drop', () => {
       expect(loadDocumentFile).toHaveBeenCalledTimes(1);
     });
 
-    it("still opens an approved, decoding drop when a later drop's prompt is cancelled", async () => {
+    it('still opens an approved, decoding drop when a later drop is refused before it asks anything', async () => {
       storeState.hasUnsavedChanges = true;
       const first = deferred<{ fileName: string }>();
       loadDocumentFile.mockReturnValueOnce(first.promise);
@@ -1248,8 +1256,12 @@ describe('Main file drop', () => {
       fireEvent.click(await screen.findByTestId('confirm-dialog-confirm-button'));
       await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledTimes(1));
       dropOnMain(main);
-      fireEvent.click(await screen.findByTestId('confirm-dialog-cancel-button'));
-      await waitFor(() => expect(screen.queryByTestId('confirm-dialog')).not.toBeInTheDocument());
+      await act(async () => {
+        await Promise.resolve();
+      });
+      // PEWORK-1642: the later drop took no custody, so it asked nothing and revoked nothing.
+      expect(screen.queryByTestId('confirm-dialog')).not.toBeInTheDocument();
+      expect(loadDocumentFile).toHaveBeenCalledTimes(1);
       first.resolve({ fileName: 'first.png' });
 
       await waitFor(() => expect(setImageFromUpload).toHaveBeenCalledTimes(1));

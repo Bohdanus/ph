@@ -212,11 +212,22 @@ describe('ConsolePolice.assertClean', () => {
       police.assertClean(namedSpec());
     });
 
+    it('allows Chromium stack frames but rejects a second diagnostic in the same message', () => {
+      const stack = harness();
+      stack.emitConsole('error', message + '\n    at save (http://localhost/app.js:1:2)', APP_JS);
+      stack.police.assertClean(namedSpec());
+      const extra = harness();
+      extra.emitConsole('error', message + '\nQuota exceeded', APP_JS);
+      expect(() => extra.police.assertClean(namedSpec())).toThrow(/console error/);
+    });
+
     it('rejects the identical abort outside the named test', () => {
       const { police, emitConsole } = harness();
       emitConsole('error', message, APP_JS);
       expect(() => police.assertClean(testInfo())).toThrow(/console error/);
-      expect(() => police.assertClean({ ...namedSpec(), title: 'unrelated test' } as TestInfo)).toThrow(/console error/);
+      expect(() => police.assertClean({ ...namedSpec(), title: 'unrelated test' } as TestInfo)).toThrow(
+        /console error/
+      );
     });
 
     it('rejects duplicate aborts, including across log locations', () => {

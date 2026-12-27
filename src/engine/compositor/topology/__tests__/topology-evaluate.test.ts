@@ -12,7 +12,19 @@ import {
   type TopologySnapshot,
 } from '../evaluate.ts';
 import type { TopologyRefusalCode, TopologyResult } from '../types.ts';
-import { doc, group, leaf, maskOf, noise, pixelAt, premul, prng, solid, type RawNode } from './fixtures.ts';
+import {
+  UNPRINTABLE_THROWN,
+  doc,
+  group,
+  leaf,
+  maskOf,
+  noise,
+  pixelAt,
+  premul,
+  prng,
+  solid,
+  type RawNode,
+} from './fixtures.ts';
 
 const RED = [1, 0, 0, 1] as const;
 const BLUE = [0, 0, 1, 1] as const;
@@ -816,5 +828,56 @@ describe('the pin byte limit (PEWORK-1202)', () => {
     input.contents.red.pixels.fill(0);
     input.masks.m.coverage.fill(0);
     expect(Array.from(mustOk(evaluateTopology(result.value, { scratchBudgetBytes: 0 })).pixels)).toEqual([1, 0, 0, 1]);
+  });
+});
+
+describe('a thrown value that cannot be printed', () => {
+  const frame = { x: 0, y: 0, width: 1, height: 1 };
+
+  it.each(UNPRINTABLE_THROWN)('is refused, not rethrown, when reading the pin input throws %s', (_label, thrown) => {
+    const result = pinTopologySnapshot({
+      get document(): unknown {
+        throw thrown();
+      },
+      frame,
+      contents: {},
+      masks: {},
+    });
+    expect(result.ok).toBe(false);
+    expect(result.ok ? [] : result.refusals.map((entry) => [entry.code, entry.nodeId])).toEqual([['malformed', null]]);
+    expect(result.ok ? '' : result.refusals[0].detail).toBe('pin input could not be read: unprintable thrown value');
+  });
+
+  it.each(UNPRINTABLE_THROWN)('is refused, not rethrown, when reading the options throws %s', (_label, thrown) => {
+    const snapshot = mustPin({ nodes: [leaf('red')], contents: { red: solid(1, 1, RED) } });
+    const result = evaluateTopology(snapshot, {
+      get scratchBudgetBytes(): number {
+        throw thrown();
+      },
+    });
+    expect(refusedWith(result)).toEqual(['malformed']);
+    expect(result.ok ? '' : result.refusals[0].detail).toBe(
+      'snapshot could not be evaluated: unprintable thrown value'
+    );
+  });
+
+  it('keeps the detail of an ordinary thrown Error on both boundaries', () => {
+    const pin = pinTopologySnapshot({
+      get document(): unknown {
+        throw new Error('boom');
+      },
+      frame,
+      contents: {},
+      masks: {},
+    });
+    expect(pin.ok ? '' : pin.refusals[0].detail).toBe('pin input could not be read: Error: boom');
+
+    const snapshot = mustPin({ nodes: [leaf('red')], contents: { red: solid(1, 1, RED) } });
+    const evaluated = evaluateTopology(snapshot, {
+      get scratchBudgetBytes(): number {
+        throw new Error('boom');
+      },
+    });
+    expect(evaluated.ok ? '' : evaluated.refusals[0].detail).toBe('snapshot could not be evaluated: Error: boom');
   });
 });

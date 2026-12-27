@@ -71,8 +71,9 @@ export interface UnsavedChangesContextType {
   isDocumentDirty: () => boolean;
   /**
    * Resolves `true` when it is safe to replace the document, `false` when the user
-   * declined or no photo is active beside parked ones. Resolves `true` immediately when there is nothing to lose, so a caller
-   * needs no dirty check of its own and cannot forget the "no document" case.
+   * declined or no photo is active beside parked ones. Resolves `true` immediately when there is nothing to lose (judged from
+   * the live document, not the render the caller came from) and no other question is open, so a caller needs no dirty check
+   * of its own and cannot forget the "no document" case. While a question is open a second caller is declined, clean or not.
    */
   confirmDiscard: (reason: DiscardReason) => Promise<boolean>;
   /** `confirmDiscard` for a replacement that happens later: `null` when declined. */
@@ -104,27 +105,29 @@ export const UnsavedChangesProvider = ({
   children,
   workspace,
 }: PropsWithChildren<{ workspace?: UnsavedChangesWorkspaceSource }>) => {
-  const [{ currentArgs, documentId, getCurrentState, hasImage, hasUnsavedChanges, isWorkspaceShell, previewLayers }] =
-    useStore();
+  const [{ currentArgs, getCurrentState, isWorkspaceShell, previewLayers }] = useStore();
   const [prompt, setPrompt] = useState<DiscardReason | null>(null);
   const resolverRef = useRef<((answer: boolean) => void) | null>(null);
   // Counts the times the user was asked again about changed content and kept it. A yes given before one of those no
   // longer covers its replacement: it is asked again (PEWORK-1504).
   const keptRef = useRef(0);
 
-  // Both refs are read HERE rather than captured into the callback's dependency list,
-  // because a tool mid-drag writes `previewLayers` and `currentArgs` without dispatching
-  // anything: nothing re-renders, so a captured value would still read empty for the whole
-  // gesture. The two store booleans have no such ref, so they come from this render — the
-  // store cannot change without re-rendering its own consumer.
+  // Every input is read HERE, at the moment of asking, and not captured into the callback's dependency list. A tool
+  // mid-drag writes `previewLayers` and `currentArgs` without dispatching anything, so nothing re-renders and a captured
+  // value would still read empty for the whole gesture. The two store booleans come from the store's current state for the
+  // same reason: a callback handed out at an earlier render (a menu handler that awaited a dialog) is asked after an
+  // accepted edit that its render has not seen yet, and a clean answer there is a prompt that never happens (PEWORK-1650).
   const readLive = useCallback(
-    () => ({
-      hasImage,
-      hasUnsavedChanges,
-      currentArgs: currentArgs.current,
-      pendingPreviewCount: Object.keys(previewLayers.current).length,
-    }),
-    [currentArgs, hasImage, hasUnsavedChanges, previewLayers]
+    (state = getCurrentState()) => {
+      const { hasImage, hasUnsavedChanges } = state;
+      return {
+        hasImage,
+        hasUnsavedChanges,
+        currentArgs: currentArgs.current,
+        pendingPreviewCount: Object.keys(previewLayers.current).length,
+      };
+    },
+    [currentArgs, getCurrentState, previewLayers]
   );
 
   // Replacement prompts (File > New / Open) stay about the LIVE photo only, with or without a workspace:
@@ -132,26 +135,24 @@ export const UnsavedChangesProvider = ({
   const isDocumentDirty = useCallback(() => hasDiscardableWork(readLive()), [readLive]);
 
   // Leaving the page loses every photo, so only this guard also reads the workspace, at call time.
-  const isUnloadDirty = useCallback(
-    () =>
-      workspaceHasDiscardableWork({
-        live: readLive(),
-        liveDocumentId: documentId,
-        workspace: workspace?.getSnapshot() ?? null,
-      }),
-    [readLive, documentId, workspace]
-  );
+  const isUnloadDirty = useCallback(() => {
+    // One snapshot: the flags and the id they belong to are the same moment's, so a switch cannot fall between them.
+    const state = getCurrentState();
+    return workspaceHasDiscardableWork({
+      live: readLive(state),
+      liveDocumentId: state.documentId,
+      workspace: workspace?.getSnapshot() ?? null,
+    });
+  }, [getCurrentState, readLive, workspace]);
 
   // Tab close, reload, back/forward, and following a link away. The browser supplies the
   // dialog and its own copy — the text is not ours to choose and Chrome, Safari and
   // Firefox each word it differently — so the only thing this handler can do is decide
   // whether to set `returnValue` at all, which is what makes the prompt appear.
   //
-  // The listener is re-registered whenever the dirty signals change rather than once
-  // against a ref, because the ref bought nothing: it lagged the render it was syncing
-  // from, and it made a store that changed without re-rendering read as clean. The store
-  // dispatches on discrete events and never per pointer-move, so re-attaching is not a
-  // per-frame cost.
+  // The handler reads the live document when the event fires (`isUnloadDirty` takes one store snapshot), so a store that
+  // changed without re-rendering this provider is not read as clean. The listener is registered again only when that reader
+  // changes identity, which it does not on an ordinary render: the store's accessor and the workspace registry are stable.
   useEffect(() => {
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
       if (!isUnloadDirty()) return;
@@ -196,14 +197,16 @@ export const UnsavedChangesProvider = ({
     (reason: DiscardReason, isDirty: () => boolean) => {
       // PEWORK-581: in the workspace shell no replacement is safe, although nothing there is dirty.
       if (isWorkspaceShell()) return Promise.resolve(false);
-      if (!isDirty()) return Promise.resolve(true);
       // One question at a time. A second caller arriving while the prompt is up is NOT a
       // second question — it is the same one, asked by a surface that has already closed
       // itself behind the first (the File menu and the mobile drawer both do), and
       // overwriting the resolver would strand the first caller on a promise nothing can
       // ever settle, which hangs its handler forever. It is declined instead: the pending
-      // prompt already carries the decision, and the action it gates is the same one.
+      // prompt already carries the decision, and the action it gates is the same one. That
+      // holds for a document that reads clean as well: a yes to a clean second command would
+      // go ahead while the first one's question is still open (PEWORK-1650).
       if (resolverRef.current) return Promise.resolve(false);
+      if (!isDirty()) return Promise.resolve(true);
       return new Promise<boolean>((resolve) => {
         resolverRef.current = resolve;
         setPrompt(reason);
@@ -228,16 +231,6 @@ export const UnsavedChangesProvider = ({
           ...Object.values(previewLayers.current),
         ];
       };
-      // Asked after an await, when this callback's render may be behind the store.
-      const isDirtyNow = () => {
-        const state = getCurrentState();
-        return hasDiscardableWork({
-          hasImage: state.hasImage,
-          hasUnsavedChanges: state.hasUnsavedChanges,
-          currentArgs: currentArgs.current,
-          pendingPreviewCount: Object.keys(previewLayers.current).length,
-        });
-      };
       let approved: readonly unknown[] = [];
       let keptAtApproval = 0;
       const isCurrent = () => {
@@ -258,7 +251,7 @@ export const UnsavedChangesProvider = ({
         if (!isDocumentGestureOpen()) {
           // A refusal the user was not asked for (another question already up) keeps nothing they decided to keep.
           const canAsk = !resolverRef.current && !isWorkspaceShell();
-          const yes = await approve(isDirtyNow);
+          const yes = await approve(isDocumentDirty);
           if (!yes && canAsk) keptRef.current += 1;
           return yes;
         }

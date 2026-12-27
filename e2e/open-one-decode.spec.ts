@@ -5,9 +5,9 @@ import { getWorkspaceCanvas } from './helpers/canvas-helpers';
 import { acceptDiscardPromptIfPresent } from './helpers/discard-prompt';
 
 /**
- * PEWORK-1504: File > Open and drop never decode two files at once. The page holds the first file's
- * `createImageBitmap`, the step that publishes a decoded image, and counts the PNG blob URLs the loader makes:
- * one per file it has started to decode.
+ * PEWORK-1504, PEWORK-1642: File > Open and drop never decode two files at once, and the first command to take the
+ * custody wins: a later one is refused with nothing changed. The page holds the first file's `createImageBitmap`, the step
+ * that publishes a decoded image, and counts the PNG blob URLs the loader makes: one per file it has started to decode.
  */
 type Probe = { decodes: number; release: () => void };
 type ProbedWindow = Window & { __openProbe: Probe };
@@ -21,7 +21,8 @@ const png = (width: number, height: number, color: string) =>
 
 const decodes = (page: Page) => page.evaluate(() => (window as unknown as ProbedWindow).__openProbe.decodes);
 
-async function drop(page: Page, name: string, bytes: Buffer) {
+/** `answerPrompt` is false for a drop that must be refused before it asks anything: a prompt would then be a failure. */
+async function drop(page: Page, name: string, bytes: Buffer, answerPrompt = true) {
   const dataTransfer = await page.evaluateHandle(
     ({ fileName, data }) => {
       const transfer = new DataTransfer();
@@ -31,10 +32,12 @@ async function drop(page: Page, name: string, bytes: Buffer) {
     { fileName: name, data: [...bytes] }
   );
   await page.getByTestId('workspace-container').dispatchEvent('drop', { dataTransfer });
-  await acceptDiscardPromptIfPresent(page);
+  if (answerPrompt) await acceptDiscardPromptIfPresent(page);
 }
 
-test('a drop made while an opened file is still materialising is decoded only afterwards', async ({ page }) => {
+test('a drop made while an opened file is still materialising is refused, and the opened file wins', async ({
+  page,
+}) => {
   await page.addInitScript((heldWidth) => {
     let release!: () => void;
     const held = new Promise<void>((resolve) => {
@@ -71,7 +74,7 @@ test('a drop made while an opened file is still materialising is decoded only af
   });
   await expect.poll(() => decodes(page)).toBe(1);
 
-  await drop(page, 'second.png', await png(47, 29, '#0000ff'));
+  await drop(page, 'second.png', await png(47, 29, '#0000ff'), false);
   // Read after the drop's handler has run as far as it can without the lane.
   await page.evaluate(
     () =>
@@ -80,13 +83,18 @@ test('a drop made while an opened file is still materialising is decoded only af
       })
   );
   expect(await decodes(page)).toBe(1);
-  await expect(page.getByTestId('file-open-notice')).toHaveText('Waiting for "first.png" to finish opening.');
+  await expect(page.getByTestId('file-open-notice')).toHaveText(
+    '"first.png" is still being opened. Try again once it has finished.'
+  );
 
   await page.evaluate(() => (window as unknown as ProbedWindow).__openProbe.release());
+  // The first file won: it is published whole, nothing was decoded for the refused one, and the notice is gone.
+  await expect(page.getByTestId('footer-dimensions')).toHaveText(`Dimensions: ${HELD_WIDTH} × 33 px`);
+  expect(await decodes(page)).toBe(1);
+  await expect(page.getByTestId('file-open-notice')).toHaveCount(0);
+
+  // Once it has opened, the same drop made again is accepted.
+  await drop(page, 'second.png', await png(47, 29, '#0000ff'));
   await expect(page.getByTestId('footer-dimensions')).toHaveText('Dimensions: 47 × 29 px');
   expect(await decodes(page)).toBe(2);
-  // The later file won: the first one published nothing, and the page says so.
-  await expect(page.getByTestId('file-open-notice')).toHaveText(
-    '"first.png" was not opened because you chose another file while an image was still loading.'
-  );
 });

@@ -1,11 +1,13 @@
 /**
- * PEWORK-1504: the custody is handed on even when a step before the hand-off throws.
+ * PEWORK-1504, PEWORK-1642: the custody is handed on even when a step around it throws.
  *
- * A notice callback, or freeing a layered result whose canvas cannot be resized, throws while the custody holder is
- * released or a replaced load is thrown away. Neither has a known trigger today (the shipped callbacks set React state,
- * and freeing a canvas sets two numbers), so this is hardening.
+ * A notice callback, or freeing a layered result whose canvas cannot be resized, throws while the custody is taken, refused or
+ * released. Neither has a known trigger today (the shipped callbacks set React state, and freeing a canvas sets two numbers),
+ * so this is hardening. The custody is assigned before any notice is made, so a notice that throws or re-enters finds it
+ * taken and cannot strand it.
  *
- * Fails if: a later file never starts after such a throw, or the waiting request is never settled.
+ * Fails if: a later command is refused for ever after such a throw, a command that was refused is told it was taken, or a
+ * throwing notice changes who holds the custody.
  */
 import { describe, expect, it, vi } from 'vitest';
 import { createOpenDecodeLane, type OpenClaim } from '../open-decode-lane.ts';
@@ -15,17 +17,20 @@ const flush = async () => {
   for (let i = 0; i < 12; i++) await Promise.resolve();
 };
 const file = (name: string) => new File(['x'], name, { lastModified: 1 });
+const throws = () => {
+  throw new Error('the notice failed');
+};
 
-function rig(reports: Partial<Record<'dropped' | 'waiting' | 'stuck' | 'started', (...args: never[]) => void>> = {}) {
+function rig(reports: Partial<Record<'dropped' | 'busy' | 'started' | 'idle', (...args: never[]) => void>> = {}) {
   const started: string[] = [];
-  const results: Array<(data: ImageUploadResponse) => void> = [];
+  const results: Array<{ resolve: (data: ImageUploadResponse) => void; reject: (error: unknown) => void }> = [];
   const lane = createOpenDecodeLane(
     (chosen) =>
-      new Promise<ImageUploadResponse>((resolve) => {
+      new Promise<ImageUploadResponse>((resolve, reject) => {
         started.push(chosen.name);
-        results.push(resolve);
+        results.push({ resolve, reject });
       }),
-    { dropped: vi.fn(), waiting: vi.fn(), stuck: vi.fn(), started: vi.fn(), ...reports } as never
+    { dropped: vi.fn(), busy: vi.fn(), started: vi.fn(), idle: vi.fn(), ...reports } as never
   );
   return { lane, started, results };
 }
@@ -37,34 +42,127 @@ async function claimFirst(
 ) {
   let claim: OpenClaim | null = null;
   void lane.enter(file('a.png'), () => true).then((granted) => (claim = granted));
-  results[0](data);
+  results[0].resolve(data);
   await flush();
   return claim as OpenClaim | null;
 }
 
-describe('the custody survives a throw while it is handed on', () => {
-  it('a notice that throws while a refused claim is released does not keep the next file waiting for ever', async () => {
-    const { lane, started, results } = rig({
-      dropped: () => {
-        throw new Error('the notice failed');
-      },
-    });
-    const claim = await claimFirst(lane, results, {
-      fileName: 'a.png',
-      image: { removeAttribute: vi.fn() },
-    } as never);
-    void lane.enter(file('b.png'), () => true);
-    expect(claim!.guard().isCurrent()).toBe(false);
-    try {
-      claim!.release();
-    } catch {
-      // the throw reaches the caller; the lane must still hand the custody on
-    }
+describe('the custody survives a throw around it', () => {
+  it('a notice that throws when a command starts still leaves that command holding the custody it took', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { lane, started } = rig({ started: throws });
+
+    const reservation = lane.reserve();
+    expect(reservation).not.toBeNull();
+    // Taken, so a second command is refused and the first still decodes.
+    expect(lane.reserve()).toBeNull();
+    void lane.enter(file('a.png'), () => true, reservation);
+    expect(started).toEqual(['a.png']);
+    expect(error).toHaveBeenCalled();
+    error.mockRestore();
+  });
+
+  it('a notice that throws when a command is refused does not change who holds the custody', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { lane, started, results } = rig({ busy: throws });
+    const first = lane.reserve();
+
+    expect(lane.reserve()).toBeNull();
+    await expect(lane.enter(file('b.png'), () => true)).resolves.toBeNull();
+    expect(started).toEqual([]);
+
+    let claim: OpenClaim | null = null;
+    void lane.enter(file('a.png'), () => true, first).then((granted) => (claim = granted));
+    results[0].resolve({ fileName: 'a.png', image: {} } as never);
     await flush();
+    expect(claim).not.toBeNull();
+    (claim as unknown as OpenClaim).release();
+    expect(lane.reserve()).not.toBeNull();
+    error.mockRestore();
+  });
+
+  it('a notice that throws when the custody ends does not keep it', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { lane } = rig({ idle: throws });
+    const reservation = lane.reserve();
+
+    reservation!.release();
+
+    expect(error).toHaveBeenCalled();
+    expect(lane.reserve()).not.toBeNull();
+    error.mockRestore();
+  });
+
+  it('a notice that throws for a file that is no longer wanted still gives the custody back', async () => {
+    const { lane, started } = rig({ dropped: throws });
+    const reservation = lane.reserve();
+
+    expect(() => lane.enter(file('a.png'), () => false, reservation)).toThrow('the notice failed');
+
+    // The next command is not refused for ever, and decodes.
+    void lane.enter(file('b.png'), () => true);
+    expect(started).toEqual(['b.png']);
+  });
+
+  it('a question about the file that throws gives the custody back, with or without a hold', async () => {
+    const { lane, started } = rig();
+    const reservation = lane.reserve();
+
+    expect(() => lane.enter(file('a.png'), throws, reservation)).toThrow('the notice failed');
+    expect(() => lane.enter(file('b.png'), throws)).toThrow('the notice failed');
+
+    // Neither left the custody behind: the next command is admitted and decodes.
+    void lane.enter(file('c.png'), () => true);
+    expect(started).toEqual(['c.png']);
+  });
+
+  it('a callback that asks for the custody while it is being taken finds it taken', async () => {
+    let inner: unknown = 'unset';
+    const made = rig({
+      started: (() => {
+        inner = made.lane.reserve();
+      }) as never,
+    });
+    const { lane } = made;
+
+    const reservation = lane.reserve();
+
+    expect(reservation).not.toBeNull();
+    expect(inner).toBeNull();
+    void lane.enter(file('a.png'), () => true, reservation);
+    expect(made.started).toEqual(['a.png']);
+  });
+
+  it('a question about the file that asks for the custody finds it held by the very command asking', async () => {
+    const { lane, started } = rig();
+    const reservation = lane.reserve();
+    let inner: unknown = 'unset';
+
+    void lane.enter(
+      file('a.png'),
+      () => {
+        inner = lane.reserve();
+        return true;
+      },
+      reservation
+    );
+
+    expect(inner).toBeNull();
+    expect(started).toEqual(['a.png']);
+  });
+
+  it('a notice that throws for a load that failed still gives the custody back', async () => {
+    const { lane, started, results } = rig({ dropped: throws });
+    const first = lane.enter(file('a.png'), () => true);
+    results[0].reject(new Error('bad file'));
+
+    await expect(first).rejects.toThrow('the notice failed');
+
+    void lane.enter(file('b.png'), () => true);
     expect(started).toEqual(['a.png', 'b.png']);
   });
 
-  it('a layered result whose canvas cannot be freed does not keep the next file waiting for ever', async () => {
+  it('a layered result whose canvas cannot be freed still gives the custody back when its claim is refused', async () => {
     const { lane, started, results } = rig();
     const stubborn = {
       getContext: () => null,
@@ -80,44 +178,13 @@ describe('the custody survives a throw while it is handed on', () => {
       fileName: 'a.psd',
       document: { layers: { one: { bitmap: stubborn } } },
     } as never);
-    void lane.enter(file('b.png'), () => true);
+    // The provider goes away while the result is held: the claim neither asks nor allows anything any more.
+    lane.unmount();
     expect(claim!.guard().isCurrent()).toBe(false);
-    try {
-      claim!.release();
-    } catch {
-      // the throw reaches the caller; the lane must still hand the custody on
-    }
-    await flush();
-    expect(started).toEqual(['a.png', 'b.png']);
-  });
+    expect(() => claim!.release()).toThrow('cannot resize');
 
-  it('a notice that throws for a load that finished after being replaced still starts the next file', async () => {
-    const { lane, started, results } = rig({
-      dropped: () => {
-        throw new Error('the notice failed');
-      },
-    });
-    const first = lane.enter(file('a.png'), () => true);
+    lane.mount();
     void lane.enter(file('b.png'), () => true);
-    results[0]({ fileName: 'a.png', image: { removeAttribute: vi.fn() } } as never);
-    await expect(first).rejects.toThrow('the notice failed');
-    await flush();
     expect(started).toEqual(['a.png', 'b.png']);
-  });
-
-  it('a notice that throws as the custody passes does not lose the waiting file', async () => {
-    const { lane, started, results } = rig({
-      waiting: ((name: string | null) => {
-        if (name === null) throw new Error('the notice failed');
-      }) as never,
-    });
-    const claim = await claimFirst(lane, results, { fileName: 'a.png', image: {} } as never);
-    let granted: OpenClaim | null = null;
-    void lane.enter(file('b.png'), () => true).then((next) => (granted = next));
-    expect(() => claim!.release()).toThrow('the notice failed');
-    expect(started).toEqual(['a.png', 'b.png']);
-    results[1]({ fileName: 'b.png', image: {} } as never);
-    await flush();
-    expect(granted).not.toBeNull();
   });
 });

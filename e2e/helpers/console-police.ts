@@ -197,7 +197,10 @@ function expectedProviderAbort(entries: readonly ConsoleEntry[], testInfo: TestI
     return undefined;
   }
   const message = 'AutoSave: Failed to serialize or store document Error: Autosave save transaction aborted';
-  const matches = entries.filter((entry) => entry.text === message || entry.text.startsWith(message + '\n'));
+  const matches = entries.filter((entry) => {
+    const [first, ...frames] = entry.text.split(/\r?\n/);
+    return first === message && frames.every((frame) => /^\s+at \S/.test(frame));
+  });
   return matches.length === 1 && matches[0].count === 1 ? matches[0] : undefined;
 }
 

@@ -215,9 +215,11 @@ function preflightFirstRasterProcessor(layer: DurableReplayLayer): void {
 
 /**
  * Resolves the raster a layer starts from, and says whether the caller may
- * publish it as this layer's own result. `borrowed` is true only for the
- * registry's asset, whose bitmap the registry — or the legacy runtime layer
- * behind a borrowed baseline — owns and may close. Every other source is created
+ * publish it as this layer's own result. `borrowed` is true for the registry's
+ * asset, whose bitmap the registry — or the legacy runtime layer behind a
+ * borrowed baseline — owns and may close, and for a text source, whose surface
+ * the text creator keeps in its own cache and answers again to the next layer
+ * that asks for the same text (PEWORK-1600). Every other source is created
  * here, so nothing outside this call can reach it.
  */
 export async function resolveLayerSourceBitmap(
@@ -303,7 +305,9 @@ export async function resolveLayerSourceBitmap(
       bitmap: created,
       release: () => undefined,
       size: { width: created.width, height: created.height },
-      borrowed: false,
+      // The text creator's surface is the cache's, not this replay's: giving it back (as every owned raster is, once a
+      // later step replaces it) would leave the next replay of the same text a surface with no pixels and no size.
+      borrowed: source.kind === 'text',
     };
   }
 }
@@ -704,7 +708,7 @@ export async function materializeLayer(
               bitmap.width === logicalRasterSize.width && bitmap.height === logicalRasterSize.height;
             // A borrowed source can be reused without resampling only when its pixel
             // grid already matches the logical layer bounds. Copy it first so a
-            // processor that mutates its input cannot change the registry asset.
+            // processor that mutates its input cannot change the registry asset or the text creator's cached surface.
             if (retainedOperations.length === 0 && !ownsBitmap && source.borrowed && bitmapMatchesLogicalRaster) {
               const rasterSize = { width: bitmap.width, height: bitmap.height };
               assertProcessorStagingBudget(rasterSize.width, rasterSize.height, processor.maxStagingPixelCount);
@@ -746,6 +750,7 @@ export async function materializeLayer(
                   ? { documentSample: { bitmap: composite.bitmap, x: composite.frame.x, y: composite.frame.y } }
                   : {}),
                 layerOrigin: { x: origin.x, y: origin.y },
+                layerExtent: { width: size.width, height: size.height },
               })(operation.args as ToolArgs);
             } catch (error) {
               disposeAfterFailure([() => composite?.release()]);
@@ -808,7 +813,9 @@ export async function materializeLayer(
           !Number.isFinite(area) ||
           size.width <= 0 ||
           size.height <= 0 ||
-          (!ownsBitmap && area <= MAX_AFFINE_PIXELS);
+          // A borrowed registry raster is drawn once at its logical size so the cache owns the result. A text source is
+          // borrowed too, but it is published as before, unredrawn, through the one-to-one copy below.
+          (!ownsBitmap && layer.snapshot.source.kind !== 'text' && area <= MAX_AFFINE_PIXELS);
         const hasRetainedAffine = retainedOperations.some((operation) => operation.kind === 'apply-affine-transform');
         await renderRetainedSegment(
           retainedOperations,
@@ -823,8 +830,9 @@ export async function materializeLayer(
         // the registry's borrowed bitmap as the result, and either the registry
         // or the legacy runtime layer behind a borrowed baseline may close that
         // bitmap while this entry is still live. So an unrendered borrowed
-        // source is copied into one the cache owns; a bitmap created here (a
-        // blank or creator source) and anything an operation already replaced
+        // source (a registry raster, or the text creator's cached surface) is
+        // copied into one the cache owns; a bitmap created here (a blank or
+        // other creator source) and anything an operation already replaced
         // are published as they are.
         if (!ownsBitmap && source.borrowed) {
           replaceOwnedBitmap(await copyOwnedBitmap(bitmap, { width: bitmap.width, height: bitmap.height }));

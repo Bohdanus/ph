@@ -455,6 +455,26 @@ describe('an unfinished crop goes with the photo, and the offer says so', () => 
     expect(labels()).toEqual(['b']);
   });
 
+  it('refuses held Space when the same pressure offer acquires a crop-loss warning', async () => {
+    const alone = await refused(false, () => cropBox(null));
+    const first = discardOffer('a')!;
+    fireEvent.keyDown(first, { key: ' ', code: 'Space' });
+    drawCrop();
+    const warned = cropOffer('Discard changes to "a" and close')!;
+    expect(warned).toBe(first);
+    fireEvent.keyDown(warned, { key: ' ', code: 'Space', repeat: true });
+    fireEvent.keyUp(warned, { key: ' ', code: 'Space' });
+    await press(warned);
+    expect(alone).not.toHaveBeenCalled();
+    expect(labels()).toEqual(['a', 'b']);
+
+    fireEvent.keyDown(warned, { key: ' ', code: 'Space' });
+    fireEvent.keyUp(warned, { key: ' ', code: 'Space' });
+    await press(warned);
+    expect(alone).toHaveBeenCalledTimes(1);
+    expect(labels()).toEqual(['b']);
+  });
+
   // A real press begins before its click, so the wording noted at the start must be the one on the button.
   it('closes on a pointer press that began on the crop warning', async () => {
     const alone = await refused(false);

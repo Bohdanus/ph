@@ -422,6 +422,7 @@ export const useLayers = () => {
       promoteLayerPresentation,
       publishRuntimePresentation,
       adoptLayerBitmaps: storeAdoptLayerBitmaps,
+      hasPendingHistoryReplayPresentation,
     },
     dispatch,
   ] = storeContext;
@@ -587,14 +588,16 @@ export const useLayers = () => {
       resolution?: DocumentResolution;
     },
     currentLayers: LayersRecord = layers
-  ) => {
+  ): boolean => {
     const entry = createHistoryItem(historyItem);
     if (newDocument) {
+      const replacementId = uuidv4();
+      const outgoingPreviews = previewLayersRef.current;
       previewLayersRef.current = {};
       dispatch({
         type: 'REPLACE_DOCUMENT',
         payload: {
-          documentId: uuidv4(),
+          documentId: replacementId,
           history: [entry],
           updates: {
             layers: { [layer.id]: layer },
@@ -614,8 +617,13 @@ export const useLayers = () => {
           },
         },
       });
+      // A replacement the store refused leaves the live document as it was: its previews stay and its layer is not drawn over it.
+      if (getCurrentState().documentId !== replacementId) {
+        previewLayersRef.current = outgoingPreviews;
+        return false;
+      }
       requestPresentation(layer);
-      return;
+      return true;
     }
 
     dispatch({
@@ -629,6 +637,7 @@ export const useLayers = () => {
       },
     });
     requestPresentation(layer);
+    return true;
   };
 
   const hasPendingDirtyToolState = () =>
@@ -661,6 +670,13 @@ export const useLayers = () => {
     previewLayersRef.current[layerId] = record;
   };
 
+  /**
+   * A History replay whose pixels are not painted yet owns the live canvas and the preview state: a new document does not take
+   * their place, and nothing it would resize, clear or allocate is touched while that replay is outstanding (PEWORK-1660).
+   */
+  const hasUnpublishedReplay = (state: ReturnType<typeof getCurrentState>) =>
+    hasPendingHistoryReplayPresentation(state.documentId, state.documentRevision);
+
   const createBlankLayer = (
     params: BlankImageParams,
     replaceDocument = false,
@@ -669,6 +685,7 @@ export const useLayers = () => {
   ) => {
     // PEWORK-581: the store refuses both a new document and a new layer in the workspace shell.
     if (isWorkspaceShell()) return;
+    if (replaceDocument && hasUnpublishedReplay(getCurrentState())) return;
     if ('size' in params && params.size.width > 0 && params.size.height > 0) {
       assertWithinDocumentPixelBudget(params.size, 'Document');
     }
@@ -854,7 +871,7 @@ export const useLayers = () => {
         history: latestState.history,
         statusScope: commandStatusScope(latestState),
       };
-      _addLayer(
+      const taken = _addLayer(
         newLayer,
         { layerId: newLayer.id, actionName: NEW_LAYER_ACTION, layerSource: source },
         replaceDocument
@@ -867,6 +884,9 @@ export const useLayers = () => {
           : undefined,
         currentLayers
       );
+      // A replacement the store refused published nothing: no raster changes hands, the copy made for it is closed below,
+      // and the caller is told it was not opened.
+      if (!taken) return false;
       transferred = true;
       handOver(bitmap);
       return true;
@@ -2245,6 +2265,7 @@ export const useLayers = () => {
             ...(input.backing ? { backing: input.backing.canvas } : {}),
             ...(documentSample ? { documentSample, documentReadback } : {}),
             layerOrigin: { x: input.bounds.x, y: input.bounds.y },
+            layerExtent: { width: input.bounds.width, height: input.bounds.height },
             ...(toolArgsToolName === 'smudge' && purpose === 'preview'
               ? { smudgePreview: (smudgePreviewRef.current ??= createSmudgePreviewSession()) }
               : {}),

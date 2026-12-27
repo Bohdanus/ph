@@ -282,3 +282,21 @@ describe('PSD ZIP channel inflation', () => {
     expect(requested).toEqual([]);
   });
 });
+
+describe('a PSD load nobody wants any more (PEWORK-95)', () => {
+  it('is abandoned after the codec is fetched and before it reads a byte', async () => {
+    const isWanted = vi.fn(() => false);
+    await expect(loadPsd(psd([record(1, 1)]), { isWanted })).rejects.toThrow('superseded');
+    expect(isWanted).toHaveBeenCalledTimes(1);
+    expect(codec.readPsd).not.toHaveBeenCalled();
+    expect(codec.getLayerImageData).not.toHaveBeenCalled();
+  });
+
+  it('control: a wanted load decodes exactly as one with no question asked', async () => {
+    const isWanted = vi.fn(() => true);
+    const { layers } = await loadPsd(psd([record(1, 1)]), { isWanted });
+    expect(Object.keys(layers)).toHaveLength(1);
+    expect(isWanted).toHaveBeenCalledTimes(1);
+    expect(codec.readPsd).toHaveBeenCalledTimes(1);
+  });
+});

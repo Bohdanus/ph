@@ -1,4 +1,5 @@
 import { noteDocumentRequest } from '../../hooks/document-requests.ts';
+import { applyApprovedReplacement } from '../../hooks/replacement-approval.ts';
 import { publishUpload } from '../../contexts/open-decode-lane.ts';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useTheme } from '../../contexts/ThemeContext.tsx';
@@ -257,9 +258,9 @@ const DesktopHeader = () => {
   const { commitDirtyTool } = useLayers();
   const { goToTool, setBlankImage, setImageFromUpload, handleImageSave } = useApp();
   const { patchToolArgs } = useCurrentTool();
-  const { openNewImageDialog, openLoadImageDialog, openSaveImageDialog } = useFile();
+  const { openNewImageDialog, openLoadImageDialog, openSaveImageDialog, reserveOpen } = useFile();
   const { clearSelections } = useSelectionHistory();
-  const { confirmDiscard, requestReplacement } = useUnsavedChanges();
+  const { requestReplacement } = useUnsavedChanges();
   const { invertActiveLayer, refusal: invertRefusal } = useInvertLayer();
   const canvasSize = useCanvasSize();
   const imageSize = useImageSize();
@@ -553,10 +554,14 @@ const DesktopHeader = () => {
                       // the mousedown that opened this state already fired inside
                       // `fileMenuRef`, so `!contains(target)` is false and it does not close.
                       setOpenMenu(null);
+                      // The revision this New began under, taken before the prompt and the dialog (see Open below).
+                      const startedAtRevision = documentImportRevision();
                       noteDocumentRequest();
-                      if (!(await confirmDiscard('new-document'))) return;
+                      // The yes covers the document as it was asked about: the dialog can stay open while it changes.
+                      const approval = await requestReplacement('new-document');
+                      if (!approval) return;
                       const data = await openNewImageDialog();
-                      if (data) setBlankImage(data);
+                      if (data) await applyApprovedReplacement(approval, startedAtRevision, () => setBlankImage(data));
                     } catch (error) {
                       console.error('Unable to create document', error);
                     }
@@ -573,10 +578,15 @@ const DesktopHeader = () => {
                   disabled={parkedShell}
                   aria-describedby={parkedShell ? 'header-file-parked-reason' : undefined}
                   onClick={async () => {
+                    let reservation: ReturnType<typeof reserveOpen> = null;
                     try {
                       // Same ordering rule as New above, and for the same reason: the decline
                       // path returns before the close used to run.
                       setOpenMenu(null);
+                      // The one open custody, taken before anything else changes: a second Open or a drop while this one
+                      // is asked about, in the picker or decoding is refused, and counts as no request (PEWORK-1642).
+                      reservation = reserveOpen();
+                      if (!reservation) return;
                       // The revision this Open began under, taken before the prompt, the picker and the decode. A
                       // replacement that begins while the file decodes (another Open, a drop, a New, a recovery)
                       // overtakes this Open, and `setImageFromUpload` then opens nothing instead of replacing the
@@ -587,6 +597,7 @@ const DesktopHeader = () => {
                       if (!approval) return;
                       const data = await openLoadImageDialog({
                         isWanted: () => documentImportRevision() === startedAtRevision,
+                        reservation,
                       });
                       if (data)
                         await publishUpload(data, (guard) =>
@@ -594,6 +605,9 @@ const DesktopHeader = () => {
                         );
                     } catch (error) {
                       console.error('Unable to open document', error);
+                    } finally {
+                      // Declined, cancelled, refused or failed before a decode took it over; a no-op after.
+                      reservation?.release();
                     }
                   }}
                   data-testid="header-file-open-button"
