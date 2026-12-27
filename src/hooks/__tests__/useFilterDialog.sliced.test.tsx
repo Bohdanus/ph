@@ -5,6 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } fr
 import { StoreProvider, useStore } from '../../contexts/StoreContext.tsx';
 import { useLayers } from '../../contexts/useLayer.ts';
 import { getHistoryItemTitle, useHistory } from '../../contexts/useHistory.ts';
+import { stubPixelOffscreenCanvas } from '../../__tests__/fixtures/pixelCanvas.ts';
+import * as filterDispatch from '../../filters/gpu-filter-dispatch.ts';
+import { filter as realFilter } from '../../tools/filter.ts';
 import { toolProcessors } from '../../tools/toolProcessors.ts';
 import { LOCK_LAYER_ACTION, TOOL_ACTION } from '../../util/constants.ts';
 import type { ToolArgs } from '../../contexts/tool-types.ts';
@@ -503,6 +506,74 @@ describe('OK', () => {
     expect(actions(result)).toHaveLength(history.length + 1);
     expect(runs).toHaveLength(1);
   });
+
+  it('does not queue a sliced run for parameter changes while OK is held, and retries with the latest value', async () => {
+    dialogOptions = { slicedRun: slicedRun(gatedYield) };
+    const { result } = openDialog();
+    setSurface(result);
+    const history = actions(result);
+    const started = await startOk(result);
+    expect(started.gates()).toBe(1);
+
+    for (let radius = 4; radius <= 24; radius++) {
+      act(() => dialog(result).setParam('radius', radius));
+    }
+    await okToEnd(result);
+    expect(started.gates()).toBe(1);
+    expect(readRaster).toHaveBeenCalledTimes(1);
+    expect(runs).toEqual([]);
+
+    act(() => dialog(result).cancel());
+    await started.release();
+    expect(codeOf(started.outcome())).toBe('cancelled');
+    expect(actions(result)).toEqual(history);
+    expect(hasPrecomputedFilterResult()).toBe(false);
+
+    const retry = await startOk(result);
+    for (let step = 0; step < 100 && retry.outcome() === undefined; step++) await retry.release();
+    expect(codeOf(retry.outcome())).toBe('ok');
+    expect(readRaster).toHaveBeenCalledTimes(2);
+    expect(runs).toHaveLength(1);
+    expect(runs[0]).toMatchObject({ stack: { filters: [{ params: { radius: 24 } }] } });
+  });
+
+  // Desired live commit contract. Historical replay can still compute on a miss.
+  it.fails(
+    'refuses a live sliced commit when its offered result disappears instead of recomputing synchronously',
+    async () => {
+      stubPixelOffscreenCanvas();
+      const dispatch = vi.spyOn(filterDispatch, 'runFilterAlgorithm');
+      try {
+        const { result } = openDialog();
+        setSurface(result);
+        const history = actions(result);
+        const offers: boolean[] = [];
+        processorSpy.mockImplementation((params) => (args: ToolArgs) => {
+          offers.push(hasPrecomputedFilterResult());
+          clearPrecomputedFilterResult();
+          return realFilter(params)(args);
+        });
+
+        const outcome = await okToEnd(result);
+        expect({
+          hadOffer: offers,
+          committed: outcome.ok,
+          synchronousRuns: dispatch.mock.calls.length,
+          historyUnchanged: JSON.stringify(actions(result)) === JSON.stringify(history),
+          slotEmpty: !hasPrecomputedFilterResult(),
+        }).toEqual({
+          hadOffer: [true],
+          committed: false,
+          synchronousRuns: 0,
+          historyUnchanged: true,
+          slotEmpty: true,
+        });
+      } finally {
+        dispatch.mockRestore();
+        vi.unstubAllGlobals();
+      }
+    }
+  );
 
   it('remembers the values for the next time, as the other filter dialogs do', async () => {
     const { result, unmount } = openDialog();
