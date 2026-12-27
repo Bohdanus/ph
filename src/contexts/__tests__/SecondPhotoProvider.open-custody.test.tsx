@@ -38,6 +38,21 @@ vi.mock('../image-load-save-utils.ts', async (importOriginal) => {
   return { ...actual, loadDocumentFile: vi.fn() };
 });
 const display = vi.hoisted(() => ({ failRetry: false }));
+// The reads an add makes before it asks for any memory: one of them can be made to throw, once.
+const earlyRead = vi.hoisted(() => ({ failOnce: false }));
+vi.mock('../../hooks/useApp.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../hooks/useApp.ts')>();
+  return {
+    ...actual,
+    documentImportRevision: () => {
+      if (earlyRead.failOnce) {
+        earlyRead.failOnce = false;
+        throw new Error('the import revision could not be read');
+      }
+      return actual.documentImportRevision();
+    },
+  };
+});
 vi.mock('../display-backing.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../display-backing.ts')>();
   return {
@@ -55,6 +70,10 @@ const staging = vi.hoisted(() => ({
   unfreed: false,
   /** The held settlement ends in doubt (a canvas that could not be confirmed freed), as `document-surfaces` reports it. */
   doubt: false,
+  /** Asking to be told when the canvases settle throws, as if the staged surfaces could not take the callback. */
+  throwOnRegister: false,
+  /** Classifying a failure throws: the first thing the refusal path does, so its cleanup never runs. */
+  throwOnClassify: false,
   waiting: [] as Array<() => void>,
   runs: [] as Array<() => void>,
 }));
@@ -62,7 +81,10 @@ vi.mock('../../util/document-surfaces.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../util/document-surfaces.ts')>();
   return {
     ...actual,
-    leftSurfacesUnfreed: (error: unknown) => staging.unfreed || actual.leftSurfacesUnfreed(error),
+    leftSurfacesUnfreed: (error: unknown) => {
+      if (staging.throwOnClassify) throw new Error('could not classify the failure');
+      return staging.unfreed || actual.leftSurfacesUnfreed(error);
+    },
     prepareDocumentSurfaces: (...args: Parameters<typeof actual.prepareDocumentSurfaces>) => {
       if (staging.fail) throw new Error('no second canvas');
       const staged = actual.prepareDocumentSurfaces(...args);
@@ -70,6 +92,7 @@ vi.mock('../../util/document-surfaces.ts', async (importOriginal) => {
       return {
         ...staged,
         whenSettled: (run: () => void, onUnfreed?: () => void) => {
+          if (staging.throwOnRegister) throw new Error('cannot register for settlement');
           staging.runs.push(run);
           staging.waiting.push(() => (staging.doubt ? onUnfreed?.() : staged.whenSettled(run, onUnfreed)));
         },
@@ -90,6 +113,7 @@ import { SecondPhotoProvider } from '../SecondPhotoProvider.tsx';
 import { useSecondPhotoOpen } from '../second-photo-open-context.ts';
 import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
 import { FileProvider, useFile } from '../useFile.tsx';
+import { getAssetRegistry } from '../asset-registry.ts';
 import { stubChooser } from './second-photo-chooser.ts';
 import { WorkspaceProvider } from '../WorkspaceContext.tsx';
 import type { OpenReservation } from '../open-decode-lane.ts';
@@ -226,14 +250,14 @@ function mount(element = tree) {
 }
 
 /** A photo the decode of which the test holds, so its native step is "running" until the test says otherwise. */
-function holdDecode() {
+function holdDecode(image: HTMLImageElement = document.createElement('img')) {
   let finish!: (value: { fileName: string; image: HTMLImageElement }) => void;
   vi.mocked(loadDocumentFile).mockReturnValueOnce(
     new Promise((resolve) => {
       finish = resolve;
     })
   );
-  return () => act(async () => finish({ fileName: 'b.png', image: document.createElement('img') }));
+  return () => act(async () => finish({ fileName: 'b.png', image }));
 }
 
 /** The native bitmap step, held by hand: the photo is "still being decoded" until the test lets it end. */
@@ -250,8 +274,8 @@ const liveDocumentId = () => handle.store.getCurrentState().documentId;
 const busy = () => screen.getByTestId('add-busy');
 
 /** One whole add, from the click to the published photo, with the native steps held until the test lets them end. */
-async function addUntilPublished(name = 'b.png') {
-  const finishDecode = holdDecode();
+async function addUntilPublished(name = 'b.png', image?: HTMLImageElement) {
+  const finishDecode = holdDecode(image);
   const finishBitmap = holdBitmap();
   addPhoto();
   choose(name);
@@ -285,7 +309,10 @@ afterEach(() => {
   staging.fail = false;
   staging.unfreed = false;
   staging.doubt = false;
+  staging.throwOnRegister = false;
+  staging.throwOnClassify = false;
   display.failRetry = false;
+  earlyRead.failOnce = false;
   staging.runs.length = 0;
   for (const reservation of held.splice(0)) reservation.release();
   cleanup();
@@ -718,6 +745,179 @@ describe('the custody ends with the physical drain, not with the published photo
     expect(await screen.findByRole('status')).toHaveTextContent(/no second canvas/);
     await waitFor(() => expect(isFree()).toBe(true));
     expect(screen.getByRole('status')).not.toHaveTextContent(/could not be confirmed freed/);
+  });
+});
+
+describe('a fault after the work began is memory not known to be gone, not "nothing started"', () => {
+  /** An image whose Nth detach of its source throws: the first is the add's own, the second the one every exit makes. */
+  function imageFailingOn(...calls: number[]) {
+    const image = document.createElement('img');
+    let count = 0;
+    image.removeAttribute = vi.fn(() => {
+      if (calls.includes(++count)) throw new Error('detach failed');
+    });
+    return image;
+  }
+
+  /** Accepted, but not known to be physically gone: the photo stays, the user is told, and nothing else may start. */
+  async function expectHeldAfterAccepted(drained: ReturnType<typeof vi.fn>) {
+    const status = await screen.findByRole('status');
+    expect(status).toHaveTextContent(/could not be confirmed freed/);
+    expect(status).not.toHaveTextContent(/could not be added/);
+    expect(liveDocumentId()).not.toBe('custody-a');
+    // The scratch is not credited over memory that may still be charged.
+    expect(drained).not.toHaveBeenCalled();
+    expect(isFree()).toBe(false);
+    await expect(handle.open.openLoadImageDialog()).resolves.toBeNull();
+    addPhoto();
+    expect(liveInput()).toBeNull();
+  }
+
+  it('keeps the custody and the accepted photo when the final detach of the decoded image throws', async () => {
+    mount();
+    stubChooser();
+    const drained = vi.fn();
+    admissionMock.reserve.mockImplementationOnce(async () => admit(drained));
+
+    await addUntilPublished('b.png', imageFailingOn(2));
+
+    await expectHeldAfterAccepted(drained);
+  });
+
+  it('keeps the custody and the accepted photo when asking to be told of the canvases throws', async () => {
+    mount();
+    stubChooser();
+    staging.hold = true;
+    staging.throwOnRegister = true;
+    const drained = vi.fn();
+    admissionMock.reserve.mockImplementationOnce(async () => admit(drained));
+
+    await addUntilPublished();
+
+    await expectHeldAfterAccepted(drained);
+  });
+
+  it('gives the custody back when only the first detach throws, since the final one then succeeds and the refusal is complete', async () => {
+    mount();
+    stubChooser();
+    const drained = vi.fn();
+    admissionMock.reserve.mockImplementationOnce(async () => admit(drained));
+    const finishDecode = holdDecode(imageFailingOn(1));
+
+    addPhoto();
+    choose();
+    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledOnce());
+    await finishDecode();
+
+    expect(await screen.findByRole('status')).toHaveTextContent(/detach failed/);
+    expect(liveDocumentId()).toBe('custody-a');
+    await waitFor(() => expect(isFree()).toBe(true));
+    expect(drained).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the custody, with the refusal and the notice together, when every detach throws', async () => {
+    mount();
+    stubChooser();
+    const drained = vi.fn();
+    admissionMock.reserve.mockImplementationOnce(async () => admit(drained));
+    const finishDecode = holdDecode(imageFailingOn(1, 2));
+
+    addPhoto();
+    choose();
+    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledOnce());
+    await finishDecode();
+
+    const status = await screen.findByRole('status');
+    expect(status).toHaveTextContent(/detach failed/);
+    expect(status).toHaveTextContent(/could not be confirmed freed/);
+    expect(liveDocumentId()).toBe('custody-a');
+    expect(drained).not.toHaveBeenCalled();
+    expect(isFree()).toBe(false);
+  });
+
+  it('keeps the custody and says why when the document charge cannot be held back for a refused photo', async () => {
+    mount();
+    stubChooser();
+    const hold = vi.spyOn(getAssetRegistry(), 'holdDocumentReleases').mockImplementation(() => {
+      throw new Error('hold failed');
+    });
+    const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument');
+    const drained = vi.fn();
+    admissionMock.reserve.mockImplementationOnce(async () => admit(drained));
+    const finishDecode = holdDecode();
+
+    addPhoto();
+    choose();
+    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledOnce());
+    // Text being composed makes the add decline the photo after the ledger adopted it: a refusal with a charged document.
+    fireEvent.compositionStart(document.body);
+    try {
+      await finishDecode();
+      await waitFor(() => expect(hold).toHaveBeenCalled());
+      const status = await screen.findByRole('status');
+      expect(status).toHaveTextContent(/could not be confirmed freed/);
+      expect(liveDocumentId()).toBe('custody-a');
+      // Not disposed: that would credit the document before the rest is known to be gone.
+      expect(dispose).not.toHaveBeenCalled();
+      expect(drained).not.toHaveBeenCalled();
+      expect(isFree()).toBe(false);
+    } finally {
+      fireEvent.compositionEnd(document.body);
+      // The charge the add kept is the test's to clear, with the registry working again.
+      const charged = hold.mock.calls[0]?.[0];
+      hold.mockRestore();
+      if (charged) getAssetRegistry().disposeDocument(charged);
+    }
+  });
+
+  it('keeps the custody when the refusal path itself throws before its cleanup ran, and does not call the add undone', async () => {
+    mount();
+    stubChooser();
+    staging.throwOnClassify = true;
+    const attach = vi.spyOn(getAssetRegistry(), 'attachDocumentRelease');
+    const drained = vi.fn();
+    admissionMock.reserve.mockImplementationOnce(async () => admit(drained));
+    const finishDecode = holdDecode();
+
+    addPhoto();
+    choose();
+    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledOnce());
+    // Text being composed makes the add decline the photo after the ledger adopted it, which is what sends it down the refusal path.
+    fireEvent.compositionStart(document.body);
+    try {
+      await finishDecode();
+
+      const status = await screen.findByRole('status');
+      expect(status).toHaveTextContent(/could not be confirmed freed/);
+      expect(status).not.toHaveTextContent(/could not be added/);
+      expect(drained).not.toHaveBeenCalled();
+      expect(isFree()).toBe(false);
+      expect(busy()).toHaveTextContent('false');
+    } finally {
+      fireEvent.compositionEnd(document.body);
+      staging.throwOnClassify = false;
+      // The charge the add kept (its cleanup never ran) is the test's to clear.
+      const charged = attach.mock.calls[0]?.[0];
+      attach.mockRestore();
+      if (charged) getAssetRegistry().disposeDocument(charged);
+    }
+  });
+
+  it('returns the slot when a read made before any memory was asked for throws, and a normal add is served after', async () => {
+    mount();
+    stubChooser();
+    earlyRead.failOnce = true;
+
+    addPhoto();
+    choose();
+
+    expect(await screen.findByRole('status')).toHaveTextContent(/could not be added/);
+    expect(admissionMock.reserve).not.toHaveBeenCalled();
+    await waitFor(() => expect(isFree()).toBe(true));
+    expect(busy()).toHaveTextContent('false');
+
+    await addUntilPublished('c.png');
+    await waitFor(() => expect(isFree()).toBe(true));
   });
 });
 

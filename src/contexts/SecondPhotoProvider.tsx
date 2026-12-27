@@ -79,6 +79,11 @@ const OUTDATED_REASON = 'Adding a photo became unavailable while it was loading.
 const MEMORY_UNCONFIRMED_REASON =
   'Memory used for this photo could not be confirmed freed. Save your work and reload before opening or adding another photo.';
 
+/** Whether an add got as far as asking for a producer's memory: from then on a failure can never be taken for "nothing started". */
+interface AddProgress {
+  began: boolean;
+}
+
 /** One chooser: its own element, and the custody hold taken before it was asked for. Events of any other element do nothing. */
 interface PendingPicker {
   input: HTMLInputElement;
@@ -124,7 +129,13 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
 
   /** Said after whatever the add already said (its own refusal stays readable): the user must not start another large image yet. */
   const reportMemoryUnconfirmed = useCallback(() => {
-    setStatus((current) => (current ? `${current} ${MEMORY_UNCONFIRMED_REASON}` : MEMORY_UNCONFIRMED_REASON));
+    setStatus((current) =>
+      current.includes(MEMORY_UNCONFIRMED_REASON)
+        ? current
+        : current
+          ? `${current} ${MEMORY_UNCONFIRMED_REASON}`
+          : MEMORY_UNCONFIRMED_REASON
+    );
   }, []);
 
   /** Takes `picker` out of service if it is still the waiting one: its element stops listening and leaves the page. A stale one is not. */
@@ -154,7 +165,7 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const addSelectedFile = useCallback(
-    async (file: File, operation: number, endCustody: (() => void) | null) => {
+    async (file: File, operation: number, endCustody: (() => void) | null, progress: AddProgress) => {
       let ticket: ReturnType<typeof createOpenTicket> | undefined;
       let bitmap: ImageBitmap | null = null;
       let image: HTMLImageElement | undefined;
@@ -188,6 +199,8 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
       }
 
       try {
+        // From here a producer may be started, so an exit that was not planned must not give the custody back.
+        progress.began = true;
         const admission = await reserveSecondPhotoOpen(file);
         if (!admission.ok) throw new Error(admission.message);
         scratch = admission.scratch;
@@ -327,6 +340,9 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
         bitmap = null;
         finish(operation);
       } catch (error) {
+        // Cleanup is in doubt until every step below has run: if one of them throws out of here, the exit that follows must not
+        // take the memory for freed.
+        cleanupUncertain = true;
         surfacesUnfreed = leftSurfacesUnfreed(error);
         const faults: unknown[] = [];
         // Each step is its own attempt: one that throws must not skip another, or leave the picker busy.
@@ -342,12 +358,13 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
         if (!published) {
           const registry = getAssetRegistry();
           const chargedId = ticketAttached ? documentId : undefined;
-          // The charge goes back only once the document, its surfaces and its bitmap are all gone.
-          if (chargedId) registry.holdDocumentReleases(chargedId);
-          const disposed = !chargedId || attempt(() => registry.disposeDocument(chargedId));
+          // The charge goes back only once the document, its surfaces and its bitmap are all gone. If it cannot be held back,
+          // the document is not disposed: that would credit it before the rest is known to be gone.
+          const held = !chargedId || attempt(() => registry.holdDocumentReleases(chargedId));
+          const disposed = !chargedId || (held && attempt(() => registry.disposeDocument(chargedId)));
           const cancelled = attempt(() => stagedSurfaces?.cancel());
           const closed = attempt(() => bitmap?.close());
-          if (chargedId && disposed && cancelled && closed) registry.settleDocumentReleases(chargedId);
+          if (chargedId && disposed && cancelled && closed) attempt(() => registry.settleDocumentReleases(chargedId));
           // Likewise a reservation not yet adopted stays charged if its bitmap would not close.
           if (closed) {
             attempt(() => {
@@ -357,43 +374,66 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
           }
         }
         if (faults.length) {
-          cleanupUncertain = true;
           console.error('Add Photo cleanup failed; memory not confirmed freed stays charged', ...faults);
         }
-        if (surfacesUnfreed) cleanupUncertain = true;
         finish(
           operation,
           error instanceof Error ? error.message : 'The photo could not be added. The current photo was kept.'
         );
+        // Last, so that a throw anywhere above leaves the doubt in place.
+        cleanupUncertain = faults.length > 0 || surfacesUnfreed;
       } finally {
         // Every decode step has settled and the source buffers are unreferenced. JavaScript cannot observe more than
         // that; the reviewed profile's retained-workspace phase is what measures that nothing else stays.
-        image?.removeAttribute('src');
+        // Nothing below may throw out of this function: from here on the work has begun, and the caller must never take a
+        // failure for "nothing started" and give the custody back. A step that fails is memory not known to be gone instead.
+        try {
+          image?.removeAttribute('src');
+        } catch (fault) {
+          cleanupUncertain = true;
+          console.error(
+            'Add Photo could not detach the decoded image; memory not confirmed freed stays charged',
+            fault
+          );
+        }
         // The custody is what keeps another producer from starting beside memory that is not known to be gone, so it ends here and
         // only here, once the scratch is handed back and the staged canvases (and any they replaced) are known to be freed. If
         // something stays charged it is NOT given back: a photo that was accepted stays, and the user is told what to do.
         const drain = () => {
-          let drained = true;
-          try {
-            scratch?.drained();
-          } catch (error) {
-            drained = false;
-            console.error('Decoder scratch stays charged: its release failed', error);
+          // Memory a cleanup step could not confirm gone is not credited: the scratch stays charged with it.
+          let drained = !cleanupUncertain;
+          if (drained) {
+            try {
+              scratch?.drained();
+            } catch (error) {
+              drained = false;
+              console.error('Decoder scratch stays charged: its release failed', error);
+            }
           }
           // A display concern: it says nothing about whether the memory is gone, so it never decides the custody.
-          try {
-            retryDisplayBacking();
-          } catch (error) {
-            console.error('Display backing retry failed', error);
+          if (drained) {
+            try {
+              retryDisplayBacking();
+            } catch (error) {
+              console.error('Display backing retry failed', error);
+            }
           }
-          if (drained && !cleanupUncertain) endCustody?.();
+          if (drained) endCustody?.();
           else reportMemoryUnconfirmed();
         };
         // The scratch also covers the staged canvases, which a layout effect puts on screen after the photo is published.
         // It stays charged while any of them, or a canvas they replaced, is not known to be freed.
         // If they cannot be confirmed freed, `drain` never runs (the scratch stays charged) and the user is told instead.
-        if (stagedSurfaces) stagedSurfaces.whenSettled(drain, reportMemoryUnconfirmed);
-        else if (surfacesUnfreed) {
+        if (stagedSurfaces) {
+          try {
+            stagedSurfaces.whenSettled(drain, reportMemoryUnconfirmed);
+          } catch (fault) {
+            // It may have taken `drain` before it threw: that run must find the memory in doubt.
+            cleanupUncertain = true;
+            console.error('Scratch stays charged: waiting for the staged canvases failed', fault);
+            reportMemoryUnconfirmed();
+          }
+        } else if (surfacesUnfreed) {
           console.error('Scratch stays charged: a staged canvas could not be freed');
           reportMemoryUnconfirmed();
         } else drain();
@@ -417,16 +457,25 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
         }
       }
       const operation = ++operationRef.current;
+      const progress: AddProgress = { began: false };
       try {
-        await addSelectedFile(file, operation, settled);
+        await addSelectedFile(file, operation, settled, progress);
       } catch (error) {
-        // Only the reads before any work began can reach here (every step after them is contained in `addSelectedFile`).
+        if (progress.began) {
+          // Work may have started and something nobody planned for threw: whatever is accepted stays, and the custody is NOT given
+          // back, since memory that may still be charged is exactly what it protects.
+          console.error('Add Photo failed after its work began; memory not confirmed freed stays charged', error);
+          finish(operation);
+          reportMemoryUnconfirmed();
+          return;
+        }
+        // Only the reads before any work began: nothing was started, so the slot goes back and the add did not happen.
         console.error('Add Photo failed before its work began', error);
         finish(operation, 'The photo could not be added. The current photo was kept.');
         settled?.();
       }
     },
-    [addSelectedFile, beginOpen, finish, reserveOpen]
+    [addSelectedFile, beginOpen, finish, reportMemoryUnconfirmed, reserveOpen]
   );
 
   const openPicker = useCallback(() => {

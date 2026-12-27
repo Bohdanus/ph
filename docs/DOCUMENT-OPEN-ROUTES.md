@@ -64,7 +64,11 @@ and the staged canvases (and any they replaced) are confirmed freed. A layout ef
 already published, so the end of the loader or of the publication is not the end of the custody. If the scratch cannot be handed
 back, a cleanup step failed, or a staged canvas could not be freed, the custody is NOT given back: the accepted photo stays, the
 add tells the user to save and reload before opening or adding another, and no new producer starts beside memory that is not known
-to be gone.
+to be gone. That holds for every exit of the add once it has asked for memory: the final source detach, asking the staged
+surfaces to report, the document charge being held back or settled in the refusal path, and a refusal path that itself throws
+before its cleanup ran all count as memory not known to be gone, so the scratch is not credited, the custody stays, the accepted
+photo is not reported as undone, and the notice says to save and reload. The caller gives the slot back from an unplanned throw
+only when no memory was ever asked for (a read made before the admission call failed).
 
 Each chooser request makes its own `<input>` (the pattern the Open picker uses), listens to its own `change` and `cancel`, and is
 taken out of service, listeners removed and element detached, as soon as it is answered or dismissed. A stale or repeated event of
