@@ -12,6 +12,8 @@ import App from '../App.tsx';
 const LANDING_KEY = 'lightshopy_landing_viewed';
 
 const setBlankImage = vi.hoisted(() => vi.fn());
+// An admitted New moves the import revision; the chooser reports completion only for one that did (PEWORK-1748).
+const importRevision = vi.hoisted(() => ({ current: 0 }));
 const openNewImageDialog = vi.hoisted(() => vi.fn());
 const openLoadImageDialog = vi.hoisted(() => vi.fn());
 const storeState = vi.hoisted(() => {
@@ -30,12 +32,17 @@ const passthrough = vi.hoisted(
 
 vi.mock('../hooks/useApp.ts', () => ({
   useApp: () => ({ setBlankImage, setImageFromUpload: vi.fn() }),
-  documentImportRevision: () => 0,
+  documentImportRevision: () => importRevision.current,
   overtakeDocumentImports: vi.fn(),
 }));
 vi.mock('../contexts/useFile.tsx', () => ({
   FileProvider: passthrough,
-  useFile: () => ({ openNewImageDialog, openLoadImageDialog }),
+  // The one open custody (PEWORK-1748) is free: a New takes a hold and gives it back.
+  useFile: () => ({
+    openNewImageDialog,
+    openLoadImageDialog,
+    reserveOpen: () => ({ isLive: () => true, release: () => undefined }),
+  }),
   useOptionalFile: () => undefined,
 }));
 vi.mock('../contexts/StoreContext.tsx', () => ({
@@ -92,6 +99,10 @@ vi.mock('../components/Main/Main.tsx', () => ({
 }));
 
 beforeEach(() => {
+  importRevision.current = 0;
+  setBlankImage.mockImplementation(() => {
+    importRevision.current += 1;
+  });
   window.localStorage.clear();
   window.sessionStorage.clear();
   storeState.hasImage = false;

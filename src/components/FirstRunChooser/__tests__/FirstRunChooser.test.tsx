@@ -9,11 +9,13 @@ const setImageFromUpload = vi.hoisted(() => vi.fn());
 const openLoadImageDialog = vi.hoisted(() => vi.fn());
 const openNewImageDialog = vi.hoisted(() => vi.fn());
 const storeState = vi.hoisted(() => ({ hasImage: false, isWorkspaceShell: () => false }));
+// An admitted New moves the import revision; the chooser reports completion only for one that did (PEWORK-1748).
+const importRevision = vi.hoisted(() => ({ current: 0 }));
 
 vi.mock('../../../contexts/StoreContext.tsx', () => ({ useStore: () => [storeState, vi.fn()] }));
 vi.mock('../../../hooks/useApp.ts', () => ({
   useApp: () => ({ setBlankImage, setImageFromUpload }),
-  documentImportRevision: () => 0,
+  documentImportRevision: () => importRevision.current,
 }));
 // The one open custody (PEWORK-1642) is free: the chooser takes a hold and gives it back.
 const reserveOpen = vi.hoisted(() => () => ({ isLive: () => true, release: () => undefined }));
@@ -23,6 +25,10 @@ vi.mock('../../../contexts/useFile.tsx', () => ({
 
 beforeEach(() => {
   storeState.hasImage = false;
+  importRevision.current = 0;
+  setBlankImage.mockImplementation(() => {
+    importRevision.current += 1;
+  });
   setImageFromUpload.mockResolvedValue(true);
 });
 
