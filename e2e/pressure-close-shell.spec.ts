@@ -2,6 +2,7 @@ import { copyFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import sharp from 'sharp';
 import { expect, test, type Locator, type Page, type TestInfo } from './fixtures/extended-test';
+import { installBitmapProducerOracle, type BitmapOracleWindow } from './helpers/bitmap-producer-oracle';
 import { getWorkspaceCanvas } from './helpers/canvas-helpers';
 import { setForegroundColor } from './helpers/color-helpers';
 import { getRedoButton, getUndoButton } from './helpers/history-helpers';
@@ -140,15 +141,25 @@ async function watchAllocations(page: Page): Promise<void> {
       },
     });
     const createBitmap = window.createImageBitmap;
-    window.createImageBitmap = async (...args: unknown[]) => {
-      const bitmap = await (createBitmap as (...input: unknown[]) => Promise<ImageBitmap>)(...args);
-      note('bitmap', bitmap.width, bitmap.height);
-      return bitmap;
-    };
+    window.createImageBitmap = (...args: unknown[]) =>
+      (createBitmap as (...input: unknown[]) => Promise<ImageBitmap>)(...args).then((bitmap) => {
+        note('bitmap', bitmap.width, bitmap.height);
+        return bitmap;
+      });
   }, SIDE);
+  await page.evaluate(installBitmapProducerOracle);
 }
 
-const allocations = (page: Page) => page.evaluate(() => (window as TestWindow).__allocations!);
+// Any bitmap start counts, even when its dimensions are unknown or its result
+// has not resolved. Keep the existing size-filtered surface completion log.
+const allocations = (page: Page) =>
+  page.evaluate(() => {
+    const oracle = (window as unknown as BitmapOracleWindow).__bitmapOracle.snapshot();
+    return [
+      ...(window as TestWindow).__allocations!,
+      ...oracle.attempts.map((attempt) => `bitmap start #${attempt.id} (${attempt.outcome})`),
+    ];
+  });
 
 /** The photo whose recovery copy autosave holds, or null. */
 const recoveryCopyOf = (page: Page) =>
@@ -462,6 +473,11 @@ for (const way of WAYS) {
       await expect(heading).toHaveCount(0);
       await expect(page.getByRole('alert')).toHaveCount(0);
       await expect.poll(() => focusedTag(page)).not.toBe('BODY');
+      // Wait for the accepted activation's reservation and observed native calls.
+      await expect.poll(async () => (await memoryState(page)).openReservations).toBe(0);
+      await expect
+        .poll(() => page.evaluate(() => (window as unknown as BitmapOracleWindow).__bitmapOracle.snapshot()))
+        .toMatchObject({ pending: 0 });
       // The same meter sees the photo put on screen, so its silence above says something.
       expect((await allocations(page)).length).toBeGreaterThan(0);
 
