@@ -5,6 +5,7 @@ import type { Size } from './general-types.ts';
 import type { DurableComposite } from './durable-compositor.ts';
 import type { DurableReplayResult } from './durable-replay.ts';
 import { drawLayersToCanvas } from './layer-renderer.ts';
+import { retireCanvas } from './retire-canvas.ts';
 import { getSortedLayersArray } from './layer-utils.ts';
 
 export type DurableExportRecords = Readonly<{
@@ -77,25 +78,24 @@ export function exportCanvasSize(size: Size, frame?: DocumentFrame): Size {
 export function renderExportCanvas(layers: LayersRecord, size: Size, frame?: DocumentFrame): HTMLCanvasElement {
   const documentFrame = resolveDocumentFrame(size, frame);
   const canvas = document.createElement('canvas');
-  const published = drawLayersToCanvas(canvas, getSortedLayersArray(layers), documentFrame);
-  // `drawLayersToCanvas` reports false when a source or the 2d context fails. Its staging
-  // discipline does NOT always leave the target untouched: the early returns
-  // (layer-renderer.ts:137, :160) and the compose-time catch (:152-155) do, while the
-  // publish catch (:165-175) runs after `resizeCanvas` and `clearRect` have already written
-  // to it — it now restores the previous extent before returning (:166-172). Either way the
-  // surface is untrustworthy — a fresh canvas holds nothing stale, so it would encode a
-  // BLANK document at the right dimensions. Throwing puts the failure on the path the
-  // save dialog already handles: the promise resolves `null`, the dialog stays up, and
-  // the user can change format and retry. Nothing tells them it failed; see HANDOFF.md.
-  // Both axes, not one. `drawLayersToCanvas` derives the extent it resizes to from the very
-  // frame this compares against, so a mismatch means the compositor ignored the frame — and a
-  // compositor that sized the target to the right width and the wrong height is the shape a
-  // height-blind check accepts, which is how a file of the wrong dimensions gets encoded from
-  // a surface that reported success. `documentFrameSize` is read once so both comparisons
-  // name the same size.
-  const { width, height } = documentFrameSize(documentFrame);
-  if (!published || canvas.width !== width || canvas.height !== height) {
-    throw new Error('Unable to render the document for export');
+  try {
+    const published = drawLayersToCanvas(
+      canvas,
+      getSortedLayersArray(layers),
+      documentFrame,
+      undefined,
+      1,
+      false,
+      'throw'
+    );
+    const { width, height } = documentFrameSize(documentFrame);
+    if (!published || canvas.width !== width || canvas.height !== height) {
+      throw new Error('Unable to render the document for export');
+    }
+    return canvas;
+  } catch (error) {
+    // The encoder never receives a failed target. Only this call owns it.
+    retireCanvas(canvas);
+    throw error;
   }
-  return canvas;
 }
