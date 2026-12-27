@@ -18,7 +18,7 @@ vi.mock('@jsquash/avif/encode', () => ({ init: vi.fn().mockResolvedValue(undefin
 const size = { width: 4, height: 3 };
 const frame = documentFrameFromSize(size);
 
-function documentPayload() {
+function documentPayload(): Extract<PublicAction, { type: 'REPLACE_DOCUMENT' }>['payload'] {
   const pos = { x: 0, y: 0, ...size };
   const makeBitmap = () => ({ ...size, close: vi.fn() }) as unknown as ImageBitmap;
   const layers = {
