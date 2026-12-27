@@ -162,11 +162,18 @@ describe('the custody survives a throw around it', () => {
     expect(started).toEqual(['a.png', 'b.png']);
   });
 
-  it('a layered result whose canvas cannot be freed still gives the custody back when its claim is refused', async () => {
+  it('a layered result whose canvas cannot be freed still gives the custody back, frees the others, and does not throw', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const { lane, started, results } = rig();
+    const sides: string[] = [];
     const stubborn = {
       getContext: () => null,
-      height: 1,
+      get height() {
+        return 1;
+      },
+      set height(_value: number) {
+        sides.push('stubborn height');
+      },
       get width() {
         return 1;
       },
@@ -174,17 +181,52 @@ describe('the custody survives a throw around it', () => {
         throw new Error('cannot resize');
       },
     };
+    const after = {
+      getContext: () => null,
+      width: 1,
+      height: 1,
+    };
     const claim = await claimFirst(lane, results, {
       fileName: 'a.psd',
-      document: { layers: { one: { bitmap: stubborn } } },
+      document: { layers: { one: { bitmap: stubborn }, two: { bitmap: after } } },
     } as never);
     // The provider goes away while the result is held: the claim neither asks nor allows anything any more.
     lane.unmount();
     expect(claim!.guard().isCurrent()).toBe(false);
-    expect(() => claim!.release()).toThrow('cannot resize');
+    expect(() => claim!.release()).not.toThrow();
+
+    // The side that could not be reset did not stop the other side, or the next canvas.
+    expect(sides).toEqual(['stubborn height']);
+    expect([after.width, after.height]).toEqual([0, 0]);
 
     lane.mount();
     void lane.enter(file('b.png'), () => true);
     expect(started).toEqual(['a.png', 'b.png']);
+    error.mockRestore();
+  });
+
+  it('a layer whose bitmap cannot be read does not stop the others being freed or the custody being handed on', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { lane, started, results } = rig();
+    const after = { getContext: () => null, width: 1, height: 1 };
+    const unreadable = {
+      get bitmap(): never {
+        throw new Error('unreadable');
+      },
+    };
+    const claim = await claimFirst(lane, results, {
+      fileName: 'a.psd',
+      document: { layers: { one: unreadable, two: { bitmap: after } } },
+    } as never);
+    lane.unmount();
+    expect(claim!.guard().isCurrent()).toBe(false);
+
+    expect(() => claim!.release()).not.toThrow();
+
+    expect([after.width, after.height]).toEqual([0, 0]);
+    lane.mount();
+    void lane.enter(file('b.png'), () => true);
+    expect(started).toEqual(['a.png', 'b.png']);
+    error.mockRestore();
   });
 });

@@ -588,6 +588,27 @@ describe('what a refused command may not do to the one that holds the custody', 
     await answer('confirm');
     expect(started()).toEqual(['a.png', 'b.png']);
   });
+
+  it.each([
+    ['picker', pick],
+    ['drop', drop],
+  ])('a %s file that is refused when it asks again is freed, and the same file opened is not', async (_, open) => {
+    await mountWithDocument();
+    const release = holdMaterialising();
+    await open('a.png');
+    await decodes[0].finish();
+    editDocument();
+    await release();
+    await answer('cancel');
+    // Nothing opened from it: no document holds the decoded file, so it is freed (and not before it was refused).
+    expect(decodes[0].image.removeAttribute).toHaveBeenCalledExactlyOnceWith('src');
+
+    await drop('b.png');
+    await answer('confirm');
+    await decodes[1].finish();
+    expectOpened('b.png');
+    expect(decodes[1].image.removeAttribute).not.toHaveBeenCalled();
+  });
 });
 
 describe('a load that never settles', () => {

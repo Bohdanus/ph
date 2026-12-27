@@ -43,6 +43,7 @@ import { useTheme } from '../../contexts/ThemeContext.tsx';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { documentImportRevision, useApp } from '../../hooks/useApp.ts';
 import { useAutoSave } from '../../contexts/AutoSaveContext.tsx';
+import { outcomeOf } from '../../contexts/open-decode-lane.ts';
 import { useFile } from '../../contexts/useFile.tsx';
 import { MoveToolArea } from './MoveToolArea.tsx';
 import { SelectionMarchingAnts } from './SelectionMarchingAnts.tsx';
@@ -375,12 +376,14 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
         // drop continues its own hold. Overtaken while the prompt was open: no decode is spent on it.
         const claim = await decodeForOpen(file, () => documentImportRevision() === startedAtRevision, reservation);
         if (!claim) return;
+        let opened: unknown;
         try {
           // Editing stays open while the file decodes, so the yes is re-checked where the document is replaced. A drop
           // is the only command that holds the open custody meanwhile: a later Open or drop is refused, not queued.
-          await setImageFromUpload(claim.data, { startedAtRevision, approval: claim.guard(approval) });
+          opened = await setImageFromUpload(claim.data, { startedAtRevision, approval: claim.guard(approval) });
         } finally {
-          claim.release();
+          // Opened: a document holds the data. Refused: nobody does, so it is freed. Threw: not known, so it is left.
+          claim.release(outcomeOf(opened));
         }
       } catch (error) {
         console.error('Failed to open file:', error);

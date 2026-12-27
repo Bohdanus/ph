@@ -344,6 +344,37 @@ describe('the empty editor chooser goes through the same custody', () => {
   });
 });
 
+describe('a decoded file that the document change refuses is freed, whichever route picked it', () => {
+  it.each([
+    ['desktop menu', async () => (await mountWithDocument(), await desktopOpen())],
+    ['mobile menu', async () => (await mountWithDocument(), await mobileOpen())],
+    [
+      'empty-editor chooser',
+      async () => {
+        render(tree);
+        await flush();
+        await chooserOpen();
+      },
+    ],
+  ])('%s', async (_name, open) => {
+    await open();
+    await choose('a.png');
+    expect(started()).toEqual(['a.png']);
+    // The document changes while the file decodes: what it asked under is out of date, so nothing opens from it.
+    newBlank();
+    const made = live().documentId;
+
+    await decodes[0].finish();
+
+    expect(live().documentId).toBe(made);
+    expect(decodes[0].image.removeAttribute).toHaveBeenCalledExactlyOnceWith('src');
+    // The custody is free again, and a file opened afterwards is not freed.
+    await drop('b.png');
+    await decodes[1].finish();
+    expect(decodes[1].image.removeAttribute).not.toHaveBeenCalled();
+  });
+});
+
 describe('every entry point gives its hold back when its command ends without a file', () => {
   it('the mobile menu, when its discard question is declined', async () => {
     render(tree);

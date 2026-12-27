@@ -426,12 +426,12 @@ async function execute(steps: readonly Step[]): Promise<Run> {
         }
         const original = claim.release;
         let counted = false;
-        claim.release = () => {
+        claim.release = (outcome) => {
           if (!counted) {
             counted = true;
             unreleased--;
           }
-          original();
+          original(outcome);
         };
       },
       () => {

@@ -12,6 +12,7 @@
  * `OPEN_STUCK_AFTER_MS` (counted from the hold, and again from the decode that takes it over) a refused command is only told
  * that a reload is needed.
  */
+import { releaseCanvas } from '../util/release-canvas.ts';
 import type { ReplacementApproval } from './UnsavedChangesContext.tsx';
 import type { ImageUploadResponse } from './useFile.tsx';
 
@@ -21,12 +22,19 @@ export const OPEN_STUCK_AFTER_MS = 60_000;
 /** `overtaken`: the document changed before this file could be decoded. */
 export type OpenDropReason = 'overtaken' | 'failed';
 
+/**
+ * What became of the decoded data, as the publisher knows it. `accepted`: a document holds it now, so it is never freed.
+ * `refused`: the publisher opened nothing from it, so it belongs to no one and is freed. No outcome (the publisher threw, or
+ * did not say) leaves it alone unless the claim's own guard was asked and refused.
+ */
+export type OpenOutcome = 'accepted' | 'refused';
+
 export interface OpenClaim {
   readonly data: ImageUploadResponse;
   /** The approval to publish under. Once the provider is gone it neither asks anything nor allows it. */
   guard: (approval?: ReplacementApproval) => ReplacementApproval;
-  /** Ends the custody, so the next command may take it. Safe to call twice. */
-  release: () => void;
+  /** Ends the custody, so the next command may take it, and frees the data if the outcome says nobody holds it. Safe to call twice. */
+  release: (outcome?: OpenOutcome) => void;
 }
 
 /** A command's hold on the lane before it has a file: taken synchronously, before any question or chooser. */
@@ -78,19 +86,33 @@ interface ReservationHandle extends OpenReservation {
   readonly born: number;
 }
 
-/** Frees the pixels of a result that no document holds. */
+/**
+ * Frees the pixels of a result that no document holds. Each canvas and each side of it is tried on its own, so one that cannot
+ * be reset stops nothing else, and nothing is thrown: the custody and the caller's own answer stand.
+ */
 function discard(data: ImageUploadResponse) {
+  const failures: unknown[] = [];
   if ('image' in data) {
-    data.image.removeAttribute?.('src');
-    return;
+    try {
+      data.image.removeAttribute?.('src');
+    } catch (error) {
+      failures.push(error);
+    }
+  } else if ('document' in data) {
+    try {
+      for (const layer of Object.values(data.document.layers)) {
+        try {
+          const raster = layer.bitmap as { getContext?: unknown; width: number; height: number } | null | undefined;
+          if (raster?.getContext) releaseCanvas(raster);
+        } catch (error) {
+          failures.push(error);
+        }
+      }
+    } catch (error) {
+      failures.push(error);
+    }
   }
-  if (!('document' in data)) return;
-  for (const layer of Object.values(data.document.layers)) {
-    const raster = layer.bitmap as { getContext?: unknown; width: number; height: number } | null | undefined;
-    if (!raster?.getContext) continue;
-    raster.width = 0;
-    raster.height = 0;
-  }
+  if (failures.length > 0) console.error('Open: freeing a result nobody holds failed', failures);
 }
 
 export function createOpenDecodeLane(
@@ -188,12 +210,12 @@ export function createOpenDecodeLane(
         isCurrent: () => stillHeld() && (approval?.isCurrent() ?? true),
         renew: async () => stillHeld() && (approval ? await approval.renew() : true) && stillHeld(),
       }),
-      release: () => {
+      release: (outcome) => {
         if (released) return;
         released = true;
-        // The custody is handed on even when freeing the refused file throws.
+        // The custody is handed on even when freeing the refused file throws. A document that holds the data is never freed.
         try {
-          if (refused) discard(data);
+          if (outcome === 'refused' || (outcome === undefined && refused)) discard(data);
         } finally {
           end(token);
         }
@@ -273,22 +295,39 @@ export function createOpenDecodeLane(
 }
 
 const heldUploads = new WeakMap<ImageUploadResponse, OpenClaim>();
+/** What `publishUpload` has been given: a picker request's data is published once. */
+const publishedUploads = new WeakSet<ImageUploadResponse>();
 
 /** Keeps the custody with the data a picker request resolved with, until `publishUpload` has published it. */
 export function holdUpload(claim: OpenClaim) {
   heldUploads.set(claim.data, claim);
 }
 
-/** Publishes what a picker request resolved with, then ends its custody, however publishing went. */
+/** What a publisher's answer says became of the data: `true` opened it, `false` opened nothing, anything else is not known. */
+export function outcomeOf(published: unknown): OpenOutcome | undefined {
+  if (published === true) return 'accepted';
+  if (published === false) return 'refused';
+  return undefined;
+}
+
+/**
+ * Publishes what a picker request resolved with, then ends its custody, however publishing went, and frees the data when the
+ * publisher says it opened nothing. Data is published once: a second publication of it is refused without publishing.
+ */
 export async function publishUpload<T>(
   data: ImageUploadResponse,
   publish: (guard: (approval?: ReplacementApproval) => ReplacementApproval | undefined) => Promise<T>
 ): Promise<T> {
+  if (publishedUploads.has(data)) throw new Error('This file was already published');
+  publishedUploads.add(data);
   const claim = heldUploads.get(data);
   heldUploads.delete(data);
+  let outcome: OpenOutcome | undefined;
   try {
-    return await publish(claim ? claim.guard : (approval) => approval);
+    const published = await publish(claim ? claim.guard : (approval) => approval);
+    outcome = outcomeOf(published);
+    return published;
   } finally {
-    claim?.release();
+    claim?.release(outcome);
   }
 }

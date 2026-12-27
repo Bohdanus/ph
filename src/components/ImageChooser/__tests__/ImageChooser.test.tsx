@@ -208,7 +208,8 @@ describe('the shared new-image chooser', () => {
 
   it('shows the failure, stays usable and does not complete when opening throws', async () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    openLoadImageDialog.mockResolvedValue({ fileName: 'bad.png' });
+    // Each choice resolves with data of its own: data is published once, so a second click cannot reuse the first's.
+    openLoadImageDialog.mockResolvedValueOnce({ fileName: 'bad.png' }).mockResolvedValueOnce({ fileName: 'good.png' });
     setImageFromUpload.mockRejectedValueOnce(new Error('cannot decode'));
     const onComplete = vi.fn();
     render(<Surface onComplete={onComplete} />);
