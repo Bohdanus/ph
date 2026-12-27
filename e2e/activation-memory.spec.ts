@@ -3,6 +3,7 @@ import path from 'node:path';
 import sharp from 'sharp';
 import { expect, test, type Page, type TestInfo } from './fixtures/extended-test';
 import { INTEGRATION_TEST_TIMEOUT_MS } from './export/helpers';
+import { installBitmapProducerOracle, type BitmapOracleWindow } from './helpers/bitmap-producer-oracle';
 import { getWorkspaceCanvas } from './helpers/canvas-helpers';
 import { getUndoButton } from './helpers/history-helpers';
 import { clickToolButton, openToolFlyout, selectFromFlyout } from './helpers/toolbar-helpers';
@@ -82,11 +83,11 @@ function installSurfaceMeter() {
     },
   });
   const createBitmap = window.createImageBitmap;
-  window.createImageBitmap = async (...args: unknown[]) => {
-    const bitmap = await (createBitmap as (...input: unknown[]) => Promise<ImageBitmap>)(...args);
-    measure(bitmap, 'bitmap', bitmap.width * bitmap.height * 4);
-    return bitmap;
-  };
+  window.createImageBitmap = (...args: unknown[]) =>
+    (createBitmap as (...input: unknown[]) => Promise<ImageBitmap>)(...args).then((bitmap) => {
+      measure(bitmap, 'bitmap', bitmap.width * bitmap.height * 4);
+      return bitmap;
+    });
   const close = ImageBitmap.prototype.close;
   ImageBitmap.prototype.close = function () {
     close.call(this);
@@ -129,6 +130,7 @@ for (const ratio of [1, 2]) {
           });
 
           expect(result.outcome).toMatchObject({ ok: true });
+          expect(result.bitmapProducers.pending).toBe(0);
           expect(result.allocated, result.log.join('\n')).toBeLessThanOrEqual(result.estimate);
           if ('copies' in photos) {
             // One for each copy at least, hidden ones included: at 1x a text shares its surface between photo and layer list.
@@ -151,6 +153,7 @@ async function openPhotos(page: Page, testInfo: TestInfo, { active: a, parked: b
   );
   await page.goto('/');
   await expect(getWorkspaceCanvas(page)).toBeAttached({ timeout: 60_000 });
+  await page.evaluate(installBitmapProducerOracle);
   await page.evaluate(async () => {
     const at = (modulePath: string) => new URL(modulePath, window.location.origin).href;
     const [{ setExportMemoryPolicy }, { WorkspaceMemoryLedger }] = await Promise.all([
@@ -256,10 +259,24 @@ async function measureActivation(
       };
       const workspace = find((root as unknown as Record<string, Fiber>)[key]!)!;
       const meter = (window as unknown as MeterWindow).__surfaceMeter;
-      const settle = () =>
-        new Promise<void>((resolve) => {
-          setTimeout(resolve, 700);
-        });
+      const oracle = (window as unknown as BitmapOracleWindow).__bitmapOracle;
+      const { getWorkspaceLedger } = await import(
+        new URL('/src/contexts/open-admission-gate.ts', window.location.origin).href
+      );
+      // The command result, paint reservation and observed native producer completion
+      // are distinct barriers. A timeout is a failure, never evidence of drainage.
+      const settle = async () => {
+        const deadline = performance.now() + 10_000;
+        for (;;) {
+          await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+          const observed = oracle.snapshot();
+          const reservations = getWorkspaceLedger()?.snapshot().openReservations;
+          if (reservations === 0 && observed.pending === 0) return;
+          if (performance.now() >= deadline) {
+            throw new Error(`Activation did not settle: ${JSON.stringify({ reservations, observed })}`);
+          }
+        }
+      };
       const { shellActivationBytes, neighborActivationBytes } = await import(
         new URL('/src/contexts/activation-admission.ts', window.location.origin).href
       );
@@ -291,6 +308,7 @@ async function measureActivation(
       const main = document.querySelector<HTMLCanvasElement>('[data-testid="workspace-canvas"]')!;
       const outgoingSize = { width: main.width / ratio, height: main.height / ratio };
       const outgoing = { totalSize: outgoingSize, documentFrame: { x: 0, y: 0, ...outgoingSize } };
+      await settle();
       let outcome: { ok: boolean };
       let before: number;
       let onScreen: number;
@@ -300,11 +318,13 @@ async function measureActivation(
         onScreen = display();
         before = meter.live;
         meter.reset();
+        oracle.reset();
         outcome = await workspace.activateFromShell(parked);
       } else {
         onScreen = display();
         before = meter.live;
         meter.reset();
+        oracle.reset();
         outcome =
           how === 'switch'
             ? await workspace.workspace.switchTo(parked)
@@ -319,6 +339,7 @@ async function measureActivation(
         allocated: meter.peak - before + onScreen,
         shown: how === 'shell' ? display() : onScreen,
         log: meter.log,
+        bitmapProducers: oracle.snapshot(),
       };
     },
     { how: way, ratio: pixelRatio, copies: copyCount }
