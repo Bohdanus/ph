@@ -458,6 +458,18 @@ export const useSelectionClipboard = () => {
       return new ClipboardImageTurnedAway(STALLED_RETIREMENT_REFUSAL.message);
     }
 
+    /**
+     * Asked before each step that charges the ledger or starts native work, not only once at the start: a rejected bitmap that
+     * could not be closed may stall another paste at any await this one sits in, and nothing may start beside it from then on.
+     * The refusal reports the stall, not the request that was cut short by it.
+     */
+    function mayStart() {
+      if (!isWanted()) return false;
+      if (stalledRetirements.length === 0) return true;
+      refusal = STALLED_RETIREMENT_REFUSAL;
+      return false;
+    }
+
     async function decodeImage(blob: Blob, mimeType: string): Promise<ImageBitmap> {
       if (!gated) return decodePreflightedClipboardImage(blob, mimeType, isWanted);
       // Another paste may have stalled while this one waited for its permission prompt or its bytes: nothing starts beside it.
@@ -465,6 +477,8 @@ export const useSelectionClipboard = () => {
 
       const header = new Uint8Array(await blob.slice(0, PNG_HEADER_BYTES).arrayBuffer());
       if (!isWanted()) throw new ClipboardImageTurnedAway('The clipboard request is no longer current');
+      // The header was awaited: a stall that began meanwhile stops this paste before it reserves anything.
+      if (stalledRetirements.length > 0) throw stalledRetirement();
       const size = admitPngHeader(header);
       if (!size.ok) throw new Error('Clipboard PNG header cannot be measured');
       const admitted = admitAppendCopy(size);
@@ -476,7 +490,8 @@ export const useSelectionClipboard = () => {
       const admission = pasteCharge(admitted.charge);
 
       try {
-        const bitmap = await decodePreflightedClipboardImage(blob, mimeType, isWanted, size);
+        // The remaining steps (signature, file preflights, native decode, bitmap copy) ask `mayStart`, so a later stall also stops them.
+        const bitmap = await decodePreflightedClipboardImage(blob, mimeType, mayStart, size);
         if (bitmap.width !== size.width || bitmap.height !== size.height) {
           if (!retireRejectedBitmap(bitmap, admission)) throw stalledRetirement();
           throw new Error('Clipboard PNG did not decode to the size in its header');
@@ -485,6 +500,11 @@ export const useSelectionClipboard = () => {
         return bitmap;
       } catch (error) {
         admission.abandon();
+        // A stall that began while the file was loading comes back as the loader's own "superseded" error, which would only end
+        // this encoding: it ends the whole paste, so no other item is fetched, and what is reported is the stall.
+        if (!(error instanceof ClipboardImageTurnedAway) && stalledRetirements.length > 0 && isWanted()) {
+          throw stalledRetirement();
+        }
         throw error;
       }
     }

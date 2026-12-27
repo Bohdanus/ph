@@ -1,4 +1,4 @@
-import { act, cleanup, renderHook } from '@testing-library/react';
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -552,6 +552,131 @@ describe('system clipboard encoding selection under the shared ledger', () => {
       vi.mocked(decoded.close).mockImplementation(() => undefined);
       await act(async () => expect(await paste()).toBe(false));
       expect(ledger!.snapshot()).toMatchObject({ liveBytes: 0, unmaterializedBytes: 0, openReservations: 0 });
+    });
+
+    it.each([
+      { held: 'the PNG header', slice: 1, reserved: false },
+      { held: 'the signature read after the reservation', slice: 2, reserved: true },
+    ])(
+      'stops a paste that was waiting on $held when another stalled, before any new reservation or native start, though the budget has room',
+      async ({ slice, reserved }) => {
+        const slow = pngHeader(2, 3);
+        const { clipboard, items } = installClipboard([[slow]]);
+        const { ledger, decoded, image, convert, paste, result } = setup(200, { width: 3, height: 2 });
+        // The decoder returns a transposed bitmap for the stalling paste, and closing it throws.
+        image.width = 2;
+        image.height = 3;
+        vi.mocked(decoded.close).mockImplementation(() => {
+          throw new Error('close failed');
+        });
+        // The waiting paste's read of its own bytes is held by hand, at the step the case names.
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        const real = slow.slice.bind(slow);
+        let reads = 0;
+        vi.spyOn(slow, 'slice').mockImplementation((...args) => {
+          const piece = real(...args);
+          reads += 1;
+          if (reads !== slice) return piece;
+          return { arrayBuffer: async () => (await gate, piece.arrayBuffer()) } as Blob;
+        });
+        const stallingItems = [{ types: [png], getType: vi.fn(async () => pngHeader(2, 3)) }];
+        clipboard.read.mockImplementationOnce(async () => items).mockImplementationOnce(async () => stallingItems);
+
+        let waiting!: Promise<boolean>;
+        await act(async () => {
+          waiting = paste();
+        });
+        await waitFor(() => expect(reads).toBe(slice));
+        const reservations = vi.mocked(admitAppendCopy).mock.calls.length;
+        const decodes = vi.mocked(loadDocumentFile).mock.calls.length;
+        expect(reservations).toBe(reserved ? 1 : 0);
+        expect(decodes).toBe(0);
+
+        // Another paste meanwhile decodes a bitmap it must reject and cannot close: it keeps its charge and stalls.
+        await act(async () => expect(await paste()).toBe(false));
+        expect(decoded.close).toHaveBeenCalledOnce();
+        const stalledCharge = ledger!.snapshot().liveBytes;
+        expect(stalledCharge).toBe(24);
+        const reservationsAtStall = vi.mocked(admitAppendCopy).mock.calls.length;
+        const decodesAtStall = vi.mocked(loadDocumentFile).mock.calls.length;
+
+        release();
+        await act(async () => expect(await waiting).toBe(false));
+
+        // Nothing started beside the stalled bitmap, with ample budget: no new reservation, no decode, no second copy.
+        expect(vi.mocked(admitAppendCopy).mock.calls.length).toBe(reservationsAtStall);
+        expect(vi.mocked(loadDocumentFile).mock.calls.length).toBe(decodesAtStall);
+        expect(convert).toHaveBeenCalledOnce();
+        expect(result.current.status?.refusal.message).toMatch(/could not be released/);
+        // What the waiting paste had reserved is given back; what the stalled one holds is neither credited nor changed.
+        expect(ledger!.snapshot()).toMatchObject({
+          liveBytes: stalledCharge,
+          unmaterializedBytes: 0,
+          openReservations: 0,
+        });
+        ledger!.assertConsistent();
+
+        // Once the cleanup is confirmed, a fresh paste is served and the stalled charge is credited.
+        vi.mocked(decoded.close).mockImplementation(() => undefined);
+        Object.assign(decoded, { width: 2, height: 3 });
+        await act(async () => expect(await paste()).toBe(true));
+        expect(ledger!.snapshot()).toMatchObject({ liveBytes: 24, openReservations: 0 });
+      }
+    );
+
+    it('ends the whole paste, not only that encoding, when the stall began while its file was loading, and fetches no other item', async () => {
+      const { clipboard, items } = installClipboard([[pngHeader(2, 3)], [pngHeader(2, 3)]]);
+      const { ledger, decoded, image, paste, result } = setup(200, { width: 3, height: 2 });
+      image.width = 2;
+      image.height = 3;
+      vi.mocked(decoded.close).mockImplementation(() => {
+        throw new Error('close failed');
+      });
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      // The first decode (the waiting paste's) is held inside the loader, which then refuses with its own plain error once the
+      // request it was given is no longer wanted, as the real loader does.
+      vi.mocked(loadDocumentFile).mockImplementationOnce(async (_file, options) => {
+        await gate;
+        if (options?.isWanted && !options.isWanted())
+          throw new Error('The file load was superseded before it was decoded');
+        return { image, fileName: 'clipboard-image' };
+      });
+      const stallingItems = [{ types: [png], getType: vi.fn(async () => pngHeader(2, 3)) }];
+      clipboard.read.mockImplementationOnce(async () => items).mockImplementationOnce(async () => stallingItems);
+
+      let waiting!: Promise<boolean>;
+      await act(async () => {
+        waiting = paste();
+      });
+      await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledOnce());
+      await act(async () => expect(await paste()).toBe(false));
+      expect(decoded.close).toHaveBeenCalledOnce();
+      const stalledCharge = ledger!.snapshot().liveBytes;
+      expect(stalledCharge).toBe(24);
+
+      release();
+      await act(async () => expect(await waiting).toBe(false));
+
+      // Only the first item was fetched: the stall ended the paste, and it is what is reported.
+      expect(items.flatMap((item) => item.getType.mock.calls)).toEqual([[png]]);
+      expect(result.current.status?.refusal.message).toMatch(/could not be released/);
+      expect(ledger!.snapshot()).toMatchObject({
+        liveBytes: stalledCharge,
+        unmaterializedBytes: 0,
+        openReservations: 0,
+      });
+      ledger!.assertConsistent();
+
+      vi.mocked(decoded.close).mockImplementation(() => undefined);
+      Object.assign(decoded, { width: 2, height: 3 });
+      await act(async () => expect(await paste()).toBe(true));
+      expect(ledger!.snapshot()).toMatchObject({ liveBytes: 24, openReservations: 0 });
     });
 
     it('is not a stall without the shared policy: nothing is charged, and a close failure changes nothing', async () => {
