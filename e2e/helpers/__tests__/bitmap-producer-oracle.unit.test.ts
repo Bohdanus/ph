@@ -53,7 +53,7 @@ describe('native bitmap producer oracle', () => {
       peakPending: 1,
       attempts: [{ expectedOutputBytes: 3_200_000, outcome: 'pending', closed: false }],
     });
-    expect(() => oracle.reset()).toThrow('pending');
+    expect(() => oracle.checkpoint()).toThrow('pending');
     const b = host.createImageBitmap(new Blob());
     expect(oracle.snapshot()).toMatchObject({
       pending: 2,
@@ -69,8 +69,9 @@ describe('native bitmap producer oracle', () => {
     second.reject('cancelled');
     await expect(b).rejects.toBe('cancelled');
     expect(oracle.snapshot()).toMatchObject({ pending: 0, peakPending: 2 });
-    oracle.reset();
-    expect(oracle.snapshot()).toEqual({ attempts: [], pending: 0, peakPending: 0 });
+    expect(oracle.checkpoint()).toBe(2);
+    expect(oracle.snapshot()).toMatchObject({ pending: 0, peakPending: 2 });
+    expect(oracle.snapshot().attempts).toHaveLength(2);
   });
 
   it('preserves a synchronous native error and records exactly one terminal attempt', () => {
@@ -93,10 +94,36 @@ describe('native bitmap producer oracle', () => {
     held.resolve(late);
     expect(await promise).toBe(late);
     expect(oracle.snapshot().attempts[0]).toMatchObject({ outcome: 'resolved', closed: false });
+    expect(oracle.checkpoint()).toBe(1);
     late.close();
     late.close();
     expect(oracle.snapshot().attempts).toEqual([
       { id: 1, expectedOutputBytes: null, outcome: 'resolved', closed: true },
     ]);
+  });
+
+  it('does not make an empty checkpoint a receipt for work scheduled to start later', async () => {
+    const scheduled = deferred<void>();
+    const native = deferred<Bitmap>();
+    const { host, NativeBitmap, oracle } = fixture(() => native.promise);
+    // This promise is an explicit test-owned receipt for the scheduled producer.
+    // An empty snapshot or checkpoint cannot replace it.
+    const receipt = scheduled.promise.then(() => host.createImageBitmap(new Blob()));
+    const checkpoint = oracle.checkpoint();
+    expect(checkpoint).toBe(0);
+    expect(oracle.snapshot().pending).toBe(0);
+    scheduled.resolve();
+    await Promise.resolve();
+    expect(oracle.snapshot().pending).toBe(1);
+    expect(oracle.snapshot().attempts.filter(({ id }) => id > checkpoint)).toHaveLength(1);
+    expect(() => oracle.checkpoint()).toThrow('pending');
+
+    const output = new NativeBitmap();
+    native.resolve(output);
+    expect(await receipt).toBe(output);
+    expect(oracle.checkpoint()).toBe(1);
+    expect(oracle.snapshot().attempts[0]).toMatchObject({ outcome: 'resolved', closed: false });
+    output.close();
+    expect(oracle.snapshot().attempts[0]).toMatchObject({ closed: true });
   });
 });
