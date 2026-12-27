@@ -1,4 +1,5 @@
-import { render, screen, fireEvent, within } from '@testing-library/react';
+import { act, render, screen, fireEvent, within } from '@testing-library/react';
+import { useState } from 'react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -452,6 +453,177 @@ describe('MobileLayersDrawer', () => {
     await user.keyboard('{Escape}');
 
     expect(updateLayerMock).not.toHaveBeenCalled();
+  });
+
+  describe('inline rename and Escape', () => {
+    /** The drawer under a real parent that owns its open state, as the shell does, so a dismissal is observable. */
+    const closes = vi.fn();
+    function Parent() {
+      const [open, setOpen] = useState(true);
+      return open ? (
+        <MobileLayersDrawer
+          isOpen
+          onClose={() => {
+            closes();
+            setOpen(false);
+          }}
+        />
+      ) : (
+        <p>drawer closed</p>
+      );
+    }
+    const renameTrigger = () => screen.getByRole('button', { name: 'Rename Upper' });
+    const nameInput = () => screen.getByRole('textbox', { name: 'Layer name for Upper' }) as HTMLInputElement;
+    const typeName = async (user: ReturnType<typeof userEvent.setup>, name: string) => {
+      await user.click(renameTrigger());
+      await user.clear(nameInput());
+      await user.type(nameInput(), name);
+    };
+    /** What a handler a browser still calls on a removed input would be: the props React last rendered onto it. */
+    const reactProps = (element: HTMLElement) => {
+      const key = Object.keys(element).find((name) => name.startsWith('__reactProps'));
+      if (!key) throw new Error('no React props on the element');
+      return (element as unknown as Record<string, Record<string, (event: unknown) => void>>)[key]!;
+    };
+
+    it('cancels a changed draft on the first Escape without closing the drawer, and closes on the second', async () => {
+      const user = userEvent.setup();
+      render(<Parent />);
+      await typeName(user, 'Highlights');
+
+      await user.keyboard('{Escape}');
+
+      expect(closes).not.toHaveBeenCalled();
+      expect(screen.queryByRole('textbox', { name: 'Layer name for Upper' })).toBeNull();
+      expect(screen.getByRole('button', { name: 'Rename Upper' })).toHaveFocus();
+      expect(updateLayerMock).not.toHaveBeenCalled();
+
+      await user.keyboard('{Escape}');
+
+      expect(closes).toHaveBeenCalledOnce();
+      expect(screen.getByText('drawer closed')).toBeInTheDocument();
+      expect(updateLayerMock).not.toHaveBeenCalled();
+    });
+
+    it('writes nothing when a blur follows the cancel before the input is gone', async () => {
+      const user = userEvent.setup();
+      render(<Parent />);
+      await typeName(user, 'Highlights');
+      const input = nameInput();
+
+      // Chrome blurs a focused input as it is removed: the same render's handlers run one after the other.
+      act(() => {
+        fireEvent.keyDown(input, { key: 'Escape' });
+        fireEvent.blur(input);
+      });
+
+      expect(updateLayerMock).not.toHaveBeenCalled();
+      expect(closes).not.toHaveBeenCalled();
+    });
+
+    it('writes the name once when Enter is followed by the blur of the removed input, and once on click-away', async () => {
+      const user = userEvent.setup();
+      render(<Parent />);
+      await typeName(user, 'Highlights');
+      const input = nameInput();
+
+      act(() => {
+        fireEvent.keyDown(input, { key: 'Enter' });
+        fireEvent.blur(input);
+      });
+
+      expect(updateLayerMock).toHaveBeenCalledOnce();
+      expect(updateLayerMock).toHaveBeenCalledWith('upper', { name: 'Highlights' }, RENAME_LAYER_ACTION);
+
+      updateLayerMock.mockClear();
+      await typeName(user, 'Shadows');
+      await user.click(document.body);
+
+      expect(updateLayerMock).toHaveBeenCalledOnce();
+      expect(updateLayerMock).toHaveBeenCalledWith('upper', { name: 'Shadows' }, RENAME_LAYER_ACTION);
+      expect(closes).not.toHaveBeenCalled();
+    });
+
+    it('commits the rename that was open once when another layer is renamed next, and that one commits its own text', async () => {
+      const user = userEvent.setup();
+      render(<Parent />);
+      await typeName(user, 'Highlights');
+
+      await user.click(screen.getByRole('button', { name: 'Rename Lower' }));
+
+      expect(updateLayerMock).toHaveBeenCalledOnce();
+      expect(updateLayerMock).toHaveBeenCalledWith('upper', { name: 'Highlights' }, RENAME_LAYER_ACTION);
+      const lower = screen.getByRole('textbox', { name: 'Layer name for Lower' }) as HTMLInputElement;
+      await user.clear(lower);
+      await user.type(lower, 'Midtones{Enter}');
+
+      expect(updateLayerMock).toHaveBeenCalledTimes(2);
+      expect(updateLayerMock).toHaveBeenLastCalledWith('lower', { name: 'Midtones' }, RENAME_LAYER_ACTION);
+      expect(closes).not.toHaveBeenCalled();
+    });
+
+    it('ignores a late handler of an earlier rename of the same layer', async () => {
+      const user = userEvent.setup();
+      render(<Parent />);
+      await typeName(user, 'First draft');
+      const lateBlur = reactProps(nameInput()).onBlur!;
+      await user.keyboard('{Escape}');
+      await typeName(user, 'Second');
+
+      act(() => lateBlur({}));
+
+      expect(updateLayerMock).not.toHaveBeenCalled();
+      expect(nameInput().value).toBe('Second');
+
+      await user.keyboard('{Enter}');
+      expect(updateLayerMock).toHaveBeenCalledOnce();
+      expect(updateLayerMock).toHaveBeenCalledWith('upper', { name: 'Second' }, RENAME_LAYER_ACTION);
+    });
+
+    it('drops a rename when the document is replaced under it, writes nothing, and moves no focus', async () => {
+      const user = userEvent.setup();
+      const view = render(<Parent />);
+      await typeName(user, 'Highlights');
+      const lateBlur = reactProps(nameInput()).onBlur!;
+
+      // The layer ids are the same in the replacement document: only its identity says the draft is not about this layer.
+      storeStateMock.documentId = 'another-document';
+      view.rerender(<Parent />);
+
+      expect(screen.queryByRole('textbox', { name: 'Layer name for Upper' })).toBeNull();
+      act(() => lateBlur({}));
+      expect(updateLayerMock).not.toHaveBeenCalled();
+    });
+
+    it('returns focus to the control only while it is still the same document', async () => {
+      const user = userEvent.setup();
+      const view = render(<Parent />);
+      await typeName(user, 'Highlights');
+      const input = nameInput();
+
+      act(() => {
+        fireEvent.keyDown(input, { key: 'Escape' });
+        storeStateMock.documentId = 'another-document';
+        view.rerender(<Parent />);
+      });
+
+      expect(renameTrigger()).not.toHaveFocus();
+    });
+
+    it('leaves a key that belongs to an input method to it: neither committed, cancelled nor dismissed', async () => {
+      const user = userEvent.setup();
+      render(<Parent />);
+      await typeName(user, 'Highlights');
+
+      fireEvent.keyDown(nameInput(), { key: 'Enter', isComposing: true });
+      fireEvent.keyDown(nameInput(), { key: 'Enter', keyCode: 229 });
+      fireEvent.keyDown(nameInput(), { key: 'Escape', isComposing: true });
+      fireEvent.keyDown(nameInput(), { key: 'Escape', keyCode: 229 });
+
+      expect(nameInput().value).toBe('Highlights');
+      expect(updateLayerMock).not.toHaveBeenCalled();
+      expect(closes).not.toHaveBeenCalled();
+    });
   });
 
   it('commits one durable opacity action when a slider gesture ends', () => {
