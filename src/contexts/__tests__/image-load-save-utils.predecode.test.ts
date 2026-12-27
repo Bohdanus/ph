@@ -185,14 +185,15 @@ describe.each([
   ['AVIF', loadAvifFile, 'avif', 'photo.avif', bytes('xxxxftypavifavifmif1')],
   ['ICO', loadIcoFile, 'ico', 'photo.ico', header(0, 0, 1, 0, 1, 0)],
 ] as const)('a %s file', (_label, loader, moduleKey, name, signature) => {
-  it('is handed to its loader, with the file alone, when it stays wanted', async () => {
+  it('passes the file to its loader when it stays wanted', async () => {
     const held = heldFile(name);
     const image = { width: 1, height: 1 } as HTMLImageElement;
     loader.mockResolvedValue(image);
     held.sniff.resolve(signature);
 
     await expect(loadDocumentFile(held.file, { isWanted: () => true })).resolves.toEqual({ fileName: name, image });
-    expect(loader).toHaveBeenCalledExactlyOnceWith(held.file);
+    if (moduleKey === 'tiff') expect(loader).toHaveBeenCalledExactlyOnceWith(held.file, expect.any(Function));
+    else expect(loader).toHaveBeenCalledExactlyOnceWith(held.file);
   });
 
   it('reaches no loader when it is torn down during the sniff', async () => {

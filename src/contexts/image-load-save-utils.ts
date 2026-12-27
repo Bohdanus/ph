@@ -2287,7 +2287,8 @@ export async function loadDocumentFile(file: File, options: LoadDocumentOptions 
   if (isTiffFile(file, signature)) {
     const { loadTiffFile } = await import('./tiff-utils.ts');
     stillWanted();
-    return { fileName: file.name, image: takeIfWanted(await loadTiffFile(file)) };
+    const image = await (isWanted ? loadTiffFile(file, stillWanted) : loadTiffFile(file));
+    return { fileName: file.name, image: takeIfWanted(image) };
   }
   if (isBmpFile(file, signature)) {
     const { loadBmpFile } = await import('./bmp-utils.ts');

@@ -1249,7 +1249,7 @@ function tiffRgbaToCanvas(data: Uint8Array, width: number, height: number, orien
 }
 
 /** Encode the raster through a Blob URL so large inputs do not create a base64 data URI. */
-function tiffCanvasToImage(canvas: HTMLCanvasElement): Promise<HTMLImageElement> {
+function tiffCanvasToImage(canvas: HTMLCanvasElement, checkWanted?: () => void): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     let objectUrl: string | undefined;
     const revokeObjectUrl = () => {
@@ -1267,11 +1267,12 @@ function tiffCanvasToImage(canvas: HTMLCanvasElement): Promise<HTMLImageElement>
 
     try {
       canvas.toBlob((blob) => {
-        if (!blob) {
-          reject(new Error('Failed to encode TIFF image as PNG'));
-          return;
-        }
         try {
+          checkWanted?.();
+          if (!blob) {
+            reject(new Error('Failed to encode TIFF image as PNG'));
+            return;
+          }
           const imageUrl = URL.createObjectURL(blob);
           objectUrl = imageUrl;
           const image = new Image();
@@ -1310,11 +1311,18 @@ function readIfdDimensions(page: IfdTags): [number, number] {
   return [widthValues[0] as number, heightValues[0] as number];
 }
 
-export async function loadTiffFile(file: Blob): Promise<HTMLImageElement> {
+export async function loadTiffFile(file: Blob, checkWanted?: () => void): Promise<HTMLImageElement> {
   if (!Number.isSafeInteger(file.size) || file.size > MAX_TIFF_BYTES) {
     throw new Error(`TIFF file is too large to open (${file.size} bytes). Maximum is ${MAX_TIFF_BYTES} bytes.`);
   }
-  let buffer: ArrayBuffer | null = await file.arrayBuffer();
+  checkWanted?.();
+  let buffer: ArrayBuffer | null;
+  try {
+    buffer = await file.arrayBuffer();
+  } finally {
+    // The payload read owns its work until settlement. Do not start parsing a stale read.
+    checkWanted?.();
+  }
   const pages = decodeWithBoundedIfdReader(buffer);
   let page = pages[0] as (TiffPage & IfdTags) | undefined;
 
@@ -1341,7 +1349,10 @@ export async function loadTiffFile(file: Blob): Promise<HTMLImageElement> {
   pages.length = 0;
   const canvas = tiffRgbaToCanvas(rgba, width, height, orientation);
   rgba = null;
-  return tiffCanvasToImage(canvas);
+  return tiffCanvasToImage(canvas, checkWanted).catch((error: unknown) => {
+    checkWanted?.();
+    throw error;
+  });
 }
 
 export async function encodeTiff(canvas: HTMLCanvasElement): Promise<Blob> {
