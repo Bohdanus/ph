@@ -1,10 +1,10 @@
 import { restoreToolRasterBacking } from './raster-processor-backing.ts';
 import { useStore } from './StoreContext.tsx';
 import { useLayers } from './useLayer.ts';
-import { isToolSourceRematerializedAtBounds, type Layer, type LayersRecord } from './layer-types.ts';
+import type { Layer, LayersRecord } from './layer-types.ts';
 import type { HistoryItem } from './history-types.ts';
 import type { ToolArgs } from './tool-types.ts';
-import { findToolProcessor } from '../tools/toolProcessors.ts';
+import { findToolProcessor, type ToolResult } from '../tools/toolProcessors.ts';
 import { createLayerSource, getSortedLayersArray } from './layer-utils.ts';
 import { composeDocumentSample, drawLayersToCanvas } from './layer-renderer.ts';
 import { documentSampleStack, requiresDocumentSample } from '../tools/documentSample.ts';
@@ -30,6 +30,8 @@ import {
 import { operationsRetainedAfterBake, stageProcessorInputForTool } from './presentation-evaluator.ts';
 import { useDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
 import { isTextToolArgs } from '../util/typeGuards.ts';
+import { releaseCanvas } from '../util/release-canvas.ts';
+import { eraser } from '../tools/eraser.ts';
 
 /**
  * A live commit moves its raster from `tmpCanvas` into `bitmap` (`PROMOTE_LAYER_PRESENTATIONS`), and every later edit
@@ -37,9 +39,9 @@ import { isTextToolArgs } from '../util/typeGuards.ts';
  * a raster that only `tmpCanvas` holds goes into both fields, as `resizeLayers` does.
  */
 function holdRaster(layer: Layer): Layer {
-  const { source, tmpCanvas } = layer;
-  // A text or shape source redraws its own raster, at whatever size the layer is given.
-  if (!tmpCanvas || (source?.kind === 'tool' && isToolSourceRematerializedAtBounds(source.args.toolName))) return layer;
+  const { tmpCanvas } = layer;
+  if (!tmpCanvas) return layer;
+  // Text and shape layers too: their source can redraw them, but a brush or an eraser edits the raster.
   return { ...layer, bitmap: tmpCanvas };
 }
 
@@ -447,44 +449,66 @@ export const useHistory = () => {
             // `catch` below, exactly as one from the publication does — `drawReplay` runs the same
             // evaluation over the same layer — so it adds no failure class, only an earlier failure.
             const staged = stageProcessorInputForTool(layer, bitmap, processor, args.toolName !== 'transform');
-            // Sample All Layers: the document as replayed up to this stroke, which is what the
-            // live preview composited from the committed layers when the stroke was made.
-            const record = args as unknown as Record<string, unknown>;
-            const documentSample = requiresDocumentSample(record)
-              ? (composeDocumentSample(
-                  documentSampleStack(getSortedLayersArray(context.layers), record, ({ id }) => id === layer.id),
-                  context.documentFrame
-                ) ?? undefined)
-              : undefined;
-            const [canvas, patch] = processor.imageProcessor({
-              bitmap: staged.bitmap,
-              size: staged.rasterSize,
-              ...(staged.backing ? { backing: staged.backing.canvas } : {}),
-              ...(documentSample ? { documentSample } : {}),
-              layerOrigin: { x: staged.bounds.x, y: staged.bounds.y },
-            })(args);
-            // Published at the bounds that raster occupies, with the operations baked into it
-            // dropped from the list the renderer evaluates again. Keeping both was the double
-            // application: `getLayerBitmap()` prefers this canvas and `drawLayerSource()` then
-            // re-evaluated a transform and a filter the canvas already carried, at the layer's
-            // original `pos` instead of the evaluated one. The disabled entries survive, so
-            // `toggleDisabled()` still governs them.
-            return holdRaster({
-              ...layer,
-              pos: patch ? { ...staged.bounds, ...patch } : { ...staged.bounds },
-              operations: operationsRetainedAfterBake(layer),
-              source: undefined,
-              tmpCanvas: restoreToolRasterBacking(
-                staged.backing,
-                canvas,
-                staged.bounds,
-                patch,
-                processor,
-                args,
-                staged.rasterSize
-              ),
-              presentationBounds: null,
-            });
+            // The processor's output, once it is known to be this step's alone: only the built-in eraser promises
+            // a canvas nobody else holds. Another one may hand back a cache or an input it only borrows.
+            let ownOutput: ToolResult[0] | undefined;
+            try {
+              // Sample All Layers: the document as replayed up to this stroke, which is what the
+              // live preview composited from the committed layers when the stroke was made.
+              const record = args as unknown as Record<string, unknown>;
+              const documentSample = requiresDocumentSample(record)
+                ? (composeDocumentSample(
+                    documentSampleStack(getSortedLayersArray(context.layers), record, ({ id }) => id === layer.id),
+                    context.documentFrame
+                  ) ?? undefined)
+                : undefined;
+              let processed: ToolResult;
+              try {
+                processed = processor.imageProcessor({
+                  bitmap: staged.bitmap,
+                  size: staged.rasterSize,
+                  ...(staged.backing ? { backing: staged.backing.canvas } : {}),
+                  ...(documentSample ? { documentSample } : {}),
+                  layerOrigin: { x: staged.bounds.x, y: staged.bounds.y },
+                  layerExtent: { width: staged.bounds.width, height: staged.bounds.height },
+                })(args);
+              } finally {
+                // Composited for this one stroke; no result borrows it.
+                if (documentSample) releaseCanvas(documentSample.bitmap as OffscreenCanvas);
+              }
+              const [canvas, patch] = processed;
+              if (Object.is(processor.imageProcessor, eraser)) ownOutput = canvas;
+              // Published at the bounds that raster occupies, with the operations baked into it
+              // dropped from the list the renderer evaluates again. Keeping both was the double
+              // application: `getLayerBitmap()` prefers this canvas and `drawLayerSource()` then
+              // re-evaluated a transform and a filter the canvas already carried, at the layer's
+              // original `pos` instead of the evaluated one. The disabled entries survive, so
+              // `toggleDisabled()` still governs them.
+              return holdRaster({
+                ...layer,
+                pos: patch ? { ...staged.bounds, ...patch } : { ...staged.bounds },
+                operations: operationsRetainedAfterBake(layer),
+                source: undefined,
+                tmpCanvas: restoreToolRasterBacking(
+                  staged.backing,
+                  canvas,
+                  staged.bounds,
+                  patch,
+                  processor,
+                  args,
+                  staged.rasterSize
+                ),
+                presentationBounds: null,
+              });
+            } catch (error) {
+              // PEWORK-1571: a refused step publishes nothing, so what was made for it goes back now. The layer's
+              // own raster is borrowed and stays.
+              const own = new Set([staged.bitmap, staged.backing?.canvas, ownOutput]);
+              own.delete(bitmap);
+              own.delete(undefined);
+              own.forEach((surface) => releaseCanvas(surface as OffscreenCanvas));
+              throw error;
+            }
           },
         },
         initialFrame,

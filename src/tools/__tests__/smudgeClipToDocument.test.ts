@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { Pos } from '../../contexts/general-types.ts';
+import type { Point, Pos } from '../../contexts/general-types.ts';
 import type { SmudgeToolArgs } from '../smudge.ts';
 import { SMUDGE_ALGORITHM_PICKUP, smudgeLegacyClipped, smudgeTool, smudgeWriteWindow } from '../smudgeV2.ts';
 
@@ -186,6 +186,167 @@ describe('Smudge clips to the canvas', () => {
     );
     expect(patch).toBeUndefined();
     expect(changed(source, canvas)).toEqual([]);
+  });
+});
+
+describe('Smudge on a layer that replay holds elsewhere than the record says', () => {
+  const at = (
+    layer: PixelCanvas,
+    args: SmudgeToolArgs,
+    layerOrigin: { x: number; y: number },
+    sample?: PixelCanvas,
+    layerExtent?: { width: number; height: number }
+  ) => {
+    const [canvas, patch] = smudgeTool({
+      bitmap: layer as unknown as ImageBitmap,
+      size: layer,
+      layerOrigin,
+      ...(layerExtent ? { layerExtent } : {}),
+      ...(sample ? { documentSample: { bitmap: sample as unknown as ImageBitmap, x: 0, y: 0 } } : {}),
+    })(args);
+    return { canvas: canvas as unknown as PixelCanvas, patch: patch as Pos | undefined };
+  };
+
+  it.each([
+    ['whole', { x: -40, y: -20 }],
+    ['fractional', { x: -30.5, y: -20.25 }],
+  ])('clips to the canvas at the current %s origin, and leaves the record alone', (_label, now) => {
+    const source = texture(80, 80);
+    const record = strokeAcrossTheEdge();
+    const kept = structuredClone(record);
+
+    const moved = at(source, record, now);
+    // The oracle: the same stroke recorded where the layer now sits.
+    const there = run(source, strokeAcrossTheEdge({ layerBounds: { ...CROPPED_LAYER, ...now } }));
+
+    expect(moved.patch).toEqual(there.patch);
+    expect(moved.canvas.pixels).toEqual(there.canvas.pixels);
+    expect(moved.canvas.pixels).not.toEqual(run(source, record).canvas.pixels);
+    expect(record).toEqual(kept);
+  });
+
+  // PEWORK-1575: the replay holds the layer at another extent than the record says, because an earlier entry that grew
+  // or cut it is switched off. The extent is the staged one in document space, never the pixel grid.
+  const ACROSS: Point[] = [
+    { x: 30, y: 40 },
+    { x: 75, y: 40 },
+  ];
+  const DOWN: Point[] = [
+    { x: 40, y: 30 },
+    { x: 40, y: 75 },
+  ];
+  const HERE = { x: -20, y: -20 };
+  const STAGED = { width: 80, height: 80 };
+
+  it.each([
+    ['wider', { width: 100 }, ACROSS],
+    ['taller', { height: 100 }, DOWN],
+    ['wider and taller', { width: 100, height: 100 }, ACROSS],
+    ['one pixel narrower', { width: 79 }, ACROSS],
+    ['one pixel shorter', { height: 79 }, DOWN],
+  ] as const)('clips on the staged extent when the record is %s than it', (_label, size, points) => {
+    const source = texture(80, 80);
+    const record = strokeAcrossTheEdge({ points: [...points], layerBounds: { ...CROPPED_LAYER, ...size } });
+    const kept = structuredClone(record);
+
+    const replayed = at(source, record, HERE, undefined, STAGED);
+    // The oracle: the same stroke recorded at the extent the layer has now.
+    const there = run(source, strokeAcrossTheEdge({ points: [...points] }));
+
+    expect(replayed.patch).toEqual(there.patch);
+    expect(replayed.canvas.pixels).toEqual(there.canvas.pixels);
+    // Without the staged extent the record keeps its size, maps pixels through the ratio of the two, and differs.
+    expect(at(source, record, HERE).canvas.pixels).toEqual(run(source, record).canvas.pixels);
+    expect(run(source, record).canvas.pixels).not.toEqual(there.canvas.pixels);
+    expect(record).toEqual(kept);
+  });
+
+  it('keeps a fractional staged extent fractional', () => {
+    const source = texture(80, 80);
+    const fractional = { width: 79.1, height: 79.1 };
+    const record = strokeAcrossTheEdge({ layerBounds: { ...CROPPED_LAYER, width: 100, height: 100 } });
+
+    const replayed = at(source, record, HERE, undefined, fractional);
+    const there = run(source, strokeAcrossTheEdge({ layerBounds: { ...CROPPED_LAYER, ...fractional } }));
+
+    expect(replayed.canvas.pixels).toEqual(there.canvas.pixels);
+    expect(replayed.patch).toEqual(there.patch);
+    expect(replayed.canvas.pixels).not.toEqual(run(source, strokeAcrossTheEdge()).canvas.pixels);
+  });
+
+  it('clips a Sample All Layers stroke on the staged extent too', () => {
+    // The layer sits half off a 40 unit canvas; the composite under it is red everywhere.
+    const composite = new PixelCanvas(80, 40);
+    for (let y = 0; y < 40; y++) for (let x = 0; x < 80; x++) composite.pixels.set([255, 0, 0, 255], (y * 80 + x) * 4);
+    const clear = new PixelCanvas(20, 20);
+    const sampled = (layerBounds: Pos) =>
+      strokeAcrossTheEdge({
+        sampleAllLayers: true,
+        size: 6,
+        layerBounds,
+        documentBounds: { x: 0, y: 0, width: 40, height: 40 },
+        points: [
+          { x: 2, y: 10 },
+          { x: 14, y: 10 },
+        ],
+      });
+    const staged = { x: 30, y: 10, width: 20, height: 20 };
+    const stale = sampled({ ...staged, width: 30, height: 25 });
+
+    const replayed = at(clear, stale, { x: 30, y: 10 }, composite, { width: 20, height: 20 });
+    const there = at(clear, sampled(staged), { x: 30, y: 10 }, composite);
+
+    expect(replayed.canvas.pixels).toEqual(there.canvas.pixels);
+    expect(changed(clear, there.canvas).length).toBeGreaterThan(0);
+    // Without the staged extent the record's own size clips at a different column.
+    expect(at(clear, stale, { x: 30, y: 10 }, composite).canvas.pixels).not.toEqual(there.canvas.pixels);
+  });
+
+  it('leaves a record that carries no bounds alone', () => {
+    const source = texture(80, 80);
+    const unstamped = strokeAcrossTheEdge({ layerBounds: undefined });
+
+    expect(at(source, unstamped, HERE, undefined, STAGED).canvas.pixels).toEqual(run(source, unstamped).canvas.pixels);
+  });
+
+  it('never takes the extent from a finer pixel grid', () => {
+    // An oversampled source: 160 pixels across the 80 units the layer occupies.
+    const source = texture(160, 160);
+    const record = strokeAcrossTheEdge();
+
+    const replayed = at(source, record, HERE, undefined, STAGED);
+
+    expect(replayed.canvas.pixels).toEqual(run(source, record).canvas.pixels);
+    expect(replayed.canvas.pixels).not.toEqual(
+      at(source, record, HERE, undefined, { width: 160, height: 160 }).canvas.pixels
+    );
+  });
+
+  it('picks up from the composite under the layer’s current place, not the recorded one', () => {
+    // An opaque canvas: red everywhere but the blue square the layer now sits on.
+    const composite = new PixelCanvas(80, 40);
+    for (let y = 0; y < 40; y++)
+      for (let x = 0; x < 80; x++)
+        composite.pixels.set(x >= 40 ? [0, 0, 255, 255] : [255, 0, 0, 255], (y * 80 + x) * 4);
+    const clear = new PixelCanvas(20, 20);
+    const record = strokeAcrossTheEdge({
+      sampleAllLayers: true,
+      size: 6,
+      layerBounds: { x: 5, y: 10, width: 20, height: 20 },
+      documentBounds: { x: 0, y: 0, width: 80, height: 40 },
+      points: [
+        { x: 6, y: 10 },
+        { x: 14, y: 10 },
+      ],
+    });
+
+    const [recorded, moved] = [
+      at(clear, record, { x: 5, y: 10 }, composite),
+      at(clear, record, { x: 45, y: 10 }, composite),
+    ];
+
+    expect(recorded.canvas.rgba(10, 10).slice(0, 3)).toEqual([255, 0, 0]);
+    expect(moved.canvas.rgba(10, 10).slice(0, 3)).toEqual([0, 0, 255]);
   });
 });
 

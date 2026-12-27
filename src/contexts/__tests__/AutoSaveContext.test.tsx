@@ -979,7 +979,12 @@ describe('AutoSaveProvider: recoverFromAutosave', () => {
     });
 
     // A record written before the Background marker existed recovers without one, as before.
-    expect(loadPsdMock).toHaveBeenCalledWith(new ArrayBuffer(8), { background: undefined });
+    expect(loadPsdMock).toHaveBeenCalledWith(new ArrayBuffer(8), {
+      background: undefined,
+      isWanted: expect.any(Function),
+    });
+    // Asked at the codec's yield, nothing has overtaken this request: the decode goes on (PEWORK-95).
+    expect(loadPsdMock.mock.calls[0][1]?.isWanted?.()).toBe(true);
     expect(setImageFromUploadMock).toHaveBeenCalledWith(
       { fileName: baseMetadata.fileName, document: { size: TOTAL_SIZE, layers: psdLayers, warnings: [] } },
       { hasUnsavedChanges: true, startedAtRevision: 0, approval: expect.any(Object), onPublished: expect.any(Function) }
@@ -1000,7 +1005,7 @@ describe('AutoSaveProvider: recoverFromAutosave', () => {
       await api.recoverFromAutosave();
     });
 
-    expect(loadPsdMock).toHaveBeenCalledWith(new ArrayBuffer(8), { background });
+    expect(loadPsdMock).toHaveBeenCalledWith(new ArrayBuffer(8), { background, isWanted: expect.any(Function) });
   });
 
   it.each([
@@ -1072,27 +1077,55 @@ describe('AutoSaveProvider: dismissAutosave', () => {
     setupCommonMocks();
   });
 
-  it('clears autosave and resets metadata', async () => {
+  it('clears autosave and resets metadata, deciding on the record the deleting transaction reads', async () => {
     loadAutosaveMock.mockResolvedValue({ metadata: baseMetadata, buffer: new ArrayBuffer(8) });
     const { api } = mount();
     await waitFor(() => expect(api.autosaveMetadata).toEqual(baseMetadata));
 
     clearAutosaveMock.mockClear();
+    clearAutosaveIfCurrentMock.mockClear();
+    const reads = loadAutosaveMock.mock.calls.length;
     await act(async () => {
       await api.dismissAutosave();
     });
 
-    expect(clearAutosaveMock).toHaveBeenCalledTimes(1);
+    expect(clearAutosaveIfCurrentMock).toHaveBeenCalledTimes(1);
+    // No read of its own first and no unconditional delete after it: that pair is the window a newer copy slips through.
+    expect(loadAutosaveMock).toHaveBeenCalledTimes(reads);
+    expect(clearAutosaveMock).not.toHaveBeenCalled();
     expect(api.autosaveMetadata).toBe(null);
+  });
+
+  it('deletes only the exact copy that was offered, not the same document or a later checkpoint of it', async () => {
+    loadAutosaveMock.mockResolvedValue({ metadata: baseMetadata, buffer: new ArrayBuffer(8) });
+    const { api } = mount();
+    await waitFor(() => expect(api.autosaveMetadata).toEqual(baseMetadata));
+    clearAutosaveIfCurrentMock.mockClear();
+
+    await act(async () => {
+      await api.dismissAutosave();
+    });
+
+    const accepts = clearAutosaveIfCurrentMock.mock.calls[0][0] as (record: AutosaveRecord) => boolean;
+    const record = (metadata: AutosaveMetadata): AutosaveRecord => ({ metadata, buffer: new ArrayBuffer(8) });
+    expect(accepts(record({ ...baseMetadata }))).toBe(true);
+    expect(accepts(record({ ...baseMetadata, savedAt: baseMetadata.savedAt + 1 }))).toBe(false);
+    expect(accepts(record({ ...baseMetadata, documentRevision: baseMetadata.documentRevision + 1 }))).toBe(false);
+    expect(accepts(record({ ...baseMetadata, documentId: 'another-document' }))).toBe(false);
+    expect(accepts(record({ ...baseMetadata, branchRevision: (baseMetadata.branchRevision ?? 0) + 1 }))).toBe(false);
+    expect(accepts(record({ ...baseMetadata, historyIndex: baseMetadata.historyIndex + 1 }))).toBe(false);
   });
 
   it('keeps the recovery copy and reports a retryable error when clearing fails', async () => {
     const storageError = new Error('transaction aborted');
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     loadAutosaveMock.mockResolvedValue({ metadata: baseMetadata, buffer: new ArrayBuffer(8) });
-    clearAutosaveMock.mockRejectedValueOnce(storageError).mockResolvedValueOnce(undefined);
     const { api } = mount();
     await waitFor(() => expect(api.autosaveMetadata).toEqual(baseMetadata));
+    clearAutosaveIfCurrentMock.mockClear();
+    clearAutosaveIfCurrentMock
+      .mockResolvedValueOnce({ status: 'error', cause: storageError })
+      .mockResolvedValueOnce({ status: 'deleted', deleted: baseMetadata });
 
     fireEvent.click(screen.getByTestId('mock-dismiss-button'));
 
@@ -1110,7 +1143,76 @@ describe('AutoSaveProvider: dismissAutosave', () => {
       expect(api.autosaveMetadata).toBe(null);
       expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
     });
-    expect(clearAutosaveMock).toHaveBeenCalledTimes(2);
+    expect(clearAutosaveIfCurrentMock).toHaveBeenCalledTimes(2);
+  });
+
+  /** The one stored slot, with the semantics of the real compare-delete: the decision is made on what the slot holds NOW. */
+  function slotModel(initial: AutosaveRecord | null) {
+    const slot = { current: initial };
+    clearAutosaveIfCurrentMock.mockImplementation(async (accepts: (record: AutosaveRecord) => boolean) => {
+      const record = slot.current;
+      if (!record) return { status: 'missing' };
+      if (!accepts(record)) return { status: 'other-copy', current: record.metadata };
+      slot.current = null;
+      return { status: 'deleted', deleted: record.metadata };
+    });
+    return slot;
+  }
+  const newerRecord = (): AutosaveRecord => ({
+    metadata: {
+      ...baseMetadata,
+      savedAt: baseMetadata.savedAt + 5000,
+      historyIndex: (baseMetadata.historyIndex ?? 0) + 2,
+    },
+    buffer: new ArrayBuffer(16),
+  });
+
+  it('keeps a newer checkpoint that landed before the delete, and offers it instead of the copy that was dismissed', async () => {
+    const offered: AutosaveRecord = { metadata: baseMetadata, buffer: new ArrayBuffer(8) };
+    loadAutosaveMock.mockResolvedValue(offered);
+    const { api } = mount();
+    await waitFor(() => expect(api.autosaveMetadata).toEqual(baseMetadata));
+    // Another tab replaced the slot after this tab read it.
+    const slot = slotModel(newerRecord());
+    const newer = slot.current;
+
+    await act(async () => {
+      await api.dismissAutosave();
+    });
+
+    expect(slot.current).toBe(newer);
+    expect(api.autosaveMetadata).toEqual(newer!.metadata);
+    expect(clearAutosaveMock).not.toHaveBeenCalled();
+  });
+
+  it("empties the slot when the offered copy is dismissed, so a checkpoint written afterwards is nobody's to lose", async () => {
+    const offered: AutosaveRecord = { metadata: baseMetadata, buffer: new ArrayBuffer(8) };
+    loadAutosaveMock.mockResolvedValue(offered);
+    const { api } = mount();
+    await waitFor(() => expect(api.autosaveMetadata).toEqual(baseMetadata));
+    const slot = slotModel(offered);
+
+    await act(async () => {
+      await api.dismissAutosave();
+    });
+    expect(slot.current).toBe(null);
+    expect(api.autosaveMetadata).toBe(null);
+    // Nothing of this dismissal is left pending that could delete what is written next.
+    expect(clearAutosaveIfCurrentMock).toHaveBeenCalledTimes(1);
+    expect(clearAutosaveMock).not.toHaveBeenCalled();
+  });
+
+  it('treats a slot that is already empty as dismissed', async () => {
+    loadAutosaveMock.mockResolvedValue({ metadata: baseMetadata, buffer: new ArrayBuffer(8) });
+    const { api } = mount();
+    await waitFor(() => expect(api.autosaveMetadata).toEqual(baseMetadata));
+    slotModel(null);
+
+    await act(async () => {
+      await api.dismissAutosave();
+    });
+
+    expect(api.autosaveMetadata).toBe(null);
   });
 });
 
@@ -1435,12 +1537,59 @@ describe('AutoSaveProvider: startup check window', () => {
     expect(clearAutosaveMock).not.toHaveBeenCalled();
     expect(api.autosaveMetadata).toEqual(baseMetadata);
 
-    // Dismiss re-reads the slot, finds the offered copy and deletes exactly that.
-    loadAutosaveMock.mockResolvedValue(STORED_A);
+    // Dismiss deletes exactly the offered copy, decided in the deleting transaction itself.
+    clearAutosaveIfCurrentMock.mockClear();
     await act(async () => {
       await api.dismissAutosave();
     });
-    expect(clearAutosaveMock).toHaveBeenCalledTimes(1);
+    expect(clearAutosaveIfCurrentMock).toHaveBeenCalledTimes(1);
+    expect(clearAutosaveMock).not.toHaveBeenCalled();
+    expect(api.autosaveMetadata).toBe(null);
+    await act(async () => {
+      vi.advanceTimersByTime(1000);
+    });
+    await flush();
+    expect(saveAutosaveMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('PEWORK-66: a Dismiss that finds a newer copy keeps the hold and offers that copy; dismissing that one saves the work', async () => {
+    vi.useFakeTimers();
+    const check = deferredCheck();
+    const { api, rerender } = mount(() => {
+      storeState.hasUnsavedChanges = true;
+    });
+    check.finish(STORED_A);
+    await flush();
+    expect(api.autosaveMetadata).toEqual(baseMetadata);
+
+    // Another tab's newer checkpoint is in the slot when the delete runs: it is not the user's to lose by this click.
+    const newerMetadata: AutosaveMetadata = { ...baseMetadata, savedAt: baseMetadata.savedAt + 5000 };
+    clearAutosaveIfCurrentMock.mockResolvedValueOnce({ status: 'other-copy', current: newerMetadata });
+    await act(async () => {
+      await api.dismissAutosave();
+    });
+    expect(api.autosaveMetadata).toEqual(newerMetadata);
+
+    // Still held: edits do not write over the copy on offer.
+    storeState.historyIndex = 3;
+    await act(async () => {
+      rerender();
+      vi.advanceTimersByTime(5000);
+    });
+    await flush();
+    expect(saveAutosaveMock).not.toHaveBeenCalled();
+    expect(clearAutosaveMock).not.toHaveBeenCalled();
+
+    // Dismissing the copy that is now offered lifts the hold, and the work is saved.
+    clearAutosaveIfCurrentMock.mockClear();
+    clearAutosaveIfCurrentMock.mockResolvedValueOnce({ status: 'deleted', deleted: newerMetadata });
+    await act(async () => {
+      await api.dismissAutosave();
+    });
+    // It now means the copy that is offered, not the one that was dismissed before.
+    const accepts = clearAutosaveIfCurrentMock.mock.calls[0][0] as (record: AutosaveRecord) => boolean;
+    expect(accepts({ metadata: newerMetadata, buffer: new ArrayBuffer(8) })).toBe(true);
+    expect(accepts({ metadata: baseMetadata, buffer: new ArrayBuffer(8) })).toBe(false);
     expect(api.autosaveMetadata).toBe(null);
     await act(async () => {
       vi.advanceTimersByTime(1000);

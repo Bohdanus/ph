@@ -4,7 +4,7 @@ import { useApplyCurves } from '../useApplyCurves.ts';
 import { MAX_CURVE_KNOTS, IDENTITY_CURVES, type CurvesAdjustment } from '../../util/curves-adjust.ts';
 
 const updateLayerByTool = vi.hoisted(() => vi.fn(async (): Promise<boolean> => true));
-const stageProcessorInput = vi.hoisted(() => vi.fn());
+const describeProcessorStaging = vi.hoisted(() => vi.fn());
 const getSelectionProcessorSnapshot = vi.hoisted(() => vi.fn());
 const storeState = vi.hoisted(() => ({
   documentId: 'doc-1' as string | null,
@@ -20,10 +20,10 @@ const storeState = vi.hoisted(() => ({
 
 vi.mock('../../contexts/StoreContext.tsx', () => ({ useStore: () => [storeState, vi.fn()] }));
 vi.mock('../../contexts/useLayer.ts', () => ({ useLayers: () => ({ updateLayerByTool }) }));
-// Only staging is stubbed: the pixel-limit precheck reads the real presentation bounds.
+// Only the staged frame is stubbed: the pixel-limit precheck reads the real presentation bounds.
 vi.mock('../../contexts/presentation-evaluator.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../contexts/presentation-evaluator.ts')>()),
-  stageProcessorInput,
+  describeProcessorStaging,
 }));
 vi.mock('../../util/selection.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../util/selection.ts')>()),
@@ -58,7 +58,7 @@ const codeOf = (result: Awaited<ReturnType<typeof run>>) => (result.ok ? null : 
 beforeEach(() => {
   vi.clearAllMocks();
   // clearAllMocks keeps implementations, so a throwing stub from one test must be dropped explicitly.
-  stageProcessorInput.mockReset();
+  describeProcessorStaging.mockReset();
   getSelectionProcessorSnapshot.mockReset();
   storeState.documentId = 'doc-1';
   storeState.documentRevision = 0;
@@ -75,7 +75,7 @@ describe('useApplyCurves', () => {
   it('applies the curves to the active layer as one tool action when nothing is selected', async () => {
     expect(await run(lift)).toEqual({ ok: true });
 
-    expect(stageProcessorInput).not.toHaveBeenCalled();
+    expect(describeProcessorStaging).not.toHaveBeenCalled();
     expect(updateLayerByTool).toHaveBeenCalledExactlyOnceWith({
       id: 'layer-1',
       toolArgs: { toolName: 'curves', curves: lift },
@@ -111,7 +111,7 @@ describe('useApplyCurves', () => {
     storeState.activeSelectionId = 'sel-1';
     const bounds = { x: 5, y: 7, width: 10, height: 10 };
     const points = [[{ x: 0, y: 0 }]];
-    stageProcessorInput.mockReturnValue({ bounds });
+    describeProcessorStaging.mockReturnValue({ bounds });
     getSelectionProcessorSnapshot.mockReturnValue({ points, featherRadius: 3, antiAlias: false });
 
     await run(lift);
@@ -163,7 +163,7 @@ describe('useApplyCurves', () => {
   it('logs and refuses with a reason when the active layer cannot be staged for a selection', async () => {
     storeState.selections = [selection];
     storeState.activeSelectionId = 'sel-1';
-    stageProcessorInput.mockImplementation(() => {
+    describeProcessorStaging.mockImplementation(() => {
       throw new Error('too large');
     });
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -187,7 +187,7 @@ describe('useApplyCurves', () => {
   it('turns a throw outside the layer edit into a commit-refused result and records it, instead of rejecting', async () => {
     storeState.selections = [selection];
     storeState.activeSelectionId = 'sel-1';
-    stageProcessorInput.mockReturnValue({ bounds: { x: 0, y: 0, width: 10, height: 10 } });
+    describeProcessorStaging.mockReturnValue({ bounds: { x: 0, y: 0, width: 10, height: 10 } });
     getSelectionProcessorSnapshot.mockImplementation(() => {
       throw new Error('selection store changed under the snapshot');
     });

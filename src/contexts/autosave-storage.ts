@@ -55,26 +55,41 @@ function getIndexedDb(): IDBFactory | undefined {
 const indexedDb = getIndexedDb();
 
 if (indexedDb) {
-  const ready = new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDb.open(DB_NAME, DB_VERSION);
-    request.onupgradeneeded = () => {
-      request.result.createObjectStore(STORE_NAME, { keyPath: 'key' });
+  let request: IDBOpenDBRequest | undefined;
+  try {
+    request = indexedDb.open(DB_NAME, DB_VERSION);
+  } catch (cause) {
+    dbState = {
+      status: 'error',
+      error: cause instanceof Error ? cause : new Error('IndexedDB open failed', { cause }),
     };
-    request.onsuccess = () => {
-      const db = request.result;
-      dbState = { status: 'ready', db };
-      resolve(db);
-    };
-    request.onerror = () => {
-      const error = new Error(request.error?.message ?? 'IndexedDB open failed');
-      dbState = { status: 'error', error };
-      reject(error);
-    };
-  });
-  // Opening can fail before a caller requests the database. Mark the shared promise observed;
-  // callers still receive the same rejection through getDb().
-  void ready.catch(() => undefined);
-  dbState = { status: 'opening', ready };
+  }
+
+  if (!request && dbState.status !== 'error') {
+    dbState = { status: 'error', error: new Error('IndexedDB open failed without a request') };
+  }
+
+  if (request) {
+    const ready = new Promise<IDBDatabase>((resolve, reject) => {
+      request.onupgradeneeded = () => {
+        request.result.createObjectStore(STORE_NAME, { keyPath: 'key' });
+      };
+      request.onsuccess = () => {
+        const db = request.result;
+        dbState = { status: 'ready', db };
+        resolve(db);
+      };
+      request.onerror = () => {
+        const error = new Error(request.error?.message ?? 'IndexedDB open failed');
+        dbState = { status: 'error', error };
+        reject(error);
+      };
+    });
+    // Opening can fail before a caller requests the database. Mark the shared promise observed;
+    // callers still receive the same rejection through getDb().
+    void ready.catch(() => undefined);
+    dbState = { status: 'opening', ready };
+  }
 }
 
 async function getDb(): Promise<IDBDatabase> {

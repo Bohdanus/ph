@@ -386,6 +386,27 @@ describe('autosave-storage: IndexedDB available', () => {
     await expect(storage.clearAutosave()).resolves.toBeUndefined();
   });
 
+  it('records a synchronous database open failure and preserves each storage API contract', async () => {
+    const openError = new DOMException('The operation is insecure.', 'SecurityError');
+    const open = vi.fn(() => {
+      throw openError;
+    });
+    (globalThis as Record<string, unknown>).indexedDB = { open };
+    vi.resetModules();
+    storage = await import('../autosave-storage.ts');
+
+    expect(open).toHaveBeenCalledOnce();
+    expect(storage.isAutosaveAvailable()).toBe(true);
+    await expect(storage.loadAutosave()).rejects.toBe(openError);
+    await expect(storage.saveAutosave(baseRecord)).rejects.toBe(openError);
+    await expect(storage.clearAutosaveIfCurrent(() => true)).resolves.toMatchObject({
+      status: 'error',
+      cause: openError,
+    });
+    await expect(storage.hasAutosave()).resolves.toBe(false);
+    await expect(storage.clearAutosave()).resolves.toBeUndefined();
+  });
+
   it('hasAutosave resolves false when the count request errors', async () => {
     (globalThis as Record<string, unknown>).indexedDB = makeMockIDB(data, {
       countError: new Error('count request failed'),

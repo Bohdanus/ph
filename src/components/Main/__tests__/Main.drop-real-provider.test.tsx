@@ -404,7 +404,7 @@ describe('600/601 drop scenarios through the real provider', () => {
     expectReleasedOnce(2);
   });
 
-  it('S2j a later approved drop supersedes: the earlier one asks nothing and opens nothing', async () => {
+  it('S2j a later drop while the first is publishing is refused before it asks; the first asks again about the edit', async () => {
     const decodeB = deferred<Decoded>();
     const finishA = await dropWithPendingDecode({ dirty: false });
     loadDocumentFile.mockReturnValueOnce(decodeB.promise);
@@ -412,34 +412,42 @@ describe('600/601 drop scenarios through the real provider', () => {
     await finishA();
     editDocument();
     drop(png('b.png'));
-    fireEvent.click(await screen.findByTestId('confirm-dialog-confirm-button'));
-    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledTimes(2));
+    await flush();
+    expect(dialog()).toBeNull(); // PEWORK-1642: refused at once, so it asks nothing
+    expect(loadDocumentFile).toHaveBeenCalledTimes(1);
     await act(async () => bitmapGate!.resolve());
     bitmapGate = null;
-    await flush();
+    await screen.findByTestId('confirm-dialog'); // the first file asks again: the edit is not covered by its yes
+    await answerPrompt('cancel');
     expect(dialog()).toBeNull();
     expect(live().fileName).not.toBe('a.png');
     expectReleasedOnce(1);
+
+    // The custody is free again: a drop made now is accepted, after its own question about the edit.
+    drop(png('b.png'));
+    fireEvent.click(await screen.findByTestId('confirm-dialog-confirm-button'));
+    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledTimes(2));
     await act(async () => decodeB.resolve(decoded('b.png', 31, 21)));
     await flush();
     expect(live().fileName).toBe('b.png');
   });
 
-  it('S2k the re-ask finds another prompt open: the drop is abandoned, nothing changes, its bitmap is closed', async () => {
+  it('S2k a drop while the first decodes is refused and asks nothing; the first asks again about the edit alone', async () => {
     const finishDecode = await dropWithPendingDecode({ dirty: false });
     editDocument();
-    drop(png('b.png')); // its own question, left unanswered
-    await screen.findByTestId('confirm-dialog');
+    drop(png('b.png'));
+    await flush();
+    expect(dialog()).toBeNull(); // refused: no question of its own
     const edited = snap();
     const refs = contentRefs();
     await finishDecode();
-    expect(screen.getAllByTestId('confirm-dialog')).toHaveLength(1);
+    expect(screen.getAllByTestId('confirm-dialog')).toHaveLength(1); // the first file's question about the edit
     expect(snap()).toEqual(edited);
-    expectReleasedOnce(1);
     await answerPrompt('cancel');
-    expect(dialog()).toBeNull(); // the first drop does not come back to ask
+    expect(dialog()).toBeNull();
     expect(snap()).toEqual(edited);
     expectSameContent(refs);
+    expectReleasedOnce(1);
     expect(loadDocumentFile).toHaveBeenCalledTimes(1);
   });
 
@@ -510,7 +518,7 @@ describe('600/601 drop scenarios through the real provider', () => {
     expect(logged).not.toHaveBeenCalledWith('Failed to open file:', expect.anything());
   });
 
-  it('S3 two overlapping drops A then B (both clean-approved): B decodes first then A; and A first then B', async () => {
+  it('S3 two overlapping drops A then B (both clean-approved): B is refused, only A is published, and B opens afterwards', async () => {
     const decodeA = deferred<Decoded>();
     const decodeB = deferred<Decoded>();
     loadDocumentFile.mockReturnValueOnce(decodeA.promise).mockReturnValueOnce(decodeB.promise);
@@ -518,36 +526,22 @@ describe('600/601 drop scenarios through the real provider', () => {
     drop(png('a.png'));
     await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledTimes(1));
     drop(png('b.png'));
-    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledTimes(2));
-    await act(async () => decodeB.resolve(decoded('b.png', 31, 21)));
     await flush();
+    expect(loadDocumentFile).toHaveBeenCalledTimes(1); // PEWORK-1642: B takes no decode beside A
     await act(async () => decodeA.resolve(decoded('a.png', 30, 20)));
     await flush();
-    expect(live().fileName).toBe('b.png');
+    expect(live().fileName).toBe('a.png');
+    expect(loadDocumentFile).toHaveBeenCalledTimes(1);
     expect(imgBitmaps().length).toBe(1);
-  });
 
-  it('S3b two overlapping drops: A decodes first and is published before B has been approved/decoded', async () => {
-    const decodeA = deferred<Decoded>();
-    const decodeB = deferred<Decoded>();
-    loadDocumentFile.mockReturnValueOnce(decodeA.promise).mockReturnValueOnce(decodeB.promise);
-    await withDocumentB();
-    drop(png('a.png'));
-    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledTimes(1));
     drop(png('b.png'));
     await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledTimes(2));
-    // here both are approved (clean doc). A finishes first => A is stale (B is latest) and must not publish.
-    await act(async () => decodeA.resolve(decoded('a.png', 30, 20)));
-    await flush();
-    const afterA = live().fileName;
     await act(async () => decodeB.resolve(decoded('b.png', 31, 21)));
     await flush();
-    expect(afterA).not.toBe('a.png');
     expect(live().fileName).toBe('b.png');
-    expect(imgBitmaps().length).toBe(1);
   });
 
-  it('S3c in-flight window: A is publishing (createImageBitmap pending) when B (later drop) finishes decoding', async () => {
+  it('S3c in-flight window: B is dropped while A is publishing (createImageBitmap pending) and is refused', async () => {
     const decodeA = deferred<Decoded>();
     const decodeB = deferred<Decoded>();
     loadDocumentFile.mockReturnValueOnce(decodeA.promise).mockReturnValueOnce(decodeB.promise);
@@ -558,13 +552,19 @@ describe('600/601 drop scenarios through the real provider', () => {
     bitmapGate = deferred<void>();
     await act(async () => decodeA.resolve(decoded('a.png', 30, 20)));
     await flush();
-    // B is dropped LATER (clean doc => approved at once) and decodes while A is still materialising
+    // B is dropped LATER (clean doc => nothing to ask) and takes no decode while A is still materialising
+    drop(png('b.png'));
+    await flush();
+    expect(loadDocumentFile).toHaveBeenCalledTimes(1); // PEWORK-1642
+    await act(async () => bitmapGate!.resolve());
+    bitmapGate = null;
+    await flush();
+    expect(live().fileName).toBe('a.png');
+    expect(loadDocumentFile).toHaveBeenCalledTimes(1);
+
     drop(png('b.png'));
     await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledTimes(2));
     await act(async () => decodeB.resolve(decoded('b.png', 31, 21)));
-    await flush();
-    await act(async () => bitmapGate!.resolve());
-    bitmapGate = null;
     await flush();
     expect(live().fileName).toBe('b.png');
   });

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useStore } from '../contexts/StoreContext.tsx';
 import { useLayers } from '../contexts/useLayer.ts';
-import { stageProcessorInput } from '../contexts/presentation-evaluator.ts';
+import { describeProcessorStaging } from '../contexts/presentation-evaluator.ts';
 import type { Layer, LayerId } from '../contexts/layer-types.ts';
 import { sameLayerMaterializationInputs } from '../contexts/layer-presentation.ts';
 import { MAX_RASTER_SELECTION_PIXELS } from '../util/selection-mask.ts';
@@ -367,8 +367,9 @@ export const useFilterDialog = ({
       if (activeSelection) {
         try {
           const bitmap = (target.tmpCanvas ?? target.bitmap)!;
-          const staged = stageProcessorInput(target, bitmap, { maxPixelCount: MAX_RASTER_SELECTION_PIXELS });
-          selection = { ...getSelectionProcessorSnapshot(activeSelection, staged.bounds) };
+          // The selection needs only the staged raster's frame: the run itself stages the pixels (PEWORK-1528).
+          const frame = describeProcessorStaging(target, bitmap, { maxPixelCount: MAX_RASTER_SELECTION_PIXELS });
+          selection = { ...getSelectionProcessorSnapshot(activeSelection, frame.bounds) };
         } catch (error) {
           console.error(`${label} cannot stage the active layer ${target.id}`, error);
           return { kind: 'refused', refusal: rasterCommandFailure('filter', 'stage-failed', label) };

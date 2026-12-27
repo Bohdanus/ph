@@ -505,6 +505,40 @@ describe('work bound: the header preflight reads only its 33 bytes', () => {
     expect(new Set(reads).size).toBe(PNG_HEADER_BYTES);
     expect(reads.length).toBeLessThanOrEqual(64);
   });
+
+  it('a corrupt CRC, a wrong signature, illegal fields and an admission refusal are each decided inside the same 33 bytes', () => {
+    const hostile = (head: Uint8Array): Uint8Array => {
+      const real = new Uint8Array(64 * 1024).fill(0xff);
+      real.set(head, 0);
+      return real;
+    };
+    const badCrc = Uint8Array.from(header(10, 20));
+    badCrc[32] ^= 0xff;
+    const wrongSignature = Uint8Array.from(header(10, 20));
+    wrongSignature[1] = 0x00;
+    const badFields = header(10, 20, { color: 1 });
+
+    const corrupt = spyOnBytes(hostile(badCrc));
+    expect(preflightPngHeader(corrupt.view)).toEqual({ kind: 'invalid', reason: 'crc-mismatch' });
+    const notPng = spyOnBytes(hostile(wrongSignature));
+    expect(preflightPngHeader(notPng.view)).toEqual({ kind: 'unsupported', reason: 'not-png' });
+    const illegal = spyOnBytes(hostile(badFields));
+    expect(preflightPngHeader(illegal.view)).toEqual({ kind: 'invalid', reason: 'ihdr-fields' });
+    const admitted = spyOnBytes(hostile(header(10, 20)));
+    expect(admitPngHeader(admitted.view, { maxWidth: 5 })).toMatchObject({ ok: false, reason: 'over-width' });
+
+    for (const { reads } of [corrupt, notPng, illegal, admitted]) {
+      expect(Math.max(...reads)).toBeLessThanOrEqual(PNG_HEADER_BYTES - 1);
+      expect(reads.length).toBeLessThanOrEqual(64);
+    }
+  });
+
+  it('negative control: the spy records a read past the header, so a tail read would fail the bound above', () => {
+    const { view, reads } = spyOnBytes(new Uint8Array(64 * 1024));
+    void view[PNG_HEADER_BYTES];
+    void view[40_000];
+    expect(Math.max(...reads)).toBeGreaterThan(PNG_HEADER_BYTES - 1);
+  });
 });
 
 describe('source scan', () => {

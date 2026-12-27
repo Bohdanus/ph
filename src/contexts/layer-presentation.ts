@@ -61,7 +61,16 @@ export function materializePresentationBitmap(canvas: BitmapSource): Promise<Bit
     return Promise.reject(new Error('createImageBitmap is required to promote a layer presentation'));
   }
 
-  return create(canvas as CanvasImageSource).catch((error) => {
+  // A native call that throws before it returns a promise is contained like one that rejects. Left to escape, it would abort a
+  // batch part-way: the requests that had already started would have no owner for the bitmaps they later produce.
+  let started: Promise<BitmapSource | undefined>;
+  try {
+    started = create(canvas as CanvasImageSource);
+  } catch (error) {
+    console.error('Unable to materialize layer presentation cache', error);
+    return Promise.resolve(undefined);
+  }
+  return started.catch((error) => {
     console.error('Unable to materialize layer presentation cache', error);
     return undefined;
   });

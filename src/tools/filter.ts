@@ -1,4 +1,5 @@
 import { createSelectionAlphaMask } from '../util/selection.ts';
+import { releaseCanvas } from '../util/release-canvas.ts';
 import {
   applyFilterStackV2,
   readStoredFilterStack,
@@ -83,39 +84,45 @@ export const filter =
     // A GPU refusal before any staging: no canvas or pixel copy is made for a run that cannot happen.
     if (stack && filterStackNeedsGpu(stack)) requireGpuForRaster(size.width, size.height);
     const canvas = new OffscreenCanvas(size.width, size.height);
-    const ctx = canvas.getContext('2d')!;
+    try {
+      const ctx = canvas.getContext('2d');
 
-    if (!stack || !('bitmap' in params)) return [canvas];
+      if (!stack || !('bitmap' in params)) return [canvas];
+      if (!ctx) throw new Error('A 2D canvas context is required for filtering');
 
-    ctx.drawImage(params.bitmap, 0, 0, size.width, size.height);
-    if (!stack.filters.some((entry) => entry.enabled)) return [canvas];
+      ctx.drawImage(params.bitmap, 0, 0, size.width, size.height);
+      if (!stack.filters.some((entry) => entry.enabled)) return [canvas];
 
-    const imageData = ctx.getImageData(0, 0, size.width, size.height);
-    const selectionMask = selection ? createSelectionAlphaMask(selection, size, selection) : null;
+      const imageData = ctx.getImageData(0, 0, size.width, size.height);
+      const selectionMask = selection ? createSelectionAlphaMask(selection, size, selection) : null;
 
-    if (stack.version === 2) {
-      const backends = new Set<FilterBackend>();
-      const run: FilterAlgorithmRun = (algorithm, raster, filterParams, edge) => {
-        // A result the filter's dialog computed ahead, in slices, for exactly this algorithm,
-        // these parameters and these bytes (PEWORK-248); anything else is a miss and runs below.
-        const precomputed = takePrecomputedFilterResult(algorithm, raster, filterParams);
-        if (precomputed) {
-          backends.add('cpu');
-          return precomputed;
-        }
-        const { pixels, backend } = runFilterAlgorithm(algorithm, raster, filterParams, edge);
-        backends.add(backend);
-        return pixels;
-      };
-      imageData.data.set(applyFilterStackV2(imageData.data, size.width, size.height, stack, selectionMask, run));
-      lastBackend = backends.size === 1 && backends.has('webgl2') ? 'webgl2' : 'cpu';
+      if (stack.version === 2) {
+        const backends = new Set<FilterBackend>();
+        const run: FilterAlgorithmRun = (algorithm, raster, filterParams, edge) => {
+          // A result the filter's dialog computed ahead, in slices, for exactly this algorithm,
+          // these parameters and these bytes (PEWORK-248); anything else is a miss and runs below.
+          const precomputed = takePrecomputedFilterResult(algorithm, raster, filterParams);
+          if (precomputed) {
+            backends.add('cpu');
+            return precomputed;
+          }
+          const { pixels, backend } = runFilterAlgorithm(algorithm, raster, filterParams, edge);
+          backends.add(backend);
+          return pixels;
+        };
+        imageData.data.set(applyFilterStackV2(imageData.data, size.width, size.height, stack, selectionMask, run));
+        lastBackend = backends.size === 1 && backends.has('webgl2') ? 'webgl2' : 'cpu';
+        ctx.putImageData(imageData, 0, 0);
+        return [canvas];
+      }
+
+      imageData.data.set(runFilterStackV1OnGpu(imageData.data, size.width, size.height, stack, selectionMask));
+      lastBackend = 'webgl2';
+
       ctx.putImageData(imageData, 0, 0);
       return [canvas];
+    } catch (error) {
+      releaseCanvas(canvas);
+      throw error;
     }
-
-    imageData.data.set(runFilterStackV1OnGpu(imageData.data, size.width, size.height, stack, selectionMask));
-    lastBackend = 'webgl2';
-
-    ctx.putImageData(imageData, 0, 0);
-    return [canvas];
   };

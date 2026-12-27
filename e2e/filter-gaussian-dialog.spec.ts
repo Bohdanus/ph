@@ -327,6 +327,47 @@ test.describe('Filter ▸ Blur ▸ Gaussian Blur… on an opened photograph', ()
     await expectDocument(page, blurred, 'the reopened document is the committed blur exactly');
   });
 
+  test('invalid drafts cannot submit by Enter or pointer, and a valid retry commits its displayed value', async ({
+    page,
+  }, testInfo) => {
+    await page.goto('/');
+    await expect(getWorkspaceCanvas(page)).toBeVisible();
+    await openFixture(page, testInfo);
+    await keepDocument(page, 'original');
+    const before = await settledHistoryCount(page);
+
+    await openGaussianBlur(page);
+    await setRadius(page, '6.5');
+    const previewAtSixPointFive = await referenceDigest(page, 'original', 6.5);
+    await expectDocument(page, previewAtSixPointFive, 'a valid value previews before invalid text is entered');
+
+    await radiusField(page).fill('abc');
+    await page.keyboard.press('Enter');
+    await expect(dialog(page)).toBeVisible();
+    await expect(radiusField(page)).toHaveValue('abc');
+    await expect(radiusField(page)).toHaveAttribute('aria-invalid', 'true');
+    await expectDocument(page, previewAtSixPointFive, 'invalid text does not replace the last valid preview');
+    await expect(historyRows(page)).toHaveCount(before);
+
+    // Pointer OK blurs the field before submit; the invalid draft must still block the command.
+    await page.getByTestId('filter-dialog-ok').click();
+    await expect(dialog(page)).toBeVisible();
+    await expect(radiusField(page)).toHaveValue('abc');
+    await expect(radiusField(page)).toHaveAttribute('aria-invalid', 'true');
+    await expectDocument(page, previewAtSixPointFive, 'pointer OK also leaves the last valid preview intact');
+    await expect(historyRows(page)).toHaveCount(before);
+
+    await setRadius(page, '6.6');
+    const previewAtSixPointSix = await referenceDigest(page, 'original', 6.6);
+    await expectDocument(page, previewAtSixPointSix, 'a corrected value replaces the preview');
+    await page.keyboard.press('Enter');
+    await expect(dialog(page)).toBeHidden();
+    await expectDocument(page, previewAtSixPointSix, 'Enter commits the actual valid processor value');
+    await expect(historyRows(page), 'the corrected value records exactly one state').toHaveCount(before + 1);
+    await expect(historyRows(page).first()).toContainText('Gaussian Blur');
+    expect(await lastFilterBackend(page), 'the commit ran on the GPU').toBe('webgl2');
+  });
+
   test('on a normal layer, an autosave while the preview shows stores the layer without it', async ({
     page,
   }, testInfo) => {

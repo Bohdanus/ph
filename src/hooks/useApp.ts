@@ -106,6 +106,7 @@ export const useApp = (): UseAppType => {
       adoptLayerBitmaps,
       isStoreMounted,
       isWorkspaceShell,
+      hasPendingHistoryReplayPresentation,
     },
     dispatch,
   ] = useStore();
@@ -142,7 +143,12 @@ export const useApp = (): UseAppType => {
   ) {
     // PEWORK-581: with photos parked and none active the store refuses a new document, so nothing may be resized (that would
     // re-allocate a released backing store) and no import in flight may be overtaken.
-    if (isWorkspaceShell()) return;
+    // A torn-down provider's late New does the same: it must not move the import revision under a live provider's import (PEWORK-1428).
+    if (!isStoreMounted() || isWorkspaceShell()) return;
+    // A History replay whose pixels are not painted yet owns the live canvas: a new document is refused before it overtakes
+    // an import, resizes the canvas, clears a preview or allocates, and the accepted document is left as it is (PEWORK-1660).
+    const live = getCurrentState();
+    if (hasPendingHistoryReplayPresentation(live.documentId, live.documentRevision)) return;
     assertWithinDocumentPixelBudget(params.size, 'Document');
     imageImportRevision++;
     handleImageCreate(params.size);
@@ -186,8 +192,14 @@ export const useApp = (): UseAppType => {
       const isOvertaken = () => !isStoreMounted() || isWorkspaceShell() || importRevision !== imageImportRevision;
       // PEWORK-601: the commit point. Once the approval holds, nothing below awaits before the replacement.
       let declined = false;
-      while (!declined && !isOvertaken() && options.approval && !options.approval.isCurrent()) {
-        declined = !(await options.approval.renew());
+      try {
+        while (!declined && !isOvertaken() && options.approval && !options.approval.isCurrent()) {
+          declined = !(await options.approval.renew());
+        }
+      } catch (error) {
+        // Asking again failed: nothing was published, so the rasters made above still belong to this import alone.
+        closeOwnedRasters(createdRasters);
+        throw error;
       }
       if (declined || isOvertaken()) {
         closeOwnedRasters(createdRasters);
@@ -292,8 +304,12 @@ export const useApp = (): UseAppType => {
         // it committed is classified correctly too. A post-publication failure (the scope adoption) is reported, the rasters
         // stay open under the document, and the import is not claimed to have rolled back.
         if (getCurrentState().documentId !== documentId) {
-          surfaces?.cancel();
           closeOwnedRasters(createdRasters);
+          try {
+            surfaces?.cancel();
+          } catch (cancelError) {
+            console.error('Unable to discard the surfaces staged for an abandoned PSD import', cancelError);
+          }
           throw error;
         }
         reportPublished();
@@ -321,15 +337,23 @@ export const useApp = (): UseAppType => {
     const importRevision = ++imageImportRevision;
     const { image, resolution } = data;
     const size = { width: image.width, height: image.height };
+    // The document this import published, read at the moment its raster is accepted and before anything can intervene.
+    let publishedDocumentId: string | null = null;
     const created = await createLayerFromBitmap(
       { bitmap: image, name: fileName, size, isBedrock: true },
       true,
       () => importRevision === imageImportRevision,
       undefined,
       options.approval,
-      ...(resolution !== undefined ? [resolution] : [])
+      resolution,
+      () => {
+        publishedDocumentId = getCurrentState().documentId;
+      }
     );
     if (!created) return false;
+    // The size and the name belong to the document that was published. One that replaced it while the result was on its way
+    // keeps its own, and the import, which was accepted, still reports that it opened (PEWORK-1650).
+    if (publishedDocumentId !== null && getCurrentState().documentId !== publishedDocumentId) return true;
     handleImageCreate(size);
     _setFileName(fileName);
     return true;

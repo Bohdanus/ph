@@ -342,6 +342,30 @@ describe('useLayers: the composite a sampling stroke reads', () => {
     expect(sizes()).toEqual([ZERO]);
   });
 
+  it.each(['commit', 'cancel'] as const)(
+    'does not let a width that will not reset stop the %s, and still resets the height',
+    async (ending) => {
+      const { a } = await openA();
+      const entries = live().history.length;
+      await preview(a.target, 'all-layers');
+      const surface = composed.surfaces[0]!;
+      Object.defineProperty(surface, 'width', {
+        configurable: true,
+        get: () => SIZE.width,
+        set: () => {
+          throw new Error('the surface cannot be reset');
+        },
+      });
+
+      if (ending === 'commit') await commit(a.target, 'all-layers');
+      else await cancel(a.target);
+
+      expect(surface.height).toBe(0);
+      expect(live().history).toHaveLength(entries + (ending === 'commit' ? 1 : 0));
+      expect(live().previewLayers.current).toEqual({});
+    }
+  );
+
   it('is released when a composite of another depth replaces it', async () => {
     const { a } = await openA();
     await preview(a.target, 'all-layers');

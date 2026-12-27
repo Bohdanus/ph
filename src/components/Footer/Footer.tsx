@@ -41,11 +41,12 @@ const CommandStatus = () => {
   if (!status) return null;
   if (status.scope !== scope) return null;
   // `leading-[18px]` plus the 1px border is the 20px line of the text beside it, so the footer, and
-  // with it the workspace above, keeps its height when a reason appears.
+  // with it the workspace above, keeps its height when a reason appears. Below `md` it wraps instead of
+  // truncating: there is no hover to read the rest of the sentence.
   return (
     <span
       aria-live="polite"
-      className="min-w-0 truncate rounded border border-amber-200 bg-amber-50 px-2 text-sm leading-[18px] text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200"
+      className="min-w-0 truncate rounded border border-amber-200 bg-amber-50 px-2 text-sm leading-[18px] text-amber-900 max-md:overflow-visible max-md:whitespace-normal max-md:py-1 max-md:shadow dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200 max-md:dark:bg-amber-950"
       data-code={status.refusal.code}
       data-testid="footer-command-status"
       role="status"
@@ -56,6 +57,14 @@ const CommandStatus = () => {
   );
 };
 
+/**
+ * Below `md` the footer shows only a refusal, and only while there is one (PEWORK-1347). It floats under the header,
+ * where neither the tool sheet, the bar nor the carousel can cover it, so nothing changes size, and touches pass
+ * through it. It is above the sheet, which reaches that high in landscape, and below the drawers and dialogs.
+ */
+const MOBILE_NOTICE_ONLY =
+  'max-md:not-has-[[data-testid=footer-command-status]]:hidden max-md:pointer-events-none max-md:fixed max-md:inset-x-0 max-md:top-14 max-md:z-[45] max-md:border-0 max-md:bg-transparent max-md:py-0 max-md:dark:bg-transparent';
+
 const Footer = () => {
   const [{ hasImage, totalSize }] = useStore();
   const { width, height } = totalSize;
@@ -63,10 +72,10 @@ const Footer = () => {
   return (
     <footer
       data-chrome="footer"
-      className="mt-auto border-t border-gray-200 bg-gray-100 py-2 dark:border-gray-700 dark:bg-gray-800 max-md:hidden [grid-area:footer]"
+      className={`mt-auto border-t border-gray-200 bg-gray-100 py-2 dark:border-gray-700 dark:bg-gray-800 [grid-area:footer] ${MOBILE_NOTICE_ONLY}`}
     >
       <div className="flex items-center justify-between px-2">
-        <div className="flex min-w-0 items-center gap-4">
+        <div className="flex min-w-0 items-center gap-4 max-md:[&>:not([data-testid=footer-command-status])]:hidden">
           {hasImage && width > 0 && height > 0 && (
             <span
               data-testid="footer-dimensions"
@@ -79,7 +88,9 @@ const Footer = () => {
           <DevStatusStrip />
         </div>
         {/* gray-500 measured 4.39:1 against the footer, under WCAG AA's 4.5:1. */}
-        <span className="shrink-0 whitespace-nowrap text-sm text-gray-600 dark:text-gray-300">© 2025 Photo App</span>
+        <span className="shrink-0 whitespace-nowrap text-sm text-gray-600 max-md:hidden dark:text-gray-300">
+          © 2025 Photo App
+        </span>
       </div>
     </footer>
   );

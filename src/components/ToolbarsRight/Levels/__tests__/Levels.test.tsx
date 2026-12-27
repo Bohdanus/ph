@@ -51,6 +51,7 @@ vi.mock('../../../../contexts/StoreContext.tsx', () => ({
     {
       activeLayerId: activeLayerId.current,
       previewLayers,
+      getCurrentState: () => ({ activeLayerId: activeLayerId.current }),
     },
   ],
 }));

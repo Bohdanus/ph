@@ -5,6 +5,7 @@ import { useStore } from '../../contexts/StoreContext.tsx';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
 import { useWorkspaceFitScale } from '../../hooks/useWorkspaceFitScale.ts';
 import { useDevicePixelRatio } from '../../hooks/useDevicePixelRatio.ts';
+import { useDisplayBackingRevision } from '../../contexts/display-backing.ts';
 import { DEFAULT_VIEW_STATE, effectiveViewZoom } from '../../contexts/view-state.ts';
 import { clearCanvasBackingStore, resetOverlayAlpha } from '../../util/canvas.ts';
 import type { Point, Size } from '../../contexts/general-types.ts';
@@ -150,6 +151,7 @@ export const ColorSamplerToolArea = ({ className, overlayCtxRef }: ColorSamplerT
   // workspace resize or a display-density change repaints the markers, as `RulerToolArea` does.
   const fitScale = useWorkspaceFitScale();
   const devicePixelRatio = useDevicePixelRatio();
+  const backingRevision = useDisplayBackingRevision();
   const screenScale = fitScale * effectiveViewZoom(viewState ?? DEFAULT_VIEW_STATE);
 
   /** The sampler a drag is carrying, or `null`. A ref, because a move changes it on every frame. */
@@ -169,9 +171,9 @@ export const ColorSamplerToolArea = ({ className, overlayCtxRef }: ColorSamplerT
     resetOverlayAlpha(ctx);
     clearCanvasBackingStore(ctx);
     for (const sampler of samplers) drawColorSamplerMarker(ctx, sampler, screenScale);
-    // `devicePixelRatio` is a dependency without being read: a DPR change makes Main reset the overlay's
-    // backing store (which wipes the pixels), and this repaint runs after that layout effect.
-  }, [samplers, screenScale, devicePixelRatio, overlayCtxRef]);
+    // `devicePixelRatio` and `backingRevision` are dependencies without being read: on either, Main may reset the
+    // overlay's backing store (which wipes the pixels), and this repaint runs after that layout effect.
+  }, [samplers, screenScale, devicePixelRatio, backingRevision, overlayCtxRef]);
 
   // The overlay canvas is shared, so this area owns clearing what it drew. The size is read off the
   // canvas at call time rather than off `totalSize`, which is what keeps a resize from under-clearing.

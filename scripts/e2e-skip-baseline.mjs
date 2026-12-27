@@ -9,14 +9,20 @@ const BASELINE_VERSION = 2;
 const TEST_OUTCOMES = new Set(['expected', 'unexpected', 'flaky', 'skipped']);
 // Playwright's TestStatus union, used for both a test's expectedStatus and each attempt's status.
 const EXPECTED_STATUSES = new Set(['passed', 'failed', 'timedOut', 'skipped', 'interrupted']);
-// Every platform runs eight shards: the macOS runner is memory-bound, so work is spread over many small
-// shards rather than a few long ones. Keep this in step with the `e2e` matrix in .github/workflows/ci.yml.
+// What hosted CI runs. Keep this in step with the `e2e` matrix in .github/workflows/ci.yml. Hosted macOS is paused
+// (PEDEC-48): its coverage is deferred, not passed. To restore it, put macOS back here and in the matrix.
 export const E2E_SHARD_PLAN = Object.freeze({
+  linux: Object.freeze([1, 2, 3, 4, 5, 6, 7, 8]),
+  windows: Object.freeze([1, 2, 3, 4, 5, 6, 7, 8]),
+});
+// The three-platform plan of runs before the pause.
+export const HISTORICAL_EIGHT_SHARD_PLAN = Object.freeze({
   linux: Object.freeze([1, 2, 3, 4, 5, 6, 7, 8]),
   windows: Object.freeze([1, 2, 3, 4, 5, 6, 7, 8]),
   macos: Object.freeze([1, 2, 3, 4, 5, 6, 7, 8]),
 });
-const E2E_PLATFORMS = Object.keys(E2E_SHARD_PLAN);
+// Every platform the baseline may name and a local run may check, whether or not hosted CI runs it.
+const E2E_PLATFORMS = Object.keys(HISTORICAL_EIGHT_SHARD_PLAN);
 export const HISTORICAL_TWO_SHARD_PLAN = Object.freeze({
   linux: Object.freeze([1, 2]),
   windows: Object.freeze([1, 2]),
@@ -24,6 +30,7 @@ export const HISTORICAL_TWO_SHARD_PLAN = Object.freeze({
 });
 const SHARD_PLANS = Object.freeze({
   current: E2E_SHARD_PLAN,
+  'historical-8-8-8': HISTORICAL_EIGHT_SHARD_PLAN,
   'historical-2-2-2': HISTORICAL_TWO_SHARD_PLAN,
 });
 const SHARD_ARTIFACT_NAME = /^playwright-report-(linux|windows|macos)-shard-([1-9][0-9]*)-(\d+-attempt-\d+)$/;
@@ -54,13 +61,15 @@ function requireNonEmptyString(value, label) {
 function validateShardPlan(value) {
   requireRecord(value, 'Expected E2E shard plan');
   const platforms = Object.keys(value).sort();
-  const expectedPlatforms = [...E2E_PLATFORMS].sort();
-  if (JSON.stringify(platforms) !== JSON.stringify(expectedPlatforms)) {
-    throw new Error(`Expected E2E shard plan must contain exactly ${E2E_PLATFORMS.join(', ')}`);
+  const known = [E2E_PLATFORMS, Object.keys(E2E_SHARD_PLAN)];
+  if (!known.some((set) => JSON.stringify(platforms) === JSON.stringify([...set].sort()))) {
+    throw new Error(
+      `Expected E2E shard plan must contain exactly ${known.map((set) => set.join(', ')).join(' or exactly ')}`
+    );
   }
 
   const plan = {};
-  for (const platform of E2E_PLATFORMS) {
+  for (const platform of E2E_PLATFORMS.filter((candidate) => platforms.includes(candidate))) {
     const shards = value[platform];
     if (!Array.isArray(shards) || shards.length === 0) {
       throw new Error(`Expected E2E shard plan for ${platform} must be a non-empty array`);
@@ -503,11 +512,12 @@ export function assertE2ESkipBaselineAcrossShards(shardReports, baseline, option
     throw new Error('E2E shard validation options must be an object');
   }
   const shardPlan = validateShardPlan(options.shardPlan ?? E2E_SHARD_PLAN);
+  const enabled = Object.keys(shardPlan);
   const requireInventory = options.requireInventory === true;
   const expected = validateBaseline(baseline);
   const expectedByKey = new Map(expected.map((entry) => [identityKey(entry.identity), entry]));
-  const reportsByPlatform = new Map(E2E_PLATFORMS.map((platform) => [platform, new Map()]));
-  const inventoriesByPlatform = new Map(E2E_PLATFORMS.map((platform) => [platform, []]));
+  const reportsByPlatform = new Map(enabled.map((platform) => [platform, new Map()]));
+  const inventoriesByPlatform = new Map(enabled.map((platform) => [platform, []]));
   const incompletePlatforms = new Set();
   const shardFindings = [];
   const inventoryFindings = [];
@@ -516,6 +526,9 @@ export function assertE2ESkipBaselineAcrossShards(shardReports, baseline, option
     const entry = requireRecord(entryValue, `Shard report ${index}`);
     if (!E2E_PLATFORMS.includes(entry.platform)) {
       throw new Error(`Shard report ${index}.platform is not in the e2e matrix: ${JSON.stringify(entry.platform)}`);
+    }
+    if (!enabled.includes(entry.platform)) {
+      throw new Error(`Shard report ${index}.platform is deferred and must not report: ${entry.platform}`);
     }
     if (!Number.isSafeInteger(entry.shard) || !shardPlan[entry.platform].includes(entry.shard)) {
       throw new Error(`Shard report ${index}.shard is not in the e2e matrix: ${JSON.stringify(entry.shard)}`);
@@ -535,10 +548,10 @@ export function assertE2ESkipBaselineAcrossShards(shardReports, baseline, option
     }
     const findings = {
       order:
-        E2E_PLATFORMS.slice(0, E2E_PLATFORMS.indexOf(entry.platform)).reduce(
-          (sum, platform) => sum + shardPlan[platform].length,
-          0
-        ) + shardPlan[entry.platform].indexOf(entry.shard),
+        enabled
+          .slice(0, enabled.indexOf(entry.platform))
+          .reduce((sum, platform) => sum + shardPlan[platform].length, 0) +
+        shardPlan[entry.platform].indexOf(entry.shard),
       coverage: [],
       rejected: [],
       mismatches: [],
@@ -582,7 +595,7 @@ export function assertE2ESkipBaselineAcrossShards(shardReports, baseline, option
   }
 
   const missingReports = [];
-  for (const platform of E2E_PLATFORMS) {
+  for (const platform of enabled) {
     const reportsForPlatform = reportsByPlatform.get(platform);
     for (const shard of shardPlan[platform]) {
       if (reportsForPlatform.has(shard)) continue;
@@ -593,7 +606,7 @@ export function assertE2ESkipBaselineAcrossShards(shardReports, baseline, option
 
   const unconfirmed = [];
   const mismatches = [];
-  for (const platform of E2E_PLATFORMS) {
+  for (const platform of enabled) {
     const seenCounts = new Map();
     for (const shard of shardPlan[platform]) {
       for (const identity of reportsByPlatform.get(platform).get(shard)?.skipped ?? []) {
@@ -691,7 +704,10 @@ export function assertE2ESkipBaselineAcrossShards(shardReports, baseline, option
   ]);
   if (message) throw new Error(message);
 
-  return expected.map((entry) => entry.identity);
+  // An entry scoped only to a deferred platform was not checked, so it is not reported as matched.
+  return expected
+    .filter((entry) => entry.platforms.some((platform) => enabled.includes(platform)))
+    .map((entry) => entry.identity);
 }
 
 async function readJson(file, label) {
@@ -788,6 +804,9 @@ async function readShardReports(
     const platform = match[1];
     const shard = Number(match[2]);
     const provenanceName = match[3];
+    if (!Object.hasOwn(shardPlan, platform)) {
+      throw new Error(`E2E report artifact from a deferred platform: ${entry.name}`);
+    }
     provenanceKeys.add(provenanceName);
     const reportPath = join(artifactsDirectory, entry.name, 'test-results', 'results.json');
     const provenancePath = join(artifactsDirectory, entry.name, 'e2e-provenance.json');
@@ -859,10 +878,10 @@ async function writeE2EProvenance() {
   if (!SHA_PATTERN.test(sourceSha ?? '')) throw new Error('E2E_PROVENANCE_SOURCE_SHA must be a full Git object ID');
   if (!SHA_PATTERN.test(workflowSha ?? '')) throw new Error('E2E_PROVENANCE_WORKFLOW_SHA must be a full Git object ID');
   if (!E2E_PLATFORMS.includes(platform)) throw new Error('E2E_PROVENANCE_PLATFORM is not in the e2e matrix');
-  if (!Number.isSafeInteger(shard) || !E2E_SHARD_PLAN[platform].includes(shard)) {
+  if (!Number.isSafeInteger(shard) || !HISTORICAL_EIGHT_SHARD_PLAN[platform].includes(shard)) {
     throw new Error('E2E_PROVENANCE_SHARD is not in the e2e matrix');
   }
-  if (totalShards !== E2E_SHARD_PLAN[platform].length) {
+  if (totalShards !== HISTORICAL_EIGHT_SHARD_PLAN[platform].length) {
     throw new Error('E2E_PROVENANCE_TOTAL_SHARDS does not match the e2e matrix');
   }
   if (typeof runId !== 'string' || !/^\d+$/.test(runId)) throw new Error('GITHUB_RUN_ID is invalid');
@@ -903,32 +922,37 @@ async function main() {
       !artifactsDirectory ||
       remaining.length > 1 ||
       !Object.hasOwn(SHARD_PLANS, planName) ||
-      (args.includes('--plan') && planName !== 'historical-2-2-2')
+      (args.includes('--plan') && !planName?.startsWith('historical-'))
     ) {
       throw new Error(
-        'Usage: node scripts/e2e-skip-baseline.mjs --artifacts-dir <directory> [--plan historical-2-2-2] [skip-baseline.json]'
+        'Usage: node scripts/e2e-skip-baseline.mjs --artifacts-dir <directory> [--plan historical-8-8-8|historical-2-2-2] [skip-baseline.json]'
       );
     }
 
+    // Only the two-shard runs predate provenance receipts and inventories.
+    const requireEvidence = planName !== 'historical-2-2-2';
     const expectedProvenance = expectedRunProvenanceFromEnv(process.env, planName === 'current');
     const [shardReports, baseline] = await Promise.all([
       readShardReports(
         artifactsDirectory,
         expectedProvenance,
         validateShardPlan(SHARD_PLANS[planName]),
-        planName === 'current',
-        planName === 'current'
+        requireEvidence,
+        requireEvidence
       ),
       readJson(baselinePath, 'E2E skip baseline'),
     ]);
-    const requireInventory = planName === 'current';
     const skipped = assertE2ESkipBaselineAcrossShards(shardReports, baseline, {
       shardPlan: SHARD_PLANS[planName],
-      requireInventory,
+      requireInventory: requireEvidence,
     });
     process.stdout.write(
       `E2E skip baseline matches (${skipped.length} skipped identities across ${shardReports.length} reports).\n`
     );
+    const deferred = E2E_PLATFORMS.filter((platform) => !Object.hasOwn(SHARD_PLANS[planName], platform));
+    if (deferred.length) {
+      process.stdout.write(`DEFERRED, not passed: ${deferred.join(', ')} E2E was not run or checked.\n`);
+    }
     return;
   }
 

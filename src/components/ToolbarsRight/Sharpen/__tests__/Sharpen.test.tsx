@@ -75,7 +75,10 @@ vi.mock('../../../../contexts/useLayer.ts', () => ({
 
 // The bar reads only which photo and layer are active, to drop a value still waiting for its frame.
 vi.mock('../../../../contexts/StoreContext.tsx', () => ({
-  useStore: () => [{ documentId: 'document', documentRevision: 0, activeLayerId: 'layer' }],
+  useStore: () => {
+    const state = { documentId: 'document', documentRevision: 0, activeLayerId: 'layer' };
+    return [{ ...state, getCurrentState: () => state }];
+  },
 }));
 
 const rafCallbacks: FrameRequestCallback[] = [];

@@ -75,7 +75,9 @@ export function useModalA11y(
 
       if (event.key === 'Escape') {
         event.preventDefault();
-        onCloseRef.current();
+        // A prompt stacked over the drawer keeps Escape even when its disabled buttons left the focus on the body.
+        const alerts = [...document.querySelectorAll('[role="alertdialog"][aria-modal="true"]')];
+        if (alerts.every((alert) => alert.contains(panel))) onCloseRef.current();
         return;
       }
 

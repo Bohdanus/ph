@@ -17,11 +17,30 @@ import {
   type ShapeToolMode,
 } from '../../../tools/shape.ts';
 import { isLightColor } from '../../../util/color.ts';
+import { releaseCanvas } from '../../../util/release-canvas.ts';
 import { useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
 import { useStore } from '../../../contexts/StoreContext.tsx';
 
 const PREVIEW_WIDTH = 96;
 const PREVIEW_HEIGHT = 48;
+
+/**
+ * Whether the thumbnail can be drawn from these three numbers. `brushScale` is the workspace contain fit and `dpr`
+ * the display ratio; both divide or multiply every length below, so a zero, negative or non-finite one would size a
+ * surface from NaN or Infinity. A ratio under which the thumbnail is smaller than a device pixel has no surface to
+ * make, and a stroke that is zero, negative, non-finite or underflows to zero once the ratio is applied has nothing to
+ * draw (the context ignores a zero line width and keeps the previous one). A negative stroke would also make the
+ * margin NaN. The thumbnail stays blank for all of those, and nothing is allocated.
+ */
+const canDrawPreview = (brushScale: number, dpr: number, lineWidth: number) =>
+  Number.isFinite(brushScale) &&
+  brushScale > 0 &&
+  PREVIEW_HEIGHT * dpr >= 1 &&
+  Number.isFinite(lineWidth) &&
+  lineWidth * dpr > 0 &&
+  // Catches an infinite ratio too, and the fit so small that its inverse overflows. The wider side overflows first;
+  // the height is half of it.
+  Number.isFinite((PREVIEW_WIDTH * dpr) / brushScale);
 
 /**
  * The tool names this panel is mounted under: `toolsMap` routes all six to it —
@@ -237,19 +256,27 @@ const Shape: React.FC = () => {
   } = args;
 
   useEffect(() => {
-    if (!previewRef.current || !brushScale) return;
+    if (!previewRef.current) return;
 
     const canvas = previewRef.current;
     const ctx = canvas.getContext('2d')!;
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'low'; // For better performance and sharpness
     ctx.clearRect(0, 0, canvas.width, canvas.height);
+    // A fit that is not known yet (0) or not usable leaves the thumbnail blank, not showing the last one.
+    if (!canDrawPreview(brushScale, dpr, lineWidth)) return;
 
     // `brushScale` is the workspace contain fit (CSS px per document px), so the thumbnail is a
     // miniature of the stroke at the size it will actually have on the canvas. `dpr` multiplies
     // every length below: the raster is rendered at DEVICE resolution and then drawn 1:1 into a
     // dpr-sized backing store. Drawing it scaled instead would put back exactly the softness this
     // removes, because the source would be a low-resolution bitmap blown up.
+    //
+    // The geometry below is in DOCUMENT units, because that is what the stroke widths, dashes and the
+    // margin mean. The surface is NOT document-sized: `backingScale` is the contain fit, so the
+    // processor draws those units through that scale into a surface that is exactly the thumbnail's own
+    // device size. Sized in document units instead, the surface was `96 * dpr / brushScale` wide, which for
+    // a large photo at a small fit is hundreds of times the thumbnail it is drawn into.
     const scaledWidth = (PREVIEW_WIDTH * dpr) / brushScale;
     const scaledHeight = (PREVIEW_HEIGHT * dpr) / brushScale;
 
@@ -260,10 +287,18 @@ const Shape: React.FC = () => {
     const end = { x: scaledWidth - margin, y: scaledHeight - margin };
     const previewArgs = { ...args, color, start, end, lineWidth: lineWidth * dpr };
 
-    const [toolCanvas] = shape({ size: { width: scaledWidth, height: scaledHeight } })(previewArgs);
-
-    // 1:1, because `scaledWidth`/`scaledHeight` were already multiplied by `dpr` above.
-    ctx.drawImage(toolCanvas, 0, 0, PREVIEW_WIDTH * dpr, PREVIEW_HEIGHT * dpr);
+    const [toolCanvas] = shape({
+      size: { width: scaledWidth, height: scaledHeight },
+      backingScale: brushScale,
+    })(previewArgs);
+    try {
+      // 1:1, because the surface is already `PREVIEW_WIDTH * dpr` wide.
+      ctx.drawImage(toolCanvas, 0, 0, PREVIEW_WIDTH * dpr, PREVIEW_HEIGHT * dpr);
+    } finally {
+      // The surface was made for this one draw and nothing else holds it, whether the draw succeeded or not.
+      // The thumbnail's own canvas is never released here.
+      releaseCanvas(toolCanvas);
+    }
   }, [args, brushScale, color, figure, lineWidth, dpr]);
 
   return (

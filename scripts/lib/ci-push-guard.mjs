@@ -16,6 +16,20 @@ export const DEFAULT_BLOCK_EVENTS = Object.freeze(['push', 'repository_dispatch'
 // GitHub also caps a list at 1000 rows. 12 h keeps the steady-state poll to one response page.
 const LOOKBACK_MS = 12 * 60 * 60_000;
 
+const ISOLATED_PUSH_GROUP = `  group: ci-\${{ github.workflow }}-\${{ github.ref }}-\${{ github.event_name == 'push' && github.sha || github.event_name == 'repository_dispatch' && github.event.client_payload.request_id || 'automatic' }}`;
+
+/**
+ * Whether a main push of a commit with this `ci.yml` starts a run in a group of its own, so that it cannot cancel an
+ * earlier push's run. It matches the exact line under the top-level key and allows no second `concurrency` key, which could cancel a job
+ * of an earlier run: after anything else the publisher waits as before.
+ */
+export function givesEveryMainPushItsOwnRun(workflow) {
+  const lines = workflow.split(/\r?\n/);
+  const keys = lines.filter((line) => /^\s*["']?concurrency["']?\s*:/.test(line));
+  const at = lines.indexOf('concurrency:');
+  return keys.length === 1 && at >= 0 && lines[at + 1] === ISOLATED_PUSH_GROUP;
+}
+
 /** The wait ended without proof that CI is idle. Retryable: the publication must stay blocked. */
 export class CiWaitBlocked extends Error {
   constructor(message, details) {

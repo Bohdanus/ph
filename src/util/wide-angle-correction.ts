@@ -27,7 +27,10 @@
  */
 
 import type { Point } from '../contexts/general-types.ts';
+import { throwIfAborted } from './fft2d.ts';
 import { distortNormalized, undistortNormalized } from './lens-geometry.ts';
+import { MAX_RASTER_FILTER_PIXELS } from './raster-filter-limit.ts';
+import { MAX_PSD_SIDE } from './raster-limits.ts';
 
 export type LineConstraintKind = 'straight' | 'horizontal' | 'vertical';
 
@@ -62,6 +65,21 @@ export const IDENTITY_WIDE_ANGLE: WideAngleParams = Object.freeze({ k1: 0, blend
 export const K1_RANGE = Object.freeze({ min: -0.6, max: 0.6 });
 export const BLEND_RANGE = Object.freeze({ min: 0, max: 1 });
 
+// Work limits of the solver and the renderer, inclusive; anything above one throws `RangeError`.
+
+/** Longest image side: the longest a PSD document or layer can have here. */
+export const MAX_WIDE_ANGLE_SIDE = MAX_PSD_SIDE;
+/** Rendered area: the whole-layer filter budget, so a 12 or 24 megapixel photo fits. The solve's work does not grow with it. */
+export const MAX_WIDE_ANGLE_PIXELS = MAX_RASTER_FILTER_PIXELS;
+/** Constraints in one solve: lines are marked by hand, so real use is a few dozen. */
+export const MAX_WIDE_ANGLE_CONSTRAINTS = 256;
+/** Points on one constraint: a line traced pixel by pixel across a 24 megapixel frame is about 7,200. */
+export const MAX_WIDE_ANGLE_POINTS_PER_CONSTRAINT = 8192;
+/** Points over all constraints, which solve time grows with: a few seconds for a typical fit at this size. */
+export const MAX_WIDE_ANGLE_TOTAL_POINTS = 32_768;
+/** Solver iterations a caller may ask for; the default is 60. */
+export const MAX_WIDE_ANGLE_ITERATIONS = 500;
+
 const PARAM_SNAP = 1e-9;
 const DEFAULT_FOCAL = 1;
 /** Largest cosine between the residuals and a parameter's derivative that still counts as a minimum. */
@@ -92,6 +110,19 @@ function frameOf(g: WideAngleGeometry): Frame {
     f: Math.hypot(g.width, g.height) / 2,
     fn,
   };
+}
+
+function assertWorkableSides(width: number, height: number): void {
+  if (width > MAX_WIDE_ANGLE_SIDE || height > MAX_WIDE_ANGLE_SIDE) {
+    throw new RangeError(`Wide angle image side ${Math.max(width, height)} exceeds ${MAX_WIDE_ANGLE_SIDE}`);
+  }
+}
+
+function assertWorkableSize(width: number, height: number): void {
+  assertWorkableSides(width, height);
+  if (width * height > MAX_WIDE_ANGLE_PIXELS) {
+    throw new RangeError(`Wide angle image of ${width * height} pixels exceeds ${MAX_WIDE_ANGLE_PIXELS} pixels`);
+  }
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -238,10 +269,12 @@ function residualVector(
   params: WideAngleParams,
   frame: Frame,
   constraints: readonly LineConstraint[],
-  ridge: number
+  ridge: number,
+  signal: AbortSignal | undefined
 ): number[] | null {
   const out: number[] = [];
   for (const constraint of constraints) {
+    throwIfAborted(signal);
     const corrected: Point[] = [];
     for (const p of constraint.points) {
       const c = correctWithFrame(params, frame, p);
@@ -290,6 +323,8 @@ export type SolveOptions = Readonly<{
   /** Tikhonov weight on both parameters, relative to residuals in pixels. Default 1e-6. */
   ridge?: number;
   maxIterations?: number;
+  /** Polled before each constraint of each evaluation; once aborted the solve throws `OperationAbortedError`. */
+  signal?: AbortSignal;
 }>;
 
 export type WideAngleSolution =
@@ -359,7 +394,10 @@ function determinesBoth(k1Column: readonly number[], blendColumn: readonly numbe
  * ignored and counted in `ignoredConstraints`. Parameters closer than 1e-9 to zero are snapped to exactly zero.
  *
  * Throws `RangeError` for invalid geometry, a non-finite point coordinate, a weight or `ridge` that is not a
- * finite number >= 0, or a `maxIterations` that is not an integer >= 0.
+ * finite number >= 0, a `maxIterations` that is not an integer >= 0, or anything above a `MAX_WIDE_ANGLE_*`
+ * limit. Throws `OperationAbortedError` (name `AbortError`), with no result, when `options.signal` is aborted.
+ * The solve is synchronous, so it sees an abort raised before the call or from code it calls, not one that
+ * needs the event loop to turn.
  */
 export function solveWideAngleCorrection(
   geometry: WideAngleGeometry,
@@ -367,28 +405,49 @@ export function solveWideAngleCorrection(
   options: SolveOptions = {}
 ): WideAngleSolution {
   const frame = frameOf(geometry);
+  assertWorkableSides(geometry.width, geometry.height);
+  const { signal } = options;
   const ridge = options.ridge ?? 1e-6;
   if (!(Number.isFinite(ridge) && ridge >= 0)) {
     throw new RangeError(`Wide angle ridge ${ridge} must be a finite number >= 0`);
   }
   const maxIterations = options.maxIterations ?? 60;
-  if (!(Number.isInteger(maxIterations) && maxIterations >= 0)) {
-    throw new RangeError(`Wide angle maxIterations ${maxIterations} must be an integer >= 0`);
+  if (!(Number.isInteger(maxIterations) && maxIterations >= 0 && maxIterations <= MAX_WIDE_ANGLE_ITERATIONS)) {
+    throw new RangeError(
+      `Wide angle maxIterations ${maxIterations} must be an integer from 0 to ${MAX_WIDE_ANGLE_ITERATIONS}`
+    );
   }
+  if (constraints.length > MAX_WIDE_ANGLE_CONSTRAINTS) {
+    throw new RangeError(`Wide angle got ${constraints.length} constraints, more than ${MAX_WIDE_ANGLE_CONSTRAINTS}`);
+  }
+  let totalPoints = 0;
   for (const constraint of constraints) {
+    // Both counts are checked before the points are walked.
+    const { length } = constraint.points;
+    if (length > MAX_WIDE_ANGLE_POINTS_PER_CONSTRAINT) {
+      throw new RangeError(
+        `Wide angle got ${length} points on one constraint, more than ${MAX_WIDE_ANGLE_POINTS_PER_CONSTRAINT}`
+      );
+    }
+    totalPoints += length;
+    if (totalPoints > MAX_WIDE_ANGLE_TOTAL_POINTS) {
+      throw new RangeError(`Wide angle got more than ${MAX_WIDE_ANGLE_TOTAL_POINTS} constraint points in all`);
+    }
     const weight = constraint.weight;
     if (weight !== undefined && !(Number.isFinite(weight) && weight >= 0)) {
       throw new RangeError(`Wide angle constraint weight ${weight} must be a finite number >= 0`);
     }
-    if (!constraint.points.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y))) {
+    // Array.from visits the holes of a sparse array, which `every` skips.
+    if (!Array.from(constraint.points).every((p) => Number.isFinite(p?.x) && Number.isFinite(p?.y))) {
       throw new RangeError('Wide angle constraint points must have finite coordinates');
     }
   }
+  throwIfAborted(signal);
   const usable = constraints.filter((c) => c.points.length >= 2);
   if (usable.length === 0) return { ok: false, reason: 'no-constraints' };
 
   const cost = (p: WideAngleParams) => {
-    const r = residualVector(p, frame, usable, ridge);
+    const r = residualVector(p, frame, usable, ridge, signal);
     return r ? sumSquares(r) : Infinity;
   };
 
@@ -408,14 +467,14 @@ export function solveWideAngleCorrection(
 
   const step = 1e-6;
   const jacobianAt = (p: WideAngleParams): { j: number[][]; r: number[] } | null => {
-    const r = residualVector(p, frame, usable, ridge);
+    const r = residualVector(p, frame, usable, ridge, signal);
     if (!r) return null;
     const columns: number[][] = [];
     for (const axis of ['k1', 'blend'] as const) {
       const hi = clampParams(p.k1 + (axis === 'k1' ? step : 0), p.blend + (axis === 'blend' ? step : 0));
       const lo = clampParams(p.k1 - (axis === 'k1' ? step : 0), p.blend - (axis === 'blend' ? step : 0));
-      const rh = residualVector(hi, frame, usable, ridge);
-      const rl = residualVector(lo, frame, usable, ridge);
+      const rh = residualVector(hi, frame, usable, ridge, signal);
+      const rl = residualVector(lo, frame, usable, ridge, signal);
       if (!rh || !rl) return null;
       const span = hi[axis] - lo[axis];
       columns.push(rh.map((v, i) => (v - rl[i]) / span));
@@ -497,7 +556,7 @@ export function solveWideAngleCorrection(
       atSolution.j[1].slice(0, -2),
       SENSITIVITY_NOISE * frame.f * Math.sqrt(largestWeight)
     );
-  return {
+  const solution: WideAngleSolution = {
     ok: true,
     params: Object.freeze(snapped),
     rmsBefore: constraintRms(IDENTITY_WIDE_ANGLE, geometry, usable),
@@ -509,14 +568,37 @@ export function solveWideAngleCorrection(
     residualCount: usable.reduce((total, c) => total + c.points.length, 0),
     ignoredConstraints: constraints.length - usable.length,
   };
+  throwIfAborted(signal);
+  return solution;
 }
 
 // ---------------------------------------------------------------------------------------------------
 // Render
 // ---------------------------------------------------------------------------------------------------
 
+export type WideAngleRender = ImageData &
+  Readonly<{
+    /**
+     * Output pixels whose inverse mapping is not valid, 0 to width * height. Either the model maps the pixel
+     * outside the source (or to no finite point) and it is transparent, or it lies past the fold of a barrel
+     * model (`k1` < 0): that one is still painted, with content repeated from inside the fold.
+     */
+    invalidPixels: number;
+  }>;
+
 function makeImageData(width: number, height: number): ImageData {
   return { data: new Uint8ClampedArray(width * height * 4), width, height, colorSpace: 'srgb' } as ImageData;
+}
+
+/**
+ * Distance from the principal point in output pixels at which a barrel model folds back, the point where
+ * `correctPoint` stops having an answer; Infinity when no output radius reaches the fold.
+ */
+function foldDistance(params: WideAngleParams, frame: Frame): number {
+  if (!(params.k1 < 0)) return Infinity;
+  // r (1 + k1 r^2) stops rising at r^2 = -1 / (3 k1); r is the lens radius, so map it back to the output.
+  const rho = sceneRadius(1 / Math.sqrt(-3 * params.k1) / frame.fn, params.blend);
+  return rho === null ? Infinity : rho * frame.fn * frame.f;
 }
 
 /**
@@ -525,25 +607,43 @@ function makeImageData(width: number, height: number): ImageData {
  * `homography-resample.ts`). Samples outside the source are transparent. With identity parameters the
  * source is copied byte for byte. `geometry` must be the principal point and focal length the fit was made
  * with (the defaults are the image centre and 1, like the other functions here); the image size is the
- * source's.
+ * source's. The result counts the pixels with no valid inverse mapping in `invalidPixels`.
+ *
+ * Throws `RangeError` for invalid geometry, a `k1` that is not finite, a `blend` outside `BLEND_RANGE`, or an image
+ * above `MAX_WIDE_ANGLE_SIDE` or `MAX_WIDE_ANGLE_PIXELS`, and `OperationAbortedError`, with no image, when `options.signal` is aborted
+ * (polled before every row; synchronous, like the solve).
  */
 export function renderWideAngleCorrected(
   source: ImageData,
   params: WideAngleParams,
-  geometry: Pick<WideAngleGeometry, 'principal' | 'focal'> = {}
-): ImageData {
+  geometry: Pick<WideAngleGeometry, 'principal' | 'focal'> = {},
+  options: Readonly<{ signal?: AbortSignal }> = {}
+): WideAngleRender {
   const { width, height } = source;
-  const frame = frameOf({ width, height, ...geometry });
+  // The source's size last: a whole solve geometry, passed here for a preview, must not replace it.
+  const frame = frameOf({ ...geometry, width, height });
+  assertWorkableSize(width, height);
+  const { k1, blend } = params;
+  if (!(Number.isFinite(k1) && blend >= BLEND_RANGE.min && blend <= BLEND_RANGE.max)) {
+    throw new RangeError(`Wide angle cannot render k1 ${k1} with blend ${blend}`);
+  }
+  const { signal } = options;
+  throwIfAborted(signal);
   const output = makeImageData(width, height);
   if (params.k1 === 0 && params.blend === 0) {
     output.data.set(source.data);
-    return output;
+    return Object.assign(output, { invalidPixels: 0 });
   }
   const src = source.data;
+  const fold = foldDistance(params, frame);
+  let invalidPixels = 0;
   for (let y = 0; y < height; y++) {
+    throwIfAborted(signal);
     for (let x = 0; x < width; x++) {
       const p = sourceWithFrame(params, frame, { x: x + 0.5, y: y + 0.5 });
-      if (!(p.x >= 0 && p.x <= width && p.y >= 0 && p.y <= height)) continue;
+      const outside = !(p.x >= 0 && p.x <= width && p.y >= 0 && p.y <= height);
+      if (outside || (x + 0.5 - frame.cx) ** 2 + (y + 0.5 - frame.cy) ** 2 >= fold ** 2) invalidPixels++;
+      if (outside) continue;
       const u = Math.min(Math.max(p.x, 0.5), width - 0.5);
       const v = Math.min(Math.max(p.y, 0.5), height - 0.5);
       const left = Math.min(Math.floor(u - 0.5), width - 1);
@@ -577,5 +677,6 @@ export function renderWideAngleCorrected(
       output.data[o + 3] = alpha;
     }
   }
-  return output;
+  throwIfAborted(signal);
+  return Object.assign(output, { invalidPixels });
 }

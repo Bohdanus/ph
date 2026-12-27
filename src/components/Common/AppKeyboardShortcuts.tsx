@@ -569,15 +569,15 @@ export const AppKeyboardShortcuts = () => {
     preventDefault: true,
     enabled: hasImage,
     onKeyDown: () => {
-      // The only copy call site with no `try` around it, and the one that most needs the
-      // boolean read: `copySelection` returns `false` for a null snapshot instead of
-      // throwing, so an unread result is a failed copy that leaves no trace anywhere. This
-      // registration deliberately does NOT set `repeat`, which is what keeps the log to one
-      // line per press — `useKeyboardEvents` drops an `event.repeat` before
-      // `onKeyDown` runs, so a held Meta+C is one intent and one line, not a scrub.
-      if (!copyActiveSelection()) {
-        console.error('Failed to copy selection');
+      const message = 'Failed to copy selection';
+      let copied: boolean;
+      try {
+        copied = copyActiveSelection();
+      } catch (error) {
+        console.error(message, error);
+        return;
       }
+      if (!copied) console.error(message);
     },
   });
 
@@ -586,23 +586,28 @@ export const AppKeyboardShortcuts = () => {
     mod: true,
     preventDefault: true,
     enabled: hasImage,
-    onKeyDown: () => {
-      const requestState = getCurrentState();
-      const requestScope = {
-        documentId: requestState.documentId,
-        documentRevision: requestState.documentRevision,
-      };
-      const hasSelectionClipboard = requestState.selectionClipboard !== null;
-      void pasteSelectionClipboard().then((pasted) => {
+    onKeyDown: async () => {
+      // The keyboard dispatcher does not await this handler. A failed in-app
+      // paste is not permission to fall back to an unrelated system image.
+      try {
+        const requestState = getCurrentState();
+        const requestScope = {
+          documentId: requestState.documentId,
+          documentRevision: requestState.documentRevision,
+        };
+        const hasSelectionClipboard = requestState.selectionClipboard !== null;
+        const pasted = await pasteSelectionClipboard();
         if (pasted || hasSelectionClipboard) return;
         const latestState = getCurrentState();
         if (
           latestState.documentId === requestScope.documentId &&
           latestState.documentRevision === requestScope.documentRevision
         ) {
-          void pasteSystemClipboardImage(requestScope);
+          await pasteSystemClipboardImage(requestScope);
         }
-      });
+      } catch (error) {
+        console.error('Failed to paste clipboard', error);
+      }
     },
   });
 
@@ -767,14 +772,17 @@ export const AppKeyboardShortcuts = () => {
       // in the console for the ordinary state of a document the user has not selected in yet.
       if (!hasActiveSelection) return;
 
-      // `layerViaCopy`'s null-snapshot exits are an in-band channel its callers are expected to
-      // report — `copySelectionToCanvas()` says so, and this was the only caller in the
-      // family that discarded the boolean. `await` rather than a `.catch`: the promise is not
-      // swallowed, so a throw from the un-`try`-wrapped `copySelectionToCanvas` still reaches the
-      // console with its stack, which a defensive catch that can never fire would destroy.
-      if (!(await layerViaCopy())) {
-        console.error('Failed to create a layer from the active selection');
+      // The keyboard dispatcher does not await this handler. Report a rejected copy
+      // here with its original error, and retain the existing false-result diagnostic.
+      const message = 'Failed to create a layer from the active selection';
+      let copied: boolean;
+      try {
+        copied = await layerViaCopy();
+      } catch (error) {
+        console.error(message, error);
+        return;
       }
+      if (!copied) console.error(message);
     },
   });
 

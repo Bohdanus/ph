@@ -770,8 +770,14 @@ describe('createGitReader against a stubbed git', () => {
     const reader = createGitReader({
       spawn,
       requireHeldObjects: true,
-      env: { GIT_NO_REPLACE_OBJECTS: '0', GIT_GRAFT_FILE: '/old/grafts', GIT_ALLOW_PROTOCOL: 'https' },
+      env: {
+        GIT_NO_REPLACE_OBJECTS: '0',
+        GIT_GRAFT_FILE: '/old/grafts',
+        gIt_AlLoW_PrOtOcOl: 'https',
+        git_no_lazy_fetch: '0',
+      },
     });
+    expect(reader.rootsOf(sha(2))).toEqual([sha(1)]);
     expect(reader.isAncestor(sha(1), sha(2))).toBe(true);
     expect(reader.isAncestor(sha(9), sha(2))).toBe(false);
     expect(spawn).toHaveBeenCalledTimes(2);
@@ -781,6 +787,29 @@ describe('createGitReader against a stubbed git', () => {
       timeout: 60_000,
       env: { GIT_NO_REPLACE_OBJECTS: '1', GIT_GRAFT_FILE: '', GIT_ALLOW_PROTOCOL: '', GIT_NO_LAZY_FETCH: '1' },
     });
+    expect(spawn.mock.calls[1][2].env).not.toHaveProperty('gIt_AlLoW_PrOtOcOl');
+    expect(spawn.mock.calls[1][2].env).not.toHaveProperty('git_no_lazy_fetch');
+  });
+
+  it.each(['shallow', 'missing-parent'])(
+    'proves complete incoming history even when the hold list is empty (%s)',
+    async (mode) => {
+      const spawn = (_command, args) =>
+        args.includes('--is-shallow-repository')
+          ? { status: 0, stdout: mode === 'shallow' ? 'true' : 'false' }
+          : { status: 0, stdout: sha(2) + ' ' + sha(1) };
+      const git = createGitReader({ spawn, requireHeldObjects: true });
+      await expect(findHeldHits({ git, held: [], base: sha(1), incoming: sha(2) })).rejects.toThrow(/history/);
+    }
+  );
+
+  it('refuses inherited strict repository routing and malformed parent records', () => {
+    const spawn = vi.fn(() => ({ status: 0, stdout: sha(9) + ' ' + sha(1) }));
+    expect(() => createGitReader({ spawn, requireHeldObjects: true, env: { git_index_file: '/old/index' } })).toThrow(
+      /routing/
+    );
+    expect(spawn).not.toHaveBeenCalled();
+    expect(() => createGitReader({ spawn, requireHeldObjects: true }).parentsOf(sha(2))).toThrow(/malformed/);
   });
 
   it('isAncestor: an absent object is false, exit 0 is true, exit 1 is false, and anything else throws', () => {

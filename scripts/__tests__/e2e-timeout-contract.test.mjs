@@ -4,6 +4,8 @@ import { join, relative, sep } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse as parseYaml } from 'yaml';
 
+import { E2E_SHARD_PLAN } from '../e2e-skip-baseline.mjs';
+
 const testDirectory = import.meta.dirname;
 const ciWorkflow = readFileSync(join(testDirectory, '../../.github/workflows/ci.yml'), 'utf8');
 const focusedE2EWorkflow = readFileSync(join(testDirectory, '../../.github/workflows/focused-e2e.yml'), 'utf8');
@@ -34,7 +36,7 @@ const minimumJobHeadroomMinutes = 10;
 // Playwright PR https://github.com/microsoft/playwright/pull/43605 disables TcpPortRandomizationWin starting in v1.65.0.
 const minimumWindowsSocketFixVersion = '1.65.0';
 const focusedRunnerExpression =
-  "${{ github.event.client_payload.platform == 'linux' && 'ubuntu-latest' || github.event.client_payload.platform == 'windows' && 'windows-latest' || github.event.client_payload.platform == 'macos' && 'macos-latest' || 'ubuntu-latest' }}";
+  "${{ github.event.client_payload.platform == 'windows' && 'windows-latest' || 'ubuntu-latest' }}";
 
 function compareVersions(left, right) {
   const leftParts = left.split('.').map(Number);
@@ -479,10 +481,13 @@ describe('E2E timeout contract', () => {
     const matrix = readCiE2EMatrix();
     const playwrightTimeouts = readPlaywrightCiTimeouts();
 
-    const expectedMatrix = ['linux', 'macos', 'windows'].flatMap((platform) =>
-      Array.from({ length: 8 }, (_, index) => `${platform}/shard-${index + 1}`)
+    // Hosted macOS is paused; the matrix and the validator's plan must say the same.
+    expect(Object.keys(E2E_SHARD_PLAN)).toEqual(['linux', 'windows']);
+    const expectedMatrix = Object.entries(E2E_SHARD_PLAN).flatMap(([platform, shards]) =>
+      shards.map((shard) => `${platform}/shard-${shard}`)
     );
     expect(matrix.map(({ platform, shard }) => `${platform}/shard-${shard}`).sort()).toEqual(expectedMatrix.sort());
+    expect(ciWorkflow).not.toMatch(/macos-latest/);
     expect(readPlaywrightRunCommands(job)).toEqual([
       'node "$RUNNER_TEMP/e2e-cap/e2e-memory-cap.mjs" --receipt e2e-memory-receipt.json -- node node_modules/@playwright/test/cli.js test --shard=${{ matrix.shard }}/${{ matrix.shards }}',
     ]);
@@ -492,7 +497,6 @@ describe('E2E timeout contract', () => {
         {
           linux: 'ubuntu-latest',
           windows: 'windows-latest',
-          macos: 'macos-latest',
         }[entry.platform]
       );
       expect(entry.shards).toBe(8);
@@ -502,7 +506,7 @@ describe('E2E timeout contract', () => {
           : 'npm run test:e2e:install'
       );
 
-      const playwrightTimeoutMinutes = entry.platform === 'macos' ? playwrightTimeouts.macos : playwrightTimeouts.other;
+      const playwrightTimeoutMinutes = playwrightTimeouts.other;
       expect(entry.jobTimeoutMinutes - playwrightTimeoutMinutes).toBeGreaterThanOrEqual(minimumJobHeadroomMinutes);
     }
   });
@@ -626,12 +630,30 @@ describe('E2E timeout contract', () => {
     ]);
     expect(readWorkflowScalar(job, 'runs-on').trim()).toBe(focusedRunnerExpression);
     const browserSetupMinutes = 5;
-    for (const platform of ['linux', 'windows', 'macos']) {
-      const playwrightTimeoutMinutes = platform === 'macos' ? playwrightTimeouts.macos : playwrightTimeouts.other;
-      expect(jobTimeoutMinutes - browserSetupMinutes - playwrightTimeoutMinutes).toBeGreaterThanOrEqual(
-        minimumJobHeadroomMinutes
-      );
-    }
+    expect(jobTimeoutMinutes - browserSetupMinutes - playwrightTimeouts.other).toBeGreaterThanOrEqual(
+      minimumJobHeadroomMinutes
+    );
+    expect(focusedE2EWorkflow).not.toMatch(/macos-latest/);
+    expect(focusedE2EWorkflow).toContain('[[ "$PLATFORM" != "macos" ]] || {');
+  });
+
+  it('checks the reports with the validator of the workflow commit, against the source baseline', () => {
+    const job = parseYaml(ciWorkflow).jobs['e2e-skip-baseline'];
+    const step = (name) => job.steps.find((candidate) => candidate.name === name);
+    const trusted = step('Checkout the trusted report validator').with;
+    expect(step('Checkout').with.ref).toBe('${{ needs.validate-dispatch.outputs.source_sha }}');
+    expect(trusted.ref).toBe('${{ github.sha }}');
+    expect(trusted.path).toBe('trusted-workflow');
+    expect(step('Enforce the reviewed E2E skip baseline').run).toBe(
+      'node trusted-workflow/scripts/e2e-skip-baseline.mjs --artifacts-dir playwright-artifacts'
+    );
+    // Every file the validator imports must be in the sparse checkout.
+    const validator = readFileSync(join(testDirectory, '../e2e-skip-baseline.mjs'), 'utf8');
+    const imports = [...validator.matchAll(/from '\.\/([^']+)'/g)].map((match) => `scripts/${match[1]}`);
+    expect(imports.length).toBeGreaterThan(0);
+    expect(trusted['sparse-checkout'].split('\n').filter(Boolean).sort()).toEqual(
+      ['scripts/e2e-skip-baseline.mjs', ...imports].sort()
+    );
   });
 
   it('keeps ten minutes of nominal job headroom after both Linux baseline-capture runs', () => {

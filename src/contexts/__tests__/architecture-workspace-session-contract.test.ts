@@ -988,6 +988,12 @@ const MODULE_STATE: Readonly<Record<string, readonly [ModuleStateVerdict, string
     'app-global',
     'one IndexedDB connection; per-session autosave slots are not decided here',
   ],
+  'src/contexts/display-backing.ts revision': ['app-global', 'a count of retried overlay resizes on the one display'],
+  'src/contexts/display-backing.ts keptScale': [
+    'app-global',
+    'the scale the one set of overlays was left at by a refused growth, whichever photo they show',
+  ],
+  'src/contexts/display-backing.ts stopWaiting': ['app-global', 'removes the listeners that retry a refused growth'],
   'src/contexts/export-memory-gate.ts activePolicy': [
     'app-global',
     'the one injected export-memory policy; off (null) by default and set by the owner, not per session',
@@ -1059,6 +1065,11 @@ const MODULE_STATE: Readonly<Record<string, readonly [ModuleStateVerdict, string
  * A populated literal table (`new Set([...])`) is a read-only lookup and is not a container here.
  */
 const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, string]>> = {
+  'src/contexts/display-backing.ts charges': [
+    'app-global',
+    'the ledger charges of the one set of overlay canvases, keyed by their surface refs and returned with the canvas',
+  ],
+  'src/contexts/display-backing.ts listeners': ['app-global', 'subscribers to the retry count'],
   'src/contexts/history-model.ts ownDeepFrozenCopies': [
     'app-global',
     'a WeakSet keyed by object identity: the proof that a document was frozen by this module, not session data',
@@ -1071,6 +1082,10 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
     'app-global',
     'a WeakMap keyed by bitmap identity, memoizing a pure comparison',
   ],
+  'src/contexts/workspace-memory-charge.ts owners': [
+    'app-global',
+    'a WeakMap keyed by a workspace canvas ref: one memory-charge holder for each workspace, shared by its photos',
+  ],
   'src/contexts/materialization.ts nestedKeyIds': [
     'app-global',
     'a key-string to id intern table, content-addressed (nearest verdict: app-global) and bounded by eviction',
@@ -1078,6 +1093,18 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
   'src/contexts/save-freshness.ts checks': [
     'app-global',
     'a WeakMap keyed by one Save result object; the check compares the document that result was written from',
+  ],
+  'src/contexts/open-decode-lane.ts heldUploads': [
+    'app-global',
+    "a WeakMap keyed by one decoded upload object, ending that request's decode custody when it is published",
+  ],
+  'src/contexts/open-decode-lane.ts publishedUploads': [
+    'app-global',
+    'a WeakSet of decoded upload objects already handed to a publisher, so one file is never published twice',
+  ],
+  'src/contexts/useSelectionClipboard.ts stalledRetirements': [
+    'app-global',
+    'the exact close-and-credit cleanups of rejected clipboard bitmaps whose close threw; the next paste is refused until each is confirmed',
   ],
   'src/contexts/painted-document.ts painted': [
     'app-global',
@@ -1406,7 +1433,7 @@ describe('census: the store actions, fields and module state, classified', () =>
     const lets = moduleLevelLets();
     expect(lets.filter((l) => !Object.hasOwn(MODULE_STATE, l))).toEqual([]);
     expect(Object.keys(MODULE_STATE).filter((l) => !lets.includes(l))).toEqual([]);
-    expect(lets.length).toBe(29);
+    expect(lets.length).toBe(32);
     expect(read('src/contexts/useFile.tsx')).not.toMatch(/lastExportMarker|getLastExportMarker|exportMarkerSeq/);
   });
 
@@ -1431,7 +1458,7 @@ describe('census: the store actions, fields and module state, classified', () =>
     const containers = moduleLevelContainers();
     expect(containers.filter((c) => !Object.hasOwn(MODULE_CONTAINERS, c))).toEqual([]);
     expect(Object.keys(MODULE_CONTAINERS).filter((c) => !containers.includes(c))).toEqual([]);
-    expect(containers.length).toBe(51);
+    expect(containers.length).toBe(57);
   });
 
   it('the known mutable tables are still declared in source', () => {

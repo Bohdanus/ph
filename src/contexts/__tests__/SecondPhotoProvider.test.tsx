@@ -74,6 +74,7 @@ import { getAssetRegistry } from '../asset-registry.ts';
 import { DocumentPresentationScope } from '../layer-presentation.ts';
 import { documentImportRevision, overtakeDocumentImports } from '../../hooks/useApp.ts';
 import { noteDocumentRequest } from '../../hooks/document-requests.ts';
+import { stubChooser } from './second-photo-chooser.ts';
 import { loadDocumentFile } from '../image-load-save-utils.ts';
 import WorkspaceCarousel from '../../components/PhotoCarousel/WorkspaceCarousel.tsx';
 
@@ -220,13 +221,13 @@ describe('second-photo picker integration', () => {
     renderHarness();
     fireEvent.click(screen.getByRole('button', { name: 'Seed A' }));
     fireEvent.click(screen.getByRole('button', { name: 'Park A' }));
-    const input = screen.getByTestId('second-photo-file-input') as HTMLInputElement;
-    const click = vi.spyOn(input, 'click');
+    const click = stubChooser();
 
     fireEvent.click(screen.getByRole('button', { name: 'Add Photo' }));
-    fireEvent.change(input, { target: { files: [new File(['png'], 'second.png', { type: 'image/png' })] } });
 
     expect(click).not.toHaveBeenCalled();
+    // No chooser was made, so there is no element a file could arrive on.
+    expect(screen.queryByTestId('second-photo-file-input')).toBeNull();
     expect(admissionMock.reserve).not.toHaveBeenCalled();
     expect(loadDocumentFile).not.toHaveBeenCalled();
   });
@@ -264,7 +265,8 @@ describe('second-photo picker integration', () => {
 
     await waitFor(() => expect(screen.getByRole('tab', { name: 'second.png' })).toBeInTheDocument());
     expect(loadDocumentFile).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ name: 'photo.png', type: 'image/png', size: file.size })
+      expect.objectContaining({ name: 'photo.png', type: 'image/png', size: file.size }),
+      { isWanted: expect.any(Function) }
     );
     expect(screen.getByTestId('live-file')).toHaveTextContent('second.png');
     expect(screen.getByTestId('live-size')).toHaveTextContent('3x2');
@@ -346,9 +348,10 @@ describe('second-photo picker integration', () => {
 
   it('does not publish a photo whose charge was released as it was adopted', async () => {
     // What the registry does when the document was disposed, or it shut down, before the charge arrived.
-    const attach = vi
-      .spyOn(getAssetRegistry(), 'attachDocumentRelease')
-      .mockImplementation((_id, release) => release());
+    const attach = vi.spyOn(getAssetRegistry(), 'attachDocumentRelease').mockImplementation((_id, release) => {
+      release();
+      return () => {};
+    });
     try {
       renderHarness();
       fireEvent.click(screen.getByRole('button', { name: 'Seed A' }));
@@ -477,7 +480,7 @@ describe('second-photo picker integration', () => {
   it('opens a picker again after a completed add', async () => {
     seedAndPick();
     await screen.findByRole('tab', { name: 'b.png' });
-    const opened = vi.spyOn(input(), 'click').mockImplementation(() => undefined);
+    const opened = stubChooser();
     click('Add Photo');
     expect(opened).toHaveBeenCalledTimes(1);
   });
@@ -553,7 +556,7 @@ describe('second-photo picker integration', () => {
   it('opens one picker per add and recovers from a dismissed or empty one', async () => {
     renderHarness();
     click('Seed A');
-    const opened = vi.spyOn(input(), 'click').mockImplementation(() => undefined);
+    const opened = stubChooser();
 
     click('Add Photo');
     expect(addButton()).toBeDisabled();
@@ -569,7 +572,7 @@ describe('second-photo picker integration', () => {
   it('opens one picker when activated twice before the next render', () => {
     renderHarness();
     click('Seed A');
-    const opened = vi.spyOn(input(), 'click').mockImplementation(() => undefined);
+    const opened = stubChooser();
     click('Activate twice');
     expect(opened).toHaveBeenCalledTimes(1);
   });
@@ -912,26 +915,25 @@ describe('second-photo picker integration', () => {
     expect(addButton()).toBeEnabled();
   });
 
-  it('leaves a newer pick busy when an older one finishes late', async () => {
+  it('ignores a cancel that arrives after its photo was chosen: the add goes on and nothing newer is disturbed', async () => {
     renderHarness();
     click('Seed A');
     const finishOld = holdDecode();
     click('Add Photo');
+    const answered = input();
     pick('old.png');
     await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledTimes(1));
-    fireEvent(input(), new Event('cancel'));
-    grantAgain();
-    const finishNew = holdDecode();
-    click('Add Photo');
-    pick('new.png');
-    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledTimes(2));
 
-    await finishOld();
+    // The chooser that produced the photo is out of service: a late event of it can neither end the add nor free the busy flag.
+    fireEvent(answered, new Event('cancel'));
+    click('Add Photo');
 
     expect(addButton()).toBeDisabled();
+    expect(screen.queryByTestId('second-photo-file-input')).toBeNull();
     expect(screen.queryByRole('status')).toBeNull();
-    await finishNew();
-    expect(await screen.findByRole('tab', { name: 'new.png' })).toBeInTheDocument();
+    await finishOld();
+    expect(await screen.findByRole('tab', { name: 'old.png' })).toBeInTheDocument();
+    expect(loadDocumentFile).toHaveBeenCalledTimes(1);
   });
 
   it('takes the message away on its own', async () => {

@@ -28,6 +28,9 @@ export const LINE_WIDTH = 1;
  */
 export const SPEED = 0.4;
 
+/** How many times a clear of the painted outline may fail before the record of it is dropped. */
+const MAX_CLEAR_FAILURES = 3;
+
 export type AntsProps = {
   overlayRef: RefObject<HTMLCanvasElement | null>;
   containerRef?: RefObject<HTMLDivElement | null>;
@@ -46,20 +49,45 @@ export type AntsProps = {
 
 type Outline = { bounds: Pos; path?: Path2D };
 
+function hasUsableBounds({ x, y, width, height }: Pos, allowLine: boolean): boolean {
+  return (
+    [x, y, width, height, x + width, y + height].every(Number.isFinite) &&
+    (allowLine ? width >= 0 && height >= 0 && (width > 0 || height > 0) : width > 0 && height > 0)
+  );
+}
+
+function isFinitePoint({ x, y }: Point): boolean {
+  return Number.isFinite(x) && Number.isFinite(y);
+}
+
+/** `isContextLost` is newer than the context itself: a context without it is taken as not lost. */
+function contextIsLost(ctx: CanvasRenderingContext2D): boolean {
+  const { isContextLost } = ctx as { isContextLost?: () => boolean };
+  return typeof isContextLost === 'function' && isContextLost.call(ctx) === true;
+}
+
 // Use an overlay owned by this hook: clearing an outline also clears its interior.
 export function useMarchingAnts({ overlayRef, containerRef, scaleRef, viewZoomRef }: AntsProps) {
   const animationIdRef = useRef<number | null>(null);
   const dashOffsetRef = useRef(0);
   const outlineRef = useRef<Outline | null>(null);
-  const paintedRef = useRef<{ ctx: CanvasRenderingContext2D; bounds: Pos; lineWidth: number } | null>(null);
+  const paintedRef = useRef<{ ctx: CanvasRenderingContext2D; bounds: Pos; failures: number } | null>(null);
   const cursorContainerRef = useRef<HTMLDivElement | null>(null);
 
   const erase = useCallback(() => {
     const painted = paintedRef.current;
     if (!painted) return;
     const { x, y, width, height } = painted.bounds;
-    const { lineWidth } = painted;
-    painted.ctx.clearRect(x - lineWidth, y - lineWidth, width + lineWidth * 2, height + lineWidth * 2);
+    // What was painted stays recorded until it has been cleared, so a clear that throws is tried again by the next
+    // frame or hover instead of leaving pixels nobody knows about. A clear that keeps failing is given up after a few
+    // tries, so that one dead record cannot keep every later frame from painting.
+    try {
+      painted.ctx.clearRect(x, y, width, height);
+    } catch (error) {
+      painted.failures += 1;
+      if (painted.failures >= MAX_CLEAR_FAILURES) paintedRef.current = null;
+      throw error;
+    }
     paintedRef.current = null;
   }, []);
 
@@ -69,50 +97,104 @@ export function useMarchingAnts({ overlayRef, containerRef, scaleRef, viewZoomRe
     outlineRef.current = null;
     cursorContainerRef.current?.classList.remove('cursor-grab');
     cursorContainerRef.current = null;
-    erase();
+    // The overlay is cosmetic: a clear that fails here is left recorded for the next frame or hover to try again, and
+    // it does not fail the pointer handler, the effect cleanup or the hover that asked for the outline to end.
+    try {
+      erase();
+    } catch {
+      // Recorded by erase.
+    }
   }, [erase]);
+
+  const stopFrame = () => {
+    dashOffsetRef.current = 0;
+    clear();
+  };
 
   const animate = () => {
     animationIdRef.current = null;
-    const outline = outlineRef.current;
-    const ctx = overlayRef.current?.getContext('2d');
-    erase();
-    if (!outline || !ctx) return;
+    try {
+      const outline = outlineRef.current;
+      const ctx = overlayRef.current?.getContext('2d');
+      // A context that was kept can report that it was lost: it draws nothing, so the outline ends as it does for none.
+      if (!outline || !ctx || contextIsLost(ctx)) {
+        stopFrame();
+        return;
+      }
 
-    const viewZoom = viewZoomRef?.current;
-    const scale =
-      (scaleRef?.current ?? 1) *
-      (typeof viewZoom === 'number' && Number.isFinite(viewZoom) && viewZoom > 0 ? viewZoom : 1);
-    const lineWidth = LINE_WIDTH / scale;
-    const dashLength = DASH_LENGTH / scale;
-    const gapLength = GAP_LENGTH / scale;
+      const viewZoom = viewZoomRef?.current;
+      const scale =
+        (scaleRef?.current ?? 1) *
+        (typeof viewZoom === 'number' && Number.isFinite(viewZoom) && viewZoom > 0 ? viewZoom : 1);
+      const lineWidth = LINE_WIDTH / scale;
+      const dashLength = DASH_LENGTH / scale;
+      const gapLength = GAP_LENGTH / scale;
+      const step = SPEED / scale;
+      const period = dashLength + gapLength;
+      const { x, y, width, height } = outline.bounds;
+      const eraseBounds = {
+        x: x - lineWidth,
+        y: y - lineWidth,
+        width: width + lineWidth * 2,
+        height: height + lineWidth * 2,
+      };
+      const offset = Number.isFinite(dashOffsetRef.current) ? dashOffsetRef.current : 0;
+      const whiteOffset = offset + dashLength;
+      const nextOffset = (offset - step) % period;
+      if (
+        ![scale, lineWidth, dashLength, gapLength, step, period].every(
+          (value) => Number.isFinite(value) && value > 0
+        ) ||
+        !Number.isFinite(whiteOffset) ||
+        !Number.isFinite(nextOffset) ||
+        !hasUsableBounds(eraseBounds, true)
+      ) {
+        stopFrame();
+        return;
+      }
 
-    const { x, y, width, height } = outline.bounds;
-    ctx.save();
-    resetOverlayAlpha(ctx);
-    ctx.lineWidth = lineWidth;
-    ctx.lineJoin = 'round';
-    ctx.lineCap = 'butt';
-    ctx.setLineDash([dashLength, gapLength]);
-    ctx.strokeStyle = 'black';
-    ctx.lineDashOffset = dashOffsetRef.current;
-    if (outline.path) ctx.stroke(outline.path);
-    else ctx.strokeRect(x, y, width, height);
-    ctx.strokeStyle = 'white';
-    ctx.lineDashOffset = dashOffsetRef.current + dashLength;
-    if (outline.path) ctx.stroke(outline.path);
-    else ctx.strokeRect(x, y, width, height);
-    ctx.restore();
+      erase();
+      ctx.save();
+      // A failed draw can still leave pixels. Record the clear area before painting.
+      paintedRef.current = { ctx, bounds: eraseBounds, failures: 0 };
+      try {
+        resetOverlayAlpha(ctx);
+        ctx.lineWidth = lineWidth;
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'butt';
+        ctx.setLineDash([dashLength, gapLength]);
+        ctx.strokeStyle = 'black';
+        ctx.lineDashOffset = offset;
+        if (outline.path) ctx.stroke(outline.path);
+        else ctx.strokeRect(x, y, width, height);
+        ctx.strokeStyle = 'white';
+        ctx.lineDashOffset = whiteOffset;
+        if (outline.path) ctx.stroke(outline.path);
+        else ctx.strokeRect(x, y, width, height);
+      } catch (error) {
+        try {
+          ctx.restore();
+        } catch {
+          // A restore failure must not replace the error from painting.
+        }
+        throw error;
+      }
+      ctx.restore();
 
-    paintedRef.current = { ctx, bounds: outline.bounds, lineWidth };
-    // The crawl rate is a screen speed, so it is divided by the same factor as the dash it walks
-    // along. At scale 1 this is the original `SPEED`; below it the ants keep the same apparent pace
-    // instead of crawling in slow motion.
-    dashOffsetRef.current = (dashOffsetRef.current - SPEED / scale) % (dashLength + gapLength);
-    animationIdRef.current = requestAnimationFrame(animate);
+      // The crawl rate is a screen speed like the dash length and uses the same scale.
+      dashOffsetRef.current = nextOffset;
+      animationIdRef.current = requestAnimationFrame(animate);
+    } catch (error) {
+      stopFrame();
+      throw error;
+    }
   };
 
   const schedule = (outline: Outline, grabCursor = false) => {
+    if (!hasUsableBounds(outline.bounds, outline.path !== undefined && !grabCursor)) {
+      clear();
+      return;
+    }
     outlineRef.current = outline;
     cursorContainerRef.current?.classList.remove('cursor-grab');
     cursorContainerRef.current = grabCursor ? (containerRef?.current ?? null) : null;
@@ -124,12 +206,27 @@ export function useMarchingAnts({ overlayRef, containerRef, scaleRef, viewZoomRe
 
   const draw = (layer: Layer, posPatch?: Partial<Pos>) => {
     const position = { ...layer.pos, ...posPatch };
-    if (isIdentityAffineTransform(getLayerAffineTransform(layer))) {
+    if (!hasUsableBounds(position, false)) {
+      clear();
+      return;
+    }
+    const transform = getLayerAffineTransform(layer);
+    if (isIdentityAffineTransform(transform)) {
       schedule({ bounds: position }, true);
       return;
     }
 
+    // A collapsed affine rectangle can have a nonempty axis-aligned bounding box (a diagonal line).
+    const determinant = transform.a * transform.d - transform.b * transform.c;
+    if (!Number.isFinite(determinant) || determinant === 0) {
+      clear();
+      return;
+    }
     const corners = getLayerPresentationCorners(layer, position);
+    if (!corners.every(isFinitePoint)) {
+      clear();
+      return;
+    }
     const path = new Path2D();
     path.moveTo(corners[0].x, corners[0].y);
     for (const corner of corners.slice(1)) path.lineTo(corner.x, corner.y);
@@ -157,7 +254,7 @@ export function useMarchingAnts({ overlayRef, containerRef, scaleRef, viewZoomRe
 
   // Closed by default for polygon/freehand selections; open paths support drafts.
   const drawPoints = (points: readonly Point[], closed = true) => {
-    if (points.length < 2) {
+    if (points.length < 2 || !points.every(isFinitePoint)) {
       clear();
       return;
     }

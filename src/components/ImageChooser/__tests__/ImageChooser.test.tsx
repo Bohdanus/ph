@@ -15,7 +15,11 @@ vi.mock('../../../hooks/useApp.ts', () => ({
   useApp: () => ({ setBlankImage, setImageFromUpload }),
   documentImportRevision: () => importRevision.current,
 }));
-vi.mock('../../../contexts/useFile.tsx', () => ({ useFile: () => ({ openLoadImageDialog, openNewImageDialog }) }));
+// The one open custody (PEWORK-1642) is free: the chooser takes a hold and gives it back.
+const reserveOpen = vi.hoisted(() => () => ({ release: () => undefined }));
+vi.mock('../../../contexts/useFile.tsx', () => ({
+  useFile: () => ({ openLoadImageDialog, openNewImageDialog, reserveOpen }),
+}));
 
 /** The empty editor's surface: the hook and the shared options, nothing else. */
 function Surface({ onComplete }: { onComplete?: () => void }) {
@@ -204,7 +208,8 @@ describe('the shared new-image chooser', () => {
 
   it('shows the failure, stays usable and does not complete when opening throws', async () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    openLoadImageDialog.mockResolvedValue({ fileName: 'bad.png' });
+    // Each choice resolves with data of its own: data is published once, so a second click cannot reuse the first's.
+    openLoadImageDialog.mockResolvedValueOnce({ fileName: 'bad.png' }).mockResolvedValueOnce({ fileName: 'good.png' });
     setImageFromUpload.mockRejectedValueOnce(new Error('cannot decode'));
     const onComplete = vi.fn();
     render(<Surface onComplete={onComplete} />);

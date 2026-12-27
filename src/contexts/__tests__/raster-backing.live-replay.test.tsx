@@ -29,6 +29,27 @@ vi.mock('../layer-renderer.ts', async (importOriginal) => ({
   drawLayersToCanvas,
 }));
 
+// Stands in for the built-in Eraser, whose identity the replay checks. The tests above spy over it.
+const softEraser = vi.hoisted(() => ({ refuseCoverage: false }));
+vi.mock('../../tools/eraser.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../tools/eraser.ts')>()),
+  eraser:
+    ({ bitmap, size }: { bitmap: { data: Uint8ClampedArray }; size: { width: number; height: number } }) =>
+    () => {
+      const coverage = bitmap.data.every((byte) => byte === 255);
+      const wrong = coverage && softEraser.refuseCoverage;
+      const out = new OffscreenCanvas(wrong ? 1 : size.width, wrong ? 1 : size.height) as unknown as {
+        data: Uint8ClampedArray;
+      };
+      // One logical cell is erased: in the pixels, and in the coverage the backing restore reads.
+      if (!wrong) {
+        out.data.set(bitmap.data);
+        out.data.set([200, 1, 2, 0], 4);
+      }
+      return [out];
+    },
+}));
+
 class SoftCanvas {
   readonly data: Uint8ClampedArray;
   readonly width: number;
@@ -178,6 +199,75 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+// PEWORK-1571: a replay step that is refused gives back every surface made for it, and nothing borrowed.
+describe('surfaces of a refused history replay step', () => {
+  async function refusedRedo(refuse: 'processor' | 'restore' | 'eraser coverage') {
+    const id = `raster-backing-replay-refused-${refuse}`;
+    const made: ReleasableCanvas[] = [];
+    class ReleasableCanvas extends SoftCanvas {
+      constructor(width: number, height: number) {
+        super(width, height);
+        Object.defineProperty(this, 'width', { value: width, writable: true });
+        Object.defineProperty(this, 'height', { value: height, writable: true });
+        made.push(this);
+      }
+    }
+    vi.stubGlobal('OffscreenCanvas', ReleasableCanvas);
+    const hook = mount(id);
+    const toolName = refuse === 'eraser coverage' ? 'eraser' : 'brush';
+    softEraser.refuseCoverage = false;
+    let failing = false;
+    vi.spyOn(toolProcessors.brush, 'imageProcessor').mockImplementation((params) => () => {
+      if (failing && refuse === 'processor') throw new Error('processor refused');
+      const staged = (params as unknown as { bitmap: SoftCanvas }).bitmap;
+      const out = new SoftCanvas(3, 2);
+      out.data.set(staged.data);
+      out.data.set([200, 1, 2, 255], 4);
+      // A fractional offset is what the backing restore refuses.
+      return failing ? [asBitmap(out), { x: bounds.x - 0.5 }] : [asBitmap(out)];
+    });
+    try {
+      await act(async () => {
+        await hook.result.current.layers.updateLayerByTool({ id: 'raster', toolArgs: args({ toolName }) });
+      });
+      await act(async () => {
+        await hook.result.current.history.undo();
+      });
+      const before = current(hook).pixels;
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      made.length = 0;
+      failing = true;
+      softEraser.refuseCoverage = true;
+      await act(async () => {
+        await hook.result.current.history.redo();
+      });
+      const refused = { made: made.map((canvas) => [canvas.width, canvas.height]), before, after: current(hook) };
+      const source = [hook.source.width, hook.source.height, Array.from(hook.source.data)];
+      failing = false;
+      softEraser.refuseCoverage = false;
+      await act(async () => {
+        await hook.result.current.history.redo();
+      });
+      return { ...refused, source, original: hook.original, redone: current(hook).pixels };
+    } finally {
+      hook.unmount();
+      getAssetRegistry().disposeDocument(id);
+    }
+  }
+
+  it.each(['processor', 'restore', 'eraser coverage'] as const)(
+    'releases what it made when the %s refuses',
+    async (refuse) => {
+      const result = await refusedRedo(refuse);
+      expect(result.made.length).toBeGreaterThan(0);
+      expect(result.made).toEqual(result.made.map(() => [0, 0]));
+      expect(result.source).toEqual([6, 4, result.original]);
+      expect(result.after.pixels).toEqual(result.before);
+      expect(result.redone).not.toEqual(result.before);
+    }
+  );
 });
 
 describe('raster backing through the live commit and history replay', () => {

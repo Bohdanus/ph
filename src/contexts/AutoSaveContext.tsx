@@ -48,6 +48,8 @@ const AUTOSAVE_PROVISIONAL_SLOW_RECHECK_MS = 5000;
 // to the cap, for as long as the provider is mounted.
 const STARTUP_READ_RETRY_BASE_MS = 500;
 const STARTUP_READ_RETRY_MAX_MS = 30_000;
+// PEWORK-1569: how long the editor waits, visibly, for the first startup read. It is not a failure limit.
+const STARTUP_CHECK_WAIT_MS = 10_000;
 // Shown on the recovery prompt when retiring a replaced document's copy failed (PEWORK-1067).
 const RETIRE_FAILED_MESSAGE = 'Could not clear the recovery copy of the replaced document. Please try again.';
 
@@ -328,10 +330,15 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     // the hold: no write and no clear until a read succeeds. The read is retried with a capped backoff;
     // a retry that finds the copy offers it exactly as a first read would, and one that confirms the
     // slot is empty lifts the hold.
+    // A read that does not settle at all (an open queued behind another tab's pending delete or upgrade
+    // fires no event) ends the visible check too, after `STARTUP_CHECK_WAIT_MS`, on the same terms: the
+    // hold stays, nothing is retried or opened again, and the same read's late answer is handled as usual.
+    const waitTimer = setTimeout(() => setIsCheckingAutosave(false), STARTUP_CHECK_WAIT_MS);
     const check = () => {
       loadAutosave().then(
         (record) => {
           if (cancelled) return;
+          clearTimeout(waitTimer);
           setIsCheckingAutosave(false);
           if (record) {
             // A found copy keeps the hold until the save effect has decided it (see `decideHoldRef`).
@@ -344,6 +351,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
         (error) => {
           if (cancelled) return;
           if (failures === 0) console.error('AutoSave: Failed to check for existing autosave', error);
+          clearTimeout(waitTimer);
           setIsCheckingAutosave(false);
           const delay = Math.min(STARTUP_READ_RETRY_BASE_MS * 2 ** failures, STARTUP_READ_RETRY_MAX_MS);
           failures += 1;
@@ -354,6 +362,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     check();
     return () => {
       cancelled = true;
+      clearTimeout(waitTimer);
       if (retryTimer) clearTimeout(retryTimer);
     };
   }, [setRecoveryHold]);
@@ -795,11 +804,18 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     // Until the copy is opened, or found to be gone, it is still the one on offer.
     let copyUnopened = true;
     let published: RecoveredImport | null = null;
+    // A request that a newer replacement overtook, or that the provider's teardown ended, decodes nothing: the copy and its
+    // offer stay as they were (PEWORK-95).
+    let abandoned = false;
+    const isWanted = () => {
+      abandoned = unmountedRef.current || isWorkspaceShell() || documentImportRevision() !== startedAtRevision;
+      return !abandoned;
+    };
     try {
       const record = await loadAutosave();
       if (!record) copyUnopened = false;
-      // Parked while the copy was read: decode nothing.
-      if (!record || isWorkspaceShell()) return;
+      // Parked, overtaken or torn down while the copy was read: decode nothing.
+      if (!record || !isWanted()) return;
 
       const {
         size,
@@ -808,6 +824,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
         resolution,
       } = await loadPsd(record.buffer, {
         background: record.metadata.background,
+        isWanted,
       });
       // The recovered document is still unsaved work, so the stored copy is kept: it is the only
       // durable copy until a newer autosave of this document commits over it, or the user saves
@@ -828,7 +845,8 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
         }
       );
     } catch (error) {
-      console.error('AutoSave: Failed to recover document', error);
+      // The abandoned decode is an answer, not a failure.
+      if (!abandoned) console.error('AutoSave: Failed to recover document', error);
     } finally {
       // Declined, cancelled or failed after an edit: that edit's autosave must not take the slot of the copy the user
       // asked to recover, so hold the copy and offer it again.
@@ -850,18 +868,24 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     const offered = autosaveMetadata;
     setDismissError(null);
     try {
-      // Delete only the copy the prompt offered. If a newer copy has replaced it since, the
-      // offered copy is already gone and the newer one is not the user's to lose by this click.
+      // Delete only the copy the prompt offered, and decide that in the very transaction that deletes it: a read followed by
+      // a separate clear leaves a window in which another tab's newer checkpoint lands and is then deleted under the offered
+      // copy's identity. If a newer copy has replaced it, the offered copy is already gone and the newer one is not the
+      // user's to lose by this click. A failed or aborted delete leaves the slot as it was.
       let newerCopy: AutosaveMetadata | null = null;
       await enqueueStorageOperation(async () => {
-        const record = await loadAutosave();
-        if (record && !sameAutosaveCopy(record.metadata, offered)) {
-          newerCopy = record.metadata;
+        // `clearAutosaveIfCurrent` reports failures instead of rejecting; a rejection anyway is a failure too.
+        const result = await clearAutosaveIfCurrent(({ metadata }) => sameAutosaveCopy(metadata, offered)).catch(
+          (cause: unknown) => ({ status: 'error' as const, cause })
+        );
+        if (result.status === 'error') throw result.cause;
+        if (result.status === 'other-copy') {
+          newerCopy = result.current;
           return;
         }
+        // Deleted, or already gone: nothing of the offered copy is stored, so what this tab thought it had stored is stale.
         autosaveGenerationRef.current += 1;
         storedVersionRef.current = null;
-        if (record) await clearAutosave();
       });
       setAutosaveMetadata(newerCopy);
       // The offered copy is gone; a newer one (written elsewhere) keeps the hold as it was.

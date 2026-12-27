@@ -164,6 +164,8 @@ describe('what the four exempt modules hide from the import closure', () => {
     'src/util/brush-airbrush.ts': 'imported by draw.ts for brush strokes, which selection.ts does not call',
     'src/util/color.ts': 'imported by rect.ts',
     'src/util/constants.ts': 'imported by rect.ts',
+    'src/util/release-canvas.ts':
+      'imported by text.ts only to give back the private raster its creator made when creation throws (PEWORK-1623), and the error is rethrown: no canvas whose pixels are returned is passed',
     'src/util/string.ts': 'imported by text.ts',
   };
 
@@ -226,6 +228,57 @@ describe('what the four exempt modules hide from the import closure', () => {
     const hidden = [...reach(EXEMPT)].map(([file]) => file).filter((file) => !EXEMPT.includes(file) && !covered(file));
     expect(hidden.filter((file) => file.startsWith('unresolved:'))).toEqual([]);
     expect(hidden.sort()).toEqual(Object.keys(HIDDEN).sort());
+  });
+
+  it('keeps release-canvas.ts outside the surface on purpose: no pattern selects it, so editing it leaves the digest alone', () => {
+    const covered = (file) => FILTER_GPU_SURFACE_PATTERNS.some((pattern) => patternSelects(pattern, file));
+    expect(covered('src/util/release-canvas.ts')).toBe(false);
+    // selection.ts and invert.ts call it too and are in the surface, so what they pass it is covered by the digest.
+    expect(covered('src/util/selection.ts')).toBe(true);
+    const tree = (blob) =>
+      lsTree([
+        ['100644', 'blob', blob, 'src/util/release-canvas.ts'],
+        ['100644', 'blob', oid('a'), 'src/util/selection.ts'],
+      ]);
+    expect(computeSurfaceDigest(parseLsTree(tree(oid('1')))).digest).toBe(
+      computeSurfaceDigest(parseLsTree(tree(oid('2')))).digest
+    );
+    // The control: the same edit to a selected file does move the digest.
+    const selected = (blob) => lsTree([['100644', 'blob', blob, 'src/util/selection.ts']]);
+    expect(computeSurfaceDigest(parseLsTree(selected(oid('1')))).digest).not.toBe(
+      computeSurfaceDigest(parseLsTree(selected(oid('2')))).digest
+    );
+  });
+
+  it('text.ts calls releaseCanvas only inside a catch clause that rethrows, so the hidden import cannot change a returned raster', () => {
+    const source = ts.createSourceFile(
+      'src/tools/text.ts',
+      readFileSync(join(ROOT, 'src/tools/text.ts'), 'utf8'),
+      ts.ScriptTarget.Latest,
+      true
+    );
+    const calls = [];
+    const find = (node, kind) => {
+      let found = false;
+      const walk = (child) => {
+        if (child.kind === kind) found = true;
+        ts.forEachChild(child, walk);
+      };
+      walk(node);
+      return found;
+    };
+    const visit = (node, catchClause) => {
+      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'releaseCanvas')
+        calls.push(
+          catchClause !== null &&
+            find(catchClause, ts.SyntaxKind.ThrowStatement) &&
+            !find(catchClause, ts.SyntaxKind.ReturnStatement)
+        );
+      ts.forEachChild(node, (child) => visit(child, ts.isCatchClause(child) ? child : catchClause));
+    };
+    visit(source, null);
+    expect(calls.length).toBeGreaterThan(0);
+    expect(calls.every(Boolean)).toBe(true);
   });
 
   it('is looking at the right files: each exempt module exists and selection.ts still imports from each of them', () => {

@@ -136,6 +136,7 @@ const Curves: React.FC<{}> = () => {
           ))}
         </div>
         <CurveEditor
+          key={channel}
           knots={knots}
           onChange={handleChange}
           label={`${CHANNEL_LABELS[channel]} curve`}

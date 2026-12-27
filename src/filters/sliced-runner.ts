@@ -17,8 +17,10 @@
  * - **Yield between slices**, never inside one, and not after the last (the caller continues at once).
  * - **Progress** is `units done / unit count` after each slice: monotonic, ending at 1 on success.
  * - **Cancel** is an `AbortSignal` read before every slice, between units, after the last slice and
- *   again before the result is handed over, so a Cancel that lands at any moment is honoured. A cancelled run resolves with `{ status: 'cancelled' }`; it never calls
- *   `job.result()`, so nothing partial leaves the runner.
+ *   again before the result is handed over. Between slices a Cancel can settle the scheduler wait
+ *   without its wake: all units are synchronous, and the scheduler does not own job computation.
+ *   A cancelled run resolves with `{ status: 'cancelled' }`; it never calls `job.result()`, so nothing
+ *   partial leaves the runner. It cannot interrupt a running unit.
  * - **Release.** `job.dispose()` runs exactly once however the run ends (done, cancelled or a
  *   thrown error), so a cancelled or failed run keeps no buffer alive. A thrown error from a unit,
  *   from `onProgress` or from the scheduler rejects the promise unchanged.
@@ -47,7 +49,10 @@ export type SlicedRunOptions = Readonly<{
   signal?: AbortSignal;
   /** Called with 0 before the first unit and with `done / unitCount` after each slice. */
   onProgress?: (fraction: number) => void;
-  /** Hands control to the event loop; `yieldToEventLoop` by default. */
+  /**
+   * Hands control to the event loop; `yieldToEventLoop` by default. Only scheduling, not job work
+   * or a worker/transport drain: the runner may stop waiting when cancelled.
+   */
   yieldToEventLoop?: () => Promise<void>;
   /** Milliseconds; `performance.now()` by default. */
   now?: () => number;
@@ -91,6 +96,42 @@ export const yieldToEventLoop = (): Promise<void> =>
     channel.port2.postMessage(null);
   });
 
+/**
+ * Wait for a scheduler wake or cancellation. The first observed settlement wins; a late scheduler
+ * rejection is still observed. Clear the per-wait completion reference and abort listener as
+ * soon as either wins, even if the scheduler promise never settles. There is no running job
+ * unit at this boundary, so cancellation can safely reach the runner's ordinary dispose path.
+ */
+function waitForScheduler(yielder: () => Promise<void>, signal: AbortSignal | undefined): Promise<void> {
+  if (!signal) return yielder();
+  if (signal.aborted) return Promise.resolve();
+  return new Promise<void>((resolve, reject) => {
+    let finish: ((failure: { error: unknown } | null) => void) | undefined = (failure) => {
+      finish = undefined;
+      signal.removeEventListener('abort', onAbort);
+      if (failure === null) resolve();
+      else reject(failure.error);
+    };
+    const onAbort = () => {
+      // An AbortSignal can receive a synthetic event without actually being aborted.
+      if (signal.aborted) finish?.(null);
+    };
+    signal.addEventListener('abort', onAbort);
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+    try {
+      void yielder().then(
+        () => finish?.(null),
+        (error: unknown) => finish?.({ error })
+      );
+    } catch (error) {
+      finish?.({ error });
+    }
+  });
+}
+
 const clockNow = (): number => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 
 /** Runs `job` in slices. See the header for the contract. */
@@ -119,7 +160,8 @@ export async function runSliced<T>(job: SlicedJob<T>, options: SlicedRunOptions 
       // Stopped inside the slice: report nothing more and do not yield, just go.
       if (signal?.aborted) return { status: 'cancelled', unitsDone: done, slices };
       onProgress?.(done / job.unitCount);
-      if (done < job.unitCount) await yielder();
+      if (signal?.aborted) return { status: 'cancelled', unitsDone: done, slices };
+      if (done < job.unitCount) await waitForScheduler(yielder, signal);
     }
     if (signal?.aborted) return { status: 'cancelled', unitsDone: done, slices };
     return { status: 'done', value: job.result(), slices };

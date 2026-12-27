@@ -80,8 +80,8 @@ GitHub Actions, read-only (`permissions: contents: read`, `persist-credentials: 
 | `e2e-unit`               | E2E helper unit tests and coverage; **blocking** gate for `e2e/`; reuses `ci-checks` type-checking.                                                           |
 | `windows-platform-tests` | Script tests and E2E helper tests on Windows; **blocking** platform coverage.                                                                                 |
 | `audit`                  | `npm audit --audit-level=high`; separate `continue-on-error` job, so vulnerability findings are **non-blocking**. It does not check dependency license terms. |
-| `e2e`                    | Headless Playwright on Linux, Windows, and macOS (two shards per platform); **blocking**; `fail-fast: false`.                                                 |
-| `e2e-skip-baseline`      | Checks the complete six-shard reports against `e2e/skip-baseline.json`; **blocking**.                                                                         |
+| `e2e`                    | Headless Playwright on Linux and Windows (eight shards each; macOS paused); **blocking**; `fail-fast: false`.                                                 |
+| `e2e-skip-baseline`      | Checks the complete sixteen-shard reports against `e2e/skip-baseline.json`; **blocking**.                                                                     |
 | `ci`                     | Final required-status job; fails unless dispatch validation and all blocking checks, including Windows and the skip baseline, succeed.                        |
 
 The `ci-checks` full-suite run includes integration tests; there is no separate Integration job.

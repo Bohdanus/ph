@@ -336,16 +336,22 @@ export function createKingReader({ select }) {
 // The extra row is a truncation sentinel, never a successful partial result.
 const MAX_HISTORY_COMMITS = 100_000;
 const MAX_HISTORY_BYTES = 16 * 1024 * 1024;
+const STRICT_GIT_ROUTING =
+  /^GIT_(DIR|COMMON_DIR|WORK_TREE|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|NAMESPACE|QUARANTINE_PATH|SHALLOW_FILE|REPLACE_REF_BASE|CONFIG|CONFIG_PARAMETERS|CONFIG_COUNT|CONFIG_KEY_\d+|CONFIG_VALUE_\d+)$/i;
 
 /** Git, as the fence needs it: argv arrays, no shell, explicit cwd. */
 export function createGitReader({ cwd, env = process.env, spawn = spawnSync, requireHeldObjects = false } = {}) {
+  if (requireHeldObjects && Object.keys(env).some((key) => STRICT_GIT_ROUTING.test(key)))
+    throw new Error('strict landing history requires clean Git repository routing');
   // The existing strict-mode option now requires the complete stored history,
   // not a locally stored object for each unrelated held SHA. In particular,
   // replacement refs, grafts and commit-graph parent shortcuts cannot hide a
   // held ancestor. Do not fetch a missing parent from a promisor remote.
   const strictEnv = requireHeldObjects
     ? {
-        ...publicationGraphEnv(env),
+        ...publicationGraphEnv(
+          Object.fromEntries(Object.entries(env).filter(([key]) => !/^GIT_(NO_LAZY_FETCH|ALLOW_PROTOCOL)$/i.test(key)))
+        ),
         GIT_NO_LAZY_FETCH: '1',
         GIT_ALLOW_PROTOCOL: '',
       }
@@ -390,6 +396,7 @@ export function createGitReader({ cwd, env = process.env, spawn = spawnSync, req
     // output, or budget exhaustion cannot become an "unrelated" verdict.
     const commits = new Set();
     const parents = new Set();
+    const roots = [];
     for (const row of rows) {
       const [commit, ...previous] = row.split(' ');
       if (
@@ -398,21 +405,32 @@ export function createGitReader({ cwd, env = process.env, spawn = spawnSync, req
       )
         throw new Error('held history traversal is malformed');
       commits.add(commit);
+      if (previous.length === 0) roots.push(commit);
       for (const parent of previous) parents.add(parent);
     }
     if (!commits.has(descendant) || [...parents].some((parent) => !commits.has(parent)))
       throw new Error('held history traversal is incomplete');
-    provenHistories.set(descendant, commits);
-    return commits;
+    const history = { commits, roots };
+    provenHistories.set(descendant, history);
+    return history;
   };
 
   return {
+    ...(requireHeldObjects ? { validateHistory: (commit) => void completeHistory(commit) } : {}),
     parentsOf(commit) {
+      if (requireHeldObjects && !FULL_SHA.test(commit)) throw new Error('landing parents require an exact commit SHA');
       const result = run(['rev-list', '--parents', '-n', '1', commit]);
       if (result.status !== 0) throw new Error(`git rev-list failed for ${commit}`);
-      return result.stdout.split(/\s+/).slice(1);
+      const [head, ...parents] = result.stdout.split(/\s+/);
+      if (
+        requireHeldObjects &&
+        (head !== commit || !parents.every((parent) => parent.length === commit.length && FULL_SHA.test(parent)))
+      )
+        throw new Error('landing parents traversal is malformed');
+      return parents;
     },
     rootsOf(commit) {
+      if (requireHeldObjects) return [...completeHistory(commit).roots];
       const result = run(['rev-list', '--max-parents=0', commit]);
       if (result.status !== 0) throw new Error(`git rev-list --max-parents=0 failed for ${commit}`);
       return result.stdout === '' ? [] : result.stdout.split(/\s+/);
@@ -422,7 +440,7 @@ export function createGitReader({ cwd, env = process.env, spawn = spawnSync, req
       if (requireHeldObjects) {
         if (!FULL_SHA.test(ancestor) || ancestor.length !== descendant.length)
           throw new Error('held history requires a matching full object ID');
-        return completeHistory(descendant).has(ancestor);
+        return completeHistory(descendant).commits.has(ancestor);
       }
       if (run(['cat-file', '-e', `${ancestor}^{commit}`]).status !== 0) return false;
       const result = run(['merge-base', '--is-ancestor', ancestor, descendant]);
@@ -435,6 +453,7 @@ export function createGitReader({ cwd, env = process.env, spawn = spawnSync, req
 
 /** The held commits that are in the incoming history and not already in main's. */
 export async function findHeldHits({ git, held, base, incoming }) {
+  git.validateHistory?.(incoming);
   const list = typeof held === 'function' ? await held() : (held ?? []);
   const hits = [];
   for (const entry of list) {

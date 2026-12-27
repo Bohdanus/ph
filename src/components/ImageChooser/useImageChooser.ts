@@ -1,6 +1,8 @@
 import { useRef, useState } from 'react';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useFile } from '../../contexts/useFile.tsx';
+import { publishUpload } from '../../contexts/open-decode-lane.ts';
+import type { ReplacementApproval } from '../../contexts/UnsavedChangesContext.tsx';
 import { documentImportRevision, useApp } from '../../hooks/useApp.ts';
 import type { StartImagePreset } from './imageChooserPresets.ts';
 
@@ -34,7 +36,7 @@ export interface ImageChooserController {
 export function useImageChooser({ onComplete }: { onComplete?: () => void } = {}): ImageChooserController {
   const [store] = useStore();
   const { setBlankImage, setImageFromUpload } = useApp();
-  const { openLoadImageDialog, openNewImageDialog } = useFile();
+  const { openLoadImageDialog, openNewImageDialog, reserveOpen } = useFile();
   const [customDialogOpen, setCustomDialogOpen] = useState(false);
   const [importing, setImporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -78,6 +80,9 @@ export function useImageChooser({ onComplete }: { onComplete?: () => void } = {}
 
   const openFile = async () => {
     if (busy.current || store.hasImage) return;
+    // The one open custody, taken before anything else changes (PEWORK-1642).
+    const reservation = reserveOpen();
+    if (!reservation) return;
     busy.current = true;
     setError(null);
     try {
@@ -85,11 +90,16 @@ export function useImageChooser({ onComplete }: { onComplete?: () => void } = {}
       // begins while the file decodes (another Open, a drop, a New, a recovery) overtakes this Open, and
       // `setImageFromUpload` then opens nothing instead of replacing the newer document.
       const startedAtRevision = documentImportRevision();
-      const data = await openLoadImageDialog();
+      const data = await openLoadImageDialog({
+        isWanted: () => documentImportRevision() === startedAtRevision,
+        reservation,
+      });
       if (data) {
         setImporting(true);
         try {
-          if (await setImageFromUpload(data, { startedAtRevision })) onComplete?.();
+          const publish = (guard: () => ReplacementApproval | undefined) =>
+            setImageFromUpload(data, { startedAtRevision, approval: guard() });
+          if (await publishUpload(data, publish)) onComplete?.();
         } finally {
           setImporting(false);
         }
@@ -99,6 +109,7 @@ export function useImageChooser({ onComplete }: { onComplete?: () => void } = {}
       setError('Could not open the image. Please try again.');
     } finally {
       busy.current = false;
+      reservation.release();
     }
   };
 

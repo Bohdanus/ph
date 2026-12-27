@@ -1,10 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Pos } from '../../contexts/general-types.ts';
+import type { SmudgePreviewSession } from '../smudge-preview-session.ts';
+import { toolProcessors } from '../toolProcessors.ts';
 import { smudge, type SmudgeToolArgs } from '../smudge.ts';
 import {
   SMUDGE_ALGORITHM_PICKUP,
   planSmudgeV2,
+  sampleRegionFromComposite,
+  smudgeLegacyClipped,
   smudgeHalfLifeTravels,
   smudgeRetentionForStrength,
   smudgeTool,
@@ -562,5 +566,203 @@ describe('modes and Finger Painting', () => {
     expect(plain.canvas.rgba(10, 10)).toEqual([255, 255, 255, 255]);
     const [r, , b] = finger.canvas.rgba(10, 10);
     expect(b).toBeGreaterThan(r + 50);
+  });
+});
+
+describe('private Smudge canvas lifetime', () => {
+  function tracked(configure?: (canvas: PixelCanvas, index: number) => void) {
+    const created: Array<{ canvas: PixelCanvas; resets: string[] }> = [];
+    vi.stubGlobal(
+      'OffscreenCanvas',
+      class extends PixelCanvas {
+        constructor(width: number, height: number) {
+          super(width, height);
+          const resets: string[] = [];
+          for (const axis of ['width', 'height'] as const) {
+            let dimension = this[axis];
+            Object.defineProperty(this, axis, {
+              get: () => dimension,
+              set: (value: number) => {
+                resets.push(axis);
+                dimension = value;
+              },
+              configurable: true,
+            });
+          }
+          created.push({ canvas: this, resets });
+          configure?.(this, created.length - 1);
+        }
+      }
+    );
+    return created;
+  }
+
+  const bitmap = (source: PixelCanvas) => source as unknown as ImageBitmap;
+  const invoke = (source: PixelCanvas, a = args(), smudgePreview?: SmudgePreviewSession) =>
+    toolProcessors.smudge.imageProcessor({ bitmap: bitmap(source), size: source, smudgePreview })(a);
+
+  it('retires no-dirty scratch while keeping the returned identity copy intact', () => {
+    const source = texture(64, 40);
+    const created = tracked();
+    const render = vi.fn(() => ({ dirty: null }));
+    const [result] = invoke(source, args(), { render, release: vi.fn(), stats: vi.fn() });
+    expect(render).toHaveBeenCalledOnce();
+    expect(created).toHaveLength(2);
+    expect(created[0]!.resets).toEqual(['width', 'height']);
+    expect(created[1]).toEqual({ canvas: result, resets: [] });
+    expect((result as unknown as PixelCanvas).pixels).toEqual(source.pixels);
+    expect([source.width, source.height]).toEqual([64, 40]);
+  });
+
+  it('keeps the working canvas when it is also the returned raster', () => {
+    const source = texture(64, 40);
+    const created = tracked();
+    const [result] = invoke(source);
+    expect(created).toEqual([{ canvas: result, resets: [] }]);
+    expect((result as unknown as PixelCanvas).pixels).not.toEqual(source.pixels);
+  });
+
+  it('retires the larger working canvas only after copying the negative-origin crop', () => {
+    const source = texture(32, 32);
+    const created = tracked();
+    const [result, patch] = invoke(
+      source,
+      args({
+        size: 10,
+        layerBounds: { x: 40, y: 40, width: 32, height: 32 },
+        documentBounds: { x: 0, y: 0, width: 128, height: 128 },
+        points: [
+          { x: 10, y: 10 },
+          { x: -15, y: -15 },
+        ],
+      })
+    );
+    expect(created).toHaveLength(2);
+    expect(created[0]!.resets).toEqual(['width', 'height']);
+    expect(created[1]).toEqual({ canvas: result, resets: [] });
+    const pos = patch as Pos;
+    expect(pos.x).toBeLessThan(40);
+    expect(pos.y).toBeLessThan(40);
+    expect((result as unknown as PixelCanvas).rgba(31 + 40 - pos.x, 31 + 40 - pos.y)).toEqual(source.rgba(31, 31));
+  });
+
+  it.each(['context', 'drawImage', 'getImageData', 'putImageData'] as const)(
+    'retires working scratch and preserves the primary %s error',
+    (operation) => {
+      const source = texture(64, 40);
+      const primary = new Error(operation);
+      const created = tracked((canvas) => {
+        const getContext = canvas.getContext.bind(canvas);
+        canvas.getContext = () => {
+          if (operation === 'context') throw primary;
+          const ctx = getContext();
+          ctx[operation] = () => {
+            throw primary;
+          };
+          return ctx;
+        };
+      });
+      let received: unknown;
+      try {
+        invoke(source);
+      } catch (error) {
+        received = error;
+      }
+      expect(received).toBe(primary);
+      expect(created.map(({ resets }) => resets)).toEqual([['width', 'height']]);
+      expect([source.width, source.height]).toEqual([64, 40]);
+    }
+  );
+
+  it('retires work without a usable context and keeps the separate fallback copy', () => {
+    const source = texture(64, 40);
+    const created = tracked((canvas, index) => {
+      if (index === 0) canvas.getContext = () => null as never;
+    });
+    const [result] = invoke(source);
+    expect(created.map(({ resets }) => resets)).toEqual([['width', 'height'], []]);
+    expect(created[1]!.canvas).toBe(result);
+    expect((result as unknown as PixelCanvas).pixels).toEqual(source.pixels);
+  });
+
+  it('retires composite sampling scratch while retaining the read pixels and borrowed composite', () => {
+    const source = texture(8, 8);
+    const created = tracked();
+    const pixels = sampleRegionFromComposite(
+      { bitmap: bitmap(source), x: 0, y: 0 },
+      { x: 0, y: 0 },
+      { x: 0, y: 0, width: 8, height: 8 }
+    );
+    expect(pixels).toEqual(source.pixels);
+    expect(pixels).not.toBe(source.pixels);
+    expect(created.map(({ resets }) => resets)).toEqual([['width', 'height']]);
+    expect([source.width, source.height]).toEqual([8, 8]);
+  });
+
+  it.each(['missing context', 'wrong size'])('retires sampling scratch on %s', (failure) => {
+    const source = texture(8, 8);
+    const created = tracked((canvas) => {
+      const getContext = canvas.getContext.bind(canvas);
+      canvas.getContext = () => {
+        if (failure === 'missing context') return null as never;
+        const ctx = getContext();
+        return { ...ctx, getImageData: () => ({ data: new Uint8ClampedArray(4), width: 1, height: 1 }) };
+      };
+    });
+    expect(
+      sampleRegionFromComposite(
+        { bitmap: bitmap(source), x: 0, y: 0 },
+        { x: 0, y: 0 },
+        { x: 0, y: 0, width: 8, height: 8 }
+      )
+    ).toBeNull();
+    expect(created.map(({ resets }) => resets)).toEqual([['width', 'height']]);
+  });
+
+  it('tries the height reset when the width reset fails and preserves the primary error', () => {
+    const source = texture(64, 40);
+    const primary = new Error('Smudge read failed');
+    const created = tracked((canvas) => {
+      const width = Object.getOwnPropertyDescriptor(canvas, 'width')!;
+      Object.defineProperty(canvas, 'width', {
+        ...width,
+        set(value: number) {
+          width.set!.call(this, value);
+          throw new Error('Width reset failed');
+        },
+      });
+      const getContext = canvas.getContext.bind(canvas);
+      canvas.getContext = () => ({
+        ...getContext(),
+        getImageData: () => {
+          throw primary;
+        },
+      });
+    });
+    let received: unknown;
+    try {
+      invoke(source);
+    } catch (error) {
+      received = error;
+    }
+    expect(received).toBe(primary);
+    expect(created.map(({ resets }) => resets)).toEqual([['width', 'height']]);
+  });
+
+  it('retires clipped fallback output when the fallback processor throws', () => {
+    const source = texture(64, 40);
+    const created = tracked((canvas) => {
+      const getContext = canvas.getContext.bind(canvas);
+      canvas.getContext = () => ({
+        ...getContext(),
+        getImageData: () => {
+          throw Error('fallback read');
+        },
+      });
+    });
+    expect(() =>
+      smudgeLegacyClipped({ bitmap: bitmap(source), size: source }, args(), { left: 0, top: 0, right: 63, bottom: 39 })
+    ).toThrow('fallback read');
+    expect(created.map(({ resets }) => resets)).toEqual([['width', 'height']]);
   });
 });
