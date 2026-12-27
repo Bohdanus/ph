@@ -486,3 +486,183 @@ describe('a raster that will not close does not strand the others', () => {
     errors.mockRestore();
   });
 });
+
+/** Actual canvas sources with controlled bitmap completions, so the test allocates only tiny fixtures. */
+function conversionFixture() {
+  const sources = ['#d02020', '#207030', '#2040b0'].map((color) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = size.width;
+    canvas.height = size.height;
+    const context = canvas.getContext('2d')!;
+    context.fillStyle = color;
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    return canvas;
+  });
+  const borrowed = raster();
+  const owned = sources.map(() => raster());
+  const incoming = document2([
+    imageLayer('red', 0, sources[0]),
+    imageLayer('borrowed', 1, borrowed),
+    imageLayer('green', 2, sources[1]),
+    imageLayer('blue', 3, sources[2]),
+  ]);
+  const { stub, pending } = stubCreateImageBitmap(sources);
+  const started = () =>
+    stub.mock.calls.map(([source]) => source).filter((source) => sources.includes(source as HTMLCanvasElement));
+  return { sources, borrowed, owned, incoming, started, pending, stub };
+}
+
+describe('layered PSD conversion admissions (PEWORK-1690)', () => {
+  it.each([false, true])('publishes the converted layers and baseline together (recovery: %s)', async (recover) => {
+    const result = setup();
+    const { sources, borrowed, owned, incoming, pending, started } = conversionFixture();
+    const onPublished = vi.fn();
+    let promise!: Promise<boolean>;
+    await act(async () => {
+      promise = result.current.app.setImageFromUpload(
+        { fileName: 'four-layer.psd', document: incoming },
+        { hasUnsavedChanges: recover, onPublished }
+      );
+    });
+
+    await act(async () => {
+      sources.forEach((source, index) => pending(source).resolve(owned[index]!));
+      await expect(promise).resolves.toBe(true);
+    });
+
+    const { store } = result.current;
+    expect(started()).toEqual(sources);
+    expect(onPublished).toHaveBeenCalledExactlyOnceWith({ documentId: store.documentId });
+    expect(store.hasUnsavedChanges).toBe(recover);
+    expect(store.historyIndex).toBe(0);
+    expect(store.history).toHaveLength(1);
+    expect(store.activeLayerId).toBe('blue');
+    const expected = { red: owned[0], borrowed, green: owned[1], blue: owned[2] };
+    expect(Object.keys(store.layers)).toEqual(Object.keys(expected));
+    for (const [id, bitmap] of Object.entries(expected)) {
+      expect(store.layers[id]!.bitmap).toBe(bitmap);
+      expect(store.history[0]!.documentSource?.layers[id]?.bitmap).toBe(bitmap);
+      expect(bitmap!.close).not.toHaveBeenCalled();
+    }
+  });
+
+  async function interrupt(kind: 'first rejection' | 'overtaken' | 'unmounted') {
+    const { result, unmount } = mount();
+    const { getCurrentState } = result.current.store;
+    const { sources, borrowed, owned, incoming, pending, started } = conversionFixture();
+    const before = snapshot(result);
+    const failure = new Error('first layer conversion rejected');
+    const { promise } = await startImport(result, incoming);
+    const outcome = promise.then(
+      (published) => ({ published }),
+      (reason: unknown) => ({ reason })
+    );
+    const startedBeforeFirstSettlement = started();
+    if (kind === 'overtaken') await commitNewDocument(result);
+    const accepted = snapshot(result);
+    if (kind === 'unmounted') unmount();
+
+    await act(async () => {
+      if (kind === 'first rejection') pending(sources[0]!).reject(failure);
+      else pending(sources[0]!).resolve(owned[0]!);
+    });
+    const startedAfterInterruption = started();
+    await act(async () => {
+      // Resolve even unrequested controls so an unexpected start cannot leave a hung test.
+      sources.slice(1).forEach((source, index) => pending(source).resolve(owned[index + 1]!));
+      await outcome;
+    });
+
+    return {
+      sources,
+      borrowed,
+      owned,
+      failure,
+      outcome: await outcome,
+      before,
+      accepted,
+      after: getCurrentState(),
+      startedBeforeFirstSettlement,
+      startedAfterInterruption,
+      startedAfterDrain: started(),
+    };
+  }
+
+  it.each(['first rejection', 'overtaken', 'unmounted'] as const)(
+    'drains each started bitmap after %s and preserves the accepted document',
+    async (kind) => {
+      const probe = await interrupt(kind);
+      expect(probe.outcome).toEqual(kind === 'first rejection' ? { reason: probe.failure } : { published: false });
+      expect(probe.after.documentId).toBe(probe.accepted.documentId);
+      expect(probe.after.layers).toEqual(probe.accepted.layers);
+      expect(probe.after.history).toEqual(probe.accepted.history);
+      for (const [id, layer] of Object.entries(probe.accepted.layers)) {
+        expect(probe.after.layers[id]?.bitmap).toBe(layer.bitmap);
+      }
+      expect(probe.after.historyIndex).toBe(probe.accepted.historyIndex);
+      expect(probe.after.hasUnsavedChanges).toBe(probe.accepted.hasUnsavedChanges);
+      if (kind === 'overtaken') expect(probe.accepted.documentId).not.toBe(probe.before.documentId);
+      else expect(probe.accepted.documentId).toBe(probe.before.documentId);
+      expect(probe.borrowed.close).not.toHaveBeenCalled();
+      for (let index = 0; index < probe.sources.length; index++) {
+        const created =
+          probe.startedAfterDrain.includes(probe.sources[index]!) && !(kind === 'first rejection' && index === 0);
+        expect(probe.owned[index]!.close).toHaveBeenCalledTimes(created ? 1 : 0);
+      }
+    }
+  );
+
+  it('keeps the synchronous middle failure when an earlier bitmap close also throws', async () => {
+    const result = setup();
+    const before = snapshot(result);
+    const { sources, borrowed, owned, incoming, started, pending, stub } = conversionFixture();
+    const conversionError = new Error('middle conversion threw');
+    const closeError = new Error('first owned bitmap close threw');
+    const report = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const convert = stub.getMockImplementation()!;
+    stub.mockImplementation((source) => {
+      if (source === sources[1]) throw conversionError;
+      return convert(source);
+    });
+    owned[0]!.close.mockImplementationOnce(() => {
+      throw closeError;
+    });
+
+    try {
+      const { promise } = await startImport(result, incoming);
+      await act(async () => {
+        pending(sources[0]!).resolve(owned[0]!);
+        pending(sources[2]!).resolve(owned[2]!);
+        await expect(promise).rejects.toBe(conversionError);
+      });
+      const calls = started();
+      expect(calls.slice(0, 2)).toEqual(sources.slice(0, 2));
+      expect(owned[0]!.close).toHaveBeenCalledTimes(1);
+      expect(owned[2]!.close).toHaveBeenCalledTimes(calls.includes(sources[2]!) ? 1 : 0);
+      expect(borrowed.close).not.toHaveBeenCalled();
+      expect(report).toHaveBeenCalledWith(
+        'Unable to release every raster of an abandoned PSD import',
+        expect.any(Error)
+      );
+      expectUnchanged(result, before);
+    } finally {
+      report.mockRestore();
+    }
+  });
+
+  it.fails.each(['first rejection', 'overtaken', 'unmounted'] as const)(
+    'starts only the delegated first layer and stops dispatch after %s',
+    async (kind) => {
+      const probe = await interrupt(kind);
+      expect({
+        beforeSettlement: probe.startedBeforeFirstSettlement,
+        afterInterruption: probe.startedAfterInterruption,
+        afterDrain: probe.startedAfterDrain,
+      }).toEqual({
+        beforeSettlement: probe.sources.slice(0, 1),
+        afterInterruption: probe.sources.slice(0, 1),
+        afterDrain: probe.sources.slice(0, 1),
+      });
+    }
+  );
+});
