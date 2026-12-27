@@ -113,10 +113,12 @@ describe('frame backing lifetime during nested Sample All Layers replay', () => 
       const liveFrames = () =>
         frameCanvases.filter((canvas) => canvas.width === frame.width && canvas.height === frame.height);
       class RecordingCanvas {
-        constructor(
-          public width: number,
-          public height: number
-        ) {
+        width: number;
+        height: number;
+
+        constructor(width: number, height: number) {
+          this.width = width;
+          this.height = height;
           if (width === frame.width && height === frame.height) {
             frameCanvases.push(this);
             peak = Math.max(peak, liveFrames().length);
@@ -145,9 +147,10 @@ describe('frame backing lifetime during nested Sample All Layers replay', () => 
         allBitmaps.push(bitmap);
         return bitmap;
       });
-      const processor = vi
-        .spyOn(toolProcessors.smudge, 'imageProcessor')
-        .mockImplementation(({ bitmap }) => () => [bitmap]);
+      const processor = vi.spyOn(toolProcessors.smudge, 'imageProcessor').mockImplementation((params) => {
+        if (!('bitmap' in params)) throw new Error('Smudge requires a bitmap');
+        return () => [params.bitmap];
+      });
       const controller = new AbortController();
       const composition = composeDurableDocument(replay, { ...request(registry), signal: controller.signal });
       try {
