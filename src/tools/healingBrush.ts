@@ -1,6 +1,7 @@
 import { brushDabCenters, clampBrushTipSettings, tipAlphaAt, type BrushTipSettings } from '../util/brush-engine.ts';
 import { blendPixel, clampPointToSize, forEachPixelInRect, readRgba } from '../util/pixels.ts';
 import { correctionAt, solvePoissonCorrection } from '../util/poisson-blend.ts';
+import { releaseCanvas } from '../util/release-canvas.ts';
 import type { Point, Size } from '../contexts/general-types.ts';
 import type { ProcessorToolParams, ToolResult } from './toolProcessors.ts';
 
@@ -96,34 +97,40 @@ export const healingBrush =
   ({ bitmap, size }: ProcessorToolParams) =>
   ({ size: tipSize, hardness, opacity, source, aligned, samplingOffset, points }: HealingBrushToolArgs): ToolResult => {
     const canvas = new OffscreenCanvas(size.width, size.height);
-    const ctx = canvas.getContext('2d')!;
-    ctx.drawImage(bitmap, 0, 0);
-    if (
-      !source ||
-      points.length === 0 ||
-      typeof ctx.getImageData !== 'function' ||
-      typeof ctx.putImageData !== 'function'
-    )
-      return [canvas];
+    try {
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('Healing Brush could not create a 2D canvas context');
+      ctx.drawImage(bitmap, 0, 0);
+      if (
+        !source ||
+        points.length === 0 ||
+        typeof ctx.getImageData !== 'function' ||
+        typeof ctx.putImageData !== 'function'
+      )
+        return [canvas];
 
-    const settings = clampBrushTipSettings({
-      size: tipSize,
-      hardness,
-      opacity,
-      spacing: HEALING_BRUSH_SPACING_PERCENT,
-    });
-    const centers = brushDabCenters(points, settings.size, settings.spacing);
-    if (centers.length === 0) return [canvas];
-    const image = ctx.getImageData(0, 0, size.width, size.height);
-    const sourceData = new Uint8ClampedArray(image.data);
-    const offset =
-      samplingOffset === undefined
-        ? cloneOffset(source, centers, aligned)
-        : isFinitePoint(samplingOffset)
-          ? samplingOffset
-          : null;
-    if (!offset) return [canvas];
-    for (const center of centers) healDab(sourceData, image.data, size, center, offset, settings);
-    ctx.putImageData(image, 0, 0);
-    return [canvas];
+      const settings = clampBrushTipSettings({
+        size: tipSize,
+        hardness,
+        opacity,
+        spacing: HEALING_BRUSH_SPACING_PERCENT,
+      });
+      const centers = brushDabCenters(points, settings.size, settings.spacing);
+      if (centers.length === 0) return [canvas];
+      const image = ctx.getImageData(0, 0, size.width, size.height);
+      const sourceData = new Uint8ClampedArray(image.data);
+      const offset =
+        samplingOffset === undefined
+          ? cloneOffset(source, centers, aligned)
+          : isFinitePoint(samplingOffset)
+            ? samplingOffset
+            : null;
+      if (!offset) return [canvas];
+      for (const center of centers) healDab(sourceData, image.data, size, center, offset, settings);
+      ctx.putImageData(image, 0, 0);
+      return [canvas];
+    } catch (error) {
+      releaseCanvas(canvas);
+      throw error;
+    }
   };
