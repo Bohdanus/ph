@@ -295,6 +295,114 @@ describe('a raster an abandoned import could not close keeps the next import out
   });
 });
 
+describe('the retry that precedes an admission cannot be used to start two imports (PEWORK-1672, PEMSG-7457)', () => {
+  /** A's first raster refuses its first close and, at the retry, runs `atRetry` before closing. */
+  function reentering(atRetry: () => void) {
+    return (made: Raster) => {
+      let calls = 0;
+      made.close.mockImplementation(() => {
+        calls += 1;
+        if (calls === 1) throw new Error('close refused');
+        atRetry();
+      });
+    };
+  }
+
+  it('refuses an import that a closing raster starts while the retry runs, so only the import being admitted converts', async () => {
+    const result = setup();
+    const b = incomingB();
+    const c = incomingB();
+    let nested: Promise<boolean> | undefined;
+    const report = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await failedAfterOneLayer(
+        result,
+        reentering(() => {
+          nested = result.current.app.setImageFromUpload(b.document);
+        })
+      );
+      const created = stubCreateImageBitmap([b.source, c.source]);
+      const revision = documentImportRevision();
+
+      let opened: boolean | undefined;
+      await act(async () => {
+        const opening = result.current.app.setImageFromUpload(c.document);
+        // B asked from inside the retry: it was refused there, and the retry's own import is the only one that converts.
+        expect(created.stub.mock.calls.map(([source]) => source)).toEqual([c.source]);
+        created.pending(c.source).resolve(raster());
+        opened = await opening;
+      });
+
+      expect(nested).toBeDefined();
+      await expect(nested).resolves.toBe(false);
+      expect(opened).toBe(true);
+      expect(created.stub.mock.calls.map(([source]) => source)).toEqual([c.source]);
+      expect(documentImportRevision()).toBe(revision + 1);
+      expect(result.current.store.layers.b).toBeDefined();
+    } finally {
+      report.mockRestore();
+    }
+  });
+
+  it('refuses an import whose caller went away while the retry ran, and holds nothing afterwards', async () => {
+    const report = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const result = setup();
+      let live = true;
+      await failedAfterOneLayer(
+        result,
+        reentering(() => {
+          live = false;
+        })
+      );
+      const c = incomingB();
+      const created = stubCreateImageBitmap([c.source]);
+      const revision = documentImportRevision();
+      let refused: boolean | undefined;
+      await act(async () => {
+        refused = await result.current.app.setImageFromUpload(c.document, { callerIsLive: () => live });
+      });
+      expect(refused).toBe(false);
+      expect(created.stub).not.toHaveBeenCalled();
+      // Refused at the recheck, before the import took its revision.
+      expect(documentImportRevision()).toBe(revision);
+
+      // The hold was given back: a fresh import is admitted.
+      const next = incomingB();
+      expect(await attemptB(result, next, stubCreateImageBitmap([next.source]))).toBe(true);
+    } finally {
+      report.mockRestore();
+    }
+  });
+
+  it("keeps A's own error and refuses B with false when the log sink throws", async () => {
+    const sink = vi.spyOn(console, 'error').mockImplementation(() => {
+      throw new Error('sink failed');
+    });
+    try {
+      const result = setup();
+      const { owned, failure } = await failedAfterOneLayer(result, (made) => {
+        made.close.mockImplementation(() => {
+          throw new Error('close refused');
+        });
+      });
+      // A rejected with its own error, not the sink's (failedAfterOneLayer asserts rejects.toBe(failure)).
+      expect(failure.message).toBe('second layer refused');
+      const b = incomingB();
+      const created = stubCreateImageBitmap([b.source]);
+      expect(await attemptB(result, b, created)).toBe(false);
+      expect(created.stub).not.toHaveBeenCalled();
+      expect(owned.close.mock.calls.length).toBeGreaterThanOrEqual(2);
+
+      owned.close.mockReset();
+      sink.mockImplementation(() => undefined);
+      expect(await attemptB(result, b, created)).toBe(true);
+    } finally {
+      sink.mockRestore();
+    }
+  });
+});
+
 describe('a caller predicate that throws stops the import and closes what it made', () => {
   it('stops before the next layer, closes the first raster once, starts no more, publishes nothing, and admits a fresh import', async () => {
     const report = vi.spyOn(console, 'error').mockImplementation(() => undefined);

@@ -51,6 +51,15 @@ async function immutableRaster(bitmap: BitmapSource): Promise<{ bitmap: BitmapSo
  */
 const unconfirmedRasters = new Set<ImageBitmap>();
 
+/** A report that can never replace the outcome it describes: a failing log sink is left unreported. */
+function report(message: string, error: unknown) {
+  try {
+    console.error(message, error);
+  } catch {
+    // The sink failed; the failure it was describing stands.
+  }
+}
+
 /**
  * Releases the rasters an abandoned import created. Each is attempted once even if another refuses to
  * close, and a refusal is reported here so it never replaces the import's own outcome. A raster that would not close stays
@@ -75,7 +84,7 @@ function closeOwnedRasters(rasters: readonly { bitmap: BitmapSource; owned: bool
       )
     );
   } catch (error) {
-    console.error('Unable to release every raster of an abandoned PSD import', error);
+    report('Unable to release every raster of an abandoned PSD import', error);
   }
 }
 
@@ -86,7 +95,7 @@ function retireUnconfirmedRasters(): boolean {
       bitmap.close();
       unconfirmedRasters.delete(bitmap);
     } catch (error) {
-      console.error('A raster an earlier import left open has not closed yet; a new import waits until it does', error);
+      report('A raster an earlier import left open has not closed yet; a new import waits until it does', error);
     }
   }
   return unconfirmedRasters.size === 0;
@@ -221,15 +230,21 @@ export const useApp = (): UseAppType => {
   async function setImageFromUpload(data: ImageUploadResponse, options: DocumentImportOptions = {}): Promise<boolean> {
     // A torn-down provider opens nothing, and its late call must not overtake a live provider's import.
     // Nor does the workspace shell, where the store refuses the replacement: ask before prompting or materializing anything.
-    if (!isStoreMounted() || isWorkspaceShell()) return false;
-    if (options.startedAtRevision !== undefined && options.startedAtRevision !== imageImportRevision) return false;
-    if (options.callerIsLive && !options.callerIsLive()) return false;
+    const mayStart = () =>
+      isStoreMounted() &&
+      !isWorkspaceShell() &&
+      (options.startedAtRevision === undefined || options.startedAtRevision === imageImportRevision) &&
+      (!options.callerIsLive || options.callerIsLive());
+    if (!mayStart()) return false;
     // The first admitted import wins; a competing one is refused with nothing changed (PEWORK-1672).
     if (importInProgress) return false;
-    // So is one that finds an earlier import's raster still open: that import's physical custody has not ended.
-    if (!retireUnconfirmedRasters()) return false;
     importInProgress = true;
     try {
+      // So is one that finds an earlier import's raster still open: that import's physical custody has not ended. The hold is
+      // taken first: a close that re-enters is refused by it, so it cannot start an import beside this one (PEMSG-7457).
+      if (!retireUnconfirmedRasters()) return false;
+      // Retiring ran code that is not this import's; its caller may have gone or the document been replaced meanwhile.
+      if (!mayStart()) return false;
       return await importUpload(data, options);
     } finally {
       importInProgress = false;
@@ -252,7 +267,7 @@ export const useApp = (): UseAppType => {
         try {
           if (options.callerIsLive()) return true;
         } catch (error) {
-          console.error('The caller of a PSD import could not say whether it is still wanted; the import stops', error);
+          report('The caller of a PSD import could not say whether it is still wanted; the import stops', error);
         }
         callerEnded = true;
         return false;
