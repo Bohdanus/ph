@@ -23,7 +23,10 @@ import {
 } from '../activation-admission.ts';
 import { documentFrameFromSize } from '../document-frame.ts';
 import { setExportMemoryPolicy } from '../export-memory-gate.ts';
-import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
+import {
+  MAX_LEDGER_METADATA_UNITS,
+  WorkspaceMemoryLedger,
+} from '../../engine/memory/architecture-workspace-memory-ledger.ts';
 import { claimDocumentGesture, resetDocumentGestures } from '../../hooks/document-gesture.ts';
 
 const BUDGET = 1_000_000;
@@ -145,6 +148,35 @@ describe('the room a growth needs', () => {
     expect(scales(refs)).toEqual(['1.5', '1.5', '1.5']);
     expect(free()).toBe(3 * (100 + 36) - 300);
     expect(chargedDisplayBytes()).toBe(300);
+  });
+
+  it.each([2, 3, 5, 6, 8, 9])('admits every overlay or none with %i free metadata units', (available) => {
+    const refs = mounted();
+    const writes = watchWrites(refs);
+    const identity = {};
+    const taken = Array.from({ length: MAX_LEDGER_METADATA_UNITS - available - 1 }, () => ledger.adopt(identity, 0));
+    try {
+      applyDisplayBacking(refs, 3, 3, 2);
+      expect(ledger.snapshot().openReservations).toBe(0);
+      if (available === 9) {
+        expect(dims(refs)).toEqual(all(6));
+        expect(chargedDisplayBytes()).toBe(432);
+      } else {
+        expect(writes).toEqual([]);
+        expect(dims(refs)).toEqual(all(3));
+        expect(chargedDisplayBytes()).toBe(0);
+        expect(keptDisplayScale()).toBe(1);
+      }
+    } finally {
+      for (const holder of taken) holder.release();
+    }
+
+    applyDisplayBacking(refs, 3, 3, 2);
+    expect(dims(refs)).toEqual(all(6));
+    expect(chargedDisplayBytes()).toBe(432);
+    disposeDisplayBacking();
+    expect(ledger.snapshot()).toMatchObject({ liveBytes: 0, openReservations: 0 });
+    ledger.assertConsistent();
   });
 
   it('does not ask again for what is charged: the next growth needs the new backing alone', () => {
@@ -285,6 +317,12 @@ describe('what is charged after a growth', () => {
     // Two charges are kept for the overlays that are still there, and the stuck one is not given back.
     expect(chargedDisplayBytes()).toBe(200);
     expect(free()).toBe(BUDGET - 300);
+
+    delete (stuck as { width?: number }).width;
+    applyDisplayBacking(refs, 3, 3, 1.5);
+    expect([stuck.width, stuck.height]).toEqual([0, 0]);
+    expect(chargedDisplayBytes()).toBe(200);
+    expect(free()).toBe(BUDGET - 200);
   });
 
   it('is nothing at all with no workspace memory policy', () => {
@@ -298,26 +336,27 @@ describe('what is charged after a growth', () => {
 });
 
 describe('a resize that throws', () => {
-  it('puts every grown overlay back and returns the reservation', () => {
+  it.each([0, 1, 2])('restores the original dimensions when growth fails on overlay %i', (position) => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const refs = mounted();
     const height = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'height')!;
-    const canvas = refs[1]!.current!;
+    const canvas = refs[position]!.current!;
     Object.defineProperty(canvas, 'height', {
       configurable: true,
       get: () => height.get!.call(canvas) as number,
       set: (v: number) => {
-        if (v === 5) throw new Error('allocation failed');
+        if (v === 8) throw new Error('allocation failed');
         height.set!.call(canvas, v);
       },
     });
-    applyDisplayBacking(refs, 3, 3, 1.5);
+    applyDisplayBacking(refs, 5, 4, 2);
     expect(dims(refs)).toEqual(all(3));
+    expect(scales(refs)).toEqual([null, null, null]);
     expect(free()).toBe(BUDGET);
     expect(keptDisplayScale()).toBe(1);
     delete (canvas as { height?: number }).height;
-    applyDisplayBacking(refs, 3, 3, 1.5);
-    expect(dims(refs)).toEqual(all(5));
+    applyDisplayBacking(refs, 5, 4, 2);
+    expect(dims(refs)).toEqual(all(10, 8));
   });
 
   it('keeps the reservation when an overlay cannot be put back', () => {
@@ -347,8 +386,20 @@ describe('a resize that throws', () => {
     });
     applyDisplayBacking(refs, 3, 3, 1.5);
     expect(keptDisplayScale()).toBe(1);
-    // What was asked for stays reserved: this overlay may well have the new width.
-    expect(free()).toBe(BUDGET - 3 * (100 + 36));
+    // The failed restoration keeps its own charge, while the other two can settle.
+    expect(dims(refs)).toEqual([
+      [3, 3],
+      [5, 3],
+      [3, 3],
+    ]);
+    expect(free()).toBe(BUDGET - (100 + 36));
+    expect(ledger.snapshot().openReservations).toBe(1);
+
+    disposeDisplayBacking();
+    expect([canvas.width, canvas.height]).toEqual([0, 0]);
+    expect(free()).toBe(BUDGET);
+    expect(ledger.snapshot().openReservations).toBe(0);
+    ledger.assertConsistent();
   });
 });
 
