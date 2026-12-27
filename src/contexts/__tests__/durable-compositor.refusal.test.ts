@@ -163,6 +163,22 @@ describe('durable document refusal and composition', () => {
     async (interruption) => {
       vi.stubGlobal('OffscreenCanvas', RecordingCanvas);
       const registry = new AssetRegistry({ maxCacheEntries: 0 });
+      const baseline = { width: 20, height: 20, close: vi.fn() };
+      const assetId = registry.registerBaseline('test-document', baseline as unknown as ImageBitmap, {
+        ownership: 'borrow',
+      });
+      const raster = {
+        width: 20,
+        height: 20,
+        close: vi.fn(() => {
+          raster.width = 0;
+          raster.height = 0;
+        }),
+      };
+      const top = layer('top', 0);
+      const input = replay({
+        top: { ...top, snapshot: { ...top.snapshot, source: { kind: 'raster', assetId, width: 20, height: 20 } } },
+      });
       const closeFinal = vi.fn();
       const final = { width: frame.width, height: frame.height, close: closeFinal } as unknown as ImageBitmap;
       let finish!: (value: ImageBitmap) => void;
@@ -170,39 +186,58 @@ describe('durable document refusal and composition', () => {
       const started = new Promise<void>((resolve) => {
         signalStarted = resolve;
       });
-      const native = vi.fn(
-        () =>
-          new Promise<ImageBitmap>((resolve) => {
-            finish = resolve;
-            signalStarted();
-          })
-      );
+      const nativeSizes: number[][] = [];
+      const native = vi
+        .fn(
+          (canvas: RecordingCanvas) =>
+            new Promise<ImageBitmap>((resolve) => {
+              nativeSizes.push([canvas.width, canvas.height]);
+              finish = resolve;
+              signalStarted();
+            })
+        )
+        .mockImplementationOnce(async (canvas) => {
+          nativeSizes.push([canvas.width, canvas.height]);
+          return raster as unknown as ImageBitmap;
+        });
       vi.stubGlobal('createImageBitmap', native);
-      const pending = composeDurableDocument(replay({ top: layer('top', 0) }), request(registry));
+      const pending = composeDurableDocument(input, request(registry));
       await started;
+      expect(nativeSizes).toEqual([
+        [20, 20],
+        [frame.width, frame.height],
+      ]);
 
       // A zero-entry budget continuously puts pressure on the real cache.
       // An active frame must still hold its per-layer lease across the final await.
+      expect(raster.close).not.toHaveBeenCalled();
       const holding = registry.censusHoldings().cache[0]!;
       expect(holding.retainCount).toBe(1);
-      expect(holding.bitmap).toMatchObject({ width: 20, height: 20 });
+      expect(holding.bitmap).toBe(raster);
+      expect(holding.bitmap).not.toBe(baseline);
       if (interruption === 'document disposal') registry.disposeDocument('test-document');
       expect(registry.censusHoldings().cache[0]?.bitmap).toBe(holding.bitmap);
       expect(closeFinal).not.toHaveBeenCalled();
+      expect(raster.close).not.toHaveBeenCalled();
+      expect(raster.width).toBe(20);
 
       finish(final);
       if (interruption === 'document disposal') {
         await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
       } else {
         const composite = await pending;
-        expect(composite.layers.top?.bitmap).toBe(holding.bitmap);
+        expect(composite.layers.top?.bitmap).toBe(raster);
         expect(closeFinal).not.toHaveBeenCalled();
+        expect(raster.close).not.toHaveBeenCalled();
         composite.release();
         composite.release();
       }
       expect(registry.censusHoldings().cache).toEqual([]);
       expect(closeFinal).toHaveBeenCalledTimes(1);
+      expect(raster.close).toHaveBeenCalledTimes(1);
+      expect(raster.width).toBe(0);
       registry.shutdown();
+      expect(baseline.close).not.toHaveBeenCalled();
     }
   );
 
