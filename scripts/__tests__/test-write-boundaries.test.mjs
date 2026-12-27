@@ -586,6 +586,11 @@ const REVIEWED = {
       'Pure in-memory PR snapshot, injected reconciliation runner and CLI reader/writers; no filesystem writes, subprocesses, network or database access.',
     patterns: '',
   },
+  'king-pickup-parity.test.mjs': {
+    scope:
+      'Checks SQL text with injected in-memory CLI output and the conservative reserve verdict with synthetic rows; reads the checked-in query and performs no writes, subprocesses, or database calls.',
+    patterns: '',
+  },
   'king-pickup-report.test.mjs': {
     scope:
       'Pure analysis tests over in-memory snapshot objects, plus one case that runs the king-context CLI in a child process with JSON fed on stdin; no filesystem writes, network or database access.',
