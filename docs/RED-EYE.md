@@ -76,3 +76,62 @@ row-major order.
 - White glare is recognised only when enclosed by the chromatic pupil. The glare rule can make
   `pupilSize` non-monotone for the pixels of a hole that stops qualifying as glare.
 - Regions over 4,000,000 pixels are refused (`region-too-large`) to bound scratch memory.
+
+## Desktop comparison protocol (PEWORK-1371)
+
+[Adobe's Red Eye instructions](https://helpx.adobe.com/photoshop/desktop/repair-retouch/clean-restore-images/remove-red-eye-in-flash-photos.html)
+describe area and darkness controls and selecting a red or white reflection. They leave the pixel formula,
+connectivity, edge treatment and drag behavior unspecified. All numbers below measure the repository's
+click processor. Photoshop results remain unmeasured.
+
+### Generate the four inputs
+
+Use Node 24 with the repository dependencies. Run `node scripts/qualify-red-eye.mjs` for the checks alone.
+Pass a new directory as the sole argument to save four lossless PNGs and `manifest.json`. The directory
+must not exist. Keep generated files outside the checkout. Compare decoded RGBA hashes across encoders
+because compressed PNG bytes can vary. The manifest contains only local results.
+
+The same 24 px radius pupil sits at (500,500) and (2000,1500) in unscaled images. Coordinates below are
+integer pixel offsets from that center, positive y down. Inspect these sites before and after each run.
+
+- Center RGB (200,80,40). With Darken Amount 0, 50 and 100, algorithm 2 gives (80,80,40), (40,40,20)
+  and (0,0,0). Legacy replay keeps red at 80 throughout. Preserve the absent discriminator and version 2.
+- White (0,-2) stays white. Tinted (0,2) starts at (255,223,215) and becomes (112,112,108) at 50
+  in version 2. Compare the highlight's edge and center separately.
+- At (-2,0) alpha is zero and all four bytes stay unchanged. At (2,0) alpha stays 128 while straight RGB
+  changes. Check for decoder or export normalization using an untouched import and export first.
+- Check connected skin at (-26,0), a diagonally attached patch at (26,2), the gap at (29,0) and the
+  disconnected second pupil at (52,0). The last two must stay unchanged even inside a large search.
+  The neutral companion images must be byte-identical throughout.
+
+For Pupil Size 0, 50 and 100 respectively, the 1000 by 1000 image gives radii 5, 18 and 30 and changes
+79, 1007 and 1809 pixels. The 4000 by 3000 image gives radii 15, 53 and 90 and changes 707, 1809 and
+1809 pixels. The script checks all 72 combinations of image, size, darkness and replay version against
+independent geometric bounds, exact counts and whole-raster bytes, including unchanged areas.
+
+The current `RedEyeToolArea` stages the active layer and reads a bounded search region before dispatch.
+The processor still draws and reads the whole raster. These checks cover the pure pixel operation and
+search bounds only. The separate region reference above has a different score, feather and highlight
+policy. Neither the region reference nor Pet Eye is the comparison standard.
+
+### Capture and decision gates
+
+1. Record Photoshop build, OS, profile, RGB 8-bit mode, layer type, zoom, exact settings and input hash.
+   Work at 100% on one unlocked pixel layer. Verify dimensions and the untouched round trip. If the
+   host changes hidden RGB, retain the control and label that comparison inconclusive.
+2. Start from an untouched copy for each of the 36 image, size and darkness combinations. Click the
+   center once. Repeat on fresh copies at the white and tinted sites. Separately try a drag from
+   (-30,-30) to (30,30) and record whether a marquee exists, the press acts immediately or nothing
+   happens. Record unavailable controls and actual clamped values. Never substitute a click for a drag.
+3. Save lossless before and after samples, channel deltas, changed count, bounding box, alpha changes,
+   each probe's RGBA and History rows. Repeat identical inputs twice. Compare each run to the import
+   control, then compare the changed masks and bytes to the local result. Record the first different
+   coordinate and maximum channel error. A repeat disagreement blocks a deterministic baseline.
+4. In a separate integration pass use selection coverage 0, 128 and 255 across the pupil, a locked
+   target, a Background and an offset active layer under an untouched neighbor. Measure native behavior
+   separately. Require no writes outside coverage, no change to unrelated layers, one replayable entry
+   per accepted correction, exact Undo and Redo and zero entries on refusal or no-op. Verify fractional
+   coverage against captured bytes before choosing blending semantics. Keep PEWORK-445 and PEWORK-456
+   with their owners.
+5. A native mismatch needs source files, exact settings and repeatable outputs before a parity decision.
+   Any changed arithmetic requires History owner review and a new version with old replay vectors intact.
