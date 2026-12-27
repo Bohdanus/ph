@@ -216,6 +216,17 @@ const canvasContexts: CanvasRenderingContext2D[] = [];
 // afterwards handed.
 const offscreenContexts: CanvasRenderingContext2D[] = [];
 
+// Capture dimensions while the staged input is still live.
+function observeStagedShapeInput(processed: OffscreenCanvas) {
+  const snapshot = vi.fn();
+  const processor = vi.spyOn(toolProcessors.shape, 'imageProcessor').mockImplementation((input) => {
+    if (!('bitmap' in input)) throw new Error('Expected a staged bitmap');
+    snapshot({ ...input, bitmap: { width: input.bitmap.width, height: input.bitmap.height } });
+    return () => [processed];
+  });
+  return { processor, snapshot };
+}
+
 // vi.restoreAllMocks() in beforeEach also drops the global canvas context stub
 // installed by src/test/setup.ts, so every test re-installs it before rendering.
 function installCanvasContextStub() {
@@ -724,7 +735,7 @@ describe('useHistory undo replay', () => {
   it('replays a tool entry for a layer carrying an affine at its evaluated extent, not at layer.pos', () => {
     const bitmap = { width: 40, height: 20 } as ImageBitmap;
     const processed = new OffscreenCanvas(80, 40);
-    const processor = vi.spyOn(toolProcessors.shape, 'imageProcessor').mockReturnValue(() => [processed]);
+    const { processor, snapshot } = observeStagedShapeInput(processed);
     const layers: LayersRecord = {
       top: {
         ...makeReplayLayer('top', 1, bitmap),
@@ -756,22 +767,18 @@ describe('useHistory undo replay', () => {
     // twice the extent. `layer.pos` — 40x20 at (10, 5) — is what replay used to pass, so a
     // raster processor read the wrong buffer at the wrong size while the screen, which goes
     // through the evaluator, showed the evaluated one.
-    expect(processor).toHaveBeenCalledWith({
+    expect(snapshot).toHaveBeenCalledWith({
       bitmap: expect.objectContaining({ width: 80, height: 40 }),
       size: { width: 80, height: 40 },
       // Where that buffer sits in the document: the evaluated extent's origin, not `layer.pos`.
       layerOrigin: { x: 15, y: 8 },
       layerExtent: { width: 80, height: 40 },
     });
-    // The buffer handed over is the evaluated presentation rather than the layer's own
-    // raster, so the affine has to have reached the draw call and not just the arithmetic.
-    // The surface is found by its extent rather than by position, because the publication
-    // also snapshots the visible canvas (`layer-renderer.ts:205`) and allocates its own.
-    const surfaces = offscreenContexts.filter((context) => context.canvas.width === 80 && context.canvas.height === 40);
-    expect(surfaces).toHaveLength(1);
-    const [surface] = surfaces;
-    expect(vi.mocked(surface.drawImage).mock.calls[0]).toEqual([bitmap, 0, 0, 40, 20]);
-    expect(surface.transform).toHaveBeenCalledWith(2, 0, 0, 2, 5, 3);
+    // Follow the staged canvas by identity. Its dimensions are reset once the processor returns.
+    const [input] = processor.mock.calls[0];
+    const surface = offscreenContexts.find((context) => 'bitmap' in input && context.canvas === input.bitmap);
+    expect(surface?.drawImage).toHaveBeenNthCalledWith(1, bitmap, 0, 0, 40, 20);
+    expect(surface?.transform).toHaveBeenCalledWith(2, 0, 0, 2, 5, 3);
     expect(state.layers.top.tmpCanvas).toBe(processed);
     // Published at the bounds that baked raster occupies, with the baked operation gone from the
     // list the renderer evaluates again. Keeping both was the double application: `getLayerBitmap`
@@ -786,7 +793,7 @@ describe('useHistory undo replay', () => {
   it('passes integer staged pixels to history processors and keeps fractional replay bounds', () => {
     const bitmap = { width: 40, height: 20 } as ImageBitmap;
     const processed = new OffscreenCanvas(41, 20);
-    const processor = vi.spyOn(toolProcessors.shape, 'imageProcessor').mockReturnValue(() => [processed]);
+    const { snapshot } = observeStagedShapeInput(processed);
     const layers: LayersRecord = {
       top: {
         ...makeReplayLayer('top', 1, bitmap),
@@ -813,7 +820,7 @@ describe('useHistory undo replay', () => {
 
     useHistory().resetHistoryTo(1);
 
-    expect(processor).toHaveBeenCalledWith({
+    expect(snapshot).toHaveBeenCalledWith({
       bitmap: expect.objectContaining({ width: 41, height: 20 }),
       size: { width: 41, height: 20 },
       layerOrigin: { x: 10, y: 5 },
@@ -826,7 +833,7 @@ describe('useHistory undo replay', () => {
   it('replays a pixel edit against a resized layer presentation', () => {
     const bitmap = { width: 40, height: 20 } as ImageBitmap;
     const processed = new OffscreenCanvas(80, 40);
-    const processor = vi.spyOn(toolProcessors.shape, 'imageProcessor').mockReturnValue(() => [processed]);
+    const { snapshot } = observeStagedShapeInput(processed);
     const layers: LayersRecord = {
       top: {
         ...makeReplayLayer('top', 1, bitmap),
@@ -845,7 +852,7 @@ describe('useHistory undo replay', () => {
 
     useHistory().resetHistoryTo(1);
 
-    expect(processor).toHaveBeenCalledWith({
+    expect(snapshot).toHaveBeenCalledWith({
       bitmap: expect.objectContaining({ width: 80, height: 40 }),
       size: { width: 80, height: 40 },
       layerOrigin: { x: 10, y: 5 },
