@@ -382,3 +382,111 @@ describe('a decoded image that nobody will take any more', () => {
     expect(removeAttribute).not.toHaveBeenCalled();
   });
 });
+
+describe('resolution reads after raster decode (PEWORK-1698)', () => {
+  function pngWithResolution() {
+    const png = pngWithChunks(3);
+    const phys = [...ascii('pHYs'), ...u32be(11811), ...u32be(11811), 1];
+    return concat([...png.subarray(0, -12)], [...u32be(9), ...phys, ...crc32(phys)], [...png.subarray(-12)]);
+  }
+
+  it.each([
+    { start: 0, end: 18, rejectRead: false },
+    { start: 33, end: 54, rejectRead: false },
+    { start: 81, end: 102, rejectRead: false },
+    { start: 81, end: 102, rejectRead: true },
+  ])(
+    'drains density read at byte $start without handing off a superseded raster (reject=$rejectRead)',
+    async (held) => {
+      const decode = vi.fn();
+      const { removeAttribute } = stubNativeDecode(decode);
+      const { file, reads } = countedFile(pngWithResolution(), 'photo.png', 'image/png');
+      let settle!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        settle = resolve;
+      });
+      let started!: () => void;
+      const reading = new Promise<void>((resolve) => {
+        started = resolve;
+      });
+      const slice = vi.mocked(file.slice).getMockImplementation()!;
+      vi.mocked(file.slice).mockImplementation((start, end) => {
+        const part = slice(start, end);
+        if (start !== held.start || end !== held.end) return part;
+        return {
+          arrayBuffer: async () => {
+            started();
+            await pending;
+            if (held.rejectRead) throw new Error('density read failed');
+            return part.arrayBuffer();
+          },
+        } as Blob;
+      });
+
+      let wanted = true;
+      const loading = loadDocumentFile(file, { isWanted: () => wanted });
+      // Race with completion so a regression that skips metadata fails without a hanging test.
+      await Promise.race([
+        reading,
+        loading.then(() => {
+          throw new Error('density was never read');
+        }),
+      ]);
+      expect(decode).toHaveBeenCalledOnce();
+      wanted = false;
+      expect(removeAttribute).not.toHaveBeenCalled();
+      const laterReads = reads.length;
+      settle();
+      await expect(loading).rejects.toThrow(SUPERSEDED);
+      expect(reads.length - laterReads).toBe(held.rejectRead ? 0 : 1);
+      expect(removeAttribute).toHaveBeenCalledExactlyOnceWith('src');
+    }
+  );
+
+  it('starts no PNG chunk read if Open is invalidated as its density header returns', async () => {
+    const { readRasterResolution } = await import('../raster-density.ts');
+    const { file, reads } = countedFile(pngWithResolution(), 'photo.png', 'image/png');
+    const superseded = new Error(SUPERSEDED);
+    let wanted = true;
+    const checkWanted = () => {
+      if (!wanted) throw superseded;
+      // Let the header's post-read check pass, then cancel before the chunk reader resumes.
+      if (reads.length === 1)
+        queueMicrotask(() => {
+          wanted = false;
+        });
+    };
+    await expect(readRasterResolution(file, checkWanted)).rejects.toBe(superseded);
+    expect(reads).toEqual([[0, 18]]);
+  });
+
+  it.each([
+    { checkLifetime: true, rejectRead: false },
+    { checkLifetime: true, rejectRead: true },
+    { checkLifetime: false, rejectRead: false },
+    { checkLifetime: false, rejectRead: true },
+  ])(
+    'keeps wanted pixels if density succeeds or fails (predicate=$checkLifetime, reject=$rejectRead)',
+    async ({ checkLifetime, rejectRead }) => {
+      const { removeAttribute } = stubNativeDecode();
+      const { file } = countedFile(pngWithResolution(), 'photo.png', 'image/png');
+      if (rejectRead) {
+        const slice = vi.mocked(file.slice).getMockImplementation()!;
+        vi.mocked(file.slice).mockImplementation((start, end) =>
+          start === 0 && end === 18
+            ? ({
+                arrayBuffer: async () => {
+                  throw new Error('density read failed');
+                },
+              } as unknown as Blob)
+            : slice(start, end)
+        );
+      }
+      const result = await loadDocumentFile(file, checkLifetime ? { isWanted: () => true } : undefined);
+      if (!('image' in result)) throw new Error('Expected a decoded raster');
+      expect(result.image?.removeAttribute).toBe(removeAttribute);
+      expect(result.resolution).toBe(rejectRead ? undefined : 300);
+      expect(removeAttribute).not.toHaveBeenCalled();
+    }
+  );
+});
