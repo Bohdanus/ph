@@ -452,6 +452,7 @@ export const useHistory = () => {
             // The processor's output, once it is known to be this step's alone: only the built-in eraser promises
             // a canvas nobody else holds. Another one may hand back a cache or an input it only borrows.
             let ownOutput: ToolResult[0] | undefined;
+            let replayed: Layer | undefined;
             try {
               // Sample All Layers: the document as replayed up to this stroke, which is what the
               // live preview composited from the committed layers when the stroke was made.
@@ -484,7 +485,7 @@ export const useHistory = () => {
               // re-evaluated a transform and a filter the canvas already carried, at the layer's
               // original `pos` instead of the evaluated one. The disabled entries survive, so
               // `toggleDisabled()` still governs them.
-              return holdRaster({
+              replayed = holdRaster({
                 ...layer,
                 pos: patch ? { ...staged.bounds, ...patch } : { ...staged.bounds },
                 operations: operationsRetainedAfterBake(layer),
@@ -500,14 +501,16 @@ export const useHistory = () => {
                 ),
                 presentationBounds: null,
               });
-            } catch (error) {
-              // PEWORK-1571: a refused step publishes nothing, so what was made for it goes back now. The layer's
-              // own raster is borrowed and stays.
+              return replayed;
+            } finally {
+              // Retire step-owned scratch after its last read. A staged canvas or backing can also be the
+              // replay result, so keep it when ownership moves to the returned layer.
               const own = new Set([staged.bitmap, staged.backing?.canvas, ownOutput]);
               own.delete(bitmap);
-              own.delete(undefined);
-              own.forEach((surface) => releaseCanvas(surface as OffscreenCanvas));
-              throw error;
+              own.delete(replayed?.tmpCanvas ?? undefined);
+              for (const surface of own) {
+                if (surface) releaseCanvas(surface);
+              }
             }
           },
         },

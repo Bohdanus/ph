@@ -30,7 +30,10 @@ vi.mock('../layer-renderer.ts', async (importOriginal) => ({
 }));
 
 // Stands in for the built-in Eraser, whose identity the replay checks. The tests above spy over it.
-const softEraser = vi.hoisted(() => ({ refuseCoverage: false }));
+const softEraser = vi.hoisted(() => ({
+  refuseCoverage: false,
+  outputs: [] as Array<{ width: number; height: number }>,
+}));
 vi.mock('../../tools/eraser.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../tools/eraser.ts')>()),
   eraser:
@@ -38,9 +41,10 @@ vi.mock('../../tools/eraser.ts', async (importOriginal) => ({
     () => {
       const coverage = bitmap.data.every((byte) => byte === 255);
       const wrong = coverage && softEraser.refuseCoverage;
-      const out = new OffscreenCanvas(wrong ? 1 : size.width, wrong ? 1 : size.height) as unknown as {
+      const out = new OffscreenCanvas(wrong ? 1 : size.width, wrong ? 1 : size.height) as OffscreenCanvas & {
         data: Uint8ClampedArray;
       };
+      softEraser.outputs.push(out);
       // One logical cell is erased: in the pixels, and in the coverage the backing restore reads.
       if (!wrong) {
         out.data.set(bitmap.data);
@@ -120,18 +124,17 @@ const bytesOf = (source: unknown) => {
 const size = { width: 3, height: 2 };
 const frame = documentFrameFromSize(size);
 const bounds = { x: 10, y: 10, ...size };
-// A 2x backing of the 3x2 logical layer; every physical pixel is distinct.
-function backingFixture() {
-  const canvas = new SoftCanvas(6, 4);
-  for (let i = 0; i < 24; i++) canvas.data.set([10 + i, 3, 4, 255], i * 4);
+// Every physical pixel is distinct. The default 6x4 source is a 2x backing for the 3x2 layer.
+function rasterFixture(width = 6, height = 4) {
+  const canvas = new SoftCanvas(width, height);
+  for (let i = 0; i < width * height; i++) canvas.data.set([10 + i, 3, 4, 255], i * 4);
   return canvas;
 }
 function useHarness() {
   const [store, dispatch] = useStore();
   return { store, dispatch, layers: useLayers(), history: useHistory() };
 }
-function mount(documentId: string) {
-  const source = backingFixture();
+function mount(documentId: string, source = rasterFixture()) {
   const layer: Layer = {
     id: 'raster',
     name: 'Raster',
@@ -188,6 +191,7 @@ const current = (hook: ReturnType<typeof mount>) => {
 const args = (value: Record<string, unknown>) => value as unknown as ToolArgs;
 
 beforeEach(() => {
+  softEraser.outputs.length = 0;
   vi.stubGlobal('OffscreenCanvas', SoftCanvas);
   vi.stubGlobal('createImageBitmap', async (source: SoftCanvas) => ({
     width: source.width,
@@ -274,10 +278,13 @@ describe('raster backing through the live commit and history replay', () => {
   it('publishes the same backing bytes, honouring a growth patch, live and after undo/redo', async () => {
     const id = 'raster-backing-live-replay-grow';
     const hook = mount(id);
+    const processed: Array<{ bitmap: SoftCanvas; backing: SoftCanvas; output: SoftCanvas }> = [];
     try {
       vi.spyOn(toolProcessors.brush, 'imageProcessor').mockImplementation((params) => () => {
-        const staged = (params as unknown as { bitmap: SoftCanvas }).bitmap;
+        const input = params as unknown as { bitmap: SoftCanvas; backing: SoftCanvas };
+        const staged = input.bitmap;
         const grown = new SoftCanvas(4, 3);
+        processed.push({ bitmap: staged, backing: input.backing, output: grown });
         for (let y = 0; y < 2; y++) {
           grown.data.set(staged.data.subarray(y * 12, y * 12 + 12), ((y + 1) * 4 + 1) * 4);
         }
@@ -315,6 +322,7 @@ describe('raster backing through the live commit and history replay', () => {
         await hook.result.current.history.undo();
       });
       expect(current(hook).dims).toEqual([6, 4]);
+      processed.length = 0;
       await act(async () => {
         await hook.result.current.history.redo();
       });
@@ -322,6 +330,14 @@ describe('raster backing through the live commit and history replay', () => {
       expect(replayed.dims).toEqual([8, 6]);
       expect(replayed.layer.pos).toEqual({ x: 9, y: 9, width: 4, height: 3 });
       expect(replayed.pixels).toEqual(live.pixels);
+      expect(processed).toHaveLength(1);
+      const [{ bitmap, backing, output }] = processed;
+      expect([bitmap.width, bitmap.height]).toEqual([0, 0]);
+      expect([backing.width, backing.height]).toEqual([0, 0]);
+      // A processor without an output ownership contract can return a cached canvas.
+      expect([output.width, output.height]).toEqual([4, 3]);
+      expect(output.data.slice(0, 4)).toEqual(Uint8ClampedArray.of(77, 0, 0, 255));
+      expect([hook.source.width, hook.source.height, Array.from(hook.source.data)]).toEqual([6, 4, hook.original]);
     } finally {
       hook.unmount();
       getAssetRegistry().disposeDocument(id);
@@ -366,6 +382,51 @@ describe('raster backing through the live commit and history replay', () => {
         await hook.result.current.history.redo();
       });
       expect(current(hook).pixels).toEqual(expected);
+    } finally {
+      hook.unmount();
+      getAssetRegistry().disposeDocument(id);
+    }
+  });
+
+  it.each([
+    {
+      density: '2x',
+      dimensions: [6, 4],
+      outputSizes: [
+        [0, 0],
+        [0, 0],
+      ],
+    },
+    { density: '1x', dimensions: [3, 2], outputSizes: [[3, 2]] },
+  ] as const)('keeps only the adopted Eraser raster on $density Redo', async ({ density, dimensions, outputSizes }) => {
+    const id = `raster-backing-replay-eraser-scratch-${density}`;
+    const hook = mount(id, rasterFixture(dimensions[0], dimensions[1]));
+    try {
+      await act(async () => {
+        expect(
+          await hook.result.current.layers.updateLayerByTool({
+            id: 'raster',
+            toolArgs: args({ toolName: 'eraser' }),
+          })
+        ).toBe(true);
+      });
+      const live = current(hook);
+      expect(live.pixels).not.toEqual(hook.original);
+      await act(async () => {
+        await hook.result.current.history.undo();
+      });
+      expect(current(hook).pixels).toEqual(hook.original);
+      softEraser.outputs.length = 0;
+
+      await act(async () => {
+        await hook.result.current.history.redo();
+      });
+      expect(hook.result.current.store.historyIndex).toBe(1);
+      expect(current(hook).dims).toEqual(dimensions);
+      expect(current(hook).pixels).toEqual(live.pixels);
+      expect([hook.source.width, hook.source.height]).toEqual(dimensions);
+      expect(Array.from(hook.source.data)).toEqual(hook.original);
+      expect(softEraser.outputs.map(({ width, height }) => [width, height])).toEqual(outputSizes);
     } finally {
       hook.unmount();
       getAssetRegistry().disposeDocument(id);

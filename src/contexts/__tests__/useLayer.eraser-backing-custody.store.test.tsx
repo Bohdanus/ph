@@ -428,7 +428,7 @@ describe('a refused Eraser preview on a dense layer', () => {
 });
 
 describe('a committed Eraser stroke and its replay on a dense layer', () => {
-  it('gives back the two scratch canvases on the commit, the undo and the redo, and replays the same picture', async () => {
+  it('gives back staging, output and coverage scratch while replaying the same picture', async () => {
     const handle = await open('dense');
     const base = shown(handle);
 
@@ -451,15 +451,18 @@ describe('a committed Eraser stroke and its replay on a dense layer', () => {
       await handle.result.current.history.undo();
     });
     expect(shown(handle).committed).toBe(base.committed);
+    const redoMark = made.length;
     await act(async () => {
       await handle.result.current.history.redo();
     });
     expect(shown(handle).committed).toBe(live);
 
     const after = held(handle.result.current.store);
-    const scratch = made.slice(mark).filter((canvas) => !after.has(canvas) && zeroings(canvas) === '1w/1h');
-    // The commit: staged raster, output and the two scratch canvases. The redo: the two scratch canvases.
-    expect(scratch).toHaveLength(6);
+    const releasedScratch = (from: number, to?: number) =>
+      made.slice(from, to).filter((canvas) => !after.has(canvas) && zeroings(canvas) === '1w/1h');
+    // Both paths retire the staged raster, the logical output, the opaque input and the coverage output.
+    expect(releasedScratch(mark, redoMark)).toHaveLength(4);
+    expect(releasedScratch(redoMark)).toHaveLength(4);
     expect([...after].filter((canvas) => zeroings(canvas) !== '0w/0h')).toEqual([]);
     handle.unmount();
   });
