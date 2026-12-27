@@ -1,5 +1,6 @@
 import type { RefObject } from 'react';
 import { resizeCanvas } from './canvas.ts';
+import { finishDisposals } from '../contexts/disposal-errors.ts';
 import { assertWithinDocumentPixelBudget } from '../contexts/raster-utils.ts';
 
 type CanvasRef = RefObject<HTMLCanvasElement | null>;
@@ -7,6 +8,7 @@ type Owner = { replace: (canvas: HTMLCanvasElement) => void; current: () => HTML
 const owners = new WeakMap<CanvasRef, Owner>();
 type Prepared = {
   documentId: string;
+  refs: readonly CanvasRef[];
   freeReplaced: boolean;
   entries: { ref: CanvasRef; owner: Owner; old: HTMLCanvasElement; next: HTMLCanvasElement }[];
   /**
@@ -17,10 +19,10 @@ type Prepared = {
   waiting: (() => void)[];
 };
 const pending = new WeakMap<CanvasRef, Prepared>();
-const pendingKeys = new WeakMap<CanvasRef, CanvasRef>();
+const heldRefs = new WeakMap<CanvasRef, Prepared>();
 
 /** Whether replacement canvases are staged for this ref and not yet published or released. */
-export const isDocumentSurfacePending = (ref: CanvasRef): boolean => pendingKeys.has(ref);
+export const isDocumentSurfacePending = (ref: CanvasRef): boolean => heldRefs.has(ref);
 
 const unfreedFailures = new WeakSet<object>();
 
@@ -42,8 +44,14 @@ export function leftSurfacesUnfreed(error: unknown): boolean {
 /** Whether the backing store is known to be gone. */
 function release(canvas: HTMLCanvasElement): boolean {
   try {
-    canvas.width = 0;
-    canvas.height = 0;
+    finishDisposals([
+      () => {
+        canvas.width = 0;
+      },
+      () => {
+        canvas.height = 0;
+      },
+    ]);
     return canvas.width === 0 && canvas.height === 0;
   } catch {
     return false;
@@ -55,10 +63,21 @@ const releaseAll = (canvases: readonly HTMLCanvasElement[]) => canvases.map(rele
 
 const releaseStaged = (prepared: Prepared) => releaseAll(prepared.entries.map((entry) => entry.next));
 
+function runWaiters(waiting: readonly (() => void)[]) {
+  try {
+    finishDisposals(waiting);
+  } catch (error) {
+    console.error('A document canvas settlement callback failed', error);
+  }
+}
+
 function settle(prepared: Prepared, freed: boolean) {
+  for (const ref of prepared.refs) {
+    if (heldRefs.get(ref) === prepared) heldRefs.delete(ref);
+  }
   prepared.state = freed ? 'settled' : 'unfreed';
   const waiting = prepared.waiting.splice(0);
-  if (freed) for (const run of waiting) run();
+  if (freed) runWaiters(waiting);
   else {
     unfreedCanvases = true;
     console.error('A document canvas could not be freed; memory held for it stays charged');
@@ -67,8 +86,8 @@ function settle(prepared: Prepared, freed: boolean) {
 
 /** Ends a publication that will not happen: the outgoing canvases stay, the staged ones go. */
 function discard(key: CanvasRef, prepared: Prepared) {
+  if (pending.get(key) !== prepared) return;
   pending.delete(key);
-  for (const entry of prepared.entries) pendingKeys.delete(entry.ref);
   settle(prepared, releaseStaged(prepared));
 }
 
@@ -77,9 +96,8 @@ export function registerDocumentSurface(ref: CanvasRef, owner: Owner) {
   return () => {
     if (owners.get(ref) === owner) {
       owners.delete(ref);
-      const key = pendingKeys.get(ref);
-      const prepared = key && pending.get(key);
-      if (key && prepared) discard(key, prepared);
+      const prepared = heldRefs.get(ref);
+      if (prepared) discard(prepared.refs[0]!, prepared);
     }
   };
 }
@@ -107,26 +125,32 @@ export function prepareDocumentSurfaces(
   assertWithinDocumentPixelBudget(backing, 'Document display');
   if (!Number.isSafeInteger(backing.width) || !Number.isSafeInteger(backing.height))
     throw new Error('Invalid display dimensions');
-  const prepared: Prepared = { documentId, entries: [], freeReplaced, state: 'pending', waiting: [] };
-  const key = refs[0];
+  const group = [...refs];
+  const key = group[0];
+  if (!key) throw new Error('Document canvas group is missing');
+  if (new Set(group).size !== group.length) throw new Error('Duplicate document canvas ref');
+  if (group.some((ref) => heldRefs.has(ref))) throw new Error('Another document surface publication is pending');
+
+  const prepared: Prepared = { documentId, refs: group, entries: [], freeReplaced, state: 'pending', waiting: [] };
+  for (const ref of group) heldRefs.set(ref, prepared);
   try {
-    if (!key) throw new Error('Document canvas group is missing');
-    for (const ref of refs) {
+    for (const ref of group) {
       const old = ref.current;
       if (!old) continue;
       const owner = owners.get(ref);
       if (!owner || owner.current() !== old) throw new Error('Document canvas owner is unavailable');
       const next = old.ownerDocument.createElement('canvas');
+      prepared.entries.push({ ref, owner, old, next });
       for (const attr of Array.from(old.attributes)) {
         if (attr.name !== 'width' && attr.name !== 'height') next.setAttribute(attr.name, attr.value);
       }
-      prepared.entries.push({ ref, owner, old, next });
       resizeCanvas(next, width, height, ratio);
       if (!next.getContext('2d')) throw new Error('Unable to prepare document canvas');
     }
-    if (pending.has(key)) throw new Error('Another document surface publication is pending');
   } catch (error) {
-    if (releaseStaged(prepared)) throw error;
+    const freed = releaseStaged(prepared);
+    for (const ref of group) heldRefs.delete(ref);
+    if (freed) throw error;
     unfreedCanvases = true;
     const failure = error instanceof Error ? error : new Error(String(error));
     unfreedFailures.add(failure);
@@ -137,7 +161,7 @@ export function prepareDocumentSurfaces(
    * confirmed.
    */
   const whenSettled = (run: () => void) => {
-    if (prepared.state === 'settled') run();
+    if (prepared.state === 'settled') runWaiters([run]);
     else if (prepared.state === 'pending') prepared.waiting.push(run);
   };
   if (prepared.entries.length === 0) {
@@ -145,10 +169,9 @@ export function prepareDocumentSurfaces(
     return { cancel() {}, whenSettled };
   }
   pending.set(key, prepared);
-  for (const entry of prepared.entries) pendingKeys.set(entry.ref, key);
   return {
     cancel() {
-      if (pending.get(key) === prepared) discard(key, prepared);
+      discard(key, prepared);
     },
     whenSettled,
   };
@@ -162,17 +185,17 @@ export function publishDocumentSurfaces(key: CanvasRef, documentId: string) {
     discard(key, prepared);
     return;
   }
-  for (const entry of prepared.entries) {
-    if (owners.get(entry.ref) !== entry.owner || entry.owner.current() !== entry.old) {
-      discard(key, prepared);
-      throw new Error('Document canvas owner changed before publication');
-    }
-  }
-  // No React fiber owns the canvas children: each Surface owns its sole DOM child.
-  // All owners are checked before the first replacement, with no asynchronous boundary.
+  // Publication consumes the pending handle, but overlapping staging is still refused until settlement.
+  pending.delete(key);
   const replaced: typeof prepared.entries = [];
   let freed = false;
   try {
+    // All owners are checked before the first replacement, with no asynchronous boundary.
+    for (const entry of prepared.entries) {
+      if (owners.get(entry.ref) !== entry.owner || entry.owner.current() !== entry.old) {
+        throw new Error('Document canvas owner changed before publication');
+      }
+    }
     for (const entry of prepared.entries) {
       // Include a throwing replacement: it may have changed the DOM before throwing.
       replaced.push(entry);
@@ -191,14 +214,19 @@ export function publishDocumentSurfaces(key: CanvasRef, documentId: string) {
       }
     }
     // Where the rollback failed the staged canvas may be the one on screen: it stays, and so does the outgoing one.
-    const back = prepared.entries.filter((entry) => entry.owner.current() !== entry.next);
-    freed =
-      releaseAll(back.map((entry) => entry.next)) &&
-      prepared.entries.every((entry) => entry.owner.current() === entry.old);
+    freed = prepared.entries
+      .map((entry) => {
+        if (!replaced.includes(entry)) return release(entry.next);
+        try {
+          const current = entry.owner.current();
+          return current !== entry.next && release(entry.next) && current === entry.old;
+        } catch {
+          return false;
+        }
+      })
+      .every(Boolean);
     throw error;
   } finally {
-    pending.delete(key);
-    for (const entry of prepared.entries) pendingKeys.delete(entry.ref);
     settle(prepared, freed);
   }
 }
