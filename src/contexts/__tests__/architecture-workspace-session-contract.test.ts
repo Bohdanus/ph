@@ -1069,6 +1069,14 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
     'app-global',
     'the ledger charges of the one set of overlay canvases, keyed by their surface refs and returned with the canvas',
   ],
+  'src/contexts/display-backing.ts failedGrowth': [
+    'app-global',
+    'growth reservations tied to the exact overlay backing until it is restored or confirmed freed',
+  ],
+  'src/contexts/display-backing.ts retiredCharges': [
+    'app-global',
+    'retired overlay leases awaiting backing reset or with an uncertain release outcome, keyed by their exact charge',
+  ],
   'src/contexts/display-backing.ts listeners': ['app-global', 'subscribers to the retry count'],
   'src/contexts/history-model.ts ownDeepFrozenCopies': [
     'app-global',
@@ -1458,7 +1466,7 @@ describe('census: the store actions, fields and module state, classified', () =>
     const containers = moduleLevelContainers();
     expect(containers.filter((c) => !Object.hasOwn(MODULE_CONTAINERS, c))).toEqual([]);
     expect(Object.keys(MODULE_CONTAINERS).filter((c) => !containers.includes(c))).toEqual([]);
-    expect(containers.length).toBe(57);
+    expect(containers).toHaveLength(Object.keys(MODULE_CONTAINERS).length);
   });
 
   it('the known mutable tables are still declared in source', () => {
