@@ -67,23 +67,31 @@ This section is guidance on cost. It is not a limit on access.
 
 ## Picking eligible work
 
-The `state` column alone does not say whether a card may be picked. An unowned `Proposed` card can carry a HOLD, "not eligible" or "withdrawn" note in its body or evidence, and the auto-generated prescreen cards (lanes starting `Kilo prescreen`) are triage candidates, not implementation tickets. Use one shared predicate so nobody hand-writes a different filter:
+Use three checks at intake. Each answers a different question.
 
-```sql
-select code, title
-from work_items
-where state = 'Proposed'
-  and owner_agent_id is null
-  and coalesce(lane, '') not ilike 'Kilo prescreen%'
-  and title not like '[CANDIDATE%'
-  and body !~* '(\mHOLD\M|not eligible|ineligible|withdrawn)'
-  and coalesce(evidence, '') !~* '(\mHOLD\M|not eligible|ineligible|withdrawn)'
-  and not exists (
-    select 1 from unnest(dependencies) d
-    join work_items x on x.code = d
-    where x.state <> 'Done')
-order by created_at;
-```
+1. **Live selector visibility.** Print the [read-only parity query](KING-PICKUP-REPORT.md#live-selector-parity)
+   with `npm run --silent king:context -- --pickup-parity-sql PEWORK-1684` and run the emitted
+   `SELECT` in the authorized King SQL editor. It reuses the PEWORK-1612 versioned catalog
+   audit and compares the deployed selector's candidates with the retired documentation
+   query. A catalog mismatch means live visibility is unknown. Use `rpc_match` on the named
+   row and `rpc_reason` to investigate. This query does not simulate claim locking, role checks,
+   final admission, or a changing queue. Calling `pickup()` to count candidates would register
+   or update an agent and could claim work.
+2. **Executor eligibility.** Re-read the exact card, current ownership, overlap and
+   prerequisites. Use the [dispatch validator](KING-DISPATCH-VALIDATOR.md) for a conservative
+   check, then follow the existing authorized dispatch route. The observed live RPC allows a
+   present dependency in `Done` or `Review` and lists the latter in `review_dependencies`.
+   A missing dependency fails closed. Review can expose diagnostic or test-only work when
+   its ticket explicitly permits that scope. It establishes neither publication nor a usable
+   runtime prerequisite. The conservative validator still requires hard prerequisites to be
+   Done or to have an applicable approved partial receipt under its rules. Verify rollout
+   of any [database-side admission controls](DISPATCH-ADMISSION-ROLLOUT.md) separately.
+3. **Disposition.** Observe explicit holds, prescreens, stale attempts, delivery evidence,
+   native or approval requirements, and existing custody even when the selector matches.
+   For example, the observed RPC excludes any prior attempt and can exclude an ordinary
+   message through an historical subject match such as `unclaimed`. Reconcile such a row
+   through the coordinator and the supported fenced workflow. Use named review or publisher
+   routing for existing candidates. Preserve the message, dependency and attempt history.
 
 Before implementing a picked ticket, check what git already holds: `npm run king:landed -- PEWORK-123`. It is read-only, does not fetch, and prints `contained`, `possible` (only on another branch, or reverted), `none` or `unknown` (exit 3: a missing or shallow ref, or a revert that was itself reverted; never proof of absence), with canonical, mirror and local `main` shown separately. A `main` that another one already contains is behind and is not counted. On `contained`, stop and hand off through the fenced path: the transition above that names the expected owner, state and attempt, with the commit ids as evidence.
 
@@ -100,7 +108,7 @@ To turn that report into tickets (the coordination loop's job, once per normal r
 1. `node scripts/king-pr-intake.mjs --cards-sql PEWORK-12,...` prints a read-only query; name the parent cards your leads use. Run it, and take `cards` and `cardTotal` from its result.
 2. `gh pr list -R Bohdanus/ph --state open --limit 200 --json <fields in --help>` gives `pullRequests`; record the limit used. Take `originTip` and `mirrorTip` from `git ls-remote <remote> refs/heads/main`.
 3. For each PR you have actually checked, add one evidence row: `number`, `observedHeadSha`, `kind`, the `ancestry` receipt, and a `lead` (parent card, scope, receipts, changed paths). A title is never evidence of kind or scope.
-4. `node scripts/king-pr-intake.mjs --handoff AGENT_UUID INPUT.json` prints `actions` with their `sql`, plus `held` and `skipped`. Run each statement as printed; sending one again after a lost reply does nothing. Read a new card back and check that it is `Proposed`, unowned and returned by the picking query above.
+4. `node scripts/king-pr-intake.mjs --handoff AGENT_UUID INPUT.json` prints `actions` with their `sql`, plus `held` and `skipped`. Run each statement as printed; sending one again after a lost reply does nothing. Read a new card back and check that it is `Proposed` and unowned, then check selector visibility and route it as described above.
 
 Exit 3 (truncated, incomplete or older than 30 minutes) plans nothing: retry on the next run. `held` needs a person:
 
@@ -112,9 +120,9 @@ Exit 3 (truncated, incomplete or older than 30 minutes) plans nothing: retry on 
 - `parent-is-a-ticket-for-this-pr`: name the original parent card instead.
 - `pr-not-open`: the PR closed. Delivery or replacement needs proof before the card changes; the planner cannot record it.
 
-Notes are appended to a card's body. The one exception is a delivery note, written to `evidence` with "Not eligible for pickup", so the picking query and the dispatch check stop offering the card. Ticket markers count only in a body. The planner never claims, closes, reassigns or changes a card's state.
+Notes are appended to a card's body. The one exception is a delivery note, written to `evidence` with "Not eligible for pickup", so consumers have an explicit delivery disposition to reconcile before dispatch. Ticket markers count only in a body. The planner never claims, closes, reassigns or changes a card's state.
 
-A card that passes still needs an overlap check (`git log` on its files, other agents' open branches) before the claim. `docs/handoffs/prescreen-triage-20261217.md` records the verdicts for the prescreen cards so they need no second triage. A shared view with the same predicate needs an owner-rehearsed schema change and is not part of this note.
+`docs/handoffs/prescreen-triage-20261217.md` records the existing prescreen verdicts. The parity report requires no schema change.
 
 ## Implementation and publication
 
