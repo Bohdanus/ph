@@ -8,6 +8,7 @@ import {
   skinProtection,
   srgb8ToLinear,
 } from '../util/scene-linear-tonal.ts';
+import { releaseCanvas } from '../util/release-canvas.ts';
 import type { BitmapSource, Point, Size } from '../contexts/general-types.ts';
 import type { Rgba } from '../util/pixels.ts';
 import type { ProcessorToolParams, ToolResult } from './toolProcessors.ts';
@@ -428,38 +429,43 @@ const scalePaintedChromaLinear = (
  */
 const applySponge = (bitmap: BitmapSource, size: Size, args: SpongeToolArgs): ToolResult => {
   const canvas = new OffscreenCanvas(size.width, size.height);
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return [canvas];
+  try {
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return [canvas];
 
-  // Always the committed layer raster: a preview never extends a previous preview (PEWORK-200).
-  ctx.drawImage(bitmap, 0, 0);
+    // Always the committed layer raster: a preview never extends a previous preview (PEWORK-200).
+    ctx.drawImage(bitmap, 0, 0);
 
-  // A reduced canvas environment has no read-back at all (the default test canvas mock
-  // documents that the global mock deliberately omits it, and production guards on
-  // exactly this). The drawn source is then the best answer available.
-  if (typeof ctx.getImageData !== 'function' || typeof ctx.putImageData !== 'function') return [canvas];
+    // A reduced canvas environment has no read-back at all (the default test canvas mock
+    // documents that the global mock deliberately omits it, and production guards on
+    // exactly this). The drawn source is then the best answer available.
+    if (typeof ctx.getImageData !== 'function' || typeof ctx.putImageData !== 'function') return [canvas];
 
-  const extent = pixelExtent(size);
-  if (extent.width === 0 || extent.height === 0) return [canvas];
+    const extent = pixelExtent(size);
+    if (extent.width === 0 || extent.height === 0) return [canvas];
 
-  const coverage = clipCoverageToSelection(
-    buildStrokeCoverage(extent, Array.isArray(args.points) ? args.points : [], tipSettings(args)),
-    extent,
-    args.selection
-  );
-  if (!coverage) return [canvas];
+    const coverage = clipCoverageToSelection(
+      buildStrokeCoverage(extent, Array.isArray(args.points) ? args.points : [], tipSettings(args)),
+      extent,
+      args.selection
+    );
+    if (!coverage) return [canvas];
 
-  const imageData = ctx.getImageData(0, 0, extent.width, extent.height);
-  if (!imageData.data || imageData.data.length === 0) return [canvas];
+    const imageData = ctx.getImageData(0, 0, extent.width, extent.height);
+    if (!imageData.data || imageData.data.length === 0) return [canvas];
 
-  if (args.sceneLinear === true) {
-    scalePaintedChromaLinear(imageData.data, extent, coverage, args);
-  } else {
-    scalePaintedChroma(imageData.data, extent, coverage, args);
+    if (args.sceneLinear === true) {
+      scalePaintedChromaLinear(imageData.data, extent, coverage, args);
+    } else {
+      scalePaintedChroma(imageData.data, extent, coverage, args);
+    }
+    ctx.putImageData(imageData, 0, 0);
+
+    return [canvas];
+  } catch (error) {
+    releaseCanvas(canvas);
+    throw error;
   }
-  ctx.putImageData(imageData, 0, 0);
-
-  return [canvas];
 };
 
 /**
