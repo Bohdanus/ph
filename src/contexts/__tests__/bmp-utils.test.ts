@@ -764,14 +764,15 @@ describe('loadBmpFile', () => {
     await expect(loadBmpFile(blob)).rejects.toThrow('Invalid BMP signature');
   });
 
-  it('rasterises the decoded pixels onto a canvas and resolves the image', async () => {
+  it.each([false, true])('rasterises exact pixels with a lifetime check: %s', async (guarded) => {
     const data = gradient(3, 2);
     const bmp = await (await encodeBmp(canvasOf(3, 2, data))).arrayBuffer();
     // Installed after `canvasOf` so the per-canvas getContext spy cannot shadow the
     // prototype spy that `imageDataToImage` relies on.
     installImageHarness();
 
-    const pending = loadBmpFile(new Blob([bmp], { type: 'image/bmp' }));
+    const checkWanted = guarded ? vi.fn() : undefined;
+    const pending = loadBmpFile(new Blob([bmp], { type: 'image/bmp' }), checkWanted);
     await vi.waitFor(() => expect(imageStub).not.toBeNull());
     imageStub!.onload!.call(imageStub!, new Event('load'));
 
@@ -779,6 +780,7 @@ describe('loadBmpFile', () => {
     const image = putImageData.mock.calls[0][0];
     expect([image.width, image.height]).toEqual([3, 2]);
     expect(Array.from(image.data)).toEqual(Array.from(data));
+    if (checkWanted) expect(checkWanted).toHaveBeenCalled();
   });
 
   it('rejects when the decoded image has no usable dimensions', async () => {
@@ -1342,4 +1344,66 @@ describe('preflightBmpFile BI_ALPHABITFIELDS', () => {
 
     await expect(preflightBmpFile(blob)).rejects.toThrow('Unsupported BMP compression');
   });
+});
+
+describe('BMP Open request lifetime', () => {
+  it.each(['before header', 'during header', 'during payload', 'during alpha masks'] as const)(
+    'stops further work when superseded %s',
+    async (stage) => {
+      const alpha = stage === 'during alpha masks';
+      const bytes = buildBmp({
+        width: 1,
+        height: 1,
+        bitsPerPixel: alpha ? 32 : 24,
+        compression: alpha ? 6 : 0,
+        rows: [[[21, 43, 65, 255]]],
+      });
+      const file = new Blob([bytes], { type: 'image/bmp' });
+      const stageRange = stage === 'during header' ? [0, 54] : alpha ? [54, 70] : [0, bytes.byteLength];
+      const stale = new Error('superseded');
+      let wanted = stage !== 'before header';
+      const checkWanted = () => {
+        if (!wanted) throw stale;
+      };
+      let settle!: (buffer: ArrayBuffer) => void;
+      const held = new Promise<ArrayBuffer>((resolve) => {
+        settle = resolve;
+      });
+      let entered!: () => void;
+      const started = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      const slice = vi.spyOn(file, 'slice').mockImplementation((start, end) => {
+        const view = bytes.slice(start, end);
+        return {
+          arrayBuffer: async () => {
+            if (start === stageRange[0] && end === stageRange[1]) {
+              entered();
+              return held;
+            }
+            return view;
+          },
+        } as Blob;
+      });
+      const raster = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(() => {
+        throw new Error('unexpected raster work');
+      });
+      const pending = alpha
+        ? preflightBmpFile(file, { allowNativeCompression: true, checkWanted })
+        : loadBmpFile(file, checkWanted);
+      const rejected = expect(pending).rejects.toBe(stale);
+
+      if (stage !== 'before header') {
+        await Promise.race([started, pending]);
+        wanted = false;
+      }
+      // An invalid held payload distinguishes the lifetime check from the decoder's validation.
+      settle(stage === 'during payload' ? new ArrayBuffer(0) : bytes.slice(stageRange[0], stageRange[1]));
+      await rejected;
+      expect(slice.mock.calls.map(([start, end]) => [start, end])).toEqual(
+        stage === 'before header' ? [] : stage === 'during header' ? [[0, 54]] : [[0, 54], stageRange]
+      );
+      expect(raster).not.toHaveBeenCalled();
+    }
+  );
 });
