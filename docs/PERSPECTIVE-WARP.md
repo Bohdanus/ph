@@ -21,19 +21,22 @@ own, tested against stated geometric invariants. It claims no Photoshop equivale
 
 ## Perspective Warp
 
+See the [PEWORK-1390 source and capture matrix](handoffs/pework-1390-perspective-warp-fixture.md)
+for current Adobe Help references and the native fixture.
+
 ### Baseline and deviations
 
-[ticket-adobe] Edit > Perspective Warp has a Layout mode (draw quads along image planes) and a Warp mode (move
-corners). Auto-level buttons level horizontals, straighten verticals, or both; Shift-click a line to make it vertical;
-corners snap together when dragged close; the warp can remove pixels at the frame edge.
+Adobe Help documents Layout for drawing quads and Warp for adjusting them. Warp offers horizontal, vertical and
+combined automatic controls. Shift-click locks a straightened quad edge. The current help references and open questions
+about axis selection and joining are in the capture matrix above. [ticket-adobe] A warp can remove pixels at the frame edge.
 
-| Photoshop behaviour               | This prototype                                                                                                |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| Layout then Warp modes            | Same two modes, `PerspectiveWarpModel.mode`                                                                   |
-| Corners snap when dragged close   | `moveLayoutCorner(..., snapRadius)` snaps to another plane's corner and copies its coordinates exactly (weld) |
-| Auto-level / straighten verticals | **Not implemented.** Needs line detection, which this ticket excludes. See open questions                     |
-| Edge pixels can be lost           | Holes inside a plane stay transparent; `outside: 'source'` fills only pixels outside every plane              |
-| Needs the GPU preference          | Not applicable: CPU reference through the existing resampler                                                  |
+| Photoshop behaviour                    | This prototype                                                                                                |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| Layout then Warp modes                 | Same two modes, `PerspectiveWarpModel.mode`                                                                   |
+| Connected quads can be edited together | `moveLayoutCorner(..., snapRadius)` snaps to another plane's corner and copies its coordinates exactly (weld) |
+| Auto-level / straighten verticals      | **Not implemented.** Straightening inputs and constraints need qualification. See open questions              |
+| Edge pixels can be lost                | Holes inside a plane stay transparent; `outside: 'source'` fills only pixels outside every plane              |
+| Needs the GPU preference               | Not applicable: CPU reference through the existing resampler                                                  |
 
 ### Model
 
@@ -198,8 +201,8 @@ residual on held-out lines not used for the fit, and parameter stability under l
 
 1. **Back to layout resets the warp.** Photoshop's behaviour here is not established; we chose the simple, lossless-
    for-layout rule. Confirm and record any departure in `OVERRIDES.md` only if the operator decides to depart.
-2. **Auto-level and vertical straightening** (Shift-click a line, level buttons) are not implemented: they need line
-   input and a rule for how a leveled plane re-solves its destination quad.
+2. **Auto-level and edge straightening** need qualification for input scope and how the destination quads
+   are re-solved. PEWORK-1390 covers lock behavior, both orientations and the geometry-only control.
 3. **Seam content continuity.** Position continuity holds; parameterisation continuity does not. Options: blend wider,
    constrain neighbouring planes to share a vanishing line, or accept.
 4. **Edge pixel fill.** The existing resampler returns transparent outside the source, so edge extension is not
