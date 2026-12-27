@@ -174,6 +174,68 @@ describe('task worktree provisioning', () => {
     expect(repo.git('-C', failure.receipt.worktreePath, 'log', '-1', '--format=%s')).toBe('advanced during install');
   });
 
+  function beginNoDiffMerge(repo, options, worktree) {
+    const incoming = repo.git('commit-tree', options.expectTree, '-p', options.base, '-m', 'empty incoming commit');
+    repo.git('-C', worktree, 'merge', '--no-ff', '--no-commit', incoming);
+    expect(repo.git('-C', worktree, 'rev-parse', 'HEAD')).toBe(options.base);
+    expect(repo.git('-C', worktree, 'rev-parse', 'HEAD^{tree}')).toBe(options.expectTree);
+    expect(repo.git('-C', worktree, '--no-optional-locks', 'status', '--porcelain')).toBe('');
+    expect(repo.git('-C', worktree, 'rev-parse', 'MERGE_HEAD')).toBe(incoming);
+    return incoming;
+  }
+
+  it('refuses reuse of a reviewed checkout in a no-diff merge, preserving owner, index and marker', async () => {
+    const repo = createRepo();
+    const options = reviewedOptions(repo);
+    const created = await provisionTask(options);
+    const worktree = created.worktreePath;
+    const incoming = beginNoDiffMerge(repo, options, worktree);
+    const gitDir = currentGitDir(worktree);
+    const index = readFileSync(join(gitDir, 'index'));
+    const owner = readFileSync(join(gitDir, 'ph-owner.json'));
+    options.install.mockClear();
+    options.installDeps.mockClear();
+
+    await expect(provisionTask(options)).rejects.toThrow('unfinished Git operation');
+
+    expect(repo.git('-C', worktree, 'rev-parse', 'MERGE_HEAD')).toBe(incoming);
+    expect(readFileSync(join(gitDir, 'index'))).toEqual(index);
+    expect(readFileSync(join(gitDir, 'ph-owner.json'))).toEqual(owner);
+    expect(options.install).not.toHaveBeenCalled();
+    expect(options.installDeps).not.toHaveBeenCalled();
+  });
+
+  it('reports a partial provisioning receipt when a no-diff merge starts during dependencies', async () => {
+    const repo = createRepo();
+    const options = reviewedOptions(repo);
+    let incoming;
+    options.installDeps.mockImplementation((worktree) => {
+      incoming = beginNoDiffMerge(repo, options, worktree);
+    });
+
+    const failure = await provisionTask(options).catch((error) => error);
+
+    expect(failure).toMatchObject({
+      stage: 'dependencies',
+      message: expect.stringContaining('unfinished Git operation'),
+    });
+    expect(repo.git('-C', failure.receipt.worktreePath, 'rev-parse', 'MERGE_HEAD')).toBe(incoming);
+  });
+
+  it('rejects inherited index routing before acquiring a lock for a reviewed checkout', async () => {
+    const repo = createRepo();
+    const options = reviewedOptions(repo);
+    const acquireLock = vi.fn();
+    vi.stubEnv('GIT_INDEX_FILE', join(repo.root, 'alternate-index'));
+    try {
+      await expect(provisionTask({ ...options, acquireLock })).rejects.toThrow('inherited Git routing: GIT_INDEX_FILE');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(acquireLock).not.toHaveBeenCalled();
+    expect(options.install).not.toHaveBeenCalled();
+  });
+
   it('accepts a CLI tree pin but refuses symbolic base names and adoption for pinned provisioning', async () => {
     const repo = createRepo();
     const options = reviewedOptions(repo);

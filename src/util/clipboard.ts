@@ -59,6 +59,17 @@ export async function copyRectToClipboard({
   }
 }
 
+/**
+ * Thrown by a decoder to say that the image is turned away for good: no other encoding of it, and no other item, is to be
+ * read or decoded in its place. Any other error means only that this encoding could not be used.
+ */
+export class ClipboardImageTurnedAway extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ClipboardImageTurnedAway';
+  }
+}
+
 export async function readImageFromClipboard({
   clipboard = typeof navigator !== 'undefined' ? navigator.clipboard : null,
   decodeImage,
@@ -73,7 +84,9 @@ export async function readImageFromClipboard({
           const blob = await item.getType(mimeType);
           const bitmap = await decodeImage(blob, mimeType);
           return { bitmap, mimeType };
-        } catch {
+        } catch (error) {
+          // The image was turned away for good: the other encodings are not even fetched.
+          if (error instanceof ClipboardImageTurnedAway) return null;
           // An item may expose multiple image encodings; keep trying after an unsupported one.
         }
       }

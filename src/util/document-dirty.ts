@@ -78,8 +78,8 @@ export function workspaceHasDiscardableWork(input: {
   if (hasDiscardableWork(input.live)) return true;
   const { workspace } = input;
   if (!workspace) return false;
-  // The live reading and the registry are read at different moments (the live flags come from the last
-  // render). When both name a document and they disagree, a switch is in flight and the live reading belongs
+  // The live reading and the registry are read at different moments (the live flags and id come from one store
+  // snapshot, the registry from its own). When both name a document and they disagree, a switch is in flight and the live reading belongs
   // to a photo that is no longer the active session, so the active slice is judged too: prompting is the safe error.
   const active = workspace.sessions.find((session) => session.id === workspace.activeId);
   const inTransit =

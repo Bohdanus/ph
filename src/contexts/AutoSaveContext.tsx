@@ -804,11 +804,18 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     // Until the copy is opened, or found to be gone, it is still the one on offer.
     let copyUnopened = true;
     let published: RecoveredImport | null = null;
+    // A request that a newer replacement overtook, or that the provider's teardown ended, decodes nothing: the copy and its
+    // offer stay as they were (PEWORK-95).
+    let abandoned = false;
+    const isWanted = () => {
+      abandoned = unmountedRef.current || isWorkspaceShell() || documentImportRevision() !== startedAtRevision;
+      return !abandoned;
+    };
     try {
       const record = await loadAutosave();
       if (!record) copyUnopened = false;
-      // Parked while the copy was read: decode nothing.
-      if (!record || isWorkspaceShell()) return;
+      // Parked, overtaken or torn down while the copy was read: decode nothing.
+      if (!record || !isWanted()) return;
 
       const {
         size,
@@ -817,6 +824,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
         resolution,
       } = await loadPsd(record.buffer, {
         background: record.metadata.background,
+        isWanted,
       });
       // The recovered document is still unsaved work, so the stored copy is kept: it is the only
       // durable copy until a newer autosave of this document commits over it, or the user saves
@@ -837,7 +845,8 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
         }
       );
     } catch (error) {
-      console.error('AutoSave: Failed to recover document', error);
+      // The abandoned decode is an answer, not a failure.
+      if (!abandoned) console.error('AutoSave: Failed to recover document', error);
     } finally {
       // Declined, cancelled or failed after an edit: that edit's autosave must not take the slot of the copy the user
       // asked to recover, so hold the copy and offer it again.

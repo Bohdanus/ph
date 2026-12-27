@@ -235,6 +235,13 @@ describe('coverageAt', () => {
     expect(coverageAt(50, 100, -0)).toBe(1); // -0 >= 0, and it behaves exactly like fuzziness 0
   });
 
+  it('rejects a non-finite distance or threshold, not just a non-finite fuzziness', () => {
+    for (const bad of [Number.NaN, Infinity, -Infinity]) {
+      expect(() => coverageAt(bad, 100, 0.5)).toThrow(RangeError);
+      expect(() => coverageAt(50, bad, 0.5)).toThrow(RangeError);
+    }
+  });
+
   it('is the legacy hard test at fuzziness 0, including the pixel exactly at the threshold', () => {
     const t = 100;
     expect(coverageAt(100 - 1e-9, t, 0)).toBe(1);

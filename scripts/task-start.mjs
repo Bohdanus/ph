@@ -12,7 +12,8 @@ import {
   freezeStatus,
   thawCheckout,
 } from './lib/landing/converge.mjs';
-import { readOperations, unmergedPaths } from './lib/git-operation-state.mjs';
+import { OPERATION_MARKERS, readOperations, unmergedPaths } from './lib/git-operation-state.mjs';
+import { probeOperationMarkers } from './lib/git-operation-marker-status.mjs';
 import { acquire as acquirePhLock } from './lib/ph-lock/index.mjs';
 import { assertSupportedPlatform } from './lib/platform.mjs';
 import {
@@ -372,13 +373,38 @@ function reviewedGit(cwd, ...args) {
   return result.stdout.trim();
 }
 
-function assertReviewedCheckout(cwd, branch, commit, tree) {
+const REVIEWED_GIT_ROUTING =
+  /^(?:GIT_(?:DIR|COMMON_DIR|WORK_TREE|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|NAMESPACE|QUARANTINE_PATH|IMPLICIT_WORK_TREE|CONFIG|CONFIG_COUNT|CONFIG_PARAMETERS))$/i;
+
+const REVIEWED_OPERATION_MARKERS = [...OPERATION_MARKERS, { operation: null, dir: 'sequencer' }];
+
+function assertReviewedGitEnvironment() {
+  const name = Object.keys(process.env).find((key) => REVIEWED_GIT_ROUTING.test(key));
+  if (name) throw new Error('reviewed task checkout refuses inherited Git routing: ' + name);
+}
+
+function assertReviewedCheckout(cwd, branch, commit, tree, expectedGitDir) {
+  assertReviewedGitEnvironment();
+  const gitDir = realpathSync(reviewedGit(cwd, 'rev-parse', '--absolute-git-dir'));
   if (
-    currentBranch(cwd) !== branch ||
+    realpathSync(reviewedGit(cwd, 'rev-parse', '--show-toplevel')) !== cwd ||
+    (expectedGitDir !== null && gitDir !== expectedGitDir)
+  ) {
+    throw new Error('reviewed task checkout Git directory or worktree changed');
+  }
+  if (
+    reviewedGit(cwd, 'symbolic-ref', 'HEAD') !== 'refs/heads/' + branch ||
     reviewedGit(cwd, 'rev-parse', '--verify', 'HEAD^{commit}') !== commit ||
     reviewedGit(cwd, 'rev-parse', '--verify', 'HEAD^{tree}') !== tree
   ) {
     throw new Error('task checkout no longer matches the reviewed branch, commit and tree');
+  }
+  const operations = probeOperationMarkers(gitDir, { markers: REVIEWED_OPERATION_MARKERS });
+  if (operations.gitDirStatus.state !== 'readable' || operations.state === 'unknown') {
+    throw new Error('reviewed task checkout Git operation state could not be verified');
+  }
+  if (operations.state === 'present' || unmergedPaths(cwd).length > 0) {
+    throw new Error('reviewed task checkout has an unfinished Git operation or unmerged paths');
   }
   const index = reviewedGit(cwd, 'ls-files', '-v', '-z').split('\0');
   if (index.some((entry) => /^[a-zS] /.test(entry))) {
@@ -387,6 +413,7 @@ function assertReviewedCheckout(cwd, branch, commit, tree) {
   if (reviewedGit(cwd, '--no-optional-locks', 'status', '--porcelain=v1', '--untracked-files=all')) {
     throw new Error('reviewed task checkout must be clean');
   }
+  return gitDir;
 }
 
 function installHooks(worktreePath) {
@@ -597,6 +624,7 @@ export async function provisionTask({
     throw new Error('--expect-tree requires a new or reused task slug and full lowercase --base commit and tree IDs');
   }
 
+  if (expectTree !== null) assertReviewedGitEnvironment();
   assertNativeWslCaller(cwd);
   const topLevel = git(cwd, 'rev-parse', '--show-toplevel');
   assertNativeWslCaller(topLevel);
@@ -619,6 +647,7 @@ export async function provisionTask({
   }
 
   let result;
+  let reviewedGitDir = null;
   let primaryFailure = null;
   const progress = {
     stage: 'preflight',
@@ -638,6 +667,7 @@ export async function provisionTask({
         'task:start was started from a checkout that no longer exists (the designated main may have rotated while it waited for the land lock). Re-run task:start from a live worktree.'
       );
     }
+    if (expectTree !== null) assertReviewedGitEnvironment();
     if (adopt !== null) checkAdopt(repoRoot, adopt);
     checkFleet(repoRoot);
     const paths = resolveDesignation(repoRoot);
@@ -724,10 +754,12 @@ export async function provisionTask({
     const canonicalWorktree = realpathSync(worktreePath);
     const worktreeBranch = currentBranch(canonicalWorktree);
     if (worktreeBranch !== branch) throw new Error('worktree branch changed during provisioning');
-    if (expectTree !== null) assertReviewedCheckout(canonicalWorktree, branch, baseSha, expectTree);
+    if (expectTree !== null) {
+      reviewedGitDir = assertReviewedCheckout(canonicalWorktree, branch, baseSha, expectTree, null);
+    }
     progress.completed.push('worktree');
     progress.stage = 'owner';
-    const worktreeGitDir = currentGitDir(canonicalWorktree);
+    const worktreeGitDir = reviewedGitDir ?? currentGitDir(canonicalWorktree);
     if (!created) {
       const existingOwner = readOwnerRecord(worktreeGitDir, { worktreePath: canonicalWorktree, branch });
       if (!existingOwner && adopt === null) {
@@ -793,9 +825,11 @@ export async function provisionTask({
   progress.stage = 'dependencies';
   // npm ci can take a long time; keep it outside the landing lane.
   try {
-    if (expectTree !== null) assertReviewedCheckout(result.worktreePath, result.branch, base, expectTree);
+    if (expectTree !== null)
+      assertReviewedCheckout(result.worktreePath, result.branch, base, expectTree, reviewedGitDir);
     await installDeps(result.worktreePath, deps);
-    if (expectTree !== null) assertReviewedCheckout(result.worktreePath, result.branch, base, expectTree);
+    if (expectTree !== null)
+      assertReviewedCheckout(result.worktreePath, result.branch, base, expectTree, reviewedGitDir);
   } catch (error) {
     throw new TaskProvisionError(error, progress.stage, partialReceipt(repoRoot, progress, host, nativeChatId));
   }

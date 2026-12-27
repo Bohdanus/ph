@@ -9,7 +9,7 @@ import {
   openSaveDialog,
   submitSaveDialogForDownload,
 } from './export/helpers';
-import { acceptDiscardPromptIfPresent } from './helpers/discard-prompt';
+import { acceptDiscardPrompt, acceptDiscardPromptIfPresent } from './helpers/discard-prompt';
 import { getUndoButton } from './helpers/history-helpers';
 
 /** PEWORK-1315: the document's pixels per inch, from New through Image Size, files and Undo. */
@@ -33,12 +33,21 @@ async function save(page: Page, extension: string) {
   return readFile(await download.path());
 }
 
+/**
+ * Opens a file over a document that has unsaved changes, so the guard must ask: the prompt is awaited until it shows and
+ * answered, not looked for once for half a second, and the chooser wait is joined with the menu flow so that an early failure
+ * there cannot leave it rejecting after the test has ended.
+ */
 async function open(page: Page, name: string, mimeType: string, buffer: Buffer) {
   await page.getByTestId('header-file-menu-button').click();
-  const chooser = page.waitForEvent('filechooser');
-  await page.getByTestId('header-file-open-button').click();
-  await acceptDiscardPromptIfPresent(page);
-  await (await chooser).setFiles({ name, mimeType, buffer });
+  const [chooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    (async () => {
+      await page.getByTestId('header-file-open-button').click();
+      await acceptDiscardPrompt(page);
+    })(),
+  ]);
+  await chooser.setFiles({ name, mimeType, buffer });
 }
 
 test('a resolution set in New survives Image Size, Undo, PNG, JPEG and PSD', async ({ page }) => {
@@ -87,13 +96,33 @@ test('a resolution set in New survives Image Size, Undo, PNG, JPEG and PSD', asy
     ['from-psd.psd', 'image/vnd.adobe.photoshop', psd],
   ] as const) {
     await open(page, name, type, file);
-    // The document it replaces is at 100, so 240 can only be the file's.
-    await expect(async () => {
-      await openImageSize(page);
-      const value = await resolution(page).inputValue();
-      await cancel(page);
-      expect(value).toBe('240');
-    }).toPass({ timeout: 20_000 });
+    // The opened file is the active document before anything is read from it: a raster file arrives as one layer named after
+    // it, and the replaced document had none of that name. A PSD names its own layers, so it is read by the dialog alone.
+    if (name !== 'from-psd.psd') {
+      await expect(page.getByRole('button', { name: `${name} 1`, exact: true })).toBeVisible();
+    }
+    // The document it replaces is at 100, so 240 can only be the file's. What each look saw is kept, so that a run that never
+    // sees it fails with the values, the layers and the history it did see and not with a bare timeout.
+    const looks: string[] = [];
+    try {
+      await expect(async () => {
+        await openImageSize(page);
+        const value = await resolution(page).inputValue();
+        looks.push(
+          `${value} ppi, ${await page.getByTestId('image-size-current').textContent()}, ` +
+            `${await page.getByTestId('footer-dimensions').textContent()}`
+        );
+        await cancel(page);
+        expect(value).toBe('240');
+      }).toPass({ timeout: 20_000 });
+    } catch (error) {
+      const history = await page.getByTitle('Click to go back to this state').allInnerTexts();
+      throw new Error(
+        `${name} never showed 240 ppi. Looks: ${looks.length ? looks.join(' | ') : 'none (the dialog never opened)'}. ` +
+          `History: ${history.join(' / ').replace(/\s+/g, ' ')}`,
+        { cause: error }
+      );
+    }
     await openImageSize(page);
     await expect(page.getByTestId('image-size-current')).toHaveText('1200 × 1800 px');
     if (name === 'from-psd.psd') {

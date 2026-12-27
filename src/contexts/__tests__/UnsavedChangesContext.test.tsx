@@ -11,6 +11,8 @@ const storeState = vi.hoisted(() => ({
   currentArgs: { current: { toolName: 'draw' } as ToolArgs },
   previewLayers: { current: {} as Record<string, unknown> },
   isWorkspaceShell: () => false,
+  // The provider reads the two booleans from the store's current state when it asks (PEWORK-1650), not from a render.
+  getCurrentState: () => storeState,
 }));
 
 vi.mock('../StoreContext.tsx', () => ({ useStore: () => [storeState, vi.fn()] }));
@@ -33,14 +35,10 @@ const Probe = ({ onReady }: { onReady: (api: Api) => void }) => {
 };
 
 /**
- * Dirtiness is configured BEFORE the mount, and that ordering is the contract rather than
- * an accident of the harness. `hasImage` and `hasUnsavedChanges` reach the predicate as
- * ordinary render values, because the store cannot change without re-rendering its own
- * consumer — so writing them after `render()` would be writing to a mock the provider has
- * already stopped reading, and the test would silently exercise the clean branch. The two
- * refs, `currentArgs` and `previewLayers`, are the opposite: they are read at call time and
- * stay live for the provider's lifetime, which is what lets the in-flight-preview cases
- * below mutate them after the mount on purpose.
+ * Every input of the predicate is read at the moment of asking: `hasImage` and `hasUnsavedChanges`
+ * from the store's current state (PEWORK-1650), `currentArgs` and `previewLayers` from their refs.
+ * That is what lets a callback handed out at an earlier render see an edit accepted since, and what
+ * lets the in-flight-preview cases below mutate the mock after the mount on purpose.
  */
 const tree = (onReady: (api: Api) => void) =>
   createElement(UnsavedChangesProvider, null, createElement(Probe, { onReady }) as ReactNode);
@@ -241,9 +239,8 @@ describe('UnsavedChangesProvider: unload guard', () => {
     const { rerender } = render(tree(() => {}));
     expect(fireBeforeUnload().defaultPrevented).toBe(true);
 
-    // The export's `BATCH_UPDATES` re-renders every store consumer, and that re-render is
-    // what carries the clean document into the predicate — so the test drives one rather
-    // than writing the mock behind the provider's back.
+    // The export's `BATCH_UPDATES` re-renders every store consumer. The guard reads the store's current state when the event
+    // fires, so the re-render is not what makes it clean; this test drives one anyway, as the app does.
     storeState.hasUnsavedChanges = false;
     rerender(tree(() => {}));
     expect(fireBeforeUnload().defaultPrevented).toBe(false);

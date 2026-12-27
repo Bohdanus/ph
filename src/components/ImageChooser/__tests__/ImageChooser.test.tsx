@@ -15,7 +15,11 @@ vi.mock('../../../hooks/useApp.ts', () => ({
   useApp: () => ({ setBlankImage, setImageFromUpload }),
   documentImportRevision: () => importRevision.current,
 }));
-vi.mock('../../../contexts/useFile.tsx', () => ({ useFile: () => ({ openLoadImageDialog, openNewImageDialog }) }));
+// The one open custody (PEWORK-1642) is free: the chooser takes a hold and gives it back.
+const reserveOpen = vi.hoisted(() => () => ({ release: () => undefined }));
+vi.mock('../../../contexts/useFile.tsx', () => ({
+  useFile: () => ({ openLoadImageDialog, openNewImageDialog, reserveOpen }),
+}));
 
 /** The empty editor's surface: the hook and the shared options, nothing else. */
 function Surface({ onComplete }: { onComplete?: () => void }) {

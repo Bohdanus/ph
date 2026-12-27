@@ -87,13 +87,19 @@ export default function WorkspaceCarousel() {
     setOffer(null);
   // With nothing active the carousel is the only way back to a parked photo, so one is enough (PEWORK-1421).
   if (snapshot.sessions.length < (snapshot.activeId === null ? 1 : 2)) return null;
+  /** The active photo's own state is the live one; a parked photo's is what it was parked with. */
+  const unsavedIn = (
+    session: (typeof snapshot.sessions)[number],
+    activeId: typeof snapshot.activeId,
+    current: typeof live
+  ) =>
+    session.id === activeId && session.data.documentId === current.documentId
+      ? current.hasUnsavedChanges
+      : session.data.hasUnsavedChanges;
   const photos = snapshot.sessions.map((session) => ({
     id: session.id,
     label: session.label,
-    dirty:
-      session.id === snapshot.activeId && session.data.documentId === live.documentId
-        ? live.hasUnsavedChanges
-        : session.data.hasUnsavedChanges,
+    dirty: unsavedIn(session, snapshot.activeId, live),
     unfinished: unfinished.includes(session.id),
     thumbnailUrl: thumbnails.get(thumbnailKey(session)),
   }));
@@ -103,6 +109,13 @@ export default function WorkspaceCarousel() {
   const nameNow = (id: string) => {
     const { sessions } = owner.workspace.getSnapshot();
     return displayLabels(sessions)[sessions.findIndex((session) => session.id === id)]?.text ?? '';
+  };
+
+  /** Whether the photo has unsaved changes at this moment, by the rule the list was drawn by. */
+  const unsavedNow = (id: string) => {
+    const { sessions, activeId } = owner.workspace.getSnapshot();
+    const session = sessions.find((one) => one.id === id);
+    return session !== undefined && unsavedIn(session, activeId, store.getCurrentState());
   };
 
   /** Every request drops what the one before it said or offered. */
@@ -162,17 +175,36 @@ export default function WorkspaceCarousel() {
 
   const close = (id: string) => {
     const name = nameNow(id);
+    // The press agreed to what the button said when it was drawn. A photo that has gained unsaved changes since is not
+    // what a plain Close agreed to lose: it is told so, and the button that names the discard is the next press.
+    const rendered = photos.find((photo) => photo.id === id);
+    const unsavedNotice = `"${name}" has unsaved changes. Press Discard to close it without saving.`;
+    if (unsavedNow(id) && rendered?.dirty === false) {
+      const { say } = begin();
+      return say(unsavedNotice);
+    }
     const wasActive = owner.workspace.getSnapshot().activeId === id;
     const wasUnfinished = getWorkspaceLedger() !== null && owner.releaseFailed(id);
     const documentId = store.getCurrentState().documentId;
     const { current, say } = begin();
+    let changed = false;
     void owner
-      .closePhoto(id, async () => 'discard')
+      .closePhoto(id, async (record) => {
+        // Asked about the photo as the owner has it at this moment, which can be later than the check above: a photo
+        // that gained unsaved changes under a plain Close is not discarded, and one that was never drawn is only closed
+        // when it is the unfinished one being retried.
+        if (record.data.hasUnsavedChanges && rendered?.dirty !== true && !wasUnfinished) {
+          changed = true;
+          return 'cancel';
+        }
+        return rendered || wasUnfinished ? 'discard' : 'cancel';
+      })
       .then((outcome) => {
         if (outcome.ok) {
           if (wasUnfinished) setRetried((count) => count + 1);
           return;
         }
+        if (changed) return say(unsavedNotice);
         const { reason } = outcome;
         if (!current() || reason === 'cancelled' || reason === 'superseded') return;
         const { activeId, sessions } = owner.workspace.getSnapshot();

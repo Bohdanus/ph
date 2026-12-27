@@ -71,6 +71,7 @@ vi.mock('../../contexts/StoreContext.tsx', () => ({
       adoptLayerBitmaps: harness.adoptLayerBitmaps,
       isStoreMounted: () => true,
       isWorkspaceShell: () => false,
+      hasPendingHistoryReplayPresentation: () => false,
     },
     harness.dispatch,
   ],
@@ -176,7 +177,9 @@ describe('useApp setImageFromUpload', () => {
       true,
       expect.any(Function),
       undefined,
-      undefined
+      undefined,
+      undefined,
+      expect.any(Function)
     );
     expect(harness.dispatch).toHaveBeenCalledExactlyOnceWith({ type: 'SET_FILE_NAME', payload: 'photo.png' });
     expect(harness.canvasSize).toEqual({ width: 80, height: 40 });
@@ -198,7 +201,8 @@ describe('useApp setImageFromUpload', () => {
       expect.any(Function),
       undefined,
       undefined,
-      300
+      300,
+      expect.any(Function)
     );
   });
 
