@@ -655,8 +655,15 @@ async function acquireAt(className, options, rootOverride) {
     queue.exitHook = null;
     clearInterval(queue.heartbeat);
     queue.heartbeat = null;
-    removeTicket(queue.ref.ticket, { owner: true });
+    const ticket = queue.ref.ticket;
     queue.ref.ticket = null;
+    const removal = removeTicket(ticket, { owner: true });
+    if (removal.state === 'unresolved') {
+      (options.log ?? console.log)(
+        `${PREFIX} ticket queue: could not confirm removal of ${JSON.stringify(ticket.id)} in ${JSON.stringify(queue.root)} ` +
+          `(${removal.code ?? 'identity unreadable'}); normal stale-ticket recovery still applies`
+      );
+    }
   };
   queue.info = () =>
     queue.ref.ticket

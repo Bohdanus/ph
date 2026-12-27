@@ -140,24 +140,33 @@ function readTicket(filePath) {
   }
 }
 
-/**
- * Compare-and-delete. Removes the file only while it still holds the ticket's id: a reaper that judged a dead owner must not delete a
- * ticket another process re-created under the same number meanwhile. A file that cannot be read is removed only by its `owner`.
- * `beforeUnlink` is a test seam that runs between the re-read and the unlink.
- */
-export function removeTicket(ticket, { owner = false, beforeUnlink = null } = {}) {
-  if (!ticket) return;
+function removeTicketOnce(ticket, allowUnreadable, beforeUnlink) {
   const current = readTicket(ticket.path);
-  if (current.state === 'gone') return;
-  if (current.state === 'present' && current.record?.id !== ticket.id) return;
-  if (current.state === 'io-error' && (!owner || !['EACCES', 'EPERM'].includes(current.code))) return;
-  if (current.state === 'unreadable' && !owner) return;
+  if (current.state === 'gone') return { state: 'gone' };
+  if (current.state === 'present' && current.record?.id !== ticket.id) return { state: 'replaced' };
+  if (current.state === 'io-error' && (!allowUnreadable || !['EACCES', 'EPERM'].includes(current.code))) {
+    return { state: 'unresolved', code: current.code };
+  }
+  if (current.state === 'unreadable' && !allowUnreadable) return { state: 'unresolved' };
   beforeUnlink?.(ticket);
   try {
     unlinkSync(ticket.path);
-  } catch {
-    // Already removed.
+    return { state: 'removed' };
+  } catch (error) {
+    return error?.code === 'ENOENT' ? { state: 'gone' } : { state: 'unresolved', code: error?.code };
   }
+}
+
+/**
+ * Verify the ticket's ID before removal, except for the existing owner-only unreadable-file policy.
+ * On descriptor pressure, an owner retries once and requires readable identity before unlinking again.
+ * `beforeUnlink` is a test seam between the identity check and the unlink.
+ */
+export function removeTicket(ticket, { owner = false, beforeUnlink = null } = {}) {
+  if (!ticket) return { state: 'gone' };
+  const first = removeTicketOnce(ticket, owner, beforeUnlink);
+  if (!owner || first.state !== 'unresolved' || !['EMFILE', 'ENFILE'].includes(first.code)) return first;
+  return removeTicketOnce(ticket, false, beforeUnlink);
 }
 
 /**
