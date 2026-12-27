@@ -364,13 +364,21 @@ describe('a file with no layer records imports its composite', () => {
   });
 });
 
-describe('SILENT: losses the user is not told about', () => {
-  it('an ICC profile (resource 1039) is ignored, so its colors are shown as if they were sRGB', async () => {
+describe('profile metadata warning', () => {
+  it('warns when an ICC profile is dropped while preserving the original pixels', async () => {
     const imported = await loadPsd(withResource(file([red()]), 1039, Array(128).fill(1)));
-    expect(imported.warnings).toEqual([]);
+    expect(imported.warnings).toEqual(['Embedded PSD color profile is not preserved; appearance may differ.']);
     expect(pixelsOf(imported)).toEqual([RED]);
   });
 
+  it('passes the profile warning through the document loader', async () => {
+    const buffer = withResource(file([red()]), 1039, Array(128).fill(1));
+    const response = await loadDocumentFile(new File([buffer], 'profile.psd'));
+    expect(response.document.warnings).toEqual(['Embedded PSD color profile is not preserved; appearance may differ.']);
+  });
+});
+
+describe('SILENT: losses the user is not told about', () => {
   it('a saved path (resource 2000) is dropped', async () => {
     const imported = await loadPsd(withResource(file([red()]), 2000, Array(26).fill(0)));
     expect(imported.warnings).toEqual([]);

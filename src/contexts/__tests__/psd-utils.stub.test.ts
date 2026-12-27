@@ -60,7 +60,8 @@ beforeEach(() => {
  * (`psd-utils.ts:61-67`), so every stubbed document needs a real-looking header.
  */
 function psdBuffer(size = { width: 4, height: 3 }): ArrayBuffer {
-  const buffer = new ArrayBuffer(26);
+  // Empty color-mode and image-resource sections follow the header.
+  const buffer = new ArrayBuffer(34);
   const view = new DataView(buffer);
   view.setUint32(0, 0x38425053); // '8BPS'
   view.setUint16(4, 1); // version 1
