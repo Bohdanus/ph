@@ -40,6 +40,18 @@ function errors(input: ReturnType<typeof makeContentAwareFillFixture>, output: U
   return { rgb: rgb / (3 * input.count), alpha: alpha / input.count, outsideChanges };
 }
 
+function expectExcludedDonorInvariant(original: ReturnType<typeof makeContentAwareFillFixture>, seed: number) {
+  const altered = { ...original, image: { ...original.image, data: original.image.data.slice() } };
+  for (const [i, excluded] of altered.excluded.entries()) {
+    if (excluded) altered.image.data.set([255, 0, 255, 255], i * 4);
+  }
+  expect(altered.image.data).not.toEqual(original.image.data);
+
+  const holeBytes = (output: Uint8ClampedArray) =>
+    output.filter((_, offset) => original.defect[Math.floor(offset / 4)] !== 0);
+  expect(outputs(altered, seed).map(holeBytes)).toEqual(outputs(original, seed).map(holeBytes));
+}
+
 describe('PEWORK-1378 Content-Aware Fill reference corpus', () => {
   it.each(contentAwareFillCorpus)('keeps the known pixels of $name and reports reconstruction error', (fixture) => {
     const input = makeContentAwareFillFixture(fixture);
@@ -65,17 +77,21 @@ describe('PEWORK-1378 Content-Aware Fill reference corpus', () => {
   });
 
   it('keeps the fill invariant when only excluded donor pixels change', () => {
-    const fixture = contentAwareFillCorpus[0]!;
-    const original = makeContentAwareFillFixture(fixture);
-    const altered = makeContentAwareFillFixture(fixture);
-    for (const [i, excluded] of altered.excluded.entries()) {
-      if (excluded) altered.image.data.set([255, 0, 255, 255], i * 4);
-    }
-    expect(altered.image.data).not.toEqual(original.image.data);
+    expectExcludedDonorInvariant(makeContentAwareFillFixture(contentAwareFillCorpus[0]!), 7);
+  });
 
-    const maskBytes = (output: Uint8ClampedArray) =>
-      output.filter((_, offset) => original.defect[Math.floor(offset / 4)] !== 0);
-    expect(outputs(altered, 7).map(maskBytes)).toEqual(outputs(original, 7).map(maskBytes));
+  it.each([
+    { mode: 'translation', x: 20, y: 0, seed: 7 },
+    { mode: 'transforms', x: 40, y: 12, seed: 23 },
+  ])('excludes a donor patch used by the unmasked $mode search', ({ x, y, seed }) => {
+    const input = makeContentAwareFillFixture(contentAwareFillCorpus[0]!);
+    input.excluded.fill(0);
+    for (let row = y; row < y + 8; row++) {
+      const left = row * input.image.width + x;
+      input.excluded.fill(1, left, left + 8);
+    }
+
+    expectExcludedDonorInvariant(input, seed);
   });
 
   it('reports an empty donor area instead of inventing a fill', () => {
