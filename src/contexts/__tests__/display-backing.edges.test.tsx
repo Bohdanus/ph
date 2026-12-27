@@ -25,6 +25,7 @@ import { documentFrameFromSize } from '../document-frame.ts';
 import { setExportMemoryPolicy } from '../export-memory-gate.ts';
 import {
   MAX_LEDGER_METADATA_UNITS,
+  Reservation,
   WorkspaceMemoryLedger,
 } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
 import { claimDocumentGesture, resetDocumentGestures } from '../../hooks/document-gesture.ts';
@@ -324,6 +325,84 @@ describe('what is charged after a growth', () => {
     expect(chargedDisplayBytes()).toBe(200);
     expect(free()).toBe(BUDGET - 200);
   });
+
+  it('keeps a retired charge discoverable when reading a cleared backing throws', () => {
+    const diagnostic = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const refs = mounted();
+    applyDisplayBacking(refs, 3, 3, 1.5);
+    const unreadable = refs[0]!.current!;
+    const sibling = refs[1]!.current!;
+    const width = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'width')!;
+    const failure = new Error('backing readback failed');
+    Object.defineProperty(unreadable, 'width', {
+      configurable: true,
+      get: () => {
+        throw failure;
+      },
+      set: (value: number) => width.set!.call(unreadable, value),
+    });
+    refs[0]!.current = null;
+    refs[1]!.current = null;
+
+    try {
+      applyDisplayBacking(refs, 3, 3, 1.5);
+      expect(diagnostic).toHaveBeenCalledWith(
+        'An overlay canvas could not be freed; its memory stays charged',
+        failure
+      );
+      expect([sibling.width, sibling.height]).toEqual([0, 0]);
+      expect(chargedDisplayBytes()).toBe(100);
+      expect(ledger.snapshot().liveBytes).toBe(200);
+    } finally {
+      delete (unreadable as { width?: number }).width;
+    }
+
+    applyDisplayBacking(refs, 3, 3, 1.5);
+    expect([unreadable.width, unreadable.height]).toEqual([0, 0]);
+    expect(ledger.snapshot().liveBytes).toBe(100);
+  });
+
+  it.each(['retired backing', 'in-place replacement'] as const)(
+    'attempts an uncertain release of a %s once and settles the other holders',
+    (mode) => {
+      const diagnostic = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const failure = new Error('holder release outcome is unknown');
+      const release = vi.fn(() => {
+        throw failure;
+      });
+      const refs = mounted();
+      const originalMaterialize = Reservation.prototype.materialize;
+      let confirmLedgerCleanup: (() => unknown) | undefined;
+      const materialize = vi.spyOn(Reservation.prototype, 'materialize').mockImplementationOnce(function (
+        this: Reservation,
+        identity
+      ) {
+        const capability = originalMaterialize.call(this, identity);
+        confirmLedgerCleanup = () => capability.release();
+        return { ...capability, release };
+      });
+      try {
+        applyDisplayBacking(refs, 3, 3, 1.5);
+        if (mode === 'in-place replacement') {
+          applyDisplayBacking(refs, 3, 3, 2);
+          expect(dims(refs)).toEqual(all(6));
+          expect(chargedDisplayBytes()).toBe(432);
+          expect(ledger.snapshot()).toMatchObject({ liveBytes: 532, openReservations: 0 });
+          applyDisplayBacking(refs, 3, 3, 2);
+          expect(dims(refs)).toEqual(all(6));
+        }
+        disposeDisplayBacking();
+        disposeDisplayBacking();
+        expect(release).toHaveBeenCalledOnce();
+        expect(diagnostic).toHaveBeenCalledExactlyOnceWith('An overlay charge release could not be confirmed', failure);
+        expect(ledger.snapshot()).toMatchObject({ liveBytes: 100, openReservations: 0 });
+        expect(dims(refs)).toEqual(all(0));
+      } finally {
+        materialize.mockRestore();
+        confirmLedgerCleanup?.();
+      }
+    }
+  );
 
   it('is nothing at all with no workspace memory policy', () => {
     setExportMemoryPolicy(null);
