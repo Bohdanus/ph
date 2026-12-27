@@ -352,9 +352,11 @@ describe('AutoSaveProvider: save trigger', () => {
       { top, background },
       storeState.totalSize,
       storeState.documentFrame,
-      undefined,
+      // The last look before the rasterization (PEMSG-7530); it answers no layers of its own.
+      expect.any(Function),
       300
     );
+    expect(savePsdMock.mock.calls[0]![3]()).toBeUndefined();
     expect(saveAutosaveMock).toHaveBeenCalledTimes(1);
     expect(saveAutosaveMock.mock.calls[0]![0].metadata.background).toEqual({
       version: 1,

@@ -77,6 +77,18 @@ class SlotNotOwnedError extends Error {
     this.name = 'SlotNotOwnedError';
   }
 }
+/**
+ * An attempt that stopped before it encoded or rasterized because the state it was taken for is no longer the one to save, the
+ * slot is no longer its own, or a navigation began meanwhile (PEWORK-1649, PEMSG-7530). It is not a failure: nothing was
+ * allocated for the encode. A state that moved on is asked for again by the tick that moved it, and a navigation by the finally block;
+ * a grant that was retired asks nothing, as the refusal of its write always did, and the grant that replaced it asks for itself.
+ */
+class AutosaveNoLongerWantedError extends Error {
+  constructor() {
+    super('This autosave is no longer wanted');
+    this.name = 'AutosaveNoLongerWantedError';
+  }
+}
 // Shown on the recovery prompt when retiring a replaced document's copy failed (PEWORK-1067).
 const RETIRE_FAILED_MESSAGE = 'Could not clear the recovery copy of the replaced document. Please try again.';
 
@@ -812,16 +824,41 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     const background = psdBackgroundMarker(autosaveLayers);
     const endActivity = beginAutosaveActivity();
 
+    /**
+     * Asked before the encode starts and again once the codec is loaded, the last point before the rasterization that allocates:
+     * a grant retired (or replaced) since the capture, a state that moved on or a navigation means no encode is started
+     * (the questions the buffer is asked on its way to the queue, asked early; a hold is asked after the encode, as before).
+     */
+    const mayEncode = () => {
+      if (
+        generation !== autosaveGenerationRef.current ||
+        currentDirtyKey !== dirtyKeyRef.current ||
+        !hasUnsavedWorkRef.current ||
+        !mayUseSlot(grant)
+      ) {
+        return false;
+      }
+      if (isStateProvisional()) {
+        saveAgainRef.current = true;
+        return false;
+      }
+      return true;
+    };
+
     void Promise.resolve()
-      .then(() =>
-        savePsd(
+      .then(() => {
+        if (!mayEncode()) throw new AutosaveNoLongerWantedError();
+        return savePsd(
           autosaveLayers,
           currentStore.totalSize,
           currentStore.documentFrame,
-          undefined,
+          () => {
+            if (!mayEncode()) throw new AutosaveNoLongerWantedError();
+            return undefined;
+          },
           currentStore.documentResolution
-        )
-      )
+        );
+      })
       .then(async (buffer) => {
         if (
           generation !== autosaveGenerationRef.current ||
@@ -893,7 +930,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
       })
       .catch((error) => {
         // Giving the slot back while a save was in flight is not a failure: the save is simply not made.
-        if (error instanceof SlotNotOwnedError) return;
+        if (error instanceof SlotNotOwnedError || error instanceof AutosaveNoLongerWantedError) return;
         console.error('AutoSave: Failed to serialize or store document', error);
       })
       .finally(() => {
@@ -902,6 +939,9 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
         setPendingAutosave(false);
         const shouldSaveAgain = saveAgainRef.current;
         saveAgainRef.current = false;
+        // The follow-up is a request to look again, not work of this attempt: it starts nothing under a grant that is gone, because
+        // `performAutosave` asks the grant that is current for the slot, for the state and for the navigation before it captures
+        // anything, and a request that nobody could carry out would be lost with the attempt that held it (PEMSG-7530).
         if (
           hasUnsavedWorkRef.current &&
           dirtyKeyRef.current !== storedVersionRef.current &&

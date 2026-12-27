@@ -33,6 +33,12 @@ const double = vi.hoisted(() => ({
   slot: null as null | { metadata: Record<string, unknown>; buffer: ArrayBuffer },
   loads: 0,
   encodes: 0,
+  /** Encodes that got past the last look before the rasterization that allocates (PEMSG-7530). */
+  rasterized: 0,
+  /** A History navigation of the current document that has moved the state and not yet had its pixels accepted. */
+  provisional: false,
+  /** Run inside the capture, after the layers were taken and before the encode is scheduled. */
+  afterCapture: null as null | (() => void),
   writes: [] as string[],
   clears: [] as string[],
   documents: 0,
@@ -79,14 +85,26 @@ vi.mock('../autosave-slot-ownership.ts', async (importOriginal) => {
   };
 });
 vi.mock('../StoreContext.tsx', () => ({
-  useStore: () => [{ ...double.store, getCurrentState: () => double.store, isWorkspaceShell: () => false }, vi.fn()],
+  useStore: () => [
+    {
+      ...double.store,
+      getCurrentState: () => double.store,
+      isWorkspaceShell: () => false,
+      hasPendingHistoryReplayPresentation: () => double.provisional,
+    },
+    vi.fn(),
+  ],
 }));
 vi.mock('../useLayer.ts', () => ({
   useLayers: () => ({
     commitDirtyTool: () => ({}),
-    getLayersForAutosave: () => ({
-      [`k:${double.store.documentId}:${double.store.historyIndex}:${double.store.branchRevision}`]: {},
-    }),
+    getLayersForAutosave: () => {
+      const layers = {
+        [`k:${double.store.documentId}:${double.store.historyIndex}:${double.store.branchRevision}`]: {},
+      };
+      double.afterCapture?.();
+      return layers;
+    },
   }),
 }));
 vi.mock('../UnsavedChangesContext.tsx', () => ({
@@ -129,9 +147,17 @@ vi.mock('../../hooks/useApp.ts', () => ({
   documentImportRevision: () => 0,
 }));
 vi.mock('../psd-utils.ts', () => ({
-  savePsd: async (layers: LayersRecord) => {
+  savePsd: async (
+    layers: LayersRecord,
+    _size?: unknown,
+    _frame?: unknown,
+    beforeRasterize?: () => LayersRecord | undefined
+  ) => {
     double.encodes += 1;
+    // The codec is loaded after the gate; the caller's last look comes before anything is rasterized.
     if (double.encodeGate) await double.encodeGate;
+    beforeRasterize?.();
+    double.rasterized += 1;
     return encode(Object.keys(layers)[0] ?? 'none');
   },
   loadPsd: async () => {
@@ -293,6 +319,9 @@ beforeEach(() => {
   double.slot = null;
   double.loads = 0;
   double.encodes = 0;
+  double.rasterized = 0;
+  double.provisional = false;
+  double.afterCapture = null;
   double.writes.length = 0;
   double.clears.length = 0;
   double.claimed.length = 0;
@@ -1230,6 +1259,191 @@ describe('AutoSaveProvider: every write asks for the ownership, not only the hol
     expect(double.slot).toBeNull();
     // Giving the slot back mid-save is not a failure, so nothing is reported.
     expect(logged).not.toHaveBeenCalled();
+  });
+
+  it('starts no encode when the ownership went between the capture and the first step of the encode (PEMSG-7530)', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await openTab();
+    await settle();
+    double.afterCapture = () => {
+      double.afterCapture = null;
+      ownership().release();
+    };
+    await startWork();
+    await advance(1100);
+    await settle();
+
+    expect(double.encodes).toBe(0);
+    expect(double.writes).toEqual([]);
+    // Not a failure, and nothing is left in flight: the lock is the proof, and a tab that never regains it stays quiet.
+    expect(logged).not.toHaveBeenCalled();
+    await advance(30_000);
+    expect(double.encodes).toBe(0);
+  });
+
+  it('rasterizes nothing when the ownership goes while the codec is being loaded, and reports no failure (PEMSG-7530)', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await openTab();
+    await settle();
+    let finishCodec: () => void = () => undefined;
+    double.encodeGate = new Promise<void>((resolve) => {
+      finishCodec = resolve;
+    });
+    await startWork();
+    await advance(1100);
+    expect(double.encodes).toBe(1);
+
+    ownership().release();
+    await act(async () => {
+      finishCodec();
+    });
+    await settle();
+
+    expect(double.rasterized).toBe(0);
+    expect(double.writes).toEqual([]);
+    expect(logged).not.toHaveBeenCalled();
+  });
+
+  it('rasterizes nothing for a state that moved on while the codec was loading, and saves the state that is current (PEMSG-7530)', async () => {
+    await openTab();
+    await settle();
+    let finishCodec: () => void = () => undefined;
+    double.encodeGate = new Promise<void>((resolve) => {
+      finishCodec = resolve;
+    });
+    await startWork(1);
+    await advance(1100);
+    expect(double.encodes).toBe(1);
+
+    await startWork(2);
+    await act(async () => {
+      finishCodec();
+    });
+    await settle();
+    await advance(1100);
+    await settle();
+
+    // The first encode stopped before it rasterized; the second is the state that is current, and it is what was written.
+    expect(double.encodes).toBe(2);
+    expect(double.rasterized).toBe(1);
+    expect(double.writes).toEqual(['k:doc-1:2:0']);
+  });
+
+  it('starts no encode for a state that turned provisional after the capture, and encodes it once the navigation has ended (PEMSG-7530)', async () => {
+    await openTab();
+    await settle();
+    double.afterCapture = () => {
+      double.afterCapture = null;
+      double.provisional = true;
+    };
+    await startWork();
+    await advance(1100);
+    await settle();
+    expect(double.encodes).toBe(0);
+
+    double.provisional = false;
+    await advance(1100);
+    await settle();
+    expect(double.encodes).toBe(1);
+    expect(double.writes).toEqual(['k:doc-1:1:0']);
+  });
+
+  it('rasterizes nothing for an encode whose grant a replay retired when the state has not moved on, and the new grant saves it once (PEMSG-7530)', async () => {
+    const api = {} as Api;
+    const Probe = () => {
+      Object.assign(api, useAutoSave());
+      return null;
+    };
+    let mode: 'visible' | 'hidden' = 'visible';
+    const tree = () =>
+      createElement(Activity, { mode, children: createElement(AutoSaveProvider, null, createElement(Probe)) });
+    let view!: ReturnType<typeof render>;
+    await act(async () => {
+      view = render(tree());
+    });
+    tabs.push({ api, view, tree });
+    await settle();
+
+    let finishCodec: () => void = () => undefined;
+    double.encodeGate = new Promise<void>((resolve) => {
+      finishCodec = resolve;
+    });
+    await startWork(1);
+    await advance(1100);
+    expect(double.encodes).toBe(1);
+
+    mode = 'hidden';
+    await act(async () => {
+      view.rerender(tree());
+    });
+    mode = 'visible';
+    await act(async () => {
+      view.rerender(tree());
+    });
+    await settle();
+    expect(double.claimed).toHaveLength(2);
+
+    await act(async () => {
+      finishCodec();
+    });
+    await settle();
+    // Only the grant that was retired is isolated here: the state did not move.
+    expect(double.rasterized).toBeLessThanOrEqual(1);
+    await advance(5000);
+    await settle();
+    expect(double.writes).toEqual(['k:doc-1:1:0']);
+    expect(double.rasterized).toBe(1);
+  });
+
+  it('rasterizes nothing for an encode begun under a grant that a replay retired, and carries out once the request made under the new grant (PEMSG-7530)', async () => {
+    const api = {} as Api;
+    const Probe = () => {
+      Object.assign(api, useAutoSave());
+      return null;
+    };
+    let mode: 'visible' | 'hidden' = 'visible';
+    const tree = () =>
+      createElement(Activity, { mode, children: createElement(AutoSaveProvider, null, createElement(Probe)) });
+    let view!: ReturnType<typeof render>;
+    await act(async () => {
+      view = render(tree());
+    });
+    tabs.push({ api, view, tree });
+    await settle();
+
+    let finishCodec: () => void = () => undefined;
+    double.encodeGate = new Promise<void>((resolve) => {
+      finishCodec = resolve;
+    });
+    await startWork(1);
+    await advance(1100);
+    expect(double.encodes).toBe(1);
+
+    // The effects are replayed over the same refs: the old attempt's grant is retired and a new one is taken.
+    mode = 'hidden';
+    await act(async () => {
+      view.rerender(tree());
+    });
+    mode = 'visible';
+    await act(async () => {
+      view.rerender(tree());
+    });
+    await settle();
+    expect(double.claimed).toHaveLength(2);
+
+    // New work under the new grant, asked for while the old encode still runs.
+    await startWork(2);
+    await advance(1100);
+    await act(async () => {
+      finishCodec();
+    });
+    await settle();
+    await advance(1100);
+    await settle();
+
+    // The old attempt rasterized nothing and wrote nothing; the new grant's request was carried out once.
+    expect(double.writes).toEqual(['k:doc-1:2:0']);
+    expect(double.rasterized).toBe(1);
   });
 
   it('deletes nothing on a Save or a replacement once the ownership is gone', async () => {
