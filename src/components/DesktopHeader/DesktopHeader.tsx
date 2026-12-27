@@ -545,6 +545,7 @@ const DesktopHeader = () => {
                   disabled={parkedShell}
                   aria-describedby={parkedShell ? 'header-file-parked-reason' : undefined}
                   onClick={async () => {
+                    let reservation: ReturnType<typeof reserveOpen> = null;
                     try {
                       // Dismissing the menu is what activating an item means, so it happens
                       // FIRST and unconditionally. It used to sit after the action, which
@@ -554,6 +555,11 @@ const DesktopHeader = () => {
                       // the mousedown that opened this state already fired inside
                       // `fileMenuRef`, so `!contains(target)` is false and it does not close.
                       setOpenMenu(null);
+                      // The one open custody, taken before anything else changes (PEWORK-1672): a New is a command that replaces
+                      // the document like an Open, a drop and a Recover, so the first of them to be admitted wins and a New that
+                      // finds it taken is refused, and counts as no request, asks nothing and opens no dialog.
+                      reservation = reserveOpen();
+                      if (!reservation) return;
                       // The revision this New began under, taken before the prompt and the dialog (see Open below).
                       const startedAtRevision = documentImportRevision();
                       noteDocumentRequest();
@@ -564,6 +570,9 @@ const DesktopHeader = () => {
                       if (data) await applyApprovedReplacement(approval, startedAtRevision, () => setBlankImage(data));
                     } catch (error) {
                       console.error('Unable to create document', error);
+                    } finally {
+                      // Declined, cancelled, replaced meanwhile, created or failed: the custody is given back.
+                      reservation?.release();
                     }
                   }}
                   data-testid="header-file-new-button"

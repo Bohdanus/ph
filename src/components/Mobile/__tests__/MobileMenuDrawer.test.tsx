@@ -338,6 +338,70 @@ describe('MobileMenuDrawer', () => {
     });
   });
 
+  describe('New takes the same open custody (PEWORK-1672)', () => {
+    it('takes it before it counts the request, and gives it back when the discard question is declined', async () => {
+      const user = userEvent.setup();
+      storeStateMock.hasUnsavedChanges = true;
+      renderDrawer(true);
+      const requests = documentRequestCount();
+
+      await user.click(screen.getByRole('button', { name: /New Document/ }));
+      expect(documentRequestCount()).toBe(requests + 1);
+      await user.click(await screen.findByTestId('confirm-dialog-cancel-button'));
+
+      await waitFor(() => expect(custody.released).toBe(1));
+      expect(openNewImageDialogMock).not.toHaveBeenCalled();
+    });
+
+    it('is refused before it counts a request, asks a question or opens the dialog while another open holds the custody', async () => {
+      const user = userEvent.setup();
+      storeStateMock.hasUnsavedChanges = true;
+      custody.busy = true;
+      renderDrawer(true);
+      const requests = documentRequestCount();
+
+      await user.click(screen.getByRole('button', { name: /New Document/ }));
+
+      expect(documentRequestCount()).toBe(requests);
+      expect(screen.queryByTestId('confirm-dialog')).not.toBeInTheDocument();
+      expect(openNewImageDialogMock).not.toHaveBeenCalled();
+      expect(setBlankImageMock).not.toHaveBeenCalled();
+      expect(custody.released).toBe(0);
+    });
+
+    it('holds it while the New dialog is open and gives it back only after the document is created', async () => {
+      const user = userEvent.setup();
+      const params = { color: '#fff', opacity: 1, size: { width: 4, height: 4 } };
+      let finish!: (value: typeof params) => void;
+      openNewImageDialogMock.mockReturnValueOnce(
+        new Promise<typeof params>((resolve) => {
+          finish = resolve;
+        })
+      );
+      renderDrawer(true);
+
+      await user.click(screen.getByRole('button', { name: /New Document/ }));
+      await waitFor(() => expect(openNewImageDialogMock).toHaveBeenCalledTimes(1));
+      expect(custody.released).toBe(0);
+
+      await act(async () => finish(params));
+
+      await waitFor(() => expect(setBlankImageMock).toHaveBeenCalledExactlyOnceWith(params));
+      expect(custody.released).toBe(1);
+    });
+
+    it('gives it back when the dialog is cancelled', async () => {
+      const user = userEvent.setup();
+      openNewImageDialogMock.mockResolvedValueOnce(null);
+      renderDrawer(true);
+
+      await user.click(screen.getByRole('button', { name: /New Document/ }));
+
+      await waitFor(() => expect(custody.released).toBe(1));
+      expect(setBlankImageMock).not.toHaveBeenCalled();
+    });
+  });
+
   describe('Open', () => {
     it('opens the file dialog on a clean document', async () => {
       const user = userEvent.setup();

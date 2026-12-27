@@ -56,8 +56,12 @@ export const MobileMenuDrawer: React.FC<MobileMenuDrawerProps> = ({ isOpen, onCl
    * Closing first leaves exactly one.
    */
   const handleNew = async () => {
+    let reservation: ReturnType<typeof reserveOpen> = null;
     try {
       onClose();
+      // The one open custody, taken before anything else changes (see `DesktopHeader`).
+      reservation = reserveOpen();
+      if (!reservation) return;
       // The revision this New began under, taken before the prompt and the dialog (see `handleOpen`).
       const startedAtRevision = documentImportRevision();
       noteDocumentRequest();
@@ -68,6 +72,8 @@ export const MobileMenuDrawer: React.FC<MobileMenuDrawerProps> = ({ isOpen, onCl
       if (data) await applyApprovedReplacement(approval, startedAtRevision, () => setBlankImage(data));
     } catch (error) {
       console.error('Failed to create document:', error);
+    } finally {
+      reservation?.release();
     }
   };
 
