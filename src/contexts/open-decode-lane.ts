@@ -49,6 +49,13 @@ export interface OpenClaim {
 /** A command's hold on the lane before it has a file: taken synchronously, before any question or chooser. */
 export interface OpenReservation {
   /**
+   * The hold's own lifetime, asking and recording nothing: false once it was given back, replaced, taken over and ended, or the
+   * lane it was taken in was torn down (even once remounted), and never true again. A command that waits on a question, a
+   * dialog or a renewal asks it before it goes on, so a hold whose lane was retired, and whose custody another command may
+   * hold by now, stops instead of finishing what it began (PEMSG-7510).
+   */
+  isLive: () => boolean;
+  /**
    * Ends the hold when no decode took it over; a no-op once one did (the claim's `release` then ends the custody) and when
    * called twice. Safe to call from every exit of the command, so none can strand the lane.
    */
@@ -237,6 +244,7 @@ export function createOpenDecodeLane(
     return {
       token,
       born,
+      isLive: () => alive(born) && custody?.token === token,
       release: () => {
         if (custody?.token === token && custody.phase === 'reserved') end(token);
       },

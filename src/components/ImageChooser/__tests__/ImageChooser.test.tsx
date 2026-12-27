@@ -16,12 +16,14 @@ vi.mock('../../../hooks/useApp.ts', () => ({
   documentImportRevision: () => importRevision.current,
 }));
 // The one open custody (PEWORK-1642): a test makes it `busy`, and counts the holds the chooser gave back.
-const custody = vi.hoisted(() => ({ busy: false, released: 0 }));
+const custody = vi.hoisted(() => ({ busy: false, released: 0, retired: false }));
 const reserveOpen = vi.hoisted(
   () => () =>
     custody.busy
       ? null
       : {
+          // A test retires the hold (its lane was torn down and another command may hold the custody) by setting `retired`.
+          isLive: () => !custody.retired,
           release: () => {
             custody.released += 1;
           },
@@ -40,6 +42,7 @@ function Surface({ onComplete }: { onComplete?: () => void }) {
 beforeEach(() => {
   custody.busy = false;
   custody.released = 0;
+  custody.retired = false;
   storeState.hasImage = false;
   importRevision.current = 0;
   setImageFromUpload.mockResolvedValue(true);
@@ -196,6 +199,27 @@ describe('the shared new-image chooser', () => {
       await act(async () => finish(size));
 
       expect(setBlankImage).toHaveBeenCalledExactlyOnceWith(size);
+      expect(custody.released).toBe(1);
+    });
+
+    it('creates nothing when the hold was retired while the dialog was open, and gives its own hold back', async () => {
+      const onComplete = vi.fn();
+      const size = { color: '#ffffff', opacity: 1, size: { width: 40, height: 30 }, isBedrock: true };
+      let finish!: (value: typeof size | null) => void;
+      openNewImageDialog.mockReturnValue(
+        new Promise<typeof size | null>((resolve) => {
+          finish = resolve;
+        })
+      );
+      render(<Surface onComplete={onComplete} />);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Custom size…' }));
+      await flush();
+      custody.retired = true;
+      await act(async () => finish(size));
+
+      expect(setBlankImage).not.toHaveBeenCalled();
+      expect(onComplete).not.toHaveBeenCalled();
       expect(custody.released).toBe(1);
     });
 

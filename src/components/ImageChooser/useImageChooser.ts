@@ -68,7 +68,8 @@ export function useImageChooser({ onComplete }: { onComplete?: () => void } = {}
     const startedAtRevision = documentImportRevision();
     try {
       const data = await openNewImageDialog();
-      if (data && documentImportRevision() === startedAtRevision) {
+      // The hold must still be this command's (its lane may have been retired while the dialog was up).
+      if (data && documentImportRevision() === startedAtRevision && reservation.isLive()) {
         setBlankImage(data);
         onComplete?.();
       }

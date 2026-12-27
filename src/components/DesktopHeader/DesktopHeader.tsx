@@ -565,9 +565,16 @@ const DesktopHeader = () => {
                       noteDocumentRequest();
                       // The yes covers the document as it was asked about: the dialog can stay open while it changes.
                       const approval = await requestReplacement('new-document');
-                      if (!approval) return;
+                      // A hold whose lane was retired while the question was open opens no dialog: another command may hold the custody now.
+                      if (!approval || !reservation.isLive()) return;
                       const data = await openNewImageDialog();
-                      if (data) await applyApprovedReplacement(approval, startedAtRevision, () => setBlankImage(data));
+                      if (data)
+                        await applyApprovedReplacement(
+                          approval,
+                          startedAtRevision,
+                          () => setBlankImage(data),
+                          reservation.isLive
+                        );
                     } catch (error) {
                       console.error('Unable to create document', error);
                     } finally {

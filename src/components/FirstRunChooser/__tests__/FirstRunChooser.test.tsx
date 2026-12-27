@@ -16,7 +16,7 @@ vi.mock('../../../hooks/useApp.ts', () => ({
   documentImportRevision: () => 0,
 }));
 // The one open custody (PEWORK-1642) is free: the chooser takes a hold and gives it back.
-const reserveOpen = vi.hoisted(() => () => ({ release: () => undefined }));
+const reserveOpen = vi.hoisted(() => () => ({ isLive: () => true, release: () => undefined }));
 vi.mock('../../../contexts/useFile.tsx', () => ({
   useFile: () => ({ openLoadImageDialog, openNewImageDialog, reserveOpen }),
 }));
