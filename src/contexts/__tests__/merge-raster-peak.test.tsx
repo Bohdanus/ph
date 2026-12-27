@@ -6,6 +6,8 @@ import { useLayers } from '../useLayer.ts';
 import { useHistory } from '../useHistory.ts';
 import { getAssetRegistry } from '../asset-registry.ts';
 import { documentFrameFromSize } from '../document-frame.ts';
+import { registerFilterGalleryDraftOwner } from '../../hooks/filter-gallery-draft.ts';
+import { markPaintedDocument } from '../painted-document.ts';
 import { drawLayersToCanvas } from '../layer-renderer.ts';
 import type { ImageLayerSource, Layer } from '../layer-types.ts';
 import { MERGE_ACTION, OPEN_DOCUMENT_ACTION, SET_LAYER_OPACITY_ACTION } from '../../util/constants.ts';
@@ -123,6 +125,55 @@ afterEach(() => {
 });
 
 describe('merge raster ownership and overlap qualification', () => {
+  it('refuses another photo’s paint before capture and accepts the live repaint', async () => {
+    const id = 'live-b';
+    const { result, unmount, canvas } = setup(id);
+    try {
+      const { history, layers } = result.current.store;
+      expect(drawLayersToCanvas(canvas, [raster('foreign', 0, 0, right)], frame)).toBe(true);
+      expect(pixels(canvas)).not.toEqual(composite);
+      markPaintedDocument(canvas, 'departed-a');
+      const capture = vi.mocked(globalThis.createImageBitmap);
+      capture.mockClear();
+      await act(async () => {
+        expect(await result.current.layers.mergeAllLayers()).toBeNull();
+      });
+      expect(capture).not.toHaveBeenCalled();
+      expect(result.current.store.history).toBe(history);
+      expect(result.current.store.layers).toBe(layers);
+
+      expect(drawLayersToCanvas(canvas, Object.values(layers), frame)).toBe(true);
+      markPaintedDocument(canvas, id);
+      await act(async () => {
+        const merged = await result.current.layers.mergeAllLayers();
+        expect(pixels(merged?.bitmap)).toEqual(composite);
+      });
+      expect(result.current.store.history).toHaveLength(history.length + 1);
+    } finally {
+      unmount();
+    }
+  });
+
+  it('checks the paint on both sides of Gallery discard', async () => {
+    const { result, unmount, canvas } = setup('live');
+    const discard = vi.fn(() => markPaintedDocument(canvas, 'other'));
+    const unregister = registerFilterGalleryDraftOwner({ discard, preview: () => null });
+    try {
+      const capture = vi.mocked(globalThis.createImageBitmap);
+      capture.mockClear();
+      markPaintedDocument(canvas, 'other');
+      expect(await result.current.layers.mergeAllLayers()).toBeNull();
+      expect(discard).not.toHaveBeenCalled();
+      markPaintedDocument(canvas, 'live');
+      expect(await result.current.layers.mergeAllLayers()).toBeNull();
+      expect(discard).toHaveBeenCalledTimes(1);
+      expect(capture).not.toHaveBeenCalled();
+    } finally {
+      unregister();
+      unmount();
+    }
+  });
+
   it('retains the single merged raster through undo, redo and a new branch', async () => {
     const id = 'pe1248-merge-history';
     const { result, unmount, canvas } = setup(id);
