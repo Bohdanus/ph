@@ -7,7 +7,8 @@ export type BitmapAttempt = {
 
 export type BitmapOracle = {
   snapshot(): { attempts: BitmapAttempt[]; pending: number; peakPending: number };
-  reset(): void;
+  /** A non-destructive observation boundary, not a drain or ownership receipt. */
+  checkpoint(): number;
 };
 
 export type BitmapOracleWindow = Window & { __bitmapOracle: BitmapOracle };
@@ -16,6 +17,8 @@ export type BitmapOracleWindow = Window & { __bitmapOracle: BitmapOracle };
  * Test-only, page-serializable native bitmap observer. Starts are independent of
  * completion and close. A resolved but unclosed result may have been adopted;
  * this is not a workspace ownership ledger or a measurement of native RSS.
+ * Attempt metadata stays visible until navigation, including close events for
+ * results from an earlier observation window. No source or result is retained.
  */
 export function installBitmapProducerOracle(): void {
   const host = window as unknown as BitmapOracleWindow;
@@ -103,10 +106,9 @@ export function installBitmapProducerOracle(): void {
 
   host.__bitmapOracle = {
     snapshot: () => ({ attempts: Array.from(attempts.values(), (attempt) => ({ ...attempt })), pending, peakPending }),
-    reset() {
-      if (pending !== 0) throw new Error('Cannot reset bitmap oracle with native producers pending');
-      attempts.clear();
-      peakPending = 0;
+    checkpoint() {
+      if (pending !== 0) throw new Error('Cannot checkpoint bitmap oracle with native producers pending');
+      return nextId;
     },
   };
 }
