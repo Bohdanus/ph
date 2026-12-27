@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { OPEN_DOCUMENT_ACTION, SET_LAYER_OPACITY_ACTION } from '../../util/constants.ts';
 import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
 import {
   installPixelCanvasElement,
@@ -107,17 +108,59 @@ it('refuses a missing accepted image raster and retries the same PNG dialog', as
       type: 'REPLACE_DOCUMENT',
       payload: {
         documentId: 'required-raster',
-        history: [],
-        updates: { layers, totalSize: size, documentFrame: frame, fileName: 'test.png', hasImage: true },
+        history: [
+          {
+            id: 'open',
+            layerId: 'base',
+            actionName: OPEN_DOCUMENT_ACTION,
+            documentSource: {
+              layers: { ...layers, top: { ...layers.top, opacity: 0.5 } },
+              size,
+              frame,
+            },
+          },
+          { id: 'accepted', layerId: 'top', actionName: SET_LAYER_OPACITY_ACTION, args: { opacity: 1 } },
+          { id: 'redo', layerId: 'top', actionName: SET_LAYER_OPACITY_ACTION, args: { opacity: 0 } },
+        ],
+        historyIndex: 1,
+        updates: {
+          layers,
+          totalSize: size,
+          documentFrame: frame,
+          fileName: 'test.png',
+          activeLayerId: 'top',
+          hasImage: true,
+          hasUnsavedChanges: true,
+        },
       },
     });
   });
   const capture = () => editor[0].getCurrentState();
   const accepted = capture();
+  expect(accepted.hasUnsavedChanges).toBe(true);
+  expect(accepted.historyIndex).toBe(1);
+  expect(accepted.history.map((entry) => entry.id)).toEqual(['open', 'accepted', 'redo']);
+  const fingerprint = {
+    documentId: accepted.documentId,
+    documentRevision: accepted.documentRevision,
+    branchRevision: accepted.branchRevision,
+    historyIndex: 1,
+    activeLayerId: 'top',
+    hasUnsavedChanges: true,
+  };
+  function expectAcceptedState() {
+    const current = capture();
+    expect(current).toMatchObject(fingerprint);
+    expect(current.layers).toBe(accepted.layers);
+    expect(current.history).toBe(accepted.history);
+    expect(current.history.map((entry) => entry.id)).toEqual(['open', 'accepted', 'redo']);
+  }
+
   const top = accepted.layers.top.bitmap;
   expect(top).toBe(layers.top.bitmap);
   if (!(top instanceof HTMLCanvasElement)) throw new Error('Expected the accepted top canvas');
 
+  let saveDialog: HTMLElement | undefined;
   async function save() {
     let result!: ReturnType<FileContextType['openSaveImageDialog']>;
     act(() => {
@@ -128,6 +171,7 @@ it('refuses a missing accepted image raster and retries the same PNG dialog', as
         documentFrame: frame,
       });
     });
+    saveDialog = screen.getByRole('dialog');
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     let response: Awaited<typeof result> | undefined;
     await act(async () => {
@@ -142,12 +186,13 @@ it('refuses a missing accepted image raster and retries the same PNG dialog', as
   // Simulate an unavailable backing without altering the accepted record, geometry, or History.
   top.width = 0;
   top.height = 0;
-  expect(capture().layers).toBe(accepted.layers);
-  expect(capture().history).toBe(accepted.history);
+  expectAcceptedState();
   expect(await save()).toBeNull();
   expect(await screen.findByTestId('save-dialog-error')).toHaveTextContent('Unable to render the document for export');
   expect(encoded).toEqual([[...red, ...blue]]);
   expect(download).toHaveBeenCalledTimes(1);
+  expectAcceptedState();
+  expect(screen.getByRole('dialog')).toBe(saveDialog);
 
   paint(top, blue, 1);
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Save' })));
@@ -156,16 +201,17 @@ it('refuses a missing accepted image raster and retries the same PNG dialog', as
     [...red, ...blue],
   ]);
   expect(download).toHaveBeenCalledTimes(2);
-  expect(capture().layers).toBe(accepted.layers);
-  expect(capture().history).toBe(accepted.history);
+  expectAcceptedState();
 });
 
-it.each(['hidden image', 'empty extent', 'transparent raster'] as const)(
-  'produces a valid image with a %s above the base',
+it.each(['hidden image', 'empty extent', 'transparent raster', 'zero Opacity', 'zero Fill'] as const)(
+  'produces the base pixels with %s above the base',
   (mode) => {
     const { base, top } = scene();
     if (mode === 'transparent raster') top.bitmap = raster([0, 0, 0, 0], 1);
-    else top.bitmap = null;
+    if (mode === 'hidden image' || mode === 'empty extent') top.bitmap = null;
+    if (mode === 'zero Opacity') top.opacity = 0;
+    if (mode === 'zero Fill') top.fillOpacity = 0;
     if (mode === 'hidden image') top.visible = false;
     if (mode === 'empty extent') top.pos = { ...top.pos, width: 0 };
     vi.spyOn(console, 'error').mockImplementation(() => {});
