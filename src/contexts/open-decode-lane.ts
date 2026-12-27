@@ -151,7 +151,14 @@ function discard(data: ImageUploadResponse) {
       failures.push(error);
     }
   }
-  if (failures.length > 0) console.error('Open: freeing a result nobody holds failed', failures);
+  if (failures.length > 0) {
+    // Reporting is the last thing a hand-back does and never decides it: a console that throws must not skip what follows.
+    try {
+      console.error('Open: freeing a result nobody holds failed', failures);
+    } catch {
+      // Nothing more can be said.
+    }
+  }
 }
 
 export function createOpenDecodeLane(

@@ -47,6 +47,7 @@ const double = vi.hoisted(() => ({
   importReturns: true,
   importThrows: null as unknown,
   markThrown: false,
+  publishThenRefuse: false,
   renewGate: null as null | Promise<void>,
   importGate: null as null | Promise<void>,
   holdReads: false,
@@ -139,7 +140,11 @@ vi.mock('../../hooks/useApp.ts', () => ({
   useApp: () => ({
     setImageFromUpload: async (
       data: unknown,
-      options?: { approval?: { isCurrent: () => boolean; renew: () => Promise<boolean> }; callerIsLive?: () => boolean }
+      options?: {
+        approval?: { isCurrent: () => boolean; renew: () => Promise<boolean> };
+        callerIsLive?: () => boolean;
+        onPublished?: (published: { documentId: string }) => void;
+      }
     ) => {
       double.imports += 1;
       double.liveAtStart = options?.callerIsLive?.() ?? null;
@@ -148,6 +153,7 @@ vi.mock('../../hooks/useApp.ts', () => ({
       if (options?.approval?.isCurrent) double.currentSeen = options.approval.isCurrent();
       // The import asks for its consent again where the document is replaced.
       if (double.renewGate || double.importGate) double.renewed = (await options?.approval?.renew()) ?? null;
+      if (double.publishThenRefuse) options?.onPublished?.({ documentId: 'published-by-double' });
       if (double.importThrows !== null) {
         if (double.markThrown) markRefusedBeforePublication(double.importThrows, data as ImageUploadResponse);
         throw double.importThrows;
@@ -293,6 +299,7 @@ beforeEach(() => {
   double.importReturns = true;
   double.importThrows = null;
   double.markThrown = false;
+  double.publishThenRefuse = false;
   double.renewGate = null;
   double.importGate = null;
   double.holdReads = false;
@@ -633,6 +640,110 @@ describe('Recover takes the one open custody before its first question (PEWORK-1
       expect(laneIsFree()).toBe(true);
     });
 
+    it('frees each canvas once when only the lane is torn down while the copy decodes: no import, the offer and copy stay, a fresh recovery works', async () => {
+      const tab = await openTab();
+      await settle();
+      const released = decoded();
+      let finishDecode!: () => void;
+      double.decodeGate = new Promise<void>((resolve) => {
+        finishDecode = resolve;
+      });
+      let recovering!: Promise<void>;
+      await act(async () => {
+        recovering = tab.api.recoverFromAutosave();
+      });
+      await settle();
+      expect(double.decodes).toBe(1);
+
+      lane.current!.unmount();
+      await act(async () => {
+        finishDecode();
+        await recovering;
+      });
+
+      expect(double.imports).toBe(0);
+      expect(released.map((count) => count())).toEqual([1, 1]);
+      expect(tab.api.autosaveMetadata?.fileName).toBe('crashed.psd');
+      expect(double.slot).not.toBeNull();
+      lane.current!.mount();
+      expect(laneIsFree()).toBe(true);
+
+      // A fresh attempt is served on the same copy once the old one has settled.
+      double.decodeGate = null;
+      const next = decoded();
+      await act(async () => {
+        await tab.api.recoverFromAutosave();
+      });
+      expect(double.imports).toBe(1);
+      expect(next.map((count) => count())).toEqual([0, 0]);
+    });
+
+    it('frees each canvas once when the provider is unmounted while the copy decodes (the lane stays mounted), and imports nothing', async () => {
+      const tab = await openTab();
+      await settle();
+      const released = decoded();
+      let finishDecode!: () => void;
+      double.decodeGate = new Promise<void>((resolve) => {
+        finishDecode = resolve;
+      });
+      let recovering!: Promise<void>;
+      await act(async () => {
+        recovering = tab.api.recoverFromAutosave();
+      });
+      await settle();
+      expect(double.decodes).toBe(1);
+
+      tab.view.unmount();
+      await act(async () => {
+        finishDecode();
+        await recovering;
+      });
+
+      expect(double.imports).toBe(0);
+      expect(released.map((count) => count())).toEqual([1, 1]);
+      expect(double.slot).not.toBeNull();
+      expect(laneIsFree()).toBe(true);
+    });
+
+    it('gives the custody back, and serves a fresh recovery, even when a layer cannot be read and the console itself throws', async () => {
+      const tab = await openTab();
+      await settle();
+      const fine = privateCanvas();
+      // Freeing is per layer: one that cannot be read is reported and does not stop the others (releasing a canvas never throws).
+      double.decodedLayers = {
+        l0: {
+          get bitmap(): never {
+            throw new Error('this layer will not give up its canvas');
+          },
+        },
+        l1: { bitmap: fine },
+      };
+      double.importReturns = false;
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => {
+        throw new Error('the console is gone');
+      });
+
+      try {
+        await act(async () => {
+          await tab.api.recoverFromAutosave();
+        });
+      } finally {
+        logged.mockRestore();
+      }
+
+      // The other canvas was still given back, and the custody and the recovery are free again.
+      expect(fine.released()).toBe(1);
+      expect(laneIsFree()).toBe(true);
+      expect(tab.api.autosaveMetadata?.fileName).toBe('crashed.psd');
+      // The recovery itself was given back too: the same copy can be recovered again.
+      double.decodedLayers = {};
+      double.importReturns = true;
+      await act(async () => {
+        await tab.api.recoverFromAutosave();
+      });
+      expect(double.imports).toBe(2);
+    });
+
     it('frees them when the import fails with an error it marked as before publication, and reports that error', async () => {
       const tab = await openTab();
       await settle();
@@ -653,6 +764,21 @@ describe('Recover takes the one open custody before its first question (PEWORK-1
 
       expect(released.map((count) => count())).toEqual([1, 1]);
       expect(laneIsFree()).toBe(true);
+    });
+
+    it('leaves them alone when something was published from them, whatever the import then answers', async () => {
+      const tab = await openTab();
+      await settle();
+      const released = decoded();
+      double.importReturns = false;
+      double.publishThenRefuse = true;
+
+      await act(async () => {
+        await tab.api.recoverFromAutosave();
+      });
+
+      expect(double.imports).toBe(1);
+      expect(released.map((count) => count())).toEqual([0, 0]);
     });
 
     it('leaves them alone when the import fails with an error nobody marked, or opened the document', async () => {

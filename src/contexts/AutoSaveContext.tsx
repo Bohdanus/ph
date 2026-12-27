@@ -1041,14 +1041,20 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
         background: record.metadata.background,
         isWanted,
       });
+      // What the decode returned is this attempt's own from this very line, whether or not it is still wanted: it is named before
+      // anything can end the attempt, so a result that came back is never left unaccounted for (PEMSG-7499). A decode that ended
+      // by throwing returned nothing to name; what it made stays with the decoder.
+      decoded = { fileName: record.metadata.fileName, document: { size, layers: psdLayers, warnings, resolution } };
       // The decode may have outlasted the grant: no import warning, revision or conversion for an attempt that is no longer
-      // this grant's (the decoded canvases are plain and are simply dropped, as for a declined warning).
-      if (!isWanted()) return;
+      // this grant's. Nothing was opened from the canvases, so they are refused and given back below, as for a declined warning.
+      if (!isWanted()) {
+        importOutcome = 'refused';
+        return;
+      }
       // The recovered document is still unsaved work, so the stored copy is kept: it is the only
       // durable copy until a newer autosave of this document commits over it, or the user saves
       // or explicitly dismisses. Clearing it here lost the work on the next reload.
       // A declined import warning or a newer open publishes nothing: keep the prompt and the copy.
-      decoded = { fileName: record.metadata.fileName, document: { size, layers: psdLayers, warnings, resolution } };
       importOutcome = outcomeOf(
         await setImageFromUploadRef.current(decoded, {
           hasUnsavedChanges: true,
@@ -1080,8 +1086,11 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
       // The abandoned decode is an answer, not a failure.
       if (!abandoned) console.error('AutoSave: Failed to recover document', error);
     } finally {
-      // The import opened nothing from the pixels this attempt decoded: they are given back, once per canvas.
-      if (decoded && importOutcome === 'refused') discardUnpublished(decoded);
+      // The import opened nothing from the pixels this attempt decoded: they are given back, once per canvas. This never throws
+      // (a canvas that will not release is reported by the lane and is not taken for freed), so the intent and the custody
+      // below are always given back.
+      // Never once something was published from them, whatever the importer then answered.
+      if (decoded && !published && importOutcome === 'refused') discardUnpublished(decoded);
       // Declined, cancelled or failed after an edit: that edit's autosave must not take the slot of the copy the user
       // asked to recover, so hold the copy and offer it again.
       if (refreshedOffer) {
