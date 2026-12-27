@@ -289,6 +289,7 @@ are **not current** and are not maintained as part of this hierarchy.
 | `RED-EYE.md`                                 | Region-based red-eye and pet-eye correction reference (PEWORK-197): algorithm, parameters, limits                                       |
 | `CONTENT-AWARE-SCALE.md`                     | Content-Aware Scale seam-carving reference brief (PEWORK-191): decisions, limits, open questions                                        |
 | `CONTENT-AWARE-FILL.md`                      | Content-Aware Fill generalized PatchMatch reference brief (PEWORK-192): decisions, limits, open questions                               |
+| `CONTENT-AWARE-FILL-REFERENCE-CORPUS.md`     | Synthetic texture measurements and native capture instructions (PEWORK-1378)                                                            |
 | `VECTOR-PATH-RASTER.md`                      | Vector path model, analytic coverage rasterizer and feather reference (PEWORK-194)                                                      |
 | `LIQUIFY-FIELD.md`                           | Liquify displacement-field contract, evidence ledger and open questions (PEWORK-188)                                                    |
 | `BLUR-GALLERY.md`                            | Blur Gallery CPU reference (PEWORK-195): radius fields, disc gather, highlight boost, limits                                            |
