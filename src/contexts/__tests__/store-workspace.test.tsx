@@ -308,6 +308,73 @@ describe('store workspace: the registry and the live photo move together', () =>
     expect(binding.workspace.getSnapshot()).toBe(registryBefore);
   });
 
+  // PEWORK-1707. The workspace integration owner will choose whether a repeat
+  // returns the existing session ID or refuses. Either choice must leave state intact.
+  it.fails('repeat adoption preserves the active photo and its presentation token', () => {
+    const { result, binding } = setup();
+    act(() => {
+      result.current.dispatch({ type: 'REPLACE_DOCUMENT', payload: replacePayload('photo-a', 'A') });
+    });
+    const first = binding.adoptLive('original');
+    expect(first).not.toBeNull();
+    const before = binding.workspace.getSnapshot();
+    const token = binding.captureLivePresentationToken();
+    expect(token).not.toBeNull();
+    const original = live(result);
+    const listener = vi.fn();
+    const unsubscribe = binding.workspace.subscribe(listener);
+    try {
+      binding.adoptLive('renamed by a repeat');
+      binding.adoptLive('another repeat');
+    } finally {
+      unsubscribe();
+    }
+
+    expect({
+      activeId: binding.workspace.getSnapshot().activeId,
+      sessions: binding.workspace.getSnapshot().sessions.map(({ label, data }) => [label, data.documentId]),
+      epoch: binding.workspace.getSnapshot().activationEpoch,
+      notifications: listener.mock.calls.length,
+      sameSnapshot: binding.workspace.getSnapshot() === before,
+      sameDocument: live(result) === original,
+      token: token && binding.checkLivePresentationToken(token),
+    }).toEqual({
+      activeId: first,
+      sessions: [['original', 'photo-a']],
+      epoch: before.activationEpoch,
+      notifications: 0,
+      sameSnapshot: true,
+      sameDocument: true,
+      token: { ok: true },
+    });
+  });
+
+  it.fails('adoption with two photos cannot create a second session for the live document', () => {
+    const { result, binding, a, b } = twoPhotos();
+    const before = binding.workspace.getSnapshot();
+    expect(before.sessions.map((session) => session.id)).toEqual([a, b]);
+    expect(live(result).documentId).toBe('photo-b');
+
+    binding.adoptLive('B again');
+
+    expect(binding.workspace.getSnapshot().sessions.map(({ data }) => data.documentId)).toEqual(['photo-a', 'photo-b']);
+  });
+
+  it.fails('adoption refuses a host and active session mismatch after a live replacement', () => {
+    const { result, binding, b } = twoPhotos();
+    const before = binding.workspace.getSnapshot();
+    expect(before.activeId).toBe(b);
+    act(() => {
+      result.current.dispatch({ type: 'REPLACE_DOCUMENT', payload: replacePayload('photo-c', 'C') });
+    });
+    expect(live(result).documentId).toBe('photo-c');
+
+    expect({
+      result: binding.adoptLive('unregistered replacement'),
+      sameSnapshot: binding.workspace.getSnapshot() === before,
+    }).toEqual({ result: null, sameSnapshot: true });
+  });
+
   it('adoptLive refuses the pre-document placeholder', () => {
     const { binding } = setup();
 
