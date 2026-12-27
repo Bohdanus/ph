@@ -7,6 +7,7 @@ import { documentFrameFromSize } from '../../contexts/document-frame.ts';
 import type { Layer } from '../../contexts/layer-types.ts';
 import type { PsdDocument } from '../../contexts/psd-utils.ts';
 import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
+import { createOpenDecodeLane, holdUpload, publishUpload } from '../../contexts/open-decode-lane.ts';
 import { documentImportRevision, useApp } from '../useApp.ts';
 
 /**
@@ -772,4 +773,68 @@ describe('layered PSD conversion admissions (PEWORK-1690)', () => {
       });
     }
   );
+});
+
+describe('an import published under the claim of an Open lane (PEWORK-1642)', () => {
+  /** A real lane whose one decode answers with the fixture's document, and the claim it hands out for it. */
+  async function claimed(incoming: PsdDocument) {
+    const lane = createOpenDecodeLane(async () => ({ fileName: 'held.psd', document: incoming }), {
+      dropped: vi.fn(),
+      busy: vi.fn(),
+      started: vi.fn(),
+      idle: vi.fn(),
+    });
+    const claim = (await lane.enter(new File(['x'], 'held.psd'), () => true))!;
+    holdUpload(claim);
+    return { lane, claim };
+  }
+
+  it('stops at the conversion in flight when the lane goes away: no further layer, its rasters closed once, nothing opened', async () => {
+    const result = setup();
+    const before = snapshot(result);
+    const { sources, borrowed, owned, incoming, pending, started } = conversionFixture();
+    const { lane, claim } = await claimed(incoming);
+    let promise!: Promise<boolean>;
+    await act(async () => {
+      promise = publishUpload(claim.data, (guard, isLive) =>
+        result.current.app.setImageFromUpload(claim.data, { approval: guard(undefined), callerIsLive: isLive })
+      );
+    });
+    expect(started()).toEqual(sources.slice(0, 1));
+
+    // The provider's effect ends (a hidden tree, a remount) while the store stays live and the first conversion is out.
+    lane.unmount();
+    await act(async () => {
+      pending(sources[0]!).resolve(owned[0]!);
+      for (const source of sources.slice(1)) pending(source).resolve(raster());
+      await expect(promise).resolves.toBe(false);
+    });
+
+    expect(started()).toEqual(sources.slice(0, 1));
+    expect(owned[0]!.close).toHaveBeenCalledTimes(1);
+    expect(borrowed.close).not.toHaveBeenCalled();
+    expectUnchanged(result, before);
+  });
+
+  it('opens the document when the lane stays', async () => {
+    const result = setup();
+    const { sources, owned, incoming, pending } = conversionFixture();
+    const { claim } = await claimed(incoming);
+    let promise!: Promise<boolean>;
+    await act(async () => {
+      promise = publishUpload(claim.data, (guard, isLive) =>
+        result.current.app.setImageFromUpload(claim.data, { approval: guard(undefined), callerIsLive: isLive })
+      );
+    });
+    await act(async () => {
+      for (const [index, source] of sources.entries()) {
+        pending(source).resolve(owned[index]!);
+        await Promise.resolve();
+      }
+      await expect(promise).resolves.toBe(true);
+    });
+
+    for (const bitmap of owned) expect(bitmap.close).not.toHaveBeenCalled();
+    expect(Object.keys(result.current.store.layers)).toEqual(['red', 'borrowed', 'green', 'blue']);
+  });
 });

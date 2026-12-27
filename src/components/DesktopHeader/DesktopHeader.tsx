@@ -600,8 +600,12 @@ const DesktopHeader = () => {
                         reservation,
                       });
                       if (data)
-                        await publishUpload(data, (guard) =>
-                          setImageFromUpload(data, { startedAtRevision, approval: guard(approval) })
+                        await publishUpload(data, (guard, isLive) =>
+                          setImageFromUpload(data, {
+                            startedAtRevision,
+                            approval: guard(approval),
+                            callerIsLive: isLive,
+                          })
                         );
                     } catch (error) {
                       console.error('Unable to open document', error);

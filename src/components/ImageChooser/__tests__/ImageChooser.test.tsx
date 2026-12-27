@@ -176,7 +176,12 @@ describe('the shared new-image chooser', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Open image' }));
     await flush();
 
-    expect(setImageFromUpload).toHaveBeenCalledExactlyOnceWith(data, { startedAtRevision: 4 });
+    expect(setImageFromUpload).toHaveBeenCalledExactlyOnceWith(data, {
+      startedAtRevision: 4,
+      callerIsLive: expect.any(Function),
+    });
+    // Data that no decode claim holds has no lifetime to end.
+    expect(setImageFromUpload.mock.calls[0][1].callerIsLive()).toBe(true);
     expect(onComplete).toHaveBeenCalledTimes(1);
   });
 
