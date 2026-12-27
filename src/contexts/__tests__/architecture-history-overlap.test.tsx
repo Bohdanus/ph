@@ -61,9 +61,18 @@ import { DocumentPresentationScope } from '../layer-presentation.ts';
 import { HistoryReplayEntryError } from '../history-replay.ts';
 import { useHistory } from '../useHistory.ts';
 import { toolProcessors } from '../../tools/toolProcessors.ts';
+import { defaultSettings } from '../../tools/settings.ts';
 import type { HistoryItem } from '../history-types.ts';
 import type { Layer } from '../layer-types.ts';
-import { OPEN_DOCUMENT_ACTION, SET_LAYER_OPACITY_ACTION, TOOL_ACTION } from '../../util/constants.ts';
+import {
+  armCanvasFaults,
+  disarmCanvasFaults,
+  firedCanvasFaults,
+  installFaultCanvas,
+  reachableCanvases,
+} from '../../__tests__/fixtures/canvasFaults.ts';
+import { usesAfterRelease, zeroings } from '../../__tests__/fixtures/trackedCanvas.ts';
+import { NEW_LAYER_ACTION, OPEN_DOCUMENT_ACTION, SET_LAYER_OPACITY_ACTION, TOOL_ACTION } from '../../util/constants.ts';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -432,6 +441,227 @@ const pending = (p: Probe) => {
   const s = p().store.getCurrentState();
   return p().store.hasPendingHistoryReplayPresentation(s.documentId, s.documentRevision);
 };
+
+describe('PEWORK-1631: Text draft admission during History replay', () => {
+  const draft = {
+    ...defaultSettings.text,
+    text: 'Pending Text',
+    kind: 'paragraph',
+    fontSize: 4,
+    rect: { x1: 1, y1: 1, x2: 7, y2: 7 },
+    placeholderUntouched: false,
+  } as const;
+  const textSourceRows = (history: readonly HistoryItem[]) =>
+    history.filter(
+      (row) =>
+        row.layerSource?.kind === 'tool' &&
+        row.layerSource.args.toolName === 'text' &&
+        row.layerSource.args.text === draft.text
+    );
+  const activateText = (p: Probe) => act(() => p().dispatch({ type: 'SET_TOOL_NAME', payload: 'text' }));
+  const setDraft = (p: Probe) =>
+    act(() => {
+      p().store.currentArgs.current = draft;
+    });
+
+  it('commits Text once before an ordinary Undo and keeps the new Text row available for Redo', async () => {
+    const p = mount();
+    const paint = draw('ok');
+    activateText(p);
+    setDraft(p);
+
+    await act(async () => {
+      await p().a.undo();
+    });
+
+    const state = logicalState(p);
+    expect(state.historyIndex).toBe(2);
+    expect(state.history.map((entry) => entry.id).slice(0, 4)).toEqual(['OD', 'AD', 'BD', 'CD']);
+    expect(textSourceRows(state.history)).toHaveLength(1);
+    expect(state.history).toHaveLength(5);
+    expect(p().store.currentArgs.current).toMatchObject({ toolName: 'text', rect: null, text: '' });
+    expect(pending(p)).toBe(false);
+    expect(paint).toHaveBeenCalled();
+
+    await act(async () => {
+      await p().a.redo();
+      await p().a.redo();
+    });
+    const restored = logicalState(p);
+    expect(restored.historyIndex).toBe(4);
+    const [textRow] = textSourceRows(restored.history);
+    expect(textRow).toBeDefined();
+    expect(restored.layers[textRow!.layerId]?.source).toMatchObject({
+      kind: 'tool',
+      args: { toolName: 'text', text: draft.text },
+    });
+  });
+
+  it.each([
+    ['Undo', (p: Probe) => p().b.undo()],
+    ['Redo', (p: Probe) => p().b.redo()],
+    [
+      'direct row',
+      (p: Probe) => {
+        const { documentId, documentRevision } = logicalState(p);
+        return p().b.resetHistoryTo({ historyId: 'OD', documentId, documentRevision });
+      },
+    ],
+    ['toggle disabled', (p: Probe) => p().b.toggleDisabled('AD')],
+  ] as const)(
+    'baseline: %s commits a draft at the provisional cursor before resolving the navigation',
+    async (route, navigate) => {
+      const actions: string[] = [];
+      const held = holdPublishes(2, (dispatch) => (action) => {
+        actions.push(action.type);
+        dispatch(action);
+      });
+      const p = mount();
+      const paint = draw('ok');
+      activateText(p);
+      let first: Promise<void> | undefined;
+      let second: Promise<void> | undefined;
+      try {
+        await act(async () => {
+          first = p().a.undo();
+        });
+        const owner = held[0]?.attempt;
+        if (owner === undefined) throw new Error('First Undo did not reach the held presentation');
+        expect(held).toHaveLength(1);
+        expect(pending(p)).toBe(true);
+        expect(p().store.isHistoryReplayPresentationCurrent(owner)).toBe(true);
+        expect(logicalState(p).historyIndex).toBe(2);
+        expect(logicalState(p).history.map((entry) => entry.id)).toEqual(['OD', 'AD', 'BD', 'CD']);
+        expect(paint).not.toHaveBeenCalled();
+
+        setDraft(p);
+        expect(p().store.currentArgs.current).toBe(draft);
+        actions.length = 0;
+        await act(async () => {
+          second = navigate(p);
+        });
+
+        // The Text commit appends against provisional B and prunes the accepted C redo row.
+        // PEWORK-1643 should refuse before this commitment, even when Redo later rejects its target.
+        const history = logicalState(p).history;
+        const textRows = textSourceRows(history);
+        expect(actions[0]).toBe('COMMIT_DOCUMENT_EDIT');
+        expect(actions.filter((action) => action === 'COMMIT_DOCUMENT_EDIT')).toHaveLength(1);
+        expect(actions.includes('APPLY_HISTORY_REPLAY')).toBe(route !== 'Redo');
+        expect(textRows).toHaveLength(1);
+        expect(history.map((entry) => entry.id)).toEqual(['OD', 'AD', 'BD', textRows[0]?.id]);
+        expect(p().store.currentArgs.current).toMatchObject({ toolName: 'text', rect: null, text: '' });
+      } finally {
+        await act(async () => {
+          for (const slot of held) slot.release();
+          await Promise.all([first, second]);
+        });
+      }
+    }
+  );
+});
+
+describe('PEWORK-1631: custody across replay rows', () => {
+  it('baseline: a second blank context failure leaves both private surfaces unretired but the accepted document intact', async () => {
+    const made = installFaultCanvas();
+    try {
+      const p = mount();
+      const borrowed = new OffscreenCanvas(size.width, size.height);
+      const bedrock: Layer = {
+        ...baseLayer(),
+        bitmap: borrowed,
+        source: { kind: 'image', bitmap: borrowed, isBedrock: true, size },
+      };
+      const blank = (id: string, color: string): HistoryItem => ({
+        id,
+        layerId: id,
+        actionName: NEW_LAYER_ACTION,
+        layerSource: { kind: 'blank', pos: { x: 1, y: 1, width: 2, height: 2 }, color, opacity: 1 },
+      });
+      const history: HistoryItem[] = [
+        {
+          id: 'open',
+          layerId: 'L',
+          actionName: OPEN_DOCUMENT_ACTION,
+          documentSource: { layers: { L: bedrock }, size, frame },
+        },
+        blank('red', '#ff0000'),
+        blank('blue', '#0000ff'),
+        { id: 'redo', layerId: 'L', actionName: SET_LAYER_OPACITY_ACTION, args: { opacity: 0.6 } },
+      ];
+      act(() =>
+        p().dispatch({
+          type: 'REPLACE_DOCUMENT',
+          payload: {
+            documentId: 'two-blank-rows',
+            history,
+            historyIndex: 0,
+            updates: { layers: { L: bedrock }, activeLayerId: 'L', totalSize: size, documentFrame: frame },
+          },
+        })
+      );
+      const accepted = logicalState(p);
+      const paint = draw('ok');
+      const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const target = {
+        historyId: 'blue',
+        documentId: accepted.documentId,
+        documentRevision: accepted.documentRevision,
+      };
+      const start = made.length;
+      armCanvasFaults([{ kind: 'contextThrows', ordinal: 1 }]);
+      await act(async () => {
+        await p().a.resetHistoryTo(target);
+      });
+      expect(firedCanvasFaults()).toEqual(['contextThrows#1']);
+      disarmCanvasFaults();
+      expect(errors).toHaveBeenCalledWith(
+        'History replay is unavailable',
+        expect.objectContaining({ message: 'context refused' })
+      );
+      expect(logicalState(p)).toEqual(accepted);
+      expect(pending(p)).toBe(false);
+      expect(paint).not.toHaveBeenCalled();
+      const abandoned = made.slice(start);
+      expect(abandoned.map((c) => c.constructedAs)).toEqual([
+        [2, 2],
+        [2, 2],
+      ]);
+      const live = reachableCanvases(p().store);
+      for (const canvas of abandoned) expect(live.has(canvas)).toBe(false);
+      expect(Array.from(abandoned[0]!.ctx.pixels.slice(0, 4))).toEqual([255, 0, 0, 255]);
+      // PEWORK-1643 must retire both the earlier row and the canvas that never returned.
+      expect(abandoned.map(zeroings)).toEqual(['0w/0h', '0w/0h']);
+      expect(logicalState(p).layers.L.bitmap).toBe(borrowed);
+      expect([borrowed.width, borrowed.height]).toEqual([8, 8]);
+
+      await act(async () => {
+        await p().b.resetHistoryTo(target);
+      });
+      const restored = logicalState(p);
+      expect(restored.historyIndex).toBe(2);
+      expect(restored.history[3]?.id).toBe('redo');
+      expect(restored.layers.L.bitmap).toBe(borrowed);
+      expect(paint).toHaveBeenCalledTimes(1);
+      expect(pending(p)).toBe(false);
+      for (const [id, pixel] of [
+        ['red', [255, 0, 0, 255]],
+        ['blue', [0, 0, 255, 255]],
+      ] as const) {
+        const bitmap = restored.layers[id]!.bitmap;
+        const canvas = made.find((c) => Object.is(c, bitmap));
+        expect(canvas).toBeDefined();
+        expect(abandoned).not.toContain(canvas);
+        expect(Array.from(canvas!.ctx.pixels.slice(0, 4))).toEqual(pixel);
+        expect(zeroings(canvas!)).toBe('0w/0h');
+      }
+      expect(usesAfterRelease(made)).toEqual([]);
+    } finally {
+      disarmCanvasFaults();
+      vi.unstubAllGlobals();
+    }
+  });
+});
 
 describe('held publication: an older attempt completes after a newer one', () => {
   it('B parked before paint, A refused, then B completes late: the store stays at C and B paints nothing', async () => {
