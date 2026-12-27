@@ -121,6 +121,67 @@ describe('the discard question is judged by the live document', () => {
   });
 });
 
+// PEWORK-1642 (PEMSG-7141): a yes to discarding a document is about THAT document. The mock gives the live state one history array, one
+// cursor and no revision change, so the id is the only thing that tells photo A from photo B here, as it is for two dirty photos opened
+// at the same revision with the same timeline object.
+describe('an approval to replace is about the document it was given for', () => {
+  async function approveDirty(api: () => Api) {
+    live.hasUnsavedChanges = true;
+    const asked = api().requestReplacement('new-document');
+    fireEvent.click(await screen.findByTestId('confirm-dialog-confirm-button'));
+    const approval = await asked;
+    expect(approval).not.toBeNull();
+    return approval!;
+  }
+
+  it('control: stays current while the same document is live', async () => {
+    const api = mount();
+    const approval = await approveDirty(api);
+
+    expect(approval.isCurrent()).toBe(true);
+  });
+
+  it('is not current once a different dirty document, at the same revision, history and cursor, is live', async () => {
+    const api = mount();
+    const approval = await approveDirty(api);
+
+    live.documentId = 'another-photo';
+
+    expect(live.hasUnsavedChanges).toBe(true);
+    expect(approval.isCurrent()).toBe(false);
+  });
+
+  it('asks again about the other document, keeps nothing when that is declined, and is current for it only once it is agreed', async () => {
+    const api = mount();
+    const approval = await approveDirty(api);
+    live.documentId = 'another-photo';
+
+    let declined: boolean | undefined;
+    const renewing = approval.renew().then((value) => (declined = value));
+    expect(await screen.findByTestId('confirm-dialog')).toBeInTheDocument();
+    expect(declined).toBeUndefined();
+    fireEvent.click(screen.getByTestId('confirm-dialog-cancel-button'));
+    await act(async () => {
+      await renewing;
+    });
+    expect(declined).toBe(false);
+    expect(approval.isCurrent()).toBe(false);
+
+    let agreed: boolean | undefined;
+    const again = approval.renew().then((value) => (agreed = value));
+    fireEvent.click(await screen.findByTestId('confirm-dialog-confirm-button'));
+    await act(async () => {
+      await again;
+    });
+    expect(agreed).toBe(true);
+    expect(approval.isCurrent()).toBe(true);
+
+    // The agreement is now about the other document: the first one is not current under it.
+    live.documentId = 'render-document';
+    expect(approval.isCurrent()).toBe(false);
+  });
+});
+
 describe('the unload guard reads one live snapshot', () => {
   it('prevents unload for a document that became dirty after the render, in the same document', () => {
     mount();
