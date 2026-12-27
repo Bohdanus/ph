@@ -404,7 +404,10 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
           clearTimeout(waitTimer);
           setIsCheckingAutosave(false);
           if (record) {
-            // A found copy keeps the hold until the save effect has decided it (see `decideHoldRef`).
+            // A found copy keeps the hold until the save effect has decided it (see `decideHoldRef`). It is raised here too: a
+            // replay of the provider's effects reads again after an earlier decision lowered it, and a copy that is on offer
+            // while this tab has unsaved work must not be written over until the user has answered.
+            setRecoveryHold(true);
             decideHoldRef.current = true;
             setAutosaveMetadata(record.metadata);
           } else {
@@ -966,8 +969,14 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     // A request that a newer replacement overtook, or that the provider's teardown ended, decodes nothing: the copy and its
     // offer stay as they were (PEWORK-95).
     let abandoned = false;
+    // The grant is part of what is wanted: a replay of the provider's effects (same refs, mounted again, a new grant) is not
+    // the click this attempt answers, so only the grant it began under may carry the read, the decode and the publication on.
     const isWanted = () => {
-      abandoned = unmountedRef.current || isWorkspaceShell() || documentImportRevision() !== startedAtRevision;
+      abandoned =
+        unmountedRef.current ||
+        isWorkspaceShell() ||
+        documentImportRevision() !== startedAtRevision ||
+        !mayUseSlot(grant);
       return !abandoned;
     };
     try {
@@ -1001,7 +1010,9 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
           startedAtRevision,
           // Editing stays open while the copy decodes, so the yes is re-checked where the document is replaced.
           approval: {
-            isCurrent: approval.isCurrent,
+            // A grant that ended after the question was answered makes the answer stale: the import then asks to renew it,
+            // which a retired grant refuses without asking.
+            isCurrent: () => mayUseSlot(grant) && approval.isCurrent(),
             renew: async () => mayUseSlot(grant) && (await whileAsking(approval.renew)) && mayUseSlot(grant),
           },
           onPublished: ({ documentId: publishedId }) => {
@@ -1021,7 +1032,9 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
         // The newer copy was never in view, so nothing may write over it until the user has answered for it.
         holdUnseenCopy();
         setAutosaveMetadata(refreshedOffer);
-      } else if (copyUnopened && offerTakenDownRef.current) {
+      } else if (copyUnopened && offerTakenDownRef.current && mayUseSlot(grant)) {
+        // Not for a grant that has ended (the provider was torn down, or its effects were replayed under a new grant): the
+        // slot is read again by whoever holds it now, which offers a found copy under the hold (see the start-up read).
         setRecoveryHold(true);
         setAutosaveMetadata(autosaveMetadata);
       }
