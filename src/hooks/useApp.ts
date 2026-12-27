@@ -41,15 +41,54 @@ async function immutableRaster(bitmap: BitmapSource): Promise<{ bitmap: BitmapSo
 }
 
 /**
+ * Rasters an abandoned import made and could not confirm closed (PEWORK-1672, PEMSG-7437). They are still the import's own, so
+ * the physical custody the import held does not end with it: the next import is refused until each of them has closed. Each
+ * admission tries the close again, so a refusal that was transient clears itself. A close that keeps refusing keeps every later
+ * import out until the page is reloaded: that is deliberate (a custody that is not confirmed is never reported as ended, and
+ * `ImageBitmap.close()` does not throw in a browser, so this is a platform fault), and the refusal is silent for the caller
+ * beyond the console report, like the first-wins refusal.
+ */
+const unconfirmedRasters = new Set<ImageBitmap>();
+
+/**
  * Releases the rasters an abandoned import created. Each is attempted once even if another refuses to
- * close, and a refusal is reported here so it never replaces the import's own outcome.
+ * close, and a refusal is reported here so it never replaces the import's own outcome. A raster that would not close stays
+ * on record in `unconfirmedRasters` and is tried again before the next import is admitted.
  */
 function closeOwnedRasters(rasters: readonly { bitmap: BitmapSource; owned: boolean }[]) {
   try {
-    finishDisposals(rasters.flatMap((raster) => (raster.owned ? [() => (raster.bitmap as ImageBitmap).close()] : [])));
+    finishDisposals(
+      rasters.flatMap((raster) =>
+        raster.owned
+          ? [
+              () => {
+                try {
+                  (raster.bitmap as ImageBitmap).close();
+                } catch (error) {
+                  unconfirmedRasters.add(raster.bitmap as ImageBitmap);
+                  throw error;
+                }
+              },
+            ]
+          : []
+      )
+    );
   } catch (error) {
     console.error('Unable to release every raster of an abandoned PSD import', error);
   }
+}
+
+/** Whether every raster an earlier abandoned import left open has now closed; each one that still will not stays on record. */
+function retireUnconfirmedRasters(): boolean {
+  for (const bitmap of [...unconfirmedRasters]) {
+    try {
+      bitmap.close();
+      unconfirmedRasters.delete(bitmap);
+    } catch (error) {
+      console.error('A raster an earlier import left open has not closed yet; a new import waits until it does', error);
+    }
+  }
+  return unconfirmedRasters.size === 0;
 }
 
 let imageImportRevision = 0;
@@ -186,6 +225,8 @@ export const useApp = (): UseAppType => {
     if (options.callerIsLive && !options.callerIsLive()) return false;
     // The first admitted import wins; a competing one is refused with nothing changed (PEWORK-1672).
     if (importInProgress) return false;
+    // So is one that finds an earlier import's raster still open: that import's physical custody has not ended.
+    if (!retireUnconfirmedRasters()) return false;
     importInProgress = true;
     try {
       return await importUpload(data, options);
@@ -201,11 +242,22 @@ export const useApp = (): UseAppType => {
       if (warnings.length && !window.confirm(`PSD import limitations:\n\n${warnings.join('\n')}\n\nOpen anyway?`))
         return false;
       const importRevision = ++imageImportRevision;
+      // A caller that cannot say whether it is still wanted is not: once it has said no or thrown, it stays no, so the import
+      // stops at its next check and closes what it made instead of leaving a raster behind the throw.
+      let callerEnded = false;
+      const callerIsStillLive = () => {
+        if (callerEnded) return false;
+        if (options.callerIsLive === undefined) return true;
+        try {
+          if (options.callerIsLive()) return true;
+        } catch (error) {
+          console.error('The caller of a PSD import could not say whether it is still wanted; the import stops', error);
+        }
+        callerEnded = true;
+        return false;
+      };
       const isOvertaken = () =>
-        !isStoreMounted() ||
-        isWorkspaceShell() ||
-        importRevision !== imageImportRevision ||
-        (options.callerIsLive !== undefined && !options.callerIsLive());
+        !isStoreMounted() || isWorkspaceShell() || importRevision !== imageImportRevision || !callerIsStillLive();
       const imageLayers = Object.entries(layers).filter(([, layer]) => layer.source?.kind === 'image');
       // PEWORK-1672/1690: at most one native conversion runs at a time. The next layer starts only after the previous one
       // settled and the import is still wanted (not overtaken by a newer replacement, not torn down), and nothing more is

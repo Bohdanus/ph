@@ -208,6 +208,11 @@ interface Oracle {
   effective: Op[];
   /** The imports refused at the call because another import held (first admitted wins), in order. */
   refused: number[];
+  /**
+   * Per import and layer: how many times the retry that precedes an admission closed the raster again, because its first close
+   * (in its abandoned import's own cleanup) was refused and it stayed on record until the next import was admitted.
+   */
+  retried: number[][];
 }
 
 /** Pure: no React, no store. One revision counter and one import in progress shared by every provider, one mounted flag each. */
@@ -225,6 +230,12 @@ function predict(scenario: Scenario): Oracle {
   const refused: number[] = [];
   /** The import in progress: admitted at its call, and held until it resolves (PEWORK-1672: the first admitted import wins). */
   let holder: number | null = null;
+  /** Rasters an abandoned import could not close at its end: retried (and closed) when the next import is admitted. */
+  let unconfirmed: Array<{ imp: number; layer: number }> = [];
+  const retried = scenario.imports.map((plan) => plan.refuses.map(() => 0));
+  const abandon = (imp: number, closed: number[]) => {
+    for (const layer of closed) if (scenario.imports[imp]!.closeThrows[layer]) unconfirmed.push({ imp, layer });
+  };
   for (const [index, step] of scenario.ops.entries()) {
     if (step.op === 'start') {
       const plan = scenario.imports[step.imp]!;
@@ -235,6 +246,9 @@ function predict(scenario: Scenario): Oracle {
         expected[step.imp] = { kind: 'false', reason: 'refused-at-call', closed: [] };
         refused.push(step.imp);
       } else {
+        // Admitted: first every raster an earlier abandoned import left open is closed again (the retry that precedes an admission).
+        for (const { imp, layer } of unconfirmed) retried[imp]![layer]!++;
+        unconfirmed = [];
         startRevision[step.imp] = ++revision;
         inFlight[step.imp] = 0;
         started[step.imp] = 1;
@@ -251,16 +265,19 @@ function predict(scenario: Scenario): Oracle {
         completed.push(step.imp);
         holder = null;
         expected[step.imp] = { kind: 'rejected', failedLayer: step.layer, closed: made.slice(0, -1) };
+        abandon(step.imp, made.slice(0, -1));
       } else if (!mounted[plan.prov]) {
         inFlight[step.imp] = null;
         completed.push(step.imp);
         holder = null;
         expected[step.imp] = { kind: 'false', reason: 'torn-down-at-settle', closed: made };
+        abandon(step.imp, made);
       } else if (startRevision[step.imp] !== revision) {
         inFlight[step.imp] = null;
         completed.push(step.imp);
         holder = null;
         expected[step.imp] = { kind: 'false', reason: 'overtaken', closed: made };
+        abandon(step.imp, made);
       } else if (step.layer === plan.refuses.length - 1) {
         inFlight[step.imp] = null;
         completed.push(step.imp);
@@ -282,7 +299,7 @@ function predict(scenario: Scenario): Oracle {
     }
     effective.push(step);
   }
-  return { expected, started, applies, completed, effective, refused };
+  return { expected, started, applies, completed, effective, refused, retried };
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -340,10 +357,15 @@ async function run(scenario: Scenario, oracle: Oracle) {
     plan.closeThrows.map((throws, layer): Raster => {
       const abandoned = oracle.expected[imp]!.kind !== 'true';
       const failure = closeFailures[imp]![layer]!;
+      let refused = false;
       return {
         ...size,
+        // It refuses its first close only: the retry before the next admission closes it (PEWORK-1672).
         close: vi.fn(() => {
-          if (throws && abandoned) throw failure;
+          if (throws && abandoned && !refused) {
+            refused = true;
+            throw failure;
+          }
         }),
       };
     })
@@ -484,7 +506,7 @@ async function verify(name: string, scenario: Scenario, oracle: Oracle) {
     } else {
       // Abandoned: each raster that was created is closed exactly once, a refused layer made none, the borrowed one is never touched.
       expect(closes, `${label} abandoned rasters`).toEqual(
-        plan.refuses.map((_, layer) => (expected.closed.includes(layer) ? 1 : 0))
+        plan.refuses.map((_, layer) => (expected.closed.includes(layer) ? 1 : 0) + oracle.retried[imp]![layer]!)
       );
       expect(outcome.borrowed[imp]!.close, `${label} borrowed`).not.toHaveBeenCalled();
     }
@@ -531,6 +553,7 @@ describe('the layered import lifetime agrees with an independent model', () => {
     single: 0,
     late: 0,
     refused: 0,
+    retried: 0,
   };
   for (let seed = 1; seed <= SCENARIOS; seed++) {
     const scenario = generate(seed);
@@ -555,6 +578,7 @@ describe('the layered import lifetime agrees with an independent model', () => {
       else if (throwing === 1) stats.single++;
     });
     stats.late += oracle.effective.filter((step) => step.op === 'late').length;
+    stats.retried += oracle.retried.flat().reduce((sum, count) => sum + count, 0);
 
     it(`seed ${seed}: ${scenario.providers} provider(s), ${scenario.imports.length} import(s), ${scenario.ops.length} events`, async () => {
       await verify(`seed ${seed}`, scenario, oracle);
@@ -595,6 +619,7 @@ describe('the layered import lifetime agrees with an independent model', () => {
     expect(stats.aggregated, 'aggregated').toBeGreaterThanOrEqual(2);
     expect(stats.late, 'late').toBeGreaterThanOrEqual(6);
     expect(stats.refused, 'refused').toBeGreaterThanOrEqual(8);
+    expect(stats.retried, 'retried').toBeGreaterThanOrEqual(3);
   });
 });
 

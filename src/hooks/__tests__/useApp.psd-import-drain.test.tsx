@@ -430,10 +430,14 @@ describe('a raster that will not close does not strand the others', () => {
     return vi.spyOn(console, 'error').mockImplementation(() => undefined);
   }
 
+  /** Refuses its first close and closes at the next: the retry before the next import admits (PEWORK-1672) must be able to end it. */
   function failingRaster(failure: Error): Raster {
+    let refused = false;
     return {
       ...size,
       close: vi.fn(() => {
+        if (refused) return;
+        refused = true;
         throw failure;
       }),
     };

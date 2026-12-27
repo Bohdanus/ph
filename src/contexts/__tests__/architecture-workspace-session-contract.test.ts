@@ -1106,6 +1106,10 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
     'app-global',
     'a WeakSet of decoded upload objects already handed to a publisher, so one file is never published twice',
   ],
+  'src/hooks/useApp.ts unconfirmedRasters': [
+    'app-global',
+    'the rasters an abandoned import made and could not confirm closed: its physical custody does not end with it, so the next import waits until each has closed (PEWORK-1672)',
+  ],
   'src/contexts/useSelectionClipboard.ts stalledRetirements': [
     'app-global',
     'the exact close-and-credit cleanups of rejected clipboard bitmaps whose close threw; the next paste is refused until each is confirmed',
@@ -1462,7 +1466,7 @@ describe('census: the store actions, fields and module state, classified', () =>
     const containers = moduleLevelContainers();
     expect(containers.filter((c) => !Object.hasOwn(MODULE_CONTAINERS, c))).toEqual([]);
     expect(Object.keys(MODULE_CONTAINERS).filter((c) => !containers.includes(c))).toEqual([]);
-    expect(containers.length).toBe(57);
+    expect(containers.length).toBe(58);
   });
 
   it('the known mutable tables are still declared in source', () => {
