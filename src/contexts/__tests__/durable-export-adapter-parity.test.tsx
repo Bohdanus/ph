@@ -14,7 +14,7 @@ import type { DurableDocument } from '../history-model.ts';
 import type { Layer, LayersRecord } from '../layer-types.ts';
 import type { StoreData } from '../StoreContext.tsx';
 import { OPEN_DOCUMENT_ACTION, TOOL_ACTION } from '../../util/constants.ts';
-import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
+import { WorkspaceMemoryLedger, type Reservation } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
 import { setExportMemoryPolicy } from '../export-memory-gate.ts';
 
 const durableStore = vi.hoisted(() => ({ current: null as unknown }));
@@ -844,6 +844,84 @@ describe('FileProvider export memory admission order (PEWORK-290)', () => {
     expect(seen.atEncode).toBe(1);
     expect(ledger.snapshot().availableBytes).toBe(1_000_000);
   });
+
+  it.fails.each(['file written', 'encode refused'] as const)(
+    'preserves the disposition and releases export admission if composite cleanup throws after %s',
+    async (disposition) => {
+      const { composite, release, replay, store } = durableFixture();
+      const cleanupError = new Error('injected composite release failure');
+      release.mockImplementation(() => {
+        throw cleanupError;
+      });
+      const testReservations: Reservation[] = [];
+      const logs = vi.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        vi.mocked(replayDurableAtCursor).mockReturnValue(replay);
+        vi.mocked(composeDurableDocument).mockResolvedValue(composite);
+        const ledger = policyFor(1_000_000, { compositorCopies: 2 });
+        const tryReserve = ledger.tryReserve.bind(ledger);
+        vi.spyOn(ledger, 'tryReserve').mockImplementation((final, extra) => {
+          const result = tryReserve(final, extra);
+          if (result.ok) testReservations.push(result.reservation);
+          return result;
+        });
+        const attempt = vi.mocked(saveImageToDisk).mockImplementation(async () => {
+          expect(ledger.snapshot().openReservations).toBe(1);
+          if (disposition === 'encode refused') throw new Error('primary encoder failure');
+          downloadBlob(new Blob(['encoded pixels'], { type: 'image/png' }), 'drawing', 'png');
+        });
+        renderWithStore(store);
+        let receipt!: ReturnType<FileContextType['openSaveImageDialog']>;
+        act(() => {
+          receipt = filesRef.current!.openSaveImageDialog({
+            fileName: 'drawing.png',
+            layers: store.layers,
+            size,
+            documentFrame: frame,
+          });
+        });
+        fireEvent.change(screen.getByTestId('save-dialog-format-select'), { target: { value: 'image/png' } });
+        fireEvent.click(screen.getByTestId('save-dialog-submit-button'));
+
+        let response: Awaited<typeof receipt> | undefined;
+        await act(async () => {
+          response = await receipt;
+        });
+        expect(attempt).toHaveBeenCalledTimes(1);
+        expect(release).toHaveBeenCalledExactlyOnceWith();
+        if (disposition === 'file written') {
+          expect(response).toMatchObject({ format: 'image/png' });
+          expect(screen.queryByTestId('save-dialog')).toBeNull();
+          expect(downloadBlob).toHaveBeenCalledTimes(1);
+        } else {
+          expect(response).toBeNull();
+          expect(screen.getByTestId('save-dialog')).toBeInTheDocument();
+          expect(downloadBlob).not.toHaveBeenCalled();
+        }
+
+        // PEWORK-1241: report the write result and drain each independent owner.
+        expect({
+          openReservations: ledger.snapshot().openReservations,
+          availableBytes: ledger.snapshot().availableBytes,
+          saveErrors: logs.mock.calls
+            .filter(([message]) => message === 'Failed to save file:')
+            .map(([, error]) => (error instanceof Error ? error.message : String(error))),
+          dialogError: screen.queryByTestId('save-dialog-error')?.textContent ?? null,
+        }).toEqual({
+          openReservations: 0,
+          availableBytes: 1_000_000,
+          saveErrors: disposition === 'file written' ? [] : ['primary encoder failure'],
+          dialogError: disposition === 'file written' ? null : expect.stringContaining('primary encoder failure'),
+        });
+      } finally {
+        // Recover intentionally stranded reservations only after the assertions, so other tests can replace the policy.
+        for (const reservation of testReservations) {
+          if (reservation.state === 'pending') reservation.fail();
+        }
+        logs.mockRestore();
+      }
+    }
+  );
 
   it('releases when the composition itself fails', async () => {
     const { replay, store } = durableFixture();
