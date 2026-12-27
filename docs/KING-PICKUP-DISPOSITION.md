@@ -117,10 +117,10 @@ diagnostics (the following is a specification, not DDL):
    preserve existing claim-admission checks if they are stricter than the preliminary selector.
 2. Join the one protected intake receipt by work_item_id, verify exact binding above,
    validate approval, exact current inputs, source and ownership verification, and both
-   timestamps before emitting any route. A BLOCKER also blocks a named delivery route.
-   A valid delivery receipt may route a genuine HANDOFF for review or publication. Only
-   the implementation route may proceed toward a fresh claim.
-3. Reject HANDOFF/BLOCKER or non-advisory structured messages. Reject any unclassified
+   timestamps before emitting any route. BLOCKER by kind or a protected blocker classification
+   on any message vetoes both routes. Resolve delivery as described below. Only the
+   implementation route may proceed toward a fresh claim.
+3. For implementation reject HANDOFF/BLOCKER or non-advisory structured messages. Reject any unclassified
    legacy message except a matching owner-reviewed advisory receipt entry bound to its
    current exact identity and fingerprint. Do not consult subject text for a verified
    structural advisory message.
@@ -144,15 +144,36 @@ protected intake migration has been reconciled is essential. Avoid the tempting 
 patch that drops the message predicate, matches word boundaries, or relies on a
 caller-controlled flag.
 
+### Named delivery requires current custody
+
+The delivery receipt must match independently verified current work item, authorized publisher,
+repository-scoped commit and tree, and the immutable handoff code and fingerprint. Resolve the
+publisher against the authenticated principal and current role, and the artifact against the
+reviewed repository and publisher inventory. Reject absent, malformed, ambiguous or revoked
+authority. Do not copy the candidate fields out of the receipt as their own verification.
+In the fixture, `verified` models this independent result for one repository. Its example
+publisher, commit, tree and fingerprint are synthetic, including in the PEWORK-1610 case.
+
+Require exactly one matching HANDOFF with protected custody classification. It must be the
+only message without a verified advisory disposition. A missing or duplicate handoff,
+changed fingerprint, unknown update or later custody change yields `delivery-needs-review`.
+A legacy UPDATE cannot be assumed harmless because it lacks a keyword. Repeat the checks
+under the same admission lock immediately before routing and recheck at publication.
+A named route is a review lead only. It never grants a claim or permission to publish.
+
 ## Acceptance and rollout
 
-- Run the synthetic SELECT; expect one result with scenario_count 48 and mismatches 0.
+- Run the synthetic SELECT; expect one result with scenario_count 69 and mismatches 0.
   It includes old false rejection, reviewed advisory, ambiguous legacy, exact fingerprint
   change, repeated verified advisory, real handoff and blocker, explicit named delivery,
   unknown/malformed/missing receipt and message, stale expiry, changed item binding,
   held/already delivered, active owner, stale attempt and unresolved dependency controls.
   Synthetic receipt values and timestamps are not live approval or concurrency evidence.
-- The revised 48-case query passed with zero mismatches. The prior predicate failed all ten added cases covering delivery validation, BLOCKER precedence, and finite bounded lifetimes. Earlier 38-case mutations ignoring legacy
+- All 69 cases passed. The previous predicate failed 16 cases with expanded custody coverage.
+  Removing the live fingerprint comparison, allowing extra non-advisory messages and dropping
+  the independent custody comparison caused 1, 4 and 6 failures respectively.
+  The preceding 48-case revision corrected ten cases of receipt validation, blocker precedence
+  and finite bounded lifetimes. Earlier 38-case mutations ignoring legacy
   subject, the structural veto, unresolved messages, body binding and expiry caused
   respectively 9, 2, 7, 1, 3 mismatches. Replacing the catalog hash with zeros yielded
   null counts and rows. These were SELECT-only; no disposable local Postgres was available.
@@ -185,4 +206,21 @@ by the diagnostic or fixture. The King work item's normal coordination status is
 
 PEWORK-1660 is a fresh runtime follow-up announced by HANDOFF PEMSG-7055. The live selector also excludes it. This contract keeps HANDOFF excluded from automatic implementation. Route this case to the existing workspace writer after checking PEWORK-1650, PEWORK-1647, and PEWORK-1645. Any future automatic distinction between a fresh-work notice and candidate custody needs a protected owner disposition bound to the exact message and work item. Preserve the original message.
 
-PEWORK-1620 has already been reclaimed on attempt 2 at the December 27 check. Keep it with its current owner. Review their exact custody and publication evidence before using the existing recovery or retry route. Keep attempt numbers and historical events intact.
+PEWORK-1667 (closure) and PEWORK-1671 (hold) illustrate UPDATE subjects that can
+suppress discovery. The synthetic attempt-zero pairs require protected advisory review.
+They give no live approval. Check both the deployed and documented eligibility predicates.
+A release, changed scope or completed implementation requires a new disposition.
+
+Reconcile positive attempts per scope before any retry. The December 27 report in
+PEMSG-7224 supersedes the earlier PEWORK-1620 claim snapshot. At recheck all three were
+unowned Proposed with prior attempts. Preserve their events and verify both published refs.
+
+- PEWORK-1620 attempt 2 has reported paired Color Range delivery at `e0f714b`.
+  Verify the full scope and route closure evidence to the owner.
+- PEWORK-1660 attempt 1 has reported early refusal coverage at `08782e12` and
+  `4b695b1f`. Route final refusal and native qualification separately.
+- PEWORK-1650 attempt 1 has reported replacement and recovery work at `e0f714b`
+  and `70c8ba9f`. Keep remaining shared authority work with the PEWORK-1672 integrator.
+
+These are coordination reports. No automatic closure, attempt reset or reimplementation
+follows from a commit reference or an unowned state.
