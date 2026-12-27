@@ -484,3 +484,103 @@ describe('a decoded image that nobody will take any more', () => {
     expect(removeAttribute).not.toHaveBeenCalled();
   });
 });
+
+/**
+ * Controls adapted from PR158 (PEWORK-1698, exact head 878e1a0d44f3abc896e430b03680f6d32380b6c1) to the density contract that
+ * is on main: a stopped scan answers null and the load asks once more afterwards. They hold one density read open with a
+ * deferred promise, which the immediate-toggle tests above cannot do.
+ */
+describe('a density read that is still in flight when the load ends', () => {
+  function pngWithResolution() {
+    const png = pngWithChunks(3);
+    const phys = [...ascii('pHYs'), ...u32be(11811), ...u32be(11811), 1];
+    return concat([...png.subarray(0, -12)], [...u32be(9), ...phys, ...crc32(phys)], [...png.subarray(-12)]);
+  }
+
+  it.each([
+    { start: 0, end: 18, rejectRead: false },
+    { start: 33, end: 54, rejectRead: false },
+    { start: 81, end: 102, rejectRead: false },
+    { start: 81, end: 102, rejectRead: true },
+  ])(
+    'frees nothing until that read settles, then ends as superseded and frees once (read at byte $start, reject=$rejectRead)',
+    async (held) => {
+      const decode = vi.fn();
+      const { removeAttribute } = stubNativeDecode(decode);
+      const { file, reads } = countedFile(pngWithResolution(), 'photo.png', 'image/png');
+      let settle!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        settle = resolve;
+      });
+      let started!: () => void;
+      const reading = new Promise<void>((resolve) => {
+        started = resolve;
+      });
+      const slice = vi.mocked(file.slice).getMockImplementation()!;
+      vi.mocked(file.slice).mockImplementation((start, end) => {
+        const part = slice(start, end);
+        if (start !== held.start || end !== held.end) return part;
+        return {
+          arrayBuffer: async () => {
+            started();
+            await pending;
+            if (held.rejectRead) throw new Error('density read failed');
+            return part.arrayBuffer();
+          },
+        } as Blob;
+      });
+
+      let wanted = true;
+      const loading = loadDocumentFile(file, { isWanted: () => wanted });
+      // Race with completion so a regression that skips the density read fails instead of hanging the test.
+      await Promise.race([
+        reading,
+        loading.then(() => {
+          throw new Error('density was never read');
+        }),
+      ]);
+      expect(decode).toHaveBeenCalledOnce();
+      wanted = false;
+      // The read that started cannot be stopped, so nothing is released while it is still out.
+      expect(removeAttribute).not.toHaveBeenCalled();
+      const readsBefore = reads.length;
+      settle();
+      await expect(loading).rejects.toThrow(SUPERSEDED);
+      // The held read finishes (or fails) and no read starts after it.
+      expect(reads.length - readsBefore).toBe(held.rejectRead ? 0 : 1);
+      expect(removeAttribute).toHaveBeenCalledExactlyOnceWith('src');
+    }
+  );
+
+  it.each([
+    { predicate: true, rejectRead: false },
+    { predicate: true, rejectRead: true },
+    { predicate: false, rejectRead: false },
+    { predicate: false, rejectRead: true },
+  ])(
+    'keeps a wanted image whether the density read succeeds or fails (predicate given: $predicate, reject: $rejectRead)',
+    async ({ predicate, rejectRead }) => {
+      const { removeAttribute } = stubNativeDecode();
+      const { file } = countedFile(pngWithResolution(), 'photo.png', 'image/png');
+      if (rejectRead) {
+        const slice = vi.mocked(file.slice).getMockImplementation()!;
+        vi.mocked(file.slice).mockImplementation((start, end) =>
+          start === 0 && end === 18
+            ? ({
+                arrayBuffer: async () => {
+                  throw new Error('density read failed');
+                },
+              } as unknown as Blob)
+            : slice(start, end)
+        );
+      }
+
+      const result = await loadDocumentFile(file, predicate ? { isWanted: () => true } : undefined);
+
+      if (!('image' in result)) throw new Error('Expected a decoded raster');
+      expect(result.image?.removeAttribute).toBe(removeAttribute);
+      expect(result.resolution).toBe(rejectRead ? undefined : 300);
+      expect(removeAttribute).not.toHaveBeenCalled();
+    }
+  );
+});
