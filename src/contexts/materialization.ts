@@ -92,9 +92,14 @@ function createCanvas(width: number, height: number): OffscreenCanvas | HTMLCanv
   if (typeof OffscreenCanvas !== 'undefined') return new OffscreenCanvas(safeWidth, safeHeight);
   if (typeof document !== 'undefined') {
     const canvas = document.createElement('canvas');
-    canvas.width = safeWidth;
-    canvas.height = safeHeight;
-    return canvas;
+    try {
+      canvas.width = safeWidth;
+      canvas.height = safeHeight;
+      return canvas;
+    } catch (error) {
+      releaseCanvas(canvas);
+      throw error;
+    }
   }
   throw new Error('No canvas implementation is available for materialization');
 }
@@ -260,16 +265,21 @@ export async function resolveLayerSourceBitmap(
   const renderSize = layerSize(layer);
   if (source.kind === 'blank') {
     const canvas = createCanvas(renderSize.width, renderSize.height);
-    const ctx = context2d(canvas);
-    ctx.fillStyle = source.color;
-    ctx.globalAlpha = source.opacity;
-    ctx.fillRect(0, 0, renderSize.width, renderSize.height);
-    return {
-      bitmap: canvas,
-      release: () => undefined,
-      size: renderSize,
-      borrowed: false,
-    };
+    try {
+      const ctx = context2d(canvas);
+      ctx.fillStyle = source.color;
+      ctx.globalAlpha = source.opacity;
+      ctx.fillRect(0, 0, renderSize.width, renderSize.height);
+      return {
+        bitmap: canvas,
+        release: () => undefined,
+        size: renderSize,
+        borrowed: false,
+      };
+    } catch (error) {
+      releaseCanvas(canvas);
+      throw error;
+    }
   } else {
     const toolName = source.toolName;
     const processor = toolProcessors[toolName as keyof typeof toolProcessors];
