@@ -14,7 +14,12 @@ import { render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { DocumentSurface } from '../../components/Main/DocumentSurface.tsx';
-import { prepareDocumentSurfaces, publishDocumentSurfaces, registerDocumentSurface } from '../document-surfaces.ts';
+import {
+  isDocumentSurfacePending,
+  prepareDocumentSurfaces,
+  publishDocumentSurfaces,
+  registerDocumentSurface,
+} from '../document-surfaces.ts';
 
 type Ref = { current: HTMLCanvasElement | null };
 
@@ -149,7 +154,7 @@ describe('a group with nothing to stage, and a second staging', () => {
     expect(() => prepareDocumentSurfaces(refs, 'next', 20, 30, 1)).not.toThrow();
   });
 
-  it('refuses a second staging while the first is pending, keeps the first pending, and gives the refused canvases back', () => {
+  it('refuses a second staging before allocating and leaves the first able to publish', () => {
     const { refs, old } = group();
     const settledFirst = vi.fn();
     const first = prepareDocumentSurfaces(refs, 'first', 20, 30, 1);
@@ -164,11 +169,7 @@ describe('a group with nothing to stage, and a second staging', () => {
     expect(() => prepareDocumentSurfaces(refs, 'second', 21, 31, 1)).toThrow(
       'Another document surface publication is pending'
     );
-    expect(made.map(backing)).toEqual([
-      [0, 0],
-      [0, 0],
-      [0, 0],
-    ]);
+    expect(made).toEqual([]);
     expect(settledFirst).not.toHaveBeenCalled();
     vi.restoreAllMocks();
 
@@ -183,7 +184,131 @@ describe('a group with nothing to stage, and a second staging', () => {
   });
 });
 
+describe('ref custody', () => {
+  it('refuses different-key overlaps and duplicate refs without allocating', () => {
+    const { refs } = group();
+    const [main, tool, overlay] = refs as [Ref, Ref, Ref];
+    const first = prepareDocumentSurfaces(refs, 'first', 20, 30, 1);
+    const create = vi.spyOn(document, 'createElement');
+
+    expect(() => prepareDocumentSurfaces([tool, overlay], 'overlap', 20, 30, 1)).toThrow('publication is pending');
+    expect(() => prepareDocumentSurfaces([main, main], 'duplicate', 20, 30, 1)).toThrow('Duplicate');
+    expect(create).not.toHaveBeenCalled();
+    expect(refs.every(isDocumentSurfacePending)).toBe(true);
+    first.cancel();
+    expect(refs.some(isDocumentSurfacePending)).toBe(false);
+
+    const next = prepareDocumentSurfaces([tool, overlay], 'next', 21, 31, 1);
+    first.cancel();
+    expect(isDocumentSurfacePending(tool)).toBe(true);
+    publishDocumentSurfaces(tool, 'next');
+    expect(backing(tool.current!)).toEqual([21, 31]);
+    expect(refs.some(isDocumentSurfacePending)).toBe(false);
+    next.cancel();
+  });
+
+  it('rejects nested staging from an owner callback before allocating either group', () => {
+    const { refs } = group();
+    const [main, tool] = refs as [Ref, Ref];
+    const create = vi.spyOn(document, 'createElement');
+    const nested = vi.fn(() => {
+      expect(() => prepareDocumentSurfaces([tool], 'nested', 21, 31, 1)).toThrow('publication is pending');
+      expect(create).not.toHaveBeenCalled();
+    });
+    registerDocumentSurface(main, {
+      current: () => {
+        nested();
+        return main.current;
+      },
+      replace(canvas) {
+        main.current = canvas;
+      },
+    });
+
+    prepareDocumentSurfaces(refs, 'outer', 20, 30, 1).cancel();
+    expect(nested).toHaveBeenCalledTimes(1);
+    expect(create).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not reenter publication or release a stage from its own replacement callback', () => {
+    const { refs, shown, failures } = group();
+    const stage = prepareDocumentSurfaces(refs, 'new', 20, 30, 1);
+    failures[0] = () => {
+      failures[0] = () => undefined;
+      stage.cancel();
+      publishDocumentSurfaces(refs[0]!, 'new');
+      expect(() => prepareDocumentSurfaces(refs.slice(1), 'nested', 21, 31, 1)).toThrow('publication is pending');
+    };
+
+    publishDocumentSurfaces(refs[0]!, 'new');
+    expect(shown.map((canvases) => canvases.length)).toEqual([1, 1, 1]);
+    expect(refs.map((ref) => backing(ref.current!))).toEqual([
+      [20, 30],
+      [20, 30],
+      [20, 30],
+    ]);
+    expect(refs.some(isDocumentSurfacePending)).toBe(false);
+  });
+
+  it('releases canvases already acquired when attribute copying fails and allows retry', () => {
+    const { refs, old } = group();
+    old[1]!.setAttribute('class', 'overlay');
+    const failure = new Error('attribute write failed');
+    const made: HTMLCanvasElement[] = [];
+    const create = document.createElement.bind(document);
+    const spy = vi.spyOn(document, 'createElement').mockImplementation(((
+      tag: string,
+      options?: ElementCreationOptions
+    ) => {
+      const canvas = create(tag, options) as HTMLCanvasElement;
+      made.push(canvas);
+      if (made.length === 2)
+        vi.spyOn(canvas, 'setAttribute').mockImplementation(() => {
+          throw failure;
+        });
+      return canvas;
+    }) as typeof document.createElement);
+
+    expect(() => prepareDocumentSurfaces(refs, 'new', 20, 30, 1)).toThrow(failure);
+    expect(made.map(backing)).toEqual([
+      [0, 0],
+      [0, 0],
+    ]);
+    expect(refs.map((ref) => ref.current)).toEqual(old);
+    expect(refs.some(isDocumentSurfacePending)).toBe(false);
+    spy.mockRestore();
+    prepareDocumentSurfaces(refs, 'next', 20, 30, 1).cancel();
+  });
+});
+
 describe('waiters', () => {
+  it('drains callbacks after throwing waiters without replacing a publication failure', () => {
+    const { refs, failures } = group();
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const failure = new Error('publication refused');
+    const callbackFailure = new Error('callback refused');
+    failures[0] = () => {
+      throw failure;
+    };
+    const stage = prepareDocumentSurfaces(refs, 'new', 20, 30, 1);
+    const later = vi.fn();
+    stage.whenSettled(() => {
+      throw callbackFailure;
+    });
+    stage.whenSettled(() => {
+      throw callbackFailure;
+    });
+    stage.whenSettled(later);
+
+    expect(() => publishDocumentSurfaces(refs[0]!, 'new')).toThrow(failure);
+    expect(later).toHaveBeenCalledTimes(1);
+    expect(logged).toHaveBeenCalledWith('A document canvas settlement callback failed', expect.any(AggregateError));
+    stage.whenSettled(() => {
+      throw callbackFailure;
+    });
+    expect(logged).toHaveBeenLastCalledWith('A document canvas settlement callback failed', callbackFailure);
+  });
+
   it('run once each, in the order they were given, and a waiter given during the run runs at once', () => {
     const { refs } = group();
     const staged = prepareDocumentSurfaces(refs, 'new', 20, 30, 1);
