@@ -354,9 +354,17 @@ describe('useApp PSD replacement', () => {
 
     const olderImport = olderApp.setImageFromUpload({ fileName: 'older.psd', document: olderStore.document });
     await newerApp.setImageFromUpload({ fileName: 'newer.psd', document: newerStore.document });
+    // Conversions run one at a time: only the older import's first layer is in flight, and once it settles the import is
+    // already overtaken, so the second layer is never started.
+    expect(vi.mocked(createImageBitmap).mock.calls.map(([canvas]) => canvas)).not.toContain(olderCanvases[1]);
     resolveOlderTop(olderRasters[0]);
-    resolveOlderBottom(olderRasters[1]);
     await expect(olderImport).resolves.toBe(false);
+    expect(vi.mocked(createImageBitmap).mock.calls.map(([canvas]) => canvas)).not.toContain(olderCanvases[1]);
+    resolveOlderBottom(olderRasters[1]);
+    // Let a late conversion of the second layer, if one wrongly started, make and close its raster before the checks below.
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 0);
+    });
 
     expect(olderStore.dispatch).not.toHaveBeenCalled();
     expect(newerStore.dispatch).toHaveBeenCalledExactlyOnceWith(
@@ -365,7 +373,7 @@ describe('useApp PSD replacement', () => {
       })
     );
     expect(olderRasters[0].close).toHaveBeenCalledOnce();
-    expect(olderRasters[1].close).toHaveBeenCalledOnce();
+    expect(olderRasters[1].close).not.toHaveBeenCalled();
     expect(newerRasters[0].close).not.toHaveBeenCalled();
     expect(newerRasters[1].close).not.toHaveBeenCalled();
   });

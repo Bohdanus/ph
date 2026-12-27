@@ -68,7 +68,9 @@ function expected(input, width, point, radius, darken, legacy) {
 }
 
 async function encode(input, width, height, name) {
-  const png = await sharp(input, { raw: { width, height, channels: 4 } }).png().toBuffer();
+  const png = await sharp(input, { raw: { width, height, channels: 4 } })
+    .png()
+    .toBuffer();
   const { data, info } = await sharp(png).raw().toBuffer({ resolveWithObject: true });
   assert.deepEqual([info.width, info.height, info.channels], [width, height, 4]);
   assert.ok(data.equals(input), 'PNG round trip changed source bytes');

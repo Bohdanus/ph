@@ -93,7 +93,7 @@ function opaqueStorage(): Storage {
 }
 
 /** `page.on` for the console police, `page.addInitScript` for the theme pin, `page.evaluate` for the release. */
-function recorder(): Recording {
+function recorder(waitForTheme: () => Promise<void> = () => Promise.resolve()): Recording {
   const log: string[] = [];
   const initScripts: { fn: (arg: never) => void; arg: unknown }[] = [];
   const evaluations: { fn: (arg: never) => void; arg: unknown }[] = [];
@@ -107,6 +107,10 @@ function recorder(): Recording {
       log.push('page.addInitScript');
       initScripts.push({ fn, arg });
       return Promise.resolve();
+    },
+    waitForFunction: () => {
+      log.push('page.waitForFunction');
+      return waitForTheme();
     },
     evaluate: (fn: (arg: never) => void, arg: unknown) => {
       log.push('page.evaluate');
@@ -518,6 +522,34 @@ describe('showFirstUseTour and the tour pin, together', () => {
 });
 
 describe('useAppDefaultTheme and the theme pin, together', () => {
+  it('waits for the initial theme effect before clearing the preference that effect persists', async () => {
+    const pin = await capturedThemePin();
+    const localStorage = memoryStorage();
+    const sessionStorage = memoryStorage();
+    const window = { localStorage, sessionStorage };
+    runInPage(pin.fn, pin.arg, window);
+    const initialTheme = localStorage.getItem('theme')!;
+
+    let finishInitialTheme!: () => void;
+    const initialThemeApplied = new Promise<void>((resolve) => {
+      finishInitialTheme = resolve;
+    });
+    const { page, evaluations, log } = recorder(() => initialThemeApplied);
+
+    const releasing = extended.useAppDefaultTheme(page);
+    const releasedBeforeEffect = evaluations.length;
+    localStorage.setItem('theme', initialTheme);
+    finishInitialTheme();
+    await releasing;
+
+    expect(releasedBeforeEffect).toBe(0);
+    expect(log).toEqual(['page.waitForFunction', 'page.evaluate']);
+    runInPage(evaluations[0]!.fn, evaluations[0]!.arg, window);
+    runInPage(pin.fn, pin.arg, window);
+    expect(localStorage.getItem('theme')).toBeNull();
+    expect(sessionStorage.getItem(pin.arg.releaseKey)).toBe('1');
+  });
+
   /**
    * The release and then the reload, over one window: the two halves of the mechanism
    * the module's own docstring describes, run in the order the app runs them.

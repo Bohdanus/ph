@@ -350,7 +350,7 @@ describe('MobileMenuDrawer', () => {
       expect(screen.queryByTestId('confirm-dialog')).not.toBeInTheDocument();
       expect(setImageFromUploadMock).toHaveBeenCalledExactlyOnceWith(
         { fileName: 'loaded.png' },
-        { startedAtRevision: 0, approval: expect.any(Object) }
+        { startedAtRevision: 0, approval: expect.any(Object), callerIsLive: expect.any(Function) }
       );
     });
 
@@ -404,7 +404,7 @@ describe('MobileMenuDrawer', () => {
       await waitFor(() => expect(setImageFromUploadMock).toHaveBeenCalledTimes(1));
       expect(setImageFromUploadMock).toHaveBeenCalledWith(
         { fileName: 'slow.png' },
-        { startedAtRevision: 7, approval: expect.any(Object) }
+        { startedAtRevision: 7, approval: expect.any(Object), callerIsLive: expect.any(Function) }
       );
     });
 
@@ -424,7 +424,7 @@ describe('MobileMenuDrawer', () => {
       await waitFor(() => expect(setImageFromUploadMock).toHaveBeenCalledTimes(1));
       expect(setImageFromUploadMock).toHaveBeenCalledWith(
         { fileName: 'loaded.png' },
-        { startedAtRevision: 5, approval: expect.any(Object) }
+        { startedAtRevision: 5, approval: expect.any(Object), callerIsLive: expect.any(Function) }
       );
     });
 

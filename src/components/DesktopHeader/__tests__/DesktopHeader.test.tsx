@@ -1615,6 +1615,7 @@ describe('DesktopHeader File > Open', () => {
       expect(app.setImageFromUpload).toHaveBeenCalledExactlyOnceWith(upload, {
         startedAtRevision: 0,
         approval: expect.any(Object),
+        callerIsLive: expect.any(Function),
       })
     );
     expect(screen.queryByTestId('header-file-open-button')).toBeNull();
@@ -1650,6 +1651,7 @@ describe('DesktopHeader File > Open', () => {
       expect(app.setImageFromUpload).toHaveBeenCalledWith(upload, {
         startedAtRevision: 7,
         approval: expect.any(Object),
+        callerIsLive: expect.any(Function),
       });
     });
 
@@ -1679,10 +1681,12 @@ describe('DesktopHeader File > Open', () => {
       expect(app.setImageFromUpload).toHaveBeenNthCalledWith(1, fast, {
         startedAtRevision: 3,
         approval: expect.any(Object),
+        callerIsLive: expect.any(Function),
       });
       expect(app.setImageFromUpload).toHaveBeenNthCalledWith(2, slow, {
         startedAtRevision: 3,
         approval: expect.any(Object),
+        callerIsLive: expect.any(Function),
       });
     });
 
@@ -1701,6 +1705,7 @@ describe('DesktopHeader File > Open', () => {
       expect(app.setImageFromUpload).toHaveBeenCalledWith(upload, {
         startedAtRevision: 5,
         approval: expect.any(Object),
+        callerIsLive: expect.any(Function),
       });
     });
   });

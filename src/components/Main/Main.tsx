@@ -380,7 +380,11 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
         try {
           // Editing stays open while the file decodes, so the yes is re-checked where the document is replaced. A drop
           // is the only command that holds the open custody meanwhile: a later Open or drop is refused, not queued.
-          opened = await setImageFromUpload(claim.data, { startedAtRevision, approval: claim.guard(approval) });
+          opened = await setImageFromUpload(claim.data, {
+            startedAtRevision,
+            approval: claim.guard(approval),
+            callerIsLive: claim.isLive,
+          });
         } finally {
           // Opened: a document holds the data. Refused: nobody does, so it is freed. Threw: not known, so it is left.
           claim.release(outcomeOf(opened));

@@ -160,10 +160,12 @@ vi.mock('../autosave-storage.ts', () => ({
 vi.mock('../../components/AutoSaveRecoveryBanner/AutoSaveRecoveryBanner.tsx', () => ({
   default: ({
     metadata,
+    busy,
     dismissError,
     onDismiss,
   }: {
     metadata: AutosaveMetadata;
+    busy: boolean;
     dismissError: string | null;
     onDismiss: () => Promise<void>;
   }) => (
@@ -172,6 +174,7 @@ vi.mock('../../components/AutoSaveRecoveryBanner/AutoSaveRecoveryBanner.tsx', ()
       aria-describedby="mock-autosave-recovery-description"
       aria-labelledby="mock-autosave-recovery-title"
       aria-modal="true"
+      data-busy={String(busy)}
       data-filename={metadata.fileName}
       data-testid="mock-banner"
       role="alertdialog"
@@ -987,8 +990,16 @@ describe('AutoSaveProvider: recoverFromAutosave', () => {
     expect(loadPsdMock.mock.calls[0][1]?.isWanted?.()).toBe(true);
     expect(setImageFromUploadMock).toHaveBeenCalledWith(
       { fileName: baseMetadata.fileName, document: { size: TOTAL_SIZE, layers: psdLayers, warnings: [] } },
-      { hasUnsavedChanges: true, startedAtRevision: 0, approval: expect.any(Object), onPublished: expect.any(Function) }
+      {
+        hasUnsavedChanges: true,
+        startedAtRevision: 0,
+        callerIsLive: expect.any(Function),
+        approval: expect.any(Object),
+        onPublished: expect.any(Function),
+      }
     );
+    // The grant it began under is still the owner, so the import's own authority question is answered yes.
+    expect(setImageFromUploadMock.mock.calls[0][1]?.callerIsLive?.()).toBe(true);
     expect(clearAutosaveMock).not.toHaveBeenCalled();
     expect(api.autosaveMetadata).toBe(null);
   });
@@ -1056,6 +1067,171 @@ describe('AutoSaveProvider: recoverFromAutosave', () => {
     });
     expect(clearAutosaveMock).not.toHaveBeenCalled();
     expect(api.autosaveMetadata).toEqual(baseMetadata);
+  });
+
+  const NEWER_METADATA: AutosaveMetadata = { ...baseMetadata, savedAt: baseMetadata.savedAt + 5000, historyIndex: 4 };
+
+  function deferred<T>() {
+    let resolve: (value: T) => void = () => {};
+    let reject: (reason: unknown) => void = () => {};
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  it('a copy that replaced the offered one while the read was held is offered, not opened, and not deleted', async () => {
+    const offered = { metadata: baseMetadata, buffer: new ArrayBuffer(8) };
+    loadAutosaveMock.mockResolvedValue(offered);
+    const { api } = mount(() => {
+      storeState.hasImage = false;
+    });
+    await waitFor(() => expect(api.autosaveMetadata).toEqual(baseMetadata));
+    const held = deferred<AutosaveRecord | null>();
+    loadAutosaveMock.mockReturnValueOnce(held.promise);
+
+    let recovery: Promise<void> = Promise.resolve();
+    await act(async () => {
+      recovery = api.recoverFromAutosave();
+    });
+    // Another tab's newer checkpoint is what the slot holds when the held read returns.
+    const background = { version: 1, layerCount: 2, backgroundIndex: 0 } as const;
+    const newerMetadata: AutosaveMetadata = { ...NEWER_METADATA, background };
+    const newer = { metadata: newerMetadata, buffer: new ArrayBuffer(16) };
+    await act(async () => {
+      held.resolve(newer);
+      await recovery;
+    });
+
+    expect(loadPsdMock).not.toHaveBeenCalled();
+    expect(setImageFromUploadMock).not.toHaveBeenCalled();
+    expect(clearAutosaveMock).not.toHaveBeenCalled();
+    expect(clearAutosaveIfCurrentMock).not.toHaveBeenCalled();
+    expect(api.autosaveMetadata).toEqual(newerMetadata);
+
+    // Only a fresh, explicit Recover opens it, with its own bytes and its own metadata.
+    loadAutosaveMock.mockResolvedValue(newer);
+    await act(async () => {
+      await api.recoverFromAutosave();
+    });
+    expect(loadPsdMock).toHaveBeenCalledTimes(1);
+    expect(loadPsdMock.mock.calls[0][0]).toBe(newer.buffer);
+    expect(loadPsdMock.mock.calls[0][1]).toMatchObject({ background });
+    expect(setImageFromUploadMock).toHaveBeenCalledTimes(1);
+    expect(setImageFromUploadMock.mock.calls[0][0]).toMatchObject({ fileName: newerMetadata.fileName });
+    expect(api.autosaveMetadata).toBe(null);
+  });
+
+  it('a Recover that is waiting at the question starts no second question, read or delete beside it', async () => {
+    loadAutosaveMock.mockResolvedValue({ metadata: baseMetadata, buffer: new ArrayBuffer(8) });
+    const { api } = mount(() => {
+      storeState.hasImage = false;
+    });
+    await waitFor(() => expect(api.autosaveMetadata).toEqual(baseMetadata));
+    const reads = loadAutosaveMock.mock.calls.length;
+    clearAutosaveIfCurrentMock.mockClear();
+    const answer = deferred<boolean>();
+    confirmDiscardMock.mockReturnValueOnce(answer.promise);
+
+    let first: Promise<void> = Promise.resolve();
+    await act(async () => {
+      first = api.recoverFromAutosave();
+    });
+    await act(async () => {
+      await api.recoverFromAutosave();
+      await api.dismissAutosave();
+    });
+    expect(confirmDiscardMock).toHaveBeenCalledTimes(1);
+    expect(clearAutosaveIfCurrentMock).not.toHaveBeenCalled();
+    expect(loadAutosaveMock).toHaveBeenCalledTimes(reads);
+
+    await act(async () => {
+      answer.resolve(true);
+      await first;
+    });
+    expect(loadAutosaveMock).toHaveBeenCalledTimes(reads + 1);
+    expect(setImageFromUploadMock).toHaveBeenCalledTimes(1);
+    expect(clearAutosaveIfCurrentMock).not.toHaveBeenCalled();
+  });
+
+  it('a Dismiss whose delete is waiting starts no Recover or second delete beside it, and shows the offer busy', async () => {
+    loadAutosaveMock.mockResolvedValue({ metadata: baseMetadata, buffer: new ArrayBuffer(8) });
+    const { api } = mount(() => {
+      storeState.hasImage = false;
+    });
+    await waitFor(() => expect(api.autosaveMetadata).toEqual(baseMetadata));
+    const reads = loadAutosaveMock.mock.calls.length;
+    clearAutosaveIfCurrentMock.mockClear();
+    const deletion = deferred<{ status: 'deleted'; deleted: AutosaveMetadata }>();
+    clearAutosaveIfCurrentMock.mockReturnValueOnce(deletion.promise);
+
+    let dismissal: Promise<void> = Promise.resolve();
+    await act(async () => {
+      dismissal = api.dismissAutosave();
+    });
+    expect(screen.getByTestId('mock-banner')).toHaveAttribute('data-busy', 'true');
+    let competing: Promise<unknown> = Promise.resolve();
+    await act(async () => {
+      // Not awaited: a second delete would queue behind the first and wait for it.
+      competing = Promise.all([api.recoverFromAutosave(), api.dismissAutosave()]);
+    });
+    // The question was not even asked and nothing was read or decoded.
+    expect(confirmDiscardMock).not.toHaveBeenCalled();
+    expect(loadAutosaveMock).toHaveBeenCalledTimes(reads);
+    expect(loadPsdMock).not.toHaveBeenCalled();
+
+    await act(async () => {
+      deletion.resolve({ status: 'deleted', deleted: baseMetadata });
+      await dismissal;
+      await competing;
+    });
+    // The delete was asked for once, however many times it was clicked.
+    expect(clearAutosaveIfCurrentMock).toHaveBeenCalledTimes(1);
+    expect(api.autosaveMetadata).toBe(null);
+    expect(setImageFromUploadMock).not.toHaveBeenCalled();
+  });
+
+  it('every way a recovery or dismissal ends gives the claim back: a refused question, a failed decode, a failed delete', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    loadAutosaveMock.mockResolvedValue({ metadata: baseMetadata, buffer: new ArrayBuffer(8) });
+    const { api } = mount(() => {
+      storeState.hasImage = false;
+    });
+    await waitFor(() => expect(api.autosaveMetadata).toEqual(baseMetadata));
+    clearAutosaveIfCurrentMock.mockClear();
+
+    // The question itself fails.
+    confirmDiscardMock.mockRejectedValueOnce(new Error('dialog failed'));
+    await act(async () => {
+      await expect(api.recoverFromAutosave()).rejects.toThrow('dialog failed');
+    });
+    expect(setImageFromUploadMock).not.toHaveBeenCalled();
+    // The question is answered No.
+    confirmDiscardMock.mockResolvedValueOnce(false);
+    await act(async () => {
+      await api.recoverFromAutosave();
+    });
+    expect(setImageFromUploadMock).not.toHaveBeenCalled();
+    // The decode fails.
+    loadPsdMock.mockRejectedValueOnce(new Error('damaged'));
+    await act(async () => {
+      await api.recoverFromAutosave();
+    });
+    expect(confirmDiscardMock).toHaveBeenCalledTimes(3);
+    // The delete fails.
+    clearAutosaveIfCurrentMock.mockResolvedValueOnce({ status: 'error', cause: new Error('aborted') });
+    await act(async () => {
+      await api.dismissAutosave();
+    });
+    expect(clearAutosaveIfCurrentMock).toHaveBeenCalledTimes(1);
+    expect(api.autosaveMetadata).toEqual(baseMetadata);
+    // Each of them can be asked for again, and the last one wins nothing it had not asked for.
+    await act(async () => {
+      await api.dismissAutosave();
+    });
+    expect(clearAutosaveIfCurrentMock).toHaveBeenCalledTimes(2);
+    expect(api.autosaveMetadata).toBe(null);
   });
 
   it('does nothing when no metadata exists', async () => {
@@ -1596,6 +1772,32 @@ describe('AutoSaveProvider: startup check window', () => {
     });
     await flush();
     expect(saveAutosaveMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('PEWORK-66: a Dismiss that finds a newer copy while no hold was active sets the hold, so the next edit cannot overwrite it unseen', async () => {
+    vi.useFakeTimers();
+    const check = deferredCheck();
+    const { api, rerender } = mount();
+    check.finish(STORED_A);
+    await flush();
+    expect(api.autosaveMetadata).toEqual(baseMetadata);
+
+    const newerMetadata: AutosaveMetadata = { ...baseMetadata, savedAt: baseMetadata.savedAt + 5000 };
+    clearAutosaveIfCurrentMock.mockResolvedValueOnce({ status: 'other-copy', current: newerMetadata });
+    await act(async () => {
+      await api.dismissAutosave();
+    });
+    expect(api.autosaveMetadata).toEqual(newerMetadata);
+
+    storeState.hasUnsavedChanges = true;
+    storeState.historyIndex = 3;
+    await act(async () => {
+      rerender();
+      vi.advanceTimersByTime(5000);
+    });
+    await flush();
+    expect(saveAutosaveMock).not.toHaveBeenCalled();
+    expect(api.autosaveMetadata).toEqual(newerMetadata);
   });
 
   it('PEWORK-66: a Recover that opens the held copy asks to discard, then lifts the hold', async () => {

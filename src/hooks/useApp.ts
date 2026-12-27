@@ -70,6 +70,13 @@ export interface DocumentImportOptions {
   /** The user's yes to discarding the current document. Content that changed since is asked about again (PEWORK-601). */
   approval?: ReplacementApproval;
   /**
+   * The caller's own authority to import, asked before anything else (the import warning, the revision, the first conversion)
+   * and again before each further layer conversion and at the commit point. False once it has ended (a recovery whose slot
+   * grant was retired): the import then starts nothing more, closes what it made and opens nothing. It is not the import
+   * revision, which this import moves itself.
+   */
+  callerIsLive?: () => boolean;
+  /**
    * Called once, synchronously, when the store has accepted the document of a layered (`document`) import, and never for an
    * import that published nothing. By the time the import's promise resolves another document may be live, so a caller
    * that binds something to the imported document uses this and not the live one (PEWORK-1425). A single-image import
@@ -168,17 +175,35 @@ export const useApp = (): UseAppType => {
     if (!isStoreMounted() || isWorkspaceShell()) return false;
     const { fileName } = data;
     if (options.startedAtRevision !== undefined && options.startedAtRevision !== imageImportRevision) return false;
+    if (options.callerIsLive && !options.callerIsLive()) return false;
     if ('document' in data) {
       const { size, layers, warnings, resolution } = data.document;
       if (warnings.length && !window.confirm(`PSD import limitations:\n\n${warnings.join('\n')}\n\nOpen anyway?`))
         return false;
       const importRevision = ++imageImportRevision;
+      const isOvertaken = () =>
+        !isStoreMounted() ||
+        isWorkspaceShell() ||
+        importRevision !== imageImportRevision ||
+        (options.callerIsLive !== undefined && !options.callerIsLive());
       const imageLayers = Object.entries(layers).filter(([, layer]) => layer.source?.kind === 'image');
-      const rasterResults = await Promise.allSettled(
-        imageLayers.map(([, layer]) =>
-          immutableRaster((layer.source as Extract<Layer['source'], { kind: 'image' }>).bitmap)
-        )
-      );
+      // PEWORK-1672/1690: at most one native conversion runs at a time. The next layer starts only after the previous one
+      // settled and the import is still wanted (not overtaken by a newer replacement, not torn down), and nothing more is
+      // started after a refusal; every conversion that did start is awaited, so what it produced is known and closed below.
+      // An import that stopped because it was overtaken has fewer results than layers and is still overtaken at the check
+      // below (nothing awaits in between), which closes what was made and publishes nothing.
+      type LayerRaster = Awaited<ReturnType<typeof immutableRaster>>;
+      const rasterResults: Array<PromiseSettledResult<LayerRaster>> = [];
+      for (const [, layer] of imageLayers) {
+        if (isOvertaken()) break;
+        try {
+          const raster = await immutableRaster((layer.source as Extract<Layer['source'], { kind: 'image' }>).bitmap);
+          rasterResults.push({ status: 'fulfilled', value: raster });
+        } catch (reason) {
+          rasterResults.push({ status: 'rejected', reason });
+          break;
+        }
+      }
       const createdRasters = rasterResults.flatMap((result) =>
         result.status === 'fulfilled' && result.value.owned ? [result.value] : []
       );
@@ -189,7 +214,6 @@ export const useApp = (): UseAppType => {
         closeOwnedRasters(createdRasters);
         throw failedRaster.reason;
       }
-      const isOvertaken = () => !isStoreMounted() || isWorkspaceShell() || importRevision !== imageImportRevision;
       // PEWORK-601: the commit point. Once the approval holds, nothing below awaits before the replacement.
       let declined = false;
       try {
@@ -342,7 +366,9 @@ export const useApp = (): UseAppType => {
     const created = await createLayerFromBitmap(
       { bitmap: image, name: fileName, size, isBedrock: true },
       true,
-      () => importRevision === imageImportRevision,
+      // The raster is materialised after this call: the caller's own authority is part of whether the request is current, so
+      // an ended caller starts no renewed question and publishes nothing, while one that ends after acceptance changes nothing.
+      () => importRevision === imageImportRevision && (options.callerIsLive === undefined || options.callerIsLive()),
       undefined,
       options.approval,
       resolution,

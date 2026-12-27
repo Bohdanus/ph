@@ -199,8 +199,9 @@ function mount(photos: 1 | 2) {
 type Env = ReturnType<typeof mount>;
 
 /**
- * File > Open as the header does it: the revision, then the approval, then the import. The decode is held, except for one
- * layer, so that the import already owns a temporary raster when the close arrives.
+ * File > Open as the header does it: the revision, then the approval, then the import. The conversions run one at a time:
+ * the first layer is released, so that the import already owns a temporary raster, and the second is held in flight when
+ * the close arrives. The third has not started.
  */
 async function holdImport(env: Env) {
   const startedAtRevision = documentImportRevision();
@@ -227,8 +228,9 @@ async function holdImport(env: Env) {
   act(() => {
     opened = env.api().app.setImageFromUpload(psd('incoming.psd'), { startedAtRevision, approval });
   });
-  expect(temporaries).toHaveLength(3);
+  expect(temporaries).toHaveLength(1);
   await act(async () => waiting.shift()!());
+  expect(temporaries).toHaveLength(2);
 
   return {
     approval,
@@ -276,7 +278,8 @@ describe('the last close reaches the store and then throws while an approved PSD
     expect(screen.queryByTestId('confirm-dialog')).toBeNull();
     expect(env.live()).toMatchObject({ ...empty, documentRevision: closed.documentRevision });
     expect(env.registry()).toMatchObject({ activeId: null, sessions: [] });
-    expect(closedTimes(pending.temporaries)).toEqual([1, 1, 1]);
+    // Overtaken by the close: the conversion in flight was awaited and closed, and the third layer never started.
+    expect(closedTimes(pending.temporaries)).toEqual([1, 1]);
 
     await act(async () => {
       const approval = (await env.api().unsaved.requestReplacement('open-document'))!;
@@ -289,7 +292,7 @@ describe('the last close reaches the store and then throws while an approved PSD
     expect(env.registry().sessions.map((session) => session.data.documentId)).toEqual([env.live().documentId]);
     expect(env.registry().activeId).toBe(env.idOf(env.live().documentId));
     // The new document holds its three rasters; the abandoned ones are not closed again.
-    expect(closedTimes(pending.temporaries)).toEqual([1, 1, 1, 0, 0, 0]);
+    expect(closedTimes(pending.temporaries)).toEqual([1, 1, 0, 0, 0]);
   });
 });
 
@@ -325,7 +328,7 @@ describe('the store does not take the last close while an approved PSD import is
     expect(documentImportRevision()).toBe(revision);
     expect(getAssetRegistry().getDocumentGeneration(A)).toBe(generation);
     expect(env.rasterA.close).not.toHaveBeenCalled();
-    expect(closedTimes(pending.temporaries)).toEqual([0, 0, 0]);
+    expect(closedTimes(pending.temporaries)).toEqual([0, 0]);
     expect(pending.approval.isCurrent()).toBe(true);
 
     expect(await pending.finish()).toBe(true);
@@ -360,7 +363,7 @@ describe('closing a parked A while an approved PSD import into the live B is dec
     expect(documentImportRevision()).toBe(revision);
     expect(env.live().documentId).toBe(B);
     expect(pending.approval.isCurrent()).toBe(true);
-    expect(closedTimes(pending.temporaries)).toEqual([0, 0, 0]);
+    expect(closedTimes(pending.temporaries)).toEqual([0, 0]);
 
     expect(await pending.finish()).toBe(true);
 

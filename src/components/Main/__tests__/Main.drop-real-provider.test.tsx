@@ -666,7 +666,8 @@ describe('more 600/601 scenarios', () => {
     bitmapGate.resolve();
     await flush();
     expect(snap()).toEqual(afterNew);
-    expect(imgBitmaps().length).toBe(2);
+    // Layers convert one at a time: the one in flight when B arrived was awaited and closed, and the second never started.
+    expect(imgBitmaps().length).toBe(1);
     for (const b of imgBitmaps()) expect(b.close).toHaveBeenCalledTimes(1);
   });
 
