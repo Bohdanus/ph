@@ -297,6 +297,19 @@ describe('materializePresentationBitmap', () => {
     expect(consoleError).toHaveBeenCalledWith('Unable to materialize layer presentation cache', failure);
   });
 
+  it('contains a native call that throws before it returns a promise, and starts no other', async () => {
+    const failure = new Error('synchronous native fault');
+    const createImageBitmapStub = vi.fn(() => {
+      throw failure;
+    });
+    vi.stubGlobal('createImageBitmap', createImageBitmapStub);
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    await expect(materializePresentationBitmap(staged())).resolves.toBeUndefined();
+    expect(createImageBitmapStub).toHaveBeenCalledTimes(1);
+    expect(consoleError).toHaveBeenCalledWith('Unable to materialize layer presentation cache', failure);
+  });
+
   it('rejects when the platform has no createImageBitmap', async () => {
     const original = globalThis.createImageBitmap;
     // @ts-expect-error deliberately removing the global for the negative path
