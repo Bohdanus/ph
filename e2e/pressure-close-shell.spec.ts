@@ -37,6 +37,7 @@ type TestWindow = Window & {
   __heldMemory?: { fail(): void };
   __releaseFrames?: () => void;
   __allocations?: string[];
+  __allocationCheckpoint?: number;
 };
 
 async function pixels(page: Page): Promise<{ width: number; height: number; rgba: number[] }> {
@@ -113,6 +114,8 @@ async function returnMemory(page: Page): Promise<void> {
 async function watchAllocations(page: Page): Promise<void> {
   await page.evaluate((side) => {
     const log: string[] = [];
+    const oracle = (window as unknown as BitmapOracleWindow).__bitmapOracle;
+    (window as TestWindow).__allocationCheckpoint = oracle.checkpoint();
     (window as TestWindow).__allocations = log;
     const least = (side * window.devicePixelRatio) ** 2;
     const note = (kind: string, width: number, height: number) => {
@@ -147,7 +150,6 @@ async function watchAllocations(page: Page): Promise<void> {
         return bitmap;
       });
   }, SIDE);
-  await page.evaluate(installBitmapProducerOracle);
 }
 
 // Any bitmap start counts, even when its dimensions are unknown or its result
@@ -155,9 +157,12 @@ async function watchAllocations(page: Page): Promise<void> {
 const allocations = (page: Page) =>
   page.evaluate(() => {
     const oracle = (window as unknown as BitmapOracleWindow).__bitmapOracle.snapshot();
+    const checkpoint = (window as TestWindow).__allocationCheckpoint!;
     return [
       ...(window as TestWindow).__allocations!,
-      ...oracle.attempts.map((attempt) => `bitmap start #${attempt.id} (${attempt.outcome})`),
+      ...oracle.attempts
+        .filter((attempt) => attempt.id > checkpoint)
+        .map((attempt) => `bitmap start #${attempt.id} (${attempt.outcome})`),
     ];
   });
 
@@ -196,6 +201,7 @@ const layerNames = (page: Page) => page.getByTestId('layers-list').getByTestId('
 
 /** The editor on a test ledger of `budget` bytes, with the first photo open and settled. */
 async function openFirst(page: Page, testInfo: TestInfo, budget: number, firstName = 'first.png') {
+  await page.addInitScript(installBitmapProducerOracle);
   await page.route('**/src/contexts/second-photo-open-admission.ts*', (route) =>
     route.fulfill({ status: 200, contentType: 'text/javascript', body: ADMISSION })
   );
@@ -437,7 +443,7 @@ for (const way of WAYS) {
       await expect(page.getByRole('tab')).toHaveCount(1);
       await expect(second).toHaveAttribute('aria-selected', 'false');
       await expect(offer).toHaveCount(0);
-      // Two frames, so that anything drawn for the shell has been drawn.
+      // Observe two frames of the shell. This is not a causal no-start receipt.
       await page.evaluate(
         () =>
           new Promise<void>((resolve) => {
@@ -468,18 +474,37 @@ for (const way of WAYS) {
       // Nothing opens by itself.
       await page.waitForTimeout(300);
       await expect(heading).toBeVisible();
+      // Cover the whole refused observation window before the positive click.
+      // A producer scheduled beyond it still needs an owner-bound causal receipt.
+      expect(await allocations(page)).toEqual([]);
       await press(second);
       await expect(getWorkspaceCanvas(page)).toBeVisible();
       await expect(heading).toHaveCount(0);
       await expect(page.getByRole('alert')).toHaveCount(0);
       await expect.poll(() => focusedTag(page)).not.toBe('BODY');
       // Wait for the accepted activation's reservation and observed native calls.
-      await expect.poll(async () => (await memoryState(page)).openReservations).toBe(0);
       await expect
-        .poll(() => page.evaluate(() => (window as unknown as BitmapOracleWindow).__bitmapOracle.snapshot()))
-        .toMatchObject({ pending: 0 });
-      // The same meter sees the photo put on screen, so its silence above says something.
-      expect((await allocations(page)).length).toBeGreaterThan(0);
+        .poll(() =>
+          page.evaluate(async () => {
+            const at = (modulePath: string) => new URL(modulePath, window.location.origin).href;
+            const { getWorkspaceLedger } = await import(at('/src/contexts/open-admission-gate.ts'));
+            const { pending } = (window as unknown as BitmapOracleWindow).__bitmapOracle.snapshot();
+            return { pending, reservations: getWorkspaceLedger().snapshot().openReservations as number };
+          })
+        )
+        .toEqual({ pending: 0, reservations: 0 });
+      // Positive control must see a completed image-sized surface, not merely a
+      // delayed start from an unattributed earlier command.
+      expect(await page.evaluate(() => (window as TestWindow).__allocations!.length)).toBeGreaterThan(0);
+      const bitmapObservation = await page.evaluate(() => ({
+        afterId: (window as TestWindow).__allocationCheckpoint,
+        observationOnly: true,
+        ...((window as unknown as BitmapOracleWindow).__bitmapOracle.snapshot()),
+      }));
+      await testInfo.attach('bitmap-observation.json', {
+        body: JSON.stringify(bitmapObservation),
+        contentType: 'application/json',
+      });
 
       // The history and layers are read with the desktop's controls, at any width the photo was opened at.
       await page.setViewportSize({ width: 1280, height: 800 });
