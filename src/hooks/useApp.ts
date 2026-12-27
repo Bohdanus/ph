@@ -366,7 +366,9 @@ export const useApp = (): UseAppType => {
     const created = await createLayerFromBitmap(
       { bitmap: image, name: fileName, size, isBedrock: true },
       true,
-      () => importRevision === imageImportRevision,
+      // The raster is materialised after this call: the caller's own authority is part of whether the request is current, so
+      // an ended caller starts no renewed question and publishes nothing, while one that ends after acceptance changes nothing.
+      () => importRevision === imageImportRevision && (options.callerIsLive === undefined || options.callerIsLive()),
       undefined,
       options.approval,
       resolution,
