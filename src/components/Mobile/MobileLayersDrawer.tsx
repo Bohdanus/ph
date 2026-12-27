@@ -179,12 +179,15 @@ export const MobileLayersDrawer: React.FC<MobileLayersDrawerProps> = ({ isOpen, 
   };
 
   /**
-   * Ends `session` once: committing writes the trimmed name, cancelling writes nothing. A session that has ended does nothing.
+   * Ends `session` once: committing writes the trimmed name, cancelling writes nothing. A session that has ended does nothing, and
+   * neither does one that a newer rename has replaced: the counter moves the moment a rename begins, before any render shows it, so
+   * a handler of the earlier input that still runs after that (its late blur, a late key) can neither write its draft nor cancel,
+   * nor move focus away from, the rename now open. A click-away of the rename that IS the newest still commits.
    * A handler runs on its own render's closure, so a document replaced meanwhile is not visible here: the write itself is refused
    * by `updateLayer`, which is bound to the document and revision it was created for.
    */
   const settleRename = (session: RenameSession, outcome: 'commit' | 'cancel') => {
-    if (settledRenameRef.current >= session.token) return;
+    if (session.token !== renameCounterRef.current || settledRenameRef.current >= session.token) return;
     settledRenameRef.current = session.token;
     if (outcome === 'commit') {
       const trimmed = editingName.trim();

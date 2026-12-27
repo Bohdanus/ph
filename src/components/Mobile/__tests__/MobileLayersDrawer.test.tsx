@@ -580,6 +580,104 @@ describe('MobileLayersDrawer', () => {
       expect(updateLayerMock).toHaveBeenCalledWith('upper', { name: 'Second' }, RENAME_LAYER_ACTION);
     });
 
+    it('ignores the late blur of a rename that a rename of another layer replaced before the blur arrived', async () => {
+      const user = userEvent.setup();
+      render(<Parent />);
+      await typeName(user, 'Stale text');
+      const lateBlur = reactProps(nameInput()).onBlur!;
+
+      // No blur came first (a tap that does not move focus): the new rename begins, and the old input's blur runs after it.
+      act(() => {
+        fireEvent.click(screen.getByRole('button', { name: 'Rename Lower' }));
+        lateBlur({});
+      });
+
+      expect(updateLayerMock).not.toHaveBeenCalled();
+      const lower = screen.getByRole('textbox', { name: 'Layer name for Lower' }) as HTMLInputElement;
+      await user.clear(lower);
+      await user.type(lower, 'New text{Enter}');
+      expect(updateLayerMock).toHaveBeenCalledOnce();
+      expect(updateLayerMock).toHaveBeenCalledWith('lower', { name: 'New text' }, RENAME_LAYER_ACTION);
+    });
+
+    it('ignores the late blur of a rename that a new rename of the same layer replaced before the blur arrived', async () => {
+      const user = userEvent.setup();
+      render(<Parent />);
+      await typeName(user, 'Stale text');
+      const lateBlur = reactProps(nameInput()).onBlur!;
+
+      act(() => {
+        fireEvent.click(renameTrigger());
+        lateBlur({});
+      });
+
+      expect(updateLayerMock).not.toHaveBeenCalled();
+      await user.clear(nameInput());
+      await user.type(nameInput(), 'Fresh{Enter}');
+      expect(updateLayerMock).toHaveBeenCalledOnce();
+      expect(updateLayerMock).toHaveBeenCalledWith('upper', { name: 'Fresh' }, RENAME_LAYER_ACTION);
+    });
+
+    /** The keys a replaced rename's input would still deliver: the props React last rendered onto it. */
+    const lateKey = (stale: Record<string, (event: unknown) => void>, key: string, keyCode: number) =>
+      act(() =>
+        stale.onKeyDown!({
+          key,
+          keyCode,
+          nativeEvent: { isComposing: false },
+          stopPropagation: () => undefined,
+          preventDefault: () => undefined,
+        })
+      );
+
+    /** The old rename is still unended when the new one begins: no blur came first (a tap that does not move focus). */
+    async function replaceWithoutBlur(user: ReturnType<typeof userEvent.setup>) {
+      await typeName(user, 'Stale text');
+      const stale = reactProps(nameInput());
+      act(() => {
+        fireEvent.click(screen.getByRole('button', { name: 'Rename Lower' }));
+      });
+      const lower = screen.getByRole('textbox', { name: 'Layer name for Lower' }) as HTMLInputElement;
+      expect(lower).toHaveFocus();
+      return { stale, lower };
+    }
+
+    it('lets a late Escape of a replaced rename neither cancel the rename now open nor take focus when it ends', async () => {
+      const user = userEvent.setup();
+      render(<Parent />);
+      const { stale, lower } = await replaceWithoutBlur(user);
+
+      lateKey(stale, 'Escape', 27);
+
+      expect(lower).toBeInTheDocument();
+      expect(lower).toHaveFocus();
+      expect(closes).not.toHaveBeenCalled();
+      // The open rename is still the one that can end, and nothing is left over to pull focus to the old rename's control. (A bare
+      // blur, not Enter: Enter would go on to activate whichever control a stale focus had moved to, and hide it.)
+      await user.type(lower, '!');
+      act(() => {
+        fireEvent.blur(lower);
+      });
+      expect(updateLayerMock).toHaveBeenCalledOnce();
+      expect(updateLayerMock).toHaveBeenCalledWith('lower', { name: 'Lower!' }, RENAME_LAYER_ACTION);
+      expect(screen.getByRole('button', { name: 'Rename Upper' })).not.toHaveFocus();
+    });
+
+    it('lets a late Enter of a replaced rename write nothing and leave the rename now open alone', async () => {
+      const user = userEvent.setup();
+      render(<Parent />);
+      const { stale, lower } = await replaceWithoutBlur(user);
+
+      lateKey(stale, 'Enter', 13);
+
+      expect(updateLayerMock).not.toHaveBeenCalled();
+      expect(lower).toBeInTheDocument();
+      expect(lower).toHaveFocus();
+      await user.type(lower, '!{Enter}');
+      expect(updateLayerMock).toHaveBeenCalledOnce();
+      expect(updateLayerMock).toHaveBeenCalledWith('lower', { name: 'Lower!' }, RENAME_LAYER_ACTION);
+    });
+
     it('drops a rename when the document is replaced under it, writes nothing, and moves no focus', async () => {
       const user = userEvent.setup();
       const view = render(<Parent />);
