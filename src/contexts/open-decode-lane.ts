@@ -45,9 +45,10 @@ export interface OpenDecodeLane {
    */
   reserve: () => OpenReservation | null;
   /**
-   * Resolves with the claim on this file's decoded data, or `null` when it was dropped or refused. Rejects when the decode
-   * fails. `reservation` is the command's own hold; without one the file takes the custody itself, or is refused when it is
-   * taken. `isWanted` is asked before the decode starts.
+   * Resolves with the claim on this file's decoded data, or `null` when it was dropped or refused, when its hold was given back
+   * or replaced while `isWanted` ran (nothing is reported then), or when the lane was unmounted before the decode ended (the
+   * result is freed). Rejects when the decode fails in the lifetime it began in. `reservation` is the command's own hold;
+   * without one the file takes the custody itself, or is refused when it is taken. `isWanted` is asked before the decode starts.
    */
   enter: (file: File, isWanted: () => boolean, reservation?: OpenReservation | null) => Promise<OpenClaim | null>;
   mount: () => void;
@@ -73,6 +74,8 @@ type Custody = { token: symbol; phase: 'reserved' } | { token: symbol; phase: 'd
 
 interface ReservationHandle extends OpenReservation {
   readonly token: symbol;
+  /** The lifetime of the lane this hold was taken in: after an unmount it is never current again, even once remounted. */
+  readonly born: number;
 }
 
 /** Frees the pixels of a result that no document holds. */
@@ -95,6 +98,13 @@ export function createOpenDecodeLane(
   reports: LaneReports
 ): OpenDecodeLane {
   let mounted = true;
+  /**
+   * Counts unmounts. A hold or a decode belongs to the lifetime it began in: a provider that was torn down and mounted again
+   * is a new one, so it never gets a claim, a current approval or a free custody from what the old one began. The physical
+   * custody is still kept until the old decode has ended.
+   */
+  let lifetime = 0;
+  const alive = (born: number) => mounted && lifetime === born;
   /** Set before any report is made, so a report that re-enters or throws finds the custody taken and cannot strand it. */
   let custody: Custody | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -143,6 +153,7 @@ export function createOpenDecodeLane(
       return null;
     }
     const token = Symbol('open-custody');
+    const born = lifetime;
     custody = { token, phase: 'reserved' };
     startClock();
     try {
@@ -151,19 +162,23 @@ export function createOpenDecodeLane(
       // The custody is already taken and is the caller's to release: a notice that fails strands nothing.
       console.error('Open: the notice about a started command failed', error);
     }
+    // The notice may have ended this hold (an unmount ends every hold that has no decode, and a release ends its own) and let
+    // another command take the custody: the command that asked is then not admitted, and counts and asks nothing.
+    if (custody?.token !== token) return null;
     return {
       token,
+      born,
       release: () => {
         if (custody?.token === token && custody.phase === 'reserved') end(token);
       },
     };
   }
 
-  function claimOn(data: ImageUploadResponse, token: symbol): OpenClaim {
+  function claimOn(data: ImageUploadResponse, token: symbol, born: number): OpenClaim {
     let released = false;
     let refused = false;
     const stillHeld = () => {
-      if (mounted && custody?.token === token) return true;
+      if (alive(born) && custody?.token === token) return true;
       refused = true;
       return false;
     };
@@ -187,14 +202,14 @@ export function createOpenDecodeLane(
   }
 
   /** Turns the command's hold into the decode of `file`. It ends only when this load, and any publication of it, has ended. */
-  async function run(file: File, token: symbol): Promise<OpenClaim | null> {
+  async function run(file: File, token: symbol, born: number): Promise<OpenClaim | null> {
     custody = { token, phase: 'decoding', name: file.name };
     startClock();
     let data: ImageUploadResponse;
     try {
       data = await decode(file);
     } catch (error) {
-      const current = mounted;
+      const current = alive(born);
       end(token);
       if (current) {
         reports.dropped(file.name, 'failed');
@@ -203,7 +218,7 @@ export function createOpenDecodeLane(
       console.error('Failed to load image:', error);
       return null;
     }
-    if (!mounted) {
+    if (!alive(born)) {
       try {
         discard(data);
       } finally {
@@ -211,7 +226,7 @@ export function createOpenDecodeLane(
       }
       return null;
     }
-    return claimOn(data, token);
+    return claimOn(data, token, born);
   }
 
   return {
@@ -220,8 +235,10 @@ export function createOpenDecodeLane(
       if (!mounted) return Promise.resolve(null);
       const handle = (reservation ?? reserve()) as ReservationHandle | null;
       if (!handle) return Promise.resolve(null);
-      // A hold that ended meanwhile (the provider went away under it) starts nothing.
-      if (custody?.token !== handle.token || custody.phase !== 'reserved') return Promise.resolve(null);
+      // Only the hold this command took, and still reserved, may go on: one that ended meanwhile (an unmount ends every hold that
+      // has no decode, and the command may have given it back) or was replaced starts nothing and releases nothing.
+      const holds = () => custody?.token === handle.token && custody.phase === 'reserved';
+      if (!holds()) return Promise.resolve(null);
       // A request that can no longer open spends no decode, and gives the custody back, whatever the question does.
       let wanted: boolean;
       try {
@@ -230,6 +247,9 @@ export function createOpenDecodeLane(
         handle.release();
         throw error;
       }
+      // The question may have given the hold back, replaced it, unmounted the lane or entered with it: asked again, so that a
+      // callback cannot start a decode over a custody that another command now holds.
+      if (!holds()) return Promise.resolve(null);
       if (!wanted) {
         try {
           reports.dropped(file.name, 'overtaken');
@@ -238,13 +258,14 @@ export function createOpenDecodeLane(
         }
         return Promise.resolve(null);
       }
-      return run(file, handle.token);
+      return run(file, handle.token, handle.born);
     },
     mount: () => {
       mounted = true;
     },
     unmount: () => {
       mounted = false;
+      lifetime++;
       // A hold with no decode is only a promise to ask; its command is told by the provider going away. A decode keeps its custody.
       if (custody?.phase === 'reserved') end(custody.token);
     },
