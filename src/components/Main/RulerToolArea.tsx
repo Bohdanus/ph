@@ -1,6 +1,6 @@
 import { useEffect, useRef, type PointerEvent, type RefObject } from 'react';
 
-import { usePointerPosition } from '../../hooks/usePointerPosition.ts';
+import { usePointerPosition, type PointerLossOutcome } from '../../hooks/usePointerPosition.ts';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useWorkspaceFitScale } from '../../hooks/useWorkspaceFitScale.ts';
 import { useDevicePixelRatio } from '../../hooks/useDevicePixelRatio.ts';
@@ -11,6 +11,7 @@ import { clearCanvasBackingStore, resetOverlayAlpha } from '../../util/canvas.ts
 import type { Point, Size } from '../../contexts/general-types.ts';
 import { RULER_ENDPOINT_HIT_RADIUS, constrainRulerAngle, type RulerMeasurement } from '../../tools/ruler.ts';
 import {
+  captureRulerMeasurement,
   clearRulerMeasurement,
   rulerEpoch,
   setRulerMeasurement,
@@ -77,6 +78,8 @@ type RulerDraft = {
   moving?: 'start' | 'end';
   /** For a body or endpoint drag, where the pointer took hold: the line follows the pointer's movement, not its position. */
   grab?: Point;
+  /** Most recent move after the document-coordinate and angle constraints. */
+  lastPoint?: Point;
 };
 
 /** A tick of `cap` px across the segment's direction, centred on its end. */
@@ -167,6 +170,7 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
     usePointerPosition({
       ref: containerRef,
       imageSize: totalSize,
+      onPointerLost: finishLostGesture,
     });
 
   const draftRef = useRef<RulerDraft | null>(null);
@@ -266,21 +270,23 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
     draftPointerIdRef.current = event.pointerId;
 
     const pointer = getLocalCoords(event);
+    // A repeat press can synchronously settle an earlier gesture in the pointer hook.
+    const standing = captureRulerMeasurement().measurement;
 
     /**
      * Adobe's protractor gesture: "Alt-drag (Windows) or Option-drag (Mac OS) at an angle from
      * one end of the measuring line". The hit radius is what keeps an ordinary Alt-drag elsewhere
      * on the canvas able to start a fresh measurement.
      */
-    if (measurement && event.altKey && isNearEitherEnd(measurement, pointer)) {
-      const atStart = isNear(pointer, measurement.start);
-      const from = atStart ? measurement.start : measurement.end;
-      const other = atStart ? measurement.end : measurement.start;
+    if (standing && event.altKey && isNearEitherEnd(standing, pointer)) {
+      const atStart = isNear(pointer, standing.start);
+      const from = atStart ? standing.start : standing.end;
+      const other = atStart ? standing.end : standing.start;
       const draft: RulerDraft = {
         base: { start: other, end: from },
         from,
         mode: 'protractor',
-        before: measurement,
+        before: standing,
       };
       draftRef.current = draft;
       setRulerMeasurement(lineFor(draft, pointer));
@@ -289,26 +295,26 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
 
     // Without Alt, a press on the standing line takes hold of it: on an end it pulls that end (the other stays),
     // on the body it carries the whole line. Anywhere else it starts a fresh measurement.
-    if (measurement && !event.altKey) {
-      const end = nearestEnd(measurement, pointer);
+    if (standing && !event.altKey) {
+      const end = nearestEnd(standing, pointer);
       if (end) {
         const draft: RulerDraft = {
-          base: { start: measurement.start, end: measurement.end },
-          from: end === 'start' ? measurement.end : measurement.start,
+          base: { start: standing.start, end: standing.end },
+          from: end === 'start' ? standing.end : standing.start,
           mode: 'endpoint',
-          before: measurement,
+          before: standing,
           moving: end,
           grab: pointer,
         };
         draftRef.current = draft;
         return;
       }
-      if (isOnBody(measurement, pointer)) {
+      if (isOnBody(standing, pointer)) {
         const draft: RulerDraft = {
-          base: { start: measurement.start, end: measurement.end },
-          from: measurement.start,
+          base: { start: standing.start, end: standing.end },
+          from: standing.start,
           mode: 'move',
-          before: measurement,
+          before: standing,
           grab: pointer,
         };
         draftRef.current = draft;
@@ -320,7 +326,7 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
       base: { start: pointer, end: pointer },
       from: pointer,
       mode: 'measure',
-      before: measurement ?? null,
+      before: standing ?? null,
     };
     draftRef.current = draft;
     setRulerMeasurement(lineFor(draft, pointer));
@@ -330,16 +336,33 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
     if (!isPointerMoveValid(event)) return;
     const draft = liveDraft();
     if (!draft) return;
-    setRulerMeasurement(lineFor(draft, constrainedPoint(event, draft)));
+    const point = constrainedPoint(event, draft);
+    draft.lastPoint = point;
+    setRulerMeasurement(lineFor(draft, point));
+  };
+
+  const takeDraft = () => {
+    const draft = liveDraft();
+    draftRef.current = null;
+    draftPointerIdRef.current = null;
+    return draft;
   };
 
   const handlePointerUp = (event: PointerEvent<HTMLDivElement>) => {
     if (!isPointerUpValid(event)) return;
-    const draft = liveDraft();
-    draftRef.current = null;
-    draftPointerIdRef.current = null;
+    const draft = takeDraft();
+    if (draft) finishGesture(draft, constrainedPoint(event, draft));
+  };
+
+  function finishLostGesture(outcome: PointerLossOutcome) {
+    // The hook has already dropped this pointer. No release coordinate reached the tool.
+    const draft = takeDraft();
     if (!draft) return;
-    const pointer = constrainedPoint(event, draft);
+    if (outcome === 'cancelled' || !draft.lastPoint) restore(draft);
+    else finishGesture(draft, draft.lastPoint);
+  }
+
+  function finishGesture(draft: RulerDraft, pointer: Point) {
     // Adobe's first removal is to drag the line away: "To remove the line, drag it outside the
     // image area or press the Clear button". Tested on RELEASE rather than during the move, because
     // a drag out and back is one ordinary gesture and only the end of it is a decision.
@@ -350,14 +373,7 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
     // A gesture that ends where it began changes nothing: a protractor released at its vertex keeps the measurement it
     // was pulled from (a zero-length leg is not a protractor), and a plain click returns the line it replaced rather
     // than leaving a zero-length one.
-    const collapsed =
-      draft.mode === 'measure'
-        ? pointer.x === draft.from.x && pointer.y === draft.from.y
-        : draft.mode === 'protractor'
-          ? pointer.x === draft.from.x && pointer.y === draft.from.y
-          : draft.mode === 'endpoint'
-            ? pointer.x === draft.from.x && pointer.y === draft.from.y
-            : false;
+    const collapsed = draft.mode !== 'move' && pointer.x === draft.from.x && pointer.y === draft.from.y;
     if (collapsed) {
       // The whole measurement as it stood, in its own direction and with its protractor leg if it had one: `base` is
       // stored from the pulled end, so it can be reversed and carries no leg of the measurement that was there.
@@ -367,13 +383,11 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
     // Published from the same expression as the last move, so a released line is exactly the line
     // the pointer was holding.
     setRulerMeasurement(lineFor(draft, pointer));
-  };
+  }
 
   /** A cancelled gesture (the browser took the pointer, or Escape) puts the previous measurement back. */
   const cancelGesture = () => {
-    const draft = liveDraft();
-    draftRef.current = null;
-    draftPointerIdRef.current = null;
+    const draft = takeDraft();
     releasePointer();
     if (draft) restore(draft);
   };
