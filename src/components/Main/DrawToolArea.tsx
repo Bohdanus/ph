@@ -42,6 +42,37 @@ function retireSelectionMaskTiles(cache: Map<string, OffscreenCanvas>) {
   for (const tile of tiles) releaseCanvas(tile);
 }
 
+function reportPreviewCleanupFailure(error: unknown) {
+  try {
+    console.error('Unable to clean up the Draw preview', error);
+  } catch {
+    // Cleanup diagnostics cannot change the drawing or commit outcome.
+  }
+}
+
+function clearFinishedPreview(ctx: CanvasRenderingContext2D) {
+  try {
+    clearCanvasBackingStore(ctx);
+  } catch (error) {
+    reportPreviewCleanupFailure(error);
+  }
+}
+
+function paintInSavedContext(ctx: CanvasRenderingContext2D, paint: () => void) {
+  ctx.save();
+  try {
+    paint();
+  } catch (error) {
+    try {
+      ctx.restore();
+    } catch (restoreError) {
+      reportPreviewCleanupFailure(restoreError);
+    }
+    throw error;
+  }
+  ctx.restore();
+}
+
 /**
  * Read the already-clipped live preview to decide whether this stroke can create visible paint.
  * The conservative raster-bounds check alone can find a selection elsewhere inside a diagonal
@@ -225,8 +256,7 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
     for (let tileY = firstTileY; tileY < bottom; tileY += SELECTION_MASK_TILE_SIZE) {
       for (let tileX = firstTileX; tileX < right; tileX += SELECTION_MASK_TILE_SIZE) {
         const tile = getSelectionMaskTile(selection, tileX, tileY);
-        ctx.save();
-        try {
+        paintInSavedContext(ctx, () => {
           // Porter-Duff destination-in is unbounded: without this clip each tile draw would
           // clear destination pixels outside its own rectangle and erase prior tiles.
           ctx.beginPath();
@@ -235,9 +265,7 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
           ctx.globalCompositeOperation = 'destination-in';
           ctx.globalAlpha = 1;
           ctx.drawImage(tile, tileX, tileY);
-        } finally {
-          ctx.restore();
-        }
+        });
       }
     }
   };
@@ -279,8 +307,7 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
       })),
       ...(args.penType === 'spray' ? { pointTimes: pointTimesRef.current } : {}),
     };
-    ctx.save();
-    try {
+    paintInSavedContext(ctx, () => {
       // Draw the preview from the same crop-local path coordinates that commit rasterizes, then
       // place that cropped path at its document origin. Canvas can change endpoint antialiasing when
       // a path is rasterized at full-canvas coordinates versus translated crop-local coordinates.
@@ -290,9 +317,7 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
         args: previewArgs,
         ctx,
       });
-    } finally {
-      ctx.restore();
-    }
+    });
 
     clipPreviewToSelection(ctx);
 
@@ -438,7 +463,7 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
       }
     } finally {
       resetStroke();
-      if (overlayCtxRef.current) clearCanvasBackingStore(overlayCtxRef.current);
+      if (overlayCtxRef.current) clearFinishedPreview(overlayCtxRef.current);
     }
   }
 
@@ -459,14 +484,14 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
     releasePointer();
     releaseDocumentClaim();
     resetStroke();
-    if (overlayCtxRef.current) clearCanvasBackingStore(overlayCtxRef.current);
+    if (overlayCtxRef.current) clearFinishedPreview(overlayCtxRef.current);
   }
 
   function abortFailedPreview(error: unknown): never {
     try {
       abortStroke();
-    } catch {
-      // A broken overlay can refuse the final clear too.
+    } catch (cleanupError) {
+      reportPreviewCleanupFailure(cleanupError);
     }
     throw error;
   }
@@ -514,9 +539,7 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
       // an outgoing area's cleanup cannot wipe the incoming area's mount paint. The size is read off
       // `ctx.canvas` at call time rather than off `totalSize` for the same reason as in `useRect`:
       // a render-scope size frozen into this cleanup under-clears after a document resize.
-      if (ctx) {
-        clearCanvasBackingStore(ctx);
-      }
+      if (ctx) clearFinishedPreview(ctx);
     };
   }, [overlayCtxRef, resetStroke]);
 

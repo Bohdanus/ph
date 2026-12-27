@@ -554,6 +554,55 @@ describe('DrawToolArea', () => {
       }
     });
 
+    it.each(['accepted', 'refused', 'commit throws', 'preview throws'] as const)(
+      'preserves the %s outcome even when the overlay also fails to clean up',
+      (outcome) => {
+        const { overlay, press, release, tiles } = mount();
+        const primary = new Error('primary draw failure');
+        const secondary = new Error('overlay cleanup failure');
+        const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+        const reported: unknown[] = [];
+        const recordError = (event: ErrorEvent) => {
+          reported.push(event.error);
+          event.preventDefault();
+        };
+        window.addEventListener('error', recordError);
+        try {
+          press();
+          const allocated = tiles();
+          if (outcome === 'preview throws') {
+            vi.mocked(overlay.drawImage).mockImplementationOnce(() => {
+              vi.mocked(overlay.restore).mockImplementationOnce(() => {
+                throw secondary;
+              });
+              throw primary;
+            });
+          } else {
+            createLayerFromToolMock.mockImplementationOnce(() => {
+              vi.mocked(overlay.clearRect).mockImplementationOnce(() => {
+                throw secondary;
+              });
+              if (outcome === 'commit throws') throw primary;
+              return outcome === 'refused' ? null : undefined;
+            });
+          }
+
+          release();
+
+          expect(reported).toEqual(outcome.endsWith('throws') ? [primary] : []);
+          expect(report).toHaveBeenCalledExactlyOnceWith('Unable to clean up the Draw preview', secondary);
+          expect(allocated.map((tile) => tile.width)).toEqual([0, 0]);
+          expect(readDocumentGesture()).toBeNull();
+          expect(createLayerFromToolMock).toHaveBeenCalledTimes(outcome === 'preview throws' ? 0 : 1);
+          press();
+          release();
+          expect(createLayerFromToolMock).toHaveBeenCalledTimes(outcome === 'preview throws' ? 1 : 2);
+        } finally {
+          window.removeEventListener('error', recordError);
+        }
+      }
+    );
+
     it('releases the pointer and the tiles when a scheduled preview throws', () => {
       const queued: FrameRequestCallback[] = [];
       vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
