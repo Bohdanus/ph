@@ -7,6 +7,8 @@ import {
   copySelectionToCanvas,
   getActiveSelection,
   selectionCopySize,
+  type ClipboardCanvas,
+  type StrandedCanvasSink,
 } from '../util/selection.ts';
 import { admitAppendCopy, probeAppendCopy, type AppendCharge } from './append-admission.ts';
 import { getExportMemoryPolicy } from './export-memory-gate.ts';
@@ -58,10 +60,10 @@ const CLIPBOARD_PIN_REFUSAL: RasterCommandRefusal = {
   message: 'Paste unavailable: the clipboard image could not be kept in memory while it is copied. Try again.',
 };
 
-/** What a copy says when memory from an earlier snapshot it could not publish is still held: nothing is allocated beside it. */
+/** What a copy says when memory from a copy that could not be published (an earlier one, or this one's scratch) is still held. */
 const STALLED_COPY_REFUSAL: RasterCommandRefusal = {
   code: 'over-memory-budget',
-  message: 'Not copied: memory held by an earlier clipboard image could not be released. Reload the page to continue.',
+  message: 'Not copied: memory used by a clipboard copy could not be released. Reload the page to continue.',
 };
 
 /** What Layer via Copy says when memory from an earlier snapshot it could not publish is still held. */
@@ -97,12 +99,12 @@ export function resetStalledClipboardRetirementsForTests() {
  * copy, paste or Layer via Copy, each refused until it is confirmed (PEWORK-1664, PEMSG-7607, PEMSG-7630).
  */
 function settleUnpublishedSnapshot(
-  canvas: { width: number; height: number } | null,
+  canvases: readonly { width: number; height: number }[],
   pending: { fail: () => void } | undefined
 ): void {
   const confirmedReset = () => {
-    if (canvas) releaseCanvas(canvas);
-    return !canvas || (canvas.width === 0 && canvas.height === 0);
+    for (const canvas of canvases) releaseCanvas(canvas);
+    return canvases.every((canvas) => canvas.width === 0 && canvas.height === 0);
   };
   if (confirmedReset()) {
     pending?.fail();
@@ -344,7 +346,7 @@ export const useSelectionClipboard = () => {
     pos: documentToCanvasPos(selection.pos, documentFrame),
   });
 
-  function copySelectionSnapshot(selection: Selection) {
+  function copySelectionSnapshot(selection: Selection, stranded?: StrandedCanvasSink) {
     const sourceCanvas = canvasRef.current;
     const imageSize = documentFrameSize(documentFrame);
     const backingScale = Number(sourceCanvas?.getAttribute('data-hidpi-ratio'));
@@ -362,7 +364,7 @@ export const useSelectionClipboard = () => {
             ? sourceCanvas.height / imageSize.height
             : 1,
     };
-    return copySelectionToCanvas(sourceCanvas, inCanvasSpace(selection), imageSize, sourceScale);
+    return copySelectionToCanvas(sourceCanvas, inCanvasSpace(selection), imageSize, sourceScale, stranded);
   }
 
   /** The size the snapshot of `selection` will have, or null when it would copy nothing. */
@@ -391,11 +393,20 @@ export const useSelectionClipboard = () => {
     const pending = reservation?.pending;
     // The snapshot this copy made and has not yet published: what it must reset before it gives the reservation back.
     let unpublished: { width: number; height: number } | null = null;
+    // Canvases the copy made inside and could not confirm reset (a failed draw, no 2D context, a mask's scratch): they never reach
+    // this function, so what is owed for them is only known through here (PEMSG-7632).
+    const stranded: ClipboardCanvas[] = [];
 
     try {
-      const snapshot = copySelectionSnapshot(selection);
+      const snapshot = copySelectionSnapshot(selection, (canvas) => stranded.push(canvas));
       if (!snapshot) return false;
       unpublished = snapshot.bitmap;
+      // A scratch that may still be held shares the reservation the snapshot is about to take over: nothing is published, and
+      // the finally below keeps the reservation counted until every one of them is confirmed reset.
+      if (stranded.length > 0) {
+        reportAppendRefusal(STALLED_COPY_REFUSAL, commandStatusScope(getCurrentState()));
+        return false;
+      }
 
       const clipboard: SelectionClipboard = {
         bitmap: snapshot.bitmap,
@@ -419,7 +430,8 @@ export const useSelectionClipboard = () => {
 
       return true;
     } finally {
-      if (unpublished) settleUnpublishedSnapshot(unpublished, pending?.state === 'pending' ? pending : undefined);
+      const owed = unpublished ? [...stranded, unpublished] : stranded;
+      if (owed.length > 0) settleUnpublishedSnapshot(owed, pending?.state === 'pending' ? pending : undefined);
       else if (pending?.state === 'pending') pending.fail();
     }
   }

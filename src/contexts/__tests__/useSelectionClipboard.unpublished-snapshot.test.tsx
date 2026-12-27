@@ -80,7 +80,11 @@ import { LedgerError, WorkspaceMemoryLedger } from '../../engine/memory/architec
 import { createCommittedRectangleSelection } from '../../util/selection.ts';
 import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
 import { registerFilterGalleryDraftOwner } from '../../hooks/filter-gallery-draft.ts';
-import { installPixelCanvasElement, stubPixelOffscreenCanvas } from '../../__tests__/fixtures/pixelCanvas.ts';
+import {
+  PixelOffscreenCanvas,
+  installPixelCanvasElement,
+  stubPixelOffscreenCanvas,
+} from '../../__tests__/fixtures/pixelCanvas.ts';
 
 const SIZE = { width: 8, height: 8 };
 const FRAME = documentFrameFromSize(SIZE);
@@ -221,19 +225,20 @@ afterEach(() => {
   for (const id of DOCS) getAssetRegistry().disposeDocument(id);
 });
 
-function select(harness: Harness) {
+function select(harness: Harness, featherRadius = 0) {
   act(() => {
     const composite = document.createElement('canvas');
     composite.width = SIZE.width;
     composite.height = SIZE.height;
     harness.result.current.store.canvasRef.current = composite;
+    const selection = createCommittedRectangleSelection({
+      id: 'selection',
+      rect: { x1: 0, y1: 0, x2: 2, y2: 2 },
+      imageSize: SIZE,
+    })!;
     harness.result.current.dispatch({
       type: 'COMMIT_SELECTION',
-      payload: createCommittedRectangleSelection({
-        id: 'selection',
-        rect: { x1: 0, y1: 0, x2: 2, y2: 2 },
-        imageSize: SIZE,
-      })!,
+      payload: featherRadius ? { ...selection, metadata: { ...selection.metadata, featherRadius } } : selection,
     });
   });
 }
@@ -312,7 +317,7 @@ describe('a snapshot whose reset cannot be confirmed (PEMSG-7607)', () => {
     const seenBefore = trace.seen.length;
     expect(copy(harness)).toBe(false);
     expect(trace.seen).toHaveLength(seenBefore);
-    expect(harness.result.current.status?.refusal.message).toMatch(/earlier clipboard image/);
+    expect(harness.result.current.status?.refusal.message).toMatch(/^Not copied: memory used by a clipboard copy/);
     expect(used(ledger).pending).toBeGreaterThan(0);
 
     // The platform lets go: the exact same canvas is reset, the bytes go back, and a copy then goes through.
@@ -464,5 +469,140 @@ describe('a snapshot that stalled also stops the in-app Paste and Layer via Copy
 
     expect(answer).toBe(true);
     expect(snapshot(harness).layers).toHaveLength(before.layers.length + 2);
+  });
+});
+
+describe('canvases the copy made inside and could not reset (PEMSG-7632)', () => {
+  const REFUSED = new Error('the draw is refused');
+
+  /** From now on, the canvases made at these positions (counted from here) ignore writes to their sides. */
+  function stickCanvases(...positions: number[]) {
+    const made: OffscreenCanvas[] = [];
+    const Real = globalThis.OffscreenCanvas;
+    vi.stubGlobal(
+      'OffscreenCanvas',
+      class extends Real {
+        constructor(width: number, height: number) {
+          super(width, height);
+          if (positions.includes(made.length)) stubborn(this);
+          made.push(this);
+        }
+      }
+    );
+    return made;
+  }
+
+  /** A published clipboard, then the state a second Copy is asked to start from. */
+  function published(featherRadius = 0) {
+    const harness = setup();
+    select(harness, featherRadius);
+    // A feathered copy also holds its halo and the mask planes, so it needs more room than the 2x2 itself.
+    const ledger = installLedger((featherRadius ? 256 : 16) * SNAPSHOT);
+    expect(copy(harness)).toBe(true);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    return { harness, ledger, kept: live(harness).selectionClipboard, before: snapshot(harness) };
+  }
+
+  /** The next Copy refuses before it allocates; once the stuck canvas lets go the same Copy goes through. */
+  function expectOwedThenSettled(
+    { harness, ledger }: ReturnType<typeof published>,
+    made: OffscreenCanvas[],
+    stuck: OffscreenCanvas
+  ) {
+    const owed = used(ledger).pending;
+    expect(owed).toBeGreaterThan(0);
+    const count = made.length;
+    expect(copy(harness)).toBe(false);
+    expect(made).toHaveLength(count);
+    expect(harness.result.current.status?.refusal.message).toMatch(/^Not copied: memory used by a clipboard copy/);
+    expect(used(ledger).pending).toBe(owed);
+
+    stubbornSides.get(stuck)!.loosen();
+    expect(copy(harness)).toBe(true);
+    expect(used(ledger).pending).toBe(0);
+  }
+
+  it.each([
+    [
+      'a refused draw',
+      () =>
+        ({
+          drawImage: () => {
+            throw REFUSED;
+          },
+        }) as never,
+      true,
+    ],
+    ['no 2D context', () => null as never, false],
+  ] as const)(
+    'keeps the reservation counted when the destination of %s does not reset, preserves the original answer, and settles once it does',
+    (_name, make, throws) => {
+      const state = published();
+      const made = stickCanvases(0);
+      vi.spyOn(PixelOffscreenCanvas.prototype, 'getContext').mockImplementationOnce(make);
+
+      let answer: unknown;
+      let thrown: unknown;
+      try {
+        answer = copy(state.harness);
+      } catch (error) {
+        thrown = error;
+      }
+
+      if (throws) expect(thrown).toBe(REFUSED);
+      else expect(answer).toBe(false);
+      expect(snapshot(state.harness)).toEqual(state.before);
+      expectOwedThenSettled(state, made, made[0]!);
+    }
+  );
+
+  it('keeps the reservation counted, and publishes nothing, when the scratch of a feathered copy does not reset', () => {
+    const state = published(1);
+    // The destination is the first canvas of the copy; the scratch that rasterizes the mask is the second.
+    const made = stickCanvases(1);
+
+    expect(copy(state.harness)).toBe(false);
+
+    expect(made.length).toBeGreaterThanOrEqual(2);
+    expect(snapshot(state.harness)).toEqual(state.before);
+    expect(live(state.harness).selectionClipboard).toBe(state.kept);
+    expectOwedThenSettled(state, made, made[1]!);
+  });
+
+  it('stays owed until every canvas it is owed for is reset, not only the first', () => {
+    const state = published(1);
+    // Both the scratch (handed over from inside) and the destination (the unpublished snapshot) refuse to reset.
+    const made = stickCanvases(0, 1);
+
+    expect(copy(state.harness)).toBe(false);
+    const owed = used(state.ledger).pending;
+    expect(owed).toBeGreaterThan(0);
+
+    stubbornSides.get(made[1]!)!.loosen();
+    expect(copy(state.harness)).toBe(false);
+    expect(used(state.ledger).pending).toBe(owed);
+
+    stubbornSides.get(made[0]!)!.loosen();
+    expect(copy(state.harness)).toBe(true);
+    expect(used(state.ledger).pending).toBe(0);
+  });
+
+  it('gives the reservation straight back when the destination of a refused draw does reset', () => {
+    const state = published();
+    const made = stickCanvases();
+    vi.spyOn(PixelOffscreenCanvas.prototype, 'getContext').mockImplementationOnce(
+      () =>
+        ({
+          drawImage: () => {
+            throw REFUSED;
+          },
+        }) as never
+    );
+
+    expect(() => copy(state.harness)).toThrow(REFUSED);
+
+    expect(made[0]).toMatchObject({ width: 0, height: 0 });
+    expect(used(state.ledger).pending).toBe(0);
+    expect(copy(state.harness)).toBe(true);
   });
 });
