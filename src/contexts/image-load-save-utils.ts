@@ -2238,11 +2238,14 @@ export interface LoadDocumentOptions {
 
 const LOAD_SUPERSEDED = 'The file load was superseded before it was decoded';
 
+/** Ends a load that is not wanted any more. A read or decode already started must still settle; this only stops the next step. */
+function checkImageRequest(isWanted?: () => boolean) {
+  if (isWanted && !isWanted()) throw new Error(LOAD_SUPERSEDED);
+}
+
 export async function loadDocumentFile(file: File, options: LoadDocumentOptions = {}): Promise<ImageUploadResponse> {
   const { isWanted } = options;
-  const stillWanted = () => {
-    if (isWanted && !isWanted()) throw new Error(LOAD_SUPERSEDED);
-  };
+  const stillWanted = () => checkImageRequest(isWanted);
   const signatureBuffer = await file.slice(0, 64).arrayBuffer();
   stillWanted();
   const signature = new Uint8Array(signatureBuffer);
@@ -2275,13 +2278,13 @@ export async function loadDocumentFile(file: File, options: LoadDocumentOptions 
     return { fileName: file.name, image: await loadIcoFile(file) };
   }
   if (isGifFile(file, signature)) {
-    return { fileName: file.name, image: await loadImageFile(file, 'image/gif') };
+    return { fileName: file.name, image: await loadImageFile(file, 'image/gif', isWanted) };
   }
   if (isSvgFile(file, signature)) {
     const mimeType = mimeEssence(file.type) === 'image/svg+xml' ? file.type : 'image/svg+xml';
-    return { fileName: file.name, image: await loadImageFile(file, mimeType) };
+    return { fileName: file.name, image: await loadImageFile(file, mimeType, isWanted) };
   }
-  const image = await loadImageFile(file);
+  const image = await loadImageFile(file, undefined, isWanted);
   try {
     stillWanted();
   } catch (error) {
@@ -2385,7 +2388,11 @@ export function downloadBlob(blob: Blob, fileName: string, extension: string) {
   if (primaryFailure) throw primaryFailure.error;
 }
 
-export const loadImageFile = async (file: File, detectedMimeType?: string): Promise<HTMLImageElement> => {
+export const loadImageFile = async (
+  file: File,
+  detectedMimeType?: string,
+  isWanted?: () => boolean
+): Promise<HTMLImageElement> => {
   if (!file || (!detectedMimeType && !file.type.startsWith('image/') && !BROWSER_IMAGE_EXTENSIONS.test(file.name))) {
     throw new Error('Not an image file');
   }
@@ -2420,6 +2427,7 @@ export const loadImageFile = async (file: File, detectedMimeType?: string): Prom
     if (isJpeg) await preflightJpeg(file);
   }
 
+  checkImageRequest(isWanted);
   const source = flattenedPng ?? (detectedMimeType ? new Blob([file], { type: detectedMimeType }) : file);
 
   // These formats stay on the native decoder path after their existing admission checks, so
@@ -2445,6 +2453,7 @@ export const loadImageFile = async (file: File, detectedMimeType?: string): Prom
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = (e) => {
+      if (isWanted && !isWanted()) return reject(new Error(LOAD_SUPERSEDED));
       const img = new Image();
       img.onload = () => {
         try {

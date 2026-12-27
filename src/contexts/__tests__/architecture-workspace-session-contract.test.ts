@@ -1102,6 +1102,10 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
     'app-global',
     'a WeakSet of decoded upload objects already handed to a publisher, so one file is never published twice',
   ],
+  'src/contexts/useSelectionClipboard.ts stalledRetirements': [
+    'app-global',
+    'the exact close-and-credit cleanups of rejected clipboard bitmaps whose close threw; the next paste is refused until each is confirmed',
+  ],
   'src/contexts/painted-document.ts painted': [
     'app-global',
     'a WeakMap keyed by canvas element identity; the value names the document drawn on it',
@@ -1454,7 +1458,7 @@ describe('census: the store actions, fields and module state, classified', () =>
     const containers = moduleLevelContainers();
     expect(containers.filter((c) => !Object.hasOwn(MODULE_CONTAINERS, c))).toEqual([]);
     expect(Object.keys(MODULE_CONTAINERS).filter((c) => !containers.includes(c))).toEqual([]);
-    expect(containers.length).toBe(56);
+    expect(containers.length).toBe(57);
   });
 
   it('the known mutable tables are still declared in source', () => {
