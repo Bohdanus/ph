@@ -39,6 +39,14 @@ const double = vi.hoisted(() => ({
   writeGate: null as null | Promise<void>,
   encodeGate: null as null | Promise<void>,
   compareGate: null as null | Promise<void>,
+  approvalGate: null as null | Promise<void>,
+  renewGate: null as null | Promise<void>,
+  importGate: null as null | Promise<void>,
+  renewAsks: 0,
+  renewed: null as null | boolean,
+  questions: 0,
+  decodes: 0,
+  imports: 0,
   failWrites: false,
   claimed: [] as unknown[],
   available: true,
@@ -77,14 +85,33 @@ vi.mock('../UnsavedChangesContext.tsx', () => ({
   useUnsavedChanges: () => ({
     confirmDiscard: async () => true,
     isDocumentDirty: () => false,
-    requestReplacement: async () => ({ isCurrent: () => true, renew: async () => true }),
+    requestReplacement: async () => {
+      double.questions += 1;
+      if (double.approvalGate) await double.approvalGate;
+      return {
+        isCurrent: () => true,
+        renew: async () => {
+          double.renewAsks += 1;
+          if (double.renewGate) await double.renewGate;
+          return true;
+        },
+      };
+    },
   }),
 }));
 vi.mock('../useCurrentTool.tsx', () => ({
   useCurrentTool: () => ({ toolArgs: { toolName: 'reposition' }, getToolArgsForCommit: () => undefined }),
 }));
 vi.mock('../../hooks/useApp.ts', () => ({
-  useApp: () => ({ setImageFromUpload: async () => true }),
+  useApp: () => ({
+    setImageFromUpload: async (_data: unknown, options?: { approval?: { renew: () => Promise<boolean> } }) => {
+      double.imports += 1;
+      if (double.importGate) await double.importGate;
+      // The import asks for its consent again where the document is replaced.
+      if (double.renewGate || double.importGate) double.renewed = (await options?.approval?.renew()) ?? null;
+      return true;
+    },
+  }),
   documentImportRevision: () => 0,
 }));
 vi.mock('../psd-utils.ts', () => ({
@@ -93,7 +120,10 @@ vi.mock('../psd-utils.ts', () => ({
     if (double.encodeGate) await double.encodeGate;
     return encode(Object.keys(layers)[0] ?? 'none');
   },
-  loadPsd: async () => ({ size: { width: 800, height: 600 }, layers: {}, warnings: [] }),
+  loadPsd: async () => {
+    double.decodes += 1;
+    return { size: { width: 800, height: 600 }, layers: {}, warnings: [] };
+  },
 }));
 vi.mock('../autosave-storage.ts', () => ({
   isAutosaveAvailable: () => double.available,
@@ -249,6 +279,14 @@ beforeEach(() => {
   double.writeGate = null;
   double.encodeGate = null;
   double.compareGate = null;
+  double.approvalGate = null;
+  double.renewGate = null;
+  double.importGate = null;
+  double.renewAsks = 0;
+  double.renewed = null;
+  double.questions = 0;
+  double.decodes = 0;
+  double.imports = 0;
   double.failWrites = false;
   double.available = true;
   tabs.length = 0;
@@ -649,6 +687,180 @@ describe('AutoSaveProvider: a write that waits its turn behind Dismiss', () => {
     expect(double.clears).toEqual(['compare-delete']);
     expect(double.writes).toEqual([]);
     expect(logged).not.toHaveBeenCalled();
+  });
+});
+
+describe('AutoSaveProvider: what began under a grant does not outlive the provider (PEMSG-7306, 7307)', () => {
+  it('refuses a write that is queued behind another operation when the provider is torn down, and lets that operation settle', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const tab = await openTab();
+    await settle();
+    // Document 1 is written and owned.
+    await startWork();
+    await advance(1100);
+    expect(double.writes).toHaveLength(1);
+    // Its replacement retires that copy; the retirement is held mid-transaction. Meanwhile the replacement is edited and its
+    // encoded save queues behind the retirement.
+    let finishRetire: () => void = () => undefined;
+    double.compareGate = new Promise<void>((resolve) => {
+      finishRetire = resolve;
+    });
+    Object.assign(double.store, { documentId: 'doc-2', historyIndex: 1, hasUnsavedChanges: true });
+    await rerenderTabs();
+    // Autosave keeps its minimum interval after a write.
+    await advance(11_000);
+    expect(double.encodes).toBe(2);
+    expect(double.writes).toHaveLength(1);
+
+    // The provider goes away with the retirement started and the write not.
+    await closeTab(tab);
+    await settle();
+    expect(locks.isHeld(AUTOSAVE_SLOT_LOCK_NAME)).toBe(true);
+
+    await act(async () => {
+      finishRetire();
+    });
+    await settle();
+
+    // The started retirement ended; the write that had not started never does, and the lock goes only after both.
+    expect(double.clears).toEqual(['compare-delete']);
+    expect(double.writes).toHaveLength(1);
+    expect(logged).not.toHaveBeenCalled();
+    expect(locks.isHeld(AUTOSAVE_SLOT_LOCK_NAME)).toBe(false);
+  });
+
+  it('a Recover whose consent is still open when the provider is torn down reads, decodes and publishes nothing', async () => {
+    double.slot = { metadata: copyMetadata('a.psd'), buffer: encode('copy-A') };
+    const tab = await openTab();
+    await settle();
+    expect(double.loads).toBe(1);
+    let approve: () => void = () => undefined;
+    double.approvalGate = new Promise<void>((resolve) => {
+      approve = resolve;
+    });
+    let recovering: Promise<void> = Promise.resolve();
+    await act(async () => {
+      recovering = tab.api.recoverFromAutosave();
+    });
+
+    await closeTab(tab);
+    await settle();
+    // A successor tab of the profile is granted the slot and holds it.
+    const successor = await openTab();
+    await settle();
+    expect(double.loads).toBe(2);
+    expect(successor.api.autosaveMetadata?.fileName).toBe('a.psd');
+
+    await act(async () => {
+      approve();
+      await recovering;
+    });
+    await settle();
+
+    // The old consent was answered after the grant ended: nothing was read, decoded or published for it.
+    expect(double.loads).toBe(2);
+    expect(double.decodes).toBe(0);
+    expect(double.imports).toBe(0);
+  });
+
+  it('a Recover asked for after the provider was torn down asks nothing and reads nothing', async () => {
+    double.slot = { metadata: copyMetadata('a.psd'), buffer: encode('copy-A') };
+    const tab = await openTab();
+    await settle();
+    expect(tab.api.autosaveMetadata?.fileName).toBe('a.psd');
+    await closeTab(tab);
+    await settle();
+
+    await act(async () => {
+      await tab.api.recoverFromAutosave();
+    });
+
+    expect(double.questions).toBe(0);
+    expect(double.loads).toBe(1);
+    expect(double.decodes).toBe(0);
+  });
+
+  it('a renewed consent that is answered after the grant ended is refused', async () => {
+    double.slot = { metadata: copyMetadata('a.psd'), buffer: encode('copy-A') };
+    const tab = await openTab();
+    await settle();
+    let answer: () => void = () => undefined;
+    double.renewGate = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    let recovering: Promise<void> = Promise.resolve();
+    await act(async () => {
+      recovering = tab.api.recoverFromAutosave();
+    });
+    await settle();
+    // The import has begun and asks again at the point where the document would be replaced.
+    expect(double.imports).toBe(1);
+
+    await closeTab(tab);
+    await act(async () => {
+      answer();
+      await recovering;
+    });
+
+    expect(double.renewed).toBe(false);
+  });
+
+  it('a renewed consent that is first asked after the grant ended is not asked at all', async () => {
+    double.slot = { metadata: copyMetadata('a.psd'), buffer: encode('copy-A') };
+    const tab = await openTab();
+    await settle();
+    let begin: () => void = () => undefined;
+    double.importGate = new Promise<void>((resolve) => {
+      begin = resolve;
+    });
+    let recovering: Promise<void> = Promise.resolve();
+    await act(async () => {
+      recovering = tab.api.recoverFromAutosave();
+    });
+    await settle();
+    expect(double.imports).toBe(1);
+    expect(double.questions).toBe(1);
+
+    await closeTab(tab);
+    await act(async () => {
+      begin();
+      await recovering;
+    });
+
+    expect(double.renewed).toBe(false);
+    expect(double.renewAsks).toBe(0);
+  });
+
+  it('a Dismiss clicked after the provider was torn down deletes nothing and reports nothing', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    double.slot = { metadata: copyMetadata('a.psd'), buffer: encode('copy-A') };
+    const tab = await openTab();
+    await settle();
+    expect(tab.api.autosaveMetadata?.fileName).toBe('a.psd');
+    await closeTab(tab);
+    await settle();
+
+    await act(async () => {
+      await tab.api.dismissAutosave();
+    });
+
+    expect(double.clears).toEqual([]);
+    expect(decode(double.slot?.buffer)).toBe('copy-A');
+    expect(logged).not.toHaveBeenCalled();
+  });
+
+  it('a Recover under a live grant reads, decodes and publishes as usual', async () => {
+    double.slot = { metadata: copyMetadata('a.psd'), buffer: encode('copy-A') };
+    const tab = await openTab();
+    await settle();
+
+    await act(async () => {
+      await tab.api.recoverFromAutosave();
+    });
+
+    expect(double.loads).toBe(2);
+    expect(double.decodes).toBe(1);
+    expect(double.imports).toBe(1);
   });
 });
 

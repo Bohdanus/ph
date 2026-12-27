@@ -58,6 +58,15 @@ const SLOT_WAITING_NOTICE =
   'Another editor tab keeps the recovery copy, so this tab does not autosave. Saving and editing are not affected. This tab takes over autosave when that tab is closed.';
 const SLOT_UNSUPPORTED_NOTICE =
   'This browser cannot give one tab the recovery copy exclusively, so nothing is autosaved here. Saving and editing are not affected.';
+/**
+ * One claim of the recovery slot and the life of the provider effect that made it (PEWORK-1651). `retired` is set the moment
+ * that effect is cleaned up, before the lock is given back behind the operations already started: an operation that has
+ * not started by then, or one that captured this grant earlier, never starts under it, nor under the grant of a remount.
+ */
+interface SlotGrant {
+  readonly ownership: SlotOwnership;
+  retired: boolean;
+}
 /** A write or delete of the recovery slot was asked for by a tab that does not own it. */
 class SlotNotOwnedError extends Error {
   constructor() {
@@ -299,19 +308,28 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
   // PEWORK-1651: the one writer of the slot is the tab that holds its lock. Nothing is encoded, written or deleted
   // without it; reading the slot is not asked for before it either (see the start-up effect). Without autosave
   // storage there is nothing to own.
-  const slotOwnershipRef = useRef<SlotOwnership | null>(null);
+  const slotGrantRef = useRef<SlotGrant | null>(null);
   const [slotNotice, setSlotNotice] = useState<'waiting' | 'unsupported' | null>(null);
-  const mayWriteSlot = useCallback(() => {
-    const ownership = slotOwnershipRef.current;
-    return ownership ? ownership.state() === 'owner' : !isAutosaveAvailable();
-  }, []);
+  // `grant` is what the caller captured when it began (before it encoded, asked or queued anything): only that grant, not
+  // retired by the provider's teardown and still the owner, may use the slot. A remount makes a new grant and retires the
+  // old one, so the new one cannot authorize what the old one began, even for the same document and dirty key.
+  const holdsSlotLock = useCallback(
+    (grant: SlotGrant | null) => (grant ? grant.ownership.state() === 'owner' : !isAutosaveAvailable()),
+    []
+  );
+  const mayUseSlot = useCallback(
+    (grant: SlotGrant | null) => (grant ? !grant.retired : true) && holdsSlotLock(grant),
+    [holdsSlotLock]
+  );
   const enqueueOwnedStorageOperation = useCallback(
-    (operation: () => Promise<void>) =>
+    (operation: () => Promise<void>, grant: SlotGrant | null = slotGrantRef.current) =>
       enqueueStorageOperation(async () => {
-        if (!mayWriteSlot()) throw new SlotNotOwnedError();
+        // The turn of a queued operation: one that was already started before the teardown has settled by now or is
+        // being waited for; one that has not started is refused.
+        if (!mayUseSlot(grant)) throw new SlotNotOwnedError();
         await operation();
       }),
-    [enqueueStorageOperation, mayWriteSlot]
+    [enqueueStorageOperation, mayUseSlot]
   );
 
   const clearStoredAutosave = useCallback(() => {
@@ -409,7 +427,8 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     // that does not settle), the recovery hold stays, so nothing is encoded, written, deleted or offered, and the read
     // happens when the slot is granted, with the same terms as any start-up read.
     const ownership = claimSlotOwnership();
-    slotOwnershipRef.current = ownership;
+    const grant: SlotGrant = { ownership, retired: false };
+    slotGrantRef.current = grant;
     let started = false;
     const begin = () => {
       if (started || cancelled) return;
@@ -447,6 +466,9 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     });
     return () => {
       cancelled = true;
+      // Synchronously: nothing queued but not started, and nothing begun under this grant, starts after this point. The lock
+      // itself is kept for what already started (below).
+      grant.retired = true;
       stopListening();
       if (noticeTimer) clearTimeout(noticeTimer);
       clearTimeout(waitTimer);
@@ -484,9 +506,11 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
    */
   const retireReplacedCopy = useCallback(
     (replacedDocumentId: string, offered: AutosaveMetadata | null) => {
+      const grant = slotGrantRef.current;
       void enqueueStorageOperation(async () => {
-        // A tab that does not own the slot never wrote a copy of its own and deletes nothing in it.
-        if (!mayWriteSlot()) return;
+        // A tab that does not own the slot never wrote a copy of its own and deletes nothing in it. A retirement queued before
+        // the teardown still runs while the lock is held: it deletes only the exact copy this tab owns (compare-delete).
+        if (!holdsSlotLock(grant)) return;
         const owned = ownedCopyRef.current?.documentId === replacedDocumentId ? ownedCopyRef.current : null;
         const earlierFailure = failedRetireRef.current;
         if (!owned && !offered && !earlierFailure) return;
@@ -528,7 +552,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
         setAutosaveMetadata(failed);
       });
     },
-    [enqueueStorageOperation, mayWriteSlot]
+    [enqueueStorageOperation, holdsSlotLock]
   );
 
   useEffect(() => {
@@ -614,6 +638,8 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
           // A replacement's copies were retired above, exactly; a Save or Text Cancel of the same document clears.
           if (!documentChanged) {
             void clearStoredAutosave().catch((error) => {
+              // A clear that was queued when the provider went away is refused, not failed.
+              if (error instanceof SlotNotOwnedError) return;
               console.error('AutoSave: Failed to clear stored autosave', error);
             });
           }
@@ -728,7 +754,8 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
 
   const performAutosave = useCallback(() => {
     // Not owning the slot is refused before anything is encoded (PEWORK-1651); the hold normally says so first.
-    if (recoveringRef.current || recoveryHoldRef.current || !mayWriteSlot()) return;
+    const grant = slotGrantRef.current;
+    if (recoveringRef.current || recoveryHoldRef.current || !mayUseSlot(grant)) return;
     if (!hasUnsavedWorkRef.current) {
       provisionalWaitRef.current = null;
       setPendingAutosave(false);
@@ -799,7 +826,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
           return;
         }
         // Held or not the owner by now: the encoded bytes are dropped, never queued.
-        if (recoveryHoldRef.current || !mayWriteSlot()) return;
+        if (recoveryHoldRef.current || !mayUseSlot(grant)) return;
         const metadata: AutosaveMetadata = {
           fileName: currentStore.fileName,
           documentId: currentStore.documentId,
@@ -840,7 +867,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
             storedVersionRef.current = currentDirtyKey;
           }
           writeSucceeded = true;
-        });
+        }, grant);
         // Only a state that was really written counts as saved: a refused provisional state must neither mark
         // itself saved nor restart the minimum interval, or the accepted state after it would wait for that.
         if (
@@ -872,7 +899,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
           performAutosaveRef.current?.();
         }
       });
-  }, [enqueueOwnedStorageOperation, isStateProvisional, mayWriteSlot, recheckAfterProvisional]);
+  }, [enqueueOwnedStorageOperation, isStateProvisional, mayUseSlot, recheckAfterProvisional]);
 
   useEffect(() => {
     performAutosaveRef.current = performAutosave;
@@ -880,7 +907,18 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
 
   const recoverFromAutosave = useCallback(async () => {
     // PEWORK-581: the workspace shell takes no recovered document; the offer and its copy stay.
-    if (!autosaveMetadata || recoveringRef.current || recoveryIntentRef.current || isWorkspaceShell()) return;
+    // The grant is captured before anything is asked or read: a recovery begun under a grant that has since ended (the provider
+    // was torn down while the question was open, or a remount took a new grant) reads, decodes and publishes nothing.
+    const grant = slotGrantRef.current;
+    if (
+      !autosaveMetadata ||
+      recoveringRef.current ||
+      recoveryIntentRef.current ||
+      isWorkspaceShell() ||
+      !mayUseSlot(grant)
+    ) {
+      return;
+    }
     const intent = {};
     recoveryIntentRef.current = intent;
     const offered = autosaveMetadata;
@@ -907,7 +945,8 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
       releaseIntent();
       throw error;
     }
-    if (!approval || recoveringRef.current) {
+    // The consent was asked while this grant could end: the slot is not read for a recovery that no longer has it.
+    if (!approval || recoveringRef.current || !mayUseSlot(grant)) {
       releaseIntent();
       return;
     }
@@ -961,7 +1000,10 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
           hasUnsavedChanges: true,
           startedAtRevision,
           // Editing stays open while the copy decodes, so the yes is re-checked where the document is replaced.
-          approval: { isCurrent: approval.isCurrent, renew: () => whileAsking(approval.renew) },
+          approval: {
+            isCurrent: approval.isCurrent,
+            renew: async () => mayUseSlot(grant) && (await whileAsking(approval.renew)) && mayUseSlot(grant),
+          },
           onPublished: ({ documentId: publishedId }) => {
             copyUnopened = false;
             published = { documentId: publishedId, metadata: record.metadata };
@@ -991,7 +1033,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
       // Past this point a published copy is guarded by `recoveringRef` until the save effect has decided whose it is.
       releaseIntent();
     }
-  }, [autosaveMetadata, holdUnseenCopy, isWorkspaceShell, setRecoveryHold]);
+  }, [autosaveMetadata, holdUnseenCopy, isWorkspaceShell, mayUseSlot, setRecoveryHold]);
 
   const dismissAutosave = useCallback(async () => {
     // Deleting mid-recovery could destroy the only copy if that recovery is then declined or fails.
@@ -1027,6 +1069,8 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
       if (newerCopy === null) setRecoveryHold(false);
       else holdUnseenCopy();
     } catch (error) {
+      // Refused because this provider's grant has ended: nothing was deleted, and nobody is left to tell.
+      if (error instanceof SlotNotOwnedError) return;
       console.error('AutoSave: Failed to dismiss recovery copy', error);
       setDismissError('Could not clear the recovery copy. Please try again.');
     } finally {
