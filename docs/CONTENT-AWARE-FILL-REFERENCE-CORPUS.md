@@ -26,12 +26,14 @@ backing memory, or latency limit follows from these samples.
 ## Reproduce the input files
 
 Run from the checkout with the pinned dependencies installed. Set the destination to a fresh folder.
+Keep the printed SHA-256 digests with the native capture receipt.
 
 ```sh
 node --input-type=module - ./caf-reference-corpus <<'JS'
+import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import pngjs from 'pngjs';
+import sharp from 'sharp';
 import {
   contentAwareFillCorpus,
   makeContentAwareFillFixture,
@@ -42,10 +44,12 @@ mkdirSync(directory);
 for (const fixture of contentAwareFillCorpus) {
   const { image, clean, defect, excluded } = makeContentAwareFillFixture(fixture);
   const name = fixture.name.replaceAll(' ', '-');
-  const write = (kind, bytes) => {
-    const png = new pngjs.PNG({ width: image.width, height: image.height });
-    png.data = Buffer.from(bytes);
-    writeFileSync(join(directory, name + '-' + kind + '.png'), pngjs.PNG.sync.write(png));
+  const write = async (kind, bytes) => {
+    const path = join(directory, name + '-' + kind + '.png');
+    const raw = { width: image.width, height: image.height, channels: 4 };
+    const png = await sharp(Buffer.from(bytes), { raw }).png().toBuffer();
+    writeFileSync(path, png);
+    console.log(createHash('sha256').update(png).digest('hex') + '  ' + path);
   };
   const mask = (values) => {
     const data = Buffer.alloc(image.width * image.height * 4);
@@ -55,10 +59,10 @@ for (const fixture of contentAwareFillCorpus) {
     }
     return data;
   };
-  write('clean', clean);
-  write('damaged', image.data);
-  write('selection', mask(defect));
-  write('exclude-donors', mask(excluded));
+  await write('clean', clean);
+  await write('damaged', image.data);
+  await write('selection', mask(defect));
+  await write('exclude-donors', mask(excluded));
 }
 JS
 ```
