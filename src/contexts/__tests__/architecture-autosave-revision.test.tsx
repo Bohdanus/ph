@@ -378,6 +378,69 @@ describe('control', () => {
 });
 
 describe('PEWORK-1640: autosave while accepted edits keep advancing', () => {
+  // The encoder is ready throughout. This gap is before capture, independent
+  // of the separate schedule below that overtakes an already running encode.
+  async function editThroughDebounce() {
+    storeState.branchRevision = 1;
+    const p = await storedAThenB();
+    const original = world.slot;
+    await advance(10_000);
+    const start = Date.now();
+    for (let cursor = 2; cursor <= 142; cursor++) {
+      if (cursor > 2) await advance(500);
+      await p.show(cursor === 142 ? 'X' : cursor % 2 === 0 ? 'B' : 'C', {
+        branchRevision: cursor,
+        historyIndex: cursor,
+      });
+    }
+    expect(Date.now() - start).toBe(70_000);
+    await advance(999);
+    expect(layersMock).toHaveBeenCalledTimes(1);
+    expect(savePsdMock).toHaveBeenCalledTimes(1);
+    expect(saveAutosaveMock).toHaveBeenCalledTimes(1);
+    expect(world.slot).toBe(original);
+    expect(slotState()).toEqual(['A', 1]);
+    return { p, original };
+  }
+
+  it('baseline: edits every 500 ms postpone even capture until a full second of quiet', async () => {
+    const { original } = await editThroughDebounce();
+    const write = gate();
+    world.writeGates.push(write);
+    await advance(1);
+    expect(layersMock).toHaveBeenCalledTimes(2);
+    expect(savePsdMock).toHaveBeenCalledTimes(2);
+    expect(saveAutosaveMock).toHaveBeenCalledTimes(2);
+    expect(world.slot).toBe(original);
+    write.release();
+    await flush();
+    await advance(22_000);
+    expect(world.writes).toEqual(['A', 'X']);
+    expect(world.slot?.metadata).toMatchObject({
+      documentId: 'doc-1',
+      documentRevision: 1,
+      historyIndex: 142,
+      branchRevision: 142,
+    });
+    expect(saveAutosaveMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('baseline: remounting during the debounce gap offers only the original checkpoint', async () => {
+    const { p, original } = await editThroughDebounce();
+    p.unmount();
+    await advance(11_000);
+    expect(world.writes).toEqual(['A']);
+    storeState.documentId = 'new-session';
+    storeState.branchRevision = 0;
+    const restarted = await mountDirty('B');
+    expect(restarted.api.autosaveMetadata).toEqual(original?.metadata);
+    expect(restarted.api.autosaveMetadata).toMatchObject({ documentId: 'doc-1', historyIndex: 1, branchRevision: 1 });
+    await advance(22_000);
+    expect(world.slot).toBe(original);
+    expect(slotState()).toEqual(['A', 1]);
+    expect(saveAutosaveMock).toHaveBeenCalledTimes(1);
+  });
+
   it('baseline: repeated edits before encode completion preserve only the original checkpoint until edits pause', async () => {
     storeState.branchRevision = 1;
     const p = await storedAThenB();
