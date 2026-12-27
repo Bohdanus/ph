@@ -2,9 +2,12 @@ import { cleanup } from '@testing-library/react';
 import { afterEach, beforeEach, vi } from 'vitest';
 import '@testing-library/jest-dom';
 import '@testing-library/jest-dom/vitest';
+import { clearOpenPhysicalScope } from '../contexts/open-physical-scope.ts';
 
 afterEach(async () => {
   cleanup();
+  // A decode a test left pending is the page's custody only for that test (PEWORK-1672).
+  clearOpenPhysicalScope();
   if (vi.isFakeTimers()) {
     await vi.runOnlyPendingTimersAsync();
     vi.clearAllTimers();

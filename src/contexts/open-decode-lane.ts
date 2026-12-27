@@ -13,6 +13,7 @@
  * that a reload is needed.
  */
 import { releaseCanvas } from '../util/release-canvas.ts';
+import { createOpenPhysicalScope, type OpenPhysicalScope } from './open-physical-scope.ts';
 import type { ReplacementApproval } from './UnsavedChangesContext.tsx';
 import type { ImageUploadResponse } from './useFile.tsx';
 
@@ -171,8 +172,16 @@ function discard(data: ImageUploadResponse) {
 export function createOpenDecodeLane(
   /** `isWanted` turns false once the lane was unmounted or the command stopped wanting the file: a decode asks it before each expensive step and stops there. */
   decode: (file: File, isWanted: () => boolean) => Promise<ImageUploadResponse>,
-  reports: LaneReports
+  reports: LaneReports,
+  /**
+   * What every lane of the page can see of the custodies that are physically running (see `open-physical-scope.ts`). The app's
+   * provider passes the page's scope, so a provider that is replaced while its decode is still running cannot let the new one
+   * start another beside it; a lane made without one has a scope of its own and behaves as it always did.
+   */
+  physical: OpenPhysicalScope = createOpenPhysicalScope()
 ): OpenDecodeLane {
+  /** This lane, for the scope's notices to the lanes that are not it. */
+  const self = {};
   let mounted = true;
   /**
    * Counts unmounts. A hold or a decode belongs to the lifetime it began in: a provider that was torn down and mounted again
@@ -205,6 +214,7 @@ export function createOpenDecodeLane(
   function end(token: symbol) {
     if (custody?.token !== token) return;
     custody = null;
+    physical.decoding.delete(token);
     stopClock();
     try {
       reports.idle();
@@ -212,11 +222,20 @@ export function createOpenDecodeLane(
       // The custody is already free: a notice that fails strands nothing.
       console.error('Open: the notice that the lane is free failed', error);
     }
+    // Another lane of the page may have refused a command for want of this custody: it is told too, and one that fails strands nothing.
+    for (const [lane, notify] of [...physical.listeners]) {
+      if (lane === self) continue;
+      try {
+        notify();
+      } catch (error) {
+        console.error('Open: the notice that another lane is free failed', error);
+      }
+    }
   }
 
-  function refuse() {
+  function refuse(holder: string | null = custody?.phase === 'decoding' ? custody.name : null) {
     try {
-      reports.busy(custody?.phase === 'decoding' ? custody.name : null, overdue);
+      reports.busy(holder, overdue);
     } catch (error) {
       console.error('Open: the notice about a refused command failed', error);
     }
@@ -226,6 +245,12 @@ export function createOpenDecodeLane(
     if (!mounted) return null;
     if (custody) {
       refuse();
+      return null;
+    }
+    // A custody this lane does not hold is another (replaced) provider's decode that has not ended: not free, whatever this lane knows.
+    const elsewhere = physical.decoding.values().next();
+    if (!elsewhere.done) {
+      refuse(elsewhere.value);
       return null;
     }
     const token = Symbol('open-custody');
@@ -296,6 +321,7 @@ export function createOpenDecodeLane(
    */
   async function run(file: File, token: symbol, born: number, wanted: () => boolean): Promise<OpenClaim | null> {
     custody = { token, phase: 'decoding', name: file.name };
+    physical.decoding.set(token, file.name);
     startClock();
     // Set when the decoder was told to stop because of the command, not because the provider went away: whatever it then ends
     // with is its stop, not a failure of the file.
@@ -362,6 +388,7 @@ export function createOpenDecodeLane(
         return null;
       const { token, born } = handle as ReservationHandle;
       custody = { token, phase: 'decoding', name };
+      physical.decoding.set(token, name);
       startClock();
       return Object.assign(() => end(token), { isLive: () => alive(born) && custody?.token === token });
     },
@@ -409,10 +436,12 @@ export function createOpenDecodeLane(
     },
     mount: () => {
       mounted = true;
+      physical.listeners.set(self, () => reports.idle());
     },
     unmount: () => {
       mounted = false;
       lifetime++;
+      physical.listeners.delete(self);
       // A hold with no decode is only a promise to ask; its command is told by the provider going away. A decode keeps its custody.
       if (custody?.phase === 'reserved') end(custody.token);
     },

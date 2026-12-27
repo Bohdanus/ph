@@ -17,6 +17,7 @@ import {
   type OpenCustody,
   type OpenReservation,
 } from './open-decode-lane.ts';
+import { openPhysicalScope } from './open-physical-scope.ts';
 import { downloadBlob, loadDocumentFile, saveImageToDisk } from './image-load-save-utils.ts';
 import { exportCanvasSize, renderExportCanvas } from './export-canvas.ts';
 import {
@@ -482,17 +483,22 @@ export const FileProvider = ({ children }: FileProviderProps) => {
   const [openLane] = useState(() => {
     const say = (message: string) =>
       setOpenNotices((shown) => (shown.includes(message) ? shown : [...shown, message].slice(-3)));
-    return createOpenDecodeLane((file, isWanted) => loadDocumentFile(file, { isWanted }), {
-      started: () => setOpenNotices([]),
-      busy: (holder, stuck) => setOpenBusy({ holder, stuck }),
-      idle: () => setOpenBusy(null),
-      dropped: (fileName, reason) => {
-        if (reason !== 'failed') return say(openDropMessage(fileName, reason));
-        // A lone failure stays as silent as it has been; after a dropped file it says why nothing opened.
-        const message = openDropMessage(fileName, reason);
-        setOpenNotices((shown) => (shown.length === 0 || shown.includes(message) ? shown : [...shown, message]));
+    return createOpenDecodeLane(
+      (file, isWanted) => loadDocumentFile(file, { isWanted }),
+      {
+        started: () => setOpenNotices([]),
+        busy: (holder, stuck) => setOpenBusy({ holder, stuck }),
+        idle: () => setOpenBusy(null),
+        dropped: (fileName, reason) => {
+          if (reason !== 'failed') return say(openDropMessage(fileName, reason));
+          // A lone failure stays as silent as it has been; after a dropped file it says why nothing opened.
+          const message = openDropMessage(fileName, reason);
+          setOpenNotices((shown) => (shown.length === 0 || shown.includes(message) ? shown : [...shown, message]));
+        },
       },
-    });
+      // A provider that is replaced while its decode is still running leaves that decode's memory with the page, not with it.
+      openPhysicalScope()
+    );
   });
   useEffect(() => {
     openLane.mount();
