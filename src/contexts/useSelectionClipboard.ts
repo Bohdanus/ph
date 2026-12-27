@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef } from 'react';
 import type { Pos, Selection, SelectionClipboard, Size } from './general-types.ts';
+import { paintedDocument } from './painted-document.ts';
 import { useStore } from './StoreContext.tsx';
 import { useLayers } from './useLayer.ts';
 import {
@@ -285,8 +286,21 @@ export const useSelectionClipboard = () => {
     pos: documentToCanvasPos(selection.pos, documentFrame),
   });
 
+  // The canvas survives a switch. Check before reserving or discarding a draft
+  // and at the read itself, since discarding can synchronously redraw.
+  function canCopyFrom(canvas: HTMLCanvasElement | null): boolean {
+    if (
+      !canvas ||
+      !isDocumentRequestCurrent({ documentId: renderedDocumentId, documentRevision: renderedDocumentRevision })
+    )
+      return false;
+    const paint = paintedDocument(canvas);
+    return paint === null || paint.documentId === renderedDocumentId;
+  }
+
   function copySelectionSnapshot(selection: Selection) {
     const sourceCanvas = canvasRef.current;
+    if (!canCopyFrom(sourceCanvas)) return null;
     const imageSize = documentFrameSize(documentFrame);
     const backingScale = Number(sourceCanvas?.getAttribute('data-hidpi-ratio'));
     const sourceScale = {
@@ -319,7 +333,7 @@ export const useSelectionClipboard = () => {
   }
 
   function copySelection(selection: Selection | null | undefined = activeSelection): boolean {
-    if (!selection) return false;
+    if (!selection || !canCopyFrom(canvasRef.current)) return false;
     // PEWORK-1538: reserved beside whatever the clipboard still holds, so a refused copy keeps the clipboard, the
     // selection and History as they were.
     const size = snapshotSize(selection);
@@ -562,7 +576,7 @@ export const useSelectionClipboard = () => {
 
   async function layerViaCopy(scope = captureDocumentRequestScope()): Promise<boolean> {
     if (!isDocumentRequestCurrent(scope)) return false;
-    if (!activeSelection) return false;
+    if (!activeSelection || !canCopyFrom(canvasRef.current)) return false;
 
     // PEWORK-1443, PEWORK-1538: the discard below cannot be taken back, so a full ledger has to refuse before it, for
     // the copy's scratch and for the append. Nothing from here to the append's own admission awaits.
