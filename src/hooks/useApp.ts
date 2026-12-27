@@ -54,6 +54,15 @@ function closeOwnedRasters(rasters: readonly { bitmap: BitmapSource; owned: bool
 
 let imageImportRevision = 0;
 
+/**
+ * PEWORK-1672 (PEMSG-7419): the one import in progress, whichever provider or caller began it. The first admitted import wins:
+ * a second one that finds it held is refused before it warns, moves the import revision, asks a question, converts or allocates
+ * anything, so the held one is never overtaken from here and no second native conversion can be out beside its own. It is
+ * released only when the whole import has ended: every conversion that started has settled, what it made is closed or adopted,
+ * and the document is published or refused. A caller whose request was refused asks again once the holder is done.
+ */
+let importInProgress = false;
+
 /** Names the document an import made live. The id is minted for that import, so no other document ever has it. */
 export interface DocumentImportReceipt {
   readonly documentId: string;
@@ -173,9 +182,20 @@ export const useApp = (): UseAppType => {
     // A torn-down provider opens nothing, and its late call must not overtake a live provider's import.
     // Nor does the workspace shell, where the store refuses the replacement: ask before prompting or materializing anything.
     if (!isStoreMounted() || isWorkspaceShell()) return false;
-    const { fileName } = data;
     if (options.startedAtRevision !== undefined && options.startedAtRevision !== imageImportRevision) return false;
     if (options.callerIsLive && !options.callerIsLive()) return false;
+    // The first admitted import wins; a competing one is refused with nothing changed (PEWORK-1672).
+    if (importInProgress) return false;
+    importInProgress = true;
+    try {
+      return await importUpload(data, options);
+    } finally {
+      importInProgress = false;
+    }
+  }
+
+  async function importUpload(data: ImageUploadResponse, options: DocumentImportOptions): Promise<boolean> {
+    const { fileName } = data;
     if ('document' in data) {
       const { size, layers, warnings, resolution } = data.document;
       if (warnings.length && !window.confirm(`PSD import limitations:\n\n${warnings.join('\n')}\n\nOpen anyway?`))

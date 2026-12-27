@@ -838,3 +838,145 @@ describe('an import published under the claim of an Open lane (PEWORK-1642)', ()
     expect(Object.keys(result.current.store.layers)).toEqual(['red', 'borrowed', 'green', 'blue']);
   });
 });
+
+describe('the first admitted import wins (PEWORK-1672, PEMSG-7419)', () => {
+  const colored = (color: string) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = size.width;
+    canvas.height = size.height;
+    const context = canvas.getContext('2d')!;
+    context.fillStyle = color;
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    return canvas;
+  };
+
+  /** Two layered imports, A then B, every conversion of which is a promise the test settles. */
+  function twoImports() {
+    const a = [colored('#d02020'), colored('#207030')];
+    const b = [colored('#2040b0'), colored('#a0a020')];
+    const ownedA = a.map(() => raster());
+    const ownedB = b.map(() => raster());
+    const docA = document2([imageLayer('a1', 0, a[0]), imageLayer('a2', 1, a[1])]);
+    const docB = document2([imageLayer('b1', 0, b[0]), imageLayer('b2', 1, b[1])]);
+    const { stub, pending } = stubCreateImageBitmap([...a, ...b]);
+    const started = () =>
+      stub.mock.calls
+        .map(([source]) => source)
+        .filter((source) => a.includes(source as HTMLCanvasElement) || b.includes(source as HTMLCanvasElement));
+    return { a, b, ownedA, ownedB, docA, docB, pending, started };
+  }
+
+  it('refuses a second import while the first converts: no warning, no revision, no conversion, nothing changed', async () => {
+    const result = setup();
+    const before = snapshot(result);
+    const { a, b, ownedA, ownedB, docA, docB, pending, started } = twoImports();
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    let first!: Promise<boolean>;
+    await act(async () => {
+      first = result.current.app.setImageFromUpload({ fileName: 'a.psd', document: docA });
+    });
+    expect(started()).toEqual([a[0]]);
+    const revision = documentImportRevision();
+
+    let refused!: boolean;
+    await act(async () => {
+      refused = await result.current.app.setImageFromUpload({
+        fileName: 'b.psd',
+        document: { ...docB, warnings: ['flattened'] },
+      });
+    });
+
+    expect(refused).toBe(false);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(documentImportRevision()).toBe(revision);
+    expect(started()).toEqual([a[0]]);
+    expectUnchanged(result, before);
+    for (const bitmap of ownedB) expect(bitmap.close).not.toHaveBeenCalled();
+
+    // The first import is not overtaken by the refusal: it converts its second layer and opens.
+    await act(async () => pending(a[0]!).resolve(ownedA[0]!));
+    expect(started()).toEqual(a);
+    await act(async () => {
+      pending(a[1]!).resolve(ownedA[1]!);
+      await expect(first).resolves.toBe(true);
+    });
+    expect(Object.keys(result.current.store.layers)).toEqual(['a1', 'a2']);
+    for (const bitmap of ownedA) expect(bitmap.close).not.toHaveBeenCalled();
+
+    // Asked again once the holder is done, the second import is admitted.
+    let second!: Promise<boolean>;
+    await act(async () => {
+      second = result.current.app.setImageFromUpload({ fileName: 'b.psd', document: docB });
+    });
+    expect(started()).toEqual([...a, b[0]]);
+    await act(async () => pending(b[0]!).resolve(ownedB[0]!));
+    await act(async () => {
+      pending(b[1]!).resolve(ownedB[1]!);
+      await expect(second).resolves.toBe(true);
+    });
+    expect(Object.keys(result.current.store.layers)).toEqual(['b1', 'b2']);
+    confirm.mockRestore();
+  });
+
+  it('frees the holder when the first import fails, so the next one is admitted', async () => {
+    const result = setup();
+    const { a, b, ownedB, docA, docB, pending, started } = twoImports();
+    const failure = new Error('conversion failed');
+    let first!: Promise<boolean>;
+    await act(async () => {
+      first = result.current.app.setImageFromUpload({ fileName: 'a.psd', document: docA });
+    });
+    const rejected = expect(first).rejects.toBe(failure);
+    await act(async () => {
+      await expect(result.current.app.setImageFromUpload({ fileName: 'b.psd', document: docB })).resolves.toBe(false);
+    });
+    expect(started()).toEqual([a[0]]);
+
+    await act(async () => pending(a[0]!).reject(failure));
+    await rejected;
+
+    let second!: Promise<boolean>;
+    await act(async () => {
+      second = result.current.app.setImageFromUpload({ fileName: 'b.psd', document: docB });
+    });
+    expect(started()).toEqual([a[0], b[0]]);
+    await act(async () => pending(b[0]!).resolve(ownedB[0]!));
+    await act(async () => {
+      pending(b[1]!).resolve(ownedB[1]!);
+      await expect(second).resolves.toBe(true);
+    });
+  });
+
+  it('keeps the holder until an import that was overtaken has drained its conversion and closed what it made', async () => {
+    const result = setup();
+    const { a, b, ownedA, docA, docB, pending, started } = twoImports();
+    let first!: Promise<boolean>;
+    await act(async () => {
+      first = result.current.app.setImageFromUpload({ fileName: 'a.psd', document: docA });
+    });
+    // A New document overtakes the import, which still has its first conversion out.
+    act(() => result.current.app.setBlankImage({ color: '#ffffff', opacity: 1, size, isBedrock: true }));
+    await act(async () => {
+      await expect(result.current.app.setImageFromUpload({ fileName: 'b.psd', document: docB })).resolves.toBe(false);
+    });
+    expect(started()).toEqual([a[0]]);
+
+    await act(async () => {
+      pending(a[0]!).resolve(ownedA[0]!);
+      await expect(first).resolves.toBe(false);
+    });
+    expect(ownedA[0]!.close).toHaveBeenCalledTimes(1);
+    expect(started()).toEqual([a[0]]);
+
+    let second!: Promise<boolean>;
+    await act(async () => {
+      second = result.current.app.setImageFromUpload({ fileName: 'b.psd', document: docB });
+    });
+    expect(started()).toEqual([a[0], b[0]]);
+    await act(async () => pending(b[0]!).resolve(raster()));
+    await act(async () => {
+      pending(b[1]!).resolve(raster());
+      await expect(second).resolves.toBe(true);
+    });
+  });
+});

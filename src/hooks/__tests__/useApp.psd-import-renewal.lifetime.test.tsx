@@ -271,27 +271,43 @@ describe('a layered import held at its question', () => {
     });
   });
 
-  it('a newer layered import that opened while the question was held keeps its rasters when the old question fails', async () => {
+  it('a newer layered import is refused while the question is held, and opened when asked again after the old question fails (PEWORK-1672)', async () => {
     const { result } = mount();
+    const before = snapshot(result);
     const first = threeLayers();
     const question = heldQuestion();
     const firstOutcome = await startImport(result, first.incoming, question.approval);
 
     const second = threeLayers();
-    let secondOutcome!: boolean;
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    let refused!: boolean;
     await act(async () => {
-      secondOutcome = await result.current.app.setImageFromUpload({ fileName: 'newer.psd', document: second.incoming });
+      refused = await result.current.app.setImageFromUpload({
+        fileName: 'newer.psd',
+        document: { ...second.incoming, warnings: ['flattened'] },
+      });
     });
-    expect(secondOutcome).toBe(true);
-    const documentId = result.current.store.documentId;
+    // The first admitted import still holds its question: the second asks nothing, converts nothing and changes nothing.
+    expect(refused).toBe(false);
+    expect(confirm).not.toHaveBeenCalled();
+    for (const bitmap of [...second.owned, second.borrowed]) expect(bitmap.close).not.toHaveBeenCalled();
+    expectUnchanged(result, before);
 
     await act(async () => question.answer().fail(failure));
 
     expect(firstOutcome).toEqual({ state: 'rejected', reason: failure });
     for (const bitmap of first.owned) expect(bitmap.close).toHaveBeenCalledTimes(1);
+    expectUnchanged(result, before);
+
+    // Asked again once the holder is done, the newer import opens and keeps its own rasters.
+    let reopened!: boolean;
+    await act(async () => {
+      reopened = await result.current.app.setImageFromUpload({ fileName: 'newer.psd', document: second.incoming });
+    });
+    expect(reopened).toBe(true);
     for (const bitmap of [...second.owned, second.borrowed, first.borrowed])
       expect(bitmap.close).not.toHaveBeenCalled();
-    expect(result.current.store.documentId).toBe(documentId);
     expect(result.current.store.layers.first!.bitmap).toBe(second.owned[0]);
+    confirm.mockRestore();
   });
 });

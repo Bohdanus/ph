@@ -17,9 +17,10 @@ import { useApp } from '../useApp.ts';
  * One or two providers are mounted. Imports start on either, their layer rasters settle one at a time in layer
  * order (some refused; the next layer only starts after the previous one settled and the import is still wanted),
  * providers unmount, File > New runs, and a torn-down editor is called late. An independent
- * oracle (a plain function of the event list: one module-wide revision, one mounted flag per provider, one layer
- * in flight per import) says what each import must resolve to, how many conversions must have started and which
- * rasters must have been closed, and the real code must agree.
+ * oracle (a plain function of the event list: one module-wide revision, one mounted flag per provider, one import in
+ * progress at a time across every provider, so an import that starts while another holds is refused with nothing
+ * changed, and one layer in flight per import) says what each import must resolve to, how many conversions must have
+ * started and which rasters must have been closed, and the real code must agree.
  * Rasters whose close throws are only handed to imports the oracle expects to abandon, so the cleanup
  * failure path is exercised without disturbing a published document's own release.
  */
@@ -33,7 +34,7 @@ vi.mock('../../contexts/layer-renderer.ts', async (importOriginal) => {
 afterEach(() => vi.unstubAllGlobals());
 
 const size = { width: 20, height: 10 };
-const SCENARIOS = 96;
+const SCENARIOS = 160;
 
 type Raster = { width: number; height: number; close: ReturnType<typeof vi.fn> };
 
@@ -186,7 +187,11 @@ function generate(seed: number): Scenario {
 }
 
 type Expected =
-  | { kind: 'false'; reason: 'torn-down-at-call' | 'torn-down-at-settle' | 'overtaken'; closed: number[] }
+  | {
+      kind: 'false';
+      reason: 'torn-down-at-call' | 'refused-at-call' | 'torn-down-at-settle' | 'overtaken';
+      closed: number[];
+    }
   | { kind: 'rejected'; failedLayer: number; closed: number[] }
   | { kind: 'true' };
 
@@ -201,9 +206,11 @@ interface Oracle {
   completed: number[];
   /** Ops that did something (a New on a torn-down editor is skipped, a late call on a live one too). */
   effective: Op[];
+  /** The imports refused at the call because another import held (first admitted wins), in order. */
+  refused: number[];
 }
 
-/** Pure: no React, no store. One revision counter shared by every provider, one mounted flag each, one layer in flight per import. */
+/** Pure: no React, no store. One revision counter and one import in progress shared by every provider, one mounted flag each. */
 function predict(scenario: Scenario): Oracle {
   const mounted = Array.from({ length: scenario.providers }, () => true);
   let revision = 0;
@@ -215,15 +222,23 @@ function predict(scenario: Scenario): Oracle {
   const applies = scenario.ops.map(() => false);
   const effective: Op[] = [];
   const completed: number[] = [];
+  const refused: number[] = [];
+  /** The import in progress: admitted at its call, and held until it resolves (PEWORK-1672: the first admitted import wins). */
+  let holder: number | null = null;
   for (const [index, step] of scenario.ops.entries()) {
     if (step.op === 'start') {
       const plan = scenario.imports[step.imp]!;
       if (!mounted[plan.prov]) {
         expected[step.imp] = { kind: 'false', reason: 'torn-down-at-call', closed: [] };
+      } else if (holder !== null) {
+        // Refused before it warns, moves the revision or converts: nothing of it exists afterwards.
+        expected[step.imp] = { kind: 'false', reason: 'refused-at-call', closed: [] };
+        refused.push(step.imp);
       } else {
         startRevision[step.imp] = ++revision;
         inFlight[step.imp] = 0;
         started[step.imp] = 1;
+        holder = step.imp;
       }
     } else if (step.op === 'settle') {
       if (inFlight[step.imp] !== step.layer) continue;
@@ -234,18 +249,22 @@ function predict(scenario: Scenario): Oracle {
         // The first refusing layer ends the import; nothing after it starts, and every raster made before it closes.
         inFlight[step.imp] = null;
         completed.push(step.imp);
+        holder = null;
         expected[step.imp] = { kind: 'rejected', failedLayer: step.layer, closed: made.slice(0, -1) };
       } else if (!mounted[plan.prov]) {
         inFlight[step.imp] = null;
         completed.push(step.imp);
+        holder = null;
         expected[step.imp] = { kind: 'false', reason: 'torn-down-at-settle', closed: made };
       } else if (startRevision[step.imp] !== revision) {
         inFlight[step.imp] = null;
         completed.push(step.imp);
+        holder = null;
         expected[step.imp] = { kind: 'false', reason: 'overtaken', closed: made };
       } else if (step.layer === plan.refuses.length - 1) {
         inFlight[step.imp] = null;
         completed.push(step.imp);
+        holder = null;
         expected[step.imp] = { kind: 'true' };
       } else {
         // Still wanted: the next layer starts now, and only now.
@@ -263,7 +282,7 @@ function predict(scenario: Scenario): Oracle {
     }
     effective.push(step);
   }
-  return { expected, started, applies, completed, effective };
+  return { expected, started, applies, completed, effective, refused };
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -476,7 +495,11 @@ async function verify(name: string, scenario: Scenario, oracle: Oracle) {
   const expectedReports = oracle.completed.flatMap((imp) => {
     const plan = scenario.imports[imp]!;
     const expected = oracle.expected[imp]!;
-    if (expected.kind === 'true' || (expected.kind === 'false' && expected.reason === 'torn-down-at-call')) return [];
+    if (
+      expected.kind === 'true' ||
+      (expected.kind === 'false' && ['torn-down-at-call', 'refused-at-call'].includes(expected.reason))
+    )
+      return [];
     const failures = expected.closed.flatMap((layer) =>
       plan.closeThrows[layer] ? [outcome.closeFailures[imp]![layer]!] : []
     );
@@ -507,6 +530,7 @@ describe('the layered import lifetime agrees with an independent model', () => {
     aggregated: 0,
     single: 0,
     late: 0,
+    refused: 0,
   };
   for (let seed = 1; seed <= SCENARIOS; seed++) {
     const scenario = generate(seed);
@@ -515,12 +539,17 @@ describe('the layered import lifetime agrees with an independent model', () => {
       if (expected.kind === 'true') stats.true++;
       else if (expected.kind === 'rejected') stats.rejected++;
       else if (expected.reason === 'torn-down-at-call') stats.tornAtCall++;
+      else if (expected.reason === 'refused-at-call') stats.refused++;
       else if (expected.reason === 'torn-down-at-settle') stats.tornAtSettle++;
       else stats.overtaken++;
     }
     scenario.imports.forEach((plan, imp) => {
       const expected = oracle.expected[imp]!;
-      if (expected.kind === 'true' || (expected.kind === 'false' && expected.reason === 'torn-down-at-call')) return;
+      if (
+        expected.kind === 'true' ||
+        (expected.kind === 'false' && ['torn-down-at-call', 'refused-at-call'].includes(expected.reason))
+      )
+        return;
       const throwing = expected.closed.filter((layer) => plan.closeThrows[layer]).length;
       if (throwing > 1) stats.aggregated++;
       else if (throwing === 1) stats.single++;
@@ -565,6 +594,7 @@ describe('the layered import lifetime agrees with an independent model', () => {
     expect(stats.single, 'single').toBeGreaterThanOrEqual(4);
     expect(stats.aggregated, 'aggregated').toBeGreaterThanOrEqual(2);
     expect(stats.late, 'late').toBeGreaterThanOrEqual(6);
+    expect(stats.refused, 'refused').toBeGreaterThanOrEqual(8);
   });
 });
 

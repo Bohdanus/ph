@@ -1043,6 +1043,10 @@ const MODULE_STATE: Readonly<Record<string, readonly [ModuleStateVerdict, string
     'a preview of the gesture in flight, so it cannot outlive the gesture that blocks activation',
   ],
   'src/hooks/temporary-hand.ts temporaryHandActive': ['app-global', 'a modifier-key state'],
+  'src/hooks/useApp.ts importInProgress': [
+    'app-global',
+    'the one import in progress across every provider: the first admitted import wins and holds the native conversions it started until they have settled, a physical custody and not session state (PEWORK-1672)',
+  ],
   'src/hooks/useApp.ts imageImportRevision': [
     'session-scoped-required',
     'one global counter makes any import overtake every other import; it becomes the per-session document revision carried by a data token',
@@ -1433,7 +1437,7 @@ describe('census: the store actions, fields and module state, classified', () =>
     const lets = moduleLevelLets();
     expect(lets.filter((l) => !Object.hasOwn(MODULE_STATE, l))).toEqual([]);
     expect(Object.keys(MODULE_STATE).filter((l) => !lets.includes(l))).toEqual([]);
-    expect(lets.length).toBe(32);
+    expect(lets.length).toBe(33);
     expect(read('src/contexts/useFile.tsx')).not.toMatch(/lastExportMarker|getLastExportMarker|exportMarkerSeq/);
   });
 
