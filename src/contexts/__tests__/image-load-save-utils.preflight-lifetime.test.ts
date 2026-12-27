@@ -320,6 +320,108 @@ describe('an SVG whose source read is torn down', () => {
   });
 });
 
+/** A PNG with a `pHYs` chunk (300 ppi) after `chunks` text chunks, so the density scan has chunk headers to walk. */
+function pngWithDensityAfter(chunks: number): Uint8Array {
+  const png = pngWithChunks(chunks);
+  const physBody = [...ascii('pHYs'), ...u32be(11811), ...u32be(11811), 1];
+  const phys = [...u32be(9), ...physBody, ...crc32(physBody)];
+  const iend = png.length - 12;
+  return concat([...png.slice(0, iend)], phys, [...png.slice(iend)]);
+}
+
+/** A JPEG that names 300 ppi in its JFIF header, followed by a frame and a scan so the marker walk can finish. */
+function jpegWithDensity(): Uint8Array {
+  const plain = jpegWithSegments(0);
+  const jfif = [0xff, 0xe0, 0, 16, ...ascii('JFIF'), 0, 1, 1, 1, 0x01, 0x2c, 0x01, 0x2c, 0, 0];
+  return concat([0xff, 0xd8], jfif, [...plain.slice(2)]);
+}
+
+// The first three tests discriminate the scan's lifetime; the last two are regression guards for a load that stays wanted
+// and for one with no predicate, which read and answer exactly as before.
+describe('the density scan of a PNG or JPEG', () => {
+  /** Tears the load down when the Nth read that follows the density scan's 18-byte head read starts (0: at the head read). */
+  function densityFile(bytes: Uint8Array, name: string, type: string, tearDownAfter: number | null) {
+    const state = { wanted: true };
+    let scanning = false;
+    let afterHead = 0;
+    const held = countedFile(bytes, name, type, (count) => {
+      const [from, end] = held.reads[count - 1]!;
+      if (from === 0 && end === 18) {
+        scanning = true;
+        if (tearDownAfter === 0) state.wanted = false;
+        return;
+      }
+      if (!scanning) return;
+      afterHead += 1;
+      if (afterHead === tearDownAfter) state.wanted = false;
+    });
+    const headReads = () => held.reads.filter(([from, end]) => from === 0 && end === 18).length;
+    const chunkReads = () => held.reads.length - held.reads.findIndex(([from, end]) => from === 0 && end === 18) - 1;
+    return { held, state, headReads, chunkReads };
+  }
+
+  it('reads no further chunk header once the load is not wanted, frees the image once and ends as superseded', async () => {
+    const { held, state, headReads, chunkReads } = densityFile(pngWithDensityAfter(40), 'photo.png', 'image/png', 3);
+    const { removeAttribute } = stubNativeDecode();
+
+    await expect(loadDocumentFile(held.file, { isWanted: () => state.wanted })).rejects.toThrow(SUPERSEDED);
+
+    expect(headReads()).toBe(1);
+    // Three chunk headers: the one in flight when the load ended finished, and no fourth was started.
+    expect(chunkReads()).toBe(3);
+    expect(removeAttribute).toHaveBeenCalledExactlyOnceWith('src');
+  });
+
+  it('starts no chunk header when the load ends during the head read', async () => {
+    const { held, state, chunkReads } = densityFile(pngWithDensityAfter(40), 'photo.png', 'image/png', 0);
+    const { removeAttribute } = stubNativeDecode();
+
+    await expect(loadDocumentFile(held.file, { isWanted: () => state.wanted })).rejects.toThrow(SUPERSEDED);
+
+    expect(chunkReads()).toBe(0);
+    expect(removeAttribute).toHaveBeenCalledExactlyOnceWith('src');
+  });
+
+  it('frees the image once and ends as superseded when only the JFIF head was needed and the load ended meanwhile', async () => {
+    const { held, state, headReads } = densityFile(jpegWithDensity(), 'photo.jpg', 'image/jpeg', 0);
+    const { removeAttribute } = stubNativeDecode();
+
+    await expect(loadDocumentFile(held.file, { isWanted: () => state.wanted })).rejects.toThrow(SUPERSEDED);
+
+    expect(headReads()).toBe(1);
+    expect(removeAttribute).toHaveBeenCalledExactlyOnceWith('src');
+  });
+
+  it.each([
+    ['PNG', pngWithDensityAfter(40), 'photo.png', 'image/png'],
+    ['JPEG', jpegWithDensity(), 'photo.jpg', 'image/jpeg'],
+  ] as const)(
+    'reads the same and names the resolution for a %s that stays wanted, and for one with no predicate',
+    async (_label, bytes, name, type) => {
+      const wanted = densityFile(bytes, name, type, null);
+      const legacy = densityFile(bytes, name, type, null);
+      const { removeAttribute } = stubNativeDecode();
+
+      const withPredicate = await loadDocumentFile(wanted.held.file, { isWanted: () => true });
+      const without = await loadDocumentFile(legacy.held.file);
+
+      expect(withPredicate).toMatchObject({ fileName: name, resolution: 300 });
+      expect(without).toMatchObject({ fileName: name, resolution: 300 });
+      expect(wanted.held.reads).toEqual(legacy.held.reads);
+      expect(removeAttribute).not.toHaveBeenCalled();
+    }
+  );
+
+  it('a PNG that names no density has no resolution property, with a predicate and without one', async () => {
+    const held = countedFile(pngWithChunks(5), 'plain.png', 'image/png');
+    const legacy = countedFile(pngWithChunks(5), 'plain.png', 'image/png');
+    stubNativeDecode();
+
+    expect(await loadDocumentFile(held.file, { isWanted: () => true })).not.toHaveProperty('resolution');
+    expect(await loadDocumentFile(legacy.file)).not.toHaveProperty('resolution');
+  });
+});
+
 describe('a decoded image that nobody will take any more', () => {
   const imageWithSpy = () => {
     const removeAttribute = vi.fn();
@@ -381,4 +483,104 @@ describe('a decoded image that nobody will take any more', () => {
     });
     expect(removeAttribute).not.toHaveBeenCalled();
   });
+});
+
+/**
+ * Controls adapted from PR158 (PEWORK-1698, exact head 878e1a0d44f3abc896e430b03680f6d32380b6c1) to the density contract that
+ * is on main: a stopped scan answers null and the load asks once more afterwards. They hold one density read open with a
+ * deferred promise, which the immediate-toggle tests above cannot do.
+ */
+describe('a density read that is still in flight when the load ends', () => {
+  function pngWithResolution() {
+    const png = pngWithChunks(3);
+    const phys = [...ascii('pHYs'), ...u32be(11811), ...u32be(11811), 1];
+    return concat([...png.subarray(0, -12)], [...u32be(9), ...phys, ...crc32(phys)], [...png.subarray(-12)]);
+  }
+
+  it.each([
+    { start: 0, end: 18, rejectRead: false },
+    { start: 33, end: 54, rejectRead: false },
+    { start: 81, end: 102, rejectRead: false },
+    { start: 81, end: 102, rejectRead: true },
+  ])(
+    'frees nothing until that read settles, then ends as superseded and frees once (read at byte $start, reject=$rejectRead)',
+    async (held) => {
+      const decode = vi.fn();
+      const { removeAttribute } = stubNativeDecode(decode);
+      const { file, reads } = countedFile(pngWithResolution(), 'photo.png', 'image/png');
+      let settle!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        settle = resolve;
+      });
+      let started!: () => void;
+      const reading = new Promise<void>((resolve) => {
+        started = resolve;
+      });
+      const slice = vi.mocked(file.slice).getMockImplementation()!;
+      vi.mocked(file.slice).mockImplementation((start, end) => {
+        const part = slice(start, end);
+        if (start !== held.start || end !== held.end) return part;
+        return {
+          arrayBuffer: async () => {
+            started();
+            await pending;
+            if (held.rejectRead) throw new Error('density read failed');
+            return part.arrayBuffer();
+          },
+        } as Blob;
+      });
+
+      let wanted = true;
+      const loading = loadDocumentFile(file, { isWanted: () => wanted });
+      // Race with completion so a regression that skips the density read fails instead of hanging the test.
+      await Promise.race([
+        reading,
+        loading.then(() => {
+          throw new Error('density was never read');
+        }),
+      ]);
+      expect(decode).toHaveBeenCalledOnce();
+      wanted = false;
+      // The read that started cannot be stopped, so nothing is released while it is still out.
+      expect(removeAttribute).not.toHaveBeenCalled();
+      const readsBefore = reads.length;
+      settle();
+      await expect(loading).rejects.toThrow(SUPERSEDED);
+      // The held read finishes (or fails) and no read starts after it.
+      expect(reads.length - readsBefore).toBe(held.rejectRead ? 0 : 1);
+      expect(removeAttribute).toHaveBeenCalledExactlyOnceWith('src');
+    }
+  );
+
+  it.each([
+    { predicate: true, rejectRead: false },
+    { predicate: true, rejectRead: true },
+    { predicate: false, rejectRead: false },
+    { predicate: false, rejectRead: true },
+  ])(
+    'keeps a wanted image whether the density read succeeds or fails (predicate given: $predicate, reject: $rejectRead)',
+    async ({ predicate, rejectRead }) => {
+      const { removeAttribute } = stubNativeDecode();
+      const { file } = countedFile(pngWithResolution(), 'photo.png', 'image/png');
+      if (rejectRead) {
+        const slice = vi.mocked(file.slice).getMockImplementation()!;
+        vi.mocked(file.slice).mockImplementation((start, end) =>
+          start === 0 && end === 18
+            ? ({
+                arrayBuffer: async () => {
+                  throw new Error('density read failed');
+                },
+              } as unknown as Blob)
+            : slice(start, end)
+        );
+      }
+
+      const result = await loadDocumentFile(file, predicate ? { isWanted: () => true } : undefined);
+
+      if (!('image' in result)) throw new Error('Expected a decoded raster');
+      expect(result.image?.removeAttribute).toBe(removeAttribute);
+      expect(result.resolution).toBe(rejectRead ? undefined : 300);
+      expect(removeAttribute).not.toHaveBeenCalled();
+    }
+  );
 });

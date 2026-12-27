@@ -58,6 +58,9 @@ export function useImageChooser({ onComplete }: { onComplete?: () => void } = {}
 
   const openCustom = async () => {
     if (busy.current || store.hasImage) return;
+    // The one open custody, taken before anything else changes (PEWORK-1672): a custom New replaces the document like an Open does.
+    const reservation = reserveOpen();
+    if (!reservation) return;
     busy.current = true;
     setError(null);
     setCustomDialogOpen(true);
@@ -73,6 +76,7 @@ export function useImageChooser({ onComplete }: { onComplete?: () => void } = {}
       console.error('Failed to create document:', cause);
       setError('Could not create the document. Please try again.');
     } finally {
+      reservation.release();
       busy.current = false;
       setCustomDialogOpen(false);
     }
@@ -97,8 +101,8 @@ export function useImageChooser({ onComplete }: { onComplete?: () => void } = {}
       if (data) {
         setImporting(true);
         try {
-          const publish = (guard: () => ReplacementApproval | undefined) =>
-            setImageFromUpload(data, { startedAtRevision, approval: guard() });
+          const publish = (guard: () => ReplacementApproval | undefined, isLive: () => boolean) =>
+            setImageFromUpload(data, { startedAtRevision, approval: guard(), callerIsLive: isLive });
           if (await publishUpload(data, publish)) onComplete?.();
         } finally {
           setImporting(false);

@@ -15,8 +15,18 @@ vi.mock('../../../hooks/useApp.ts', () => ({
   useApp: () => ({ setBlankImage, setImageFromUpload }),
   documentImportRevision: () => importRevision.current,
 }));
-// The one open custody (PEWORK-1642) is free: the chooser takes a hold and gives it back.
-const reserveOpen = vi.hoisted(() => () => ({ release: () => undefined }));
+// The one open custody (PEWORK-1642): a test makes it `busy`, and counts the holds the chooser gave back.
+const custody = vi.hoisted(() => ({ busy: false, released: 0 }));
+const reserveOpen = vi.hoisted(
+  () => () =>
+    custody.busy
+      ? null
+      : {
+          release: () => {
+            custody.released += 1;
+          },
+        }
+);
 vi.mock('../../../contexts/useFile.tsx', () => ({
   useFile: () => ({ openLoadImageDialog, openNewImageDialog, reserveOpen }),
 }));
@@ -28,6 +38,8 @@ function Surface({ onComplete }: { onComplete?: () => void }) {
 }
 
 beforeEach(() => {
+  custody.busy = false;
+  custody.released = 0;
   storeState.hasImage = false;
   importRevision.current = 0;
   setImageFromUpload.mockResolvedValue(true);
@@ -153,6 +165,55 @@ describe('the shared new-image chooser', () => {
     await act(async () => settle(null));
   });
 
+  describe('a custom New takes the same open custody (PEWORK-1672)', () => {
+    it('is refused with no dialog while another open holds the custody', async () => {
+      custody.busy = true;
+      render(<Surface />);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Custom size…' }));
+      await flush();
+
+      expect(openNewImageDialog).not.toHaveBeenCalled();
+      expect(setBlankImage).not.toHaveBeenCalled();
+      expect(custody.released).toBe(0);
+    });
+
+    it('holds it while the dialog is open and gives it back after the document is created', async () => {
+      const size = { color: '#ffffff', opacity: 1, size: { width: 40, height: 30 }, isBedrock: true };
+      let finish!: (value: typeof size | null) => void;
+      openNewImageDialog.mockReturnValue(
+        new Promise<typeof size | null>((resolve) => {
+          finish = resolve;
+        })
+      );
+      render(<Surface />);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Custom size…' }));
+      await flush();
+      expect(openNewImageDialog).toHaveBeenCalledTimes(1);
+      expect(custody.released).toBe(0);
+
+      await act(async () => finish(size));
+
+      expect(setBlankImage).toHaveBeenCalledExactlyOnceWith(size);
+      expect(custody.released).toBe(1);
+    });
+
+    it('gives it back when the dialog is cancelled or throws', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      openNewImageDialog.mockResolvedValueOnce(null);
+      render(<Surface />);
+      fireEvent.click(screen.getByRole('button', { name: 'Custom size…' }));
+      await flush();
+      expect(custody.released).toBe(1);
+
+      openNewImageDialog.mockRejectedValueOnce(new Error('dialog failed'));
+      fireEvent.click(screen.getByRole('button', { name: 'Custom size…' }));
+      await flush();
+      expect(custody.released).toBe(2);
+    });
+  });
+
   it('shows the failure and does not complete when the New dialog rejects', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     openNewImageDialog.mockRejectedValue(new Error('boom'));
@@ -176,7 +237,12 @@ describe('the shared new-image chooser', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Open image' }));
     await flush();
 
-    expect(setImageFromUpload).toHaveBeenCalledExactlyOnceWith(data, { startedAtRevision: 4 });
+    expect(setImageFromUpload).toHaveBeenCalledExactlyOnceWith(data, {
+      startedAtRevision: 4,
+      callerIsLive: expect.any(Function),
+    });
+    // Data that no decode claim holds has no lifetime to end.
+    expect(setImageFromUpload.mock.calls[0][1].callerIsLive()).toBe(true);
     expect(onComplete).toHaveBeenCalledTimes(1);
   });
 

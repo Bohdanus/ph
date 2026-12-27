@@ -1108,6 +1108,78 @@ describe('DesktopHeader', () => {
     expect(custody.released).toBe(0);
   });
 
+  describe('New takes the same open custody (PEWORK-1672)', () => {
+    const params = { color: '#ff0000', opacity: 0.5, size: { width: 640, height: 480 }, isBedrock: true };
+
+    it('takes it before it counts the request, and gives it back when the New dialog is cancelled', async () => {
+      file.openNewImageDialog.mockResolvedValue(null);
+      renderHeader();
+      const requests = documentRequestCount();
+
+      await clickFileMenuItem('header-file-new-button');
+
+      await waitFor(() => expect(custody.released).toBe(1));
+      expect(documentRequestCount()).toBe(requests + 1);
+      expect(file.openNewImageDialog).toHaveBeenCalledTimes(1);
+      expect(app.setBlankImage).not.toHaveBeenCalled();
+    });
+
+    it('is refused before it counts a request, asks a question or opens the dialog while another open holds the custody', async () => {
+      custody.busy = true;
+      storeState.hasUnsavedChanges = true;
+      renderHeader();
+      const requests = documentRequestCount();
+
+      await clickFileMenuItem('header-file-new-button');
+
+      expect(documentRequestCount()).toBe(requests);
+      expect(screen.queryByTestId('confirm-dialog')).toBeNull();
+      expect(file.openNewImageDialog).not.toHaveBeenCalled();
+      expect(app.setBlankImage).not.toHaveBeenCalled();
+      expect(custody.released).toBe(0);
+    });
+
+    it('gives the custody back when the discard question is declined', async () => {
+      storeState.hasUnsavedChanges = true;
+      renderHeader();
+
+      await openDiscardPrompt('header-file-new-button');
+      await declineDiscard();
+
+      expect(custody.released).toBe(1);
+      expect(file.openNewImageDialog).not.toHaveBeenCalled();
+    });
+
+    it('holds it while the New dialog is open and gives it back only after the document is created', async () => {
+      let finish!: (value: typeof params) => void;
+      file.openNewImageDialog.mockReturnValue(
+        new Promise<typeof params>((resolve) => {
+          finish = resolve;
+        })
+      );
+      renderHeader();
+
+      await clickFileMenuItem('header-file-new-button');
+      await waitFor(() => expect(file.openNewImageDialog).toHaveBeenCalledTimes(1));
+      expect(custody.released).toBe(0);
+
+      await act(async () => finish(params));
+
+      await waitFor(() => expect(app.setBlankImage).toHaveBeenCalledExactlyOnceWith(params));
+      expect(custody.released).toBe(1);
+    });
+
+    it('gives it back when the New dialog throws', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      file.openNewImageDialog.mockRejectedValue(new Error('dialog failed'));
+      renderHeader();
+
+      await clickFileMenuItem('header-file-new-button');
+
+      await waitFor(() => expect(custody.released).toBe(1));
+    });
+  });
+
   it('gives the custody back when the discard question is declined', async () => {
     storeState.hasUnsavedChanges = true;
     renderHeader();
@@ -1615,6 +1687,7 @@ describe('DesktopHeader File > Open', () => {
       expect(app.setImageFromUpload).toHaveBeenCalledExactlyOnceWith(upload, {
         startedAtRevision: 0,
         approval: expect.any(Object),
+        callerIsLive: expect.any(Function),
       })
     );
     expect(screen.queryByTestId('header-file-open-button')).toBeNull();
@@ -1650,6 +1723,7 @@ describe('DesktopHeader File > Open', () => {
       expect(app.setImageFromUpload).toHaveBeenCalledWith(upload, {
         startedAtRevision: 7,
         approval: expect.any(Object),
+        callerIsLive: expect.any(Function),
       });
     });
 
@@ -1679,10 +1753,12 @@ describe('DesktopHeader File > Open', () => {
       expect(app.setImageFromUpload).toHaveBeenNthCalledWith(1, fast, {
         startedAtRevision: 3,
         approval: expect.any(Object),
+        callerIsLive: expect.any(Function),
       });
       expect(app.setImageFromUpload).toHaveBeenNthCalledWith(2, slow, {
         startedAtRevision: 3,
         approval: expect.any(Object),
+        callerIsLive: expect.any(Function),
       });
     });
 
@@ -1701,6 +1777,7 @@ describe('DesktopHeader File > Open', () => {
       expect(app.setImageFromUpload).toHaveBeenCalledWith(upload, {
         startedAtRevision: 5,
         approval: expect.any(Object),
+        callerIsLive: expect.any(Function),
       });
     });
   });

@@ -12,6 +12,9 @@ import {
 } from 'react';
 import { useStore } from './StoreContext.tsx';
 import { useUnsavedChanges } from './UnsavedChangesContext.tsx';
+import { useOptionalFile } from './useFile.tsx';
+import { discardUnpublished, outcomeOf, outcomeOfFailure, type OpenCustody } from './open-decode-lane.ts';
+import type { ImageUploadResponse } from './useFile.tsx';
 import { useLayers } from './useLayer.ts';
 import { useCurrentTool } from './useCurrentTool.tsx';
 import { useEditorWorkspace, type EditorWorkspace } from './WorkspaceContext.tsx';
@@ -215,6 +218,11 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
   const setImageFromUploadRef = useRef(setImageFromUpload);
   const { requestReplacement } = useUnsavedChanges();
   const requestReplacementRef = useRef(requestReplacement);
+  // PEWORK-1672: Recover is one more command that opens a document, so it takes the same one open custody as File > Open, a drop
+  // and Add Photo, before its first question. Without a FileProvider above there is nothing to share and nothing is held.
+  const fileApi = useOptionalFile();
+  const reserveOpen = fileApi?.reserveOpen;
+  const beginOpen = fileApi?.beginOpen;
 
   const workspace = useOptionalWorkspace();
   // PEWORK-1425: set when a Recover publishes its document, until the save effect has decided whose the copy is. It is
@@ -404,7 +412,10 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
           clearTimeout(waitTimer);
           setIsCheckingAutosave(false);
           if (record) {
-            // A found copy keeps the hold until the save effect has decided it (see `decideHoldRef`).
+            // A found copy keeps the hold until the save effect has decided it (see `decideHoldRef`). It is raised here too: a
+            // replay of the provider's effects reads again after an earlier decision lowered it, and a copy that is on offer
+            // while this tab has unsaved work must not be written over until the user has answered.
+            setRecoveryHold(true);
             decideHoldRef.current = true;
             setAutosaveMetadata(record.metadata);
           } else {
@@ -919,6 +930,17 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     ) {
       return;
     }
+    // The first admitted command wins (PEWORK-1672): the one open custody is taken synchronously, before the request is counted
+    // or any question is asked. When an Open, a drop or an Add Photo holds it, nothing happens and the lane has told the user who
+    // does; the offer and its copy stay for the next click.
+    const hold = reserveOpen ? reserveOpen() : null;
+    if (reserveOpen && !hold) return;
+    // What ends the custody the hold became, once the copy is being read; both are given back from every exit below.
+    let custodyEnd: OpenCustody | null = null;
+    const giveBackCustody = () => {
+      hold?.release();
+      custodyEnd?.();
+    };
     const intent = {};
     recoveryIntentRef.current = intent;
     const offered = autosaveMetadata;
@@ -943,12 +965,25 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
       approval = await whileAsking(() => requestReplacementRef.current('open-document'));
     } catch (error) {
       releaseIntent();
+      giveBackCustody();
       throw error;
     }
     // The consent was asked while this grant could end: the slot is not read for a recovery that no longer has it.
     if (!approval || recoveringRef.current || !mayUseSlot(grant)) {
       releaseIntent();
+      giveBackCustody();
       return;
+    }
+    // The question is answered yes: the hold becomes the custody of this recovery's own read, decode and import, which ends only
+    // when the import has settled. A hold the lane no longer recognises (its provider went away while the question was open)
+    // starts nothing.
+    if (hold && beginOpen) {
+      custodyEnd = beginOpen(hold, offered.fileName);
+      if (!custodyEnd) {
+        releaseIntent();
+        giveBackCustody();
+        return;
+      }
     }
 
     // Any document replacement the user starts after this point wins over this recovery.
@@ -966,10 +1001,26 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     // A request that a newer replacement overtook, or that the provider's teardown ended, decodes nothing: the copy and its
     // offer stay as they were (PEWORK-95).
     let abandoned = false;
+    // The grant is part of what is wanted: a replay of the provider's effects (same refs, mounted again, a new grant) is not
+    // the click this attempt answers, so only the grant it began under may carry the read, the decode and the publication on.
+    //
+    // So is the custody this attempt took: when the lane that gave it is torn down (an effect replay of the file provider with the
+    // store and the grant untouched) the attempt is not wanted any more, while the custody itself stays until it is ended below.
+    const custodyIsLive = () => custodyEnd === null || custodyEnd.isLive();
     const isWanted = () => {
-      abandoned = unmountedRef.current || isWorkspaceShell() || documentImportRevision() !== startedAtRevision;
+      abandoned =
+        unmountedRef.current ||
+        isWorkspaceShell() ||
+        documentImportRevision() !== startedAtRevision ||
+        !mayUseSlot(grant) ||
+        !custodyIsLive();
       return !abandoned;
     };
+    // What this attempt decoded, and what its import said became of it: when the import opened nothing from it (it answered false,
+    // or failed with an error it marked as before publication) the pixels are nobody's and are given back below; accepted or not
+    // known leaves them (PEWORK-1672, PEMSG-7471).
+    let decoded: ImageUploadResponse | null = null;
+    let importOutcome: ReturnType<typeof outcomeOf>;
     try {
       const record = await loadAutosave();
       if (!record) copyUnopened = false;
@@ -990,38 +1041,56 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
         background: record.metadata.background,
         isWanted,
       });
+      // The decode may have outlasted the grant: no import warning, revision or conversion for an attempt that is no longer
+      // this grant's (the decoded canvases are plain and are simply dropped, as for a declined warning).
+      if (!isWanted()) return;
       // The recovered document is still unsaved work, so the stored copy is kept: it is the only
       // durable copy until a newer autosave of this document commits over it, or the user saves
       // or explicitly dismisses. Clearing it here lost the work on the next reload.
       // A declined import warning or a newer open publishes nothing: keep the prompt and the copy.
-      await setImageFromUploadRef.current(
-        { fileName: record.metadata.fileName, document: { size, layers: psdLayers, warnings, resolution } },
-        {
+      decoded = { fileName: record.metadata.fileName, document: { size, layers: psdLayers, warnings, resolution } };
+      importOutcome = outcomeOf(
+        await setImageFromUploadRef.current(decoded, {
           hasUnsavedChanges: true,
           startedAtRevision,
+          // The import moves the revision itself, so it is given the grant and not `isWanted`: a grant that ends while
+          // layers are being converted stops the next conversion instead of waiting for the commit.
+          callerIsLive: () => mayUseSlot(grant) && custodyIsLive(),
           // Editing stays open while the copy decodes, so the yes is re-checked where the document is replaced.
           approval: {
-            isCurrent: approval.isCurrent,
-            renew: async () => mayUseSlot(grant) && (await whileAsking(approval.renew)) && mayUseSlot(grant),
+            // A grant that ended after the question was answered makes the answer stale: the import then asks to renew it,
+            // which a retired grant refuses without asking.
+            isCurrent: () => mayUseSlot(grant) && custodyIsLive() && approval.isCurrent(),
+            renew: async () =>
+              mayUseSlot(grant) &&
+              custodyIsLive() &&
+              (await whileAsking(approval.renew)) &&
+              mayUseSlot(grant) &&
+              custodyIsLive(),
           },
           onPublished: ({ documentId: publishedId }) => {
             copyUnopened = false;
             published = { documentId: publishedId, metadata: record.metadata };
             pendingImportRef.current = published;
           },
-        }
+        })
       );
     } catch (error) {
+      if (decoded) importOutcome = outcomeOfFailure(error, decoded);
       // The abandoned decode is an answer, not a failure.
       if (!abandoned) console.error('AutoSave: Failed to recover document', error);
     } finally {
+      // The import opened nothing from the pixels this attempt decoded: they are given back, once per canvas.
+      if (decoded && importOutcome === 'refused') discardUnpublished(decoded);
       // Declined, cancelled or failed after an edit: that edit's autosave must not take the slot of the copy the user
       // asked to recover, so hold the copy and offer it again.
       if (refreshedOffer) {
         // The newer copy was never in view, so nothing may write over it until the user has answered for it.
         holdUnseenCopy();
         setAutosaveMetadata(refreshedOffer);
-      } else if (copyUnopened && offerTakenDownRef.current) {
+      } else if (copyUnopened && offerTakenDownRef.current && mayUseSlot(grant)) {
+        // Not for a grant that has ended (the provider was torn down, or its effects were replayed under a new grant): the
+        // slot is read again by whoever holds it now, which offers a found copy under the hold (see the start-up read).
         setRecoveryHold(true);
         setAutosaveMetadata(autosaveMetadata);
       }
@@ -1032,8 +1101,10 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
       setRecovering(false);
       // Past this point a published copy is guarded by `recoveringRef` until the save effect has decided whose it is.
       releaseIntent();
+      // The import has settled: its conversions are drained and what it made is adopted or closed.
+      giveBackCustody();
     }
-  }, [autosaveMetadata, holdUnseenCopy, isWorkspaceShell, mayUseSlot, setRecoveryHold]);
+  }, [autosaveMetadata, beginOpen, holdUnseenCopy, isWorkspaceShell, mayUseSlot, reserveOpen, setRecoveryHold]);
 
   const dismissAutosave = useCallback(async () => {
     // Deleting mid-recovery could destroy the only copy if that recovery is then declined or fails.

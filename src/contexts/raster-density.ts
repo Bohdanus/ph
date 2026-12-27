@@ -4,7 +4,8 @@
  * PNG says it in the `pHYs` chunk, in whole pixels per metre. JPEG says it in the JFIF header, in whole
  * pixels per inch or per centimetre. A JPEG that has it only in EXIF, as most camera files do, opens
  * without one. Reading never throws: anything absent, malformed or out of range is null, and only
- * fixed-size pieces of the file are read, whatever lengths it claims.
+ * fixed-size pieces of the file are read, whatever lengths it claims. A caller that no longer wants the answer
+ * can say so: the scan then reads no further chunk and answers null, as for any file that names nothing.
  */
 import { crc32 } from '../engine/memory/png-open-preflight.ts';
 import { CM_PER_INCH, squareResolution, toDocumentResolution, type DocumentResolution } from './document-resolution.ts';
@@ -25,10 +26,17 @@ const ascii = (bytes: Uint8Array, start: number, length: number) =>
 const read = async (blob: Blob, start: number, length: number) =>
   new Uint8Array(await blob.slice(start, start + length).arrayBuffer());
 
-/** Where the PNG's `pHYs` chunk starts, with its bytes, or null. It must come before the pixels. */
-async function findPhys(png: Blob): Promise<{ offset: number; bytes: Uint8Array } | null> {
+/**
+ * Where the PNG's `pHYs` chunk starts, with its bytes, or null. It must come before the pixels. `wanted` is asked before each
+ * chunk header is read; a read that has started is not stopped.
+ */
+async function findPhys(
+  png: Blob,
+  wanted: () => boolean = () => true
+): Promise<{ offset: number; bytes: Uint8Array } | null> {
   let offset = PNG_HEADER_BYTES;
   for (let count = 0; count < MAX_CHUNKS_BEFORE_PIXELS; count += 1) {
+    if (!wanted()) return null;
     const bytes = await read(png, offset, PHYS_CHUNK_BYTES);
     if (bytes.length < PHYS_CHUNK_BYTES) return null;
     const type = ascii(bytes, 4, 4);
@@ -60,13 +68,17 @@ const isJpeg = (head: Uint8Array) => head[0] === 0xff && head[1] === 0xd8 && hea
 const isJfif = (head: Uint8Array) =>
   head.length === JFIF_BYTES && isJpeg(head) && head[3] === 0xe0 && ascii(head, 6, 5) === 'JFIF\0';
 
-/** The resolution a PNG or JPEG file names, or null. Null for every other format too. */
-export async function readRasterResolution(file: Blob): Promise<DocumentResolution> {
+/**
+ * The resolution a PNG or JPEG file names, or null. Null for every other format too, and for a scan that `isWanted` ended
+ * before it found the chunk: it is not an error, the caller asks again whether it still wants the file. `isWanted` is
+ * read as monotonic, as everywhere in the Open lane: once false it stays false, so a stopped scan is never taken for an answer.
+ */
+export async function readRasterResolution(file: Blob, isWanted?: () => boolean): Promise<DocumentResolution> {
   try {
     const head = await read(file, 0, JFIF_BYTES);
     if (isJfif(head)) return jfifResolution(head);
     if (!isPng(head)) return null;
-    const phys = await findPhys(file);
+    const phys = await findPhys(file, isWanted);
     // Unit 1 is the metre; unit 0 gives only the shape of a pixel.
     if (!phys || phys.bytes[16] !== 1) return null;
     const values = view(phys.bytes);

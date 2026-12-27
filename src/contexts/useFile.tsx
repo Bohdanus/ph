@@ -14,6 +14,7 @@ import {
   holdUpload,
   type OpenClaim,
   type OpenDropReason,
+  type OpenCustody,
   type OpenReservation,
 } from './open-decode-lane.ts';
 import { downloadBlob, loadDocumentFile, saveImageToDisk } from './image-load-save-utils.ts';
@@ -116,7 +117,7 @@ export interface FileContextType {
    * For a command that does its own decode (Add Photo): turns the hold `reserveOpen` gave it into the decode custody of `name`
    * and returns what ends it when that decode has settled, or `null` when the hold is no longer the custody (nothing started).
    */
-  beginOpen: (reservation: OpenReservation | null | undefined, name: string) => (() => void) | null;
+  beginOpen: (reservation: OpenReservation | null | undefined, name: string) => OpenCustody | null;
   openSaveImageDialog: (data: ImageSaveInput) => Promise<ImageSaveResponse | null>;
 }
 

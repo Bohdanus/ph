@@ -439,7 +439,9 @@ describe('second-photo picker integration', () => {
     click('Replace with C');
     await finish();
     await expectRefused('active photo changed', 'photo-c');
-    expect(bitmapClose).toHaveBeenCalledTimes(1);
+    // Refused where the loader returns, before a native bitmap is made for a photo nobody wants (PEMSG-7460).
+    expect(globalThis.createImageBitmap).not.toHaveBeenCalled();
+    expect(bitmapClose).not.toHaveBeenCalled();
   });
 
   it('publishes nothing when another replacement began after the pick', async () => {
@@ -449,7 +451,8 @@ describe('second-photo picker integration', () => {
     overtakeDocumentImports();
     await finish();
     await expectRefused('active photo changed');
-    expect(bitmapClose).toHaveBeenCalledTimes(1);
+    expect(globalThis.createImageBitmap).not.toHaveBeenCalled();
+    expect(bitmapClose).not.toHaveBeenCalled();
   });
 
   it('overtakes an Open that was still decoding when the photo is published', async () => {

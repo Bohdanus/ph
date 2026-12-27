@@ -211,8 +211,9 @@ async function perform(scenario: Scenario, seed: number) {
     const raster: Raster = {
       ...size,
       closeFails: source.closeFails,
+      // It refuses once and closes at the retry that precedes the next import's admission (PEWORK-1672).
       close: vi.fn(() => {
-        if (source.closeFails) throw new Error(`close refused ${index}`);
+        if (source.closeFails && raster.close.mock.calls.length === 1) throw new Error(`close refused ${index}`);
       }),
     };
     layers[id] = imageLayer(id, index, canvas);

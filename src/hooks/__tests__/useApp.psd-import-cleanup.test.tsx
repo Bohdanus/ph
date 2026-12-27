@@ -175,7 +175,7 @@ describe('a layered import whose approval cannot be renewed', () => {
     ],
   ])('after %s, closes both made rasters once, even when the first close throws', async (_label, approval) => {
     const { made, borrowed, document } = threeLayers();
-    made[0]!.close.mockImplementation(() => {
+    made[0]!.close.mockImplementationOnce(() => {
       throw new Error('close refused');
     });
     const { setImageFromUpload } = renderHook(() => useApp()).result.current;

@@ -1043,6 +1043,10 @@ const MODULE_STATE: Readonly<Record<string, readonly [ModuleStateVerdict, string
     'a preview of the gesture in flight, so it cannot outlive the gesture that blocks activation',
   ],
   'src/hooks/temporary-hand.ts temporaryHandActive': ['app-global', 'a modifier-key state'],
+  'src/hooks/useApp.ts importInProgress': [
+    'app-global',
+    'the one import in progress across every provider: the first admitted import wins and holds the native conversions it started until they have settled, a physical custody and not session state (PEWORK-1672)',
+  ],
   'src/hooks/useApp.ts imageImportRevision': [
     'session-scoped-required',
     'one global counter makes any import overtake every other import; it becomes the per-session document revision carried by a data token',
@@ -1106,9 +1110,17 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
     'app-global',
     "a WeakMap keyed by one decoded upload object, ending that request's decode custody when it is published",
   ],
+  'src/contexts/open-decode-lane.ts refusedBeforePublication': [
+    'app-global',
+    'a WeakMap from the decoded data an importer said it failed on before publishing to a weak reference to that failure, spent when read, so the lane frees data it never opened from and a long-lived error object cannot retain a decoded document (PEWORK-1672)',
+  ],
   'src/contexts/open-decode-lane.ts publishedUploads': [
     'app-global',
     'a WeakSet of decoded upload objects already handed to a publisher, so one file is never published twice',
+  ],
+  'src/hooks/useApp.ts unconfirmedRasters': [
+    'app-global',
+    'the rasters an abandoned import made and could not confirm closed: its physical custody does not end with it, so the next import waits until each has closed (PEWORK-1672)',
   ],
   'src/contexts/useSelectionClipboard.ts stalledRetirements': [
     'app-global',
@@ -1441,7 +1453,7 @@ describe('census: the store actions, fields and module state, classified', () =>
     const lets = moduleLevelLets();
     expect(lets.filter((l) => !Object.hasOwn(MODULE_STATE, l))).toEqual([]);
     expect(Object.keys(MODULE_STATE).filter((l) => !lets.includes(l))).toEqual([]);
-    expect(lets.length).toBe(32);
+    expect(lets.length).toBe(33);
     expect(read('src/contexts/useFile.tsx')).not.toMatch(/lastExportMarker|getLastExportMarker|exportMarkerSeq/);
   });
 
@@ -1466,7 +1478,7 @@ describe('census: the store actions, fields and module state, classified', () =>
     const containers = moduleLevelContainers();
     expect(containers.filter((c) => !Object.hasOwn(MODULE_CONTAINERS, c))).toEqual([]);
     expect(Object.keys(MODULE_CONTAINERS).filter((c) => !containers.includes(c))).toEqual([]);
-    expect(containers).toHaveLength(Object.keys(MODULE_CONTAINERS).length);
+    expect(containers.length).toBe(Object.keys(MODULE_CONTAINERS).length);
   });
 
   it('the known mutable tables are still declared in source', () => {
