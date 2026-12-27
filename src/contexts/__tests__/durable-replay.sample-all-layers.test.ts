@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { makeMockCtx } from '../../__tests__/canvas-mock.ts';
+import { createDeferredPromise } from '../../__tests__/fixtures/asset-registry.ts';
 import { composeDurableDocument } from '../durable-compositor.ts';
 import { legacyHistoryToDurable } from '../history-adapter.ts';
 import { replayDurableDocument } from '../durable-replay.ts';
@@ -127,8 +128,8 @@ describe('frame backing lifetime during nested Sample All Layers replay', () => 
         }
       }
 
-      const paused = Promise.withResolvers<RecordingCanvas>();
-      const releaseConversion = Promise.withResolvers<void>();
+      const paused = createDeferredPromise<RecordingCanvas>();
+      const releaseConversion = createDeferredPromise<void>();
       let didPause = false;
       const convertedFrames = new Set<RecordingCanvas>();
       vi.stubGlobal('OffscreenCanvas', RecordingCanvas);
