@@ -64,6 +64,20 @@ describe('PEWORK-1378 Content-Aware Fill reference corpus', () => {
     for (const [index, bytes] of first.entries()) expect(bytes).toEqual(second[index]);
   });
 
+  it('keeps the fill invariant when only excluded donor pixels change', () => {
+    const fixture = contentAwareFillCorpus[0]!;
+    const original = makeContentAwareFillFixture(fixture);
+    const altered = makeContentAwareFillFixture(fixture);
+    for (const [i, excluded] of altered.excluded.entries()) {
+      if (excluded) altered.image.data.set([255, 0, 255, 255], i * 4);
+    }
+    expect(altered.image.data).not.toEqual(original.image.data);
+
+    const maskBytes = (output: Uint8ClampedArray) =>
+      output.filter((_, offset) => original.defect[Math.floor(offset / 4)] !== 0);
+    expect(outputs(altered, 7).map(maskBytes)).toEqual(outputs(original, 7).map(maskBytes));
+  });
+
   it('reports an empty donor area instead of inventing a fill', () => {
     const { image, defect } = makeContentAwareFillFixture(contentAwareFillCorpus[0]!);
     const exclude = new Uint8Array(defect.length).fill(1);
