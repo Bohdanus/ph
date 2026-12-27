@@ -85,17 +85,20 @@ vi.mock('../../../contexts/useCurrentTool.tsx', () => ({
  * contract the tool area depends on — a press is refused while another pointer is down — because
  * that contract is what keeps a second finger from overwriting the line.
  */
+const releasePointer = () => {
+  h.trackedPointerId.current = null;
+};
 vi.mock('../../../hooks/usePointerPosition.ts', () => ({
   usePointerPosition: () => ({
     pointerIdRef: h.trackedPointerId,
     dimensionsRef: { current: { offsetX: 0, offsetY: 0, scale: 1 } },
     getLocalCoords: h.getLocalCoords,
     isMouseDown: { current: false },
-    releasePointer: vi.fn(),
+    releasePointer,
     isPointerDownValid: (event: { pointerId: number }) => {
-      if (h.trackedPointerId.current !== null) return false;
+      if (h.trackedPointerId.current !== null || !h.isPointerDownValid(event)) return false;
       h.trackedPointerId.current = event.pointerId;
-      return h.isPointerDownValid(event);
+      return true;
     },
     isPointerMoveValid: (event: { pointerId: number }) => event.pointerId === h.trackedPointerId.current,
     isPointerUpValid: (event: { pointerId: number }) => {
@@ -1005,13 +1008,7 @@ describe('RulerToolArea', () => {
     expect(notCancelled).toBe(false);
   });
 
-  // Not in the commit's claim, found by the non-author review of PEWORK-1032: cancelGesture ignores pointerId, so a
-  // pointercancel from a DIFFERENT pointer (a rejected palm, a second finger) restores the line and drops the draft while
-  // the first pointer is still down. Expected failure until the production fix: remember the dragging pointer's id in a ref
-  // set by handlePointerDown and have onPointerCancel call cancelGesture only for that id (the reviewer ran this change and
-  // every test here passed). The hook's own container-level pointercancel listener runs first and has already cleared its
-  // tracking, so the id cannot be read from the hook. Flip this to a plain `it` with that fix.
-  it.fails('keeps the gesture of one pointer when a different pointer is cancelled', () => {
+  it('keeps the gesture of one pointer when a different pointer is cancelled', () => {
     const { container: el } = renderArea();
     const area = areaOf(el);
     pointer(10, 10);
@@ -1019,9 +1016,28 @@ describe('RulerToolArea', () => {
     pointer(50, 50);
     fireEvent.pointerMove(area, { pointerId: 1 });
 
+    fireEvent.pointerDown(area, { button: 0, pointerId: 2 });
     fireEvent.pointerCancel(area, { pointerId: 2 });
 
     expect(lineAt(el)).toEqual({ start: { x: 10, y: 10 }, end: { x: 50, y: 50 } });
+
+    pointer(80, 90);
+    fireEvent.pointerMove(area, { pointerId: 1 });
+    expect(lineAt(el)?.end).toEqual({ x: 80, y: 90 });
+    pointer(100, 120);
+    fireEvent.pointerUp(area, { button: 0, pointerId: 1 });
+    const standing = { start: { x: 10, y: 10 }, end: { x: 100, y: 120 } };
+    expect(lineAt(el)).toEqual(standing);
+
+    pointer(300, 300);
+    fireEvent.pointerDown(area, { button: 0, pointerId: 2 });
+    pointer(340, 350);
+    fireEvent.pointerMove(area, { pointerId: 2 });
+    fireEvent.pointerCancel(area, { pointerId: 1 });
+    expect(lineAt(el)).toEqual({ start: { x: 300, y: 300 }, end: { x: 340, y: 350 } });
+
+    fireEvent.pointerCancel(area, { pointerId: 2 });
+    expect(lineAt(el)).toEqual(standing);
   });
 
   it('honours a hit radius that is reachable, in document pixels', () => {

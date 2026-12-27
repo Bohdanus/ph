@@ -210,6 +210,52 @@ test.describe('the Ruler tool', () => {
       await expect(page.getByRole('button', { name: /undo/i }).first(), 'no history state').toBeDisabled();
     });
 
+    test('only the captured pointer can cancel a Ruler drag', async ({ page }) => {
+      const { to } = await drawVerticalLine(page);
+
+      // Dispatch from the real captured target so both the native container listener
+      // and the React handler see the event.
+      const interruptOnMove = (cancelOwner: boolean) =>
+        page.evaluate((owner) => {
+          document.addEventListener(
+            'pointermove',
+            (event) => {
+              const target = event.target as Element;
+              if (owner) {
+                target.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true, pointerId: event.pointerId }));
+              } else {
+                const foreign = { bubbles: true, pointerId: event.pointerId + 1 };
+                target.dispatchEvent(new PointerEvent('lostpointercapture', foreign));
+                target.dispatchEvent(new PointerEvent('pointercancel', foreign));
+              }
+            },
+            { capture: true, once: true }
+          );
+        }, cancelOwner);
+
+      await page.mouse.move(to.x, to.y);
+      await page.mouse.down();
+      await page.mouse.move(to.x + 45, to.y);
+      const during = await snapshot(page);
+      expect(during.w).not.toBe('0 px');
+      await interruptOnMove(false);
+      await page.mouse.move(to.x + 90, to.y);
+      const extended = await snapshot(page);
+      expect(extended.w).not.toBe(during.w);
+      expect(extended.x).toBe(during.x);
+      await page.mouse.up();
+      expect(await snapshot(page)).toEqual(extended);
+
+      await page.mouse.down();
+      await page.mouse.move(to.x + 135, to.y);
+      await expect(readout(page, 'ruler-w')).not.toHaveText(extended.w);
+      await interruptOnMove(true);
+      await page.mouse.move(to.x + 155, to.y);
+      await expect.poll(() => snapshot(page)).toEqual(extended);
+      await page.mouse.up();
+      expect(await snapshot(page)).toEqual(extended);
+    });
+
     test('Escape during a drag puts the previous line back', async ({ page }) => {
       test.setTimeout(DEFAULT_TEST_TIMEOUT_MS);
       const { to } = await drawVerticalLine(page);

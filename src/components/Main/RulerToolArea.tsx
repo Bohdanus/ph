@@ -163,12 +163,15 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
   const { toolArgs } = useCurrentTool();
   const measurement = useRulerMeasurement();
 
-  const { getLocalCoords, isPointerDownValid, isPointerMoveValid, isPointerUpValid } = usePointerPosition({
-    ref: containerRef,
-    imageSize: totalSize,
-  });
+  const { getLocalCoords, isPointerDownValid, isPointerMoveValid, isPointerUpValid, releasePointer } =
+    usePointerPosition({
+      ref: containerRef,
+      imageSize: totalSize,
+    });
 
   const draftRef = useRef<RulerDraft | null>(null);
+  // The hook can clear its capture before React receives pointercancel.
+  const draftPointerIdRef = useRef<number | null>(null);
   /** `rulerEpoch()` when the gesture began. */
   const draftEpochRef = useRef(0);
   /** The gesture in progress, or none once the store shows another photo's line. */
@@ -188,8 +191,12 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
   useEffect(() => {
     syncRulerFrame({ documentId, x: frame.x, y: frame.y, width: frame.width, height: frame.height });
     // A gesture in progress belongs to the document it began on; its `before` must not be restored onto another.
-    draftRef.current = null;
-  }, [documentId, frame.x, frame.y, frame.width, frame.height]);
+    if (draftPointerIdRef.current !== null) {
+      draftRef.current = null;
+      draftPointerIdRef.current = null;
+      releasePointer();
+    }
+  }, [documentId, frame.x, frame.y, frame.width, frame.height, releasePointer]);
 
   useEffect(() => {
     const ctx = overlayCtxRef?.current;
@@ -256,6 +263,7 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
     if (!isPointerDownValid(event)) return;
     event.preventDefault();
     draftEpochRef.current = rulerEpoch();
+    draftPointerIdRef.current = event.pointerId;
 
     const pointer = getLocalCoords(event);
 
@@ -329,6 +337,7 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
     if (!isPointerUpValid(event)) return;
     const draft = liveDraft();
     draftRef.current = null;
+    draftPointerIdRef.current = null;
     if (!draft) return;
     const pointer = constrainedPoint(event, draft);
     // Adobe's first removal is to drag the line away: "To remove the line, drag it outside the
@@ -364,7 +373,13 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
   const cancelGesture = () => {
     const draft = liveDraft();
     draftRef.current = null;
+    draftPointerIdRef.current = null;
+    releasePointer();
     if (draft) restore(draft);
+  };
+
+  const handlePointerCancel = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.pointerId === draftPointerIdRef.current) cancelGesture();
   };
 
   useEffect(() => {
@@ -377,7 +392,7 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
       // Leaving the tool mid-drag puts the previous line back instead of leaving a half-drawn one published.
       if (draftRef.current) cancelGesture();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- cancelGesture reads only refs and module functions
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- cancelGesture reads refs and the hook's stable releasePointer
   }, []);
 
   return (
@@ -386,7 +401,7 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
-      onPointerCancel={cancelGesture}
+      onPointerCancel={handlePointerCancel}
       style={{ userSelect: 'none' }}
     />
   );
