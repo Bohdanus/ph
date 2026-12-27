@@ -19,6 +19,7 @@ import {
 /** For the memory census, which may not import the materializer itself. */
 export { nestedMaterializationKeys };
 import { toOwnedBitmap } from './materialization-bitmap.ts';
+import { finishDisposals } from './disposal-errors.ts';
 import { drawEvaluatedPresentation, evaluatePresentationForDraw } from './presentation-evaluator.ts';
 
 export type DurableCompositorRequest = Omit<MaterializationRequest, 'frame'> &
@@ -79,9 +80,29 @@ function context2d(
   return context as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 }
 
+function resetCanvas(canvas: OffscreenCanvas | HTMLCanvasElement): void {
+  canvas.width = 1;
+  canvas.height = 1;
+}
+
 function closeOwnedBitmap(bitmap: BitmapSource): void {
   if (typeof (bitmap as { close?: unknown }).close === 'function') {
     (bitmap as ImageBitmap).close();
+  }
+}
+
+/**
+ * Runs every cleanup step once. Failures from a successful composition are thrown
+ * so the caller sees them. After a primary failure they are logged instead, because
+ * callers identify aborts and refusals by the error that was thrown, so replacing
+ * it with a cleanup error would turn a stale composition into an unrelated failure.
+ */
+function settleCleanup(steps: readonly (() => void)[], afterFailure: boolean): void {
+  try {
+    finishDisposals(steps);
+  } catch (cleanupError) {
+    if (!afterFailure) throw cleanupError;
+    console.error('Durable composition: cleanup failed after the composition failed', cleanupError);
   }
 }
 
@@ -127,6 +148,7 @@ async function drawDirectAffineSourceLayer(
 
   assertCompositionCurrent(request);
   const source = await resolveLayerSourceBitmap(layer, request);
+  let failed = false;
   try {
     assertCompositionCurrent(request);
     const start = source.pos ?? startPos(layer);
@@ -156,9 +178,19 @@ async function drawDirectAffineSourceLayer(
     } finally {
       context.restore();
     }
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
-    source.release();
-    if (!source.borrowed) closeOwnedBitmap(source.bitmap);
+    settleCleanup(
+      [
+        () => source.release(),
+        () => {
+          if (!source.borrowed) closeOwnedBitmap(source.bitmap);
+        },
+      ],
+      failed
+    );
   }
 
   return true;
@@ -253,15 +285,18 @@ export async function composeDurableDocument(
     }
     bitmap = await toOwnedBitmap(canvas);
     assertCompositionCurrent(materializationRequest);
-    if (bitmap !== canvas) {
-      canvas.width = 1;
-      canvas.height = 1;
-    }
+    if (bitmap !== canvas) resetCanvas(canvas);
   } catch (error) {
-    if (bitmap && bitmap !== canvas) closeOwnedBitmap(bitmap);
-    materialized?.release();
-    canvas.width = 1;
-    canvas.height = 1;
+    settleCleanup(
+      [
+        () => {
+          if (bitmap && bitmap !== canvas) closeOwnedBitmap(bitmap);
+        },
+        () => materialized?.release(),
+        () => resetCanvas(canvas),
+      ],
+      true
+    );
     throw error;
   }
   if (!materialized) throw new Error('Durable composition did not materialize visible layers');
@@ -286,8 +321,15 @@ export async function composeDurableDocument(
     release: () => {
       if (released) return;
       released = true;
-      closeOwnedBitmap(bitmap);
-      if (!layersDetached) releaseLayers();
+      settleCleanup(
+        [
+          () => closeOwnedBitmap(bitmap),
+          () => {
+            if (!layersDetached) releaseLayers();
+          },
+        ],
+        false
+      );
     },
   };
 }
