@@ -6,6 +6,8 @@ import {
   readPixelSource,
   stubPixelOffscreenCanvas,
 } from '../../__tests__/fixtures/pixelCanvas.ts';
+import { toolProcessors } from '../../tools/toolProcessors.ts';
+import { drawLayersToCanvas } from '../layer-renderer.ts';
 import { documentFrameFromSize } from '../document-frame.ts';
 import { renderExportCanvas } from '../export-canvas.ts';
 import { SaveDialogLiveStoreBridge } from '../save-dialog-live-store.tsx';
@@ -73,7 +75,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it('characterizes a missing accepted image raster at the real PNG Save boundary', async () => {
+it('refuses a missing accepted image raster and retries the same PNG dialog', async () => {
   const encoded: number[][] = [];
   vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(function (this: HTMLCanvasElement, done) {
     encoded.push(pixels(this));
@@ -82,7 +84,7 @@ it('characterizes a missing accepted image raster at the real PNG Save boundary'
   vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:test');
   vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
   const download = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
-  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+  vi.spyOn(console, 'error').mockImplementation(() => {});
   let files!: FileContextType;
   let editor!: ReturnType<typeof useStore>;
   function Probe() {
@@ -142,22 +144,18 @@ it('characterizes a missing accepted image raster at the real PNG Save boundary'
   top.height = 0;
   expect(capture().layers).toBe(accepted.layers);
   expect(capture().history).toBe(accepted.history);
-  // PEWORK-1732: after remediation expect null, a visible error, and no new encoder or download call.
-  expect(await save()).toMatchObject({ format: 'image/png' });
+  expect(await save()).toBeNull();
+  expect(await screen.findByTestId('save-dialog-error')).toHaveTextContent('Unable to render the document for export');
+  expect(encoded).toEqual([[...red, ...blue]]);
+  expect(download).toHaveBeenCalledTimes(1);
+
+  paint(top, blue, 1);
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Save' })));
   expect(encoded).toEqual([
     [...red, ...blue],
-    [...red, ...red],
+    [...red, ...blue],
   ]);
   expect(download).toHaveBeenCalledTimes(2);
-  expect(error).toHaveBeenCalledWith('skipped layer without bitmap', 'top');
-  paint(top, blue, 1);
-  expect(await save()).toMatchObject({ format: 'image/png' });
-  expect(encoded).toEqual([
-    [...red, ...blue],
-    [...red, ...red],
-    [...red, ...blue],
-  ]);
-  expect(download).toHaveBeenCalledTimes(3);
   expect(capture().layers).toBe(accepted.layers);
   expect(capture().history).toBe(accepted.history);
 });
@@ -174,3 +172,37 @@ it.each(['hidden image', 'empty extent', 'transparent raster'] as const)(
     expect(pixels(renderExportCanvas({ base, top }, size, frame))).toEqual([...red, ...red]);
   }
 );
+
+it('still paints available layers on screen when an image raster is unavailable', () => {
+  const { base, top } = scene();
+  top.bitmap = null;
+  const canvas = document.createElement('canvas');
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  expect(drawLayersToCanvas(canvas, [base, top], frame)).toBe(true);
+  expect(pixels(canvas)).toEqual([...red, ...red]);
+});
+
+it('exports a retained text source without a cached raster', () => {
+  const { base, top } = scene();
+  top.bitmap = null;
+  top.source = {
+    kind: 'tool',
+    isBedrock: false,
+    pos: top.pos,
+    args: {
+      toolName: 'text',
+      text: 'A',
+      align: 'left',
+      bold: false,
+      color: '#0f32c9',
+      fontFamily: 'sans-serif',
+      fontSize: 10,
+      italic: false,
+      lineHeight: 1,
+    },
+  };
+  const renderedText = raster(blue, 1);
+  const materialize = vi.spyOn(toolProcessors.text, 'imageProcessor').mockReturnValue(() => [renderedText]);
+  expect(pixels(renderExportCanvas({ base, top }, size, frame))).toEqual([...red, ...blue]);
+  expect(materialize).toHaveBeenCalledOnce();
+});

@@ -638,6 +638,7 @@ function drawLayersToCanvasAttempt(
   previewLayerIds: ReadonlySet<string> | undefined,
   backingScale: number,
   requireVisibleLayerBitmaps: boolean,
+  purpose: 'display' | 'export',
   telemetry: MutableLayerRenderTelemetry | null
 ): boolean {
   const size = documentFrameSize(documentFrame);
@@ -666,7 +667,12 @@ function drawLayersToCanvasAttempt(
           if (isPreview && layer.tmpCanvas) rasterPreviewCanvases.add(layer.tmpCanvas as object);
           const hasRasterPreview = layer.tmpCanvas !== null && rasterPreviewCanvases.has(layer.tmpCanvas as object);
           if (!drawLayer(stagingContext, layer, documentFrame, isPreview || hasRasterPreview, backingScale)) {
-            if (requireVisibleLayerBitmaps) {
+            // Image layers with positive geometry need a usable raster. Empty
+            // extents can legitimately draw nothing, and tool sources have their
+            // own rematerialization path.
+            const missingImage =
+              purpose === 'export' && layer.source?.kind === 'image' && layer.pos.width > 0 && layer.pos.height > 0;
+            if (requireVisibleLayerBitmaps || missingImage) {
               if (telemetry) {
                 telemetry.failedLayerId = layer.id;
                 telemetry.outcome = 'required-layer-bitmap-missing';
@@ -679,6 +685,12 @@ function drawLayersToCanvasAttempt(
             }
           }
         } catch (error) {
+          // The display can show the remaining layers. A raster file cannot
+          // recover an omitted layer, so propagate the cause to the Save dialog.
+          if (purpose === 'export') {
+            if (telemetry) telemetry.failedLayerId = layer.id;
+            throw error;
+          }
           if (error instanceof FilterArgumentUnrenderableError) {
             if (telemetry) telemetry.skippedLayerCount += 1;
             console.error('skipped layer whose filter arguments cannot be rendered', layer.id, error);
@@ -694,6 +706,12 @@ function drawLayersToCanvasAttempt(
       }
     } catch (error) {
       if (telemetry) telemetry.outcome = 'composition-failed';
+      if (
+        purpose === 'export' &&
+        (error instanceof FilterArgumentUnrenderableError || error instanceof CanvasFilterUnsupportedError)
+      ) {
+        throw error;
+      }
       console.error('Unable to compose runtime layer presentation', error);
       return false;
     }
@@ -765,7 +783,8 @@ export function drawLayersToCanvas(
   documentFrame: DocumentFrame,
   previewLayerIds?: ReadonlySet<string>,
   backingScale = 1,
-  requireVisibleLayerBitmaps = false
+  requireVisibleLayerBitmaps = false,
+  purpose: 'display' | 'export' = 'display'
 ): boolean {
   // Server-side rendering has no canvas attempt to measure; preserve the existing no-op result.
   if (typeof document === 'undefined') return true;
@@ -797,10 +816,11 @@ export function drawLayersToCanvas(
       previewLayerIds,
       backingScale,
       requireVisibleLayerBitmaps,
+      purpose,
       telemetry
     );
   } catch (error) {
-    if (telemetry) telemetry.outcome = 'uncaught-error';
+    if (telemetry && telemetry.outcome !== 'composition-failed') telemetry.outcome = 'uncaught-error';
     throw error;
   } finally {
     if (telemetry) {
