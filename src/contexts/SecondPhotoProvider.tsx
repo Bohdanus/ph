@@ -10,6 +10,8 @@ import { retryDisplayBacking } from './display-backing.ts';
 import { getAssetRegistry } from './asset-registry.ts';
 import { loadDocumentFile } from './image-load-save-utils.ts';
 import { useStore } from './StoreContext.tsx';
+import { useOptionalFile } from './useFile.tsx';
+import type { OpenReservation } from './open-decode-lane.ts';
 import { useEditorWorkspace } from './WorkspaceContext.tsx';
 import { createOpenTicket } from './open-ticket.ts';
 import {
@@ -81,10 +83,24 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const operationRef = useRef(0);
   const busyRef = useRef(false);
+  // PEWORK-1672: Add Photo and Open share one custody (the Open lane's), so two large images are never decoded at once whichever
+  // command asked first. It is taken synchronously in `openPicker`, before the chooser, and ends when the photo is published or
+  // refused, or when the picker is dismissed. Without a FileProvider above there is nothing to share and nothing is held.
+  const fileApi = useOptionalFile();
+  const reserveOpen = fileApi?.reserveOpen;
+  const beginOpen = fileApi?.beginOpen;
+  const holdRef = useRef<OpenReservation | null>(null);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
   const enabled = isSecondPhotoOpenFeatureEnabled();
   const available = hasSecondPhotoOpenAdmission();
+
+  /** Gives back the hold the picker took. Safe to call from every exit and twice: a stale hold ends nothing of a newer one. */
+  const giveBackHold = useCallback(() => {
+    const held = holdRef.current;
+    holdRef.current = null;
+    held?.release();
+  }, []);
 
   const finish = useCallback((operation: number, message = '') => {
     if (operation !== operationRef.current) return;
@@ -93,9 +109,8 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
     setStatus(message);
   }, []);
 
-  const openSelectedFile = useCallback(
-    async (file: File) => {
-      const operation = ++operationRef.current;
+  const addSelectedFile = useCallback(
+    async (file: File, operation: number) => {
       let ticket: ReturnType<typeof createOpenTicket> | undefined;
       let bitmap: ImageBitmap | null = null;
       let image: HTMLImageElement | undefined;
@@ -317,6 +332,35 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
     [finish, owner, store]
   );
 
+  const openSelectedFile = useCallback(
+    async (file: File) => {
+      // The custody is settled BEFORE this file can supersede anything: a file refused for want of it is not a request, so it
+      // neither ends the add that holds the custody nor touches the busy flag, and the lane has already told the user why.
+      const fromPicker = holdRef.current;
+      holdRef.current = null;
+      let settled: (() => void) | null = null;
+      if (reserveOpen) {
+        // The hold the picker took, or one taken now for a file that did not come through it.
+        const hold = fromPicker ?? reserveOpen();
+        settled = hold && beginOpen ? beginOpen(hold, file.name) : null;
+        if (!settled) {
+          hold?.release();
+          // The picker's own hold was no longer the custody (its provider went away meanwhile): no add is running, so it ends here.
+          if (fromPicker) finish(++operationRef.current, OUTDATED_REASON);
+          return;
+        }
+      }
+      const operation = ++operationRef.current;
+      try {
+        await addSelectedFile(file, operation);
+      } finally {
+        // Every decode step has settled, or none began: only now is the custody given back, never at a logical cancel.
+        settled?.();
+      }
+    },
+    [addSelectedFile, beginOpen, finish, reserveOpen]
+  );
+
   const openPicker = useCallback(() => {
     if (busyRef.current) return;
     setStatus('');
@@ -334,11 +378,24 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
       setStatus('The photo picker is unavailable. Try again.');
       return;
     }
+    // Before the busy flag, the chooser or any notice but the refusal: a taken custody refuses with nothing else changed.
+    // A taken custody refuses here, and the lane has told the user who holds it.
+    const hold = reserveOpen ? reserveOpen() : null;
+    if (reserveOpen && !hold) return;
+    holdRef.current = hold;
     busyRef.current = true;
     setBusy(true);
-    input.value = '';
-    input.click();
-  }, [owner, store]);
+    try {
+      input.value = '';
+      input.click();
+    } catch (error) {
+      console.error('The photo picker could not be opened', error);
+      busyRef.current = false;
+      setBusy(false);
+      giveBackHold();
+      setStatus('The photo picker is unavailable. Try again.');
+    }
+  }, [giveBackHold, owner, reserveOpen, store]);
 
   const handleChange = useCallback(
     (event: ChangeEvent<HTMLInputElement>) => {
@@ -347,21 +404,23 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
       input.value = '';
       if (!file) {
         busyRef.current = false;
+        giveBackHold();
         setBusy(false);
         setStatus('');
         return;
       }
       void openSelectedFile(file);
     },
-    [openSelectedFile]
+    [giveBackHold, openSelectedFile]
   );
 
   const handleCancel = useCallback(() => {
     busyRef.current = false;
     operationRef.current += 1;
+    giveBackHold();
     setBusy(false);
     setStatus('');
-  }, []);
+  }, [giveBackHold]);
 
   useEffect(() => {
     const input = inputRef.current;
@@ -379,8 +438,11 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
     () => () => {
       operationRef.current += 1;
       busyRef.current = false;
+      // A picker that never produced a file: its hold goes with the provider. A photo being decoded has taken its hold into
+      // `openSelectedFile`, which gives it back only when that decode has settled.
+      giveBackHold();
     },
-    []
+    [giveBackHold]
   );
 
   const value = useMemo<SecondPhotoOpenContextValue>(

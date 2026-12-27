@@ -112,6 +112,11 @@ export interface FileContextType {
    * `release`s it from every exit, and hands it on in `OpenRequest` or to `decodeForOpen`.
    */
   reserveOpen: () => OpenReservation | null;
+  /**
+   * For a command that does its own decode (Add Photo): turns the hold `reserveOpen` gave it into the decode custody of `name`
+   * and returns what ends it when that decode has settled, or `null` when the hold is no longer the custody (nothing started).
+   */
+  beginOpen: (reservation: OpenReservation | null | undefined, name: string) => (() => void) | null;
   openSaveImageDialog: (data: ImageSaveInput) => Promise<ImageSaveResponse | null>;
 }
 
@@ -498,6 +503,10 @@ export const FileProvider = ({ children }: FileProviderProps) => {
     [openLane, isWorkspaceShell]
   );
   const reserveOpen = useCallback(() => (isWorkspaceShell() ? null : openLane.reserve()), [openLane, isWorkspaceShell]);
+  const beginOpen = useCallback(
+    (reservation: OpenReservation | null | undefined, name: string) => openLane.begin(reservation, name),
+    [openLane]
+  );
 
   // Resolver refs allow promise-based API for consumers
   const uploadResolverRef = useRef<WaitingUpload | null>(null);
@@ -684,8 +693,8 @@ export const FileProvider = ({ children }: FileProviderProps) => {
   );
 
   const value = useMemo(
-    () => ({ openNewImageDialog, openLoadImageDialog, decodeForOpen, reserveOpen, openSaveImageDialog }),
-    [openNewImageDialog, openLoadImageDialog, decodeForOpen, reserveOpen, openSaveImageDialog]
+    () => ({ openNewImageDialog, openLoadImageDialog, decodeForOpen, reserveOpen, beginOpen, openSaveImageDialog }),
+    [openNewImageDialog, openLoadImageDialog, decodeForOpen, reserveOpen, beginOpen, openSaveImageDialog]
   );
 
   async function handleImageSave({ fileName, format, quality }: ImageSaveResponse): Promise<ImageSaveResponse | null> {
@@ -1004,6 +1013,12 @@ export const FileProvider = ({ children }: FileProviderProps) => {
     </FileContext.Provider>
   );
 };
+
+/**
+ * The file context when there is one. A provider that must share the Open custody (Add Photo) reads it here, so a tree without
+ * a FileProvider keeps working as it did, with no cross-provider hold.
+ */
+export const useOptionalFile = (): FileContextType | undefined => useContext(FileContext);
 
 export const useFile = (): FileContextType => {
   const ctx = useContext(FileContext);

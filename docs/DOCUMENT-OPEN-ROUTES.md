@@ -49,6 +49,17 @@ notice says to reload). Every route that replaces the document calls `noteDocume
 the custody). File > Add Photo gives way to a request made while its photo is loading; a route
 that skips the call can replace, and so destroy, the photo just added.
 
+File > Add Photo shares that same custody across the provider boundary (PEWORK-1672): `SecondPhotoProvider`, below the store,
+reads `reserveOpen` from the `FileProvider` above it and takes the custody in `openPicker`, synchronously, before the chooser,
+the busy flag or any notice but its own refusal. While Open or a drop holds it, Add Photo is refused with nothing else changed;
+while Add Photo holds it, Open and drop are refused the same way, whatever the ledger could still grant. The custody ends
+exactly once: when the picker is dismissed with no file or cannot be opened, or when the added photo has been published or
+refused and its decode has settled. Once a file is chosen the hold becomes the decode custody of that file (`beginOpen`), so a
+refused command is told which photo is still opening and an unmount of the lane does not end it. A file refused for want of the
+custody is not a request: it ends nothing of the add that holds it. Cancelling the command while its decode still runs does not
+end the custody. A tree without a `FileProvider` holds nothing. Only this route is migrated; the other commands keep their own gates until they consume the same
+custody.
+
 Startup never restores automatically. It reads the whole stored recovery record (`loadAutosave`: the metadata and the
 PSD bytes, not a metadata-only query), keeps the metadata for the banner and decodes nothing; the copy is opened only
 when the user chooses Recover. The autosave write is not an open route.

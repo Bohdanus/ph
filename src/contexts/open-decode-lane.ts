@@ -64,6 +64,13 @@ export interface OpenDecodeLane {
    * back, replaced or unmounted. Anything else (a stale, forged, absent or already-entered handle) is not the custody.
    */
   holds: (reservation: OpenReservation | null | undefined) => boolean;
+  /**
+   * For a command that decodes by itself (Add Photo): turns its live hold into the decode custody of the file `name`, which the
+   * refusal notices then name, and which unmount does not end. Returns the function that ends it, once the command's own physical
+   * work has settled (idempotent), or `null` when `reservation` is not this lane's live hold (stale, forged, already begun, given
+   * back, or its lifetime ended), in which case nothing changed and nothing started.
+   */
+  begin: (reservation: OpenReservation | null | undefined, name: string) => (() => void) | null;
   mount: () => void;
   /**
    * Ends the holds that have no decode and forgets nothing that is decoding: a read or decode already running cannot be
@@ -269,6 +276,21 @@ export function createOpenDecodeLane(
         custody?.token === handle.token &&
         custody.phase === 'reserved'
       );
+    },
+    begin: (reservation, name) => {
+      const handle = reservation as Partial<ReservationHandle> | null | undefined;
+      if (
+        typeof handle?.token !== 'symbol' ||
+        typeof handle.born !== 'number' ||
+        !alive(handle.born) ||
+        custody?.token !== handle.token ||
+        custody.phase !== 'reserved'
+      )
+        return null;
+      const { token } = handle;
+      custody = { token, phase: 'decoding', name };
+      startClock();
+      return () => end(token);
     },
     enter: (file, isWanted, reservation) => {
       if (!mounted) return Promise.resolve(null);

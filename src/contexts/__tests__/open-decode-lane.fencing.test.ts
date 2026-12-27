@@ -320,6 +320,103 @@ describe('holds', () => {
   });
 });
 
+describe('begin: a command that decodes by itself turns its hold into the decode custody', () => {
+  it('names the file in the refusal notices, keeps the custody until its function is called, and ends it exactly once', () => {
+    const busy = vi.fn();
+    const idle = vi.fn();
+    const { lane } = rig({ busy, idle });
+    const hold = lane.reserve()!;
+
+    const settle = lane.begin(hold, 'photo.png');
+
+    expect(settle).toBeTypeOf('function');
+    expect(lane.reserve()).toBeNull();
+    expect(busy).toHaveBeenLastCalledWith('photo.png', false);
+    // A hold that was turned into a decode is no longer a hold: giving it back ends nothing, and it cannot begin again.
+    hold.release();
+    expect(isFree(lane)).toBe(false);
+    expect(lane.holds(hold)).toBe(false);
+    expect(lane.begin(hold, 'again.png')).toBeNull();
+    expect(idle).not.toHaveBeenCalled();
+
+    settle!();
+    expect(isFree(lane)).toBe(true);
+    // Late and repeated calls end nothing of whoever holds the custody now.
+    const next = lane.reserve()!;
+    settle!();
+    expect(isFree(lane)).toBe(false);
+    next.release();
+    expect(isFree(lane)).toBe(true);
+  });
+
+  it('keeps the custody when the lane is unmounted, and the stale function still ends nothing of a newer owner', () => {
+    const { lane } = rig();
+    const hold = lane.reserve()!;
+    const settle = lane.begin(hold, 'photo.png')!;
+
+    lane.unmount();
+    lane.mount();
+    // The physical work has not ended, so no command is admitted over it.
+    expect(isFree(lane)).toBe(false);
+
+    settle();
+    const fresh = lane.reserve()!;
+    expect(fresh).not.toBeNull();
+    settle();
+    expect(isFree(lane)).toBe(false);
+    fresh.release();
+  });
+
+  it.each([
+    [
+      'one given back',
+      (lane: ReturnType<typeof rig>['lane']) => {
+        const hold = lane.reserve()!;
+        hold.release();
+        return hold;
+      },
+    ],
+    [
+      'one from an unmounted lifetime',
+      (lane: ReturnType<typeof rig>['lane']) => {
+        const hold = lane.reserve()!;
+        lane.unmount();
+        lane.mount();
+        return hold;
+      },
+    ],
+    [
+      'one that entered a decode',
+      (lane: ReturnType<typeof rig>['lane']) => {
+        const hold = lane.reserve()!;
+        void lane.enter(file('a.png'), () => true, hold);
+        return hold;
+      },
+    ],
+    ['an absent one', () => null],
+    ['a forged one', () => ({ release: () => undefined, token: Symbol('x'), born: 0 }) as unknown as OpenReservation],
+  ])('starts nothing for %s', (_name, make) => {
+    const { lane } = rig();
+    const handle = make(lane);
+    const before = isFree(lane);
+
+    expect(lane.begin(handle, 'photo.png')).toBeNull();
+
+    expect(isFree(lane)).toBe(before);
+  });
+
+  it('does not take over a hold that another command has since replaced', () => {
+    const { lane } = rig();
+    const first = lane.reserve()!;
+    first.release();
+    const second = lane.reserve()!;
+
+    expect(lane.begin(first, 'stale.png')).toBeNull();
+    expect(lane.holds(second)).toBe(true);
+    second.release();
+  });
+});
+
 describe('the predicate the decoder is given', () => {
   // PEWORK-1642 (PEMSG-7147): the decoder asks it before each expensive step, so a file whose sniff, import or read was still
   // running when the provider went away spends nothing more. The physical custody stays with the decode until it ends.

@@ -36,6 +36,7 @@ vi.mock('../hooks/useApp.ts', () => ({
 vi.mock('../contexts/useFile.tsx', () => ({
   FileProvider: passthrough,
   useFile: () => ({ openNewImageDialog, openLoadImageDialog }),
+  useOptionalFile: () => undefined,
 }));
 vi.mock('../contexts/StoreContext.tsx', () => ({
   StoreProvider: passthrough,
