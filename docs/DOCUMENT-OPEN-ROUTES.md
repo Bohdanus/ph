@@ -52,13 +52,32 @@ that skips the call can replace, and so destroy, the photo just added.
 File > Add Photo shares that same custody across the provider boundary (PEWORK-1672): `SecondPhotoProvider`, below the store,
 reads `reserveOpen` from the `FileProvider` above it and takes the custody in `openPicker`, synchronously, before the chooser,
 the busy flag or any notice but its own refusal. While Open or a drop holds it, Add Photo is refused with nothing else changed;
-while Add Photo holds it, Open and drop are refused the same way, whatever the ledger could still grant. The custody ends
-exactly once: when the picker is dismissed with no file or cannot be opened, or when the added photo has been published or
-refused and its decode has settled. Once a file is chosen the hold becomes the decode custody of that file (`beginOpen`), so a
-refused command is told which photo is still opening and an unmount of the lane does not end it. A file refused for want of the
-custody is not a request: it ends nothing of the add that holds it. Cancelling the command while its decode still runs does not
-end the custody. A tree without a `FileProvider` holds nothing. Only this route is migrated; the other commands keep their own gates until they consume the same
+while Add Photo holds it, Open and drop are refused the same way, whatever the ledger could still grant. Once a file is chosen
+the hold becomes the decode custody of that file (`beginOpen`), so a refused command is told which photo is still opening and an
+unmount of the lane does not end it. Cancelling the command while its decode still runs does not end the custody. A tree without
+a `FileProvider` holds nothing. Only this route is migrated; the other commands keep their own gates until they consume the same
 custody.
+
+The custody ends exactly once, and only when the work is physically over: when the picker is dismissed with no file or cannot
+be opened, when an add that did no work is refused, or, for an add that did work, after the decoder scratch has been handed back
+and the staged canvases (and any they replaced) are confirmed freed. A layout effect may free those canvases after the photo is
+already published, so the end of the loader or of the publication is not the end of the custody. If the scratch cannot be handed
+back, a cleanup step failed, or a staged canvas could not be freed, the custody is NOT given back: the accepted photo stays, the
+add tells the user to save and reload before opening or adding another, and no new producer starts beside memory that is not known
+to be gone.
+
+Each chooser request makes its own `<input>` (the pattern the Open picker uses), listens to its own `change` and `cancel`, and is
+taken out of service, listeners removed and element detached, as soon as it is answered or dismissed. A stale or repeated event of
+an older chooser therefore cannot consume the hold of a newer request, cancel an add that is already decoding, or start a second
+decode, and there is no input outside a request, so no file reaches the add except through a chooser that asked for it. A file
+refused for want of the custody is not a request: it ends nothing of the add that holds it. The loader is given the add's
+`isWanted` (this operation is still the live one and its admission is still current), so a request that was torn down or whose
+admission lapsed during the file sniff or header preflight stops before the object URL, the image source or the bitmap; a read or
+native decode that has already started is not stopped and drains under the custody. The loader's own per-chunk PNG header loop
+after a cancel is a separate residual (PEWORK-1642).
+
+The tests mount the real providers and ledger with a stubbed chooser and hand-held decodes: they are controlled ports. A real
+two-photo run with a native chooser in a browser stays PEWORK-1432.
 
 Startup never restores automatically. It reads the whole stored recovery record (`loadAutosave`: the metadata and the
 PSD bytes, not a metadata-only query), keeps the metadata for the banner and decodes nothing; the copy is opened only

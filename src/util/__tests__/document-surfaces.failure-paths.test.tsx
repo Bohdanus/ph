@@ -53,6 +53,24 @@ afterEach(() => {
   resetUnfreedDocumentSurfacesForTests();
 });
 
+describe('asking to be told when the canvases cannot be confirmed freed', () => {
+  it('is never told when they are freed, whether the stage ends before or after it asked', () => {
+    const { refs } = group();
+    const settled = vi.fn();
+    const doubtful = vi.fn();
+    const stage = prepareDocumentSurfaces(refs, 'new', 20, 30, 1);
+    stage.whenSettled(settled, doubtful);
+
+    stage.cancel();
+
+    expect(settled).toHaveBeenCalledOnce();
+    expect(doubtful).not.toHaveBeenCalled();
+    stage.whenSettled(settled, doubtful);
+    expect(settled).toHaveBeenCalledTimes(2);
+    expect(doubtful).not.toHaveBeenCalled();
+  });
+});
+
 describe('a replacement that throws part-way', () => {
   it('rolls every shown canvas back, gives the staged ones back with no pixels, settles once, and accepts another staging', () => {
     const { refs, old, shown, failures } = group();
@@ -537,6 +555,32 @@ describe('owner authority during publication', () => {
       expect(refs[1]!.current).toBe(old[1]);
       // What the unmounted owner last showed cannot be confirmed gone: that is the doubt, and it stays.
       expect(hasUnfreedDocumentSurfaces()).toBe(true);
+      expect(settled).not.toHaveBeenCalled();
+    });
+
+    it('tells whoever asked to be told when that stage ends unfreed, at once if it already has, and never when it is freed', () => {
+      const { refs, afterShowing, unmount } = mountedGroup();
+      const settled = vi.fn();
+      const doubtful = vi.fn();
+      const stage = prepareDocumentSurfaces(refs, 'new', 20, 30, 1);
+      stage.whenSettled(settled, doubtful);
+      afterShowing[1] = () => {
+        unmount(0);
+      };
+      afterShowing[2] = () => {
+        throw new Error('the third surface refused');
+      };
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+      expect(() => publishDocumentSurfaces(refs[0]!, 'new')).toThrow('the third surface refused');
+
+      expect(hasUnfreedDocumentSurfaces()).toBe(true);
+      expect(settled).not.toHaveBeenCalled();
+      expect(doubtful).toHaveBeenCalledOnce();
+      // Asked after the doubt is already known: told at once, still never settled.
+      const late = vi.fn();
+      stage.whenSettled(settled, late);
+      expect(late).toHaveBeenCalledOnce();
       expect(settled).not.toHaveBeenCalled();
     });
 

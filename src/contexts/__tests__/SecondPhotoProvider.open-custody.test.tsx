@@ -1,20 +1,31 @@
 /**
- * PEWORK-1672 first slice: Add Photo and Open share ONE custody, the Open lane's, across the provider boundary (FileProvider sits
- * above the store; SecondPhotoProvider below it). Whichever command asks first wins; the other is refused with nothing else
- * changed, even with bytes to spare; the custody ends only when the photo is published or refused, or the picker is dismissed,
- * and never because a command was cancelled while its decode was still running.
+ * PEWORK-1672: Add Photo and Open share ONE custody, the Open lane's, across the provider boundary (FileProvider sits above the
+ * store; SecondPhotoProvider below it). Whichever command asks first wins; the other is refused with nothing else changed, even
+ * with bytes to spare.
+ *
+ * First slice: the custody is taken before the chooser and ends only when the photo is published or refused, or the picker is
+ * dismissed, never because a command was cancelled while its decode was still running.
+ * Second slice: (a) it ends only when the work is PHYSICALLY over: the staged canvases and the decoder scratch confirmed freed,
+ * which a layout effect may do after the photo is already published; with a failed drain or cleanup it stays, and the user is
+ * told, without the accepted photo being rolled back. (b) Every chooser is its own element and request: a stale or repeated
+ * cancel/change of an old one finds nothing to do, and no file reaches the add except through a chooser that asked for it.
+ * (c) The loader is asked, before each step that reads or starts a native decode, whether the add is still the live one.
  *
  * The real FileProvider, StoreProvider, WorkspaceProvider, SecondPhotoProvider and ledger are mounted in the app's own order.
- * Only the admission module is stood in for, and the decode is held by hand, which is the one thing a test can do to a native
- * decode. No flag is enabled: the stand-in for the admission module is the qualified test-only profile.
+ * Only the admission module is stood in for, the chooser is a stub (its click is counted, its events are dispatched by hand),
+ * and decodes are held by hand, which is the one thing a test can do to a native decode. These are mounted controlled ports:
+ * a real two-photo run in a browser with a native chooser stays PEWORK-1432. No flag is enabled: the stand-in for the
+ * admission module is the qualified test-only profile.
  *
  * Fails if: Add takes no hold, or takes it after the chooser or a notice; Open or Add proceeds while the other holds; a refused
  * command changes the picker, the busy flag or the hold; the hold is given back when the command is cancelled but its decode has
- * not settled; a stale or old-mount release ends a newer owner's hold; or a picker that cannot open keeps the custody.
+ * not settled, or when the loader returns but the layout drain has not; a stale or old-mount release ends a newer owner's hold;
+ * a drain that failed gives the custody back; a late event of an old chooser consumes the hold, starts a decode or frees the busy
+ * flag; or an add that is no longer wanted still starts a native image.
  */
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { StrictMode, useLayoutEffect, useState } from 'react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 const admissionMock = vi.hoisted(() => ({ reserve: vi.fn() }));
 vi.mock('../second-photo-open-admission.ts', () => ({
@@ -26,11 +37,52 @@ vi.mock('../image-load-save-utils.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../image-load-save-utils.ts')>();
   return { ...actual, loadDocumentFile: vi.fn() };
 });
+const display = vi.hoisted(() => ({ failRetry: false }));
+vi.mock('../display-backing.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../display-backing.ts')>();
+  return {
+    ...actual,
+    retryDisplayBacking: () => {
+      if (display.failRetry) throw new Error('display retry failed');
+      actual.retryDisplayBacking();
+    },
+  };
+});
+// The staged canvases settle by hand when asked to: a layout effect drains them after the photo is already published.
+const staging = vi.hoisted(() => ({
+  hold: false,
+  fail: false,
+  unfreed: false,
+  /** The held settlement ends in doubt (a canvas that could not be confirmed freed), as `document-surfaces` reports it. */
+  doubt: false,
+  waiting: [] as Array<() => void>,
+  runs: [] as Array<() => void>,
+}));
+vi.mock('../../util/document-surfaces.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../util/document-surfaces.ts')>();
+  return {
+    ...actual,
+    leftSurfacesUnfreed: (error: unknown) => staging.unfreed || actual.leftSurfacesUnfreed(error),
+    prepareDocumentSurfaces: (...args: Parameters<typeof actual.prepareDocumentSurfaces>) => {
+      if (staging.fail) throw new Error('no second canvas');
+      const staged = actual.prepareDocumentSurfaces(...args);
+      if (!staging.hold) return staged;
+      return {
+        ...staged,
+        whenSettled: (run: () => void, onUnfreed?: () => void) => {
+          staging.runs.push(run);
+          staging.waiting.push(() => (staging.doubt ? onUnfreed?.() : staged.whenSettled(run, onUnfreed)));
+        },
+      };
+    },
+  };
+});
 
 import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
 import { reserveForHolder } from '../../engine/memory/workspace-holder-lease.ts';
 import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
 import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
+import { crc32 } from '../../engine/memory/png-open-preflight.ts';
 import { disposeDisplayBacking } from '../display-backing.ts';
 import { setExportMemoryPolicy } from '../export-memory-gate.ts';
 import { loadDocumentFile } from '../image-load-save-utils.ts';
@@ -38,6 +90,7 @@ import { SecondPhotoProvider } from '../SecondPhotoProvider.tsx';
 import { useSecondPhotoOpen } from '../second-photo-open-context.ts';
 import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
 import { FileProvider, useFile } from '../useFile.tsx';
+import { stubChooser } from './second-photo-chooser.ts';
 import { WorkspaceProvider } from '../WorkspaceContext.tsx';
 import type { OpenReservation } from '../open-decode-lane.ts';
 
@@ -96,7 +149,7 @@ function Harness() {
     <>
       <button onClick={() => dispatch({ type: 'REPLACE_DOCUMENT', payload: payload('custody-a') })}>Seed A</button>
       <button onClick={add.openPicker}>Add Photo</button>
-      <output data-testid="add-busy">{String(add.busy)}</output>
+      <span data-testid="add-busy">{String(add.busy)}</span>
     </>
   );
 }
@@ -116,17 +169,23 @@ const tree = (
 let ledger: WorkspaceMemoryLedger;
 const held: OpenReservation[] = [];
 
-function admit() {
+/** Whether the admission still holds: a test lapses it to say the user's situation changed while the file was being read. */
+const admission = { current: true };
+/** Every reservation the stand-in admission granted: one a refused add had to keep charged is failed at the end of the test. */
+const granted: Array<{ state: string; fail: () => void }> = [];
+
+function admit(drained: () => void = vi.fn()) {
   const reserved = reserveForHolder(ledger, SECOND.width * SECOND.height * 4);
   if (!reserved.ok) throw new Error('test reservation failed');
+  granted.push(reserved.pending);
   return {
     ok: true,
     ...SECOND,
     finalBytes: SECOND.width * SECOND.height * 4,
     peakExtraBytes: 0,
     pending: reserved.pending,
-    scratch: { bytes: 100, held: true, drained: vi.fn() },
-    isCurrent: () => true,
+    scratch: { bytes: 100, held: true, drained },
+    isCurrent: () => admission.current,
     qualifiesDecoded: () => true,
   };
 }
@@ -138,10 +197,27 @@ function isFree() {
   return taken !== null;
 }
 
-/** The hidden input Add Photo owns; its `click` is what opens the chooser. */
-const addInput = () => screen.getByTestId('second-photo-file-input') as HTMLInputElement;
-const choose = (name = 'b.png') =>
-  fireEvent.change(addInput(), { target: { files: [new File(['png bytes'], name, { type: 'image/png' })] } });
+/**
+ * Add Photo makes a new element for every chooser request and takes it out of the page once it is answered or dismissed, so the
+ * live one exists only while a chooser is waiting. A test that wants a stale one keeps its own reference.
+ */
+const liveInput = () => screen.queryByTestId('second-photo-file-input') as HTMLInputElement | null;
+const addInput = () => {
+  const input = liveInput();
+  if (!input) throw new Error('no chooser is waiting');
+  return input;
+};
+const choose = (
+  name = 'b.png',
+  input: HTMLInputElement = addInput(),
+  file: File = new File(['png bytes'], name, { type: 'image/png' })
+) => fireEvent.change(input, { target: { files: [file] } });
+const dismiss = (input: HTMLInputElement = addInput()) => fireEvent(input, new Event('cancel'));
+const addPhoto = () => fireEvent.click(screen.getByRole('button', { name: 'Add Photo' }));
+const settleLayout = () =>
+  act(() => {
+    for (const settle of staging.waiting.splice(0)) settle();
+  });
 
 function mount(element = tree) {
   const view = render(element);
@@ -171,6 +247,20 @@ function holdBitmap() {
 }
 
 const liveDocumentId = () => handle.store.getCurrentState().documentId;
+const busy = () => screen.getByTestId('add-busy');
+
+/** One whole add, from the click to the published photo, with the native steps held until the test lets them end. */
+async function addUntilPublished(name = 'b.png') {
+  const finishDecode = holdDecode();
+  const finishBitmap = holdBitmap();
+  addPhoto();
+  choose(name);
+  await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledOnce());
+  await finishDecode();
+  await waitFor(() => expect(globalThis.createImageBitmap).toHaveBeenCalledOnce());
+  await finishBitmap();
+  await waitFor(() => expect(liveDocumentId()).not.toBe('custody-a'));
+}
 
 beforeEach(() => {
   ledger = new WorkspaceMemoryLedger(BUDGET);
@@ -178,6 +268,7 @@ beforeEach(() => {
   vi.mocked(loadDocumentFile).mockReset();
   admissionMock.reserve.mockReset();
   admissionMock.reserve.mockImplementation(async () => admit());
+  admission.current = true;
   vi.stubGlobal(
     'createImageBitmap',
     vi.fn(async () => ({ ...SECOND, close: vi.fn() }) as unknown as ImageBitmap)
@@ -186,8 +277,19 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  // A layout drain the test left waiting would leave canvases charged, and the ledger refuses to be reset over them.
+  act(() => {
+    for (const settle of staging.waiting.splice(0)) settle();
+  });
+  staging.hold = false;
+  staging.fail = false;
+  staging.unfreed = false;
+  staging.doubt = false;
+  display.failRetry = false;
+  staging.runs.length = 0;
   for (const reservation of held.splice(0)) reservation.release();
   cleanup();
+  for (const pending of granted.splice(0)) if (pending.state === 'pending') pending.fail();
   disposeDisplayBacking();
   setExportMemoryPolicy(null);
   vi.unstubAllGlobals();
@@ -200,12 +302,14 @@ describe('Open holds the custody when Add Photo is asked', () => {
     const opening = handle.open.reserveOpen();
     expect(opening).not.toBeNull();
     held.push(opening!);
-    const click = vi.spyOn(addInput(), 'click');
+    const click = stubChooser();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Add Photo' }));
+    addPhoto();
 
     expect(click).not.toHaveBeenCalled();
-    expect(screen.getByTestId('add-busy')).toHaveTextContent('false');
+    // No chooser was made: there is no element a file could arrive on.
+    expect(liveInput()).toBeNull();
+    expect(busy()).toHaveTextContent('false');
     expect(screen.getByText(NOTICE)).toBeInTheDocument();
     expect(admissionMock.reserve).not.toHaveBeenCalled();
     expect(ledger.snapshot()).toMatchObject({ liveBytes: 0, unmaterializedBytes: 0, openReservations: 0 });
@@ -216,26 +320,15 @@ describe('Open holds the custody when Add Photo is asked', () => {
   it('serves the picker once Open has given its hold back', () => {
     mount();
     const opening = handle.open.reserveOpen()!;
-    const click = vi.spyOn(addInput(), 'click');
-    fireEvent.click(screen.getByRole('button', { name: 'Add Photo' }));
+    const click = stubChooser();
+    addPhoto();
     expect(click).not.toHaveBeenCalled();
 
     opening.release();
-    fireEvent.click(screen.getByRole('button', { name: 'Add Photo' }));
+    addPhoto();
 
     expect(click).toHaveBeenCalledOnce();
-    expect(screen.getByTestId('add-busy')).toHaveTextContent('true');
-  });
-
-  it('refuses a file that arrives without going through the picker while Open holds, and changes nothing', async () => {
-    mount();
-    held.push(handle.open.reserveOpen()!);
-
-    choose();
-
-    expect(await screen.findByText(NOTICE)).toBeInTheDocument();
-    expect(admissionMock.reserve).not.toHaveBeenCalled();
-    expect(loadDocumentFile).not.toHaveBeenCalled();
+    expect(busy()).toHaveTextContent('true');
   });
 });
 
@@ -243,12 +336,12 @@ describe('Add Photo holds the custody when Open is asked', () => {
   it('takes it before the chooser opens, and refuses Open outright while the picker is up', async () => {
     mount();
     let freeAtChooser: boolean | undefined;
-    const click = vi.spyOn(addInput(), 'click').mockImplementation(() => {
+    const click = vi.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(() => {
       // By the time the chooser is asked for, the custody is already Add's.
       freeAtChooser = isFree();
     });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Add Photo' }));
+    addPhoto();
 
     expect(click).toHaveBeenCalledOnce();
     expect(freeAtChooser).toBe(false);
@@ -260,67 +353,148 @@ describe('Add Photo holds the custody when Open is asked', () => {
 
   it('gives the custody back when the picker is dismissed with no file, by cancel or by an empty choice', () => {
     mount();
-    vi.spyOn(addInput(), 'click').mockImplementation(() => undefined);
+    stubChooser();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Add Photo' }));
+    addPhoto();
     expect(isFree()).toBe(false);
-    fireEvent(addInput(), new Event('cancel'));
+    dismiss();
     expect(isFree()).toBe(true);
+    expect(liveInput()).toBeNull();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Add Photo' }));
+    addPhoto();
     expect(isFree()).toBe(false);
     fireEvent.change(addInput(), { target: { files: [] } });
     expect(isFree()).toBe(true);
+    expect(liveInput()).toBeNull();
+    expect(busy()).toHaveTextContent('false');
   });
 
-  it('gives the custody back when the chooser cannot be opened', () => {
+  it('gives the custody back when the chooser cannot be opened, and leaves no element behind', () => {
     mount();
-    vi.spyOn(addInput(), 'click').mockImplementation(() => {
+    vi.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(() => {
       throw new Error('no chooser');
     });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Add Photo' }));
+    addPhoto();
 
-    expect(screen.getByTestId('add-busy')).toHaveTextContent('false');
+    expect(busy()).toHaveTextContent('false');
     expect(isFree()).toBe(true);
+    expect(liveInput()).toBeNull();
+  });
+});
+
+describe('every chooser is its own request', () => {
+  it('offers no element outside a request, and takes it away when the photo is chosen', async () => {
+    mount();
+    stubChooser();
+    expect(liveInput()).toBeNull();
+
+    addPhoto();
+    expect(liveInput()).not.toBeNull();
+    const finishDecode = holdDecode();
+    const finishBitmap = holdBitmap();
+    choose();
+    // Taken out of service at once, before anything is decoded.
+    expect(liveInput()).toBeNull();
+    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledOnce());
+    await finishDecode();
+    await finishBitmap();
+    await waitFor(() => expect(liveDocumentId()).not.toBe('custody-a'));
+    expect(liveInput()).toBeNull();
+  });
+
+  it('lets a late cancel of a chooser that already produced its photo end nothing: the add, the busy flag and the custody stay', async () => {
+    mount();
+    stubChooser();
+    const finishDecode = holdDecode();
+    const finishBitmap = holdBitmap();
+    addPhoto();
+    const answered = addInput();
+    choose('b.png', answered);
+    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledOnce());
+
+    dismiss(answered);
+
+    expect(busy()).toHaveTextContent('true');
+    expect(isFree()).toBe(false);
+    // The refusal names the photo being decoded, which the hold became when its file was chosen.
+    await expect(handle.open.openLoadImageDialog()).resolves.toBeNull();
+    expect(await screen.findByText(/"b\.png" is still being opened/)).toBeInTheDocument();
+    expect(loadDocumentFile).toHaveBeenCalledOnce();
+
+    await finishDecode();
+    await finishBitmap();
+    await waitFor(() => expect(liveDocumentId()).not.toBe('custody-a'));
+    await waitFor(() => expect(isFree()).toBe(true));
+    expect(busy()).toHaveTextContent('false');
+  });
+
+  it('starts no second decode when the same chooser answers twice, and says nothing about it', async () => {
+    mount();
+    stubChooser();
+    const finishDecode = holdDecode();
+    const finishBitmap = holdBitmap();
+    addPhoto();
+    const answered = addInput();
+    choose('b.png', answered);
+    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledOnce());
+
+    choose('c.png', answered);
+
+    expect(loadDocumentFile).toHaveBeenCalledOnce();
+    expect(admissionMock.reserve).toHaveBeenCalledOnce();
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(busy()).toHaveTextContent('true');
+    await finishDecode();
+    await finishBitmap();
+    await waitFor(() => expect(liveDocumentId()).not.toBe('custody-a'));
+    await waitFor(() => expect(isFree()).toBe(true));
+    // Exactly one photo was added: the repeated answer never reached the admission.
+    expect(admissionMock.reserve).toHaveBeenCalledOnce();
+  });
+
+  it('cannot let a dismissed chooser consume the hold of the next request, by change or by cancel', async () => {
+    mount();
+    stubChooser();
+    addPhoto();
+    const old = addInput();
+    dismiss(old);
+    expect(isFree()).toBe(true);
+
+    addPhoto();
+    const fresh = addInput();
+    expect(fresh).not.toBe(old);
+    expect(isFree()).toBe(false);
+
+    // The old chooser's late events: neither a file nor a cancel is the new request's.
+    choose('late.png', old);
+    dismiss(old);
+    expect(loadDocumentFile).not.toHaveBeenCalled();
+    expect(admissionMock.reserve).not.toHaveBeenCalled();
+    expect(isFree()).toBe(false);
+    expect(busy()).toHaveTextContent('true');
+    expect(liveInput()).toBe(fresh);
+
+    // The new request is still answerable, and starts its own decode.
+    const finishDecode = holdDecode();
+    const finishBitmap = holdBitmap();
+    choose('b.png', fresh);
+    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledOnce());
+    await finishDecode();
+    await finishBitmap();
+    await waitFor(() => expect(liveDocumentId()).not.toBe('custody-a'));
+    await waitFor(() => expect(isFree()).toBe(true));
   });
 });
 
 describe('the custody is physical: it ends when the decode has settled, not when the command is cancelled', () => {
-  it('keeps refusing Open and Add after the picker is cancelled mid-decode, until the held decode drains, then serves a fresh one', async () => {
-    mount();
-    vi.spyOn(addInput(), 'click').mockImplementation(() => undefined);
-    const finishDecode = holdDecode();
-
-    fireEvent.click(screen.getByRole('button', { name: 'Add Photo' }));
-    choose();
-    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledOnce());
-    expect(isFree()).toBe(false);
-
-    // The user cancels (or another command supersedes this one): logically over, physically still decoding.
-    fireEvent(addInput(), new Event('cancel'));
-    expect(screen.getByTestId('add-busy')).toHaveTextContent('false');
-    expect(isFree()).toBe(false);
-    fireEvent.click(screen.getByRole('button', { name: 'Add Photo' }));
-    // The refusal names the photo being decoded, which the hold became when its file was chosen.
-    expect(screen.getByText(/"b\.png" is still being opened/)).toBeInTheDocument();
-    expect(loadDocumentFile).toHaveBeenCalledOnce();
-
-    // The decode drains. Only now may another command take the custody, and it is served.
-    await finishDecode();
-    await waitFor(() => expect(isFree()).toBe(true));
-    fireEvent.click(screen.getByRole('button', { name: 'Add Photo' }));
-    expect(screen.getByTestId('add-busy')).toHaveTextContent('true');
-    expect(isFree()).toBe(false);
-  });
-
   it('ends the custody only after the native bitmap step and the publication, not when the loader returns', async () => {
     mount();
-    vi.spyOn(addInput(), 'click').mockImplementation(() => undefined);
+    stubChooser();
     const finishDecode = holdDecode();
     const finishBitmap = holdBitmap();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Add Photo' }));
+    addPhoto();
     choose();
     await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledOnce());
     expect(isFree()).toBe(false);
@@ -333,16 +507,16 @@ describe('the custody is physical: it ends when the decode has settled, not when
 
     await finishBitmap();
     await waitFor(() => expect(liveDocumentId()).not.toBe('custody-a'));
-    await waitFor(() => expect(screen.getByTestId('add-busy')).toHaveTextContent('false'));
+    await waitFor(() => expect(busy()).toHaveTextContent('false'));
     expect(isFree()).toBe(true);
   });
 
   it('gives the custody back when the decode fails, and the photo that was open stays', async () => {
     mount();
-    vi.spyOn(addInput(), 'click').mockImplementation(() => undefined);
+    stubChooser();
     vi.mocked(loadDocumentFile).mockRejectedValueOnce(new Error('cannot decode that file'));
 
-    fireEvent.click(screen.getByRole('button', { name: 'Add Photo' }));
+    addPhoto();
     expect(isFree()).toBe(false);
     choose();
 
@@ -351,51 +525,12 @@ describe('the custody is physical: it ends when the decode has settled, not when
     expect(isFree()).toBe(true);
   });
 
-  it('takes its own custody for a file that did not come through the picker, when it is free, and ends it with the add', async () => {
-    mount();
-    const finishDecode = holdDecode();
-    const finishBitmap = holdBitmap();
-
-    choose();
-    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledOnce());
-    expect(isFree()).toBe(false);
-
-    await finishDecode();
-    await finishBitmap();
-    await waitFor(() => expect(liveDocumentId()).not.toBe('custody-a'));
-    await waitFor(() => expect(isFree()).toBe(true));
-  });
-
-  it('lets the first photo finish when a second file is chosen while it is still being decoded', async () => {
-    mount();
-    vi.spyOn(addInput(), 'click').mockImplementation(() => undefined);
-    const finishDecode = holdDecode();
-    const finishBitmap = holdBitmap();
-
-    fireEvent.click(screen.getByRole('button', { name: 'Add Photo' }));
-    choose('b.png');
-    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledOnce());
-
-    // A refused file is not a request: it ends nothing of the add that holds the custody and leaves its busy flag alone.
-    choose('c.png');
-    expect(await screen.findByText(/"b\.png" is still being opened/)).toBeInTheDocument();
-    expect(loadDocumentFile).toHaveBeenCalledOnce();
-    expect(screen.getByTestId('add-busy')).toHaveTextContent('true');
-
-    await finishDecode();
-    await finishBitmap();
-    await waitFor(() => expect(liveDocumentId()).not.toBe('custody-a'));
-    await waitFor(() => expect(isFree()).toBe(true));
-    // Exactly one photo was added: the refused file never reached the admission.
-    expect(admissionMock.reserve).toHaveBeenCalledOnce();
-  });
-
   it('gives the custody back when the admission refuses the file', async () => {
     mount();
-    vi.spyOn(addInput(), 'click').mockImplementation(() => undefined);
+    stubChooser();
     admissionMock.reserve.mockResolvedValueOnce({ ok: false, message: 'over the reviewed envelope' });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Add Photo' }));
+    addPhoto();
     expect(isFree()).toBe(false);
     choose();
 
@@ -405,19 +540,371 @@ describe('the custody is physical: it ends when the decode has settled, not when
   });
 });
 
-describe('Add Photo goes away alone, with the file provider staying', () => {
-  /** The file provider stays; only the subtree with Add Photo can be taken away. */
-  function SwitchableAdd() {
-    const [shown, setShown] = useState(true);
-    useLayoutEffect(() => {
-      handle.hide = () => setShown(false);
-    });
-    return shown ? (
-      <SecondPhotoProvider>
-        <Harness />
-      </SecondPhotoProvider>
-    ) : null;
+/** The file provider stays; only the subtree with Add Photo can be taken away. */
+function SwitchableAdd() {
+  const [shown, setShown] = useState(true);
+  useLayoutEffect(() => {
+    handle.hide = () => setShown(false);
+  });
+  return shown ? (
+    <SecondPhotoProvider>
+      <Harness />
+    </SecondPhotoProvider>
+  ) : null;
+}
+
+describe('the custody ends with the physical drain, not with the published photo', () => {
+  it('holds it through a delayed layout drain with ample bytes, refusing Open and a new Add until it is confirmed', async () => {
+    mount();
+    const click = stubChooser();
+    staging.hold = true;
+    const drained = vi.fn();
+    admissionMock.reserve.mockImplementationOnce(async () => admit(drained));
+
+    await addUntilPublished();
+    await waitFor(() => expect(staging.waiting).toHaveLength(1));
+
+    // The photo is published and the add is idle, but its staged canvases are not yet confirmed freed.
+    expect(busy()).toHaveTextContent('false');
+    expect(drained).not.toHaveBeenCalled();
+    expect(ledger.snapshot().availableBytes).toBeGreaterThan(BUDGET / 2);
+    expect(isFree()).toBe(false);
+    await expect(handle.open.openLoadImageDialog()).resolves.toBeNull();
+    addPhoto();
+    expect(click).toHaveBeenCalledOnce();
+    expect(admissionMock.reserve).toHaveBeenCalledOnce();
+    expect((await screen.findAllByText(NOTICE)).length).toBeGreaterThan(0);
+
+    await settleLayout();
+
+    expect(drained).toHaveBeenCalledOnce();
+    expect(isFree()).toBe(true);
+    // A fresh request is served now.
+    addPhoto();
+    expect(click).toHaveBeenCalledTimes(2);
+    expect(busy()).toHaveTextContent('true');
+    dismiss();
+  });
+
+  it('lets an old drain run again end nothing of a newer holder', async () => {
+    mount();
+    stubChooser();
+    staging.hold = true;
+    await addUntilPublished();
+    await waitFor(() => expect(staging.waiting).toHaveLength(1));
+    await settleLayout();
+    expect(isFree()).toBe(true);
+
+    const newer = handle.open.reserveOpen();
+    expect(newer).not.toBeNull();
+    held.push(newer!);
+    // The old add's drain callback fires again, late: its token is spent.
+    act(() => staging.runs[0]());
+
+    expect(isFree()).toBe(false);
+    newer!.release();
+    expect(isFree()).toBe(true);
+  });
+
+  it('keeps the custody and tells the user when the scratch cannot be handed back, without undoing the accepted photo', async () => {
+    mount();
+    stubChooser();
+    staging.hold = true;
+    admissionMock.reserve.mockImplementationOnce(async () =>
+      admit(() => {
+        throw new Error('release failed');
+      })
+    );
+    await addUntilPublished();
+    await waitFor(() => expect(staging.waiting).toHaveLength(1));
+
+    await settleLayout();
+
+    expect(await screen.findByRole('status')).toHaveTextContent(/could not be confirmed freed/);
+    expect(liveDocumentId()).not.toBe('custody-a');
+    expect(isFree()).toBe(false);
+    await expect(handle.open.openLoadImageDialog()).resolves.toBeNull();
+    addPhoto();
+    expect(liveInput()).toBeNull();
+  });
+
+  it('keeps the custody and tells the user when the staged canvases cannot be confirmed freed, without undoing the accepted photo', async () => {
+    mount();
+    stubChooser();
+    staging.hold = true;
+    staging.doubt = true;
+    const drained = vi.fn();
+    admissionMock.reserve.mockImplementationOnce(async () => admit(drained));
+    await addUntilPublished();
+    await waitFor(() => expect(staging.waiting).toHaveLength(1));
+
+    await settleLayout();
+
+    expect(await screen.findByRole('status')).toHaveTextContent(/could not be confirmed freed/);
+    // The scratch is not handed back over canvases that may still be charged.
+    expect(drained).not.toHaveBeenCalled();
+    expect(liveDocumentId()).not.toBe('custody-a');
+    expect(isFree()).toBe(false);
+  });
+
+  it('does not let a failed display-backing retry decide the custody: the scratch was handed back and the canvases are freed', async () => {
+    mount();
+    stubChooser();
+    staging.hold = true;
+    display.failRetry = true;
+    const drained = vi.fn();
+    admissionMock.reserve.mockImplementationOnce(async () => admit(drained));
+    await addUntilPublished();
+    await waitFor(() => expect(staging.waiting).toHaveLength(1));
+
+    await settleLayout();
+
+    expect(drained).toHaveBeenCalledOnce();
+    expect(isFree()).toBe(true);
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  it('keeps the custody when a bitmap that was never adopted will not close, and says why next to the refusal', async () => {
+    mount();
+    stubChooser();
+    const finishDecode = holdDecode();
+    vi.mocked(globalThis.createImageBitmap).mockResolvedValueOnce({
+      width: 9,
+      height: 9,
+      close: () => {
+        throw new Error('close failed');
+      },
+    } as unknown as ImageBitmap);
+
+    addPhoto();
+    choose();
+    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledOnce());
+    await finishDecode();
+
+    const status = await screen.findByRole('status');
+    expect(status).toHaveTextContent(/did not match its PNG header/);
+    expect(status).toHaveTextContent(/could not be confirmed freed/);
+    expect(liveDocumentId()).toBe('custody-a');
+    expect(isFree()).toBe(false);
+  });
+
+  it('keeps the custody when staging fails and a staged canvas cannot be freed', async () => {
+    mount();
+    stubChooser();
+    staging.fail = true;
+    staging.unfreed = true;
+    const finishDecode = holdDecode();
+    addPhoto();
+    choose();
+    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledOnce());
+    await finishDecode();
+
+    const status = await screen.findByRole('status');
+    expect(status).toHaveTextContent(/no second canvas/);
+    expect(status).toHaveTextContent(/could not be confirmed freed/);
+    expect(isFree()).toBe(false);
+  });
+
+  it('gives the custody back when staging fails but nothing it staged is left', async () => {
+    mount();
+    stubChooser();
+    staging.fail = true;
+    const finishDecode = holdDecode();
+    addPhoto();
+    choose();
+    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledOnce());
+    await finishDecode();
+
+    expect(await screen.findByRole('status')).toHaveTextContent(/no second canvas/);
+    await waitFor(() => expect(isFree()).toBe(true));
+    expect(screen.getByRole('status')).not.toHaveTextContent(/could not be confirmed freed/);
+  });
+});
+
+describe('the loader is asked, before each step that starts native work, whether this add is still the live one', () => {
+  /** A real, valid PNG (header, IEND): had the add still been wanted, the loader would go on to the native image. */
+  function pngFile(name = 'b.png') {
+    const bytes = new Uint8Array(45);
+    const view = new DataView(bytes.buffer);
+    bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    view.setUint32(8, 13);
+    bytes.set([0x49, 0x48, 0x44, 0x52], 12);
+    view.setUint32(16, SECOND.width);
+    view.setUint32(20, SECOND.height);
+    bytes.set([8, 6, 0, 0, 0], 24);
+    view.setUint32(29, crc32(bytes, 12, 29));
+    view.setUint32(33, 0);
+    bytes.set([0x49, 0x45, 0x4e, 0x44], 37);
+    view.setUint32(41, crc32(bytes, 37, 41));
+    return new File([bytes], name, { type: 'image/png' });
   }
+
+  /** Runs the real loader on the file Add made, with its first read held, and counts everything native it could start. */
+  async function heldPreflight() {
+    const actual = await vi.importActual<typeof import('../image-load-save-utils.ts')>('../image-load-save-utils.ts');
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const createUrl = vi.fn(() => 'blob:never');
+    const originals = {
+      create: Object.getOwnPropertyDescriptor(URL, 'createObjectURL'),
+      revoke: Object.getOwnPropertyDescriptor(URL, 'revokeObjectURL'),
+    };
+    Object.defineProperty(URL, 'createObjectURL', { value: createUrl, configurable: true, writable: true });
+    Object.defineProperty(URL, 'revokeObjectURL', { value: vi.fn(), configurable: true, writable: true });
+    onTestFinished(() => {
+      for (const [name, original] of [
+        ['createObjectURL', originals.create],
+        ['revokeObjectURL', originals.revoke],
+      ] as const) {
+        if (original) Object.defineProperty(URL, name, original);
+        else delete (URL as unknown as Record<string, unknown>)[name];
+      }
+    });
+    const source = vi.spyOn(HTMLImageElement.prototype, 'src', 'set');
+    vi.mocked(loadDocumentFile).mockImplementationOnce((file, options) => {
+      const realSlice = file.slice.bind(file);
+      let sniffed = false;
+      vi.spyOn(file, 'slice').mockImplementation((start, end, type) => {
+        const part = realSlice(start, end, type);
+        if (sniffed) return part;
+        sniffed = true;
+        // The first read, the header sniff, does not return until the test says so.
+        return { arrayBuffer: async () => (await gate, part.arrayBuffer()) } as unknown as Blob;
+      });
+      return actual.loadDocumentFile(file, options);
+    });
+    return { release: () => act(async () => release()), createUrl, source };
+  }
+
+  it('stops before any native image when the admission lapses while the file is being sniffed, and a fresh add is served', async () => {
+    mount();
+    const click = stubChooser();
+    const { release, createUrl, source } = await heldPreflight();
+    const before = ledger.snapshot();
+
+    addPhoto();
+    choose('b.png', addInput(), pngFile());
+    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledOnce());
+    admission.current = false;
+    await release();
+
+    expect(await screen.findByRole('status')).toHaveTextContent(/superseded/);
+    expect(createUrl).not.toHaveBeenCalled();
+    expect(source).not.toHaveBeenCalled();
+    expect(globalThis.createImageBitmap).not.toHaveBeenCalled();
+    await waitFor(() => expect(isFree()).toBe(true));
+    // The exact prior charge: whatever the refused add took, it gave back.
+    expect(ledger.snapshot()).toMatchObject({
+      liveBytes: before.liveBytes,
+      unmaterializedBytes: before.unmaterializedBytes,
+      openReservations: before.openReservations,
+    });
+    expect(liveDocumentId()).toBe('custody-a');
+
+    admission.current = true;
+    addPhoto();
+    expect(click).toHaveBeenCalledTimes(2);
+    expect(busy()).toHaveTextContent('true');
+    dismiss();
+  });
+
+  it('stops before any native image when Add Photo is torn down while the file is being sniffed', async () => {
+    render(
+      <FileProvider>
+        <StoreProvider>
+          <WorkspaceProvider>
+            <FileProbe />
+            <SwitchableAdd />
+          </WorkspaceProvider>
+        </StoreProvider>
+      </FileProvider>
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Seed A' }));
+    stubChooser();
+    const { release, createUrl, source } = await heldPreflight();
+    const before = ledger.snapshot();
+
+    addPhoto();
+    choose('b.png', addInput(), pngFile());
+    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledOnce());
+    act(() => handle.hide());
+    // Teardown does not free the custody: the file is still being read.
+    expect(isFree()).toBe(false);
+    await release();
+
+    await waitFor(() => expect(isFree()).toBe(true));
+    expect(createUrl).not.toHaveBeenCalled();
+    expect(source).not.toHaveBeenCalled();
+    expect(globalThis.createImageBitmap).not.toHaveBeenCalled();
+    expect(ledger.snapshot()).toMatchObject({
+      liveBytes: before.liveBytes,
+      unmaterializedBytes: before.unmaterializedBytes,
+      openReservations: before.openReservations,
+    });
+  });
+
+  it('hands the loader a predicate bound to this operation and its admission, whatever the loader does with it', async () => {
+    mount();
+    stubChooser();
+    let wanted: (() => boolean) | undefined;
+    let fail!: (error: Error) => void;
+    vi.mocked(loadDocumentFile).mockImplementationOnce((_file, options) => {
+      wanted = options?.isWanted;
+      return new Promise((_resolve, reject) => {
+        fail = reject;
+      });
+    });
+
+    addPhoto();
+    choose();
+    await waitFor(() => expect(wanted).toBeDefined());
+    expect(wanted!()).toBe(true);
+    admission.current = false;
+    expect(wanted!()).toBe(false);
+    admission.current = true;
+    expect(wanted!()).toBe(true);
+
+    await act(async () => fail(new Error('stopped')));
+    await waitFor(() => expect(isFree()).toBe(true));
+  });
+
+  it('hands it a predicate that turns false when Add Photo is torn down', async () => {
+    render(
+      <FileProvider>
+        <StoreProvider>
+          <WorkspaceProvider>
+            <FileProbe />
+            <SwitchableAdd />
+          </WorkspaceProvider>
+        </StoreProvider>
+      </FileProvider>
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Seed A' }));
+    stubChooser();
+    let wanted: (() => boolean) | undefined;
+    let fail!: (error: Error) => void;
+    vi.mocked(loadDocumentFile).mockImplementationOnce((_file, options) => {
+      wanted = options?.isWanted;
+      return new Promise((_resolve, reject) => {
+        fail = reject;
+      });
+    });
+
+    addPhoto();
+    choose();
+    await waitFor(() => expect(wanted).toBeDefined());
+    expect(wanted!()).toBe(true);
+    act(() => handle.hide());
+    expect(wanted!()).toBe(false);
+
+    await act(async () => fail(new Error('stopped')));
+    await waitFor(() => expect(isFree()).toBe(true));
+  });
+});
+
+describe('Add Photo goes away alone, with the file provider staying', () => {
   const alone = (
     <FileProvider>
       <StoreProvider>
@@ -432,7 +919,7 @@ describe('Add Photo goes away alone, with the file provider staying', () => {
   it('releases the hold of a picker nobody answered, and ends nothing of a photo already being decoded', async () => {
     render(alone);
     fireEvent.click(screen.getByRole('button', { name: 'Seed A' }));
-    vi.spyOn(addInput(), 'click').mockImplementation(() => undefined);
+    stubChooser();
     fireEvent.click(screen.getByRole('button', { name: 'Add Photo' }));
     expect(isFree()).toBe(false);
 
@@ -444,7 +931,7 @@ describe('Add Photo goes away alone, with the file provider staying', () => {
   it('keeps the custody of a decode that is running when Add Photo goes away, until that decode has settled', async () => {
     render(alone);
     fireEvent.click(screen.getByRole('button', { name: 'Seed A' }));
-    vi.spyOn(addInput(), 'click').mockImplementation(() => undefined);
+    stubChooser();
     const finishDecode = holdDecode();
     fireEvent.click(screen.getByRole('button', { name: 'Add Photo' }));
     choose();
@@ -478,11 +965,11 @@ describe('a stale hold ends nothing of a newer owner', () => {
   it('survives the development double mount: a hold taken after it is the custody, and ends once', () => {
     render(<StrictMode>{tree}</StrictMode>);
     fireEvent.click(screen.getByRole('button', { name: 'Seed A' }));
-    vi.spyOn(addInput(), 'click').mockImplementation(() => undefined);
+    stubChooser();
 
     fireEvent.click(screen.getByRole('button', { name: 'Add Photo' }));
     expect(isFree()).toBe(false);
-    fireEvent(addInput(), new Event('cancel'));
+    dismiss();
 
     expect(isFree()).toBe(true);
   });

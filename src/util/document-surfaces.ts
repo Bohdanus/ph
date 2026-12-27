@@ -13,13 +13,15 @@ type Prepared = {
   entries: { ref: CanvasRef; owner: Owner; old: HTMLCanvasElement; next: HTMLCanvasElement }[];
   /**
    * `settled` once every canvas that is no longer shown, staged or outgoing, is known to be freed; `waiting` runs then.
-   * `unfreed` when that is not known: `waiting` never runs, so its owner keeps what it holds for these canvases.
+   * `unfreed` when that is not known: `waiting` never runs, so its owner keeps what it holds for these canvases, and
+   * `doubtful` (those who asked to be told of exactly that) runs instead.
    * An owner removed before its own replacement ran is not a doubt: it never showed a staged canvas, which is released and
    * confirmed, and the canvas it showed is no longer a surface anything shows or tracks. An owner removed after its own
    * replacement is: its staged canvas may be the last one it showed, so that stage stays `unfreed`.
    */
   state: 'pending' | 'settled' | 'unfreed';
   waiting: (() => void)[];
+  doubtful: (() => void)[];
 };
 const pending = new WeakMap<CanvasRef, Prepared>();
 const heldRefs = new WeakMap<CanvasRef, Prepared>();
@@ -80,10 +82,12 @@ function settle(prepared: Prepared, freed: boolean) {
   }
   prepared.state = freed ? 'settled' : 'unfreed';
   const waiting = prepared.waiting.splice(0);
+  const doubtful = prepared.doubtful.splice(0);
   if (freed) runWaiters(waiting);
   else {
     unfreedCanvases = true;
     console.error('A document canvas could not be freed; memory held for it stays charged');
+    runWaiters(doubtful);
   }
 }
 
@@ -134,7 +138,15 @@ export function prepareDocumentSurfaces(
   if (new Set(group).size !== group.length) throw new Error('Duplicate document canvas ref');
   if (group.some((ref) => heldRefs.has(ref))) throw new Error('Another document surface publication is pending');
 
-  const prepared: Prepared = { documentId, refs: group, entries: [], freeReplaced, state: 'pending', waiting: [] };
+  const prepared: Prepared = {
+    documentId,
+    refs: group,
+    entries: [],
+    freeReplaced,
+    state: 'pending',
+    waiting: [],
+    doubtful: [],
+  };
   try {
     for (const ref of group) heldRefs.set(ref, prepared);
     for (const ref of group) {
@@ -161,11 +173,15 @@ export function prepareDocumentSurfaces(
   }
   /**
    * Runs `run` once every staged or replaced canvas is freed: at once if they already are, and never if that cannot be
-   * confirmed.
+   * confirmed. `onUnfreed`, if given, runs instead exactly then (at once if that is already known), so an owner that keeps
+   * what it holds can still say why.
    */
-  const whenSettled = (run: () => void) => {
+  const whenSettled = (run: () => void, onUnfreed?: () => void) => {
     if (prepared.state === 'settled') runWaiters([run]);
-    else if (prepared.state === 'pending') prepared.waiting.push(run);
+    else if (prepared.state === 'pending') {
+      prepared.waiting.push(run);
+      if (onUnfreed) prepared.doubtful.push(onUnfreed);
+    } else if (onUnfreed) runWaiters([onUnfreed]);
   };
   if (prepared.entries.length === 0) {
     settle(prepared, true);
