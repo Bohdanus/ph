@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readPsd } from 'ag-psd';
+import { psdInkBands } from './helpers/psd-reader';
 import type { AutosaveMetadata } from '../src/contexts/autosave-storage';
 import { E2E_DEFAULT_DOCUMENT_STORAGE_KEY } from '../src/testing/e2e-startup';
 import { expect, test as base, type BrowserContext, type Page } from './fixtures/extended-test';
@@ -58,6 +58,10 @@ async function readCopy(page: Page): Promise<StoredCopy | null> {
   const snapshot = await page.evaluate(async () => {
     const db = await new Promise<IDBDatabase>((resolve, reject) => {
       const open = indexedDB.open('lightshop-autosave', 1);
+      open.onupgradeneeded = () => {
+        open.transaction?.abort();
+        reject(new Error('The editor has not created the autosave database'));
+      };
       open.onsuccess = () => resolve(open.result);
       open.onerror = () => reject(open.error);
     });
@@ -125,27 +129,6 @@ async function drawInBand(page: Page, band: number, expectedInk: readonly boolea
   await waitForBands(page, bands, expectedInk, { description: 'the intended stroke on the live canvas' });
 }
 
-function psdInkBands(copy: StoredCopy): boolean[] {
-  const { width, height, imageData } = readPsd(copy.psd, { useImageData: true });
-  if (!imageData || imageData.data.length !== width * height * 4) {
-    throw new Error('Recovery PSD has no full-size composite raster');
-  }
-  const ink = [false, false, false];
-  const pixels = imageData.data;
-  for (let y = 0; y < height; y++) {
-    const band = Math.floor((3 * y) / height);
-    if (ink[band]) continue;
-    for (let x = 0; x < width; x++) {
-      const offset = (y * width + x) * 4;
-      if (pixels[offset + 3] > 200 && pixels[offset] < 60 && pixels[offset + 1] < 60 && pixels[offset + 2] < 60) {
-        ink[band] = true;
-        break;
-      }
-    }
-  }
-  return ink;
-}
-
 async function reloadIntoRecovery(page: Page) {
   await page.evaluate(
     ({ bootKey, reloadKey }) => {
@@ -165,40 +148,86 @@ async function reloadIntoRecovery(page: Page) {
   }
 }
 
-async function holdDismissRead(page: Page) {
+// Observe the transaction that finishes B's checkpoint attempt. Never wait for B's
+// bytes to *replace* A. An exclusive writer that refuses before IDB will need to
+// expose its explicit refusal here as a second terminal outcome.
+async function observePeerWrite(page: Page) {
   await page.evaluate(() => {
-    const state = window as Window & { dismissReadCompleted?: boolean; releaseDismissRead?: () => void };
-    const begin = IDBDatabase.prototype.transaction;
-    IDBDatabase.prototype.transaction = function (...args: Parameters<IDBDatabase['transaction']>) {
-      const transaction = begin.apply(this, args);
-      if (this.name !== 'lightshop-autosave' || transaction.mode !== 'readonly') return transaction;
-      IDBDatabase.prototype.transaction = begin;
+    const state = window as Window & { peerWrite?: string };
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (...args: Parameters<IDBObjectStore['put']>) {
+      const request = put.apply(this, args);
+      const tx = this.transaction;
+      if (tx.db.name === 'lightshop-autosave' && this.name === 'documents' && args[0]?.key === 'current') {
+        IDBObjectStore.prototype.put = put;
+        tx.addEventListener(
+          'complete',
+          () => {
+            state.peerWrite = 'complete';
+          },
+          { once: true }
+        );
+        tx.addEventListener(
+          'abort',
+          () => {
+            state.peerWrite = 'abort';
+          },
+          { once: true }
+        );
+      }
+      return request;
+    };
+  });
+}
+
+interface DismissProbe {
+  observed?: { mode: IDBTransactionMode; metadata: AutosaveMetadata };
+  release?: () => void;
+}
+
+// Delay delivery to React only after the actual transaction finished. A readonly
+// lookup and an atomic readwrite compare/delete both use this exact store and key.
+// Nothing keeps a transaction open while the other tab writes.
+async function pauseDismissCompletion(page: Page) {
+  await page.evaluate(() => {
+    const probe: DismissProbe = {};
+    (window as Window & { dismissProbe?: DismissProbe }).dismissProbe = probe;
+    const get = IDBObjectStore.prototype.get;
+    IDBObjectStore.prototype.get = function (key) {
+      const request = get.call(this, key);
+      const tx = this.transaction;
+      if (tx.db.name !== 'lightshop-autosave' || this.name !== 'documents' || key !== 'current') return request;
+      IDBObjectStore.prototype.get = get;
       let complete: IDBTransaction['oncomplete'] = null;
-      Object.defineProperty(transaction, 'oncomplete', {
+      Object.defineProperty(tx, 'oncomplete', {
         configurable: true,
         get: () => complete,
         set: (handler: typeof complete) => {
           complete = handler;
         },
       });
-      transaction.addEventListener(
+      tx.addEventListener(
         'complete',
         (event) => {
-          state.dismissReadCompleted = true;
-          state.releaseDismissRead = () => {
-            state.releaseDismissRead = undefined;
-            complete?.call(transaction, event);
+          probe.observed = { mode: tx.mode, metadata: request.result?.metadata };
+          probe.release = () => {
+            probe.release = undefined;
+            complete?.call(tx, event);
           };
         },
         { once: true }
       );
-      return transaction;
+      return request;
     };
   });
 }
 
-const releaseDismissRead = (page: Page) =>
-  page.evaluate(() => (window as Window & { releaseDismissRead?: () => void }).releaseDismissRead?.());
+async function dismissObservation(page: Page) {
+  return page.evaluate(() => (window as Window & { dismissProbe?: DismissProbe }).dismissProbe?.observed);
+}
+
+const releaseDismiss = (page: Page) =>
+  page.evaluate(() => (window as Window & { dismissProbe?: DismissProbe }).dismissProbe?.release?.());
 
 test.describe('PEWORK-1632 two-tab recovery qualification', () => {
   test.use({ initialEntry: 'start-page' });
@@ -222,7 +251,7 @@ test.describe('PEWORK-1632 two-tab recovery qualification', () => {
   }) => {
     await drawInBand(page, 0, [true, false, false]);
     const original = await waitForCopy(page, 'A commits its first stroke', ({ historyIndex }) => historyIndex === 1);
-    expect(psdInkBands(original)).toEqual([true, false, false]);
+    expect(psdInkBands(original.psd)).toEqual([true, false, false]);
 
     const sameProfile = await openTab(context, false);
     await expect(banner(sameProfile)).toBeVisible();
@@ -251,21 +280,66 @@ test.describe('PEWORK-1632 two-tab recovery qualification', () => {
 
     await drawInBand(page, 0, [true, false, false]);
     const a = await waitForCopy(page, 'A commits its first stroke', ({ historyIndex }) => historyIndex === 1);
-    expect(psdInkBands(a)).toEqual([true, false, false]);
+    expect(psdInkBands(a.psd)).toEqual([true, false, false]);
     expect(copyIdentity(await readCopy(peer))).toEqual(copyIdentity(a));
     await expect(banner(peer)).toBeHidden();
 
+    await observePeerWrite(peer);
     await drawInBand(peer, 2, [false, false, true]);
-    const b = await waitForCopy(peer, 'baseline: B commits without answering a recovery prompt', (metadata) => {
-      return metadata.historyIndex === 1 && metadata.documentId !== a.metadata.documentId;
-    });
-    expect(psdInkBands(b)).toEqual([false, false, true]);
+    await expect
+      .poll(() => peer.evaluate(() => (window as Window & { peerWrite?: string }).peerWrite), {
+        message: 'B reached a terminal autosave transaction',
+        timeout: 30_000,
+      })
+      .toBe('complete');
+    const seenByB = await readCopy(peer);
+    expect(copyIdentity(await readCopy(page))).toEqual(copyIdentity(seenByB));
+    if (!seenByB) throw new Error('B left no recovery copy');
+    expect.soft(copyIdentity(seenByB), 'B should leave the exact A copy intact').toEqual(copyIdentity(a));
+    expect.soft(psdInkBands(seenByB.psd), 'A’s stroke should survive B’s checkpoint').toEqual([true, false, false]);
     await peer.close();
 
     await reloadIntoRecovery(page);
     await expect(banner(page)).toBeVisible();
     const offered = await readCopy(page);
     expect(copyIdentity(offered), 'reloading A should still offer A’s committed copy').toEqual(copyIdentity(a));
+  });
+
+  test('Dismiss preserves a newer checkpoint already committed before comparison', async ({
+    page,
+    context,
+    openTab,
+  }) => {
+    await drawInBand(page, 0, [true, false, false]);
+    const original = await waitForCopy(page, 'A commits its first stroke', ({ historyIndex }) => historyIndex === 1);
+    expect(psdInkBands(original.psd)).toEqual([true, false, false]);
+    const peer = await openTab(context, false);
+    await expect(banner(peer)).toBeVisible();
+    expect(copyIdentity(await readCopy(peer))).toEqual(copyIdentity(original));
+
+    await drawInBand(page, 2, [true, false, true]);
+    const newer = await waitForCopy(
+      page,
+      'A commits before B dismisses',
+      (metadata) => metadata.documentId === original.metadata.documentId && metadata.historyIndex === 2
+    );
+    expect(psdInkBands(newer.psd)).toEqual([true, false, true]);
+    await pauseDismissCompletion(peer);
+    try {
+      await peer.getByTestId('autosave-recovery-dismiss-button').click();
+      await expect.poll(() => dismissObservation(peer)).toMatchObject({ metadata: newer.metadata });
+    } finally {
+      await releaseDismiss(peer);
+    }
+    await expect(banner(peer)).toBeVisible();
+    expect(copyIdentity(await readCopy(page))).toEqual(copyIdentity(newer));
+    await peer.bringToFront();
+    await peer.getByTestId('autosave-recovery-recover-button').click();
+    await expect(banner(peer)).toBeHidden();
+    const { bands } = await canvasGeometry(peer);
+    await waitForBands(peer, bands, [true, false, true], {
+      description: 'B recovered both strokes from the newer checkpoint',
+    });
   });
 
   test('Dismiss cannot erase a newer checkpoint committed after its comparison read', async ({
@@ -275,29 +349,31 @@ test.describe('PEWORK-1632 two-tab recovery qualification', () => {
   }) => {
     await drawInBand(page, 0, [true, false, false]);
     const original = await waitForCopy(page, 'A commits its first stroke', ({ historyIndex }) => historyIndex === 1);
-    expect(psdInkBands(original)).toEqual([true, false, false]);
+    expect(psdInkBands(original.psd)).toEqual([true, false, false]);
 
     const peer = await openTab(context, false);
     await expect(banner(peer)).toBeVisible();
     expect(copyIdentity(await readCopy(peer))).toEqual(copyIdentity(original));
 
-    await holdDismissRead(peer);
-    await peer.getByTestId('autosave-recovery-dismiss-button').click();
+    await pauseDismissCompletion(peer);
     let newer: StoredCopy;
     try {
-      await expect
-        .poll(() => peer.evaluate(() => (window as Window & { dismissReadCompleted?: boolean }).dismissReadCompleted), {
-          message: 'B finished the real read of the offered copy',
-        })
-        .toBe(true);
+      await peer.getByTestId('autosave-recovery-dismiss-button').click();
+      await expect.poll(() => dismissObservation(peer)).toMatchObject({ metadata: original.metadata });
+      const comparison = await dismissObservation(peer);
+      // A completed atomic match has already deleted the original. The legacy
+      // split path still has its delete ahead of it and must not erase the next write.
+      expect(copyIdentity(await readCopy(page))).toEqual(
+        comparison?.mode === 'readwrite' ? null : copyIdentity(original)
+      );
       await drawInBand(page, 2, [true, false, true]);
       newer = await waitForCopy(page, 'A commits a newer checkpoint while the read result is held', (metadata) => {
         return metadata.documentId === original.metadata.documentId && metadata.historyIndex === 2;
       });
-      expect(psdInkBands(newer)).toEqual([true, false, true]);
+      expect(psdInkBands(newer.psd)).toEqual([true, false, true]);
       expect(newer.digest).not.toBe(original.digest);
     } finally {
-      await releaseDismissRead(peer);
+      await releaseDismiss(peer);
     }
     await expect(banner(peer)).toBeHidden();
     expect(
