@@ -13,6 +13,7 @@ import {
 import { useStore } from './StoreContext.tsx';
 import { useUnsavedChanges } from './UnsavedChangesContext.tsx';
 import { useOptionalFile } from './useFile.tsx';
+import type { OpenCustody } from './open-decode-lane.ts';
 import { useLayers } from './useLayer.ts';
 import { useCurrentTool } from './useCurrentTool.tsx';
 import { useEditorWorkspace, type EditorWorkspace } from './WorkspaceContext.tsx';
@@ -934,7 +935,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     const hold = reserveOpen ? reserveOpen() : null;
     if (reserveOpen && !hold) return;
     // What ends the custody the hold became, once the copy is being read; both are given back from every exit below.
-    let custodyEnd: (() => void) | null = null;
+    let custodyEnd: OpenCustody | null = null;
     const giveBackCustody = () => {
       hold?.release();
       custodyEnd?.();
@@ -1001,12 +1002,17 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     let abandoned = false;
     // The grant is part of what is wanted: a replay of the provider's effects (same refs, mounted again, a new grant) is not
     // the click this attempt answers, so only the grant it began under may carry the read, the decode and the publication on.
+    //
+    // So is the custody this attempt took: when the lane that gave it is torn down (an effect replay of the file provider with the
+    // store and the grant untouched) the attempt is not wanted any more, while the custody itself stays until it is ended below.
+    const custodyIsLive = () => custodyEnd === null || custodyEnd.isLive();
     const isWanted = () => {
       abandoned =
         unmountedRef.current ||
         isWorkspaceShell() ||
         documentImportRevision() !== startedAtRevision ||
-        !mayUseSlot(grant);
+        !mayUseSlot(grant) ||
+        !custodyIsLive();
       return !abandoned;
     };
     try {
@@ -1043,13 +1049,18 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
           startedAtRevision,
           // The import moves the revision itself, so it is given the grant and not `isWanted`: a grant that ends while
           // layers are being converted stops the next conversion instead of waiting for the commit.
-          callerIsLive: () => mayUseSlot(grant),
+          callerIsLive: () => mayUseSlot(grant) && custodyIsLive(),
           // Editing stays open while the copy decodes, so the yes is re-checked where the document is replaced.
           approval: {
             // A grant that ended after the question was answered makes the answer stale: the import then asks to renew it,
             // which a retired grant refuses without asking.
-            isCurrent: () => mayUseSlot(grant) && approval.isCurrent(),
-            renew: async () => mayUseSlot(grant) && (await whileAsking(approval.renew)) && mayUseSlot(grant),
+            isCurrent: () => mayUseSlot(grant) && custodyIsLive() && approval.isCurrent(),
+            renew: async () =>
+              mayUseSlot(grant) &&
+              custodyIsLive() &&
+              (await whileAsking(approval.renew)) &&
+              mayUseSlot(grant) &&
+              custodyIsLive(),
           },
           onPublished: ({ documentId: publishedId }) => {
             copyUnopened = false;

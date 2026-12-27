@@ -83,7 +83,7 @@ export interface OpenDecodeLane {
    * work has settled (idempotent), or `null` when `reservation` is not this lane's live hold (stale, forged, already begun, given
    * back, or its lifetime ended), in which case nothing changed and nothing started.
    */
-  begin: (reservation: OpenReservation | null | undefined, name: string) => (() => void) | null;
+  begin: (reservation: OpenReservation | null | undefined, name: string) => OpenCustody | null;
   mount: () => void;
   /**
    * Ends the holds that have no decode and forgets nothing that is decoding: a read or decode already running cannot be
@@ -102,6 +102,14 @@ interface LaneReports {
   /** The custody ended, however it did: a notice that a command was refused for want of it is out of date. */
   idle: () => void;
 }
+
+/**
+ * The custody a command that does its own decode holds once `begin` turned its hold into one. Calling it ends the custody when
+ * that command's work has settled. `isLive()` is the exact custody's own lifetime, asking and recording nothing: false once the
+ * lane that gave it was torn down or the custody was replaced, and never true again, so the command stops at its next check
+ * while the custody itself goes on until it is ended.
+ */
+export type OpenCustody = (() => void) & { isLive: () => boolean };
 
 /** What holds the custody: a command that has not chosen a file, or the decode of one. */
 type Custody = { token: symbol; phase: 'reserved' } | { token: symbol; phase: 'decoding'; name: string };
@@ -337,10 +345,10 @@ export function createOpenDecodeLane(
         custody.phase !== 'reserved'
       )
         return null;
-      const { token } = handle;
+      const { token, born } = handle as ReservationHandle;
       custody = { token, phase: 'decoding', name };
       startClock();
-      return () => end(token);
+      return Object.assign(() => end(token), { isLive: () => alive(born) && custody?.token === token });
     },
     enter: (file, isWanted, reservation) => {
       if (!mounted) return Promise.resolve(null);

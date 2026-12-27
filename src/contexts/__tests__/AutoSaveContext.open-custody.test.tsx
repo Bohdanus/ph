@@ -487,6 +487,92 @@ describe('Recover takes the one open custody before its first question (PEWORK-1
     expect(tab.api.autosaveMetadata?.fileName).toBe('crashed.psd');
   });
 
+  it('stops at the next check when only the lane is torn down while the copy decodes, keeps the custody until the recovery ends, and is free after', async () => {
+    const tab = await openTab();
+    await settle();
+    let finishDecode!: () => void;
+    double.decodeGate = new Promise<void>((resolve) => {
+      finishDecode = resolve;
+    });
+    let recovering!: Promise<void>;
+    await act(async () => {
+      recovering = tab.api.recoverFromAutosave();
+    });
+    await settle();
+    expect(double.decodes).toBe(1);
+
+    // The file provider's effects replay: the lane goes away while the store, the slot grant and the document are untouched.
+    lane.current!.unmount();
+    await act(async () => {
+      finishDecode();
+      await recovering;
+    });
+
+    // The decode ran to its end and stopped at the next guard: nothing was imported, and the offer and copy stay.
+    expect(double.imports).toBe(0);
+    expect(tab.api.autosaveMetadata?.fileName).toBe('crashed.psd');
+    expect(double.slot).not.toBeNull();
+    // The custody ended with the recovery, not before: a remounted lane is free.
+    lane.current!.mount();
+    expect(laneIsFree()).toBe(true);
+  });
+
+  it('tells the import its caller and its approval are gone when only the lane is torn down while the import is held', async () => {
+    const tab = await openTab();
+    await settle();
+    let finishImport!: () => void;
+    double.importGate = new Promise<void>((resolve) => {
+      finishImport = resolve;
+    });
+    let recovering!: Promise<void>;
+    await act(async () => {
+      recovering = tab.api.recoverFromAutosave();
+    });
+    await settle();
+    expect(double.imports).toBe(1);
+    expect(double.liveAtStart).toBe(true);
+
+    lane.current!.unmount();
+    await act(async () => {
+      finishImport();
+      await recovering;
+    });
+
+    expect(double.liveAtEnd).toBe(false);
+    expect(double.currentSeen).toBe(false);
+    // Asked to renew, the approval refuses without asking again.
+    expect(double.renewed).toBe(false);
+    expect(double.renewAsks).toBe(0);
+    lane.current!.mount();
+    expect(laneIsFree()).toBe(true);
+  });
+
+  it('refuses the renewal when only the lane is torn down while the renewal question is open', async () => {
+    const tab = await openTab();
+    await settle();
+    let answer!: () => void;
+    double.renewGate = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    let recovering!: Promise<void>;
+    await act(async () => {
+      recovering = tab.api.recoverFromAutosave();
+    });
+    await settle();
+    // The import asked to renew while the custody was whole, and the question is open.
+    expect(double.renewAsks).toBe(1);
+
+    lane.current!.unmount();
+    await act(async () => {
+      answer();
+      await recovering;
+    });
+
+    expect(double.renewed).toBe(false);
+    lane.current!.mount();
+    expect(laneIsFree()).toBe(true);
+  });
+
   it('is unchanged with no FileProvider above: nothing is held and the recovery runs', async () => {
     lane.absent = true;
     const tab = await openTab();
