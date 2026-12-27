@@ -4,7 +4,7 @@
  * The copy reserves its most on the shared ledger, makes the snapshot, and asks the reservation to keep it. When that is refused,
  * or throws, nothing is published and the reservation goes back; the snapshot is a canvas this copy made and nobody else holds, so
  * its backing is reset first, and only a reset that is confirmed gives the bytes back. A reset that is not confirmed leaves the
- * reservation counted, refuses the next copy or paste until the same canvas is reset, and then goes on.
+ * reservation counted, refuses the next copy, paste or Layer via Copy until the same canvas is reset, and then goes on.
  *
  * The store, the workspace, the ledger and the selection copy are real. The reservation's `acquire` is a controlled port (it
  * records the snapshot, and refuses or throws on request), and `releaseCanvas` is observed, not changed.
@@ -79,6 +79,7 @@ import { useCommandStatus } from '../../hooks/command-status-store.ts';
 import { LedgerError, WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
 import { createCommittedRectangleSelection } from '../../util/selection.ts';
 import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
+import { registerFilterGalleryDraftOwner } from '../../hooks/filter-gallery-draft.ts';
 import { installPixelCanvasElement, stubPixelOffscreenCanvas } from '../../__tests__/fixtures/pixelCanvas.ts';
 
 const SIZE = { width: 8, height: 8 };
@@ -356,5 +357,112 @@ describe('a paste whose reader the ledger would not pin (PEMSG-7607)', () => {
     expect(harness.result.current.status?.refusal.message).toMatch(/could not be kept in memory/);
     expect(snapshot(harness)).toEqual(before);
     expect(used(ledger)).toEqual(held);
+  });
+});
+
+describe('a snapshot that stalled also stops the in-app Paste and Layer via Copy (PEMSG-7630)', () => {
+  /** A clipboard that was published, then a second Copy whose snapshot cannot be reset: one cleanup is owed. */
+  function stall() {
+    const harness = setup();
+    select(harness);
+    const ledger = installLedger(16 * SNAPSHOT);
+    expect(copy(harness)).toBe(true);
+    trace.acquire = 'refuse';
+    trace.stubborn = true;
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    expect(copy(harness)).toBe(false);
+    trace.acquire = 'real';
+    trace.stubborn = false;
+    const stalled = trace.seen.at(-1)!;
+    const owed = used(ledger).pending;
+    expect(owed).toBeGreaterThan(0);
+    return { harness, ledger, stalled, owed };
+  }
+
+  it('refuses an internal Paste before it clones or adopts anything, and goes on once the same canvas is reset', async () => {
+    const { harness, ledger, stalled, owed } = stall();
+    const before = snapshot(harness);
+    const made: unknown[] = [];
+    const Real = globalThis.OffscreenCanvas;
+    vi.stubGlobal(
+      'OffscreenCanvas',
+      class extends Real {
+        constructor(width: number, height: number) {
+          super(width, height);
+          made.push(this);
+        }
+      }
+    );
+    const adopt = vi.spyOn(WorkspaceMemoryLedger.prototype, 'adopt');
+    let answer = true;
+
+    await act(async () => {
+      answer = await harness.result.current.clipboard.pasteSelectionClipboard();
+    });
+
+    expect(answer).toBe(false);
+    expect(made).toHaveLength(0);
+    expect(adopt).not.toHaveBeenCalled();
+    expect(harness.result.current.status?.refusal.message).toMatch(/^Paste unavailable: memory held by an earlier/);
+    expect(snapshot(harness)).toEqual(before);
+    expect(used(ledger).pending).toBe(owed);
+
+    stubbornSides.get(stalled)!.loosen();
+    await act(async () => {
+      answer = await harness.result.current.clipboard.pasteSelectionClipboard();
+    });
+
+    expect(answer).toBe(true);
+    expect(snapshot(harness).layers).toHaveLength(before.layers.length + 1);
+    expect(used(ledger).pending).toBe(0);
+  });
+
+  it('refuses Layer via Copy before it discards a draft or allocates, and goes on once the same canvas is reset', async () => {
+    const { harness, ledger, stalled, owed } = stall();
+    const draft = { discard: vi.fn(), preview: () => null };
+    const unregister = registerFilterGalleryDraftOwner(draft);
+    const before = snapshot(harness);
+    let answer = true;
+
+    await act(async () => {
+      answer = await harness.result.current.clipboard.layerViaCopy();
+    });
+
+    expect(answer).toBe(false);
+    expect(draft.discard).not.toHaveBeenCalled();
+    expect(harness.result.current.status?.refusal.message).toMatch(/^Layer not added: memory held by an earlier/);
+    expect(snapshot(harness)).toEqual(before);
+    expect(used(ledger).pending).toBe(owed);
+
+    stubbornSides.get(stalled)!.loosen();
+    await act(async () => {
+      answer = await harness.result.current.clipboard.layerViaCopy();
+    });
+    unregister();
+
+    expect(answer).toBe(true);
+    // The refusal above left the draft alone; the command that went on discarded it (the layer append asks again).
+    expect(draft.discard).toHaveBeenCalled();
+    expect(snapshot(harness).layers).toHaveLength(before.layers.length + 1);
+    expect(used(ledger).pending).toBe(0);
+  });
+
+  it('asks nothing of a workspace with no ledger: a paste and Layer via Copy go through as before', async () => {
+    const harness = setup();
+    select(harness);
+    expect(copy(harness)).toBe(true);
+    const before = snapshot(harness);
+    let answer = false;
+
+    await act(async () => {
+      answer = await harness.result.current.clipboard.pasteSelectionClipboard();
+    });
+    expect(answer).toBe(true);
+    await act(async () => {
+      answer = await harness.result.current.clipboard.layerViaCopy();
+    });
+
+    expect(answer).toBe(true);
+    expect(snapshot(harness).layers).toHaveLength(before.layers.length + 2);
   });
 });

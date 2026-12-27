@@ -64,6 +64,13 @@ const STALLED_COPY_REFUSAL: RasterCommandRefusal = {
   message: 'Not copied: memory held by an earlier clipboard image could not be released. Reload the page to continue.',
 };
 
+/** What Layer via Copy says when memory from an earlier snapshot it could not publish is still held. */
+const STALLED_LAYER_REFUSAL: RasterCommandRefusal = {
+  code: 'over-memory-budget',
+  message:
+    'Layer not added: memory held by an earlier clipboard image could not be released. Reload the page to continue.',
+};
+
 /** What a paste says when memory from an earlier rejected bitmap is still held: it cannot start another producer beside it. */
 const STALLED_RETIREMENT_REFUSAL: RasterCommandRefusal = {
   code: 'over-memory-budget',
@@ -74,7 +81,7 @@ const STALLED_RETIREMENT_REFUSAL: RasterCommandRefusal = {
 /**
  * The exact cleanup owed for a rejected clipboard bitmap whose `close` threw: its backing may still be held, so its charge stays
  * on the ledger (nothing is credited for an uncertain bitmap) and this closes that same object and only then gives the bytes
- * back. Retried before the next paste, which is refused until it is confirmed.
+ * back. Retried before the next copy, paste or Layer via Copy, each refused until it is confirmed.
  */
 const stalledRetirements: (() => void)[] = [];
 
@@ -86,8 +93,8 @@ export function resetStalledClipboardRetirementsForTests() {
 /**
  * Ends a snapshot the copy made and did not publish (the ledger refused to keep it, or kept nothing and threw): its backing is
  * reset and only a reset that is confirmed gives the reservation back. A reset that is not confirmed leaves the reservation where
- * it is (nothing is credited for backing that may still be held) and keeps the exact cleanup, which is retried before the next copy
- * or paste, each refused until it is confirmed (PEWORK-1664, PEMSG-7607).
+ * it is (nothing is credited for backing that may still be held) and keeps the exact cleanup, which is retried before the next
+ * copy, paste or Layer via Copy, each refused until it is confirmed (PEWORK-1664, PEMSG-7607, PEMSG-7630).
  */
 function settleUnpublishedSnapshot(
   canvas: { width: number; height: number } | null,
@@ -108,6 +115,19 @@ function settleUnpublishedSnapshot(
     if (!confirmedReset()) throw new Error('The clipboard snapshot is still not reset');
     pending.fail();
   });
+}
+
+/**
+ * With a ledger, a command that is about to allocate retries the cleanups that stalled first and is refused, saying so, while one
+ * is still owed: nothing is allocated beside memory that may still be held (PEMSG-7607, PEMSG-7630). True when it was refused.
+ */
+function refusedWhileRetirementOwed(
+  refusal: RasterCommandRefusal,
+  scope: ReturnType<typeof commandStatusScope>
+): boolean {
+  if (!getWorkspaceLedger() || drainStalledRetirements()) return false;
+  reportAppendRefusal(refusal, scope);
+  return true;
 }
 
 /** Retries the cleanups that stalled, each on its own exact object. True when none is left. */
@@ -360,10 +380,7 @@ export const useSelectionClipboard = () => {
   function copySelection(selection: Selection | null | undefined = activeSelection): boolean {
     if (!selection) return false;
     // With a ledger, memory an earlier unpublished snapshot still holds is not credited and nothing is allocated beside it (PEMSG-7607).
-    if (getWorkspaceLedger() && !drainStalledRetirements()) {
-      reportAppendRefusal(STALLED_COPY_REFUSAL, commandStatusScope(getCurrentState()));
-      return false;
-    }
+    if (refusedWhileRetirementOwed(STALLED_COPY_REFUSAL, commandStatusScope(getCurrentState()))) return false;
     // PEWORK-1538: reserved beside whatever the clipboard still holds, so a refused copy keeps the clipboard, the
     // selection and History as they were.
     const size = snapshotSize(selection);
@@ -413,6 +430,8 @@ export const useSelectionClipboard = () => {
     const currentState = getCurrentState();
     const currentClipboard = currentState.selectionClipboard;
     if (!currentClipboard) return false;
+    // As for the system paste: no clone beside memory an earlier snapshot or rejected bitmap may still hold (PEMSG-7630).
+    if (refusedWhileRetirementOwed(STALLED_RETIREMENT_REFUSAL, commandStatusScope(currentState))) return false;
 
     // The paste's own surface. The append keeps an immutable copy of it, never the surface itself.
     let copy: ReturnType<typeof cloneBitmapToCanvas> | undefined;
@@ -622,6 +641,8 @@ export const useSelectionClipboard = () => {
   async function layerViaCopy(scope = captureDocumentRequestScope()): Promise<boolean> {
     if (!isDocumentRequestCurrent(scope)) return false;
     if (!activeSelection) return false;
+    // Before the discard below, which cannot be taken back, and before anything is allocated (PEMSG-7630).
+    if (refusedWhileRetirementOwed(STALLED_LAYER_REFUSAL, commandStatusScope(getCurrentState()))) return false;
 
     // PEWORK-1443, PEWORK-1538: the discard below cannot be taken back, so a full ledger has to refuse before it, for
     // the copy's scratch and for the append. Nothing from here to the append's own admission awaits.
