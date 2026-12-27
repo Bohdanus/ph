@@ -137,7 +137,7 @@ describe('explicit selected-path landing preflight', () => {
       expect(child.status).toBe(1);
       const report = JSON.parse(child.stdout);
       expect(report.landing.ready).toBe(false);
-      expect(report.landing.blockers[0].path).toBe(source);
+      expect(realpathSync.native(report.landing.blockers[0].path)).toBe(realpathSync.native(source));
       expect(readFileSync(marker, 'utf8')).toBe(value);
     });
   });
@@ -155,9 +155,9 @@ describe('explicit selected-path landing preflight', () => {
       const report = direct().json;
       expect(readFileSync(join(sourceGitDir, 'index'))).toEqual(index);
       expect(report.landing.ready).toBe(false);
-      expect(report.findings.some((finding) => finding.path === source && finding.unmerged.includes('file.txt'))).toBe(
-        true
-      );
+      const unmerged = report.findings.filter((finding) => finding.unmerged.includes('file.txt'));
+      expect(unmerged).toHaveLength(1);
+      expect(realpathSync.native(unmerged[0].path)).toBe(realpathSync.native(source));
     });
   });
 
@@ -316,7 +316,7 @@ describe('explicit selected-path landing preflight', () => {
     it('reads the registered path byte for byte, and the report names the real checkout', () => {
       withFleet(
         ({ main, mainGitDir, cli }) => {
-          // Git's own answer is a path whose last character is a space, which a trimmed read would lose.
+          // The registered path must preserve the checkout name and its whitespace byte for byte.
           const raw = spawnSync('git', ['config', '--null', '--local', '--path', '--get', 'ph.mainWorktreePath'], {
             cwd: main,
             encoding: 'utf8',
@@ -327,7 +327,8 @@ describe('explicit selected-path landing preflight', () => {
           expect(child.status, child.stderr).toBe(0);
           const report = JSON.parse(child.stdout);
           expect(report.landing.ready).toBe(true);
-          expect(mainGitDir.startsWith(main)).toBe(true);
+          expect(realpathSync.native(report.landing.mainPath)).toBe(realpathSync.native(main));
+          expect(realpathSync.native(mainGitDir)).toBe(realpathSync.native(join(main, '.git')));
         },
         { mainName }
       );
@@ -342,10 +343,13 @@ describe('explicit selected-path landing preflight', () => {
           const mainIndex = readFileSync(join(mainGitDir, 'index'));
           const child = cli();
           expect(child.status, child.stderr).toBe(0);
-          expect(JSON.parse(child.stdout).landing.ready).toBe(true);
+          const { landing } = JSON.parse(child.stdout);
+          expect(landing.ready).toBe(true);
           expect(readFileSync(join(mainGitDir, 'index'))).toEqual(mainIndex);
           expect(readFileSync(join(plain, 'neighbour.txt'), 'utf8')).toBe('not the registered checkout\n');
-          expect(main).not.toBe(plain);
+          const reportedMain = realpathSync.native(landing.mainPath);
+          expect(reportedMain).toBe(realpathSync.native(main));
+          expect(reportedMain).not.toBe(realpathSync.native(plain));
         },
         { mainName }
       );
