@@ -23,7 +23,11 @@ import {
 } from '../activation-admission.ts';
 import { documentFrameFromSize } from '../document-frame.ts';
 import { setExportMemoryPolicy } from '../export-memory-gate.ts';
-import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
+import {
+  type HolderCapability,
+  LedgerError,
+  WorkspaceMemoryLedger,
+} from '../../engine/memory/architecture-workspace-memory-ledger.ts';
 import { claimDocumentGesture, resetDocumentGestures } from '../../hooks/document-gesture.ts';
 
 const BUDGET = 1_000_000;
@@ -39,7 +43,7 @@ const all = (width: number, height = width) => [0, 1, 2].map(() => [width, heigh
 const free = () => ledger.snapshot().availableBytes;
 
 /** Records each write to a backing as `width x height` as it stands after the write. */
-function watchWrites(refs: readonly Ref[]): string[] {
+function watchWrites(refs: readonly Ref[], beforeWrite?: () => void): string[] {
   const writes: string[] = [];
   const width = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'width')!;
   const height = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'height')!;
@@ -49,6 +53,7 @@ function watchWrites(refs: readonly Ref[]): string[] {
       configurable: true,
       get: () => width.get!.call(canvas) as number,
       set: (value: number) => {
+        beforeWrite?.();
         width.set!.call(canvas, value);
         writes.push(`${canvas.width}x${canvas.height}`);
       },
@@ -57,6 +62,7 @@ function watchWrites(refs: readonly Ref[]): string[] {
       configurable: true,
       get: () => height.get!.call(canvas) as number,
       set: (value: number) => {
+        beforeWrite?.();
         height.set!.call(canvas, value);
         writes.push(`${canvas.width}x${canvas.height}`);
       },
@@ -193,6 +199,102 @@ describe('the room a growth needs', () => {
     applyDisplayBacking(refs, 2, 2, 1);
     expect(dims(refs)).toEqual(all(2));
     expect(keptDisplayScale()).toBeNull();
+  });
+});
+
+// PEWORK-1674 open defects. No upstream geometry debit in these helper calls. These traces
+// describe today's bypass, not a contract for an already admitted document transition.
+// Replace the bypass expectations with admission/refusal checks when the plan lands.
+describe('geometry changes without a delegated reservation', () => {
+  it.each([
+    { from: [3, 3, 1], to: [5, 4], writes: ['5x3', '5x4'] },
+    // The existing 9x9 logical photo at 2x has an 18x18 backing. Even a smaller final
+    // backing can exceed that area during the width write.
+    { from: [9, 9, 2], to: [20, 10], writes: ['20x18', '20x10'] },
+    { from: [9, 9, 2], to: [20, 19], writes: ['20x18', '20x19'] },
+    { from: [3, 9, 1], to: [14, 5], writes: ['14x9', '14x5'] },
+  ] as const)('writes $from → $to at 1x with zero bytes available', ({ from: [w, h, scale], to, writes }) => {
+    const refs = mounted(w, h);
+    if (scale > 1) applyDisplayBacking(refs, w, h, scale);
+    expect(dims(refs)).toEqual(all(w * scale, h * scale));
+    leaveFree(0);
+    vi.mocked(ledger.tryReserve).mockClear();
+    const traces = refs.map((ref) => watchWrites([ref]));
+    applyDisplayBacking(refs, to[0], to[1], 1);
+    expect(traces).toEqual(refs.map(() => writes));
+    expect(dims(refs)).toEqual(all(to[0], to[1]));
+    expect(scales(refs)).toEqual([null, null, null]);
+    expect(ledger.tryReserve).not.toHaveBeenCalled();
+    const previous = scale === 1 ? 0 : w * h * scale * scale * 4;
+    expect(chargedDisplayBytes()).toBe(3 * Math.min(previous, to[0] * to[1] * 4));
+    ledger.assertConsistent();
+  });
+
+  // One overlay starts at 36 B. The fallback needs 80 B, the 2x target 320 B,
+  // each alongside the old backing. Today only the 2x target asks for room.
+  const fallback = 3 * (36 + 80);
+  const target = 3 * (36 + 320);
+  it.each([0, fallback - 1, fallback, fallback + 1, target - 1, target, target + 1])(
+    'checks only the full resolution before writing with %i bytes available',
+    (available) => {
+      const refs = mounted();
+      const giveBack = leaveFree(available);
+      vi.mocked(ledger.tryReserve).mockClear();
+      const roomDuringWrites: number[] = [];
+      const traces = refs.map((ref) => watchWrites([ref], () => roomDuringWrites.push(free())));
+      applyDisplayBacking(refs, 5, 4, 2);
+      const full = available >= target;
+      expect(vi.mocked(ledger.tryReserve).mock.calls).toEqual([[0, target]]);
+      expect(roomDuringWrites).toEqual(Array(6).fill(full ? available - target : available));
+      expect(traces).toEqual(refs.map(() => (full ? ['10x3', '10x8'] : ['5x3', '5x4'])));
+      expect(dims(refs)).toEqual(full ? all(10, 8) : all(5, 4));
+      expect(scales(refs)).toEqual(refs.map(() => (full ? '2' : null)));
+      expect(keptDisplayScale()).toBe(full ? null : 1);
+      expect(free()).toBe(available - (full ? 3 * 320 : 0));
+      giveBack();
+      if (!full) {
+        vi.mocked(ledger.tryReserve).mockClear();
+        applyDisplayBacking(refs, 5, 4, 2);
+        expect(vi.mocked(ledger.tryReserve).mock.calls).toEqual([[0, 3 * (80 + 320)]]);
+        expect(dims(refs)).toEqual(all(10, 8));
+        expect(keptDisplayScale()).toBeNull();
+      }
+      expect(chargedDisplayBytes()).toBe(3 * 320);
+      ledger.assertConsistent();
+    }
+  );
+});
+
+describe('PEWORK-1674 open defect: a single refused holder after a granted resize', () => {
+  it.each([0, 1, 2])('leaves overlay %i untracked even after disposal', (failed) => {
+    const refs = mounted();
+    leaveFree(3 * (36 + 144));
+    const adopt = vi.mocked(ledger.adopt).getMockImplementation()!;
+    const tokens: HolderCapability[] = [];
+    let index = 0;
+    vi.mocked(ledger.adopt).mockImplementation((identity, bytes) => {
+      if (index++ === failed) throw new LedgerError('metadata-limit', 'injected holder refusal');
+      const token = adopt(identity, bytes);
+      tokens.push(token);
+      return token;
+    });
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      applyDisplayBacking(refs, 3, 3, 2);
+      expect(error.mock.calls).toEqual([['An overlay backing could not be charged', 'injected holder refusal']]);
+      expect(dims(refs)).toEqual(all(6));
+      expect(chargedDisplayBytes()).toBe(2 * 144);
+      expect(free()).toBe(3 * (36 + 144) - 2 * 144);
+      expect(new Set(held).size).toBe(2);
+      expect(new Set(tokens).size).toBe(2);
+      disposeDisplayBacking();
+      expect(dims(refs)).toEqual(refs.map((_, i) => (i === failed ? [6, 6] : [0, 0])));
+      expect(ledger.snapshot().liveBytes).toBe(0);
+      expect(tokens.map((token) => token.release())).toEqual([false, false]);
+      ledger.assertConsistent();
+    } finally {
+      error.mockRestore();
+    }
   });
 });
 
