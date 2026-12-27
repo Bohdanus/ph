@@ -20,6 +20,7 @@ import { runGhApi } from './ci-issue-detect.mjs';
 import { buildDeliveryReceipt, isFullSha, renderDeliveryReceipt } from './lib/delivery-receipt.mjs';
 import { isEntryPoint } from './lib/entrypoint.mjs';
 import { scrubbedGitEnvironment } from './lib/mutation-fixture.mjs';
+import { publicationGraphEnv } from './lib/publication-git-graph.mjs';
 
 const REMOTE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const REPOSITORY = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -87,7 +88,7 @@ export function parseArgs(argv) {
 
 /** Default git runner: explicit cwd, argv array, no shell, and no inherited GIT_* routing. */
 export function createGit({ cwd, spawn = spawnSync, environment = process.env } = {}) {
-  const env = scrubbedGitEnvironment(environment);
+  const env = publicationGraphEnv(scrubbedGitEnvironment(environment));
   return (args) => {
     const result = spawn('git', args, { cwd, env, shell: false, encoding: 'utf8', windowsHide: true, timeout: 60_000 });
     return {

@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 
 vi.setConfig({ testTimeout: 60000 });
 
+import { createGit, gitAncestry } from '../delivery-receipt.mjs';
 import { publicationGraphEnv } from '../lib/publication-git-graph.mjs';
 import { publishMain } from '../publish-main.mjs';
 import { runCli as checkPush } from '../publication-push-check.mjs';
@@ -67,6 +68,10 @@ it.each(['replace', 'graft'])('rejects forged %s ancestry during delivery classi
   else writeFileSync(path.join(cwd, '.git/info/grafts'), `${base} ${candidate}\n`);
   // The unprotected Git graph falsely says the candidate was delivered.
   expect(git(['merge-base', '--is-ancestor', candidate, base])).toBe('');
+  const receiptAncestry = gitAncestry(createGit({ cwd, environment: env }));
+  expect(receiptAncestry(candidate, base)).toBe(false);
+  expect(receiptAncestry(candidate, forged)).toBe(true);
+  expect(receiptAncestry('f'.repeat(40), base)).toBeNull();
   await expect(
     publishMain(candidate, {
       cwd,
