@@ -374,6 +374,7 @@ describe('profile metadata warning', () => {
   it('passes the profile warning through the document loader', async () => {
     const buffer = withResource(file([red()]), 1039, Array(128).fill(1));
     const response = await loadDocumentFile(new File([buffer], 'profile.psd'));
+    if (!('document' in response)) throw new Error('Expected PSD document');
     expect(response.document.warnings).toEqual(['Embedded PSD color profile is not preserved; appearance may differ.']);
   });
 });
