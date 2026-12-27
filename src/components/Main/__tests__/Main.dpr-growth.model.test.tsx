@@ -29,7 +29,11 @@ import { FileProvider } from '../../../contexts/useFile.tsx';
 import { getAssetRegistry } from '../../../contexts/asset-registry.ts';
 import { documentFrameFromSize } from '../../../contexts/document-frame.ts';
 import { setExportMemoryPolicy } from '../../../contexts/export-memory-gate.ts';
-import { WorkspaceMemoryLedger } from '../../../engine/memory/architecture-workspace-memory-ledger.ts';
+import {
+  MAX_LEDGER_METADATA_UNITS,
+  WorkspaceMemoryLedger,
+  type HolderCapability,
+} from '../../../engine/memory/architecture-workspace-memory-ledger.ts';
 import { claimDocumentGesture, resetDocumentGestures } from '../../../hooks/document-gesture.ts';
 import type { Layer } from '../../../contexts/layer-types.ts';
 import { OPEN_DOCUMENT_ACTION } from '../../../util/constants.ts';
@@ -178,6 +182,20 @@ const setRatio = (ratio: number) =>
 const nativeWidth = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'width')!;
 const nativeHeight = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'height')!;
 
+function watchBackingWrites(canvas: HTMLCanvasElement, record: (axis: 'width' | 'height') => void) {
+  for (const axis of ['width', 'height'] as const) {
+    const descriptor = axis === 'width' ? nativeWidth : nativeHeight;
+    Object.defineProperty(canvas, axis, {
+      configurable: true,
+      get: () => descriptor.get!.call(canvas) as number,
+      set: (value: number) => {
+        descriptor.set!.call(canvas, value);
+        record(axis);
+      },
+    });
+  }
+}
+
 const coverage: Record<string, number> = {};
 const hit = (name: string) => {
   coverage[name] = (coverage[name] ?? 0) + 1;
@@ -219,6 +237,118 @@ function configFor(seed: number): Config {
   };
 }
 
+function renderEditor() {
+  return render(
+    <StrictMode>
+      <FileProvider>
+        <StoreProvider>
+          <WorkspaceProvider>
+            <UnsavedChangesProvider>
+              <Probe />
+              <Main />
+            </UnsavedChangesProvider>
+          </WorkspaceProvider>
+        </StoreProvider>
+      </FileProvider>
+    </StrictMode>
+  );
+}
+
+// PEWORK-1674. One reservation takes three metadata units. After it is returned,
+// three new identities with one holder each need six. At the intermediate limits
+// the ledger is internally consistent but misses real backings. Replace the partial
+// outcomes with all-or-none admission when retained ownership is transferred safely.
+describe('mounted Main at the overlay metadata limit', () => {
+  it.each([
+    { units: 2, grown: false, charged: 0 },
+    { units: 3, grown: true, charged: 1 },
+    { units: 5, grown: true, charged: 2 },
+    { units: 6, grown: true, charged: 3 },
+    { units: 9, grown: true, charged: 3 },
+  ])('with $units units left, grows=$grown and tracks $charged overlays', ({ units, grown, charged }) => {
+    const ledger = new WorkspaceMemoryLedger(BUDGET);
+    setExportMemoryPolicy({ ledger, canvasCopies: 1, encoderCopies: 0, qualified: true });
+    const view = renderEditor();
+    act(() => handle.dispatch({ type: 'REPLACE_DOCUMENT', payload: payload('dpr-model-a', { width: 3, height: 3 }) }));
+    const before = handle.store.getCurrentState();
+    // The main display canvas changes resolution. Compare the accepted document raster in logical pixels.
+    const pixels = () => readPixelSource(handle.store.getCurrentState().layers.base!.bitmap!)!.data;
+    const original = pixels().slice();
+    expect(original).toHaveLength(36);
+    const canvases = OVERLAYS.map((id) => screen.getByTestId(id) as HTMLCanvasElement);
+    const dimensions = () => canvases.map(({ width, height }) => [width, height]);
+    expect(dimensions()).toEqual(canvases.map(() => [3, 3]));
+    expect(ledger.snapshot()).toMatchObject({ liveAllocations: 0, openReservations: 0 });
+    const writes = canvases.map((canvas) => {
+      const trace: string[] = [];
+      watchBackingWrites(canvas, (axis) => trace.push(`${axis}:${canvas.width}x${canvas.height}`));
+      return trace;
+    });
+    const growth = canvases.map(() => ['width:6x3', 'height:6x6']);
+    const identity = {};
+    const filler: HolderCapability[] = [];
+    const reserve = vi.spyOn(ledger, 'tryReserve');
+    const resize = () =>
+      act(() => {
+        setRatio(2);
+        window.dispatchEvent(new Event('resize'));
+      });
+    try {
+      // One shared identity and N separate tokens consume 1 + N units without consuming bytes.
+      for (let i = 0; i < MAX_LEDGER_METADATA_UNITS - units - 1; i++) filler.push(ledger.adopt(identity, 0));
+      expect(ledger.snapshot().availableBytes).toBe(BUDGET);
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        resize();
+        expect(error.mock.calls).toEqual(
+          Array.from({ length: grown ? 3 - charged : 0 }, () => [
+            'An overlay backing could not be charged',
+            expect.stringContaining('ledger metadata limit'),
+          ])
+        );
+      } finally {
+        error.mockRestore();
+      }
+      expect(reserve.mock.calls).toEqual([[0, 3 * (36 + 144)]]);
+      expect(writes).toEqual(grown ? growth : [[], [], []]);
+      expect(dimensions()).toEqual(canvases.map(() => (grown ? [6, 6] : [3, 3])));
+      expect(canvases.map((c) => c.getAttribute('data-hidpi-ratio'))).toEqual(canvases.map(() => (grown ? '2' : null)));
+      expect(ledger.snapshot()).toMatchObject({
+        liveBytes: charged * 144,
+        liveAllocations: 1 + charged,
+        openReservations: 0,
+      });
+      ledger.assertConsistent();
+    } finally {
+      for (const token of filler) token.release();
+    }
+
+    // Only the pre-write refusal retries. A partial registration looks successful to Main.
+    resize();
+    const retained = grown ? charged : 3;
+    expect(reserve).toHaveBeenCalledTimes(grown ? 1 : 2);
+    expect(writes).toEqual(growth);
+    expect(dimensions()).toEqual(canvases.map(() => [6, 6]));
+    expect(ledger.snapshot()).toMatchObject({
+      liveBytes: retained * 144,
+      liveAllocations: retained,
+      openReservations: 0,
+    });
+    const after = handle.store.getCurrentState();
+    expect(after.documentId).toBe(before.documentId);
+    expect(after.layers).toBe(before.layers);
+    expect(after.history).toBe(before.history);
+    expect(after.historyIndex).toBe(before.historyIndex);
+    expect(after.hasUnsavedChanges).toBe(before.hasUnsavedChanges);
+    expect(pixels()).toEqual(original);
+
+    view.unmount();
+    expect(dimensions()).toEqual(canvases.map((_, i) => (i < retained ? [0, 0] : [6, 6])));
+    expect(ledger.snapshot()).toMatchObject({ availableBytes: BUDGET, liveAllocations: 0, openReservations: 0 });
+    ledger.assertConsistent();
+  });
+});
+
 /** One sequence against the real code. Returns the first disagreement, or null. */
 async function run(ops: readonly Op[], config: Config): Promise<string | null> {
   const { photo, two, tool, policy } = config;
@@ -235,20 +365,7 @@ async function run(ops: readonly Op[], config: Config): Promise<string | null> {
   } else setExportMemoryPolicy(null);
   setRatio(1);
 
-  const view = render(
-    <StrictMode>
-      <FileProvider>
-        <StoreProvider>
-          <WorkspaceProvider>
-            <UnsavedChangesProvider>
-              <Probe />
-              <Main />
-            </UnsavedChangesProvider>
-          </WorkspaceProvider>
-        </StoreProvider>
-      </FileProvider>
-    </StrictMode>
-  );
+  const view = renderEditor();
   let failure: string | null = null;
   try {
     act(() => handle.dispatch({ type: 'REPLACE_DOCUMENT', payload: payload('dpr-model-a', photo) }));
@@ -269,21 +386,8 @@ async function run(ops: readonly Op[], config: Config): Promise<string | null> {
       canvases().forEach((canvas, index) => {
         if (watched.has(canvas)) return;
         watched.add(canvas);
-        Object.defineProperty(canvas, 'width', {
-          configurable: true,
-          get: () => nativeWidth.get!.call(canvas) as number,
-          set: (value: number) => {
-            nativeWidth.set!.call(canvas, value);
-            events.push({ what: 'width', canvas: index, width: canvas.width, height: canvas.height });
-          },
-        });
-        Object.defineProperty(canvas, 'height', {
-          configurable: true,
-          get: () => nativeHeight.get!.call(canvas) as number,
-          set: (value: number) => {
-            nativeHeight.set!.call(canvas, value);
-            events.push({ what: 'height', canvas: index, width: canvas.width, height: canvas.height });
-          },
+        watchBackingWrites(canvas, (what) => {
+          events.push({ what, canvas: index, width: canvas.width, height: canvas.height });
         });
         const context = canvas.getContext('2d');
         if (!context) return;
