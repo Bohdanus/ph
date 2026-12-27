@@ -3,6 +3,8 @@ import { useEffect } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import * as durableCompositor from '../durable-compositor.ts';
+import { getAssetRegistry } from '../asset-registry.ts';
+import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
 import { documentAffineToLayerLocal, getAffineBounds, rotationAffineAroundPoint } from '../affine-transform.ts';
 import type { DurableComposite } from '../durable-compositor.ts';
 import {
@@ -356,6 +358,165 @@ describe('PROMOTE_LAYER_PRESENTATIONS', () => {
       // Neither published nor left open: closed once, by the scope that was torn down.
       expect(first.close).toHaveBeenCalledTimes(1);
     });
+  });
+
+  describe('PEWORK-1703 document charge follows pending promotion settlement', () => {
+    function attachSourceCharge(documentId: string, source: BitmapSource, events: string[]) {
+      // A deliberately isolated, real ledger holder, attached through the actual registry.
+      // It proves credit ordering, not that every promotion is admitted by production today.
+      const bytes = source.width * source.height * 4;
+      const ledger = new WorkspaceMemoryLedger(bytes);
+      const holder = ledger.adopt(source, bytes);
+      getAssetRegistry().attachDocumentRelease(documentId, () => {
+        events.push('credit');
+        holder.release();
+      });
+      return { bytes, ledger };
+    }
+
+    it('returns the document charge once when no promotion is pending', () => {
+      const documentId = 'pe1703-empty-close';
+      const source = canvas();
+      const events: string[] = [];
+      const { dispatch, unmount } = renderWithProbe();
+      replaceDocument(dispatch(), { [layerId]: layerWithCanvas(layerId, source) }, documentId);
+      const { bytes, ledger } = attachSourceCharge(documentId, source, events);
+      expect(ledger.snapshot().availableBytes).toBe(0);
+
+      unmount();
+
+      expect(events).toEqual(['credit']);
+      expect(ledger.snapshot().availableBytes).toBe(bytes);
+    });
+
+    it.each(['unmount', 'replace'] as const)(
+      'keeps the document charge through a pending batch and late bitmap retirement on %s',
+      async (departure) => {
+        const documentId = `pe1703-pending-${departure}`;
+        const stagedA = canvas(100, 80);
+        const stagedB = canvas(60, 40);
+        const replacement = canvas(50, 50);
+        const late = createMockImageBitmap(100, 80);
+        const events: string[] = [];
+        vi.mocked(late.close).mockImplementation(() => {
+          events.push('late-close');
+        });
+        let arrive!: (bitmap: ImageBitmap) => void;
+        const held = new Promise<ImageBitmap>((resolve) => {
+          arrive = resolve;
+        });
+        const { store, dispatch, unmount } = renderWithProbe();
+        replaceDocument(
+          dispatch(),
+          {
+            [layerId]: layerWithCanvas(layerId, stagedA),
+            'layer-2': layerWithCanvas('layer-2', stagedB),
+          },
+          documentId
+        );
+        const { bytes, ledger } = attachSourceCharge(documentId, stagedA, events);
+        const native = vi.fn((source: unknown) => {
+          if (source === stagedA) return held;
+          if (source === stagedB) return Promise.reject(new Error('controlled second promotion refusal'));
+          throw new Error('unexpected promotion source');
+        });
+        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        vi.stubGlobal('createImageBitmap', native);
+        const before = store();
+        let departed = false;
+        try {
+          await act(async () => {
+            before.promoteLayerPresentation([
+              { layerId, canvas: stagedA },
+              { layerId: 'layer-2', canvas: stagedB },
+            ]);
+          });
+          const starts = native.mock.calls.map(([source]) => source);
+          const beforeDeparture = {
+            available: ledger.snapshot().availableBytes,
+            history: store().history,
+            dirty: store().hasUnsavedChanges,
+            source: store().layers[layerId].tmpCanvas,
+            closeCalls: vi.mocked(late.close).mock.calls.length,
+            loggedRefusal: consoleError.mock.calls.some((args) =>
+              args.includes('Unable to materialize a layer presentation cache')
+            ),
+          };
+
+          if (departure === 'unmount') {
+            unmount();
+            departed = true;
+          } else {
+            // The same layer id is reused by B, but its source identity is different.
+            replaceDocument(dispatch(), { [layerId]: layerWithCanvas(layerId, replacement) }, `${documentId}-next`);
+          }
+          const independent = ledger.tryReserve(0, bytes);
+          // Probe what the returned credit would permit without creating a raster.
+          if (independent.ok) independent.reservation.fail();
+          const beforeDrain = {
+            independentAdmitted: independent.ok,
+            available: ledger.snapshot().availableBytes,
+            events: [...events],
+            closeCalls: vi.mocked(late.close).mock.calls.length,
+            sourceSize: [stagedA.width, stagedA.height],
+          };
+
+          // Resolve the exact promise the native mock returned. React act drains the
+          // resulting publication/refusal work; no time-based settlement inference.
+          await act(async () => {
+            arrive(late);
+            await held;
+          });
+
+          // Check every control before the target order assertion so a setup or
+          // stale-publication failure cannot be mistaken for premature credit.
+          expect(starts).toEqual([stagedA, stagedB]);
+          expect(beforeDeparture).toEqual({
+            available: 0,
+            history: before.history,
+            dirty: before.hasUnsavedChanges,
+            source: stagedA,
+            closeCalls: 0,
+            loggedRefusal: true,
+          });
+          expect(beforeDeparture.history).toBe(before.history);
+          expect(beforeDeparture.source).toBe(stagedA);
+          expect(beforeDrain.closeCalls).toBe(0);
+          expect(beforeDrain.sourceSize).toEqual([100, 80]);
+          expect(late.close).toHaveBeenCalledTimes(1);
+          if (departure === 'replace') {
+            const current = store().getCurrentState();
+            expect(current.documentId).toBe(`${documentId}-next`);
+            expect(current.layers[layerId].tmpCanvas).toBe(replacement);
+            expect(current.layers[layerId].bitmap).toBeNull();
+          }
+          expect(ledger.snapshot().availableBytes).toBe(bytes);
+          const fresh = ledger.tryReserve(0, bytes);
+          if (fresh.ok) fresh.reservation.fail();
+          expect(fresh.ok).toBe(true);
+
+          // Intentional desired-policy assertion; current premature credit must
+          // fail this on the uncorrected runtime. Do not publish a red test to main.
+          expect({ beforeDrain, events }).toEqual({
+            beforeDrain: {
+              independentAdmitted: false,
+              available: 0,
+              events: [],
+              closeCalls: 0,
+              sourceSize: [100, 80],
+            },
+            events: ['late-close', 'credit'],
+          });
+        } finally {
+          // No test leaves a deferred producer hanging, even on a failed assertion.
+          await act(async () => {
+            arrive(late);
+            await held;
+          });
+          if (!departed) unmount();
+        }
+      }
+    );
   });
 
   it('retires the cache it replaces and leaves a borrowed raster alone', async () => {
