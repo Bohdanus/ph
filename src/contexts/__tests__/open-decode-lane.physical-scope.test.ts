@@ -332,3 +332,156 @@ describe('memory an earlier command left unconfirmed keeps every producer out be
     await expect(a.lane.enter(file('c.psd'), () => true)).resolves.toBeNull();
   });
 });
+
+describe('a hold of one lane that has not begun keeps another lane out (PEMSG-7566, PEMSG-7569)', () => {
+  /** A lane whose reports are replaced, for a notice that acts on another lane. */
+  function laneReporting(scope: OpenPhysicalScope, reports: Partial<ReturnType<typeof lane>['reports']>) {
+    const made = lane(scope);
+    const replaced = { ...made.reports, ...reports };
+    const withReports = createOpenDecodeLane(
+      (chosen) =>
+        new Promise<ImageUploadResponse>((resolve, reject) => {
+          made.started.push(chosen.name);
+          made.results.set(chosen.name, { resolve, reject });
+        }),
+      replaced,
+      scope
+    );
+    withReports.mount();
+    return { ...made, lane: withReports, reports: replaced };
+  }
+
+  it("refuses the second lane's hold while the first holds, before any question, and serves it once the first ends", () => {
+    const scope = createOpenPhysicalScope();
+    const a = lane(scope);
+    const b = lane(scope);
+    const first = a.lane.reserve()!;
+    expect(first).not.toBeNull();
+
+    expect(b.lane.reserve()).toBeNull();
+    expect(b.reports.busy).toHaveBeenLastCalledWith(null, false);
+    expect(b.reports.started).not.toHaveBeenCalled();
+
+    first.release();
+    expect(b.reports.idle).toHaveBeenCalledTimes(1);
+    const second = b.lane.reserve();
+    expect(second).not.toBeNull();
+    second!.release();
+  });
+
+  it("refuses the second lane's file before its question is asked and before any decode", async () => {
+    const scope = createOpenPhysicalScope();
+    const a = lane(scope);
+    const b = lane(scope);
+    const first = a.lane.reserve()!;
+    const asked = vi.fn(() => true);
+
+    await expect(b.lane.enter(file('b.psd'), asked)).resolves.toBeNull();
+    expect(asked).not.toHaveBeenCalled();
+    expect(b.started).toEqual([]);
+
+    // The first command goes on: the hold it took is still its own.
+    void a.lane.enter(file('a.psd'), () => true, first);
+    await flush();
+    expect(a.started).toEqual(['a.psd']);
+    // The hold became a decode: it is no longer a promise to ask.
+    expect(scope.reserved.size).toBe(0);
+    expect(scope.decoding.size).toBe(1);
+    await expect(b.lane.enter(file('b.psd'), asked)).resolves.toBeNull();
+    expect(b.started).toEqual([]);
+  });
+
+  it('keeps the second lane out through the first one beginning, and serves a fresh second one once the first has ended', () => {
+    const scope = createOpenPhysicalScope();
+    const a = lane(scope);
+    const b = lane(scope);
+    const hold = a.lane.reserve()!;
+    const custody = a.lane.begin(hold, 'photo.png')!;
+    expect(scope.reserved.size).toBe(0);
+    expect(scope.decoding.size).toBe(1);
+
+    expect(b.lane.reserve()).toBeNull();
+    custody();
+    expect(scope.decoding.size).toBe(0);
+    const next = b.lane.reserve();
+    expect(next).not.toBeNull();
+    next!.release();
+  });
+
+  it("finds the first lane's hold when its own notice reserves in the other lane", () => {
+    const scope = createOpenPhysicalScope();
+    const b = lane(scope);
+    let reentered: ReturnType<typeof b.lane.reserve> | undefined;
+    const a = laneReporting(scope, {
+      started: vi.fn(() => {
+        reentered = b.lane.reserve();
+      }),
+    });
+
+    const hold = a.lane.reserve();
+    expect(hold).not.toBeNull();
+    expect(reentered).toBeNull();
+    expect(scope.reserved.size).toBe(1);
+    hold!.release();
+  });
+
+  it("frees the page when the first lane is torn down while it holds, and its stale release ends nothing of the second lane's", () => {
+    const scope = createOpenPhysicalScope();
+    const a = lane(scope);
+    const b = lane(scope);
+    const old = a.lane.reserve()!;
+    a.lane.unmount();
+    expect(scope.reserved.size).toBe(0);
+
+    const next = b.lane.reserve()!;
+    expect(next).not.toBeNull();
+    old.release();
+    expect(next.isLive()).toBe(true);
+    expect(scope.reserved.size).toBe(1);
+    next.release();
+  });
+
+  it("stops a command that decodes by itself when another lane's decode is on the page (the defensive last look, state set by hand), and ends only its own hold", () => {
+    const scope = createOpenPhysicalScope();
+    const a = lane(scope);
+    const hold = a.lane.reserve()!;
+    // The state the page reaches if a lane ever began beside this hold: the foreign token is the other lane's to end.
+    const foreign = Symbol('foreign');
+    scope.decoding.set(foreign, 'b.psd');
+
+    expect(a.lane.begin(hold, 'photo.png')).toBeNull();
+    expect(hold.isLive()).toBe(false);
+    expect(a.reports.busy).toHaveBeenLastCalledWith('b.psd', false);
+    expect(scope.decoding.has(foreign)).toBe(true);
+    expect([...scope.decoding.values()]).toEqual(['b.psd']);
+    expect(scope.reserved.size).toBe(0);
+  });
+
+  it("stops a file when another lane's decode is on the page by the time its question was answered (the defensive last look, state set by hand)", async () => {
+    const scope = createOpenPhysicalScope();
+    const a = lane(scope);
+    const foreign = Symbol('foreign');
+
+    await expect(
+      a.lane.enter(file('a.psd'), () => {
+        scope.decoding.set(foreign, 'b.psd');
+        return true;
+      })
+    ).resolves.toBeNull();
+
+    expect(a.started).toEqual([]);
+    expect(a.reports.busy).toHaveBeenLastCalledWith('b.psd', false);
+    expect(scope.decoding.has(foreign)).toBe(true);
+    scope.decoding.delete(foreign);
+    expect(isFree(a.lane)).toBe(true);
+  });
+
+  it('clears the holds with the rest of the page between tests', () => {
+    const scope = createOpenPhysicalScope();
+    const a = lane(scope);
+    a.lane.reserve();
+    expect(scope.reserved.size).toBe(1);
+    scope.reserved.clear();
+    expect(scope.reserved.size).toBe(0);
+  });
+});

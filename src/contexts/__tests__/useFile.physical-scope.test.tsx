@@ -168,6 +168,68 @@ describe('positive controls', () => {
   });
 });
 
+describe('two providers mounted at once on one page (PEMSG-7566, PEMSG-7569)', () => {
+  function Second({ onApi }: { onApi: (api: FileContextType) => void }) {
+    const files = useFile();
+    useLayoutEffect(() => {
+      onApi(files);
+    });
+    return null;
+  }
+
+  it("refuses the second provider's hold and its file, never asking the file's question or reaching the loader, while the first holds, and serves it once the first has ended", async () => {
+    let second!: FileContextType;
+    render(
+      <>
+        <FileProvider key="one">
+          <Probe />
+        </FileProvider>
+        <FileProvider key="two">
+          <Second
+            onApi={(api) => {
+              second = api;
+            }}
+          />
+        </FileProvider>
+      </>
+    );
+    const first = handle.current!;
+    const taken: {
+      first: ReturnType<FileContextType['reserveOpen']>;
+      second: ReturnType<FileContextType['reserveOpen']>;
+    } = {
+      first: null,
+      second: null,
+    };
+    act(() => {
+      taken.first = first.reserveOpen();
+    });
+    expect(taken.first).not.toBeNull();
+
+    act(() => {
+      taken.second = second.reserveOpen();
+    });
+    expect(taken.second).toBeNull();
+    const asked = vi.fn(() => true);
+    const entering: { claim: Promise<unknown> | null } = { claim: null };
+    act(() => {
+      entering.claim = second.decodeForOpen(new File(['b'], 'b.psd'), asked);
+    });
+    await expect(entering.claim).resolves.toBeNull();
+    expect(asked).not.toHaveBeenCalled();
+    expect(loadDocumentFile).not.toHaveBeenCalled();
+
+    act(() => {
+      taken.first?.release();
+    });
+    act(() => {
+      taken.second = second.reserveOpen();
+    });
+    expect(taken.second).not.toBeNull();
+    taken.second?.release();
+  });
+});
+
 describe('memory an earlier import left unconfirmed (PEMSG-7462)', () => {
   const gate = { held: true, asked: 0 };
   const question = () => {

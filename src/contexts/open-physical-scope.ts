@@ -4,9 +4,9 @@
  * A lane keeps its own logical custody: who may start, which hold is live, which claim may publish. It is built inside the file
  * provider, so a provider that is replaced (not an effect replay, which keeps the lane, but a new provider identity) is a new
  * lane. The old one's decode, or its Add Photo or Recover command, is still allocating memory that nobody has confirmed gone,
- * and the new lane knows nothing of it. This scope is what both can see: the tokens of every custody that is decoding, with the
- * name of the file, from the moment a decode starts until the lane that started it has ended that custody: when its work has
- * settled, or when the command that holds it gives it back. A custody a command keeps on purpose, because memory is not confirmed
+ * and the new lane knows nothing of it. This scope is what both can see: the tokens of every hold that has not begun (from the moment
+ * a command takes it), and of every custody that is decoding, with the name of the file (from the moment its decode starts). Each
+ * stays until the lane that took it has ended it: when its work has settled, or when the command that holds it gives it back. A custody a command keeps on purpose, because memory is not confirmed
  * gone (Add Photo after a failed cleanup), stays in the scope as it stays in its lane, and now also for a replaced provider. A lane
  * takes no custody while the scope names one it does not hold itself, and refuses with the file's name; such a refusal is never
  * marked stuck, since the clock that counts a custody's age is the owning lane's.
@@ -18,6 +18,12 @@
 export interface OpenPhysicalScope {
   /** Custody tokens that are decoding or running a command's own work, with the file they were taken for. */
   readonly decoding: Map<symbol, string>;
+  /**
+   * Custody tokens that are only reserved (PEMSG-7566): a command has taken the hold and has not started to decode, and may be asking
+   * a question or showing a chooser first. A lane takes no hold while another lane's is here, so two commands of two lanes are never
+   * both asking before either starts; a token leaves when it begins (it is then in `decoding`) or when its lane ends it.
+   */
+  readonly reserved: Set<symbol>;
   /** Told when a custody ends in another lane, so a notice that a command was refused for want of it is not left standing. */
   readonly listeners: Map<object, () => void>;
   /**
@@ -32,7 +38,7 @@ export interface OpenPhysicalScope {
 }
 
 export function createOpenPhysicalScope(): OpenPhysicalScope {
-  return { decoding: new Map(), listeners: new Map(), unconfirmed: new Map() };
+  return { decoding: new Map(), reserved: new Set(), listeners: new Map(), unconfirmed: new Map() };
 }
 
 /** What the app's provider uses: one per page, the scope of the one editor. A lane made without it has a scope of its own. */
@@ -46,5 +52,6 @@ export const openPhysicalScope = (): OpenPhysicalScope => appScope;
  */
 export function clearOpenPhysicalScope(): void {
   appScope.decoding.clear();
+  appScope.reserved.clear();
   appScope.listeners.clear();
 }

@@ -222,6 +222,7 @@ export function createOpenDecodeLane(
     if (custody?.token !== token) return;
     custody = null;
     physical.decoding.delete(token);
+    physical.reserved.delete(token);
     stopClock();
     try {
       reports.idle();
@@ -262,6 +263,28 @@ export function createOpenDecodeLane(
     }
   }
 
+  /** The file of a custody another lane began, if one is decoding: the memory it uses is not this lane's to count or to end. */
+  function decodingElsewhere(token: symbol): string | null {
+    for (const [other, name] of physical.decoding) if (other !== token) return name;
+    return null;
+  }
+
+  /**
+   * The last look before a hold turns into a decode: a custody another lane began since this one was taken stops this one before
+   * any read or canvas, and the hold is ended and the refusal said. Holds that have not begun already keep a second lane out, so
+   * this is the defence for any other way the page could reach two begun custodies, not a path the lanes take today.
+   */
+  function refusedForForeignDecode(token: symbol): boolean {
+    const name = decodingElsewhere(token);
+    if (name === null) return false;
+    try {
+      end(token);
+    } finally {
+      refuse(name);
+    }
+    return true;
+  }
+
   function refuse(holder: string | null = custody?.phase === 'decoding' ? custody.name : null) {
     try {
       reports.busy(holder, overdue);
@@ -282,9 +305,17 @@ export function createOpenDecodeLane(
       refuse(elsewhere.value);
       return null;
     }
+    // Another lane's hold that has not started to decode is as much a custody: its command may be asking a question or showing a
+    // chooser, and a second command of another lane asking beside it is what the hold is for (PEMSG-7566).
+    if (physical.reserved.size > 0) {
+      refuse(null);
+      return null;
+    }
     const token = Symbol('open-custody');
     const born = lifetime;
     custody = { token, phase: 'reserved' };
+    // Recorded before any report, so a report that reserves in another lane finds this hold.
+    physical.reserved.add(token);
     startClock();
     try {
       reports.started();
@@ -350,6 +381,7 @@ export function createOpenDecodeLane(
    */
   async function run(file: File, token: symbol, born: number, wanted: () => boolean): Promise<OpenClaim | null> {
     custody = { token, phase: 'decoding', name: file.name };
+    physical.reserved.delete(token);
     physical.decoding.set(token, file.name);
     startClock();
     // Set when the decoder was told to stop because of the command, not because the provider went away: whatever it then ends
@@ -426,7 +458,9 @@ export function createOpenDecodeLane(
         }
         return null;
       }
+      if (refusedForForeignDecode(token)) return null;
       custody = { token, phase: 'decoding', name };
+      physical.reserved.delete(token);
       physical.decoding.set(token, name);
       startClock();
       return Object.assign(() => end(token), { isLive: () => alive(born) && custody?.token === token });
@@ -481,6 +515,8 @@ export function createOpenDecodeLane(
         }
         return !lapsed;
       };
+      // After every question the command was asked, and immediately before the hold turns into a decode.
+      if (refusedForForeignDecode(handle.token)) return Promise.resolve(null);
       return run(file, handle.token, handle.born, wantedStill);
     },
     mount: () => {
