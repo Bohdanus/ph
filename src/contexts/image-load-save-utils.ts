@@ -2311,8 +2311,12 @@ export async function loadDocumentFile(file: File, options: LoadDocumentOptions 
     return { fileName: file.name, image: takeIfWanted(await loadImageFile(file, mimeType, isWanted)) };
   }
   const image = takeIfWanted(await loadImageFile(file, undefined, isWanted));
-  const resolution = await readRasterResolution(file);
-  return { fileName: file.name, image, ...(resolution !== null ? { resolution } : {}) };
+  try {
+    const resolution = await readRasterResolution(file, isWanted && stillWanted);
+    return { fileName: file.name, image, ...(resolution !== null ? { resolution } : {}) };
+  } finally {
+    takeIfWanted(image);
+  }
 }
 
 function reportDownloadCleanupFailure(action: string, error: unknown) {
