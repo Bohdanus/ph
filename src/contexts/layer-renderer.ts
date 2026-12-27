@@ -10,7 +10,7 @@ import type { ToolArgs } from './tool-types.ts';
 import { findToolProcessor, type CreatorToolParams } from '../tools/toolProcessors.ts';
 import type { DocumentSample } from '../tools/documentSample.ts';
 import { documentFrameSize, type DocumentFrame } from './document-frame.ts';
-import { forgetPaintedDocument } from './painted-document.ts';
+import { forgetPaintedDocument, paintedDocument, restorePaintedDocument } from './painted-document.ts';
 import { recordLayerRenderTelemetry, type LayerRenderOutcome } from './render-telemetry.ts';
 import { retireCanvas } from './retire-canvas.ts';
 import {
@@ -698,6 +698,7 @@ function drawLayersToCanvasAttempt(
       return false;
     }
 
+    const previousPaint = paintedDocument(canvas);
     const previousSize = { width: canvas.width, height: canvas.height };
     const previousBackingScale = Number(canvas.getAttribute('data-hidpi-ratio')) || 1;
     // Publish resizes and clears the target before blitting. Keep the old pixels aside in every
@@ -726,6 +727,7 @@ function drawLayersToCanvasAttempt(
       if (!context) {
         // Resizing reset the old pixels, so attempt to restore them even though publish cannot proceed.
         const restored = restoreVisibleCanvas(canvas, previousSize, previousBackingScale, snapshot);
+        if (restored) restorePaintedDocument(canvas, previousPaint);
         if (telemetry) telemetry.outcome = restored ? 'target-context-missing-restored' : 'restore-failed';
         return false;
       }
@@ -741,6 +743,7 @@ function drawLayersToCanvasAttempt(
     } catch (error) {
       if (needsRestore) {
         const restored = restoreVisibleCanvas(canvas, previousSize, previousBackingScale, snapshot);
+        if (restored) restorePaintedDocument(canvas, previousPaint);
         if (telemetry) telemetry.outcome = restored ? 'publish-failed-restored' : 'restore-failed';
       } else if (telemetry) {
         telemetry.outcome = targetPhase === 'snapshot' ? 'snapshot-failed' : 'target-context-missing';
