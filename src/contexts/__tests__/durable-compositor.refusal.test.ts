@@ -158,6 +158,54 @@ afterEach(() => {
 });
 
 describe('durable document refusal and composition', () => {
+  it.each(['cache pressure', 'document disposal'] as const)(
+    'holds visible materializations while the final bitmap is pending across %s',
+    async (interruption) => {
+      vi.stubGlobal('OffscreenCanvas', RecordingCanvas);
+      const registry = new AssetRegistry({ maxCacheEntries: 0 });
+      const closeFinal = vi.fn();
+      const final = { width: frame.width, height: frame.height, close: closeFinal } as unknown as ImageBitmap;
+      let finish!: (value: ImageBitmap) => void;
+      let signalStarted!: () => void;
+      const started = new Promise<void>((resolve) => {
+        signalStarted = resolve;
+      });
+      const native = vi.fn(
+        () =>
+          new Promise<ImageBitmap>((resolve) => {
+            finish = resolve;
+            signalStarted();
+          })
+      );
+      vi.stubGlobal('createImageBitmap', native);
+      const pending = composeDurableDocument(replay({ top: layer('top', 0) }), request(registry));
+      await started;
+
+      // A zero-entry budget continuously puts pressure on the real cache.
+      // An active frame must still hold its per-layer lease across the final await.
+      const holding = registry.censusHoldings().cache[0]!;
+      expect(holding.retainCount).toBe(1);
+      expect(holding.bitmap).toMatchObject({ width: 20, height: 20 });
+      if (interruption === 'document disposal') registry.disposeDocument('test-document');
+      expect(registry.censusHoldings().cache[0]?.bitmap).toBe(holding.bitmap);
+      expect(closeFinal).not.toHaveBeenCalled();
+
+      finish(final);
+      if (interruption === 'document disposal') {
+        await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+      } else {
+        const composite = await pending;
+        expect(composite.layers.top?.bitmap).toBe(holding.bitmap);
+        expect(closeFinal).not.toHaveBeenCalled();
+        composite.release();
+        composite.release();
+      }
+      expect(registry.censusHoldings().cache).toEqual([]);
+      expect(closeFinal).toHaveBeenCalledTimes(1);
+      registry.shutdown();
+    }
+  );
+
   it('omits only a refused layer, logs its id and error, and releases successful leases', async () => {
     overrideCanvasFilterSupport(false);
     const registry = new AssetRegistry();
