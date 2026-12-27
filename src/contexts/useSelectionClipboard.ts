@@ -52,6 +52,18 @@ const PREFLIGHTED_CLIPBOARD_MIME_TYPES = new Set([
 
 const mimeEssence = (mimeType: string) => mimeType.split(';', 1)[0].trim().toLowerCase();
 
+/** What a paste says when the ledger will not let it hold the clipboard's image while it copies it. */
+const CLIPBOARD_PIN_REFUSAL: RasterCommandRefusal = {
+  code: 'over-memory-budget',
+  message: 'Paste unavailable: the clipboard image could not be kept in memory while it is copied. Try again.',
+};
+
+/** What a copy says when memory from an earlier snapshot it could not publish is still held: nothing is allocated beside it. */
+const STALLED_COPY_REFUSAL: RasterCommandRefusal = {
+  code: 'over-memory-budget',
+  message: 'Not copied: memory held by an earlier clipboard image could not be released. Reload the page to continue.',
+};
+
 /** What a paste says when memory from an earlier rejected bitmap is still held: it cannot start another producer beside it. */
 const STALLED_RETIREMENT_REFUSAL: RasterCommandRefusal = {
   code: 'over-memory-budget',
@@ -69,6 +81,33 @@ const stalledRetirements: (() => void)[] = [];
 /** For tests: forgets the cleanups that stalled, so one test's fault cannot refuse another's paste. */
 export function resetStalledClipboardRetirementsForTests() {
   stalledRetirements.length = 0;
+}
+
+/**
+ * Ends a snapshot the copy made and did not publish (the ledger refused to keep it, or kept nothing and threw): its backing is
+ * reset and only a reset that is confirmed gives the reservation back. A reset that is not confirmed leaves the reservation where
+ * it is (nothing is credited for backing that may still be held) and keeps the exact cleanup, which is retried before the next copy
+ * or paste, each refused until it is confirmed (PEWORK-1664, PEMSG-7607).
+ */
+function settleUnpublishedSnapshot(
+  canvas: { width: number; height: number } | null,
+  pending: { fail: () => void } | undefined
+): void {
+  const confirmedReset = () => {
+    if (canvas) releaseCanvas(canvas);
+    return !canvas || (canvas.width === 0 && canvas.height === 0);
+  };
+  if (confirmedReset()) {
+    pending?.fail();
+    return;
+  }
+  console.error('An unpublished clipboard snapshot could not be reset');
+  // Without a reservation nothing is counted for it, so there is nothing to keep counted and nothing to refuse for.
+  if (!pending) return;
+  stalledRetirements.push(() => {
+    if (!confirmedReset()) throw new Error('The clipboard snapshot is still not reset');
+    pending.fail();
+  });
 }
 
 /** Retries the cleanups that stalled, each on its own exact object. True when none is left. */
@@ -320,6 +359,11 @@ export const useSelectionClipboard = () => {
 
   function copySelection(selection: Selection | null | undefined = activeSelection): boolean {
     if (!selection) return false;
+    // With a ledger, memory an earlier unpublished snapshot still holds is not credited and nothing is allocated beside it (PEMSG-7607).
+    if (getWorkspaceLedger() && !drainStalledRetirements()) {
+      reportAppendRefusal(STALLED_COPY_REFUSAL, commandStatusScope(getCurrentState()));
+      return false;
+    }
     // PEWORK-1538: reserved beside whatever the clipboard still holds, so a refused copy keeps the clipboard, the
     // selection and History as they were.
     const size = snapshotSize(selection);
@@ -328,10 +372,13 @@ export const useSelectionClipboard = () => {
     // Nothing to copy: taking the snapshot would still decode the selection's mask, with no room asked for it.
     if (!size) return false;
     const pending = reservation?.pending;
+    // The snapshot this copy made and has not yet published: what it must reset before it gives the reservation back.
+    let unpublished: { width: number; height: number } | null = null;
 
     try {
       const snapshot = copySelectionSnapshot(selection);
       if (!snapshot) return false;
+      unpublished = snapshot.bitmap;
 
       const clipboard: SelectionClipboard = {
         bitmap: snapshot.bitmap,
@@ -347,12 +394,16 @@ export const useSelectionClipboard = () => {
         if (!held.ok) return false;
         selectionClipboardCharge.hold(snapshot.bitmap, held.lease);
       }
+      // From here the clipboard's charge settles the snapshot: it holds it (a store that has closed gives the lease back at once),
+      // or there is no ledger and nothing counted.
+      unpublished = null;
       dispatch({ type: 'SET_SELECTION_CLIPBOARD', payload: clipboard });
       dispatch({ type: 'MARK_SELECTION_COPIED', payload: { id: selection.id } });
 
       return true;
     } finally {
-      if (pending?.state === 'pending') pending.fail();
+      if (unpublished) settleUnpublishedSnapshot(unpublished, pending?.state === 'pending' ? pending : undefined);
+      else if (pending?.state === 'pending') pending.fail();
     }
   }
 
@@ -379,7 +430,15 @@ export const useSelectionClipboard = () => {
         return false;
       }
       const ledger = getWorkspaceLedger();
-      if (ledger) giveBackSource = selectionClipboardCharge.borrow(ledger, currentClipboard.bitmap);
+      if (ledger) {
+        const pinned = selectionClipboardCharge.borrow(ledger, currentClipboard.bitmap);
+        // A reader that could not be pinned would copy a raster the ledger may stop counting under it: refused before the clone.
+        if (!pinned) {
+          reportAppendRefusal(CLIPBOARD_PIN_REFUSAL, commandStatusScope(currentState));
+          return false;
+        }
+        giveBackSource = pinned;
+      }
       copy = cloneBitmapToCanvas(currentClipboard.bitmap);
       const created = await createLayerFromBitmapRef.current(
         {
