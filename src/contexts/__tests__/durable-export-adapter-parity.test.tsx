@@ -845,15 +845,35 @@ describe('FileProvider export memory admission order (PEWORK-290)', () => {
     expect(ledger.snapshot().availableBytes).toBe(1_000_000);
   });
 
-  it.fails.each(['file written', 'encode refused'] as const)(
-    'preserves the disposition and releases export admission if composite cleanup throws after %s',
-    async (disposition) => {
+  it.fails.each(
+    (['file written', 'encode refused'] as const).flatMap((disposition) =>
+      (['composite', 'reservation'] as const).flatMap((owner) =>
+        (['before effect', 'after effect'] as const).map((fault) => ({ disposition, owner, fault }))
+      )
+    )
+  )(
+    'preserves $disposition and gives credit only for confirmed cleanup ($owner, $fault)',
+    async ({ disposition, owner, fault }) => {
       const { composite, release, replay, store } = durableFixture();
-      const cleanupError = new Error('injected composite release failure');
-      release.mockImplementation(() => {
-        throw cleanupError;
+      const cleanupError = new Error(`injected ${owner} release failure`);
+      const held = [composite.bitmap, ...Object.values(composite.layers).map((layer) => layer.bitmap)];
+      const canvases = [...new Set(held)].map((bitmap) => {
+        if (!(bitmap instanceof HTMLCanvasElement)) throw new Error('Expected fixture canvas backing');
+        return bitmap;
       });
-      const testReservations: Reservation[] = [];
+      const resetBackings = () => {
+        for (const canvas of canvases) {
+          canvas.width = 0;
+          canvas.height = 0;
+        }
+      };
+      release.mockImplementation(() => {
+        if (owner === 'composite' && fault === 'before effect') throw cleanupError;
+        resetBackings();
+        if (owner === 'composite') throw cleanupError;
+      });
+      const testReservations: { reservation: Reservation; settle: () => void }[] = [];
+      const releaseAttempts = vi.fn();
       const logs = vi.spyOn(console, 'error').mockImplementation(() => {});
       try {
         vi.mocked(replayDurableAtCursor).mockReturnValue(replay);
@@ -862,7 +882,16 @@ describe('FileProvider export memory admission order (PEWORK-290)', () => {
         const tryReserve = ledger.tryReserve.bind(ledger);
         vi.spyOn(ledger, 'tryReserve').mockImplementation((final, extra) => {
           const result = tryReserve(final, extra);
-          if (result.ok) testReservations.push(result.reservation);
+          if (!result.ok) return result;
+          const reservation = result.reservation;
+          const settle = reservation.fail.bind(reservation);
+          testReservations.push({ reservation, settle });
+          vi.spyOn(reservation, 'fail').mockImplementation(() => {
+            releaseAttempts();
+            if (owner === 'reservation' && fault === 'before effect') throw cleanupError;
+            settle();
+            if (owner === 'reservation') throw cleanupError;
+          });
           return result;
         });
         const attempt = vi.mocked(saveImageToDisk).mockImplementation(async () => {
@@ -899,25 +928,34 @@ describe('FileProvider export memory admission order (PEWORK-290)', () => {
           expect(downloadBlob).not.toHaveBeenCalled();
         }
 
-        // PEWORK-1241: report the write result and drain each independent owner.
+        const { openReservations, availableBytes } = ledger.snapshot();
+        const backingSettled = canvases.every((canvas) => canvas.width === 0 && canvas.height === 0);
+        const unknownBacking = owner === 'composite' && fault === 'before effect';
+        expect(backingSettled).toBe(!unknownBacking);
+        // A pre-effect failure deliberately cannot be settled by the test's production-facing double.
+        // Leave the accounting model free to return any separately proven credit, but never all of it.
         expect({
-          openReservations: ledger.snapshot().openReservations,
-          availableBytes: ledger.snapshot().availableBytes,
+          accounted:
+            fault === 'before effect'
+              ? openReservations > 0 && availableBytes < 1_000_000
+              : openReservations === 0 && availableBytes === 1_000_000,
+          attemptedIndependentRelease: unknownBacking || releaseAttempts.mock.calls.length > 0,
           saveErrors: logs.mock.calls
             .filter(([message]) => message === 'Failed to save file:')
             .map(([, error]) => (error instanceof Error ? error.message : String(error))),
           dialogError: screen.queryByTestId('save-dialog-error')?.textContent ?? null,
         }).toEqual({
-          openReservations: 0,
-          availableBytes: 1_000_000,
+          accounted: true,
+          attemptedIndependentRelease: true,
           saveErrors: disposition === 'file written' ? [] : ['primary encoder failure'],
           dialogError: disposition === 'file written' ? null : expect.stringContaining('primary encoder failure'),
         });
       } finally {
         // Recover intentionally stranded reservations only after the assertions, so other tests can replace the policy.
-        for (const reservation of testReservations) {
-          if (reservation.state === 'pending') reservation.fail();
+        for (const { reservation, settle } of testReservations) {
+          if (reservation.state === 'pending' || reservation.state === 'cancelled') settle();
         }
+        resetBackings();
         logs.mockRestore();
       }
     }
