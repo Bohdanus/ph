@@ -12,6 +12,7 @@ import {
 } from 'react';
 import { useStore } from './StoreContext.tsx';
 import { useUnsavedChanges } from './UnsavedChangesContext.tsx';
+import { useOptionalFile } from './useFile.tsx';
 import { useLayers } from './useLayer.ts';
 import { useCurrentTool } from './useCurrentTool.tsx';
 import { useEditorWorkspace, type EditorWorkspace } from './WorkspaceContext.tsx';
@@ -215,6 +216,11 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
   const setImageFromUploadRef = useRef(setImageFromUpload);
   const { requestReplacement } = useUnsavedChanges();
   const requestReplacementRef = useRef(requestReplacement);
+  // PEWORK-1672: Recover is one more command that opens a document, so it takes the same one open custody as File > Open, a drop
+  // and Add Photo, before its first question. Without a FileProvider above there is nothing to share and nothing is held.
+  const fileApi = useOptionalFile();
+  const reserveOpen = fileApi?.reserveOpen;
+  const beginOpen = fileApi?.beginOpen;
 
   const workspace = useOptionalWorkspace();
   // PEWORK-1425: set when a Recover publishes its document, until the save effect has decided whose the copy is. It is
@@ -922,6 +928,17 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     ) {
       return;
     }
+    // The first admitted command wins (PEWORK-1672): the one open custody is taken synchronously, before the request is counted
+    // or any question is asked. When an Open, a drop or an Add Photo holds it, nothing happens and the lane has told the user who
+    // does; the offer and its copy stay for the next click.
+    const hold = reserveOpen ? reserveOpen() : null;
+    if (reserveOpen && !hold) return;
+    // What ends the custody the hold became, once the copy is being read; both are given back from every exit below.
+    let custodyEnd: (() => void) | null = null;
+    const giveBackCustody = () => {
+      hold?.release();
+      custodyEnd?.();
+    };
     const intent = {};
     recoveryIntentRef.current = intent;
     const offered = autosaveMetadata;
@@ -946,12 +963,25 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
       approval = await whileAsking(() => requestReplacementRef.current('open-document'));
     } catch (error) {
       releaseIntent();
+      giveBackCustody();
       throw error;
     }
     // The consent was asked while this grant could end: the slot is not read for a recovery that no longer has it.
     if (!approval || recoveringRef.current || !mayUseSlot(grant)) {
       releaseIntent();
+      giveBackCustody();
       return;
+    }
+    // The question is answered yes: the hold becomes the custody of this recovery's own read, decode and import, which ends only
+    // when the import has settled. A hold the lane no longer recognises (its provider went away while the question was open)
+    // starts nothing.
+    if (hold && beginOpen) {
+      custodyEnd = beginOpen(hold, offered.fileName);
+      if (!custodyEnd) {
+        releaseIntent();
+        giveBackCustody();
+        return;
+      }
     }
 
     // Any document replacement the user starts after this point wins over this recovery.
@@ -1051,8 +1081,10 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
       setRecovering(false);
       // Past this point a published copy is guarded by `recoveringRef` until the save effect has decided whose it is.
       releaseIntent();
+      // The import has settled: its conversions are drained and what it made is adopted or closed.
+      giveBackCustody();
     }
-  }, [autosaveMetadata, holdUnseenCopy, isWorkspaceShell, mayUseSlot, setRecoveryHold]);
+  }, [autosaveMetadata, beginOpen, holdUnseenCopy, isWorkspaceShell, mayUseSlot, reserveOpen, setRecoveryHold]);
 
   const dismissAutosave = useCallback(async () => {
     // Deleting mid-recovery could destroy the only copy if that recovery is then declined or fails.
