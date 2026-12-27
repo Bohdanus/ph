@@ -104,11 +104,15 @@ The first whole-file read is the decode entry; the `ImageBitmap` is always alloc
 
 1. **Picker resolver lifecycle and native-event boundary (original base `63565ce63`; PEWORK-571).** The original
    post-decode lookup could hand an already-decoding file to a later Open; that path is closed because
-   `handleFileInputChange` takes the currently waiting resolver before it awaits `loadDocumentFile`. In
-   `openLoadImageDialog`, a waiting request is settled with null before a new resolver is installed. A cancel event,
-   empty selection, provider unmount, or supersession settles the waiting request with null. The
-   `FileProvider overlapping Open requests (PEWORK-571)` cases in `src/contexts/__tests__/useFile.test.tsx` cover decode
-   order, failure, cancellation, supersession, unmount and a chosen file after cancel. Since PEWORK-1608 every Open
+   `handleFileInputChange` takes the currently waiting resolver before it awaits `loadDocumentFile`. Since PEWORK-1642
+   the first picker wins: `openLoadImageDialog` never cancels, replaces or answers a waiting request, and a later request
+   settles with null and changes nothing (no click, no new input, no question asked of its command). A request is admitted
+   only with the lane's live hold (`OpenDecodeLane.holds`: taken in the running lifetime, still reserved) and while its
+   `isWanted` says yes, checked before and after the question; a request with no hold takes the custody itself and is
+   refused, and told, when it is taken. A cancel event, empty selection or provider unmount settles the waiting request
+   with null. The `FileProvider overlapping Open requests (PEWORK-571)` cases in `src/contexts/__tests__/useFile.test.tsx`
+   cover decode order, failure, cancellation, refusal of a later Open, unmount and a chosen file after cancel, and
+   `useFile.picker-boundary.test.tsx` covers the admission rules at the provider boundary. Since PEWORK-1608 every Open
    request makes its own input element and binds its change and cancel listeners to it, and the handlers ignore an
    event from any other element, so an earlier picker’s late change or cancel event cannot settle a newer Open; the
    `useFile.test.tsx` cases deliver such events after a newer Open has installed its resolver, and a `click()` that

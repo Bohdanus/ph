@@ -88,6 +88,12 @@ export interface FileContextType {
    *
    * With a `request`, the one decode custody (PEWORK-1504) stays held after this resolves with data: the caller must
    * publish that data through `publishUpload`, or no later file is decoded. Without one it ends with the decode.
+   *
+   * The first picker wins (PEWORK-1642): this settles with null, and changes nothing, when a picker is already waiting, when
+   * the request's `reservation` is not the live hold (given back, replaced, taken over by a file, unmounted or never taken: this
+   * is checked before `isWanted` is asked, and again after it) or `isWanted` says no. A request with no hold takes the custody
+   * itself and is refused, and told, when it is taken. Nothing of a waiting request, the resolver or the page is touched, and
+   * a refused request asks its command nothing, before that is settled.
    */
   openLoadImageDialog: (request?: OpenRequest) => Promise<ImageUploadResponse | null>;
   /**
@@ -119,6 +125,8 @@ export interface OpenRequest {
 interface WaitingUpload {
   input: HTMLInputElement;
   request: OpenRequest | undefined;
+  /** The hold the file this picker chooses continues: the request's own, or the one a requestless call took itself. */
+  reservation: OpenReservation;
   stopListening: () => void;
   settle: (claim: OpenClaim | null) => void;
 }
@@ -541,9 +549,7 @@ export const FileProvider = ({ children }: FileProviderProps) => {
       }
 
       try {
-        waiting.settle(
-          await decodeForOpen(file, waiting.request?.isWanted ?? (() => true), waiting.request?.reservation)
-        );
+        waiting.settle(await decodeForOpen(file, waiting.request?.isWanted ?? (() => true), waiting.reservation));
       } catch (error) {
         console.error('Failed to load image:', error);
         waiting.settle(null);
@@ -577,40 +583,76 @@ export const FileProvider = ({ children }: FileProviderProps) => {
 
   const openLoadImageDialog = useCallback(
     (request?: OpenRequest) => {
+      const refusedAt = () => Promise.resolve<ImageUploadResponse | null>(null);
+      if (isWorkspaceShell() || !filePickerHostRef.current) return refusedAt();
+      // Admission comes before the resolver, the input or the page is touched, and before any question is asked of the
+      // command. A request carrying a hold must carry the live one; the first picker wins, so one that is waiting is never
+      // cancelled, replaced or answered by a later request, whatever it holds. A request with no hold of its own (the legacy
+      // call) takes the custody itself, and is refused, and told, when it is taken.
+      if (request?.reservation && (!openLane.holds(request.reservation) || uploadResolverRef.current))
+        return refusedAt();
+      const own = request?.reservation ? null : openLane.reserve();
+      const reservation = request?.reservation ?? own;
+      if (!reservation) return refusedAt();
+      const refuse = () => {
+        own?.release();
+        return refusedAt();
+      };
+      let wanted: boolean;
+      try {
+        wanted = request?.isWanted() ?? true;
+      } catch (error) {
+        console.error('Failed to open the file picker:', error);
+        return refuse();
+      }
+      // Asked again after the question, which may have given the hold back, replaced it, entered with it or taken the provider
+      // down: only the live hold of a request that is still wanted, with nothing waiting, may touch the picker.
+      if (isWorkspaceShell()) return refuse();
       const host = filePickerHostRef.current;
-      if (!host || isWorkspaceShell()) return Promise.resolve<ImageUploadResponse | null>(null);
+      if (!wanted || !openLane.holds(reservation) || uploadResolverRef.current || !host) return refuse();
 
       // Each request uses a new element so an old chooser's event cannot target
       // the new request. Attach and click synchronously to keep user activation.
+      let input: HTMLInputElement;
+      try {
+        input = createOpenFileInput(host.ownerDocument);
+      } catch (error) {
+        console.error('Failed to open the file picker:', error);
+        return refuse();
+      }
       return new Promise<ImageUploadResponse | null>((resolve) => {
-        takeWaitingUpload()?.settle(null);
-        const input = createOpenFileInput(host.ownerDocument);
         const change = () => void handleFileInputChange(input);
         const cancel = () => takeWaitingUpload(input)?.settle(null);
         uploadResolverRef.current = {
           input,
           request,
+          reservation,
           stopListening: () => {
             input.removeEventListener('change', change);
             input.removeEventListener('cancel', cancel);
           },
           settle: (claim) => {
-            if (claim && request) holdUpload(claim);
-            else claim?.release();
+            try {
+              if (claim && request) holdUpload(claim);
+              else claim?.release();
+            } finally {
+              // A hold the picker took itself ends here unless a decode took it over; a request's own is its command's to end.
+              own?.release();
+            }
             resolve(claim?.data ?? null);
           },
         };
         input.addEventListener('change', change);
         input.addEventListener('cancel', cancel);
-        host.replaceChildren(input);
         try {
+          host.replaceChildren(input);
           input.click();
         } catch {
           cancel();
         }
       });
     },
-    [handleFileInputChange, isWorkspaceShell, takeWaitingUpload]
+    [handleFileInputChange, isWorkspaceShell, openLane, takeWaitingUpload]
   );
 
   const openSaveImageDialog = useCallback(

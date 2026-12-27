@@ -257,3 +257,63 @@ describe('a provider that was unmounted and mounted again', () => {
     expect(started).toEqual(['a.png', 'b.png']);
   });
 });
+
+describe('holds', () => {
+  // PEWORK-1642 (PEMSG-7138): the picker API asks the lane whether a handle is the live hold before it touches anything.
+  it('is true only for the live reserved hold of the running lifetime', () => {
+    const { lane } = rig();
+    const own = lane.reserve()!;
+    expect(lane.holds(own)).toBe(true);
+    own.release();
+    expect(lane.holds(own)).toBe(false);
+  });
+
+  const noop = (): void => undefined;
+  it.each<[string, unknown]>([
+    ['nothing', undefined],
+    ['null', null],
+    ['an arbitrary object', { release: noop }],
+    ['an object with a forged token and lifetime', { release: noop, token: Symbol('forged'), born: 0 }],
+    ['an object whose token is not a symbol', { release: noop, token: 'open-custody', born: 0 }],
+  ])('is false for %s, on an idle lane and beside a live hold', (_name, handle) => {
+    const { lane } = rig();
+    expect(lane.holds(handle as OpenReservation | null | undefined)).toBe(false);
+    const own = lane.reserve()!;
+    expect(lane.holds(handle as OpenReservation | null | undefined)).toBe(false);
+    expect(lane.holds(own)).toBe(true);
+  });
+
+  it('is false once a file took the hold over, and again true for a later hold only', async () => {
+    const { lane, started } = rig();
+    const own = lane.reserve()!;
+    void lane.enter(file('a.png'), () => true, own);
+    await flush();
+    expect(started).toEqual(['a.png']);
+    expect(lane.holds(own)).toBe(false);
+  });
+
+  it('is false for a handle of another lane, and for one from before an unmount even after a remount', () => {
+    const { lane } = rig();
+    const other = rig().lane;
+    const foreign = other.reserve()!;
+    expect(lane.holds(foreign)).toBe(false);
+
+    const old = lane.reserve()!;
+    lane.unmount();
+    expect(lane.holds(old)).toBe(false);
+    lane.mount();
+    expect(lane.holds(old)).toBe(false);
+    const fresh = lane.reserve()!;
+    expect(lane.holds(fresh)).toBe(true);
+    expect(lane.holds(old)).toBe(false);
+  });
+
+  it('is false for a hold that another command replaced', () => {
+    const { lane } = rig();
+    const first = lane.reserve()!;
+    first.release();
+    const second = lane.reserve()!;
+    expect(lane.holds(first)).toBe(false);
+    expect(lane.holds(second)).toBe(true);
+  });
+});

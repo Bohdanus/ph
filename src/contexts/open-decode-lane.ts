@@ -59,6 +59,11 @@ export interface OpenDecodeLane {
    * without one the file takes the custody itself, or is refused when it is taken. `isWanted` is asked before the decode starts.
    */
   enter: (file: File, isWanted: () => boolean, reservation?: OpenReservation | null) => Promise<OpenClaim | null>;
+  /**
+   * Whether `reservation` is this lane's live hold: taken in the lifetime that is running, with no decode yet and not given
+   * back, replaced or unmounted. Anything else (a stale, forged, absent or already-entered handle) is not the custody.
+   */
+  holds: (reservation: OpenReservation | null | undefined) => boolean;
   mount: () => void;
   /**
    * Ends the holds that have no decode and forgets nothing that is decoding: a decode already running cannot be stopped, it
@@ -253,6 +258,16 @@ export function createOpenDecodeLane(
 
   return {
     reserve,
+    holds: (reservation) => {
+      const handle = reservation as Partial<ReservationHandle> | null | undefined;
+      return (
+        typeof handle?.token === 'symbol' &&
+        typeof handle.born === 'number' &&
+        alive(handle.born) &&
+        custody?.token === handle.token &&
+        custody.phase === 'reserved'
+      );
+    },
     enter: (file, isWanted, reservation) => {
       if (!mounted) return Promise.resolve(null);
       const handle = (reservation ?? reserve()) as ReservationHandle | null;
