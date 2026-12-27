@@ -320,6 +320,108 @@ describe('an SVG whose source read is torn down', () => {
   });
 });
 
+/** A PNG with a `pHYs` chunk (300 ppi) after `chunks` text chunks, so the density scan has chunk headers to walk. */
+function pngWithDensityAfter(chunks: number): Uint8Array {
+  const png = pngWithChunks(chunks);
+  const physBody = [...ascii('pHYs'), ...u32be(11811), ...u32be(11811), 1];
+  const phys = [...u32be(9), ...physBody, ...crc32(physBody)];
+  const iend = png.length - 12;
+  return concat([...png.slice(0, iend)], phys, [...png.slice(iend)]);
+}
+
+/** A JPEG that names 300 ppi in its JFIF header, followed by a frame and a scan so the marker walk can finish. */
+function jpegWithDensity(): Uint8Array {
+  const plain = jpegWithSegments(0);
+  const jfif = [0xff, 0xe0, 0, 16, ...ascii('JFIF'), 0, 1, 1, 1, 0x01, 0x2c, 0x01, 0x2c, 0, 0];
+  return concat([0xff, 0xd8], jfif, [...plain.slice(2)]);
+}
+
+// The first three tests discriminate the scan's lifetime; the last two are regression guards for a load that stays wanted
+// and for one with no predicate, which read and answer exactly as before.
+describe('the density scan of a PNG or JPEG', () => {
+  /** Tears the load down when the Nth read that follows the density scan's 18-byte head read starts (0: at the head read). */
+  function densityFile(bytes: Uint8Array, name: string, type: string, tearDownAfter: number | null) {
+    const state = { wanted: true };
+    let scanning = false;
+    let afterHead = 0;
+    const held = countedFile(bytes, name, type, (count) => {
+      const [from, end] = held.reads[count - 1]!;
+      if (from === 0 && end === 18) {
+        scanning = true;
+        if (tearDownAfter === 0) state.wanted = false;
+        return;
+      }
+      if (!scanning) return;
+      afterHead += 1;
+      if (afterHead === tearDownAfter) state.wanted = false;
+    });
+    const headReads = () => held.reads.filter(([from, end]) => from === 0 && end === 18).length;
+    const chunkReads = () => held.reads.length - held.reads.findIndex(([from, end]) => from === 0 && end === 18) - 1;
+    return { held, state, headReads, chunkReads };
+  }
+
+  it('reads no further chunk header once the load is not wanted, frees the image once and ends as superseded', async () => {
+    const { held, state, headReads, chunkReads } = densityFile(pngWithDensityAfter(40), 'photo.png', 'image/png', 3);
+    const { removeAttribute } = stubNativeDecode();
+
+    await expect(loadDocumentFile(held.file, { isWanted: () => state.wanted })).rejects.toThrow(SUPERSEDED);
+
+    expect(headReads()).toBe(1);
+    // Three chunk headers: the one in flight when the load ended finished, and no fourth was started.
+    expect(chunkReads()).toBe(3);
+    expect(removeAttribute).toHaveBeenCalledExactlyOnceWith('src');
+  });
+
+  it('starts no chunk header when the load ends during the head read', async () => {
+    const { held, state, chunkReads } = densityFile(pngWithDensityAfter(40), 'photo.png', 'image/png', 0);
+    const { removeAttribute } = stubNativeDecode();
+
+    await expect(loadDocumentFile(held.file, { isWanted: () => state.wanted })).rejects.toThrow(SUPERSEDED);
+
+    expect(chunkReads()).toBe(0);
+    expect(removeAttribute).toHaveBeenCalledExactlyOnceWith('src');
+  });
+
+  it('frees the image once and ends as superseded when only the JFIF head was needed and the load ended meanwhile', async () => {
+    const { held, state, headReads } = densityFile(jpegWithDensity(), 'photo.jpg', 'image/jpeg', 0);
+    const { removeAttribute } = stubNativeDecode();
+
+    await expect(loadDocumentFile(held.file, { isWanted: () => state.wanted })).rejects.toThrow(SUPERSEDED);
+
+    expect(headReads()).toBe(1);
+    expect(removeAttribute).toHaveBeenCalledExactlyOnceWith('src');
+  });
+
+  it.each([
+    ['PNG', pngWithDensityAfter(40), 'photo.png', 'image/png'],
+    ['JPEG', jpegWithDensity(), 'photo.jpg', 'image/jpeg'],
+  ] as const)(
+    'reads the same and names the resolution for a %s that stays wanted, and for one with no predicate',
+    async (_label, bytes, name, type) => {
+      const wanted = densityFile(bytes, name, type, null);
+      const legacy = densityFile(bytes, name, type, null);
+      const { removeAttribute } = stubNativeDecode();
+
+      const withPredicate = await loadDocumentFile(wanted.held.file, { isWanted: () => true });
+      const without = await loadDocumentFile(legacy.held.file);
+
+      expect(withPredicate).toMatchObject({ fileName: name, resolution: 300 });
+      expect(without).toMatchObject({ fileName: name, resolution: 300 });
+      expect(wanted.held.reads).toEqual(legacy.held.reads);
+      expect(removeAttribute).not.toHaveBeenCalled();
+    }
+  );
+
+  it('a PNG that names no density has no resolution property, with a predicate and without one', async () => {
+    const held = countedFile(pngWithChunks(5), 'plain.png', 'image/png');
+    const legacy = countedFile(pngWithChunks(5), 'plain.png', 'image/png');
+    stubNativeDecode();
+
+    expect(await loadDocumentFile(held.file, { isWanted: () => true })).not.toHaveProperty('resolution');
+    expect(await loadDocumentFile(legacy.file)).not.toHaveProperty('resolution');
+  });
+});
+
 describe('a decoded image that nobody will take any more', () => {
   const imageWithSpy = () => {
     const removeAttribute = vi.fn();
