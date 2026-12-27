@@ -55,6 +55,37 @@ describe('AutoSaveRecoveryBanner', () => {
     expect(recoverButton.textContent).toBe('Recovering...');
   });
 
+  it('disables both buttons while the other answer is under way, without saying it is recovering', () => {
+    render(
+      <AutoSaveRecoveryBanner
+        metadata={baseMetadata}
+        recovering={false}
+        busy={true}
+        onRecover={noop}
+        onDismiss={noop}
+      />
+    );
+
+    expect(screen.getByTestId('autosave-recovery-dismiss-button')).toBeDisabled();
+    expect(screen.getByTestId('autosave-recovery-recover-button')).toBeDisabled();
+    expect(screen.getByTestId('autosave-recovery-recover-button').textContent).toBe('Recover');
+  });
+
+  it('keeps both buttons enabled when nothing is under way', () => {
+    render(
+      <AutoSaveRecoveryBanner
+        metadata={baseMetadata}
+        recovering={false}
+        busy={false}
+        onRecover={noop}
+        onDismiss={noop}
+      />
+    );
+
+    expect(screen.getByTestId('autosave-recovery-dismiss-button')).toBeEnabled();
+    expect(screen.getByTestId('autosave-recovery-recover-button')).toBeEnabled();
+  });
+
   it('calls onRecover when the Recover button is clicked', async () => {
     const onRecover = vi.fn().mockResolvedValue(undefined);
     render(

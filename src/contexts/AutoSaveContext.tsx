@@ -221,8 +221,20 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     recoveryHoldRef.current = value;
     setRecoveryHoldState(value);
   }, []);
+  // A copy that was never in view (another tab's checkpoint that replaced the one on offer) is held until the user has
+  // answered for it. A hold decision of the commit that showed the first offer may still be waiting for its effect: it
+  // is about that offer, so it ends here and cannot lift this hold.
+  const holdUnseenCopy = useCallback(() => {
+    decideHoldRef.current = false;
+    setRecoveryHold(true);
+  }, [setRecoveryHold]);
   const [pendingAutosave, setPendingAutosave] = useState(false);
   const [recovering, setRecovering] = useState(false);
+  // The one answer to the offer that is under way: Recover from the moment it is asked for until it has opened the copy, been
+  // refused, or failed, and Dismiss from its click until its delete has an answer. The claim is taken synchronously, before
+  // the first question or storage await, so the other answer (or the same one clicked twice) starts nothing beside it.
+  const recoveryIntentRef = useRef<object | null>(null);
+  const [dismissing, setDismissing] = useState(false);
   // The discard question is its own modal; two open focus-trapping dialogs pull focus from each other
   // without end, so the offer steps aside while it is asked and returns if the answer is no.
   const [askingDiscard, setAskingDiscard] = useState(false);
@@ -779,7 +791,14 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
 
   const recoverFromAutosave = useCallback(async () => {
     // PEWORK-581: the workspace shell takes no recovered document; the offer and its copy stay.
-    if (!autosaveMetadata || recoveringRef.current || isWorkspaceShell()) return;
+    if (!autosaveMetadata || recoveringRef.current || recoveryIntentRef.current || isWorkspaceShell()) return;
+    const intent = {};
+    recoveryIntentRef.current = intent;
+    const offered = autosaveMetadata;
+    // Whoever ends this attempt gives back only the claim it took, never a newer attempt's.
+    const releaseIntent = () => {
+      if (recoveryIntentRef.current === intent) recoveryIntentRef.current = null;
+    };
     noteDocumentRequest();
     // Under the recovery hold the current document's unsaved work was never autosaved, so replacing
     // it silently would lose it: ask exactly as opening any other document does.
@@ -792,8 +811,17 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
         setAskingDiscard(false);
       }
     };
-    const approval = await whileAsking(() => requestReplacementRef.current('open-document'));
-    if (!approval || recoveringRef.current) return;
+    let approval: Awaited<ReturnType<typeof requestReplacementRef.current>>;
+    try {
+      approval = await whileAsking(() => requestReplacementRef.current('open-document'));
+    } catch (error) {
+      releaseIntent();
+      throw error;
+    }
+    if (!approval || recoveringRef.current) {
+      releaseIntent();
+      return;
+    }
 
     // Any document replacement the user starts after this point wins over this recovery.
     const startedAtRevision = documentImportRevision();
@@ -804,6 +832,9 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     // Until the copy is opened, or found to be gone, it is still the one on offer.
     let copyUnopened = true;
     let published: RecoveredImport | null = null;
+    // Another tab's newer checkpoint replaced the offered copy while the offer was open: it is shown instead, and nothing of
+    // the offered copy is opened, replaced or deleted (PEWORK-95).
+    let refreshedOffer: AutosaveMetadata | null = null;
     // A request that a newer replacement overtook, or that the provider's teardown ended, decodes nothing: the copy and its
     // offer stay as they were (PEWORK-95).
     let abandoned = false;
@@ -816,6 +847,11 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
       if (!record) copyUnopened = false;
       // Parked, overtaken or torn down while the copy was read: decode nothing.
       if (!record || !isWanted()) return;
+      // The question and the click were about the copy on offer, not about whatever the slot holds by now.
+      if (!sameAutosaveCopy(record.metadata, offered)) {
+        refreshedOffer = record.metadata;
+        return;
+      }
 
       const {
         size,
@@ -850,7 +886,11 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     } finally {
       // Declined, cancelled or failed after an edit: that edit's autosave must not take the slot of the copy the user
       // asked to recover, so hold the copy and offer it again.
-      if (copyUnopened && offerTakenDownRef.current) {
+      if (refreshedOffer) {
+        // The newer copy was never in view, so nothing may write over it until the user has answered for it.
+        holdUnseenCopy();
+        setAutosaveMetadata(refreshedOffer);
+      } else if (copyUnopened && offerTakenDownRef.current) {
         setRecoveryHold(true);
         setAutosaveMetadata(autosaveMetadata);
       }
@@ -859,13 +899,18 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
       if (published) setFinishedImport(published);
       if (!pendingImportRef.current) recoveringRef.current = false;
       setRecovering(false);
+      // Past this point a published copy is guarded by `recoveringRef` until the save effect has decided whose it is.
+      releaseIntent();
     }
-  }, [autosaveMetadata, isWorkspaceShell, setRecoveryHold]);
+  }, [autosaveMetadata, holdUnseenCopy, isWorkspaceShell, setRecoveryHold]);
 
   const dismissAutosave = useCallback(async () => {
     // Deleting mid-recovery could destroy the only copy if that recovery is then declined or fails.
-    if (!autosaveMetadata || recoveringRef.current) return;
+    if (!autosaveMetadata || recoveringRef.current || recoveryIntentRef.current) return;
     const offered = autosaveMetadata;
+    const intent = {};
+    recoveryIntentRef.current = intent;
+    setDismissing(true);
     setDismissError(null);
     try {
       // Delete only the copy the prompt offered, and decide that in the very transaction that deletes it: a read followed by
@@ -888,13 +933,18 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
         storedVersionRef.current = null;
       });
       setAutosaveMetadata(newerCopy);
-      // The offered copy is gone; a newer one (written elsewhere) keeps the hold as it was.
+      // The offered copy is gone, so the hold is lifted. A newer one written elsewhere was never in view: nothing may write
+      // over it until the user has answered for it.
       if (newerCopy === null) setRecoveryHold(false);
+      else holdUnseenCopy();
     } catch (error) {
       console.error('AutoSave: Failed to dismiss recovery copy', error);
       setDismissError('Could not clear the recovery copy. Please try again.');
+    } finally {
+      if (recoveryIntentRef.current === intent) recoveryIntentRef.current = null;
+      setDismissing(false);
     }
-  }, [autosaveMetadata, enqueueStorageOperation, setRecoveryHold]);
+  }, [autosaveMetadata, enqueueStorageOperation, holdUnseenCopy, setRecoveryHold]);
 
   const value = useMemo<AutoSaveContextType>(
     () => ({
@@ -926,6 +976,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
         <AutoSaveRecoveryBanner
           metadata={autosaveMetadata}
           recovering={recovering}
+          busy={recovering || dismissing}
           dismissError={dismissError}
           onRecover={recoverFromAutosave}
           onDismiss={dismissAutosave}
