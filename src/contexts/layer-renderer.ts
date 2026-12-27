@@ -638,6 +638,7 @@ function drawLayersToCanvasAttempt(
   previewLayerIds: ReadonlySet<string> | undefined,
   backingScale: number,
   requireVisibleLayerBitmaps: boolean,
+  filterFailure: 'skip-layer' | 'throw',
   telemetry: MutableLayerRenderTelemetry | null
 ): boolean {
   const size = documentFrameSize(documentFrame);
@@ -679,6 +680,12 @@ function drawLayersToCanvasAttempt(
             }
           }
         } catch (error) {
+          // The display can show the remaining layers. A raster file cannot
+          // recover an omitted layer, so propagate the cause to the Save dialog.
+          if (filterFailure === 'throw') {
+            if (telemetry) telemetry.failedLayerId = layer.id;
+            throw error;
+          }
           if (error instanceof FilterArgumentUnrenderableError) {
             if (telemetry) telemetry.skippedLayerCount += 1;
             console.error('skipped layer whose filter arguments cannot be rendered', layer.id, error);
@@ -694,6 +701,12 @@ function drawLayersToCanvasAttempt(
       }
     } catch (error) {
       if (telemetry) telemetry.outcome = 'composition-failed';
+      if (
+        filterFailure === 'throw' &&
+        (error instanceof FilterArgumentUnrenderableError || error instanceof CanvasFilterUnsupportedError)
+      ) {
+        throw error;
+      }
       console.error('Unable to compose runtime layer presentation', error);
       return false;
     }
@@ -765,7 +778,8 @@ export function drawLayersToCanvas(
   documentFrame: DocumentFrame,
   previewLayerIds?: ReadonlySet<string>,
   backingScale = 1,
-  requireVisibleLayerBitmaps = false
+  requireVisibleLayerBitmaps = false,
+  filterFailure: 'skip-layer' | 'throw' = 'skip-layer'
 ): boolean {
   // Server-side rendering has no canvas attempt to measure; preserve the existing no-op result.
   if (typeof document === 'undefined') return true;
@@ -797,10 +811,11 @@ export function drawLayersToCanvas(
       previewLayerIds,
       backingScale,
       requireVisibleLayerBitmaps,
+      filterFailure,
       telemetry
     );
   } catch (error) {
-    if (telemetry) telemetry.outcome = 'uncaught-error';
+    if (telemetry && telemetry.outcome !== 'composition-failed') telemetry.outcome = 'uncaught-error';
     throw error;
   } finally {
     if (telemetry) {
