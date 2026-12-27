@@ -36,8 +36,8 @@ class PixelOffscreenCanvas {
     getImageData: vi.fn(() => ({ data: this.buffer.slice(), width: this.width, height: this.height })),
     putImageData: vi.fn((imageData: { data: Uint8ClampedArray }) => this.buffer.set(imageData.data)),
   };
-  readonly width: number;
-  readonly height: number;
+  width: number;
+  height: number;
 
   constructor(width: number, height: number) {
     this.width = width;
@@ -82,7 +82,10 @@ const gpuRefusalOf = (run: () => unknown, { staged = false } = {}): FilterGpuUna
     expect(error).toBeInstanceOf(FilterGpuUnavailableError);
     expect(oracle).not.toHaveBeenCalled();
     expect(PixelOffscreenCanvas.instances).toHaveLength(staged ? 1 : 0);
-    for (const canvas of PixelOffscreenCanvas.instances) expect(canvas.ctx.putImageData).not.toHaveBeenCalled();
+    for (const canvas of PixelOffscreenCanvas.instances) {
+      expect(canvas.ctx.putImageData).not.toHaveBeenCalled();
+      expect(canvas).toMatchObject({ width: 0, height: 0 });
+    }
     return error as FilterGpuUnavailableError;
   } finally {
     oracle.mockRestore();
@@ -132,6 +135,7 @@ describe('filter processor', () => {
 
   it('inverts colour and keeps alpha, including fully transparent pixels, on the GPU', () => {
     const [result] = filter({ size, bitmap })({ toolName: 'filter', stack: invertStack } satisfies FilterToolArgs);
+    expect(result).toMatchObject(size);
     expect(bufferOf(result)).toEqual([245, 155, 55, 255, 255, 0, 127, 0]);
     expect(getLastFilterBackend()).toBe('webgl2');
   });
@@ -146,6 +150,71 @@ describe('filter processor', () => {
       filter({ size, bitmap })({ toolName: 'filter', stack } satisfies FilterToolArgs)
     );
     expect(refusal.reason).toBe('no-webgl2');
+  });
+
+  it.each([
+    { label: 'version 1', stack: invertStack, reason: 'out-of-memory' },
+    { label: 'version 2', stack: invertV2, reason: 'context-lost' },
+  ] as const)('drains only the staged $label output after a GPU $reason refusal', ({ stack, reason }) => {
+    const input = createMockImageBitmap(size.width, size.height);
+    const primary = new FilterGpuUnavailableError(reason, 'forced during execution');
+    const fail = vi.fn(() => {
+      throw primary;
+    });
+    vi.mocked(getWebGL2FilterRunner).mockReturnValue({
+      ...oracleWebGL2Runner({ INVERT_FRAGMENT_SHADER }),
+      run: fail,
+      runFragment: fail,
+    });
+    const run = () => filter({ size, bitmap: input as unknown as BitmapSource })({ toolName: 'filter', stack });
+
+    expect(gpuRefusalOf(run, { staged: true })).toBe(primary);
+    expect(fail).toHaveBeenCalledOnce();
+    expect(input).toMatchObject(size);
+    expect(input.close).not.toHaveBeenCalled();
+
+    PixelOffscreenCanvas.instances = [];
+    vi.mocked(getWebGL2FilterRunner).mockReturnValue(oracleWebGL2Runner({ INVERT_FRAGMENT_SHADER }));
+    const [retried] = run();
+    expect(retried).toMatchObject(size);
+    expect(bufferOf(retried)).toEqual([245, 155, 55, 255, 255, 0, 127, 0]);
+  });
+
+  it('drains the output when the backing cannot supply a 2D context', () => {
+    vi.spyOn(PixelOffscreenCanvas.prototype, 'getContext').mockReturnValueOnce(null);
+
+    expect(() => filter({ size, bitmap })({ toolName: 'filter', stack: invertStack })).toThrow();
+
+    expect(PixelOffscreenCanvas.instances).toHaveLength(1);
+    expect(PixelOffscreenCanvas.instances[0]).toMatchObject({ width: 0, height: 0 });
+  });
+
+  it('preserves a writeback failure and still resets height if resetting width throws', () => {
+    const primary = Symbol('writeback failed');
+    const getContext = PixelOffscreenCanvas.prototype.getContext;
+    const setWidth = vi.fn(() => {
+      throw new Error('could not reset width');
+    });
+    vi.spyOn(PixelOffscreenCanvas.prototype, 'getContext').mockImplementationOnce(function (
+      this: PixelOffscreenCanvas,
+      kind
+    ) {
+      Object.defineProperty(this, 'width', { get: () => size.width, set: setWidth });
+      this.ctx.putImageData.mockImplementationOnce(() => {
+        throw primary;
+      });
+      return getContext.call(this, kind);
+    });
+
+    let thrown: unknown;
+    try {
+      filter({ size, bitmap })({ toolName: 'filter', stack: invertStack });
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBe(primary);
+    expect(setWidth).toHaveBeenCalledExactlyOnceWith(0);
+    expect(PixelOffscreenCanvas.instances[0]).toMatchObject({ width: size.width, height: 0 });
   });
 
   it('leaves pixels alone for an empty or fully hidden stack', () => {
