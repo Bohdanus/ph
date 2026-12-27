@@ -1,7 +1,9 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createOpenDecodeLane } from '../../../contexts/open-decode-lane.ts';
+import { createOpenDecodeLane, markRefusedBeforePublication } from '../../../contexts/open-decode-lane.ts';
+import type { PsdDocument } from '../../../contexts/psd-utils.ts';
+import type { ImageUploadResponse } from '../../../contexts/useFile.tsx';
 import Main, { SELECTION_INTERACTION_MODES } from '../Main.tsx';
 import { DummyToolArea } from '../DummyToolArea.tsx';
 import type { ToolArgs, ToolName } from '../../../contexts/tool-types.ts';
@@ -1172,6 +1174,56 @@ describe('Main file drop', () => {
     // the claim, and this is what keeps a guard that prompted for an empty document from
     // passing by resolving `true` anyway.
     expect(screen.queryByTestId('confirm-dialog')).not.toBeInTheDocument();
+  });
+
+  describe('a dropped layered file whose import throws (PEWORK-1672, PEMSG-7422)', () => {
+    /** A decoded layered document with one private canvas, so whether the lane freed it can be seen. */
+    const decodedDocument = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 20;
+      canvas.height = 10;
+      const layer = { id: 'only', bitmap: canvas } as unknown as PsdDocument['layers'][string];
+      const data: ImageUploadResponse = {
+        fileName: 'layers.psd',
+        document: { size: { width: 20, height: 10 }, warnings: [], layers: { only: layer } },
+      };
+      return { canvas, data };
+    };
+
+    it('frees the decoded canvas when the importer says it failed before publishing, and reports the original error', async () => {
+      const { canvas, data } = decodedDocument();
+      loadDocumentFile.mockResolvedValueOnce(data);
+      const failure = new Error('second layer refused');
+      markRefusedBeforePublication(failure, data);
+      setImageFromUpload.mockRejectedValueOnce(failure);
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      try {
+        render(<GuardedMain />);
+        dropOnMain(screen.getByRole('main'));
+
+        await waitFor(() => expect(logged).toHaveBeenCalledExactlyOnceWith('Failed to open file:', failure));
+        expect(canvas.width).toBe(0);
+      } finally {
+        logged.mockRestore();
+      }
+    });
+
+    it('leaves the decoded canvas alone when the failure is not known to be before publication', async () => {
+      const { canvas, data } = decodedDocument();
+      loadDocumentFile.mockResolvedValueOnce(data);
+      const failure = new Error('failed somewhere');
+      setImageFromUpload.mockRejectedValueOnce(failure);
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      try {
+        render(<GuardedMain />);
+        dropOnMain(screen.getByRole('main'));
+
+        await waitFor(() => expect(logged).toHaveBeenCalledExactlyOnceWith('Failed to open file:', failure));
+        expect(canvas.width).toBe(20);
+      } finally {
+        logged.mockRestore();
+      }
+    });
   });
 
   describe('against a document replacement that begins while the drop is still working (PEWORK-600, PEWORK-601)', () => {

@@ -1102,6 +1102,10 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
     'app-global',
     "a WeakMap keyed by one decoded upload object, ending that request's decode custody when it is published",
   ],
+  'src/contexts/open-decode-lane.ts refusedBeforePublication': [
+    'app-global',
+    'a WeakMap from a thrown failure object to the decoded data its importer said it failed before publishing, so the lane frees data it never opened from and a reused error object cannot refuse another import (PEWORK-1672)',
+  ],
   'src/contexts/open-decode-lane.ts publishedUploads': [
     'app-global',
     'a WeakSet of decoded upload objects already handed to a publisher, so one file is never published twice',
@@ -1466,7 +1470,7 @@ describe('census: the store actions, fields and module state, classified', () =>
     const containers = moduleLevelContainers();
     expect(containers.filter((c) => !Object.hasOwn(MODULE_CONTAINERS, c))).toEqual([]);
     expect(Object.keys(MODULE_CONTAINERS).filter((c) => !containers.includes(c))).toEqual([]);
-    expect(containers.length).toBe(58);
+    expect(containers.length).toBe(59);
   });
 
   it('the known mutable tables are still declared in source', () => {

@@ -17,6 +17,7 @@ import { createHistoryItem } from '../contexts/history-utils.ts';
 import { documentFrameFromSize } from '../contexts/document-frame.ts';
 import { appendSelectionClear } from '../contexts/useSelectionHistory.ts';
 import { finishDisposals } from '../contexts/disposal-errors.ts';
+import { markRefusedBeforePublication } from '../contexts/open-decode-lane.ts';
 import { preservesSelectionOnToolSwitch } from '../util/selection-tool-support.ts';
 import { cancelDocumentOperation, isDocumentGestureOpen } from './document-gesture.ts';
 import { discardFilterGalleryDrafts } from './filter-gallery-draft.ts';
@@ -284,6 +285,8 @@ export const useApp = (): UseAppType => {
       );
       if (failedRaster) {
         closeOwnedRasters(createdRasters);
+        // Nothing was published: the lane may free the decoded data this import never opened from (PEWORK-1672).
+        markRefusedBeforePublication(failedRaster.reason, data);
         throw failedRaster.reason;
       }
       // PEWORK-601: the commit point. Once the approval holds, nothing below awaits before the replacement.
@@ -295,6 +298,7 @@ export const useApp = (): UseAppType => {
       } catch (error) {
         // Asking again failed: nothing was published, so the rasters made above still belong to this import alone.
         closeOwnedRasters(createdRasters);
+        markRefusedBeforePublication(error, data);
         throw error;
       }
       if (declined || isOvertaken()) {
@@ -406,6 +410,7 @@ export const useApp = (): UseAppType => {
           } catch (cancelError) {
             console.error('Unable to discard the surfaces staged for an abandoned PSD import', cancelError);
           }
+          markRefusedBeforePublication(error, data);
           throw error;
         }
         reportPublished();

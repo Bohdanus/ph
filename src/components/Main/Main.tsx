@@ -43,7 +43,7 @@ import { useTheme } from '../../contexts/ThemeContext.tsx';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { documentImportRevision, useApp } from '../../hooks/useApp.ts';
 import { useAutoSave } from '../../contexts/AutoSaveContext.tsx';
-import { outcomeOf } from '../../contexts/open-decode-lane.ts';
+import { outcomeOf, outcomeOfFailure, type OpenOutcome } from '../../contexts/open-decode-lane.ts';
 import { useFile } from '../../contexts/useFile.tsx';
 import { MoveToolArea } from './MoveToolArea.tsx';
 import { SelectionMarchingAnts } from './SelectionMarchingAnts.tsx';
@@ -376,18 +376,24 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
         // drop continues its own hold. Overtaken while the prompt was open: no decode is spent on it.
         const claim = await decodeForOpen(file, () => documentImportRevision() === startedAtRevision, reservation);
         if (!claim) return;
-        let opened: unknown;
+        let outcome: OpenOutcome | undefined;
         try {
           // Editing stays open while the file decodes, so the yes is re-checked where the document is replaced. A drop
           // is the only command that holds the open custody meanwhile: a later Open or drop is refused, not queued.
-          opened = await setImageFromUpload(claim.data, {
-            startedAtRevision,
-            approval: claim.guard(approval),
-            callerIsLive: claim.isLive,
-          });
+          outcome = outcomeOf(
+            await setImageFromUpload(claim.data, {
+              startedAtRevision,
+              approval: claim.guard(approval),
+              callerIsLive: claim.isLive,
+            })
+          );
+        } catch (error) {
+          // Threw before anything was published (the importer says so): nobody holds the data, so it is freed. Otherwise not known.
+          outcome = outcomeOfFailure(error, claim.data);
+          throw error;
         } finally {
-          // Opened: a document holds the data. Refused: nobody does, so it is freed. Threw: not known, so it is left.
-          claim.release(outcomeOf(opened));
+          // Opened: a document holds the data. Refused: nobody does, so it is freed. Threw: freed only when known to be before publication.
+          claim.release(outcome);
         }
       } catch (error) {
         console.error('Failed to open file:', error);

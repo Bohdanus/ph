@@ -126,10 +126,15 @@ function discard(data: ImageUploadResponse) {
     }
   } else if ('document' in data) {
     try {
+      // Each canvas once, however many layers share it.
+      const released = new Set<unknown>();
       for (const layer of Object.values(data.document.layers)) {
         try {
           const raster = layer.bitmap as { getContext?: unknown; width: number; height: number } | null | undefined;
-          if (raster?.getContext) releaseCanvas(raster);
+          if (raster?.getContext && !released.has(raster)) {
+            released.add(raster);
+            releaseCanvas(raster);
+          }
         } catch (error) {
           failures.push(error);
         }
@@ -408,6 +413,36 @@ export function outcomeOf(published: unknown): OpenOutcome | undefined {
 }
 
 /**
+ * Failures an importer has said came before it published anything (PEWORK-1672, PEMSG-7422): the thrown object, and the exact
+ * decoded data it was importing. A mark names its data, so an error object that is shared or thrown again later cannot refuse
+ * the data of another import, and a mark is spent when it is read.
+ */
+const refusedBeforePublication = new WeakMap<object, ImageUploadResponse>();
+
+/**
+ * The importer's statement, made where it throws, that this failure came before anything was published: it opened nothing from
+ * `data`, so `data` belongs to no one. Only the object that is thrown is marked, so the error the caller receives is the
+ * original one; a failure that cannot be marked (a thrown primitive) stays not known, as does every failure that is not marked,
+ * for example one after the document was published.
+ */
+export function markRefusedBeforePublication(error: unknown, data: ImageUploadResponse): void {
+  if ((typeof error === 'object' && error !== null) || typeof error === 'function') {
+    refusedBeforePublication.set(error, data);
+  }
+}
+
+/**
+ * `outcomeOf` for a publisher that threw while publishing `data`: `refused` when the importer marked this failure as one before
+ * publication of exactly this data, else not known. Reading spends the mark.
+ */
+export function outcomeOfFailure(error: unknown, data: ImageUploadResponse): OpenOutcome | undefined {
+  if (!((typeof error === 'object' && error !== null) || typeof error === 'function')) return undefined;
+  const markedFor = refusedBeforePublication.get(error);
+  refusedBeforePublication.delete(error);
+  return markedFor === data ? 'refused' : undefined;
+}
+
+/**
  * Publishes what a picker request resolved with, then ends its custody, however publishing went, and frees the data when the
  * publisher says it opened nothing. Data is published once: a second publication of it is refused without publishing.
  * The publisher is given the approval guard and `isLive`, the claim's own lifetime, which it hands to the import as the
@@ -429,6 +464,9 @@ export async function publishUpload<T>(
     const published = await publish(claim ? claim.guard : (approval) => approval, claim ? claim.isLive : () => true);
     outcome = outcomeOf(published);
     return published;
+  } catch (error) {
+    outcome = outcomeOfFailure(error, data);
+    throw error;
   } finally {
     claim?.release(outcome);
   }
