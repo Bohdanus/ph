@@ -15,6 +15,7 @@ import { useLayoutEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { loadDocumentFile } from '../image-load-save-utils.ts';
+import { openPhysicalScope } from '../open-physical-scope.ts';
 import { FileProvider, useFile, type FileContextType } from '../useFile.tsx';
 
 vi.mock('../image-load-save-utils.ts', () => ({
@@ -163,6 +164,82 @@ describe('positive controls', () => {
     });
     view.unmount();
     render(provider('second'));
+    expect(isFree()).toBe(true);
+  });
+});
+
+describe('memory an earlier import left unconfirmed (PEMSG-7462)', () => {
+  const gate = { held: true, asked: 0 };
+  const question = () => {
+    gate.asked += 1;
+    return gate.held;
+  };
+  beforeEach(() => {
+    gate.held = true;
+    gate.asked = 0;
+    openPhysicalScope().unconfirmed.set('test question', question);
+  });
+  afterEach(() => {
+    openPhysicalScope().unconfirmed.delete('test question');
+  });
+
+  it('refuses a file before the loader is asked for it, tells the user to reload, and reads it once the memory is confirmed', async () => {
+    render(provider('only'));
+    const b = new File(['b'], 'b.psd');
+    let refused: Promise<unknown> | undefined;
+    act(() => {
+      refused = handle.current!.decodeForOpen(b, () => true);
+    });
+
+    await expect(refused).resolves.toBeNull();
+    expect(loadDocumentFile).not.toHaveBeenCalled();
+    expect(
+      await screen.findByText(/could not be confirmed freed\. Save your work and reload the page/)
+    ).toBeInTheDocument();
+    // The refusal kept nothing: another command is served as soon as the question says yes.
+    gate.held = false;
+    let served: Promise<unknown> | undefined;
+    act(() => {
+      served = handle.current!.decodeForOpen(b, () => true);
+    });
+    expect(decodes.has(b)).toBe(true);
+    await act(async () => {
+      decodes.get(b)!.resolve(image().value);
+      await served;
+    });
+    expect(gate.asked).toBeGreaterThanOrEqual(2);
+  });
+
+  it('keeps the reload notice through an unrelated custody ending, and drops it once a command starts after the memory is confirmed', async () => {
+    render(provider('only'));
+    act(() => {
+      void handle.current!.decodeForOpen(new File(['b'], 'b.psd'), () => true);
+    });
+    expect(await screen.findByText(/could not be confirmed freed/)).toBeInTheDocument();
+
+    // A custody that has nothing to do with it ends (a bare hold given back): the notice is not the lane's to take down.
+    let hold: ReturnType<FileContextType['reserveOpen']> = null;
+    act(() => {
+      hold = handle.current!.reserveOpen();
+    });
+    // Taking a command's hold is a command that starts, which does end it; the notice is said again by the next refused file.
+    expect(screen.queryByText(/could not be confirmed freed/)).toBeNull();
+    act(() => {
+      (hold as ReturnType<FileContextType['reserveOpen']>)?.release();
+    });
+    act(() => {
+      void handle.current!.decodeForOpen(new File(['b'], 'b.psd'), () => true);
+    });
+    expect(await screen.findByText(/could not be confirmed freed/)).toBeInTheDocument();
+    // Another lane's custody ending reports idle here too, and does not take the notice down.
+    act(() => {
+      openPhysicalScope().listeners.forEach((notify) => notify());
+    });
+    expect(screen.getByText(/could not be confirmed freed/)).toBeInTheDocument();
+  });
+
+  it('still grants a bare hold, which decodes nothing', () => {
+    render(provider('only'));
     expect(isFree()).toBe(true);
   });
 });

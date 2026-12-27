@@ -7,6 +7,7 @@ import type { ReplacementApproval } from '../contexts/UnsavedChangesContext.tsx'
 import type { Layer, LayersRecord } from '../contexts/layer-types.ts';
 import type { NewDocumentBlankParams, ToolName } from '../contexts/tool-types.ts';
 import { useLayers } from '../contexts/useLayer.ts';
+import { openPhysicalScope } from '../contexts/open-physical-scope.ts';
 import type { ImageSaveResponse, ImageUploadResponse } from '../contexts/useFile.tsx';
 import { v4 as uuidv4 } from 'uuid';
 import { OPEN_DOCUMENT_ACTION } from '../util/constants.ts';
@@ -100,6 +101,12 @@ function retireUnconfirmedRasters(): boolean {
   }
   return unconfirmedRasters.size === 0;
 }
+
+// The Open lane asks this before it lets a producer it admits (an Open, a drop, Add Photo, Recover) read or decode a file (PEMSG-7462),
+// so a file is refused before a decoder or a native canvas is allocated beside memory this module cannot count; each question retries
+// the close. Named, so that evaluating this module again replaces the question. The importer's own refusal in `setImageFromUpload`
+// stays as the backstop for an import that did not come through the lane; a paste does not go through the lane.
+openPhysicalScope().unconfirmed.set('useApp: rasters of an abandoned import', () => !retireUnconfirmedRasters());
 
 let imageImportRevision = 0;
 

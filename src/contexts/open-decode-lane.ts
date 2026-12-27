@@ -77,7 +77,8 @@ export interface OpenDecodeLane {
    * is taken. `isWanted` is asked before the decode starts and before each expensive step of it; once it has answered no, or
    * thrown, it is not asked again and stays a no. A decode that ran to its end is handed out as a claim whatever `isWanted` says
    * then; asked once more at that moment, a no makes it a claim that is not live (its `isLive` and guard refuse), so the
-   * publisher refuses it and frees the data.
+   * publisher refuses it and frees the data. Before any of that, a file is refused (`null`, its hold given back and the refusal said)
+   * while memory an earlier command owned is not confirmed freed: no decoder or canvas is allocated beside it (PEMSG-7462).
    */
   enter: (file: File, isWanted: () => boolean, reservation?: OpenReservation | null) => Promise<OpenClaim | null>;
   /**
@@ -89,7 +90,8 @@ export interface OpenDecodeLane {
    * For a command that decodes by itself (Add Photo): turns its live hold into the decode custody of the file `name`, which the
    * refusal notices then name, and which unmount does not end. Returns the function that ends it, once the command's own physical
    * work has settled (idempotent), or `null` when `reservation` is not this lane's live hold (stale, forged, already begun, given
-   * back, or its lifetime ended), in which case nothing changed and nothing started.
+   * back, or its lifetime ended), in which case nothing changed and nothing started; also `null`, with the hold ended and the refusal
+   * said, when memory an earlier command left unconfirmed keeps every producer the lane admits out (see `enter`).
    */
   begin: (reservation: OpenReservation | null | undefined, name: string) => OpenCustody | null;
   mount: () => void;
@@ -109,6 +111,11 @@ interface LaneReports {
   started: () => void;
   /** The custody ended, however it did: a notice that a command was refused for want of it is out of date. */
   idle: () => void;
+  /**
+   * A file was refused before any decode because memory an earlier command owned is not confirmed freed (PEMSG-7462). Said as a
+   * stuck custody (a reload is needed) when the host has no notice of its own.
+   */
+  unconfirmed?: () => void;
 }
 
 /**
@@ -230,6 +237,28 @@ export function createOpenDecodeLane(
       } catch (error) {
         console.error('Open: the notice that another lane is free failed', error);
       }
+    }
+  }
+
+  /** Whether memory an earlier command owned is still not confirmed freed; each question tries once more to confirm it. */
+  function memoryIsUnconfirmed(): boolean {
+    for (const stillHeld of [...physical.unconfirmed.values()]) {
+      try {
+        if (stillHeld()) return true;
+      } catch (error) {
+        // A question that cannot answer is no reason to keep every file out: it is reported and does not refuse.
+        console.error('Open: the question whether memory is confirmed freed failed', error);
+      }
+    }
+    return false;
+  }
+
+  function refuseUnconfirmed() {
+    try {
+      if (reports.unconfirmed) reports.unconfirmed();
+      else reports.busy(null, true);
+    } catch (error) {
+      console.error('Open: the notice about a refused file failed', error);
     }
   }
 
@@ -387,6 +416,16 @@ export function createOpenDecodeLane(
       )
         return null;
       const { token, born } = handle as ReservationHandle;
+      // A command that decodes by itself starts nothing beside memory an earlier command left unconfirmed: its hold is ended here
+      // (the command's own release is then a no-op), the refusal is said, and `null` tells it that nothing started.
+      if (memoryIsUnconfirmed()) {
+        try {
+          end(token);
+        } finally {
+          refuseUnconfirmed();
+        }
+        return null;
+      }
       custody = { token, phase: 'decoding', name };
       physical.decoding.set(token, name);
       startClock();
@@ -400,6 +439,16 @@ export function createOpenDecodeLane(
       // has no decode, and the command may have given it back) or was replaced starts nothing and releases nothing.
       const holds = () => custody?.token === handle.token && custody.phase === 'reserved';
       if (!holds()) return Promise.resolve(null);
+      // Before any question or decode: the file is not read while memory an earlier command owned is not confirmed freed.
+      if (memoryIsUnconfirmed()) {
+        // The hold goes first (its end clears an older notice), then the refusal is said, so the notice that stays is this one.
+        try {
+          handle.release();
+        } finally {
+          refuseUnconfirmed();
+        }
+        return Promise.resolve(null);
+      }
       // A request that can no longer open spends no decode, and gives the custody back, whatever the question does.
       let wanted: boolean;
       try {

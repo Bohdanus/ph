@@ -202,3 +202,133 @@ describe('the notice that another lane ended its custody', () => {
     }
   });
 });
+
+describe('memory an earlier command left unconfirmed keeps every producer out before it decodes (PEMSG-7462)', () => {
+  /** A scope with one gate the test flips; it counts how often the lane asks, since each question retries the close. */
+  function gated(initial = true) {
+    const scope = createOpenPhysicalScope();
+    const state = { held: initial, asked: 0 };
+    scope.unconfirmed.set('test', () => {
+      state.asked += 1;
+      return state.held;
+    });
+    return { scope, state };
+  }
+  const withNotice = (scope: OpenPhysicalScope) => {
+    const made = lane(scope);
+    const unconfirmed = vi.fn();
+    const withReport = createOpenDecodeLane(
+      (chosen) =>
+        new Promise<ImageUploadResponse>((resolve, reject) => {
+          made.started.push(chosen.name);
+          made.results.set(chosen.name, { resolve, reject });
+        }),
+      { ...made.reports, unconfirmed },
+      scope
+    );
+    withReport.mount();
+    return { ...made, lane: withReport, unconfirmed };
+  };
+
+  it('starts no decode for a file, says so, gives its hold back, and serves the next file once the memory is confirmed', async () => {
+    const { scope, state } = gated();
+    const a = withNotice(scope);
+
+    await expect(a.lane.enter(file('b.psd'), () => true)).resolves.toBeNull();
+    expect(a.started).toEqual([]);
+    expect(a.unconfirmed).toHaveBeenCalledTimes(1);
+    // Nothing was kept: the hold is back, so the lane is free for whatever is allowed next.
+    expect(isFree(a.lane)).toBe(true);
+
+    state.held = false;
+    void a.lane.enter(file('b.psd'), () => true);
+    await flush();
+    expect(a.started).toEqual(['b.psd']);
+    expect(state.asked).toBeGreaterThanOrEqual(2);
+  });
+
+  it('asks again at every admission, so a close that succeeds on the retry lets the file through', async () => {
+    const { scope, state } = gated();
+    let attempts = 0;
+    scope.unconfirmed.clear();
+    scope.unconfirmed.set('test', () => {
+      attempts += 1;
+      state.held = attempts < 3;
+      return state.held;
+    });
+    const a = withNotice(scope);
+
+    await expect(a.lane.enter(file('1.psd'), () => true)).resolves.toBeNull();
+    await expect(a.lane.enter(file('2.psd'), () => true)).resolves.toBeNull();
+    void a.lane.enter(file('3.psd'), () => true);
+    await flush();
+
+    expect(a.started).toEqual(['3.psd']);
+    expect(a.unconfirmed).toHaveBeenCalledTimes(2);
+  });
+
+  it('refuses a command that decodes by itself (begin), ends its hold, and serves it once the memory is confirmed', () => {
+    const { scope, state } = gated();
+    const a = withNotice(scope);
+    const hold = a.lane.reserve()!;
+
+    expect(a.lane.begin(hold, 'photo.png')).toBeNull();
+    expect(a.unconfirmed).toHaveBeenCalledTimes(1);
+    expect(hold.isLive()).toBe(false);
+    // Its own release afterwards is a no-op, and the lane is free.
+    hold.release();
+    expect(isFree(a.lane)).toBe(true);
+
+    state.held = false;
+    const next = a.lane.reserve()!;
+    const custody = a.lane.begin(next, 'photo.png');
+    expect(custody).not.toBeNull();
+    custody!();
+  });
+
+  it('refuses nothing that does not decode: a bare hold is still granted', () => {
+    const { scope } = gated();
+    const a = withNotice(scope);
+    const hold = a.lane.reserve();
+    expect(hold).not.toBeNull();
+    expect(a.unconfirmed).not.toHaveBeenCalled();
+    hold!.release();
+  });
+
+  it('says it as a stuck custody when the host has no notice of its own', async () => {
+    const { scope } = gated();
+    const a = lane(scope);
+    await expect(a.lane.enter(file('b.psd'), () => true)).resolves.toBeNull();
+    expect(a.reports.busy).toHaveBeenLastCalledWith(null, true);
+  });
+
+  it('does not let a question that throws keep every file out, and reports it', async () => {
+    const scope = createOpenPhysicalScope();
+    scope.unconfirmed.set('test', () => {
+      throw new Error('cannot tell');
+    });
+    const a = lane(scope);
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      void a.lane.enter(file('b.psd'), () => true);
+      await flush();
+      expect(a.started).toEqual(['b.psd']);
+      expect(consoleError).toHaveBeenCalledWith(
+        'Open: the question whether memory is confirmed freed failed',
+        expect.any(Error)
+      );
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
+  it("is the page's question only: a lane with a scope of its own is not asked", async () => {
+    const { scope } = gated();
+    const a = lane(scope);
+    const alone = lane();
+    void alone.lane.enter(file('b.psd'), () => true);
+    await flush();
+    expect(alone.started).toEqual(['b.psd']);
+    await expect(a.lane.enter(file('c.psd'), () => true)).resolves.toBeNull();
+  });
+});

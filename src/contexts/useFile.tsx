@@ -158,7 +158,10 @@ function openDropMessage(fileName: string, reason: OpenDropReason): string {
  * Said when a command finds the open custody taken: nothing was queued, so the user is told to try again. Held for a minute,
  * only its ending or a reload frees it; before a file is chosen, a question or a chooser that is not showing is the cause.
  */
-function openBusyMessage(holder: string | null, stuck: boolean): string {
+function openBusyMessage(holder: string | null, stuck: boolean, unconfirmed = false): string {
+  if (unconfirmed) {
+    return 'The memory of an earlier image could not be confirmed freed. Save your work and reload the page before opening another file.';
+  }
   if (!holder) {
     return stuck
       ? 'Another open is still waiting for a file or an answer. If nothing is showing, save your work and reload the page.'
@@ -479,16 +482,26 @@ export const FileProvider = ({ children }: FileProviderProps) => {
   // PEWORK-1504: one decode at a time across the picker and drops; what was dropped or refused is said here.
   const [openNotices, setOpenNotices] = useState<string[]>([]);
   // Who a refused command was told is opening; it goes away when the custody does.
-  const [openBusy, setOpenBusy] = useState<{ holder: string | null; stuck: boolean } | null>(null);
+  const [openBusy, setOpenBusy] = useState<{ holder: string | null; stuck: boolean; unconfirmed?: boolean } | null>(
+    null
+  );
   const [openLane] = useState(() => {
     const say = (message: string) =>
       setOpenNotices((shown) => (shown.includes(message) ? shown : [...shown, message].slice(-3)));
     return createOpenDecodeLane(
       (file, isWanted) => loadDocumentFile(file, { isWanted }),
       {
-        started: () => setOpenNotices([]),
+        // A command that starts is admitted past the question about unconfirmed memory only if it decodes nothing or the memory is
+        // confirmed by now, so it ends that notice; an unrelated custody ending does not (see `idle`).
+        started: () => {
+          setOpenNotices([]);
+          setOpenBusy((current) => (current?.unconfirmed ? null : current));
+        },
         busy: (holder, stuck) => setOpenBusy({ holder, stuck }),
-        idle: () => setOpenBusy(null),
+        unconfirmed: () => setOpenBusy({ holder: null, stuck: true, unconfirmed: true }),
+        // The custody ended: a notice that a command was refused for want of it is out of date, but not the one that says memory is
+        // not confirmed freed, which only a confirmation (a command that starts) ends.
+        idle: () => setOpenBusy((current) => (current?.unconfirmed ? current : null)),
         dropped: (fileName, reason) => {
           if (reason !== 'failed') return say(openDropMessage(fileName, reason));
           // A lone failure stays as silent as it has been; after a dropped file it says why nothing opened.
@@ -1002,7 +1015,9 @@ export const FileProvider = ({ children }: FileProviderProps) => {
                 {notice}
               </span>
             ))}
-            {openBusy !== null && <span className="block">{openBusyMessage(openBusy.holder, openBusy.stuck)}</span>}
+            {openBusy !== null && (
+              <span className="block">{openBusyMessage(openBusy.holder, openBusy.stuck, openBusy.unconfirmed)}</span>
+            )}
           </span>
           <button
             type="button"

@@ -1,6 +1,8 @@
-import { act, renderHook } from '@testing-library/react';
+import { act, render, renderHook, screen } from '@testing-library/react';
+import { useLayoutEffect } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { FileProvider, useFile, type FileContextType } from '../../contexts/useFile.tsx';
 import { StoreProvider, useStore } from '../../contexts/StoreContext.tsx';
 import { createHistoryItem } from '../../contexts/history-utils.ts';
 import { documentFrameFromSize } from '../../contexts/document-frame.ts';
@@ -20,6 +22,13 @@ const drawLayersToCanvas = vi.hoisted(() => vi.fn(() => true));
 vi.mock('../../contexts/layer-renderer.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../contexts/layer-renderer.ts')>();
   return { ...actual, drawLayersToCanvas };
+});
+
+// The Open lane's loader is stood in for: the test only needs to know whether a file reached it (PEMSG-7462).
+const loader = vi.hoisted(() => ({ loadDocumentFile: vi.fn() }));
+vi.mock('../../contexts/image-load-save-utils.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../contexts/image-load-save-utils.ts')>();
+  return { ...actual, loadDocumentFile: loader.loadDocumentFile };
 });
 
 afterEach(() => vi.unstubAllGlobals());
@@ -523,6 +532,65 @@ describe('a caller predicate that throws stops the import and closes what it mad
 
       expect(owned.close).toHaveBeenCalledTimes(1);
       expectUnchanged(result, before);
+    } finally {
+      report.mockRestore();
+    }
+  });
+});
+
+describe('a file is refused upstream, before any decode, while an earlier import left a raster unconfirmed (PEWORK-1672, PEMSG-7462)', () => {
+  it("keeps B out of the loader while A's raster will not close, keeps A and its charge, and reads B once A's raster has closed", async () => {
+    const report = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const result = setup();
+      const before = snapshot(result);
+      const { owned } = await failedAfterOneLayer(result, (made) => {
+        made.close.mockImplementation(() => {
+          throw new Error('never closes');
+        });
+      });
+      expectUnchanged(result, before);
+
+      // The real provider and lane of the same page: a file asked for now is refused before the loader is called.
+      let files!: FileContextType;
+      const Probe = () => {
+        const api = useFile();
+        useLayoutEffect(() => {
+          files = api;
+        });
+        return null;
+      };
+      loader.loadDocumentFile.mockReset();
+      loader.loadDocumentFile.mockImplementation(
+        () =>
+          new Promise(() => {
+            // A decode that never ends: only whether it was started is looked at.
+          })
+      );
+      render(
+        <FileProvider>
+          <Probe />
+        </FileProvider>
+      );
+      const b = new File(['b'], 'b.psd');
+      let refused: Promise<unknown> | undefined;
+      act(() => {
+        refused = files.decodeForOpen(b, () => true);
+      });
+
+      await expect(refused).resolves.toBeNull();
+      expect(loader.loadDocumentFile).not.toHaveBeenCalled();
+      expect(await screen.findByText(/could not be confirmed freed/)).toBeInTheDocument();
+      // A's own raster was asked to close again by the refusal, and nothing of A or its charge moved.
+      expect(owned.close.mock.calls.length).toBeGreaterThanOrEqual(2);
+      expectUnchanged(result, before);
+
+      // Once A's raster has closed (a verified end, not elapsed time) a fresh file reaches the loader.
+      owned.close.mockReset();
+      act(() => {
+        void files.decodeForOpen(b, () => true);
+      });
+      expect(loader.loadDocumentFile).toHaveBeenCalledTimes(1);
     } finally {
       report.mockRestore();
     }

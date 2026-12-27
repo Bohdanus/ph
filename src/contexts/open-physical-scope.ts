@@ -20,10 +20,19 @@ export interface OpenPhysicalScope {
   readonly decoding: Map<symbol, string>;
   /** Told when a custody ends in another lane, so a notice that a command was refused for want of it is not left standing. */
   readonly listeners: Map<object, () => void>;
+  /**
+   * Questions asked before a producer starts to decode (PEMSG-7462): each answers whether memory an earlier command owned is still
+   * not confirmed freed (a raster that would not close), and tries once more to confirm it. While one says yes, no decode starts: a
+   * new file would be read, decoded and given canvases beside memory the page cannot count. They are registered by the
+   * module that owns that memory under its own name (so a module evaluated again replaces its question instead of adding one), are
+   * not cleared between tests, and are asked only where a producer the lane admits starts to decode (an Open, a drop, Add Photo,
+   * Recover): a New and a bare hold decode nothing and are granted, and a paste, which does not go through the lane, is outside it.
+   */
+  readonly unconfirmed: Map<string, () => boolean>;
 }
 
 export function createOpenPhysicalScope(): OpenPhysicalScope {
-  return { decoding: new Map(), listeners: new Map() };
+  return { decoding: new Map(), listeners: new Map(), unconfirmed: new Map() };
 }
 
 /** What the app's provider uses: one per page, the scope of the one editor. A lane made without it has a scope of its own. */
@@ -31,7 +40,10 @@ const appScope: OpenPhysicalScope = createOpenPhysicalScope();
 
 export const openPhysicalScope = (): OpenPhysicalScope => appScope;
 
-/** Test cleanup: a test that left a decode pending must not make the next test's provider refuse. */
+/**
+ * Test cleanup: a test that left a decode pending must not make the next test's provider refuse. The registered questions are the
+ * app's own (a module registers its question when it loads), so they stay.
+ */
 export function clearOpenPhysicalScope(): void {
   appScope.decoding.clear();
   appScope.listeners.clear();
