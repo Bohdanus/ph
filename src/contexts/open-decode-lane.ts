@@ -25,7 +25,8 @@ export type OpenDropReason = 'overtaken' | 'failed';
 /**
  * What became of the decoded data, as the publisher knows it. `accepted`: a document holds it now, so it is never freed.
  * `refused`: the publisher opened nothing from it, so it belongs to no one and is freed. No outcome (the publisher threw, or
- * did not say) leaves it alone unless the claim's own guard was asked and refused.
+ * did not say) leaves it alone unless the claim's own guard was asked and refused, or the claim was never live: the command had
+ * already stopped wanting the file when its decode settled.
  */
 export type OpenOutcome = 'accepted' | 'refused';
 
@@ -34,9 +35,11 @@ export interface OpenClaim {
   /** The approval to publish under. Once the provider is gone it neither asks anything nor allows it. */
   guard: (approval?: ReplacementApproval) => ReplacementApproval;
   /**
-   * Whether the custody this claim was made under is still the one held, in the lifetime it began in. It asks nothing and
-   * records nothing, so a publisher may ask it before every expensive step; once it is false it stays false. It is the
-   * caller's authority to keep working, which the approval's own question (asked only at the point of replacement) is not.
+   * Whether the custody this claim was made under is still the one held, in the lifetime it began in, and the command still
+   * wanted the file when its decode settled. It asks nothing and records nothing, so a publisher may ask it before every
+   * expensive step; once it is false it stays false, and a command that had already stopped wanting the file gets a claim for
+   * which it is false from the start. It is the caller's authority to keep working, which the approval's own question (asked
+   * only at the point of replacement) is not.
    */
   isLive: () => boolean;
   /** Ends the custody, so the next command may take it, and frees the data if the outcome says nobody holds it. Safe to call twice. */
@@ -65,7 +68,8 @@ export interface OpenDecodeLane {
    * it began in. `reservation` is the command's own hold; without one the file takes the custody itself, or is refused when it
    * is taken. `isWanted` is asked before the decode starts and before each expensive step of it; once it has answered no, or
    * thrown, it is not asked again and stays a no. A decode that ran to its end is handed out as a claim whatever `isWanted` says
-   * then: the publisher refuses it by the revision and the claim's `isLive`, and frees it.
+   * then; asked once more at that moment, a no makes it a claim that is not live (its `isLive` and guard refuse), so the
+   * publisher refuses it and frees the data.
    */
   enter: (file: File, isWanted: () => boolean, reservation?: OpenReservation | null) => Promise<OpenClaim | null>;
   /**
@@ -219,17 +223,25 @@ export function createOpenDecodeLane(
     };
   }
 
-  function claimOn(data: ImageUploadResponse, token: symbol, born: number): OpenClaim {
+  /**
+   * `commandWanted` is the command's answer, asked once when the decode settled and never again: a command that no longer wanted
+   * the file then gets a claim that is not live from the start, whose guard refuses and whose data the lane frees on release
+   * unless the publisher says it accepted it; a publisher that ignores `isLive` and the guard keeps what it opened. It is frozen
+   * on purpose: the import moves the revision the command's question compares, so asking it again during the import would end
+   * the very import that was admitted.
+   */
+  function claimOn(data: ImageUploadResponse, token: symbol, born: number, commandWanted: boolean): OpenClaim {
     let released = false;
-    let refused = false;
+    let refused = !commandWanted;
+    const held = () => commandWanted && alive(born) && custody?.token === token;
     const stillHeld = () => {
-      if (alive(born) && custody?.token === token) return true;
+      if (held()) return true;
       refused = true;
       return false;
     };
     return {
       data,
-      isLive: () => alive(born) && custody?.token === token,
+      isLive: held,
       guard: (approval) => ({
         isCurrent: () => stillHeld() && (approval?.isCurrent() ?? true),
         renew: async () => stillHeld() && (approval ? await approval.renew() : true) && stillHeld(),
@@ -283,8 +295,10 @@ export function createOpenDecodeLane(
       console.error('Failed to load image:', error);
       return null;
     }
-    // A decode that ran to its end is handed out even if the command stopped wanting it meanwhile: the import is told so by the
-    // revision and the claim's lifetime it is given, refuses, and the data is freed on its answer.
+    // The command is asked once, now that the file is decoded; the question may unmount the lane, so the lifetime is read after
+    // it. A decode that ran to its end is handed out even when the command stopped wanting it meanwhile, as a claim that is not
+    // live: the import refuses it at its entry and its data is freed on that answer.
+    const commandWanted = wanted();
     if (!alive(born)) {
       try {
         discard(data);
@@ -293,7 +307,7 @@ export function createOpenDecodeLane(
       }
       return null;
     }
-    return claimOn(data, token, born);
+    return claimOn(data, token, born, commandWanted);
   }
 
   return {

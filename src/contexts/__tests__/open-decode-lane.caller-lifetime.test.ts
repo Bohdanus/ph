@@ -84,25 +84,96 @@ describe('a command that stops wanting the file while it is being decoded', () =
     void entering;
   });
 
-  it('hands out a decode that ran to its end as a claim, for the publisher to refuse by revision and lifetime', async () => {
+  it('hands out a decode that ran to its end after the command stopped wanting it as a claim that is not live, and frees it on refusal', async () => {
     const { lane, reports, decodes } = rig();
     let wanted = true;
     const entering = lane.enter(file('a.png'), () => wanted);
     await flush();
     const result = image();
 
+    // The command stops wanting the file without the decoder being asked again: a late, unasked revocation.
     wanted = false;
     decodes.get('a.png')!.resolve(result.data);
 
     const claim = (await entering)!;
     expect(claim.data).toBe(result.data);
-    expect(claim.isLive()).toBe(true);
+    expect(claim.isLive()).toBe(false);
+    expect(claim.guard().isCurrent()).toBe(false);
+    expect(await claim.guard().renew()).toBe(false);
     expect(result.removeAttribute).not.toHaveBeenCalled();
     expect(reports.dropped).not.toHaveBeenCalled();
-    // The publisher opened nothing from it and says so: the data is freed once and the custody ends.
+    // The publisher opens nothing from it and says so: the data is freed once and the custody ends.
     claim.release('refused');
     expect(result.removeAttribute).toHaveBeenCalledExactlyOnceWith('src');
     expect(isFree(lane)).toBe(true);
+  });
+
+  it.each([
+    ['the decoder observed the no and still returned its output', 'observed'],
+    ['the question throws at settlement', 'throws'],
+  ])(
+    'hands out a claim that is not live when %s, freed once even when the publisher gives no outcome',
+    async (_name, how) => {
+      const { lane, decodes } = rig();
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+      let wanted = true;
+      let calls = 0;
+      const entering = lane.enter(file('a.png'), () => {
+        calls += 1;
+        if (how === 'throws' && calls > 1) throw new Error('question failed');
+        return how === 'throws' ? true : wanted;
+      });
+      await flush();
+      if (how === 'observed') {
+        wanted = false;
+        expect(decodes.get('a.png')!.isWanted()).toBe(false);
+      }
+      const result = image();
+      decodes.get('a.png')!.resolve(result.data);
+
+      const claim = (await entering)!;
+      expect(claim.isLive()).toBe(false);
+      // No answer from the publisher: nobody can open it, so it is freed all the same.
+      claim.release();
+      expect(result.removeAttribute).toHaveBeenCalledExactlyOnceWith('src');
+      expect(isFree(lane)).toBe(true);
+      error.mockRestore();
+    }
+  );
+
+  it('frees a result once and hands out nothing when the question unmounts the lane as it answers yes', async () => {
+    const { lane, reports, decodes } = rig();
+    let asked = 0;
+    const entering = lane.enter(file('a.png'), () => {
+      asked += 1;
+      // The settlement question: the provider goes away while it is asked, then it answers yes.
+      if (asked > 1) lane.unmount();
+      return true;
+    });
+    await flush();
+    const result = image();
+    decodes.get('a.png')!.resolve(result.data);
+
+    await expect(entering).resolves.toBeNull();
+    expect(result.removeAttribute).toHaveBeenCalledExactlyOnceWith('src');
+    expect(reports.dropped).not.toHaveBeenCalled();
+  });
+
+  it('stays live for an import that moves the revision the command compared: the answer is frozen at settlement', async () => {
+    const { lane, decodes } = rig();
+    let revision = 0;
+    const startedAt = revision;
+    const entering = lane.enter(file('a.png'), () => revision === startedAt);
+    await flush();
+    decodes.get('a.png')!.resolve(image().data);
+    const claim = (await entering)!;
+    expect(claim.isLive()).toBe(true);
+
+    // The import's own revision bump would make the command's question false if it were asked again.
+    revision += 1;
+    expect(claim.isLive()).toBe(true);
+    expect(claim.guard().isCurrent()).toBe(true);
+    claim.release('accepted');
   });
 
   it('treats a decode that ended with an error after being told to stop as stopped, not as a failure, and rethrows nothing', async () => {
