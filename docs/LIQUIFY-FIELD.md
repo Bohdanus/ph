@@ -10,13 +10,12 @@ store, history or GPU work here, and no Liquify tool exists at this base. The PE
 ## How to read the claims
 
 [`DOCUMENTATION.md`](DOCUMENTATION.md) makes Adobe's documentation the source of truth for what Photoshop does and
-calls an uncited Photoshop claim a rumour. Every statement below is therefore one of three kinds, and is marked:
+calls an uncited Photoshop claim a rumour. The labels distinguish the evidence behind each claim.
 
 - **[repo]** observed in this repository or its git history during this work, reproducible with the command or test named.
 - **[design]** a proposal of this document (tier 4, judgement). Not Photoshop behaviour, not an override.
-- **[adobe-open]** a Photoshop behaviour the design depends on. **No Adobe page was read for this document**:
-  `helpx.adobe.com` answered HTTP 403 to the fetch tool on 2026-12-09, so none of these is established. They are
-  listed as questions to settle against the pages named in the last section, not as facts.
+- **[adobe-open]** a Photoshop behaviour that still needs measurement. The numerical comparison
+  below links the Adobe control descriptions checked for PEWORK-1383.
 
 ## 1. Evidence ledger
 
@@ -31,11 +30,11 @@ calls an uncited Photoshop claim a rumour. Every statement below is therefore on
 
 ### 1.2 Reusable code (what was actually reused)
 
-| Helper                                                                    | Used for                                                                                                                                                                                                                                          | How it was verified                                                                                                                                                                                                                    |
-| ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `homography.ts` `applyHomography`                                         | `fieldFromHomography`: a destination-to-source homography becomes a displacement field, so a layer transform joins the same composition algebra                                                                                                   | Test: translation and quarter-turn fields render **byte-identically** to `resampleThroughHomography`                                                                                                                                   |
-| `homography-resample.ts` bilinear rule                                    | The default sampler (`quality: 'bilinear'`) copies its rule: in-range test against `[0, size]`, clamp to texel centres, premultiplied weights, straight output                                                                                    | Same tests as above (max difference 0)                                                                                                                                                                                                 |
-| `clone-resample.ts` `ClonePyramid`, `sampleCloneSource`, `cloneFootprint` | `quality: 'clone'` samples through the field's local affine at each pixel (Jacobian from central differences), so a strongly squeezing field gets anisotropic minification filtering; `analyzeFoldover` uses `cloneFootprint` for singular values | Tests: identity on a zero field; within 1 level of bilinear for a pure translation; within 12 levels for a mild twirl plus bloat on a smooth image. **Not** verified against a squeezed checkerboard, so the quality claim is untested |
+| Helper                                                                    | Used for                                                                                                                                                                                                                                          | How it was verified                                                                                                                                                                                     |
+| ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `homography.ts` `applyHomography`                                         | `fieldFromHomography`: a destination-to-source homography becomes a displacement field, so a layer transform joins the same composition algebra                                                                                                   | Test: translation and quarter-turn fields render **byte-identically** to `resampleThroughHomography`                                                                                                    |
+| `homography-resample.ts` bilinear rule                                    | The default sampler (`quality: 'bilinear'`) copies its rule: in-range test against `[0, size]`, clamp to texel centres, premultiplied weights, straight output                                                                                    | Same tests as above (max difference 0)                                                                                                                                                                  |
+| `clone-resample.ts` `ClonePyramid`, `sampleCloneSource`, `cloneFootprint` | `quality: 'clone'` samples through the field's local affine at each pixel (Jacobian from central differences), so a strongly squeezing field gets anisotropic minification filtering; `analyzeFoldover` uses `cloneFootprint` for singular values | Tests: identity on a zero field; within 1 level of bilinear for a pure translation; within 12 levels for a mild twirl plus bloat on a smooth image. Squeezed checker and stripe controls in section 4.1 |
 
 Missing proofs: nothing here has run against a real canvas, `ImageData` from a browser, a colour-managed layer, a
 selection or mask, or at the sizes where the memory cap matters. The prototype takes any `{data, width, height}`.
@@ -247,18 +246,64 @@ Constants: `LIQUIFY_FIELD_CHANNELS`, `MAX_LIQUIFY_FIELD_PIXELS`, `LIQUIFY_OUTSID
   byte-identical results on repeat; render does not mutate its inputs; dirty rectangle covers every non-zero entry and trusting it equals a full scan.
 - `npm run tsc` and `npx eslint` on the two source files: clean.
 
+### 4.1 Sampling and deformation fixtures (PEWORK-1383)
+
+Run `npx vitest run src/util/__tests__/liquify-field.quality.test.ts src/util/__tests__/liquify-field-adapter.test.ts`.
+The [quality tests](../src/util/__tests__/liquify-field.quality.test.ts) exercise the existing CPU
+implementations. All measurements here are [repo]. Native results are pending for every fixture.
+
+| Fixture                             | Control                                       | Observation                                                                                                          |
+| ----------------------------------- | --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| 64 × 64 one-pixel checker           | 4 × 1 and 4 × 4 source footprints, two phases | Maximum channel error from the exact area mean is 127.5 for bilinear and 0.5 for clone.                              |
+| Separate red and green stripes      | Compress x by four, leave y alone             | Clone averages alternating columns to red 128 and keeps green rows at 0 and 255.                                     |
+| Opaque green impulse on hidden red  | Two half-pixel translations versus one pixel  | One composed pass keeps peak alpha 255. Two renders give 128 bilinear or 143 clone. Visible RGB stays green.         |
+| Sparse corner offset (4, −8)        | Dense position (0.25, 0.25)                   | Dense clamps to (4, −8). Sparse blends on both axes to (2.25, −4.5).                                                 |
+| Push then twirl over a freeze strip | Inside one tile versus at a junction of four  | Equal offsets and rendered bytes in a 33 × 33 window. Reconstruction without the mask retires all tiles.             |
+| 30 px push at radius 14             | One segment versus 30 equal segments          | 26 versus 6 cells below 0.08. All sampled determinants stay positive.                                                |
+| Shear versus reflection             | 8 × 8 affine fields                           | Shear keeps area with maximum singular value 1 + √2. Reflection reverses all 49 cells with maximum singular value 1. |
+
+**Sampler metric.** For destination centres (x, y), sample at (4x + p, y) or (4x + p, 4y + 0.5)
+with p equal to 0.5 or 1.5. Every footprint covers two full checker periods horizontally.
+The mean of the stored bytes is 127.5, independent of phase. Measure indices 3 through 12 on
+both axes to exclude border effects. Bilinear hits exact black or white centres. Clone returns
+128 at every measured site. The stripe control checks for blur in the untouched direction.
+These results cover these affine inputs only. They do not predict quality on a photograph.
+
+**Brush controls.** Place the sparse brush at lattice (32, 32) or (256, 256). Freeze its centre
+column by 128/255 and the column to the right fully. Push one pixel right at strength 0.5
+then twirl clockwise by 0.25 rad, both at radius 12. Check the centre after push against
+−0.5 × 127/255. Compare the cumulative field through the adapter and the rendered checker
+with a full scan. Remove the mask for reconstruction at radius 25 and rate 1. Require zero
+tiles, an empty dense dirty rectangle and the exact source image within 32 dabs.
+
+**Geometry controls.** Run the dense push from (30.5, 40.5) to (60.5, 40.5) on 96 × 96
+at default spacing. Check finite offsets after each segment. Across 9025 cell centres,
+minimum determinant and maximum singular value are (0.062177, 8.426398) for one segment
+and (0.078664, 8.317025) for 30. The warning count depends on input partitioning. Neither
+measurement establishes a rejection threshold or rules out subpixel folds.
+
+**Native follow-up [design].** Adobe documents [the Liquify brush controls](https://helpx.adobe.com/photoshop/desktop/effects-filters/artistic-stylize-filters/use-liquify-to-distort-an-image.html)
+and [freeze and thaw](https://helpx.adobe.com/photoshop/desktop/effects-filters/artistic-stylize-filters/freeze-or-thaw-areas.html).
+These pages supply the controls for PEWORK-1382. They give no numerical interpolation rule or
+determinant limit. Reuse that session's unscaled source and lossless outputs. Record build,
+brush settings, path samples and mask coverage. Compare marker positions, visible color and
+alpha at the edge, frozen-column drift, residual checker contrast and pixels changed after
+reconstruction. For squeezed regions measure the actual grid spacing before comparing
+contrast. Label any unavailable or unmatched transform explicitly. A UI drag does not
+establish an exact affine map, subpixel displacement or internal tile size.
+
 ## 5. Open questions
 
-1. **Adobe behaviour [adobe-open], all unread:** Forward Warp, Reconstruct, Smooth, Twirl Clockwise (and the modifier that reverses it),
+1. **Numerical behaviour [adobe-open]:** Forward Warp, Reconstruct, Smooth, Twirl Clockwise (and the modifier that reverses it),
    Pucker, Bloat, Push Left, Freeze Mask, Thaw Mask; whether Twirl rotates fastest at the centre; what Density and Pressure and Rate do numerically;
    whether Reconstruct modes (Revert, Rigid, Stiff, Smooth, Loose) are linear blends of the field or something stateful; whether Freeze protects
    against Reconstruct; how content pushed past the canvas or over transparency is treated; how large a stretch Photoshop allows before it stops.
-   Start from Adobe's Liquify filter pages under `helpx.adobe.com/photoshop/` and the desktop Liquify page. They need a fetch route that is not blocked.
+   See section 4.1 for the linked Adobe controls and the remaining native comparisons.
 2. PEWORK-52: what was built, on which base, with which review findings (section 1.1).
 3. Is the 0.08 determinant floor a reject, a clamp or a warning (section 1.3)? Which singular-value ceiling?
 4. Persist dab list, final field, or both (section 2.7)? What does the PH-11 history bridge already store for a destructive filter?
 5. Tile size and cap for the sparse field; whether canvases above 16 Mpx are in scope.
-6. Does the `clone` quality mode actually reduce aliasing in a squeezed region? Needs a squeezed checkerboard test with a stated metric.
+6. How far does the measured checkerboard improvement extend to curved fields and real photographs?
 7. Whether the field belongs on the raster layer's pixel grid or on a Smart Object / non-destructive Liquify (not designed here).
 8. PH-32 singular-value resampler: whether `clone-resample.ts` is that resampler or its precursor is not established here.
 
