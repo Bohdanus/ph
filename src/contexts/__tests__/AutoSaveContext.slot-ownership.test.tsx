@@ -42,6 +42,8 @@ const double = vi.hoisted(() => ({
   approvalGate: null as null | Promise<void>,
   renewGate: null as null | Promise<void>,
   importGate: null as null | Promise<void>,
+  holdReads: false,
+  heldReads: [] as Array<(record: { metadata: Record<string, unknown>; buffer: ArrayBuffer } | null) => void>,
   renewAsks: 0,
   renewed: null as null | boolean,
   questions: 0,
@@ -129,6 +131,11 @@ vi.mock('../autosave-storage.ts', () => ({
   isAutosaveAvailable: () => double.available,
   loadAutosave: vi.fn(async () => {
     double.loads += 1;
+    if (double.holdReads) {
+      return new Promise<{ metadata: Record<string, unknown>; buffer: ArrayBuffer } | null>((resolve) => {
+        double.heldReads.push(resolve);
+      });
+    }
     return double.slot ? { metadata: double.slot.metadata, buffer: double.slot.buffer.slice(0) } : null;
   }),
   saveAutosave: vi.fn(async (record: { metadata: Record<string, unknown>; buffer: ArrayBuffer }) => {
@@ -282,6 +289,8 @@ beforeEach(() => {
   double.approvalGate = null;
   double.renewGate = null;
   double.importGate = null;
+  double.holdReads = false;
+  double.heldReads.length = 0;
   double.renewAsks = 0;
   double.renewed = null;
   double.questions = 0;
@@ -847,6 +856,44 @@ describe('AutoSaveProvider: what began under a grant does not outlive the provid
     expect(double.clears).toEqual([]);
     expect(decode(double.slot?.buffer)).toBe('copy-A');
     expect(logged).not.toHaveBeenCalled();
+  });
+
+  it('a startup read still pending at teardown is not waited for: the successor owner reads on its own and the old late answer is ignored', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    double.slot = { metadata: copyMetadata('a.psd'), buffer: encode('copy-A') };
+    double.holdReads = true;
+    const first = await openTab();
+    await settle();
+    expect(double.heldReads).toHaveLength(1);
+
+    // The read is read-only and has no claim on the lock: the provider goes away with it pending, and the lock is free.
+    await closeTab(first);
+    await settle();
+    expect(locks.isHeld(AUTOSAVE_SLOT_LOCK_NAME)).toBe(false);
+
+    const second = await openTab();
+    await settle();
+    expect(locks.isHeld(AUTOSAVE_SLOT_LOCK_NAME)).toBe(true);
+    expect(double.heldReads).toHaveLength(2);
+
+    // The legitimate owner is answered first and offers its own result.
+    await act(async () => {
+      double.heldReads[1]!({ metadata: copyMetadata('a.psd'), buffer: encode('copy-A') });
+    });
+    await settle();
+    expect(second.api.autosaveMetadata?.fileName).toBe('a.psd');
+
+    // The old read answers late with something else: nothing is offered, written or deleted for it, and nothing is reported.
+    await act(async () => {
+      double.heldReads[0]!({ metadata: copyMetadata('late.psd'), buffer: encode('copy-late') });
+    });
+    await settle();
+    expect(second.api.autosaveMetadata?.fileName).toBe('a.psd');
+    expect(first.api.autosaveMetadata).toBeNull();
+    expect(double.writes).toEqual([]);
+    expect(double.clears).toEqual([]);
+    expect(logged).not.toHaveBeenCalled();
+    expect(locks.isHeld(AUTOSAVE_SLOT_LOCK_NAME)).toBe(true);
   });
 
   it('a Recover under a live grant reads, decodes and publishes as usual', async () => {
