@@ -868,18 +868,24 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     const offered = autosaveMetadata;
     setDismissError(null);
     try {
-      // Delete only the copy the prompt offered. If a newer copy has replaced it since, the
-      // offered copy is already gone and the newer one is not the user's to lose by this click.
+      // Delete only the copy the prompt offered, and decide that in the very transaction that deletes it: a read followed by
+      // a separate clear leaves a window in which another tab's newer checkpoint lands and is then deleted under the offered
+      // copy's identity. If a newer copy has replaced it, the offered copy is already gone and the newer one is not the
+      // user's to lose by this click. A failed or aborted delete leaves the slot as it was.
       let newerCopy: AutosaveMetadata | null = null;
       await enqueueStorageOperation(async () => {
-        const record = await loadAutosave();
-        if (record && !sameAutosaveCopy(record.metadata, offered)) {
-          newerCopy = record.metadata;
+        // `clearAutosaveIfCurrent` reports failures instead of rejecting; a rejection anyway is a failure too.
+        const result = await clearAutosaveIfCurrent(({ metadata }) => sameAutosaveCopy(metadata, offered)).catch(
+          (cause: unknown) => ({ status: 'error' as const, cause })
+        );
+        if (result.status === 'error') throw result.cause;
+        if (result.status === 'other-copy') {
+          newerCopy = result.current;
           return;
         }
+        // Deleted, or already gone: nothing of the offered copy is stored, so what this tab thought it had stored is stale.
         autosaveGenerationRef.current += 1;
         storedVersionRef.current = null;
-        if (record) await clearAutosave();
       });
       setAutosaveMetadata(newerCopy);
       // The offered copy is gone; a newer one (written elsewhere) keeps the hold as it was.
