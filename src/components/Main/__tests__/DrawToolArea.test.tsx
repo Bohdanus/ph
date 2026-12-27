@@ -9,6 +9,7 @@ import { encodeRasterSelectionMask } from '../../../util/selection-mask.ts';
 import type { Selection } from '../../../contexts/general-types.ts';
 
 const createLayerFromToolMock = vi.hoisted(() => vi.fn());
+const getLocalCoords = vi.hoisted(() => vi.fn((event: PointerEvent) => ({ x: event.clientX, y: event.clientY })));
 const pointerState = vi.hoisted(() => ({
   isMouseDown: { current: false },
   activePointer: null as number | null | undefined,
@@ -90,7 +91,7 @@ vi.mock('../../../hooks/usePointerPosition.ts', () => ({
         pointerState.activePointer = event.pointerId;
         return true;
       }),
-      isPointerMoveValid: vi.fn(() => pointerState.isMouseDown.current),
+      isPointerMoveValid: vi.fn((event: PointerEvent) => pointerState.activePointer === event.pointerId),
       isPointerUpValid: vi.fn((event: PointerEvent) => {
         if (event.button !== 0) return false;
         if (pointerState.activePointer !== event.pointerId) return false;
@@ -102,7 +103,7 @@ vi.mock('../../../hooks/usePointerPosition.ts', () => ({
         pointerState.activePointer = null;
         pointerState.isMouseDown.current = false;
       }),
-      getLocalCoords: (event: PointerEvent) => ({ x: event.clientX, y: event.clientY }),
+      getLocalCoords,
       isMouseDown: pointerState.isMouseDown,
     };
   },
@@ -599,6 +600,55 @@ describe('DrawToolArea', () => {
           expect(createLayerFromToolMock).toHaveBeenCalledTimes(outcome === 'preview throws' ? 1 : 2);
         } finally {
           window.removeEventListener('error', recordError);
+        }
+      }
+    );
+
+    it.each(['move coordinates', 'move scheduling', 'release coordinates'] as const)(
+      'cleans up an accepted pointer when %s throws and accepts the next stroke',
+      (phase) => {
+        const { area, tiles, press, move, release } = mount();
+        const fault = new Error('input processing failed');
+        const errors: unknown[] = [];
+        const record = (event: ErrorEvent) => {
+          errors.push(event.error);
+          event.preventDefault();
+        };
+        window.addEventListener('error', record);
+        try {
+          press();
+          const abandoned = tiles();
+          expect(abandoned).toHaveLength(2);
+          const moves = getLocalCoords.mock.calls.length;
+          fireEvent.pointerMove(area, { pointerId: 99, clientX: 265, clientY: 40 });
+          fireEvent.pointerUp(area, { pointerId: 99, button: 0 });
+          expect(getLocalCoords).toHaveBeenCalledTimes(moves);
+          expect(readDocumentGesture()).toEqual({ kind: 'brush-stroke', pointerId: 7 });
+
+          const throwFault = () => {
+            throw fault;
+          };
+          if (phase === 'move scheduling') {
+            vi.spyOn(window, 'requestAnimationFrame').mockImplementationOnce(throwFault);
+          } else {
+            getLocalCoords.mockImplementationOnce(throwFault);
+          }
+          if (phase === 'release coordinates') release();
+          else move();
+
+          expect(errors).toEqual([fault]);
+          expect(readDocumentGesture()).toBeNull();
+          expect(pointerState.activePointer).toBeNull();
+          expect(abandoned.map(({ width, height }) => [width, height])).toEqual([
+            [0, 0],
+            [0, 0],
+          ]);
+          expect(createLayerFromToolMock).not.toHaveBeenCalled();
+          press();
+          release();
+          expect(createLayerFromToolMock).toHaveBeenCalledTimes(1);
+        } finally {
+          window.removeEventListener('error', record);
         }
       }
     );

@@ -373,20 +373,30 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
   const handlePointerMove = (event: PointerEvent<HTMLDivElement>) => {
     if (!isMouseDown.current || !isPointerMoveValid(event)) return;
 
-    const point = getLocalCoords(event);
-    currentPointRef.current = point;
-    if (sprayStrokeActiveRef.current) appendSpraySample(point, performance.now());
-    else pointsRef.current.push(point);
+    try {
+      const point = getLocalCoords(event);
+      currentPointRef.current = point;
+      if (sprayStrokeActiveRef.current) appendSpraySample(point, performance.now());
+      else pointsRef.current.push(point);
 
-    if (frameRequested.current !== null) return;
+      if (frameRequested.current !== null) return;
 
-    scheduleDrawingFrame();
+      scheduleDrawingFrame();
+    } catch (error) {
+      abortFailedPreview(error);
+    }
   };
 
   const handlePointerUp = (event: PointerEvent<HTMLDivElement>) => {
     if (!isPointerUpValid(event)) return;
 
-    commitStroke(getLocalCoords(event));
+    let point: Point;
+    try {
+      point = getLocalCoords(event);
+    } catch (error) {
+      abortFailedPreview(error);
+    }
+    commitStroke(point);
   };
 
   /**
