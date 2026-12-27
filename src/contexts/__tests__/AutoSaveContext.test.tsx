@@ -990,8 +990,16 @@ describe('AutoSaveProvider: recoverFromAutosave', () => {
     expect(loadPsdMock.mock.calls[0][1]?.isWanted?.()).toBe(true);
     expect(setImageFromUploadMock).toHaveBeenCalledWith(
       { fileName: baseMetadata.fileName, document: { size: TOTAL_SIZE, layers: psdLayers, warnings: [] } },
-      { hasUnsavedChanges: true, startedAtRevision: 0, approval: expect.any(Object), onPublished: expect.any(Function) }
+      {
+        hasUnsavedChanges: true,
+        startedAtRevision: 0,
+        callerIsLive: expect.any(Function),
+        approval: expect.any(Object),
+        onPublished: expect.any(Function),
+      }
     );
+    // The grant it began under is still the owner, so the import's own authority question is answered yes.
+    expect(setImageFromUploadMock.mock.calls[0][1]?.callerIsLive?.()).toBe(true);
     expect(clearAutosaveMock).not.toHaveBeenCalled();
     expect(api.autosaveMetadata).toBe(null);
   });

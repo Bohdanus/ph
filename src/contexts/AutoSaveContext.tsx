@@ -999,6 +999,9 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
         background: record.metadata.background,
         isWanted,
       });
+      // The decode may have outlasted the grant: no import warning, revision or conversion for an attempt that is no longer
+      // this grant's (the decoded canvases are plain and are simply dropped, as for a declined warning).
+      if (!isWanted()) return;
       // The recovered document is still unsaved work, so the stored copy is kept: it is the only
       // durable copy until a newer autosave of this document commits over it, or the user saves
       // or explicitly dismisses. Clearing it here lost the work on the next reload.
@@ -1008,6 +1011,9 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
         {
           hasUnsavedChanges: true,
           startedAtRevision,
+          // The import moves the revision itself, so it is given the grant and not `isWanted`: a grant that ends while
+          // layers are being converted stops the next conversion instead of waiting for the commit.
+          callerIsLive: () => mayUseSlot(grant),
           // Editing stays open while the copy decodes, so the yes is re-checked where the document is replaced.
           approval: {
             // A grant that ended after the question was answered makes the answer stale: the import then asks to renew it,

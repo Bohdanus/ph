@@ -70,6 +70,13 @@ export interface DocumentImportOptions {
   /** The user's yes to discarding the current document. Content that changed since is asked about again (PEWORK-601). */
   approval?: ReplacementApproval;
   /**
+   * The caller's own authority to import, asked before anything else (the import warning, the revision, the first conversion)
+   * and again before each further layer conversion and at the commit point. False once it has ended (a recovery whose slot
+   * grant was retired): the import then starts nothing more, closes what it made and opens nothing. It is not the import
+   * revision, which this import moves itself.
+   */
+  callerIsLive?: () => boolean;
+  /**
    * Called once, synchronously, when the store has accepted the document of a layered (`document`) import, and never for an
    * import that published nothing. By the time the import's promise resolves another document may be live, so a caller
    * that binds something to the imported document uses this and not the live one (PEWORK-1425). A single-image import
@@ -168,12 +175,17 @@ export const useApp = (): UseAppType => {
     if (!isStoreMounted() || isWorkspaceShell()) return false;
     const { fileName } = data;
     if (options.startedAtRevision !== undefined && options.startedAtRevision !== imageImportRevision) return false;
+    if (options.callerIsLive && !options.callerIsLive()) return false;
     if ('document' in data) {
       const { size, layers, warnings, resolution } = data.document;
       if (warnings.length && !window.confirm(`PSD import limitations:\n\n${warnings.join('\n')}\n\nOpen anyway?`))
         return false;
       const importRevision = ++imageImportRevision;
-      const isOvertaken = () => !isStoreMounted() || isWorkspaceShell() || importRevision !== imageImportRevision;
+      const isOvertaken = () =>
+        !isStoreMounted() ||
+        isWorkspaceShell() ||
+        importRevision !== imageImportRevision ||
+        (options.callerIsLive !== undefined && !options.callerIsLive());
       const imageLayers = Object.entries(layers).filter(([, layer]) => layer.source?.kind === 'image');
       // PEWORK-1672/1690: at most one native conversion runs at a time. The next layer starts only after the previous one
       // settled and the import is still wanted (not overtaken by a newer replacement, not torn down), and nothing more is

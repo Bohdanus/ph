@@ -7,7 +7,7 @@ import { documentFrameFromSize } from '../../contexts/document-frame.ts';
 import type { Layer } from '../../contexts/layer-types.ts';
 import type { PsdDocument } from '../../contexts/psd-utils.ts';
 import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
-import { useApp } from '../useApp.ts';
+import { documentImportRevision, useApp } from '../useApp.ts';
 
 /**
  * Interrupted layered PSD imports, driven through the real `useApp` and `StoreProvider`.
@@ -555,6 +555,80 @@ describe('layered PSD conversion admissions (PEWORK-1690)', () => {
       expect(store.history[0]!.documentSource?.layers[id]?.bitmap).toBe(bitmap);
       expect(bitmap!.close).not.toHaveBeenCalled();
     }
+  });
+
+  it('callerIsLive false before the call: no warning, no revision, no conversion, nothing changed', async () => {
+    const result = setup();
+    const before = snapshot(result);
+    const { incoming, started } = conversionFixture();
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const revision = documentImportRevision();
+    let outcome: boolean | undefined;
+    await act(async () => {
+      outcome = await result.current.app.setImageFromUpload(
+        { fileName: 'ended.psd', document: { ...incoming, warnings: ['flattened'] } },
+        { callerIsLive: () => false }
+      );
+    });
+
+    expect(outcome).toBe(false);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(documentImportRevision()).toBe(revision);
+    expect(started()).toEqual([]);
+    expectUnchanged(result, before);
+    confirm.mockRestore();
+  });
+
+  it('a caller whose authority ends while a layer converts starts no further layer, closes what was made and opens nothing', async () => {
+    const result = setup();
+    const before = snapshot(result);
+    const { sources, borrowed, owned, incoming, pending, started } = conversionFixture();
+    const live = { value: true };
+    let promise!: Promise<boolean>;
+    await act(async () => {
+      promise = result.current.app.setImageFromUpload(
+        { fileName: 'ended.psd', document: incoming },
+        { callerIsLive: () => live.value }
+      );
+    });
+    expect(started()).toEqual(sources.slice(0, 1));
+    await act(async () => pending(sources[0]!).resolve(owned[0]!));
+    expect(started()).toEqual(sources.slice(0, 2));
+
+    // The authority ends while the second conversion is in flight: it is awaited, and the third never starts.
+    live.value = false;
+    await act(async () => {
+      pending(sources[1]!).resolve(owned[1]!);
+      pending(sources[2]!).resolve(owned[2]!);
+      await expect(promise).resolves.toBe(false);
+    });
+
+    expect(started()).toEqual(sources.slice(0, 2));
+    expect(owned[0]!.close).toHaveBeenCalledTimes(1);
+    expect(owned[1]!.close).toHaveBeenCalledTimes(1);
+    expect(owned[2]!.close).not.toHaveBeenCalled();
+    expect(borrowed.close).not.toHaveBeenCalled();
+    expectUnchanged(result, before);
+  });
+
+  it('a caller that stays live publishes as usual', async () => {
+    const result = setup();
+    const { sources, owned, incoming, pending } = conversionFixture();
+    let promise!: Promise<boolean>;
+    await act(async () => {
+      promise = result.current.app.setImageFromUpload(
+        { fileName: 'live.psd', document: incoming },
+        { callerIsLive: () => true }
+      );
+    });
+    await act(async () => {
+      for (const [index, source] of sources.entries()) {
+        pending(source).resolve(owned[index]!);
+        await Promise.resolve();
+      }
+      await expect(promise).resolves.toBe(true);
+    });
+    for (const bitmap of owned) expect(bitmap.close).not.toHaveBeenCalled();
   });
 
   it('starts each layer only after the previous one settled, in layer order, then publishes', async () => {

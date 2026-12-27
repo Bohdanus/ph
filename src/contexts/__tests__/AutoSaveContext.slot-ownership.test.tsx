@@ -48,6 +48,10 @@ const double = vi.hoisted(() => ({
   renewed: null as null | boolean,
   /** What the import saw when it asked whether the consent is still current at the commit point. */
   currentSeen: null as null | boolean,
+  /** Held decode of the recovered PSD, and what the caller's own authority said when the import began and when it ended. */
+  decodeGate: null as null | Promise<void>,
+  liveAtStart: null as null | boolean,
+  liveAtEnd: null as null | boolean,
   questions: 0,
   decodes: 0,
   imports: 0,
@@ -110,10 +114,12 @@ vi.mock('../../hooks/useApp.ts', () => ({
   useApp: () => ({
     setImageFromUpload: async (
       _data: unknown,
-      options?: { approval?: { isCurrent: () => boolean; renew: () => Promise<boolean> } }
+      options?: { approval?: { isCurrent: () => boolean; renew: () => Promise<boolean> }; callerIsLive?: () => boolean }
     ) => {
       double.imports += 1;
+      double.liveAtStart = options?.callerIsLive?.() ?? null;
       if (double.importGate) await double.importGate;
+      double.liveAtEnd = options?.callerIsLive?.() ?? null;
       if (options?.approval?.isCurrent) double.currentSeen = options.approval.isCurrent();
       // The import asks for its consent again where the document is replaced.
       if (double.renewGate || double.importGate) double.renewed = (await options?.approval?.renew()) ?? null;
@@ -130,6 +136,7 @@ vi.mock('../psd-utils.ts', () => ({
   },
   loadPsd: async () => {
     double.decodes += 1;
+    if (double.decodeGate) await double.decodeGate;
     return { size: { width: 800, height: 600 }, layers: {}, warnings: [] };
   },
 }));
@@ -300,6 +307,9 @@ beforeEach(() => {
   double.renewAsks = 0;
   double.renewed = null;
   double.currentSeen = null;
+  double.decodeGate = null;
+  double.liveAtStart = null;
+  double.liveAtEnd = null;
   double.questions = 0;
   double.decodes = 0;
   double.imports = 0;
@@ -1109,6 +1119,59 @@ describe('AutoSaveProvider: what began under a grant does not outlive the provid
     expect(double.currentSeen).toBe(false);
     expect(double.renewed).toBe(false);
     expect(double.renewAsks).toBe(0);
+  });
+
+  it('a Recover whose decode is still held when the grant ends asks the import for nothing', async () => {
+    double.slot = { metadata: copyMetadata('a.psd'), buffer: encode('copy-A') };
+    const tab = await openTab();
+    await settle();
+    let finishDecode: () => void = () => undefined;
+    double.decodeGate = new Promise<void>((resolve) => {
+      finishDecode = resolve;
+    });
+    let recovering!: Promise<void>;
+    await act(async () => {
+      recovering = tab.api.recoverFromAutosave();
+    });
+    await settle();
+    expect(double.decodes).toBe(1);
+
+    await act(async () => {
+      (double.claimed[0] as SlotOwnership).release();
+    });
+    await act(async () => {
+      finishDecode();
+      await recovering;
+    });
+
+    // No warning, no revision, no conversion can have started: the import was never asked.
+    expect(double.imports).toBe(0);
+  });
+
+  it('a Recover hands the import its grant as the caller authority, live while it holds and ended when it does not', async () => {
+    double.slot = { metadata: copyMetadata('a.psd'), buffer: encode('copy-A') };
+    const tab = await openTab();
+    await settle();
+    let openImport: () => void = () => undefined;
+    double.importGate = new Promise<void>((resolve) => {
+      openImport = resolve;
+    });
+    let recovering!: Promise<void>;
+    await act(async () => {
+      recovering = tab.api.recoverFromAutosave();
+    });
+    await settle();
+    expect(double.liveAtStart).toBe(true);
+
+    await act(async () => {
+      (double.claimed[0] as SlotOwnership).release();
+    });
+    await act(async () => {
+      openImport();
+      await recovering;
+    });
+
+    expect(double.liveAtEnd).toBe(false);
   });
 
   it('a Recover under a live grant reads, decodes and publishes as usual', async () => {
