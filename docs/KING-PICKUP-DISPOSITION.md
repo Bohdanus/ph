@@ -31,6 +31,32 @@ selector matches with an implementation reserve: research, delivery, duplicate a
 unverified scope remain separate. Consume reason codes in PEWORK-1531's report and
 PEWORK-1534's routing after these owners reconcile their own candidates.
 
+## Reconcile prior attempts separately
+
+`rows` and both legacy counts retain the original attempt-zero scope.
+`prior_attempt_rows` and `prior_attempt_count` cover only unowned Proposed items
+with positive attempts passing all the other non-message gates. They are neither a
+complete release history nor an implementation reserve. Each has a false legacy
+match and an unknown proposed match. Structural exclusions take precedence over
+subject matches, and the complete message list survives both classifications.
+
+Before any retry, check the last owner and events, active worktrees, candidate SHA,
+review evidence and both published refs. Route an existing candidate to recovery,
+record delivery if verified, and preserve unresolved blockers. Only the authorized
+dispatcher can approve a bounded retry after excluding overlap. Never reset attempts.
+
+Regression check in a disposable fixture with otherwise matching inputs:
+
+- One fresh row and three unowned rows with attempts 1, 2 and 7. Give attempt 1 no
+  message, attempt 2 an UPDATE containing `unclaimed`, and attempt 7 both a HANDOFF
+  and an UPDATE containing `candidate`. Add one owned retry and one retry depending
+  on a missing item.
+- Expect one fresh match, three prior attempts (attempt only, subject, structural),
+  both messages on attempt 7, and no owned or dependency-blocked rows. Changing the
+  expected catalog fingerprint must null both arrays and every count.
+- Compare the original and revised fresh JSON arrays in one statement. They must be
+  equal even when positive attempts exist.
+
 ## Reuse the existing admission design
 
 The repository has `supabase/migrations/20261220120000_require_dispatch_intake_decision.sql`
@@ -159,4 +185,4 @@ by the diagnostic or fixture. The King work item's normal coordination status is
 
 PEWORK-1660 is a fresh runtime follow-up announced by HANDOFF PEMSG-7055. The live selector also excludes it. This contract keeps HANDOFF excluded from automatic implementation. Route this case to the existing workspace writer after checking PEWORK-1650, PEWORK-1647, and PEWORK-1645. Any future automatic distinction between a fresh-work notice and candidate custody needs a protected owner disposition bound to the exact message and work item. Preserve the original message.
 
-Released attempts such as PEWORK-1620 remain outside fresh pickup. Review their exact custody and publication evidence before using the existing recovery or retry route. Keep attempt numbers and historical events intact.
+PEWORK-1620 has already been reclaimed on attempt 2 at the December 27 check. Keep it with its current owner. Review their exact custody and publication evidence before using the existing recovery or retry route. Keep attempt numbers and historical events intact.
