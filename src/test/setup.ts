@@ -18,6 +18,28 @@ afterEach(async () => {
   });
 });
 
+// PEWORK-1651: the recovery slot belongs to the tab that holds its Web Lock, and jsdom has no Web Locks. Every test file
+// therefore sees a tab that owns the slot the moment it asks, so the many suites that mount the autosave provider keep
+// their timing. The suites that test the ownership itself take the real module (`vi.importActual`, or a `vi.mock` of their own) and install a strict
+// in-memory lock manager (`src/contexts/__tests__/fake-web-locks.ts`).
+vi.mock('../contexts/autosave-slot-ownership.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../contexts/autosave-slot-ownership.ts')>();
+  return {
+    ...actual,
+    claimSlotOwnership: (): import('../contexts/autosave-slot-ownership.ts').SlotOwnership => {
+      let state: import('../contexts/autosave-slot-ownership.ts').SlotOwnershipState = 'owner';
+      return {
+        state: () => state,
+        decided: Promise.resolve(true),
+        subscribe: () => () => undefined,
+        release: () => {
+          state = 'released';
+        },
+      };
+    },
+  };
+});
+
 const testGlobal = globalThis as typeof globalThis & {
   ResizeObserver?: typeof ResizeObserver;
   Path2D?: typeof Path2D;

@@ -1,0 +1,732 @@
+import { act, cleanup, render, screen } from '@testing-library/react';
+import { StrictMode, createElement } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { AutoSaveProvider, useAutoSave } from '../AutoSaveContext.tsx';
+import { AUTOSAVE_SLOT_LOCK_NAME, type SlotOwnership } from '../autosave-slot-ownership.ts';
+import type { AutosaveMetadata } from '../autosave-storage.ts';
+import type { LayersRecord } from '../layer-types.ts';
+import { StrictWebLocks, installWebLocks } from './fake-web-locks.ts';
+
+// PEWORK-1651: the single recovery slot is read, offered, written and deleted only by the tab that holds its Web Lock.
+// The real provider and the real ownership module run against a strict in-memory lock manager (one manager is one
+// browser profile, one `render` is one tab); only the stored slot, the PSD codec and the store are doubles. The other
+// suites get a tab that owns the slot at once from the global test setup.
+
+const double = vi.hoisted(() => ({
+  store: {
+    hasImage: false,
+    hasUnsavedChanges: false,
+    fileName: 'none.psd',
+    totalSize: { width: 800, height: 600 },
+    documentFrame: { x: 0, y: 0, width: 800, height: 600 },
+    documentResolution: 300,
+    documentId: 'doc-0',
+    documentRevision: 1,
+    branchRevision: 0,
+    historyIndex: 0,
+    toolName: 'reposition',
+    color: '#000000',
+    backgroundColor: '#ffffff',
+    layers: {} as Record<string, unknown>,
+  },
+  slot: null as null | { metadata: Record<string, unknown>; buffer: ArrayBuffer },
+  loads: 0,
+  encodes: 0,
+  writes: [] as string[],
+  clears: [] as string[],
+  documents: 0,
+  writeGate: null as null | Promise<void>,
+  encodeGate: null as null | Promise<void>,
+  compareGate: null as null | Promise<void>,
+  failWrites: false,
+  claimed: [] as unknown[],
+  available: true,
+}));
+
+function encode(text: string): ArrayBuffer {
+  return new TextEncoder().encode(text).buffer as ArrayBuffer;
+}
+function decode(buffer: ArrayBuffer | undefined): string {
+  return buffer ? new TextDecoder().decode(buffer) : '';
+}
+
+vi.mock('../autosave-slot-ownership.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../autosave-slot-ownership.ts')>();
+  return {
+    ...actual,
+    claimSlotOwnership: () => {
+      const ownership = actual.claimSlotOwnership();
+      double.claimed.push(ownership);
+      return ownership;
+    },
+  };
+});
+vi.mock('../StoreContext.tsx', () => ({
+  useStore: () => [{ ...double.store, getCurrentState: () => double.store, isWorkspaceShell: () => false }, vi.fn()],
+}));
+vi.mock('../useLayer.ts', () => ({
+  useLayers: () => ({
+    commitDirtyTool: () => ({}),
+    getLayersForAutosave: () => ({
+      [`k:${double.store.documentId}:${double.store.historyIndex}:${double.store.branchRevision}`]: {},
+    }),
+  }),
+}));
+vi.mock('../UnsavedChangesContext.tsx', () => ({
+  useUnsavedChanges: () => ({
+    confirmDiscard: async () => true,
+    isDocumentDirty: () => false,
+    requestReplacement: async () => ({ isCurrent: () => true, renew: async () => true }),
+  }),
+}));
+vi.mock('../useCurrentTool.tsx', () => ({
+  useCurrentTool: () => ({ toolArgs: { toolName: 'reposition' }, getToolArgsForCommit: () => undefined }),
+}));
+vi.mock('../../hooks/useApp.ts', () => ({
+  useApp: () => ({ setImageFromUpload: async () => true }),
+  documentImportRevision: () => 0,
+}));
+vi.mock('../psd-utils.ts', () => ({
+  savePsd: async (layers: LayersRecord) => {
+    double.encodes += 1;
+    if (double.encodeGate) await double.encodeGate;
+    return encode(Object.keys(layers)[0] ?? 'none');
+  },
+  loadPsd: async () => ({ size: { width: 800, height: 600 }, layers: {}, warnings: [] }),
+}));
+vi.mock('../autosave-storage.ts', () => ({
+  isAutosaveAvailable: () => double.available,
+  loadAutosave: vi.fn(async () => {
+    double.loads += 1;
+    return double.slot ? { metadata: double.slot.metadata, buffer: double.slot.buffer.slice(0) } : null;
+  }),
+  saveAutosave: vi.fn(async (record: { metadata: Record<string, unknown>; buffer: ArrayBuffer }) => {
+    if (double.writeGate) await double.writeGate;
+    if (double.failWrites) throw new Error('quota');
+    double.writes.push(decode(record.buffer));
+    double.slot = { metadata: record.metadata, buffer: record.buffer.slice(0) };
+  }),
+  clearAutosave: vi.fn(async () => {
+    double.clears.push('clear');
+    double.slot = null;
+  }),
+  clearAutosaveIfCurrent: vi.fn(async (accepts: (record: { metadata: unknown; buffer: ArrayBuffer }) => boolean) => {
+    if (double.compareGate) await double.compareGate;
+    const current = double.slot;
+    if (!current) return { status: 'missing' };
+    if (!accepts({ metadata: current.metadata, buffer: current.buffer.slice(0) })) {
+      return { status: 'other-copy', current: current.metadata };
+    }
+    double.clears.push('compare-delete');
+    double.slot = null;
+    return { status: 'deleted', deleted: current.metadata };
+  }),
+}));
+vi.mock('../../components/AutoSaveRecoveryBanner/AutoSaveRecoveryBanner.tsx', () => ({
+  default: ({ metadata, onDismiss }: { metadata: AutosaveMetadata; onDismiss: () => Promise<void> }) =>
+    createElement(
+      'div',
+      { 'data-testid': 'mock-banner', 'data-file': metadata.fileName },
+      createElement('button', { type: 'button', 'data-testid': 'mock-dismiss', onClick: () => void onDismiss() })
+    ),
+}));
+
+const GRACE_MS = 1500;
+
+function copyMetadata(name: string): Record<string, unknown> {
+  return {
+    fileName: name,
+    documentId: `crashed-${name}`,
+    documentRevision: 3,
+    branchRevision: 0,
+    historyIndex: 2,
+    toolName: 'draw',
+    color: '#000000',
+    backgroundColor: '#ffffff',
+    totalSize: { width: 800, height: 600 },
+    documentFrame: { x: 0, y: 0, width: 800, height: 600 },
+    savedAt: 1000,
+  };
+}
+
+type Api = ReturnType<typeof useAutoSave>;
+
+interface Tab {
+  api: Api;
+  view: ReturnType<typeof render>;
+  tree: () => ReturnType<typeof createElement>;
+}
+
+const tabs: Tab[] = [];
+
+async function openTab(strict = false): Promise<Tab> {
+  const api = {} as Api;
+  const Probe = () => {
+    Object.assign(api, useAutoSave());
+    return null;
+  };
+  const tree = () => {
+    const provider = createElement(AutoSaveProvider, null, createElement(Probe));
+    return strict ? createElement(StrictMode, null, provider) : provider;
+  };
+  let view: ReturnType<typeof render> | undefined;
+  await act(async () => {
+    view = render(tree());
+  });
+  const tab = { api, view: view!, tree };
+  tabs.push(tab);
+  return tab;
+}
+
+async function closeTab(tab: Tab) {
+  await act(async () => {
+    tab.view.unmount();
+  });
+}
+
+async function advance(ms: number) {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+}
+
+async function settle() {
+  await act(async () => {
+    for (let turn = 0; turn < 12; turn += 1) await Promise.resolve();
+  });
+}
+
+/** Every open tab renders again with the double store as it is now. */
+async function rerenderTabs() {
+  for (const tab of tabs) {
+    await act(async () => {
+      tab.view.rerender(tab.tree());
+    });
+  }
+}
+
+async function startWork(historyIndex = 1) {
+  Object.assign(double.store, {
+    hasImage: true,
+    hasUnsavedChanges: true,
+    documentId: 'doc-1',
+    fileName: 'work.psd',
+    historyIndex,
+  });
+  await rerenderTabs();
+}
+
+/** The work is saved, then the document is replaced by another one that is clean. */
+async function saveAndReplace() {
+  Object.assign(double.store, { hasUnsavedChanges: false });
+  await rerenderTabs();
+  Object.assign(double.store, { hasUnsavedChanges: false, documentId: 'doc-2', historyIndex: 0 });
+  await rerenderTabs();
+}
+
+let locks: StrictWebLocks;
+let restoreLocks: () => void;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(Date.UTC(2026, 11, 27, 9, 0, 0));
+  Object.assign(double.store, {
+    hasImage: false,
+    hasUnsavedChanges: false,
+    fileName: 'none.psd',
+    documentId: 'doc-0',
+    documentRevision: 1,
+    branchRevision: 0,
+    historyIndex: 0,
+  });
+  double.slot = null;
+  double.loads = 0;
+  double.encodes = 0;
+  double.writes.length = 0;
+  double.clears.length = 0;
+  double.claimed.length = 0;
+  double.writeGate = null;
+  double.encodeGate = null;
+  double.compareGate = null;
+  double.failWrites = false;
+  double.available = true;
+  tabs.length = 0;
+  locks = new StrictWebLocks();
+  restoreLocks = installWebLocks(locks);
+});
+
+afterEach(() => {
+  cleanup();
+  vi.clearAllTimers();
+  vi.useRealTimers();
+  restoreLocks();
+});
+
+describe('AutoSaveProvider: the tab that owns the recovery slot (PEWORK-1651)', () => {
+  it('holds the lock, reads the slot once and offers its copy', async () => {
+    double.slot = { metadata: copyMetadata('a.psd'), buffer: encode('copy-A') };
+    const tab = await openTab();
+    await settle();
+
+    expect(locks.isHeld(AUTOSAVE_SLOT_LOCK_NAME)).toBe(true);
+    expect(double.loads).toBe(1);
+    expect(tab.api.autosaveMetadata?.fileName).toBe('a.psd');
+    expect(screen.queryByTestId('autosave-slot-notice')).toBeNull();
+  });
+});
+
+describe('AutoSaveProvider: a tab that does not own the recovery slot', () => {
+  async function ownedElsewhere() {
+    // Another tab of this profile: it holds the lock and never lets go until the test says so.
+    let letGo: () => void = () => undefined;
+    const holder = locks.request(
+      AUTOSAVE_SLOT_LOCK_NAME,
+      () =>
+        new Promise<void>((resolve) => {
+          letGo = resolve;
+        })
+    );
+    await settle();
+    expect(locks.isHeld(AUTOSAVE_SLOT_LOCK_NAME)).toBe(true);
+    return { letGo: () => letGo(), holder };
+  }
+
+  it('does not read, offer, encode, write or delete, says so after a short grace, and does not hold the editor up', async () => {
+    double.slot = { metadata: copyMetadata('a.psd'), buffer: encode('copy-A') };
+    await ownedElsewhere();
+    const tab = await openTab();
+    await settle();
+
+    expect(double.loads).toBe(0);
+    expect(tab.api.autosaveMetadata).toBeNull();
+    expect(screen.queryByTestId('autosave-slot-notice')).toBeNull();
+    expect(tab.api.isCheckingAutosave).toBe(true);
+
+    // A reload is granted the slot as soon as the page it replaces is gone: no notice before the grace is over.
+    await advance(GRACE_MS - 100);
+    expect(screen.queryByTestId('autosave-slot-notice')).toBeNull();
+    expect(tab.api.isCheckingAutosave).toBe(true);
+    await advance(110);
+    expect(screen.getByTestId('autosave-slot-notice').textContent).toMatch(
+      /Another editor tab keeps the recovery copy/
+    );
+    expect(screen.getByTestId('autosave-slot-notice')).toHaveAttribute('role', 'status');
+    // A note, not a control: it never takes a click from what is under it.
+    expect(screen.getByTestId('autosave-slot-notice')).toHaveClass('pointer-events-none');
+
+    // The editor is not held up: the visible check ends with the notice, not after the whole usual wait.
+    expect(tab.api.isCheckingAutosave).toBe(false);
+
+    // Work in this tab, a Save, a replacement: nothing is encoded, written or deleted.
+    await startWork();
+    await advance(30_000);
+    await saveAndReplace();
+    await advance(30_000);
+    expect(double.encodes).toBe(0);
+    expect(double.writes).toEqual([]);
+    expect(double.clears).toEqual([]);
+    expect(double.loads).toBe(0);
+    expect(decode(double.slot?.buffer)).toBe('copy-A');
+  });
+
+  it('is granted the slot when the owner lets go, and then reads and offers it', async () => {
+    double.slot = { metadata: copyMetadata('a.psd'), buffer: encode('copy-A') };
+    const owner = await ownedElsewhere();
+    const tab = await openTab();
+    await advance(GRACE_MS + 10);
+    expect(screen.getByTestId('autosave-slot-notice')).toBeInTheDocument();
+
+    owner.letGo();
+    await settle();
+
+    expect(double.loads).toBe(1);
+    expect(tab.api.autosaveMetadata?.fileName).toBe('a.psd');
+    expect(screen.queryByTestId('autosave-slot-notice')).toBeNull();
+  });
+
+  it('is granted the slot when the owner crashes, with nothing from the owner', async () => {
+    double.slot = { metadata: copyMetadata('a.psd'), buffer: encode('copy-A') };
+    await ownedElsewhere();
+    const tab = await openTab();
+    await advance(GRACE_MS + 10);
+    expect(double.loads).toBe(0);
+
+    locks.crash(AUTOSAVE_SLOT_LOCK_NAME);
+    await settle();
+
+    expect(double.loads).toBe(1);
+    expect(tab.api.autosaveMetadata?.fileName).toBe('a.psd');
+  });
+
+  it('leaves the queue when it is closed while waiting: it is never granted the slot afterwards', async () => {
+    const owner = await ownedElsewhere();
+    const tab = await openTab();
+    await settle();
+    expect(locks.waiting(AUTOSAVE_SLOT_LOCK_NAME)).toBe(1);
+
+    await closeTab(tab);
+    await settle();
+    expect(locks.waiting(AUTOSAVE_SLOT_LOCK_NAME)).toBe(0);
+
+    owner.letGo();
+    await settle();
+    expect(locks.isHeld(AUTOSAVE_SLOT_LOCK_NAME)).toBe(false);
+    expect(double.loads).toBe(0);
+  });
+
+  it('a tab of another profile is independent: it owns its own slot', async () => {
+    await ownedElsewhere();
+    const otherProfile = new StrictWebLocks();
+    const restore = installWebLocks(otherProfile);
+    try {
+      double.slot = { metadata: copyMetadata('b.psd'), buffer: encode('copy-B') };
+      const tab = await openTab();
+      await settle();
+      expect(otherProfile.isHeld(AUTOSAVE_SLOT_LOCK_NAME)).toBe(true);
+      expect(tab.api.autosaveMetadata?.fileName).toBe('b.psd');
+    } finally {
+      restore();
+    }
+  });
+});
+
+describe('AutoSaveProvider: two tabs of one profile', () => {
+  it('the first tab owns the slot and writes; the second queues behind it and writes nothing', async () => {
+    const first = await openTab();
+    await settle();
+    const second = await openTab();
+    await settle();
+    expect(locks.waiting(AUTOSAVE_SLOT_LOCK_NAME)).toBe(1);
+    expect(double.loads).toBe(1);
+
+    await startWork();
+    await advance(15_000);
+
+    // Both tabs see the same double store here, so the one encode and the one write are the owner's alone.
+    expect(double.encodes).toBe(1);
+    expect(double.writes).toHaveLength(1);
+    expect(first.api.isCheckingAutosave).toBe(false);
+    expect(second.api.autosaveMetadata).toBeNull();
+  });
+
+  it('the owner gives the slot back behind a write that is still in flight', async () => {
+    const first = await openTab();
+    await settle();
+    await openTab();
+    await settle();
+    let finishWrite: () => void = () => undefined;
+    double.writeGate = new Promise<void>((resolve) => {
+      finishWrite = resolve;
+    });
+
+    await startWork();
+    await advance(1100);
+    expect(double.encodes).toBe(1);
+    expect(double.writes).toEqual([]);
+
+    await closeTab(first);
+    await settle();
+    // The write has not ended: the second tab is still not the owner, and has read nothing.
+    expect(locks.waiting(AUTOSAVE_SLOT_LOCK_NAME)).toBe(1);
+    expect(double.loads).toBe(1);
+
+    await act(async () => {
+      finishWrite();
+    });
+    await settle();
+    // Now it is, and the copy it reads is the one the first tab finished writing.
+    expect(locks.waiting(AUTOSAVE_SLOT_LOCK_NAME)).toBe(0);
+    expect(double.writes).toHaveLength(1);
+    expect(double.loads).toBe(2);
+  });
+
+  it('survives a development remount: the second claim is granted once the first has been given back', async () => {
+    double.slot = { metadata: copyMetadata('a.psd'), buffer: encode('copy-A') };
+    const tab = await openTab(true);
+    await settle();
+    await settle();
+
+    expect(locks.isHeld(AUTOSAVE_SLOT_LOCK_NAME)).toBe(true);
+    expect(locks.waiting(AUTOSAVE_SLOT_LOCK_NAME)).toBe(0);
+    expect(tab.api.autosaveMetadata?.fileName).toBe('a.psd');
+  });
+});
+
+describe('AutoSaveProvider: no proof of ownership, no write', () => {
+  it.each([
+    ['Web Locks are missing', () => installWebLocks(undefined)],
+    [
+      'the request is refused',
+      () =>
+        installWebLocks({
+          request: () => Promise.reject(new DOMException('opaque origin', 'SecurityError')),
+        }),
+    ],
+    [
+      'the request throws',
+      () =>
+        installWebLocks({
+          request: () => {
+            throw new TypeError('not supported');
+          },
+        }),
+    ],
+  ])(
+    'reads, offers, encodes, writes and deletes nothing when %s, says so, and does not hold the editor up',
+    async (_label, arrange) => {
+      restoreLocks();
+      restoreLocks = arrange();
+      double.slot = { metadata: copyMetadata('a.psd'), buffer: encode('copy-A') };
+      const tab = await openTab();
+      await settle();
+
+      expect(screen.getByTestId('autosave-slot-notice').textContent).toMatch(/cannot give one tab the recovery copy/);
+      expect(tab.api.isCheckingAutosave).toBe(false);
+      await startWork();
+      await advance(60_000);
+      await saveAndReplace();
+      await advance(30_000);
+
+      expect(double.loads).toBe(0);
+      expect(double.encodes).toBe(0);
+      expect(double.writes).toEqual([]);
+      expect(double.clears).toEqual([]);
+      expect(tab.api.autosaveMetadata).toBeNull();
+    }
+  );
+
+  it('is not asked for at all when there is no autosave storage', async () => {
+    double.available = false;
+    await openTab();
+    await settle();
+    expect(double.claimed).toHaveLength(0);
+    expect(locks.isHeld(AUTOSAVE_SLOT_LOCK_NAME)).toBe(false);
+  });
+});
+
+describe('AutoSaveProvider: acquiring the slot with work of its own', () => {
+  it('reads the slot first, offers the other tab’s copy, and writes its own work only after an explicit answer', async () => {
+    double.slot = { metadata: copyMetadata('a.psd'), buffer: encode('copy-A') };
+    let letGo: () => void = () => undefined;
+    void locks.request(
+      AUTOSAVE_SLOT_LOCK_NAME,
+      () =>
+        new Promise<void>((resolve) => {
+          letGo = resolve;
+        })
+    );
+    await settle();
+    const tab = await openTab();
+    await startWork();
+    await advance(30_000);
+    expect(double.loads).toBe(0);
+    expect(double.encodes).toBe(0);
+
+    letGo();
+    await settle();
+    // Acquiring is not consent: the read comes first, the other tab’s copy is on offer, and nothing of this tab is written.
+    expect(double.loads).toBe(1);
+    expect(tab.api.autosaveMetadata?.fileName).toBe('a.psd');
+    await advance(30_000);
+    expect(double.encodes).toBe(0);
+    expect(double.writes).toEqual([]);
+    expect(decode(double.slot?.buffer)).toBe('copy-A');
+
+    await act(async () => {
+      await tab.api.dismissAutosave();
+    });
+    await advance(30_000);
+    expect(double.writes).toHaveLength(1);
+  });
+
+  it('a tab opened after the owner closed stays out until the owner’s write in flight has ended, then offers that write', async () => {
+    const first = await openTab();
+    await settle();
+    let finishWrite: () => void = () => undefined;
+    double.writeGate = new Promise<void>((resolve) => {
+      finishWrite = resolve;
+    });
+    await startWork();
+    await advance(1100);
+    expect(double.encodes).toBe(1);
+    await closeTab(first);
+    await settle();
+
+    const second = await openTab();
+    await settle();
+    expect(locks.waiting(AUTOSAVE_SLOT_LOCK_NAME)).toBe(1);
+    expect(double.loads).toBe(1);
+
+    await act(async () => {
+      finishWrite();
+    });
+    await settle();
+    expect(double.loads).toBe(2);
+    expect(second.api.autosaveMetadata?.fileName).toBe('work.psd');
+  });
+
+  it('gives the slot back after a write that failed, so the next tab is not locked out', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const first = await openTab();
+    await settle();
+    await openTab();
+    await settle();
+    double.failWrites = true;
+    await startWork();
+    await advance(1100);
+    expect(logged).toHaveBeenCalledWith('AutoSave: Failed to serialize or store document', expect.any(Error));
+
+    await closeTab(first);
+    await settle();
+    expect(locks.waiting(AUTOSAVE_SLOT_LOCK_NAME)).toBe(0);
+    expect(locks.isHeld(AUTOSAVE_SLOT_LOCK_NAME)).toBe(true);
+    expect(double.loads).toBe(2);
+  });
+});
+
+describe('AutoSaveProvider: a write that waits its turn behind Dismiss', () => {
+  async function dismissInFlightWithSaveQueued() {
+    double.slot = { metadata: copyMetadata('x.psd'), buffer: encode('copy-X') };
+    const tab = await openTab();
+    await settle();
+    // No work yet: the offer is on screen and the hold is lifted.
+    expect(tab.api.autosaveMetadata?.fileName).toBe('x.psd');
+    let openGate: () => void = () => undefined;
+    double.compareGate = new Promise<void>((resolve) => {
+      openGate = resolve;
+    });
+    let dismissed: Promise<void> = Promise.resolve();
+    await act(async () => {
+      dismissed = tab.api.dismissAutosave();
+    });
+    await startWork();
+    await advance(1100);
+    expect(double.encodes).toBe(1);
+    expect(double.writes).toEqual([]);
+    return {
+      tab,
+      finish: async () => {
+        await act(async () => {
+          openGate();
+          await dismissed;
+        });
+        await settle();
+      },
+    };
+  }
+
+  it('is not written when that Dismiss finds another copy: the foreign copy is kept, offered, and nothing is acknowledged as saved', async () => {
+    const { tab, finish } = await dismissInFlightWithSaveQueued();
+    double.slot = { metadata: { ...copyMetadata('b.psd'), savedAt: 2000 }, buffer: encode('copy-B') };
+
+    await finish();
+
+    expect(double.writes).toEqual([]);
+    expect(double.clears).toEqual([]);
+    expect(decode(double.slot?.buffer)).toBe('copy-B');
+    expect(tab.api.autosaveMetadata?.fileName).toBe('b.psd');
+    // Held until the user answers for the copy that was never in view, however long it takes.
+    await advance(60_000);
+    expect(double.writes).toEqual([]);
+
+    await act(async () => {
+      await tab.api.dismissAutosave();
+    });
+    await advance(30_000);
+    expect(double.clears).toEqual(['compare-delete']);
+    expect(double.writes).toHaveLength(1);
+  });
+
+  it('is not written when the ownership is given back meanwhile, and that is not reported as a failure', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { finish } = await dismissInFlightWithSaveQueued();
+    (double.claimed[0] as SlotOwnership).release();
+
+    await finish();
+
+    // The Dismiss had begun while this tab was the owner and ends its delete; the queued write is refused.
+    expect(double.clears).toEqual(['compare-delete']);
+    expect(double.writes).toEqual([]);
+    expect(logged).not.toHaveBeenCalled();
+  });
+});
+
+describe('AutoSaveProvider: every write asks for the ownership, not only the hold', () => {
+  /** The ownership object of the first claim: the test takes the lock away behind the provider's back. */
+  const ownership = () => double.claimed[0] as SlotOwnership;
+
+  it('encodes nothing and writes nothing once the ownership is gone, with the hold lifted by an empty read', async () => {
+    const tab = await openTab();
+    await settle();
+    expect(tab.api.isCheckingAutosave).toBe(false);
+    ownership().release();
+    await settle();
+
+    await startWork();
+    await advance(30_000);
+
+    expect(double.encodes).toBe(0);
+    expect(double.writes).toEqual([]);
+  });
+
+  it('drops a PSD that was encoded while it was still the owner, and reports no failure', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await openTab();
+    await settle();
+    let finishEncode: () => void = () => undefined;
+    double.encodeGate = new Promise<void>((resolve) => {
+      finishEncode = resolve;
+    });
+    await startWork();
+    await advance(1100);
+    expect(double.encodes).toBe(1);
+
+    // The ownership goes while the encode is still running; the write is queued only after it.
+    ownership().release();
+    await act(async () => {
+      finishEncode();
+    });
+    await settle();
+
+    expect(double.writes).toEqual([]);
+    expect(double.slot).toBeNull();
+    // Giving the slot back mid-save is not a failure, so nothing is reported.
+    expect(logged).not.toHaveBeenCalled();
+  });
+
+  it('deletes nothing on a Save or a replacement once the ownership is gone', async () => {
+    const tab = await openTab();
+    await settle();
+    await startWork();
+    await advance(1100);
+    expect(double.writes).toHaveLength(1);
+    ownership().release();
+    await settle();
+
+    await saveAndReplace();
+    await advance(5000);
+
+    expect(double.clears).toEqual([]);
+    expect(double.slot).not.toBeNull();
+    expect(tab.api.autosaveMetadata).toBeNull();
+  });
+
+  it('deletes nothing on Dismiss once the ownership is gone, and keeps the offer', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    double.slot = { metadata: copyMetadata('a.psd'), buffer: encode('copy-A') };
+    const tab = await openTab();
+    await settle();
+    expect(tab.api.autosaveMetadata?.fileName).toBe('a.psd');
+    ownership().release();
+    await settle();
+
+    await act(async () => {
+      await tab.api.dismissAutosave();
+    });
+
+    expect(double.clears).toEqual([]);
+    expect(double.slot).not.toBeNull();
+    expect(tab.api.autosaveMetadata?.fileName).toBe('a.psd');
+  });
+});
