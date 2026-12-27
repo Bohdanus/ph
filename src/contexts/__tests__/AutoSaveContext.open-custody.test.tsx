@@ -3,7 +3,8 @@ import { StrictMode, createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AutoSaveProvider, useAutoSave } from '../AutoSaveContext.tsx';
-import { createOpenDecodeLane } from '../open-decode-lane.ts';
+import { createOpenDecodeLane, markRefusedBeforePublication } from '../open-decode-lane.ts';
+import type { ImageUploadResponse } from '../useFile.tsx';
 import type { AutosaveMetadata } from '../autosave-storage.ts';
 import type { LayersRecord } from '../layer-types.ts';
 import { StrictWebLocks, installWebLocks } from './fake-web-locks.ts';
@@ -42,6 +43,10 @@ const double = vi.hoisted(() => ({
   approvalGate: null as null | Promise<void>,
   decline: false,
   questionFails: false,
+  decodedLayers: {} as Record<string, unknown>,
+  importReturns: true,
+  importThrows: null as unknown,
+  markThrown: false,
   renewGate: null as null | Promise<void>,
   importGate: null as null | Promise<void>,
   holdReads: false,
@@ -133,7 +138,7 @@ vi.mock('../useCurrentTool.tsx', () => ({
 vi.mock('../../hooks/useApp.ts', () => ({
   useApp: () => ({
     setImageFromUpload: async (
-      _data: unknown,
+      data: unknown,
       options?: { approval?: { isCurrent: () => boolean; renew: () => Promise<boolean> }; callerIsLive?: () => boolean }
     ) => {
       double.imports += 1;
@@ -143,7 +148,11 @@ vi.mock('../../hooks/useApp.ts', () => ({
       if (options?.approval?.isCurrent) double.currentSeen = options.approval.isCurrent();
       // The import asks for its consent again where the document is replaced.
       if (double.renewGate || double.importGate) double.renewed = (await options?.approval?.renew()) ?? null;
-      return true;
+      if (double.importThrows !== null) {
+        if (double.markThrown) markRefusedBeforePublication(double.importThrows, data as ImageUploadResponse);
+        throw double.importThrows;
+      }
+      return double.importReturns;
     },
   }),
   documentImportRevision: () => 0,
@@ -157,7 +166,7 @@ vi.mock('../psd-utils.ts', () => ({
   loadPsd: async () => {
     double.decodes += 1;
     if (double.decodeGate) await double.decodeGate;
-    return { size: { width: 800, height: 600 }, layers: {}, warnings: [] };
+    return { size: { width: 800, height: 600 }, layers: double.decodedLayers, warnings: [] };
   },
 }));
 vi.mock('../autosave-storage.ts', () => ({
@@ -280,6 +289,10 @@ beforeEach(() => {
   double.approvalGate = null;
   double.decline = false;
   double.questionFails = false;
+  double.decodedLayers = {};
+  double.importReturns = true;
+  double.importThrows = null;
+  double.markThrown = false;
   double.renewGate = null;
   double.importGate = null;
   double.holdReads = false;
@@ -571,6 +584,119 @@ describe('Recover takes the one open custody before its first question (PEWORK-1
     expect(double.renewed).toBe(false);
     lane.current!.mount();
     expect(laneIsFree()).toBe(true);
+  });
+
+  describe('the pixels Recover decoded are given back when its import opened nothing from them (PEWORK-1672)', () => {
+    /** A decoded private canvas: its backing store counts the times it was given back. */
+    function privateCanvas() {
+      const state = { width: 800, height: 600, released: 0 };
+      return Object.assign(
+        {
+          getContext: () => null,
+          get width() {
+            return state.width;
+          },
+          set width(value: number) {
+            if (value === 0) state.released += 1;
+            state.width = value;
+          },
+          get height() {
+            return state.height;
+          },
+          set height(value: number) {
+            state.height = value;
+          },
+        },
+        { released: () => state.released }
+      );
+    }
+
+    function decoded() {
+      const canvases = [privateCanvas(), privateCanvas()];
+      double.decodedLayers = Object.fromEntries(canvases.map((canvas, index) => [`l${index}`, { bitmap: canvas }]));
+      return canvases.map((canvas) => () => canvas.released());
+    }
+
+    it('frees each canvas once when the import answers that it opened nothing, and keeps the offer', async () => {
+      const tab = await openTab();
+      await settle();
+      const released = decoded();
+      double.importReturns = false;
+
+      await act(async () => {
+        await tab.api.recoverFromAutosave();
+      });
+
+      expect(double.imports).toBe(1);
+      expect(released.map((count) => count())).toEqual([1, 1]);
+      expect(tab.api.autosaveMetadata?.fileName).toBe('crashed.psd');
+      expect(laneIsFree()).toBe(true);
+    });
+
+    it('frees them when the import fails with an error it marked as before publication, and reports that error', async () => {
+      const tab = await openTab();
+      await settle();
+      const released = decoded();
+      const failure = new Error('second layer refused');
+      double.importThrows = failure;
+      double.markThrown = true;
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+      try {
+        await act(async () => {
+          await tab.api.recoverFromAutosave();
+        });
+        expect(logged).toHaveBeenCalledWith('AutoSave: Failed to recover document', failure);
+      } finally {
+        logged.mockRestore();
+      }
+
+      expect(released.map((count) => count())).toEqual([1, 1]);
+      expect(laneIsFree()).toBe(true);
+    });
+
+    it('leaves them alone when the import fails with an error nobody marked, or opened the document', async () => {
+      const tab = await openTab();
+      await settle();
+      const released = decoded();
+      double.importThrows = new Error('failed somewhere');
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      try {
+        await act(async () => {
+          await tab.api.recoverFromAutosave();
+        });
+      } finally {
+        logged.mockRestore();
+      }
+      expect(released.map((count) => count())).toEqual([0, 0]);
+
+      double.importThrows = null;
+      double.importReturns = true;
+      await act(async () => {
+        await tab.api.recoverFromAutosave();
+      });
+      expect(released.map((count) => count())).toEqual([0, 0]);
+    });
+
+    it('does not let an error marked for another import free these pixels', async () => {
+      const tab = await openTab();
+      await settle();
+      const released = decoded();
+      const elsewhere: ImageUploadResponse = { fileName: 'elsewhere.psd', image: {} as HTMLImageElement };
+      const shared = new Error('a shared error object');
+      markRefusedBeforePublication(shared, elsewhere);
+      double.importThrows = shared;
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      try {
+        await act(async () => {
+          await tab.api.recoverFromAutosave();
+        });
+      } finally {
+        logged.mockRestore();
+      }
+
+      expect(released.map((count) => count())).toEqual([0, 0]);
+    });
   });
 
   it('is unchanged with no FileProvider above: nothing is held and the recovery runs', async () => {

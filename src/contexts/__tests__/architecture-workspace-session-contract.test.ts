@@ -1104,7 +1104,7 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
   ],
   'src/contexts/open-decode-lane.ts refusedBeforePublication': [
     'app-global',
-    'a WeakMap from a thrown failure object to the decoded data its importer said it failed before publishing, so the lane frees data it never opened from and a reused error object cannot refuse another import (PEWORK-1672)',
+    'a WeakMap from the decoded data an importer said it failed on before publishing to a weak reference to that failure, spent when read, so the lane frees data it never opened from and a long-lived error object cannot retain a decoded document (PEWORK-1672)',
   ],
   'src/contexts/open-decode-lane.ts publishedUploads': [
     'app-global',

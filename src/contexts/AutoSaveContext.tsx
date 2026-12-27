@@ -13,7 +13,8 @@ import {
 import { useStore } from './StoreContext.tsx';
 import { useUnsavedChanges } from './UnsavedChangesContext.tsx';
 import { useOptionalFile } from './useFile.tsx';
-import type { OpenCustody } from './open-decode-lane.ts';
+import { discardUnpublished, outcomeOf, outcomeOfFailure, type OpenCustody } from './open-decode-lane.ts';
+import type { ImageUploadResponse } from './useFile.tsx';
 import { useLayers } from './useLayer.ts';
 import { useCurrentTool } from './useCurrentTool.tsx';
 import { useEditorWorkspace, type EditorWorkspace } from './WorkspaceContext.tsx';
@@ -1015,6 +1016,11 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
         !custodyIsLive();
       return !abandoned;
     };
+    // What this attempt decoded, and what its import said became of it: when the import opened nothing from it (it answered false,
+    // or failed with an error it marked as before publication) the pixels are nobody's and are given back below; accepted or not
+    // known leaves them (PEWORK-1672, PEMSG-7471).
+    let decoded: ImageUploadResponse | null = null;
+    let importOutcome: ReturnType<typeof outcomeOf>;
     try {
       const record = await loadAutosave();
       if (!record) copyUnopened = false;
@@ -1042,9 +1048,9 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
       // durable copy until a newer autosave of this document commits over it, or the user saves
       // or explicitly dismisses. Clearing it here lost the work on the next reload.
       // A declined import warning or a newer open publishes nothing: keep the prompt and the copy.
-      await setImageFromUploadRef.current(
-        { fileName: record.metadata.fileName, document: { size, layers: psdLayers, warnings, resolution } },
-        {
+      decoded = { fileName: record.metadata.fileName, document: { size, layers: psdLayers, warnings, resolution } };
+      importOutcome = outcomeOf(
+        await setImageFromUploadRef.current(decoded, {
           hasUnsavedChanges: true,
           startedAtRevision,
           // The import moves the revision itself, so it is given the grant and not `isWanted`: a grant that ends while
@@ -1067,12 +1073,15 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
             published = { documentId: publishedId, metadata: record.metadata };
             pendingImportRef.current = published;
           },
-        }
+        })
       );
     } catch (error) {
+      if (decoded) importOutcome = outcomeOfFailure(error, decoded);
       // The abandoned decode is an answer, not a failure.
       if (!abandoned) console.error('AutoSave: Failed to recover document', error);
     } finally {
+      // The import opened nothing from the pixels this attempt decoded: they are given back, once per canvas.
+      if (decoded && importOutcome === 'refused') discardUnpublished(decoded);
       // Declined, cancelled or failed after an edit: that edit's autosave must not take the slot of the copy the user
       // asked to recover, so hold the copy and offer it again.
       if (refreshedOffer) {

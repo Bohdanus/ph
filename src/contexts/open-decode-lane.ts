@@ -421,11 +421,12 @@ export function outcomeOf(published: unknown): OpenOutcome | undefined {
 }
 
 /**
- * Failures an importer has said came before it published anything (PEWORK-1672, PEMSG-7422): the thrown object, and the exact
- * decoded data it was importing. A mark names its data, so an error object that is shared or thrown again later cannot refuse
- * the data of another import, and a mark is spent when it is read.
+ * Failures an importer has said came before it published anything (PEWORK-1672, PEMSG-7422), keyed by the exact decoded data it
+ * was importing and naming the thrown object only weakly. The data is the key, so a mark ends with the data and a long-lived
+ * error object (kept by a diagnostic, or thrown again) can never keep a decoded document alive (PEMSG-7471); an error that is
+ * shared or thrown again later cannot refuse another import's data; and a mark is spent when it is read.
  */
-const refusedBeforePublication = new WeakMap<object, ImageUploadResponse>();
+const refusedBeforePublication = new WeakMap<ImageUploadResponse, WeakRef<object>>();
 
 /**
  * The importer's statement, made where it throws, that this failure came before anything was published: it opened nothing from
@@ -435,7 +436,7 @@ const refusedBeforePublication = new WeakMap<object, ImageUploadResponse>();
  */
 export function markRefusedBeforePublication(error: unknown, data: ImageUploadResponse): void {
   if ((typeof error === 'object' && error !== null) || typeof error === 'function') {
-    refusedBeforePublication.set(error, data);
+    refusedBeforePublication.set(data, new WeakRef(error));
   }
 }
 
@@ -444,10 +445,19 @@ export function markRefusedBeforePublication(error: unknown, data: ImageUploadRe
  * publication of exactly this data, else not known. Reading spends the mark.
  */
 export function outcomeOfFailure(error: unknown, data: ImageUploadResponse): OpenOutcome | undefined {
-  if (!((typeof error === 'object' && error !== null) || typeof error === 'function')) return undefined;
-  const markedFor = refusedBeforePublication.get(error);
-  refusedBeforePublication.delete(error);
-  return markedFor === data ? 'refused' : undefined;
+  const mark = refusedBeforePublication.get(data);
+  refusedBeforePublication.delete(data);
+  const isObject = (typeof error === 'object' && error !== null) || typeof error === 'function';
+  return isObject && mark?.deref() === error ? 'refused' : undefined;
+}
+
+/**
+ * Frees the decoded pixels of data that no document holds, for a command that decoded it itself and has no claim to release
+ * (Recover): the same freeing a refused claim does, once per canvas, and nothing is thrown. Only for data whose import said it
+ * opened nothing from it, `refused` by its answer or by a failure marked as before publication.
+ */
+export function discardUnpublished(data: ImageUploadResponse): void {
+  discard(data);
 }
 
 /**

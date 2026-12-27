@@ -11,6 +11,7 @@ import {
   createOpenDecodeLane,
   holdUpload,
   markRefusedBeforePublication,
+  outcomeOfFailure,
   publishUpload,
 } from '../../contexts/open-decode-lane.ts';
 import { claimDocumentGesture, releaseDocumentGesture } from '../document-gesture.ts';
@@ -347,7 +348,7 @@ describe('a failure before anything was published frees the decoded private canv
 });
 
 describe('a refusal mark belongs to one import (PEWORK-1672)', () => {
-  it('an error object marked for one import frees nothing of another import that throws the same object, and the mark is spent once read', async () => {
+  it('an error object marked for one import frees nothing of another import that throws the same object, and a mark is spent once read', async () => {
     const a = fixture();
     const b = fixture();
     const claimA = await claimed(a.document);
@@ -355,7 +356,7 @@ describe('a refusal mark belongs to one import (PEWORK-1672)', () => {
     const shared = new Error('a shared error object');
     markRefusedBeforePublication(shared, claimA.claim.data);
 
-    // B throws the very object that was marked for A: B's data is not refused, and reading the mark spends it.
+    // B throws the very object that was marked for A: B's data is not refused, and A's own mark is untouched.
     await expect(
       publishUpload(claimB.claim.data, async () => {
         throw shared;
@@ -363,12 +364,26 @@ describe('a refusal mark belongs to one import (PEWORK-1672)', () => {
     ).rejects.toBe(shared);
     expect(released(b.canvases)).toEqual([0, 0, 0]);
 
-    // The mark is gone: A throwing the same object later frees nothing either.
+    // A's own import threw it: refused once, and the mark is spent.
     await expect(
       publishUpload(claimA.claim.data, async () => {
         throw shared;
       })
     ).rejects.toBe(shared);
+    expect(outcomeOfFailure(shared, claimA.claim.data)).toBeUndefined();
+    expect(released(a.canvases)).toEqual([1, 1, 1]);
+  });
+
+  it('a mark names another error object for the same data: only the marked object refuses it', async () => {
+    const a = fixture();
+    const { claim } = await claimed(a.document);
+    markRefusedBeforePublication(new Error('the marked one'), claim.data);
+
+    await expect(
+      publishUpload(claim.data, async () => {
+        throw new Error('another one');
+      })
+    ).rejects.toThrow('another one');
     expect(released(a.canvases)).toEqual([0, 0, 0]);
   });
 
