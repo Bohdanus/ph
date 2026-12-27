@@ -28,7 +28,7 @@ class RecordingOffscreenCanvas {
     RecordingOffscreenCanvas.instances.push(this);
   }
 
-  getContext(): MockCtx {
+  getContext(): MockCtx | null {
     return this.ctx;
   }
 
@@ -54,6 +54,7 @@ describe('levels processor', () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
     overrideCanvasFilterSupport(null);
   });
@@ -127,6 +128,42 @@ describe('levels processor', () => {
 
       expect(() => levels(params)({ brightness: 10, contrast: 20, toolName: 'levels' })).toThrow('Out of memory');
       expect(RecordingOffscreenCanvas.instances).toHaveLength(0);
+    });
+
+    it('releases the private output when no 2D context is available', () => {
+      vi.spyOn(RecordingOffscreenCanvas.prototype, 'getContext').mockReturnValueOnce(null);
+
+      expect(() => levels(params)({ brightness: 10, contrast: 20, toolName: 'levels' })).toThrow();
+
+      expect(lastCanvas()).toMatchObject({ width: 0, height: 0 });
+    });
+
+    it.each(['filter', 'drawImage'] as const)('preserves a %s failure and leaves a retry live', (operation) => {
+      const primary = new Error('forced adjustment failure');
+      const fail = () => {
+        throw primary;
+      };
+      vi.spyOn(RecordingOffscreenCanvas.prototype, 'getContext').mockImplementationOnce(function (
+        this: RecordingOffscreenCanvas
+      ) {
+        if (operation === 'filter') {
+          Object.defineProperty(this.ctx, 'filter', { set: fail });
+        } else {
+          vi.spyOn(this.ctx, 'drawImage').mockImplementationOnce(fail);
+        }
+        return this.ctx;
+      });
+      const run = () => levels(params)({ brightness: 10, contrast: 20, toolName: 'levels' });
+
+      expect(run).toThrow(primary);
+      expect(lastCanvas()).toMatchObject({ width: 0, height: 0 });
+      expect(bitmap).toMatchObject(size);
+      expect(bitmap.close).not.toHaveBeenCalled();
+
+      const [result] = run();
+      expect(result).toBe(lastCanvas());
+      expect(result).toMatchObject(size);
+      expect(lastCanvas().ctx.drawImage).toHaveBeenCalledExactlyOnceWith(bitmap, 0, 0);
     });
   });
 
