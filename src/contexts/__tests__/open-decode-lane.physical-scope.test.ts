@@ -442,6 +442,83 @@ describe('memory an earlier command left unconfirmed keeps every producer out be
       expect(scope.reserved.size).toBe(1);
     });
 
+    /** The question runs `act` once, then answers `answer`; the nested ask that `act` makes answers that nothing is unconfirmed. */
+    function answering(scope: OpenPhysicalScope, act: () => void, answer: boolean | 'throws') {
+      let ran = false;
+      scope.unconfirmed.set('test', () => {
+        if (ran) return false;
+        ran = true;
+        act();
+        if (answer === 'throws') throw new Error('cannot tell');
+        return answer;
+      });
+    }
+
+    it.each([[true], [false], ['throws' as const]])(
+      'leaves the custody a nested begin of the same hold made alone when the outer question answered %s, and says nothing',
+      (answer) => {
+        const scope = createOpenPhysicalScope();
+        const a = lane(scope);
+        const hold = a.lane.reserve()!;
+        let inner: ReturnType<typeof a.lane.begin> = null;
+        answering(
+          scope,
+          () => {
+            inner = a.lane.begin(hold, 'inner.png');
+          },
+          answer
+        );
+        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        try {
+          expect(a.lane.begin(hold, 'outer.png')).toBeNull();
+        } finally {
+          consoleError.mockRestore();
+        }
+
+        expect(inner).not.toBeNull();
+        expect(inner!.isLive()).toBe(true);
+        expect([...scope.decoding.values()]).toEqual(['inner.png']);
+        expect(a.reports.busy).not.toHaveBeenCalled();
+        // The page stays closed to a fresh command until the inner producer has settled.
+        expect(a.lane.reserve()).toBeNull();
+        inner!();
+        expect(scope.decoding.size).toBe(0);
+        expect(isFree(a.lane)).toBe(true);
+      }
+    );
+
+    it.each([[true], [false], ['throws' as const]])(
+      'asks the command nothing and says nothing when a nested begin of the same hold took it, and the outer question answered %s',
+      async (answer) => {
+        const scope = createOpenPhysicalScope();
+        const a = lane(scope);
+        const hold = a.lane.reserve()!;
+        let inner: ReturnType<typeof a.lane.begin> = null;
+        answering(
+          scope,
+          () => {
+            inner = a.lane.begin(hold, 'inner.png');
+          },
+          answer
+        );
+        const asked = vi.fn(() => true);
+        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        try {
+          await expect(a.lane.enter(file('outer.psd'), asked, hold)).resolves.toBeNull();
+        } finally {
+          consoleError.mockRestore();
+        }
+
+        expect(asked).not.toHaveBeenCalled();
+        expect(a.started).toEqual([]);
+        expect(inner!.isLive()).toBe(true);
+        expect([...scope.decoding.values()]).toEqual(['inner.png']);
+        expect(a.reports.busy).not.toHaveBeenCalled();
+        inner!();
+        expect(isFree(a.lane)).toBe(true);
+      }
+    );
+
     it('asks the command nothing more once its hold was replaced while the question ran, and starts no decode', async () => {
       const scope = createOpenPhysicalScope();
       const a = lane(scope);
