@@ -106,6 +106,35 @@ it('composes a current document and gives up its held backing on release', async
   expect(outputs[0]?.close).toHaveBeenCalledTimes(1);
 });
 
+it('composes a current affine layer at its translated pixel position', async () => {
+  const result = await composeDurableDocument(
+    {
+      ...replay,
+      layers: {
+        ...replay.layers,
+        top: {
+          ...top,
+          operations: [
+            {
+              kind: 'apply-affine-transform',
+              layerId: 'top',
+              transform: { a: 1, b: 0, c: 0, d: 1, e: 1, f: 0 },
+            },
+          ],
+        },
+      },
+    },
+    request()
+  );
+  expect(Object.keys(result.layers)).toEqual(['top']);
+  // One layer materialization and one final composition.
+  expect(copy).toHaveBeenCalledTimes(2);
+  expect(Array.from(readPixelSource(result.bitmap)!.data.slice(0, 8))).toEqual([0, 0, 0, 0, 207, 27, 53, 255]);
+  result.release();
+  expect(registry.censusHoldings().cache).toEqual([]);
+  expect(outputs.map((output) => vi.mocked(output.close).mock.calls.length)).toEqual([1, 1]);
+});
+
 it.fails.each(['signal', 'generation'] as const)(
   'refuses a stale %s before allocating composition scratch',
   async (kind) => {
@@ -130,8 +159,20 @@ it.fails.each(['signal', 'generation'] as const)(
   async (kind) => {
     const controller = new AbortController();
     const leaseCounts: number[] = [];
+    const frameWrites: string[] = [];
     afterMaterialize.call = () => {
       leaseCounts.push(registry.censusHoldings().cache[0]?.retainCount ?? 0);
+      const context = pixelCanvases[0]!.ctx;
+      const clear = context.clearRect.bind(context);
+      const draw = context.drawImage.bind(context);
+      vi.spyOn(context, 'clearRect').mockImplementation((...args) => {
+        frameWrites.push('clear');
+        clear(...args);
+      });
+      vi.spyOn(context, 'drawImage').mockImplementation((...args) => {
+        frameWrites.push('draw');
+        draw(...args);
+      });
       if (kind === 'signal') controller.abort();
       else registry.disposeDocument(documentId);
     };
@@ -144,6 +185,7 @@ it.fails.each(['signal', 'generation'] as const)(
     expect(registry.censusHoldings().cache).toEqual([]);
     // A close after the native promise settles does not undo an unnecessary start.
     expect(copy).not.toHaveBeenCalled();
+    expect(frameWrites).toEqual([]);
   }
 );
 
