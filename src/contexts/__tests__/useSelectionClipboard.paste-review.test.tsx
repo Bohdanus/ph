@@ -596,7 +596,7 @@ describe('system PNG: the header is measured and the ledger answers before the d
       expect(used(ledger)).toEqual(nothingHeld);
     });
 
-    it('tries the next encoding when the PNG header cannot be measured, and turns none away that was not refused for memory', async () => {
+    it('reports a malformed PNG without decoding an unqualified JPEG', async () => {
       const harness = setup();
       systemClipboard({
         'image/png': new Blob(['not a png'], { type: 'image/png' }),
@@ -605,18 +605,21 @@ describe('system PNG: the header is measured and the ledger answers before the d
       const ledger = installLedger(2 * rgba8(2, 2));
       decodesTo(2, 2);
 
-      expect(await pasteSystem(harness)).toBe(true);
-      expect(harness.result.current.status?.refusal ?? null).toBeNull();
+      expect(await pasteSystem(harness)).toBe(false);
+      expect(loadDocumentFile).not.toHaveBeenCalled();
+      expect(harness.result.current.status?.refusal.code).toBe('invalid-clipboard-image');
       expect(used(ledger)).toEqual(nothingHeld);
     });
 
-    it('lets the same JPEG bytes through when they are labelled as a JPEG (a stated limit: only PNG is gated)', async () => {
+    it('refuses a correctly labelled JPEG before decoding under the shared policy', async () => {
       const harness = setup();
       systemClipboard({ 'image/jpeg': new Blob([new Uint8Array([0xff, 0xd8, 0xff, 0xe0])], { type: 'image/jpeg' }) });
       const ledger = installLedger(0);
       decodesTo(2, 2);
 
-      expect(await pasteSystem(harness)).toBe(true);
+      expect(await pasteSystem(harness)).toBe(false);
+      expect(loadDocumentFile).not.toHaveBeenCalled();
+      expect(harness.result.current.status?.refusal.code).toBe('unsupported-clipboard-format');
       expect(used(ledger)).toEqual(nothingHeld);
     });
   });
@@ -802,21 +805,20 @@ describe('system PNG: the header is measured and the ledger answers before the d
   });
 
   describe('the decoded size and the label', () => {
-    it('takes a decode that turned the picture on its side, and refuses one of another area', async () => {
+    it('refuses both swapped dimensions and a different area under the shared policy', async () => {
       const harness = setup();
       systemClipboard({ 'image/png': pngBlob(pngHeader(4, 1)) });
       const ledger = installLedger(2 * rgba8(4, 1));
       decodesTo(1, 4);
 
-      expect(await pasteSystem(harness)).toBe(true);
-      expect(used(ledger)).toEqual({ live: rgba8(4, 1), unmaterialized: 0, headroom: 0 });
-      replaceDocument(harness);
+      expect(await pasteSystem(harness)).toBe(false);
       expect(used(ledger)).toEqual(nothingHeld);
+      expect(decode).not.toHaveBeenCalled();
 
       decodesTo(3, 1);
       expect(await pasteSystem(harness)).toBe(false);
       expect(used(ledger)).toEqual(nothingHeld);
-      expect(bitmaps.at(-1)!.close).toHaveBeenCalledTimes(1);
+      expect(decode).not.toHaveBeenCalled();
     });
 
     it.each(['image/PNG', 'image/png;x=y', ' image/png '])('gates a PNG labelled %j like any other', async (label) => {
