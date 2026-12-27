@@ -302,24 +302,177 @@ describe('memory an earlier command left unconfirmed keeps every producer out be
     expect(a.reports.busy).toHaveBeenLastCalledWith(null, true);
   });
 
-  it('does not let a question that throws keep every file out, and reports it', async () => {
+  it('treats a question that throws as not confirmed: refuses a file and a begin, reports it, and lets a later answer of no through', async () => {
+    const scope = createOpenPhysicalScope();
+    let broken = true;
+    scope.unconfirmed.set('test', () => {
+      if (broken) throw new Error('cannot tell');
+      return false;
+    });
+    const a = lane(scope);
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await expect(a.lane.enter(file('b.psd'), () => true)).resolves.toBeNull();
+      expect(a.started).toEqual([]);
+      expect(a.reports.busy).toHaveBeenLastCalledWith(null, true);
+
+      const hold = a.lane.reserve()!;
+      expect(a.lane.begin(hold, 'photo.png')).toBeNull();
+      expect(hold.isLive()).toBe(false);
+      expect(consoleError).toHaveBeenCalledWith(
+        'Open: the question whether memory is confirmed freed failed',
+        expect.any(Error)
+      );
+      expect(scope.decoding.size).toBe(0);
+      expect(scope.reserved.size).toBe(0);
+
+      broken = false;
+      void a.lane.enter(file('c.psd'), () => true);
+      await flush();
+      expect(a.started).toEqual(['c.psd']);
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
+  it('still refuses when the report of a throwing question throws too', async () => {
     const scope = createOpenPhysicalScope();
     scope.unconfirmed.set('test', () => {
       throw new Error('cannot tell');
     });
     const a = lane(scope);
-    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {
+      throw new Error('the sink failed');
+    });
     try {
-      void a.lane.enter(file('b.psd'), () => true);
-      await flush();
-      expect(a.started).toEqual(['b.psd']);
-      expect(consoleError).toHaveBeenCalledWith(
-        'Open: the question whether memory is confirmed freed failed',
-        expect.any(Error)
-      );
+      await expect(a.lane.enter(file('b.psd'), () => true)).resolves.toBeNull();
+      expect(a.started).toEqual([]);
+      expect(a.reports.busy).toHaveBeenLastCalledWith(null, true);
+      expect(scope.reserved.size).toBe(0);
     } finally {
       consoleError.mockRestore();
     }
+  });
+
+  describe('a question that runs code of the page (PEMSG-7583, PEMSG-7584)', () => {
+    /** The question runs `act` once (the code it stands for runs again if it asks again) and then answers that nothing is unconfirmed. */
+    function during(scope: OpenPhysicalScope, act: () => void) {
+      let ran = false;
+      scope.unconfirmed.set('test', () => {
+        if (!ran) {
+          ran = true;
+          act();
+        }
+        return false;
+      });
+    }
+
+    it("leaves the replacement's hold alone when a begin's hold was given back and another command took the lane meanwhile", () => {
+      const scope = createOpenPhysicalScope();
+      const a = lane(scope);
+      const hold = a.lane.reserve()!;
+      let second: ReturnType<typeof a.lane.reserve> = null;
+      during(scope, () => {
+        hold.release();
+        second = a.lane.reserve();
+      });
+
+      expect(a.lane.begin(hold, 'photo.png')).toBeNull();
+      expect(second).not.toBeNull();
+      expect(second!.isLive()).toBe(true);
+      expect([...scope.reserved]).toHaveLength(1);
+      expect(scope.decoding.size).toBe(0);
+
+      // The first hold's own release is token-specific: it ends nothing of the replacement.
+      hold.release();
+      expect(second!.isLive()).toBe(true);
+      second!.release();
+      expect(scope.reserved.size).toBe(0);
+      expect(isFree(a.lane)).toBe(true);
+    });
+
+    it('does not begin under a lifetime that the question retired', () => {
+      const scope = createOpenPhysicalScope();
+      const a = lane(scope);
+      const hold = a.lane.reserve()!;
+      during(scope, () => a.lane.unmount());
+
+      expect(a.lane.begin(hold, 'photo.png')).toBeNull();
+      expect(hold.isLive()).toBe(false);
+      expect(scope.decoding.size).toBe(0);
+      expect(scope.reserved.size).toBe(0);
+    });
+
+    it("leaves the custody a question's own command began untouched, and records no second one", () => {
+      const scope = createOpenPhysicalScope();
+      const a = lane(scope);
+      const hold = a.lane.reserve()!;
+      let inner: ReturnType<typeof a.lane.begin> = null;
+      during(scope, () => {
+        hold.release();
+        inner = a.lane.begin(a.lane.reserve()!, 'inner.png');
+      });
+
+      expect(a.lane.begin(hold, 'outer.png')).toBeNull();
+      expect(inner).not.toBeNull();
+      expect(inner!.isLive()).toBe(true);
+      expect([...scope.decoding.values()]).toEqual(['inner.png']);
+
+      // Only the exact custody ends it, and the page is then free for a fresh command.
+      inner!();
+      expect(scope.decoding.size).toBe(0);
+      expect(isFree(a.lane)).toBe(true);
+    });
+
+    it("hands the page to the other lane's hold without taking it: the begin is refused and that hold stays", () => {
+      const scope = createOpenPhysicalScope();
+      const a = lane(scope);
+      const b = lane(scope);
+      const hold = a.lane.reserve()!;
+      let other: ReturnType<typeof b.lane.reserve> = null;
+      during(scope, () => {
+        hold.release();
+        other = b.lane.reserve();
+      });
+
+      expect(a.lane.begin(hold, 'photo.png')).toBeNull();
+      expect(other).not.toBeNull();
+      expect(other!.isLive()).toBe(true);
+      expect(scope.decoding.size).toBe(0);
+      expect(scope.reserved.size).toBe(1);
+    });
+
+    it('asks the command nothing more once its hold was replaced while the question ran, and starts no decode', async () => {
+      const scope = createOpenPhysicalScope();
+      const a = lane(scope);
+      const hold = a.lane.reserve()!;
+      let second: ReturnType<typeof a.lane.reserve> = null;
+      during(scope, () => {
+        hold.release();
+        second = a.lane.reserve();
+      });
+      const asked = vi.fn(() => true);
+
+      await expect(a.lane.enter(file('a.psd'), asked, hold)).resolves.toBeNull();
+      expect(asked).not.toHaveBeenCalled();
+      expect(a.started).toEqual([]);
+      expect(second!.isLive()).toBe(true);
+      expect(scope.decoding.size).toBe(0);
+    });
+
+    it('asks the command nothing more once the lane was torn down while the question ran', async () => {
+      const scope = createOpenPhysicalScope();
+      const a = lane(scope);
+      const hold = a.lane.reserve()!;
+      during(scope, () => a.lane.unmount());
+      const asked = vi.fn(() => true);
+
+      await expect(a.lane.enter(file('a.psd'), asked, hold)).resolves.toBeNull();
+      expect(asked).not.toHaveBeenCalled();
+      expect(a.started).toEqual([]);
+      expect(scope.decoding.size).toBe(0);
+      expect(scope.reserved.size).toBe(0);
+    });
   });
 
   it("is the page's question only: a lane with a scope of its own is not asked", async () => {

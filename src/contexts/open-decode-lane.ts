@@ -247,8 +247,14 @@ export function createOpenDecodeLane(
       try {
         if (stillHeld()) return true;
       } catch (error) {
-        // A question that cannot answer is no reason to keep every file out: it is reported and does not refuse.
-        console.error('Open: the question whether memory is confirmed freed failed', error);
+        // A question that cannot answer is not an answer that the memory is free: the file is refused, and a later question that
+        // answers no lets it through. The report cannot replace that outcome.
+        try {
+          console.error('Open: the question whether memory is confirmed freed failed', error);
+        } catch {
+          // The sink failed; the refusal stands.
+        }
+        return true;
       }
     }
     return false;
@@ -448,6 +454,7 @@ export function createOpenDecodeLane(
       )
         return null;
       const { token, born } = handle as ReservationHandle;
+      const stillHeld = () => custody?.token === token && custody.phase === 'reserved';
       // A command that decodes by itself starts nothing beside memory an earlier command left unconfirmed: its hold is ended here
       // (the command's own release is then a no-op), the refusal is said, and `null` tells it that nothing started.
       if (memoryIsUnconfirmed()) {
@@ -458,6 +465,9 @@ export function createOpenDecodeLane(
         }
         return null;
       }
+      // The questions ran code of the page (a close, a report) that may have given this hold back, replaced it or torn the lane down:
+      // only the exact hold goes on, and a replacement that took the lane meanwhile is left as it is.
+      if (!stillHeld()) return null;
       if (refusedForForeignDecode(token)) return null;
       custody = { token, phase: 'decoding', name };
       physical.reserved.delete(token);
@@ -483,6 +493,9 @@ export function createOpenDecodeLane(
         }
         return Promise.resolve(null);
       }
+      // The questions ran code of the page that may have given the hold back, replaced it or torn the lane down: nothing more is
+      // asked of the command, and a replacement that took the lane meanwhile is left as it is.
+      if (!holds()) return Promise.resolve(null);
       // A request that can no longer open spends no decode, and gives the custody back, whatever the question does.
       let wanted: boolean;
       try {

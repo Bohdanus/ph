@@ -28,7 +28,8 @@ export interface OpenPhysicalScope {
   readonly listeners: Map<object, () => void>;
   /**
    * Questions asked before a producer starts to decode (PEMSG-7462): each answers whether memory an earlier command owned is still
-   * not confirmed freed (a raster that would not close), and tries once more to confirm it. While one says yes, no decode starts: a
+   * not confirmed freed (a raster that would not close), and tries once more to confirm it. A question that throws is not an
+   * answer that the memory is free: it counts as not confirmed. While one says yes, no decode starts: a
    * new file would be read, decoded and given canvases beside memory the page cannot count. They are registered by the
    * module that owns that memory under its own name (so a module evaluated again replaces its question instead of adding one), are
    * not cleared between tests, and are asked only where a producer the lane admits starts to decode (an Open, a drop, Add Photo,
