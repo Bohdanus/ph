@@ -1,3 +1,4 @@
+import { retireCanvas } from '../contexts/retire-canvas.ts';
 import { buildColorsFilter, normalizeColorsFilterArgs } from './functions.ts';
 import type { ProcessorToolParams } from './toolProcessors.ts';
 import { requireCanvasFilter } from '../util/canvas-filter.ts';
@@ -21,10 +22,15 @@ export const colors =
     const normalizedArgs = normalizeColorsToolArgs(args);
 
     const canvas = new OffscreenCanvas(size.width, size.height);
-    const ctx = canvas.getContext('2d')!;
-
-    ctx.filter = buildColorsFilter(normalizedArgs);
-    ctx.drawImage(bitmap, 0, 0);
-
-    return [canvas];
+    try {
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('A 2D canvas context is required for Color adjustment');
+      ctx.filter = buildColorsFilter(normalizedArgs);
+      ctx.drawImage(bitmap, 0, 0);
+      return [canvas];
+    } catch (error) {
+      // The result is still private. The caller only takes ownership on success.
+      retireCanvas(canvas);
+      throw error;
+    }
   };
