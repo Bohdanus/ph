@@ -173,12 +173,25 @@ export const useApp = (): UseAppType => {
       if (warnings.length && !window.confirm(`PSD import limitations:\n\n${warnings.join('\n')}\n\nOpen anyway?`))
         return false;
       const importRevision = ++imageImportRevision;
+      const isOvertaken = () => !isStoreMounted() || isWorkspaceShell() || importRevision !== imageImportRevision;
       const imageLayers = Object.entries(layers).filter(([, layer]) => layer.source?.kind === 'image');
-      const rasterResults = await Promise.allSettled(
-        imageLayers.map(([, layer]) =>
-          immutableRaster((layer.source as Extract<Layer['source'], { kind: 'image' }>).bitmap)
-        )
-      );
+      // PEWORK-1672/1690: at most one native conversion runs at a time. The next layer starts only after the previous one
+      // settled and the import is still wanted (not overtaken by a newer replacement, not torn down), and nothing more is
+      // started after a refusal; every conversion that did start is awaited, so what it produced is known and closed below.
+      // An import that stopped because it was overtaken has fewer results than layers and is still overtaken at the check
+      // below (nothing awaits in between), which closes what was made and publishes nothing.
+      type LayerRaster = Awaited<ReturnType<typeof immutableRaster>>;
+      const rasterResults: Array<PromiseSettledResult<LayerRaster>> = [];
+      for (const [, layer] of imageLayers) {
+        if (isOvertaken()) break;
+        try {
+          const raster = await immutableRaster((layer.source as Extract<Layer['source'], { kind: 'image' }>).bitmap);
+          rasterResults.push({ status: 'fulfilled', value: raster });
+        } catch (reason) {
+          rasterResults.push({ status: 'rejected', reason });
+          break;
+        }
+      }
       const createdRasters = rasterResults.flatMap((result) =>
         result.status === 'fulfilled' && result.value.owned ? [result.value] : []
       );
@@ -189,7 +202,6 @@ export const useApp = (): UseAppType => {
         closeOwnedRasters(createdRasters);
         throw failedRaster.reason;
       }
-      const isOvertaken = () => !isStoreMounted() || isWorkspaceShell() || importRevision !== imageImportRevision;
       // PEWORK-601: the commit point. Once the approval holds, nothing below awaits before the replacement.
       let declined = false;
       try {
