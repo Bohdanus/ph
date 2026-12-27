@@ -2226,8 +2226,14 @@ function isSvgFile(file: File, signature: Uint8Array): boolean {
   );
 }
 
-export async function loadDocumentFile(file: File): Promise<ImageUploadResponse> {
+// A clipboard request can lose its destination during a preflight. A decode already started must still settle.
+function checkImageRequest(isWanted?: () => boolean) {
+  if (isWanted && !isWanted()) throw new Error('The image load is no longer wanted');
+}
+
+export async function loadDocumentFile(file: File, isWanted?: () => boolean): Promise<ImageUploadResponse> {
   const signatureBuffer = await file.slice(0, 64).arrayBuffer();
+  checkImageRequest(isWanted);
   const signature = new Uint8Array(signatureBuffer);
   if (/\.psd$/i.test(file.name) || asciiAt(signature, 0, 4) === '8BPS' || file.type === 'image/vnd.adobe.photoshop') {
     const { loadPsd, validatePsdHeader } = await import('./psd-utils.ts');
@@ -2251,13 +2257,14 @@ export async function loadDocumentFile(file: File): Promise<ImageUploadResponse>
     return { fileName: file.name, image: await loadIcoFile(file) };
   }
   if (isGifFile(file, signature)) {
-    return { fileName: file.name, image: await loadImageFile(file, 'image/gif') };
+    return { fileName: file.name, image: await loadImageFile(file, 'image/gif', isWanted) };
   }
   if (isSvgFile(file, signature)) {
     const mimeType = mimeEssence(file.type) === 'image/svg+xml' ? file.type : 'image/svg+xml';
-    return { fileName: file.name, image: await loadImageFile(file, mimeType) };
+    return { fileName: file.name, image: await loadImageFile(file, mimeType, isWanted) };
   }
-  const image = await loadImageFile(file);
+  const image = await loadImageFile(file, undefined, isWanted);
+  checkImageRequest(isWanted);
   const resolution = await readRasterResolution(file);
   return { fileName: file.name, image, ...(resolution !== null ? { resolution } : {}) };
 }
@@ -2354,7 +2361,11 @@ export function downloadBlob(blob: Blob, fileName: string, extension: string) {
   if (primaryFailure) throw primaryFailure.error;
 }
 
-export const loadImageFile = async (file: File, detectedMimeType?: string): Promise<HTMLImageElement> => {
+export const loadImageFile = async (
+  file: File,
+  detectedMimeType?: string,
+  isWanted?: () => boolean
+): Promise<HTMLImageElement> => {
   if (!file || (!detectedMimeType && !file.type.startsWith('image/') && !BROWSER_IMAGE_EXTENSIONS.test(file.name))) {
     throw new Error('Not an image file');
   }
@@ -2389,6 +2400,7 @@ export const loadImageFile = async (file: File, detectedMimeType?: string): Prom
     if (isJpeg) await preflightJpeg(file);
   }
 
+  checkImageRequest(isWanted);
   const source = flattenedPng ?? (detectedMimeType ? new Blob([file], { type: detectedMimeType }) : file);
 
   // These formats stay on the native decoder path after their existing admission checks, so
@@ -2414,6 +2426,7 @@ export const loadImageFile = async (file: File, detectedMimeType?: string): Prom
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = (e) => {
+      if (isWanted && !isWanted()) return reject(new Error('The image load is no longer wanted'));
       const img = new Image();
       img.onload = () => {
         try {

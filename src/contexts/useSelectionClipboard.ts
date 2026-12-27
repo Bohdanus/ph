@@ -9,6 +9,7 @@ import {
   selectionCopySize,
 } from '../util/selection.ts';
 import { admitAppendCopy, probeAppendCopy, type AppendCharge } from './append-admission.ts';
+import { getExportMemoryPolicy } from './export-memory-gate.ts';
 import { getWorkspaceLedger } from './open-admission-gate.ts';
 import { probeSelectionCopy, reserveSelectionCopy } from './selection-copy-admission.ts';
 import { releaseCanvas } from '../util/release-canvas.ts';
@@ -51,7 +52,23 @@ const PREFLIGHTED_CLIPBOARD_MIME_TYPES = new Set([
 
 const mimeEssence = (mimeType: string) => mimeType.split(';', 1)[0].trim().toLowerCase();
 
-async function decodePreflightedClipboardImage(blob: Blob, mimeType: string): Promise<ImageBitmap> {
+function closeRejectedBitmap(bitmap: ImageBitmap) {
+  try {
+    bitmap.close();
+  } catch {
+    // Cleanup cannot replace the refusal or give an unaccepted bitmap a second owner.
+  }
+}
+
+async function decodePreflightedClipboardImage(
+  blob: Blob,
+  mimeType: string,
+  isWanted: () => boolean,
+  admittedSize?: Size
+): Promise<ImageBitmap> {
+  const checkRequest = () => {
+    if (!isWanted()) throw new ClipboardImageTurnedAway('The clipboard request is no longer current');
+  };
   const normalizedMimeType = mimeEssence(mimeType);
   if (!PREFLIGHTED_CLIPBOARD_MIME_TYPES.has(normalizedMimeType)) {
     throw new Error(`Clipboard image format cannot be safely preflighted (${normalizedMimeType})`);
@@ -61,25 +78,29 @@ async function decodePreflightedClipboardImage(blob: Blob, mimeType: string): Pr
   if (!createBitmap) throw new Error('ImageBitmap decoding is unavailable');
 
   if (BMP_CLIPBOARD_MIME_TYPES.has(normalizedMimeType)) {
-    return createBitmap(await preflightBmpFile(blob, { allowNativeCompression: true }));
+    const source = await preflightBmpFile(blob, { allowNativeCompression: true });
+    checkRequest();
+    return createBitmap(source);
   }
 
   const signature = new Uint8Array(await blob.slice(0, 4).arrayBuffer());
+  checkRequest();
   if (signature.length === 4 && new DataView(signature.buffer).getUint32(0, false) === 0x38425053) {
     throw new Error('Photoshop documents cannot be pasted as a single raster image');
   }
 
   const file = new File([blob], 'clipboard-image', { type: normalizedMimeType });
-  const decoded = await loadDocumentFile(file);
+  const decoded = await loadDocumentFile(file, isWanted);
+  checkRequest();
   if (!('image' in decoded)) throw new Error('Clipboard content is not a single raster image');
 
-  assertWithinDocumentPixelBudget(
-    {
-      width: decoded.image.naturalWidth || decoded.image.width,
-      height: decoded.image.naturalHeight || decoded.image.height,
-    },
-    'Clipboard image'
-  );
+  const width = decoded.image.naturalWidth || decoded.image.width;
+  const height = decoded.image.naturalHeight || decoded.image.height;
+  assertWithinDocumentPixelBudget({ width, height }, 'Clipboard image');
+  // Do not make a second pixel copy if the first decoder already disagrees with the reservation.
+  if (admittedSize && (width !== admittedSize.width || height !== admittedSize.height)) {
+    throw new Error('Clipboard PNG did not decode to the size in its header');
+  }
   return createBitmap(decoded.image);
 }
 
@@ -326,64 +347,72 @@ export const useSelectionClipboard = () => {
   }
 
   async function pasteSystemClipboardImageForScope(scope: DocumentRequestScope): Promise<boolean> {
-    // What the returned PNG is charged, from before its decode until the document that takes it lets it go.
-    const png: { charge?: AppendCharge } = {};
-    // Set when a PNG is turned away before its decode: no other encoding of the image is fetched or decoded in its place.
-    let turnedAway = false;
+    // Capture the policy before the permission prompt. Even a replacement using the same ledger is a new request.
+    const policy = getExportMemoryPolicy();
+    const gated = getWorkspaceLedger() !== null;
+    const isWanted = () => getExportMemoryPolicy() === policy && !isWorkspaceShell() && isDocumentRequestCurrent(scope);
+    let refusal: RasterCommandRefusal | undefined;
+    let charge: AppendCharge | undefined;
 
-    // PEWORK-1487: the ledger answers from the header, before the browser is given the file. The append takes an
-    // ImageBitmap as it is and asks nothing for it, so this is the paste's only admission. Nothing without a ledger.
-    async function decodePng(blob: Blob, mimeType: string): Promise<ImageBitmap> {
-      const header = getWorkspaceLedger() ? new Uint8Array(await blob.slice(0, PNG_HEADER_BYTES).arrayBuffer()) : null;
-      if (isWorkspaceShell() || !isDocumentRequestCurrent(scope)) {
-        turnedAway = true;
-        throw new ClipboardImageTurnedAway('The document to paste into is no longer active');
+    // Only a static PNG has a qualified admission. Skip other representations before asking for their bytes.
+    // Report the reason only if no eligible representation succeeded and the request still owns the destination.
+    function acceptsQualifiedImage(mimeType: string) {
+      const type = mimeEssence(mimeType);
+      if (!type.startsWith('image/')) return false;
+      if (type !== 'image/png') {
+        refusal ??= {
+          code: 'unsupported-clipboard-format',
+          message: 'Paste requires a still PNG image with the current memory settings.',
+        };
+        return false;
       }
+      refusal = { code: 'invalid-clipboard-image', message: 'Could not read a still PNG image from the clipboard.' };
+      return true;
+    }
 
-      const size = header && admitPngHeader(header);
-      if (size && !size.ok) throw new Error('Clipboard PNG header cannot be measured');
-      const admission = size ? admitAppendCopy(size) : null;
-      if (admission && !admission.ok) {
-        turnedAway = true;
-        reportAppendRefusal(admission.refusal, commandStatusScope(getCurrentState()));
+    async function decodeImage(blob: Blob, mimeType: string): Promise<ImageBitmap> {
+      if (!gated) return decodePreflightedClipboardImage(blob, mimeType, isWanted);
+
+      const header = new Uint8Array(await blob.slice(0, PNG_HEADER_BYTES).arrayBuffer());
+      if (!isWanted()) throw new ClipboardImageTurnedAway('The clipboard request is no longer current');
+      const size = admitPngHeader(header);
+      if (!size.ok) throw new Error('Clipboard PNG header cannot be measured');
+      const admission = admitAppendCopy(size);
+      if (!admission) throw new ClipboardImageTurnedAway('The clipboard memory policy is no longer active');
+      if (!admission.ok) {
+        refusal = admission.refusal;
         throw new ClipboardImageTurnedAway(admission.refusal.message);
       }
 
       try {
-        const bitmap = await decodePreflightedClipboardImage(blob, mimeType);
-        if (size && bitmap.width * bitmap.height !== size.width * size.height) {
-          bitmap.close();
+        const bitmap = await decodePreflightedClipboardImage(blob, mimeType, isWanted, size);
+        if (bitmap.width !== size.width || bitmap.height !== size.height) {
+          closeRejectedBitmap(bitmap);
           throw new Error('Clipboard PNG did not decode to the size in its header');
         }
-        png.charge = admission?.charge;
+        charge = admission.charge;
         return bitmap;
       } catch (error) {
-        admission?.charge.abandon();
+        admission.charge.abandon();
         throw error;
       }
     }
 
     try {
       const image = await readImageFromClipboard({
-        // The photo can be parked while the read waits on its permission prompt, so this asks again before decoding.
-        decodeImage: async (blob, mimeType) => {
-          if (turnedAway) throw new ClipboardImageTurnedAway('This clipboard image was turned away');
-          if (isWorkspaceShell()) throw new ClipboardImageTurnedAway('No photo is active to paste into');
-          return mimeEssence(mimeType) === 'image/png'
-            ? decodePng(blob, mimeType)
-            : decodePreflightedClipboardImage(blob, mimeType);
-        },
+        acceptsType: gated ? acceptsQualifiedImage : undefined,
+        isWanted,
+        decodeImage,
       });
-      if (!image) return false;
-
-      if (!isDocumentRequestCurrent(scope)) {
-        image.bitmap.close();
+      if (!image) {
+        if (refusal && isWanted()) reportAppendRefusal(refusal, commandStatusScope(getCurrentState()));
         return false;
       }
 
       // Set once the published document owns the bitmap; from then on it is not this paste's to close.
       let accepted = false;
       try {
+        if (!isWanted()) return false;
         const { bitmap } = image;
         assertWithinDocumentPixelBudget({ width: bitmap.width, height: bitmap.height }, 'Clipboard image');
         const created = await createLayerFromBitmapRef.current(
@@ -393,31 +422,28 @@ export const useSelectionClipboard = () => {
             pos: centredPastePos(getCurrentState(), bitmap.width, bitmap.height),
           },
           false,
-          undefined,
+          isWanted,
           (latest) => centredPastePos(latest, bitmap.width, bitmap.height),
           undefined,
           undefined,
           () => {
             accepted = true;
             // The charge goes with the raster: its owner's release closes it and only then gives the bytes back.
-            const release = png.charge?.keep(bitmap);
+            const release = charge?.keep(bitmap);
             if (release) adoptLayerBitmaps([bitmap], { documentId: scope.documentId, release });
           }
         );
-        if (!created) {
-          bitmap.close();
-          return false;
-        }
+        if (created) accepted = true;
+        return accepted;
       } catch (error) {
-        if (!accepted) image.bitmap.close();
         console.error('Unable to paste system clipboard image', error);
         return accepted;
+      } finally {
+        if (!accepted) closeRejectedBitmap(image.bitmap);
       }
-
-      return true;
     } finally {
       // A no-op once the charge moved to the published bitmap; otherwise that bitmap is closed by now or never existed.
-      png.charge?.abandon();
+      charge?.abandon();
     }
   }
 
