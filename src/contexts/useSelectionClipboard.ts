@@ -33,6 +33,7 @@ import { preflightBmpFile } from './bmp-utils.ts';
 import { ClipboardImageTurnedAway, readImageFromClipboard } from '../util/clipboard.ts';
 import { discardFilterGalleryDraftsBeforeLayerCommand } from '../hooks/filter-gallery-draft.ts';
 import { beginLayerWork } from '../hooks/layer-work.ts';
+import { refuseWhileDocumentGestureOpen } from '../hooks/document-gesture.ts';
 
 const SELECTION_LAYER_NAME = 'Selection copy';
 type DocumentRequestScope = { documentId: string; documentRevision: number };
@@ -395,6 +396,9 @@ export const useSelectionClipboard = () => {
 
   function copySelection(selection: Selection | null | undefined = activeSelection): boolean {
     if (!selection || !canCopyFrom(canvasRef.current)) return false;
+    // A foreground owner of the document (an Open that reserves or decodes, a topology command) came first: no snapshot is allocated,
+    // no clipboard is replaced and no mark is set beside it, and the refusal is said (PEMSG-8121, owner priority). Before anything.
+    if (refuseWhileDocumentGestureOpen()) return false;
     // With a ledger, memory an earlier unpublished snapshot still holds is not credited and nothing is allocated beside it (PEMSG-7607).
     if (refusedWhileRetirementOwed(STALLED_COPY_REFUSAL, commandStatusScope(getCurrentState()))) return false;
     // PEWORK-1538: reserved beside whatever the clipboard still holds, so a refused copy keeps the clipboard, the

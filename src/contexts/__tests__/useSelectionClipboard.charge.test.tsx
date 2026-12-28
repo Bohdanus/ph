@@ -20,6 +20,7 @@ import { WorkspaceProvider } from '../WorkspaceContext.tsx';
 import { useLayers } from '../useLayer.ts';
 import { useSelectionClipboard } from '../useSelectionClipboard.ts';
 import { getAssetRegistry } from '../asset-registry.ts';
+import { openPhysicalScope } from '../open-physical-scope.ts';
 import { documentFrameFromSize } from '../document-frame.ts';
 import { createLayerSource } from '../layer-utils.ts';
 import { setExportMemoryPolicy } from '../export-memory-gate.ts';
@@ -609,6 +610,29 @@ describe('how the hold ends', () => {
       expect(isHeld(raster, A)).toBe(true);
     }
   );
+
+  it('refuses a copy while another owner holds the page, allocating nothing and replacing nothing, and copies once it is free (PEMSG-8121)', () => {
+    const harness = setup();
+    installLedger();
+    const owner = {};
+    expect(openPhysicalScope().beginTopology(owner)).toBe(true);
+    try {
+      expect(copy(harness)).toBe(false);
+      expect(used()).toEqual({ live: 0, pending: 0 });
+    } finally {
+      openPhysicalScope().endTopology(owner);
+    }
+    const token = Symbol('open');
+    expect(openPhysicalScope().hold(token)).toBe(true);
+    try {
+      expect(copy(harness)).toBe(false);
+      expect(used()).toEqual({ live: 0, pending: 0 });
+    } finally {
+      openPhysicalScope().release(token);
+    }
+    expect(copy(harness)).toBe(true);
+    expect(used().live).toBe(A);
+  });
 
   it('unmounting gives the hold back once, and a copy asked afterwards keeps none', () => {
     const { harness, raster } = copied();
