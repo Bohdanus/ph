@@ -10,7 +10,7 @@ import type { ToolArgs } from './tool-types.ts';
 import { findToolProcessor, type CreatorToolParams } from '../tools/toolProcessors.ts';
 import type { DocumentSample } from '../tools/documentSample.ts';
 import { documentFrameSize, type DocumentFrame } from './document-frame.ts';
-import { forgetPaintedDocument } from './painted-document.ts';
+import { forgetPaintedDocument, paintedDocument, restorePaintedDocument } from './painted-document.ts';
 import { recordLayerRenderTelemetry, type LayerRenderOutcome } from './render-telemetry.ts';
 import { retireCanvas } from './retire-canvas.ts';
 import {
@@ -638,6 +638,7 @@ function drawLayersToCanvasAttempt(
   previewLayerIds: ReadonlySet<string> | undefined,
   backingScale: number,
   requireVisibleLayerBitmaps: boolean,
+  purpose: 'display' | 'export',
   telemetry: MutableLayerRenderTelemetry | null
 ): boolean {
   const size = documentFrameSize(documentFrame);
@@ -666,7 +667,12 @@ function drawLayersToCanvasAttempt(
           if (isPreview && layer.tmpCanvas) rasterPreviewCanvases.add(layer.tmpCanvas as object);
           const hasRasterPreview = layer.tmpCanvas !== null && rasterPreviewCanvases.has(layer.tmpCanvas as object);
           if (!drawLayer(stagingContext, layer, documentFrame, isPreview || hasRasterPreview, backingScale)) {
-            if (requireVisibleLayerBitmaps) {
+            // Image layers with positive geometry need a usable raster. Empty
+            // extents can legitimately draw nothing, and tool sources have their
+            // own rematerialization path.
+            const missingImage =
+              purpose === 'export' && layer.source?.kind === 'image' && layer.pos.width > 0 && layer.pos.height > 0;
+            if (requireVisibleLayerBitmaps || missingImage) {
               if (telemetry) {
                 telemetry.failedLayerId = layer.id;
                 telemetry.outcome = 'required-layer-bitmap-missing';
@@ -679,6 +685,12 @@ function drawLayersToCanvasAttempt(
             }
           }
         } catch (error) {
+          // The display can show the remaining layers. A raster file cannot
+          // recover an omitted layer, so propagate the cause to the Save dialog.
+          if (purpose === 'export') {
+            if (telemetry) telemetry.failedLayerId = layer.id;
+            throw error;
+          }
           if (error instanceof FilterArgumentUnrenderableError) {
             if (telemetry) telemetry.skippedLayerCount += 1;
             console.error('skipped layer whose filter arguments cannot be rendered', layer.id, error);
@@ -694,10 +706,17 @@ function drawLayersToCanvasAttempt(
       }
     } catch (error) {
       if (telemetry) telemetry.outcome = 'composition-failed';
+      if (
+        purpose === 'export' &&
+        (error instanceof FilterArgumentUnrenderableError || error instanceof CanvasFilterUnsupportedError)
+      ) {
+        throw error;
+      }
       console.error('Unable to compose runtime layer presentation', error);
       return false;
     }
 
+    const previousPaint = paintedDocument(canvas);
     const previousSize = { width: canvas.width, height: canvas.height };
     const previousBackingScale = Number(canvas.getAttribute('data-hidpi-ratio')) || 1;
     // Publish resizes and clears the target before blitting. Keep the old pixels aside in every
@@ -726,6 +745,7 @@ function drawLayersToCanvasAttempt(
       if (!context) {
         // Resizing reset the old pixels, so attempt to restore them even though publish cannot proceed.
         const restored = restoreVisibleCanvas(canvas, previousSize, previousBackingScale, snapshot);
+        if (restored) restorePaintedDocument(canvas, previousPaint);
         if (telemetry) telemetry.outcome = restored ? 'target-context-missing-restored' : 'restore-failed';
         return false;
       }
@@ -741,6 +761,7 @@ function drawLayersToCanvasAttempt(
     } catch (error) {
       if (needsRestore) {
         const restored = restoreVisibleCanvas(canvas, previousSize, previousBackingScale, snapshot);
+        if (restored) restorePaintedDocument(canvas, previousPaint);
         if (telemetry) telemetry.outcome = restored ? 'publish-failed-restored' : 'restore-failed';
       } else if (telemetry) {
         telemetry.outcome = targetPhase === 'snapshot' ? 'snapshot-failed' : 'target-context-missing';
@@ -765,7 +786,8 @@ export function drawLayersToCanvas(
   documentFrame: DocumentFrame,
   previewLayerIds?: ReadonlySet<string>,
   backingScale = 1,
-  requireVisibleLayerBitmaps = false
+  requireVisibleLayerBitmaps = false,
+  purpose: 'display' | 'export' = 'display'
 ): boolean {
   // Server-side rendering has no canvas attempt to measure; preserve the existing no-op result.
   if (typeof document === 'undefined') return true;
@@ -797,10 +819,11 @@ export function drawLayersToCanvas(
       previewLayerIds,
       backingScale,
       requireVisibleLayerBitmaps,
+      purpose,
       telemetry
     );
   } catch (error) {
-    if (telemetry) telemetry.outcome = 'uncaught-error';
+    if (telemetry && telemetry.outcome !== 'composition-failed') telemetry.outcome = 'uncaught-error';
     throw error;
   } finally {
     if (telemetry) {
