@@ -13,6 +13,21 @@ const imageWithPixels = (width: number, height: number, pixels: Record<number, R
   return image;
 };
 
+/** A 4300 x 4300 image and the pixels of the disc a pupil size of 100 searches; the caller paints as many as it needs. */
+const largeRedRegion = () => {
+  const size = 4300;
+  const radius = Math.round(size * 0.03);
+  const centre = size / 2;
+  const data = new Uint8ClampedArray(size * size * 4);
+  const disc: number[] = [];
+  for (let dy = -radius; dy <= radius; dy += 1) {
+    for (let dx = -radius; dx <= radius; dx += 1) {
+      if (dx * dx + dy * dy <= radius * radius) disc.push((centre + dy) * size + centre + dx);
+    }
+  }
+  return { size, centre, data, disc, image: { width: size, height: size, data } };
+};
+
 const correct = (rgba: Rgba, darken: number, algorithm?: number) => {
   const image = imageWithPixels(3, 3, { 4: rgba });
   const result = correctRedEyePixels(image, { x: 1, y: 1 }, 50, darken, algorithm);
@@ -91,6 +106,39 @@ describe('the registered red-eye processor replays the recorded arithmetic (PEWO
     expect(writes).toBe(0);
     expect(canvas).toMatchObject({ width: 0, height: 0 });
     expect(bitmap).toMatchObject({ width: 3, height: 3 });
+  });
+
+  it('retires the private result and names the limit when the red region is too large', () => {
+    const { size, centre, data, disc, image } = largeRedRegion();
+    for (const index of disc.slice(0, RED_EYE_MAX_PIXELS + 1)) data.set([200, 80, 40, 255], index * 4);
+    const putImageData = vi.fn();
+    const canvas = {
+      width: size,
+      height: size,
+      getContext: () => ({ drawImage: vi.fn(), getImageData: () => image, putImageData }),
+    };
+    vi.stubGlobal(
+      'OffscreenCanvas',
+      vi.fn(function () {
+        return canvas;
+      })
+    );
+    const bitmap = { width: size, height: size, close: vi.fn() } as unknown as ImageBitmap;
+
+    expect(() =>
+      redEye({ size: { width: size, height: size }, bitmap })({
+        toolName: 'red-eye',
+        point: { x: centre, y: centre },
+        pupilSize: 100,
+        darkenAmount: 100,
+        algorithm: 2,
+      })
+    ).toThrow(`Red Eye region exceeds ${RED_EYE_MAX_PIXELS} pixels`);
+
+    expect(putImageData).not.toHaveBeenCalled();
+    expect(canvas).toMatchObject({ width: 0, height: 0 });
+    expect(bitmap).toMatchObject({ width: size, height: size });
+    expect(bitmap.close).not.toHaveBeenCalled();
   });
 
   it.each(['context', 'draw', 'readback', 'writeback'] as const)(
@@ -172,17 +220,7 @@ describe('Darken Amount and acceptance edges (PEWORK-564)', () => {
   });
 
   it('refuses at 50,001 connected red pixels and corrects exactly 50,000, for both arithmetics', () => {
-    const size = 4300;
-    const radius = Math.round(size * 0.03);
-    const centre = size / 2;
-    const data = new Uint8ClampedArray(size * size * 4);
-    const image = { width: size, height: size, data };
-    const disc: number[] = [];
-    for (let dy = -radius; dy <= radius; dy += 1) {
-      for (let dx = -radius; dx <= radius; dx += 1) {
-        if (dx * dx + dy * dy <= radius * radius) disc.push((centre + dy) * size + centre + dx);
-      }
-    }
+    const { centre, data, disc, image } = largeRedRegion();
     expect(disc.length).toBeGreaterThan(RED_EYE_MAX_PIXELS + 1);
     for (const index of disc.slice(0, RED_EYE_MAX_PIXELS + 1)) data.set([200, 80, 40, 255], index * 4);
     const point = { x: centre, y: centre };
