@@ -1,0 +1,307 @@
+import { act, cleanup, renderHook } from '@testing-library/react';
+import type { ReactNode } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
+import {
+  installPixelCanvasElement,
+  readPixelSource,
+  stubPixelOffscreenCanvas,
+} from '../../__tests__/fixtures/pixelCanvas.ts';
+import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
+import { reserveForHolder } from '../../engine/memory/workspace-holder-lease.ts';
+import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
+import { getAssetRegistry } from '../asset-registry.ts';
+import { captureDocumentSlice } from '../document-slice.ts';
+import { foregroundAdmits } from '../foreground-authority.ts';
+import { drawLayersToCanvas } from '../layer-renderer.ts';
+import { createOpenTicket } from '../open-ticket.ts';
+import { SaveDialogLiveStoreBridge } from '../save-dialog-live-store.tsx';
+import { StoreProvider, useStore, type Action, type StoreData } from '../StoreContext.tsx';
+import { FileProvider, useFile } from '../useFile.tsx';
+import { WorkspaceProvider, useEditorWorkspace } from '../WorkspaceContext.tsx';
+
+// PEWORK-1672 and PEWORK-1664 use these mounted baseline failures alongside the PEWORK-1753 public facade tests.
+// When integrating the runtime, migrate the fixture's initial Open and custody to the semantic commands and promote the cases.
+vi.mock('@jsquash/avif/encode', () => ({ init: vi.fn().mockResolvedValue(undefined) }));
+
+const size = { width: 1, height: 1 };
+const frame = { x: 0, y: 0, ...size };
+const colorA = [220, 32, 54, 255];
+const colorB = [21, 100, 203, 255];
+const commonTitle = 'same-name.png';
+let serial = 0;
+
+type ReplacePayload = Extract<Action, { type: 'REPLACE_DOCUMENT' }>['payload'];
+
+function makePhoto(documentId: string, rgba: number[]): ReplacePayload {
+  const pixels = Uint8ClampedArray.from(rgba);
+  const bitmap = { ...size, pixels, close: vi.fn(() => pixels.fill(0)) } as unknown as ImageBitmap;
+  const layers = {
+    art: {
+      ...createMockLayer({ id: 'art', name: 'art', order: 0, isBedrock: false, pos: frame }),
+      bitmap,
+      source: { kind: 'image' as const, bitmap, pos: frame },
+    },
+  };
+  return {
+    documentId,
+    history: [
+      {
+        id: `${documentId}-open`,
+        actionName: OPEN_DOCUMENT_ACTION,
+        layerId: 'art',
+        documentSource: { layers, size, frame },
+      },
+    ],
+    historyIndex: 0,
+    updates: {
+      layers,
+      activeLayerId: 'art',
+      hasImage: true,
+      hasUnsavedChanges: true,
+      fileName: commonTitle,
+      totalSize: size,
+      documentFrame: frame,
+    },
+  };
+}
+
+function Wrapper({ children }: { children: ReactNode }) {
+  return (
+    <FileProvider>
+      <StoreProvider>
+        <SaveDialogLiveStoreBridge />
+        <WorkspaceProvider>{children}</WorkspaceProvider>
+      </StoreProvider>
+    </FileProvider>
+  );
+}
+
+function useEditor() {
+  const [store, dispatch] = useStore();
+  return { store, dispatch, files: useFile(), owner: useEditorWorkspace() };
+}
+
+function acceptedState(live: StoreData) {
+  const canvas = document.createElement('canvas');
+  Object.assign(canvas, size);
+  expect(drawLayersToCanvas(canvas, Object.values(live.layers), frame)).toBe(true);
+  return {
+    documentId: live.documentId,
+    revision: live.documentRevision,
+    branch: live.branchRevision,
+    history: live.history.map(({ id }) => id),
+    cursor: live.historyIndex,
+    dirty: live.hasUnsavedChanges,
+    activeLayerId: live.activeLayerId,
+    pixels: [...readPixelSource(canvas)!.data],
+  };
+}
+
+function mountTwoPhotos() {
+  installPixelCanvasElement();
+  stubPixelOffscreenCanvas();
+  const a = `semantic-workspace-a-${++serial}`;
+  const b = `semantic-workspace-b-${serial}`;
+  const mounted = renderHook(useEditor, { wrapper: Wrapper });
+  const api = () => mounted.result.current;
+  const live = () => api().store.getCurrentState();
+  const owner = api().owner;
+  const workspace = owner.workspace;
+  act(() => api().dispatch({ type: 'REPLACE_DOCUMENT', payload: makePhoto(a, colorA) }));
+  const earlierA = captureDocumentSlice(live());
+  const acceptedA = acceptedState(live());
+  const idA = workspace.getSnapshot().activeId;
+  if (!idA) throw new Error('test failed to open the first photo');
+  act(() => {
+    const outcome = owner.addPhoto({ label: commonTitle, payload: makePhoto(b, colorB) });
+    if (!outcome.ok) throw new Error(`test failed to add the second photo: ${outcome.reason}`);
+  });
+  const idB = workspace.getSnapshot().activeId;
+  expect(idB).not.toBe(idA);
+  expect(live().documentId).toBe(b);
+  expect(acceptedA.pixels).toEqual(colorA);
+  expect(acceptedState(live()).pixels).toEqual(colorB);
+
+  const topology = () => {
+    const { activeId, activationEpoch, sessions } = workspace.getSnapshot();
+    return {
+      activeId,
+      activationEpoch,
+      identities: sessions.map(({ id, data }) => [id, data.documentId]),
+      liveId: live().documentId,
+      generations: [a, b].map((id) => getAssetRegistry().getDocumentGeneration(id)),
+    };
+  };
+
+  async function switchToA() {
+    await act(async () => expect(await workspace.switchTo(idA)).toMatchObject({ ok: true }));
+    expect(acceptedState(live())).toEqual(acceptedA);
+  }
+
+  return { api, live, owner, workspace, a, b, idA, earlierA, topology, switchToA };
+}
+
+type Editor = ReturnType<typeof mountTwoPhotos>;
+
+function holdOpen(editor: Editor) {
+  const file = editor.api().files;
+  const reservation = file.reserveOpen();
+  if (!reservation) throw new Error('test could not reserve an actual foreground command');
+  const custody = file.beginOpen(reservation, 'held.png');
+  if (!custody) throw new Error('test could not activate the actual Open custody');
+  expect(foregroundAdmits()).toBe(false);
+  return { end: custody, runAsOwner: custody.runAsOwner };
+}
+
+function removeExposedHistory(value: unknown): void {
+  if (!value || typeof value !== 'object' || !('data' in value)) return;
+  const data = value.data;
+  if (!data || typeof data !== 'object' || !('history' in data) || !Array.isArray(data.history)) return;
+  if (Object.isFrozen(data.history)) return;
+  data.history.splice(0, data.history.length);
+}
+
+function dispatchLegacyAction(editor: Editor, action: unknown): void {
+  (editor.api().dispatch as (untypedAction: unknown) => void)(action);
+}
+
+function chargeParkedPhoto(editor: Editor) {
+  const registry = getAssetRegistry();
+  const ledger = new WorkspaceMemoryLedger(1024);
+  const reserved = reserveForHolder(ledger, 4, 0);
+  if (!reserved.ok) throw new Error('test charge was refused');
+  const bitmap = editor.earlierA.layers.art!.bitmap as ImageBitmap;
+  expect(createOpenTicket(reserved.pending, registry).adopt(editor.a, bitmap, size.width, size.height)).toEqual({
+    ok: true,
+  });
+  expect(ledger.snapshot().liveBytes).toBe(4);
+  return { registry, ledger };
+}
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+describe('PEDEC-50 mounted semantic transaction boundary (PEMSG-7789, PEMSG-7800)', () => {
+  it('admits a valid Add under the current owner and retains the earlier parked charge', async () => {
+    const editor = mountTwoPhotos();
+    const c = `semantic-workspace-c-${serial}`;
+    const { ledger } = chargeParkedPhoto(editor);
+    act(() => {
+      const hold = holdOpen(editor);
+      try {
+        const result = hold.runAsOwner(() =>
+          editor.owner.addPhoto({ label: commonTitle, payload: makePhoto(c, colorB) })
+        );
+        expect(result.ok).toBe(true);
+      } finally {
+        hold.end();
+      }
+    });
+    const { activeId, identities, liveId } = editor.topology();
+    expect(identities.map(([, id]) => id)).toEqual([editor.a, editor.b, c]);
+    expect(identities.find(([id]) => id === activeId)?.[1]).toBe(c);
+    expect(liveId).toBe(c);
+    expect(ledger.snapshot().liveBytes).toBe(4);
+    await editor.switchToA();
+    expect(ledger.snapshot().liveBytes).toBe(4);
+  });
+
+  it.fails.each(['close neighbor', 'close decision'] as const)(
+    'preserves parked History on reactivation after a write attempted through %s',
+    async (source) => {
+      const editor = mountTwoPhotos();
+      const before = editor.topology();
+      const listener = vi.fn();
+      const unsubscribe = editor.workspace.subscribe(listener);
+      try {
+        if (source === 'close neighbor') {
+          const activeId = editor.workspace.getSnapshot().activeId!;
+          const legacy = editor.owner as { closeNeighbor?: (id: string) => unknown };
+          removeExposedHistory(legacy.closeNeighbor?.(activeId));
+        } else {
+          const decide = vi.fn(async (record: unknown) => {
+            removeExposedHistory(record);
+            return 'cancel' as const;
+          });
+          await act(async () => {
+            expect(await editor.owner.closePhoto(editor.idA, decide)).toEqual({ ok: false, reason: 'cancelled' });
+          });
+          expect(decide).toHaveBeenCalledOnce();
+        }
+        expect(editor.topology()).toEqual(before);
+        expect(listener).not.toHaveBeenCalled();
+        await editor.switchToA();
+      } finally {
+        unsubscribe();
+      }
+    }
+  );
+
+  it.fails('refuses a raw Store park that would leave the Workspace naming a live photo', () => {
+    const editor = mountTwoPhotos();
+    const before = editor.topology();
+    act(() => dispatchLegacyAction(editor, { type: 'PARK_LIVE_DOCUMENT' }));
+    expect(editor.topology()).toEqual(before);
+  });
+
+  it.fails('refuses an unissued parked slice even in a real foreground owner scope', () => {
+    const editor = mountTwoPhotos();
+    const before = editor.topology();
+    const beforeLive = acceptedState(editor.live());
+    const incoming = { ...editor.earlierA, history: [], historyIndex: -1 };
+    const action = { type: 'SWITCH_DOCUMENT', payload: { incoming } };
+    act(() => {
+      const hold = holdOpen(editor);
+      try {
+        dispatchLegacyAction(editor, action);
+        expect(editor.topology()).toEqual(before);
+        hold.runAsOwner(() => {
+          expect(foregroundAdmits()).toBe(true);
+          dispatchLegacyAction(editor, action);
+        });
+      } finally {
+        hold.end();
+      }
+    });
+    expect(editor.topology()).toEqual(before);
+    expect(acceptedState(editor.live())).toEqual(beforeLive);
+  });
+
+  it.fails('refuses the shell identity in a semantic Add even in a real foreground owner scope', () => {
+    const editor = mountTwoPhotos();
+    const before = editor.topology();
+    const beforeLive = acceptedState(editor.live());
+    act(() => {
+      const hold = holdOpen(editor);
+      try {
+        const result = hold.runAsOwner(() =>
+          editor.owner.addPhoto({ label: commonTitle, payload: makePhoto('uninitialized', colorA) })
+        );
+        expect(result.ok).toBe(false);
+      } finally {
+        hold.end();
+      }
+    });
+    expect(editor.topology()).toEqual(before);
+    expect(acceptedState(editor.live())).toEqual(beforeLive);
+  });
+
+  it.fails.each(['disposeDocument', 'settleDocumentReleases'] as const)(
+    'cannot retire accepted parked resource custody through %s',
+    async (operation) => {
+      const editor = mountTwoPhotos();
+      const { registry, ledger } = chargeParkedPhoto(editor);
+      const before = editor.topology();
+      (registry as Partial<Record<typeof operation, (id: string) => void>>)[operation]?.(editor.a);
+      expect({ topology: editor.topology(), bytes: ledger.snapshot().liveBytes }).toEqual({
+        topology: before,
+        bytes: 4,
+      });
+      await editor.switchToA();
+    }
+  );
+});
