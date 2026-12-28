@@ -201,8 +201,8 @@ describe('the room a growth needs', () => {
     leaveFree(3 * (504 + 108) - 1);
     const none = watchWrites(refused);
     applyDisplayBacking(refused, 9, 3, 1.5);
-    // Refused, the new shape would pass through 9 x 9 at the old scale too, so nothing is written (PEWORK-1785).
-    expect(dims(refused)).toEqual(all(3, 9));
+    // Refused, the overlays take the photo's new shape at the scale they have, and never pass through the larger backing.
+    expect(dims(refused)).toEqual(all(9, 3));
     expect(scales(refused)).toEqual([null, null, null]);
     expect(none.every((write) => write.split('x').every((side) => Number(side) <= 9))).toBe(true);
   });
@@ -242,11 +242,11 @@ describe('a refused growth', () => {
     expect(chargedDisplayBytes()).toBe(0);
   });
 
-  it("still gives the overlays the photo's new size, at the scale they have, when that does not grow them", () => {
-    const refs = mounted(5, 4);
+  it("still gives the overlays the photo's new size, at the scale they have", () => {
+    const refs = mounted();
     leaveFree(0);
-    applyDisplayBacking(refs, 4, 4, 2);
-    expect(dims(refs)).toEqual(all(4));
+    applyDisplayBacking(refs, 5, 4, 2);
+    expect(dims(refs)).toEqual(all(5, 4));
     expect(scales(refs)).toEqual([null, null, null]);
     expect(keptDisplayScale()).toBe(1);
   });
