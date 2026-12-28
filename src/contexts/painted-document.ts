@@ -24,3 +24,9 @@ export function forgetPaintedDocument(canvas: HTMLCanvasElement): void {
 export function paintedDocument(canvas: HTMLCanvasElement): PaintedDocument | null {
   return painted.get(canvas) ?? null;
 }
+
+/** A successful pixel rollback reinstates the same paint without creating a new thumbnail version. */
+export function restorePaintedDocument(canvas: HTMLCanvasElement, paint: PaintedDocument | null): void {
+  if (paint) painted.set(canvas, paint);
+  else painted.delete(canvas);
+}

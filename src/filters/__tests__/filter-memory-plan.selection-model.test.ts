@@ -252,6 +252,20 @@ describe('the stack cap is checked before one entry is built', () => {
     stackLength,
   });
 
+  function planWithoutBuildingEntries(stackLength: unknown, version?: 1 | 2) {
+    const input = request(stackLength, version);
+    // Keep the sentinel active only inside the planner. Vitest and its reporters also use Array.from.
+    const from = vi.spyOn(Array, 'from').mockImplementation(() => {
+      throw new RangeError('an entry per unit would be built');
+    });
+    try {
+      const outcome = planFilterPeak(input);
+      return { outcome, arrayFromCalls: from.mock.calls.length };
+    } finally {
+      from.mockRestore();
+    }
+  }
+
   it.each([1, 2] as const)('plans every length up to the cap, and none above it (version %i)', (version) => {
     for (const stackLength of [1, 2, MAX_FILTER_STACK_LENGTH - 1, MAX_FILTER_STACK_LENGTH]) {
       expect(planFilterPeak(request(stackLength, version)).ok, `length ${stackLength}`).toBe(true);
@@ -265,15 +279,9 @@ describe('the stack cap is checked before one entry is built', () => {
       2 ** 40,
       Number.MAX_SAFE_INTEGER,
     ]) {
-      const from = vi.spyOn(Array, 'from').mockImplementation(() => {
-        throw new RangeError('an entry per unit would be built');
-      });
-      expect(planFilterPeak(request(stackLength, version)), `length ${stackLength}`).toMatchObject({
-        ok: false,
-        reason: 'invalid-request',
-      });
-      expect(from, `length ${stackLength}`).not.toHaveBeenCalled();
-      from.mockRestore();
+      const { outcome, arrayFromCalls } = planWithoutBuildingEntries(stackLength, version);
+      expect(outcome, `length ${stackLength}`).toMatchObject({ ok: false, reason: 'invalid-request' });
+      expect(arrayFromCalls, `length ${stackLength}`).toBe(0);
     }
   });
 
@@ -294,11 +302,9 @@ describe('the stack cap is checked before one entry is built', () => {
     [],
     {},
   ])('refuses %s as not a stack length, building nothing', (stackLength) => {
-    const from = vi.spyOn(Array, 'from').mockImplementation(() => {
-      throw new RangeError('an entry per unit would be built');
-    });
-    expect(planFilterPeak(request(stackLength))).toMatchObject({ ok: false, reason: 'invalid-request' });
-    expect(from).not.toHaveBeenCalled();
+    const { outcome, arrayFromCalls } = planWithoutBuildingEntries(stackLength);
+    expect(outcome).toMatchObject({ ok: false, reason: 'invalid-request' });
+    expect(arrayFromCalls).toBe(0);
   });
 });
 

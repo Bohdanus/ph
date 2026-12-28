@@ -199,6 +199,7 @@ afterEach(async () => {
   setExportMemoryPolicy(null);
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
 });
 
 function mount(strict = false) {
@@ -375,6 +376,31 @@ describe('workspace carousel thumbnails', () => {
     expect(sessionAt(1)).toBe(session);
     expect(tiles()).toEqual(['red 256x128', 'pink 256x128']);
     expect(urls.size).toBe(2);
+  });
+
+  it.each([true, false])('keeps the original paint only if restoration succeeds (%s)', async (restored) => {
+    mount();
+    await open('doc-a', 'red');
+    const canvas = handle.store.canvasRef.current!;
+    const original = paintedDocument(canvas);
+    vi.stubGlobal('OffscreenCanvas', undefined);
+    expect(original?.documentId).toBe('doc-a');
+    const getContext = vi.mocked(HTMLCanvasElement.prototype.getContext);
+    const originalContext = getContext.getMockImplementation()!;
+    getContext.mockImplementation(function (this: HTMLCanvasElement, ...args: Parameters<typeof originalContext>) {
+      const context = originalContext.apply(this, args);
+      if (this !== canvas || !context || !('drawImage' in context)) return context;
+      const drawImage = context.drawImage.bind(context) as (source: object) => void;
+      context.drawImage = ((source: object) => {
+        if (pixels.get(source) === 'blue' || !restored) throw new Error('injected canvas write failure');
+        drawImage(source);
+      }) as typeof context.drawImage;
+      return context;
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect(drawLayersToCanvas(canvas, Object.values(baseLayer('blue')), documentFrameFromSize(SIZE))).toBe(false);
+    expect(paintedDocument(canvas)).toBe(restored ? original : null);
+    if (restored) expect(pixels.get(canvas)).toBe('red');
   });
 
   it('leaves a canvas unclaimed once another route has painted it', async () => {
