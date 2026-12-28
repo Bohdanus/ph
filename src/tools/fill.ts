@@ -67,8 +67,8 @@ export type FillToolArgs = {
    */
   sampleAllLayers?: boolean;
   /**
-   * All Layers only: the document bounds of the raster `pos` addresses, as they were at the click. A
-   * replay places that raster in the composite by them, so a layer moved since fills the same pixels.
+   * All Layers only: the bounds of the raster `pos` addresses at the click. Replay uses the staged
+   * origin when available and preserves the recorded width and height.
    */
   layerBounds?: Pos;
   /**
@@ -175,13 +175,16 @@ export const createAllLayersFillMask = (
 };
 
 const resolveFillRegion = (
-  { bitmap, size, documentSample }: ProcessorToolParams,
+  { bitmap, size, documentSample, layerOrigin }: ProcessorToolParams,
   args: FillToolArgs
 ): FillRegion | null => {
   if (requiresDocumentSample(args)) {
     // Fail closed: matching the layer instead would fill a different region from the one clicked.
     if (!documentSample || !args.layerBounds) throw new DocumentSampleMissingError(args.toolName);
-    const match = createAllLayersFillMask(documentSample, args.layerBounds, size, args);
+    // Replay supplies the position of the staged raster, including after a Move was disabled.
+    // The local seed and the recorded width and height retain their existing interpretation.
+    const bounds = layerOrigin ? { ...args.layerBounds, x: layerOrigin.x, y: layerOrigin.y } : args.layerBounds;
+    const match = createAllLayersFillMask(documentSample, bounds, size, args);
     return match && { ...match, imageData: readSourcePixels(bitmap, size) };
   }
 
