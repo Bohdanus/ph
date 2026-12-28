@@ -629,6 +629,9 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
         }
       }
     }
+    // Once the copy is settled, a finished import no longer quiets the warning: the offer may stand, or return, over
+    // unsaved work that is not being saved.
+    if (finishedImport && !pendingImportRef.current) setFinishedImport(null);
 
     // A replaced document's copy is retired now, also when the replacement is itself unsaved work (File > New starts
     // dirty): waiting for the replacement's first write left the discarded copy in the slot for up to 11 s, and a
