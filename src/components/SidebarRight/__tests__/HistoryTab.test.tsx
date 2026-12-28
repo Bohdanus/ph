@@ -1,6 +1,7 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import HistoryTab from '../HistoryTab.tsx';
+import { historyOperationIconName } from '../history-operation-icon-name.ts';
 import type { HistoryItem } from '@/contexts/history-types.ts';
 import { getHistoryItemTitle, selectHistoryPanelProjection } from '@/contexts/useHistory.ts';
 import { durableEntryProvenance, durableEntryTitle } from '@/contexts/history-provenance.ts';
@@ -238,7 +239,7 @@ describe('HistoryTab', () => {
   it('highlights current history item', () => {
     render(<HistoryTab />);
     const items = screen.getAllByRole('listitem');
-    expect(items[1]).toHaveClass('bg-white');
+    expect(items[1]).toHaveClass('bg-blue-50');
   });
 
   it('shows disabled items with opacity', () => {
@@ -338,8 +339,8 @@ describe('HistoryTab', () => {
   it('applies correct list item classes for active item', () => {
     render(<HistoryTab />);
     const items = screen.getAllByRole('listitem');
-    expect(items[1]).toHaveClass('bg-white');
-    expect(items[1]).toHaveClass('border-gray-200');
+    expect(items[1]).toHaveClass('bg-blue-50');
+    expect(items[1]).toHaveClass('shadow-[inset_3px_0_0_0_var(--color-blue-500)]');
   });
 
   it('applies correct list item classes for inactive items', () => {
@@ -664,7 +665,7 @@ describe('HistoryTab durable historyPanelProjection', () => {
     expect(items[2]).toHaveTextContent(durableEntryTitle(durableEntryProvenance(mockHistory[2])) ?? '');
 
     // historyIndex === 1 marks the middle entry as the current state.
-    expect(items[1]).toHaveClass('bg-white');
+    expect(items[1]).toHaveClass('bg-blue-50');
     expect(screen.getByText('👈')).toHaveAttribute('title', 'Current state');
 
     // Dispatch still flows through the row's own originalIndex and item id: the last row is the newest entry.
@@ -728,7 +729,43 @@ function rectangle(top: number, height: number): DOMRect {
   return { top, bottom: top + height, left: 0, right: 100, width: 100, height, x: 0, y: top, toJSON: () => ({}) };
 }
 
+/** Whether the panel is laid out: a hidden panel (display: none) reports a zero rectangle for everything in it. */
+const layout = { hidden: false };
+
+/** Every ResizeObserver the panel has made, so a test can say "the list was resized" the way a browser does. */
+const observers: { callback: ResizeObserverCallback; observed: Element[]; disconnected: boolean }[] = [];
+
+function installResizeObserver(): () => void {
+  const original = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class {
+    private readonly record: { callback: ResizeObserverCallback; observed: Element[]; disconnected: boolean };
+    constructor(callback: ResizeObserverCallback) {
+      this.record = { callback, observed: [], disconnected: false };
+      observers.push(this.record);
+    }
+    observe(element: Element) {
+      this.record.observed.push(element);
+    }
+    unobserve() {}
+    disconnect() {
+      this.record.disconnected = true;
+    }
+  } as unknown as typeof ResizeObserver;
+  return () => {
+    globalThis.ResizeObserver = original;
+    observers.length = 0;
+  };
+}
+
+/** The list changes size, as it does when a hidden panel is shown. */
+function resizeList() {
+  act(() => {
+    for (const record of observers) if (!record.disconnected) record.callback([], {} as ResizeObserver);
+  });
+}
+
 function installListLayout(): () => void {
+  layout.hidden = false;
   const offsets = new WeakMap<Element, number>();
   const furthest = (list: Element) => Math.max(0, list.children.length * (ROW_HEIGHT + ROW_GAP) - ROW_GAP - BOX_HEIGHT);
   Object.defineProperty(HTMLUListElement.prototype, 'scrollTop', {
@@ -745,6 +782,7 @@ function installListLayout(): () => void {
   const boxes = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
     this: HTMLElement
   ) {
+    if (layout.hidden) return rectangle(0, 0);
     if (this instanceof HTMLUListElement) return rectangle(BOX_TOP, BOX_HEIGHT);
     const list = this.parentElement;
     if (this instanceof HTMLLIElement && list instanceof HTMLUListElement) {
@@ -970,5 +1008,245 @@ describe('HistoryTab order and what stays in view', () => {
     rerender(<HistoryTab />);
 
     expect(inView('e30')).toBe(true);
+  });
+
+  describe('while the panel is hidden', () => {
+    let removeObserver: () => void;
+
+    beforeEach(() => {
+      removeObserver = installResizeObserver();
+    });
+
+    afterEach(() => {
+      removeObserver();
+    });
+
+    const hide = () => {
+      layout.hidden = true;
+    };
+    const showPanel = () => {
+      layout.hidden = false;
+      resizeList();
+    };
+
+    it('shows the row an undo or an edit moved the cursor to while the panel was hidden, once the panel is shown', () => {
+      show(entries(30), 29);
+      const { rerender } = render(<HistoryTab />);
+      list().scrollTop = 0;
+
+      hide();
+      show(entries(30), 28);
+      rerender(<HistoryTab />);
+      // Nothing can be measured while it is hidden, so nothing moves.
+      expect(list().scrollTop).toBe(0);
+
+      showPanel();
+      layout.hidden = false;
+      expect(inView('e29')).toBe(true);
+    });
+
+    it('shows the newest entry of an edit drawn while hidden, which was past the end of what the reader was looking at', () => {
+      show(entries(10), 9);
+      const { rerender } = render(<HistoryTab />);
+      list().scrollTop = 0;
+
+      hide();
+      show(entries(30), 29);
+      rerender(<HistoryTab />);
+      showPanel();
+
+      expect(inView('e30')).toBe(true);
+    });
+
+    it('shows only the latest row when the cursor moved more than once while hidden', () => {
+      show(entries(30), 29);
+      const { rerender } = render(<HistoryTab />);
+      list().scrollTop = 0;
+
+      hide();
+      show(entries(30), 28);
+      rerender(<HistoryTab />);
+      show(entries(30), 3);
+      rerender(<HistoryTab />);
+      showPanel();
+
+      expect(inView('e04')).toBe(true);
+      expect(list().scrollTop).toBe(0);
+    });
+
+    it('shows the current row of another document switched to while hidden', () => {
+      show(entries(30), 29, 'doc-1');
+      const { rerender } = render(<HistoryTab />);
+      list().scrollTop = 0;
+
+      hide();
+      show(entries(30), 29, 'doc-2');
+      rerender(<HistoryTab />);
+      showPanel();
+
+      expect(inView('e30')).toBe(true);
+    });
+
+    it('shows the current row when the panel was already hidden at the first render', () => {
+      hide();
+      show(entries(30), 29);
+      render(<HistoryTab />);
+      expect(list().scrollTop).toBe(0);
+
+      showPanel();
+
+      expect(inView('e30')).toBe(true);
+    });
+
+    it('leaves a reader who scrolled up where they are when the panel is hidden and shown with nothing changed', () => {
+      show(entries(30), 29);
+      const { rerender } = render(<HistoryTab />);
+      list().scrollTop = 100;
+
+      hide();
+      show(entries(30), 29);
+      rerender(<HistoryTab />);
+      showPanel();
+
+      expect(list().scrollTop).toBe(100);
+    });
+
+    it('reveals only once: a later resize does not take the list back from a reader', () => {
+      show(entries(30), 29);
+      const { rerender } = render(<HistoryTab />);
+      list().scrollTop = 0;
+      hide();
+      show(entries(30), 28);
+      rerender(<HistoryTab />);
+      showPanel();
+      expect(inView('e29')).toBe(true);
+
+      list().scrollTop = 60;
+      resizeList();
+      resizeList();
+
+      expect(list().scrollTop).toBe(60);
+    });
+
+    it('keeps the row while the list is still unmeasurable at a resize, and shows it at the first resize that has a box', () => {
+      show(entries(30), 29);
+      const { rerender } = render(<HistoryTab />);
+      list().scrollTop = 0;
+      hide();
+      show(entries(30), 28);
+      rerender(<HistoryTab />);
+
+      // The panel changes size but is still hidden (a window resize, a width change of the hidden dock).
+      resizeList();
+      expect(list().scrollTop).toBe(0);
+
+      showPanel();
+      expect(inView('e29')).toBe(true);
+    });
+
+    it('shows the current row of a list that appeared while the panel was hidden, for a document that had no entries', () => {
+      show([], -1);
+      const { rerender } = render(<HistoryTab />);
+      expect(screen.queryByRole('list')).toBeNull();
+
+      hide();
+      show(entries(30), 29);
+      rerender(<HistoryTab />);
+      showPanel();
+
+      expect(inView('e30')).toBe(true);
+    });
+
+    it('does not take a reader back to the top on a resize when the list was shown at the top for an empty state', () => {
+      show(entries(30), -1);
+      render(<HistoryTab />);
+      expect(list().scrollTop).toBe(0);
+
+      list().scrollTop = 100;
+      resizeList();
+
+      expect(list().scrollTop).toBe(100);
+    });
+
+    it('watches the list while it is on screen and stops watching when the panel goes away', () => {
+      show(entries(30), 29);
+      const { unmount } = render(<HistoryTab />);
+      expect(observers).toHaveLength(1);
+      expect(observers[0].observed).toEqual([list()]);
+      expect(observers[0].disconnected).toBe(false);
+
+      unmount();
+
+      expect(observers[0].disconnected).toBe(true);
+    });
+  });
+});
+
+describe('HistoryTab row look', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    useStore.mockReturnValue([mockStore, vi.fn()]);
+    useHistory.mockReturnValue(buildReturn(mockStore));
+  });
+
+  it('draws the toolbox glyph of the tool that made a state, and the generic glyph when no tool did', () => {
+    render(<HistoryTab />);
+    const marks = screen
+      .getAllByRole('listitem')
+      .map((item) => item.querySelector('[data-history-operation]')?.getAttribute('data-history-operation'));
+    // hist-1 is a rename, hist-2 is the brush, hist-3 hides a layer.
+    expect(marks).toEqual(['generic', 'brush', 'generic']);
+  });
+
+  it('draws every glyph as an SVG that is hidden from assistive technology, with no picture or canvas in a row', () => {
+    const { container } = render(<HistoryTab />);
+    for (const mark of container.querySelectorAll('[data-history-operation]')) {
+      expect(mark).toHaveAttribute('aria-hidden', 'true');
+      expect(mark.querySelector('svg')).not.toBeNull();
+    }
+    expect(container.querySelector('img, canvas, picture, video')).toBeNull();
+  });
+
+  it('separates the rows with a rule and leaves no gap that the current highlight would stop short of', () => {
+    render(<HistoryTab />);
+    const list = screen.getByRole('list');
+    expect(list).toHaveClass('divide-y');
+    expect(list).not.toHaveClass('gap-1');
+    for (const item of screen.getAllByRole('listitem')) {
+      expect(item).not.toHaveClass('rounded');
+      expect(item).toHaveClass('min-h-7');
+    }
+  });
+
+  describe('which glyph a state gets', () => {
+    const made = (actionName: string, extra: Record<string, unknown> = {}) =>
+      createMockHistoryItem({ id: 'x', actionName: actionName as never, ...extra });
+
+    it('names the tool of a tool state, of a layer a tool made, and of the Magic Eraser on the Background', () => {
+      expect(historyOperationIconName(made(TOOL_ACTION, { args: { toolName: 'draw' } }))).toBe('draw');
+      expect(historyOperationIconName(made(TOOL_ACTION, { args: { toolName: 'gradient' } }))).toBe('gradient');
+      expect(
+        historyOperationIconName(made(NEW_LAYER_ACTION, { layerSource: { kind: 'tool', args: { toolName: 'text' } } }))
+      ).toBe('text');
+      expect(historyOperationIconName(made(NEW_LAYER_ACTION, { args: { toolName: 'magic-eraser' } }))).toBe(
+        'magic-eraser'
+      );
+    });
+
+    it('gives a selection change the selection marquee glyph, whatever tool made the selection', () => {
+      expect(historyOperationIconName(made(SELECTION_ACTION, { args: { toolName: 'magic-wand' } }))).toBe(
+        'rectangular-selection'
+      );
+      expect(historyOperationIconName(made(SELECTION_ACTION))).toBe('rectangular-selection');
+    });
+
+    it('gives no glyph name to a state no tool made, to a tool the toolbox has no icon for, or to a name that only the object prototype has', () => {
+      expect(historyOperationIconName(made(RENAME_LAYER_ACTION, { args: { name: 'a' } }))).toBeNull();
+      expect(historyOperationIconName(made(NEW_LAYER_ACTION))).toBeNull();
+      expect(historyOperationIconName(made(TOOL_ACTION, { args: { toolName: 'no-such-tool' } }))).toBeNull();
+      expect(historyOperationIconName(made(TOOL_ACTION, { args: { toolName: 'constructor' } }))).toBeNull();
+      expect(historyOperationIconName(made(TOOL_ACTION, { args: { toolName: 42 } }))).toBeNull();
+      expect(historyOperationIconName(made(TOOL_ACTION))).toBeNull();
+    });
   });
 });
