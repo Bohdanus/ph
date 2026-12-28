@@ -403,6 +403,35 @@ describe('workspace carousel thumbnails', () => {
     if (restored) expect(pixels.get(canvas)).toBe('red');
   });
 
+  it.each([true, false])(
+    'keeps the original paint only if restoration succeeds when the target loses its context (%s)',
+    async (restored) => {
+      mount();
+      await open('doc-a', 'red');
+      const canvas = handle.store.canvasRef.current!;
+      const original = paintedDocument(canvas);
+      vi.stubGlobal('OffscreenCanvas', undefined);
+      expect(original?.documentId).toBe('doc-a');
+      const getContext = vi.mocked(HTMLCanvasElement.prototype.getContext);
+      const originalContext = getContext.getMockImplementation()!;
+      let missed = 0;
+      getContext.mockImplementation(function (this: HTMLCanvasElement, ...args: Parameters<typeof originalContext>) {
+        // The renderer forgets the mark just before it resizes the target, so an unmarked target is one it has begun to
+        // rewrite. The resize looks the context up first and tolerates its absence; the renderer's own lookup is the second,
+        // and the rollback's is the third, which has to find one if the original paint is to come back.
+        if (this === canvas && paintedDocument(canvas) === null) {
+          const lookup = missed++;
+          if (!restored || lookup === 1) return null;
+        }
+        return originalContext.apply(this, args);
+      });
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      expect(drawLayersToCanvas(canvas, Object.values(baseLayer('blue')), documentFrameFromSize(SIZE))).toBe(false);
+      expect(paintedDocument(canvas)).toBe(restored ? original : null);
+      if (restored) expect(pixels.get(canvas)).toBe('red');
+    }
+  );
+
   it('leaves a canvas unclaimed once another route has painted it', async () => {
     mount();
     await open('doc-a', 'red');
