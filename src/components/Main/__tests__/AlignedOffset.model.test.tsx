@@ -600,7 +600,7 @@ describe.each(['clone-stamp', 'healing-brush'] as const)(
       expect(defaultSettings['healing-brush']).toMatchObject({ aligned: true, alignedOffset: null });
     });
 
-    it.each(['layer', 'document', 'tool', 'alt-click'] as const)(
+    it.each(['layer', 'document', 'tool', 'alt-click', 'alt-click-same-spot'] as const)(
       '%s: the write fixes no offset and publishes nothing',
       async (change) => {
         const { handles, view } = mount();
@@ -623,8 +623,10 @@ describe.each(['clone-stamp', 'healing-brush'] as const)(
           if (change === 'document') replaceDocument(handles, 'a');
           if (change === 'tool') handles.dispatch({ type: 'SET_TOOL_NAME', payload: 'draw' });
         });
-        if (change === 'alt-click') {
-          fireEvent.pointerDown(area(), { button: 0, pointerId: 3, altKey: true, clientX: 50, clientY: 60 });
+        if (change === 'alt-click' || change === 'alt-click-same-spot') {
+          // The same spot changes neither the source nor the stored offset, so only the click itself can take the write away.
+          const spot = change === 'alt-click' ? { x: 50, y: 60 } : { x: 100, y: 100 };
+          fireEvent.pointerDown(area(), { button: 0, pointerId: 3, altKey: true, clientX: spot.x, clientY: spot.y });
         }
         await flush();
         await act(async () => (writes.list[0] as { settle: (accepted: boolean) => void }).settle(true));
@@ -635,6 +637,7 @@ describe.each(['clone-stamp', 'healing-brush'] as const)(
         // Another document starts without one.
         const source = {
           'alt-click': { x: 50, y: 60 },
+          'alt-click-same-spot': { x: 100, y: 100 },
           document: null,
           layer: { x: 100, y: 100 },
           tool: { x: 100, y: 100 },
