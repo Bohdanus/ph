@@ -2,7 +2,15 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { foregroundAdmits, foregroundHolds, runAsForegroundOwner } from '../foreground-authority.ts';
+import {
+  foregroundAdmits,
+  foregroundHolds,
+  runAsForegroundOwner,
+  type OwnerPermission,
+} from '../foreground-authority.ts';
+
+/** The permission a command that holds `token` is granted, held until the test says otherwise. */
+const grant = (token: symbol, permitted: () => boolean = () => true): OwnerPermission => ({ token, permitted });
 import { createOpenDecodeLane, type OpenClaim, type OpenDecodeLane } from '../open-decode-lane.ts';
 import { createOpenPhysicalScope, type OpenPhysicalScope } from '../open-physical-scope.ts';
 import type { ImageUploadResponse } from '../useFile.tsx';
@@ -45,7 +53,7 @@ describe('the decision', () => {
     const token = Symbol('a');
     scope.decoding.set(token, 'a.png');
     let inside: boolean | undefined;
-    const returned = runAsForegroundOwner(token, () => {
+    const returned = runAsForegroundOwner(grant(token), () => {
       inside = foregroundAdmits(scope);
       return 'done';
     });
@@ -59,7 +67,7 @@ describe('the decision', () => {
     const token = Symbol('a');
     scope.decoding.set(token, 'a.png');
     expect(() =>
-      runAsForegroundOwner(token, () => {
+      runAsForegroundOwner(grant(token), () => {
         throw new Error('the publication failed');
       })
     ).toThrow('the publication failed');
@@ -70,7 +78,7 @@ describe('the decision', () => {
     const scope = createOpenPhysicalScope();
     scope.decoding.set(Symbol('a'), 'a.png');
     const forged = Symbol('a');
-    expect(runAsForegroundOwner(forged, () => foregroundAdmits(scope))).toBe(false);
+    expect(runAsForegroundOwner(grant(forged), () => foregroundAdmits(scope))).toBe(false);
   });
 
   it('admits nothing for a token whose custody has ended (stale)', () => {
@@ -78,7 +86,7 @@ describe('the decision', () => {
     const ended = Symbol('ended');
     const current = Symbol('current');
     scope.decoding.set(current, 'b.png');
-    expect(runAsForegroundOwner(ended, () => foregroundAdmits(scope))).toBe(false);
+    expect(runAsForegroundOwner(grant(ended), () => foregroundAdmits(scope))).toBe(false);
   });
 
   it('stops admitting at the moment the custody ends in the middle of the section', () => {
@@ -88,7 +96,7 @@ describe('the decision', () => {
     scope.decoding.set(token, 'a.png');
     scope.decoding.set(other, 'b.png');
     const seen: boolean[] = [];
-    runAsForegroundOwner(token, () => {
+    runAsForegroundOwner(grant(token), () => {
       seen.push(foregroundAdmits(scope));
       scope.decoding.delete(token);
       seen.push(foregroundAdmits(scope));
@@ -101,13 +109,57 @@ describe('the decision', () => {
     const token = Symbol('a');
     scope.decoding.set(token, 'a.png');
     const seen: boolean[] = [];
-    runAsForegroundOwner(token, () => {
-      runAsForegroundOwner(token, () => seen.push(foregroundAdmits(scope)));
-      runAsForegroundOwner(Symbol('forged'), () => seen.push(foregroundAdmits(scope)));
+    runAsForegroundOwner(grant(token), () => {
+      runAsForegroundOwner(grant(token), () => seen.push(foregroundAdmits(scope)));
+      runAsForegroundOwner(grant(Symbol('forged')), () => seen.push(foregroundAdmits(scope)));
       seen.push(foregroundAdmits(scope));
     });
     expect(seen).toEqual([true, true, true]);
     expect(foregroundAdmits(scope)).toBe(false);
+  });
+
+  it('admits nothing once the permission is revoked, though the custody still decodes: the logical and the physical end apart', () => {
+    const scope = createOpenPhysicalScope();
+    const token = Symbol('a');
+    scope.decoding.set(token, 'a.png');
+    let permitted = true;
+    const seen: boolean[] = [];
+    runAsForegroundOwner(
+      grant(token, () => permitted),
+      () => {
+        seen.push(foregroundAdmits(scope));
+        permitted = false;
+        seen.push(foregroundAdmits(scope));
+        seen.push(foregroundHolds(scope));
+      }
+    );
+    // Asked when the action arrives, not when the section was entered; and the page is still held by the decode.
+    expect(seen).toEqual([true, false, true]);
+  });
+
+  it('treats a permission whose question fails as one that does not hold', () => {
+    const scope = createOpenPhysicalScope();
+    const token = Symbol('a');
+    scope.decoding.set(token, 'a.png');
+    const failing = grant(token, () => {
+      throw new Error('the question failed');
+    });
+    expect(runAsForegroundOwner(failing, () => foregroundAdmits(scope))).toBe(false);
+  });
+
+  it('lets another live permission admit when an outer one is revoked, and admits nothing when none holds', () => {
+    const scope = createOpenPhysicalScope();
+    const token = Symbol('a');
+    scope.decoding.set(token, 'a.png');
+    const seen: boolean[] = [];
+    runAsForegroundOwner(
+      grant(token, () => false),
+      () => {
+        seen.push(foregroundAdmits(scope));
+        runAsForegroundOwner(grant(token), () => seen.push(foregroundAdmits(scope)));
+      }
+    );
+    expect(seen).toEqual([false, true]);
   });
 
   it('does not carry across an await: only the synchronous part of the function is delegated', async () => {
@@ -115,7 +167,7 @@ describe('the decision', () => {
     const token = Symbol('a');
     scope.decoding.set(token, 'a.png');
     const seen: boolean[] = [];
-    await runAsForegroundOwner(token, async () => {
+    await runAsForegroundOwner(grant(token), async () => {
       seen.push(foregroundAdmits(scope));
       await Promise.resolve();
       seen.push(foregroundAdmits(scope));

@@ -143,14 +143,13 @@ export type OpenCustody = (() => void) & {
   runAsOwner: <T>(fn: () => T) => T;
 };
 
-/** What holds the custody: a command that has not chosen a file, or the decode of one. */
-type Custody = { token: symbol; phase: 'reserved' } | { token: symbol; phase: 'decoding'; name: string };
-
-interface ReservationHandle extends OpenReservation {
-  readonly token: symbol;
-  /** The lifetime of the lane this hold was taken in: after an unmount it is never current again, even once remounted. */
-  readonly born: number;
-}
+/**
+ * What holds the custody: a command that has not chosen a file, or the decode of one. A hold is the exact handle `reserve` issued
+ * (PEWORK-1752): the lane compares that object, so a copy of it, a spread of its fields or a forged look-alike is not the hold.
+ */
+type Custody =
+  | { token: symbol; phase: 'reserved'; handle: OpenReservation; born: number }
+  | { token: symbol; phase: 'decoding'; name: string };
 
 /**
  * One try at freeing what a result that no document holds still owns. Each canvas, each side of it and each layer record is tried
@@ -392,7 +391,13 @@ export function createOpenDecodeLane(
     }
   }
 
-  function reserve(): ReservationHandle | null {
+  /** The custody record when `handle` is the exact hold the lane issued, still reserved and in the lifetime it began in; else null. */
+  function reservedBy(handle: OpenReservation | null | undefined) {
+    return custody?.phase === 'reserved' && custody.handle === handle && alive(custody.born) ? custody : null;
+  }
+
+  function reserve(): OpenReservation | null {
+    const born = lifetime;
     if (!mounted) return null;
     if (custody) {
       refuse();
@@ -417,9 +422,23 @@ export function createOpenDecodeLane(
       refuseGestureOpen();
       return null;
     }
+    // The question above ran page code that may have reserved in this lane or another, torn this lane down or begun a decode: a
+    // request takes the custody only while it is still free and in the lifetime it began in, so a reentrant reservation is never
+    // overwritten and never strands the one that was made first (PEWORK-1752).
+    if (!alive(born)) return null;
+    if (custody || physical.decoding.size > 0 || physical.reserved.size > 0) {
+      refuse();
+      return null;
+    }
     const token = Symbol('open-custody');
-    const born = lifetime;
-    custody = { token, phase: 'reserved' };
+    const handle: OpenReservation = Object.freeze({
+      // The hold's own lifetime: it stays live through the decode it became, and ends with the custody.
+      isLive: () => alive(born) && custody?.token === token,
+      release: () => {
+        if (reservedBy(handle)) end(token);
+      },
+    });
+    custody = { token, phase: 'reserved', handle, born };
     // Recorded before any report, so a report that reserves in another lane finds this hold.
     physical.reserved.add(token);
     startClock();
@@ -431,15 +450,7 @@ export function createOpenDecodeLane(
     }
     // The notice may have ended this hold (an unmount ends every hold that has no decode, and a release ends its own) and let
     // another command take the custody: the command that asked is then not admitted, and counts and asks nothing.
-    if (custody?.token !== token) return null;
-    return {
-      token,
-      born,
-      isLive: () => alive(born) && custody?.token === token,
-      release: () => {
-        if (custody?.token === token && custody.phase === 'reserved') end(token);
-      },
-    };
+    return reservedBy(handle) ? handle : null;
   }
 
   /**
@@ -465,7 +476,7 @@ export function createOpenDecodeLane(
         isCurrent: () => stillHeld() && (approval?.isCurrent() ?? true),
         renew: async () => stillHeld() && (approval ? await approval.renew() : true) && stillHeld(),
       }),
-      runAsOwner: (fn) => (held() ? runAsForegroundOwner(token, fn) : fn()),
+      runAsOwner: (fn) => (held() ? runAsForegroundOwner({ token, permitted: held }, fn) : fn()),
       release: (outcome) => {
         if (released) return;
         released = true;
@@ -534,28 +545,13 @@ export function createOpenDecodeLane(
 
   return {
     reserve,
-    holds: (reservation) => {
-      const handle = reservation as Partial<ReservationHandle> | null | undefined;
-      return (
-        typeof handle?.token === 'symbol' &&
-        typeof handle.born === 'number' &&
-        alive(handle.born) &&
-        custody?.token === handle.token &&
-        custody.phase === 'reserved'
-      );
-    },
+    holds: (reservation) => reservedBy(reservation) !== null,
     begin: (reservation, name) => {
-      const handle = reservation as Partial<ReservationHandle> | null | undefined;
-      if (
-        typeof handle?.token !== 'symbol' ||
-        typeof handle.born !== 'number' ||
-        !alive(handle.born) ||
-        custody?.token !== handle.token ||
-        custody.phase !== 'reserved'
-      )
-        return null;
-      const { token, born } = handle as ReservationHandle;
-      const stillHeld = () => custody?.token === token && custody.phase === 'reserved';
+      // Only the exact handle this lane issued, still reserved: a copy of it is not the hold, and confers nothing.
+      const current = reservedBy(reservation);
+      if (!current) return null;
+      const { token, born } = current;
+      const stillHeld = () => custody === current;
       // A command that decodes by itself starts nothing beside memory an earlier command left unconfirmed: its hold is ended here
       // (the command's own release is then a no-op), the refusal is said, and `null` tells it that nothing started.
       const unconfirmed = memoryIsUnconfirmed();
@@ -572,6 +568,8 @@ export function createOpenDecodeLane(
         return null;
       }
       if (gestureHolds()) {
+        // The probe ran page code: a nested begin of this very hold may have promoted it, and that producer is not this call's to end.
+        if (!stillHeld()) return null;
         try {
           end(token);
         } finally {
@@ -588,17 +586,19 @@ export function createOpenDecodeLane(
       const isLive = () => alive(born) && custody?.token === token;
       return Object.assign(() => end(token), {
         isLive,
-        runAsOwner: <T>(fn: () => T): T => (isLive() ? runAsForegroundOwner(token, fn) : fn()),
+        runAsOwner: <T>(fn: () => T): T => (isLive() ? runAsForegroundOwner({ token, permitted: isLive }, fn) : fn()),
       });
     },
     enter: (file, isWanted, reservation) => {
       if (!mounted) return Promise.resolve(null);
-      const handle = (reservation ?? reserve()) as ReservationHandle | null;
+      const handle = reservation ?? reserve();
       if (!handle) return Promise.resolve(null);
-      // Only the hold this command took, and still reserved, may go on: one that ended meanwhile (an unmount ends every hold that
-      // has no decode, and the command may have given it back) or was replaced starts nothing and releases nothing.
-      const holds = () => custody?.token === handle.token && custody.phase === 'reserved';
-      if (!holds()) return Promise.resolve(null);
+      // Only the exact hold this command took, and still reserved, may go on: one that ended meanwhile (an unmount ends every hold
+      // that has no decode, and the command may have given it back), was replaced, promoted by a nested command or is only a copy
+      // of a handle starts nothing and releases nothing.
+      const current = reservedBy(handle);
+      if (!current) return Promise.resolve(null);
+      const holds = () => custody === current;
       // Before any question or decode: the file is not read while memory an earlier command owned is not confirmed freed.
       const unconfirmed = memoryIsUnconfirmed();
       // The questions ran code of the page that may have given the hold back, replaced it, torn the lane down or begun this very hold:
@@ -665,9 +665,11 @@ export function createOpenDecodeLane(
         }
         return Promise.resolve(null);
       }
-      // After every question the command was asked, and immediately before the hold turns into a decode.
-      if (refusedForForeignDecode(handle.token)) return Promise.resolve(null);
-      return run(file, handle.token, handle.born, wantedStill);
+      // After every question the command was asked, and immediately before the hold turns into a decode. The last question may have
+      // promoted this very hold (a nested command), so the exact hold is asked once more: a second producer never starts beside it.
+      if (!holds()) return Promise.resolve(null);
+      if (refusedForForeignDecode(current.token)) return Promise.resolve(null);
+      return run(file, current.token, current.born, wantedStill);
     },
     mount: () => {
       mounted = true;

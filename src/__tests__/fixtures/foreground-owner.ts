@@ -12,5 +12,5 @@ import { openPhysicalScope } from '../../contexts/open-physical-scope.ts';
  */
 export function asDecodingOwner<T>(fn: () => T): T {
   const [token] = openPhysicalScope().decoding.keys();
-  return token ? runAsForegroundOwner(token, fn) : fn();
+  return token ? runAsForegroundOwner({ token, permitted: () => true }, fn) : fn();
 }

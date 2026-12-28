@@ -192,7 +192,11 @@ describe('the decoding command publishes through its own claim', () => {
     const decode = startDecode(editor, 'held.png');
     try {
       await decode.claim();
-      act(() => runAsForegroundOwner(Symbol('held.png'), () => editor.result.current.dispatch(rename('forged.png'))));
+      act(() =>
+        runAsForegroundOwner({ token: Symbol('held.png'), permitted: () => true }, () =>
+          editor.result.current.dispatch(rename('forged.png'))
+        )
+      );
       expect(editor.live().fileName).toBe('accepted.png');
     } finally {
       await decode.end();
