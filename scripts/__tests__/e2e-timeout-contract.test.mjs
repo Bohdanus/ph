@@ -373,6 +373,7 @@ describe('E2E timeout contract', () => {
       'scripts/__tests__/windows-command-shim.test.mjs': 1,
       'scripts/__tests__/worktree-inventory.test.mjs': 1,
       'scripts/__tests__/wsl-identity-marker.test.mjs': 1,
+      'scripts/__tests__/wsl-identity-marker.open-defect.test.mjs': 1,
       'scripts/__tests__/wsl-landing-installer-gaps.test.mjs': 1,
       'scripts/__tests__/wsl-registration-gaps.test.mjs': 6,
     });
