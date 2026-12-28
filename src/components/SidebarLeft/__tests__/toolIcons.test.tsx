@@ -202,6 +202,16 @@ describe('tool icon factories', () => {
     expect(container.querySelector('svg')?.innerHTML).toContain('currentColor');
   });
 
+  it('adds no text of its own to an icon drawn without a title, not even the line breaks between the asset tags', () => {
+    // Playwright matches `hasText: /^draw/` against a row's unnormalised text, so a History row whose glyph
+    // carried even a line break before its label stopped matching: the supplied assets are indented SVG source.
+    for (const name of Object.keys(toolIcons)) {
+      const { container, unmount } = render(toolIcons[name as ToolIconName]({ title: '' }));
+      expect(container.textContent, `${name} icon text`).toBe('');
+      unmount();
+    }
+  });
+
   it('shares the brush icon with pencil according to the supplied mapping', () => {
     expect(toolIcons.pencil).toBe(toolIcons.brush);
   });
