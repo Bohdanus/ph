@@ -12,6 +12,7 @@ import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspac
 import { reserveForHolder } from '../../engine/memory/workspace-holder-lease.ts';
 import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
 import { getAssetRegistry } from '../asset-registry.ts';
+import { StaleOwnerError } from '../foreground-authority.ts';
 import { loadDocumentFile } from '../image-load-save-utils.ts';
 import { drawLayersToCanvas } from '../layer-renderer.ts';
 import type { OpenClaim, OpenReservation } from '../open-decode-lane.ts';
@@ -169,7 +170,7 @@ function holdDecode(editor: Editor, name: string) {
   act(() => {
     pending = editor.api().files.decodeForOpen(new File([], name), () => true, reservation);
   });
-  expect([...openPhysicalScope().decoding.values()]).toEqual([name]);
+  expect(openPhysicalScope().observe().decoding).toEqual([name]);
   let claim: OpenClaim | null = null;
   async function finish() {
     if (claim) return claim;
@@ -231,16 +232,21 @@ describe('parked retirement requires the exact accepted close obligation', () =>
       const successor = phase === 'stale Open claim' ? holdDecode(editor, 'successor.png') : null;
       let after: ReturnType<Editor['observe']>;
       try {
-        expect(openPhysicalScope().reserved.size).toBe(reservation ? 1 : 0);
+        expect(openPhysicalScope().observe().reserved).toBe(reservation ? 1 : 0);
         const decoder = phase === 'stale Open claim' ? 'successor.png' : first ? 'first.png' : null;
-        expect([...openPhysicalScope().decoding.values()]).toEqual(decoder ? [decoder] : []);
+        expect(openPhysicalScope().observe().decoding).toEqual(decoder ? [decoder] : []);
         if (phase === 'pending decode') {
           act(() => editor.api().dispatch({ type: 'SET_FILE_NAME', payload: 'unrelated rename.png' }));
           expect(editor.live().fileName).toBe(before.liveFileName);
         }
         act(() => {
-          if (claim) claim.runAsOwner(editor.rawRelease);
-          else editor.rawRelease();
+          if (!claim) return editor.rawRelease();
+          // A claim that no longer holds the page runs nothing at all (PEMSG-7819); a live one runs the release and the Store refuses it.
+          try {
+            claim.runAsOwner(editor.rawRelease);
+          } catch (error) {
+            if (!(error instanceof StaleOwnerError)) throw error;
+          }
         });
         after = editor.observe();
       } finally {
@@ -276,7 +282,7 @@ describe('parked retirement requires the exact accepted close obligation', () =>
         consentCalls: choose.mock.calls.length,
         outcome,
         after: editor.observe(),
-        held: [...openPhysicalScope().decoding.values()],
+        held: openPhysicalScope().observe().decoding,
       }).toEqual({ consentCalls: 0, outcome: { ok: false, reason: 'busy' }, after: before, held: ['held.png'] });
     } finally {
       await pending.release();

@@ -104,7 +104,7 @@ async function decoded(name: string, data: ImageUploadResponse) {
     claim = (await opening)!;
   });
   expect(claim).not.toBeNull();
-  expect([...openPhysicalScope().decoding.values()]).toEqual([name]);
+  expect(openPhysicalScope().observe().decoding).toEqual([name]);
   return claim;
 }
 

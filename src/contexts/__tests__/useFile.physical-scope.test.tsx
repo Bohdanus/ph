@@ -232,6 +232,7 @@ describe('two providers mounted at once on one page (PEMSG-7566, PEMSG-7569)', (
 
 describe('memory an earlier import left unconfirmed (PEMSG-7462)', () => {
   const gate = { held: true, asked: 0 };
+  let unregisterQuestion = () => {};
   const question = () => {
     gate.asked += 1;
     return gate.held;
@@ -239,10 +240,10 @@ describe('memory an earlier import left unconfirmed (PEMSG-7462)', () => {
   beforeEach(() => {
     gate.held = true;
     gate.asked = 0;
-    openPhysicalScope().unconfirmed.set('test question', question);
+    unregisterQuestion = openPhysicalScope().registerQuestion('test question', question);
   });
   afterEach(() => {
-    openPhysicalScope().unconfirmed.delete('test question');
+    unregisterQuestion();
   });
 
   it('refuses a file before the loader is asked for it, tells the user to reload, and reads it once the memory is confirmed', async () => {
@@ -295,7 +296,7 @@ describe('memory an earlier import left unconfirmed (PEMSG-7462)', () => {
     expect(await screen.findByText(/could not be confirmed freed/)).toBeInTheDocument();
     // Another lane's custody ending reports idle here too, and does not take the notice down.
     act(() => {
-      openPhysicalScope().listeners.forEach((notify) => notify());
+      openPhysicalScope().notifyIdle({});
     });
     expect(screen.getByText(/could not be confirmed freed/)).toBeInTheDocument();
   });
