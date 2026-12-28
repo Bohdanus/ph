@@ -124,9 +124,10 @@ fallback are not overrides.
 
 ## Tool reachability consequence
 
-Burn, Sponge, Dodge, Smudge, Clone Stamp, Gradient, Eraser, and Fill still
+Burn, Sponge, Dodge, Smudge, Clone Stamp, Gradient and Paint Bucket still
 refuse a bedrock layer through their tool-area enabled predicates and
-`usePaintStroke()`'s disabled path. New and opened documents start with one
+`usePaintStroke()`'s disabled path. The Eraser and Magic Eraser are an exception
+since 2026-12-26, recorded below. New and opened documents start with one
 bedrock layer, and the desktop Layers panel now exposes an explicit conversion
 action for a visible bedrock layer, with or without layers above it. Their pixel
 kernels and generic durable `apply-raster-processor` representation are not the
@@ -362,7 +363,7 @@ decisions, not Photoshop overrides, and are intentionally not encoded in
 - **Bedrock UX:** use an explicit Photoshop-faithful Layer-from-Background or
   equivalent conversion action. Keep the bedrock refusal, do not auto-flatten,
   and do not silently relax the gate, except Filter Gallery, Invert and Curves
-  (2026-12-11).
+  (2026-12-11), and the Eraser and Magic Eraser (2026-12-26).
 - **Replay budget:** make the budget configurable, measure replay cooperatively,
   and require explicit user acceptance before any raster baseline is created.
   No automatic rasterization is permitted.
@@ -402,6 +403,21 @@ Curves directly—it does not refuse or block those pixel edits".
   stays at the bottom, cannot be moved or reordered, and its opacity, fill
   opacity, blend mode and lock cannot be changed. A layer locked with the
   Layers panel's lock is still refused by all three commands.
+
+Recorded 2026-12-26 from the operator's approval of PEWORK-1298, which makes an explicit exception
+to the refusal above for the Eraser and the Magic Eraser only:
+
+- **Eraser on the Background:** the stroke paints the background colour. The layer stays opaque and
+  stays the Background. The colour is captured when the stroke starts and recorded in the action
+  (`EraserToolArgs.backgroundPaint`), so replay never reads the current swatch.
+- **Which layer is the Background:** the bedrock layer, when what it was created from is fully
+  opaque (`readBacking()`). Photoshop gives a new document with Transparent contents, and an
+  opened image with transparency, an ordinary layer instead.
+- **Magic Eraser on the Background:** one click makes it an ordinary layer and erases the matched
+  region in a single History state: a `new layer` entry naming the Background's own id, holding the
+  erased raster, with the tool's args, which also title it. Replay creates from the stored raster and
+  runs no processor. A click that would erase nothing converts nothing.
+- The other paint tools keep their refusal.
 
 ## Provenance
 

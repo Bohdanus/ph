@@ -24,6 +24,7 @@ import {
   trackingPx,
   type TextToolArgs,
 } from '../text.ts';
+import { releaseCanvas } from '../../util/release-canvas.ts';
 import { TEXT_PADDING } from '../../util/constants.ts';
 import { makeMockCtx } from '../../__tests__/canvas-mock.ts';
 import type { RectXYSorted } from '../../contexts/general-types.ts';
@@ -1701,6 +1702,15 @@ describe('getTextWidth', () => {
 });
 
 describe('text processor', () => {
+  it('keeps a cached raster usable after a receiver gives it back', () => {
+    const render = text({ size: { width: 300, height: 150 } });
+    const [first] = render(baseArgs);
+    releaseCanvas(first);
+    const [again] = render(baseArgs);
+    expect(again).toBe(first);
+    expect([again.width, again.height]).toEqual([300, 150]);
+  });
+
   beforeEach(() => {
     clearTextRasterCache();
     RecordingOffscreenCanvas.instances = [];

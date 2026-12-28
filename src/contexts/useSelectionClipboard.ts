@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef } from 'react';
 import type { Pos, Selection, SelectionClipboard, Size } from './general-types.ts';
+import { paintedDocument } from './painted-document.ts';
 import { useStore } from './StoreContext.tsx';
 import { useLayers } from './useLayer.ts';
 import {
@@ -346,8 +347,21 @@ export const useSelectionClipboard = () => {
     pos: documentToCanvasPos(selection.pos, documentFrame),
   });
 
+  // The canvas survives a switch. Check before reserving or discarding a draft
+  // and at the read itself, since discarding can synchronously redraw.
+  function canCopyFrom(canvas: HTMLCanvasElement | null): boolean {
+    if (
+      !canvas ||
+      !isDocumentRequestCurrent({ documentId: renderedDocumentId, documentRevision: renderedDocumentRevision })
+    )
+      return false;
+    const paint = paintedDocument(canvas);
+    return paint === null || paint.documentId === renderedDocumentId;
+  }
+
   function copySelectionSnapshot(selection: Selection, stranded?: StrandedCanvasSink) {
     const sourceCanvas = canvasRef.current;
+    if (!canCopyFrom(sourceCanvas)) return null;
     const imageSize = documentFrameSize(documentFrame);
     const backingScale = Number(sourceCanvas?.getAttribute('data-hidpi-ratio'));
     const sourceScale = {
@@ -380,7 +394,7 @@ export const useSelectionClipboard = () => {
   }
 
   function copySelection(selection: Selection | null | undefined = activeSelection): boolean {
-    if (!selection) return false;
+    if (!selection || !canCopyFrom(canvasRef.current)) return false;
     // With a ledger, memory an earlier unpublished snapshot still holds is not credited and nothing is allocated beside it (PEMSG-7607).
     if (refusedWhileRetirementOwed(STALLED_COPY_REFUSAL, commandStatusScope(getCurrentState()))) return false;
     // PEWORK-1538: reserved beside whatever the clipboard still holds, so a refused copy keeps the clipboard, the
@@ -652,7 +666,7 @@ export const useSelectionClipboard = () => {
 
   async function layerViaCopy(scope = captureDocumentRequestScope()): Promise<boolean> {
     if (!isDocumentRequestCurrent(scope)) return false;
-    if (!activeSelection) return false;
+    if (!activeSelection || !canCopyFrom(canvasRef.current)) return false;
     // Before the discard below, which cannot be taken back, and before anything is allocated (PEMSG-7630).
     if (refusedWhileRetirementOwed(STALLED_LAYER_REFUSAL, commandStatusScope(getCurrentState()))) return false;
 
