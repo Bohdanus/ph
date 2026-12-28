@@ -57,7 +57,7 @@ function sourceBytes() {
 }
 
 function bitmap(pixels: Uint8ClampedArray, extent = size) {
-  return ownedBitmapFrom({ ...extent, data: pixels, colorSpace: 'srgb' });
+  return ownedBitmapFrom({ ...extent, data: new Uint8ClampedArray(pixels), colorSpace: 'srgb' });
 }
 
 let made: readonly TrackedCanvas[];
