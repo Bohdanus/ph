@@ -8,6 +8,7 @@ import type { Layer, LayersRecord } from '../contexts/layer-types.ts';
 import type { NewDocumentBlankParams, ToolName } from '../contexts/tool-types.ts';
 import { useLayers } from '../contexts/useLayer.ts';
 import { announceForegroundRefusal, foregroundAdmits } from '../contexts/foreground-authority.ts';
+import { StaleOwnerError } from '../contexts/foreground-authority.ts';
 import { openPhysicalScope } from '../contexts/open-physical-scope.ts';
 import type { ImageSaveResponse, ImageUploadResponse } from '../contexts/useFile.tsx';
 import { v4 as uuidv4 } from 'uuid';
@@ -107,7 +108,7 @@ function retireUnconfirmedRasters(): boolean {
 // so a file is refused before a decoder or a native canvas is allocated beside memory this module cannot count; each question retries
 // the close. Named, so that evaluating this module again replaces the question. The importer's own refusal in `setImageFromUpload`
 // stays as the backstop for an import that did not come through the lane; a paste does not go through the lane.
-openPhysicalScope().unconfirmed.set('useApp: rasters of an abandoned import', () => !retireUnconfirmedRasters());
+openPhysicalScope().registerQuestion('useApp: rasters of an abandoned import', () => !retireUnconfirmedRasters());
 
 let imageImportRevision = 0;
 
@@ -493,7 +494,13 @@ export const useApp = (): UseAppType => {
     // keeps its own, and the import, which was accepted, still reports that it opened (PEWORK-1650).
     if (publishedDocumentId !== null && getCurrentState().documentId !== publishedDocumentId) return true;
     handleImageCreate(size);
-    asOwner(() => _setFileName(fileName));
+    try {
+      asOwner(() => _setFileName(fileName));
+    } catch (error) {
+      // The document was published by a step this command held the page for. One that no longer holds it makes no further write: the
+      // name it would add is not the page's to take (PEMSG-7819).
+      if (!(error instanceof StaleOwnerError)) throw error;
+    }
     return true;
   }
 

@@ -8,6 +8,7 @@ import { useStore, type StoreData } from './StoreContext.tsx';
 import type { ReplacementApproval } from './UnsavedChangesContext.tsx';
 import type { BitmapSource, Ctx2D, Pos, RectXY, Size } from './general-types.ts';
 import { useSetToolArgs } from './set-tool-args.ts';
+import { StaleOwnerError } from './foreground-authority.ts';
 import { admitAppendCopy } from './append-admission.ts';
 import {
   carryAppendRefusal,
@@ -888,7 +889,14 @@ export const useLayers = () => {
             : undefined,
           currentLayers
         );
-      const taken = runAsOwner ? runAsOwner(publish) : publish();
+      let taken: boolean;
+      try {
+        taken = runAsOwner ? runAsOwner(publish) : publish();
+      } catch (error) {
+        // A command that no longer holds the page publishes nothing, which is what a replacement the Store refused did.
+        if (!(error instanceof StaleOwnerError)) throw error;
+        taken = false;
+      }
       // A replacement the store refused published nothing: no raster changes hands, the copy made for it is closed below,
       // and the caller is told it was not opened.
       if (!taken) return false;

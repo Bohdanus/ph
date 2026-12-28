@@ -20,7 +20,7 @@ import {
 } from '../../hooks/document-gesture.ts';
 import { KeyboardEventsProvider, useKeyDownShortcut, type KeyboardShortcut } from '../../hooks/useKeyboardEvents.tsx';
 import { announceForegroundRefusal, foregroundAdmits } from '../foreground-authority.ts';
-import { createOpenDecodeLane } from '../open-decode-lane.ts';
+import { createOpenDecodeLane, type OpenClaim } from '../open-decode-lane.ts';
 import { createOpenPhysicalScope, openPhysicalScope } from '../open-physical-scope.ts';
 import { StoreProvider, useStore } from '../StoreContext.tsx';
 import { FileProvider, HELD_EDIT_NOTICE, useFile, type ImageUploadResponse } from '../useFile.tsx';
@@ -167,12 +167,14 @@ describe('the refusal channel of the page scope', () => {
       scope
     );
     made.mount();
-    expect(scope.refusals.size).toBe(1);
-    scope.decoding.set(Symbol('held'), 'held.png');
+    expect(scope.observe().refusalWatchers).toBe(1);
+    const held = Symbol('held');
+    scope.hold(held);
+    scope.startDecoding(held, 'held.png');
     announceForegroundRefusal(scope);
     expect(busy).toHaveBeenCalledExactlyOnceWith('held.png', false);
     made.unmount();
-    expect(scope.refusals.size).toBe(0);
+    expect(scope.observe().refusalWatchers).toBe(0);
     announceForegroundRefusal(scope);
     expect(busy).toHaveBeenCalledTimes(1);
   });
@@ -181,10 +183,10 @@ describe('the refusal channel of the page scope', () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const scope = createOpenPhysicalScope();
     const told = vi.fn();
-    scope.refusals.set({}, () => {
+    scope.watchRefusals({}, () => {
       throw new Error('a broken notice');
     });
-    scope.refusals.set({}, told);
+    scope.watchRefusals({}, told);
     expect(() => announceForegroundRefusal(scope)).not.toThrow();
     expect(told).toHaveBeenCalledTimes(1);
   });
@@ -214,17 +216,29 @@ function mountApp(onCommit?: () => void) {
 }
 
 function startDecode(name: string) {
+  let settle!: (data: ImageUploadResponse) => void;
   loadDocumentFile.mockReturnValueOnce(
-    new Promise<ImageUploadResponse>(() => {
+    new Promise<ImageUploadResponse>((resolve) => {
       // Held: the test decides when, and whether, it settles.
+      settle = resolve;
     })
   );
   const hold = mounted.files.reserveOpen();
   if (!hold) throw new Error('the custody was not free');
+  let pending!: Promise<OpenClaim | null>;
   act(() => {
-    void mounted.files.decodeForOpen(file(name), () => true, hold);
+    pending = mounted.files.decodeForOpen(file(name), () => true, hold);
   });
-  expect(openPhysicalScope().decoding.size).toBe(1);
+  expect(openPhysicalScope().observe().decoding).toHaveLength(1);
+  return {
+    /** The decode settles and its claim is given back: the custody ends, as it does for a command that has nothing to publish. */
+    end: async () => {
+      await act(async () => {
+        settle({ fileName: name, image: document.createElement('img') });
+        (await pending)?.release('refused');
+      });
+    },
+  };
 }
 
 describe('what the page says when a write is refused for the decode that holds it', () => {
@@ -263,9 +277,9 @@ describe('a stroke, a drag and a shortcut while a decode holds the page', () => 
     loadDocumentFile.mockReset();
   });
 
-  it('starts no gesture, says why, and starts one once the decode has ended', () => {
+  it('starts no gesture, says why, and starts one once the decode has ended', async () => {
     mountApp();
-    startDecode('held.png');
+    const decode = startDecode('held.png');
     let claimed = true;
     act(() => {
       claimed = claimDocumentGesture('brush-stroke', 7);
@@ -277,9 +291,7 @@ describe('a stroke, a drag and a shortcut while a decode holds the page', () => 
     releaseDocumentGesture('brush-stroke', 7);
     expect(isDocumentGestureOpen()).toBe(false);
 
-    act(() => {
-      for (const token of [...openPhysicalScope().decoding.keys()]) openPhysicalScope().decoding.delete(token);
-    });
+    await decode.end();
     expect(foregroundAdmits()).toBe(true);
     expect(claimDocumentGesture('brush-stroke', 7)).toBe(true);
     releaseDocumentGesture('brush-stroke', 7);
@@ -302,7 +314,7 @@ describe('a stroke, a drag and a shortcut while a decode holds the page', () => 
     return null;
   }
 
-  it('refuses a shortcut that would mutate the document and runs one that does not', () => {
+  it('refuses a shortcut that would mutate the document and runs one that does not', async () => {
     mountApp();
     const mutating = vi.fn();
     const reading = vi.fn();
@@ -312,16 +324,14 @@ describe('a stroke, a drag and a shortcut while a decode holds the page', () => 
         <Shortcut shortcut={{ key: 'x', onKeyDown: reading, mutatesDocument: false }} />
       </KeyboardEventsProvider>
     );
-    startDecode('held.png');
+    const decode = startDecode('held.png');
     fireEvent.keyDown(document, { key: 'z' });
     fireEvent.keyDown(document, { key: 'x' });
     expect(mutating).not.toHaveBeenCalled();
     expect(reading).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId('file-open-notice').textContent).toContain('still being opened');
 
-    act(() => {
-      for (const token of [...openPhysicalScope().decoding.keys()]) openPhysicalScope().decoding.delete(token);
-    });
+    await decode.end();
     fireEvent.keyDown(document, { key: 'z' });
     expect(mutating).toHaveBeenCalledTimes(1);
   });

@@ -13,7 +13,7 @@
  * that a reload is needed.
  */
 import { releaseCanvas } from '../util/release-canvas.ts';
-import { runAsForegroundOwner } from './foreground-authority.ts';
+import { StaleOwnerError } from './foreground-authority.ts';
 import { createOpenPhysicalScope, openPhysicalScope, type OpenPhysicalScope } from './open-physical-scope.ts';
 import type { ReplacementApproval } from './UnsavedChangesContext.tsx';
 import type { ImageUploadResponse } from './useFile.tsx';
@@ -219,10 +219,10 @@ function discard(data: ImageUploadResponse, scope: OpenPhysicalScope) {
         unretiredKeys.set(data, key);
       }
       const question = key;
-      if (!scope.unconfirmed.has(question)) {
-        scope.unconfirmed.set(question, () => {
+      if (!scope.hasQuestion(question)) {
+        const unregister = scope.registerQuestion(question, () => {
           const stillUnconfirmed = retirePass(data, []);
-          if (!stillUnconfirmed) scope.unconfirmed.delete(question);
+          if (!stillUnconfirmed) unregister();
           return stillUnconfirmed;
         });
       }
@@ -258,6 +258,8 @@ export function createOpenDecodeLane(
 ): OpenDecodeLane {
   /** This lane, for the scope's notices to the lanes that are not it. */
   const self = {};
+  /** Undoes this lane's registrations in the scope; each ends only its own. */
+  let unwatch: Array<() => void> = [];
   let mounted = true;
   /**
    * Counts unmounts. A hold or a decode belongs to the lifetime it began in: a provider that was torn down and mounted again
@@ -290,8 +292,7 @@ export function createOpenDecodeLane(
   function end(token: symbol) {
     if (custody?.token !== token) return;
     custody = null;
-    physical.decoding.delete(token);
-    physical.reserved.delete(token);
+    physical.release(token);
     stopClock();
     try {
       reports.idle();
@@ -300,34 +301,22 @@ export function createOpenDecodeLane(
       console.error('Open: the notice that the lane is free failed', error);
     }
     // Another lane of the page may have refused a command for want of this custody: it is told too, and one that fails strands nothing.
-    for (const [lane, notify] of [...physical.listeners]) {
-      if (lane === self) continue;
-      try {
-        notify();
-      } catch (error) {
-        console.error('Open: the notice that another lane is free failed', error);
-      }
-    }
+    physical.notifyIdle(self);
+  }
+
+  /**
+   * The publication of the custody `token` names, for the command that holds `permitted`. A command that no longer holds it runs
+   * nothing and is told so: it must not make a write as anyone would, which an idle editor admits (PEMSG-7819).
+   */
+  function ownerRunner(token: symbol, permitted: () => boolean): <T>(fn: () => T) => T {
+    return <T>(fn: () => T): T => {
+      if (!permitted()) throw new StaleOwnerError();
+      return physical.delegate(token, permitted, fn);
+    };
   }
 
   /** Whether memory an earlier command owned is still not confirmed freed; each question tries once more to confirm it. */
-  function memoryIsUnconfirmed(): boolean {
-    for (const stillHeld of [...physical.unconfirmed.values()]) {
-      try {
-        if (stillHeld()) return true;
-      } catch (error) {
-        // A question that cannot answer is not an answer that the memory is free: the file is refused, and a later question that
-        // answers no lets it through. The report cannot replace that outcome.
-        try {
-          console.error('Open: the question whether memory is confirmed freed failed', error);
-        } catch {
-          // The sink failed; the refusal stands.
-        }
-        return true;
-      }
-    }
-    return false;
-  }
+  const memoryIsUnconfirmed = (): boolean => physical.memoryUnconfirmed();
 
   /** A question that cannot answer is not an answer that no gesture is open. */
   function gestureHolds(): boolean {
@@ -361,28 +350,6 @@ export function createOpenDecodeLane(
     }
   }
 
-  /** The file of a custody another lane began, if one is decoding: the memory it uses is not this lane's to count or to end. */
-  function decodingElsewhere(token: symbol): string | null {
-    for (const [other, name] of physical.decoding) if (other !== token) return name;
-    return null;
-  }
-
-  /**
-   * The last look before a hold turns into a decode: a custody another lane began since this one was taken stops this one before
-   * any read or canvas, and the hold is ended and the refusal said. Holds that have not begun already keep a second lane out, so
-   * this is the defence for any other way the page could reach two begun custodies, not a path the lanes take today.
-   */
-  function refusedForForeignDecode(token: symbol): boolean {
-    const name = decodingElsewhere(token);
-    if (name === null) return false;
-    try {
-      end(token);
-    } finally {
-      refuse(name);
-    }
-    return true;
-  }
-
   function refuse(holder: string | null = custody?.phase === 'decoding' ? custody.name : null) {
     try {
       reports.busy(holder, overdue);
@@ -404,14 +371,14 @@ export function createOpenDecodeLane(
       return null;
     }
     // A custody this lane does not hold is another (replaced) provider's decode that has not ended: not free, whatever this lane knows.
-    const elsewhere = physical.decoding.values().next();
-    if (!elsewhere.done) {
-      refuse(elsewhere.value);
+    const elsewhere = physical.decoding();
+    if (elsewhere !== null) {
+      refuse(elsewhere);
       return null;
     }
     // Another lane's hold that has not started to decode is as much a custody: its command may be asking a question or showing a
     // chooser, and a second command of another lane asking beside it is what the hold is for (PEMSG-7566).
-    if (physical.reserved.size > 0) {
+    if (physical.hasHold()) {
       refuse(null);
       return null;
     }
@@ -426,11 +393,12 @@ export function createOpenDecodeLane(
     // request takes the custody only while it is still free and in the lifetime it began in, so a reentrant reservation is never
     // overwritten and never strands the one that was made first (PEWORK-1752).
     if (!alive(born)) return null;
-    if (custody || physical.decoding.size > 0 || physical.reserved.size > 0) {
+    const token = Symbol('open-custody');
+    // The scope takes the hold only while nothing holds, whatever this lane knows, and the two are one step: no code runs between.
+    if (custody || !physical.hold(token)) {
       refuse();
       return null;
     }
-    const token = Symbol('open-custody');
     const handle: OpenReservation = Object.freeze({
       // The hold's own lifetime: it stays live through the decode it became, and ends with the custody.
       isLive: () => alive(born) && custody?.token === token,
@@ -439,8 +407,7 @@ export function createOpenDecodeLane(
       },
     });
     custody = { token, phase: 'reserved', handle, born };
-    // Recorded before any report, so a report that reserves in another lane finds this hold.
-    physical.reserved.add(token);
+    // Recorded in the scope before any report, so a report that reserves in another lane finds this hold.
     startClock();
     try {
       reports.started();
@@ -476,7 +443,7 @@ export function createOpenDecodeLane(
         isCurrent: () => stillHeld() && (approval?.isCurrent() ?? true),
         renew: async () => stillHeld() && (approval ? await approval.renew() : true) && stillHeld(),
       }),
-      runAsOwner: (fn) => (held() ? runAsForegroundOwner({ token, permitted: held }, fn) : fn()),
+      runAsOwner: ownerRunner(token, held),
       release: (outcome) => {
         if (released) return;
         released = true;
@@ -499,8 +466,7 @@ export function createOpenDecodeLane(
    */
   async function run(file: File, token: symbol, born: number, wanted: () => boolean): Promise<OpenClaim | null> {
     custody = { token, phase: 'decoding', name: file.name };
-    physical.reserved.delete(token);
-    physical.decoding.set(token, file.name);
+    physical.startDecoding(token, file.name);
     startClock();
     // Set when the decoder was told to stop because of the command, not because the provider went away: whatever it then ends
     // with is its stop, not a failure of the file.
@@ -578,15 +544,13 @@ export function createOpenDecodeLane(
         return null;
       }
       if (!stillHeld()) return null;
-      if (refusedForForeignDecode(token)) return null;
       custody = { token, phase: 'decoding', name };
-      physical.reserved.delete(token);
-      physical.decoding.set(token, name);
+      physical.startDecoding(token, name);
       startClock();
       const isLive = () => alive(born) && custody?.token === token;
       return Object.assign(() => end(token), {
         isLive,
-        runAsOwner: <T>(fn: () => T): T => (isLive() ? runAsForegroundOwner({ token, permitted: isLive }, fn) : fn()),
+        runAsOwner: ownerRunner(token, isLive),
       });
     },
     enter: (file, isWanted, reservation) => {
@@ -668,20 +632,22 @@ export function createOpenDecodeLane(
       // After every question the command was asked, and immediately before the hold turns into a decode. The last question may have
       // promoted this very hold (a nested command), so the exact hold is asked once more: a second producer never starts beside it.
       if (!holds()) return Promise.resolve(null);
-      if (refusedForForeignDecode(current.token)) return Promise.resolve(null);
       return run(file, current.token, current.born, wantedStill);
     },
     mount: () => {
       mounted = true;
-      physical.listeners.set(self, () => reports.idle());
-      // A write refused for the decode that holds the page is told as that file being opened (PEWORK-1749).
-      physical.refusals.set(self, () => refuse(physical.decoding.values().next().value ?? null));
+      unwatch.forEach((undo) => undo());
+      unwatch = [
+        physical.watchIdle(self, () => reports.idle()),
+        // A write refused for the decode that holds the page is told as that file being opened (PEWORK-1749).
+        physical.watchRefusals(self, () => refuse(physical.decoding())),
+      ];
     },
     unmount: () => {
       mounted = false;
       lifetime++;
-      physical.listeners.delete(self);
-      physical.refusals.delete(self);
+      unwatch.forEach((undo) => undo());
+      unwatch = [];
       // A hold with no decode is only a promise to ask; its command is told by the provider going away. A decode keeps its custody.
       if (custody?.phase === 'reserved') end(custody.token);
     },

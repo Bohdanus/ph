@@ -102,7 +102,7 @@ async function decoding(name: string) {
     settle(psd(name));
     claim = (await opening)!;
   });
-  expect([...openPhysicalScope().decoding.values()]).toEqual([name]);
+  expect(openPhysicalScope().observe().decoding).toEqual([name]);
   return claim;
 }
 

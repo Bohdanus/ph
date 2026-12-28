@@ -1,5 +1,4 @@
-import { runAsForegroundOwner } from '../../contexts/foreground-authority.ts';
-import { openPhysicalScope } from '../../contexts/open-physical-scope.ts';
+import { runAsDecodingOwnerForTests } from '../../contexts/open-physical-scope.ts';
 
 /**
  * Runs `fn` as an admitted write of the custody that is decoding on the page right now (PEWORK-1749).
@@ -11,6 +10,5 @@ import { openPhysicalScope } from '../../contexts/open-physical-scope.ts';
  * nothing to delegate to and `fn` simply runs.
  */
 export function asDecodingOwner<T>(fn: () => T): T {
-  const [token] = openPhysicalScope().decoding.keys();
-  return token ? runAsForegroundOwner({ token, permitted: () => true }, fn) : fn();
+  return runAsDecodingOwnerForTests(fn);
 }

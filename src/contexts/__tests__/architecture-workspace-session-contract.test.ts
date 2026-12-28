@@ -980,6 +980,14 @@ const MODULE_STATE: Readonly<Record<string, readonly [ModuleStateVerdict, string
     'app-global',
     'one cached encoder initialization promise for the codec, reset on failure',
   ],
+  'src/contexts/open-physical-scope.ts clearScope': [
+    'app-global',
+    'a function reference the scope class body sets once, so the test reset reaches the private fields without being a member of the class; it holds no state (PEDEC-50)',
+  ],
+  'src/contexts/open-physical-scope.ts delegateAsDecoder': [
+    'app-global',
+    'a function reference the scope class body sets once, for the helper tests use to publish as the decoding custody; it holds no state (PEDEC-50)',
+  ],
   'src/contexts/StoreContext.tsx forceLegacyMode': ['app-global', 'a dev and test switch for the whole app'],
   'src/contexts/asset-registry.ts defaultRegistry': [
     'app-global',
@@ -1126,10 +1134,6 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
   'src/contexts/parked-release-receipt.ts spent': [
     'app-global',
     'a WeakSet of the receipts the Store has spent, so one accepted close retires its photo once; identity only, retains nothing once a receipt is dropped (PEWORK-1751)',
-  ],
-  'src/contexts/foreground-authority.ts running': [
-    'app-global',
-    'the custody tokens of the publications running right now, pushed and popped around one synchronous call: empty between calls, so it retains nothing (PEWORK-1749)',
   ],
   'src/contexts/open-decode-lane.ts heldUploads': [
     'app-global',
@@ -1486,7 +1490,7 @@ describe('census: the store actions, fields and module state, classified', () =>
     const lets = moduleLevelLets();
     expect(lets.filter((l) => !Object.hasOwn(MODULE_STATE, l))).toEqual([]);
     expect(Object.keys(MODULE_STATE).filter((l) => !lets.includes(l))).toEqual([]);
-    expect(lets.length).toBe(33);
+    expect(lets.length).toBe(35);
     expect(read('src/contexts/useFile.tsx')).not.toMatch(/lastExportMarker|getLastExportMarker|exportMarkerSeq/);
   });
 
