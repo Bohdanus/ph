@@ -12,6 +12,7 @@ import {
   syncColorSamplerFrame,
   useColorSamplers,
 } from '../../../tools/color-sampler-store.ts';
+import { forgetPaintedDocument, markPaintedDocument } from '../../../contexts/painted-document.ts';
 import type { ColorSampler } from '../../../tools/colorSampler.ts';
 
 /** The published sampler list, read over a real subscription rather than off the module. */
@@ -222,6 +223,7 @@ describe('EyedropperToolArea', () => {
     dispatchMock.mockClear();
     storeState.documentFrame = { x: 0, y: 0, width: 4, height: 4 };
     storeState.renderSelector.source = 'legacy';
+    forgetPaintedDocument(workspaceCanvas);
     toolState.toolArgs = { sampleSize: 1, sampleAllLayers: false, toolName: 'eyedropper' };
     composited = createCompositedImageData(4, 4);
     workspaceCanvas.width = 4;
@@ -889,5 +891,60 @@ describe('EyedropperToolArea Shift-click, which places a color sampler', () => {
 
     expect(storedSamplers()).toEqual([]);
     expect(consoleErrorSpy).toHaveBeenCalledWith(EYEDROPPER_ALL_LAYERS_UNSUPPORTED, expect.any(String));
+  });
+
+  // PEWORK-1781: the canvas element is reused from photo to photo, so it can still hold the previous one's pixels.
+  describe('a canvas still painted with another document', () => {
+    beforeEach(() => {
+      resetColorSamplersForTest();
+      markPaintedDocument(workspaceCanvas, 'doc-B');
+    });
+
+    const renderWithProbe = () => {
+      renders = [];
+      const { container } = render(
+        <>
+          <EyedropperToolArea className="test-eyedropper-area" />
+          <SamplerProbe />
+        </>
+      );
+      return container.firstElementChild as HTMLDivElement;
+    };
+
+    it.each([{ altKey: false }, { altKey: true }])('sets no swatch from it (%o)', ({ altKey }) => {
+      tap(renderArea(), { button: 0, clientX: 1, clientY: 0, altKey });
+
+      expect(colorActions()).toEqual([]);
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
+    });
+
+    it('places no sampler from it', () => {
+      tap(renderWithProbe(), { button: 0, clientX: 1, clientY: 0, shiftKey: true });
+
+      expect(renders.at(-1)).toEqual([]);
+    });
+
+    it('samples again once this document has painted the canvas', () => {
+      const area = renderWithProbe();
+      markPaintedDocument(workspaceCanvas, storeState.documentId);
+
+      tap(area, { button: 0, clientX: 1, clientY: 0 });
+      tap(area, { button: 0, clientX: 1, clientY: 0, shiftKey: true });
+
+      expect(colorActions()).toEqual([{ type: 'SET_COLOR', payload: '#00ff00' }]);
+      expect(renders.at(-1)).toHaveLength(1);
+    });
+
+    it('still deletes a marker, which reads no pixel', () => {
+      const area = renderWithProbe();
+      markPaintedDocument(workspaceCanvas, storeState.documentId);
+      tap(area, { button: 0, clientX: 1, clientY: 0, shiftKey: true });
+      expect(renders.at(-1)).toHaveLength(1);
+      markPaintedDocument(workspaceCanvas, 'doc-B');
+
+      tap(area, { button: 0, clientX: 1, clientY: 0, shiftKey: true, altKey: true });
+
+      expect(renders.at(-1)).toEqual([]);
+    });
   });
 });
