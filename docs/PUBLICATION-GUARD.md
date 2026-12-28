@@ -317,7 +317,7 @@ observed to hold and when, and for each required name the strongest result with 
 - A GitHub re-run of an old main run keeps its original `created_at`, so one older than the lookback window is invisible.
 - If the mirror main is ever updated without a `push` workflow run (`[skip ci]`), registration never appears and the
   guard stays `DEFERRED` (fail closed) until an owner decides.
-- An ambient `PH_HEAVY_HELD=1` in the pushing shell makes `ph-heavy` reuse an unverified slot only on an unprotected run of a label that is not a whole suite. Under `PH_HEAVY_REQUIRE_PROTECTION=1` it is believed only if a live slot holder is an ancestor process, also in CI and on a platform without slots, where nothing can prove it and the run is DEFERRED or takes a slot itself. The whole-suite labels (`test`, `test:e2e:unit`, `test:e2e:unit:coverage`) ask the same of the `suite` slot wherever that rule applies (docs/TESTING.md, whole-suite exclusion). A branch push's `gate:push` takes no slot at all.
+- An ambient `PH_HEAVY_HELD=1` in the pushing shell is believed by an unprotected run unless the whole-suite rule applies to its label (`test`, `test:e2e:unit`, `test:e2e:unit:coverage`; docs/TESTING.md, whole-suite exclusion). A protected run (`PH_HEAVY_REQUIRE_PROTECTION=1`) believes it only when a live slot holder is an ancestor process, also in CI. A platform without slots can prove nothing, so such a run is DEFERRED. A branch push's `gate:push` takes no slot at all.
 - The keepalive covers origin in `publish-main.mjs` only.
 - **Windows cannot publish main, by design.** The heavy slot (`scripts/lib/ph-lock`) is a perl/fcntl keeper for linux and
   darwin only; on win32 `acquire` reports `unsupported platform win32`. Work that does not require protection still runs
