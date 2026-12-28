@@ -1118,6 +1118,10 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
     'app-global',
     'a WeakMap from the decoded data an importer said it failed on before publishing to a weak reference to that failure, spent when read, so the lane frees data it never opened from and a long-lived error object cannot retain a decoded document (PEWORK-1672)',
   ],
+  'src/contexts/open-decode-lane.ts unretiredKeys': [
+    'app-global',
+    'a WeakMap from a decoded result that could not be confirmed freed to the key of its question in a scope, so a result discarded twice keeps one question (PEWORK-1747)',
+  ],
   'src/contexts/open-decode-lane.ts publishedUploads': [
     'app-global',
     'a WeakSet of decoded upload objects already handed to a publisher, so one file is never published twice',

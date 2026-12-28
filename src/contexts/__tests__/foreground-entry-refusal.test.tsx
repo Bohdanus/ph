@@ -55,25 +55,39 @@ describe('the lane and a gesture that was open first', () => {
     return { made, started };
   }
 
-  it('decodes nothing for a file chosen while a gesture is open, says so, and gives the hold back', async () => {
+  it('takes no hold at all while a gesture is open, says so, and asks nothing', () => {
     const gestureOpen = vi.fn();
-    const { made, started } = lane(() => true, { gestureOpen });
+    const { made } = lane(() => true, { gestureOpen });
+    expect(made.reserve()).toBeNull();
+    expect(gestureOpen).toHaveBeenCalledTimes(1);
+  });
+
+  it('decodes nothing for a file chosen after a gesture opened over its hold, says so, and gives the hold back', async () => {
+    let open = false;
+    const gestureOpen = vi.fn();
+    const { made, started } = lane(() => open, { gestureOpen });
     const hold = made.reserve()!;
+    expect(hold).not.toBeNull();
+    // A chooser is showing and a stroke begins: the hold turns into nothing.
+    open = true;
     expect(await made.enter(file('a.png'), () => true, hold)).toBeNull();
     expect(started).toEqual([]);
     expect(gestureOpen).toHaveBeenCalledTimes(1);
-    // The hold went with the refusal: the next command is not told the custody is taken.
+    open = false;
     const next = made.reserve();
     expect(next).not.toBeNull();
     next?.release();
   });
 
   it('refuses a command that decodes by itself (Add Photo, Recover) the same way', () => {
+    let open = false;
     const gestureOpen = vi.fn();
-    const { made } = lane(() => true, { gestureOpen });
+    const { made } = lane(() => open, { gestureOpen });
     const hold = made.reserve()!;
+    open = true;
     expect(made.begin(hold, 'recover.psd')).toBeNull();
     expect(gestureOpen).toHaveBeenCalledTimes(1);
+    open = false;
     expect(made.reserve()).not.toBeNull();
   });
 

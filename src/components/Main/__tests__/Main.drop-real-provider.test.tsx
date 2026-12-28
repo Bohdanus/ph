@@ -494,8 +494,29 @@ describe('600/601 drop scenarios through the real provider', () => {
     expect(snap()).toEqual(before);
     await releaseBrush({ commit: true });
     expect(dialog()).toBeNull();
+    // The stroke committed exactly once, as it would have with no file dropped.
     expect(snap().historyIds).toHaveLength(before.historyIds.length + 1);
     expect(loadDocumentFile).not.toHaveBeenCalled();
+    // And a fresh drop after it settled is asked about the stroke, and opens.
+    loadDocumentFile.mockResolvedValueOnce(decoded('a.png'));
+    drop(png('a.png'));
+    fireEvent.click(await screen.findByTestId('confirm-dialog-confirm-button'));
+    await waitFor(() => expect(live().fileName).toBe('a.png'));
+  });
+
+  it('S2l2 a stroke in progress over unsaved work: the drop is refused before it asks anything', async () => {
+    await withDocumentB();
+    editDocument();
+    pressBrush();
+    const before = snap();
+    drop(png('a.png'));
+    await flush();
+    // Refused at the door: no question is put over the stroke, so there is no answer to keep, lose or replay later.
+    expect(dialog()).toBeNull();
+    expect(loadDocumentFile).not.toHaveBeenCalled();
+    expect(snap()).toEqual(before);
+    await releaseBrush({ commit: false });
+    expect(snap()).toEqual(before);
   });
 
   it('S2m a stroke that ends without committing: the file chosen after it opens, with no question', async () => {

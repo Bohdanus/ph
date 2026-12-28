@@ -182,6 +182,30 @@ describe('the question a refused result leaves behind', () => {
     expect(scope.unconfirmed.size).toBe(0);
   });
 
+  it('keeps one question for a result that is discarded twice, and asks again for one that confirmed and failed later', () => {
+    const scope = createOpenPhysicalScope();
+    const holds = { width: true, height: false };
+    const data = layered(canvas(holds).bitmap);
+    discardUnpublished(data, scope);
+    discardUnpublished(data, scope);
+    expect(scope.unconfirmed.size).toBe(1);
+    const [key] = [...scope.unconfirmed.keys()];
+
+    // The same result in a second scope has a question there as well, under the same key.
+    const other = createOpenPhysicalScope();
+    discardUnpublished(data, other);
+    expect([...other.unconfirmed.keys()]).toEqual([key]);
+
+    holds.width = false;
+    expect([...scope.unconfirmed.values()][0]()).toBe(false);
+    expect(scope.unconfirmed.size).toBe(0);
+    // Confirmed once; if the same result fails to retire again, it is a new question.
+    holds.width = true;
+    const again = layered(canvas({ width: true, height: false }).bitmap);
+    discardUnpublished(again, scope);
+    expect(scope.unconfirmed.size).toBe(1);
+  });
+
   it('registers a Recover discard with the scope it is given, and with no other', () => {
     const own = createOpenPhysicalScope();
     const other = createOpenPhysicalScope();

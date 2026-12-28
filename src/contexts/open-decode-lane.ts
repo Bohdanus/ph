@@ -212,13 +212,21 @@ function discard(data: ImageUploadResponse, scope: OpenPhysicalScope) {
   const failures: unknown[] = [];
   if (retirePass(data, failures)) {
     try {
-      // One key for each result, made without anything that can fail: a hand-back never throws, whatever it is handing back.
-      const key = `open-decode-lane:unretired:${Date.now().toString(36)}:${Math.random().toString(36).slice(2)}`;
-      scope.unconfirmed.set(key, () => {
-        const stillUnconfirmed = retirePass(data, []);
-        if (!stillUnconfirmed) scope.unconfirmed.delete(key);
-        return stillUnconfirmed;
-      });
+      // One key for each result, made without anything that can fail: a hand-back never throws, whatever it is handing back. A result
+      // that is handed back twice keeps the question it already has, so there is one for each result however often it is discarded.
+      let key = unretiredKeys.get(data);
+      if (key === undefined) {
+        key = `open-decode-lane:unretired:${Date.now().toString(36)}:${Math.random().toString(36).slice(2)}`;
+        unretiredKeys.set(data, key);
+      }
+      const question = key;
+      if (!scope.unconfirmed.has(question)) {
+        scope.unconfirmed.set(question, () => {
+          const stillUnconfirmed = retirePass(data, []);
+          if (!stillUnconfirmed) scope.unconfirmed.delete(question);
+          return stillUnconfirmed;
+        });
+      }
     } catch (error) {
       failures.push(error);
     }
@@ -400,6 +408,13 @@ export function createOpenDecodeLane(
     // chooser, and a second command of another lane asking beside it is what the hold is for (PEMSG-7566).
     if (physical.reserved.size > 0) {
       refuse(null);
+      return null;
+    }
+    // The command admitted first owns the document (PEWORK-1749): a stroke, a drag or a pending edit that is open settles before any
+    // file is asked about, so no question is put over it and nothing is half-opened beside it. A gesture that opens later, while a
+    // chooser is showing, is stopped again where the hold turns into a decode.
+    if (gestureHolds()) {
+      refuseGestureOpen();
       return null;
     }
     const token = Symbol('open-custody');
@@ -661,6 +676,8 @@ export function createOpenDecodeLane(
 }
 
 const heldUploads = new WeakMap<ImageUploadResponse, OpenClaim>();
+/** The key of the question a result that could not be confirmed freed left with a scope: one for each result, whatever the scope. */
+const unretiredKeys = new WeakMap<ImageUploadResponse, string>();
 /** What `publishUpload` has been given: a picker request's data is published once. */
 const publishedUploads = new WeakSet<ImageUploadResponse>();
 
