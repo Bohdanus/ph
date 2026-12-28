@@ -117,8 +117,8 @@ export class HistoryModel {
     return this.position;
   }
 
-  /** Where the "Current state" marker sits in the panel, which lists the newest entry first. */
-  get currentFromTop(): number {
+  /** Where the "Current state" marker sits in the panel, counted from the newest entry, which the panel lists last. */
+  get currentFromNewest(): number {
     return this.entries.length - 1 - this.position;
   }
 
@@ -136,7 +136,7 @@ export class HistoryModel {
 export type AuditPrediction = {
   length: number;
   cursor: number;
-  currentFromTop: number;
+  currentFromNewest: number;
   visible: number[];
   tail: number[];
 };
@@ -148,7 +148,7 @@ export function predictAfterBlocks(blocks: number): AuditPrediction {
   return {
     length: model.length,
     cursor: model.cursor,
-    currentFromTop: model.currentFromTop,
+    currentFromNewest: model.currentFromNewest,
     visible: model.visible(),
     tail: model.tail(),
   };
@@ -291,8 +291,8 @@ export type AuditSnapshot = {
   liveImageBitmap: number;
   /** Rows in the history panel. */
   historyRows: number;
-  /** Index, counted from the top, of the row marked "Current state"; -1 when none is. */
-  currentFromTop: number;
+  /** Index, counted from the newest row, of the row marked "Current state"; -1 when none is. */
+  currentFromNewest: number;
 };
 
 /** A reading with the layers the model says are visible at that moment. */
@@ -445,9 +445,9 @@ export function judgeExactCheckpoint(
   if (snapshot.historyRows !== wantedRows) {
     findings.push(`${label}: ${snapshot.historyRows} history rows, the model predicts ${wantedRows}`);
   }
-  if (snapshot.currentFromTop !== prediction.currentFromTop) {
+  if (snapshot.currentFromNewest !== prediction.currentFromNewest) {
     findings.push(
-      `${label}: the current-state marker is ${snapshot.currentFromTop} rows from the top, the model predicts ${prediction.currentFromTop}`
+      `${label}: the current-state marker is ${snapshot.currentFromNewest} rows from the newest, the model predicts ${prediction.currentFromNewest}`
     );
   }
   return findings;
@@ -603,7 +603,7 @@ export function judgeChurn(
     'domCanvases',
     'liveHtmlCanvas',
     'historyRows',
-    'currentFromTop',
+    'currentFromNewest',
   ];
   readings.forEach((reading, index) => {
     for (const key of exact) {
@@ -704,9 +704,9 @@ export function judgeDiscard(
       `${after.liveHtmlCanvas} live HTMLCanvasElement objects after the discard but ${after.domCanvases} in the document`
     );
   }
-  if (after.historyRows !== baseline.historyRows || after.currentFromTop !== baseline.currentFromTop) {
+  if (after.historyRows !== baseline.historyRows || after.currentFromNewest !== baseline.currentFromNewest) {
     findings.push(
-      `history shows ${after.historyRows} rows with the marker ${after.currentFromTop} from the top after the discard, the empty document showed ${baseline.historyRows} and ${baseline.currentFromTop}`
+      `history shows ${after.historyRows} rows with the marker ${after.currentFromNewest} from the newest after the discard, the empty document showed ${baseline.historyRows} and ${baseline.currentFromNewest}`
     );
   }
   if (after.listeners > baseline.listeners + LEAK_TOLERANCE.discardListenersSlack) {

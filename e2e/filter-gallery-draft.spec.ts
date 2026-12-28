@@ -1,5 +1,5 @@
 import { expect, test } from './fixtures/extended-test';
-import { getUndoButton } from './helpers/history-helpers';
+import { getUndoButton, newestOf } from './helpers/history-helpers';
 import { DEFAULT_TEST_TIMEOUT_MS } from './helpers/timeouts';
 import {
   CYAN,
@@ -64,7 +64,7 @@ test.describe('Filter Gallery: the draft belongs to its layer', () => {
     await expect(entries(page)).toHaveCount(0);
     await expectLayers(page, { a: CYAN, b: BLUE }, 'Apply commits B and leaves A');
     await expect(historyRows(page), 'Apply records exactly one state').toHaveCount(before + 1);
-    await expect(historyRows(page).first()).toContainText('filter');
+    await expect(newestOf(historyRows(page))).toContainText('filter');
 
     await getUndoButton(page).click();
     await expectLayers(page, { a: CYAN, b: YELLOW }, 'one undo removes it, and A was never changed');

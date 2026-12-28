@@ -4,6 +4,7 @@ import { expectNoDiscardPrompt } from './helpers/discard-prompt';
 import { DEFAULT_TEST_TIMEOUT_MS } from './helpers/timeouts';
 import { navigateAndSelectInFlyout, openToolFlyout } from './helpers/toolbar-helpers';
 
+import { newestOf } from './helpers/history-helpers';
 /**
  * PEWORK-264: Invert, Curves and the Filter Gallery take a whole layer of up to 25,000,000 pixels
  * (`MAX_RASTER_FILTER_PIXELS`), which covers the 24 MP camera photos that 16,777,216 refused. A
@@ -185,7 +186,7 @@ test.describe('a layer of up to 25 million pixels is filtered whole', () => {
       const startedAt = Date.now();
       const historyLabel = await runCommand(page, command);
       await expect(historyRows(page)).toHaveCount(before + 1, { timeout: 120_000 });
-      await expect(historyRows(page).first()).toContainText(historyLabel);
+      await expect(newestOf(historyRows(page))).toContainText(historyLabel);
       await expect(footerStatus(page), 'no reason is shown').toHaveCount(0);
 
       const edited = await sampleGrid(page, size);
@@ -264,7 +265,7 @@ test.describe('the Gaussian Blur dialog on a layer of 24 million pixels', () => 
     await page.keyboard.press('Enter');
     await expect(dialog).toBeHidden({ timeout: 120_000 });
     await expect(historyRows(page)).toHaveCount(before + 1, { timeout: 120_000 });
-    await expect(historyRows(page).first()).toContainText('Gaussian Blur');
+    await expect(newestOf(historyRows(page))).toContainText('Gaussian Blur');
     await expect(footerStatus(page), 'no reason is shown').toHaveCount(0);
     const okMs = Date.now() - okAt;
     await expectGrid(page, size, everyPixel(GREY_VALUE), 'a blur leaves a uniform grey as it was');
