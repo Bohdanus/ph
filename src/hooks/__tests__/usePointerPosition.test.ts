@@ -102,6 +102,7 @@ class ControllableResizeObserver implements ResizeObserver {
 
   callback: ResizeObserverCallback;
   observed: Element[] = [];
+  box: ResizeObserverBoxOptions | undefined;
   disconnectCalls = 0;
 
   constructor(callback: ResizeObserverCallback) {
@@ -109,8 +110,8 @@ class ControllableResizeObserver implements ResizeObserver {
     ControllableResizeObserver.instances.push(this);
   }
 
-  observe(el: Element) {
-    // Observing one element under two boxes (border and content) is still one observed element.
+  observe(el: Element, options?: ResizeObserverOptions) {
+    this.box = options?.box ?? 'content-box';
     if (!this.observed.includes(el)) this.observed.push(el);
   }
 
@@ -1331,9 +1332,11 @@ describe('usePointerPosition', () => {
       const onResize = vi.fn();
 
       renderHook(() => usePointerPosition({ ref: createRef(el), imageSize: IMAGE, onResize }));
-      expect(ControllableResizeObserver.instances).toHaveLength(1);
+      expect(ControllableResizeObserver.instances).toHaveLength(2);
       const observer = ControllableResizeObserver.instances[0];
       expect(observer.observed).toEqual([el]);
+      expect(ControllableResizeObserver.instances.map((item) => item.box)).toEqual(['border-box', 'content-box']);
+      expect(ControllableResizeObserver.instances[1].observed).toEqual([el]);
       onResize.mockClear();
       getBoundingClientRect.mockClear();
 
@@ -1451,7 +1454,7 @@ describe('usePointerPosition', () => {
 
       act(() => {
         ControllableResizeObserver.instances[0].emit({ width: 300, height: 300 });
-        ControllableResizeObserver.instances[0].emit({ width: 400, height: 400 });
+        ControllableResizeObserver.instances[1].emit({ width: 400, height: 400 });
         ControllableResizeObserver.instances[0].emit({ width: 500, height: 500 });
         vi.advanceTimersByTime(64);
       });
@@ -1469,14 +1472,14 @@ describe('usePointerPosition', () => {
       expect(onResize).toHaveBeenCalledTimes(1);
     });
 
-    it('disconnects the observer and cancels the pending frame on unmount', () => {
+    it('disconnects both observers and cancels the pending frame on unmount', () => {
       vi.useFakeTimers();
       vi.stubGlobal('ResizeObserver', ControllableResizeObserver);
 
       const { el } = createContainer({ left: 0, top: 0, width: 200, height: 200 });
       const cancelSpy = vi.spyOn(globalThis, 'cancelAnimationFrame');
       const { unmount } = renderHook(() => usePointerPosition({ ref: createRef(el), imageSize: IMAGE }));
-      expect(ControllableResizeObserver.instances).toHaveLength(1);
+      expect(ControllableResizeObserver.instances).toHaveLength(2);
 
       const observer = ControllableResizeObserver.instances[0];
       act(() => {
@@ -1487,6 +1490,7 @@ describe('usePointerPosition', () => {
       unmount();
 
       expect(observer.disconnectCalls).toBe(1);
+      expect(ControllableResizeObserver.instances[1].disconnectCalls).toBe(1);
       expect(cancelSpy).toHaveBeenCalled();
     });
 
