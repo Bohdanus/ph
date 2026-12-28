@@ -41,17 +41,40 @@ function fixture() {
   const gitDir = currentGitDir(task);
   ensureOwnerRecord({ worktreePath: task, gitDir, branch: currentBranch(task), host: 'codex', nativeChatId: null });
   const head = str(task, 'rev-parse', 'HEAD');
-  const runDispose = () => {
-    const url = pathToFileURL(resolve(process.cwd(), 'scripts/dispose-worktree.mjs')).href;
-    const source =
-      'import {disposeOwnedSelf} from ' +
-      JSON.stringify(url) +
-      ';disposeOwnedSelf({cwd:' +
-      JSON.stringify(task) +
-      ',getAncestors:()=>new Set([process.pid]),inspectProcesses:()=>({status:"clear",pids:[]})});';
+  const child = (body) => {
+    const url = JSON.stringify(pathToFileURL(resolve(process.cwd(), 'scripts/dispose-worktree.mjs')).href);
+    const source = 'import * as disposer from ' + url + ';' + body;
     return spawnSync(process.execPath, ['--input-type=module', '-e', source], { cwd: root, env, encoding: 'utf8' });
   };
-  return { root, task, gitDir, head, git, str, runDispose };
+  const runDispose = () =>
+    child(
+      'disposer.disposeOwnedSelf({cwd:' +
+        JSON.stringify(task) +
+        ',getAncestors:()=>new Set([process.pid]),inspectProcesses:()=>({status:"clear",pids:[]})});'
+    );
+  // The route the abandoned-worktree cleanup takes: the branch stays, the files are salvaged, then the tree is reset.
+  const runKeepBranchRemoval = (modified) => {
+    const state = {
+      absolutePath: task,
+      commonDir: join(root, '.git'),
+      mainWorktreePath: root,
+      branch: 'task/index-custody',
+      name: 'task',
+      tip: head,
+      modified,
+      untracked: 0,
+    };
+    const run = child(
+      'console.log(JSON.stringify(disposer.dispose(' +
+        JSON.stringify(root) +
+        ',' +
+        JSON.stringify(state) +
+        ',{keepBranch:true})));'
+    );
+    expect(run.status, run.stderr).toBe(0);
+    return JSON.parse(run.stdout);
+  };
+  return { root, task, gitDir, head, git, str, runDispose, runKeepBranchRemoval };
 }
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
@@ -131,5 +154,57 @@ describe('self-disposal index custody', () => {
       /staged|changed/
     );
     expect(f.git(f.task, 'show', ':file.txt').toString()).toBe('working');
+  });
+});
+
+describe('kept-branch removal index custody', () => {
+  // `modified` is what `git status` reports: nothing at all for an assume-unchanged edit.
+  it.each([
+    { name: 'a staged edit under a different working one', flag: null, modified: 1, reason: /staged/ },
+    { name: 'an edit hidden by assume-unchanged', flag: '--assume-unchanged', modified: 0, reason: /hidden/ },
+  ])('keeps the worktree with $name', ({ flag, modified, reason }) => {
+    const f = fixture();
+    const file = join(f.task, 'file.txt');
+    if (flag) f.git(f.task, 'update-index', flag, 'file.txt');
+    else {
+      writeFileSync(file, 'A');
+      f.git(f.task, 'add', 'file.txt');
+    }
+    writeFileSync(file, 'B');
+    const before = readFileSync(join(f.gitDir, 'index'));
+    const result = f.runKeepBranchRemoval(modified);
+    expect(result.worktreeRemoved).toBe(false);
+    expect(result.steps.join('\n')).toMatch(reason);
+    expect(readFileSync(join(f.gitDir, 'index'))).toEqual(before);
+    expect(readFileSync(file, 'utf8')).toBe('B');
+  });
+
+  it('keeps the registration, and its index, of a worktree whose directory is gone', () => {
+    const f = fixture();
+    writeFileSync(join(f.task, 'file.txt'), 'A');
+    f.git(f.task, 'add', 'file.txt');
+    const before = readFileSync(join(f.gitDir, 'index'));
+    rmSync(f.task, { recursive: true });
+    const result = f.runKeepBranchRemoval(1);
+    expect(result.worktreeRemoved, result.steps.join('\n')).toBe(false);
+    expect(readFileSync(join(f.gitDir, 'index'))).toEqual(before);
+  });
+
+  it('refuses to judge an index that a Git path override points elsewhere', () => {
+    const f = fixture();
+    vi.stubEnv('GIT_INDEX_FILE', join(f.root, 'elsewhere'));
+    try {
+      expect(() => captureDisposalIndex({ worktreePath: f.task, head: f.head })).toThrow(/overrides/);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('still removes a worktree whose edits are only in the working tree, after salvaging them', () => {
+    const f = fixture();
+    writeFileSync(join(f.task, 'file.txt'), 'B');
+    const result = f.runKeepBranchRemoval(1);
+    expect(result.worktreeRemoved, result.steps.join('\n')).toBe(true);
+    expect(readFileSync(join(result.salvage.dir, 'tracked.patch'), 'utf8')).toContain('+B');
   });
 });
