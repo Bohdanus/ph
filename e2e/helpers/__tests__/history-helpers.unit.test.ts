@@ -9,6 +9,8 @@ import {
   canvasBands,
   getRedoButton,
   getUndoButton,
+  newestOf,
+  oldestOf,
   waitForBandInked,
   waitForBands,
   visibleCanvasBox,
@@ -571,5 +573,22 @@ describe('known gaps (it.fails tripwires)', () => {
   it.fails('throws on a non-finite band clip value in bandRows', () => {
     const badBand: CanvasBand = { index: 0, clip: viewportClip({ ...BOX, y: Number.NaN }) };
     expect(() => bandRows([badBand], BOX.height)).toThrow();
+  });
+});
+
+describe('oldestOf and newestOf', () => {
+  const rows = () => {
+    const first = { end: 'first' };
+    const last = { end: 'last' };
+    return { locator: { first: vi.fn(() => first), last: vi.fn(() => last) }, first, last };
+  };
+
+  it('takes the first row as the oldest entry and the last row as the newest, because the panel lists oldest first', () => {
+    const { locator, first, last } = rows();
+
+    expect(oldestOf(locator as never)).toBe(first);
+    expect(newestOf(locator as never)).toBe(last);
+    expect(locator.first).toHaveBeenCalledTimes(1);
+    expect(locator.last).toHaveBeenCalledTimes(1);
   });
 });

@@ -368,7 +368,7 @@ async function expectHistoryEnds(page: Page, undo: boolean, redo: boolean): Prom
   await expect(getRedoButton(page)).toBeEnabled({ enabled: redo });
 }
 
-/** The History panel's entries as it lists them, newest first; the current one carries its marker. */
+/** The History panel's entries as it lists them, oldest first; the current one carries its marker. */
 const historyEntries = (page: Page) => page.getByTitle('Click to go back to this state');
 
 /** A and B with the same file name from different folders, each opened and stroked; B is left live. */
