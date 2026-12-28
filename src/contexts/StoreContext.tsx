@@ -2,7 +2,11 @@ import { finishDisposals } from './disposal-errors.ts';
 import { createEditorAuthority, type EditorAuthority } from './editor-authority.ts';
 import { WorkspaceProviderWithAuthority } from './WorkspaceContext.tsx';
 import { announceForegroundRefusal, foregroundAdmits, holdForegroundMemory } from './foreground-authority.ts';
-import { spendParkedReleaseReceipt, type ParkedReleaseReceipt } from './parked-release-receipt.ts';
+import {
+  isLiveParkedReleaseReceipt,
+  spendParkedReleaseReceipt,
+  type ParkedReleaseReceipt,
+} from './parked-release-receipt.ts';
 import { spendSaveReceipt, type SaveReceipt } from './save-receipt.ts';
 import React, {
   createContext,
@@ -2209,10 +2213,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     // receipt cannot use up the delegation of the action it came with.
     if (
       action.type === 'RELEASE_PARKED_DOCUMENT' &&
-      !spendParkedReleaseReceipt(action.payload.receipt, action.payload.documentId)
+      !isLiveParkedReleaseReceipt(action.payload.receipt, action.payload.documentId)
     )
       return;
     if (!authority.admit(action as Action, latestStateRef.current, FOREGROUND_ACTION_POLICY[action.type] === 'owner'))
+      return;
+    // Spent only once the authority has admitted the action, so a refusal for any other reason does not burn the one receipt the
+    // accepted close made: the photo is not stranded.
+    if (
+      action.type === 'RELEASE_PARKED_DOCUMENT' &&
+      !spendParkedReleaseReceipt(action.payload.receipt, action.payload.documentId)
+    )
       return;
     // The receipt is spent before the reducer sees it, and not by the reducer, which also runs once more inside React.
     if (action.type === 'APPLY_SAVE_RECEIPT' && !spendSaveReceipt(action.payload.receipt)) return;

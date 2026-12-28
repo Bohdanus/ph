@@ -182,7 +182,10 @@ export class OpenPhysicalScope {
 
   /** Gives the page back from `owner`. Another owner's is left alone, so a stale release is harmless. */
   endTopology(owner: object): void {
-    if (this.#topology === owner) this.#topology = null;
+    if (this.#topology !== owner) return;
+    this.#topology = null;
+    // A lane that was refused for want of the page is told, as when a custody ends.
+    this.notifyIdle(owner);
   }
 
   /** Whether a topology command holds the page. */

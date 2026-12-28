@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createEditorAuthority } from '../editor-authority.ts';
 import { createOpenPhysicalScope } from '../open-physical-scope.ts';
 import type { StoreData } from '../StoreContext.tsx';
@@ -93,5 +93,16 @@ describe('one page, one holder: a topology command and an Open exclude each othe
     expect(scope.topologyHeld()).toBe(true);
     second.release();
     expect(scope.topologyHeld()).toBe(false);
+  });
+
+  it('tells a lane that was refused for want of the page when the topology command gives it back', () => {
+    const { scope, authorities } = pageWith(0);
+    const told = vi.fn();
+    scope.watchIdle({}, told);
+    const owner = authorities[0].acquire(add(state('a')))!;
+    expect(scope.hold(Symbol('refused'))).toBe(false);
+    owner.release();
+    owner.release();
+    expect(told).toHaveBeenCalledTimes(1);
   });
 });

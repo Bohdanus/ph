@@ -547,6 +547,13 @@ export const useHistory = () => {
       // keeps a dispatch failure from superseding an accepted async replay,
       // while still fencing that older publication before it can resume.
       attemptId = beginHistoryReplayPresentation(replayDocumentId, replayDocumentRevision);
+      if (attemptId === 0) {
+        // Refused: a foreground Open took the document between the entry check and here, so the dispatch changed nothing either.
+        // A refusal writes no anchor and moves no pending attempt.
+        attemptId = null;
+        replayDispatched = false;
+        return Promise.resolve();
+      }
       if (replayAnchor) {
         replayAnchor.current = {
           attempt: attemptId,
@@ -679,9 +686,13 @@ export const useHistory = () => {
         // the last accepted state. The anchor moves to the new attempt first: if the restore itself throws, the
         // attempt stays pending (Save and autosave keep refusing) and the next navigation can still roll back to the
         // accepted state instead of taking the unpainted one for it.
-        attemptId = beginHistoryReplayPresentation(replayDocumentId, replayDocumentRevision);
-        replayAnchor.current = { ...reusableAnchor, attempt: attemptId };
-        restoreAccepted = true;
+        const superseding = beginHistoryReplayPresentation(replayDocumentId, replayDocumentRevision);
+        // 0 is a refusal (a foreground Open holds the document): the older navigation stays as it was.
+        if (superseding !== 0) {
+          attemptId = superseding;
+          replayAnchor.current = { ...reusableAnchor, attempt: attemptId };
+          restoreAccepted = true;
+        }
       }
       if (attemptId === null && hasPendingHistoryReplayPresentation?.(replayDocumentId, replayDocumentRevision)) {
         // A newer request failed while a previously accepted replay is still

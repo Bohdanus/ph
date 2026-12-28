@@ -2,13 +2,27 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-import { issueParkedReleaseReceipt, spendParkedReleaseReceipt } from '../parked-release-receipt.ts';
+import {
+  isLiveParkedReleaseReceipt,
+  issueParkedReleaseReceipt,
+  spendParkedReleaseReceipt,
+} from '../parked-release-receipt.ts';
 
 describe('the receipt of an accepted parked-photo close', () => {
   it('is spent once, for the photo it names, and only the object the workspace issued is spendable', () => {
     const receipt = issueParkedReleaseReceipt('doc-1');
     expect(spendParkedReleaseReceipt(receipt, 'doc-1')).toBe(true);
     expect(spendParkedReleaseReceipt(receipt, 'doc-1')).toBe(false);
+  });
+
+  it('is asked without being spent, so a refusal for another reason leaves it for the accepted action', () => {
+    const receipt = issueParkedReleaseReceipt('doc-1');
+    expect(isLiveParkedReleaseReceipt(receipt, 'doc-1')).toBe(true);
+    expect(isLiveParkedReleaseReceipt(receipt, 'doc-1')).toBe(true);
+    expect(isLiveParkedReleaseReceipt(receipt, 'doc-2')).toBe(false);
+    expect(isLiveParkedReleaseReceipt({ documentId: 'doc-1' }, 'doc-1')).toBe(false);
+    expect(spendParkedReleaseReceipt(receipt, 'doc-1')).toBe(true);
+    expect(isLiveParkedReleaseReceipt(receipt, 'doc-1')).toBe(false);
   });
 
   it('is not spent by a presentation for another photo, which leaves it spendable for its own', () => {
