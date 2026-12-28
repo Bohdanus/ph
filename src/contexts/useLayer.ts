@@ -47,7 +47,11 @@ import {
   type DocumentSampleReadback,
 } from '../tools/documentSample.ts';
 import { useDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
-import { isDocumentGestureOpen, refuseWhileOperationHeld } from '../hooks/document-gesture.ts';
+import {
+  isDocumentGestureOpen,
+  refuseWhileDocumentGestureOpen,
+  refuseWhileOperationHeld,
+} from '../hooks/document-gesture.ts';
 import {
   discardFilterGalleryDraftsBeforeLayerCommand,
   filterGalleryDraftPreviews,
@@ -3110,7 +3114,7 @@ export const useLayers = () => {
   /** `edit` changes the pixels as part of the conversion, so both are one history state, named for its tool. */
   async function convertBedrockLayer(id?: LayerId | null, edit?: BackgroundEdit): Promise<Layer | null> {
     const bedrockId = id ?? activeLayerId ?? undefined;
-    if (!bedrockId || !isStoreMounted() || isDocumentGestureOpen()) return null;
+    if (!bedrockId || !isStoreMounted() || refuseWhileDocumentGestureOpen()) return null;
 
     // This action can await raster materialization. Admit it only from a current
     // logical snapshot; a cache-only promotion is safe, but a pending edit,

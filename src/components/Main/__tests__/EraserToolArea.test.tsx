@@ -6,6 +6,7 @@ import { isDocumentGestureOpen, readDocumentGesture, resetDocumentGestures } fro
 import type { Layer, LayersRecord } from '../../../contexts/layer-types.ts';
 import type { Selection } from '../../../contexts/general-types.ts';
 import type { HistoryItem } from '../../../contexts/history-types.ts';
+import { openPhysicalScope } from '../../../contexts/open-physical-scope.ts';
 
 const updateLayerByToolMock = vi.hoisted(() => vi.fn());
 const tempUpdateLayerMock = vi.hoisted(() => vi.fn());
@@ -662,6 +663,34 @@ describe('the Background', () => {
     expect(paintOf(updateLayerByToolMock)).toBe(expected);
     // Read once, in bands, and remembered for the next stroke.
     expect(reads).toEqual([1024, 476]);
+  });
+
+  it('reads no opened image while a file is being opened', () => {
+    const allocated = vi.fn();
+    vi.stubGlobal(
+      'OffscreenCanvas',
+      class {
+        constructor() {
+          allocated();
+        }
+      }
+    );
+    const size = { width: 4, height: 4 };
+    const layerSource = { kind: 'image' as const, bitmap: { ...size } as ImageBitmap, isBedrock: true as const, size };
+    storeState.history = [{ id: 'opened', layerId: 'base', actionName: 'new layer', layerSource }];
+    const held = Symbol('held');
+    openPhysicalScope().decoding.set(held, 'held.png');
+
+    try {
+      stroke(renderArea().toolArea, [20, 20]);
+
+      expect(allocated).not.toHaveBeenCalled();
+      expect(updateLayerByToolMock).not.toHaveBeenCalled();
+      expect(isDocumentGestureOpen()).toBe(false);
+    } finally {
+      openPhysicalScope().decoding.delete(held);
+      vi.unstubAllGlobals();
+    }
   });
 
   it('drops the Shift-click anchor when another document takes its place', () => {
