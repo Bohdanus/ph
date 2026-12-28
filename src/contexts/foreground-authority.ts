@@ -56,6 +56,15 @@ export function foregroundAdmits(scope: OpenPhysicalScope = openPhysicalScope())
 }
 
 /**
+ * Keeps the page's producers out while heavy work of the Store owns memory the page cannot see yet (a durable composition's pending
+ * bitmap): until the returned release is called, every producer the lanes admit asks and is refused, as for memory an earlier
+ * command left unconfirmed. Releasing twice, or after the page was reset, is harmless.
+ */
+export function holdForegroundMemory(label: string, scope: OpenPhysicalScope = openPhysicalScope()): () => void {
+  return scope.registerQuestion(label, () => true);
+}
+
+/**
  * Says, through the lanes that show it, that a write was refused because a file is being opened: the Store calls it when it refuses
  * an `owner` action and an input route calls it when it refuses a stroke, a shortcut or a tool switch before any work. A listener that
  * throws does not stop the others or change the refusal, which has already been made.

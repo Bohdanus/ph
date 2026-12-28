@@ -1,3 +1,6 @@
+import { useState } from 'react';
+import { WorkspaceProviderWithAuthority } from './contexts/WorkspaceContext.tsx';
+import { createEditorAuthority } from './contexts/editor-authority.ts';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { compile } from 'tailwindcss';
@@ -89,6 +92,10 @@ vi.mock('./contexts/ThemeContext', () => ({
 }));
 vi.mock('./contexts/StoreContext.tsx', () => ({
   StoreProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  WorkspaceProvider: ({ children }: { children: React.ReactNode }) => {
+    const [authority] = useState(createEditorAuthority);
+    return <WorkspaceProviderWithAuthority authority={authority}>{children}</WorkspaceProviderWithAuthority>;
+  },
   useStore: () => useStoreMock(),
 }));
 vi.mock('./contexts/useCurrentTool.tsx', () => ({

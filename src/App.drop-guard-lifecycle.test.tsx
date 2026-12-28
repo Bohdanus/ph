@@ -1,3 +1,6 @@
+import { useState } from 'react';
+import { WorkspaceProviderWithAuthority } from './contexts/WorkspaceContext.tsx';
+import { createEditorAuthority } from './contexts/editor-authority.ts';
 // Goes next to App.test.tsx (src/). PEWORK-1421 review addition.
 //
 // The shell installs the stray-file-drop guard once while it is mounted and removes it when it goes, however often it renders
@@ -44,6 +47,10 @@ vi.mock('./contexts/ThemeContext', () => ({
 }));
 vi.mock('./contexts/StoreContext.tsx', () => ({
   StoreProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  WorkspaceProvider: ({ children }: { children: React.ReactNode }) => {
+    const [authority] = useState(createEditorAuthority);
+    return <WorkspaceProviderWithAuthority authority={authority}>{children}</WorkspaceProviderWithAuthority>;
+  },
   useStore: () => useStoreMock(),
 }));
 vi.mock('./contexts/useCurrentTool.tsx', () => ({

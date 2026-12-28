@@ -1,7 +1,7 @@
 import { finishDisposals } from './disposal-errors.ts';
 import { createEditorAuthority, type EditorAuthority } from './editor-authority.ts';
 import { WorkspaceProviderWithAuthority } from './WorkspaceContext.tsx';
-import { announceForegroundRefusal, foregroundAdmits } from './foreground-authority.ts';
+import { announceForegroundRefusal, foregroundAdmits, holdForegroundMemory } from './foreground-authority.ts';
 import { spendParkedReleaseReceipt, type ParkedReleaseReceipt } from './parked-release-receipt.ts';
 import { spendSaveReceipt, type SaveReceipt } from './save-receipt.ts';
 import React, {
@@ -2009,6 +2009,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
     };
 
+    // The pending bitmaps of this composition are heavy memory the page cannot see: no Open, drop, Add Photo or Recover starts until
+    // it has settled, and none is told "memory unconfirmed" for longer than the composition runs (PEWORK-1750).
+    const releaseHeavy = holdForegroundMemory('store: durable composition in flight');
     try {
       composite = await composeDurableDocument(replay, {
         documentId: state.documentId,
@@ -2143,6 +2146,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       return { status: 'legacy-fallback', reason, cursor: durableCursor };
     } finally {
       composite?.release();
+      releaseHeavy();
     }
   };
 
@@ -2910,6 +2914,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   };
   const publishDurableNavigation = (attemptId?: number): Promise<DurableNavigationPresentationOutcome> => {
     const latest = latestStateRef.current;
+    // Navigation composes and publishes a presentation of the live document, which a foreground Open owns from its reservation.
+    if (!foregroundAdmits()) {
+      announceForegroundRefusal();
+      return Promise.resolve({ status: 'stale', reason: 'stale', cursor: latest.historyIndex });
+    }
     if (attemptId !== undefined && !isHistoryReplayPresentationCurrent(attemptId)) {
       return Promise.resolve({ status: 'stale', reason: 'stale', cursor: latest.historyIndex });
     }
@@ -2924,6 +2933,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     );
   };
   const beginHistoryReplayPresentation = (documentId: string, documentRevision: number): number => {
+    // A foreground Open owns the document from its reservation: a replay attempt is a mutation of the presentation, and a number
+    // taken meanwhile would not delegate the owner's. Refused without any effect; 0 names no attempt.
+    if (!foregroundAdmits()) return 0;
     historyReplayAttemptRef.current += 1;
     historyReplayAttemptPendingRef.current = true;
     historyReplayAttemptDocumentIdRef.current = documentId;

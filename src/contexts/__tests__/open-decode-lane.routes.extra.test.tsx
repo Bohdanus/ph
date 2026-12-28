@@ -266,18 +266,20 @@ describe('the mobile menu Open goes through the same custody', () => {
     expect(bitmaps.find((bitmap) => bitmap.tag === 'a.png')!.close).not.toHaveBeenCalled();
   });
 
-  it('spends no decode on a file chosen after the document changed, says so, and gives the custody back', async () => {
+  it('refuses a New made while the file is asked (the reservation owns the document), then decodes the file on the same document', async () => {
     await mountWithDocument();
     await mobileOpen();
+    const before = live().documentId;
     newBlank();
-    const made = live().documentId;
+    expect(live().documentId).toBe(before);
     await choose('a.png');
-    expect(started()).toEqual([]);
-    expect(live().documentId).toBe(made);
-    expect(notice()).toContain(overtaken('a.png'));
+    expect(started()).toEqual(['a.png']);
+    expect(notice()).not.toContain(overtaken('a.png'));
+    await decodes[0].finish();
+    expectOpened('a.png');
 
     await drop('b.png');
-    expect(started()).toEqual(['b.png']);
+    expect(started()).toEqual(['a.png', 'b.png']);
   });
 
   it('refuses a second Open while the first is asked, and hands the custody on once its file is published', async () => {
@@ -312,16 +314,16 @@ describe('the empty editor chooser goes through the same custody', () => {
     expect(started()).toEqual(['a.png', 'b.png']);
   });
 
-  it('spends no decode on a file chosen after another document opened, and says so', async () => {
+  it('refuses a document opened while the file is asked (the reservation owns the page), and decodes the file once chosen', async () => {
     render(tree);
     await flush();
     await chooserOpen();
+    const before = live().documentId;
     newBlank();
-    const made = live().documentId;
+    expect(live().documentId).toBe(before);
     await choose('a.png');
-    expect(started()).toEqual([]);
-    expect(live().documentId).toBe(made);
-    expect(notice()).toContain(overtaken('a.png'));
+    expect(started()).toEqual(['a.png']);
+    expect(notice()).not.toContain(overtaken('a.png'));
   });
 
   it('hands the custody on once its file is published', async () => {
@@ -532,9 +534,11 @@ describe('what a file named nothing, a failure and a stale notice do', () => {
   it('forgets the notices of earlier business when a new open starts on an idle lane', async () => {
     await mountWithDocument();
     await mobileOpen();
-    newBlank();
+    // A second Open while the first is asked is refused and said; the notice goes when a new open starts on the idle lane.
+    await mobileOpen();
+    expect(notice()).toContain(busyAbout(''));
     await choose('a.png');
-    expect(notice()).toContain(overtaken('a.png'));
+    await decodes[0].finish();
     await drop('c.png');
     expect(notice()).toBe('');
   });

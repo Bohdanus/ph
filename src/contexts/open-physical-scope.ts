@@ -187,7 +187,9 @@ export class OpenPhysicalScope {
       }
       return permitted && this.#decoding.has(inner.token);
     }
-    return this.#decoding.size === 0;
+    // From the reservation, not from the decode: the page is the first admitted owner's from the moment it holds, so an edit, a
+    // replay attempt or a History step is refused while it only reserves (PEMSG-7995).
+    return this.#decoding.size === 0 && this.#reserved.size === 0;
   }
 
   // ---- Notices.

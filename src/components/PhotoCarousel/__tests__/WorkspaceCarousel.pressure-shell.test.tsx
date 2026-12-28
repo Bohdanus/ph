@@ -10,6 +10,24 @@ import { createMockLayer } from '../../../__tests__/fixtures/layer.ts';
 import { OPEN_DOCUMENT_ACTION } from '../../../util/constants.ts';
 import WorkspaceCarousel from '../WorkspaceCarousel.tsx';
 
+// A test-only, per-consumer forwarding port for error injection and call accounting.
+// The actual provider and its frozen authority remain untouched.
+vi.mock('../../../contexts/WorkspaceContext.tsx', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../contexts/WorkspaceContext.tsx')>();
+  const ports = new WeakMap<EditorWorkspace, EditorWorkspace>();
+  return {
+    ...actual,
+    useEditorWorkspace: () => {
+      const current = actual.useEditorWorkspace();
+      const existing = ports.get(current);
+      if (existing) return existing;
+      const port = { ...current, workspace: { ...current.workspace } };
+      ports.set(current, port);
+      return port;
+    },
+  };
+});
+
 /**
  * PEWORK-1421: parked photos with nothing active must stay reachable. The setup closes a sacrificial photo through
  * the real pressure-close command, leaving the intended survivors parked.

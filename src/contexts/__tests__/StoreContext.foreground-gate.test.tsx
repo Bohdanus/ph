@@ -257,17 +257,20 @@ describe('what the gate does not refuse', () => {
     }
   });
 
-  it('is not held by a command that has taken the custody but not begun to decode', () => {
+  it('refuses an independent write from the reservation, before any decode, and takes it again once the hold is given back', () => {
     const editor = mountEditor();
+    const before = editor.live().fileName;
     const hold = editor.result.current.files.reserveOpen()!;
     try {
       expect(openPhysicalScope().observe().reserved).toBe(1);
       expect(openPhysicalScope().observe().decoding.length).toBe(0);
       act(() => editor.result.current.dispatch(rename('while-asking.png')));
-      expect(editor.live().fileName).toBe('while-asking.png');
+      expect(editor.live().fileName).toBe(before);
     } finally {
       hold.release();
-      editor.unmount();
     }
+    act(() => editor.result.current.dispatch(rename('after-asking.png')));
+    expect(editor.live().fileName).toBe('after-asking.png');
+    editor.unmount();
   });
 });

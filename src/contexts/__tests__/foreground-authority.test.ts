@@ -41,10 +41,14 @@ describe('the decision', () => {
     expect(foregroundAdmits(scope)).toBe(false);
   });
 
-  it('is not held by a hold that has not begun to decode', () => {
+  it('is a foreground owner from the reservation: no decode yet, but no independent write is admitted (PEMSG-7995)', () => {
     const scope = createOpenPhysicalScope();
-    expect(scope.hold(Symbol('asking'))).toBe(true);
+    const token = Symbol('asking');
+    expect(scope.hold(token)).toBe(true);
+    // The page is not decoding, so nothing is said to be opening a file; but the first admitted owner already owns the document.
     expect(foregroundHolds(scope)).toBe(false);
+    expect(foregroundAdmits(scope)).toBe(false);
+    scope.release(token);
     expect(foregroundAdmits(scope)).toBe(true);
   });
 

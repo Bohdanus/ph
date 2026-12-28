@@ -659,17 +659,18 @@ describe('600/601 drop scenarios through the real provider', () => {
 });
 
 describe('more 600/601 scenarios', () => {
-  it('S13 stale confirmation: prompt open, a New B commits meanwhile, user clicks Discard: no decode, B stays', async () => {
+  it('S13 prompt open, a New meanwhile is refused (the drop owns the page from its reservation), Discard then opens the file', async () => {
+    loadDocumentFile.mockResolvedValueOnce(decoded('a.png', 30, 20));
     await withDocumentB();
     editDocument();
     drop(png('a.png'));
     await screen.findByTestId('confirm-dialog');
+    const beforeNew = snap();
     newBlank('#0000ff', 60, 45);
-    const afterNew = snap();
+    expect(snap()).toEqual(beforeNew);
     fireEvent.click(screen.getByTestId('confirm-dialog-confirm-button'));
-    await flush();
-    expect(loadDocumentFile).not.toHaveBeenCalled();
-    expect(snap()).toEqual(afterNew);
+    await waitFor(() => expect(live().fileName).toBe('a.png'));
+    expect(loadDocumentFile).toHaveBeenCalledTimes(1);
   });
 
   it('S16 declined prompt leaves the document and never decodes', async () => {

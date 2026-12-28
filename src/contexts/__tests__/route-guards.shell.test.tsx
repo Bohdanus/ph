@@ -337,19 +337,21 @@ describe.each(['app', 'ancestor'] as const)('the native picker (%s provider orde
     expect(answer).toBeNull();
   });
 
-  it('decodes nothing when the photo was parked while it was open', async () => {
+  it('refuses a park while the file is asked, because the reservation owns the document (PEMSG-7995)', async () => {
     renderEditor(tree);
     openPhoto();
     let answer: unknown = 'pending';
     act(() => {
       void routes.file.openLoadImageDialog().then((value) => (answer = value));
     });
-    park();
+    act(() => routes.dispatch({ type: 'PARK_LIVE_DOCUMENT' }));
+    expect(routes.store.isWorkspaceShell()).toBe(false);
 
     await chooseFile();
 
-    expect(loadDocumentFile).not.toHaveBeenCalled();
-    expect(answer).toBeNull();
+    // The photo was never parked, so nothing was overtaken: the chosen file is decoded on it.
+    expect(loadDocumentFile).toHaveBeenCalledTimes(1);
+    expect(answer).not.toBe('pending');
   });
 });
 
