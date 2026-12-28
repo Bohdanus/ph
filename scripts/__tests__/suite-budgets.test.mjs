@@ -195,6 +195,9 @@ const BUDGETED = [
   'wsl-setup.test.mjs',
   'wsl-checkout-preflight.test.mjs',
   'wsl-landing-preflight.test.mjs',
+  'wsl-registration-gaps.test.mjs',
+  'wsl-landing-installer-gaps.test.mjs',
+  'wsl-identity-marker.open-defect.test.mjs',
 ];
 
 /**
