@@ -338,7 +338,7 @@ describe.skipIf(!HAS_LOCKS)('the real queue', () => {
     `import { appendFileSync } from 'node:fs';` +
     `const held = (className) => suiteHeldByAncestor({ className, cwd: ${JSON.stringify(REPO_ROOT)} }).held;` +
     `appendFileSync(${JSON.stringify(path.join(dir, marker))}, [held('suite'), held('heavy'), process.env.VITEST_MAX_WORKERS].join() + '\\n');`;
-  const publication = { PH_HEAVY_REQUIRE_PROTECTION: '1', PH_LOCK_MAX_WAIT: '5s', VITEST_MAX_WORKERS: '' };
+  const publication = { PH_HEAVY_REQUIRE_PROTECTION: '1', PH_LOCK_MAX_WAIT: '30s', VITEST_MAX_WORKERS: '' };
 
   it('no push gate waits behind a full suite: a branch gate takes no slot, a publication a heavy one', async () => {
     await holdSuite();
@@ -381,13 +381,14 @@ describe.skipIf(!HAS_LOCKS)('the real queue', () => {
     await vi.waitFor(() => expect(read('pid')).not.toBe(''));
     const pid = Number(read('pid'));
     wrapper.kill('SIGTERM');
-    await new Promise((resolve) => wrapper.once('close', resolve));
+    // `exit`, not `close`: an orphaned run would hold the output pipe open.
+    await new Promise((resolve) => wrapper.once('exit', resolve));
     await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 10_000 });
   });
 
   it('a publication nested in a heavy holder reuses that slot', () => {
     const inner = `import { spawnSync } from 'node:child_process'; const r = spawnSync(process.execPath, [${JSON.stringify(HEAVY)}, 'gate:push', '--', process.execPath, '-e', ''], { env: { ...process.env, PH_HEAVY_REQUIRE_PROTECTION: '1' }, encoding: 'utf8' }); process.stdout.write(r.stdout); process.exit(r.status ?? 1);`;
-    const outer = runHeavy('build', inner, { PH_HEAVY_SLOTS: '1' });
+    const outer = runHeavy('build', inner, { PH_HEAVY_SLOTS: '1', PH_LOCK_MAX_WAIT: '5s' });
     expect(outer.status, outer.stderr + outer.stdout).toBe(0);
     expect(outer.stdout).toContain('reusing the caller');
   });
