@@ -256,6 +256,106 @@ test.describe('the Ruler tool', () => {
       expect(await snapshot(page)).toEqual(extended);
     });
 
+    test('browser capture loss settles the last point and frees the pointer for another drag', async ({ page }) => {
+      const { to } = await drawVerticalLine(page);
+      await page.evaluate(() => {
+        type CaptureProof = { pointerId: number; isTrusted: boolean; buttons: number };
+        type CaptureWindow = typeof window & {
+          __rulerCaptureProof?: CaptureProof | null;
+          __rulerCaptureTarget?: Element | null;
+          __rulerCapturePointerId?: number | null;
+        };
+        const proofWindow = window as CaptureWindow;
+        proofWindow.__rulerCaptureProof = null;
+        proofWindow.__rulerCaptureTarget = null;
+        proofWindow.__rulerCapturePointerId = null;
+        document.addEventListener(
+          'pointerdown',
+          (event) => {
+            if (!(event.target instanceof Element)) return;
+            proofWindow.__rulerCaptureTarget = event.target;
+            proofWindow.__rulerCapturePointerId = event.pointerId;
+          },
+          { capture: true, once: true }
+        );
+      });
+
+      await page.mouse.move(to.x, to.y);
+      await page.mouse.down();
+      await page.mouse.move(to.x + 45, to.y);
+      const lastPreview = await snapshot(page);
+      expect(lastPreview.w).not.toBe('0 px');
+
+      const capture = await page.evaluate(() => {
+        type CaptureWindow = typeof window & {
+          __rulerCaptureProof?: { pointerId: number; isTrusted: boolean; buttons: number } | null;
+          __rulerCaptureTarget?: Element | null;
+          __rulerCapturePointerId?: number | null;
+        };
+        const proofWindow = window as CaptureWindow;
+        const target = proofWindow.__rulerCaptureTarget;
+        const pointerId = proofWindow.__rulerCapturePointerId;
+        if (!target || pointerId === null || pointerId === undefined) {
+          return { captured: false, targetTag: target?.tagName ?? null, pointerId: pointerId ?? null };
+        }
+        const captured = target.hasPointerCapture(pointerId);
+        if (!captured) return { captured, targetTag: target.tagName, pointerId };
+        target.addEventListener(
+          'lostpointercapture',
+          (lost) => {
+            const pointerEvent = lost as PointerEvent;
+            proofWindow.__rulerCaptureProof = {
+              pointerId: pointerEvent.pointerId,
+              isTrusted: pointerEvent.isTrusted,
+              buttons: pointerEvent.buttons,
+            };
+          },
+          { once: true }
+        );
+        target.releasePointerCapture(pointerId);
+        return { captured, targetTag: target.tagName, pointerId };
+      });
+      expect(capture.captured, JSON.stringify(capture)).toBe(true);
+
+      const elsewhere = await page.getByTestId('header-file-menu-button').boundingBox();
+      expect(elsewhere, 'a visible target outside the tool surface must receive the release').not.toBeNull();
+      // Releasing capture queues lostpointercapture for the next pointer event; moving away
+      // verifies the browser delivers it while the primary button is still held.
+      await page.mouse.move(elsewhere!.x + elsewhere!.width / 2, elsewhere!.y + elsewhere!.height / 2);
+
+      await expect
+        .poll(() =>
+          page.evaluate(() => {
+            const proofWindow = window as typeof window & {
+              __rulerCaptureProof?: { pointerId: number; isTrusted: boolean; buttons: number } | null;
+            };
+            return proofWindow.__rulerCaptureProof ?? null;
+          })
+        )
+        .toMatchObject({ isTrusted: true, buttons: 1 });
+      const proof = await page.evaluate(() => {
+        const proofWindow = window as typeof window & {
+          __rulerCaptureProof?: { pointerId: number; isTrusted: boolean; buttons: number } | null;
+        };
+        return proofWindow.__rulerCaptureProof ?? null;
+      });
+      expect(proof).not.toBeNull();
+      expect(proof!.pointerId).toBe(capture.pointerId);
+
+      await page.mouse.up();
+      expect(await snapshot(page)).toEqual(lastPreview);
+      await expect(page.getByRole('button', { name: /undo/i }).first(), 'the ruler stays nonprinting').toBeDisabled();
+
+      const workspace = await page.getByTestId('workspace-canvas').boundingBox();
+      expect(workspace).not.toBeNull();
+      const nextStart = { x: workspace!.x + workspace!.width * 0.7, y: workspace!.y + workspace!.height * 0.35 };
+      await page.mouse.move(nextStart.x, nextStart.y);
+      await page.mouse.down();
+      await page.mouse.move(nextStart.x + 45, nextStart.y + 25, { steps: 4 });
+      await page.mouse.up();
+      await expect.poll(() => snapshot(page)).not.toEqual(lastPreview);
+    });
+
     test('Escape during a drag puts the previous line back', async ({ page }) => {
       test.setTimeout(DEFAULT_TEST_TIMEOUT_MS);
       const { to } = await drawVerticalLine(page);
