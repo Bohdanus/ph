@@ -608,6 +608,46 @@ describe('the Background', () => {
     expect(isDocumentGestureOpen()).toBe(false);
   });
 
+  it('asks for a scan surface no larger than a one-pixel image', () => {
+    const surfaces: [number, number][] = [];
+    vi.stubGlobal(
+      'OffscreenCanvas',
+      class {
+        constructor(width: number, height: number) {
+          surfaces.push([width, height]);
+        }
+        getContext() {
+          return {
+            clearRect: vi.fn(),
+            drawImage: vi.fn(),
+            getImageData: () => ({ data: new Uint8ClampedArray([0, 0, 0, 0]) }),
+          };
+        }
+      }
+    );
+    storeState.history = [
+      {
+        id: 'opened',
+        layerId: 'base',
+        actionName: 'new layer',
+        layerSource: {
+          kind: 'image',
+          bitmap: { width: 1, height: 1 } as ImageBitmap,
+          name: 'dot',
+          isBedrock: true,
+          size: { width: 1, height: 1 },
+        },
+      },
+    ];
+    const { toolArea } = renderArea();
+
+    stroke(toolArea, [20, 20]);
+    vi.unstubAllGlobals();
+
+    expect(surfaces).toEqual([[1, 1]]);
+    expect(paintOf(updateLayerByToolMock)).toBeUndefined();
+  });
+
   it.each([
     ['an opaque opened image', 255, '#3366cc'],
     ['an opened image with one see-through pixel', 254, undefined],
