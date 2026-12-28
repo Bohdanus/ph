@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createEditorAuthority } from '../editor-authority.ts';
 import { createOpenPhysicalScope } from '../open-physical-scope.ts';
-import type { StoreData } from '../StoreContext.tsx';
+import type { Action, StoreData } from '../StoreContext.tsx';
 
 const state = (documentId: string): StoreData => ({ documentId }) as StoreData;
 const add = (outgoing: StoreData, incomingId = 'b') => ({ kind: 'add' as const, outgoing, incomingId });
@@ -104,5 +104,23 @@ describe('one page, one holder: a topology command and an Open exclude each othe
     owner.release();
     owner.release();
     expect(told).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses another Store's independent write while a topology command holds the page, and admits the holder's own action (PEMSG-8103)", () => {
+    const { authorities } = pageWith(0, 1);
+    const before = state('a');
+    const owner = authorities[0].acquire(add(before))!;
+    const edit: Action = { type: 'SET_FILE_NAME', payload: 'x' };
+    expect(authorities[1].admit(edit, state('b'), true)).toBe(false);
+    // Read-only and cleanup (non-owner) writes of the other Store are not independent edits.
+    expect(authorities[1].admit(edit, state('b'), false)).toBe(true);
+    const action: Action = {
+      type: 'REPLACE_DOCUMENT',
+      payload: { documentId: 'b', retainOutgoing: true, updates: {}, history: [] },
+    };
+    expect(owner.delegate(action, before)).toBe(true);
+    expect(authorities[0].admit(action, before, true)).toBe(true);
+    owner.release();
+    expect(authorities[1].admit(edit, state('b'), true)).toBe(true);
   });
 });

@@ -55,6 +55,11 @@ export function foregroundAdmits(scope: OpenPhysicalScope = openPhysicalScope())
   return scope.admitsWrites();
 }
 
+/** Whether a topology command (Add, Switch, Close, Park) holds the page, in any Store of it. An input route asks before it starts. */
+export function foregroundTopologyHeld(scope: OpenPhysicalScope = openPhysicalScope()): boolean {
+  return scope.topologyHeld();
+}
+
 /**
  * Keeps the page's producers out while heavy work of the Store owns memory the page cannot see yet (a durable composition's pending
  * bitmap): until the returned release is called, every producer the lanes admit asks and is refused, as for memory an earlier

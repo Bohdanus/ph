@@ -55,6 +55,14 @@ export interface OpenClaim {
 }
 
 /** A command's hold on the lane before it has a file: taken synchronously, before any question or chooser. */
+/**
+ * Runs `fn` as the publication of the command that holds `reservation`, when it is a real hold; a stand-in without the method (a test
+ * double that only answers `isLive`) runs `fn` as it is. A hold that is no longer live throws `StaleOwnerError` and runs nothing.
+ */
+export function runAsReservedOwner<T>(reservation: OpenReservation, fn: () => T): T {
+  return typeof reservation.runAsOwner === 'function' ? reservation.runAsOwner(fn) : fn();
+}
+
 export interface OpenReservation {
   /**
    * The hold's own lifetime, asking and recording nothing: false once it was given back, replaced, taken over and ended, or the
@@ -68,6 +76,11 @@ export interface OpenReservation {
    * called twice. Safe to call from every exit of the command, so none can strand the lane.
    */
   release: () => void;
+  /**
+   * Runs `fn` as the publication of this command while it holds (a New writes its blank document as the owner of the document it
+   * reserved). Throws `StaleOwnerError`, running nothing, once the hold is not live; the Store admits only what is written inside.
+   */
+  runAsOwner: <T>(fn: () => T) => T;
 }
 
 export interface OpenDecodeLane {
@@ -413,6 +426,7 @@ export function createOpenDecodeLane(
       release: () => {
         if (reservedBy(handle)) end(token);
       },
+      runAsOwner: ownerRunner(token, () => alive(born) && custody?.token === token),
     });
     custody = { token, phase: 'reserved', handle, born };
     // Recorded in the scope before any report, so a report that reserves in another lane finds this hold.

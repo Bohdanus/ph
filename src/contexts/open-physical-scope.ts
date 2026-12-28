@@ -220,7 +220,9 @@ export class OpenPhysicalScope {
       } catch {
         return false;
       }
-      return permitted && this.#decoding.has(inner.token);
+      // A reservation may publish its own command (a New decodes nothing and writes its blank document as the owner), so a custody
+      // that only reserves is as good as one that decodes, for its own delegation and for no one else's.
+      return permitted && (this.#decoding.has(inner.token) || this.#reserved.has(inner.token));
     }
     // From the reservation, not from the decode: the page is the first admitted owner's from the moment it holds, so an edit, a
     // replay attempt or a History step is refused while it only reserves (PEMSG-7995).

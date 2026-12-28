@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useFile } from '../../contexts/useFile.tsx';
-import { publishUpload } from '../../contexts/open-decode-lane.ts';
+import { publishUpload, runAsReservedOwner } from '../../contexts/open-decode-lane.ts';
 import type { ReplacementApproval } from '../../contexts/UnsavedChangesContext.tsx';
 import { documentImportRevision, useApp } from '../../hooks/useApp.ts';
 import type { StartImagePreset } from './imageChooserPresets.ts';
@@ -62,7 +62,13 @@ export function useImageChooser({ onComplete }: { onComplete?: () => void } = {}
     if (!reservation) return;
     try {
       setError(null);
-      if (created(() => setBlankImage({ color: '#ffffff', opacity: 1, size: { width, height }, isBedrock: true }))) {
+      if (
+        created(() =>
+          runAsReservedOwner(reservation, () =>
+            setBlankImage({ color: '#ffffff', opacity: 1, size: { width, height }, isBedrock: true })
+          )
+        )
+      ) {
         onComplete?.();
       }
     } catch (cause) {
@@ -87,7 +93,7 @@ export function useImageChooser({ onComplete }: { onComplete?: () => void } = {}
       const data = await openNewImageDialog();
       // The hold must still be this command's (its lane may have been retired while the dialog was up).
       if (data && documentImportRevision() === startedAtRevision && reservation.isLive()) {
-        if (created(() => setBlankImage(data))) onComplete?.();
+        if (created(() => runAsReservedOwner(reservation, () => setBlankImage(data)))) onComplete?.();
       }
     } catch (cause) {
       console.error('Failed to create document:', cause);

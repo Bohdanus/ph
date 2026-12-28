@@ -341,6 +341,22 @@ describe('what a claim and a custody can enter', () => {
     return claim as unknown as OpenClaim;
   }
 
+  it('a reservation writes as its own owner while it holds, nobody else does, and a given-back hold runs nothing (a New decodes nothing)', () => {
+    const scope = createOpenPhysicalScope();
+    const { lane: made } = rig(scope);
+    const reservation = made.reserve()!;
+    expect(foregroundAdmits(scope)).toBe(false);
+    let inside: boolean | undefined;
+    expect(reservation.runAsOwner(() => (inside = foregroundAdmits(scope)))).toBe(true);
+    expect(inside).toBe(true);
+    expect(foregroundAdmits(scope)).toBe(false);
+    reservation.release();
+    const run = vi.fn();
+    expect(() => reservation.runAsOwner(run)).toThrow(StaleOwnerError);
+    expect(run).not.toHaveBeenCalled();
+    expect(foregroundAdmits(scope)).toBe(true);
+  });
+
   it("a live claim's owner scope admits, and its custody is still decoding outside the scope", async () => {
     const scope = createOpenPhysicalScope();
     const claim = await claimFirst(scope);

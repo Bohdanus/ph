@@ -141,7 +141,9 @@ export function createEditorAuthority(readState?: () => StoreData, page: () => O
     admit(action: Action, state: StoreData, ownerWrite: boolean): boolean {
       const protects = protectedTopology(action);
       if (!live) return !ownerWrite && !protects;
-      if (!active) return !protects;
+      // No local owner: another Store's topology command may hold the page, and an independent write of this one must not land
+      // beside it (PEMSG-8103). The holder's own writes are the exact delegated actions, checked below.
+      if (!active) return !protects && (!ownerWrite || !page().topologyHeld());
       if (
         protects &&
         active.delegated === action &&

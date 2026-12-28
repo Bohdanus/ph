@@ -2926,7 +2926,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const publishDurableNavigation = (attemptId?: number): Promise<DurableNavigationPresentationOutcome> => {
     const latest = latestStateRef.current;
     // Navigation composes and publishes a presentation of the live document, which a foreground Open owns from its reservation.
-    if (!foregroundAdmits()) {
+    if (!foregroundAdmits() || !authority.idle()) {
       announceForegroundRefusal();
       return Promise.resolve({ status: 'stale', reason: 'stale', cursor: latest.historyIndex });
     }
@@ -2946,7 +2946,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const beginHistoryReplayPresentation = (documentId: string, documentRevision: number): number => {
     // A foreground Open owns the document from its reservation: a replay attempt is a mutation of the presentation, and a number
     // taken meanwhile would not delegate the owner's. Refused without any effect; 0 names no attempt.
-    if (!foregroundAdmits()) return 0;
+    // Nor while this Store's own topology command (or another Store's on the page) holds the page: a number taken then would defeat
+    // the command already admitted (PEMSG-8111).
+    if (!foregroundAdmits() || !authority.idle()) return 0;
     historyReplayAttemptRef.current += 1;
     historyReplayAttemptPendingRef.current = true;
     historyReplayAttemptDocumentIdRef.current = documentId;
