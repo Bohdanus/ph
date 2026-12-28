@@ -116,6 +116,7 @@ import {
 import { readOperationsForSafety } from './lib/git-operation-marker-status.mjs';
 import { listWorktrees } from './lib/worktree-inventory/git.mjs';
 import { assertSupportedPlatform } from './lib/platform.mjs';
+import { assertDisposalIndexUnchanged, captureDisposalIndex } from './lib/ownership/index-custody.mjs';
 import {
   archiveRefFor,
   createArchiveSnapshot,
@@ -2208,6 +2209,7 @@ export function disposeOwnedSelf({
     );
   }
 
+  const capturedIndex = captureDisposalIndex({ worktreePath: root, head: state.tip });
   const archivePlan = isArchiveNeeded({ worktreePath: root, tip: state.tip, mainHead: state.mainHead });
   const plannedArchiveRef = archivePlan.needed ? archiveRefFor({ branch: state.branch, date: now }) : null;
   if (dryRun) {
@@ -2271,6 +2273,7 @@ export function disposeOwnedSelf({
     // already archived and has just been compared byte-for-byte as a Git tree,
     // so clean it back to HEAD before the ordinary non-force removal path.
     assertNoGitOperation(root, { allowStaleAutoMerge: true });
+    assertDisposalIndexUnchanged({ worktreePath: root, head: state.tip, captured: capturedIndex });
     defaultRun(root, ['reset', '--hard', state.tip]);
     assertNoGitOperation(root, { allowStaleAutoMerge: true });
     defaultRun(root, ['clean', '-fd']);
@@ -2281,6 +2284,7 @@ export function disposeOwnedSelf({
   if (finalStatus.trim()) throw new Error('worktree did not become clean after archival; preserving it');
 
   assertNoGitOperation(root, { allowStaleAutoMerge: true });
+  assertDisposalIndexUnchanged({ worktreePath: root, head: state.tip, captured: capturedIndex });
   process.chdir(state.mainWorktreePath);
   defaultRun(state.mainWorktreePath, ['worktree', 'remove', '--', root]);
   return {
