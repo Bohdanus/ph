@@ -169,6 +169,7 @@ describe('materializing a resampled layer', () => {
     const settings = recordSmoothing();
     const request = {
       documentId: 'doc',
+      baselineAssetGeneration: registry.getDocumentGeneration('doc'),
       documentRevision: 0,
       durableRevision: 0,
       assetRegistry: registry,

@@ -136,6 +136,16 @@ function assertDocumentGeneration(request: MaterializationRequest): void {
   }
 }
 
+/**
+ * Whether the producer may still publish: its request was not aborted and the document it works for is the generation it started
+ * from. Asked after every await that hands the producer something new (a nested layer, a borrowed copy, a staged raster, a document
+ * sample), so a result that was revoked while it was on its way is dropped by the one that acquired it, not started on (PEWORK-1744).
+ */
+function assertProducerAuthority(request: MaterializationRequest): void {
+  if (request.signal?.aborted) throw new DOMException('Materialization aborted', 'AbortError');
+  assertDocumentGeneration(request);
+}
+
 function isAbortError(error: unknown): boolean {
   if (typeof error !== 'object' || error === null) return false;
   const nameGetter = Object.getOwnPropertyDescriptor(DOMException.prototype, 'name')?.get;
@@ -652,6 +662,8 @@ export async function materializeLayer(
           }
         };
         replaceOwnedBitmap(await ownedFromScratch(output, paint));
+        // Adopted first, so the cleanup that follows a refusal retires the raster this step just made.
+        assertProducerAuthority(request);
         origin = pixelGridBounds
           ? { x: pixelGridBounds.x, y: pixelGridBounds.y }
           : { x: evaluation.bounds.x, y: evaluation.bounds.y };
@@ -749,6 +761,14 @@ export async function materializeLayer(
                   frame: capturedDocument.frame,
                 })
               : undefined;
+            // The last await before the processor: a borrowed copy, a staged raster or a document sample may have come back stale.
+            try {
+              assertProducerAuthority(request);
+            } catch (error) {
+              // The sample was acquired for a processor that will not run: it is given back here and not by a step that never starts.
+              disposeAfterFailure([() => composite?.release()]);
+              throw error;
+            }
             let processed: BitmapSource | undefined;
             let patch: Partial<Pos> | undefined;
             try {
@@ -909,9 +929,11 @@ export async function materializeLayer(
       return result;
     },
   });
-  if (request.signal?.aborted) {
+  try {
+    assertProducerAuthority(request);
+  } catch (error) {
     lease.release();
-    throw new DOMException('Materialization aborted', 'AbortError');
+    throw error;
   }
   return {
     layerId: layer.snapshot.id,
