@@ -6,6 +6,7 @@ import { rasterizeSelectionState } from '../../../tools/quickSelection.ts';
 import * as quickSelectionUtil from '../../../tools/quickSelection.ts';
 import { decodeRasterSelectionMask, isRasterSelectionPixelSelected } from '../../../util/selection-mask.ts';
 import { isDocumentGestureOpen, resetDocumentGestures } from '../../../hooks/document-gesture.ts';
+import { forgetPaintedDocument, markPaintedDocument } from '../../../contexts/painted-document.ts';
 
 /**
  * The base mask and stroke seeds use frame-local coordinates, so the active selection must
@@ -369,6 +370,18 @@ describe('QuickSelectionToolArea', () => {
     const toolArea = renderQuickSelectionArea();
 
     fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, clientX: 5, clientY: 5 });
+
+    expect(pointerState.activePointerId).toBeNull();
+    expect(getContextSpy).not.toHaveBeenCalled();
+    expect(dispatchMock).not.toHaveBeenCalled();
+  });
+
+  it('does not capture the pointer or read a canvas still painted with another document', () => {
+    markPaintedDocument(sourceCanvas, 'another-document');
+    const toolArea = renderQuickSelectionArea();
+
+    fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, clientX: 5, clientY: 5 });
+    forgetPaintedDocument(sourceCanvas);
 
     expect(pointerState.activePointerId).toBeNull();
     expect(getContextSpy).not.toHaveBeenCalled();

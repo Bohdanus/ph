@@ -27,8 +27,8 @@ export function paintedDocument(canvas: HTMLCanvasElement): PaintedDocument | nu
 }
 
 /** True when the canvas is marked with a document other than `documentId`. An unmarked canvas is not. */
-export function isPaintedForOtherDocument(canvas: HTMLCanvasElement, documentId: string): boolean {
-  const paint = painted.get(canvas);
+export function isPaintedForOtherDocument(canvas: HTMLCanvasElement | null, documentId: string): boolean {
+  const paint = canvas ? painted.get(canvas) : undefined;
   return paint !== undefined && paint.documentId !== documentId;
 }
 
