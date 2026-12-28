@@ -1,10 +1,11 @@
 import { type ChangeEvent } from 'react';
+import { TOOLBAR_NUMERIC_READOUT_BOLD_CLASS } from '../numeric-readout.ts';
 import { useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
 import { FILL_TOLERANCE_MAX, type FillToolArgs, type FillToolName } from '../../../tools/fill.ts';
 import type { ToolbarRightComponent } from '../types.ts';
 
 const FIELD_CLASS = 'flex min-w-28 flex-col text-[10px] font-medium text-gray-700 dark:text-gray-300';
-const VALUE_CLASS = 'font-bold text-gray-900 dark:text-gray-200';
+const VALUE_CLASS = TOOLBAR_NUMERIC_READOUT_BOLD_CLASS;
 const SLIDER_CLASS = 'h-1.5 w-28 cursor-pointer appearance-none rounded-lg bg-gray-200 dark:bg-gray-700';
 const CHECKBOX_CLASS = 'h-3.5 w-3.5 cursor-pointer accent-blue-600 disabled:cursor-not-allowed disabled:opacity-50';
 

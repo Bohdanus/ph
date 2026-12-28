@@ -1,4 +1,5 @@
 import React, { type ChangeEvent, type KeyboardEvent, useEffect, useRef, useState } from 'react';
+import { TOOLBAR_NUMERIC_READOUT_BOLD_CLASS } from '../numeric-readout.ts';
 import { savedArgsPerFigure } from '../../../tools/settings.ts';
 import { usePointerPosition } from '../../../hooks/usePointerPosition.ts';
 import { useDevicePixelRatio } from '../../../hooks/useDevicePixelRatio.ts';
@@ -327,7 +328,7 @@ const Shape: React.FC = () => {
           className="flex justify-between mb-1 text-[10px] font-medium text-gray-700 dark:text-gray-300"
         >
           Thickness
-          <span className="font-bold text-gray-900 dark:text-gray-200">{lineWidth}px</span>
+          <span className={TOOLBAR_NUMERIC_READOUT_BOLD_CLASS}>{lineWidth}px</span>
         </label>
         <input
           id="thickness-slider"
@@ -347,7 +348,7 @@ const Shape: React.FC = () => {
             htmlFor="corner-radius-slider"
             className="flex justify-between mb-1 text-[10px] font-medium text-gray-700 dark:text-gray-300"
           >
-            Radius <span className="font-bold text-gray-900 dark:text-gray-200">{cornerRadius}px</span>
+            Radius <span className={TOOLBAR_NUMERIC_READOUT_BOLD_CLASS}>{cornerRadius}px</span>
           </label>
           <input
             id="corner-radius-slider"
@@ -381,7 +382,7 @@ const Shape: React.FC = () => {
             className="flex justify-between mb-1 text-[10px] font-medium text-gray-700 dark:text-gray-300"
           >
             {figure === 'star' ? 'Points' : 'Sides'}{' '}
-            <span className="font-bold text-gray-900 dark:text-gray-200">
+            <span className={TOOLBAR_NUMERIC_READOUT_BOLD_CLASS}>
               {sidesDraft === null ? sides : polygonSides(Number(sidesDraft)) || DEFAULT_POLYGON_SIDES}
             </span>
           </label>
@@ -407,7 +408,7 @@ const Shape: React.FC = () => {
             htmlFor="star-ratio-slider"
             className="flex justify-between mb-1 text-[10px] font-medium text-gray-700 dark:text-gray-300"
           >
-            Star Ratio <span className="font-bold text-gray-900 dark:text-gray-200">{starRatio(ratio)}%</span>
+            Star Ratio <span className={TOOLBAR_NUMERIC_READOUT_BOLD_CLASS}>{starRatio(ratio)}%</span>
           </label>
           <input
             id="star-ratio-slider"
@@ -477,7 +478,7 @@ const Shape: React.FC = () => {
               className="flex justify-between mb-2 text-[10px] font-medium text-gray-700 dark:text-gray-300"
             >
               Dash
-              <span className="font-bold text-gray-900 dark:text-gray-200">{lineDash[0]}px</span>
+              <span className={TOOLBAR_NUMERIC_READOUT_BOLD_CLASS}>{lineDash[0]}px</span>
             </label>
             <input
               id="dash-slider"
@@ -497,7 +498,7 @@ const Shape: React.FC = () => {
               className="flex justify-between mb-2 text-[10px] font-medium text-gray-700 dark:text-gray-300"
             >
               Gap
-              <span className="font-bold text-gray-900 dark:text-gray-200">{lineDash[1]}px</span>
+              <span className={TOOLBAR_NUMERIC_READOUT_BOLD_CLASS}>{lineDash[1]}px</span>
             </label>
             <input
               id="gap-slider"
@@ -519,7 +520,7 @@ const Shape: React.FC = () => {
           className="flex justify-between mb-1 text-[10px] font-medium text-gray-700 dark:text-gray-300"
         >
           Opacity
-          <span className="font-bold text-gray-900 dark:text-gray-200">{Math.round(alpha * 100)}%</span>
+          <span className={TOOLBAR_NUMERIC_READOUT_BOLD_CLASS}>{Math.round(alpha * 100)}%</span>
         </label>
         <input
           id="alpha-slider"
