@@ -120,7 +120,9 @@ trusting a figure stored here.
   for the expected outgoing Store state and target. Ambient foreground admission alone cannot delegate any of these
   mutations. The Switch grant spans final view capture, registry/Store acceptance and synchronous view/listener delivery;
   Park and last Close reset the outgoing view before registry notification; parked Close holds the grant through the
-  actual receipt-authorized retirement and listeners. Refusal before acceptance retains the earlier pair. Once accepted,
+  actual receipt-authorized retirement and listeners. A spent parked-release action is not logical acceptance: the Store returns
+  a private exact-action completion fact after removing its parked identity. A swallowed dispatch restores the registry;
+  a fault after that completion cannot resurrect retired backing. Refusal before acceptance retains the earlier pair. Once accepted,
   view faults are reported without rolling back that pair. The separately committed pressure park and its physical release
   preserve the shell on release failure. This does not yet cover the lifetime of asynchronous preparation, initial or
   non-retaining Open/New/Recover, History replay, direct asset-registry writers, or heavy-allocation/drain custody.

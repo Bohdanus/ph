@@ -28,6 +28,7 @@ export function createStoreWorkspace(host: StoreWorkspaceHost): ReturnType<typeo
     idle: () => scope().idle(),
     bindWorkspace: () => scope().bindWorkspace(),
     admit: (action, state, ownerWrite) => scope().admit(action, state, ownerWrite),
+    acceptParkedRelease: (action) => scope().acceptParkedRelease(action),
     mount: () => scope().mount(),
     unmount: () => scope().unmount(),
   };

@@ -78,6 +78,28 @@ describe('editor lifetime logical authority', () => {
     expect(authority.admit(action, before, true)).toBe(false);
   });
 
+  it('distinguishes a spent parked release from accepted retirement, through teardown', () => {
+    const authority = createEditorAuthority();
+    authority.bindWorkspace();
+    const before = state('a');
+    const owner = authority.acquire({ kind: 'release-parked', outgoing: before, parkedId: 'b' })!;
+    const action: Extract<Action, { type: 'RELEASE_PARKED_DOCUMENT' }> = {
+      type: 'RELEASE_PARKED_DOCUMENT',
+      payload: { documentId: 'b', receipt: { documentId: 'b' } },
+    };
+    expect(owner.delegate(action, before)).toBe(true);
+    expect(authority.admit(action, before, false)).toBe(true);
+    expect(owner.accepted()).toBe(false);
+    authority.acceptParkedRelease({ ...action });
+    expect(owner.accepted()).toBe(false);
+    authority.unmount();
+    authority.acceptParkedRelease(action);
+    expect(owner.accepted()).toBe(true);
+    expect(owner.current()).toBe(false);
+    authority.mount();
+    expect(authority.admit(action, before, false)).toBe(false);
+  });
+
   it('revokes an old owner on teardown and cannot release a successor on mount', () => {
     const authority = createEditorAuthority();
     const before = state('a');

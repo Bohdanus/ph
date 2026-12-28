@@ -2877,6 +2877,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
         parked.delete(documentId);
         releasing.delete(documentId);
+        authority.acceptParkedRelease(action);
       } catch (error) {
         failedReleasesRef.current.add(documentId);
         throw error;

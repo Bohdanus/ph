@@ -424,23 +424,26 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     switchTo,
   };
 
-  // The registry can roll back its own session removal if dispatch throws.
-  // Already closed resources are not rolled back; the store refuses switches
-  // to a releasing document and permits another release attempt.
-  function closeParked(sessionId: string, documentId: string): boolean {
+  // If retirement fails before logical acceptance, restore the parked record and fence a partial release for retry.
+  // After logical acceptance a later delivery fault cannot resurrect the already-retired parked identity.
+  function closeParked(
+    sessionId: string,
+    documentId: string
+  ): Readonly<{ ok: true }> | Readonly<{ ok: false; reason: 'busy' | 'closed' | 'store-refused' }> {
     const owner = host.authority?.acquire({
       kind: 'release-parked',
       outgoing: host.getCurrentState(),
       parkedId: documentId,
     });
-    if (host.authority && !owner) return false;
+    if (host.authority && !owner) return { ok: false, reason: 'busy' };
+    const refused = new Error('the store refused the parked release');
     try {
       let closed = false;
       workspace.commit(() => {
         closed = workspace.close(sessionId);
         if (!closed) return;
         try {
-          // The registry has accepted removal of exactly this parked photo; no public dispatch can spend this grant.
+          // The registry stages removal of exactly this parked photo; no public dispatch can spend this grant.
           dispatchSemantic(
             {
               type: 'RELEASE_PARKED_DOCUMENT',
@@ -448,14 +451,22 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
             },
             owner ?? undefined
           );
-          failedReleases.delete(documentId);
-          parkedViews.delete(documentId);
         } catch (error) {
-          failedReleases.add(documentId);
-          throw error;
+          if (!owner?.accepted()) {
+            failedReleases.add(documentId);
+            throw error;
+          }
+          reportAccepted(error);
         }
+        // A swallowed/refused dispatch is not successful retirement. A spent grant alone is insufficient.
+        if (owner && !owner.accepted()) throw refused;
+        failedReleases.delete(documentId);
+        parkedViews.delete(documentId);
       });
-      return closed;
+      return closed ? { ok: true } : { ok: false, reason: 'closed' };
+    } catch (error) {
+      if (error === refused) return { ok: false, reason: 'store-refused' };
+      throw error;
     } finally {
       owner?.release();
     }
@@ -508,7 +519,8 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     }
     // A step of its own: a release that fails must not undo the park, since the store cannot make this photo live again.
     try {
-      if (!closeParked(record.id, documentId)) return { ok: false, reason: 'closed' };
+      const released = closeParked(record.id, documentId);
+      if (!released.ok) return released;
     } catch (error) {
       return { ok: false, reason: 'release-failed', error };
     }
@@ -614,7 +626,8 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     if (!stillSame) return { ok: false, reason: 'stale-target' };
 
     if (!wasActive) {
-      if (!closeParked(record.id, record.data.documentId)) return { ok: false, reason: 'closed' };
+      const released = closeParked(record.id, record.data.documentId);
+      if (!released.ok) return released;
       return { ok: true, closedId: record.id, activeId: now.activeId };
     }
 
@@ -669,7 +682,8 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     const parked = getSession(after, record.id)!;
     if (!isDocumentSlice(parked.data) || !checkStoreDataToken(liveToken, parked.data).ok)
       return { ok: false, reason: 'edited-while-switching' };
-    if (!closeParked(record.id, record.data.documentId)) return { ok: false, reason: 'closed' };
+    const released = closeParked(record.id, record.data.documentId);
+    if (!released.ok) return released;
     return { ok: true, closedId: record.id, activeId: workspace.getSnapshot().activeId };
   }
 
@@ -862,7 +876,7 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
       const snapshot = workspace.getSnapshot();
       const record = snapshot.sessions.find((session) => session.id === sessionId);
       if (!record || snapshot.activeId === sessionId) return false;
-      return closeParked(sessionId, record.data.documentId);
+      return closeParked(sessionId, record.data.documentId).ok;
     },
   };
 }

@@ -35,6 +35,7 @@ vi.mock('../../util/document-surfaces.ts', () => ({
 const wrapper = vi.hoisted(() => ({
   /** The next dispatch of this type acts and then throws. */
   after: null as string | null,
+  refuse: null as string | null,
   error: new Error('injected dispatch fault'),
 }));
 
@@ -46,6 +47,10 @@ vi.mock('../store-workspace.ts', async (importOriginal) => {
       actual.createStoreWorkspace({
         ...host,
         dispatch(action) {
+          if (wrapper.refuse === action.type) {
+            wrapper.refuse = null;
+            return;
+          }
           const throwAfter = wrapper.after === action.type;
           if (throwAfter) wrapper.after = null;
           host.dispatch(action);
@@ -57,6 +62,7 @@ vi.mock('../store-workspace.ts', async (importOriginal) => {
 
 afterEach(() => {
   wrapper.after = null;
+  wrapper.refuse = null;
   setExportMemoryPolicy(null);
   resetColorSamplersForTest();
   resetRulerMeasurementForTest();
@@ -220,5 +226,41 @@ describe('closing the active photo without a neighbour when the store parked it 
   it('the registry follows the store: no photo is active while none is live', async () => {
     const { env } = await closeAside();
     expect(env.registry().activeId).toBeNull();
+  });
+});
+
+describe('parked Close proves lower Store acceptance rather than dispatch return', () => {
+  it('does not resurrect the retired parked photo when the accepted action later throws', async () => {
+    const reported = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const env = mount(2);
+    const id = env.idOf('a');
+    const before = env.live();
+    wrapper.after = 'RELEASE_PARKED_DOCUMENT';
+    await act(async () => {
+      expect(await env.api().owner.closePhoto(id, async () => 'discard')).toMatchObject({ ok: true, closedId: id });
+    });
+    expect(env.live()).toBe(before);
+    expect(env.registry().sessions.map(({ data }) => data.documentId)).toEqual(['b']);
+    expect(reported).toHaveBeenCalledWith(expect.any(String), wrapper.error);
+    await act(async () => {
+      expect(await env.api().owner.workspace.switchTo(id)).toMatchObject({ ok: false });
+    });
+  });
+  it('preserves accepted parked state when the dispatch returns without Store acceptance', async () => {
+    const env = mount(2);
+    const id = env.idOf('a');
+    const before = env.registry();
+    wrapper.refuse = 'RELEASE_PARKED_DOCUMENT';
+    await act(async () => {
+      expect(await env.api().owner.closePhoto(id, async () => 'discard')).toEqual({
+        ok: false,
+        reason: 'store-refused',
+      });
+    });
+    expect(env.registry()).toBe(before);
+    await act(async () => {
+      expect(await env.api().owner.closePhoto(id, async () => 'discard')).toMatchObject({ ok: true, closedId: id });
+    });
+    expect(env.registry().sessions.map(({ data }) => data.documentId)).toEqual(['b']);
   });
 });

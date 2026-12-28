@@ -481,17 +481,18 @@ function predict(
       const reports = reportsOf(post);
       arrive(model, neighbour, post, reports);
       const expected: Expected = { unchanged: false, reports, revisionDelta: 1, holds: 1 };
-      if (post?.release) {
+      if (post?.release === 'before') {
         model.failed.add(active!);
         return { ...expected, threw: E.release };
       }
+      if (post?.release === 'after') reports.push([E.release]);
       const closedId = ids(active!);
       model.order = model.order.filter((id) => id !== active);
       model.entries.delete(active!);
       return { ...expected, value: { ok: true, closedId, activeId: ids(neighbour) } };
     }
     case 'closeParked': {
-      if (post?.release) {
+      if (post?.release === 'before') {
         model.failed.add(target!);
         return { threw: E.release, unchanged: false, reports: [], revisionDelta: 0, holds: 0 };
       }
@@ -502,7 +503,7 @@ function predict(
       return {
         value: { ok: true, closedId, activeId: active === null ? null : ids(active) },
         unchanged: false,
-        reports: [],
+        reports: post?.release === 'after' ? [[E.release]] : [],
         revisionDelta: 0,
         holds: 0,
       };
@@ -514,10 +515,11 @@ function predict(
       leave(model, post, reports);
       const closedId = ids(active!);
       const expected: Expected = { unchanged: false, reports, revisionDelta: 1, holds: 0 };
-      if (post?.release) {
+      if (post?.release === 'before') {
         model.failed.add(active!);
         return { ...expected, value: { ok: false, reason: 'release-failed', error: E.release } };
       }
+      if (post?.release === 'after') reports.push([E.release]);
       model.order = model.order.filter((id) => id !== active);
       model.entries.delete(active!);
       return { ...expected, value: { ok: true, closedId } };
