@@ -204,20 +204,25 @@ it('refuses a missing accepted image raster and retries the same PNG dialog', as
   expectAcceptedState();
 });
 
-it.each(['hidden image', 'empty extent', 'transparent raster', 'zero Opacity', 'zero Fill'] as const)(
-  'produces the base pixels with %s above the base',
-  (mode) => {
-    const { base, top } = scene();
-    if (mode === 'transparent raster') top.bitmap = raster([0, 0, 0, 0], 1);
-    if (mode === 'hidden image' || mode === 'empty extent') top.bitmap = null;
-    if (mode === 'zero Opacity') top.opacity = 0;
-    if (mode === 'zero Fill') top.fillOpacity = 0;
-    if (mode === 'hidden image') top.visible = false;
-    if (mode === 'empty extent') top.pos = { ...top.pos, width: 0 };
-    vi.spyOn(console, 'error').mockImplementation(() => {});
-    expect(pixels(renderExportCanvas({ base, top }, size, frame))).toEqual([...red, ...red]);
-  }
-);
+it.each([
+  'hidden image',
+  'empty extent',
+  'zero-height extent',
+  'transparent raster',
+  'zero Opacity',
+  'zero Fill',
+] as const)('produces the base pixels with %s above the base', (mode) => {
+  const { base, top } = scene();
+  if (mode === 'transparent raster') top.bitmap = raster([0, 0, 0, 0], 1);
+  if (mode === 'hidden image' || mode === 'empty extent' || mode === 'zero-height extent') top.bitmap = null;
+  if (mode === 'zero Opacity') top.opacity = 0;
+  if (mode === 'zero Fill') top.fillOpacity = 0;
+  if (mode === 'hidden image') top.visible = false;
+  if (mode === 'empty extent') top.pos = { ...top.pos, width: 0 };
+  if (mode === 'zero-height extent') top.pos = { ...top.pos, height: 0 };
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  expect(pixels(renderExportCanvas({ base, top }, size, frame))).toEqual([...red, ...red]);
+});
 
 it('still paints available layers on screen when an image raster is unavailable', () => {
   const { base, top } = scene();

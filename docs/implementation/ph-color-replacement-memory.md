@@ -60,11 +60,8 @@ Facts from reading the code and running the boundary check:
 
 ## What the user sees when the cap refuses
 
-From reading the code (`src/components/Main/ColorReplacementToolArea.tsx`): when the staging step throws because the
-raster is over the cap, `stageLayerPresentation` catches the error, calls `console.error` with the
-`color-replacement-presentation-unavailable` string and returns `null`. Its callers then return early, before the
-gesture's history write, and the code shows no message or dialog.
-
-So, from reading the code, the refusal reaches only `console.error`. No UI message was found in that file, and the
-app was not run to confirm it. The processor's own `RangeError` in `colorReplacement.ts` is a separate throw, and this
-document has not traced where it goes once the tool area has passed the raster on.
+From reading the code (`src/components/Main/ColorReplacementToolArea.tsx`): when the staging step refuses a raster over
+the cap, the tool area shows an inline notice (`RasterCommandNotice`) naming the 8,388,608-pixel limit, writes no history
+and does not log the refusal (PEWORK-1446). Other staging and readback failures still log to `console.error`. The
+processor's own `RangeError` in `colorReplacement.ts` is a second guard behind the tool area; only tests have exercised
+its path.

@@ -132,7 +132,7 @@ export function readNamedUnitProof({ blob, expected, observed, root, file, suite
   if (
     !Array.isArray(decoded) ||
     decoded.length < 5 ||
-    decoded[0] !== '5.0.5' ||
+    decoded[0] !== '5.1.2' ||
     !Array.isArray(decoded[1]) ||
     !Array.isArray(decoded[2])
   )
