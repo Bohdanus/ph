@@ -162,4 +162,15 @@ describe('AutoSaveRecoveryBanner', () => {
 
     expect(screen.getByRole('alertdialog')).toHaveAccessibleDescription(/not saved automatically until you choose/);
   });
+
+  it('does not say current work is unsaved while the recovery is under way, and says it again if it stops', () => {
+    // The document being recovered counts as unsaved work itself, so the notice would only point at the recovery.
+    const props = { metadata: baseMetadata, onRecover: noop, onDismiss: noop, savingPaused: true };
+    const { rerender } = render(<AutoSaveRecoveryBanner {...props} recovering />);
+    expect(screen.queryByText(/not saved automatically/)).not.toBeInTheDocument();
+
+    rerender(<AutoSaveRecoveryBanner {...props} recovering={false} />);
+
+    expect(screen.getByRole('alertdialog')).toHaveAccessibleDescription(/not saved automatically until you choose/);
+  });
 });
