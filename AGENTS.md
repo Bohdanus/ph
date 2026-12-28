@@ -21,6 +21,7 @@ Photo Editor is a Photoshop clone; toolbar fidelity is required.
 
 - Follow [device support](docs/DEVICE-SUPPORT.md), [architecture](docs/ARCHITECTURE.md), and [HANDOFF.md](HANDOFF.md) for product invariants and durable history; keep pixel-substitution tools separate from paint tools. Document-visible changes need one titled, replayable history entry.
 - Run applicable checks from [testing](docs/TESTING.md) and [E2E fixtures](e2e/README.md); preserve console, theme, and publication gates.
+- Keep line-number citations out of prose and human-written source/config/markup comments; see [documentation guidance](docs/DOCUMENTATION.md).
 - Use the [docs index](docs/README.md) for other repository guidance.
 
 ## Completion
