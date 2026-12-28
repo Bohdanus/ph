@@ -37,6 +37,9 @@ export interface ScopeObservation {
   readonly refusalWatchers: number;
 }
 
+/** What held the page when a write was refused: a file being opened, or a topology command (a switch or a close). */
+export type RefusalReason = 'open' | 'topology';
+
 /** What a delegation is: the custody it runs for and whether the command is still allowed to publish under it. */
 interface Delegation {
   readonly token: symbol;
@@ -63,7 +66,7 @@ export class OpenPhysicalScope {
    * that shows refusals says that a file is being opened instead of the write vanishing without a word. Each mounted lane
    * registers one under itself and removes it at unmount. It decides nothing: the refusal has been made by the time it is told.
    */
-  readonly #refusalWatchers = new Set<{ readonly owner: object; readonly tell: () => void }>();
+  readonly #refusalWatchers = new Set<{ readonly owner: object; readonly tell: (reason?: RefusalReason) => void }>();
   /**
    * Questions asked before a producer starts to decode (PEMSG-7462): each answers whether memory an earlier command owned is still
    * not confirmed freed (a raster that would not close), and tries once more to confirm it. A question that throws is not an
@@ -259,7 +262,7 @@ export class OpenPhysicalScope {
   }
 
   /** Registers `tell` to say a refused write. The disposer ends only this registration. */
-  watchRefusals(owner: object, tell: () => void): () => void {
+  watchRefusals(owner: object, tell: (reason?: RefusalReason) => void): () => void {
     const entry = { owner, tell };
     this.#refusalWatchers.add(entry);
     return () => {
@@ -272,9 +275,14 @@ export class OpenPhysicalScope {
    * stop the others or change the refusal, which has already been made.
    */
   announceRefusal(): void {
+    // Said as what holds the page: a topology command (a switch, a close) when no file is reserved or decoding, else a file being opened.
+    const reason: RefusalReason =
+      this.#topology !== null && this.#decoding.size === 0 && this.#reserved.size === 0 ? 'topology' : 'open';
     for (const { tell } of [...this.#refusalWatchers]) {
       try {
-        tell();
+        // The ordinary notice (a file being opened) is told with no reason, as before; only a topology command says what it is.
+        if (reason === 'topology') tell(reason);
+        else tell();
       } catch (error) {
         try {
           console.error('Open: the notice that a write was refused failed', error);

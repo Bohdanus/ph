@@ -14,7 +14,12 @@
  */
 import { releaseCanvas } from '../util/release-canvas.ts';
 import { StaleOwnerError } from './foreground-authority.ts';
-import { createOpenPhysicalScope, openPhysicalScope, type OpenPhysicalScope } from './open-physical-scope.ts';
+import {
+  createOpenPhysicalScope,
+  openPhysicalScope,
+  type OpenPhysicalScope,
+  type RefusalReason,
+} from './open-physical-scope.ts';
 import type { ReplacementApproval } from './UnsavedChangesContext.tsx';
 import type { ImageUploadResponse } from './useFile.tsx';
 
@@ -126,7 +131,7 @@ export interface OpenDecodeLane {
 interface LaneReports {
   dropped: (fileName: string, reason: OpenDropReason) => void;
   /** A command was refused because the custody is taken: `holder` is the file being decoded, or null before a file is chosen. */
-  busy: (holder: string | null, stuck: boolean) => void;
+  busy: (holder: string | null, stuck: boolean, reason?: RefusalReason) => void;
   /** A command took the custody of an idle lane: earlier reports are about finished business. */
   started: () => void;
   /** The custody ended, however it did: a notice that a command was refused for want of it is out of date. */
@@ -371,9 +376,13 @@ export function createOpenDecodeLane(
     }
   }
 
-  function refuse(holder: string | null = custody?.phase === 'decoding' ? custody.name : null) {
+  function refuse(
+    holder: string | null = custody?.phase === 'decoding' ? custody.name : null,
+    reason: RefusalReason = 'open'
+  ) {
     try {
-      reports.busy(holder, overdue);
+      if (reason === 'topology') reports.busy(holder, overdue, reason);
+      else reports.busy(holder, overdue);
     } catch (error) {
       console.error('Open: the notice about a refused command failed', error);
     }
@@ -662,7 +671,7 @@ export function createOpenDecodeLane(
       unwatch = [
         physical.watchIdle(self, () => reports.idle()),
         // A write refused for the decode that holds the page is told as that file being opened (PEWORK-1749).
-        physical.watchRefusals(self, () => refuse(physical.decoding())),
+        physical.watchRefusals(self, (reason) => refuse(physical.decoding(), reason)),
       ];
     },
     unmount: () => {

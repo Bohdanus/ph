@@ -169,7 +169,8 @@ export const HELD_EDIT_NOTICE = 'An edit is still being applied. Wait for it to 
  * Said when a command finds the open custody taken: nothing was queued, so the user is told to try again. Held for a minute,
  * only its ending or a reload frees it; before a file is chosen, a question or a chooser that is not showing is the cause.
  */
-function openBusyMessage(holder: string | null, stuck: boolean, unconfirmed = false): string {
+function openBusyMessage(holder: string | null, stuck: boolean, unconfirmed = false, topology = false): string {
+  if (topology) return 'A photo is being switched or closed. Try again once it has finished.';
   if (unconfirmed) {
     return 'The memory of an earlier image could not be confirmed freed. Save your work and reload the page before opening another file.';
   }
@@ -493,9 +494,12 @@ export const FileProvider = ({ children }: FileProviderProps) => {
   // PEWORK-1504: one decode at a time across the picker and drops; what was dropped or refused is said here.
   const [openNotices, setOpenNotices] = useState<string[]>([]);
   // Who a refused command was told is opening; it goes away when the custody does.
-  const [openBusy, setOpenBusy] = useState<{ holder: string | null; stuck: boolean; unconfirmed?: boolean } | null>(
-    null
-  );
+  const [openBusy, setOpenBusy] = useState<{
+    holder: string | null;
+    stuck: boolean;
+    unconfirmed?: boolean;
+    topology?: boolean;
+  } | null>(null);
   const [openLane] = useState(() => {
     const say = (message: string) =>
       setOpenNotices((shown) => (shown.includes(message) ? shown : [...shown, message].slice(-3)));
@@ -509,12 +513,17 @@ export const FileProvider = ({ children }: FileProviderProps) => {
           setOpenBusy((current) => (current?.unconfirmed ? null : current));
         },
         // The same notice again is the same state, so a write refused again and again does not render again and again.
-        busy: (holder, stuck) =>
-          setOpenBusy((current) =>
-            current && !current.unconfirmed && current.holder === holder && current.stuck === stuck
+        busy: (holder, stuck, reason) =>
+          setOpenBusy((current) => {
+            const topology = reason === 'topology';
+            return current &&
+              !current.unconfirmed &&
+              current.holder === holder &&
+              current.stuck === stuck &&
+              Boolean(current.topology) === topology
               ? current
-              : { holder, stuck }
-          ),
+              : { holder, stuck, topology };
+          }),
         unconfirmed: () => setOpenBusy({ holder: null, stuck: true, unconfirmed: true }),
         // The command that drew first settles first: a file chosen beside a stroke, a drag or a pending edit is not decoded.
         gestureOpen: () => say('A stroke or an edit is still in progress. Finish it, then open the file again.'),
@@ -1069,7 +1078,9 @@ export const FileProvider = ({ children }: FileProviderProps) => {
               </span>
             ))}
             {openBusy !== null && (
-              <span className="block">{openBusyMessage(openBusy.holder, openBusy.stuck, openBusy.unconfirmed)}</span>
+              <span className="block">
+                {openBusyMessage(openBusy.holder, openBusy.stuck, openBusy.unconfirmed, openBusy.topology)}
+              </span>
             )}
           </span>
           {openNotices.includes(HELD_EDIT_NOTICE) && (

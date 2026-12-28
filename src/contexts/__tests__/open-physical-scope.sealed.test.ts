@@ -270,4 +270,18 @@ describe('the reset that tests use', () => {
     r1();
     expect(scope.observe().refusalWatchers).toBe(1);
   });
+
+  it('says what held the page when a write was refused: a topology command, or a file being opened', () => {
+    const scope = createOpenPhysicalScope();
+    const told = vi.fn();
+    scope.watchRefusals({}, told);
+    const owner = {};
+    scope.beginTopology(owner);
+    scope.announceRefusal();
+    scope.endTopology(owner);
+    const token = Symbol('open');
+    scope.hold(token);
+    scope.announceRefusal();
+    expect(told.mock.calls).toEqual([['topology'], []]);
+  });
 });
