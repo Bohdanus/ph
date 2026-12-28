@@ -124,9 +124,10 @@ fallback are not overrides.
 
 ## Tool reachability consequence
 
-Burn, Sponge, Dodge, Smudge, Clone Stamp, Gradient, Eraser, and Fill still
+Burn, Sponge, Dodge, Smudge, Clone Stamp, Gradient and Paint Bucket still
 refuse a bedrock layer through their tool-area enabled predicates and
-`usePaintStroke()`'s disabled path. New and opened documents start with one
+`usePaintStroke()`'s disabled path. The Eraser and Magic Eraser are an exception
+since 2026-12-26, recorded below. New and opened documents start with one
 bedrock layer, and the desktop Layers panel now exposes an explicit conversion
 action for a visible bedrock layer, with or without layers above it. Their pixel
 kernels and generic durable `apply-raster-processor` representation are not the
@@ -362,7 +363,7 @@ decisions, not Photoshop overrides, and are intentionally not encoded in
 - **Bedrock UX:** use an explicit Photoshop-faithful Layer-from-Background or
   equivalent conversion action. Keep the bedrock refusal, do not auto-flatten,
   and do not silently relax the gate, except Filter Gallery, Invert and Curves
-  (2026-12-11).
+  (2026-12-11), and the Eraser and Magic Eraser (2026-12-26).
 - **Replay budget:** make the budget configurable, measure replay cooperatively,
   and require explicit user acceptance before any raster baseline is created.
   No automatic rasterization is permitted.
