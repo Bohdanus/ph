@@ -723,11 +723,9 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
         return { ok: false, reason: 'store-refused' };
       }
       const data = livePhotoSlot(now);
+      const sessionId = workspace.openActive({ label: request.label, data }, { id: active.id, data: outgoing });
       exchangeView(now.documentId, departed);
-      return {
-        ok: true,
-        sessionId: workspace.openActive({ label: request.label, data }, { id: active.id, data: outgoing }),
-      };
+      return { ok: true, sessionId };
     },
     /** Closes a PARKED photo and releases its assets. The active photo and unknown ids are refused. */
     close(sessionId: string): boolean {
