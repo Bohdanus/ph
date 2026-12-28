@@ -147,13 +147,8 @@ async function expectAccepted(page: Page, cursor: number, rows: number, colour: 
     .poll(async () => ({ ...(await readState(page)), colour: await canvasColour(page) }), { message: step })
     .toEqual({ cursor, rows, dirty: true, pending: false, closedRasters: 0, colour });
   await expect(historyRows(page), step).toHaveCount(rows);
-  // The panel lists the newest state first.
-  await expect(
-    historyRows(page)
-      .nth(rows - 1 - cursor)
-      .getByTitle('Current state'),
-    step
-  ).toBeVisible();
+  // The panel lists the oldest state first, so the cursor is the place of the row that carries the marker.
+  await expect(historyRows(page).nth(cursor).getByTitle('Current state'), step).toBeVisible();
   await expect(getUndoButton(page), step).toBeEnabled({ enabled: cursor > 0 });
   await expect(getRedoButton(page), step).toBeEnabled({ enabled: cursor < rows - 1 });
 }

@@ -151,7 +151,7 @@ describe('blockSteps and the history model', () => {
     model.apply({ kind: 'undo' });
     expect(model.cursor).toBe(0);
     expect(model.length).toBe(2);
-    expect(model.currentFromTop).toBe(1);
+    expect(model.currentFromNewest).toBe(1);
     expect(model.visible()).toEqual([]);
   });
 
@@ -159,7 +159,7 @@ describe('blockSteps and the history model', () => {
     expect(predictAfterBlocks(1)).toEqual({
       length: 11,
       cursor: 8,
-      currentFromTop: 2,
+      currentFromNewest: 2,
       visible: [0, 1, 2, 3, 4, 5, 6, 7],
       tail: [8, 9],
     });
@@ -169,7 +169,7 @@ describe('blockSteps and the history model', () => {
     const end = predictAfterBlocks(AUDIT_BLOCK_COUNT);
     expect(end.length).toBe(163);
     expect(end.cursor).toBe(160);
-    expect(end.currentFromTop).toBe(2);
+    expect(end.currentFromNewest).toBe(2);
     expect(end.visible).toHaveLength(160);
     expect(end.tail).toEqual([198, 199]);
     const hidden = new Set(Array.from({ length: 200 }, (_, i) => i).filter((i) => !end.visible.includes(i)));
@@ -441,7 +441,7 @@ function series(options: SeriesOptions): AuditCheckpoint[] {
         liveOffscreenCanvas: 3 * layers,
         liveImageBitmap: layers,
         historyRows: BASELINE.historyRows + prediction.length - 1,
-        currentFromTop: prediction.currentFromTop,
+        currentFromNewest: prediction.currentFromNewest,
       },
     });
   }
@@ -598,9 +598,9 @@ describe('judgeCheckpoints', () => {
     const wrongRows = judgeCheckpoints(rows, expectations(), BASELINE);
     expect(wrongRows.findings).toEqual(['block 5: 44 history rows, the model predicts 43']);
     const marker = clean();
-    marker[7]!.snapshot.currentFromTop = 0;
+    marker[7]!.snapshot.currentFromNewest = 0;
     expect(judgeCheckpoints(marker, expectations(), BASELINE).findings).toEqual([
-      'block 8: the current-state marker is 0 rows from the top, the model predicts 2',
+      'block 8: the current-state marker is 0 rows from the newest, the model predicts 2',
     ]);
   });
 
@@ -677,8 +677,8 @@ describe('judgeExactCheckpoint', () => {
     expect(judgeExactCheckpoint(wrong({ historyRows: 12 }), expectation, BASELINE)).toEqual([
       'block 1: 12 history rows, the model predicts 11',
     ]);
-    expect(judgeExactCheckpoint(wrong({ currentFromTop: 3 }), expectation, BASELINE)).toEqual([
-      'block 1: the current-state marker is 3 rows from the top, the model predicts 2',
+    expect(judgeExactCheckpoint(wrong({ currentFromNewest: 3 }), expectation, BASELINE)).toEqual([
+      'block 1: the current-state marker is 3 rows from the newest, the model predicts 2',
     ]);
     expect(judgeExactCheckpoint({ ...first!, visibleLayers: 9 }, expectation, BASELINE)).toEqual([
       'block 1: the run reports 9 visible layers, the model 8',
@@ -717,7 +717,7 @@ describe('judgeChurn and snapshotKey', () => {
       'domCanvases',
       'liveHtmlCanvas',
       'historyRows',
-      'currentFromTop',
+      'currentFromNewest',
     ] as const) {
       for (const position of [0, 1]) {
         const readings = [{ ...reference }, { ...reference }];
@@ -810,7 +810,7 @@ describe('judgeDiscard', () => {
     liveOffscreenCanvas: 1,
     liveImageBitmap: 2,
     historyRows: 1,
-    currentFromTop: 0,
+    currentFromNewest: 0,
   };
   const ceilings = { heapBytes: 3_000_000, offscreenCanvas: 200, imageBitmap: 30 };
   // What an earlier 50-stroke run measured after the discard: 8 more nodes, 1.5 MB, 153 OffscreenCanvas, 23 ImageBitmap.
@@ -844,7 +844,7 @@ describe('judgeDiscard', () => {
 
   it('FAILS history that was not reset, listeners and nodes above the slack', () => {
     expect(judgeDiscard(baseline, { ...measuredAfter, historyRows: 11 }, ceilings).passed).toBe(false);
-    expect(judgeDiscard(baseline, { ...measuredAfter, currentFromTop: 2 }, ceilings).passed).toBe(false);
+    expect(judgeDiscard(baseline, { ...measuredAfter, currentFromNewest: 2 }, ceilings).passed).toBe(false);
     // The slack is two listeners and sixteen nodes over the baseline (measured: 0 and 8).
     expect(judgeDiscard(baseline, { ...measuredAfter, listeners: 495 }, ceilings).findings[0]).toContain(
       '495 event listeners'
@@ -907,7 +907,7 @@ describe('DISCARD_CEILINGS', () => {
       liveOffscreenCanvas: 1,
       liveImageBitmap: 2,
       historyRows: 1,
-      currentFromTop: 0,
+      currentFromNewest: 0,
     };
     const measured = {
       ...baseline,

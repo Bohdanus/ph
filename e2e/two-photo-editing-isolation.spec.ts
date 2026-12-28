@@ -19,7 +19,7 @@ import {
 } from './export/helpers';
 import { documentToCanvasOffset, getWorkspaceCanvas } from './helpers/canvas-helpers';
 import { setForegroundColor } from './helpers/color-helpers';
-import { getRedoButton, getUndoButton } from './helpers/history-helpers';
+import { getRedoButton, getUndoButton, oldestOf } from './helpers/history-helpers';
 import { clickToolButton, openToolFlyout, selectFromFlyout } from './helpers/toolbar-helpers';
 
 const ADMISSION = `
@@ -708,7 +708,7 @@ test.describe('editing two photos', () => {
     await page.keyboard.press('ControlOrMeta+z');
     await expectCanvas(page, PIXELS_A, 'the shortcut undoes A');
     await show(page, 1, b1, 'B keeps its stroke');
-    await page.getByTitle('Click to go back to this state').last().click();
+    await oldestOf(page.getByTitle('Click to go back to this state')).click();
     await expectCanvas(page, PIXELS_B, 'the first state of B');
     await show(page, 0, PIXELS_A, 'A');
     await page.keyboard.press('ControlOrMeta+Shift+z');
