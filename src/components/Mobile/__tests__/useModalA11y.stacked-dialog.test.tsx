@@ -113,3 +113,63 @@ describe('a dialog stacked above the navigation drawer keeps its own keyboard', 
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 });
+
+// PEWORK-1496: a prompt that is recovering has both buttons disabled, so it cannot hold the focus and Tab arrives from the
+// body. The drawer behind it must not take it, whichever of the two started listening first.
+describe('Tab from the body under a prompt stacked over the drawer', () => {
+  const prompt = (recovering: boolean) => (
+    <AutoSaveRecoveryBanner
+      metadata={metadata}
+      recovering={recovering}
+      onRecover={async () => {}}
+      onDismiss={async () => {}}
+    />
+  );
+  const tree = (owns: boolean, banner: 'none' | 'recovering' | 'idle') => (
+    <>
+      <Drawer owns={owns} onClose={() => {}} />
+      {banner !== 'none' && prompt(banner === 'recovering')}
+    </>
+  );
+  const drawerButtons = () => ['one', 'two'].map((name) => screen.getByRole('button', { name }));
+  const blur = () => (document.activeElement as HTMLElement).blur();
+
+  describe.each([
+    ['the prompt was up with the drawer', true],
+    ['the prompt arrived over an open drawer', false],
+  ])('when %s', (_how, together) => {
+    it.each([
+      [false, false],
+      [false, true],
+      [true, false],
+      [true, true],
+    ])('keeps the focus out of the drawer (ownsKeyboard: %s, shift: %s)', (owns, shiftKey) => {
+      const view = render(tree(owns, together ? 'recovering' : 'none'));
+      if (!together) view.rerender(tree(owns, 'recovering'));
+      blur();
+
+      const event = press(document.body, { key: 'Tab', shiftKey });
+
+      for (const button of drawerButtons()) expect(document.activeElement).not.toBe(button);
+      expect(event.defaultPrevented).toBe(true);
+    });
+  });
+
+  it.each([false, true])(
+    'gives Tab to the prompt once its buttons work again, then back to the drawer when it has gone (ownsKeyboard: %s)',
+    (owns) => {
+      const view = render(tree(owns, 'none'));
+      view.rerender(tree(owns, 'recovering'));
+      view.rerender(tree(owns, 'idle'));
+      blur();
+
+      press(document.body, { key: 'Tab' });
+      expect(screen.getByRole('alertdialog')).toContainElement(document.activeElement as HTMLElement);
+
+      view.rerender(tree(owns, 'none'));
+      blur();
+      press(document.body, { key: 'Tab' });
+      expect(document.activeElement).toBe(drawerButtons()[0]);
+    }
+  );
+});
