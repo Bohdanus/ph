@@ -9,10 +9,12 @@ import {
   isDocumentGestureOpen,
   isDocumentOperationHeld,
   readDocumentGesture,
+  refuseWhileOperationHeld,
   releaseDocumentGesture,
   releaseDocumentOperation,
   resetDocumentGestures,
   subscribeDocumentGesture,
+  subscribeHeldOperationRefusal,
   transferDocumentGestureToOperation,
 } from '../document-gesture';
 
@@ -51,6 +53,21 @@ describe('document-gesture: operation-held claims', () => {
     expect(transferDocumentGestureToOperation('paint-stroke', 3, hold)).not.toBeNull();
     expect(transferDocumentGestureToOperation('paint-stroke', 3, hold)).toBeNull();
     expect(hold.abort).not.toHaveBeenCalled();
+  });
+
+  it('tells a listener each time a command is refused for the held edit, and stops when it unsubscribes', () => {
+    claimDocumentGesture('paint-stroke', 3);
+    transferDocumentGestureToOperation('paint-stroke', 3, { abort: () => {} });
+    const told = vi.fn();
+    const unsubscribe = subscribeHeldOperationRefusal(told);
+
+    expect(refuseWhileOperationHeld()).toBe(true);
+    expect(refuseWhileOperationHeld()).toBe(true);
+    expect(told).toHaveBeenCalledTimes(2);
+
+    unsubscribe();
+    expect(refuseWhileOperationHeld()).toBe(true);
+    expect(told).toHaveBeenCalledTimes(2);
   });
 
   it('a release by kind and pointer cannot free an operation-held claim, even a null pointer one', () => {
