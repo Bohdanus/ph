@@ -29,12 +29,14 @@ describe('the registered red-eye processor replays the recorded arithmetic (PEWO
     const source = new Uint8ClampedArray(3 * 3 * 4);
     source.set(rgba, 4 * 4);
     const written: Uint8ClampedArray[] = [];
+    const canvases: StubCanvas[] = [];
     class StubCanvas {
       readonly width: number;
       readonly height: number;
       constructor(width: number, height: number) {
         this.width = width;
         this.height = height;
+        canvases.push(this);
       }
       getContext() {
         return {
@@ -54,7 +56,13 @@ describe('the registered red-eye processor replays the recorded arithmetic (PEWO
       point: { x: 1, y: 1 },
       ...args,
     } as RedEyeToolArgs);
-    return { output, bitmap, center: written[0] ? [...written[0].slice(16, 20)] : null, writes: written.length };
+    return {
+      output,
+      bitmap,
+      canvas: canvases[0],
+      center: written[0] ? [...written[0].slice(16, 20)] : null,
+      writes: written.length,
+    };
   };
 
   it('replays an operation recorded without a discriminator with the legacy arithmetic', () => {
@@ -64,7 +72,10 @@ describe('the registered red-eye processor replays the recorded arithmetic (PEWO
 
   it('replays an operation recorded with algorithm 2 with the darkened red', () => {
     expect(runProcessor({ darkenAmount: 100, algorithm: 2 }, [200, 80, 40, 255]).center).toEqual([0, 0, 0, 255]);
-    expect(runProcessor({ darkenAmount: 50, algorithm: 2 }, [200, 80, 40, 255]).center).toEqual([40, 40, 20, 255]);
+    const { center, output, canvas } = runProcessor({ darkenAmount: 50, algorithm: 2 }, [200, 80, 40, 255]);
+    expect(center).toEqual([40, 40, 20, 255]);
+    expect(output).toBe(canvas);
+    expect(canvas).toMatchObject({ width: 3, height: 3 });
   });
 
   it('reads Pupil Size and Darken Amount from their own fields', () => {
@@ -75,10 +86,57 @@ describe('the registered red-eye processor replays the recorded arithmetic (PEWO
   });
 
   it('returns the source bitmap untouched when there is nothing red to correct', () => {
-    const { output, bitmap, writes } = runProcessor({ darkenAmount: 100, algorithm: 2 }, [80, 70, 65, 255]);
+    const { output, bitmap, canvas, writes } = runProcessor({ darkenAmount: 100, algorithm: 2 }, [80, 70, 65, 255]);
     expect(output).toBe(bitmap);
     expect(writes).toBe(0);
+    expect(canvas).toMatchObject({ width: 0, height: 0 });
+    expect(bitmap).toMatchObject({ width: 3, height: 3 });
   });
+
+  it.each(['context', 'draw', 'readback', 'writeback'] as const)(
+    'retires the private result and preserves the %s fault',
+    (stage) => {
+      const fault = Symbol(stage);
+      const fail = () => {
+        throw fault;
+      };
+      const canvas = {
+        width: 3,
+        height: 3,
+        getContext:
+          stage === 'context'
+            ? fail
+            : () => ({
+                drawImage: stage === 'draw' ? fail : vi.fn(),
+                getImageData: stage === 'readback' ? fail : () => imageWithPixels(3, 3, { 4: [200, 80, 40, 255] }),
+                putImageData: stage === 'writeback' ? fail : vi.fn(),
+              }),
+      };
+      vi.stubGlobal(
+        'OffscreenCanvas',
+        vi.fn(function () {
+          return canvas;
+        })
+      );
+      const bitmap = { width: 3, height: 3, close: vi.fn() } as unknown as ImageBitmap;
+      let caught: unknown;
+      try {
+        redEye({ size: { width: 3, height: 3 }, bitmap })({
+          toolName: 'red-eye',
+          point: { x: 1, y: 1 },
+          pupilSize: 50,
+          darkenAmount: 50,
+          algorithm: 2,
+        });
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBe(fault);
+      expect(canvas).toMatchObject({ width: 0, height: 0 });
+      expect(bitmap).toMatchObject({ width: 3, height: 3 });
+      expect(bitmap.close).not.toHaveBeenCalled();
+    }
+  );
 });
 
 describe('algorithm 2 keeps red exactly equal to max(green, blue) (PEWORK-564)', () => {
