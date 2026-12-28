@@ -1566,6 +1566,25 @@ describe('useRect drag edge cases: non-finite deltas, zero-area and constraints'
     expect(Number.isFinite(committed.y2)).toBe(true);
   });
 
+  // The Move tool's press can switch layers, so the angle held at press is not this drag's to restore.
+  it('does not write the previous layer rotation back when a move drag is cancelled', () => {
+    const onRotationChange = vi.fn();
+    const api = setup({
+      initialRect: { x1: 100, y1: 100, x2: 300, y2: 250 },
+      rotation: 30,
+      rotationEnabled: true,
+      onRotationChange,
+    });
+
+    startDrag(api, { x: 200, y: 175 });
+    api.rerender({ ...api.initialProps, rotation: 0 });
+    act(() => {
+      api.result.current.pointerHandlers.onPointerCancel(api.event(200, 175));
+    });
+
+    expect(onRotationChange).not.toHaveBeenCalled();
+  });
+
   /**
    * A click-and-release with no pointer travel still commits a zero-extent rect.
    * The hook should detect the empty delta and bail: "no travel, no commit."
