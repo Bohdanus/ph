@@ -67,17 +67,6 @@ const plan = (cards, pulls, evidence, now = NOW) =>
 const markerLines = (action) => action.body.split('\n').filter((line) => line.startsWith('PR-Intake-'));
 
 describe('open defects of the PR ticket planner (review of PEWORK-1534)', () => {
-  // The live trigger king_assign_code refuses an insert that names a code ("codes are assigned by the server; omit
-  // the column"), so a create that lists one is refused whole. The fix is published only when the insert stops
-  // naming it.
-  it.fails('inserts a ticket without naming a code', () => {
-    const made = plan([parentCard()], [pull(7)], [lead(7)]).actions[0];
-    const sql = handoffSql(made, AGENT);
-    const insert = /insert into work_items \(([^)]*)\)/.exec(sql);
-    assert.ok(insert, 'an insert into work_items');
-    assert.doesNotMatch(insert[1], /\bcode\b/);
-  });
-
   // Two runs that read the same board at different times each plan a note whose marker carries their own stamp,
   // and the statement only refuses a marker line that is already there.
   it.fails('appends one note when two runs plan from the same board a few minutes apart', () => {
