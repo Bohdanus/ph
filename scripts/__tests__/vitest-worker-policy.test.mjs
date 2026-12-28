@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { pushGateEnvironment, resolveVitestMaxWorkers } from '../lib/vitest-worker-policy.mjs';
+import { pushGateEnvironment, resolveVitestMaxWorkers, slotlessVitestWorkers } from '../lib/vitest-worker-policy.mjs';
 
 describe('Vitest worker policy', () => {
   it('limits CI, Windows, and low-memory hosts while keeping larger hosts at four workers', () => {
@@ -21,6 +21,22 @@ describe('Vitest worker policy', () => {
     expect(resolveVitestMaxWorkers({ env: { VITEST_MAX_WORKERS: '3' }, platform: 'linux' })).toBe(3);
     for (const value of ['abc', '', '0', '-1', '2.5']) {
       expect(resolveVitestMaxWorkers({ env: { VITEST_MAX_WORKERS: value }, platform: 'win32' })).toBe(2);
+    }
+  });
+
+  it('caps a run that holds no slot at two workers, one on Windows, and accepts a lower value', () => {
+    for (const [asked, posix, windows] of [
+      [undefined, 2, 1],
+      ['10', 2, 1],
+      ['2', 2, 1],
+      ['1', 1, 1],
+      ['0', 2, 1],
+      ['half', 2, 1],
+    ]) {
+      const env = asked === undefined ? {} : { VITEST_MAX_WORKERS: asked };
+      expect(slotlessVitestWorkers({ env, platform: 'darwin' }), asked).toBe(posix);
+      expect(slotlessVitestWorkers({ env, platform: 'linux' }), asked).toBe(posix);
+      expect(slotlessVitestWorkers({ env, platform: 'win32' }), asked).toBe(windows);
     }
   });
 
