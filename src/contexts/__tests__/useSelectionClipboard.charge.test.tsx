@@ -110,7 +110,7 @@ function documentPayload(documentId: string): Extract<Action, { type: 'REPLACE_D
 function useEditor() {
   const [store, rawDispatch] = useStore();
   const dispatch = withFixtureTopology(store.getCurrentState, rawDispatch);
-  return { store, dispatch, layers: useLayers(), clipboard: useSelectionClipboard() };
+  return { store, dispatch, rawDispatch, layers: useLayers(), clipboard: useSelectionClipboard() };
 }
 
 const rect = (id: string, side: number, metadata?: Selection['metadata']) =>
@@ -591,6 +591,22 @@ describe('how the hold ends', () => {
       expect(isHeld(raster, A)).toBe(true);
       clear(harness);
       expect(used()).toEqual({ live: 0, pending: 0 });
+    }
+  );
+
+  it.each(['CLOSE_LIVE_DOCUMENT', 'PARK_LIVE_DOCUMENT'] as const)(
+    'a bare %s through the real Store dispatch is refused, so the document and the clipboard hold stay',
+    (type) => {
+      const { harness, raster } = copied();
+      const before = live(harness).documentId;
+
+      act(() => {
+        harness.result.current.rawDispatch({ type });
+      });
+
+      expect(live(harness).documentId).toBe(before);
+      expect(used()).toEqual({ live: A, pending: 0 });
+      expect(isHeld(raster, A)).toBe(true);
     }
   );
 

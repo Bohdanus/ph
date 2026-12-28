@@ -279,6 +279,22 @@ describe('who can reach the delegation', () => {
     expect(users).toEqual([join('src', 'contexts', 'open-decode-lane.ts')]);
   });
 
+  it('is imported only by the modules that are allowed to hold the page scope, under any name', () => {
+    // Nothing is aliased or re-exported to reach it: the importers are listed, so a new one is a decision, not an accident.
+    const importers = productionModules()
+      .filter((path) => !path.endsWith('open-physical-scope.ts'))
+      .filter((path) => /from\s+['"][^'"]*open-physical-scope(?:\.ts)?['"]/.test(readFileSync(path, 'utf8')))
+      .sort();
+    expect(importers).toEqual(
+      [
+        join('src', 'contexts', 'foreground-authority.ts'),
+        join('src', 'contexts', 'open-decode-lane.ts'),
+        join('src', 'contexts', 'useFile.tsx'),
+        join('src', 'hooks', 'useApp.ts'),
+      ].sort()
+    );
+  });
+
   it('is never made by a helper that exists for tests, outside the tests', () => {
     const users = productionModules()
       .filter((path) => /ForTests\b/.test(readFileSync(path, 'utf8')) && !path.endsWith('open-physical-scope.ts'))

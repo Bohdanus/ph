@@ -308,9 +308,13 @@ function symbolAt(source: string, offset: number): string {
 function discoverWriters(file: string, source: string): DiscoveredWriter[] {
   const masked = maskCommentsAndLiteralInteriors(source);
   const relativeFile = relative(repositoryRoot, file).replaceAll('\\', '/');
-  // A frozen action object built for an exact delegation (store-workspace) is a writer as much as an inline dispatch.
-  const pattern =
-    /\b(?:dispatch|Object\.freeze)\s*\(\s*\{\s*type\s*:\s*(['"])(COMMIT_DOCUMENT_EDIT|REPLACE_DOCUMENT|APPLY_HISTORY_REPLAY|REORDER_LAYERS)\1/g;
+  // A frozen action object built for an exact delegation is a writer as much as an inline dispatch, but only where the Workspace
+  // builds one (store-workspace): any other file that freezes a history action is not silently counted as classified.
+  const builder = relativeFile === 'src/contexts/store-workspace.ts' ? 'dispatch|Object\\.freeze' : 'dispatch';
+  const pattern = new RegExp(
+    `\\b(?:${builder})\\s*\\(\\s*\\{\\s*type\\s*:\\s*(['"])(COMMIT_DOCUMENT_EDIT|REPLACE_DOCUMENT|APPLY_HISTORY_REPLAY|REORDER_LAYERS)\\1`,
+    'g'
+  );
   const writers: DiscoveredWriter[] = [];
   for (const match of masked.matchAll(pattern)) {
     const action = match[2];

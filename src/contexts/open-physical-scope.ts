@@ -57,13 +57,13 @@ export class OpenPhysicalScope {
    */
   readonly #reserved = new Set<symbol>();
   /** Told when a custody ends in another lane, so a notice that a command was refused for want of it is not left standing. */
-  readonly #idleWatchers = new Map<object, () => void>();
+  readonly #idleWatchers = new Set<{ readonly owner: object; readonly notify: () => void }>();
   /**
    * Told when the Store, or an input route, refused a write because a foreground decode holds the page (PEWORK-1749), so the lane
    * that shows refusals says that a file is being opened instead of the write vanishing without a word. Each mounted lane
    * registers one under itself and removes it at unmount. It decides nothing: the refusal has been made by the time it is told.
    */
-  readonly #refusalWatchers = new Map<object, () => void>();
+  readonly #refusalWatchers = new Set<{ readonly owner: object; readonly tell: () => void }>();
   /**
    * Questions asked before a producer starts to decode (PEMSG-7462): each answers whether memory an earlier command owned is still
    * not confirmed freed (a raster that would not close), and tries once more to confirm it. A question that throws is not an
@@ -194,29 +194,35 @@ export class OpenPhysicalScope {
 
   /** Registers `notify` to be told when a custody ends in a lane other than `owner`. The disposer ends only this registration. */
   watchIdle(owner: object, notify: () => void): () => void {
-    this.#idleWatchers.set(owner, notify);
+    const entry = { owner, notify };
+    this.#idleWatchers.add(entry);
     return () => {
-      if (this.#idleWatchers.get(owner) === notify) this.#idleWatchers.delete(owner);
+      this.#idleWatchers.delete(entry);
     };
   }
 
   /** Tells every lane except `ended` that a custody ended. One that fails strands nothing and does not stop the others. */
   notifyIdle(ended: object): void {
-    for (const [lane, notify] of [...this.#idleWatchers]) {
-      if (lane === ended) continue;
+    for (const { owner, notify } of [...this.#idleWatchers]) {
+      if (owner === ended) continue;
       try {
         notify();
       } catch (error) {
-        console.error('Open: the notice that another lane is free failed', error);
+        try {
+          console.error('Open: the notice that another lane is free failed', error);
+        } catch {
+          // The sink failed; the others are still told.
+        }
       }
     }
   }
 
   /** Registers `tell` to say a refused write. The disposer ends only this registration. */
   watchRefusals(owner: object, tell: () => void): () => void {
-    this.#refusalWatchers.set(owner, tell);
+    const entry = { owner, tell };
+    this.#refusalWatchers.add(entry);
     return () => {
-      if (this.#refusalWatchers.get(owner) === tell) this.#refusalWatchers.delete(owner);
+      this.#refusalWatchers.delete(entry);
     };
   }
 
@@ -225,7 +231,7 @@ export class OpenPhysicalScope {
    * stop the others or change the refusal, which has already been made.
    */
   announceRefusal(): void {
-    for (const tell of [...this.#refusalWatchers.values()]) {
+    for (const { tell } of [...this.#refusalWatchers]) {
       try {
         tell();
       } catch (error) {
@@ -254,25 +260,23 @@ export class OpenPhysicalScope {
 
   /** Whether memory an earlier command owned is still not confirmed freed; each question tries once more to confirm it. */
   memoryUnconfirmed(): boolean {
-    // Debt that a question registers while it is being asked is part of this decision: the count is looked at again after the pass,
-    // so a question that adds a new unresolved one and answers no does not let the file through (PEMSG-7967).
+    // Every question is asked on every pass, so one that answers yes for good, or cannot answer, does not starve another's retry. Debt
+    // that a question registers while it is asked is part of this decision: the entries are looked at again after the pass, so a
+    // question that adds a new unresolved one and answers no does not let the file through (PEMSG-7967).
     const before = new Set(this.#questions);
     let unconfirmed = false;
     for (const entry of [...before]) {
       try {
-        if (entry.ask()) {
-          unconfirmed = true;
-          break;
-        }
+        if (entry.ask()) unconfirmed = true;
       } catch (error) {
         // A question that cannot answer is not an answer that the memory is free: the file is refused, and a later question that
         // answers no lets it through. The report cannot replace that outcome.
+        unconfirmed = true;
         try {
           console.error('Open: the question whether memory is confirmed freed failed', error);
         } catch {
           // The sink failed; the refusal stands.
         }
-        return true;
       }
     }
     if (unconfirmed) return true;

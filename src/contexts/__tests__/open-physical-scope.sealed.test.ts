@@ -227,4 +227,47 @@ describe('the reset that tests use', () => {
     expect(scope.memoryUnconfirmed()).toBe(true);
     expect(scope.observe().questions).toBe(2);
   });
+
+  it('a throwing console sink does not stop the other lanes being told', () => {
+    const scope = createOpenPhysicalScope();
+    const told = vi.fn();
+    scope.watchIdle({}, () => {
+      throw new Error('x');
+    });
+    scope.watchIdle({}, told);
+    const sink = vi.spyOn(console, 'error').mockImplementation(() => {
+      throw new Error('sink');
+    });
+    try {
+      expect(() => scope.notifyIdle({})).not.toThrow();
+    } finally {
+      sink.mockRestore();
+    }
+    expect(told).toHaveBeenCalledTimes(1);
+  });
+
+  it('every question is asked on every pass, so one that always says yes starves no retry', () => {
+    const scope = createOpenPhysicalScope();
+    const retry = vi.fn(() => false);
+    scope.registerQuestion('always', () => true);
+    scope.registerQuestion('retry', retry);
+    expect(scope.memoryUnconfirmed()).toBe(true);
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
+
+  it('idle and refusal watchers of one owner are separate registrations that end one by one', () => {
+    const scope = createOpenPhysicalScope();
+    const owner = {};
+    const f = () => undefined;
+    const first = scope.watchIdle(owner, f);
+    const second = scope.watchIdle(owner, f);
+    first();
+    expect(scope.observe().idleWatchers).toBe(1);
+    second();
+    expect(scope.observe().idleWatchers).toBe(0);
+    const r1 = scope.watchRefusals(owner, f);
+    scope.watchRefusals(owner, () => undefined);
+    r1();
+    expect(scope.observe().refusalWatchers).toBe(1);
+  });
 });

@@ -301,8 +301,12 @@ export function createOpenDecodeLane(
     try {
       reports.idle();
     } catch (error) {
-      // The custody is already free: a notice that fails strands nothing.
-      console.error('Open: the notice that the lane is free failed', error);
+      // The custody is already free: a notice that fails strands nothing, and neither does a sink that fails.
+      try {
+        console.error('Open: the notice that the lane is free failed', error);
+      } catch {
+        // The other lanes are still told below.
+      }
     }
     // Another lane of the page may have refused a command for want of this custody: it is told too, and one that fails strands nothing.
     physical.notifyIdle(self);
