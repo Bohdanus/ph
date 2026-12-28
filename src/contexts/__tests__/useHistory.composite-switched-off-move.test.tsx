@@ -100,7 +100,9 @@ describe('composite reads after switching off a preceding Move (PEWORK-1720)', (
 it.each([
   { x: 0, y: 0 },
   { x: -3.25, y: 2.25 },
-])('samples at staged $x,$y without replacing the unstamped recorded extent', (origin) => {
+  // The recorded extent is 4 wide and the staged one 8. The fill projects its raster over the staged extent, so only
+  // its first pixel lies over the clicked red (PEWORK-1742); the Clone Stamp reads the staged position alone.
+])('samples at staged $x,$y, the fill over the staged extent', (origin) => {
   stubPixelOffscreenCanvas();
   const red = [255, 0, 0, 255];
   const green = [0, 255, 0, 255];
@@ -143,7 +145,7 @@ it.each([
     points: [first],
     layerBounds,
   });
-  expect(Array.from(readPixelSource(fill)!.data)).toEqual([...blue, ...blue, ...green, ...green]);
+  expect(Array.from(readPixelSource(fill)!.data)).toEqual([...blue, ...red, ...green, ...green]);
   expect(Array.from(readPixelSource(clone)!.data)).toEqual([...green, ...red, ...green, ...green]);
   expect(Array.from(readPixelSource(documentSample.bitmap)!.data)).toEqual(maskBytes);
   expect(layerBounds.x).toBe(origin.x + 4);
