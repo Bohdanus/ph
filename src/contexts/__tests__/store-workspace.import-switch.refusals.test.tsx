@@ -5,9 +5,15 @@
  */
 import { act, renderHook } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { withFixtureTopology } from '../../__tests__/fixtures/editorAuthorityProbe.ts';
+vi.mock('../editor-authority.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../editor-authority.ts')>();
+  const { observeEditorAuthorityFactory } = await import('../../__tests__/fixtures/editorAuthorityProbe.ts');
+  return observeEditorAuthorityFactory(actual);
+});
 
 import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
-import { createStoreWorkspace, type StoreWorkspaceHost } from '../../__tests__/fixtures/standaloneStoreWorkspace.ts';
+import { createStoreWorkspace, type StoreWorkspaceHost } from '../store-workspace.ts';
 import type { Layer, LayersRecord } from '../layer-types.ts';
 import { documentFrameFromSize } from '../document-frame.ts';
 import { documentImportRevision } from '../../hooks/useApp.ts';
@@ -15,8 +21,8 @@ import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
 import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
 
 const spy = vi.hoisted(() => ({ onOvertaken: (): unknown => undefined }));
-vi.mock('../../hooks/useApp.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../hooks/useApp.ts')>();
+vi.mock('../../hooks/document-import-revision.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../hooks/document-import-revision.ts')>();
   return {
     ...actual,
     overtakeDocumentImports: () => {
@@ -61,7 +67,13 @@ type Mode = 'normal' | 'refuse' | 'throw-before' | 'throw-after';
 
 /** Photo A is parked, photo B is live and active. Every host call and every overtake lands in `calls`, in order. */
 function twoPhotos() {
-  const { result } = renderHook(() => useStore(), { wrapper: StoreProvider });
+  const { result } = renderHook(
+    () => {
+      const [store, dispatch] = useStore();
+      return [store, withFixtureTopology(store.getCurrentState, dispatch)] as ReturnType<typeof useStore>;
+    },
+    { wrapper: StoreProvider }
+  );
   const calls: string[] = [];
   const state = { mode: 'normal' as Mode, busy: false };
   spy.onOvertaken = () => calls.push('overtake');
@@ -170,11 +182,4 @@ describe('a switch overtakes imports that are still decoding only when the photo
     expect(between).toBe(before + 1);
     expect(env.calls.filter((call) => call === 'overtake')).toHaveLength(2);
   });
-});
-
-// Observe the private lifetime only in this isolated real-Store fixture.
-vi.mock('../editor-authority.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../editor-authority.ts')>();
-  const { observeStoreAuthorityFactory } = await import('../../__tests__/fixtures/storeAuthorityProbe.ts');
-  return observeStoreAuthorityFactory(actual);
 });

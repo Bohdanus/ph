@@ -1,6 +1,12 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { useLayoutEffect, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { withFixtureTopology } from '../../__tests__/fixtures/editorAuthorityProbe.ts';
+vi.mock('../editor-authority.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../editor-authority.ts')>();
+  const { observeEditorAuthorityFactory } = await import('../../__tests__/fixtures/editorAuthorityProbe.ts');
+  return observeEditorAuthorityFactory(actual);
+});
 
 vi.mock('../image-load-save-utils.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../image-load-save-utils.ts')>();
@@ -92,7 +98,8 @@ function openAction(documentId: string): Action {
 const onComplete = vi.fn();
 
 function useRoutes() {
-  const [store, dispatch] = useStore();
+  const [store, rawDispatch] = useStore();
+  const dispatch = withFixtureTopology(store.getCurrentState, rawDispatch);
   return {
     store,
     dispatch,

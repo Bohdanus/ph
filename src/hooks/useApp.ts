@@ -1,3 +1,5 @@
+import { beginDocumentImport, documentImportRevision, overtakeDocumentImports } from './document-import-revision.ts';
+export { documentImportRevision, overtakeDocumentImports } from './document-import-revision.ts';
 import { prepareDocumentSurfaces } from '../util/document-surfaces.ts';
 import { documentSinceSaveAtApply, savedReceiptOf } from '../contexts/save-freshness.ts';
 import { currentDevicePixelRatio } from './useDevicePixelRatio.ts';
@@ -109,8 +111,6 @@ function retireUnconfirmedRasters(): boolean {
 // stays as the backstop for an import that did not come through the lane; a paste does not go through the lane.
 openPhysicalScope().unconfirmed.set('useApp: rasters of an abandoned import', () => !retireUnconfirmedRasters());
 
-let imageImportRevision = 0;
-
 /**
  * PEWORK-1672 (PEMSG-7419): the one import in progress, whichever provider or caller began it. The first admitted import wins:
  * a second one that finds it held is refused before it warns, moves the import revision, asks a question, converts or allocates
@@ -155,16 +155,6 @@ export interface DocumentImportOptions {
    * for an import with no custody, whose writes the gate then refuses only if some other decode holds the page.
    */
   runAsOwner?: <T>(fn: () => T) => T;
-}
-
-/** A token that changes whenever a document replacement (open, import, new) begins. */
-export function documentImportRevision(): number {
-  return imageImportRevision;
-}
-
-/** For a route that publishes a document without going through this hook: imports already in flight are overtaken. */
-export function overtakeDocumentImports(): void {
-  imageImportRevision++;
 }
 
 /**
@@ -230,7 +220,7 @@ export const useApp = (): UseAppType => {
     // is overtaken and no preview is cleared for a document that will not be published (PEWORK-1749).
     if (!foregroundAdmits()) return;
     assertWithinDocumentPixelBudget(params.size, 'Document');
-    imageImportRevision++;
+    overtakeDocumentImports();
     handleImageCreate(params.size);
     if (options.hasUnsavedChanges === false || resolution !== undefined) {
       createBlankLayer({ ...params }, true, undefined, {
@@ -248,7 +238,7 @@ export const useApp = (): UseAppType => {
     const mayStart = () =>
       isStoreMounted() &&
       !isWorkspaceShell() &&
-      (options.startedAtRevision === undefined || options.startedAtRevision === imageImportRevision) &&
+      (options.startedAtRevision === undefined || options.startedAtRevision === documentImportRevision()) &&
       (!options.callerIsLive || options.callerIsLive());
     if (!mayStart()) return false;
     // The first admitted import wins; a competing one is refused with nothing changed (PEWORK-1672).
@@ -274,7 +264,7 @@ export const useApp = (): UseAppType => {
       const { size, layers, warnings, resolution } = data.document;
       if (warnings.length && !window.confirm(`PSD import limitations:\n\n${warnings.join('\n')}\n\nOpen anyway?`))
         return false;
-      const importRevision = ++imageImportRevision;
+      const importRevision = beginDocumentImport();
       // A caller that cannot say whether it is still wanted is not: once it has said no or thrown, it stays no, so the import
       // stops at its next check and closes what it made instead of leaving a raster behind the throw.
       let callerEnded = false;
@@ -290,7 +280,7 @@ export const useApp = (): UseAppType => {
         return false;
       };
       const isOvertaken = () =>
-        !isStoreMounted() || isWorkspaceShell() || importRevision !== imageImportRevision || !callerIsStillLive();
+        !isStoreMounted() || isWorkspaceShell() || importRevision !== documentImportRevision() || !callerIsStillLive();
       const imageLayers = Object.entries(layers).filter(([, layer]) => layer.source?.kind === 'image');
       // PEWORK-1672/1690: at most one native conversion runs at a time. The next layer starts only after the previous one
       // settled and the import is still wanted (not overtaken by a newer replacement, not torn down), and nothing more is
@@ -469,7 +459,7 @@ export const useApp = (): UseAppType => {
       }
       return true;
     }
-    const importRevision = ++imageImportRevision;
+    const importRevision = beginDocumentImport();
     const { image, resolution } = data;
     const size = { width: image.width, height: image.height };
     // The document this import published, read at the moment its raster is accepted and before anything can intervene.
@@ -479,7 +469,8 @@ export const useApp = (): UseAppType => {
       true,
       // The raster is materialised after this call: the caller's own authority is part of whether the request is current, so
       // an ended caller starts no renewed question and publishes nothing, while one that ends after acceptance changes nothing.
-      () => importRevision === imageImportRevision && (options.callerIsLive === undefined || options.callerIsLive()),
+      () =>
+        importRevision === documentImportRevision() && (options.callerIsLive === undefined || options.callerIsLive()),
       undefined,
       options.approval,
       resolution,

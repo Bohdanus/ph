@@ -1,5 +1,11 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { withFixtureTopology } from '../../__tests__/fixtures/editorAuthorityProbe.ts';
+vi.mock('../editor-authority.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../editor-authority.ts')>();
+  const { observeEditorAuthorityFactory } = await import('../../__tests__/fixtures/editorAuthorityProbe.ts');
+  return observeEditorAuthorityFactory(actual);
+});
 
 const admissionMock = vi.hoisted(() => ({
   enabled: true,
@@ -114,7 +120,8 @@ function payload(documentId: string, fileName: string, size: typeof FIRST_SIZE) 
 }
 
 function Harness() {
-  const [store, dispatch] = useStore();
+  const [store, rawDispatch] = useStore();
+  const dispatch = withFixtureTopology(store.getCurrentState, rawDispatch);
   const secondPhoto = useSecondPhotoOpen();
   return (
     <>

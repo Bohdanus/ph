@@ -10,9 +10,15 @@
  */
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { withFixtureTopology } from '../../__tests__/fixtures/editorAuthorityProbe.ts';
+vi.mock('../editor-authority.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../editor-authority.ts')>();
+  const { observeEditorAuthorityFactory } = await import('../../__tests__/fixtures/editorAuthorityProbe.ts');
+  return observeEditorAuthorityFactory(actual);
+});
 
 import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
-import { createStoreWorkspace, type StoreWorkspaceHost } from '../../__tests__/fixtures/standaloneStoreWorkspace.ts';
+import { createStoreWorkspace, type StoreWorkspaceHost } from '../store-workspace.ts';
 import { setExportMemoryPolicy } from '../export-memory-gate.ts';
 import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
 import { UNINITIALIZED_DOCUMENT_ID } from '../../engine/workspace/store-session.ts';
@@ -27,8 +33,8 @@ vi.mock('../layer-renderer.ts', async (importOriginal) => {
 });
 
 const overtaken = vi.hoisted(() => vi.fn());
-vi.mock('../../hooks/useApp.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../hooks/useApp.ts')>();
+vi.mock('../../hooks/document-import-revision.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../hooks/document-import-revision.ts')>();
   return { ...actual, overtakeDocumentImports: overtaken };
 });
 
@@ -57,7 +63,13 @@ function replacePayload(documentId: string): Extract<Action, { type: 'REPLACE_DO
 
 /** Photo A and photo B are open and B is on screen. The Nth read of the store during the next close throws. */
 function twoPhotos() {
-  const { result } = renderHook(() => useStore(), { wrapper: StoreProvider });
+  const { result } = renderHook(
+    () => {
+      const [store, dispatch] = useStore();
+      return [store, withFixtureTopology(store.getCurrentState, dispatch)] as ReturnType<typeof useStore>;
+    },
+    { wrapper: StoreProvider }
+  );
   const control = { reads: 0, throwOnRead: 0 };
   const host: StoreWorkspaceHost = {
     getCurrentState: () => {
@@ -139,11 +151,4 @@ describe('the park path when the store cannot be read', () => {
     });
     expect(outcome).toEqual({ ok: true });
   });
-});
-
-// Observe the private lifetime only in this isolated real-Store fixture.
-vi.mock('../editor-authority.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../editor-authority.ts')>();
-  const { observeStoreAuthorityFactory } = await import('../../__tests__/fixtures/storeAuthorityProbe.ts');
-  return observeStoreAuthorityFactory(actual);
 });

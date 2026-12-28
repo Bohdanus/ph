@@ -19,9 +19,15 @@
  */
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { withFixtureTopology } from '../../__tests__/fixtures/editorAuthorityProbe.ts';
+vi.mock('../editor-authority.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../editor-authority.ts')>();
+  const { observeEditorAuthorityFactory } = await import('../../__tests__/fixtures/editorAuthorityProbe.ts');
+  return observeEditorAuthorityFactory(actual);
+});
 
 import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
-import { createStoreWorkspace, type StoreWorkspaceHost } from '../../__tests__/fixtures/standaloneStoreWorkspace.ts';
+import { createStoreWorkspace, type StoreWorkspaceHost } from '../store-workspace.ts';
 import { setExportMemoryPolicy } from '../export-memory-gate.ts';
 import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
 import type { LayersRecord } from '../layer-types.ts';
@@ -166,7 +172,8 @@ async function run(ops: readonly Op[], seed: number): Promise<string | null> {
   });
   const { result } = renderHook(
     () => {
-      const [store, dispatch] = useStore();
+      const [store, rawDispatch] = useStore();
+      const dispatch = withFixtureTopology(store.getCurrentState, rawDispatch);
       return { store, dispatch };
     },
     { wrapper: StoreProvider }
@@ -673,7 +680,8 @@ type FakeStage = {
 function world(cancelMode: 'frees' | 'late' | 'throws', budget: number) {
   const { result } = renderHook(
     () => {
-      const [store, dispatch] = useStore();
+      const [store, rawDispatch] = useStore();
+      const dispatch = withFixtureTopology(store.getCurrentState, rawDispatch);
       return { store, dispatch };
     },
     { wrapper: StoreProvider }
@@ -910,7 +918,8 @@ describe('shell round trips', () => {
     });
     const { result } = renderHook(
       () => {
-        const [store, dispatch] = useStore();
+        const [store, rawDispatch] = useStore();
+        const dispatch = withFixtureTopology(store.getCurrentState, rawDispatch);
         return { store, dispatch };
       },
       { wrapper: StoreProvider }
@@ -1084,11 +1093,4 @@ describe('closing the last photo before the display took its stage', () => {
       w.close();
     }
   });
-});
-
-// Observe the private lifetime only in this isolated real-Store fixture.
-vi.mock('../editor-authority.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../editor-authority.ts')>();
-  const { observeStoreAuthorityFactory } = await import('../../__tests__/fixtures/storeAuthorityProbe.ts');
-  return observeStoreAuthorityFactory(actual);
 });

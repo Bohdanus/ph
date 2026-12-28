@@ -5,9 +5,15 @@
  */
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { withFixtureTopology } from '../../__tests__/fixtures/editorAuthorityProbe.ts';
+vi.mock('../editor-authority.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../editor-authority.ts')>();
+  const { observeEditorAuthorityFactory } = await import('../../__tests__/fixtures/editorAuthorityProbe.ts');
+  return observeEditorAuthorityFactory(actual);
+});
 
 import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
-import { createStoreWorkspace, type StoreWorkspaceHost } from '../../__tests__/fixtures/standaloneStoreWorkspace.ts';
+import { createStoreWorkspace, type StoreWorkspaceHost } from '../store-workspace.ts';
 import { setExportMemoryPolicy } from '../export-memory-gate.ts';
 import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
 import type { LayersRecord } from '../layer-types.ts';
@@ -27,8 +33,8 @@ const frame = documentFrameFromSize(size);
 const BOOM = new Error('boom');
 
 const overtaken = vi.hoisted(() => vi.fn());
-vi.mock('../../hooks/useApp.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../hooks/useApp.ts')>();
+vi.mock('../../hooks/document-import-revision.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../hooks/document-import-revision.ts')>();
   return { ...actual, overtakeDocumentImports: overtaken };
 });
 
@@ -52,7 +58,8 @@ function replacePayload(documentId: string): Extract<Action, { type: 'REPLACE_DO
 }
 
 function useHarness() {
-  const [store, dispatch] = useStore();
+  const [store, rawDispatch] = useStore();
+  const dispatch = withFixtureTopology(store.getCurrentState, rawDispatch);
   return { store, dispatch, layers: useLayers(), history: useHistory() };
 }
 
@@ -84,7 +91,7 @@ function twoPhotos() {
       const park = action.type === 'PARK_LIVE_DOCUMENT';
       if (park && state.parkFault === 'before') throw BOOM;
       if (park && state.parkFault === 'elsewhere') {
-        // A competing replacement is attempted under the Park grant, and then the dispatch throws.
+        // Not the park at all: some third document is published, and then the dispatch throws.
         result.current.dispatch({ type: 'REPLACE_DOCUMENT', payload: replacePayload('third') });
         throw BOOM;
       }
@@ -208,15 +215,14 @@ describe('the park dispatch throws before the store takes it', () => {
   });
 });
 
-describe('the park dispatch throws after a competing replacement attempt', () => {
+describe('the park dispatch throws over something that is not the shell', () => {
   it('is not taken for an accepted park: the error is rethrown and the registry is unchanged', () => {
     const env = twoPhotos();
     const registry = env.snapshot();
 
-    const accepted = env.live();
     expect(closeWithFault(env, 'elsewhere')).toBe(BOOM);
 
-    expect(env.live()).toBe(accepted);
+    expect(env.live().documentId).toBe('third');
     expect(env.snapshot()).toBe(registry);
     expect(overtaken).not.toHaveBeenCalled();
     expect(env.calls).not.toContain('RELEASE_PARKED_DOCUMENT');
@@ -266,11 +272,4 @@ describe('the park dispatch throws after the store took it', () => {
     await expect(activate(env, env.b)).resolves.toEqual({ ok: false, reason: 'release-failed' });
     await expect(activate(env, env.a)).resolves.toEqual({ ok: true });
   });
-});
-
-// Observe the private lifetime only in this isolated real-Store fixture.
-vi.mock('../editor-authority.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../editor-authority.ts')>();
-  const { observeStoreAuthorityFactory } = await import('../../__tests__/fixtures/storeAuthorityProbe.ts');
-  return observeStoreAuthorityFactory(actual);
 });

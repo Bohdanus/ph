@@ -5,13 +5,18 @@
 import { useLayoutEffect, type ReactNode } from 'react';
 import { act, cleanup, render, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { withFixtureTopology } from '../../__tests__/fixtures/editorAuthorityProbe.ts';
+vi.mock('../editor-authority.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../editor-authority.ts')>();
+  const { observeEditorAuthorityFactory } = await import('../../__tests__/fixtures/editorAuthorityProbe.ts');
+  return observeEditorAuthorityFactory(actual);
+});
 
 import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
 import { WorkspaceProvider, useEditorWorkspace, type EditorWorkspace } from '../WorkspaceContext.tsx';
 import { getAssetRegistry } from '../asset-registry.ts';
 import { neighborActivationBytes, shellActivationBytes } from '../activation-admission.ts';
-import { createStoreWorkspace as createPureWorkspace } from '../store-workspace.ts';
-import { createStoreWorkspace, type StoreWorkspaceHost } from '../../__tests__/fixtures/standaloneStoreWorkspace.ts';
+import { createStoreWorkspace, type StoreWorkspaceHost } from '../store-workspace.ts';
 import { setExportMemoryPolicy } from '../export-memory-gate.ts';
 import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
 import type { Layer, LayersRecord } from '../layer-types.ts';
@@ -25,8 +30,8 @@ import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
 import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
 
 const imports = vi.hoisted(() => ({ onOvertaken: (): unknown => undefined }));
-vi.mock('../../hooks/useApp.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../hooks/useApp.ts')>();
+vi.mock('../../hooks/document-import-revision.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../hooks/document-import-revision.ts')>();
   return {
     ...actual,
     overtakeDocumentImports: () => {
@@ -65,7 +70,8 @@ function replacePayload(documentId: string): Extract<Action, { type: 'REPLACE_DO
 }
 
 function useHarness() {
-  const [store, dispatch] = useStore();
+  const [store, rawDispatch] = useStore();
+  const dispatch = withFixtureTopology(store.getCurrentState, rawDispatch);
   return { store, dispatch, layers: useLayers(), history: useHistory() };
 }
 
@@ -963,7 +969,7 @@ describe('an ordinary switch asks for memory before anything else (PEWORK-1449)'
 it('adoptLive refuses while photos are open and none is active: the live document is not theirs', () => {
   const env = twoPhotos();
   const rogue = env.live();
-  const binding = createPureWorkspace({
+  const binding = createStoreWorkspace({
     getCurrentState: () => rogue,
     dispatch: () => undefined,
   });
@@ -1248,11 +1254,4 @@ describe('in the editor provider', () => {
     });
     expect(ledger.snapshot().openReservations).toBe(0);
   });
-});
-
-// Observe the private lifetime only in this isolated real-Store fixture.
-vi.mock('../editor-authority.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../editor-authority.ts')>();
-  const { observeStoreAuthorityFactory } = await import('../../__tests__/fixtures/storeAuthorityProbe.ts');
-  return observeStoreAuthorityFactory(actual);
 });

@@ -1,9 +1,15 @@
 import { act, render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { withFixtureTopology } from '../../__tests__/fixtures/editorAuthorityProbe.ts';
+vi.mock('../editor-authority.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../editor-authority.ts')>();
+  const { observeEditorAuthorityFactory } = await import('../../__tests__/fixtures/editorAuthorityProbe.ts');
+  return observeEditorAuthorityFactory(actual);
+});
 
 import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
 import { UnsavedChangesProvider, useUnsavedChanges } from '../UnsavedChangesContext.tsx';
-import { createStoreWorkspace } from '../../__tests__/fixtures/standaloneStoreWorkspace.ts';
+import { createStoreWorkspace } from '../store-workspace.ts';
 import type { Layer, LayersRecord } from '../layer-types.ts';
 import { documentFrameFromSize } from '../document-frame.ts';
 import { useLayers } from '../useLayer.ts';
@@ -74,7 +80,8 @@ function mount() {
   const harness: { current: Harness | null } = { current: null };
   const unsaved: { current: ReturnType<typeof useUnsavedChanges> | null } = { current: null };
   const Capture = () => {
-    const [store, dispatch] = useStore();
+    const [store, rawDispatch] = useStore();
+    const dispatch = withFixtureTopology(store.getCurrentState, rawDispatch);
     harness.current = { store, dispatch, layers: useLayers() };
     unsaved.current = useUnsavedChanges();
     return null;
@@ -339,11 +346,4 @@ describe('unload guard against the real workspace binding and reducer (PEWORK-94
     const parked = env.binding.workspace.getSnapshot().sessions.find((s) => s.id === env.a)!;
     expect(parked.data.hasUnsavedChanges).toBe(true);
   });
-});
-
-// Observe the private lifetime only in this isolated real-Store fixture.
-vi.mock('../editor-authority.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../editor-authority.ts')>();
-  const { observeStoreAuthorityFactory } = await import('../../__tests__/fixtures/storeAuthorityProbe.ts');
-  return observeStoreAuthorityFactory(actual);
 });

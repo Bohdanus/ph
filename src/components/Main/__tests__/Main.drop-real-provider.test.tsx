@@ -3,6 +3,12 @@ import { asDecodingOwner } from '../../../__tests__/fixtures/foreground-owner.ts
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useLayoutEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { withFixtureTopology } from '../../../__tests__/fixtures/editorAuthorityProbe.ts';
+vi.mock('../../../contexts/editor-authority.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../contexts/editor-authority.ts')>();
+  const { observeEditorAuthorityFactory } = await import('../../../__tests__/fixtures/editorAuthorityProbe.ts');
+  return observeEditorAuthorityFactory(actual);
+});
 import Main from '../Main.tsx';
 import { StoreProvider, useStore } from '../../../contexts/StoreContext.tsx';
 import { UnsavedChangesProvider, useUnsavedChanges } from '../../../contexts/UnsavedChangesContext.tsx';
@@ -75,7 +81,8 @@ type Probe = {
 };
 const probe = {} as Probe;
 function Probe() {
-  const [store, dispatch] = useStore();
+  const [store, rawDispatch] = useStore();
+  const dispatch = withFixtureTopology(store.getCurrentState, rawDispatch);
   const app = useApp();
   const files = useFile();
   const layers = useLayers();

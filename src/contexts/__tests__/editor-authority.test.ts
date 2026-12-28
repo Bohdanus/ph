@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import { createEditorAuthority } from '../editor-authority.ts';
-import type { DocumentSlice } from '../document-slice.ts';
 import type { Action, StoreData } from '../StoreContext.tsx';
 
 const state = (documentId: string): StoreData => ({ documentId }) as StoreData;
@@ -58,48 +57,6 @@ describe('editor lifetime logical authority', () => {
     owner.release();
   });
 
-  it('only admits the precise mounted switch action and target, not a copied or changed parked slice', () => {
-    const authority = createEditorAuthority();
-    authority.bindWorkspace();
-    const before = state('a');
-    const incoming = { documentId: 'b' } as DocumentSlice;
-    const action: Action = { type: 'SWITCH_DOCUMENT', payload: { incoming } };
-    expect(authority.admit(action, before, true)).toBe(false);
-    const owner = authority.acquire({ kind: 'switch', outgoing: before, incoming, incomingId: 'b' })!;
-    expect(owner.delegate({ type: 'SWITCH_DOCUMENT', payload: { incoming: { ...incoming } } }, before)).toBe(false);
-    expect(owner.delegate(action, before)).toBe(true);
-    expect(authority.admit({ ...action }, before, true)).toBe(false);
-    Object.assign(incoming, { documentId: 'c' });
-    expect(authority.admit(action, before, true)).toBe(false);
-    Object.assign(incoming, { documentId: 'b' });
-    expect(authority.admit(action, before, true)).toBe(true);
-    expect(authority.admit(action, before, true)).toBe(false);
-    owner.release();
-    expect(authority.admit(action, before, true)).toBe(false);
-  });
-
-  it('distinguishes a spent parked release from accepted retirement, through teardown', () => {
-    const authority = createEditorAuthority();
-    authority.bindWorkspace();
-    const before = state('a');
-    const owner = authority.acquire({ kind: 'release-parked', outgoing: before, parkedId: 'b' })!;
-    const action: Extract<Action, { type: 'RELEASE_PARKED_DOCUMENT' }> = {
-      type: 'RELEASE_PARKED_DOCUMENT',
-      payload: { documentId: 'b', receipt: { documentId: 'b' } },
-    };
-    expect(owner.delegate(action, before)).toBe(true);
-    expect(authority.admit(action, before, false)).toBe(true);
-    expect(owner.accepted()).toBe(false);
-    authority.acceptParkedRelease({ ...action });
-    expect(owner.accepted()).toBe(false);
-    authority.unmount();
-    authority.acceptParkedRelease(action);
-    expect(owner.accepted()).toBe(true);
-    expect(owner.current()).toBe(false);
-    authority.mount();
-    expect(authority.admit(action, before, false)).toBe(false);
-  });
-
   it('revokes an old owner on teardown and cannot release a successor on mount', () => {
     const authority = createEditorAuthority();
     const before = state('a');
@@ -119,6 +76,103 @@ describe('editor lifetime logical authority', () => {
     expect(successor.delegate(newAction, before)).toBe(true);
     expect(authority.admit(newAction, before, true)).toBe(true);
     successor.release();
+    expect(authority.idle()).toBe(true);
+  });
+});
+
+describe('common topology command plans', () => {
+  const incoming = (documentId: string) => ({ documentId }) as import('../document-slice.ts').DocumentSlice;
+  const switchAction = (slice: ReturnType<typeof incoming>): Action => ({
+    type: 'SWITCH_DOCUMENT',
+    payload: { incoming: slice },
+  });
+  const retire = (documentId: string): Action => ({
+    type: 'RELEASE_PARKED_DOCUMENT',
+    payload: { documentId, receipt: { documentId } },
+  });
+
+  it('refuses every idle raw topology mutation and a foreign Store state at acquisition', () => {
+    const before = state('a');
+    const authority = createEditorAuthority(() => before);
+    expect(authority.acquire({ kind: 'switch', outgoing: state('a'), incoming: incoming('b') })).toBeNull();
+    for (const action of [
+      switchAction(incoming('b')),
+      { type: 'PARK_LIVE_DOCUMENT' },
+      { type: 'CLOSE_LIVE_DOCUMENT' },
+      retire('b'),
+    ] satisfies Action[])
+      expect(authority.admit(action, before, true)).toBe(false);
+  });
+
+  it('requires exact parked slice identity, even with a matching Switch owner', () => {
+    const before = state('a'),
+      target = incoming('b');
+    const authority = createEditorAuthority();
+    const owner = authority.acquire({ kind: 'switch', outgoing: before, incoming: target })!;
+    expect(owner.delegate(switchAction({ ...target }), before)).toBe(false);
+    expect(owner.delegate(retire('b'), before)).toBe(false);
+    const action = switchAction(target);
+    expect(owner.delegate(action, before)).toBe(true);
+    expect(authority.admit(switchAction(target), before, true)).toBe(false);
+    Object.assign(target, { documentId: 'c' });
+    expect(authority.admit(action, before, true)).toBe(false);
+    Object.assign(target, { documentId: 'b' });
+    expect(authority.admit(action, before, true)).toBe(true);
+    authority.complete(action, state('b'));
+    expect(owner.completed(action)).toBe(true);
+    expect(authority.admit(action, before, true)).toBe(false);
+    owner.release();
+  });
+
+  it('retains the lower Store acceptance fact after owner revocation without granting another step', () => {
+    const before = state('b');
+    const authority = createEditorAuthority();
+    const owner = authority.acquire({ kind: 'close', outgoing: before, targetId: 'a', transition: 'parked' })!;
+    const action = retire('a');
+    expect(owner.delegate(action, before)).toBe(true);
+    expect(authority.admit(action, before, false)).toBe(true);
+    authority.complete({ ...action }, before, true);
+    expect(owner.completed(action)).toBe(false);
+    authority.unmount();
+    authority.complete(action, before, true);
+    expect(owner.completed(action)).toBe(true);
+    expect(owner.current()).toBe(false);
+    authority.mount();
+    expect(owner.delegate(retire('a'), before)).toBe(false);
+    expect(authority.admit(action, before, false)).toBe(false);
+  });
+
+  it('does not authorize retirement until the same owner has actually accepted its planned Switch', () => {
+    const before = state('a'),
+      target = incoming('b');
+    const authority = createEditorAuthority();
+    const owner = authority.acquire({
+      kind: 'close',
+      outgoing: before,
+      targetId: 'a',
+      transition: { incoming: target },
+    })!;
+    const action = switchAction(target),
+      close = retire('a');
+    expect(owner.delegate(close, before)).toBe(false);
+    expect(owner.delegate(action, before)).toBe(true);
+    expect(authority.admit(action, before, true)).toBe(true);
+    authority.complete(action, before);
+    expect(owner.completed(action)).toBe(false);
+    expect(owner.delegate(close, state('b'))).toBe(false);
+    const after = state('b');
+    authority.complete(action, after);
+    expect(owner.completed(action)).toBe(true);
+    expect(owner.delegate(retire('b'), after)).toBe(false);
+    expect(owner.delegate(close, state('b'))).toBe(false);
+    expect(owner.delegate(close, after)).toBe(true);
+    expect(authority.admit(retire('a'), after, false)).toBe(false);
+    expect(authority.admit(close, after, false)).toBe(true);
+    authority.complete(close, after);
+    expect(owner.completed(close)).toBe(false);
+    authority.complete(close, after, true);
+    expect(owner.completed(close)).toBe(true);
+    owner.release();
     expect(authority.idle()).toBe(true);
   });
 });

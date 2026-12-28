@@ -25,9 +25,15 @@
  */
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { withFixtureTopology } from '../../__tests__/fixtures/editorAuthorityProbe.ts';
+vi.mock('../editor-authority.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../editor-authority.ts')>();
+  const { observeEditorAuthorityFactory } = await import('../../__tests__/fixtures/editorAuthorityProbe.ts');
+  return observeEditorAuthorityFactory(actual);
+});
 
 import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
-import { createStoreWorkspace, type StoreWorkspaceHost } from '../../__tests__/fixtures/standaloneStoreWorkspace.ts';
+import { createStoreWorkspace, type StoreWorkspaceHost } from '../store-workspace.ts';
 import { setExportMemoryPolicy } from '../export-memory-gate.ts';
 import { getAssetRegistry } from '../asset-registry.ts';
 import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
@@ -43,8 +49,8 @@ vi.mock('../layer-renderer.ts', async (importOriginal) => {
 });
 
 const overtaken = vi.hoisted(() => vi.fn());
-vi.mock('../../hooks/useApp.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../hooks/useApp.ts')>();
+vi.mock('../../hooks/document-import-revision.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../hooks/document-import-revision.ts')>();
   return { ...actual, overtakeDocumentImports: overtaken };
 });
 
@@ -238,7 +244,8 @@ let sequenceCount = 0;
 async function run(ops: readonly Op[], seed: number): Promise<string | null> {
   const { result } = renderHook(
     () => {
-      const [store, dispatch] = useStore();
+      const [store, rawDispatch] = useStore();
+      const dispatch = withFixtureTopology(store.getCurrentState, rawDispatch);
       return { store, dispatch, layers: useLayers() };
     },
     { wrapper: StoreProvider }
@@ -276,7 +283,7 @@ async function run(ops: readonly Op[], seed: number): Promise<string | null> {
         if (fault === 'before') throw BOOM;
         if (fault === 'refuse') return;
         if (fault === 'elsewhere') {
-          // A competing raw replacement is attempted during park, and then the dispatch throws.
+          // Not the park at all: some third document is published, and then the dispatch throws.
           result.current.dispatch({ type: 'REPLACE_DOCUMENT', payload: replacePayload(`third-${seed}`, SIZES[1]!) });
           throw BOOM;
         }
@@ -341,6 +348,7 @@ async function run(ops: readonly Op[], seed: number): Promise<string | null> {
     fault: 'none' | 'refuse' | 'after';
   } | null = null;
   let callPending = false;
+  let diverged = false;
   let photoCounter = 0;
   const docFor = () => `park-model-${seed}-${sequenceCount}-${(photoCounter += 1)}`;
   const liveState = () => result.current.store.getCurrentState();
@@ -578,15 +586,27 @@ async function run(ops: readonly Op[], seed: number): Promise<string | null> {
         if (op.fault === 'elsewhere') {
           if (out.thrown !== BOOM) return `a park over another document should rethrow, got ${JSON.stringify(out)}`;
           if (overtaken.mock.calls.length) return 'a park that only published another document overtook imports';
-          // The exact park grant excludes the competing replacement before effect; both accepted components remain unchanged.
+          // The store shows a document no session opened: the registry still names the photo, which is the refusal, not a repair.
           hit('park fault over another document');
+          // Asked again, the park finds a store showing another document and refuses before it dispatches anything.
+          calls.length = 0;
+          const again = sync(() => binding.closeActiveWithoutNeighbor(id));
+          if (
+            again.thrown !== undefined ||
+            JSON.stringify(again.outcome) !== JSON.stringify({ ok: false, reason: 'live-mismatch' })
+          ) {
+            return `a park over a store showing another document should refuse live-mismatch, got ${JSON.stringify(again)}`;
+          }
+          if (calls.length) return `a refused park dispatched ${calls.join(',')}`;
+          hit('park refused: live-mismatch');
+          diverged = true;
           return nothingChanged();
         }
         // The store took it.
         if (out.thrown !== undefined) return `the park was taken by the store but ${String(out.thrown)} was thrown`;
         if (op.fault === 'reenter') {
-          if (JSON.stringify(control.reentered) !== JSON.stringify({ ok: false, reason: 'busy' })) {
-            return `a park asked again inside the first one should refuse before effect, got ${JSON.stringify(control.reentered)}`;
+          if (JSON.stringify(control.reentered) !== JSON.stringify({ ok: false, reason: 'not-active' })) {
+            return `a park asked again inside the first one should find nothing active, got ${JSON.stringify(control.reentered)}`;
           }
           hit('park re-entered');
         }
@@ -850,6 +870,7 @@ async function run(ops: readonly Op[], seed: number): Promise<string | null> {
     const haveIds = snap.sessions.map((s) => s.id);
     if (JSON.stringify(wantIds) !== JSON.stringify(haveIds))
       return `the registry lists ${haveIds.join(',')}, the model ${wantIds.join(',')}`;
+    if (diverged) return null;
     const liveNow = liveState();
     const wantActive = live ? live.sid : null;
     if (snap.activeId !== wantActive) {
@@ -902,8 +923,9 @@ async function run(ops: readonly Op[], seed: number): Promise<string | null> {
       const op = ops[index]!;
       failure = (await step(op)) ?? (await flush(), check());
       if (failure) failure = `step ${index} ${JSON.stringify(op)}: ${failure}`;
+      if (diverged) break;
     }
-    if (!failure) {
+    if (!failure && !diverged) {
       // Everything that can finish does, then every photo is closed: nothing may be left charged.
       control.busy = false;
       control.history = false;
@@ -1045,6 +1067,7 @@ describe('the park path against a model of the registry, the store and the ledge
         'park then release failed',
         'park refused: not-active',
         'park refused: no-survivor',
+        'park refused: live-mismatch',
         'activation in flight',
         'published',
         'leave dropped a stage the display never took',
@@ -1055,11 +1078,4 @@ describe('the park path against a model of the registry, the store and the ledge
       }
     }
   }, 600_000);
-});
-
-// Observe the private lifetime only in this isolated real-Store fixture.
-vi.mock('../editor-authority.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../editor-authority.ts')>();
-  const { observeStoreAuthorityFactory } = await import('../../__tests__/fixtures/storeAuthorityProbe.ts');
-  return observeStoreAuthorityFactory(actual);
 });

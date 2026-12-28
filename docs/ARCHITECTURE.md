@@ -115,18 +115,17 @@ trusting a figure stored here.
   writers stay in the provider closure; no parked document slice or raster handle crosses the context or a close decision.
   The observation cache weakly keys internal records so it does not retain retired backing. Active content is read from the
   Store, not the slot flags.
-- **Mounted topology publication (PEWORK-1672, partial PEDEC-50 cutover).** The Store's lifetime-local logical authority
+- **Editor-lifetime topology authority (PEWORK-1672, partial PEDEC-50 cutover).** The Store's lifetime-local logical authority
   accepts a retaining Add, Switch, Park, last Close or parked release only from the specific privately issued action object
   for the expected outgoing Store state and target. Ambient foreground admission alone cannot delegate any of these
-  mutations. The Switch grant spans final view capture, registry/Store acceptance and synchronous view/listener delivery;
-  Park and last Close reset the outgoing view before registry notification; parked Close holds the grant through the
-  actual receipt-authorized retirement and listeners. A spent parked-release action is not logical acceptance: the Store returns
+  mutations. The Switch owner acquires before preparation and display admission, then delegates the exact parked slice through the switcher; it spans registry/Store acceptance and synchronous view/listener delivery;
+  Park and last Close reset the outgoing view before registry notification; parked Close acquires before consent and holds the same owner through receipt-authorized retirement and listeners. An active Close's planned Switch/Park and exact retirement are ordered steps of one owner, with the next grant enabled only by the Store's actual acceptance. A spent parked-release action is not logical acceptance: the Store returns
   a private exact-action completion fact after removing its parked identity. A swallowed dispatch restores the registry;
   a fault after that completion cannot resurrect retired backing. Refusal before acceptance retains the earlier pair. Once accepted,
   view faults are reported without rolling back that pair. The separately committed pressure park and its physical release
-  preserve the shell on release failure. This does not yet cover the lifetime of asynchronous preparation, initial or
+  preserve the shell on release failure. The actual Workspace controller is owned once by the Store authority, not by a presentation provider mount. Standalone Store topology calls are refused without an exact grant too. This does not yet cover initial or
   non-retaining Open/New/Recover, History replay, direct asset-registry writers, or heavy-allocation/drain custody.
-  Standalone Store-only reducer/test harnesses are not mounted topology qualification.
+  White-box Store-only reducer fixtures acquire the real grant using a test-only factory probe; they are not mounted topology qualification.
 
 `StoreData` has **48** top-level fields. These comprise nine refs, eleven
 function-valued handles, five file/image fields, one tool field, three layer fields,

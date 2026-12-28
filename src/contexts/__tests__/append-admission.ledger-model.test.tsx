@@ -18,6 +18,12 @@
 import { act, renderHook } from '@testing-library/react';
 import { type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { withFixtureTopology } from '../../__tests__/fixtures/editorAuthorityProbe.ts';
+vi.mock('../editor-authority.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../editor-authority.ts')>();
+  const { observeEditorAuthorityFactory } = await import('../../__tests__/fixtures/editorAuthorityProbe.ts');
+  return observeEditorAuthorityFactory(actual);
+});
 
 import { StoreProvider, useStore } from '../StoreContext.tsx';
 import { useLayers } from '../useLayer.ts';
@@ -111,7 +117,8 @@ function snapshotOf(source: unknown, onClose: () => void): Bitmap {
 }
 function useHarness() {
   const [store, dispatch] = useStore();
-  return { store, dispatch, layers: useLayers(), history: useHistory() };
+  const internalDispatch = withFixtureTopology(store.getCurrentState, dispatch);
+  return { store, dispatch, internalDispatch, layers: useLayers(), history: useHistory() };
 }
 
 beforeEach(() => {
@@ -485,10 +492,10 @@ function runScript(seed: number) {
         );
         expect(hook.result.current.store.getCurrentState()).toBe(before);
       } else if (ending === 'parked') {
-        act(() => hook.result.current.dispatch({ type: 'PARK_LIVE_DOCUMENT' }));
+        act(() => hook.result.current.internalDispatch({ type: 'PARK_LIVE_DOCUMENT' }));
         live = 'parked';
       } else if (ending === 'closed') {
-        act(() => hook.result.current.dispatch({ type: 'CLOSE_LIVE_DOCUMENT' }));
+        act(() => hook.result.current.internalDispatch({ type: 'CLOSE_LIVE_DOCUMENT' }));
         live = 'closed';
       } else if (ending === 'resetSameId') {
         act(() =>

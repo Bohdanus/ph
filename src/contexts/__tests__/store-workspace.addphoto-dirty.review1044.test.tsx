@@ -17,10 +17,16 @@
 import { act, renderHook } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { withFixtureTopology } from '../../__tests__/fixtures/editorAuthorityProbe.ts';
+vi.mock('../editor-authority.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../editor-authority.ts')>();
+  const { observeEditorAuthorityFactory } = await import('../../__tests__/fixtures/editorAuthorityProbe.ts');
+  return observeEditorAuthorityFactory(actual);
+});
 
 import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
 import { UnsavedChangesProvider, useUnsavedChanges } from '../UnsavedChangesContext.tsx';
-import { createStoreWorkspace, type StoreWorkspaceHost } from '../../__tests__/fixtures/standaloneStoreWorkspace.ts';
+import { createStoreWorkspace, type StoreWorkspaceHost } from '../store-workspace.ts';
 import type { Layer, LayersRecord } from '../layer-types.ts';
 import { documentFrameFromSize } from '../document-frame.ts';
 import { useLayers } from '../useLayer.ts';
@@ -77,7 +83,8 @@ function payloadWith(documentId: string, tag: string, flag: Flag): Payload {
 }
 
 function useHarness() {
-  const [store, dispatch] = useStore();
+  const [store, rawDispatch] = useStore();
+  const dispatch = withFixtureTopology(store.getCurrentState, rawDispatch);
   return { store, dispatch, layers: useLayers() };
 }
 
@@ -199,7 +206,8 @@ describe('addPhoto dirty flag: payload flag x outgoing flag, real store (PEWORK-
 describe('addPhoto default against the real unload guard and discard prompt (PEWORK-1044 review)', () => {
   function mount() {
     const useCapture = () => {
-      const [store, dispatch] = useStore();
+      const [store, rawDispatch] = useStore();
+      const dispatch = withFixtureTopology(store.getCurrentState, rawDispatch);
       return { store, dispatch, layers: useLayers(), unsaved: useUnsavedChanges() };
     };
     const binding = createStoreWorkspace({
@@ -294,11 +302,4 @@ describe('addPhoto default against the real unload guard and discard prompt (PEW
     expect(env.liveState().hasUnsavedChanges).toBe(false);
     expect(beforeUnloadPrevented()).toBe(true);
   });
-});
-
-// Observe the private lifetime only in this isolated real-Store fixture.
-vi.mock('../editor-authority.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../editor-authority.ts')>();
-  const { observeStoreAuthorityFactory } = await import('../../__tests__/fixtures/storeAuthorityProbe.ts');
-  return observeStoreAuthorityFactory(actual);
 });

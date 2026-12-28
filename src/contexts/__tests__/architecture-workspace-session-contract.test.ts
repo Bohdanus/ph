@@ -37,7 +37,7 @@
  * `disposeDocument`, `reconcileDocumentAssets`), so a session id used as the document id reuses it
  * unchanged. The `(documentId, documentRevision, branchRevision)` identity and the replay presentation
  * attempts are reusable for DATA tokens but not for presentation tokens, per the negative control.
- * `imageImportRevision` in `useApp.ts` is one global counter that makes any import overtake every
+ * `imageImportRevision` in `document-import-revision.ts` is one global counter that makes any import overtake every
  * other, so it must become a per-session revision. No prior candidate for this deliverable exists in
  * the repository or its branches.
  *
@@ -1048,7 +1048,7 @@ const MODULE_STATE: Readonly<Record<string, readonly [ModuleStateVerdict, string
     'app-global',
     'the one import in progress across every provider: the first admitted import wins and holds the native conversions it started until they have settled, a physical custody and not session state (PEWORK-1672)',
   ],
-  'src/hooks/useApp.ts imageImportRevision': [
+  'src/hooks/document-import-revision.ts imageImportRevision': [
     'session-scoped-required',
     'one global counter makes any import overtake every other import; it becomes the per-session document revision carried by a data token',
   ],
@@ -1539,7 +1539,7 @@ describe('census: the store actions, fields and module state, classified', () =>
       Object.entries(MODULE_STATE)
         .filter(([, v]) => v[0] === verdict)
         .map(([k]) => k);
-    expect(by('session-scoped-required')).toEqual(['src/hooks/useApp.ts imageImportRevision']);
+    expect(by('session-scoped-required')).toEqual(['src/hooks/document-import-revision.ts imageImportRevision']);
     expect(by('session-gated')).toEqual([
       'src/hooks/document-gesture.ts openGesture',
       'src/hooks/selection-drag-preview.ts preview',
@@ -1560,7 +1560,7 @@ describe('census: the store actions, fields and module state, classified', () =>
   });
 
   it("the current global import counter is what the model's data token replaces", () => {
-    const source = read('src/hooks/useApp.ts');
+    const source = read('src/hooks/document-import-revision.ts');
     expect(source).toMatch(/^let imageImportRevision = 0;/m);
     expect(source).toContain('export function documentImportRevision()');
   });

@@ -16,10 +16,16 @@
 // 'discard' close of that photo). At the end everything is settled and closed and the ledger must be back to zero.
 import { act, renderHook } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { withFixtureTopology } from '../../__tests__/fixtures/editorAuthorityProbe.ts';
+vi.mock('../editor-authority.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../editor-authority.ts')>();
+  const { observeEditorAuthorityFactory } = await import('../../__tests__/fixtures/editorAuthorityProbe.ts');
+  return observeEditorAuthorityFactory(actual);
+});
 
 import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
 import { getAssetRegistry } from '../asset-registry.ts';
-import { createStoreWorkspace } from '../../__tests__/fixtures/standaloneStoreWorkspace.ts';
+import { createStoreWorkspace } from '../store-workspace.ts';
 import { setExportMemoryPolicy } from '../export-memory-gate.ts';
 import type { Layer, LayersRecord } from '../layer-types.ts';
 import { documentFrameFromSize } from '../document-frame.ts';
@@ -98,7 +104,8 @@ const fakeBitmap = (w: number, h: number): ImageBitmap =>
   ({ width: w, height: h, close: () => undefined }) as unknown as ImageBitmap;
 
 function useHarness() {
-  const [store, dispatch] = useStore();
+  const [store, rawDispatch] = useStore();
+  const dispatch = withFixtureTopology(store.getCurrentState, rawDispatch);
   return { store, dispatch };
 }
 
@@ -606,11 +613,4 @@ describe('PEWORK-628 S2 composition model: real store + workspace binding + asse
       expect(stats[required] ?? 0, `branch ${required} was exercised`).toBeGreaterThan(0);
     }
   }, 240_000);
-});
-
-// Observe the private lifetime only in this isolated real-Store fixture.
-vi.mock('../editor-authority.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../editor-authority.ts')>();
-  const { observeStoreAuthorityFactory } = await import('../../__tests__/fixtures/storeAuthorityProbe.ts');
-  return observeStoreAuthorityFactory(actual);
 });

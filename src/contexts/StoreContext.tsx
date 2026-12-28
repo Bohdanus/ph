@@ -1656,7 +1656,6 @@ function divergentLayerIds(current: LayersRecord, next: LayersRecord): string[] 
 }
 
 export function StoreProvider({ children }: { children: ReactNode }) {
-  const [authority] = useState(createEditorAuthority);
   const devicePixelRatio = useDevicePixelRatio();
   // refs
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -1804,6 +1803,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // actions rebase on the logical state. A concurrent render can represent an
   // older lane snapshot; syncing from it in an effect would rewind accepted work.
   const latestStateRef = useRef(storeState);
+  const getCurrentState = useCallback(() => latestStateRef.current, []);
+  const [authority] = useState(createEditorAuthority);
   // Documents that are open but not live (PEWORK-578). Their assets and presentation caches must outlive the id change that
   // would normally release them; only a switch back or an explicit release ends them.
   const parkedDocumentIdsRef = useRef<Set<string>>(new Set());
@@ -2877,7 +2878,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
         parked.delete(documentId);
         releasing.delete(documentId);
-        authority.acceptParkedRelease(action);
+        authority.complete(action, latestStateRef.current, true);
       } catch (error) {
         failedReleasesRef.current.add(documentId);
         throw error;
@@ -2901,6 +2902,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     try {
       dispatchAction(action);
     } finally {
+      authority.complete(action, latestStateRef.current);
       // PEWORK-1538: whatever replaced or cleared the clipboard, its hold on the old raster goes with it.
       selectionClipboardCharge.retain(latestStateRef.current.selectionClipboard?.bitmap);
     }
@@ -2993,17 +2995,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   );
   useLayoutEffect(() => {
     isStoreMountedRef.current = true;
-    authority.mount();
+    authority.mount(getCurrentState);
     selectionClipboardCharge.open();
     return () => {
       isStoreMountedRef.current = false;
       authority.unmount();
       selectionClipboardCharge.close();
     };
-  }, [selectionClipboardCharge, authority]);
-  // Stable, so a consumer that lists it as a dependency (the unload guard re-registers its listener) is not re-run by every
-  // render of this provider; it only reads a ref.
-  const getCurrentState = useCallback(() => latestStateRef.current, []);
+  }, [selectionClipboardCharge, authority, getCurrentState]);
   const store = {
     ...storeState,
     // Consumers that cross an async boundary can check freshness against the

@@ -1,5 +1,5 @@
 import { act, cleanup, renderHook } from '@testing-library/react';
-import type { ReactNode } from 'react';
+import { useLayoutEffect, useState, type ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
@@ -484,9 +484,9 @@ describe('PEDEC-50 semantic acceptance across synchronous observers (PEWORK-1753
     }
   });
 
-  it('refuses an independent edit during Switch final view preparation, retaining both photos', async () => {
+  it('refuses an independent Store edit during Switch preparation and preserves accepted outgoing state', async () => {
     const editor = mountAB();
-    const beforeB = accepted(editor.live());
+    const before = editor.topology();
     const container = document.createElement('div');
     Object.defineProperties(container, {
       clientWidth: { value: 100 },
@@ -509,13 +509,14 @@ describe('PEDEC-50 semantic acceptance across synchronous observers (PEWORK-1753
       await act(async () => expect(await editor.workspace.switchTo(editor.idA)).toMatchObject({ ok: true }));
       expect(entered).toBe(true);
       expect(editor.live().documentId).toBe(editor.a);
+      expect(accepted(editor.live())).toEqual(editor.acceptedA);
       expect(
         observations.every(({ live, activeId, identities }) => identities.find(([id]) => id === activeId)?.[1] === live)
       ).toBe(true);
-      const idB = editor.workspace.getSnapshot().sessions.find(({ data }) => data.documentId === editor.b)!.id;
-      await act(async () => expect(await editor.workspace.switchTo(idB)).toMatchObject({ ok: true }));
-      expect(accepted(editor.live())).toEqual(beforeB);
-      expect(editor.live().fileName).not.toBe('changed-during-preparation.png');
+      const bId = before.identities.find(([, doc]) => doc === editor.b)![0];
+      await act(async () => expect(await editor.workspace.switchTo(bId)).toMatchObject({ ok: true }));
+      expect(editor.live().fileName).toBe('same-name.png');
+      expect(accepted(editor.live()).pixels).toEqual([...rgbaB, ...rgbaB, ...rgbaB, ...rgbaB]);
     } finally {
       stop();
     }
@@ -552,5 +553,111 @@ describe('PEDEC-50 semantic acceptance across synchronous observers (PEWORK-1753
     } finally {
       stop();
     }
+  });
+});
+
+describe('one Workspace registry per Store lifetime', () => {
+  it('shares one private registry between sibling presentation providers', async () => {
+    installPixelCanvasElement();
+    stubPixelOffscreenCanvas();
+    const a = `sibling-a-${++serial}`;
+    const b = `sibling-b-${serial}`;
+    const c = `sibling-c-${serial}`;
+    const probes: ReturnType<typeof useEditorWorkspace>[] = [];
+    function Capture({ slot }: { slot: number }) {
+      const value = useEditorWorkspace();
+      useLayoutEffect(() => {
+        probes[slot] = value;
+      }, [slot, value]);
+      return null;
+    }
+    const mounted = renderHook(
+      () => {
+        const [store, dispatch] = useStore();
+        return { store, dispatch };
+      },
+      {
+        wrapper: ({ children }) => (
+          <FileProvider>
+            <StoreProvider>
+              <WorkspaceProvider>
+                <Capture slot={0} />
+              </WorkspaceProvider>
+              <WorkspaceProvider>
+                <Capture slot={1} />
+              </WorkspaceProvider>
+              {children}
+            </StoreProvider>
+          </FileProvider>
+        ),
+      }
+    );
+    act(() => mounted.result.current.dispatch({ type: 'REPLACE_DOCUMENT', payload: photo(a, rgbaA) }));
+    expect(probes[0]!.workspace.getSnapshot()).toBe(probes[1]!.workspace.getSnapshot());
+    act(() => expect(probes[0]!.addPhoto({ label: 'B', payload: photo(b, rgbaB) })).toMatchObject({ ok: true }));
+    act(() => expect(probes[1]!.addPhoto({ label: 'C', payload: photo(c, rgbaA) })).toMatchObject({ ok: true }));
+    expect(probes[0]!.workspace.getSnapshot()).toBe(probes[1]!.workspace.getSnapshot());
+    expect(probes[0]!.workspace.getSnapshot().sessions.map(({ data }) => data.documentId)).toEqual([a, b, c]);
+    const aId = probes[0]!.workspace.getSnapshot().sessions[0]!.id;
+    await act(async () => expect(await probes[1]!.workspace.switchTo(aId)).toMatchObject({ ok: true }));
+    expect(mounted.result.current.store.getCurrentState().documentId).toBe(a);
+  });
+
+  it('keeps parked content if a presentation provider remounts within a surviving Store', async () => {
+    installPixelCanvasElement();
+    stubPixelOffscreenCanvas();
+    const a = `remount-a-${++serial}`;
+    const b = `remount-b-${serial}`;
+    let owner!: ReturnType<typeof useEditorWorkspace>;
+    function Capture() {
+      const value = useEditorWorkspace();
+      useLayoutEffect(() => {
+        owner = value;
+      }, [value]);
+      return null;
+    }
+    function Layout({ children }: { children: ReactNode }) {
+      const [key, setKey] = useState(0);
+      useLayoutEffect(() => {
+        change = () => setKey(key + 1);
+      }, [key]);
+      return (
+        <FileProvider>
+          <StoreProvider>
+            <WorkspaceProvider key={key}>
+              <Capture />
+            </WorkspaceProvider>
+            {children}
+          </StoreProvider>
+        </FileProvider>
+      );
+    }
+    let change!: () => void;
+    const mounted = renderHook(
+      () => {
+        const [store, dispatch] = useStore();
+        return { store, dispatch };
+      },
+      { wrapper: Layout }
+    );
+    act(() => mounted.result.current.dispatch({ type: 'REPLACE_DOCUMENT', payload: photo(a, rgbaA) }));
+    act(() => expect(owner.addPhoto({ label: 'B', payload: photo(b, rgbaB) })).toMatchObject({ ok: true }));
+    const snapshot = owner.workspace.getSnapshot();
+    const stale = owner;
+    const aId = snapshot.sessions[0]!.id;
+    act(() => change());
+    expect(owner).not.toBe(stale);
+    expect(owner.workspace.getSnapshot()).toBe(snapshot);
+    const decide = vi.fn(async () => 'discard' as const);
+    await act(async () => expect(await stale.closePhoto(aId, decide)).toEqual({ ok: false, reason: 'busy' }));
+    expect(decide).not.toHaveBeenCalled();
+    expect(owner.workspace.getSnapshot()).toBe(snapshot);
+    await act(async () => expect(await owner.workspace.switchTo(aId)).toMatchObject({ ok: true }));
+    expect(accepted(mounted.result.current.store.getCurrentState()).pixels).toEqual([
+      ...rgbaA,
+      ...rgbaA,
+      ...rgbaA,
+      ...rgbaA,
+    ]);
   });
 });

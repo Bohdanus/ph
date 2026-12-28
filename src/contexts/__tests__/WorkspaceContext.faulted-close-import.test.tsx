@@ -376,7 +376,7 @@ describe('closing a parked A while an approved PSD import into the live B is dec
     if (mode) injected.arm = { type: 'RELEASE_PARKED_DOCUMENT', mode };
 
     expect(await env.close(A)).toEqual(
-      mode ? { rejected: injected.error } : { resolved: { ok: true, closedId: parkedA, activeId } }
+      mode === 'before' ? { rejected: injected.error } : { resolved: { ok: true, closedId: parkedA, activeId } }
     );
 
     expect(injected.arm).toBeNull();

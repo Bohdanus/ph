@@ -5,8 +5,8 @@
  */
 type WorkspaceModule = typeof import('../../contexts/store-workspace.ts');
 type Binding = ReturnType<WorkspaceModule['createStoreWorkspace']>;
-type Key = Binding['workspace']['switchTo'];
-type Owner = Readonly<{ workspace: Readonly<{ switchTo: Key }> }>;
+type Key = Binding['workspace']['subscribe'];
+type Owner = Readonly<{ workspace: Readonly<{ subscribe: Key }> }>;
 
 const bindings = new WeakMap<Key, Binding>();
 
@@ -15,14 +15,14 @@ export function observeWorkspaceFactory(actual: WorkspaceModule): WorkspaceModul
     ...actual,
     createStoreWorkspace(host) {
       const binding = actual.createStoreWorkspace(host);
-      bindings.set(binding.workspace.switchTo, binding);
+      bindings.set(binding.workspace.subscribe, binding);
       return binding;
     },
   };
 }
 
 function bindingOf(owner: Owner): Binding {
-  const binding = bindings.get(owner.workspace.switchTo);
+  const binding = bindings.get(owner.workspace.subscribe);
   if (!binding) throw new Error('test has no observed workspace binding');
   return binding;
 }

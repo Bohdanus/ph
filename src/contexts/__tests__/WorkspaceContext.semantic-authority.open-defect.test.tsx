@@ -1,3 +1,4 @@
+import { issueParkedReleaseReceipt } from '../parked-release-receipt.ts';
 import { act, cleanup, renderHook } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -15,7 +16,6 @@ import { getAssetRegistry } from '../asset-registry.ts';
 import { captureDocumentSlice } from '../document-slice.ts';
 import { foregroundAdmits } from '../foreground-authority.ts';
 import { drawLayersToCanvas } from '../layer-renderer.ts';
-import { issueParkedReleaseReceipt } from '../parked-release-receipt.ts';
 import { createOpenTicket } from '../open-ticket.ts';
 import { SaveDialogLiveStoreBridge } from '../save-dialog-live-store.tsx';
 import { StoreProvider, useStore, type Action, type StoreData } from '../StoreContext.tsx';

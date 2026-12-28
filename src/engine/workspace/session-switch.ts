@@ -56,34 +56,30 @@ export type SwitchRefusal =
 
 export type SwitchOutcome = Readonly<{ ok: true }> | Readonly<{ ok: false; reason: SwitchRefusal; error?: unknown }>;
 
-/** An editor-owned logical publication lease; resource ownership remains in the caller's preparation. */
-export type SessionPublicationLease = Readonly<{ release: () => void }>;
-
-export type SessionSwitcherDeps<T, P, L extends SessionPublicationLease = SessionPublicationLease> = Readonly<{
+export type SessionSwitcherDeps<T, P, C = undefined> = Readonly<{
   /** The registry as it is right now. Read fresh at every decision. */
   getRegistry: () => SessionRegistry<T>;
   setRegistry: (next: SessionRegistry<T>) => void;
-  beginPublication?: (prepared: P, target: SessionRecord<T>) => L | null;
   /**
    * Builds the target's presentation without touching the active photo. May be slow; may reject. `signal` is aborted when a
    * newer switch request supersedes this one.
    */
-  prepare: (target: SessionRecord<T>, signal: AbortSignal) => Promise<P>;
+  prepare: (target: SessionRecord<T>, signal: AbortSignal, context?: C) => Promise<P>;
   /**
    * The synchronous commit of the prepared presentation (canvas, active id, panels). Must not return a promise.
    * OWNERSHIP: if `publish` throws, the switch is rolled back and `prepared` is handed to `discard`. So `publish` must take
    * ownership of `prepared` (attach the canvas, store the handle) only as its LAST action, after everything that can throw;
    * otherwise a throw after adoption leaves a live resource that `discard` then releases.
    */
-  publish: (prepared: P, target: SessionRecord<T>, outgoing: SessionRecord<T>, publication?: L) => void;
+  publish: (prepared: P, target: SessionRecord<T>, outgoing: SessionRecord<T>) => void;
   /** Final synchronous reads of the outgoing accepted photo, before changing the registry. Must not publish,
    * allocate new backing, or transfer the preparation's resource ownership. */
-  preparePublication?: (prepared: P, target: SessionRecord<T>, outgoing: SessionRecord<T>, publication?: L) => P;
+  preparePublication?: (prepared: P, target: SessionRecord<T>, outgoing: SessionRecord<T>) => P;
   /**
    * `publish` for a switch that starts with no session active, so there is no outgoing photo to save. Same rules as `publish`.
    * Without it such a switch is refused as `no-active-session`.
    */
-  publishFromEmpty?: (prepared: P, target: SessionRecord<T>, publication?: L) => void;
+  publishFromEmpty?: (prepared: P, target: SessionRecord<T>) => void;
   /**
    * Releases a preparation that will never be published: superseded, stale, or `publish` threw (see its ownership rule). Never
    * called after a successful publish. Called at most once per preparation; its errors are swallowed.
@@ -99,9 +95,7 @@ export type SessionSwitcherDeps<T, P, L extends SessionPublicationLease = Sessio
 const refused = (reason: SwitchRefusal, error?: unknown): SwitchOutcome =>
   Object.freeze(error === undefined ? { ok: false, reason } : { ok: false, reason, error });
 
-export function createSessionSwitcher<T, P, L extends SessionPublicationLease = SessionPublicationLease>(
-  deps: SessionSwitcherDeps<T, P, L>
-) {
+export function createSessionSwitcher<T, P, C = undefined>(deps: SessionSwitcherDeps<T, P, C>) {
   let latestRequest = 0;
   let inFlight: AbortController | null = null;
 
@@ -125,7 +119,7 @@ export function createSessionSwitcher<T, P, L extends SessionPublicationLease = 
     }
   };
 
-  async function switchTo(target: unknown): Promise<SwitchOutcome> {
+  async function switchTo(target: unknown, context?: C): Promise<SwitchOutcome> {
     // Every selection is the newest one, even a refused one: choosing the already-active photo while B prepares must cancel B.
     const request = ++latestRequest;
     inFlight?.abort();
@@ -149,7 +143,7 @@ export function createSessionSwitcher<T, P, L extends SessionPublicationLease = 
     inFlight = controller;
     let prepared: P;
     try {
-      prepared = await deps.prepare(record, controller.signal);
+      prepared = await deps.prepare(record, controller.signal, context);
     } catch (error) {
       if (request !== latestRequest) return refused('superseded');
       inFlight = null;
@@ -169,83 +163,60 @@ export function createSessionSwitcher<T, P, L extends SessionPublicationLease = 
       release(prepared, record);
       return refused('stale-target');
     }
-    let publication: L | undefined;
-    try {
-      publication = deps.beginPublication?.(prepared, current) ?? undefined;
-    } catch (error) {
-      release(prepared, record);
-      return refused('publish-failed', error);
-    }
-    if (deps.beginPublication && !publication) {
-      release(prepared, record);
-      return refused('publish-failed');
-    }
-    try {
-      // Everything that can throw, including a listener reacting to the new registry, is inside the transaction.
-      const activate = (publish: () => void) => {
-        const activated = activateSession(now, record.id);
-        if (!activated.ok) throw new Error(`activation refused: ${activated.reason}`);
-        commit(() => {
-          deps.setRegistry(activated.registry);
-          publish();
-        });
-      };
-      if (outgoingId === null) {
-        if (now.activeId !== null || now.activationEpoch !== outgoingEpoch) {
-          release(prepared, record);
-          return refused('stale-active');
-        }
-        try {
-          activate(() =>
-            publication ? publishFromEmpty!(prepared, current, publication) : publishFromEmpty!(prepared, current)
-          );
-        } catch (error) {
-          release(prepared, record);
-          return refused('publish-failed', error);
-        }
-        return Object.freeze({ ok: true });
-      }
-      const outgoing = getSession(now, outgoingId);
-      if (!outgoing) {
+    // Everything that can throw, including a listener reacting to the new registry, is inside the transaction.
+    const activate = (publish: () => void) => {
+      const activated = activateSession(now, record.id);
+      if (!activated.ok) throw new Error(`activation refused: ${activated.reason}`);
+      commit(() => {
+        deps.setRegistry(activated.registry);
+        publish();
+      });
+    };
+    if (outgoingId === null) {
+      if (now.activeId !== null || now.activationEpoch !== outgoingEpoch) {
         release(prepared, record);
         return refused('stale-active');
       }
-      // The token carries A's CURRENT revisions, so only its identity, being active and the captured epoch can refuse it.
-      const outgoingToken = capturePresentationToken({
-        sessionId: outgoing.id,
-        revision: outgoing.revision,
-        branchRevision: outgoing.branchRevision,
-        activationEpoch: outgoingEpoch,
-      });
-
-      let published: ReturnType<typeof publishIfCurrent<void>>;
       try {
-        published = publishIfCurrent(outgoingToken, observeSession(now, outgoing.id), () => {
-          const ready = deps.preparePublication
-            ? publication
-              ? deps.preparePublication(prepared, current, outgoing, publication)
-              : deps.preparePublication(prepared, current, outgoing)
-            : prepared;
-          // A synchronous external read can reenter. A published offer is never based on an overtaken registry.
-          if (request !== latestRequest || deps.getRegistry() !== now) {
-            throw new Error('switch publication was overtaken while preparing');
-          }
-          activate(() =>
-            publication ? deps.publish(ready, current, outgoing, publication) : deps.publish(ready, current, outgoing)
-          );
-        });
+        activate(() => publishFromEmpty!(prepared, current));
       } catch (error) {
         release(prepared, record);
         return refused('publish-failed', error);
       }
-      if (!published.ok) {
-        release(prepared, record);
-        return refused('stale-active');
-      }
       return Object.freeze({ ok: true });
-    } finally {
-      publication?.release();
     }
+    const outgoing = getSession(now, outgoingId);
+    if (!outgoing) {
+      release(prepared, record);
+      return refused('stale-active');
+    }
+    // The token carries A's CURRENT revisions, so only its identity, being active and the captured epoch can refuse it.
+    const outgoingToken = capturePresentationToken({
+      sessionId: outgoing.id,
+      revision: outgoing.revision,
+      branchRevision: outgoing.branchRevision,
+      activationEpoch: outgoingEpoch,
+    });
+
+    let published: ReturnType<typeof publishIfCurrent<void>>;
+    try {
+      published = publishIfCurrent(outgoingToken, observeSession(now, outgoing.id), () => {
+        const ready = deps.preparePublication ? deps.preparePublication(prepared, current, outgoing) : prepared;
+        // A synchronous external read can reenter. A published offer is never based on an overtaken registry.
+        if (request !== latestRequest || deps.getRegistry() !== now) {
+          throw new Error('switch publication was overtaken while preparing');
+        }
+        activate(() => deps.publish(ready, current, outgoing));
+      });
+    } catch (error) {
+      release(prepared, record);
+      return refused('publish-failed', error);
+    }
+    if (!published.ok) {
+      release(prepared, record);
+      return refused('stale-active');
+    }
+    return Object.freeze({ ok: true });
   }
 
   function cancelPending(): void {

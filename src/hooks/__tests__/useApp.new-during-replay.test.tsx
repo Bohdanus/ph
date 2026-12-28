@@ -1,8 +1,13 @@
 import { useLayoutEffect } from 'react';
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { withFixtureTopology } from '../../__tests__/fixtures/editorAuthorityProbe.ts';
+vi.mock('../../contexts/editor-authority.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../contexts/editor-authority.ts')>();
+  const { observeEditorAuthorityFactory } = await import('../../__tests__/fixtures/editorAuthorityProbe.ts');
+  return observeEditorAuthorityFactory(actual);
+});
 
-import { createStoreWorkspace } from '../../__tests__/fixtures/standaloneStoreWorkspace.ts';
 import { StoreProvider, useStore } from '../../contexts/StoreContext.tsx';
 import { documentFrameFromSize } from '../../contexts/document-frame.ts';
 import { createHistoryItem } from '../../contexts/history-utils.ts';
@@ -54,7 +59,8 @@ function layer(id: string): Layer {
 }
 
 function useHarness() {
-  const [store, dispatch] = useStore();
+  const [store, rawDispatch] = useStore();
+  const dispatch = withFixtureTopology(store.getCurrentState, rawDispatch);
   useLayoutEffect(() => {
     publishDocumentSurfaces(store.canvasRef, store.documentId);
   }, [store.canvasRef, store.documentId]);
@@ -209,22 +215,16 @@ describe('a new document while a History replay has not painted its pixels', () 
   it('keeps the previews of the live document when the store refuses the replacement after approval', () => {
     const result = setup();
     // The first document is parked, so a replacement that takes its id is refused by the store itself, after approval.
-    const binding = createStoreWorkspace({
-      getCurrentState: () => result.current.store.getCurrentState(),
-      dispatch: (action) => result.current.dispatch(action),
-    });
     act(() => {
-      expect(binding.adoptLive('original.png')).not.toBeNull();
-      expect(
-        binding.addPhoto({
-          label: 'second-document.png',
-          payload: {
-            documentId: 'second-document',
-            history: result.current.store.getCurrentState().history,
-            updates: { ...result.current.store.getCurrentState(), hasImage: true },
-          },
-        }).ok
-      ).toBe(true);
+      result.current.dispatch({
+        type: 'REPLACE_DOCUMENT',
+        payload: {
+          documentId: 'second-document',
+          retainOutgoing: true,
+          history: result.current.store.getCurrentState().history,
+          updates: { ...result.current.store.getCurrentState(), hasImage: true },
+        },
+      });
     });
     const before = result.current.store.getCurrentState();
     expect(before.documentId).toBe('second-document');
@@ -353,22 +353,16 @@ describe('a single-image import whose document is replaced or refused around its
     const result = setup();
     // The first document is parked, so a replacement that takes its id is refused by the store itself, after approval.
     replaceLiveDocument(result, 'second-document', 'second.png');
-    const binding = createStoreWorkspace({
-      getCurrentState: () => result.current.store.getCurrentState(),
-      dispatch: (action) => result.current.dispatch(action),
-    });
     act(() => {
-      expect(binding.adoptLive('original.png')).not.toBeNull();
-      expect(
-        binding.addPhoto({
-          label: 'third-document.png',
-          payload: {
-            documentId: 'third-document',
-            history: result.current.store.getCurrentState().history,
-            updates: { ...result.current.store.getCurrentState(), hasImage: true },
-          },
-        }).ok
-      ).toBe(true);
+      result.current.dispatch({
+        type: 'REPLACE_DOCUMENT',
+        payload: {
+          documentId: 'third-document',
+          retainOutgoing: true,
+          history: result.current.store.getCurrentState().history,
+          updates: { ...result.current.store.getCurrentState(), hasImage: true },
+        },
+      });
     });
     const before = result.current.store.getCurrentState();
     const parkedId = 'second-document';
@@ -394,11 +388,4 @@ describe('a single-image import whose document is replaced or refused around its
     expect(copies).toHaveLength(1);
     expect(copies[0].close).toHaveBeenCalledTimes(1);
   });
-});
-
-// Bind legitimate retaining Add to the real Store lifetime in this isolated hook fixture.
-vi.mock('../../contexts/editor-authority.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../contexts/editor-authority.ts')>();
-  const { observeStoreAuthorityFactory } = await import('../../__tests__/fixtures/storeAuthorityProbe.ts');
-  return observeStoreAuthorityFactory(actual);
 });

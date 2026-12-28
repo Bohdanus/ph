@@ -263,7 +263,7 @@ describe('what the lighter slot must not lose', () => {
     await act(async () =>
       expect(await env.result.current.owner.workspace.switchTo(a)).toMatchObject({
         ok: false,
-        reason: 'publish-failed',
+        reason: 'busy',
       })
     );
     expect(env.registry()).toBe(before);
