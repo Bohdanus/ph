@@ -67,8 +67,8 @@ type AppState = {
   overlayInkPixels: number;
   /** Rows of the history panel, undone ones included. */
   rows: number;
-  /** Index of the "Current state" row, counted from the top; -1 when none is marked. */
-  currentFromTop: number;
+  /** Index of the "Current state" row, counted from the newest row (the panel lists it last); -1 when none is marked. */
+  currentFromNewest: number;
 };
 
 async function readState(page: Page): Promise<AppState> {
@@ -78,11 +78,12 @@ async function readState(page: Page): Promise<AppState> {
     let overlayInkPixels = 0;
     for (let i = 3; i < alpha.length; i += 4) if (alpha[i]! > 0) overlayInkPixels++;
     const rows = Array.from(document.querySelectorAll('li[title="Click to go back to this state"]'));
+    const marked = rows.findIndex((row) => row.querySelector('[title="Current state"]') !== null);
     return {
       canvases: document.querySelectorAll('canvas').length,
       overlayInkPixels,
       rows: rows.length,
-      currentFromTop: rows.findIndex((row) => row.querySelector('[title="Current state"]') !== null),
+      currentFromNewest: marked === -1 ? -1 : rows.length - 1 - marked,
     };
   });
 }
@@ -269,7 +270,9 @@ async function expectUndoRedoWork(page: Page, h: Harness, y: number, after: AppS
   expect(await h.pixel(180, y), 'the stroke is ink').toBe(INK);
   await page.getByTestId('undo-button').click();
   await expect.poll(() => h.pixel(180, y), { message: 'undo removes the stroke' }).toBe(PAPER);
-  expect((await settledState(page)).currentFromTop, 'undo moves the marker one row').toBe(after.currentFromTop + 1);
+  expect((await settledState(page)).currentFromNewest, 'undo moves the marker one row').toBe(
+    after.currentFromNewest + 1
+  );
   await page.getByTestId('redo-button').click();
   await expect.poll(() => h.pixel(180, y), { message: 'redo brings it back' }).toBe(INK);
   expect(await settledState(page), 'redo returns to the state before the undo').toEqual(after);

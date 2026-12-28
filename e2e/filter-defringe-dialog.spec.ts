@@ -6,7 +6,7 @@ import {
   readWorkspaceDocumentSize,
 } from './helpers/canvas-helpers';
 import { expectNoDiscardPrompt } from './helpers/discard-prompt';
-import { getRedoButton, getUndoButton } from './helpers/history-helpers';
+import { getRedoButton, getUndoButton, newestOf } from './helpers/history-helpers';
 import { waitForCommittedAnts } from './helpers/selection-ants';
 import { DEFAULT_TEST_TIMEOUT_MS } from './helpers/timeouts';
 import type { Selection } from '../src/contexts/general-types.ts';
@@ -579,7 +579,7 @@ test.describe('Filter ▸ Other ▸ Reduce Color Fringing… on a fringed photog
     await expect(dialog(page)).toBeHidden();
     await expectDocument(page, result, 'OK commits what the preview showed, the oracle’s bytes');
     await expect(historyRows(page), 'OK records exactly one state').toHaveCount(before + 1);
-    await expect(historyRows(page).first()).toContainText(TITLE);
+    await expect(newestOf(historyRows(page))).toContainText(TITLE);
     expect(await lastFilterBackend(page), 'the commit ran on the GPU').toBe('webgl2');
 
     await getUndoButton(page).click();
