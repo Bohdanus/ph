@@ -1257,6 +1257,10 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
     'session-gated',
     'pastes, merges and conversions in flight, each with its document id: activation, close and add are refused while the live one has any',
   ],
+  'src/hooks/useDialogFocusContainment.ts openPanels': [
+    'app-global',
+    'the mounted dialog panels, added and removed by each dialog layout effect: keyboard ownership belongs to the page, not to a document or session',
+  ],
   'src/hooks/useFilterDialog.ts rememberedParams': [
     'app-global',
     "each filter's last OK values for the life of the app, never stored and not tied to a document",

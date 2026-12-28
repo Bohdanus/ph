@@ -50,6 +50,19 @@ const pullFocusIntoPanel = (panel: HTMLElement, lastFocused: HTMLElement | null)
   }
 };
 
+/**
+ * The dialogs open now. Two can be open at once (the recovery prompt arrives while New is up), and two that both pull
+ * focus back chase each other until the stack runs out, each swallowing the other's keys. Only the one on top owns focus
+ * and keys (PEWORK-1496). Every dialog that can share the screen is drawn in document order, so that is the last one: a
+ * dialog drawn under a later one by a higher z-index would need this to compare that too.
+ */
+const openPanels = new Map<HTMLElement, { opener: HTMLElement | null; takeFocus: () => void }>();
+const isTopPanel = (panel: HTMLElement) =>
+  [...openPanels.keys()].every(
+    (other) => other === panel || (other.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+  );
+const topPanel = () => [...openPanels].find(([panel]) => isTopPanel(panel))?.[1];
+
 export interface DialogFocusContainment {
   /** Attach to the `role="dialog"` element; every containment check is scoped to it. */
   panelRef: RefObject<HTMLDivElement | null>;
@@ -86,8 +99,12 @@ export function useDialogFocusContainment({
   useLayoutEffect(() => {
     const panel = panelRef.current;
     if (!panel) return;
-    const previouslyFocused = document.activeElement as HTMLElement | null;
     const returnFocusTarget = returnFocusRef?.current;
+    const entry = {
+      opener: document.activeElement as HTMLElement | null,
+      takeFocus: () => pullFocusIntoPanel(panel, lastFocusedRef.current),
+    };
+    openPanels.set(panel, entry);
 
     // Containment, leg 1: a click on the panel's own non-interactive text (a title, a
     // label with no htmlFor) blurs the focused control and leaves focus on <body>. It
@@ -96,7 +113,7 @@ export function useDialogFocusContainment({
     const onFocusOut = (event: FocusEvent) => {
       const next = event.relatedTarget;
       if (next instanceof Node && panel.contains(next)) return;
-      pullFocusIntoPanel(panel, lastFocusedRef.current);
+      if (isTopPanel(panel)) pullFocusIntoPanel(panel, lastFocusedRef.current);
     };
     // Containment, leg 2: anything that focuses an element outside the panel, whether a
     // programmatic focus steal or a browser restoring focus, is a containment failure.
@@ -108,7 +125,7 @@ export function useDialogFocusContainment({
         if (target instanceof HTMLElement) lastFocusedRef.current = target;
         return;
       }
-      pullFocusIntoPanel(panel, lastFocusedRef.current);
+      if (isTopPanel(panel)) pullFocusIntoPanel(panel, lastFocusedRef.current);
     };
     // Containment, leg 3: removing the focused control leaves focus on <body> and fires
     // no focus event at all, and a keydown whose target is outside the panel never
@@ -117,7 +134,7 @@ export function useDialogFocusContainment({
     // their keydowns have to die for the same reason they die inside the panel.
     const onDocumentKeyDown = (event: KeyboardEvent) => {
       const target = event.target;
-      if (target instanceof Node && panel.contains(target)) return;
+      if (!isTopPanel(panel) || (target instanceof Node && panel.contains(target))) return;
       // Every key from outside the panel is still suppressed against the app's own
       // listeners — that is the point of the capture phase — but Escape has to be
       // dispatched from here too, because a keydown whose target is <body> never reaches
@@ -142,17 +159,32 @@ export function useDialogFocusContainment({
     // the header close button and autofocusing that would re-open the very hole the
     // focus move closes.
     const textLike = panel.querySelector<HTMLElement>(TEXT_LIKE_FOCUSABLE);
-    (textLike ?? panel.querySelector<HTMLElement>(ANY_FOCUSABLE))?.focus();
+    const initial = textLike ?? panel.querySelector<HTMLElement>(ANY_FOCUSABLE);
+    // A dialog that opens underneath another leaves the focus there, and remembers where its own goes.
+    if (isTopPanel(panel)) initial?.focus();
+    else lastFocusedRef.current = initial;
 
     return () => {
       document.removeEventListener('focusin', onFocusIn);
       document.removeEventListener('keydown', onDocumentKeyDown, true);
       panel.removeEventListener('focusout', onFocusOut);
+      const wasTop = isTopPanel(panel);
+      openPanels.delete(panel);
+      // A dialog that was to return the focus into this one returns it where this one would have.
+      for (const other of openPanels.values()) {
+        if (other.opener && panel.contains(other.opener)) other.opener = entry.opener;
+      }
+      // Closing underneath another moves nothing: the focus is with the one on top.
+      if (!wasTop) return;
+      const previouslyFocused = entry.opener;
       const target =
         previouslyFocused?.isConnected && !previouslyFocused.matches(':disabled')
           ? previouslyFocused
           : returnFocusTarget;
       if (target?.isConnected && !target.matches(':disabled')) target.focus();
+      // A dialog still open takes the focus back if it did not return to it.
+      const next = topPanel();
+      next?.takeFocus();
       if (previouslyFocused && target === previouslyFocused && returnFocusTarget) {
         const opener = previouslyFocused;
         const fallback = returnFocusTarget;
