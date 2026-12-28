@@ -388,3 +388,40 @@ describe('PEDEC-50 mounted semantic transaction boundary (PEMSG-7789, PEMSG-7800
     }
   );
 });
+
+// These are actual mounted red-before witnesses, not native memory measurements.
+// Keep as explicit desired-policy failures until the accepted custody/census cutover.
+it.fails('a census observation cannot dispose the parked photo raster (PEMSG-7905)', async () => {
+  const editor = mountTwoPhotos();
+  const registry = getAssetRegistry();
+  const asset = registry.censusHoldings().assets.find((entry) => entry.baselineDocumentIds.includes(editor.a));
+  expect(asset).toBeDefined();
+  const exposed = asset && Reflect.get(asset, 'bitmap');
+  if (exposed && typeof Reflect.get(exposed, 'close') === 'function')
+    Reflect.apply(Reflect.get(exposed, 'close'), exposed, []);
+  await editor.switchToA();
+  expect(exposed).toBeUndefined();
+});
+
+it.fails('a transaction opened before semantic Add cannot roll back its accepted baseline (PEMSG-7905)', () => {
+  const editor = mountTwoPhotos();
+  const registry = getAssetRegistry();
+  const c = `stale-transaction-c-${serial}`;
+  const begin = Reflect.get(registry, 'beginDocumentAssetTransaction');
+  const stale = typeof begin === 'function' ? Reflect.apply(begin, registry, [c]) : undefined;
+  act(() =>
+    expect(editor.owner.addPhoto({ label: commonTitle, payload: makePhoto(c, colorB) })).toMatchObject({ ok: true })
+  );
+  expect(editor.live().documentId).toBe(c);
+  expect(editor.live().durableStatus).toBe('current');
+  const baselineCount = () =>
+    registry.censusHoldings().assets.filter((entry) => entry.baselineDocumentIds.includes(c)).length;
+  const before = baselineCount();
+  expect(before).toBeGreaterThan(0);
+  const state = editor.live();
+  const topology = editor.topology();
+  stale?.rollback();
+  expect(editor.live()).toBe(state);
+  expect(editor.topology()).toEqual(topology);
+  expect(baselineCount()).toBe(before);
+});

@@ -131,7 +131,8 @@ trusting a figure stored here.
   registry retires a raster only when both kinds of holders are gone. Raw asset-ID retain/release are not operations.
   The registry's backing maps and internal retirement routines are runtime private. Cache accounting exposes frozen
   scalar observations, not the underlying cache. Only a separately constructed registry receives its own teardown
-  closure; the shared editor registry has no whole-registry shutdown operation. The Store's per-document retirement
+  closure; the shared editor registry has no whole-registry shutdown operation. The authoritative memory ledger also
+  has no identity-only release operation: its adoption or materialization returns the exact holder capability. The Store's per-document retirement
   and durable History reconciliation still need the exact accepted-document lifetime and physical-drain contract;
   public document-ID mutation methods and raster-bearing census observations are not yet eliminated.
 
