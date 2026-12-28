@@ -13,6 +13,21 @@ const imageWithPixels = (width: number, height: number, pixels: Record<number, R
   return image;
 };
 
+/** A 4300 x 4300 image and the pixels of the disc a pupil size of 100 searches; the caller paints as many as it needs. */
+const largeRedRegion = () => {
+  const size = 4300;
+  const radius = Math.round(size * 0.03);
+  const centre = size / 2;
+  const data = new Uint8ClampedArray(size * size * 4);
+  const disc: number[] = [];
+  for (let dy = -radius; dy <= radius; dy += 1) {
+    for (let dx = -radius; dx <= radius; dx += 1) {
+      if (dx * dx + dy * dy <= radius * radius) disc.push((centre + dy) * size + centre + dx);
+    }
+  }
+  return { size, centre, data, disc, image: { width: size, height: size, data } };
+};
+
 const correct = (rgba: Rgba, darken: number, algorithm?: number) => {
   const image = imageWithPixels(3, 3, { 4: rgba });
   const result = correctRedEyePixels(image, { x: 1, y: 1 }, 50, darken, algorithm);
@@ -29,12 +44,14 @@ describe('the registered red-eye processor replays the recorded arithmetic (PEWO
     const source = new Uint8ClampedArray(3 * 3 * 4);
     source.set(rgba, 4 * 4);
     const written: Uint8ClampedArray[] = [];
+    const canvases: StubCanvas[] = [];
     class StubCanvas {
       readonly width: number;
       readonly height: number;
       constructor(width: number, height: number) {
         this.width = width;
         this.height = height;
+        canvases.push(this);
       }
       getContext() {
         return {
@@ -54,7 +71,13 @@ describe('the registered red-eye processor replays the recorded arithmetic (PEWO
       point: { x: 1, y: 1 },
       ...args,
     } as RedEyeToolArgs);
-    return { output, bitmap, center: written[0] ? [...written[0].slice(16, 20)] : null, writes: written.length };
+    return {
+      output,
+      bitmap,
+      canvas: canvases[0],
+      center: written[0] ? [...written[0].slice(16, 20)] : null,
+      writes: written.length,
+    };
   };
 
   it('replays an operation recorded without a discriminator with the legacy arithmetic', () => {
@@ -64,7 +87,10 @@ describe('the registered red-eye processor replays the recorded arithmetic (PEWO
 
   it('replays an operation recorded with algorithm 2 with the darkened red', () => {
     expect(runProcessor({ darkenAmount: 100, algorithm: 2 }, [200, 80, 40, 255]).center).toEqual([0, 0, 0, 255]);
-    expect(runProcessor({ darkenAmount: 50, algorithm: 2 }, [200, 80, 40, 255]).center).toEqual([40, 40, 20, 255]);
+    const { center, output, canvas } = runProcessor({ darkenAmount: 50, algorithm: 2 }, [200, 80, 40, 255]);
+    expect(center).toEqual([40, 40, 20, 255]);
+    expect(output).toBe(canvas);
+    expect(canvas).toMatchObject({ width: 3, height: 3 });
   });
 
   it('reads Pupil Size and Darken Amount from their own fields', () => {
@@ -75,10 +101,90 @@ describe('the registered red-eye processor replays the recorded arithmetic (PEWO
   });
 
   it('returns the source bitmap untouched when there is nothing red to correct', () => {
-    const { output, bitmap, writes } = runProcessor({ darkenAmount: 100, algorithm: 2 }, [80, 70, 65, 255]);
+    const { output, bitmap, canvas, writes } = runProcessor({ darkenAmount: 100, algorithm: 2 }, [80, 70, 65, 255]);
     expect(output).toBe(bitmap);
     expect(writes).toBe(0);
+    expect(canvas).toMatchObject({ width: 0, height: 0 });
+    expect(bitmap).toMatchObject({ width: 3, height: 3 });
   });
+
+  it('retires the private result and names the limit when the red region is too large', () => {
+    const { size, centre, data, disc, image } = largeRedRegion();
+    for (const index of disc.slice(0, RED_EYE_MAX_PIXELS + 1)) data.set([200, 80, 40, 255], index * 4);
+    const putImageData = vi.fn();
+    const canvas = {
+      width: size,
+      height: size,
+      getContext: () => ({ drawImage: vi.fn(), getImageData: () => image, putImageData }),
+    };
+    vi.stubGlobal(
+      'OffscreenCanvas',
+      vi.fn(function () {
+        return canvas;
+      })
+    );
+    const bitmap = { width: size, height: size, close: vi.fn() } as unknown as ImageBitmap;
+
+    expect(() =>
+      redEye({ size: { width: size, height: size }, bitmap })({
+        toolName: 'red-eye',
+        point: { x: centre, y: centre },
+        pupilSize: 100,
+        darkenAmount: 100,
+        algorithm: 2,
+      })
+    ).toThrow(`Red Eye region exceeds ${RED_EYE_MAX_PIXELS} pixels`);
+
+    expect(putImageData).not.toHaveBeenCalled();
+    expect(canvas).toMatchObject({ width: 0, height: 0 });
+    expect(bitmap).toMatchObject({ width: size, height: size });
+    expect(bitmap.close).not.toHaveBeenCalled();
+  });
+
+  it.each(['context', 'draw', 'readback', 'writeback'] as const)(
+    'retires the private result and preserves the %s fault',
+    (stage) => {
+      const fault = Symbol(stage);
+      const fail = () => {
+        throw fault;
+      };
+      const canvas = {
+        width: 3,
+        height: 3,
+        getContext:
+          stage === 'context'
+            ? fail
+            : () => ({
+                drawImage: stage === 'draw' ? fail : vi.fn(),
+                getImageData: stage === 'readback' ? fail : () => imageWithPixels(3, 3, { 4: [200, 80, 40, 255] }),
+                putImageData: stage === 'writeback' ? fail : vi.fn(),
+              }),
+      };
+      vi.stubGlobal(
+        'OffscreenCanvas',
+        vi.fn(function () {
+          return canvas;
+        })
+      );
+      const bitmap = { width: 3, height: 3, close: vi.fn() } as unknown as ImageBitmap;
+      let caught: unknown;
+      try {
+        redEye({ size: { width: 3, height: 3 }, bitmap })({
+          toolName: 'red-eye',
+          point: { x: 1, y: 1 },
+          pupilSize: 50,
+          darkenAmount: 50,
+          algorithm: 2,
+        });
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBe(fault);
+      expect(canvas).toMatchObject({ width: 0, height: 0 });
+      expect(bitmap).toMatchObject({ width: 3, height: 3 });
+      expect(bitmap.close).not.toHaveBeenCalled();
+    }
+  );
 });
 
 describe('algorithm 2 keeps red exactly equal to max(green, blue) (PEWORK-564)', () => {
@@ -114,17 +220,7 @@ describe('Darken Amount and acceptance edges (PEWORK-564)', () => {
   });
 
   it('refuses at 50,001 connected red pixels and corrects exactly 50,000, for both arithmetics', () => {
-    const size = 4300;
-    const radius = Math.round(size * 0.03);
-    const centre = size / 2;
-    const data = new Uint8ClampedArray(size * size * 4);
-    const image = { width: size, height: size, data };
-    const disc: number[] = [];
-    for (let dy = -radius; dy <= radius; dy += 1) {
-      for (let dx = -radius; dx <= radius; dx += 1) {
-        if (dx * dx + dy * dy <= radius * radius) disc.push((centre + dy) * size + centre + dx);
-      }
-    }
+    const { centre, data, disc, image } = largeRedRegion();
     expect(disc.length).toBeGreaterThan(RED_EYE_MAX_PIXELS + 1);
     for (const index of disc.slice(0, RED_EYE_MAX_PIXELS + 1)) data.set([200, 80, 40, 255], index * 4);
     const point = { x: centre, y: centre };
