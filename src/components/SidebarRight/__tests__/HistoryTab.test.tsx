@@ -1207,6 +1207,15 @@ describe('HistoryTab row look', () => {
     expect(container.querySelector('img, canvas, picture, video')).toBeNull();
   });
 
+  it('keeps a glyph from putting any text before the label, so a row still reads as its label from the first character', () => {
+    // The end-to-end specs find a row with `hasText: /^draw/`, which Playwright tests against the raw text.
+    const { container } = render(<HistoryTab />);
+    for (const mark of container.querySelectorAll('[data-history-operation]')) expect(mark.textContent).toBe('');
+    for (const item of screen.getAllByRole('listitem')) {
+      expect(item.textContent).toMatch(/^[A-Za-z]/);
+    }
+  });
+
   it('separates the rows with a rule and leaves no gap that the current highlight would stop short of', () => {
     render(<HistoryTab />);
     const list = screen.getByRole('list');
