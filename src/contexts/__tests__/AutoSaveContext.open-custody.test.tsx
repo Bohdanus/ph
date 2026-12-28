@@ -3,7 +3,9 @@ import { StrictMode, createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AutoSaveProvider, useAutoSave } from '../AutoSaveContext.tsx';
+import { foregroundAdmits } from '../foreground-authority.ts';
 import { createOpenDecodeLane, markRefusedBeforePublication } from '../open-decode-lane.ts';
+import { createOpenPhysicalScope, type OpenPhysicalScope } from '../open-physical-scope.ts';
 import type { ImageUploadResponse } from '../useFile.tsx';
 import type { AutosaveMetadata } from '../autosave-storage.ts';
 import type { LayersRecord } from '../layer-types.ts';
@@ -60,6 +62,9 @@ const double = vi.hoisted(() => ({
   decodeGate: null as null | Promise<void>,
   liveAtStart: null as null | boolean,
   liveAtEnd: null as null | boolean,
+  /** Whether the Store's foreground gate admits a write made inside the delegation the import was given, and outside it. */
+  ownerAdmits: null as null | boolean,
+  plainAdmits: null as null | boolean,
   questions: 0,
   decodes: 0,
   imports: 0,
@@ -80,6 +85,8 @@ const lane = vi.hoisted(() => ({
   current: null as null | import('../open-decode-lane.ts').OpenDecodeLane,
   busy: [] as Array<[string | null, boolean]>,
   absent: false,
+  /** What the lane's custodies are physically doing: the scope the Store's foreground gate reads. */
+  scope: null as null | import('../open-physical-scope.ts').OpenPhysicalScope,
 }));
 vi.mock('../useFile.tsx', () => ({
   useOptionalFile: () =>
@@ -144,9 +151,14 @@ vi.mock('../../hooks/useApp.ts', () => ({
         approval?: { isCurrent: () => boolean; renew: () => Promise<boolean> };
         callerIsLive?: () => boolean;
         onPublished?: (published: { documentId: string }) => void;
+        runAsOwner?: <T>(fn: () => T) => T;
       }
     ) => {
       double.imports += 1;
+      double.plainAdmits = foregroundAdmits(lane.scope as OpenPhysicalScope);
+      double.ownerAdmits = options?.runAsOwner
+        ? options.runAsOwner(() => foregroundAdmits(lane.scope as OpenPhysicalScope))
+        : null;
       double.liveAtStart = options?.callerIsLive?.() ?? null;
       if (double.importGate) await double.importGate;
       double.liveAtEnd = options?.callerIsLive?.() ?? null;
@@ -310,6 +322,8 @@ beforeEach(() => {
   double.decodeGate = null;
   double.liveAtStart = null;
   double.liveAtEnd = null;
+  double.ownerAdmits = null;
+  double.plainAdmits = null;
   double.questions = 0;
   double.decodes = 0;
   double.imports = 0;
@@ -330,12 +344,17 @@ afterEach(() => {
 function freshLane() {
   lane.busy.length = 0;
   lane.absent = false;
-  lane.current = createOpenDecodeLane(async () => ({ fileName: 'x', image: {} as never }), {
-    dropped: vi.fn(),
-    busy: (holder, stuck) => lane.busy.push([holder, stuck]),
-    started: vi.fn(),
-    idle: vi.fn(),
-  });
+  lane.scope = createOpenPhysicalScope();
+  lane.current = createOpenDecodeLane(
+    async () => ({ fileName: 'x', image: {} as never }),
+    {
+      dropped: vi.fn(),
+      busy: (holder, stuck) => lane.busy.push([holder, stuck]),
+      started: vi.fn(),
+      idle: vi.fn(),
+    },
+    lane.scope
+  );
   return lane.current;
 }
 
@@ -418,6 +437,9 @@ describe('Recover takes the one open custody before its first question (PEWORK-1
     await settle();
     expect(double.imports).toBe(1);
     expect(lane.current!.reserve()).toBeNull();
+    // PEWORK-1749: the custody decodes, so the Store refuses any write but the import's own, which the recovery delegates to it.
+    expect(double.plainAdmits).toBe(false);
+    expect(double.ownerAdmits).toBe(true);
 
     await act(async () => {
       finishImport();

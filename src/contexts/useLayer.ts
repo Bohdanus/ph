@@ -761,7 +761,10 @@ export const useLayers = () => {
     resolution?: number,
     // Called once the published document references the raster, which the caller must then leave open. This can happen
     // before a later step throws, so a caller that closes a refused raster needs it as well as the result.
-    onBitmapAccepted?: () => void
+    onBitmapAccepted?: () => void,
+    // For a replacement that publishes under a decode custody: runs the publication as that custody's owner, so the Store's
+    // foreground gate admits it (PEWORK-1749). Absent for every other caller, whose writes the gate may refuse.
+    runAsOwner?: <T>(fn: () => T) => T
   ) => {
     // A document gesture owns its in-flight preview until its pointer-up/cancel
     // path decides whether to publish it. Do not let an append commit that draft
@@ -871,19 +874,21 @@ export const useLayers = () => {
         history: latestState.history,
         statusScope: commandStatusScope(latestState),
       };
-      const taken = _addLayer(
-        newLayer,
-        { layerId: newLayer.id, actionName: NEW_LAYER_ACTION, layerSource: source },
-        replaceDocument
-          ? {
-              size: params.isBedrock ? params.size : { width: params.pos.width, height: params.pos.height },
-              hasUnsavedChanges: false,
-              fileName: params.name ?? '',
-              resolution,
-            }
-          : undefined,
-        currentLayers
-      );
+      const publish = () =>
+        _addLayer(
+          newLayer,
+          { layerId: newLayer.id, actionName: NEW_LAYER_ACTION, layerSource: source },
+          replaceDocument
+            ? {
+                size: params.isBedrock ? params.size : { width: params.pos.width, height: params.pos.height },
+                hasUnsavedChanges: false,
+                fileName: params.name ?? '',
+                resolution,
+              }
+            : undefined,
+          currentLayers
+        );
+      const taken = runAsOwner ? runAsOwner(publish) : publish();
       // A replacement the store refused published nothing: no raster changes hands, the copy made for it is closed below,
       // and the caller is told it was not opened.
       if (!taken) return false;

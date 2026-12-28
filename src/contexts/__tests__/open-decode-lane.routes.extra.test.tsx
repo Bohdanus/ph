@@ -25,6 +25,7 @@ import { useApp } from '../../hooks/useApp.ts';
 import { useLayers } from '../useLayer.ts';
 import { SaveDialogLiveStoreBridge } from '../save-dialog-live-store.tsx';
 import { OPEN_STUCK_AFTER_MS } from '../open-decode-lane.ts';
+import { asDecodingOwner } from '../../__tests__/fixtures/foreground-owner.ts';
 
 const loadDocumentFile = vi.hoisted(() => vi.fn());
 vi.mock('../image-load-save-utils.ts', async (importOriginal) => ({
@@ -145,18 +146,24 @@ const tree = (
 );
 
 const live = () => probe.store.getCurrentState();
+// While a decode holds the page the Store refuses a write from anyone but the decoding command (PEWORK-1749), so a write this
+// suite makes during one is that command's own admitted write: the scenarios pin what the import does if a change lands anyway.
 const newBlank = (clean = true) =>
   act(() => {
-    probe.app.setBlankImage(
-      { color: '#ff0000', opacity: 1, size: { width: 50, height: 40 }, isBedrock: true },
-      clean ? { hasUnsavedChanges: false } : {}
+    asDecodingOwner(() =>
+      probe.app.setBlankImage(
+        { color: '#ff0000', opacity: 1, size: { width: 50, height: 40 }, isBedrock: true },
+        clean ? { hasUnsavedChanges: false } : {}
+      )
     );
   });
 const editDocument = () =>
   act(() => {
-    probe.layers.createBlankLayer(
-      { color: '#00ff00', opacity: 1, pos: { x: 0, y: 0, width: 10, height: 10 }, isBedrock: false },
-      false
+    asDecodingOwner(() =>
+      probe.layers.createBlankLayer(
+        { color: '#00ff00', opacity: 1, pos: { x: 0, y: 0, width: 10, height: 10 }, isBedrock: false },
+        false
+      )
     );
   });
 async function mountWithDocument() {

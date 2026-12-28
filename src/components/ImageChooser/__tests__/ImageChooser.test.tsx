@@ -268,6 +268,7 @@ describe('the shared new-image chooser', () => {
     expect(setImageFromUpload).toHaveBeenCalledExactlyOnceWith(data, {
       startedAtRevision: 4,
       callerIsLive: expect.any(Function),
+      runAsOwner: expect.any(Function),
     });
     // Data that no decode claim holds has no lifetime to end.
     expect(setImageFromUpload.mock.calls[0][1].callerIsLive()).toBe(true);

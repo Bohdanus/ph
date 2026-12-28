@@ -7,6 +7,7 @@ import type { ReplacementApproval } from '../contexts/UnsavedChangesContext.tsx'
 import type { Layer, LayersRecord } from '../contexts/layer-types.ts';
 import type { NewDocumentBlankParams, ToolName } from '../contexts/tool-types.ts';
 import { useLayers } from '../contexts/useLayer.ts';
+import { foregroundAdmits } from '../contexts/foreground-authority.ts';
 import { openPhysicalScope } from '../contexts/open-physical-scope.ts';
 import type { ImageSaveResponse, ImageUploadResponse } from '../contexts/useFile.tsx';
 import { v4 as uuidv4 } from 'uuid';
@@ -148,6 +149,12 @@ export interface DocumentImportOptions {
    * publishes inside `useLayers` and reports no receipt.
    */
   onPublished?: (receipt: DocumentImportReceipt) => void;
+  /**
+   * Runs a synchronous publication as the owner of the custody this import was claimed under, so the Store's foreground gate
+   * admits the writes it makes while that custody is decoding (PEWORK-1749). From the claim's `runAsOwner` or a custody's; absent
+   * for an import with no custody, whose writes the gate then refuses only if some other decode holds the page.
+   */
+  runAsOwner?: <T>(fn: () => T) => T;
 }
 
 /** A token that changes whenever a document replacement (open, import, new) begins. */
@@ -221,6 +228,9 @@ export const useApp = (): UseAppType => {
     // an import, resizes the canvas, clears a preview or allocates, and the accepted document is left as it is (PEWORK-1660).
     const live = getCurrentState();
     if (hasPendingHistoryReplayPresentation(live.documentId, live.documentRevision)) return;
+    // While a decode holds the page the Store refuses this replacement; it is refused here first so that nothing is resized, no import
+    // is overtaken and no preview is cleared for a document that will not be published (PEWORK-1749).
+    if (!foregroundAdmits()) return;
     assertWithinDocumentPixelBudget(params.size, 'Document');
     imageImportRevision++;
     handleImageCreate(params.size);
@@ -259,6 +269,8 @@ export const useApp = (): UseAppType => {
   }
 
   async function importUpload(data: ImageUploadResponse, options: DocumentImportOptions): Promise<boolean> {
+    // The writes this import makes to the Store: while a decode holds the page, only its own custody may make them (PEWORK-1749).
+    const asOwner = <T>(fn: () => T): T => (options.runAsOwner ? options.runAsOwner(fn) : fn());
     const { fileName } = data;
     if ('document' in data) {
       const { size, layers, warnings, resolution } = data.document;
@@ -380,30 +392,32 @@ export const useApp = (): UseAppType => {
           size.height,
           currentDevicePixelRatio()
         );
-        dispatch({
-          type: 'REPLACE_DOCUMENT',
-          payload: {
-            documentId,
-            history,
-            updates: {
-              fileName,
-              totalSize: size,
-              documentFrame: documentFrameFromSize(size),
-              documentResolution: resolution ?? null,
-              layers: immutableLayers,
-              activeLayerId,
-              deletedLayers: {},
-              hasImage: true,
-              hasUnsavedChanges: options.hasUnsavedChanges ?? false,
-              toolName: 'reposition',
-              selections: [],
-              activeSelectionId: null,
-              selectionDraft: { status: 'idle' },
-              selectionCleared: null,
-              selectionClipboard: null,
+        asOwner(() =>
+          dispatch({
+            type: 'REPLACE_DOCUMENT',
+            payload: {
+              documentId,
+              history,
+              updates: {
+                fileName,
+                totalSize: size,
+                documentFrame: documentFrameFromSize(size),
+                documentResolution: resolution ?? null,
+                layers: immutableLayers,
+                activeLayerId,
+                deletedLayers: {},
+                hasImage: true,
+                hasUnsavedChanges: options.hasUnsavedChanges ?? false,
+                toolName: 'reposition',
+                selections: [],
+                activeSelectionId: null,
+                selectionDraft: { status: 'idle' },
+                selectionCleared: null,
+                selectionClipboard: null,
+              },
             },
-          },
-        });
+          })
+        );
         if (getCurrentState().documentId !== documentId) throw new Error('Document replacement was refused');
         reportPublished();
         setRefValue(currentArgsRef, {} as typeof currentArgsRef.current);
@@ -473,14 +487,15 @@ export const useApp = (): UseAppType => {
       resolution,
       () => {
         publishedDocumentId = getCurrentState().documentId;
-      }
+      },
+      options.runAsOwner
     );
     if (!created) return false;
     // The size and the name belong to the document that was published. One that replaced it while the result was on its way
     // keeps its own, and the import, which was accepted, still reports that it opened (PEWORK-1650).
     if (publishedDocumentId !== null && getCurrentState().documentId !== publishedDocumentId) return true;
     handleImageCreate(size);
-    _setFileName(fileName);
+    asOwner(() => _setFileName(fileName));
     return true;
   }
 

@@ -1,0 +1,212 @@
+// PEWORK-1749: the writes an Open's own publication makes are the writes the Store's foreground gate admits while that Open decodes.
+// The real FileProvider lane, page scope, StoreProvider and useApp run; only the decoder is a promise the test settles. Each case
+// publishes through the claim the lane granted, then again with no delegation, which the gate refuses for as long as the claim's
+// custody decodes.
+//
+// Fails if: a document or an image publishes without the claim's delegation and the gate refuses it; the delegation outlives the
+// publication or admits another command; an import with no custody is admitted beside a decode that holds the page.
+import { act, cleanup, render } from '@testing-library/react';
+import { useLayoutEffect } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
+import { documentImportRevision, useApp } from '../../hooks/useApp.ts';
+import { foregroundAdmits } from '../foreground-authority.ts';
+import type { Layer, LayersRecord } from '../layer-types.ts';
+import { openPhysicalScope } from '../open-physical-scope.ts';
+import { SaveDialogLiveStoreBridge } from '../save-dialog-live-store.tsx';
+import { StoreProvider, useStore } from '../StoreContext.tsx';
+import { UnsavedChangesProvider } from '../UnsavedChangesContext.tsx';
+import { CurrentToolProvider } from '../useCurrentTool.tsx';
+import { FileProvider, useFile, type ImageUploadResponse } from '../useFile.tsx';
+
+const loadDocumentFile = vi.hoisted(() => vi.fn());
+vi.mock('../image-load-save-utils.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../image-load-save-utils.ts')>()),
+  loadDocumentFile,
+}));
+vi.mock('@jsquash/avif/encode', () => ({ init: vi.fn().mockResolvedValue(undefined) }));
+
+type Probe = {
+  store: ReturnType<typeof useStore>[0];
+  app: ReturnType<typeof useApp>;
+  files: ReturnType<typeof useFile>;
+};
+const probe = {} as Probe;
+function Probe() {
+  const [store] = useStore();
+  const app = useApp();
+  const files = useFile();
+  useLayoutEffect(() => {
+    Object.assign(probe, { store, app, files });
+  });
+  return null;
+}
+
+const tree = (
+  <FileProvider>
+    <StoreProvider>
+      <SaveDialogLiveStoreBridge />
+      <UnsavedChangesProvider>
+        <CurrentToolProvider>
+          <Probe />
+        </CurrentToolProvider>
+      </UnsavedChangesProvider>
+    </StoreProvider>
+  </FileProvider>
+);
+
+const live = () => probe.store.getCurrentState();
+const psdSize = { width: 16, height: 12 };
+
+function psd(name: string): ImageUploadResponse {
+  const frame = { x: 0, y: 0, ...psdSize };
+  const layer: Layer = {
+    ...createMockLayer({ id: 'psd-base', order: 0, pos: frame, name: 'base', isBedrock: false }),
+    source: { kind: 'blank', color: '#336699', opacity: 1, isBedrock: false, pos: frame },
+  };
+  const layers: LayersRecord = { 'psd-base': layer };
+  return { fileName: name, document: { size: psdSize, layers, warnings: [], resolution: 144 } } as ImageUploadResponse;
+}
+
+function photo(name: string): ImageUploadResponse {
+  return {
+    fileName: name,
+    image: {
+      tag: name,
+      complete: true,
+      width: 30,
+      height: 20,
+      naturalWidth: 30,
+      naturalHeight: 20,
+      removeAttribute: vi.fn(),
+    },
+  } as unknown as ImageUploadResponse;
+}
+
+/** Takes the custody for `name`, settles its decode with `data`, and returns the claim, still decoding. */
+async function decoded(name: string, data: ImageUploadResponse) {
+  let settle!: (value: ImageUploadResponse) => void;
+  loadDocumentFile.mockReturnValueOnce(
+    new Promise<ImageUploadResponse>((resolve) => {
+      settle = resolve;
+    })
+  );
+  const hold = probe.files.reserveOpen();
+  if (!hold) throw new Error('the custody was not free');
+  let opening!: ReturnType<typeof probe.files.decodeForOpen>;
+  act(() => {
+    opening = probe.files.decodeForOpen(new File(['x'], name), () => true, hold);
+  });
+  let claim!: NonNullable<Awaited<typeof opening>>;
+  await act(async () => {
+    settle(data);
+    claim = (await opening)!;
+  });
+  expect(claim).not.toBeNull();
+  expect([...openPhysicalScope().decoding.values()]).toEqual([name]);
+  return claim;
+}
+
+beforeEach(() => {
+  loadDocumentFile.mockReset();
+  vi.stubGlobal(
+    'createImageBitmap',
+    vi.fn(async (source: { width?: number; height?: number }) => ({
+      close: vi.fn(),
+      width: source.width ?? 10,
+      height: source.height ?? 10,
+    }))
+  );
+  vi.spyOn(console, 'error').mockImplementation(() => undefined);
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe('a PSD document published while its own decode holds the page', () => {
+  it('replaces the document through the claim, and the gate is closed again after', async () => {
+    render(tree);
+    const before = live().documentId;
+    const claim = await decoded('doc.psd', psd('doc.psd'));
+    let opened: boolean | undefined;
+    await act(async () => {
+      opened = await probe.app.setImageFromUpload(psd('doc.psd'), { runAsOwner: claim.runAsOwner });
+    });
+    expect(opened).toBe(true);
+    expect(live().documentId).not.toBe(before);
+    expect(live().fileName).toBe('doc.psd');
+    expect(live().totalSize).toEqual(psdSize);
+    expect(foregroundAdmits(openPhysicalScope())).toBe(false);
+    act(() => claim.release('accepted'));
+  });
+
+  it('is refused by the Store when the import was given no delegation, and changes nothing', async () => {
+    render(tree);
+    const before = live();
+    const claim = await decoded('doc.psd', psd('doc.psd'));
+    let thrown: unknown;
+    await act(async () => {
+      try {
+        await probe.app.setImageFromUpload(psd('doc.psd'), {});
+      } catch (error) {
+        thrown = error;
+      }
+    });
+    expect(thrown).toBeInstanceOf(Error);
+    expect(live().documentId).toBe(before.documentId);
+    expect(live().fileName).toBe(before.fileName);
+    act(() => claim.release('refused'));
+  });
+});
+
+describe('a New started while a decode holds the page', () => {
+  it('is refused before it overtakes an import or changes the document, and is admitted as the decoding command’s own write', async () => {
+    render(tree);
+    const before = live();
+    const revision = documentImportRevision();
+    const claim = await decoded('photo.png', photo('photo.png'));
+    const blank = { color: '#ff0000', opacity: 1, size: { width: 20, height: 10 }, isBedrock: true as const };
+
+    act(() => probe.app.setBlankImage(blank, { hasUnsavedChanges: false }));
+    expect(documentImportRevision()).toBe(revision);
+    expect(live().documentId).toBe(before.documentId);
+
+    act(() => claim.runAsOwner(() => probe.app.setBlankImage(blank, { hasUnsavedChanges: false })));
+    expect(documentImportRevision()).toBe(revision + 1);
+    expect(live().documentId).not.toBe(before.documentId);
+    act(() => claim.release('accepted'));
+  });
+});
+
+describe('a single image published while its own decode holds the page', () => {
+  it('adds its layer and its name through the claim', async () => {
+    render(tree);
+    const before = live().documentId;
+    const claim = await decoded('photo.png', photo('photo.png'));
+    let opened: boolean | undefined;
+    await act(async () => {
+      opened = await probe.app.setImageFromUpload(photo('photo.png'), { runAsOwner: claim.runAsOwner });
+    });
+    expect(opened).toBe(true);
+    expect(live().documentId).not.toBe(before);
+    expect(live().fileName).toBe('photo.png');
+    expect(Object.keys(live().layers)).toHaveLength(1);
+    act(() => claim.release('accepted'));
+  });
+
+  it('is refused without a delegation: no layer, no name', async () => {
+    render(tree);
+    const before = live();
+    const claim = await decoded('photo.png', photo('photo.png'));
+    await act(async () => {
+      await probe.app.setImageFromUpload(photo('photo.png'), {}).catch(() => undefined);
+    });
+    expect(live().documentId).toBe(before.documentId);
+    expect(live().fileName).toBe(before.fileName);
+    expect(Object.keys(live().layers)).toEqual(Object.keys(before.layers));
+    act(() => claim.release('refused'));
+  });
+});

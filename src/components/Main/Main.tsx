@@ -385,6 +385,7 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
               startedAtRevision,
               approval: claim.guard(approval),
               callerIsLive: claim.isLive,
+              runAsOwner: claim.runAsOwner,
             })
           );
         } catch (error) {

@@ -1,4 +1,5 @@
 import { finishDisposals } from './disposal-errors.ts';
+import { foregroundAdmits } from './foreground-authority.ts';
 import React, {
   createContext,
   useContext,
@@ -640,6 +641,58 @@ export const SHELL_ACTION_POLICY = {
   ADOPT_LAYER_BITMAPS: 'allowed',
   SET_DURABLE_PRESENTATION: 'refused',
 } as const satisfies Record<StoreAction['type'], 'allowed' | 'refused'>;
+
+/**
+ * What each action kind may do while a foreground decode holds the page (PEWORK-1749, PEDEC-50; see `foreground-authority.ts`).
+ * An Open, a drop, Add Photo or a Recover that is decoding owns the editor until it ends, and the Store, not each caller, decides:
+ *  - 'owner': refused unless the publication that is running holds the custody that is decoding. A caller that skipped the disabled
+ *    controls, a keyboard shortcut or a stale handle is refused here, with the same silence the workspace shell gives.
+ *  - 'settle': always admitted, because refusing it would strand something or because it is not an edit of the document: the
+ *    promotion, adoption, release and cancel kinds that give a raster or a draft back, the durable save status an admitted write
+ *    reports, and the colours and the selection clipboard that no document owns (the shell policy says the same of them).
+ * Nothing here is classified as a pure view: pan and zoom do not pass through the Store's actions. The record is exhaustive, so a
+ * new kind does not compile until it is decided here.
+ */
+export const FOREGROUND_ACTION_POLICY = {
+  SET_HAS_IMAGE: 'owner',
+  SET_HAS_UNSAVED_CHANGES: 'owner',
+  SET_FILE_NAME: 'owner',
+  SET_ORIGINAL_IMAGE: 'owner',
+  SET_SIZE: 'owner',
+  SET_TOOL_NAME: 'owner',
+  SET_LAYERS: 'owner',
+  SET_ACTIVE_LAYER: 'owner',
+  ADD_LAYER: 'owner',
+  PROMOTE_LAYER_PRESENTATIONS: 'settle',
+  REORDER_LAYERS: 'owner',
+  BATCH_UPDATES: 'owner',
+  COMMIT_DOCUMENT_EDIT: 'owner',
+  APPLY_HISTORY_REPLAY: 'owner',
+  REPLACE_DOCUMENT: 'owner',
+  SWITCH_DOCUMENT: 'owner',
+  RELEASE_PARKED_DOCUMENT: 'settle',
+  CLOSE_LIVE_DOCUMENT: 'owner',
+  PARK_LIVE_DOCUMENT: 'owner',
+  SET_DURABLE_STATUS: 'settle',
+  SET_COLOR: 'settle',
+  SET_BACKGROUND_COLOR: 'settle',
+  SWAP_COLORS: 'settle',
+  RESET_COLORS: 'settle',
+  SET_SELECTIONS: 'owner',
+  ADD_SELECTION: 'owner',
+  COMMIT_SELECTION: 'owner',
+  UPDATE_SELECTION: 'owner',
+  MOVE_SELECTION: 'owner',
+  SET_ACTIVE_SELECTION: 'owner',
+  START_SELECTION_DRAFT: 'owner',
+  CANCEL_SELECTION_DRAFT: 'settle',
+  SET_SELECTION_CLIPBOARD: 'settle',
+  MARK_SELECTION_COPIED: 'owner',
+  CLEAR_SELECTIONS: 'owner',
+  PUBLISH_RUNTIME_PRESENTATION: 'owner',
+  ADOPT_LAYER_BITMAPS: 'settle',
+  SET_DURABLE_PRESENTATION: 'settle',
+} as const satisfies Record<StoreAction['type'], 'owner' | 'settle'>;
 
 type UninterceptedActionType = Exclude<StoreAction['type'], (typeof INTERCEPTED_STORE_ACTION_TYPES)[number]>;
 
@@ -2108,6 +2161,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     if (liveDisposalRef.current && action.type !== 'RELEASE_PARKED_DOCUMENT' && !isLeasedAdoption) return;
     // Before anything else, so no route can edit, or publish a document, while no photo is active.
     if (isWorkspaceShell() && SHELL_ACTION_POLICY[action.type] !== 'allowed') return;
+    // While a foreground decode holds the page only its own publication edits the document (PEWORK-1749). Inert when nothing decodes.
+    if (FOREGROUND_ACTION_POLICY[action.type] === 'owner' && !foregroundAdmits()) return;
     const currentState = latestStateRef.current;
     if (!INTERCEPTED_STORE_ACTIONS.has(action.type)) {
       // The default transition, stated rather than fallen into. Every kind in

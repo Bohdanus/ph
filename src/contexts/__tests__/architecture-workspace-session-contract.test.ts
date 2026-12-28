@@ -1106,6 +1106,10 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
     'app-global',
     'a WeakMap keyed by one Save result object; the check compares the document that result was written from',
   ],
+  'src/contexts/foreground-authority.ts running': [
+    'app-global',
+    'the custody tokens of the publications running right now, pushed and popped around one synchronous call: empty between calls, so it retains nothing (PEWORK-1749)',
+  ],
   'src/contexts/open-decode-lane.ts heldUploads': [
     'app-global',
     "a WeakMap keyed by one decoded upload object, ending that request's decode custody when it is published",

@@ -423,7 +423,9 @@ describe('useApp PSD replacement', () => {
       undefined,
       undefined,
       undefined,
-      expect.any(Function)
+      expect.any(Function),
+      // The import was given no custody to publish under.
+      undefined
     );
     expect(mocks.createLayerFromBitmap.mock.calls[0][2]?.()).toBe(true);
     expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: 'SET_FILE_NAME', payload: 'photo.png' });

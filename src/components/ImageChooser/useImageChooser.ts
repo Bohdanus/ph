@@ -118,8 +118,11 @@ export function useImageChooser({ onComplete }: { onComplete?: () => void } = {}
       if (data) {
         setImporting(true);
         try {
-          const publish = (guard: () => ReplacementApproval | undefined, isLive: () => boolean) =>
-            setImageFromUpload(data, { startedAtRevision, approval: guard(), callerIsLive: isLive });
+          const publish = (
+            guard: () => ReplacementApproval | undefined,
+            isLive: () => boolean,
+            runAsOwner: <T>(fn: () => T) => T
+          ) => setImageFromUpload(data, { startedAtRevision, approval: guard(), callerIsLive: isLive, runAsOwner });
           if (await publishUpload(data, publish)) onComplete?.();
         } finally {
           setImporting(false);

@@ -979,6 +979,7 @@ describe('Main empty-document actions', () => {
       expect(setImageFromUpload).toHaveBeenCalledExactlyOnceWith(data, {
         startedAtRevision: 0,
         callerIsLive: expect.any(Function),
+        runAsOwner: expect.any(Function),
       })
     );
     expect(setBlankImage).not.toHaveBeenCalled();
@@ -1012,7 +1013,7 @@ describe('Main empty-document actions', () => {
       await vi.waitFor(() => expect(setImageFromUpload).toHaveBeenCalledTimes(1));
       expect(setImageFromUpload).toHaveBeenCalledWith(
         { fileName: 'slow.png' },
-        { startedAtRevision: 7, callerIsLive: expect.any(Function) }
+        { startedAtRevision: 7, callerIsLive: expect.any(Function), runAsOwner: expect.any(Function) }
       );
     });
   });
@@ -1164,7 +1165,12 @@ describe('Main file drop', () => {
     await waitFor(() =>
       expect(setImageFromUpload).toHaveBeenCalledWith(
         { fileName: 'photo.png' },
-        { startedAtRevision: 0, approval: expect.any(Object), callerIsLive: expect.any(Function) }
+        {
+          startedAtRevision: 0,
+          approval: expect.any(Object),
+          callerIsLive: expect.any(Function),
+          runAsOwner: expect.any(Function),
+        }
       )
     );
     expect(loadDocumentFile).toHaveBeenCalledExactlyOnceWith(file, expect.any(Function));
@@ -1262,7 +1268,12 @@ describe('Main file drop', () => {
       // compares it with its live counter and opens nothing, so B stays.
       expect(setImageFromUpload).toHaveBeenCalledWith(
         { fileName: 'a.png' },
-        { startedAtRevision: 7, approval: expect.any(Object), callerIsLive: expect.any(Function) }
+        {
+          startedAtRevision: 7,
+          approval: expect.any(Object),
+          callerIsLive: expect.any(Function),
+          runAsOwner: expect.any(Function),
+        }
       );
     });
 
@@ -1286,7 +1297,12 @@ describe('Main file drop', () => {
 
       expect(setImageFromUpload).toHaveBeenCalledExactlyOnceWith(
         { fileName: 'first.png' },
-        { startedAtRevision: 7, approval: expect.any(Object), callerIsLive: expect.any(Function) }
+        {
+          startedAtRevision: 7,
+          approval: expect.any(Object),
+          callerIsLive: expect.any(Function),
+          runAsOwner: expect.any(Function),
+        }
       );
     });
 
@@ -1327,7 +1343,12 @@ describe('Main file drop', () => {
       await waitFor(() => expect(setImageFromUpload).toHaveBeenCalledTimes(1));
       expect(setImageFromUpload).toHaveBeenCalledWith(
         { fileName: 'first.png' },
-        { startedAtRevision: 7, approval: expect.any(Object), callerIsLive: expect.any(Function) }
+        {
+          startedAtRevision: 7,
+          approval: expect.any(Object),
+          callerIsLive: expect.any(Function),
+          runAsOwner: expect.any(Function),
+        }
       );
     });
 
@@ -1473,7 +1494,12 @@ describe('Main file drop', () => {
     await waitFor(() =>
       expect(setImageFromUpload).toHaveBeenCalledExactlyOnceWith(
         { fileName: 'photo.png' },
-        { startedAtRevision: 0, approval: expect.any(Object), callerIsLive: expect.any(Function) }
+        {
+          startedAtRevision: 0,
+          approval: expect.any(Object),
+          callerIsLive: expect.any(Function),
+          runAsOwner: expect.any(Function),
+        }
       )
     );
     expect(screen.queryByTestId('confirm-dialog')).not.toBeInTheDocument();
@@ -1497,7 +1523,12 @@ describe('Main file drop', () => {
     await waitFor(() =>
       expect(setImageFromUpload).toHaveBeenCalledExactlyOnceWith(
         { fileName: 'photo.png' },
-        { startedAtRevision: 0, approval: expect.any(Object), callerIsLive: expect.any(Function) }
+        {
+          startedAtRevision: 0,
+          approval: expect.any(Object),
+          callerIsLive: expect.any(Function),
+          runAsOwner: expect.any(Function),
+        }
       )
     );
     await waitFor(() => expect(screen.queryByTestId('confirm-dialog')).not.toBeInTheDocument());

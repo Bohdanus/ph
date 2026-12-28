@@ -96,8 +96,8 @@ export const MobileMenuDrawer: React.FC<MobileMenuDrawerProps> = ({ isOpen, onCl
         reservation,
       });
       if (data)
-        await publishUpload(data, (guard, isLive) =>
-          setImageFromUpload(data, { startedAtRevision, approval: guard(approval), callerIsLive: isLive })
+        await publishUpload(data, (guard, isLive, runAsOwner) =>
+          setImageFromUpload(data, { startedAtRevision, approval: guard(approval), callerIsLive: isLive, runAsOwner })
         );
     } catch (error) {
       console.error('Failed to open file:', error);

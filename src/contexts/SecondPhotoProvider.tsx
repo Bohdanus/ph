@@ -324,10 +324,15 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
         refuseIfStale(admission);
 
         try {
-          const outcome = owner.addPhoto({
-            label: file.name,
-            payload: makeDocumentPayload(file.name, documentId, bitmap, size, decoded.resolution),
-          });
+          const photoId = documentId;
+          const photoBitmap = bitmap;
+          const addPhoto = () =>
+            owner.addPhoto({
+              label: file.name,
+              payload: makeDocumentPayload(file.name, photoId, photoBitmap, size, decoded.resolution),
+            });
+          // The photo is published by the custody that decodes it: the Store's foreground gate admits only that (PEWORK-1749).
+          const outcome = custody ? custody.runAsOwner(addPhoto) : addPhoto();
           if (!outcome.ok) {
             throw new Error(
               outcome.reason === 'busy'

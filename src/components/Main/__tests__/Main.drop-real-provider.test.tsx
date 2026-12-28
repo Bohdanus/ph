@@ -1,4 +1,5 @@
 import { documentRequestCount } from '../../../hooks/document-requests.ts';
+import { asDecodingOwner } from '../../../__tests__/fixtures/foreground-owner.ts';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useLayoutEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -144,18 +145,27 @@ const snap = () => {
 
 function newBlank(color: string, w = 50, h = 40, clean = true) {
   act(() => {
-    probe.app.setBlankImage(
-      { color, opacity: 1, size: { width: w, height: h }, isBedrock: true },
-      clean ? { hasUnsavedChanges: false } : {}
+    // As the decoding command's own write when one is decoding (PEWORK-1749); with none it is an ordinary New.
+    asDecodingOwner(() =>
+      probe.app.setBlankImage(
+        { color, opacity: 1, size: { width: w, height: h }, isBedrock: true },
+        clean ? { hasUnsavedChanges: false } : {}
+      )
     );
   });
 }
-/** A real edit through production: a new blank layer appended to history, marks the document dirty. */
+/**
+ * A real edit through production: a new blank layer appended to history, marks the document dirty. While a decode holds the page
+ * the Store refuses an edit from anyone but the decoding command (PEWORK-1749), so an edit the test makes during one is made as
+ * that command's own admitted write: these scenarios pin what the import does if a change lands anyway.
+ */
 function editDocument() {
   act(() => {
-    probe.layers.createBlankLayer(
-      { color: '#00ff00', opacity: 1, pos: { x: 0, y: 0, width: 10, height: 10 }, isBedrock: false },
-      false
+    asDecodingOwner(() =>
+      probe.layers.createBlankLayer(
+        { color: '#00ff00', opacity: 1, pos: { x: 0, y: 0, width: 10, height: 10 }, isBedrock: false },
+        false
+      )
     );
   });
 }
@@ -350,19 +360,21 @@ describe('600/601 drop scenarios through the real provider', () => {
     expectReleasedOnce(1);
   });
 
-  it('S2g undo during the decode is a change: asked again', async () => {
+  it('S2g undo during the decode is refused by the Store: the document is unchanged and the first yes stands', async () => {
     const finishDecode = await dropWithPendingDecode({ dirty: true });
     const index = live().historyIndex;
+    const before = snap();
     await act(async () => {
       await probe.history.undo();
     });
     await flush();
-    expect(live().historyIndex).toBe(index - 1);
-    const undone = snap();
+    // PEWORK-1749: a history replay is an edit of the document, and only the decoding command's own publication may make one.
+    expect(live().historyIndex).toBe(index);
+    expect(snap()).toEqual(before);
     await finishDecode();
-    expect(dialog()).not.toBeNull();
-    await answerPrompt('cancel');
-    expect(snap()).toEqual(undone);
+    // Nothing changed after the yes, so it is not asked again, and the dropped file opens on it.
+    expect(dialog()).toBeNull();
+    expect(live().fileName).toBe('a.png');
   });
 
   it('S2h text typed but not yet placed during the decode is a change: asked', async () => {

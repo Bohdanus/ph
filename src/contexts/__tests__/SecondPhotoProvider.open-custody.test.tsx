@@ -26,6 +26,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { StrictMode, useLayoutEffect, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { asDecodingOwner } from '../../__tests__/fixtures/foreground-owner.ts';
 
 const admissionMock = vi.hoisted(() => ({ reserve: vi.fn() }));
 vi.mock('../second-photo-open-admission.ts', () => ({
@@ -55,7 +56,10 @@ vi.mock('../useFile.tsx', async (importOriginal) => {
           beginOpen: (reservation, name) => {
             const real = api.beginOpen(reservation, name);
             if (!real) return real;
-            return Object.assign(() => real(), { isLive: () => !custodyPort.lapsed && real.isLive() });
+            return Object.assign(() => real(), {
+              isLive: () => !custodyPort.lapsed && real.isLive(),
+              runAsOwner: real.runAsOwner,
+            });
           },
         };
         wrapped.set(api, view);
@@ -1267,8 +1271,9 @@ describe('a photo is added only while its custody and its session are as they we
   }
 
   const replaceDocument = () =>
+    // A change that lands while the add's custody is decoding, made as that custody (PEWORK-1749: the Store refuses anyone else).
     act(() => {
-      handle.dispatch({ type: 'REPLACE_DOCUMENT', payload: payload('custody-elsewhere') });
+      asDecodingOwner(() => handle.dispatch({ type: 'REPLACE_DOCUMENT', payload: payload('custody-elsewhere') }));
     });
 
   /** What a refused add must leave: the ledger as it was, no photo, the custody free again and no second native step. */

@@ -13,6 +13,7 @@
  * that a reload is needed.
  */
 import { releaseCanvas } from '../util/release-canvas.ts';
+import { runAsForegroundOwner } from './foreground-authority.ts';
 import { createOpenPhysicalScope, type OpenPhysicalScope } from './open-physical-scope.ts';
 import type { ReplacementApproval } from './UnsavedChangesContext.tsx';
 import type { ImageUploadResponse } from './useFile.tsx';
@@ -45,6 +46,12 @@ export interface OpenClaim {
   isLive: () => boolean;
   /** Ends the custody, so the next command may take it, and frees the data if the outcome says nobody holds it. Safe to call twice. */
   release: (outcome?: OpenOutcome) => void;
+  /**
+   * Runs `fn`, the publication of this claim's file, as the owner of the custody: the Store's foreground gate admits the writes `fn`
+   * makes synchronously while this custody is still the one held (PEWORK-1749). A claim that is no longer live runs `fn` as anyone
+   * would, so the gate refuses what it writes. `fn` must not await: the delegation ends when it returns.
+   */
+  runAsOwner: <T>(fn: () => T) => T;
 }
 
 /** A command's hold on the lane before it has a file: taken synchronously, before any question or chooser. */
@@ -124,7 +131,11 @@ interface LaneReports {
  * lane that gave it was torn down or the custody was replaced, and never true again, so the command stops at its next check
  * while the custody itself goes on until it is ended.
  */
-export type OpenCustody = (() => void) & { isLive: () => boolean };
+export type OpenCustody = (() => void) & {
+  isLive: () => boolean;
+  /** Runs `fn`, a synchronous publication, as the owner of this custody (see `OpenClaim.runAsOwner`). */
+  runAsOwner: <T>(fn: () => T) => T;
+};
 
 /** What holds the custody: a command that has not chosen a file, or the decode of one. */
 type Custody = { token: symbol; phase: 'reserved' } | { token: symbol; phase: 'decoding'; name: string };
@@ -365,6 +376,7 @@ export function createOpenDecodeLane(
         isCurrent: () => stillHeld() && (approval?.isCurrent() ?? true),
         renew: async () => stillHeld() && (approval ? await approval.renew() : true) && stillHeld(),
       }),
+      runAsOwner: (fn) => (held() ? runAsForegroundOwner(token, fn) : fn()),
       release: (outcome) => {
         if (released) return;
         released = true;
@@ -475,7 +487,11 @@ export function createOpenDecodeLane(
       physical.reserved.delete(token);
       physical.decoding.set(token, name);
       startClock();
-      return Object.assign(() => end(token), { isLive: () => alive(born) && custody?.token === token });
+      const isLive = () => alive(born) && custody?.token === token;
+      return Object.assign(() => end(token), {
+        isLive,
+        runAsOwner: <T>(fn: () => T): T => (isLive() ? runAsForegroundOwner(token, fn) : fn()),
+      });
     },
     enter: (file, isWanted, reservation) => {
       if (!mounted) return Promise.resolve(null);
@@ -609,13 +625,16 @@ export function discardUnpublished(data: ImageUploadResponse): void {
  * Publishes what a picker request resolved with, then ends its custody, however publishing went, and frees the data when the
  * publisher says it opened nothing. Data is published once: a second publication of it is refused without publishing.
  * The publisher is given the approval guard and `isLive`, the claim's own lifetime, which it hands to the import as the
- * caller's authority so that an import whose provider is gone starts no further work (data with no claim is always live).
+ * caller's authority so that an import whose provider is gone starts no further work (data with no claim is always live), and
+ * `runAsOwner`, which the import wraps its synchronous commit in so the Store's foreground gate admits it (PEWORK-1749; data with no
+ * claim runs it undelegated).
  */
 export async function publishUpload<T>(
   data: ImageUploadResponse,
   publish: (
     guard: (approval?: ReplacementApproval) => ReplacementApproval | undefined,
-    isLive: () => boolean
+    isLive: () => boolean,
+    runAsOwner: <R>(fn: () => R) => R
   ) => Promise<T>
 ): Promise<T> {
   if (publishedUploads.has(data)) throw new Error('This file was already published');
@@ -624,7 +643,11 @@ export async function publishUpload<T>(
   heldUploads.delete(data);
   let outcome: OpenOutcome | undefined;
   try {
-    const published = await publish(claim ? claim.guard : (approval) => approval, claim ? claim.isLive : () => true);
+    const published = await publish(
+      claim ? claim.guard : (approval) => approval,
+      claim ? claim.isLive : () => true,
+      claim ? claim.runAsOwner : (fn) => fn()
+    );
     outcome = outcomeOf(published);
     return published;
   } catch (error) {

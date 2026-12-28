@@ -1102,6 +1102,8 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
           // The import moves the revision itself, so it is given the grant and not `isWanted`: a grant that ends while
           // layers are being converted stops the next conversion instead of waiting for the commit.
           callerIsLive: () => mayUseSlot(grant) && custodyIsLive(),
+          // The recovery's own custody publishes it, so the Store's foreground gate admits the import (PEWORK-1749).
+          ...(custodyEnd ? { runAsOwner: custodyEnd.runAsOwner } : {}),
           // Editing stays open while the copy decodes, so the yes is re-checked where the document is replaced.
           approval: {
             // A grant that ended after the question was answered makes the answer stale: the import then asks to renew it,
