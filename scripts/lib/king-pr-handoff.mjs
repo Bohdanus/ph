@@ -452,8 +452,8 @@ const hasLine = (column, line) => `${literal(line)} = any(string_to_array(coales
 
 /**
  * Each statement is safe to send again after a lost reply: a create returns no row once its key exists, a note is
- * appended once, and a message is deduplicated. The create lock only serialises callers that use this SQL; the
- * unique card code refuses any other writer who takes the same number first.
+ * appended once, and a message is deduplicated. The create lock serialises callers that use this SQL, so two of them
+ * cannot both pass the duplicate check.
  */
 export function handoffSql(action, agentId) {
   if (!UUID.test(agentId ?? '')) invalid('agent id');
@@ -461,11 +461,10 @@ export function handoffSql(action, agentId) {
   if (action.kind === 'create') {
     return [
       `select pg_advisory_xact_lock(hashtextextended(${literal(CREATE_LOCK)}, 0));`,
-      'insert into work_items (code, title, body, state, created_by, lane)',
-      "select 'PEWORK-' || (coalesce(max(substring(code from '^PEWORK-([0-9]+)$')::bigint), 0) + 1),",
-      `  ${literal(action.title)}, ${literal(action.body)}, 'Proposed', ${agent}, 'Orchestration / delivery'`,
-      'from work_items',
-      `having not exists (select 1 from work_items w where ${hasLine('w.body', 'PR-Intake-Key: ' + action.key)})`,
+      // No code column: the server assigns codes and refuses an insert that names one.
+      'insert into work_items (title, body, state, created_by, lane)',
+      `select ${literal(action.title)}, ${literal(action.body)}, 'Proposed', ${agent}, 'Orchestration / delivery'`,
+      `where not exists (select 1 from work_items w where ${hasLine('w.body', 'PR-Intake-Key: ' + action.key)})`,
       'returning code;',
     ].join('\n');
   }

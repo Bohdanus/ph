@@ -1,0 +1,9 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`PEWORK-165 tonal accumulation measurement > keeps its fixtures byte for byte, so results recorded earlier stay comparable 1`] = `
+[
+  "b287f3a8f0acda9f",
+  "66bb80cf7ccd391b",
+  "dc101a10b624cd3b",
+]
+`;

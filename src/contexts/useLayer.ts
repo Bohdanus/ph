@@ -1,5 +1,6 @@
 import { restoreToolRasterBacking } from './raster-processor-backing.ts';
 import { releaseCanvas } from '../util/release-canvas.ts';
+import { retireCanvas } from './retire-canvas.ts';
 import { captureDataToken, checkDataToken } from '../engine/workspace/session-identity.ts';
 import { useCallback, useEffect, useRef } from 'react';
 import { v4 as uuidv4 } from 'uuid';
@@ -174,6 +175,9 @@ export type LayerEditParams = {
   /** A sampling stroke's kept composite pixels, handed to the processor. See `DocumentSampleReadback`. */
   documentReadback?: DocumentSampleReadback;
 };
+
+/** A change made to a Background's pixels as it becomes an ordinary layer. `null` abandons the conversion. */
+export type BackgroundEdit = (raster: BitmapSource, bounds: Pos) => { canvas: OffscreenCanvas; args: ToolArgs } | null;
 
 function createPresentationCanvas(width: number, height: number): OffscreenCanvas | HTMLCanvasElement {
   const safeWidth = Math.max(1, Math.ceil(width));
@@ -2020,10 +2024,9 @@ export const useLayers = () => {
     // The runtime layer takes the DERIVED patch, not the caller's: the durable
     // entry is what the store will publish, and letting a caller reach the live
     // layer with fields legacy replay would ignore makes the layer change on
-    // commit and not revert. Falls back to the validated snapshot only when the
-    // derivation refused, which keeps the pre-derivation behaviour for a
-    // malformed rename.
-    const runtimePatch = derivedLayerPropertyPatch(planned?.durableEntry) ?? snapshot;
+    // commit and not revert. When nothing could be derived it takes the named
+    // property alone, for the same reason: a rename may arrive with extra fields.
+    const runtimePatch = derivedLayerPropertyPatch(planned?.durableEntry) ?? { [key]: value };
     const newLayers = { ...current.layers, [id]: { ...layer, ...runtimePatch } } as LayersRecord;
     dispatch({
       type: 'COMMIT_DOCUMENT_EDIT',
@@ -3104,7 +3107,8 @@ export const useLayers = () => {
    * legacy replay and by `sourceToRuntimeLayer` in the durable one). So layers
    * above stay above it, with no second reorder entry.
    */
-  async function convertBedrockLayer(id?: LayerId | null): Promise<Layer | null> {
+  /** `edit` changes the pixels as part of the conversion, so both are one history state, named for its tool. */
+  async function convertBedrockLayer(id?: LayerId | null, edit?: BackgroundEdit): Promise<Layer | null> {
     const bedrockId = id ?? activeLayerId ?? undefined;
     if (!bedrockId || !isStoreMounted() || isDocumentGestureOpen()) return null;
 
@@ -3230,6 +3234,17 @@ export const useLayers = () => {
         ownsBitmap = typeof (pixels as { close?: unknown }).close !== 'function';
       }
 
+      let editArgs: ToolArgs | undefined;
+      if (edit) {
+        const edited = edit(pixels, sourcePosition);
+        if (rasterCanvas && rasterCanvas !== edited?.canvas) retireCanvas(rasterCanvas);
+        if (!edited) return null;
+        rasterCanvas = edited.canvas;
+        pixels = edited.canvas;
+        ownsBitmap = true;
+        editArgs = edited.args;
+      }
+
       // Through `immutableRaster`, so the editable layer can never alias a
       // mutable surface. The request keeps the original pixels alive until this
       // copy settles; only a copy owned by this conversion may be closed on
@@ -3282,7 +3297,12 @@ export const useLayers = () => {
       publicationHistory = latestState.history;
       _addLayer(
         converted,
-        { layerId: bedrockId, actionName: NEW_LAYER_ACTION, layerSource: source },
+        {
+          layerId: bedrockId,
+          actionName: NEW_LAYER_ACTION,
+          layerSource: source,
+          ...(editArgs ? { args: editArgs } : {}),
+        },
         undefined,
         latestState.layers
       );

@@ -403,6 +403,21 @@ Curves directly—it does not refuse or block those pixel edits".
   opacity, blend mode and lock cannot be changed. A layer locked with the
   Layers panel's lock is still refused by all three commands.
 
+Recorded 2026-12-26 from the operator's approval of PEWORK-1298, which makes an explicit exception
+to the refusal above for the Eraser and the Magic Eraser only:
+
+- **Eraser on the Background:** the stroke paints the background colour. The layer stays opaque and
+  stays the Background. The colour is captured when the stroke starts and recorded in the action
+  (`EraserToolArgs.backgroundPaint`), so replay never reads the current swatch.
+- **Which layer is the Background:** the bedrock layer, when what it was created from is fully
+  opaque (`readBacking()`). Photoshop gives a new document with Transparent contents, and an
+  opened image with transparency, an ordinary layer instead.
+- **Magic Eraser on the Background:** one click makes it an ordinary layer and erases the matched
+  region in a single History state: a `new layer` entry naming the Background's own id, holding the
+  erased raster, with the tool's args, which also title it. Replay creates from the stored raster and
+  runs no processor. A click that would erase nothing converts nothing.
+- The other paint tools keep their refusal.
+
 ## Provenance
 
 The five-requirement decomposition comes from the latest architect synthesis
