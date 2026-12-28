@@ -343,9 +343,10 @@ describe('EyedropperToolArea', () => {
       [0, 3],
       [3, 0],
     ]) {
-      fireEvent.pointerDown(toolArea, { button: 0, clientX, clientY });
+      tap(toolArea, { button: 0, clientX, clientY });
     }
 
+    expect(ctx.getImageData).toHaveBeenCalledTimes(4);
     for (const [x, y, width, height] of ctx.getImageData.mock.calls) {
       expect(x).toBeGreaterThanOrEqual(0);
       expect(y).toBeGreaterThanOrEqual(0);
@@ -399,8 +400,8 @@ describe('EyedropperToolArea', () => {
   it('ignores clicks outside the composited canvas', () => {
     const toolArea = renderArea();
 
-    fireEvent.pointerDown(toolArea, { button: 0, clientX: -1, clientY: 0 });
-    fireEvent.pointerDown(toolArea, { button: 0, clientX: 4, clientY: 0 });
+    tap(toolArea, { button: 0, clientX: -1, clientY: 0 });
+    tap(toolArea, { button: 0, clientX: 4, clientY: 0 });
 
     expect(dispatchMock).not.toHaveBeenCalled();
   });
@@ -433,10 +434,10 @@ describe('EyedropperToolArea', () => {
     const toolArea = renderArea();
 
     // centerX = -1: the block clips to [0, 2) but the centre is outside.
-    fireEvent.pointerDown(toolArea, { button: 0, clientX: -1, clientY: 0 });
+    tap(toolArea, { button: 0, clientX: -1, clientY: 0 });
 
     // centerX = 4 (== canvas.width): the block clips to [3, 4) but the centre is outside.
-    fireEvent.pointerDown(toolArea, { button: 0, clientX: 4, clientY: 0 });
+    tap(toolArea, { button: 0, clientX: 4, clientY: 0 });
 
     expect(dispatchMock).not.toHaveBeenCalled();
   });
@@ -766,13 +767,13 @@ describe('EyedropperToolArea Shift-click, which places a color sampler', () => {
   it('syncs the document before it looks for a marker to delete, so Shift-Alt-click on a replaced document places a fresh #1', () => {
     const view = render(<EyedropperToolArea className="test-eyedropper-area" />);
     const toolArea = view.container.firstElementChild as HTMLDivElement;
-    fireEvent.pointerDown(toolArea, { button: 0, clientX: 1, clientY: 0, shiftKey: true });
+    tap(toolArea, { button: 0, clientX: 1, clientY: 0, shiftKey: true });
     expect(storedSamplers()).toHaveLength(1);
 
     storeState.documentId = 'doc-B';
     view.rerender(<EyedropperToolArea className="test-eyedropper-area" />);
     // The old marker sits exactly under this click. It belongs to the previous document, so it is not a hit.
-    fireEvent.pointerDown(toolArea, { button: 0, clientX: 1, clientY: 0, shiftKey: true, altKey: true });
+    tap(toolArea, { button: 0, clientX: 1, clientY: 0, shiftKey: true, altKey: true });
 
     expect(storedSamplers()).toEqual([{ id: 1, point: { x: 1, y: 0 }, color: expect.any(String) }]);
   });
