@@ -639,6 +639,18 @@ describe('PR handoff SQL against the King schema (independent review of PEWORK-1
     );
   });
 
+  // The live trigger king_assign_code refuses an insert that names a code ("codes are assigned by the server; omit the
+  // column"), so a create that lists one is refused whole. This reads the column list of the printed insert with a
+  // plain pattern, apart from the tokenizer above and from the exact-text test of the planner's own suite, so a change
+  // to either reader cannot hide a code column. It was written as an expected failure while the planner named a code.
+  it('inserts a ticket without naming a code', () => {
+    const made = plan([parentCard()], [pull(7)], [lead(7)]).actions[0];
+    assert.equal(made.kind, 'create');
+    const insert = /insert into work_items \(([^)]*)\)/.exec(handoffSql(made, AGENT));
+    assert.ok(insert, 'an insert into work_items');
+    assert.doesNotMatch(insert[1], /\bcode\b/);
+  });
+
   it('takes the transaction lock first, in one text with the insert, so a split call cannot lose it', () => {
     const sql = handoffSql(create, AGENT);
     const { tokens } = tokenize(sql);
