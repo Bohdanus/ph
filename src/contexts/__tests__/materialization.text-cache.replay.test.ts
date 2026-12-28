@@ -12,8 +12,10 @@ import { readPixelSource } from '../../__tests__/fixtures/pixelCanvas.ts';
 import {
   installTrackedCanvas,
   releasedAfterLastUse,
+  setCanvasFaults,
   TrackedCanvas,
   usesAfterRelease,
+  zeroings,
 } from '../../__tests__/fixtures/trackedCanvas.ts';
 import { clearTextRasterCache, textRasterCacheHoldings } from '../../tools/text.ts';
 import { toolProcessors } from '../../tools/toolProcessors.ts';
@@ -141,20 +143,43 @@ async function replay(variant: Variant) {
     assetRegistry: registry,
     ...(variant.framed ? { frame: FRAME, pixelGridFrame: FRAME } : {}),
   };
-  const layer = await materializeLayer(layerOf(variant.text, variant.operations), request);
-  const read = readPixelSource(layer.bitmap);
-  const answer = {
-    bounds: layer.bounds,
-    size: { width: layer.bitmap.width, height: layer.bitmap.height },
-    pixels: read ? fnv(read.data) : 'unreadable',
-    visible: read ? read.data.some((byte) => byte !== 0) : false,
-  };
-  layer.lease.release();
-  registry.shutdown();
-  return answer;
+  try {
+    const layer = await materializeLayer(layerOf(variant.text, variant.operations), request);
+    try {
+      const read = readPixelSource(layer.bitmap);
+      return {
+        bounds: layer.bounds,
+        size: { width: layer.bitmap.width, height: layer.bitmap.height },
+        pixels: read ? fnv(read.data) : 'unreadable',
+        visible: read ? read.data.some((byte) => byte !== 0) : false,
+      };
+    } finally {
+      layer.lease.release();
+    }
+  } finally {
+    registry.shutdown();
+  }
 }
 
 describe('a text layer replayed through the cache of the text creator', () => {
+  it('refuses to replay an unpainted source after the text cache was cleared', async () => {
+    const cached = warmCache();
+    const marked = fnv(cached.ctx.pixels);
+    clearTextRasterCache();
+
+    const next = made.length;
+    setCanvasFaults({ nullContextAt: next });
+    await expect(replay(VARIANTS[0]!)).rejects.toThrow('Unable to initialize text raster canvas');
+    expect(textRasterCacheHoldings()).toEqual([]);
+    expect(zeroings(made[next]!)).toBe('1w/1h');
+    expect([cached.width, cached.height]).toEqual([SIZE.width, SIZE.height]);
+    expect(fnv(cached.ctx.pixels)).toBe(marked);
+
+    setCanvasFaults({});
+    await expect(replay(VARIANTS[0]!)).resolves.toMatchObject({ size: SIZE });
+    expect(textRasterCacheHoldings().filter((entry) => entry instanceof TrackedCanvas)).toHaveLength(1);
+  });
+
   it('gives every replay what it gives over a private copy of the text raster, and leaves the cached canvas whole', async () => {
     const cached = warmCache();
     const marked = fnv(cached.ctx.pixels);
