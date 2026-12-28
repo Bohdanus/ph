@@ -246,9 +246,13 @@ describe('who can reach the delegation', () => {
   it('is entered by no production module but the lane that hands out the claim and the custody', () => {
     // A token is an unforgeable capability only as long as nothing shows one and nothing else pairs one with this function: the page
     // scope lists no key and the lane keeps its tokens to itself, so the one call of `delegate` is the whole of the guarantee.
+    // Only a module that holds the page scope can call it (another module's own `delegate` is not this one).
     const users = productionModules()
       .filter((path) => !path.endsWith('open-physical-scope.ts'))
-      .filter((path) => /\.delegate\(/.test(readFileSync(path, 'utf8')))
+      .filter((path) => {
+        const source = readFileSync(path, 'utf8');
+        return source.includes('open-physical-scope') && /\.delegate\(/.test(source);
+      })
       .sort();
     expect(users).toEqual([join('src', 'contexts', 'open-decode-lane.ts')]);
   });
