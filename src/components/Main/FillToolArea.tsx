@@ -16,6 +16,7 @@ import {
   type FillToolName,
 } from '../../tools/fill.ts';
 import { readBacking } from '../../contexts/background-layer.ts';
+import { refuseWhileDocumentGestureOpen } from '../../hooks/document-gesture.ts';
 import type { BitmapSource, Point, Pos, Size } from '../../contexts/general-types.ts';
 import type { Layer } from '../../contexts/layer-types.ts';
 import {
@@ -179,6 +180,8 @@ export const FillToolArea = ({ className }: FillToolAreaProps) => {
     if (!isFillToolName(args.toolName)) return;
 
     event.preventDefault();
+    // Refused before any pixel work, and before the notice is cleared: a file being opened or a gesture holds the document.
+    if (refuseWhileDocumentGestureOpen()) return;
     clearCommandStatus();
 
     const seed = getLocalCoords(event);

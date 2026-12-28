@@ -77,12 +77,48 @@ describe('PEWORK-165 tonal accumulation measurement', () => {
   });
 
   it('compares how two applications accumulate, not how strong one pass is', () => {
-    const stronger = run((gesture) => 2 * MODELS.coverage(gesture));
+    // Passes strong enough for three of them to be told apart from two and a half.
+    const scaled = (model, strength) => run((gesture) => strength * model(gesture));
 
-    expect(compare(run(MODELS.coverage), stronger)).toEqual([]);
-    const ids = compare(run(MODELS.coverage), run(MODELS.distance)).map((item) => item.id);
-    expect(ids).toContain('dodge.pass-3-quick');
-    expect(ids).not.toContain('dodge.pass-1');
+    expect(compare(scaled(MODELS.coverage, 2), scaled(MODELS.coverage, 3))).toEqual([]);
+    const found = compare(scaled(MODELS.coverage, 2), scaled(MODELS.distance, 2));
+    expect(found).toContainEqual(expect.objectContaining({ id: 'dodge.pass-3-quick', verdict: 'differs' }));
+    expect(found.map((item) => item.id)).not.toContain('dodge.pass-1');
+  });
+
+  it('calls no comparison the same or different from a single repeat', () => {
+    const found = compare(run(MODELS.coverage), run(MODELS.distance, 1));
+
+    expect(found.length).toBeGreaterThan(0);
+    expect([...new Set(found.map((item) => item.verdict))]).toEqual(['undecided']);
+  });
+
+  it('lists a case it cannot scale or that one side did not measure, never leaving it out as the same', () => {
+    const weak = run(MODELS.coverage);
+    weak['dodge.pass-1'].effect = [0.8, 0.8];
+    const partial = run(MODELS.coverage);
+    delete partial['dodge.hold-2s'];
+
+    expect(compare(run(MODELS.distance), weak)).toContainEqual({ id: 'dodge.pass-3-quick', verdict: 'undecided' });
+    expect(compare(run(MODELS.coverage), partial)).toContainEqual({ id: 'dodge.hold-2s', verdict: 'undecided' });
+  });
+
+  it('counts the spread of the single pass against every multiple of it', () => {
+    const shaky = run(MODELS.coverage);
+    shaky['dodge.pass-1'].spread = 6;
+
+    const found = compare(run(MODELS.distance), shaky);
+    expect(found).toContainEqual(expect.objectContaining({ id: 'dodge.pass-3-quick', verdict: 'undecided' }));
+  });
+
+  it('does not read a longer gesture that deposited less as no accumulation', () => {
+    const measured = run(MODELS.coverage);
+    for (const name of ['hold-2s', 'pass-1-slow', 'pass-3-quick']) measured[`dodge.${name}`].effect = [1, 1];
+    for (const name of ['hold-0.1s', 'pass-1', 'pass-1-fast']) measured[`dodge.${name}`].effect = [20, 20];
+
+    const result = classify(measured, 'dodge');
+    expect(result).toMatchObject({ model: 'inconclusive', time: 'less', distance: 'less' });
+    expect(result.reason).toMatch(/deposited less/);
   });
 
   it('measures the change from the fixture and refuses an image of another size', () => {

@@ -13,6 +13,7 @@ import { legacyHistoryToDurable } from '../history-adapter.ts';
 import { replayDurableDocument } from '../durable-replay.ts';
 import { NEW_LAYER_ACTION } from '../../util/constants.ts';
 import type { ToolProcessorDefinition } from '../../tools/toolProcessors.ts';
+import { openPhysicalScope } from '../open-physical-scope.ts';
 
 const mockStoreAdoptLayerBitmaps = vi.hoisted(() => vi.fn());
 const mockDrawLayersToCanvas = vi.hoisted(() => vi.fn());
@@ -161,6 +162,24 @@ describe('useLayers convertBedrockLayer', () => {
 
     const converted = await act(async () => result.current.layers.convertBedrockLayer());
     expect(converted).toBeNull();
+  });
+
+  it('copies no pixels while a file is being opened', async () => {
+    const result = setup({ layers: { 'bedrock-layer': makeLayer('bedrock-layer') }, activeLayerId: 'bedrock-layer' });
+    const copy = vi.fn();
+    vi.stubGlobal('createImageBitmap', copy);
+    const held = Symbol('held');
+    openPhysicalScope().decoding.set(held, 'held.png');
+
+    try {
+      const converted = await act(async () => result.current.layers.convertBedrockLayer());
+
+      expect(converted).toBeNull();
+      expect(copy).not.toHaveBeenCalled();
+      expect(mockDrawLayersToCanvas).not.toHaveBeenCalled();
+    } finally {
+      openPhysicalScope().decoding.delete(held);
+    }
   });
 
   it('uses the temporary canvas when the bedrock bitmap is absent', async () => {

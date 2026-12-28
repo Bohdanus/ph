@@ -2,7 +2,7 @@ import { act, cleanup, render } from '@testing-library/react';
 import { StrictMode, createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { AutoSaveProvider, useAutoSave } from '../AutoSaveContext.tsx';
+import { AutoSaveProvider, RECOVERY_UNRESOLVED_NOTICE, useAutoSave } from '../AutoSaveContext.tsx';
 import type { AutosaveMetadata } from '../autosave-storage.ts';
 import type { LayersRecord } from '../layer-types.ts';
 
@@ -331,7 +331,8 @@ describe('AutoSaveProvider: a startup read that does not settle (PEWORK-1569)', 
   it('ends the visible check at exactly 10 s, asks storage once and arms nothing else', async () => {
     await mount();
     expect(api.isCheckingAutosave).toBe(true);
-    expect(vi.getTimerCount()).toBe(1);
+    // The visible wait and the notice that says saving is paused (PEWORK-1604).
+    expect(vi.getTimerCount()).toBe(2);
 
     await advance(WAIT_MS - 1);
     expect(api.isCheckingAutosave).toBe(true);
@@ -368,11 +369,12 @@ describe('AutoSaveProvider: a startup read that does not settle (PEWORK-1569)', 
     await advance(1_000);
     await answer(liveRead(), 'fail');
     expect(api.isCheckingAutosave).toBe(false);
-    expect(vi.getTimerCount()).toBe(1);
+    // The retry and the notice (PEWORK-1604).
+    expect(vi.getTimerCount()).toBe(2);
 
     await advance(500);
     expect(double.loads).toBe(2);
-    expect(vi.getTimerCount()).toBe(0);
+    expect(vi.getTimerCount()).toBe(1);
     // The retry is a read like any other: if it never settles the editor is already up, and nothing is armed.
     await advance(60_000);
     expect(double.loads).toBe(2);
@@ -848,6 +850,63 @@ async function runSequence(seed: number): Promise<string[]> {
   errorSpy.mockRestore();
   return broken;
 }
+
+describe('AutoSaveProvider: telling the user that saving is paused (PEWORK-1604)', () => {
+  const notices = () => view?.queryAllByText(RECOVERY_UNRESOLVED_NOTICE) ?? [];
+
+  it.each(['empty', 'slot'] as const)('says so from 10 s until the late read answers with %s', async (how) => {
+    await mount();
+    await advance(WAIT_MS - 1);
+    expect(notices()).toHaveLength(0);
+    await advance(1);
+    expect(notices()).toHaveLength(1);
+    await advance(10 * 60_000);
+    expect(notices()).toHaveLength(1);
+    expect(double.writes).toEqual([]);
+    expect(double.clears).toEqual([]);
+
+    await answer(liveRead(), how);
+    expect(notices()).toHaveLength(0);
+    expect(double.loads).toBe(1);
+  });
+
+  it('stays quiet when storage answers, or fails once and answers the retry', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await mount();
+    await answer(liveRead(), 'fail');
+    await advance(500);
+    await answer(liveRead(), 'empty');
+    await advance(5 * 60_000);
+
+    expect(notices()).toHaveLength(0);
+    expect(error).toHaveBeenCalledTimes(1);
+  });
+
+  it('says it once while reads keep failing, and stops when one succeeds', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await mount();
+    for (let delay = 500; delay <= 16_000; delay *= 2) {
+      await answer(liveRead(), 'fail');
+      await advance(delay);
+    }
+    expect(notices()).toHaveLength(1);
+
+    await answer(liveRead(), 'empty');
+    expect(notices()).toHaveLength(0);
+  });
+
+  it('does not carry the notice into a new provider', async () => {
+    await mount();
+    await advance(WAIT_MS);
+    const abandoned = liveRead();
+    await unmount();
+
+    await mount();
+    await answer(abandoned, 'empty');
+    await advance(WAIT_MS - 1);
+    expect(notices()).toHaveLength(0);
+  });
+});
 
 describe('AutoSaveProvider: startup read state machine, seeded sweep (PEWORK-1569)', () => {
   it(`keeps the contract over ${SWEEP_SEEDS} sequences of ${SWEEP_EVENTS} events`, async () => {

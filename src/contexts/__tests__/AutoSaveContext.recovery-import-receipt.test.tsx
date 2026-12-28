@@ -1,4 +1,4 @@
-import { act, cleanup, render, waitFor } from '@testing-library/react';
+import { act, cleanup, render, waitFor, fireEvent, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createElement, Fragment, type ReactNode } from 'react';
 
@@ -13,6 +13,7 @@ import type { PsdDocument } from '../psd-utils.ts';
 import type { ImageLayerSource, Layer, LayersRecord } from '../layer-types.ts';
 import type { DocumentFrame } from '../document-frame.ts';
 import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
+import { loadAutosave } from '../autosave-storage.ts';
 
 // PEWORK-1425: a recovered copy belongs to the exact document its import opened, not to whichever document is live
 // when Recover resumes. The StoreProvider and the `useApp` import are real; the IndexedDB slot, the PSD codec and
@@ -260,6 +261,8 @@ async function open(app: Harness, fileName: string, layerId: string) {
   expect(app.store.fileName).toBe(fileName);
 }
 
+const NOT_SAVED_WARNING = 'Your current work is not saved automatically until you choose.';
+
 describe('AutoSaveProvider recovery import receipt (PEWORK-1425)', () => {
   it('retires exactly copy A when its document is replaced before the import result arrives', async () => {
     const app = await reload();
@@ -306,6 +309,58 @@ describe('AutoSaveProvider recovery import receipt (PEWORK-1425)', () => {
     expect(app.store.hasUnsavedChanges).toBe(true);
     expect(storedText()).toBe(A_BYTES);
     expect(app.autoSave.autosaveMetadata).toEqual(A_METADATA);
+  });
+
+  it('never warns that work is unsaved while a successful recovery is being settled', async () => {
+    // The copy is found only after unsaved work exists, so its offer stands over that work, with the warning.
+    let found = () => {};
+    const gate = new Promise<void>((resolve) => {
+      found = resolve;
+    });
+    vi.mocked(loadAutosave).mockImplementationOnce(async () => {
+      await gate;
+      return { metadata: A_METADATA, buffer: bytes(A_BYTES) };
+    });
+    const app = mountApp();
+    await act(async () => {
+      await app.app.setImageFromUpload(
+        { fileName: 'new.psd', document: psdDocument(['new-only']) },
+        { hasUnsavedChanges: true }
+      );
+      found();
+      await flush();
+    });
+    await waitFor(() => expect(document.body.textContent).toContain(NOT_SAVED_WARNING));
+
+    // Every node put on the page, not the page as it is when the observer runs: a warning that flashes is gone by then.
+    const added: Node[] = [];
+    const observer = new MutationObserver((records) => {
+      for (const record of records) added.push(...record.addedNodes);
+    });
+    let release = () => {};
+    imports.afterPublication = () =>
+      new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    let recovery: Promise<void> = Promise.resolve();
+    await act(async () => {
+      recovery = app.autoSave.recoverFromAutosave();
+      await flush();
+    });
+    fireEvent.click(await screen.findByRole('button', { name: /replace|discard|continue|open/i }));
+    await waitFor(() => expect(Object.keys(app.store.layers)).toContain('a-stroke'));
+    observer.observe(document.body, { childList: true, subtree: true });
+
+    await act(async () => {
+      release();
+      await recovery;
+      await flush();
+    });
+    added.push(...observer.takeRecords().flatMap((record) => [...record.addedNodes]));
+    observer.disconnect();
+
+    expect(app.autoSave.autosaveMetadata).toBeNull();
+    expect(added.some((node) => node.textContent?.includes(NOT_SAVED_WARNING))).toBe(false);
   });
 
   it('control: the document that opened copy A retires it when it is replaced later', async () => {
@@ -419,6 +474,8 @@ describe('a second photo made active before the import result arrives (PEWORK-14
     expect(app.store.documentId).toBe('photo-b');
     expect(app.store.hasUnsavedChanges).toBe(dirty);
     expect(app.autoSave.autosaveMetadata).toEqual(A_METADATA);
+    // Copy A is held again, so unsaved work in B is not being saved and the offer says so.
+    expect(document.body.textContent?.includes(NOT_SAVED_WARNING)).toBe(dirty);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(15_000);
     });
