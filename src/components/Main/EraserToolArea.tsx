@@ -358,6 +358,7 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerCancel}
+      onLostPointerCapture={handlePointerCancel}
     />
   );
 };

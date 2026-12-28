@@ -38,7 +38,7 @@ import {
   insertLayerRecordAfter,
 } from './layer-utils.ts';
 import { composeDocumentSample, drawLayerSource, drawLayersToCanvas } from './layer-renderer.ts';
-import { markPaintedDocument } from './painted-document.ts';
+import { markPaintedDocument, paintedDocument } from './painted-document.ts';
 import { createSmudgePreviewSession, type SmudgePreviewSession } from '../tools/smudge-preview-session.ts';
 import {
   documentSampleStack,
@@ -2993,6 +2993,14 @@ export const useLayers = () => {
       return null;
     }
 
+    // A deferred repaint can leave the preceding photo on this same element.
+    // Check before discarding drafts, then again after the dirty tool has flushed.
+    const hasForeignPaint = (canvas: HTMLCanvasElement | null) => {
+      const paint = canvas && paintedDocument(canvas);
+      return paint !== null && paint.documentId !== requestState.documentId;
+    };
+    if (hasForeignPaint(canvasRef.current)) return null;
+
     // A Filter Gallery draft is not an edit to flush: only its Apply commits it (PEWORK-261).
     discardFilterGalleryDraftsBeforeLayerCommand();
     const currentLayers = commitDirtyTool(false, undefined, { baseLayers: requestState.layers });
@@ -3010,7 +3018,7 @@ export const useLayers = () => {
     }
 
     const canvas = canvasRef.current;
-    if (!canvas) return null;
+    if (!canvas || hasForeignPaint(canvas)) return null;
     const mergeFrame = mergeState.documentFrame ?? documentFrameFromSize(mergeState.totalSize);
     const canvasBitmap = await createImageBitmap(canvas);
     let published = false;
