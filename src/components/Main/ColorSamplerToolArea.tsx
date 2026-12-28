@@ -240,7 +240,7 @@ export const ColorSamplerToolArea = ({ className, overlayCtxRef }: ColorSamplerT
     // history state. Do not create a measurement from that stale image, nor from one still marked with
     // another document.
     const canvas = canvasRef.current;
-    if (renderSelector.source === 'pending' || (canvas && isPaintedForOtherDocument(canvas, documentId))) return;
+    if (renderSelector.source === 'pending' || isPaintedForOtherDocument(canvas, documentId)) return;
 
     const args = toolArgs as ColorSamplerToolArgs;
     const readback = readColorSampler(canvas, pointer, args.sampleSize, totalSize);

@@ -175,6 +175,70 @@ describe('imageDataToImage', () => {
   });
 });
 
+// PEWORK-1786: the private canvas is a full-size backing and must not outlive the synchronous encode.
+describe('imageDataToImage private canvas', () => {
+  const pixel = () => ({ data: new Uint8ClampedArray([9, 8, 7, 255]), width: 1, height: 1 });
+  let privateCanvas: HTMLCanvasElement;
+
+  beforeEach(() => {
+    const createElement = document.createElement.bind(document);
+    vi.spyOn(document, 'createElement').mockImplementation((tag: string) => {
+      const element = createElement(tag);
+      if (tag === 'canvas') privateCanvas = element as HTMLCanvasElement;
+      return element;
+    });
+  });
+
+  const size = () => [privateCanvas.width, privateCanvas.height];
+
+  it('is released before the image starts to load, with the encoded URL intact', async () => {
+    const sizesAtLoad: number[][] = [];
+    const image = vi.mocked(globalThis.Image);
+    const construct = image.getMockImplementation()!;
+    image.mockImplementation(function (this: HTMLImageElement) {
+      sizesAtLoad.push(size());
+      return Reflect.apply(construct, this, []) as HTMLImageElement;
+    } as unknown as typeof Image);
+
+    const loaded = await imageDataToImage(pixel(), 'x');
+
+    expect(sizesAtLoad).toEqual([[0, 0]]);
+    expect(loaded.src).toBe('data:image/png;base64,raster');
+  });
+
+  it('is released when there is no context', async () => {
+    vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue(null);
+
+    await expect(imageDataToImage(pixel(), 'x')).rejects.toThrow('Unable to create a canvas');
+
+    expect(size()).toEqual([0, 0]);
+  });
+
+  it.each(['createImageData', 'putImageData', 'toDataURL'])('is released when %s throws', (step) => {
+    const fault = new RangeError(`${step} failed`);
+    const fail = () => {
+      throw fault;
+    };
+    if (step === 'toDataURL') vi.mocked(HTMLCanvasElement.prototype.toDataURL).mockImplementation(fail);
+    else
+      vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue({
+        createImageData: () => ({ data: new Uint8ClampedArray(4) }),
+        putImageData: vi.fn(),
+        [step]: fail,
+      } as unknown as CanvasRenderingContext2D);
+
+    let thrown: unknown;
+    try {
+      void imageDataToImage(pixel(), 'x');
+    } catch (error) {
+      thrown = error;
+    }
+
+    expect(thrown).toBe(fault);
+    expect(size()).toEqual([0, 0]);
+  });
+});
+
 describe('canvasToPngBlob', () => {
   it('resolves the PNG blob produced by the canvas', async () => {
     const blob = new Blob(['png'], { type: 'image/png' });
