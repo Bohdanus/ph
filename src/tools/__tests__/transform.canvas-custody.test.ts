@@ -87,3 +87,37 @@ it.each([
   expect(zeroings(canvases[0]!)).toBe('0w/0h');
   expect(canvases[0]!.ctx.pixels).toEqual(sourceBefore);
 });
+
+it.each([
+  { label: 'affine output', args: affine, surface: 1, message: 'A 2D canvas context is required for affine transform' },
+  {
+    label: 'Trapezoid source read',
+    args: trapezoid,
+    surface: 1,
+    message: 'A 2D canvas context is required for transform readback',
+  },
+  {
+    label: 'Trapezoid output',
+    args: trapezoid,
+    surface: 2,
+    message: 'A 2D canvas context is required for trapezoid transform',
+  },
+] as const)(
+  'names the missing 2D context of the $label and retires only its owned surfaces',
+  ({ args, surface, message }) => {
+    const canvases = installTrackedCanvas();
+    const bitmap = filledSource();
+    const sourceBefore = canvases[0]!.ctx.pixels.slice();
+    const getContext = TrackedCanvas.prototype.getContext;
+    vi.spyOn(TrackedCanvas.prototype, 'getContext').mockImplementation(function (this: TrackedCanvas) {
+      return (this.index === surface ? null : getContext.call(this)) as ReturnType<typeof getContext>;
+    });
+
+    expect(() => transform({ size, bitmap })(args)).toThrow(message);
+
+    expect(canvases).toHaveLength(surface + 1);
+    expect(canvases.slice(1).map(zeroings)).toEqual(Array<string>(surface).fill('1w/1h'));
+    expect(zeroings(canvases[0]!)).toBe('0w/0h');
+    expect(canvases[0]!.ctx.pixels).toEqual(sourceBefore);
+  }
+);
