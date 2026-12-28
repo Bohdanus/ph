@@ -279,6 +279,25 @@ describe('PolygonClickToolArea', () => {
   });
 
   describe('closing the polygon', () => {
+    // A tap is down, up, then the browser reporting the implicit capture gone: that loss is not an abort.
+    it('keeps the placed vertices through the capture loss that follows every tap', () => {
+      const toolArea = renderArea({ current: createMockContext() }).ctx;
+
+      for (const [x, y] of [
+        [10, 10],
+        [100, 10],
+        [100, 100],
+      ]) {
+        const at = { button: 0, pointerId: 5, clientX: x, clientY: y };
+        fireEvent.pointerDown(toolArea, at);
+        fireEvent.pointerUp(toolArea, at);
+        fireEvent.lostPointerCapture(toolArea, { pointerId: 5, buttons: 0 });
+      }
+      fireEvent.contextMenu(toolArea);
+
+      expect(selectionEdits()).toHaveLength(1);
+    });
+
     it('closes the polygon on right click', () => {
       const ctx = createMockContext();
       const toolArea = renderArea({ current: ctx }).ctx;
@@ -1113,7 +1132,7 @@ describe('PolygonClickToolArea', () => {
       expect(readDocumentGesture()).toEqual({ kind: 'brush-stroke', pointerId: 11 });
     });
 
-    it('claims the document for an anchor drag, and releases it when the drag is cancelled', () => {
+    it.each(['pointerCancel', 'lostPointerCapture'] as const)('abandons an anchor drag on %s', (end) => {
       storeState.selections = [committedTriangle()];
       const toolArea = renderArea({ current: createMockContext() }).ctx;
 
@@ -1121,14 +1140,14 @@ describe('PolygonClickToolArea', () => {
       fireEvent.pointerMove(toolArea, { pointerId: 3, clientX: 40, clientY: 40 });
       expect(isDocumentGestureOpen()).toBe(true);
 
-      // A cancel is genuinely terminal, so this is one of the routes that has to
-      // give the claim back. A gate with no cancel route is worse than no gate.
-      fireEvent.pointerCancel(toolArea, { pointerId: 3, clientX: 40, clientY: 40 });
-
+      fireEvent[end](toolArea, { pointerId: 3, clientX: 40, clientY: 40 });
       expect(isDocumentGestureOpen()).toBe(false);
+      expect(readSelectionDragPreview()).toBeNull();
+      fireEvent.pointerUp(toolArea, { pointerId: 3, clientX: 40, clientY: 40 });
+      expect(selectionEdits()).toHaveLength(0);
     });
 
-    it('ignores a foreign pointer cancel while preserving the captured selection drag', () => {
+    it.each(['pointerCancel', 'lostPointerCapture'] as const)('ignores a foreign %s during a captured drag', (end) => {
       storeState.selections = [committedTriangle()];
       const toolArea = renderArea({ current: createMockContext() }).ctx;
 
@@ -1136,12 +1155,13 @@ describe('PolygonClickToolArea', () => {
       fireEvent.pointerMove(toolArea, { pointerId: 3, clientX: 40, clientY: 40 });
       expect(isDocumentGestureOpen()).toBe(true);
 
-      fireEvent.pointerCancel(toolArea, { pointerId: 99, clientX: 40, clientY: 40 });
+      fireEvent[end](toolArea, { pointerId: 99, clientX: 40, clientY: 40 });
 
       expect(isDocumentGestureOpen()).toBe(true);
       expect(selectionEdits()).toHaveLength(0);
 
       fireEvent.pointerUp(toolArea, { pointerId: 3, clientX: 40, clientY: 40 });
+      fireEvent.lostPointerCapture(toolArea, { pointerId: 3, buttons: 0 });
 
       expect(selectionEdits()).toHaveLength(1);
       expect(isDocumentGestureOpen()).toBe(false);
@@ -1212,6 +1232,33 @@ describe('PolygonClickToolArea', () => {
       fireEvent.pointerUp(toolArea, { pointerId: 9, clientX: 60, clientY: 60 });
 
       expect(isDocumentGestureOpen()).toBe(false);
+    });
+
+    it('cancels a freehand draft on owner capture loss and accepts a fresh stroke', () => {
+      toolState.toolArgs = { toolName: 'freehand-lasso' };
+      const toolArea = renderArea({ current: createMockContext() }).ctx;
+
+      fireEvent.pointerDown(toolArea, { button: 0, pointerId: 9, clientX: 10, clientY: 10 });
+      fireEvent.pointerMove(toolArea, { pointerId: 9, clientX: 100, clientY: 10 });
+      fireEvent.pointerMove(toolArea, { pointerId: 9, clientX: 100, clientY: 100 });
+      fireEvent.lostPointerCapture(toolArea, { pointerId: 10, buttons: 1 });
+      expect(readDocumentGesture()).toEqual({ kind: 'freehand-lasso', pointerId: 9 });
+
+      fireEvent.lostPointerCapture(toolArea, { pointerId: 9, buttons: 1 });
+      expect(readDocumentGesture()).toBeNull();
+      expect(dispatchMock).toHaveBeenLastCalledWith({ type: 'CANCEL_SELECTION_DRAFT' });
+      fireEvent.pointerLeave(toolArea, { pointerId: 9, clientX: 100, clientY: 100 });
+      fireEvent.pointerUp(toolArea, { pointerId: 9, clientX: 100, clientY: 100 });
+      expect(selectionEdits()).toHaveLength(0);
+
+      fireEvent.pointerDown(toolArea, { button: 0, pointerId: 10, clientX: 20, clientY: 20 });
+      expect(readDocumentGesture()).toEqual({ kind: 'freehand-lasso', pointerId: 10 });
+      fireEvent.pointerMove(toolArea, { pointerId: 10, clientX: 100, clientY: 20 });
+      fireEvent.pointerMove(toolArea, { pointerId: 10, clientX: 100, clientY: 100 });
+      fireEvent.pointerUp(toolArea, { pointerId: 10, clientX: 100, clientY: 100 });
+      fireEvent.lostPointerCapture(toolArea, { pointerId: 10, buttons: 0 });
+      expect(selectionEdits()).toHaveLength(1);
+      expect(readDocumentGesture()).toBeNull();
     });
 
     it('releases a freehand claim when Escape cancels the draft', () => {
