@@ -126,6 +126,14 @@ trusting a figure stored here.
   preserve the shell on release failure. The actual Workspace controller is owned once by the Store authority, not by a presentation provider mount. Standalone Store topology calls are refused without an exact grant too. This does not yet cover initial or
   non-retaining Open/New/Recover, History replay, direct asset-registry writers, or heavy-allocation/drain custody.
   White-box Store-only reducer fixtures acquire the real grant using a test-only factory probe; they are not mounted topology qualification.
+- **Registry custody primitives (partial PEDEC-50 cutover).** Baseline membership and outstanding reader leases are
+  separately counted. Only the exact idempotent release closure issued by `resolve` spends its reader obligation; the
+  registry retires a raster only when both kinds of holders are gone. Raw asset-ID retain/release are not operations.
+  The registry's backing maps and internal retirement routines are runtime private. Cache accounting exposes frozen
+  scalar observations, not the underlying cache. Only a separately constructed registry receives its own teardown
+  closure; the shared editor registry has no whole-registry shutdown operation. The Store's per-document retirement
+  and durable History reconciliation still need the exact accepted-document lifetime and physical-drain contract;
+  public document-ID mutation methods and raster-bearing census observations are not yet eliminated.
 
 `StoreData` has **48** top-level fields. These comprise nine refs, eleven
 function-valued handles, five file/image fields, one tool field, three layer fields,

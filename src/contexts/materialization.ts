@@ -3,7 +3,7 @@ import { assertBackingBudget, captureRasterBacking } from './raster-backing.ts';
 import type { BitmapSource, Pos, Size } from './general-types.ts';
 import type { DocumentFrame } from './document-frame.ts';
 import type { DurableOperation } from './history-model.ts';
-import { AssetRegistry, type MaterializationLease } from './asset-registry.ts';
+import { type RuntimeAssetRegistry, type MaterializationLease } from './asset-registry.ts';
 import {
   operationAt,
   placedAt,
@@ -41,7 +41,7 @@ export type MaterializationRequest = Readonly<{
   operationSetRevision: number;
   frame?: DocumentFrame;
   pixelGridFrame?: DocumentFrame;
-  assetRegistry: AssetRegistry;
+  assetRegistry: RuntimeAssetRegistry;
   signal?: AbortSignal;
 }>;
 

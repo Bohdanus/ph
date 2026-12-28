@@ -8,7 +8,7 @@
  */
 import type { LedgerErrorCode } from '../engine/memory/architecture-workspace-memory-ledger.ts';
 import type { HolderLease, PendingHolder } from '../engine/memory/workspace-holder-lease.ts';
-import type { AssetRegistry } from './asset-registry.ts';
+import type { RuntimeAssetRegistry } from './asset-registry.ts';
 
 /** `released` means the adopted charge was already given back (the document was disposed before or at adoption). */
 export type OpenTicketState = 'pending' | 'adopted' | 'released' | 'failed' | 'cancelled' | 'drained';
@@ -50,7 +50,7 @@ export type OpenTicket = Readonly<{
 
 export function createOpenTicket(
   pending: PendingHolder,
-  registry: Pick<AssetRegistry, 'attachDocumentRelease'>
+  registry: Pick<RuntimeAssetRegistry, 'attachDocumentRelease'>
 ): OpenTicket {
   let lease: HolderLease | undefined;
 

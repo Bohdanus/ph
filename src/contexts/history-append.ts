@@ -11,7 +11,7 @@ import {
   TOOL_ACTION,
 } from '../util/constants.ts';
 import { isValidDocumentFrame, type DocumentFrame } from './document-frame.ts';
-import { getAssetRegistry, type AssetRegistry } from './asset-registry.ts';
+import { getAssetRegistry, type RuntimeAssetRegistry } from './asset-registry.ts';
 import {
   asLegacyLayerSource,
   deriveRemoveLayerEntry,
@@ -916,7 +916,7 @@ export function deriveReorderLayersEntry(
  */
 export type SourceBackedEntryContext = Readonly<{
   documentId: string;
-  registry: AssetRegistry;
+  registry: RuntimeAssetRegistry;
   preLayers: ReadonlyMap<LayerId, DurableLayerSnapshot>;
   /** Legacy runtime witness for authored name/order and merge membership. */
   liveLayers?: Readonly<Record<LayerId, Layer>>;
@@ -1334,7 +1334,7 @@ function sameLayerSequence(left: readonly LayerId[], right: readonly LayerId[]):
 /**
  * Whether the registry can still resolve `assetId`.
  *
- * `AssetRegistry.getRecord` returns `undefined` for an id it never issued AND for
+ * `RuntimeAssetRegistry.getRecord` returns `undefined` for an id it never issued AND for
  * one whose entry has been disposed (`asset-registry.ts:243-246`), so absent here
  * means exactly "the registry will throw if anything resolves this" — which
  * covers both an unregistered id and a retired one. That is the liveness half of
@@ -1351,7 +1351,7 @@ export function registryResolvesAsset(registry: AssetRegistryProbe | null | unde
 }
 
 /** The registry capabilities needed to verify a planned raster source. */
-export type AssetRegistryProbe = Pick<AssetRegistry, 'getRecord' | 'matchesRegisteredSource'>;
+export type AssetRegistryProbe = Pick<RuntimeAssetRegistry, 'getRecord' | 'matchesRegisteredSource'>;
 
 type RetainedToolOperationKind =
   'apply-filter' | 'apply-affine-transform' | 'apply-raster-processor' | 'reposition-layer';

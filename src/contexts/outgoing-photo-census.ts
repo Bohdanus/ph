@@ -17,7 +17,7 @@
  *
  * Known refusals, left as they are: a photo after Levels, after a rotated crop, or after New Layer.
  */
-import type { AssetRegistry } from './asset-registry.ts';
+import type { RuntimeAssetRegistry } from './asset-registry.ts';
 import { DISPLAY_CANVAS_REFS } from './display-canvases.ts';
 import { nestedMaterializationKeys } from './durable-compositor.ts';
 import type { useStore } from './StoreContext.tsx';
@@ -53,7 +53,7 @@ export type PhotoCensusSources = Readonly<{
     | 'selectionAntsOverlayRef'
     | 'censusPresentationHoldings'
   >;
-  registry: AssetRegistry;
+  registry: RuntimeAssetRegistry;
   /** Every photo the workspace holds, parked ones included. The registry cannot list a photo that owns no raster. */
   openDocumentIds: () => readonly string[];
   maxNodes?: number;
