@@ -1,4 +1,5 @@
 import React, { type ChangeEvent, type KeyboardEvent, useLayoutEffect, useRef, useState } from 'react';
+import { TOOLBAR_NUMERIC_READOUT_CLASS } from '../numeric-readout.ts';
 import { calculateNewRect, canvasRectToLocal as toLocal, sortRect, sortedRectToPos } from '../../../util/rect.ts';
 import { useStore } from '../../../contexts/StoreContext.tsx';
 import { useLayers } from '../../../contexts/useLayer.ts';
@@ -561,7 +562,7 @@ const Text: React.FC<{}> = () => {
           <span
             data-testid="line-height-readout"
             aria-hidden="true"
-            className="text-[11px] font-mono text-gray-900 dark:text-gray-100 min-w-[1.75rem] text-right"
+            className={`${TOOLBAR_NUMERIC_READOUT_CLASS} text-[11px] font-mono text-gray-900 dark:text-gray-100`}
           >
             {style.leading === undefined ? style.lineHeight.toFixed(1) : '—'}
           </span>
@@ -634,7 +635,7 @@ const Text: React.FC<{}> = () => {
           <span
             data-testid="tracking-readout"
             aria-hidden="true"
-            className="text-[11px] font-mono text-gray-900 dark:text-gray-100 min-w-[2rem] text-right"
+            className={`${TOOLBAR_NUMERIC_READOUT_CLASS} text-[11px] font-mono text-gray-900 dark:text-gray-100`}
           >
             {style.tracking}
           </span>
