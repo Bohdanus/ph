@@ -468,6 +468,19 @@ describe('AutoSaveProvider: a tab that does not own the recovery slot', () => {
     expect(screen.queryByTestId('autosave-slot-indicator')).toBeNull();
   });
 
+  it('stacks under the phone options sheet, and above the editor on a wide screen (PEWORK-1775)', async () => {
+    await ownedElsewhere();
+    await openTab();
+    await advance(GRACE_MS + 10);
+    // The sheet is z-40 (MobileToolSheet).
+    const stacked = ['z-[39]', 'md:z-[1040]'];
+    const note = screen.getByTestId('autosave-slot-notice').parentElement!;
+    for (const name of stacked) expect(note.classList.contains(name)).toBe(true);
+    dismiss();
+    const chip = screen.getByTestId('autosave-slot-indicator');
+    for (const name of stacked) expect(chip.classList.contains(name)).toBe(true);
+  });
+
   it('takes keyboard focus to the control that replaces the one pressed, and leaves a pointer press alone', async () => {
     await ownedElsewhere();
     await openTab();
