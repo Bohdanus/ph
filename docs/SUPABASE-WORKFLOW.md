@@ -62,6 +62,11 @@ TRUNCATE through a statement trigger, and `service_role` holds neither TRUNCATE 
 DELETE on them. The repository file of that name is the statement the ledger
 records; it is already applied, so do not apply it again. Its rollback is under
 `supabase/rollback/` and is run only on the owner's instruction.
+It checks only that `ph.rollback_authorized_by` is not empty; it cannot check the
+decision, the project or a backup. Before running it, the operator confirms that the
+named decision exists, is Approved by the owner and covers this rollback, that the
+connection is to the intended project, and that a dump taken after the last write has
+been restored elsewhere and compared.
 
 The guards stop accidents and service-key mistakes, not the owner role: `postgres`,
 which the SQL connector uses, can disable or drop a guard and then truncate
