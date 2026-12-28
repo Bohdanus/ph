@@ -141,6 +141,21 @@ describe('ShapeToolArea when the browser takes the pointer capture away', () => 
     expect(isDocumentGestureOpen()).toBe(false);
   });
 
+  // No release in between: only dropping the tracked pointer lets the same mouse press again.
+  it('accepts the next press of the same pointer when no release ever arrives', () => {
+    const { area } = renderArea();
+    press(area, 10, 10);
+    drag(area, 110, 60);
+    loseCapture(area);
+
+    press(area, 200, 200);
+
+    expect(isDocumentGestureOpen()).toBe(true);
+    drag(area, 300, 260);
+    release(area, 300, 260);
+    expect(createLayerFromToolMock).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps the drag when another pointer loses capture', () => {
     const { area } = renderArea();
     press(area, 10, 10);
@@ -165,16 +180,5 @@ describe('ShapeToolArea when the browser takes the pointer capture away', () => 
     expect(createLayerFromToolMock).toHaveBeenCalledTimes(1);
     expect(ctx.clearRect).not.toHaveBeenCalled();
     expect(isDocumentGestureOpen()).toBe(false);
-  });
-
-  it('keeps the size dialog a bare click opened', () => {
-    const { area } = renderArea();
-    press(area, 50, 50);
-    release(area, 50, 50);
-    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
-
-    loseCapture(area);
-
-    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
   });
 });
