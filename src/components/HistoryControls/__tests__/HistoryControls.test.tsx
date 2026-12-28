@@ -4,8 +4,10 @@ import HistoryControls from '../HistoryControls.tsx';
 import {
   claimDocumentGesture,
   isDocumentGestureOpen,
+  isDocumentOperationHeld,
   releaseDocumentOperation,
   resetDocumentGestures,
+  subscribeHeldOperationRefusal,
   transferDocumentGestureToOperation,
 } from '../../../hooks/document-gesture.ts';
 
@@ -214,27 +216,50 @@ describe('HistoryControls document gesture gate', () => {
     expect(history.redo).not.toHaveBeenCalled();
   });
 
-  it('undo while a pending edit holds the claim cancels the edit and does not undo anything else', () => {
+  it('undo while a pending edit holds the claim is refused and said, and the edit is left running (PEWORK-1633)', () => {
     history.canUndo.mockReturnValue(true);
     render(<HistoryControls />);
     const abort = holdPendingEdit();
+    const said = vi.fn();
+    const off = subscribeHeldOperationRefusal(said);
 
     fireEvent.click(undoButton());
+    off();
 
-    expect(abort).toHaveBeenCalledTimes(1);
-    expect(isDocumentGestureOpen()).toBe(false);
+    expect(abort).not.toHaveBeenCalled();
+    expect(isDocumentOperationHeld()).toBe(true);
+    expect(said).toHaveBeenCalledTimes(1);
     expect(history.undo).not.toHaveBeenCalled();
   });
 
-  it('redo while a pending edit holds the claim cancels the edit and does not redo', () => {
+  it('redo while a pending edit holds the claim is refused and said, and the edit is left running', () => {
     history.canRedo.mockReturnValue(true);
     render(<HistoryControls />);
     const abort = holdPendingEdit();
+    const said = vi.fn();
+    const off = subscribeHeldOperationRefusal(said);
 
     fireEvent.click(redoButton());
+    off();
 
-    expect(abort).toHaveBeenCalledTimes(1);
+    expect(abort).not.toHaveBeenCalled();
+    expect(isDocumentOperationHeld()).toBe(true);
+    expect(said).toHaveBeenCalledTimes(1);
     expect(history.redo).not.toHaveBeenCalled();
+  });
+
+  it('says nothing for a pointer gesture that has not become an operation: only an accepted edit is announced', () => {
+    history.canUndo.mockReturnValue(true);
+    render(<HistoryControls />);
+    claimDocumentGesture('paint-stroke', 1);
+    const said = vi.fn();
+    const off = subscribeHeldOperationRefusal(said);
+
+    fireEvent.click(undoButton());
+    off();
+
+    expect(said).not.toHaveBeenCalled();
+    expect(history.undo).not.toHaveBeenCalled();
   });
 
   it('undoes with no gesture open, so the gate refuses only while a gesture owns the document', () => {

@@ -336,28 +336,56 @@ describe('review-queue: defects found by the independent review', () => {
     expect(Date.now() - started).toBeLessThan(20_000);
   });
 
-  it('a renew that throws is retried, not treated as a lost lease', async () => {
-    const board = createMemoryBoard([row(1)]);
-    let calls = 0;
-    board.renewReview = async () => {
-      calls += 1;
-      throw new Error('network blip');
-    };
-    const outcome = await runReviewWorker({
-      board,
-      reviewer: 'r1',
-      leaseMs: 300,
-      reviewTimeoutMs: 5000,
-      maxTickets: 1,
-      review: async () => {
-        await new Promise((resolve) => setTimeout(resolve, 160));
-        return { verdict: 'approved' };
-      },
-    });
-    expect(calls).toBeGreaterThan(0);
-    expect(outcome.approved).toEqual(['PEWORK-1']);
-    expect(outcome.lost).toEqual([]);
-  });
+  it.each([
+    { stateAtSubmit: 'live', approved: ['PEWORK-1'], lost: [] },
+    { stateAtSubmit: 'expired', approved: [], lost: ['PEWORK-1'] },
+  ])(
+    'retries a thrown renewal and fences submission with a $stateAtSubmit lease',
+    async ({ stateAtSubmit, approved, lost }) => {
+      const clock = clockAt();
+      const board = createMemoryBoard([row(1)], { clock: () => clock.now });
+      const renewReview = board.renewReview.bind(board);
+      const renewalTimes = [];
+      board.renewReview = async (args) => {
+        renewalTimes.push(clock.now);
+        if (renewalTimes.length === 1) throw new Error('network blip');
+        return renewReview(args);
+      };
+      const timer = Symbol('heartbeat timer');
+      let beat;
+      let intervalMs;
+      const cleared = [];
+      const outcome = await runReviewWorker({
+        board,
+        reviewer: 'r1',
+        leaseMs: 300,
+        maxTickets: 1,
+        setTimer: (fn, delay) => {
+          beat = fn;
+          intervalMs = delay;
+          return timer;
+        },
+        clearTimer: (handle) => cleared.push(handle),
+        review: async (_, { signal }) => {
+          clock.tick(intervalMs);
+          await beat();
+          expect(signal.aborted).toBe(false);
+          expect(board.rows.get('PEWORK-1').reviewUntil).toBe(T0 + 300);
+          clock.tick(intervalMs);
+          await beat();
+          expect(signal.aborted).toBe(false);
+          expect(board.rows.get('PEWORK-1').reviewUntil).toBe(T0 + 500);
+          // Both verdicts arrive after the initial lease would have expired.
+          clock.tick(stateAtSubmit === 'expired' ? 301 : 150);
+          return { verdict: 'approved' };
+        },
+      });
+      expect(renewalTimes).toEqual([T0 + 100, T0 + 200]);
+      expect(cleared).toEqual([timer]);
+      expect(outcome).toEqual({ reviewer: 'r1', approved, changes: [], released: [], lost });
+      expect(board.rows.get('PEWORK-1').state).toBe(stateAtSubmit === 'live' ? 'Done' : 'Review');
+    }
+  );
 
   it('a fenced refusal at submit means the ticket is lost, not "released" (someone else holds it)', async () => {
     const clock = clockAt();

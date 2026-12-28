@@ -302,6 +302,9 @@ export async function showFirstUseTour(page: Page): Promise<void> {
  * is empty), so both halves of that are contract rather than enforced precondition.
  */
 export async function useAppDefaultTheme(page: Page): Promise<void> {
+  // ThemeProvider applies the HTML class and persists its initial state in the same effect.
+  // Wait for that effect so it cannot write the pinned preference back after we clear it.
+  await page.waitForFunction(() => document.documentElement.matches('.light, .dark'));
   await page.evaluate(
     ({ storageKey, releaseKey }) => {
       window.sessionStorage.setItem(releaseKey, '1');

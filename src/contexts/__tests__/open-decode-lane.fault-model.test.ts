@@ -1,27 +1,28 @@
 /**
- * PEWORK-1504: seeded schedules against the real open decode lane while a notice, a free or a question about a waiting
- * file throws, judged by rules that hold whatever the order of the user's choices.
+ * PEWORK-1504, PEWORK-1642: seeded schedules against the real open decode lane while a notice or a free throws, judged by
+ * rules that hold whatever the order of the user's commands.
  *
  * The real `createOpenDecodeLane` runs. The decoder is a promise the test settles, the clock is faked, and a schedule is a
- * seeded list of steps: choose a file (wanted or not), settle or fail the running decode, ask a claim whether it is still
- * the latest, release a claim, withdraw the waiting file, let a minute pass, unmount, mount. Each schedule also names one or
- * two throws: the first, second or third call of one of the lane's callbacks, or of the free of a decoded result, throws.
+ * seeded list of steps: take a hold before choosing a file, give a hold back, choose a file (wanted or not, with a hold or
+ * without), settle or fail the running decode, ask a claim whether it is still held, release a claim, let a minute pass,
+ * unmount, mount. Each schedule also names one or two throws: the first, second or third call of one of the lane's
+ * callbacks, or of the free of a decoded result, throws.
  *
  * The rules are the custody rules, not the lane's code. No decode starts while an earlier decode is unsettled or an
- * earlier claim is unreleased. Once every load has settled and every claim has been released, the lane is idle: a fresh file
- * starts decoding at once. Every request the lane returned a promise for settles.
+ * earlier claim is unreleased. Once every load has settled, every claim has been released and every hold has been given
+ * back, the lane is idle: a fresh file starts decoding at once. Every request the lane returned a promise for settles.
  *
- * Covered here: a throw while a refused claim is released, while a replaced load is thrown away, while a waiting file is
- * named as overtaken, and in the notice that the waiting file has started. A throw inside the notice that a file is now
- * waiting, or in the notice that it waits too long, is not covered by the lane yet: the enter-notice open-defect test pins it.
+ * Covered here: a throw while a command's start is reported, while a refused command is told, while the custody ending is
+ * reported, while a file that can no longer open is named as overtaken, while a failed load is named, and while a refused
+ * result is freed.
  *
- * Fails if: two decodes overlap, the lane keeps the custody after every load and claim ended, or a request is left pending.
+ * Fails if: two decodes overlap, the lane keeps the custody after everything ended, or a request is left pending.
  *
  * OPEN_LANE_FAULT_SEEDS (default 400) sets how many schedules run, OPEN_LANE_FAULT_SEED_BASE (default 1) the first seed and
  * OPEN_LANE_FAULT_LENGTH (default 30) the steps in each. A failing schedule is shrunk and printed with its seed.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createOpenDecodeLane, type OpenClaim } from '../open-decode-lane.ts';
+import { createOpenDecodeLane, type OpenClaim, type OpenReservation } from '../open-decode-lane.ts';
 import type { ImageUploadResponse } from '../useFile.tsx';
 
 const SEEDS = Number(process.env.OPEN_LANE_FAULT_SEEDS ?? 400);
@@ -29,16 +30,17 @@ const BASE = Number(process.env.OPEN_LANE_FAULT_SEED_BASE ?? 1);
 const LENGTH = Number(process.env.OPEN_LANE_FAULT_LENGTH ?? 30);
 
 /** The call sites whose throw the lane hands the custody on from. */
-const COVERED = ['dropped:replaced', 'dropped:overtaken', 'dropped:failed', 'waiting:null', 'discard'] as const;
-type Site = (typeof COVERED)[number] | 'waiting:name' | 'stuck';
+const COVERED = ['dropped:overtaken', 'dropped:failed', 'busy', 'started', 'idle', 'discard'] as const;
+type Site = (typeof COVERED)[number];
 
 type Step =
-  | { t: 'enter'; file: number; wanted: boolean }
+  | { t: 'reserve' }
+  | { t: 'letGo'; n: number }
+  | { t: 'enter'; file: number; wanted: boolean; held: boolean; n: number }
   | { t: 'settle' }
   | { t: 'reject' }
   | { t: 'check'; n: number }
   | { t: 'release'; n: number }
-  | { t: 'revoke' }
   | { t: 'time' }
   | { t: 'unmount' }
   | { t: 'mount' };
@@ -70,12 +72,20 @@ function generate(seed: number, sites: readonly Site[]): Schedule {
   const steps: Step[] = [];
   for (let i = 0; i < LENGTH; i++) {
     const roll = random();
-    if (roll < 0.3) steps.push({ t: 'enter', file: Math.floor(random() * NAMES.length), wanted: random() > 0.12 });
-    else if (roll < 0.46) steps.push({ t: 'settle' });
-    else if (roll < 0.52) steps.push({ t: 'reject' });
-    else if (roll < 0.64) steps.push({ t: 'check', n: Math.floor(random() * 4) });
-    else if (roll < 0.8) steps.push({ t: 'release', n: Math.floor(random() * 4) });
-    else if (roll < 0.86) steps.push({ t: 'revoke' });
+    if (roll < 0.1) steps.push({ t: 'reserve' });
+    else if (roll < 0.16) steps.push({ t: 'letGo', n: Math.floor(random() * 4) });
+    else if (roll < 0.4) {
+      steps.push({
+        t: 'enter',
+        file: Math.floor(random() * NAMES.length),
+        wanted: random() > 0.12,
+        held: random() < 0.45,
+        n: Math.floor(random() * 4),
+      });
+    } else if (roll < 0.54) steps.push({ t: 'settle' });
+    else if (roll < 0.6) steps.push({ t: 'reject' });
+    else if (roll < 0.7) steps.push({ t: 'check', n: Math.floor(random() * 4) });
+    else if (roll < 0.86) steps.push({ t: 'release', n: Math.floor(random() * 4) });
     else if (roll < 0.92) steps.push({ t: 'time' });
     else if (roll < 0.96) steps.push({ t: 'unmount' });
     else steps.push({ t: 'mount' });
@@ -115,6 +125,7 @@ async function execute(schedule: Schedule): Promise<Outcome> {
   const decodes: Array<{ settled: boolean; resolve: () => void; reject: () => void }> = [];
   const claims: Array<{ claim: OpenClaim; released: boolean }> = [];
   const requests: Array<{ outcome: string; wanted: { value: boolean } }> = [];
+  const holds: OpenReservation[] = [];
   const files = new Map<File, number>();
   let overlap: string | null = null;
   const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -134,13 +145,13 @@ async function execute(schedule: Schedule): Promise<Outcome> {
     },
     {
       dropped: (_name, reason) => fault(`dropped:${reason}` as Site),
-      waiting: (name) => fault(name === null ? 'waiting:null' : 'waiting:name'),
-      stuck: () => fault('stuck'),
-      started: () => undefined,
+      busy: () => fault('busy'),
+      started: () => fault('started'),
+      idle: () => fault('idle'),
     }
   );
 
-  const enter = (fileNo: number, wanted: boolean) => {
+  const enter = (fileNo: number, wanted: boolean, hold: OpenReservation | null) => {
     const index = requests.length;
     const entry = { outcome: 'pending', wanted: { value: wanted } };
     requests.push(entry);
@@ -148,7 +159,7 @@ async function execute(schedule: Schedule): Promise<Outcome> {
     files.set(file, index);
     let promise: Promise<OpenClaim | null>;
     try {
-      promise = lane.enter(file, () => entry.wanted.value);
+      promise = lane.enter(file, () => entry.wanted.value, hold);
     } catch {
       entry.outcome = 'threw';
       return;
@@ -182,8 +193,16 @@ async function execute(schedule: Schedule): Promise<Outcome> {
   try {
     for (const step of schedule.steps) {
       switch (step.t) {
+        case 'reserve': {
+          const hold = lane.reserve();
+          if (hold) holds.push(hold);
+          break;
+        }
+        case 'letGo':
+          if (holds.length) holds[step.n % holds.length]!.release();
+          break;
         case 'enter':
-          enter(step.file, step.wanted);
+          enter(step.file, step.wanted, step.held && holds.length ? holds[step.n % holds.length]! : null);
           break;
         case 'settle':
         case 'reject': {
@@ -203,17 +222,8 @@ async function execute(schedule: Schedule): Promise<Outcome> {
           if (c) release(c);
           break;
         }
-        case 'revoke': {
-          const latest = [...requests].reverse().find((r) => r.outcome === 'pending');
-          if (latest) latest.wanted.value = false;
-          break;
-        }
         case 'time':
-          try {
-            await vi.advanceTimersByTimeAsync(60_000);
-          } catch {
-            // a notice thrown from the wait clock
-          }
+          await vi.advanceTimersByTimeAsync(60_000);
           break;
         case 'unmount':
           lane.unmount();
@@ -228,6 +238,7 @@ async function execute(schedule: Schedule): Promise<Outcome> {
     armed = false;
     lane.mount();
     for (let round = 0; round < 14; round++) {
+      for (const hold of holds) hold.release();
       for (const c of claims) {
         if (!c.released) release(c);
         await flush();
@@ -297,40 +308,4 @@ describe('the open decode lane while a callback throws', () => {
     // The throws really happen in a good part of the schedules.
     if (SEEDS >= 100) expect(faulted).toBeGreaterThan(SEEDS / 10);
   }, 120_000);
-});
-
-describe('a waiting file that can no longer open, named as overtaken by a notice that throws', () => {
-  const file = (name: string) => new File(['x'], name, { lastModified: 1 });
-
-  it('is still settled, so its request does not stay pending for ever', async () => {
-    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    const wanted = { value: true };
-    const started: string[] = [];
-    const loads: Array<(error: Error) => void> = [];
-    const lane = createOpenDecodeLane(
-      (chosen) =>
-        new Promise<ImageUploadResponse>((_resolve, reject) => {
-          started.push(chosen.name);
-          loads.push(reject);
-        }),
-      {
-        dropped: (_name, reason) => {
-          if (reason === 'overtaken') throw new Error('the notice failed');
-        },
-        waiting: () => undefined,
-        stuck: () => undefined,
-        started: () => undefined,
-      }
-    );
-    void lane.enter(file('a.png'), () => true).catch(() => undefined);
-    let outcome = 'pending';
-    void lane.enter(file('b.png'), () => wanted.value).then((claim) => (outcome = claim === null ? 'null' : 'claim'));
-    // The waiting file is withdrawn, then the load in front of it ends: the custody passes to a file that cannot open.
-    wanted.value = false;
-    loads[0]!(new Error('bad file'));
-    await flush();
-    expect(started).toEqual(['a.png']);
-    expect(outcome).toBe('null');
-    consoleError.mockRestore();
-  });
 });

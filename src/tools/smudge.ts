@@ -7,6 +7,7 @@ import {
 } from '../util/brush-engine.ts';
 import { blendPixel, clampPointToSize, pixelIndex, readRgba } from '../util/pixels.ts';
 import type { Point, Pos, Size } from '../contexts/general-types.ts';
+import { retireCanvas } from '../contexts/retire-canvas.ts';
 import type { ProcessorToolParams, ToolResult } from './toolProcessors.ts';
 
 /** Photoshop's Smudge `Mode` list, in the options bar's order. */
@@ -379,10 +380,13 @@ export const smudge =
   ({ bitmap, size }: ProcessorToolParams) =>
   (args: SmudgeToolArgs): ToolResult => {
     const canvas = new OffscreenCanvas(size.width, size.height);
-    const ctx = canvas.getContext('2d')!;
-
-    ctx.drawImage(bitmap, 0, 0);
-    smudgeOntoContext(ctx, size, args);
-
-    return [canvas];
+    try {
+      const ctx = canvas.getContext('2d')!;
+      ctx.drawImage(bitmap, 0, 0);
+      smudgeOntoContext(ctx, size, args);
+      return [canvas];
+    } catch (error) {
+      retireCanvas(canvas);
+      throw error;
+    }
   };

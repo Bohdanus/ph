@@ -216,21 +216,33 @@ describe('imports that are decoding when the user switches photos', () => {
     expect(env.live().documentId).toBe('a');
   });
 
-  it('still opens an import that was started after the switch, while an earlier one is dropped', async () => {
+  it('refuses an import started after the switch while an earlier one is still draining, and opens it when asked again (PEWORK-1672)', async () => {
     const env = mount();
     const decode = holdDecode();
     let early!: Promise<boolean>;
-    let late!: Promise<boolean>;
     act(() => {
       early = env.api().app.setImageFromUpload(psd('early.psd'));
     });
     await env.switchTo('a');
-    act(() => {
-      late = env.api().app.setImageFromUpload(psd('late.psd'));
+    const documentBefore = env.live().documentId;
+    const conversionsBefore = decode.made.length;
+    // The first admitted import still holds its conversions, although the switch has overtaken it: a second one is refused
+    // before it converts or changes anything.
+    let late!: boolean;
+    await act(async () => {
+      late = await env.api().app.setImageFromUpload(psd('late.psd'));
     });
+    expect(late).toBe(false);
+    expect(decode.made).toHaveLength(conversionsBefore);
+    expect(env.live().documentId).toBe(documentBefore);
+
     await decode.release();
     expect(await early).toBe(false);
-    expect(await late).toBe(true);
+    let again!: boolean;
+    await act(async () => {
+      again = await env.api().app.setImageFromUpload(psd('late.psd'));
+    });
+    expect(again).toBe(true);
     expect(env.live().fileName).toBe('late.psd');
   });
 

@@ -5,6 +5,8 @@ import type { AutosaveMetadata } from '../../contexts/autosave-storage.ts';
 interface AutoSaveRecoveryBannerProps {
   metadata: AutosaveMetadata;
   recovering: boolean;
+  /** Either answer is under way: neither button can start another. Defaults to `recovering`. */
+  busy?: boolean;
   dismissError?: string | null;
   onRecover: () => Promise<void>;
   onDismiss: () => Promise<void>;
@@ -17,6 +19,7 @@ const ignoreEscape = () => {};
 const AutoSaveRecoveryBanner = ({
   metadata,
   recovering,
+  busy = recovering,
   dismissError = null,
   onRecover,
   onDismiss,
@@ -60,7 +63,7 @@ const AutoSaveRecoveryBanner = ({
               className={DIALOG_SECONDARY_BUTTON}
               type="button"
               onClick={onDismiss}
-              disabled={recovering}
+              disabled={busy}
               data-testid="autosave-recovery-dismiss-button"
             >
               Dismiss
@@ -69,7 +72,7 @@ const AutoSaveRecoveryBanner = ({
               className={`${PRIMARY_BUTTON} px-10 ml-3`}
               type="button"
               onClick={onRecover}
-              disabled={recovering}
+              disabled={busy}
               data-testid="autosave-recovery-recover-button"
             >
               {recovering ? 'Recovering...' : 'Recover'}

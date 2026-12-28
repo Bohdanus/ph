@@ -47,7 +47,7 @@ import {
   type DocumentSampleReadback,
 } from '../tools/documentSample.ts';
 import { useDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
-import { isDocumentGestureOpen } from '../hooks/document-gesture.ts';
+import { isDocumentGestureOpen, refuseWhileOperationHeld } from '../hooks/document-gesture.ts';
 import {
   discardFilterGalleryDraftsBeforeLayerCommand,
   filterGalleryDraftPreviews,
@@ -426,6 +426,7 @@ export const useLayers = () => {
       promoteLayerPresentation,
       publishRuntimePresentation,
       adoptLayerBitmaps: storeAdoptLayerBitmaps,
+      hasPendingHistoryReplayPresentation,
     },
     dispatch,
   ] = storeContext;
@@ -591,14 +592,16 @@ export const useLayers = () => {
       resolution?: DocumentResolution;
     },
     currentLayers: LayersRecord = layers
-  ) => {
+  ): boolean => {
     const entry = createHistoryItem(historyItem);
     if (newDocument) {
+      const replacementId = uuidv4();
+      const outgoingPreviews = previewLayersRef.current;
       previewLayersRef.current = {};
       dispatch({
         type: 'REPLACE_DOCUMENT',
         payload: {
-          documentId: uuidv4(),
+          documentId: replacementId,
           history: [entry],
           updates: {
             layers: { [layer.id]: layer },
@@ -618,8 +621,13 @@ export const useLayers = () => {
           },
         },
       });
+      // A replacement the store refused leaves the live document as it was: its previews stay and its layer is not drawn over it.
+      if (getCurrentState().documentId !== replacementId) {
+        previewLayersRef.current = outgoingPreviews;
+        return false;
+      }
       requestPresentation(layer);
-      return;
+      return true;
     }
 
     dispatch({
@@ -633,6 +641,7 @@ export const useLayers = () => {
       },
     });
     requestPresentation(layer);
+    return true;
   };
 
   const hasPendingDirtyToolState = () =>
@@ -665,6 +674,13 @@ export const useLayers = () => {
     previewLayersRef.current[layerId] = record;
   };
 
+  /**
+   * A History replay whose pixels are not painted yet owns the live canvas and the preview state: a new document does not take
+   * their place, and nothing it would resize, clear or allocate is touched while that replay is outstanding (PEWORK-1660).
+   */
+  const hasUnpublishedReplay = (state: ReturnType<typeof getCurrentState>) =>
+    hasPendingHistoryReplayPresentation(state.documentId, state.documentRevision);
+
   const createBlankLayer = (
     params: BlankImageParams,
     replaceDocument = false,
@@ -673,6 +689,7 @@ export const useLayers = () => {
   ) => {
     // PEWORK-581: the store refuses both a new document and a new layer in the workspace shell.
     if (isWorkspaceShell()) return;
+    if (replaceDocument && hasUnpublishedReplay(getCurrentState())) return;
     if ('size' in params && params.size.width > 0 && params.size.height > 0) {
       assertWithinDocumentPixelBudget(params.size, 'Document');
     }
@@ -748,7 +765,10 @@ export const useLayers = () => {
     resolution?: number,
     // Called once the published document references the raster, which the caller must then leave open. This can happen
     // before a later step throws, so a caller that closes a refused raster needs it as well as the result.
-    onBitmapAccepted?: () => void
+    onBitmapAccepted?: () => void,
+    // For a replacement that publishes under a decode custody: runs the publication as that custody's owner, so the Store's
+    // foreground gate admits it (PEWORK-1749). Absent for every other caller, whose writes the gate may refuse.
+    runAsOwner?: <T>(fn: () => T) => T
   ) => {
     // A document gesture owns its in-flight preview until its pointer-up/cancel
     // path decides whether to publish it. Do not let an append commit that draft
@@ -858,19 +878,24 @@ export const useLayers = () => {
         history: latestState.history,
         statusScope: commandStatusScope(latestState),
       };
-      _addLayer(
-        newLayer,
-        { layerId: newLayer.id, actionName: NEW_LAYER_ACTION, layerSource: source },
-        replaceDocument
-          ? {
-              size: params.isBedrock ? params.size : { width: params.pos.width, height: params.pos.height },
-              hasUnsavedChanges: false,
-              fileName: params.name ?? '',
-              resolution,
-            }
-          : undefined,
-        currentLayers
-      );
+      const publish = () =>
+        _addLayer(
+          newLayer,
+          { layerId: newLayer.id, actionName: NEW_LAYER_ACTION, layerSource: source },
+          replaceDocument
+            ? {
+                size: params.isBedrock ? params.size : { width: params.pos.width, height: params.pos.height },
+                hasUnsavedChanges: false,
+                fileName: params.name ?? '',
+                resolution,
+              }
+            : undefined,
+          currentLayers
+        );
+      const taken = runAsOwner ? runAsOwner(publish) : publish();
+      // A replacement the store refused published nothing: no raster changes hands, the copy made for it is closed below,
+      // and the caller is told it was not opened.
+      if (!taken) return false;
       transferred = true;
       handOver(bitmap);
       return true;
@@ -2066,7 +2091,14 @@ export const useLayers = () => {
     moveLayerAfter(currentActiveLayerId, afterWhichLayerId);
   };
 
-  const setActiveLayer = (id?: LayerId | null) => dispatch({ type: 'SET_ACTIVE_LAYER', payload: id ?? null });
+  /** Chooses the active layer. `false` means it was refused and nothing changed, so a caller must not go on as if it had chosen. */
+  const setActiveLayer = (id?: LayerId | null): boolean => {
+    // A pending asynchronous edit (PH-03) is aimed at the layer that is active: choosing another is refused, and said, rather than
+    // retargeting what the user already asked for (PEWORK-1633). A pointer gesture does not gate this, as a tool selects layers in its own.
+    if (refuseWhileOperationHeld()) return false;
+    dispatch({ type: 'SET_ACTIVE_LAYER', payload: id ?? null });
+    return true;
+  };
 
   const toggleVisibility = (id: LayerId) => {
     const current = getCurrentLayerWriteState();
@@ -2248,6 +2280,7 @@ export const useLayers = () => {
             ...(input.backing ? { backing: input.backing.canvas } : {}),
             ...(documentSample ? { documentSample, documentReadback } : {}),
             layerOrigin: { x: input.bounds.x, y: input.bounds.y },
+            layerExtent: { width: input.bounds.width, height: input.bounds.height },
             ...(toolArgsToolName === 'smudge' && purpose === 'preview'
               ? { smudgePreview: (smudgePreviewRef.current ??= createSmudgePreviewSession()) }
               : {}),

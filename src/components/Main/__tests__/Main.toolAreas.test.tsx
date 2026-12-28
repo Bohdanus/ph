@@ -1,7 +1,9 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createOpenDecodeLane } from '../../../contexts/open-decode-lane.ts';
+import { createOpenDecodeLane, markRefusedBeforePublication } from '../../../contexts/open-decode-lane.ts';
+import type { PsdDocument } from '../../../contexts/psd-utils.ts';
+import type { ImageUploadResponse } from '../../../contexts/useFile.tsx';
 import Main, { SELECTION_INTERACTION_MODES } from '../Main.tsx';
 import { DummyToolArea } from '../DummyToolArea.tsx';
 import type { ToolArgs, ToolName } from '../../../contexts/tool-types.ts';
@@ -99,10 +101,17 @@ const openLane = vi.hoisted(() => ({
   current: null as null | import('../../../contexts/open-decode-lane.ts').OpenDecodeLane,
 }));
 const decodeForOpen = vi.hoisted(
-  () => (file: File, isWanted: () => boolean) => openLane.current!.enter(file, isWanted)
+  () =>
+    (
+      file: File,
+      isWanted: () => boolean,
+      reservation?: import('../../../contexts/open-decode-lane.ts').OpenReservation | null
+    ) =>
+      openLane.current!.enter(file, isWanted, reservation)
 );
+const reserveOpen = vi.hoisted(() => () => openLane.current!.reserve());
 vi.mock('../../../contexts/useFile.tsx', () => ({
-  useFile: () => ({ openLoadImageDialog, openNewImageDialog, decodeForOpen }),
+  useFile: () => ({ openLoadImageDialog, openNewImageDialog, decodeForOpen, reserveOpen }),
 }));
 vi.mock('../../../contexts/AutoSaveContext.tsx', () => ({ useAutoSave: () => ({ isCheckingAutosave: false }) }));
 vi.mock('../../../contexts/useLayer.ts', () => ({ useLayers: () => ({ drawAllLayers }) }));
@@ -268,8 +277,8 @@ beforeEach(() => {
   openLane.current = createOpenDecodeLane(loadDocumentFile, {
     started: silent,
     dropped: silent,
-    waiting: silent,
-    stuck: silent,
+    busy: silent,
+    idle: silent,
   });
   setImageFromUpload.mockResolvedValue(undefined);
   setBlankImage.mockImplementation(() => {});
@@ -966,7 +975,13 @@ describe('Main empty-document actions', () => {
     render(<GuardedMain />);
 
     fireEvent.click(screen.getByRole('button', { name: 'Open image' }));
-    await vi.waitFor(() => expect(setImageFromUpload).toHaveBeenCalledExactlyOnceWith(data, { startedAtRevision: 0 }));
+    await vi.waitFor(() =>
+      expect(setImageFromUpload).toHaveBeenCalledExactlyOnceWith(data, {
+        startedAtRevision: 0,
+        callerIsLive: expect.any(Function),
+        runAsOwner: expect.any(Function),
+      })
+    );
     expect(setBlankImage).not.toHaveBeenCalled();
   });
 
@@ -996,7 +1011,10 @@ describe('Main empty-document actions', () => {
 
       // `setImageFromUpload` compares the token with its live counter and opens nothing, so the newer document stays.
       await vi.waitFor(() => expect(setImageFromUpload).toHaveBeenCalledTimes(1));
-      expect(setImageFromUpload).toHaveBeenCalledWith({ fileName: 'slow.png' }, { startedAtRevision: 7 });
+      expect(setImageFromUpload).toHaveBeenCalledWith(
+        { fileName: 'slow.png' },
+        { startedAtRevision: 7, callerIsLive: expect.any(Function), runAsOwner: expect.any(Function) }
+      );
     });
   });
 
@@ -1008,7 +1026,10 @@ describe('Main empty-document actions', () => {
     // The click opens the dialog and nothing else: its one argument says whether the file is still wanted
     // (PEWORK-1504), never a path, a filter or the click event.
     await vi.waitFor(() =>
-      expect(openLoadImageDialog).toHaveBeenCalledExactlyOnceWith({ isWanted: expect.any(Function) })
+      expect(openLoadImageDialog).toHaveBeenCalledExactlyOnceWith({
+        isWanted: expect.any(Function),
+        reservation: expect.anything(),
+      })
     );
 
     expect(setImageFromUpload).not.toHaveBeenCalled();
@@ -1144,16 +1165,71 @@ describe('Main file drop', () => {
     await waitFor(() =>
       expect(setImageFromUpload).toHaveBeenCalledWith(
         { fileName: 'photo.png' },
-        { startedAtRevision: 0, approval: expect.any(Object) }
+        {
+          startedAtRevision: 0,
+          approval: expect.any(Object),
+          callerIsLive: expect.any(Function),
+          runAsOwner: expect.any(Function),
+        }
       )
     );
-    expect(loadDocumentFile).toHaveBeenCalledExactlyOnceWith(file);
+    expect(loadDocumentFile).toHaveBeenCalledExactlyOnceWith(file, expect.any(Function));
     expect(main.className).not.toContain('border-dashed');
     // A document at rest has nothing to discard, so `confirmDiscard` resolves `true` without
     // ever mounting a widget. Asserted after the load rather than instead of it: the load is
     // the claim, and this is what keeps a guard that prompted for an empty document from
     // passing by resolving `true` anyway.
     expect(screen.queryByTestId('confirm-dialog')).not.toBeInTheDocument();
+  });
+
+  describe('a dropped layered file whose import throws (PEWORK-1672, PEMSG-7422)', () => {
+    /** A decoded layered document with one private canvas, so whether the lane freed it can be seen. */
+    const decodedDocument = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 20;
+      canvas.height = 10;
+      const layer = { id: 'only', bitmap: canvas } as unknown as PsdDocument['layers'][string];
+      const data: ImageUploadResponse = {
+        fileName: 'layers.psd',
+        document: { size: { width: 20, height: 10 }, warnings: [], layers: { only: layer } },
+      };
+      return { canvas, data };
+    };
+
+    it('frees the decoded canvas when the importer says it failed before publishing, and reports the original error', async () => {
+      const { canvas, data } = decodedDocument();
+      loadDocumentFile.mockResolvedValueOnce(data);
+      const failure = new Error('second layer refused');
+      markRefusedBeforePublication(failure, data);
+      setImageFromUpload.mockRejectedValueOnce(failure);
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      try {
+        render(<GuardedMain />);
+        dropOnMain(screen.getByRole('main'));
+
+        await waitFor(() => expect(logged).toHaveBeenCalledExactlyOnceWith('Failed to open file:', failure));
+        expect(canvas.width).toBe(0);
+      } finally {
+        logged.mockRestore();
+      }
+    });
+
+    it('leaves the decoded canvas alone when the failure is not known to be before publication', async () => {
+      const { canvas, data } = decodedDocument();
+      loadDocumentFile.mockResolvedValueOnce(data);
+      const failure = new Error('failed somewhere');
+      setImageFromUpload.mockRejectedValueOnce(failure);
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      try {
+        render(<GuardedMain />);
+        dropOnMain(screen.getByRole('main'));
+
+        await waitFor(() => expect(logged).toHaveBeenCalledExactlyOnceWith('Failed to open file:', failure));
+        expect(canvas.width).toBe(20);
+      } finally {
+        logged.mockRestore();
+      }
+    });
   });
 
   describe('against a document replacement that begins while the drop is still working (PEWORK-600, PEWORK-601)', () => {
@@ -1192,14 +1268,18 @@ describe('Main file drop', () => {
       // compares it with its live counter and opens nothing, so B stays.
       expect(setImageFromUpload).toHaveBeenCalledWith(
         { fileName: 'a.png' },
-        { startedAtRevision: 7, approval: expect.any(Object) }
+        {
+          startedAtRevision: 7,
+          approval: expect.any(Object),
+          callerIsLive: expect.any(Function),
+          runAsOwner: expect.any(Function),
+        }
       );
     });
 
-    it('lets the later of two overlapping drops win, decoding it only after the earlier one', async () => {
+    it('lets the first of two overlapping drops win and refuses the second before it does anything', async () => {
       const first = deferred<{ fileName: string }>();
-      const second = deferred<{ fileName: string }>();
-      loadDocumentFile.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+      loadDocumentFile.mockReturnValueOnce(first.promise);
       render(<GuardedMain />);
       const main = screen.getByRole('main');
 
@@ -1209,16 +1289,20 @@ describe('Main file drop', () => {
       await act(async () => {
         await Promise.resolve();
       });
-      // PEWORK-1504: the second waits for the first decode, whose result is then discarded unpublished.
+      // PEWORK-1642: the second is refused at once, with nothing decoded for it and nothing for the first revoked.
       expect(loadDocumentFile).toHaveBeenCalledTimes(1);
-      second.resolve({ fileName: 'second.png' });
       first.resolve({ fileName: 'first.png' });
       await waitFor(() => expect(setImageFromUpload).toHaveBeenCalledTimes(1));
-      expect(loadDocumentFile).toHaveBeenCalledTimes(2);
+      expect(loadDocumentFile).toHaveBeenCalledTimes(1);
 
       expect(setImageFromUpload).toHaveBeenCalledExactlyOnceWith(
-        { fileName: 'second.png' },
-        { startedAtRevision: 7, approval: expect.any(Object) }
+        { fileName: 'first.png' },
+        {
+          startedAtRevision: 7,
+          approval: expect.any(Object),
+          callerIsLive: expect.any(Function),
+          runAsOwner: expect.any(Function),
+        }
       );
     });
 
@@ -1237,7 +1321,7 @@ describe('Main file drop', () => {
       expect(loadDocumentFile).toHaveBeenCalledTimes(1);
     });
 
-    it("still opens an approved, decoding drop when a later drop's prompt is cancelled", async () => {
+    it('still opens an approved, decoding drop when a later drop is refused before it asks anything', async () => {
       storeState.hasUnsavedChanges = true;
       const first = deferred<{ fileName: string }>();
       loadDocumentFile.mockReturnValueOnce(first.promise);
@@ -1248,14 +1332,23 @@ describe('Main file drop', () => {
       fireEvent.click(await screen.findByTestId('confirm-dialog-confirm-button'));
       await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledTimes(1));
       dropOnMain(main);
-      fireEvent.click(await screen.findByTestId('confirm-dialog-cancel-button'));
-      await waitFor(() => expect(screen.queryByTestId('confirm-dialog')).not.toBeInTheDocument());
+      await act(async () => {
+        await Promise.resolve();
+      });
+      // PEWORK-1642: the later drop took no custody, so it asked nothing and revoked nothing.
+      expect(screen.queryByTestId('confirm-dialog')).not.toBeInTheDocument();
+      expect(loadDocumentFile).toHaveBeenCalledTimes(1);
       first.resolve({ fileName: 'first.png' });
 
       await waitFor(() => expect(setImageFromUpload).toHaveBeenCalledTimes(1));
       expect(setImageFromUpload).toHaveBeenCalledWith(
         { fileName: 'first.png' },
-        { startedAtRevision: 7, approval: expect.any(Object) }
+        {
+          startedAtRevision: 7,
+          approval: expect.any(Object),
+          callerIsLive: expect.any(Function),
+          runAsOwner: expect.any(Function),
+        }
       );
     });
 
@@ -1401,7 +1494,12 @@ describe('Main file drop', () => {
     await waitFor(() =>
       expect(setImageFromUpload).toHaveBeenCalledExactlyOnceWith(
         { fileName: 'photo.png' },
-        { startedAtRevision: 0, approval: expect.any(Object) }
+        {
+          startedAtRevision: 0,
+          approval: expect.any(Object),
+          callerIsLive: expect.any(Function),
+          runAsOwner: expect.any(Function),
+        }
       )
     );
     expect(screen.queryByTestId('confirm-dialog')).not.toBeInTheDocument();
@@ -1425,7 +1523,12 @@ describe('Main file drop', () => {
     await waitFor(() =>
       expect(setImageFromUpload).toHaveBeenCalledExactlyOnceWith(
         { fileName: 'photo.png' },
-        { startedAtRevision: 0, approval: expect.any(Object) }
+        {
+          startedAtRevision: 0,
+          approval: expect.any(Object),
+          callerIsLive: expect.any(Function),
+          runAsOwner: expect.any(Function),
+        }
       )
     );
     await waitFor(() => expect(screen.queryByTestId('confirm-dialog')).not.toBeInTheDocument());

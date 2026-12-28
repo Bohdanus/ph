@@ -10,6 +10,7 @@ import { textLayerEditTarget } from '../../contexts/text-layer-edit.ts';
 import { useApp } from '../../hooks/useApp.ts';
 import { canConvertBackgroundLayer } from '../../hooks/raster-command-refusal.ts';
 import { beginLayerWork } from '../../hooks/layer-work.ts';
+import { refuseWhileOperationHeld } from '../../hooks/document-gesture.ts';
 import { lockDragCursor, unlockDragCursor } from '../../hooks/dragCursorLock.ts';
 import { TrashIcon } from '../Icons/TrashIcon.tsx';
 import { EyeIcon } from '../Icons/EyeIcon.tsx';
@@ -485,11 +486,13 @@ export default function LayersTab() {
     let layersAfterCommit = layers;
     if (textEditActive && toolArgs.toolName === 'text') {
       if (toolArgs.editingLayerId === id) return;
+      // An accepted edit still running refuses the choice before the draft is committed or the editor retargeted (PEWORK-1633).
+      if (refuseWhileOperationHeld()) return;
       const committedLayers = commitDirtyTool();
       if (committedLayers === null) return;
       layersAfterCommit = committedLayers;
     }
-    setActiveLayer(id);
+    if (setActiveLayer(id) === false) return;
     const selectedLayer = layersAfterCommit[id];
     const source = selectedLayer?.source;
     if (source?.kind === 'tool' && source.args.toolName === toolArgs.toolName) {
@@ -517,6 +520,7 @@ export default function LayersTab() {
         requestTextEditFocus({ kind: 'select-all', layerId: target.layerId });
         return;
       }
+      if (refuseWhileOperationHeld()) return;
       const committedLayers = commitDirtyTool();
       if (committedLayers === null) return;
       target = textLayerEditTarget(committedLayers[id], documentFrame ?? documentFrameFromSize(totalSize));
@@ -524,7 +528,7 @@ export default function LayersTab() {
     } else if (toolArgs.toolName !== 'text' && goToTool('text') === false) {
       return;
     }
-    setActiveLayer(id);
+    if (setActiveLayer(id) === false) return;
     beginTextLayerEdit(target.layerId);
     setToolArgs(target.args);
     requestTextEditFocus({ kind: 'select-all', layerId: target.layerId });

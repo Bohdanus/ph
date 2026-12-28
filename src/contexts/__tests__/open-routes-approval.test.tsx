@@ -34,6 +34,7 @@ import { UnsavedChangesProvider } from '../UnsavedChangesContext.tsx';
 import { CurrentToolProvider } from '../useCurrentTool.tsx';
 import { FileProvider } from '../useFile.tsx';
 import { useLayers } from '../useLayer.ts';
+import { asDecodingOwner } from '../../__tests__/fixtures/foreground-owner.ts';
 
 /**
  * PEWORK-601 (a) for the open routes besides drop (`Main.drop-real-provider.test.tsx`): the document stays editable while
@@ -110,11 +111,15 @@ async function openCleanDocument() {
   await flush();
 }
 
+// While a decode holds the page the Store refuses an edit from anyone but the decoding command (PEWORK-1749), so an edit made
+// during one is that command's own admitted write: these scenarios pin what the route does if a change lands anyway.
 const edit = () =>
   act(() => {
-    probe.layers.createBlankLayer(
-      { color: '#00ff00', opacity: 1, pos: { x: 0, y: 0, ...size }, isBedrock: false },
-      false
+    asDecodingOwner(() =>
+      probe.layers.createBlankLayer(
+        { color: '#00ff00', opacity: 1, pos: { x: 0, y: 0, ...size }, isBedrock: false },
+        false
+      )
     );
   });
 

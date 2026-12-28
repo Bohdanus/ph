@@ -4,6 +4,9 @@ import { useApp, type DocumentImportOptions, type UseAppType } from '../useApp.t
 import { createMockImageBitmap } from '@/__tests__/fixtures/canvas.ts';
 import { createMockLayer } from '@/__tests__/fixtures/layer.ts';
 import type { Selection } from '../../contexts/general-types.ts';
+import { openPhysicalScope } from '../../contexts/open-physical-scope.ts';
+import { rememberSaveFreshness } from '../../contexts/save-freshness.ts';
+import { issueSaveReceipt } from '../../contexts/save-receipt.ts';
 import type { ImageLayerSource, Layer } from '../../contexts/layer-types.ts';
 import type { PsdDocument } from '../../contexts/psd-utils.ts';
 import type { ToolName } from '../../contexts/tool-types.ts';
@@ -11,8 +14,10 @@ import type { ImageUploadResponse } from '../../contexts/useFile.tsx';
 import {
   claimDocumentGesture,
   isDocumentGestureOpen,
+  isDocumentOperationHeld,
   releaseDocumentOperation,
   resetDocumentGestures,
+  subscribeHeldOperationRefusal,
   transferDocumentGestureToOperation,
 } from '../document-gesture.ts';
 
@@ -51,6 +56,7 @@ vi.mock('../../contexts/StoreContext.tsx', () => ({
       adoptLayerBitmaps: harness.adoptLayerBitmaps,
       isStoreMounted: () => true,
       isWorkspaceShell: () => false,
+      hasPendingHistoryReplayPresentation: () => false,
     },
     harness.dispatch,
   ],
@@ -211,13 +217,54 @@ describe('useApp failure paths', () => {
     );
   });
 
-  it('marks the document as saved through a batched update', () => {
-    useApp().handleImageSave({ fileName: 'out.png', format: 'image/png' });
+  it('hands the Store the receipt the Save writer issued, and says whether the document is unchanged since', () => {
+    const receipt = issueSaveReceipt({
+      documentId: 'doc-1',
+      fileName: 'out.png',
+      cursor: { documentRevision: 3, branchRevision: 1, historyIndex: 4 },
+    });
+    const saved = rememberSaveFreshness({ fileName: 'out.png', format: 'image/png' }, () => undefined, receipt);
+    useApp().handleImageSave(saved);
 
     expect(harness.dispatch).toHaveBeenCalledExactlyOnceWith({
-      type: 'BATCH_UPDATES',
-      payload: { fileName: 'out.png', hasUnsavedChanges: false },
+      type: 'APPLY_SAVE_RECEIPT',
+      payload: { receipt, markSaved: true },
     });
+  });
+
+  it('does not mark the document saved when the document was edited while the file was written', () => {
+    const receipt = issueSaveReceipt({
+      documentId: 'doc-1',
+      fileName: 'out.png',
+      cursor: { documentRevision: 3, branchRevision: 1, historyIndex: 4 },
+    });
+    useApp().handleImageSave(
+      rememberSaveFreshness(
+        { fileName: 'out.png', format: 'image/png', documentSinceSave: 'edited' },
+        () => 'edited',
+        receipt
+      )
+    );
+
+    expect(harness.dispatch).toHaveBeenCalledExactlyOnceWith({
+      type: 'APPLY_SAVE_RECEIPT',
+      payload: { receipt, markSaved: false },
+    });
+  });
+
+  it('drops a result no writer issued a receipt for, and one for a document that is no longer live', () => {
+    Object.assign(harness.state, { documentId: 'doc-1' });
+    // Nothing infers the live document for a result that names none.
+    useApp().handleImageSave({ fileName: 'out.png', format: 'image/png' });
+    const receipt = issueSaveReceipt({
+      documentId: 'doc-1',
+      fileName: 'out.png',
+      cursor: { documentRevision: 3, branchRevision: 1, historyIndex: 4 },
+    });
+    useApp().handleImageSave(
+      rememberSaveFreshness({ fileName: 'out.png', format: 'image/png' }, () => 'replaced', receipt)
+    );
+    expect(harness.dispatch).not.toHaveBeenCalled();
   });
 
   it('preserves the active selection when a dirty tool is committed on the way to another tool', () => {
@@ -254,15 +301,45 @@ describe('useApp failure paths', () => {
 
     afterEach(() => resetDocumentGestures());
 
-    it('is cancelled by switching tool, before the outgoing tool is committed', () => {
+    it('refuses a switch to another tool, said and with nothing committed, discarded or cancelled (PEWORK-1633)', () => {
       harness.state.toolName = 'draw';
       const abort = holdPendingEdit();
+      const said = vi.fn();
+      const off = subscribeHeldOperationRefusal(said);
+
+      expect(useApp().goToTool('paint-bucket')).toBe(false);
+      off();
+
+      expect(abort).not.toHaveBeenCalled();
+      expect(isDocumentOperationHeld()).toBe(true);
+      expect(said).toHaveBeenCalledTimes(1);
+      expect(harness.layerMocks.commitDirtyTool).not.toHaveBeenCalled();
+      expect(harness.dispatch).not.toHaveBeenCalled();
+    });
+
+    it('switches again, as a fresh deliberate choice, once the edit has settled', () => {
+      harness.state.toolName = 'draw';
+      claimDocumentGesture('paint-stroke', 1);
+      const ticket = transferDocumentGestureToOperation('paint-stroke', 1, { abort: vi.fn() });
+      expect(useApp().goToTool('paint-bucket')).toBe(false);
+
+      releaseDocumentOperation(ticket!);
+      expect(useApp().goToTool('paint-bucket')).not.toBe(false);
+      expect(harness.layerMocks.commitDirtyTool).toHaveBeenCalledOnce();
+      expect(harness.dispatch).toHaveBeenCalledWith({ type: 'SET_TOOL_NAME', payload: 'paint-bucket' });
+    });
+
+    it('says nothing about a pointer gesture that has not become an operation, which its owner still owns', () => {
+      harness.state.toolName = 'draw';
+      claimDocumentGesture('paint-stroke', 1);
+      const said = vi.fn();
+      const off = subscribeHeldOperationRefusal(said);
 
       useApp().goToTool('paint-bucket');
+      off();
 
-      expect(abort).toHaveBeenCalledTimes(1);
-      expect(isDocumentGestureOpen()).toBe(false);
-      expect(harness.layerMocks.commitDirtyTool).toHaveBeenCalledOnce();
+      expect(said).not.toHaveBeenCalled();
+      expect(isDocumentGestureOpen()).toBe(true);
     });
 
     it('is left alone when the tool chosen is the one already active', () => {
@@ -273,6 +350,41 @@ describe('useApp failure paths', () => {
 
       expect(abort).not.toHaveBeenCalled();
       expect(isDocumentGestureOpen()).toBe(true);
+    });
+  });
+
+  describe('while a file decodes (PEWORK-1749)', () => {
+    const decodeToken = Symbol('held-decode');
+    beforeEach(() => openPhysicalScope().decoding.set(decodeToken, 'held.png'));
+    afterEach(() => openPhysicalScope().decoding.delete(decodeToken));
+
+    it('refuses a switch to another tool before it commits, discards or cancels anything', () => {
+      harness.state.toolName = 'draw';
+      // A stroke that began before the decode held the page (a decode cannot start over one, so the order is the stroke first).
+      openPhysicalScope().decoding.delete(decodeToken);
+      expect(claimDocumentGesture('paint-stroke', 1)).toBe(true);
+      openPhysicalScope().decoding.set(decodeToken, 'held.png');
+      expect(useApp().goToTool('paint-bucket')).toBe(false);
+      // Not even the stroke's pending edit is cancelled: a refused switch leaves the tool and what it holds as they were.
+      expect(isDocumentGestureOpen()).toBe(true);
+      expect(harness.layerMocks.commitDirtyTool).not.toHaveBeenCalled();
+      expect(harness.dispatch).not.toHaveBeenCalled();
+      resetDocumentGestures();
+    });
+
+    it('answers the tool that is already active with no work at all, so a draft the tool holds is kept', () => {
+      harness.state.toolName = 'text';
+      expect(useApp().goToTool('text')).toBe(true);
+      expect(harness.layerMocks.commitDirtyTool).not.toHaveBeenCalled();
+      expect(harness.dispatch).not.toHaveBeenCalled();
+    });
+
+    it('works as before once the decode has ended', () => {
+      harness.state.toolName = 'draw';
+      openPhysicalScope().decoding.delete(decodeToken);
+      expect(useApp().goToTool('paint-bucket')).toBe(true);
+      expect(harness.layerMocks.commitDirtyTool).toHaveBeenCalledOnce();
+      expect(harness.dispatch).toHaveBeenCalledExactlyOnceWith({ type: 'SET_TOOL_NAME', payload: 'paint-bucket' });
     });
   });
 

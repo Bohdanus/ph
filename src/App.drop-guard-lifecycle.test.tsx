@@ -52,6 +52,8 @@ vi.mock('./contexts/useCurrentTool.tsx', () => ({
 }));
 vi.mock('./contexts/useFile.tsx', () => ({
   FileProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  // No file context in this tree: Add Photo holds no Open custody here.
+  useOptionalFile: () => undefined,
 }));
 vi.mock('./hooks/useKeyboardEvents.tsx', () => ({
   KeyboardEventsProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,

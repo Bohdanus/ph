@@ -22,6 +22,7 @@
  * `presentationBounds` is set); `contentOf` reports its revision and size. The input is only read.
  */
 import { refusal, refuse, validateTopology, type ValidatedTopology } from './validate.ts';
+import { describeTopologyError } from './diagnostics.ts';
 import { TOPOLOGY_VERSION, type TopologyResult } from './types.ts';
 
 /** A legacy draw rectangle (`Pos`). */
@@ -166,6 +167,6 @@ export function migrateFlatLayers(
   try {
     return migrateUnsafe(layers, options);
   } catch (error) {
-    return refuse([refusal('malformed', null, `flat record could not be read: ${String(error)}`)]);
+    return refuse([refusal('malformed', null, `flat record could not be read: ${describeTopologyError(error)}`)]);
   }
 }

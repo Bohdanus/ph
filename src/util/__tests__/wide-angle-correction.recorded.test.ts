@@ -1,8 +1,15 @@
 /**
  * PEWORK-1393: valid input gives what the module gave before the work bounds, the signal and the invalid-pixel count, to the bit for
- * the rendered bytes and to nine digits for the fit. The values below were recorded by the module as it was before those changes
+ * the rendered bytes and to the solver's own accuracy for the fit. The values below were recorded by the module as it was before those changes
  * (the parent of the first commit of the card's bounds work) from the seeded inputs that the two generators here make, 40 renders
  * and 14 fits. The fits end after 0 to 60 iterations, converged and not, with weights, short lines, a ridge and iteration limits.
+ *
+ * The rendered bytes are exact on every platform. The fit is an iterative least-squares solve whose answers move with the last bit of
+ * the trigonometry it calls, and that last bit differs between builds of the maths library: on hosted Linux the recorded fits came out
+ * 3e-9 to 7e-9 away in the parameters, some after two fewer or four more iterations, and one fit held at the iteration limit 7e-6 away.
+ * Emulating one-unit noise in `sin`, `cos`, `tan`, `atan`, `atan2`, `pow`, `exp`, `log` and `hypot` over six seeds reproduced that spread
+ * (parameters up to 4e-8, 1e-5 for the fit held at the limit, iteration counts up to 12 apart), so the fits are compared to a bound 25 times the
+ * first (1e-6) and 9 times the second (1e-4), and the iteration count is compared exactly only where the limit sets it, not the solver.
  */
 import { describe, expect, it } from 'vitest';
 
@@ -155,6 +162,17 @@ const SOLVES: (readonly [number, number, number, number, number, boolean, boolea
   [0.425274337444372, 0.9316108911776062, 2.149320566001938, 0.918490014783122, 10, true, true, 49, 1],
 ];
 
+/** The solver's default iteration limit (see `maxIterations` in the module). */
+const DEFAULT_MAX_ITERATIONS = 60;
+/** The most steps a fit may stop away from the recorded count: the measured spread under library noise was 12. */
+const ITERATION_SPREAD = 15;
+/** A fit cut off at or below this many steps has not travelled far enough for library noise to move it. */
+const FEW_STEPS = 5;
+/** How far a fit that stopped by itself may land from the recorded one: about 25 times the largest spread measured. */
+const STOPPED_BOUND = 1e-6;
+/** The same for a fit held at its iteration limit: about 9 times the largest spread measured. */
+const HELD_AT_LIMIT_BOUND = 1e-4;
+
 describe('valid input still gives what it gave before the work bounds (PEWORK-1393)', () => {
   it.each(RENDER_HASHES.map((hash, i) => [i + 1, hash] as const))('render %s gives the recorded bytes', (n, hash) => {
     const { source, params, fit } = renderInput(n * 7919);
@@ -174,11 +192,21 @@ describe('valid input still gives what it gave before the work bounds (PEWORK-13
         return;
       }
       if (!solution.ok) throw new Error(solution.reason);
-      expect(solution.params.k1).toBeCloseTo(recorded[0], 9);
-      expect(solution.params.blend).toBeCloseTo(recorded[1], 9);
+      const limit = options.maxIterations ?? DEFAULT_MAX_ITERATIONS;
+      // A fit that ran into its iteration limit is still on a slope, so the library's last bit moves it further.
+      const heldAtLimit = recorded[4] >= limit;
+      // Only a fit held after many steps is still travelling along a slope; one cut off after a few has none to amplify.
+      const bound = heldAtLimit && limit > FEW_STEPS ? HELD_AT_LIMIT_BOUND : STOPPED_BOUND;
+      expect(Math.abs(solution.params.k1 - recorded[0])).toBeLessThanOrEqual(bound);
+      expect(Math.abs(solution.params.blend - recorded[1])).toBeLessThanOrEqual(bound);
+      // The residual before the fit is a closed form at the identity: no solver, so the tight digits stay.
       expect(solution.rmsBefore).toBeCloseTo(recorded[2], 9);
-      expect(solution.rmsAfter).toBeCloseTo(recorded[3], 9);
-      expect(solution.iterations).toBe(recorded[4]);
+      expect(Math.abs(solution.rmsAfter - recorded[3])).toBeLessThanOrEqual(bound);
+      if (heldAtLimit) expect(solution.iterations).toBe(recorded[4]);
+      else {
+        expect(solution.iterations).toBeLessThan(limit);
+        expect(Math.abs(solution.iterations - recorded[4])).toBeLessThanOrEqual(ITERATION_SPREAD);
+      }
       expect(solution.converged).toBe(recorded[5]);
       expect(solution.identifiable).toBe(recorded[6]);
       expect(solution.residualCount).toBe(recorded[7]);

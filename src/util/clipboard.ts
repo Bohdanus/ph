@@ -11,6 +11,9 @@ type CopyRectToClipboardParams = {
 
 type ReadImageFromClipboardParams = {
   clipboard?: Pick<Clipboard, 'read'> | null;
+  /** Check before fetching a representation, including after a failed attempt on a previous one. */
+  acceptsType?: (mimeType: string) => boolean;
+  isWanted?: () => boolean;
   decodeImage: (blob: Blob, mimeType: string) => Promise<ImageBitmap>;
 };
 
@@ -59,8 +62,21 @@ export async function copyRectToClipboard({
   }
 }
 
+/**
+ * Thrown by a decoder to say that the image is turned away for good: no other encoding of it, and no other item, is to be
+ * read or decoded in its place. Any other error means only that this encoding could not be used.
+ */
+export class ClipboardImageTurnedAway extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ClipboardImageTurnedAway';
+  }
+}
+
 export async function readImageFromClipboard({
   clipboard = typeof navigator !== 'undefined' ? navigator.clipboard : null,
+  acceptsType = (type) => type.startsWith('image/'),
+  isWanted,
   decodeImage,
 }: ReadImageFromClipboardParams): Promise<{ bitmap: ImageBitmap; mimeType: string } | null> {
   if (!clipboard?.read) return null;
@@ -68,12 +84,17 @@ export async function readImageFromClipboard({
   try {
     const items = await clipboard.read();
     for (const item of items) {
-      for (const mimeType of item.types.filter((type) => type.startsWith('image/'))) {
+      for (const mimeType of item.types) {
+        if (isWanted && !isWanted()) return null;
+        if (!acceptsType(mimeType)) continue;
         try {
           const blob = await item.getType(mimeType);
+          if (isWanted && !isWanted()) return null;
           const bitmap = await decodeImage(blob, mimeType);
           return { bitmap, mimeType };
-        } catch {
+        } catch (error) {
+          // The image was turned away for good: the other encodings are not even fetched.
+          if (error instanceof ClipboardImageTurnedAway) return null;
           // An item may expose multiple image encodings; keep trying after an unsupported one.
         }
       }

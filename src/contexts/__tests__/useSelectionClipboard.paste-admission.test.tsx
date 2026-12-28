@@ -501,7 +501,8 @@ describe('system PNG paste is admitted before the full decode (PEWORK-1487)', ()
 
     expect(await pasteSystem(harness)).toBe(false);
     expect(names(harness)).toHaveLength(1);
-    expect(bitmaps[0]!.close).toHaveBeenCalledTimes(1);
+    expect(decode).not.toHaveBeenCalled();
+    expect(bitmaps).toHaveLength(0);
     expect(used(ledger)).toEqual({ live: 0, pending: 0 });
   });
 

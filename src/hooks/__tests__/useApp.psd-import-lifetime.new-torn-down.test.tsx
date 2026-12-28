@@ -1,13 +1,10 @@
-// Goes in src/hooks/__tests__/useApp.psd-import-lifetime.open-defect.test.tsx (a new test file under src/: no registration needed).
-//
-// OPEN DEFECT (independent review of PEWORK-1428): the two `it.fails` tests are tripwires that state the required behaviour and fail
-// today; when a torn-down editor's New stops overtaking a live editor's import, flip them to `it`.
+// A torn-down editor's New does not overtake a live editor's pending import (PEWORK-1428, fixed with PEWORK-1650).
 //
 // PEWORK-1428 made `setImageFromUpload` on a torn-down provider refuse before it bumps the module-wide import revision, so it can no
-// longer overtake a live provider's import. `setBlankImage` has no such fence: called on a torn-down provider it still does
-// `imageImportRevision++`, which silently drops a layered import that a live provider has pending (the live import resolves false and
-// opens nothing). The same holds at the parent of that commit. The App mounts a single StoreProvider, so this needs a late callback of
-// a provider that is gone while another is live (a remount, a test harness); severity low.
+// longer overtake a live provider's import. `setBlankImage` now has the same fence: called on a torn-down provider it returns before
+// `imageImportRevision++`, which used to silently drop a layered import that a live provider had pending (the live import resolved
+// false and opened nothing). The App mounts a single StoreProvider, so this needs a late callback of a provider that is gone while
+// another is live (a remount, a test harness).
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -108,7 +105,7 @@ async function startPendingImport(live: ReturnType<typeof mount>['result']) {
 }
 
 describe('a torn-down editor does not overtake a live editor’s pending import', () => {
-  it.fails('its New leaves the import revision, and so the live import, alone', async () => {
+  it('its New leaves the import revision, and so the live import, alone', async () => {
     const live = mount();
     const dead = mount();
     const { setBlankImage } = dead.result.current.app;
@@ -128,7 +125,7 @@ describe('a torn-down editor does not overtake a live editor’s pending import'
     live.unmount();
   });
 
-  it.fails('the live import still opens after the torn-down editor’s New', async () => {
+  it('the live import still opens after the torn-down editor’s New', async () => {
     const live = mount();
     const dead = mount();
     const { setBlankImage } = dead.result.current.app;

@@ -1,13 +1,15 @@
 import { act, fireEvent, render } from '@testing-library/react';
 import { useEffect } from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { isDocumentGestureOpen, readDocumentGesture, resetDocumentGestures } from '../../../hooks/document-gesture.ts';
 import { DrawToolArea } from '../DrawToolArea.tsx';
+import * as drawTools from '../../../tools/draw.ts';
 import { drawLine } from '../../../util/draw.ts';
 import { encodeRasterSelectionMask } from '../../../util/selection-mask.ts';
 import type { Selection } from '../../../contexts/general-types.ts';
 
 const createLayerFromToolMock = vi.hoisted(() => vi.fn());
+const getLocalCoords = vi.hoisted(() => vi.fn((event: PointerEvent) => ({ x: event.clientX, y: event.clientY })));
 const pointerState = vi.hoisted(() => ({
   isMouseDown: { current: false },
   activePointer: null as number | null | undefined,
@@ -89,7 +91,7 @@ vi.mock('../../../hooks/usePointerPosition.ts', () => ({
         pointerState.activePointer = event.pointerId;
         return true;
       }),
-      isPointerMoveValid: vi.fn(() => pointerState.isMouseDown.current),
+      isPointerMoveValid: vi.fn((event: PointerEvent) => pointerState.activePointer === event.pointerId),
       isPointerUpValid: vi.fn((event: PointerEvent) => {
         if (event.button !== 0) return false;
         if (pointerState.activePointer !== event.pointerId) return false;
@@ -101,7 +103,7 @@ vi.mock('../../../hooks/usePointerPosition.ts', () => ({
         pointerState.activePointer = null;
         pointerState.isMouseDown.current = false;
       }),
-      getLocalCoords: (event: PointerEvent) => ({ x: event.clientX, y: event.clientY }),
+      getLocalCoords,
       isMouseDown: pointerState.isMouseDown,
     };
   },
@@ -369,6 +371,338 @@ describe('DrawToolArea', () => {
 
     expect(overlayCtx.getImageData).toHaveBeenCalled();
     expect(createLayerFromToolMock).not.toHaveBeenCalled();
+  });
+
+  describe('private selection preview tiles', () => {
+    beforeEach(() => {
+      vi.useRealTimers();
+      resetDocumentGestures();
+      const bounds = { x: 0, y: 0, width: 300, height: 200 };
+      storeState.selections = [
+        {
+          id: 'preview-tiles',
+          points: [
+            [
+              { x: 0, y: 0 },
+              { x: 300, y: 0 },
+              { x: 300, y: 200 },
+              { x: 0, y: 200 },
+            ],
+          ],
+          isActive: true,
+          pos: bounds,
+          metadata: { antiAlias: false, featherRadius: 0 },
+        },
+      ];
+      storeState.activeSelectionId = 'preview-tiles';
+      toolArgsState.current = { ...toolArgsState.current, toolName: 'brush' };
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    const mount = () => {
+      const overlay = makeMockContext() as unknown as CanvasRenderingContext2D;
+      const view = render(<DrawToolArea overlayCtxRef={{ current: overlay }} />);
+      const area = view.container.firstElementChild as HTMLDivElement;
+      const event = { pointerId: 7, button: 0, clientX: 250, clientY: 40 };
+      const tiles = () => [
+        ...new Set(vi.mocked(overlay.drawImage).mock.calls.map(([tile]) => tile as OffscreenCanvas)),
+      ];
+      return {
+        ...view,
+        area,
+        overlay,
+        tiles,
+        press: () => fireEvent.pointerDown(area, event),
+        move: () => fireEvent.pointerMove(area, { ...event, clientX: 270 }),
+        release: () => fireEvent.pointerUp(area, { ...event, clientX: 272 }),
+      };
+    };
+
+    it.each(['pen', 'spray'])(
+      'reuses live tiles across a %s stroke and retires them after its final paint',
+      (penType) => {
+        toolArgsState.current = { ...toolArgsState.current, penType };
+        const { area, overlay, tiles, press, move, release } = mount();
+        press();
+        const [left, right] = tiles();
+        expect([left?.width, right?.width]).toEqual([256, 44]);
+        move();
+        fireEvent.pointerCancel(area, { pointerId: 99 });
+        expect([left.width, right.width]).toEqual([256, 44]);
+
+        release();
+        expect(tiles()).toEqual([left, right]);
+        expect([left.width, left.height, right.width, right.height]).toEqual([0, 0, 0, 0]);
+        expect(createLayerFromToolMock).toHaveBeenCalledTimes(1);
+        expect(overlay.canvas).toMatchObject({ width: 640, height: 480 });
+
+        press();
+        expect(
+          tiles()
+            .slice(2)
+            .map((tile) => tile.width)
+        ).toEqual([256, 44]);
+      }
+    );
+
+    it.each(['no overlap', 'invisible', 'refusal', 'lost release', 'owner cancel', 'unmount'] as const)(
+      'retires the exact tiles at %s',
+      (outcome) => {
+        if (outcome === 'no overlap') {
+          storeState.selections[0].pos = { x: 0, y: 0, width: 2, height: 2 };
+          storeState.selections[0].points = [
+            [
+              { x: 0, y: 0 },
+              { x: 2, y: 0 },
+              { x: 2, y: 2 },
+              { x: 0, y: 2 },
+            ],
+          ];
+        }
+        const { area, overlay, tiles, press, move, release, unmount } = mount();
+        if (outcome === 'invisible') {
+          vi.mocked(overlay.getImageData).mockImplementation(
+            (_x, _y, width, height) => ({ data: new Uint8ClampedArray(width * height * 4) }) as ImageData
+          );
+        }
+        if (outcome === 'refusal') createLayerFromToolMock.mockReturnValueOnce(null);
+        press();
+        move();
+        const allocated = tiles();
+        expect(allocated).toHaveLength(2);
+
+        if (outcome === 'owner cancel') fireEvent.pointerCancel(area, { pointerId: 7 });
+        else if (outcome === 'unmount') unmount();
+        else if (outcome === 'lost release') act(() => pointerState.onPointerLost?.('ended'));
+        else release();
+
+        expect(allocated.map(({ width, height }) => [width, height])).toEqual([
+          [0, 0],
+          [0, 0],
+        ]);
+        expect(createLayerFromToolMock).toHaveBeenCalledTimes(
+          outcome === 'refusal' || outcome === 'lost release' ? 1 : 0
+        );
+        expect(isDocumentGestureOpen()).toBe(false);
+      }
+    );
+
+    it.each(['alias', 'different tile'] as const)('continues a release after a resize refuses: %s', (which) => {
+      const badWidth = vi.fn(() => {
+        throw new Error('resize refused');
+      });
+      const badHeight = vi.fn();
+      const bad = Object.defineProperties(new OffscreenCanvas(256, 200), {
+        width: { get: () => 256, set: badWidth },
+        height: { get: () => 200, set: badHeight },
+      });
+      const other = new OffscreenCanvas(44, 200);
+      const makeTile = vi
+        .spyOn(drawTools, 'createSelectionMaskCanvas')
+        .mockReturnValueOnce(bad)
+        .mockReturnValueOnce(which === 'alias' ? bad : other);
+      const { press, release } = mount();
+      press();
+      release();
+      expect(makeTile).toHaveBeenCalledTimes(2);
+      expect(badWidth).toHaveBeenCalledExactlyOnceWith(0);
+      expect(badHeight).toHaveBeenCalledExactlyOnceWith(0);
+      expect(createLayerFromToolMock).toHaveBeenCalledTimes(1);
+      if (which === 'different tile') expect(other).toMatchObject({ width: 0, height: 0 });
+    });
+
+    it.each(['preview', 'commit'] as const)('cleans up a thrown %s and accepts another stroke', (stage) => {
+      const { overlay, press, move, release, tiles } = mount();
+      const fault = new Error(`${stage} refused`);
+      const reported: unknown[] = [];
+      const recordError = (event: ErrorEvent) => {
+        reported.push(event.error);
+        event.preventDefault();
+      };
+      window.addEventListener('error', recordError);
+      try {
+        press();
+        move();
+        const allocated = tiles();
+        if (stage === 'preview') {
+          vi.mocked(overlay.drawImage).mockImplementationOnce(() => {
+            throw fault;
+          });
+        } else {
+          createLayerFromToolMock.mockImplementationOnce(() => {
+            expect(allocated.map((tile) => tile.width)).toEqual([0, 0]);
+            throw fault;
+          });
+        }
+        release();
+
+        expect(reported).toEqual([fault]);
+        expect(allocated.map((tile) => tile.width)).toEqual([0, 0]);
+        expect(isDocumentGestureOpen()).toBe(false);
+
+        press();
+        expect(
+          tiles()
+            .slice(2)
+            .map((tile) => tile.width)
+        ).toEqual([256, 44]);
+        release();
+      } finally {
+        window.removeEventListener('error', recordError);
+      }
+    });
+
+    it.each(['accepted', 'refused', 'commit throws', 'preview throws'] as const)(
+      'preserves the %s outcome even when the overlay also fails to clean up',
+      (outcome) => {
+        const { overlay, press, release, tiles } = mount();
+        const primary = new Error('primary draw failure');
+        const secondary = new Error('overlay cleanup failure');
+        const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+        const reported: unknown[] = [];
+        const recordError = (event: ErrorEvent) => {
+          reported.push(event.error);
+          event.preventDefault();
+        };
+        window.addEventListener('error', recordError);
+        try {
+          press();
+          const allocated = tiles();
+          if (outcome === 'preview throws') {
+            vi.mocked(overlay.drawImage).mockImplementationOnce(() => {
+              vi.mocked(overlay.restore).mockImplementationOnce(() => {
+                throw secondary;
+              });
+              throw primary;
+            });
+          } else {
+            createLayerFromToolMock.mockImplementationOnce(() => {
+              vi.mocked(overlay.clearRect).mockImplementationOnce(() => {
+                throw secondary;
+              });
+              if (outcome === 'commit throws') throw primary;
+              return outcome === 'refused' ? null : undefined;
+            });
+          }
+
+          release();
+
+          expect(reported).toEqual(outcome.endsWith('throws') ? [primary] : []);
+          expect(report).toHaveBeenCalledExactlyOnceWith('Unable to clean up the Draw preview', secondary);
+          expect(allocated.map((tile) => tile.width)).toEqual([0, 0]);
+          expect(readDocumentGesture()).toBeNull();
+          expect(createLayerFromToolMock).toHaveBeenCalledTimes(outcome === 'preview throws' ? 0 : 1);
+          press();
+          release();
+          expect(createLayerFromToolMock).toHaveBeenCalledTimes(outcome === 'preview throws' ? 1 : 2);
+        } finally {
+          window.removeEventListener('error', recordError);
+        }
+      }
+    );
+
+    it.each(['move coordinates', 'move scheduling', 'release coordinates'] as const)(
+      'cleans up an accepted pointer when %s throws and accepts the next stroke',
+      (phase) => {
+        const { area, tiles, press, move, release } = mount();
+        const fault = new Error('input processing failed');
+        const errors: unknown[] = [];
+        const record = (event: ErrorEvent) => {
+          errors.push(event.error);
+          event.preventDefault();
+        };
+        window.addEventListener('error', record);
+        try {
+          press();
+          const abandoned = tiles();
+          expect(abandoned).toHaveLength(2);
+          const moves = getLocalCoords.mock.calls.length;
+          fireEvent.pointerMove(area, { pointerId: 99, clientX: 265, clientY: 40 });
+          fireEvent.pointerUp(area, { pointerId: 99, button: 0 });
+          expect(getLocalCoords).toHaveBeenCalledTimes(moves);
+          expect(readDocumentGesture()).toEqual({ kind: 'brush-stroke', pointerId: 7 });
+
+          const throwFault = () => {
+            throw fault;
+          };
+          if (phase === 'move scheduling') {
+            vi.spyOn(window, 'requestAnimationFrame').mockImplementationOnce(throwFault);
+          } else {
+            getLocalCoords.mockImplementationOnce(throwFault);
+          }
+          if (phase === 'release coordinates') release();
+          else move();
+
+          expect(errors).toEqual([fault]);
+          expect(readDocumentGesture()).toBeNull();
+          expect(pointerState.activePointer).toBeNull();
+          expect(abandoned.map(({ width, height }) => [width, height])).toEqual([
+            [0, 0],
+            [0, 0],
+          ]);
+          expect(createLayerFromToolMock).not.toHaveBeenCalled();
+          press();
+          release();
+          expect(createLayerFromToolMock).toHaveBeenCalledTimes(1);
+        } finally {
+          window.removeEventListener('error', record);
+        }
+      }
+    );
+
+    it('releases the pointer and the tiles when a scheduled preview throws', () => {
+      const queued: FrameRequestCallback[] = [];
+      vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+        queued.push(callback);
+        return queued.length;
+      });
+      const { overlay, press, move, release, tiles } = mount();
+      press();
+      move();
+      const old = tiles();
+      const fault = new Error('tile could not be drawn');
+      vi.mocked(overlay.drawImage).mockImplementationOnce(() => {
+        throw fault;
+      });
+
+      expect(() => act(() => queued[0](20))).toThrow(fault);
+      expect(old.map((tile) => tile.width)).toEqual([0, 0]);
+      expect(readDocumentGesture()).toBeNull();
+      expect(createLayerFromToolMock).not.toHaveBeenCalled();
+
+      press();
+      release();
+      expect(createLayerFromToolMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('rejects a cancelled queued frame even after a new stroke has queued work', () => {
+      const queued: FrameRequestCallback[] = [];
+      vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+        queued.push(callback);
+        return queued.length;
+      });
+      const cancel = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+      const { area, tiles, press, move } = mount();
+      press();
+      move();
+      const old = tiles();
+      fireEvent.pointerCancel(area, { pointerId: 7 });
+      expect(cancel).toHaveBeenCalledWith(1);
+
+      press();
+      move();
+      const next = tiles().slice(2);
+      vi.mocked(drawLine).mockClear();
+      act(() => queued[0](20));
+      expect(drawLine).not.toHaveBeenCalled();
+      expect(old.map((tile) => tile.width)).toEqual([0, 0]);
+      expect(next.map((tile) => tile.width)).toEqual([256, 44]);
+      act(() => queued[1](30));
+      expect(drawLine).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('draws the preview while the pointer is dragging', () => {

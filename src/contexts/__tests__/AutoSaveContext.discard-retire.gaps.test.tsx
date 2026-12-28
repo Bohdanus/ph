@@ -452,7 +452,7 @@ describe('GAP: ownership follows the copy that was actually opened, and only whe
     expect(storage.log).not.toContain('cmp:deleted');
   });
 
-  it('Recover opens the copy that is on the slot when it runs; that copy is then retired with the document', async () => {
+  it('Recover refuses a copy that replaced the offered one and offers it; the Recover that follows opens it, and it is then retired with the document', async () => {
     storage.slot = structuredClone(CRASHED);
     const h = await load();
     expect(h.autoSave.autosaveMetadata).toEqual(CRASHED.metadata);
@@ -464,6 +464,14 @@ describe('GAP: ownership follows the copy that was actually opened, and only whe
     storage.slot = structuredClone(newer);
     const { loadPsd } = await import('../psd-utils.ts');
     vi.mocked(loadPsd).mockResolvedValueOnce(psdDocument(['a-background', 'a-stroke']));
+    await act(async () => {
+      await h.autoSave.recoverFromAutosave();
+    });
+    // The click was about the copy that was on offer: the newer one is shown instead and nothing is opened or deleted.
+    expect(loadPsd).not.toHaveBeenCalled();
+    expect(h.store.hasUnsavedChanges).toBe(false);
+    expect(h.autoSave.autosaveMetadata).toEqual(newer.metadata);
+    slotIs(newer);
     await act(async () => {
       await h.autoSave.recoverFromAutosave();
     });

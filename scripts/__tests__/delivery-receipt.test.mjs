@@ -789,10 +789,16 @@ describe('scripts/delivery-receipt.mjs', () => {
       expect(gitVariables.sort()).toEqual([
         'GIT_CONFIG_GLOBAL',
         'GIT_CONFIG_NOSYSTEM',
+        'GIT_GRAFT_FILE',
+        'GIT_NO_REPLACE_OBJECTS',
         'GIT_OPTIONAL_LOCKS',
         'GIT_TERMINAL_PROMPT',
       ]);
-      expect(options.env.PATH).toBe('/bin');
+      expect(options.env).toMatchObject({
+        PATH: '/bin',
+        GIT_GRAFT_FILE: '',
+        GIT_NO_REPLACE_OBJECTS: '1',
+      });
     });
 
     it('createGit reports a git that cannot start as no status, never as success', () => {

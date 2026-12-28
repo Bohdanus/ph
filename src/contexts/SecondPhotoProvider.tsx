@@ -1,5 +1,5 @@
 import { documentRequestCount } from '../hooks/document-requests.ts';
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { v4 as uuidv4 } from 'uuid';
 import { OPEN_DOCUMENT_ACTION } from '../util/constants.ts';
 import { leftSurfacesUnfreed, prepareDocumentSurfaces } from '../util/document-surfaces.ts';
@@ -10,6 +10,8 @@ import { retryDisplayBacking } from './display-backing.ts';
 import { getAssetRegistry } from './asset-registry.ts';
 import { loadDocumentFile } from './image-load-save-utils.ts';
 import { useStore } from './StoreContext.tsx';
+import { useOptionalFile } from './useFile.tsx';
+import type { OpenCustody, OpenReservation } from './open-decode-lane.ts';
 import { useEditorWorkspace } from './WorkspaceContext.tsx';
 import { createOpenTicket } from './open-ticket.ts';
 import {
@@ -74,17 +76,86 @@ function makeDocumentPayload(
 
 const STATUS_LIFETIME_MS = 8_000;
 const OUTDATED_REASON = 'Adding a photo became unavailable while it was loading. Try again.';
+const MEMORY_UNCONFIRMED_REASON =
+  'Memory used for this photo could not be confirmed freed. Save your work and reload before opening or adding another photo.';
+
+/** Whether an add got as far as asking for a producer's memory: from then on a failure can never be taken for "nothing started". */
+interface AddProgress {
+  began: boolean;
+}
+
+/** One chooser: its own element, and the custody hold taken before it was asked for. Events of any other element do nothing. */
+interface PendingPicker {
+  input: HTMLInputElement;
+  hold: OpenReservation | null;
+  stop: () => void;
+}
+
+function createAddPhotoInput(document: Document): HTMLInputElement {
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = 'image/png,.png';
+  input.setAttribute('aria-label', 'Add another photo');
+  input.dataset.testid = 'second-photo-file-input';
+  return input;
+}
 
 export function SecondPhotoProvider({ children }: { children: ReactNode }) {
   const [store] = useStore();
   const owner = useEditorWorkspace();
-  const inputRef = useRef<HTMLInputElement | null>(null);
+  const hostRef = useRef<HTMLSpanElement | null>(null);
+  const pickerRef = useRef<PendingPicker | null>(null);
+  // The listeners are made when the chooser is opened; they call what the latest render made, as a handler would have.
+  const latestPickerEvents = useRef<{
+    change: (picker: PendingPicker) => void;
+    cancel: (picker: PendingPicker) => void;
+  }>({
+    change: () => undefined,
+    cancel: () => undefined,
+  });
   const operationRef = useRef(0);
   const busyRef = useRef(false);
+  // PEWORK-1672: Add Photo and Open share one custody (the Open lane's), so two large images are never decoded at once whichever
+  // command asked first. It is taken synchronously in `openPicker`, before the chooser, and ends when the picker is dismissed or
+  // when the photo's work has settled: published or refused, and its staged canvases and decoder scratch confirmed freed. Without
+  // a FileProvider above there is nothing to share and nothing is held.
+  const fileApi = useOptionalFile();
+  const reserveOpen = fileApi?.reserveOpen;
+  const beginOpen = fileApi?.beginOpen;
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
   const enabled = isSecondPhotoOpenFeatureEnabled();
   const available = hasSecondPhotoOpenAdmission();
+
+  /** Said after whatever the add already said (its own refusal stays readable): the user must not start another large image yet. */
+  const reportMemoryUnconfirmed = useCallback(() => {
+    setStatus((current) =>
+      current.includes(MEMORY_UNCONFIRMED_REASON)
+        ? current
+        : current
+          ? `${current} ${MEMORY_UNCONFIRMED_REASON}`
+          : MEMORY_UNCONFIRMED_REASON
+    );
+  }, []);
+
+  /** Takes `picker` out of service if it is still the waiting one: its element stops listening and leaves the page. A stale one is not. */
+  const takePicker = useCallback((picker: PendingPicker) => {
+    if (pickerRef.current !== picker) return false;
+    pickerRef.current = null;
+    picker.stop();
+    picker.input.remove();
+    return true;
+  }, []);
+
+  /** Ends a picker that produced no file, and gives back the hold it took. Only the waiting picker can: a stale one ends nothing. */
+  const dismissPicker = useCallback(
+    (picker: PendingPicker) => {
+      if (!takePicker(picker)) return false;
+      picker.hold?.release();
+      return true;
+    },
+    [takePicker]
+  );
 
   const finish = useCallback((operation: number, message = '') => {
     if (operation !== operationRef.current) return;
@@ -93,9 +164,8 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
     setStatus(message);
   }, []);
 
-  const openSelectedFile = useCallback(
-    async (file: File) => {
-      const operation = ++operationRef.current;
+  const addSelectedFile = useCallback(
+    async (file: File, operation: number, custody: OpenCustody | null, progress: AddProgress) => {
       let ticket: ReturnType<typeof createOpenTicket> | undefined;
       let bitmap: ImageBitmap | null = null;
       let image: HTMLImageElement | undefined;
@@ -107,6 +177,8 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
       let published = false;
       // Published, but the store could not take ownership of it: nothing else will close it.
       let untracked: ImageBitmap | null = null;
+      // Set when a cleanup step failed or a staged canvas could not be freed: memory the ledger still charges is not known to be gone.
+      let cleanupUncertain = false;
 
       const startedAtRevision = documentImportRevision();
       // An Open, New, drop or recovery asked for from here on was chosen after this photo, so it wins.
@@ -115,16 +187,63 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
       const initialActiveId = initial.activeId;
       const initialActivationEpoch = initial.activationEpoch;
       const initialLive = store.getCurrentState();
+
+      // The custody's own lifetime and the session this photo was asked for, as one answer that only ever turns false (PEWORK-1672,
+      // PEMSG-7460/7473): the lane that gave the custody being torn down or the custody replaced, another active photo, document,
+      // activation, import or request. Without a FileProvider there is no custody to lose. Once it has turned false it stays false
+      // and keeps the reason it first had, so a read that happens to see the old state again cannot revive a producer that was
+      // refused or rename why it was.
+      let overtakenFor: string | null = null;
+      const stillAsPicked = () => {
+        if (overtakenFor) return false;
+        const latest = owner.workspace.getSnapshot();
+        const latestLive = store.getCurrentState();
+        if (custody !== null && !custody.isLive()) overtakenFor = OUTDATED_REASON;
+        else if (documentRequestCount() !== requestsAtPick) {
+          overtakenFor =
+            'Another open or new image was started while this one was loading. Select it again to add the photo.';
+        } else if (
+          latest.activeId !== initialActiveId ||
+          latest.activationEpoch !== initialActivationEpoch ||
+          latestLive.documentId !== initialLive.documentId ||
+          documentImportRevision() !== startedAtRevision
+        ) {
+          overtakenFor = 'The active photo changed while the new image was loading. Select it again to add the photo.';
+        }
+        return !overtakenFor;
+      };
+      /** Why this photo is no longer wanted, or null while it is: the operation, its admission, its custody and its session. */
+      const staleReason = (admission?: { isCurrent: () => boolean }): string | null => {
+        if (operation !== operationRef.current || (admission && !admission.isCurrent())) return OUTDATED_REASON;
+        return stillAsPicked() ? null : overtakenFor;
+      };
+      const refuseIfStale = (admission?: { isCurrent: () => boolean }) => {
+        const reason = staleReason(admission);
+        if (reason) throw new Error(reason);
+      };
+
       if (
         !initialActiveId ||
         !initialLive.hasImage ||
         initial.sessions.find((session) => session.id === initialActiveId)?.data.documentId !== initialLive.documentId
       ) {
         finish(operation, 'Open one photo before adding another.');
+        // Nothing was started, so there is nothing to wait for.
+        custody?.();
+        return;
+      }
+      // The custody may already have lapsed (its lane torn down between the chooser's answer and here): no memory has been asked
+      // for, so nothing is started and there is nothing to wait for.
+      const lapsedAtStart = staleReason();
+      if (lapsedAtStart) {
+        finish(operation, lapsedAtStart);
+        custody?.();
         return;
       }
 
       try {
+        // From here a producer may be started, so an exit that was not planned must not give the custody back.
+        progress.began = true;
         const admission = await reserveSecondPhotoOpen(file);
         if (!admission.ok) throw new Error(admission.message);
         scratch = admission.scratch;
@@ -142,24 +261,26 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
             ),
         });
 
-        if (operation !== operationRef.current || !admission.isCurrent()) throw new Error(OUTDATED_REASON);
+        refuseIfStale(admission);
 
         // This loader performs the full static-PNG chunk validation after the reservation and before native image decode.
         // Other formats and APNG are rejected before `createImageBitmap` can materialize another retained raster.
         // The importer also picks a decoder by name and type, and memory was granted for a PNG: neither may send these
         // bytes to another one.
-        const decoded = await loadDocumentFile(new File([file], 'photo.png', { type: 'image/png' }));
+        // The loader asks before each step that reads, allocates or starts a native decode: a request that is no longer this
+        // operation's (superseded, or its admission replaced) stops there instead of running on to the next read.
+        const decoded = await loadDocumentFile(new File([file], 'photo.png', { type: 'image/png' }), {
+          isWanted: () => operation === operationRef.current && admission.isCurrent() && stillAsPicked(),
+        });
         if ('document' in decoded) throw new Error('Only static PNG photos can be added to the open workspace.');
         image = decoded.image;
-        if (operation !== operationRef.current || !admission.isCurrent()) throw new Error(OUTDATED_REASON);
+        refuseIfStale(admission);
 
         if (typeof globalThis.createImageBitmap !== 'function') {
           throw new Error('This browser cannot create a stable photo bitmap.');
         }
         bitmap = await globalThis.createImageBitmap(image);
         image.removeAttribute('src');
-
-        if (operation !== operationRef.current || !admission.isCurrent()) throw new Error(OUTDATED_REASON);
 
         const size = { width: bitmap.width, height: bitmap.height };
         // An EXIF orientation may turn the decoded raster a quarter turn from the header; the bytes are the same.
@@ -173,22 +294,8 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
           throw new Error('The photo is turned by its orientation to a size the reviewed profile does not cover.');
         }
 
-        const askedSince = documentRequestCount() !== requestsAtPick;
-        const latest = owner.workspace.getSnapshot();
-        const latestLive = store.getCurrentState();
-        if (
-          latest.activeId !== initialActiveId ||
-          latest.activationEpoch !== initialActivationEpoch ||
-          latestLive.documentId !== initialLive.documentId ||
-          documentImportRevision() !== startedAtRevision ||
-          askedSince
-        ) {
-          throw new Error(
-            askedSince
-              ? 'Another open or new image was started while this one was loading. Select it again to add the photo.'
-              : 'The active photo changed while the new image was loading. Select it again to add the photo.'
-          );
-        }
+        // The last look before any canvas is staged for it: the photo is asked about again with its bitmap in hand.
+        refuseIfStale(admission);
 
         documentId = uuidv4();
         stagedSurfaces = prepareDocumentSurfaces(
@@ -212,12 +319,20 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
         ticketAttached = true;
         // `ok` with `released` means the charge is already gone: publishing would retain an uncharged bitmap.
         if (ticket.state !== 'adopted') throw new Error('The photo could not be kept in memory. Try again.');
+        // Staging and adopting called out to the document surfaces and the registry: ask once more, last, before the document
+        // is replaced. Past here the cleanup of a refused photo is the one above, charge, canvases and bitmap.
+        refuseIfStale(admission);
 
         try {
-          const outcome = owner.addPhoto({
-            label: file.name,
-            payload: makeDocumentPayload(file.name, documentId, bitmap, size, decoded.resolution),
-          });
+          const photoId = documentId;
+          const photoBitmap = bitmap;
+          const addPhoto = () =>
+            owner.addPhoto({
+              label: file.name,
+              payload: makeDocumentPayload(file.name, photoId, photoBitmap, size, decoded.resolution),
+            });
+          // The photo is published by the custody that decodes it: the Store's foreground gate admits only that (PEWORK-1749).
+          const outcome = custody ? custody.runAsOwner(addPhoto) : addPhoto();
           if (!outcome.ok) {
             throw new Error(
               outcome.reason === 'busy'
@@ -260,6 +375,9 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
         bitmap = null;
         finish(operation);
       } catch (error) {
+        // Cleanup is in doubt until every step below has run: if one of them throws out of here, the exit that follows must not
+        // take the memory for freed.
+        cleanupUncertain = true;
         surfacesUnfreed = leftSurfacesUnfreed(error);
         const faults: unknown[] = [];
         // Each step is its own attempt: one that throws must not skip another, or leave the picker busy.
@@ -275,12 +393,13 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
         if (!published) {
           const registry = getAssetRegistry();
           const chargedId = ticketAttached ? documentId : undefined;
-          // The charge goes back only once the document, its surfaces and its bitmap are all gone.
-          if (chargedId) registry.holdDocumentReleases(chargedId);
-          const disposed = !chargedId || attempt(() => registry.disposeDocument(chargedId));
+          // The charge goes back only once the document, its surfaces and its bitmap are all gone. If it cannot be held back,
+          // the document is not disposed: that would credit it before the rest is known to be gone.
+          const held = !chargedId || attempt(() => registry.holdDocumentReleases(chargedId));
+          const disposed = !chargedId || (held && attempt(() => registry.disposeDocument(chargedId)));
           const cancelled = attempt(() => stagedSurfaces?.cancel());
           const closed = attempt(() => bitmap?.close());
-          if (chargedId && disposed && cancelled && closed) registry.settleDocumentReleases(chargedId);
+          if (chargedId && disposed && cancelled && closed) attempt(() => registry.settleDocumentReleases(chargedId));
           // Likewise a reservation not yet adopted stays charged if its bitmap would not close.
           if (closed) {
             attempt(() => {
@@ -289,32 +408,109 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
             });
           }
         }
-        if (faults.length)
+        if (faults.length) {
           console.error('Add Photo cleanup failed; memory not confirmed freed stays charged', ...faults);
+        }
         finish(
           operation,
           error instanceof Error ? error.message : 'The photo could not be added. The current photo was kept.'
         );
+        // Last, so that a throw anywhere above leaves the doubt in place.
+        cleanupUncertain = faults.length > 0 || surfacesUnfreed;
       } finally {
         // Every decode step has settled and the source buffers are unreferenced. JavaScript cannot observe more than
         // that; the reviewed profile's retained-workspace phase is what measures that nothing else stays.
-        image?.removeAttribute('src');
+        // Nothing below may throw out of this function: from here on the work has begun, and the caller must never take a
+        // failure for "nothing started" and give the custody back. A step that fails is memory not known to be gone instead.
+        try {
+          image?.removeAttribute('src');
+        } catch (fault) {
+          cleanupUncertain = true;
+          console.error(
+            'Add Photo could not detach the decoded image; memory not confirmed freed stays charged',
+            fault
+          );
+        }
+        // The custody is what keeps another producer from starting beside memory that is not known to be gone, so once work has begun it ends here and
+        // only here, once the scratch is handed back and the staged canvases (and any they replaced) are known to be freed. If
+        // something stays charged it is NOT given back: a photo that was accepted stays, and the user is told what to do.
         const drain = () => {
-          try {
-            scratch?.drained();
-            retryDisplayBacking();
-          } catch (error) {
-            console.error('Decoder scratch stays charged: its release failed', error);
+          // Memory a cleanup step could not confirm gone is not credited: the scratch stays charged with it.
+          let drained = !cleanupUncertain;
+          if (drained) {
+            try {
+              scratch?.drained();
+            } catch (error) {
+              drained = false;
+              console.error('Decoder scratch stays charged: its release failed', error);
+            }
           }
+          // A display concern: it says nothing about whether the memory is gone, so it never decides the custody.
+          if (drained) {
+            try {
+              retryDisplayBacking();
+            } catch (error) {
+              console.error('Display backing retry failed', error);
+            }
+          }
+          if (drained) custody?.();
+          else reportMemoryUnconfirmed();
         };
         // The scratch also covers the staged canvases, which a layout effect puts on screen after the photo is published.
         // It stays charged while any of them, or a canvas they replaced, is not known to be freed.
-        if (stagedSurfaces) stagedSurfaces.whenSettled(drain);
-        else if (surfacesUnfreed) console.error('Scratch stays charged: a staged canvas could not be freed');
-        else drain();
+        // If they cannot be confirmed freed, `drain` never runs (the scratch stays charged) and the user is told instead.
+        if (stagedSurfaces) {
+          try {
+            stagedSurfaces.whenSettled(drain, reportMemoryUnconfirmed);
+          } catch (fault) {
+            // It may have taken `drain` before it threw: that run must find the memory in doubt.
+            cleanupUncertain = true;
+            console.error('Scratch stays charged: waiting for the staged canvases failed', fault);
+            reportMemoryUnconfirmed();
+          }
+        } else if (surfacesUnfreed) {
+          console.error('Scratch stays charged: a staged canvas could not be freed');
+          reportMemoryUnconfirmed();
+        } else drain();
       }
     },
-    [finish, owner, store]
+    [finish, owner, reportMemoryUnconfirmed, store]
+  );
+
+  const openSelectedFile = useCallback(
+    async (file: File, fromPicker: OpenReservation | null) => {
+      // The custody is settled BEFORE this file can supersede anything: a file that cannot continue its picker's hold is not a
+      // request, so it neither ends the add that holds the custody nor touches the busy flag it did not set.
+      let settled: OpenCustody | null = null;
+      if (reserveOpen) {
+        settled = fromPicker && beginOpen ? beginOpen(fromPicker, file.name) : null;
+        if (!settled) {
+          // The hold was no longer the custody (its lane went away meanwhile): no add is running, so it ends here.
+          fromPicker?.release();
+          finish(++operationRef.current, OUTDATED_REASON);
+          return;
+        }
+      }
+      const operation = ++operationRef.current;
+      const progress: AddProgress = { began: false };
+      try {
+        await addSelectedFile(file, operation, settled, progress);
+      } catch (error) {
+        if (progress.began) {
+          // Work may have started and something nobody planned for threw: whatever is accepted stays, and the custody is NOT given
+          // back, since memory that may still be charged is exactly what it protects.
+          console.error('Add Photo failed after its work began; memory not confirmed freed stays charged', error);
+          finish(operation);
+          reportMemoryUnconfirmed();
+          return;
+        }
+        // Only the reads before any work began: nothing was started, so the slot goes back and the add did not happen.
+        console.error('Add Photo failed before its work began', error);
+        finish(operation, 'The photo could not be added. The current photo was kept.');
+        settled?.();
+      }
+    },
+    [addSelectedFile, beginOpen, finish, reportMemoryUnconfirmed, reserveOpen]
   );
 
   const openPicker = useCallback(() => {
@@ -329,45 +525,70 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
       setStatus('Open one photo before adding another.');
       return;
     }
-    const input = inputRef.current;
-    if (!input) {
+    const host = hostRef.current;
+    if (!host) {
       setStatus('The photo picker is unavailable. Try again.');
       return;
     }
+    // Each request uses a new element, so the event of an old chooser (a late cancel, a repeated change) can reach no other
+    // request: it finds its own element already out of service. Made before the hold is taken, so a failure here leaks none.
+    const input = createAddPhotoInput(host.ownerDocument);
+    // Before the busy flag, the chooser or any notice but the refusal: a taken custody refuses with nothing else changed.
+    // A taken custody refuses here, and the lane has told the user who holds it.
+    const hold = reserveOpen ? reserveOpen() : null;
+    if (reserveOpen && !hold) return;
+    const change = () => latestPickerEvents.current.change(picker);
+    const cancel = () => latestPickerEvents.current.cancel(picker);
+    const picker: PendingPicker = {
+      input,
+      hold,
+      stop: () => {
+        input.removeEventListener('change', change);
+        input.removeEventListener('cancel', cancel);
+      },
+    };
+    input.addEventListener('change', change);
+    input.addEventListener('cancel', cancel);
+    pickerRef.current = picker;
     busyRef.current = true;
     setBusy(true);
-    input.value = '';
-    input.click();
-  }, [owner, store]);
+    try {
+      host.replaceChildren(input);
+      input.click();
+    } catch (error) {
+      console.error('The photo picker could not be opened', error);
+      busyRef.current = false;
+      setBusy(false);
+      dismissPicker(picker);
+      setStatus('The photo picker is unavailable. Try again.');
+    }
+  }, [dismissPicker, owner, reserveOpen, store]);
 
-  const handleChange = useCallback(
-    (event: ChangeEvent<HTMLInputElement>) => {
-      const input = event.currentTarget;
-      const file = input.files?.[0] ?? null;
-      input.value = '';
-      if (!file) {
-        busyRef.current = false;
-        setBusy(false);
-        setStatus('');
-        return;
-      }
-      void openSelectedFile(file);
-    },
-    [openSelectedFile]
-  );
+  /** The chooser's file, or its empty answer, for the picker that asked: a stale or repeated event of any other finds nothing to do. */
+  const handlePickerChange = (picker: PendingPicker) => {
+    if (!takePicker(picker)) return;
+    const file = picker.input.files?.[0] ?? null;
+    if (!file) {
+      busyRef.current = false;
+      picker.hold?.release();
+      setBusy(false);
+      setStatus('');
+      return;
+    }
+    void openSelectedFile(file, picker.hold);
+  };
 
-  const handleCancel = useCallback(() => {
+  const handlePickerCancel = (picker: PendingPicker) => {
+    if (!dismissPicker(picker)) return;
     busyRef.current = false;
     operationRef.current += 1;
     setBusy(false);
     setStatus('');
-  }, []);
+  };
 
-  useEffect(() => {
-    const input = inputRef.current;
-    input?.addEventListener('cancel', handleCancel);
-    return () => input?.removeEventListener('cancel', handleCancel);
-  }, [handleCancel]);
+  useLayoutEffect(() => {
+    latestPickerEvents.current = { change: handlePickerChange, cancel: handlePickerCancel };
+  });
 
   useEffect(() => {
     if (!status) return;
@@ -379,8 +600,12 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
     () => () => {
       operationRef.current += 1;
       busyRef.current = false;
+      // A picker nobody answered: its hold goes with the provider. A photo being decoded has taken its hold into
+      // `openSelectedFile`, which gives it back only when that photo's work has settled.
+      const waiting = pickerRef.current;
+      if (waiting) dismissPicker(waiting);
     },
-    []
+    [dismissPicker]
   );
 
   const value = useMemo<SecondPhotoOpenContextValue>(
@@ -392,15 +617,7 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
     <SecondPhotoOpenContext.Provider value={value}>
       {children}
       {/* After the app, so the app stays its container's first element. */}
-      <input
-        ref={inputRef}
-        hidden
-        type="file"
-        accept="image/png,.png"
-        aria-label="Add another photo"
-        data-testid="second-photo-file-input"
-        onChange={handleChange}
-      />
+      <span ref={hostRef} hidden />
       {status && (
         // At the top, clear of the footer's photo carousel.
         <div className="fixed top-14 left-1/2 z-[100] flex max-w-[min(90vw,32rem)] -translate-x-1/2 items-start gap-3 rounded bg-gray-900 px-4 py-2 text-sm text-white shadow-lg">

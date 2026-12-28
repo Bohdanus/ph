@@ -1,14 +1,14 @@
-// PEWORK-1504: routes of the open/drop decode lane that the first route tests leave alone. Same real providers as
+// PEWORK-1504, PEWORK-1642: routes of the open/drop decode lane that the first route tests leave alone. Same real providers as
 // open-decode-lane.routes.test.tsx (FileProvider, StoreProvider, UnsavedChangesProvider, useApp, DesktopHeader, Main), plus the
 // mobile menu drawer; the decoder is a promise each test settles, and createImageBitmap, the theme, the autosave status and the
 // fit scale are stood in. Clock tests use fake timers, so no real minute passes.
 //
-// Fails if: a discard question answered yes publishes a file that a later choice replaced while the question was up; the
-// mobile menu or the empty-editor chooser publishes a superseded file, decodes a file the document has outgrown, or keeps the
-// custody after publishing; a replaced or overtaken request is left pending (which leaves the chooser's busy flag set for
-// good); a file with an empty name lets a second decode start beside it; the wait bound restarts when a later file replaces
-// the waiting one, or a finished holder's bound fires for the next holder; a notice from earlier business survives a new
-// open; a failed file that a later choice replaced is not named; a request made after the owner went away decodes.
+// Fails if: a later command is admitted beside the one that holds the custody, gets a second yes over an edit, or revokes the
+// holder's; the mobile menu or the empty-editor chooser decodes a file the document has outgrown, or keeps the custody after
+// publishing; a refused or overtaken request is left pending (which leaves the chooser's busy flag set for good); a file with
+// an empty name lets a second decode start beside it; a refused command is told a holder has outlasted the bound too early
+// or too late, or a finished holder's bound is told for the next holder; a notice from earlier business survives a new open;
+// a request made after the owner went away decodes.
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { useLayoutEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -25,6 +25,7 @@ import { useApp } from '../../hooks/useApp.ts';
 import { useLayers } from '../useLayer.ts';
 import { SaveDialogLiveStoreBridge } from '../save-dialog-live-store.tsx';
 import { OPEN_STUCK_AFTER_MS } from '../open-decode-lane.ts';
+import { asDecodingOwner } from '../../__tests__/fixtures/foreground-owner.ts';
 
 const loadDocumentFile = vi.hoisted(() => vi.fn());
 vi.mock('../image-load-save-utils.ts', async (importOriginal) => ({
@@ -145,18 +146,24 @@ const tree = (
 );
 
 const live = () => probe.store.getCurrentState();
+// While a decode holds the page the Store refuses a write from anyone but the decoding command (PEWORK-1749), so a write this
+// suite makes during one is that command's own admitted write: the scenarios pin what the import does if a change lands anyway.
 const newBlank = (clean = true) =>
   act(() => {
-    probe.app.setBlankImage(
-      { color: '#ff0000', opacity: 1, size: { width: 50, height: 40 }, isBedrock: true },
-      clean ? { hasUnsavedChanges: false } : {}
+    asDecodingOwner(() =>
+      probe.app.setBlankImage(
+        { color: '#ff0000', opacity: 1, size: { width: 50, height: 40 }, isBedrock: true },
+        clean ? { hasUnsavedChanges: false } : {}
+      )
     );
   });
 const editDocument = () =>
   act(() => {
-    probe.layers.createBlankLayer(
-      { color: '#00ff00', opacity: 1, pos: { x: 0, y: 0, width: 10, height: 10 }, isBedrock: false },
-      false
+    asDecodingOwner(() =>
+      probe.layers.createBlankLayer(
+        { color: '#00ff00', opacity: 1, pos: { x: 0, y: 0, width: 10, height: 10 }, isBedrock: false },
+        false
+      )
     );
   });
 async function mountWithDocument() {
@@ -195,7 +202,10 @@ const chooserOpen = async () => {
   await flush();
 };
 const notice = () => screen.queryByTestId('file-open-notice')?.textContent ?? '';
-const replaced = (name: string) => `"${name}" was not opened because you chose another file`;
+/** What a refused command is told while a named file is being opened; `An image` while a command is still asking. */
+const busyAbout = (holder: string) => `${holder === '' ? 'An image' : `"${holder}"`} is still being opened`;
+const stillOpening = (name: string) =>
+  `"${name}" is still opening. Save your work and reload the page to open another file.`;
 const overtaken = (name: string) => `"${name}" was not opened because the open document changed first`;
 const started = () => decodes.map((decode) => decode.name);
 
@@ -220,49 +230,43 @@ function expectOpened(name: string) {
   expect(own.close).not.toHaveBeenCalled();
 }
 
-describe('a yes given to a repeated discard question', () => {
-  it('does not publish a file that a later choice replaced while the question was up', async () => {
+describe('a later Open cannot be approved over an edit made while an earlier file is being published', () => {
+  it('is refused before it asks, so the first file alone asks again', async () => {
     await mountWithDocument();
     const release = holdMaterialising();
     await desktopOpen();
     await choose('a.png');
     await decodes[0].finish();
     editDocument();
-    const edited = live().history;
-    // The later Open is approved over the edit, and its picker is still up when the first file asks again.
+    // A later Open is refused outright: no second yes can be given over the edit, and its picker never shows.
     await desktopOpen();
-    await answer('confirm');
+    expect(screen.queryByTestId('confirm-dialog')).toBeNull();
+    expect(notice()).toContain(busyAbout('a.png'));
     await release();
-    expect(screen.getByTestId('confirm-dialog')).toBeTruthy();
-    await choose('b.png');
-    await answer('confirm'); // yes to the first file's question, given after the second file was chosen
-    expect(live().history).toBe(edited);
-    expect(bitmaps.find((bitmap) => bitmap.tag === 'a.png')!.close).toHaveBeenCalledTimes(1);
-    expect(notice()).toContain(replaced('a.png'));
+    expect(screen.getByTestId('confirm-dialog')).toBeTruthy(); // the first file asks again, because of the edit
+    await answer('confirm');
 
-    await decodes[1].finish();
-    expectOpened('b.png');
+    expectOpened('a.png');
+    expect(started()).toEqual(['a.png']);
+    expect(screen.queryByTestId('file-open-notice')).toBeNull();
   });
 });
 
 describe('the mobile menu Open goes through the same custody', () => {
-  it('publishes nothing for a file that a later choice replaced, though nothing was edited', async () => {
+  it('publishes its file whole when a later drop is refused, though nothing was edited', async () => {
     await mountWithDocument();
-    const before = live().documentId;
     const release = holdMaterialising();
     await mobileOpen();
     await choose('a.png');
     await decodes[0].finish();
     await drop('b.png');
+    expect(started()).toEqual(['a.png']);
     await release();
-    expect(live().documentId).toBe(before);
-    expect(bitmaps.find((bitmap) => bitmap.tag === 'a.png')!.close).toHaveBeenCalledTimes(1);
-    expect(notice()).toContain(replaced('a.png'));
-    await decodes[1].finish();
-    expectOpened('b.png');
+    expectOpened('a.png');
+    expect(bitmaps.find((bitmap) => bitmap.tag === 'a.png')!.close).not.toHaveBeenCalled();
   });
 
-  it('spends no decode on a file chosen after the document changed, and says so', async () => {
+  it('spends no decode on a file chosen after the document changed, says so, and gives the custody back', async () => {
     await mountWithDocument();
     await mobileOpen();
     newBlank();
@@ -271,11 +275,16 @@ describe('the mobile menu Open goes through the same custody', () => {
     expect(started()).toEqual([]);
     expect(live().documentId).toBe(made);
     expect(notice()).toContain(overtaken('a.png'));
+
+    await drop('b.png');
+    expect(started()).toEqual(['b.png']);
   });
 
-  it('hands the custody on once its file is published', async () => {
+  it('refuses a second Open while the first is asked, and hands the custody on once its file is published', async () => {
     await mountWithDocument();
     await mobileOpen();
+    await mobileOpen();
+    expect(notice()).toContain(busyAbout(''));
     await choose('a.png');
     await decodes[0].finish();
     expectOpened('a.png');
@@ -285,7 +294,7 @@ describe('the mobile menu Open goes through the same custody', () => {
 });
 
 describe('the empty editor chooser goes through the same custody', () => {
-  it('publishes nothing for a file that a later drop replaced, and hands the custody on afterwards', async () => {
+  it('publishes its file whole when a later drop is refused, and hands the custody on afterwards', async () => {
     render(tree);
     await flush();
     const release = holdMaterialising();
@@ -295,11 +304,12 @@ describe('the empty editor chooser goes through the same custody', () => {
     await drop('b.png');
     expect(started()).toEqual(['a.png']);
     await release();
-    expect(live().hasImage).toBe(false);
-    expect(notice()).toContain(replaced('a.png'));
+    expectOpened('a.png');
+    expect(started()).toEqual(['a.png']);
+    expect(screen.queryByTestId('file-open-notice')).toBeNull();
+
+    await drop('b.png');
     expect(started()).toEqual(['a.png', 'b.png']);
-    await decodes[1].finish();
-    expectOpened('b.png');
   });
 
   it('spends no decode on a file chosen after another document opened, and says so', async () => {
@@ -325,27 +335,112 @@ describe('the empty editor chooser goes through the same custody', () => {
     expect(started()).toEqual(['a.png', 'b.png']);
   });
 
-  it('is not left busy when its file is replaced while waiting', async () => {
+  it('is not left busy when it is refused for a file that is loading', async () => {
     render(tree);
     await flush();
     await drop('a.png');
-    await chooserOpen();
-    await choose('b.png');
-    await drop('c.png'); // replaces the chooser's file while it waits
+    await chooserOpen(); // refused: a file is loading
+    expect(started()).toEqual(['a.png']);
     await decodes[0].fail();
-    await decodes[1].fail();
-    expect(started()).toEqual(['a.png', 'c.png']);
     expect(live().hasImage).toBe(false);
 
     // The chooser's request ended with nothing, so the chooser takes another action.
     await chooserOpen();
     await choose('d.png');
-    expect(started()).toEqual(['a.png', 'c.png', 'd.png']);
+    expect(started()).toEqual(['a.png', 'd.png']);
+  });
+});
+
+describe('a decoded file that the document change refuses is freed, whichever route picked it', () => {
+  it.each([
+    ['desktop menu', async () => (await mountWithDocument(), await desktopOpen())],
+    ['mobile menu', async () => (await mountWithDocument(), await mobileOpen())],
+    [
+      'empty-editor chooser',
+      async () => {
+        render(tree);
+        await flush();
+        await chooserOpen();
+      },
+    ],
+  ])('%s', async (_name, open) => {
+    await open();
+    await choose('a.png');
+    expect(started()).toEqual(['a.png']);
+    // The document changes while the file decodes: what it asked under is out of date, so nothing opens from it.
+    newBlank();
+    const made = live().documentId;
+
+    await decodes[0].finish();
+
+    expect(live().documentId).toBe(made);
+    expect(decodes[0].image.removeAttribute).toHaveBeenCalledExactlyOnceWith('src');
+    // The custody is free again, and a file opened afterwards is not freed.
+    await drop('b.png');
+    await decodes[1].finish();
+    expect(decodes[1].image.removeAttribute).not.toHaveBeenCalled();
+  });
+});
+
+describe('every entry point gives its hold back when its command ends without a file', () => {
+  it('the mobile menu, when its discard question is declined', async () => {
+    render(tree);
+    await flush();
+    newBlank(false);
+    await mobileOpen();
+    await answer('cancel');
+    expect(screen.queryByTestId('file-open-notice')).toBeNull();
+
+    // Not refused: the next command is admitted, and asks its own question.
+    await drop('a.png');
+    expect(screen.getByTestId('confirm-dialog')).toBeTruthy();
+    await answer('confirm');
+    expect(started()).toEqual(['a.png']);
+  });
+
+  it('the empty-editor chooser, when its native picker is cancelled', async () => {
+    render(tree);
+    await flush();
+    await chooserOpen();
+    fireEvent(pickerInput(), new Event('cancel'));
+    await flush();
+    expect(screen.queryByTestId('file-open-notice')).toBeNull();
+
+    await drop('a.png');
+    expect(started()).toEqual(['a.png']);
+  });
+
+  it('the desktop menu, when its native picker is cancelled', async () => {
+    await mountWithDocument();
+    await desktopOpen();
+    fireEvent(pickerInput(), new Event('cancel'));
+    await flush();
+    expect(screen.queryByTestId('file-open-notice')).toBeNull();
+
+    await drop('a.png');
+    expect(started()).toEqual(['a.png']);
+  });
+});
+
+describe('a hold that nobody ends', () => {
+  it('is told to reload, after the bound, to a command that finds the native picker up', async () => {
+    await mountWithDocument();
+    holdClock();
+    await desktopOpen(); // the picker is up and nothing was chosen
+    await drop('a.png');
+    expect(notice()).toContain(busyAbout(''));
+    expect(notice()).not.toContain('reload');
+    await wait(OPEN_STUCK_AFTER_MS);
+    await drop('a.png');
+    expect(notice()).toContain(
+      'Another open is still waiting for a file or an answer. If nothing is showing, save your work and reload the page.'
+    );
+    expect(started()).toEqual([]);
   });
 });
 
 describe('a request that no document can take', () => {
-  it('settles with null when a later choice replaces it while it waits', async () => {
+  it('settles with null at once when a file is loading, and starts nothing', async () => {
     await mountWithDocument();
     const settled: Array<[string, unknown]> = [];
     const request = async (name: string) => {
@@ -358,20 +453,20 @@ describe('a request that no document can take', () => {
     await request('b.png');
     await drop('c.png');
     expect(settled).toEqual([['b.png', null]]);
+    expect(started()).toEqual(['a.png']);
   });
 
-  it('settles with null when the document changes before its turn', async () => {
+  it('settles with null when the document changed before its file was chosen', async () => {
     await mountWithDocument();
     const settled: Array<[string, unknown]> = [];
     let wanted = true;
-    await drop('a.png');
     act(() => {
       void probe.files.openLoadImageDialog({ isWanted: () => wanted }).then((data) => settled.push(['b.png', data]));
     });
-    await choose('b.png');
     wanted = false;
-    await decodes[0].finish();
+    await choose('b.png');
     expect(settled).toEqual([['b.png', null]]);
+    expect(started()).toEqual([]);
     expect(notice()).toContain(overtaken('b.png'));
   });
 
@@ -406,35 +501,40 @@ describe('what a file named nothing, a failure and a stale notice do', () => {
     await drop('b.png');
     expect(started()).toEqual(['']);
     await decodes[0].finish();
+    expect(started()).toEqual(['']);
+
+    await drop('b.png');
     expect(started()).toEqual(['', 'b.png']);
   });
 
-  it('names a file that failed to load after a later choice replaced it', async () => {
+  it('a failed file stays quiet even when a command was refused while it loaded', async () => {
     await mountWithDocument();
     await drop('a.png');
     await drop('b.png');
+    expect(notice()).toContain(busyAbout('a.png'));
     await decodes[0].fail();
-    expect(notice()).toContain(replaced('a.png'));
+    expect(screen.queryByTestId('file-open-notice')).toBeNull();
+
+    await drop('b.png');
     await decodes[1].finish();
     expectOpened('b.png');
   });
 
-  it('dismisses the waiting notice as well as the named files', async () => {
+  it('dismisses the busy notice', async () => {
     await mountWithDocument();
     await drop('a.png');
     await drop('b.png');
-    expect(notice()).toContain('Waiting for "a.png"');
+    expect(notice()).toContain(busyAbout('a.png'));
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss message' }));
     expect(screen.queryByTestId('file-open-notice')).toBeNull();
   });
 
   it('forgets the notices of earlier business when a new open starts on an idle lane', async () => {
     await mountWithDocument();
-    await drop('a.png');
-    await drop('b.png');
-    await decodes[0].finish();
-    await decodes[1].finish();
-    expect(notice()).toContain(replaced('a.png'));
+    await mobileOpen();
+    newBlank();
+    await choose('a.png');
+    expect(notice()).toContain(overtaken('a.png'));
     await drop('c.png');
     expect(notice()).toBe('');
   });
@@ -457,7 +557,7 @@ describe('what the user decided to keep', () => {
     expectOpened('b.png');
   });
 
-  it('a refusal the user was not asked about does not void the yes given to another file', async () => {
+  it("a command refused while a file is published does not void that file's yes, and the next Open starts clean", async () => {
     render(tree);
     await flush();
     newBlank(false);
@@ -466,13 +566,18 @@ describe('what the user decided to keep', () => {
     await answer('confirm');
     await decodes[0].finish(); // the first file is being published: its raster is held
     editDocument(); // its yes no longer covers the document
-    await desktopOpen();
-    await answer('confirm'); // approved over the edit; the picker stays up
-    await drop('c.png');
-    expect(screen.getByTestId('confirm-dialog')).toBeTruthy(); // another question is on screen
-    await release(); // the first file would ask again, cannot, and opens nothing
-    expect(live().fileName).not.toBe('a.png');
+    const edited = live().history;
+    await desktopOpen(); // refused, so it asks nothing
+    await drop('c.png'); // refused too
+    expect(screen.queryByTestId('confirm-dialog')).toBeNull();
+    await release(); // the first file asks again, as the edit is not covered
+    expect(screen.getByTestId('confirm-dialog')).toBeTruthy();
     await answer('cancel');
+    expect(live().history).toBe(edited);
+    expect(live().fileName).not.toBe('a.png');
+
+    await desktopOpen();
+    await answer('confirm');
     await choose('p.png');
     await decodes[1].finish();
     expect(screen.queryByTestId('confirm-dialog')).toBeNull();
@@ -480,41 +585,49 @@ describe('what the user decided to keep', () => {
   });
 });
 
-describe('the wait bound', () => {
-  it('keeps running when a later file replaces the one waiting, and ends with the holder', async () => {
+describe('the bound a refused command is told about', () => {
+  it('runs from the start of the holder, is the same for every refusal, and ends with the holder', async () => {
     await mountWithDocument();
     holdClock();
     await drop('a.png');
-    await drop('b.png');
     await wait(OPEN_STUCK_AFTER_MS / 2);
     await drop('c.png');
+    expect(notice()).toContain(busyAbout('a.png'));
     await wait(OPEN_STUCK_AFTER_MS / 2 - 1);
-    expect(notice()).toContain('Waiting for "a.png"');
+    await drop('c.png');
+    expect(notice()).toContain(busyAbout('a.png'));
+    expect(notice()).not.toContain('reload');
     await wait(1);
-    expect(notice()).toContain('"a.png" is still opening');
+    await drop('c.png');
+    expect(notice()).toContain(stillOpening('a.png'));
 
     // The holder ends: the bound goes with it, and the next holder gets a bound of its own.
     await decodes[0].finish();
-    expect(started()).toEqual(['a.png', 'c.png']);
+    expectOpened('a.png');
+    expect(started()).toEqual(['a.png']);
     await drop('d.png');
     await wait(OPEN_STUCK_AFTER_MS - 1);
-    expect(notice()).toContain('Waiting for "c.png"');
+    await drop('e.png');
+    expect(notice()).toContain(busyAbout('d.png'));
+    expect(notice()).not.toContain('reload');
     await wait(1);
-    expect(notice()).toContain('"c.png" is still opening');
+    await drop('e.png');
+    expect(notice()).toContain(stillOpening('d.png'));
   });
 
   it('is not fired by the clock of a holder that has already ended', async () => {
     await mountWithDocument();
     holdClock();
     await drop('a.png');
-    await drop('b.png');
     await wait(OPEN_STUCK_AFTER_MS - 10_000);
     await decodes[0].finish();
-    await drop('c.png'); // waits behind b, a minute from now
+    await drop('b.png'); // a new holder, a minute from its own bound
     await wait(10_000);
-    expect(notice()).toContain('Waiting for "b.png"');
-    expect(notice()).not.toContain('still opening');
+    await drop('c.png');
+    expect(notice()).toContain(busyAbout('b.png'));
+    expect(notice()).not.toContain('reload');
     await wait(OPEN_STUCK_AFTER_MS - 10_000);
-    expect(notice()).toContain('"b.png" is still opening');
+    await drop('c.png');
+    expect(notice()).toContain(stillOpening('b.png'));
   });
 });

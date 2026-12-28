@@ -130,10 +130,16 @@ owns the edit from then until its one history append; it writes no pixels and no
   claim is transferred to it (`transferDocumentGestureToOperation`) instead of released. Only the
   operation's ticket releases it. Every other tool is unchanged: the claim is still released before
   a synchronous `onCommit`.
-- **Cancel, not queue.** While a pending edit holds the claim, a matching document-mutating
-  shortcut, Undo/Redo, a history rewind or a tool switch cancels it
-  (`refuseWhileDocumentGestureOpen`, `cancelDocumentOperation`). The action itself is dropped, never
-  replayed. A pointer gesture is never cancelled this way.
+- **Refuse, do not cancel or queue (PEWORK-1633, PEDEC-50).** While an accepted pending edit holds
+  the claim, a matching document-mutating shortcut, Undo/Redo, a history rewind, a tool switch to
+  another tool or a layer selection is refused and said (`refuseWhileDocumentGestureOpen`,
+  `refuseWhileOperationHeld`): the edit keeps running, the command is dropped (never replayed), and
+  it is pressed again after the edit settles. This replaces the earlier rule that these commands
+  cancelled the edit, which threw away work the user had asked for by a command that did not name it.
+  The deliberate cancel is the Escape key (`cancelDocumentOperation`, not inside a text field and
+  not when another control already took the press) or the Cancel edit button in the refusal notice,
+  which a touch user can reach; either aborts the edit once and a late result is ignored. A pointer gesture that has not become an
+  operation is never cancelled and its refusals are not announced: its own surface owns it.
 - **Writing history.** The history writers refuse while a claim is held, so the consumer releases it
   inside `commit`'s `append`, just before the append (`PendingStrokeHandle.releaseClaim`).
 
