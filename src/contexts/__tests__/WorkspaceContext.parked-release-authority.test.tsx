@@ -239,15 +239,19 @@ describe('parked retirement requires the exact accepted close obligation', () =>
           act(() => editor.api().dispatch({ type: 'SET_FILE_NAME', payload: 'unrelated rename.png' }));
           expect(editor.live().fileName).toBe(before.liveFileName);
         }
+        // A claim that no longer holds the page runs nothing at all and says so (PEMSG-7819); a live one runs the release exactly once
+        // and the Store refuses it. The oracle does not swallow a live grant that fails, nor a stale one that runs.
+        const release = vi.fn(() => editor.rawRelease());
         act(() => {
           if (!claim) return editor.rawRelease();
-          // A claim that no longer holds the page runs nothing at all (PEMSG-7819); a live one runs the release and the Store refuses it.
-          try {
-            claim.runAsOwner(editor.rawRelease);
-          } catch (error) {
-            if (!(error instanceof StaleOwnerError)) throw error;
+          if (phase === 'stale Open claim') {
+            expect(() => claim.runAsOwner(release)).toThrow(StaleOwnerError);
+          } else {
+            claim.runAsOwner(release);
           }
         });
+        if (phase === 'current Open claim') expect(release).toHaveBeenCalledTimes(1);
+        if (phase === 'stale Open claim') expect(release).not.toHaveBeenCalled();
         after = editor.observe();
       } finally {
         act(() => reservation?.release());
