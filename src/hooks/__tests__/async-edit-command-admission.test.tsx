@@ -13,6 +13,7 @@ import {
   readDocumentGesture,
   releaseDocumentOperation,
   resetDocumentGestures,
+  subscribeHeldOperationRefusal,
   transferDocumentGestureToOperation,
 } from '../document-gesture.ts';
 import { useApp } from '../useApp.ts';
@@ -141,6 +142,34 @@ describe('command admission while an asynchronous edit still owns the gesture', 
       });
     }
   );
+
+  it('says so when a switch to another tool is refused, and says nothing for choosing the tool already active', () => {
+    const result = openDocument();
+    const current = result.current.store.toolName;
+    const pending = hold(7);
+    const told = vi.fn();
+    const stop = subscribeHeldOperationRefusal(told);
+    try {
+      let chosen: boolean | undefined;
+      act(() => {
+        chosen = result.current.app.goToTool(current);
+      });
+      // Not a switch: not refused, not said, and the edit the user already asked for keeps running.
+      expect(chosen).not.toBe(false);
+      expect(told).not.toHaveBeenCalled();
+      expect(pending.abort).not.toHaveBeenCalled();
+      expect(readDocumentGesture()).toEqual({ kind: 'paint-stroke', pointerId: 7 });
+
+      act(() => {
+        chosen = result.current.app.goToTool('pencil');
+      });
+      expect(chosen).toBe(false);
+      expect(told).toHaveBeenCalledTimes(1);
+      expect(pending.abort).not.toHaveBeenCalled();
+    } finally {
+      stop();
+    }
+  });
 
   it('accepts a tool and layer choice from the same mounted commands when no edit is pending', () => {
     const result = openDocument();
