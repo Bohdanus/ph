@@ -193,8 +193,10 @@ export class OpenPhysicalScope {
     return this.#topology !== null;
   }
 
+  /** Only the publication of a custody that DECODES may take the page for the photo it produced: a reservation writes its own blank. */
   #insideValidDelegation(): boolean {
-    return this.#running.length > 0 && this.admitsWrites();
+    const inner = this.#running.at(-1);
+    return inner !== undefined && this.#decoding.has(inner.token) && this.admitsWrites();
   }
 
   /** Whether a foreground decode holds the page: some custody is decoding, in any lane of the page. */

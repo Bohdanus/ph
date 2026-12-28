@@ -123,4 +123,29 @@ describe('one page, one holder: a topology command and an Open exclude each othe
     owner.release();
     expect(authorities[1].admit(edit, state('b'), true)).toBe(true);
   });
+
+  it("a reservation's own publication cannot take the page for a topology command, only a decoding custody's can", () => {
+    const { scope, authorities } = pageWith(0);
+    const token = Symbol('new');
+    scope.hold(token);
+    let reserved: unknown = 'unset';
+    scope.delegate(
+      token,
+      () => true,
+      () => {
+        reserved = authorities[0].acquire(add(state('a')));
+      }
+    );
+    expect(reserved).toBeNull();
+    scope.startDecoding(token, 'x.png');
+    let decoding: unknown = 'unset';
+    scope.delegate(
+      token,
+      () => true,
+      () => {
+        decoding = authorities[0].acquire(add(state('a')));
+      }
+    );
+    expect(decoding).not.toBeNull();
+  });
 });
