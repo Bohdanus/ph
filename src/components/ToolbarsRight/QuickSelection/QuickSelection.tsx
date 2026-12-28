@@ -1,4 +1,5 @@
 import React, { type ChangeEvent, useEffect, useRef } from 'react';
+import { TOOLBAR_NUMERIC_READOUT_BOLD_CLASS } from '../numeric-readout.ts';
 import { useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
 import { useSelectionClipboard } from '../../../contexts/useSelectionClipboard.ts';
 import { useSelectionHistory } from '../../../contexts/useSelectionHistory.ts';
@@ -14,7 +15,7 @@ import { PRIMARY_BUTTON, SECONDARY_BUTTON } from '../buttonStyles.ts';
 import { SelectionPixelBudgetNotice } from '../SelectionPixelBudgetNotice.tsx';
 
 const LABEL_CLASS = 'text-[10px] font-medium text-gray-700 dark:text-gray-300';
-const VALUE_CLASS = 'font-bold text-gray-900 dark:text-gray-200';
+const VALUE_CLASS = TOOLBAR_NUMERIC_READOUT_BOLD_CLASS;
 const SLIDER_CLASS = 'h-1.5 w-32 cursor-pointer appearance-none rounded-lg bg-gray-200 dark:bg-gray-700';
 const SELECT_CLASS = 'h-7 rounded border border-gray-300 bg-white px-2 text-xs dark:border-gray-600 dark:bg-gray-800';
 const HINT_CLASS =

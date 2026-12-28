@@ -22,6 +22,17 @@ export function resolveVitestMaxWorkers({
   return 4;
 }
 
+/**
+ * Workers for a Vitest run that holds no slot (a branch push's gate), so nothing accounts for its memory: at most
+ * two, one on native Windows as in `pushGateEnvironment`. An inherited VITEST_MAX_WORKERS can only lower it. On the
+ * 18 GB Mac two workers peak near 0.8 GB and four near 1.4 GB.
+ */
+export function slotlessVitestWorkers({ env = process.env, platform = process.platform } = {}) {
+  const limit = platform === 'win32' ? 1 : 2;
+  const asked = Number(env.VITEST_MAX_WORKERS);
+  return Number.isSafeInteger(asked) && asked > 0 ? Math.min(asked, limit) : limit;
+}
+
 export function pushGateEnvironment({ env = process.env, platform = process.platform } = {}) {
   const childEnv = { ...env };
 

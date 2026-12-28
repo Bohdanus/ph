@@ -4,7 +4,7 @@ import path from 'node:path';
 import { expect, test, type Page } from './fixtures/extended-test';
 import { getWorkspaceCanvas, readWorkspaceDocumentSize } from './helpers/canvas-helpers';
 import { expectNoDiscardPrompt } from './helpers/discard-prompt';
-import { getRedoButton, getUndoButton } from './helpers/history-helpers';
+import { getRedoButton, getUndoButton, newestOf } from './helpers/history-helpers';
 import { REAL_PHOTO_FILTER_TEST_TIMEOUT_MS } from './helpers/timeouts';
 
 /**
@@ -284,7 +284,7 @@ test.describe('Filters on a real 16 MP photograph (opt-in, PEWORK-625)', () => {
       await expect(dialog(page, filter)).toBeHidden();
       await expectDocumentEquals(page, 'preview', 'OK commits exactly what the preview showed');
       await expect(historyRows(page), 'OK records exactly one state').toHaveCount(before + 1);
-      await expect(historyRows(page).first()).toContainText(filter.name);
+      await expect(newestOf(historyRows(page))).toContainText(filter.name);
       expect(await lastFilterBackend(page), 'the commit ran on the GPU').toBe('webgl2');
       note('real-photo-commit', `${filter.name}: OK committed in ${Date.now() - okStartedAt} ms`);
 
@@ -299,7 +299,7 @@ test.describe('Filters on a real 16 MP photograph (opt-in, PEWORK-625)', () => {
       await expectDocumentEquals(page, 'preview', 'redo restores the committed pixels exactly');
       const redoMs = Date.now() - redoStartedAt;
       await expect(historyRows(page), 'redo adds no state').toHaveCount(before + 1);
-      await expect(historyRows(page).first()).toContainText(filter.name);
+      await expect(newestOf(historyRows(page))).toContainText(filter.name);
       note(
         'real-photo-undo-redo',
         `${filter.name}: undo ${undoMs} ms, redo ${redoMs} ms; whole test ${Date.now() - startedAt} ms`

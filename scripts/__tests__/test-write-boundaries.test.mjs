@@ -736,8 +736,8 @@ const REVIEWED = {
   },
   'ph-heavy-protection.test.mjs': {
     scope:
-      'Runs the real ph-heavy entrypoint against a lock directory inside one unique OS temporary directory (PH_LOCK_DIR) removed after each test, with a counter file as the guarded command; the slot holder child is killed in afterEach, and the hook cases run .husky/pre-push with stub node and npm binaries placed in that directory.',
-    patterns: `filesystem-write:mkdirSync=1 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=4 subprocess:spawn=1 subprocess:spawnSync=2`,
+      'Runs the real ph-heavy entrypoint against a lock directory inside one unique OS temporary directory (PH_LOCK_DIR) removed after each test, with a counter file as the guarded command; the slot holder child is killed in afterEach, one case runs a second ph-heavy nested in the first over the same lock directory, and the hook cases run .husky/pre-push with stub node and npm binaries placed in that directory.',
+    patterns: `filesystem-write:mkdirSync=1 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=5 subprocess:spawn=1 subprocess:spawnSync=3`,
   },
   'ph-lock-fairness.test.mjs': {
     scope:

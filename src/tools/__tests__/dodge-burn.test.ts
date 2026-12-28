@@ -9,7 +9,7 @@ import {
   oklabToOklch,
   srgb8ToLinear,
 } from '../../util/scene-linear-tonal.ts';
-import type { Size } from '../../contexts/general-types.ts';
+import type { BitmapSource, Size } from '../../contexts/general-types.ts';
 import type { Rgba } from '../../util/pixels.ts';
 
 const documentSize: Size = { width: 512, height: 512 };
@@ -811,5 +811,38 @@ describe('protectTones', () => {
         render(burn, fill([10, 200, 90]), args({ toolName: 'burn', size: NaN, hardness: NaN, protectTones: true }))
       ).not.toThrow();
     });
+  });
+});
+
+// PEWORK-1768: with no 2D context nothing was drawn, so the blank canvas must not be handed back as the edited layer.
+describe('dodge and burn with no 2D context', () => {
+  it.each([
+    ['dodge', dodge],
+    ['burn', burn],
+  ])('refuses, gives the private canvas back, and leaves the source alone: %s', (_name, processor) => {
+    const made: { width: number; height: number }[] = [];
+    vi.stubGlobal(
+      'OffscreenCanvas',
+      class {
+        width: number;
+        height: number;
+        constructor(width: number, height: number) {
+          this.width = width;
+          this.height = height;
+          made.push(this);
+        }
+        getContext() {
+          return null;
+        }
+      }
+    );
+    const close = vi.fn();
+    const source = { width: 8, height: 4, close } as unknown as BitmapSource;
+
+    expect(() => processor({ bitmap: source, size: { width: 8, height: 4 } })(args())).toThrow('no 2D context');
+
+    expect(made.map(({ width, height }) => [width, height])).toEqual([[0, 0]]);
+    expect(close).not.toHaveBeenCalled();
+    expect([(source as ImageBitmap).width, (source as ImageBitmap).height]).toEqual([8, 4]);
   });
 });

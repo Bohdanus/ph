@@ -18,6 +18,7 @@ import { acceptDiscardPrompt } from './helpers/discard-prompt';
 import { committedAntsOutline, waitForCommittedAnts, waitForNoCommittedAnts } from './helpers/selection-ants';
 
 import { DEFAULT_TEST_TIMEOUT_MS } from './helpers/timeouts';
+import { newestOf, oldestOf } from './helpers/history-helpers';
 const hasNoDarkPixels: CanvasPixelPredicate = async (screenshot, mask) => !(await hasDarkPixels(screenshot, mask));
 
 /**
@@ -52,7 +53,7 @@ async function canvasBox(page: Page): Promise<BoundingBox> {
   return box;
 }
 
-/** `HistoryTab` mints one `<li>` per entry, newest first, each titled with the rewind action. */
+/** `HistoryTab` mints one `<li>` per entry, oldest first and newest last, each titled with the rewind action. */
 const historyRows = (page: Page): Locator => page.getByTitle('Click to go back to this state');
 
 /**
@@ -76,7 +77,7 @@ test.describe('History panel', () => {
     await expect(getWorkspaceCanvas(page)).toBeVisible();
   });
 
-  test('the panel lists one row per committed edit, newest first', async ({ page }) => {
+  test('the panel lists one row per committed edit, oldest first and newest last', async ({ page }) => {
     const box = await canvasBox(page);
 
     await clickToolButton(page, 'draw');
@@ -92,10 +93,10 @@ test.describe('History panel', () => {
     await drawLine(page, box, start2.x, start2.y, end2.x, end2.y);
     await expect(drawRows(page), 'one row per stroke, not per panel').toHaveCount(2);
 
-    // Newest first, and only the tip is marked as the current state.
-    await expect(drawRows(page).first()).toContainText('draw');
-    await expect(drawRows(page).first().getByTitle('Current state')).toBeVisible();
-    await expect(drawRows(page).last().getByTitle('Current state')).toHaveCount(0);
+    // The newest is last, and only the tip is marked as the current state.
+    await expect(newestOf(drawRows(page))).toContainText('draw');
+    await expect(newestOf(drawRows(page)).getByTitle('Current state')).toBeVisible();
+    await expect(oldestOf(drawRows(page)).getByTitle('Current state')).toHaveCount(0);
   });
 
   test('clicking an earlier row rewinds the canvas without touching the undo button', async ({ page }) => {
@@ -115,7 +116,7 @@ test.describe('History panel', () => {
     await drawLine(page, box, start2.x, start2.y, end2.x, end2.y);
     await waitForCanvasPixels(page, secondClip, hasDarkPixels, { description: 'the second stroke' });
 
-    await drawRows(page).last().click();
+    await oldestOf(drawRows(page)).click();
     await waitForCanvasPixels(page, secondClip, hasNoDarkPixels, { description: 'the rewound second stroke' });
     await expect
       .poll(
@@ -130,9 +131,9 @@ test.describe('History panel', () => {
     // The panel is a second front end onto the same timeline, so the toolbar buttons have
     // to agree with it: a rewind past the tip is what makes redo available.
     await expect(page.getByTestId('redo-button')).toBeEnabled();
-    await expect(drawRows(page).last().getByTitle('Current state'), 'the marker follows the click').toBeVisible();
+    await expect(oldestOf(drawRows(page)).getByTitle('Current state'), 'the marker follows the click').toBeVisible();
 
-    await drawRows(page).first().click();
+    await newestOf(drawRows(page)).click();
     await waitForCanvasPixels(page, secondClip, hasDarkPixels, { description: 'the replayed second stroke' });
     await expect(page.getByTestId('redo-button')).toBeDisabled();
   });
@@ -157,7 +158,7 @@ test.describe('History panel', () => {
     // `toggleDisabled` replays to the SAME cursor with the entry flagged out, so the
     // document under the cursor changes without the cursor moving. That is the whole
     // point of the control and nothing else in the app behaves this way.
-    const oldest = drawRows(page).last();
+    const oldest = oldestOf(drawRows(page));
     await disableButton(oldest).click();
     await expect(enableButton(oldest), 'the eye now offers to put it back').toBeVisible();
     await waitForCanvasPixels(page, firstClip, hasNoDarkPixels, { description: 'the disabled entry' });
@@ -170,7 +171,7 @@ test.describe('History panel', () => {
         }
       )
       .toBe(true);
-    await expect(drawRows(page).first().getByTitle('Current state'), 'the cursor has not moved').toBeVisible();
+    await expect(newestOf(drawRows(page)).getByTitle('Current state'), 'the cursor has not moved').toBeVisible();
 
     await enableButton(oldest).click();
     await expect(disableButton(oldest)).toBeVisible();
@@ -186,7 +187,7 @@ test.describe('History panel', () => {
     // and `HistoryTab`'s "No history yet." branch is unreachable for a real document. Check
     // visibility too: a count alone would pass if the row were hidden in a rolled-up panel.
     await expect(historyRows(page)).toHaveCount(1);
-    await expect(historyRows(page).first()).toBeVisible();
+    await expect(newestOf(historyRows(page))).toBeVisible();
 
     await clickToolButton(page, 'draw');
     await setForegroundColor(page, '#000000', true);
@@ -212,7 +213,7 @@ test.describe('History panel', () => {
     await expect(page.getByTestId('new-image-dialog')).toHaveCount(0);
     await expect(drawRows(page), "the new document must not inherit the first one's entries").toHaveCount(0);
     await expect(historyRows(page)).toHaveCount(1);
-    await expect(historyRows(page).first()).toBeVisible();
+    await expect(newestOf(historyRows(page))).toBeVisible();
     await expect(page.getByTestId('undo-button'), 'a new document starts with nothing to undo').toBeDisabled();
     await expect(page.getByTestId('redo-button')).toBeDisabled();
     await waitForCanvasPixels(page, clip, hasNoDarkPixels, { description: "the first document's stroke" });
@@ -236,8 +237,8 @@ test.describe('History panel', () => {
       await waitForCommittedAnts(page, 'the selection to be created');
       // Verify selection row appears
       await expect(selectionRows(page)).toHaveCount(1);
-      await expect(selectionRows(page).first()).toContainText('change selection');
-      await expect(selectionRows(page).first().getByTitle('Current state')).toBeVisible();
+      await expect(newestOf(selectionRows(page))).toContainText('change selection');
+      await expect(newestOf(selectionRows(page)).getByTitle('Current state')).toBeVisible();
     });
 
     test('magic wand selection creates a SELECTION_ACTION row', async ({ page }) => {
@@ -259,8 +260,8 @@ test.describe('History panel', () => {
       await waitForCommittedAnts(page, 'the magic wand selection to be created');
       // Verify selection row appears
       await expect(selectionRows(page)).toHaveCount(1);
-      await expect(selectionRows(page).first()).toContainText('change selection');
-      await expect(selectionRows(page).first().getByTitle('Current state')).toBeVisible();
+      await expect(newestOf(selectionRows(page))).toContainText('change selection');
+      await expect(newestOf(selectionRows(page)).getByTitle('Current state')).toBeVisible();
     });
 
     test('switching to an unsupported pixel tool clears the selection in history', async ({ page }) => {
@@ -274,7 +275,7 @@ test.describe('History panel', () => {
       await page.mouse.up();
       await waitForCommittedAnts(page, 'the selection to be created');
       await expect(selectionRows(page)).toHaveCount(1);
-      await expect(selectionRows(page).first().getByTitle('Current state')).toBeVisible();
+      await expect(newestOf(selectionRows(page)).getByTitle('Current state')).toBeVisible();
 
       // Draw does not yet apply selection coverage, so the switch clears it before editing.
       await clickToolButton(page, 'draw');
@@ -282,8 +283,8 @@ test.describe('History panel', () => {
       await waitForNoCommittedAnts(page, 'the selection to be cleared');
       // Verify new selection row appears (the deselect)
       await expect(selectionRows(page)).toHaveCount(2);
-      await expect(selectionRows(page).first()).toContainText('deselect');
-      await expect(selectionRows(page).first().getByTitle('Current state')).toBeVisible();
+      await expect(newestOf(selectionRows(page))).toContainText('deselect');
+      await expect(newestOf(selectionRows(page)).getByTitle('Current state')).toBeVisible();
     });
 
     test('clear/deselect control creates a SELECTION_ACTION row', async ({ page }) => {
@@ -296,15 +297,15 @@ test.describe('History panel', () => {
       await page.mouse.up();
       await waitForCommittedAnts(page, 'the selection to be created');
       await expect(selectionRows(page)).toHaveCount(1);
-      await expect(selectionRows(page).first().getByTitle('Current state')).toBeVisible();
+      await expect(newestOf(selectionRows(page)).getByTitle('Current state')).toBeVisible();
 
       // Click the Deselect button in the options bar
       await page.getByRole('button', { name: 'Deselect' }).click();
       await waitForNoCommittedAnts(page, 'the selection to be cleared');
       // Verify new selection row appears (the clear)
       await expect(selectionRows(page)).toHaveCount(2);
-      await expect(selectionRows(page).first()).toContainText('deselect');
-      await expect(selectionRows(page).first().getByTitle('Current state')).toBeVisible();
+      await expect(newestOf(selectionRows(page))).toContainText('deselect');
+      await expect(newestOf(selectionRows(page)).getByTitle('Current state')).toBeVisible();
     });
   });
 
@@ -324,7 +325,7 @@ test.describe('History panel', () => {
       await page.mouse.up();
       await waitForCommittedAnts(page, 'the selection to be created');
       await expect(selectionRows(page)).toHaveCount(1);
-      await expect(selectionRows(page).first().getByTitle('Current state')).toBeVisible();
+      await expect(newestOf(selectionRows(page)).getByTitle('Current state')).toBeVisible();
       const selectionOutline = await committedAntsOutline(page);
       expect(selectionOutline).not.toBeNull();
 
@@ -332,7 +333,7 @@ test.describe('History panel', () => {
       await page.getByRole('button', { name: 'Deselect' }).click();
       await waitForNoCommittedAnts(page, 'the selection to be cleared');
       await expect(selectionRows(page)).toHaveCount(2);
-      await expect(selectionRows(page).first().getByTitle('Current state')).toBeVisible();
+      await expect(newestOf(selectionRows(page)).getByTitle('Current state')).toBeVisible();
 
       // Undo should restore the selection
       await expect(page.getByTestId('undo-button')).toBeEnabled();
@@ -344,7 +345,7 @@ test.describe('History panel', () => {
         })
         .toEqual(selectionOutline);
       await expect(selectionRows(page)).toHaveCount(2);
-      await expect(selectionRows(page).last().getByTitle('Current state')).toBeVisible();
+      await expect(oldestOf(selectionRows(page)).getByTitle('Current state')).toBeVisible();
     });
 
     test('selection move creates separate SELECTION_ACTION row and restores on undo', async ({ page }) => {
@@ -380,7 +381,7 @@ test.describe('History panel', () => {
       expect(movedOutline).not.toBeNull();
       expect(movedOutline).not.toEqual(initialOutline);
       await expect(selectionRows(page)).toHaveCount(2);
-      await expect(selectionRows(page).first().getByTitle('Current state')).toBeVisible();
+      await expect(newestOf(selectionRows(page)).getByTitle('Current state')).toBeVisible();
 
       // Undo should restore the selection to original position
       await expect(page.getByTestId('undo-button')).toBeEnabled();
@@ -392,7 +393,7 @@ test.describe('History panel', () => {
         })
         .toEqual(initialOutline);
       await expect(selectionRows(page)).toHaveCount(2);
-      await expect(selectionRows(page).last().getByTitle('Current state')).toBeVisible();
+      await expect(oldestOf(selectionRows(page)).getByTitle('Current state')).toBeVisible();
       const restoredOutline = await committedAntsOutline(page);
       expect(restoredOutline).not.toBeNull();
       expect(restoredOutline).toEqual(initialOutline);
@@ -406,7 +407,7 @@ test.describe('History panel', () => {
           message: 'the ants canvas to redraw the moved selection after redo',
         })
         .toEqual(movedOutline);
-      await expect(selectionRows(page).first().getByTitle('Current state')).toBeVisible();
+      await expect(newestOf(selectionRows(page)).getByTitle('Current state')).toBeVisible();
       const redoneOutline = await committedAntsOutline(page);
       expect(redoneOutline).not.toBeNull();
       expect(redoneOutline).toEqual(movedOutline);

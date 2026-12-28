@@ -701,7 +701,7 @@ describe('readSnapshot', () => {
       liveOffscreenCanvas: 4,
       liveImageBitmap: 2,
       historyRows: 3,
-      currentFromTop: 2,
+      currentFromNewest: 2,
     });
     expect(browser.methods().slice(0, 3)).toEqual([
       'HeapProfiler.collectGarbage',
@@ -805,19 +805,34 @@ describe('settledSnapshot', () => {
 });
 
 describe('readDocumentCounts', () => {
-  it('counts canvases and history rows and finds the row marked as the current state', () => {
-    const marked = { querySelector: (selector: string) => (selector === '[title="Current state"]' ? {} : null) };
-    const plain = { querySelector: () => null };
+  const marked = { querySelector: (selector: string) => (selector === '[title="Current state"]' ? {} : null) };
+  const plain = { querySelector: () => null };
+  const stubRows = (rows: unknown[]) =>
     vi.stubGlobal('document', {
       querySelectorAll: (selector: string) =>
-        selector === 'canvas'
-          ? [{}, {}, {}]
-          : selector === 'li[title="Click to go back to this state"]'
-            ? [plain, plain, marked, plain]
-            : [],
+        selector === 'canvas' ? [{}, {}, {}] : selector === 'li[title="Click to go back to this state"]' ? rows : [],
     });
+
+  it('counts canvases and history rows and finds the row marked as the current state, counted from the newest', () => {
+    // The panel lists its rows oldest first, so the second row from the end is one before the newest.
+    stubRows([plain, plain, marked, plain]);
     try {
-      expect(readDocumentCounts()).toEqual({ canvases: 3, rows: 4, current: 2 });
+      expect(readDocumentCounts()).toEqual({ canvases: 3, rows: 4, current: 1 });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('answers 0 when the newest row, the last one, carries the marker, and rows - 1 when the opening row does', () => {
+    stubRows([plain, plain, marked]);
+    try {
+      expect(readDocumentCounts().current).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    stubRows([marked, plain, plain]);
+    try {
+      expect(readDocumentCounts().current).toBe(2);
     } finally {
       vi.unstubAllGlobals();
     }
