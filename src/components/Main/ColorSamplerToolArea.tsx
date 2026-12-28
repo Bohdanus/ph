@@ -1,4 +1,4 @@
-import { useEffect, useRef, type PointerEvent, type RefObject } from 'react';
+import { useEffect, useRef, useState, type PointerEvent, type RefObject } from 'react';
 
 import { usePointerPosition } from '../../hooks/usePointerPosition.ts';
 import { useStore } from '../../contexts/StoreContext.tsx';
@@ -25,6 +25,16 @@ type ColorSamplerToolAreaProps = {
   className?: string;
   overlayCtxRef?: RefObject<CanvasRenderingContext2D | null>;
 };
+
+type SamplerDrag = {
+  sampler: ColorSampler;
+  epoch: number;
+  pointerId: number;
+};
+
+// Clear can reuse a numeric marker label within the same frame epoch.
+const isCurrentDrag = (drag: SamplerDrag) =>
+  drag.epoch === colorSamplerEpoch() && colorSamplerAt(drag.sampler.point) === drag.sampler;
 
 /** The marker's arm half-width in screen (CSS) px, before the division by the screen scale. */
 const MARKER_ARM_CSS = 7;
@@ -140,10 +150,11 @@ export const ColorSamplerToolArea = ({ className, overlayCtxRef }: ColorSamplerT
   const { toolArgs } = useCurrentTool();
   const samplers = useColorSamplers();
 
-  const { getLocalCoords, isPointerDownValid, isPointerMoveValid, isPointerUpValid } = usePointerPosition({
-    ref: containerRef,
-    imageSize: totalSize,
-  });
+  const { getLocalCoords, isPointerDownValid, isPointerMoveValid, isPointerUpValid, pointerIdRef, releasePointer } =
+    usePointerPosition({
+      ref: containerRef,
+      imageSize: totalSize,
+    });
 
   // The overlay is drawn in document pixels and shown through the contain fit AND the view zoom, so a
   // marker that is a fixed number of screen pixels divides by both (logical scale, not DPR: the
@@ -154,8 +165,15 @@ export const ColorSamplerToolArea = ({ className, overlayCtxRef }: ColorSamplerT
   const backingRevision = useDisplayBackingRevision();
   const screenScale = fitScale * effectiveViewZoom(viewState ?? DEFAULT_VIEW_STATE);
 
-  /** The sampler a drag is carrying, or `null`. A ref, because a move changes it on every frame. */
-  const draggingRef = useRef<{ sampler: ColorSampler; epoch: number } | null>(null);
+  const draggingRef = useRef<SamplerDrag | null>(null);
+  const [preview, setPreview] = useState<{ drag: SamplerDrag; point: Point } | null>(null);
+
+  const clearDrag = () => {
+    const drag = draggingRef.current;
+    draggingRef.current = null;
+    setPreview(null);
+    return drag;
+  };
 
   // A change of document id, frame origin or frame size means the samplers no longer belong to the frame
   // on screen, and the store drops them. See the store's own doc.
@@ -170,10 +188,16 @@ export const ColorSamplerToolArea = ({ className, overlayCtxRef }: ColorSamplerT
     // session, so a previous tool's `globalAlpha` leaks into this one's stroke.
     resetOverlayAlpha(ctx);
     clearCanvasBackingStore(ctx);
-    for (const sampler of samplers) drawColorSamplerMarker(ctx, sampler, screenScale);
+    for (const sampler of samplers) {
+      const displayed =
+        preview && preview.drag.sampler === sampler && isCurrentDrag(preview.drag)
+          ? { ...sampler, point: preview.point }
+          : sampler;
+      drawColorSamplerMarker(ctx, displayed, screenScale);
+    }
     // `devicePixelRatio` and `backingRevision` are dependencies without being read: on either, Main may reset the
     // overlay's backing store (which wipes the pixels), and this repaint runs after that layout effect.
-  }, [samplers, screenScale, devicePixelRatio, backingRevision, overlayCtxRef]);
+  }, [samplers, preview, screenScale, devicePixelRatio, backingRevision, overlayCtxRef]);
 
   // The overlay canvas is shared, so this area owns clearing what it drew. The size is read off the
   // canvas at call time rather than off `totalSize`, which is what keeps a resize from under-clearing.
@@ -190,6 +214,7 @@ export const ColorSamplerToolArea = ({ className, overlayCtxRef }: ColorSamplerT
     if (event.button !== 0) return;
     if (toolArgs.toolName !== 'color-sampler') return;
     if (!isPointerDownValid(event)) return;
+    clearDrag();
     event.preventDefault();
 
     const pointer = getLocalCoords(event);
@@ -205,7 +230,7 @@ export const ColorSamplerToolArea = ({ className, overlayCtxRef }: ColorSamplerT
     // A press inside a marker moves it. Adobe does not publish a tolerance, so
     // `COLOR_SAMPLER_HIT_RADIUS` is this app's number and is declared as one in `colorSampler.ts`.
     if (hit) {
-      draggingRef.current = { sampler: hit, epoch: colorSamplerEpoch() };
+      draggingRef.current = { sampler: hit, epoch: colorSamplerEpoch(), pointerId: event.pointerId };
       return;
     }
 
@@ -231,22 +256,20 @@ export const ColorSamplerToolArea = ({ className, overlayCtxRef }: ColorSamplerT
     if (!isPointerMoveValid(event)) return;
     const dragging = draggingRef.current;
     if (!dragging) return;
-    // The samplers were dropped for another frame since this marker was picked up: its number may now
-    // belong to a different marker, so this drag has nothing left to move.
-    if (dragging.epoch !== colorSamplerEpoch()) {
-      draggingRef.current = null;
+    if (!isCurrentDrag(dragging)) {
+      clearDrag();
       return;
     }
-    moveColorSampler(dragging.sampler.id, getLocalCoords(event));
+    // The marker can go outside the frame while dragging. Only the overlay shows that draft.
+    setPreview({ drag: dragging, point: getLocalCoords(event) });
   };
 
   const handlePointerUp = (event: PointerEvent<HTMLDivElement>) => {
     if (!isPointerUpValid(event)) return;
-    const dragging = draggingRef.current;
-    draggingRef.current = null;
+    const dragging = clearDrag();
     if (!dragging) return;
-    if (dragging.epoch !== colorSamplerEpoch()) return;
     const pointer = getLocalCoords(event);
+    if (!isCurrentDrag(dragging)) return;
     // Adobe's first removal, tested on RELEASE rather than during the move for the Ruler's reason: a
     // drag out and back is one ordinary gesture and only the end of it is a decision.
     if (!isInsideFrame(pointer, totalSize)) {
@@ -256,12 +279,21 @@ export const ColorSamplerToolArea = ({ className, overlayCtxRef }: ColorSamplerT
     moveColorSampler(dragging.sampler.id, pointer);
   };
 
+  const handlePointerCancel = (event: PointerEvent<HTMLDivElement>) => {
+    // Native pointercancel may have already cleared the hook's pointer. The draft still names its owner.
+    if (draggingRef.current?.pointerId !== event.pointerId && pointerIdRef.current !== event.pointerId) return;
+    clearDrag();
+    releasePointer();
+  };
+
   return (
     <div
       className={`${className} cursor-crosshair`}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerCancel}
+      onLostPointerCapture={handlePointerCancel}
       style={{ userSelect: 'none' }}
     />
   );
