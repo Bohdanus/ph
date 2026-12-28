@@ -1,6 +1,7 @@
 import type { Action, StoreData } from './StoreContext.tsx';
 import type { DocumentSlice } from './document-slice.ts';
 import { UNINITIALIZED_DOCUMENT_ID } from '../engine/workspace/store-session.ts';
+import { openPhysicalScope, type OpenPhysicalScope } from './open-physical-scope.ts';
 
 type AddIntent = Readonly<{ kind: 'add'; outgoing: StoreData; incomingId: string }>;
 type SwitchIntent = Readonly<{ kind: 'switch'; outgoing: StoreData; incoming: DocumentSlice }>;
@@ -90,7 +91,7 @@ function protectedTopology(action: Action): boolean {
  * Logical ownership covers preparation, acceptance and external delivery. Only the Store's
  * actual accepted result can advance a multi-step command. Physical custody has a separate
  * terminal settlement (still migrated from the existing Open lane). */
-export function createEditorAuthority(readState?: () => StoreData) {
+export function createEditorAuthority(readState?: () => StoreData, page: () => OpenPhysicalScope = openPhysicalScope) {
   let live = true;
   let active: ActiveOwner | null = null;
   let workspaceOwner: unknown;
@@ -101,6 +102,8 @@ export function createEditorAuthority(readState?: () => StoreData) {
     const steps = plan(intent);
     if (!steps) return null;
     const owner: ActiveOwner = { steps, index: 0, expected: intent.outgoing, spent: false };
+    // The page is one: a topology command and an Open exclude each other in the page's own state, whichever Store they belong to.
+    if (!page().beginTopology(owner)) return null;
     active = owner;
     const current = () => live && active === owner;
     return Object.freeze({
@@ -120,6 +123,7 @@ export function createEditorAuthority(readState?: () => StoreData) {
       },
       release() {
         if (active === owner) active = null;
+        page().endTopology(owner);
       },
     });
   }
@@ -131,7 +135,7 @@ export function createEditorAuthority(readState?: () => StoreData) {
       if (workspaceOwner === undefined) workspaceOwner = create();
       return workspaceOwner as T;
     },
-    idle: () => live && active === null,
+    idle: () => live && active === null && !page().topologyHeld(),
     /** Store mutation boundary, before any accepted state, allocations or retirement. A copied, stale or already-spent action
      * is not a delegation. Legacy idle non-topology actions remain until their command families are migrated. */
     admit(action: Action, state: StoreData, ownerWrite: boolean): boolean {
@@ -182,6 +186,7 @@ export function createEditorAuthority(readState?: () => StoreData) {
     },
     unmount() {
       live = false;
+      if (active) page().endTopology(active);
       active = null;
     },
   };

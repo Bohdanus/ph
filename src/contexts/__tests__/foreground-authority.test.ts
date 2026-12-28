@@ -291,6 +291,7 @@ describe('who can reach the delegation', () => {
       .sort();
     expect(importers).toEqual(
       [
+        join('src', 'contexts', 'editor-authority.ts'),
         join('src', 'contexts', 'foreground-authority.ts'),
         join('src', 'contexts', 'open-decode-lane.ts'),
         join('src', 'contexts', 'useFile.tsx'),

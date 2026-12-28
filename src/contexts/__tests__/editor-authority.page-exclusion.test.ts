@@ -1,0 +1,97 @@
+import { describe, expect, it } from 'vitest';
+import { createEditorAuthority } from '../editor-authority.ts';
+import { createOpenPhysicalScope } from '../open-physical-scope.ts';
+import type { StoreData } from '../StoreContext.tsx';
+
+const state = (documentId: string): StoreData => ({ documentId }) as StoreData;
+const add = (outgoing: StoreData, incomingId = 'b') => ({ kind: 'add' as const, outgoing, incomingId });
+
+/** An authority and the page it shares with the others: one scope, as the app has, so nothing is a second lock. */
+function pageWith(...count: number[]) {
+  const scope = createOpenPhysicalScope();
+  return { scope, authorities: count.map(() => createEditorAuthority(undefined, () => scope)) };
+}
+
+describe('one page, one holder: a topology command and an Open exclude each other (PEMSG-7995)', () => {
+  it('refuses an Open hold while a topology command holds, and takes it again once that is released', () => {
+    const { scope, authorities } = pageWith(0);
+    const owner = authorities[0].acquire(add(state('a')))!;
+    expect(scope.hold(Symbol('open'))).toBe(false);
+    owner.release();
+    expect(scope.hold(Symbol('open'))).toBe(true);
+  });
+
+  it('refuses a topology command while an Open reserves or decodes, whichever Store asks', () => {
+    const { scope, authorities } = pageWith(0, 1);
+    const token = Symbol('open');
+    expect(scope.hold(token)).toBe(true);
+    expect(authorities[0].acquire(add(state('a')))).toBeNull();
+    expect(authorities[1].idle()).toBe(true);
+    scope.startDecoding(token, 'x.png');
+    expect(authorities[1].acquire(add(state('a')))).toBeNull();
+    scope.release(token);
+    expect(authorities[1].acquire(add(state('a')))).not.toBeNull();
+  });
+
+  it("lets the decoding custody's own publication take the page for the photo it produced, and nobody else", () => {
+    const { scope, authorities } = pageWith(0);
+    const token = Symbol('open');
+    scope.hold(token);
+    scope.startDecoding(token, 'x.png');
+    let inside: unknown;
+    scope.delegate(
+      token,
+      () => true,
+      () => {
+        inside = authorities[0].acquire(add(state('a')));
+      }
+    );
+    expect(inside).not.toBeNull();
+    expect(scope.hold(Symbol('second'))).toBe(false);
+  });
+
+  it('refuses a revoked or foreign section the page', () => {
+    const { scope, authorities } = pageWith(0);
+    const token = Symbol('open');
+    scope.hold(token);
+    scope.startDecoding(token, 'x.png');
+    let revoked: unknown = 'unset';
+    let foreign: unknown = 'unset';
+    scope.delegate(
+      token,
+      () => false,
+      () => {
+        revoked = authorities[0].acquire(add(state('a')));
+      }
+    );
+    scope.delegate(
+      Symbol('forged'),
+      () => true,
+      () => {
+        foreign = authorities[0].acquire(add(state('a')));
+      }
+    );
+    expect([revoked, foreign]).toEqual([null, null]);
+  });
+
+  it('keeps two Stores of one page from both holding, and gives the page back when the holder unmounts', () => {
+    const { scope, authorities } = pageWith(0, 1);
+    authorities[0].acquire(add(state('a')));
+    expect(authorities[1].acquire(add(state('a')))).toBeNull();
+    expect(authorities[1].idle()).toBe(false);
+    authorities[0].unmount();
+    expect(scope.topologyHeld()).toBe(false);
+    expect(authorities[1].acquire(add(state('a')))).not.toBeNull();
+  });
+
+  it('a stale release of an earlier owner does not give back a later one', () => {
+    const { scope, authorities } = pageWith(0);
+    const first = authorities[0].acquire(add(state('a')))!;
+    first.release();
+    const second = authorities[0].acquire(add(state('a')))!;
+    first.release();
+    expect(scope.topologyHeld()).toBe(true);
+    second.release();
+    expect(scope.topologyHeld()).toBe(false);
+  });
+});

@@ -81,6 +81,12 @@ export class OpenPhysicalScope {
   readonly #questions = new Set<{ readonly label: string; readonly ask: () => boolean }>();
   /** The delegations whose publication is running right now, innermost last. Only ever non-empty inside `delegate`. */
   readonly #running: Delegation[] = [];
+  /**
+   * The one topology command (Add, Switch, Close, Park, retire) that holds the page right now, whichever Store it belongs to. It is
+   * the same page-wide exclusion as `#decoding` and `#reserved`, kept in the same place so that an Open and a topology command can
+   * never both hold, and no second lock sits beside this one (PEMSG-7995, PEDEC-50: one authority).
+   */
+  #topology: object | null = null;
 
   static {
     clearScope = (scope) => {
@@ -89,6 +95,7 @@ export class OpenPhysicalScope {
       scope.#idleWatchers.clear();
       scope.#refusalWatchers.clear();
       scope.#running.length = 0;
+      scope.#topology = null;
     };
     delegateAsDecoder = (scope, fn) => {
       const [token] = scope.#decoding.keys();
@@ -103,7 +110,7 @@ export class OpenPhysicalScope {
    * taken, otherwise. Atomic with the check, so two commands never both hold.
    */
   hold(token: symbol): boolean {
-    if (this.#decoding.size > 0 || this.#reserved.size > 0) return false;
+    if (this.#decoding.size > 0 || this.#reserved.size > 0 || this.#topology !== null) return false;
     this.#reserved.add(token);
     return true;
   }
@@ -160,6 +167,31 @@ export class OpenPhysicalScope {
     } finally {
       this.#running.pop();
     }
+  }
+
+  /**
+   * Takes the page for a topology command `owner`: only while no other topology command holds and no custody holds, except that the
+   * publication of the custody that decodes may make its own (Add Photo adds the photo its decode produced). Atomic with the check.
+   */
+  beginTopology(owner: object): boolean {
+    if (this.#topology !== null) return false;
+    if ((this.#decoding.size > 0 || this.#reserved.size > 0) && !this.#insideValidDelegation()) return false;
+    this.#topology = owner;
+    return true;
+  }
+
+  /** Gives the page back from `owner`. Another owner's is left alone, so a stale release is harmless. */
+  endTopology(owner: object): void {
+    if (this.#topology === owner) this.#topology = null;
+  }
+
+  /** Whether a topology command holds the page. */
+  topologyHeld(): boolean {
+    return this.#topology !== null;
+  }
+
+  #insideValidDelegation(): boolean {
+    return this.#running.length > 0 && this.admitsWrites();
   }
 
   /** Whether a foreground decode holds the page: some custody is decoding, in any lane of the page. */
