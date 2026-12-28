@@ -1,23 +1,11 @@
 /**
- * OPEN DEFECT (PEWORK-1198, found in review; low severity, a contract decision for the owner): a rename may carry fields
- * beyond `name`, and its runtime layer takes the durable boundary's derived patch (the name alone). When the boundary
- * cannot derive one, the writer falls back to the validated snapshot of the caller's patch, and that snapshot still
- * holds every extra field. The fallback is meant to keep the old behaviour for a malformed rename, but it lets a caller
- * reach the live layer with a field that has no durable entry to replay it from: the layer then differs from what
- * Undo, Redo, save and reload reconstruct.
+ * PEWORK-1198: a rename may carry fields beyond `name`, and its runtime layer takes the durable boundary's derived
+ * patch (the name alone). When the boundary cannot derive one, the fallback takes the named property alone too: an
+ * extra field would have no durable entry to replay it from, so the live layer would differ from what Undo, Redo,
+ * save and reload reconstruct.
  *
- * Two ways in, both through the real provider:
- *  - a name the boundary cannot read (a number) next to a position: the live layer takes the position;
- *  - a valid rename next to a position while the planner throws: the live layer takes the position as well.
- *
- * No panel sends either shape today (every rename site passes `{ name: string }` alone), and the source comment says the
- * lenient fallback is kept deliberately, so this is a decision for the owner and not a user-visible bug. The candidate
- * commit bac69ad75 refused both shapes.
- *
- * `it.fails` marks the behaviour as known: each test PASSES while the live layer takes the extra field and FAILS the
- * day the fallback is narrowed to the name; then turn them into plain `it` and rename this file. If the owner decides
- * the lenient fallback stays, delete this file instead.
- * Lives under src/, so no meta-test registration is needed.
+ * Two ways into the fallback, both through the real provider: a name the boundary cannot read (a number), and a valid
+ * rename while the planner throws. Each sends a position next to the name.
  */
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -99,7 +87,7 @@ afterEach(() => {
 });
 
 describe('a rename that falls back to the caller snapshot (PEWORK-1198 follow-up)', () => {
-  it.fails('leaves the position alone when the name is one the durable boundary cannot read', () => {
+  it('leaves the position alone when the name is one the durable boundary cannot read', () => {
     const result = open();
     const pos = result.current.store.layers.target!.pos;
     act(() =>
@@ -112,7 +100,7 @@ describe('a rename that falls back to the caller snapshot (PEWORK-1198 follow-up
     expect(result.current.store.layers.target!.pos).toEqual(pos);
   });
 
-  it.fails('leaves the position alone when the planner throws on a valid rename', () => {
+  it('leaves the position alone when the planner throws on a valid rename', () => {
     const result = open();
     const pos = result.current.store.layers.target!.pos;
     vi.mocked(planHistoryAppend).mockImplementationOnce(() => {

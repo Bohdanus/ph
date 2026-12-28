@@ -1,6 +1,7 @@
 import type { BitmapSource, Pos, Size } from './general-types.ts';
 import type { ToolArgs } from './tool-types.ts';
-import { eraser } from '../tools/eraser.ts';
+import { eraser, type EraserToolArgs } from '../tools/eraser.ts';
+import { parseHexColorBytes } from '../util/smudge-linear-color.ts';
 import { retireCanvas } from './retire-canvas.ts';
 import { readSelectionMove } from '../tools/moveSelection.ts';
 import type { ToolProcessorDefinition } from '../tools/toolProcessors.ts';
@@ -27,7 +28,10 @@ export function restoreToolRasterBacking(
     if (!ctx) throw new Error('An eraser coverage context is required');
     ctx.fillStyle = '#fff';
     ctx.fillRect(0, 0, size.width, size.height);
-    const [coverage] = processor.imageProcessor({ bitmap: opaque, size })(args);
+    // A Background stroke paints instead of erasing, which leaves an opaque sheet opaque. Its coverage is
+    // the same stroke without the colour.
+    const { backgroundPaint, ...coverageArgs } = args as EraserToolArgs;
+    const [coverage] = processor.imageProcessor({ bitmap: opaque, size })(coverageArgs);
     // The built-in eraser allocates the canvas it returns. Another processor has
     // no such contract and may hand back a surface it only borrows.
     if (
@@ -39,7 +43,14 @@ export function restoreToolRasterBacking(
       ownedCoverage = coverage;
     }
     // Returns the backing or an expansion of it, never either surface above.
-    return restoreRasterBacking(backing, processed, bounds, patch, coverage);
+    return restoreRasterBacking(
+      backing,
+      processed,
+      bounds,
+      patch,
+      coverage,
+      backgroundPaint === undefined ? undefined : parseHexColorBytes(backgroundPaint)
+    );
   } finally {
     retireCanvas(opaque);
     if (ownedCoverage) retireCanvas(ownedCoverage);

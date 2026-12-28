@@ -1101,6 +1101,9 @@ test('dirty File Open preserves the document on cancel and opens the selected fi
     fixtureHalvesRendered,
     { description: 'the selected fixture replacing the dirty document' }
   );
+  // The `data-fit-*` attributes are written by the active tool, and Open leaves Zoom active, which writes none. A
+  // tool that writes them makes them describe the opened document; without one they keep the previous size.
+  await clickToolButton(page, 'draw');
 
   const expectedFixtureRaster = twoHalfRaster(FIXTURE_LEFT_RGB, FIXTURE_RIGHT_RGB);
   const dpr = testInfo.project.use.deviceScaleFactor ?? 1;

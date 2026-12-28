@@ -12,6 +12,10 @@ function scriptTests() {
 }
 
 const REVIEWED = {
+  'pe165-tonal-measurement.test.mjs': {
+    scope: 'Builds images in memory and reads the protocol file; no filesystem writes, subprocess or network access.',
+    patterns: '',
+  },
   'review-preview-custody.test.mjs': {
     scope:
       'Creates and removes unique OS temporary Git repositories and linked worktrees for read-only custody fixtures. All Git commands, including commits and merges, are confined to those fixtures.',
@@ -581,6 +585,16 @@ const REVIEWED = {
       'Pure in-memory PR handoff planner, mock King rows and CLI reader/writers; no filesystem writes, subprocesses, network or database access.',
     patterns: '',
   },
+  'king-pr-handoff.open-defect.test.mjs': {
+    scope:
+      'Pure in-memory PR handoff planner driven with synthetic cards and pull requests, one expected-failure test per open defect; no filesystem writes, subprocesses, network or database access.',
+    patterns: '',
+  },
+  'king-pr-handoff.review.test.mjs': {
+    scope:
+      'Pure in-memory PR handoff planner, a test-local SQL tokenizer and interpreter of the printed statements, and CLI reader/writers; the only file access is a read of the planner and CLI sources as text. No filesystem writes, subprocesses, network or database access.',
+    patterns: '',
+  },
   'king-pr-intake.test.mjs': {
     scope:
       'Pure in-memory PR snapshot, injected reconciliation runner and CLI reader/writers; no filesystem writes, subprocesses, network or database access.',
@@ -1063,6 +1077,31 @@ const REVIEWED = {
     scope:
       'A disposable Git repository and copies of scripts/ live under one unique OS temporary directory with global and system config disabled, removed after the file; the copied landing command runs with no git on PATH.',
     patterns: `subprocess:execFileSync=2 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:cpSync=2 filesystem-write:writeFileSync=2 subprocess:spawnSync=1`,
+  },
+  'wsl-registration-gaps.test.mjs': {
+    scope:
+      'A disposable Git repository, a copy of scripts/ and symbolic links stand in for the checkout under one unique OS temporary directory with global and system config disabled; no real Windows mount is touched; removed after the file; skipped on Windows.',
+    patterns: `subprocess:execFileSync=2 filesystem-write:cpSync=2 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:symlinkSync=4 filesystem-write:writeFileSync=3 filesystem-write:mkdirSync=1`,
+  },
+  'wsl-landing-installer-gaps.test.mjs': {
+    scope:
+      'A disposable Git repository and copies of scripts/ live under one unique OS temporary directory with global and system config disabled, removed after the file; the copied landing command and installer run against a recording stand-in for the native helper; skipped on Windows.',
+    patterns: `subprocess:execFileSync=2 filesystem-write:mkdtempSync=1 filesystem-write:cpSync=2 filesystem-write:writeFileSync=2 filesystem-write:rmSync=1 filesystem-write:mkdirSync=1 subprocess:spawnSync=2`,
+  },
+  'wsl-identity-marker.test.mjs': {
+    scope:
+      'Disposable Git repositories with a planted link, pipe, directory or oversized file as the identity marker, and one swapped Git directory, all under one unique OS temporary directory with global and system config disabled; no real Windows mount is touched; removed after the file; skipped on Windows.',
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=3 subprocess:execFileSync=7 filesystem-write:writeFileSync=7 filesystem-write:symlinkSync=5 filesystem-write:mkdirSync=1 filesystem-write:renameSync=1`,
+  },
+  'wsl-identity-marker.registration.test.mjs': {
+    scope:
+      'A disposable Git repository and a symbolic link stand in for the identity marker under one unique OS temporary directory with global and system config disabled; no real Windows mount is touched; removed after the file; skipped on Windows.',
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 subprocess:execFileSync=4 filesystem-write:writeFileSync=1 filesystem-write:symlinkSync=1`,
+  },
+  'wsl-automount-native-mnt.open-defect.test.mjs': {
+    scope:
+      'Pure in-memory file system and fixed mount tables handed to the helper; nothing is written, no subprocess, no network.',
+    patterns: ``,
   },
   'wsl-setup.test.mjs': {
     scope:
