@@ -1089,6 +1089,11 @@ const REVIEWED = {
       'A disposable Git repository and a symbolic link stand in for the identity marker under one unique OS temporary directory with global and system config disabled; no real Windows mount is touched; removed after the file; skipped on Windows.',
     patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 subprocess:execFileSync=4 filesystem-write:writeFileSync=1 filesystem-write:symlinkSync=1`,
   },
+  'wsl-automount-native-mnt.open-defect.test.mjs': {
+    scope:
+      'Pure in-memory file system and fixed mount tables handed to the helper; nothing is written, no subprocess, no network.',
+    patterns: ``,
+  },
   'wsl-setup.test.mjs': {
     scope:
       'Linux-only test fixtures create temporary files under unique OS temporary directories; skipped on non-Linux.',
