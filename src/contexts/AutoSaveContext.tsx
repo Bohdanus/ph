@@ -1252,7 +1252,8 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     <AutoSaveContext.Provider value={value}>
       {children}
       {/* On a phone the bottom holds the tools and their options, and the top strip the command messages: the note goes
-          below those, over the picture (PEWORK-1775). */}
+          below those, over the picture. It also stacks under the options sheet (z-40), which on a short screen reaches up
+          to it (PEWORK-1775). */}
       {slotNotice &&
         (dismissedNotice === slotNotice ? (
           <button
@@ -1264,12 +1265,12 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
               focusNoticeControl.current = event.detail === 0;
               setDismissedNotice(null);
             }}
-            className="fixed top-28 left-1/2 z-[1040] -translate-x-1/2 whitespace-nowrap rounded-full border border-gray-300 bg-white px-3 py-1 text-xs text-gray-800 shadow md:bottom-10 md:top-auto dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100"
+            className="fixed top-28 left-1/2 z-[39] md:z-[1040] -translate-x-1/2 whitespace-nowrap rounded-full border border-gray-300 bg-white px-3 py-1 text-xs text-gray-800 shadow md:bottom-10 md:top-auto dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100"
           >
             Autosave {slotNotice === 'unresolved' ? 'paused' : 'off'}
           </button>
         ) : (
-          <div className="pointer-events-none fixed top-28 left-1/2 z-[1040] flex w-[min(24rem,calc(100vw-1.5rem))] -translate-x-1/2 items-start gap-2 rounded border border-gray-300 bg-white py-2 pl-3 pr-1 text-sm text-gray-800 shadow md:bottom-10 md:top-auto dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100">
+          <div className="pointer-events-none fixed top-28 left-1/2 z-[39] md:z-[1040] flex w-[min(24rem,calc(100vw-1.5rem))] -translate-x-1/2 items-start gap-2 rounded border border-gray-300 bg-white py-2 pl-3 pr-1 text-sm text-gray-800 shadow md:bottom-10 md:top-auto dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100">
             <span role="status" data-testid="autosave-slot-notice" className="pointer-events-none">
               {
                 {
