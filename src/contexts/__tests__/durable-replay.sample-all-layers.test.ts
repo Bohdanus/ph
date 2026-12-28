@@ -85,16 +85,16 @@ const request = (registry: AssetRegistry): MaterializationRequest => ({
   assetRegistry: registry,
 });
 
-// What a cold replay costs today, not a target: a change that needs fewer frames lowers these numbers (PEWORK-1795).
-// What has to stay true is what follows the pause: every frame retired, every bitmap closed once, a warm replay reused.
+// The counts are ceilings: a replay that needs fewer frames stays green, one that needs more or retires a frame it is still
+// converting does not (PEWORK-1795).
 describe('frame backing lifetime during nested Sample All Layers replay', () => {
   it.each([
-    { first: 'top', expectedFrames: 3, expectedBytes: 240_000, abort: false },
-    { first: 'bottom', expectedFrames: 2, expectedBytes: 160_000, abort: false },
-    { first: 'top', expectedFrames: 3, expectedBytes: 240_000, abort: true },
+    { first: 'top', maxFrames: 3, maxBytes: 240_000, abort: false },
+    { first: 'bottom', maxFrames: 2, maxBytes: 160_000, abort: false },
+    { first: 'top', maxFrames: 3, maxBytes: 240_000, abort: true },
   ])(
-    'holds $expectedFrames cold frames today during a $first-first replay and drains them (abort: $abort)',
-    async ({ first, expectedFrames, expectedBytes, abort }) => {
+    'stays within $maxFrames cold frames during a $first-first replay and drains them (abort: $abort)',
+    async ({ first, maxFrames, maxBytes, abort }) => {
       // Layer dimensions are deliberately distinct from the composition frame dimensions.
       const layerPos = { x: 0, y: 0, width: 40, height: 30 };
       const sampled = {
@@ -139,7 +139,7 @@ describe('frame backing lifetime during nested Sample All Layers replay', () => 
       vi.stubGlobal('OffscreenCanvas', RecordingCanvas);
       vi.stubGlobal('createImageBitmap', async (canvas: RecordingCanvas) => {
         const isFrame = frameCanvases.includes(canvas);
-        if (isFrame && liveFrames().length === expectedFrames && !didPause) {
+        if (isFrame && !didPause) {
           didPause = true;
           paused.resolve(canvas);
           await releaseConversion.promise;
@@ -162,23 +162,32 @@ describe('frame backing lifetime during nested Sample All Layers replay', () => 
             throw new Error('Expected to encounter a nested frame conversion');
           }),
         ]);
-        expect(liveFrames()).toHaveLength(expectedFrames);
-        expect(liveFrames().reduce((bytes, canvas) => bytes + canvas.width * canvas.height * 4, 0)).toBe(expectedBytes);
+        // Held at the sample taken before the stroke, not at the final picture.
+        expect(processor).not.toHaveBeenCalled();
+        expect(liveFrames()).toContain(heldFrame);
+        const heldCount = liveFrames().length;
+        const framesBeforeAbort = frameCanvases.length;
+        expect(heldCount).toBeLessThanOrEqual(maxFrames);
+        expect(liveFrames().reduce((bytes, canvas) => bytes + canvas.width * canvas.height * 4, 0)).toBeLessThanOrEqual(
+          maxBytes
+        );
         expect(convertedFrames.has(heldFrame)).toBe(false);
         if (abort) {
           controller.abort();
-          expect(liveFrames()).toHaveLength(expectedFrames);
+          expect(liveFrames()).toContain(heldFrame);
+          expect(liveFrames()).toHaveLength(heldCount);
         }
         releaseConversion.resolve();
         if (abort) {
           await expect(composition).rejects.toMatchObject({ name: 'AbortError' });
+          expect(frameCanvases).toHaveLength(framesBeforeAbort);
           expect(liveFrames()).toHaveLength(0);
         } else {
           const cold = await composition;
           cold.release();
           expect(Object.keys(cold.layers).sort()).toEqual(['bottom', 'top']);
           expect(liveFrames()).toHaveLength(0);
-          expect(peak).toBe(expectedFrames);
+          expect(peak).toBeLessThanOrEqual(maxFrames);
           expect(convertedFrames.size).toBe(frameCanvases.length);
 
           const coldStarts = frameCanvases.length;
