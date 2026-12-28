@@ -373,6 +373,16 @@ describe.skipIf(!HAS_LOCKS)('the real queue', () => {
     expect(read('refused'), 'zero starts').toBe('');
   });
 
+  it.each([
+    ['10', '2'],
+    ['1', '1'],
+    ['half', '2'],
+  ])('nothing accounts for a branch gate, so an inherited VITEST_MAX_WORKERS=%s gives it %s', (asked, given) => {
+    const result = runHeavy('gate:push', pushProbe('workers'), { VITEST_MAX_WORKERS: asked, PH_HEAVY_HELD: '1' });
+    expect(result.status, result.stderr).toBe(0);
+    expect(lines('workers')).toEqual([`false,false,${given}`]);
+  });
+
   it('a signal to the wrapper alone stops a branch gate, which holds no slot', async () => {
     const pidFile = path.join(dir, 'pid');
     const source = `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setTimeout(() => {}, 60_000);`;
@@ -451,6 +461,6 @@ describe('wiring', () => {
   it('ph-heavy takes suite before heavy and ignores an unverified PH_HEAVY_HELD on a suite label or a publication', () => {
     const source = read('scripts/ph-heavy.mjs');
     expect(source).toContain("acquireMany(['suite', 'heavy'], options)");
-    expect(source).toMatch(/suiteHeldByAncestor\(\{ className: verifiedClass, cwd: process\.cwd\(\) \}\)\.held/);
+    expect(source).toMatch(/suiteHeldByAncestor\(\{ className: proofClass, cwd: process\.cwd\(\) \}\)\.held/);
   });
 });

@@ -314,12 +314,14 @@ of linked worktrees. Hook opt-out remains restricted to standalone clones.
   is not CI-tested by it. Neither runs `npm test` or `test:performance`; hosted CI does, on the published SHA.
 - **A push gate never waits behind a full unit or e2e run for the `suite` slot.** A branch push gate (`gate:push`
   without `PH_HEAVY_REQUIRE_PROTECTION=1`) is `test:meta` alone and `scripts/ph-heavy.mjs` starts it at once, taking
-  no slot, with two Vitest workers unless `VITEST_MAX_WORKERS` says otherwise (measured on the 18 GB Mac: about
-  0.8 GB at the peak, against 1.4 GB with four; native Windows keeps one worker). Nothing bounds how many branch
-  pushes run at once. Anything added to `PUSH_GATE_COMMANDS` runs outside the queue too, so heavy work must not go
+  no slot, with at most two Vitest workers (one on native Windows): an inherited `VITEST_MAX_WORKERS` can only lower
+  that (measured on the 18 GB Mac: about 0.8 GB at the peak with two, against 1.4 GB with four). Nothing bounds how
+  many branch pushes run at once. Anything added to `PUSH_GATE_COMMANDS` runs outside the queue too, so heavy work must not go
   there; `suite-exclusion.test.mjs` pins the list.
 - **The publication gate takes one `heavy` slot and no `suite` slot,** so it runs beside a full run and is still
-  counted in the memory pool: without a slot it is DEFERRED, never run unprotected. A full run holds one `heavy`
+  counted in the memory pool: without a slot it is DEFERRED, never run unprotected. Under protection an inherited
+  `PH_HEAVY_HELD=1` counts only when an ancestor process holds the slot, in CI and on a platform without slots too.
+  A full run holds one `heavy`
   slot. Where the pool has only one (under 12 GB of RAM, or `PH_HEAVY_SLOTS=1`) the publication therefore still
   waits behind it; three slots on the 18 GB Mac leave two for others. Its smoke tests can hit their timeouts on a
   loaded machine, which fails the publication and pushes nothing. Each smoke run stays within 24 spec files, the
