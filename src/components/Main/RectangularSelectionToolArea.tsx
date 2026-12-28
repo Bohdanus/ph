@@ -223,11 +223,11 @@ export const RectangularSelectionToolArea = ({ className }: rectangularSelection
   };
 
   /**
-   * A cancel is terminal even under `useRect`'s capture. Its pointer-scoped handler resets its
-   * rectangle state and overlay; this wrapper then releases the document claim and shared selection
-   * drag preview owned by the same pointer. A foreign cancel reaches neither cleanup route.
+   * Capture loss can occur without a pointerup or pointercancel. The pointer-scoped
+   * abort restores the rectangle and releases the matching claim, preview, and draft.
+   * Normal pointerup has already settled both owners before implicit capture loss.
    */
-  const handlePointerCancel = (event: PointerEvent<HTMLDivElement>) => {
+  const handlePointerAbort = (event: PointerEvent<HTMLDivElement>) => {
     const ownsDocumentGesture = claimedPointerIdRef.current === event.pointerId && ownsDocumentClaim();
 
     // useRect owns the pointer-scoped drag state and must see the cancellation it owns. Its handler
@@ -260,7 +260,8 @@ export const RectangularSelectionToolArea = ({ className }: rectangularSelection
       className={`${className} cursor-crosshair`}
       {...pointerHandlers}
       onPointerDown={handlePointerDown}
-      onPointerCancel={handlePointerCancel}
+      onPointerCancel={handlePointerAbort}
+      onLostPointerCapture={handlePointerAbort}
     ></div>
   );
 };
