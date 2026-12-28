@@ -105,7 +105,7 @@ const strokeCoreDistance = (pixels: readonly number[], stroke: Stroke) => {
   return Math.max(...pixelAt(pixels, middle, stroke.y).map((value, channel) => Math.abs(value - stroke.rgba[channel])));
 };
 
-/** Rows and columns within this of the stroke may differ from the file; the brush and its soft edge stay inside. */
+/** Rows and columns within this of a stroke may differ from what was under it; the brush and its soft edge stay inside. */
 const STROKE_REACH = 10;
 
 /** A raster with one more stroke: the core is painted, and every pixel away from the stroke is the base's own. */
@@ -715,6 +715,11 @@ async function strokePhotograph(page: Page, stroke: Stroke, file: Buffer): Promi
   await expect(getRedoButton(page)).toBeDisabled();
   const edited = await canvasRgba(page);
   expectPhotographStroked(edited, file, stroke);
+  // A second round: the stroke History repaints is the same to the byte every time.
+  await getUndoButton(page).click();
+  await expect.poll(async () => (await canvasRgba(page)).equals(file), { message: 'Undo again' }).toBe(true);
+  await getRedoButton(page).click();
+  await expect.poll(async () => (await canvasRgba(page)).equals(edited), { message: 'Redo is exact' }).toBe(true);
   return edited;
 }
 
