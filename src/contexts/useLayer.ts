@@ -3275,7 +3275,8 @@ export const useLayers = () => {
         );
       if (
         !isStoreMounted() ||
-        isDocumentGestureOpen() ||
+        // Also a file that started opening during the copy: the Store would refuse the write and the copy would be adopted.
+        refuseWhileDocumentGestureOpen() ||
         hasPendingDirtyToolState() ||
         latestState.documentId !== conversionState.documentId ||
         latestState.documentRevision !== conversionState.documentRevision ||
