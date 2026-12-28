@@ -422,6 +422,16 @@ export async function loadPsd(buffer: ArrayBuffer, options: LoadPsdOptions = {})
   }
 }
 
+/**
+ * Whether a raster still reports a size to draw from: a released canvas and a closed bitmap report none. The same rule as
+ * the renderer's own check of a usable raster, which is not exported and which many tests replace with their own module.
+ */
+function hasRasterSize(raster: { width: number; height: number } | null | undefined): boolean {
+  return Boolean(
+    raster && Number.isFinite(raster.width) && Number.isFinite(raster.height) && raster.width > 0 && raster.height > 0
+  );
+}
+
 export async function savePsd(
   layers: LayersRecord,
   size: Size,
@@ -489,12 +499,19 @@ export async function savePsd(
         const raster = canvas2d(source ? width : 1, source ? height : 1, scratch);
         // Rasterize fractional editor geometry inside enclosing integer PSD bounds.
         if (source) {
-          drawLayerSource(raster.ctx, layer, layer.pos, {
+          const drawn = drawLayerSource(raster.ctx, layer, layer.pos, {
             x: documentFrame.x + left,
             y: documentFrame.y + top,
             width,
             height,
           });
+          // A layer whose rasters were all retired while the codec import was awaited must not become an empty layer
+          // inside a file that reads as valid: the export refuses, and the caller keeps the record it already has.
+          // A draw that returns false while a raster is alive has nothing to draw (a baked presentation of no extent).
+          // A layer with no raster record at all is not drawn and not checked here; it exports blank, as it always did.
+          if (!drawn && !hasRasterSize(layer.tmpCanvas) && !hasRasterSize(layer.bitmap)) {
+            throw new Error(`PSD raster source unavailable: ${layer.name}`);
+          }
         }
         // PSD stores opacity in one byte; composite uses the same quantized value.
         const opacity = Math.round(layer.opacity * 255) / 255;
