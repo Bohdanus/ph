@@ -10,6 +10,7 @@ import { processorPresentationBounds } from '../../contexts/presentation-evaluat
 import { canvasToDocumentPoint, documentFrameFromSize } from '../../contexts/document-frame.ts';
 import { getActiveSelection, getSelectionProcessorSnapshot } from '../../util/selection.ts';
 import { readBacking } from '../../contexts/background-layer.ts';
+import { foregroundAdmits } from '../../contexts/foreground-authority.ts';
 
 type EraserToolAreaProps = {
   className?: string;
@@ -162,7 +163,8 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
     // Claimed after `isPointerDownValid`, so a refused press claims nothing, and only
     // when the claim succeeded, so a loser never records an id it does not own.
     // Read before the claim: it can scan the layer's raster, and if that fails no stroke may run.
-    const backing = isEnabled ? readBacking(activeLayer!, history) : 'ordinary';
+    // While a file is being opened the claim below refuses the press and says so; nothing is read first.
+    const backing = isEnabled && foregroundAdmits() ? readBacking(activeLayer!, history) : 'ordinary';
     if (backing === 'unknown') {
       releasePointer();
       return;

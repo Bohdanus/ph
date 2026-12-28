@@ -14,6 +14,7 @@ export const REQUIRED_META = [
   'bitDepth',
   'brushTip',
   'inputDevice',
+  'exportMethod',
   'recordedBy',
   'recordedAt',
 ];
@@ -72,17 +73,19 @@ export function measure(runs, cases = expandCases()) {
 const MODEL_CASES = ['hold-0.1s', 'hold-2s', 'pass-1', 'pass-1-fast', 'pass-1-slow', 'pass-3-quick'];
 
 /**
- * Whether `a` deposited more than `b`. `undecided` means the two readings repeat too badly to show an increase of
- * half a pass, so their difference says nothing either way: it must never be read as "no accumulation".
+ * Whether `a` deposited more than `b`, or `less`. `undecided` means the two readings repeat too badly to show an
+ * increase of half a pass, so their difference says nothing either way: it must never be read as "no accumulation".
  */
 const exceeds = (a, b, onePass) => {
   const tolerance = QUANTISATION + a.spread + b.spread;
   if (a.repeats < 2 || b.repeats < 2) return 'undecided';
   if (a.value - b.value > tolerance) return 'yes';
+  if (b.value - a.value > tolerance) return 'less';
   return tolerance < onePass / 2 ? 'no' : 'undecided';
 };
 
 const either = (first, second) => {
+  if (first === 'less' || second === 'less') return 'less';
   if (first === 'yes' || second === 'yes') return 'yes';
   return first === 'no' && second === 'no' ? 'no' : 'undecided';
 };
@@ -117,11 +120,15 @@ export function classify(measured, group) {
   const names = { 'yes yes': 'combined', 'yes no': 'time', 'no yes': 'distance', 'no no': 'coverage' };
   const model = names[`${time} ${distance}`] ?? 'inconclusive';
 
+  // No model deposits less for holding longer or passing more often: such a result is a fault in the recording.
+  const reason = [time, distance].includes('less')
+    ? 'a longer or repeated gesture deposited less than its control: check the recording'
+    : 'repeats differ too much to decide, or a case has no repeat';
   return {
     model,
     time,
     distance,
-    ...(model === 'inconclusive' ? { reason: 'repeats differ too much to decide, or a case has no repeat' } : {}),
+    ...(model === 'inconclusive' ? { reason } : {}),
     ...crossing,
     warnings,
   };
@@ -132,25 +139,41 @@ const referenceOf = (item) =>
   item.group === 'variant' ? `${item.tool}${item.mode ? `-${item.mode}` : ''}.pass-1` : `${item.group}.pass-1`;
 
 /**
- * Cases whose deposit, as a multiple of the same application's single pass, differs by more than the repeats
- * allow. Scaling keeps the two tone curves out of it: this compares accumulation, not how strong one pass is.
+ * Cases whose deposit, as a multiple of the same application's single pass, differs between the two, and cases
+ * where that cannot be told. Scaling keeps the two tone curves out of it: this compares accumulation, not how
+ * strong one pass is. The repeats of the single pass count against the multiple too, and a case is left out as
+ * the same only when both multiples are known to within half a pass.
  */
 export function compare(left, right, cases = expandCases()) {
   const scaled = (measured, id, reference) => {
+    const item = measured[id];
     const base = measured[reference];
-    if (!measured[id] || !base || !(base.effect[0] > QUANTISATION + base.spread)) return null;
+    if (!item || !base || !(base.effect[0] > QUANTISATION + base.spread)) return null;
+    const noise = QUANTISATION + item.spread;
+    const baseNoise = QUANTISATION + base.spread;
     return {
-      values: measured[id].effect.map((value) => value / base.effect[0]),
-      tolerance: (QUANTISATION + measured[id].spread) / base.effect[0],
+      repeated: item.repeats > 1 && base.repeats > 1,
+      values: item.effect.map((value) => value / base.effect[0]),
+      ranges: item.effect.map((value) => [
+        Math.max(0, value - noise) / (base.effect[0] + baseNoise),
+        // The single pass is above its own noise by the check above, but may be by very little.
+        (value + noise) / Math.max(base.effect[0] - baseNoise, Number.EPSILON),
+      ]),
     };
   };
   return cases.flatMap((item) => {
+    if (!left[item.id] && !right[item.id]) return [];
     const a = scaled(left, item.id, referenceOf(item));
     const b = scaled(right, item.id, referenceOf(item));
-    if (!a || !b) return [];
+    // Measured by one side only, or one side's single pass is too weak to scale by.
+    if (!a || !b) return [{ id: item.id, verdict: 'undecided' }];
     const difference = Math.max(...a.values.map((value, index) => Math.abs(value - b.values[index])));
-    const tolerance = a.tolerance + b.tolerance;
-    return difference > tolerance ? [{ id: item.id, difference, tolerance }] : [];
+    const apart = a.ranges.some(([low, high], index) => low > b.ranges[index][1] || high < b.ranges[index][0]);
+    // A range one pass wide is a multiple known to within half a pass either way.
+    const narrow = [...a.ranges, ...b.ranges].every(([low, high]) => high - low <= 1);
+    const repeated = a.repeated && b.repeated;
+    if (repeated && apart) return [{ id: item.id, verdict: 'differs', difference }];
+    return repeated && narrow ? [] : [{ id: item.id, verdict: 'undecided', difference }];
   });
 }
 

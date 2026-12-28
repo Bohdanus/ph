@@ -59,6 +59,9 @@ const STARTUP_CHECK_WAIT_MS = 10_000;
 const SLOT_NOTICE_GRACE_MS = 1500;
 const SLOT_WAITING_NOTICE =
   'Another editor tab keeps the recovery copy, so this tab does not autosave. Saving and editing are not affected. This tab takes over autosave when that tab is closed.';
+// PEWORK-1604: the tab owns the slot but its start-up read has gone unanswered, or kept failing, past the visible wait.
+export const RECOVERY_UNRESOLVED_NOTICE =
+  'Automatic recovery saving is paused while the existing recovery copy is checked. Save your work manually.';
 const SLOT_UNSUPPORTED_NOTICE =
   'This browser cannot give one tab the recovery copy exclusively, so nothing is autosaved here. Saving and editing are not affected.';
 /**
@@ -329,7 +332,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
   // without it; reading the slot is not asked for before it either (see the start-up effect). Without autosave
   // storage there is nothing to own.
   const slotGrantRef = useRef<SlotGrant | null>(null);
-  const [slotNotice, setSlotNotice] = useState<'waiting' | 'unsupported' | null>(null);
+  const [slotNotice, setSlotNotice] = useState<'waiting' | 'unsupported' | 'unresolved' | null>(null);
   // `grant` is what the caller captured when it began (before it encoded, asked or queued anything): only that grant, not
   // retired by the provider's teardown and still the owner, may use the slot. A remount makes a new grant and retires the
   // old one, so the new one cannot authorize what the old one began, even for the same document and dirty key.
@@ -422,7 +425,9 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
         (record) => {
           if (cancelled) return;
           clearTimeout(waitTimer);
+          if (unresolvedTimer) clearTimeout(unresolvedTimer);
           setIsCheckingAutosave(false);
+          setSlotNotice((current) => (current === 'unresolved' ? null : current));
           if (record) {
             // A found copy keeps the hold until the save effect has decided it (see `decideHoldRef`). It is raised here too: a
             // replay of the provider's effects reads again after an earlier decision lowered it, and a copy that is on offer
@@ -453,9 +458,12 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     const grant: SlotGrant = { ownership, retired: false };
     slotGrantRef.current = grant;
     let started = false;
+    let unresolvedTimer: ReturnType<typeof setTimeout> | null = null;
     const begin = () => {
       if (started || cancelled) return;
       started = true;
+      // Its own timer: a failed read ends the visible wait at once, and a quick retry should say nothing.
+      unresolvedTimer = setTimeout(() => setSlotNotice('unresolved'), STARTUP_CHECK_WAIT_MS);
       check();
     };
     const stopListening = ownership.subscribe((next) => {
@@ -494,6 +502,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
       grant.retired = true;
       stopListening();
       if (noticeTimer) clearTimeout(noticeTimer);
+      if (unresolvedTimer) clearTimeout(unresolvedTimer);
       clearTimeout(waitTimer);
       if (retryTimer) clearTimeout(retryTimer);
       // The slot is given back only behind every operation of this tab already queued: the lock is what says that they
@@ -620,6 +629,9 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
         }
       }
     }
+    // Once the copy is settled, a finished import no longer quiets the warning: the offer may stand, or return, over
+    // unsaved work that is not being saved.
+    if (finishedImport && !pendingImportRef.current) setFinishedImport(null);
 
     // A replaced document's copy is retired now, also when the replacement is itself unsaved work (File > New starts
     // dirty): waiting for the replacement's first write left the discarded copy in the slot for up to 11 s, and a
@@ -1233,7 +1245,13 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
           data-testid="autosave-slot-notice"
           className="pointer-events-none fixed bottom-[72px] left-3 z-[1040] max-w-sm rounded border md:bottom-3 border-gray-300 bg-white px-3 py-2 text-sm text-gray-800 shadow dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100"
         >
-          {slotNotice === 'waiting' ? SLOT_WAITING_NOTICE : SLOT_UNSUPPORTED_NOTICE}
+          {
+            {
+              waiting: SLOT_WAITING_NOTICE,
+              unsupported: SLOT_UNSUPPORTED_NOTICE,
+              unresolved: RECOVERY_UNRESOLVED_NOTICE,
+            }[slotNotice]
+          }
         </div>
       )}
       {autosaveMetadata && !askingDiscard && (
@@ -1242,6 +1260,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
           recovering={recovering}
           busy={recovering || dismissing}
           dismissError={dismissError}
+          savingPaused={hasUnsavedWork && !finishedImport}
           onRecover={recoverFromAutosave}
           onDismiss={dismissAutosave}
         />
