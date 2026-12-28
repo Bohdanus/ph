@@ -4,7 +4,12 @@ import path from 'node:path';
 
 import { acquire, acquireMany, DARWIN_GROUP_IDENTITY_REQUIRED } from './lib/ph-lock/index.mjs';
 import { formatQueuePlace } from './lib/ph-lock/queue.mjs';
-import { SUITE_LABELS, suiteExclusionRequired, suiteHeldByAncestor } from './lib/ph-lock/suite-exclusion.mjs';
+import {
+  SUITE_CLASS,
+  SUITE_LABELS,
+  suiteExclusionRequired,
+  suiteHeldByAncestor,
+} from './lib/ph-lock/suite-exclusion.mjs';
 import { createProcessGroupIdentity, processGroupIdentityArgument } from './lib/ph-lock/group-identity.mjs';
 import { signalProcessTree } from './e2e-run/process-tree.mjs';
 import { faultPoint } from './lib/fault-injection.mjs';
@@ -37,12 +42,17 @@ if (separator < 1 || separator === args.length - 1) {
   // variable): seconds of guard tests, which take no slot so that a branch push does not wait behind a full suite.
   const branchGate = label === 'gate:push' && !requireProtection;
   // A whole-suite label also takes the one-at-a-time `suite` slot, so a full unit run and an e2e run never overlap.
-  // On such a label an inherited PH_HEAVY_HELD=1 is only believed when a live `suite` holder is an ancestor process:
+  // A publication's `gate:push` is not a whole suite: it takes a `heavy` slot only, so it does not wait behind one.
+  // On both, an inherited PH_HEAVY_HELD=1 is only believed when a live holder of that slot is an ancestor process:
   // the variable alone can be exported by anyone, and that was the way to skip the queue.
-  const suiteLabel = SUITE_LABELS.has(label) && !branchGate;
+  const suiteLabel = SUITE_LABELS.has(label);
   const suiteRequired = suiteLabel && suiteExclusionRequired(process.env);
+  const verifiedClass = suiteLabel ? SUITE_CLASS : label === 'gate:push' ? 'heavy' : null;
   const inheritedSlot =
-    process.env.PH_HEAVY_HELD === '1' && (!suiteRequired || suiteHeldByAncestor({ cwd: process.cwd() }).held);
+    process.env.PH_HEAVY_HELD === '1' &&
+    (!verifiedClass ||
+      !suiteExclusionRequired(process.env) ||
+      suiteHeldByAncestor({ className: verifiedClass, cwd: process.cwd() }).held);
   // Unlike `requireProtection` this adds no default wait limit (an e2e run can hold the slot for most of an hour);
   // it only forbids starting the command without the slot.
   const mustProtect = requireProtection || suiteRequired;
@@ -87,8 +97,10 @@ if (separator < 1 || separator === args.length - 1) {
       PH_HEAVY_HELD: inheritedSlot || lock?.protected ? '1' : '0',
     };
     // Nothing accounts for this run's memory, so keep it small: two workers peak near 0.8 GB, four near 1.4 GB.
-    if (branchGate) childEnv.VITEST_MAX_WORKERS ||= '2';
-    const detached = !inheritedSlot && Boolean(lock?.protected);
+    // Windows keeps the gate's own limit of one (`pushGateEnvironment`).
+    if (branchGate && process.platform !== 'win32') childEnv.VITEST_MAX_WORKERS ||= '2';
+    // A process group of its own, so that a signal sent to this wrapper reaches the whole run.
+    const detached = !inheritedSlot && (Boolean(lock?.protected) || (branchGate && process.platform !== 'win32'));
     const groupIdentityToken = detached && process.platform === 'darwin' ? createProcessGroupIdentity() : null;
     let startProtected = inheritedSlot || Boolean(lock?.protected);
     const child = spawn(

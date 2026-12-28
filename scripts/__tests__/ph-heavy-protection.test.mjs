@@ -36,8 +36,8 @@ const env = (extra = {}) => ({
   ...extra,
 });
 const starts = () => (existsSync(counter) ? readFileSync(counter, 'utf8').split('\n').filter(Boolean).length : 0);
-// `gate:push` is a whole-suite label and now also requires the `suite` slot (so it never starts unprotected on a local
-// linux/darwin machine); the controls that still expect an unprotected start use a label that is not one.
+// `gate:push` without the requirement is a branch push's gate and takes no slot at all, so the controls that expect
+// an unprotected start use another label.
 const runHeavy = (extra, label = 'gate:push') =>
   spawnSync(
     process.execPath,
