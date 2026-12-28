@@ -73,6 +73,24 @@ export type LivePhotoSlot = Readonly<{
 /** The state of one session: the whole slice while it is parked, a reference to the live store while it is active. */
 export type PhotoSlot = DocumentSlice | LivePhotoSlot;
 
+/** Public photo metadata. A parked document slice and its backing are never part of a close decision. */
+export type ObservedPhotoSlot = Readonly<{
+  documentId: string;
+  hasImage: boolean;
+  hasUnsavedChanges: boolean;
+}>;
+
+function observePhotoRecord(record: SessionRecord<PhotoSlot>): SessionRecord<ObservedPhotoSlot> {
+  const { documentId, hasImage, hasUnsavedChanges } = record.data;
+  return Object.freeze({
+    id: record.id,
+    label: record.label,
+    revision: record.revision,
+    branchRevision: record.branchRevision,
+    data: Object.freeze({ documentId, hasImage, hasUnsavedChanges }),
+  });
+}
+
 export function livePhotoSlot(state: Pick<StoreData, 'documentId' | 'hasImage' | 'hasUnsavedChanges'>): LivePhotoSlot {
   return Object.freeze({
     live: true,
@@ -137,7 +155,8 @@ export type AddPhotoOutcome =
   | Readonly<{ ok: true; sessionId: string }>
   | Readonly<{
       ok: false;
-      reason: 'busy' | 'no-active-photo' | 'live-mismatch' | 'duplicate-document' | 'store-refused';
+      reason:
+        'busy' | 'no-active-photo' | 'live-mismatch' | 'duplicate-document' | 'invalid-document' | 'store-refused';
     }>;
 
 /** The user's answer for ONE photo (the app's Save/Discard/Cancel meaning is the caller's). Anything but 'discard' keeps it. */
@@ -227,7 +246,11 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
   const parkedViews = new Map<string, () => void>();
   /** For a fault after the store took a change. Throwing it would undo or misreport what has already happened. */
   function reportAccepted(error: unknown): void {
-    console.error('The photo changed, but a later step failed', error);
+    try {
+      console.error('The photo changed, but a later step failed', error);
+    } catch {
+      // A diagnostic sink cannot roll back an already accepted photo.
+    }
   }
   /** Shows or clears what a photo has on screen. The photos have moved by now, so a fault here is only reported. */
   function attemptView(step: (() => void) | undefined): void {
@@ -277,25 +300,39 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     releasePreparing = null;
   }
 
-  const registry = createWorkspaceStore<PhotoSlot, DocumentSlice>({
+  type PreparedPhoto = Readonly<{
+    incoming: DocumentSlice;
+    departing?: Readonly<{ live: StoreData; slice: DocumentSlice; view?: () => void }>;
+  }>;
+  const registry = createWorkspaceStore<PhotoSlot, PreparedPhoto>({
     onListenerError: host.onListenerError,
     prepare: async (target, signal) => {
       if (!canTransition()) throw new Error('document transition is busy');
       const { data } = target;
       if (!isDocumentSlice(data)) throw new Error('the target photo has no parked state');
-      return host.prepare ? host.prepare({ ...target, data }, signal) : data;
+      const incoming = host.prepare ? await host.prepare({ ...target, data }, signal) : data;
+      return { incoming };
     },
-    publish: (incoming, target, outgoing) => {
+    preparePublication: (prepared, _target, outgoing) => {
       if (!canTransition()) throw new Error('document transition is busy');
       const live = host.getCurrentState();
       if (live.documentId !== outgoing.data.documentId) throw new Error('the live photo is not the active session');
-      // Save the slice the outgoing photo leaves with BEFORE the store switches, so nothing that can throw runs after it has.
-      registry.update(outgoing.id, { data: captureDocumentSlice(live) });
+      const slice = captureDocumentSlice(live);
       const view = host.capturePhotoView?.();
-      publishLive(incoming, target);
-      exchangeView(incoming.documentId, { documentId: live.documentId, view });
+      if (!canTransition() || host.getCurrentState() !== live) {
+        throw new Error('the outgoing photo changed while preparing publication');
+      }
+      return { ...prepared, departing: { live, slice, view } };
     },
-    publishFromEmpty: (incoming, target) => {
+    publish: ({ incoming, departing }, target, outgoing) => {
+      if (!canTransition() || !departing || host.getCurrentState() !== departing.live) {
+        throw new Error('the outgoing photo changed before publication');
+      }
+      registry.update(outgoing.id, { data: departing.slice });
+      publishLive(incoming, target);
+      exchangeView(incoming.documentId, { documentId: departing.live.documentId, view: departing.view });
+    },
+    publishFromEmpty: ({ incoming }, target) => {
       if (activating !== target.id)
         throw new Error('a photo leaves the workspace shell only through activateFromShell');
       if (!canTransition()) throw new Error('document transition is busy');
@@ -509,7 +546,7 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
 
   async function closePhoto(
     sessionId: unknown,
-    decide: (record: SessionRecord<PhotoSlot>) => Promise<CloseDecision>
+    decide: (record: SessionRecord<ObservedPhotoSlot>) => Promise<CloseDecision>
   ): Promise<ClosePhotoOutcome> {
     const requestEpoch = operationEpoch;
     choices++;
@@ -525,7 +562,7 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     const liveToken = wasActive ? captureStoreDataToken(live) : null;
     const parkedToken = wasActive ? null : dataTokenFor(start, record.id);
     // The active slot's flags date from when the photo became live: ask about the live ones.
-    const answer = await decide(wasActive ? { ...record, data: livePhotoSlot(live) } : record);
+    const answer = await decide(observePhotoRecord(wasActive ? { ...record, data: livePhotoSlot(live) } : record));
     if (requestEpoch !== operationEpoch) return { ok: false, reason: 'cancelled' };
     if (!canTransition()) return { ok: false, reason: 'busy' };
     if (answer !== 'discard') return { ok: false, reason: 'cancelled' };
@@ -656,7 +693,10 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
      * only answer an explicit request for exactly that. The other photos stay parked as they are and none becomes active.
      */
     closeActiveWithoutNeighbor,
-    closeNeighbor,
+    closeNeighbor(sessionId: string): SessionRecord<ObservedPhotoSlot> | undefined {
+      const neighbor = closeNeighbor(sessionId);
+      return neighbor && observePhotoRecord(neighbor);
+    },
     /** True for a photo whose release failed part way: it stays listed, cannot become live and can only be closed again. */
     releaseFailed(sessionId: string): boolean {
       const record = getSession(workspace.getSnapshot(), sessionId);
@@ -685,6 +725,14 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
       if (before.documentId !== active.data.documentId) return { ok: false, reason: 'live-mismatch' };
       // A payload that names the live photo, or any registered one, would be a same-id RESET or a collision: refuse it before the
       // store is touched, so a failed add can never overwrite accepted A.
+      const documentId = request.payload.documentId;
+      if (
+        typeof documentId !== 'string' ||
+        documentId.trim().length === 0 ||
+        documentId === UNINITIALIZED_DOCUMENT_ID
+      ) {
+        return { ok: false, reason: 'invalid-document' };
+      }
       const taken = new Set([before.documentId, ...snapshot.sessions.map((session) => session.data.documentId)]);
       if (taken.has(request.payload.documentId)) return { ok: false, reason: 'duplicate-document' };
       const outgoing = captureDocumentSlice(before);
@@ -707,14 +755,26 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
         ...request.payload.updates,
         hasUnsavedChanges: request.payload.updates.hasUnsavedChanges ?? false,
       };
+      // The Store has accepted the photo once it names the new document. Publish the matching registry
+      // and its view before notifying registry listeners. No older view work runs after that notification.
+      const registerAccepted = (now: StoreData): string => {
+        let sessionId!: string;
+        registry.commit(() => {
+          sessionId = registry.openActive(
+            { label: request.label, data: livePhotoSlot(now) },
+            { id: active.id, data: outgoing }
+          );
+          exchangeView(now.documentId, departed);
+        });
+        return sessionId;
+      };
       try {
         host.dispatch({ type: 'REPLACE_DOCUMENT', payload: { ...request.payload, updates, retainOutgoing: true } });
       } catch (error) {
         // A replacement may have committed before a disposal error surfaced.
         const now = host.getCurrentState();
         if (now.documentId === request.payload.documentId && now.documentId !== before.documentId) {
-          workspace.openActive({ label: request.label, data: livePhotoSlot(now) }, { id: active.id, data: outgoing });
-          exchangeView(now.documentId, departed);
+          registerAccepted(now);
         }
         throw error;
       }
@@ -722,10 +782,7 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
       if (now.documentId !== request.payload.documentId || now.documentId === before.documentId) {
         return { ok: false, reason: 'store-refused' };
       }
-      const data = livePhotoSlot(now);
-      const sessionId = workspace.openActive({ label: request.label, data }, { id: active.id, data: outgoing });
-      exchangeView(now.documentId, departed);
-      return { ok: true, sessionId };
+      return { ok: true, sessionId: registerAccepted(now) };
     },
     /** Closes a PARKED photo and releases its assets. The active photo and unknown ids are refused. */
     close(sessionId: string): boolean {

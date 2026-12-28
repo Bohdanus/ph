@@ -72,6 +72,9 @@ export type SessionSwitcherDeps<T, P> = Readonly<{
    * otherwise a throw after adoption leaves a live resource that `discard` then releases.
    */
   publish: (prepared: P, target: SessionRecord<T>, outgoing: SessionRecord<T>) => void;
+  /** Final synchronous reads of the outgoing accepted photo, before changing the registry. Must not publish,
+   * allocate new backing, or transfer the preparation's resource ownership. */
+  preparePublication?: (prepared: P, target: SessionRecord<T>, outgoing: SessionRecord<T>) => P;
   /**
    * `publish` for a switch that starts with no session active, so there is no outgoing photo to save. Same rules as `publish`.
    * Without it such a switch is refused as `no-active-session`.
@@ -198,7 +201,12 @@ export function createSessionSwitcher<T, P>(deps: SessionSwitcherDeps<T, P>) {
     let published: ReturnType<typeof publishIfCurrent<void>>;
     try {
       published = publishIfCurrent(outgoingToken, observeSession(now, outgoing.id), () => {
-        activate(() => deps.publish(prepared, current, outgoing));
+        const ready = deps.preparePublication ? deps.preparePublication(prepared, current, outgoing) : prepared;
+        // A synchronous external read can reenter. A published offer is never based on an overtaken registry.
+        if (request !== latestRequest || deps.getRegistry() !== now) {
+          throw new Error('switch publication was overtaken while preparing');
+        }
+        activate(() => deps.publish(ready, current, outgoing));
       });
     } catch (error) {
       release(prepared, record);

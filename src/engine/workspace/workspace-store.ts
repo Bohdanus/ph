@@ -40,6 +40,7 @@ import { createSessionSwitcher, type SwitchOutcome } from './session-switch.ts';
 export type WorkspaceStoreOptions<T, P> = Readonly<{
   prepare: (target: SessionRecord<T>, signal: AbortSignal) => Promise<P>;
   publish: (prepared: P, target: SessionRecord<T>, outgoing: SessionRecord<T>) => void;
+  preparePublication?: (prepared: P, target: SessionRecord<T>, outgoing: SessionRecord<T>) => P;
   /** `publish` for a switch from a workspace with nothing active (see `parkActive`). Without it such a switch is refused. */
   publishFromEmpty?: (prepared: P, target: SessionRecord<T>) => void;
   /** Releases a preparation the switcher will not publish (superseded, stale, or publish failed). */
@@ -121,6 +122,7 @@ export function createWorkspaceStore<T, P>(options: WorkspaceStoreOptions<T, P>)
     setRegistry,
     prepare: options.prepare,
     publish: options.publish,
+    preparePublication: options.preparePublication,
     publishFromEmpty: options.publishFromEmpty,
     discard: options.discard,
     commit,
