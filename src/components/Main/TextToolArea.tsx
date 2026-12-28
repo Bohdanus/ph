@@ -364,6 +364,8 @@ export const TextToolArea = ({ className, overlayCtxRef }: TextToolAreaProps) =>
         releaseRef.current = { x: event.clientX, y: event.clientY };
         pointerHandlers.onPointerUp(event);
       },
+      onPointerCancel: pointerHandlers.onPointerCancel,
+      onLostPointerCapture: pointerHandlers.onPointerCancel,
     };
   }, [
     activeLayerId,
