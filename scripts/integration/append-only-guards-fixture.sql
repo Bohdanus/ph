@@ -7,6 +7,7 @@ set role king_owner;
 create sequence pework_seq;
 create sequence pemsg_seq;
 create sequence pedec_seq;
+create sequence unused_seq start with 41;
 create table work_items(id bigint generated always as identity primary key,
   code text unique not null default ('PEWORK-' || nextval('pework_seq')));
 create table messages(id bigint generated always as identity primary key,

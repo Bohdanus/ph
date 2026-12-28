@@ -178,7 +178,11 @@ test('applying the migration again changes nothing, and the rollback restores th
   await as('king_owner', migration);
   assert.deepEqual({ acl: await acl(), guards: await truncateGuards(), rows: await contents() }, before);
   const rows = before.rows;
+  await assert.rejects(as('king_owner', rollback), /PEWORK-235 rollback refused/);
+  assert.deepEqual({ acl: await acl(), guards: await truncateGuards(), rows: await contents() }, before);
+  await db.query("set ph.rollback_authorized_by = 'test'");
   await as('king_owner', rollback);
+  await db.query('reset ph.rollback_authorized_by');
   assert.deepEqual(await acl(), originalAcl);
   assert.deepEqual(await truncateGuards(), []);
   assert.deepEqual(await contents(), rows);
@@ -274,7 +278,9 @@ test('restore drill: a new cluster gets the log, its guards and its positions ba
     reset role;`);
   const saved = await contents();
   const expected = await manifest(db);
-  assert.equal(Object.keys(expected.sequences).length, 7);
+  assert.equal(Object.keys(expected.sequences).length, 8);
+  // A sequence nobody has drawn from has to come back as never called, not as called once.
+  assert.equal(expected.sequences.unused_seq.is_called, false);
 
   const dump = path.join(source.root, 'king.dump');
   let started = performance.now();

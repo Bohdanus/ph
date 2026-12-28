@@ -81,9 +81,10 @@ pg_dump -Fc --schema=public -f king-$(date +%Y%m%d).dump "$KING_DATABASE_URL"
 This holds the `public` schema only: not roles, extensions, scheduled jobs or the
 migration ledger. Grants come back only where the roles they name already exist, as
 they do in a new Supabase project. A restore with `--clean` also recreates the
-`public` schema without the default usage grant; run
-`grant usage on schema public to public;` afterwards. Restore into a new project and
-compare row counts and grants before repointing anything. The restore drill in
+`public` schema without the usage a new database grants by default: compare
+`nspacl` of the `public` schema in `pg_namespace` with the source and grant back
+exactly what is missing. Restore into a new project and compare row counts and
+grants before repointing anything. The restore drill in
 `scripts/integration/append-only-guards.integration.mjs` dumps one disposable
 cluster, stops it and restores into a second one that gets its roles from a file:
 rows, guards, ownership, grants and every sequence position come back. It is a test

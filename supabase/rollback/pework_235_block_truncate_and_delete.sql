@@ -3,7 +3,16 @@
 -- Prefer a forward fix. The grants below assume service_role held Supabase's default privileges before the
 -- migration; the live catalog of that time was not recorded here, so compare before running. Re-running the
 -- migration file restores the protection.
+-- It refuses to run until the session names the owner's decision:
+--   set ph.rollback_authorized_by = 'PEDEC-n';
 begin;
+
+do $$
+begin
+  if coalesce(current_setting('ph.rollback_authorized_by', true), '') = '' then
+    raise exception 'PEWORK-235 rollback refused: ph.rollback_authorized_by does not name the owner''s decision';
+  end if;
+end $$;
 
 drop trigger if exists messages_no_truncate on public.messages;
 drop trigger if exists work_item_events_no_truncate on public.work_item_events;
