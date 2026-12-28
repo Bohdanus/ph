@@ -7,7 +7,7 @@ import type { ReplacementApproval } from '../contexts/UnsavedChangesContext.tsx'
 import type { Layer, LayersRecord } from '../contexts/layer-types.ts';
 import type { NewDocumentBlankParams, ToolName } from '../contexts/tool-types.ts';
 import { useLayers } from '../contexts/useLayer.ts';
-import { foregroundAdmits } from '../contexts/foreground-authority.ts';
+import { announceForegroundRefusal, foregroundAdmits } from '../contexts/foreground-authority.ts';
 import { openPhysicalScope } from '../contexts/open-physical-scope.ts';
 import type { ImageSaveResponse, ImageUploadResponse } from '../contexts/useFile.tsx';
 import { v4 as uuidv4 } from 'uuid';
@@ -501,6 +501,12 @@ export const useApp = (): UseAppType => {
 
   function goToTool(nextToolName: ToolName) {
     if (!isToolVisible(nextToolName)) return false;
+    // While a decode holds the page the Store refuses the switch (PEWORK-1749). It is refused here first, and said, so nothing is
+    // discarded, cancelled or committed on the way out of a tool that stays.
+    if (getCurrentState().toolName !== nextToolName && !foregroundAdmits()) {
+      announceForegroundRefusal();
+      return false;
+    }
     // The Filter Gallery's stack is a draft on one layer, not an edit to commit on the way out
     // (`filter-gallery-draft.ts`). Opening the gallery it already shows changes nothing, and the
     // unscoped commit below would publish that draft as a history state. Leaving the gallery

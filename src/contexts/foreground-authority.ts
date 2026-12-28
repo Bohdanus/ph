@@ -51,3 +51,22 @@ export function foregroundAdmits(scope: OpenPhysicalScope = openPhysicalScope())
   if (!foregroundHolds(scope)) return true;
   return running.some((token) => scope.decoding.has(token));
 }
+
+/**
+ * Says, through the lanes that show it, that a write was refused because a file is being opened: the Store calls it when it refuses
+ * an `owner` action and an input route calls it when it refuses a stroke, a shortcut or a tool switch before any work. A listener that
+ * throws does not stop the others or change the refusal, which has already been made.
+ */
+export function announceForegroundRefusal(scope: OpenPhysicalScope = openPhysicalScope()): void {
+  for (const tell of [...scope.refusals.values()]) {
+    try {
+      tell();
+    } catch (error) {
+      try {
+        console.error('Open: the notice that a write was refused failed', error);
+      } catch {
+        // The sink failed; the refusal stands.
+      }
+    }
+  }
+}

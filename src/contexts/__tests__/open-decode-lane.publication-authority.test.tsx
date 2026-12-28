@@ -181,6 +181,39 @@ describe('a New started while a decode holds the page', () => {
   });
 });
 
+describe('a tool switch while a decode holds the page', () => {
+  it('is refused before it commits or discards anything, leaves the tool alone, and works once the decode has ended', async () => {
+    render(tree);
+    const before = live().toolName;
+    const target = before === 'brush' ? 'eraser' : 'brush';
+    const claim = await decoded('photo.png', photo('photo.png'));
+    let switched = true;
+    act(() => {
+      switched = probe.app.goToTool(target);
+    });
+    expect(switched).toBe(false);
+    expect(live().toolName).toBe(before);
+    act(() => claim.release('refused'));
+    act(() => {
+      switched = probe.app.goToTool(target);
+    });
+    expect(switched).toBe(true);
+    expect(live().toolName).toBe(target);
+  });
+
+  it('choosing the tool that is already active is not a switch, and is not refused', async () => {
+    render(tree);
+    const current = live().toolName;
+    const claim = await decoded('photo.png', photo('photo.png'));
+    let result = false;
+    act(() => {
+      result = probe.app.goToTool(current);
+    });
+    expect(result).toBe(true);
+    act(() => claim.release('refused'));
+  });
+});
+
 describe('a single image published while its own decode holds the page', () => {
   it('adds its layer and its name through the claim', async () => {
     render(tree);

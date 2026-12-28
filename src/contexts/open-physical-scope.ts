@@ -40,10 +40,22 @@ export interface OpenPhysicalScope {
    * confirmed gone, and holds the result it cannot free, never an accepted one.
    */
   readonly unconfirmed: Map<string, () => boolean>;
+  /**
+   * Told when the Store, or an input route, refused a write because a foreground decode holds the page (PEWORK-1749), so the lane
+   * that shows refusals says that a file is being opened instead of the write vanishing without a word. Each mounted lane
+   * registers one under itself and removes it at unmount. It decides nothing: the refusal has been made by the time it is told.
+   */
+  readonly refusals: Map<object, () => void>;
 }
 
 export function createOpenPhysicalScope(): OpenPhysicalScope {
-  return { decoding: new Map(), reserved: new Set(), listeners: new Map(), unconfirmed: new Map() };
+  return {
+    decoding: new Map(),
+    reserved: new Set(),
+    listeners: new Map(),
+    unconfirmed: new Map(),
+    refusals: new Map(),
+  };
 }
 
 /** What the app's provider uses: one per page, the scope of the one editor. A lane made without it has a scope of its own. */
@@ -59,4 +71,5 @@ export function clearOpenPhysicalScope(): void {
   appScope.decoding.clear();
   appScope.reserved.clear();
   appScope.listeners.clear();
+  appScope.refusals.clear();
 }

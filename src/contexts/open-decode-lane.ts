@@ -123,6 +123,12 @@ interface LaneReports {
    * stuck custody (a reload is needed) when the host has no notice of its own.
    */
   unconfirmed?: () => void;
+  /**
+   * A file was refused before any decode because a document gesture (a stroke, a drag, a pending edit) is open (PEWORK-1749): that
+   * command was admitted first and settles first, and a decode that began beside it would have the Store refuse the commit it ends
+   * with. Said as a busy custody when the host has no notice of its own.
+   */
+  gestureOpen?: () => void;
 }
 
 /**
@@ -236,7 +242,12 @@ export function createOpenDecodeLane(
    * provider passes the page's scope, so a provider that is replaced while its decode is still running cannot let the new one
    * start another beside it; a lane made without one has a scope of its own and behaves as it always did.
    */
-  physical: OpenPhysicalScope = createOpenPhysicalScope()
+  physical: OpenPhysicalScope = createOpenPhysicalScope(),
+  /**
+   * Whether a document gesture is open. The first command admitted owns the document: a producer starts nothing while one is, as a
+   * stroke starts nothing while a decode holds the page, so the two never end in a write the Store refuses (PEWORK-1749).
+   */
+  gestureIsOpen: () => boolean = () => false
 ): OpenDecodeLane {
   /** This lane, for the scope's notices to the lanes that are not it. */
   const self = {};
@@ -309,6 +320,29 @@ export function createOpenDecodeLane(
       }
     }
     return false;
+  }
+
+  /** A question that cannot answer is not an answer that no gesture is open. */
+  function gestureHolds(): boolean {
+    try {
+      return gestureIsOpen();
+    } catch (error) {
+      try {
+        console.error('Open: the question whether a gesture is open failed', error);
+      } catch {
+        // The sink failed; the refusal stands.
+      }
+      return true;
+    }
+  }
+
+  function refuseGestureOpen() {
+    try {
+      if (reports.gestureOpen) reports.gestureOpen();
+      else reports.busy(null, false);
+    } catch (error) {
+      console.error('Open: the notice about a refused file failed', error);
+    }
   }
 
   function refuseUnconfirmed() {
@@ -522,6 +556,15 @@ export function createOpenDecodeLane(
         }
         return null;
       }
+      if (gestureHolds()) {
+        try {
+          end(token);
+        } finally {
+          refuseGestureOpen();
+        }
+        return null;
+      }
+      if (!stillHeld()) return null;
       if (refusedForForeignDecode(token)) return null;
       custody = { token, phase: 'decoding', name };
       physical.reserved.delete(token);
@@ -555,6 +598,15 @@ export function createOpenDecodeLane(
         }
         return Promise.resolve(null);
       }
+      if (gestureHolds()) {
+        try {
+          handle.release();
+        } finally {
+          refuseGestureOpen();
+        }
+        return Promise.resolve(null);
+      }
+      if (!holds()) return Promise.resolve(null);
       // A request that can no longer open spends no decode, and gives the custody back, whatever the question does.
       let wanted: boolean;
       try {
@@ -594,11 +646,14 @@ export function createOpenDecodeLane(
     mount: () => {
       mounted = true;
       physical.listeners.set(self, () => reports.idle());
+      // A write refused for the decode that holds the page is told as that file being opened (PEWORK-1749).
+      physical.refusals.set(self, () => refuse(physical.decoding.values().next().value ?? null));
     },
     unmount: () => {
       mounted = false;
       lifetime++;
       physical.listeners.delete(self);
+      physical.refusals.delete(self);
       // A hold with no decode is only a promise to ask; its command is told by the provider going away. A decode keeps its custody.
       if (custody?.phase === 'reserved') end(custody.token);
     },

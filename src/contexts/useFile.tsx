@@ -17,6 +17,7 @@ import {
   type OpenCustody,
   type OpenReservation,
 } from './open-decode-lane.ts';
+import { isDocumentGestureOpen } from '../hooks/document-gesture.ts';
 import { openPhysicalScope } from './open-physical-scope.ts';
 import { downloadBlob, loadDocumentFile, saveImageToDisk } from './image-load-save-utils.ts';
 import { exportCanvasSize, renderExportCanvas } from './export-canvas.ts';
@@ -497,8 +498,16 @@ export const FileProvider = ({ children }: FileProviderProps) => {
           setOpenNotices([]);
           setOpenBusy((current) => (current?.unconfirmed ? null : current));
         },
-        busy: (holder, stuck) => setOpenBusy({ holder, stuck }),
+        // The same notice again is the same state, so a write refused again and again does not render again and again.
+        busy: (holder, stuck) =>
+          setOpenBusy((current) =>
+            current && !current.unconfirmed && current.holder === holder && current.stuck === stuck
+              ? current
+              : { holder, stuck }
+          ),
         unconfirmed: () => setOpenBusy({ holder: null, stuck: true, unconfirmed: true }),
+        // The command that drew first settles first: a file chosen beside a stroke, a drag or a pending edit is not decoded.
+        gestureOpen: () => say('A stroke or an edit is still in progress. Finish it, then open the file again.'),
         // The custody ended: a notice that a command was refused for want of it is out of date, but not the one that says memory is
         // not confirmed freed, which only a confirmation (a command that starts) ends.
         idle: () => setOpenBusy((current) => (current?.unconfirmed ? current : null)),
@@ -510,7 +519,8 @@ export const FileProvider = ({ children }: FileProviderProps) => {
         },
       },
       // A provider that is replaced while its decode is still running leaves that decode's memory with the page, not with it.
-      openPhysicalScope()
+      openPhysicalScope(),
+      isDocumentGestureOpen
     );
   });
   useEffect(() => {

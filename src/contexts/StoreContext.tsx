@@ -1,5 +1,5 @@
 import { finishDisposals } from './disposal-errors.ts';
-import { foregroundAdmits } from './foreground-authority.ts';
+import { announceForegroundRefusal, foregroundAdmits } from './foreground-authority.ts';
 import React, {
   createContext,
   useContext,
@@ -2162,7 +2162,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     // Before anything else, so no route can edit, or publish a document, while no photo is active.
     if (isWorkspaceShell() && SHELL_ACTION_POLICY[action.type] !== 'allowed') return;
     // While a foreground decode holds the page only its own publication edits the document (PEWORK-1749). Inert when nothing decodes.
-    if (FOREGROUND_ACTION_POLICY[action.type] === 'owner' && !foregroundAdmits()) return;
+    if (FOREGROUND_ACTION_POLICY[action.type] === 'owner' && !foregroundAdmits()) {
+      // Refused, and said: a write that vanishes without a word is how a stroke or a menu command looks lost.
+      announceForegroundRefusal();
+      return;
+    }
     const currentState = latestStateRef.current;
     if (!INTERCEPTED_STORE_ACTIONS.has(action.type)) {
       // The default transition, stated rather than fallen into. Every kind in

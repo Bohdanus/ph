@@ -35,7 +35,13 @@
  * semantically wrong: once the drag commits, the correct undo target is the drag's
  * OWN entry, which does not exist until release, so a queued undo would undo the
  * new drag instead of what the user pressed it against.
+ *
+ * Its one import is the foreground authority (PEWORK-1749), itself a leaf over the page's physical scope: while a decode holds the
+ * page the same input layer refuses a stroke, a drag or a mutating shortcut at its entry, so none of them previews as accepted and
+ * is then dropped at a commit the Store refuses.
  */
+import { announceForegroundRefusal, foregroundAdmits } from '../contexts/foreground-authority.ts';
+
 export type DocumentGestureKind =
   | 'polygon-selection'
   | 'freehand-lasso'
@@ -141,6 +147,12 @@ export function documentGestureEnd(): Promise<void> {
  */
 export function claimDocumentGesture(kind: DocumentGestureKind, pointerId: number | null): boolean {
   if (openGesture !== null) return false;
+  // A foreground decode holds the page: no stroke or drag starts, so nothing previews as accepted and is then thrown away at the
+  // commit the Store would refuse (PEWORK-1749). The refusal is said, and it is not a race lost: nothing is open.
+  if (!foregroundAdmits()) {
+    announceForegroundRefusal();
+    return false;
+  }
 
   openGesture = { kind, pointerId };
   notifyDocumentGestureListeners();
@@ -234,7 +246,13 @@ export function cancelDocumentOperation(): boolean {
  * freeze the control. The action itself is still dropped, never queued or replayed.
  */
 export function refuseWhileDocumentGestureOpen(): boolean {
-  if (openGesture === null) return false;
+  if (openGesture === null) {
+    // A foreground decode refuses the command too, with nothing to cancel: the operation it would cancel is not what was pressed
+    // against, and the command would be refused by the Store anyway (PEWORK-1749).
+    if (foregroundAdmits()) return false;
+    announceForegroundRefusal();
+    return true;
+  }
   cancelDocumentOperation();
   return true;
 }
