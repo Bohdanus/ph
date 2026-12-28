@@ -8,7 +8,7 @@ import {
   readWorkspaceDocumentSize,
 } from './helpers/canvas-helpers';
 import { expectNoDiscardPrompt } from './helpers/discard-prompt';
-import { getRedoButton, getUndoButton } from './helpers/history-helpers';
+import { getRedoButton, getUndoButton, newestOf } from './helpers/history-helpers';
 import { waitForCommittedAnts } from './helpers/selection-ants';
 import { DEFAULT_TEST_TIMEOUT_MS } from './helpers/timeouts';
 
@@ -298,7 +298,7 @@ test.describe('Filter ▸ Blur ▸ Gaussian Blur… on an opened photograph', ()
     await expect(dialog(page)).toBeHidden();
     await expectDocument(page, blurred, 'OK commits what the preview showed, the CPU reference’s bytes');
     await expect(historyRows(page), 'OK records exactly one state').toHaveCount(before + 1);
-    await expect(historyRows(page).first()).toContainText('Gaussian Blur');
+    await expect(newestOf(historyRows(page))).toContainText('Gaussian Blur');
     expect(await lastFilterBackend(page), 'the commit ran on the GPU').toBe('webgl2');
 
     await getUndoButton(page).click();
@@ -364,7 +364,7 @@ test.describe('Filter ▸ Blur ▸ Gaussian Blur… on an opened photograph', ()
     await expect(dialog(page)).toBeHidden();
     await expectDocument(page, previewAtSixPointSix, 'Enter commits the actual valid processor value');
     await expect(historyRows(page), 'the corrected value records exactly one state').toHaveCount(before + 1);
-    await expect(historyRows(page).first()).toContainText('Gaussian Blur');
+    await expect(newestOf(historyRows(page))).toContainText('Gaussian Blur');
     expect(await lastFilterBackend(page), 'the commit ran on the GPU').toBe('webgl2');
   });
 

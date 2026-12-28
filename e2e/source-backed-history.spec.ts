@@ -3,7 +3,7 @@ import sharp from 'sharp';
 import { initializeCanvas, readPsd } from 'ag-psd';
 import { expect, test, type Page } from './fixtures/extended-test';
 import { documentToCanvasOffset, drawLine, getWorkspaceCanvas } from './helpers/canvas-helpers';
-import { getRedoButton, getUndoButton } from './helpers/history-helpers';
+import { getRedoButton, getUndoButton, newestOf, oldestOf } from './helpers/history-helpers';
 import { openToolFlyout, selectFromFlyout } from './helpers/toolbar-helpers';
 import { fillSaveDialog, openSaveDialog, submitSaveDialogForDownload } from './export/helpers';
 
@@ -258,7 +258,7 @@ test('disabling the default blank history row allows one durable create at its a
   await expect(canvas).toBeVisible();
   const rows = page.getByTitle('Click to go back to this state');
   await expect(rows).toHaveCount(1);
-  const openingRow = rows.last();
+  const openingRow = oldestOf(rows);
   await expect(openingRow).toContainText('new layer');
   await expect(openingRow.getByTitle('Current state')).toBeVisible();
 
@@ -301,7 +301,7 @@ test('disabling the default blank history row allows one durable create at its a
   await expect(strip).toHaveAttribute('data-status', 'current');
   await pasteDeterministicRaster(page);
   await expect(rows).toHaveCount(2);
-  const pastedRow = rows.first();
+  const pastedRow = newestOf(rows);
   await expect(pastedRow.getByTitle('Current state')).toBeVisible();
   await expect(openingRow.getByTitle('Enable history item')).toBeVisible();
   await expect(strip).toHaveAttribute('data-status', 'current');
@@ -385,7 +385,7 @@ test('disabling the default blank history row allows one durable create at its a
   await getRedoButton(page).click();
   await expect(rows).toHaveCount(2);
   await expect(openingRow.getByTitle('Enable history item')).toBeVisible();
-  await expect(rows.first().getByTitle('Current state')).toBeVisible();
+  await expect(newestOf(rows).getByTitle('Current state')).toBeVisible();
   await expect(strip).toHaveAttribute('data-presentation-status', 'legacy-fallback');
   await expect(strip).toHaveAttribute('data-durable-fallback-reason', 'ownership-unproven');
   await expect(canvas).toHaveAttribute('data-presentation-paint-source', 'legacy');
@@ -397,7 +397,7 @@ test('disabling the default blank history row allows one durable create at its a
   await expect(getRedoButton(page)).toBeEnabled();
   await pasteDeterministicRaster(page, 'green-yellow');
   await expect(rows).toHaveCount(2);
-  await expect(rows.first().getByTitle('Current state')).toBeVisible();
+  await expect(newestOf(rows).getByTitle('Current state')).toBeVisible();
   await expect(getRedoButton(page)).toBeDisabled();
   await expect(strip).toHaveAttribute('data-presentation-status', 'durable');
   await expect(canvas).toHaveAttribute('data-presentation-paint-source', 'durable');
@@ -431,7 +431,7 @@ test('a Shape Tool create remains ownership-gated with exact pixels and exports'
   await expect(canvas).toBeVisible();
   const historyRows = page.getByTitle('Click to go back to this state');
   await expect(historyRows).toHaveCount(1);
-  const openingRow = historyRows.last();
+  const openingRow = oldestOf(historyRows);
   await expect(openingRow).toContainText('new layer');
   await openingRow.getByTitle('Disable history item').click();
   await expect(openingRow.getByTitle('Enable history item')).toBeVisible();
@@ -450,8 +450,8 @@ test('a Shape Tool create remains ownership-gated with exact pixels and exports'
   const expectedShape = await expectedShapePixels(page);
   await drawRectangle(page);
   const expectedCursor = historyCountBeforeShape;
-  await expect(historyRows.first().getByTitle('Current state')).toBeVisible();
-  await expect(historyRows.first()).toContainText('shape');
+  await expect(newestOf(historyRows).getByTitle('Current state')).toBeVisible();
+  await expect(newestOf(historyRows)).toContainText('shape');
   await expect(historyRows).toHaveCount(historyCountBeforeShape + 1);
   await expect(openingRow.getByTitle('Enable history item')).toBeVisible();
 
