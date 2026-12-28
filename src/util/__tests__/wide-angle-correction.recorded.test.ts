@@ -155,12 +155,6 @@ const SOLVES: (readonly [number, number, number, number, number, boolean, boolea
   [0.425274337444372, 0.9316108911776062, 2.149320566001938, 0.918490014783122, 10, true, true, 49, 1],
 ];
 
-// The recorded numbers are exact only where they were recorded. The maths functions differ in the last bits between
-// arm64 and x64, the solver then stops after a different number of steps, and a fit that never converges ends
-// elsewhere in its flat valley (seen on Linux: up to 7e-6). Elsewhere they are compared loosely.
-const RECORDED_HERE = process.platform === 'darwin' && process.arch === 'arm64';
-const DIGITS = RECORDED_HERE ? 9 : 4;
-
 describe('valid input still gives what it gave before the work bounds (PEWORK-1393)', () => {
   it.each(RENDER_HASHES.map((hash, i) => [i + 1, hash] as const))('render %s gives the recorded bytes', (n, hash) => {
     const { source, params, fit } = renderInput(n * 7919);
@@ -180,11 +174,11 @@ describe('valid input still gives what it gave before the work bounds (PEWORK-13
         return;
       }
       if (!solution.ok) throw new Error(solution.reason);
-      expect(solution.params.k1).toBeCloseTo(recorded[0], DIGITS);
-      expect(solution.params.blend).toBeCloseTo(recorded[1], DIGITS);
-      expect(solution.rmsBefore).toBeCloseTo(recorded[2], DIGITS);
-      expect(solution.rmsAfter).toBeCloseTo(recorded[3], DIGITS);
-      if (RECORDED_HERE) expect(solution.iterations).toBe(recorded[4]);
+      expect(solution.params.k1).toBeCloseTo(recorded[0], 9);
+      expect(solution.params.blend).toBeCloseTo(recorded[1], 9);
+      expect(solution.rmsBefore).toBeCloseTo(recorded[2], 9);
+      expect(solution.rmsAfter).toBeCloseTo(recorded[3], 9);
+      expect(solution.iterations).toBe(recorded[4]);
       expect(solution.converged).toBe(recorded[5]);
       expect(solution.identifiable).toBe(recorded[6]);
       expect(solution.residualCount).toBe(recorded[7]);

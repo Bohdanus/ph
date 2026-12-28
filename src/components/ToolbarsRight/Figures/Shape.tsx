@@ -19,7 +19,6 @@ import {
 import { isLightColor } from '../../../util/color.ts';
 import { useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
 import { useStore } from '../../../contexts/StoreContext.tsx';
-import { releaseCanvas } from '../../../util/release-canvas.ts';
 
 const PREVIEW_WIDTH = 96;
 const PREVIEW_HEIGHT = 48;
@@ -264,12 +263,7 @@ const Shape: React.FC = () => {
     const [toolCanvas] = shape({ size: { width: scaledWidth, height: scaledHeight } })(previewArgs);
 
     // 1:1, because `scaledWidth`/`scaledHeight` were already multiplied by `dpr` above.
-    try {
-      ctx.drawImage(toolCanvas, 0, 0, PREVIEW_WIDTH * dpr, PREVIEW_HEIGHT * dpr);
-    } finally {
-      // The tool made this surface for this one drawing, and nothing else holds it.
-      releaseCanvas(toolCanvas);
-    }
+    ctx.drawImage(toolCanvas, 0, 0, PREVIEW_WIDTH * dpr, PREVIEW_HEIGHT * dpr);
   }, [args, brushScale, color, figure, lineWidth, dpr]);
 
   return (
