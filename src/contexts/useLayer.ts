@@ -2904,7 +2904,8 @@ export const useLayers = () => {
    */
   const applyCanvasSize = (size: Size, anchor: CanvasAnchor): boolean => {
     const requested = getCurrentState();
-    if (!isStoreMounted() || isDocumentGestureOpen() || !renderSnapshotIsCurrent(requested)) return false;
+    // A file being opened refuses here too: the Store would refuse the write only after the layers were made.
+    if (!isStoreMounted() || refuseWhileDocumentGestureOpen() || !renderSnapshotIsCurrent(requested)) return false;
     if (canvasSizeRefusal(size, requested.totalSize, requested.layers) !== null) return false;
     if (size.width === requested.totalSize.width && size.height === requested.totalSize.height) return true;
     // A crop box is stored relative to the frame, so moving the frame would move it over the content.
@@ -2935,7 +2936,7 @@ export const useLayers = () => {
   const applyImageSize = (size: Size, method: ResampleMethod | null, resolution?: number): string | null => {
     const busy = 'The image could not be resized now. Finish the current edit, then try again.';
     const requested = getCurrentState();
-    if (!isStoreMounted() || isDocumentGestureOpen() || !renderSnapshotIsCurrent(requested)) return busy;
+    if (!isStoreMounted() || refuseWhileDocumentGestureOpen() || !renderSnapshotIsCurrent(requested)) return busy;
     // A crop box is stored relative to the frame, and an open text box would become a text layer.
     const toolArgs = currentArgsRef.current;
     if ((toolArgs?.toolName === 'crop' || toolArgs?.toolName === 'text') && toolArgs.rect) return busy;

@@ -1,4 +1,5 @@
 import { createOpenDecodeLane } from '../../../contexts/open-decode-lane.ts';
+import { openPhysicalScope } from '../../../contexts/open-physical-scope.ts';
 import { documentRequestCount } from '../../../hooks/document-requests.ts';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -1443,6 +1444,23 @@ describe('DesktopHeader menu commands', () => {
     expect(imageSize.applyImageSize).toHaveBeenCalledExactlyOnceWith({ width: 400, height: 300 }, 'smooth');
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(screen.getByTestId('header-image-menu-button')).toHaveFocus();
+  });
+
+  it.each([
+    ['image-menu-image-size-button', 'Image Size'],
+    ['image-menu-canvas-size-button', 'Canvas Size'],
+  ])('opens no %s dialog while a file is being opened', (testId, dialog) => {
+    const held = Symbol('held open');
+    openPhysicalScope().decoding.set(held, 'held.png');
+    try {
+      renderHeader();
+      openMenu('Image');
+      fireEvent.click(screen.getByTestId(testId));
+      expect(screen.queryByRole('dialog', { name: dialog })).toBeNull();
+      expect(screen.queryByTestId('header-image-menu')).toBeNull();
+    } finally {
+      openPhysicalScope().decoding.delete(held);
+    }
   });
 
   it('disables Image Size without a document, and says why it is unavailable with one', () => {
