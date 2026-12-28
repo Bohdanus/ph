@@ -1083,7 +1083,7 @@ const REVIEWED = {
       'Disposable Git repositories with a planted link, pipe, directory or oversized file as the identity marker, and one swapped Git directory, all under one unique OS temporary directory with global and system config disabled; no real Windows mount is touched; removed after the file; skipped on Windows.',
     patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=3 subprocess:execFileSync=7 filesystem-write:writeFileSync=7 filesystem-write:symlinkSync=5 filesystem-write:mkdirSync=1 filesystem-write:renameSync=1`,
   },
-  'wsl-identity-marker.open-defect.test.mjs': {
+  'wsl-identity-marker.registration.test.mjs': {
     scope:
       'A disposable Git repository and a symbolic link stand in for the identity marker under one unique OS temporary directory with global and system config disabled; no real Windows mount is touched; removed after the file; skipped on Windows.',
     patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 subprocess:execFileSync=4 filesystem-write:writeFileSync=1 filesystem-write:symlinkSync=1`,
