@@ -21,6 +21,7 @@ Write `meta.json` in the results directory. Every field is required:
   "bitDepth": 8,
   "brushTip": "round tip, and the preset it came from",
   "inputDevice": "mouse, pen or scripted events, with pointer settings",
+  "exportMethod": "the export command and its settings",
   "recordedBy": "who",
   "recordedAt": "date"
 }
@@ -76,12 +77,16 @@ between repeats and, per tool and airbrush setting, one of:
 A difference counts only when it exceeds one level plus the repeat spread of the
 two cases compared. It reads as "no accumulation" only if that margin is under half
 of one pass; otherwise the comparison is `undecided` and the model `inconclusive`.
+A longer or repeated gesture that deposited less than its control is `less`, which
+also leaves the model `inconclusive`.
 A time model must not depend on the display rate, the clock at replay or how the
 browser batched pointer events.
 
 To compare two applications, run the same cases in both and pass
 `--compare <other-results>`. Each case is scaled by that application's own single
-pass first, so a different tone curve alone is not reported.
+pass first, so a different tone curve alone is not reported. A case is listed as
+`differs`, or as `undecided` when a repeat is missing or the multiples are not
+known to within half a pass; the spread of the single pass counts against them.
 
 This app has no airbrush button and no spacing setting for these three tools, so
 the `-airbrush` groups and the `spacing-1` and `spacing-100` variants cannot be run
