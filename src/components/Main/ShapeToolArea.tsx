@@ -297,8 +297,11 @@ export const ShapeToolArea = ({ className, overlayCtxRef }: ShapeHandlerProps) =
   };
 
   const handlePointerCancel = (event: PointerEvent<HTMLDivElement>) => {
+    // Also serves `lostpointercapture`: without it a capture the browser takes away leaves the claim
+    // and the tracked pointer behind, and a late release commits the abandoned shape.
     // Cancellation belongs to one pointer stream. A second pointer's cancel must not release this
-    // shape's document claim or clear its live preview.
+    // shape's document claim or clear its live preview. An ordinary release has already dropped the
+    // claim, so the loss the browser reports after it changes nothing.
     if (claimedPointerIdRef.current !== event.pointerId) return;
 
     releasePointer();
@@ -362,6 +365,7 @@ export const ShapeToolArea = ({ className, overlayCtxRef }: ShapeHandlerProps) =
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerCancel}
+        onLostPointerCapture={handlePointerCancel}
       ></div>
       {/* PORTALLED to `document.body`, and that is load-bearing rather than stylistic. The
       div above carries the pointer handlers, so a `fixed inset-0` panel rendered inside it
