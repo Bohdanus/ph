@@ -94,4 +94,13 @@ describe('the surface the Shape options bar draws its thumbnail from', () => {
       made.filter((canvas) => releaseAttempts(canvas).width === 0 && releaseAttempts(canvas).height === 0)
     ).toEqual([]);
   });
+
+  it('is given back once per side after each drawing', () => {
+    const made = useBarThroughThreeRenders();
+    expect(made.map((canvas) => releaseAttempts(canvas))).toEqual([
+      { width: 1, height: 1 },
+      { width: 1, height: 1 },
+      { width: 1, height: 1 },
+    ]);
+  });
 });
