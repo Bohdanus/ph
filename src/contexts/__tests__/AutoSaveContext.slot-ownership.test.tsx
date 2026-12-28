@@ -476,9 +476,12 @@ describe('AutoSaveProvider: a tab that does not own the recovery slot', () => {
     const stacked = ['z-[39]', 'md:z-[1040]'];
     const note = screen.getByTestId('autosave-slot-notice').parentElement!;
     for (const name of stacked) expect(note.classList.contains(name)).toBe(true);
+    // Keyboard focus brings it forward: a focused control is not to sit behind the sheet.
+    expect(note.classList.contains('has-[:focus-visible]:z-[1040]')).toBe(true);
     dismiss();
     const chip = screen.getByTestId('autosave-slot-indicator');
     for (const name of stacked) expect(chip.classList.contains(name)).toBe(true);
+    expect(chip.classList.contains('focus-visible:z-[1040]')).toBe(true);
   });
 
   it('takes keyboard focus to the control that replaces the one pressed, and leaves a pointer press alone', async () => {
