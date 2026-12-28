@@ -10,7 +10,6 @@ import { processorPresentationBounds } from '../../contexts/presentation-evaluat
 import { canvasToDocumentPoint, documentFrameFromSize } from '../../contexts/document-frame.ts';
 import { getActiveSelection, getSelectionProcessorSnapshot } from '../../util/selection.ts';
 import { readBacking } from '../../contexts/background-layer.ts';
-import { foregroundAdmits } from '../../contexts/foreground-authority.ts';
 
 type EraserToolAreaProps = {
   className?: string;
@@ -162,18 +161,18 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
     // `entries.slice(0, cursor + 1)` truncates the redo tail with no other symptom.
     // Claimed after `isPointerDownValid`, so a refused press claims nothing, and only
     // when the claim succeeded, so a loser never records an id it does not own.
-    // Read before the claim: it can scan the layer's raster, and if that fails no stroke may run.
-    // While a file is being opened the claim below refuses the press and says so; nothing is read first.
-    const backing = isEnabled && foregroundAdmits() ? readBacking(activeLayer!, history) : 'ordinary';
-    if (backing === 'unknown') {
-      releasePointer();
-      return;
-    }
-    const backgroundPaint = backing === 'background' ? store.backgroundColor : undefined;
     if (!claimDocumentGesture('eraser-stroke', event.pointerId)) {
       releasePointer();
       return;
     }
+    // Read only under the claim, so a refused press scans nothing. A layer that cannot be told apart gets no stroke.
+    const backing = isEnabled ? readBacking(activeLayer!, history) : 'ordinary';
+    if (backing === 'unknown') {
+      releaseDocumentGesture('eraser-stroke', event.pointerId);
+      releasePointer();
+      return;
+    }
+    const backgroundPaint = backing === 'background' ? store.backgroundColor : undefined;
     claimedPointerIdRef.current = event.pointerId;
     gestureLayerIdRef.current = activeLayerId;
     gestureDocumentRef.current = gestureDocument;

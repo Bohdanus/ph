@@ -182,6 +182,40 @@ describe('useLayers convertBedrockLayer', () => {
     }
   });
 
+  it('publishes nothing when a file starts opening while its pixels are being copied', async () => {
+    const result = setup({ layers: { 'bedrock-layer': makeLayer('bedrock-layer') }, activeLayerId: 'bedrock-layer' });
+    const copy = { ...size, close: vi.fn() } as unknown as ImageBitmap;
+    let finishCopy!: (bitmap: ImageBitmap) => void;
+    vi.stubGlobal(
+      'createImageBitmap',
+      vi.fn(
+        () =>
+          new Promise<ImageBitmap>((resolve) => {
+            finishCopy = resolve;
+          })
+      )
+    );
+    let conversion!: Promise<Layer | null>;
+    act(() => {
+      conversion = result.current.layers.convertBedrockLayer();
+    });
+    const held = Symbol('held');
+    openPhysicalScope().decoding.set(held, 'held.png');
+
+    try {
+      await act(async () => {
+        finishCopy(copy);
+        await expect(conversion).resolves.toBeNull();
+      });
+
+      expect(mockStoreAdoptLayerBitmaps).not.toHaveBeenCalled();
+      expect(copy.close).toHaveBeenCalledTimes(1);
+      expect(result.current.store.layers['bedrock-layer']?.isBedrock).toBe(true);
+    } finally {
+      openPhysicalScope().decoding.delete(held);
+    }
+  });
+
   it('uses the temporary canvas when the bedrock bitmap is absent', async () => {
     const result = setup({
       layers: {

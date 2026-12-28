@@ -12,6 +12,7 @@ import { AssetRegistry } from '../asset-registry.ts';
 import { useSelectionHistory } from '../useSelectionHistory.ts';
 import { savePsd } from '../psd-utils.ts';
 import { claimDocumentGesture, resetDocumentGestures } from '../../hooks/document-gesture.ts';
+import { openPhysicalScope } from '../open-physical-scope.ts';
 import { defaultSettings } from '../../tools/settings.ts';
 import {
   bitmapFrom,
@@ -465,5 +466,44 @@ describe('applyImageSize', () => {
       expect(await resize(result, 14, 10), toolName).toMatch(/current edit/);
     }
     expect(result.current.store.history).toBe(history);
+  });
+});
+
+// PEWORK-1314: while a file is being decoded the Store refuses every write, so a resize must refuse before it reads or
+// allocates anything, and must not report that it was done.
+describe('Image Size and Canvas Size while a file is being opened', () => {
+  const held = Symbol('held open');
+  afterEach(() => openPhysicalScope().decoding.delete(held));
+
+  it('refuses both before any canvas is made, records nothing, and works once the decode has ended', async () => {
+    const result = await setup();
+    const entries = result.current.store.history.length;
+    const Canvas = globalThis.OffscreenCanvas;
+    let made = 0;
+    vi.stubGlobal(
+      'OffscreenCanvas',
+      class extends Canvas {
+        constructor(width: number, height: number) {
+          super(width, height);
+          made++;
+        }
+      }
+    );
+    openPhysicalScope().decoding.set(held, 'held.png');
+
+    expect(await resize(result, 14, 10)).toMatch(/could not be resized now/);
+    let canvasSize = true;
+    await act(async () => {
+      canvasSize = result.current.layers.applyCanvasSize({ width: 9, height: 7 }, 'center');
+    });
+    expect(canvasSize).toBe(false);
+    expect(made).toBe(0);
+    expect(result.current.store.history).toHaveLength(entries);
+    expect(result.current.store.totalSize).toEqual(DOC);
+
+    openPhysicalScope().decoding.delete(held);
+    expect(await resize(result, 14, 10)).toBeNull();
+    expect(result.current.store.totalSize).toEqual({ width: 14, height: 10 });
+    expect(result.current.store.history).toHaveLength(entries + 1);
   });
 });

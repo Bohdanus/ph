@@ -2,7 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render } from '@testing-library/react';
 import { EraserToolArea } from '../EraserToolArea.tsx';
 import { readBacking } from '../../../contexts/background-layer.ts';
-import { isDocumentGestureOpen, readDocumentGesture, resetDocumentGestures } from '../../../hooks/document-gesture.ts';
+import {
+  isDocumentGestureOpen,
+  readDocumentGesture,
+  resetDocumentGestures,
+  claimDocumentGesture,
+  releaseDocumentGesture,
+} from '../../../hooks/document-gesture.ts';
 import type { Layer, LayersRecord } from '../../../contexts/layer-types.ts';
 import type { Selection } from '../../../contexts/general-types.ts';
 import type { HistoryItem } from '../../../contexts/history-types.ts';
@@ -689,6 +695,32 @@ describe('the Background', () => {
       expect(isDocumentGestureOpen()).toBe(false);
     } finally {
       openPhysicalScope().decoding.delete(held);
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('reads no opened image while another gesture holds the document', () => {
+    const allocated = vi.fn();
+    vi.stubGlobal(
+      'OffscreenCanvas',
+      class {
+        constructor() {
+          allocated();
+        }
+      }
+    );
+    const size = { width: 4, height: 4 };
+    const layerSource = { kind: 'image' as const, bitmap: { ...size } as ImageBitmap, isBedrock: true as const, size };
+    storeState.history = [{ id: 'opened', layerId: 'base', actionName: 'new layer', layerSource }];
+    expect(claimDocumentGesture('layer-transform', 7)).toBe(true);
+
+    try {
+      stroke(renderArea().toolArea, [20, 20]);
+
+      expect(allocated).not.toHaveBeenCalled();
+      expect(updateLayerByToolMock).not.toHaveBeenCalled();
+    } finally {
+      releaseDocumentGesture('layer-transform', 7);
       vi.unstubAllGlobals();
     }
   });

@@ -44,6 +44,7 @@ import CanvasSizeDialog from '../CanvasSizeDialog/CanvasSizeDialog.tsx';
 import { useCanvasSize } from '../../hooks/useCanvasSize.ts';
 import ImageSizeDialog from '../ImageSizeDialog/ImageSizeDialog.tsx';
 import { useImageSize } from '../../hooks/useImageSize.ts';
+import { refuseWhileDocumentGestureOpen } from '../../hooks/document-gesture.ts';
 
 const TOOL_MENU_ITEMS: Array<{ toolName: ToolName; label: string; figure?: FigureType }> = [
   { toolName: 'reposition', label: 'Reposition' },
@@ -410,12 +411,14 @@ const DesktopHeader = () => {
   const canvasSizeRefusal = hasImage ? canvasSize.refusal : null;
   const openCanvasSize = () => {
     closeMenus();
+    if (refuseWhileDocumentGestureOpen()) return;
     setCanvasSizeFor(canvasSize.documentId);
   };
 
   const imageSizeRefusal = hasImage ? imageSize.refusal : null;
   const openImageSize = () => {
     closeMenus();
+    if (refuseWhileDocumentGestureOpen()) return;
     setImageSizeFor(imageSize.documentId);
   };
 
