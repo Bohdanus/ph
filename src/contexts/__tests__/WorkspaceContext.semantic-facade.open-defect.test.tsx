@@ -262,7 +262,39 @@ describe('PEDEC-50 public Workspace facade and coherent acceptance (PEWORK-1753)
 });
 
 describe('PEDEC-50 semantic acceptance across synchronous observers (PEWORK-1753)', () => {
-  it('refuses Add when its outgoing accepted photo changes during final view preparation', () => {
+  it('refuses a direct retaining replacement without the exact semantic Add delegation', () => {
+    const editor = mountA();
+    const before = editor.topology();
+    act(() =>
+      editor.api().dispatch({ type: 'REPLACE_DOCUMENT', payload: { ...photo(editor.b, rgbaB), retainOutgoing: true } })
+    );
+    expect(editor.topology()).toEqual(before);
+    expect(accepted(editor.live())).toEqual(editor.acceptedA);
+    act(() => expect(editor.addB()).toMatchObject({ ok: true }));
+    expect(editor.live().documentId).toBe(editor.b);
+  });
+
+  it('does not replace accepted A when Add metadata preparation throws', () => {
+    const editor = mountA();
+    const before = editor.topology();
+    const fault = new Error('label unavailable');
+    expect(() =>
+      act(() =>
+        editor.api().owner.addPhoto({
+          get label(): string {
+            throw fault;
+          },
+          payload: photo(editor.b, rgbaB),
+        })
+      )
+    ).toThrow(fault);
+    expect(editor.topology()).toEqual(before);
+    expect(accepted(editor.live())).toEqual(editor.acceptedA);
+    act(() => expect(editor.addB()).toMatchObject({ ok: true }));
+    expect(editor.live().documentId).toBe(editor.b);
+  });
+
+  it('refuses an independent Store edit during Add preparation and preserves the outgoing photo', async () => {
     const editor = mountA();
     const before = editor.topology();
     const container = document.createElement('div');
@@ -281,14 +313,16 @@ describe('PEDEC-50 semantic acceptance across synchronous observers (PEWORK-1753
       }
       return new DOMRect(0, 0, 100, 80);
     });
-    act(() => expect(editor.addB()).toMatchObject({ ok: false }));
+    act(() => expect(editor.addB()).toMatchObject({ ok: true }));
     expect(entered).toBe(true);
-    expect(editor.topology()).toEqual(before);
-    expect(editor.live().fileName).toBe('changed-during-add.png');
+    expect(editor.topology().live).toBe(editor.b);
+    await act(async () => expect(await editor.workspace.switchTo(editor.idA)).toMatchObject({ ok: true }));
+    expect(editor.live().fileName).toBe('same-name.png');
     expect(accepted(editor.live())).toEqual(editor.acceptedA);
+    expect(editor.topology().identities).toContainEqual(before.identities[0]);
   });
 
-  it.fails('cannot overwrite a later accepted photo through a reentrant external view callback', () => {
+  it('cannot overwrite a later accepted photo through a reentrant external view callback', () => {
     const editor = mountA();
     const c = `facade-view-c-${serial}`;
     const restore = samplers.restoreColorSamplers;
@@ -316,6 +350,28 @@ describe('PEDEC-50 semantic acceptance across synchronous observers (PEWORK-1753
       expect(editor.live().documentId).toBe(editor.b);
       expect(editor.topology().identities.map(([, doc]) => doc)).not.toContain(c);
     }
+  });
+
+  it('refuses independent Switch, Close and direct Store park during accepted Add delivery', async () => {
+    const editor = mountA();
+    const restore = samplers.restoreColorSamplers;
+    const decide = vi.fn(async () => 'discard' as const);
+    let switching: ReturnType<typeof editor.workspace.switchTo> | undefined;
+    let closing: ReturnType<ReturnType<typeof editor.api>['owner']['closePhoto']> | undefined;
+    vi.spyOn(samplers, 'restoreColorSamplers').mockImplementationOnce((snapshot) => {
+      switching = editor.workspace.switchTo(editor.idA);
+      closing = editor.api().owner.closePhoto(editor.idA, decide);
+      editor.api().dispatch({ type: 'PARK_LIVE_DOCUMENT' });
+      restore(snapshot);
+    });
+    act(() => expect(editor.addB()).toMatchObject({ ok: true }));
+    expect(await switching).toEqual({ ok: false, reason: 'busy' });
+    expect(await closing).toEqual({ ok: false, reason: 'busy' });
+    expect(decide).not.toHaveBeenCalled();
+    expect(editor.live().documentId).toBe(editor.b);
+    expect(editor.topology().identities.find(([id]) => id === editor.topology().activeId)?.[1]).toBe(editor.b);
+    await act(async () => expect(await editor.workspace.switchTo(editor.idA)).toMatchObject({ ok: true }));
+    expect(accepted(editor.live())).toEqual(editor.acceptedA);
   });
 
   it('does not expose the outgoing photo view to a subscriber of the accepted incoming photo', () => {

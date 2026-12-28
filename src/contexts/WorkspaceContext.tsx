@@ -8,6 +8,8 @@ import {
   type ReactNode,
 } from 'react';
 import { useStore } from './StoreContext.tsx';
+import type { EditorAuthority } from './editor-authority.ts';
+export { WorkspaceProvider } from './StoreContext.tsx';
 import { createStoreWorkspace, livePhotoSlot, type ObservedPhotoSlot } from './store-workspace.ts';
 import type { SessionRegistry } from '../engine/workspace/session-registry.ts';
 import { isDocumentGestureOpen } from '../hooks/document-gesture.ts';
@@ -166,7 +168,7 @@ function resetPhotoView(): void {
   ]);
 }
 
-function makeOwner(initial: StoreHost) {
+function makeOwner(initial: StoreHost, authority: EditorAuthority) {
   let current = initial;
   let composing = false;
   /** The document React last committed. Null once the provider is gone. */
@@ -188,6 +190,7 @@ function makeOwner(initial: StoreHost) {
       current = next;
     },
     workspace: createStoreWorkspace({
+      authority,
       canTransition: () => {
         const live = current.store.getCurrentState();
         return (
@@ -233,9 +236,15 @@ function makeOwner(initial: StoreHost) {
 }
 
 /** A single workspace binding for the lifetime of the enclosing StoreProvider. */
-export function WorkspaceProvider({ children }: { children: ReactNode }) {
+export function WorkspaceProviderWithAuthority({
+  children,
+  authority,
+}: {
+  children: ReactNode;
+  authority: EditorAuthority;
+}) {
   const [store, dispatch] = useStore();
-  const [owner] = useState(() => makeOwner({ store, dispatch }));
+  const [owner] = useState(() => makeOwner({ store, dispatch }, authority));
   const { workspace } = owner;
   useLayoutEffect(() => {
     owner.update({ store, dispatch });

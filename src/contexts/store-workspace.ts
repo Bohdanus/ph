@@ -34,6 +34,7 @@
 import { captureDocumentSlice, isDocumentSlice, type DocumentSlice } from './document-slice.ts';
 import { overtakeDocumentImports } from '../hooks/useApp.ts';
 import type { Action, StoreData } from './StoreContext.tsx';
+import type { EditorAuthority, EditorOwner } from './editor-authority.ts';
 import { admitNeighborActivation, admitShellActivation, type ActivationAdmission } from './activation-admission.ts';
 import { getWorkspaceLedger } from './open-admission-gate.ts';
 import { issueParkedReleaseReceipt } from './parked-release-receipt.ts';
@@ -114,6 +115,8 @@ function whenStageSettled(staged: StagedSurfaces | undefined, release: () => voi
 
 export type StoreWorkspaceHost = Readonly<{
   getCurrentState: () => StoreData;
+  /** Mounted Store lifetime's private issuer. Isolated model hosts do not own a Store. */
+  authority?: EditorAuthority;
   dispatch: (action: Action) => void;
   /** Receives errors thrown by workspace listeners (see `createWorkspaceStore`). */
   onListenerError?: (error: unknown) => void;
@@ -189,7 +192,7 @@ export type ClosePhotoOutcome =
         | 'store-refused';
     }>;
 
-export type WorkspaceSwitchOutcome = SwitchOutcome | Readonly<{ ok: false; reason: 'memory-denied' }>;
+export type WorkspaceSwitchOutcome = SwitchOutcome | Readonly<{ ok: false; reason: 'memory-denied' | 'busy' }>;
 
 export type PressureCloseOutcome =
   | Readonly<{ ok: true; closedId: string }>
@@ -275,7 +278,8 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     attemptView(arrivedStage?.cancel);
     arrivedStage = undefined;
   }
-  const canTransition = () => host.canTransition?.() ?? true;
+  const canTransition = (owner?: EditorOwner) =>
+    (owner ? owner.current() : (host.authority?.idle() ?? true)) && (host.canTransition?.() ?? true);
   /** Makes a prepared photo live and proves that the store took it. Throws otherwise, inside the switch's transaction. */
   function publishLive(incoming: DocumentSlice, target: SessionRecord<PhotoSlot>): void {
     // The incoming slice is about to be live, so its registry copy goes. A refused switch restores it with the transaction.
@@ -374,6 +378,7 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
 
   /** The ordinary switch: asks for the target's display memory before anything is staged, allocated or dispatched. */
   function switchTo(target: unknown): Promise<WorkspaceSwitchOutcome> {
+    if (host.authority && !host.authority.idle()) return Promise.resolve({ ok: false, reason: 'busy' });
     const choice = ++choices;
     const snapshot = registry.getSnapshot();
     const record = getSession(snapshot, target);
@@ -548,9 +553,9 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     sessionId: unknown,
     decide: (record: SessionRecord<ObservedPhotoSlot>) => Promise<CloseDecision>
   ): Promise<ClosePhotoOutcome> {
+    if (!canTransition()) return { ok: false, reason: 'busy' };
     const requestEpoch = operationEpoch;
     choices++;
-    if (!canTransition()) return { ok: false, reason: 'busy' };
     const start = workspace.getSnapshot();
     const record = getSession(start, sessionId);
     if (!record) return { ok: false, reason: missingReason(sessionId) };
@@ -725,7 +730,8 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
       if (before.documentId !== active.data.documentId) return { ok: false, reason: 'live-mismatch' };
       // A payload that names the live photo, or any registered one, would be a same-id RESET or a collision: refuse it before the
       // store is touched, so a failed add can never overwrite accepted A.
-      const documentId = request.payload.documentId;
+      const payload = request.payload;
+      const documentId = payload.documentId;
       if (
         typeof documentId !== 'string' ||
         documentId.trim().length === 0 ||
@@ -734,67 +740,85 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
         return { ok: false, reason: 'invalid-document' };
       }
       const taken = new Set([before.documentId, ...snapshot.sessions.map((session) => session.data.documentId)]);
-      if (taken.has(request.payload.documentId)) return { ok: false, reason: 'duplicate-document' };
-      const outgoing = captureDocumentSlice(before);
-      const departed = { documentId: before.documentId, view: host.capturePhotoView?.() };
-      // View preparation may synchronously enter other code. Never publish from an overtaken accepted pair.
-      if (
-        !canTransition() ||
-        host.hasPendingHistory?.() ||
-        host.getCurrentState() !== before ||
-        workspace.getSnapshot() !== snapshot
-      ) {
-        return { ok: false, reason: 'busy' };
-      }
-      // REPLACE_DOCUMENT spreads updates over the live state. Start document-owned fields empty before applying the new
-      // photo's explicit payload, so omitted fields cannot leak from the outgoing photo. Shared workspace state stays intact.
-      const updates = {
-        hasImage: false,
-        fileName: '',
-        totalSize: { width: 0, height: 0 },
-        documentFrame: { x: 0, y: 0, width: 0, height: 0 },
-        documentResolution: null,
-        layers: {},
-        deletedLayers: {},
-        activeLayerId: null,
-        selections: [],
-        activeSelectionId: null,
-        selectionDraft: { status: 'idle' } as const,
-        selectionCleared: null,
-        ...request.payload.updates,
-        hasUnsavedChanges: request.payload.updates.hasUnsavedChanges ?? false,
-      };
-      // The Store has accepted the photo once it names the new document. Publish the matching registry
-      // and its view before notifying registry listeners. No older view work runs after that notification.
-      const registerAccepted = (now: StoreData): string => {
-        let sessionId!: string;
-        registry.commit(() => {
-          sessionId = registry.openActive(
-            { label: request.label, data: livePhotoSlot(now) },
-            { id: active.id, data: outgoing }
-          );
-          exchangeView(now.documentId, departed);
-        });
-        return sessionId;
-      };
+      if (taken.has(documentId)) return { ok: false, reason: 'duplicate-document' };
+      const owner = host.authority?.acquire({ kind: 'add', outgoing: before, incomingId: documentId });
+      if (host.authority && !owner) return { ok: false, reason: 'busy' };
       try {
-        host.dispatch({ type: 'REPLACE_DOCUMENT', payload: { ...request.payload, updates, retainOutgoing: true } });
-      } catch (error) {
-        // A replacement may have committed before a disposal error surfaced.
-        const now = host.getCurrentState();
-        if (now.documentId === request.payload.documentId && now.documentId !== before.documentId) {
-          registerAccepted(now);
+        // Resolve fallible metadata before the first accepted write. Never call request accessors after acceptance.
+        const label = request.label;
+        if (typeof label !== 'string') return { ok: false, reason: 'invalid-document' };
+        const outgoing = captureDocumentSlice(before);
+        const departed = { documentId: before.documentId, view: host.capturePhotoView?.() };
+        // View preparation may synchronously enter other code. Never publish from an overtaken accepted pair.
+        if (
+          !canTransition(owner ?? undefined) ||
+          host.hasPendingHistory?.() ||
+          host.getCurrentState() !== before ||
+          workspace.getSnapshot() !== snapshot
+        ) {
+          return { ok: false, reason: 'busy' };
         }
-        throw error;
+        // REPLACE_DOCUMENT spreads updates over the live state. Start document-owned fields empty before applying the new
+        // photo's explicit payload, so omitted fields cannot leak from the outgoing photo. Shared workspace state stays intact.
+        const updates = {
+          hasImage: false,
+          fileName: '',
+          totalSize: { width: 0, height: 0 },
+          documentFrame: { x: 0, y: 0, width: 0, height: 0 },
+          documentResolution: null,
+          layers: {},
+          deletedLayers: {},
+          activeLayerId: null,
+          selections: [],
+          activeSelectionId: null,
+          selectionDraft: { status: 'idle' } as const,
+          selectionCleared: null,
+          ...payload.updates,
+          hasUnsavedChanges: payload.updates.hasUnsavedChanges ?? false,
+        };
+        // The Store has accepted the photo once it names the new document. Publish the matching registry
+        // and its view before notifying registry listeners. No older view work runs after that notification.
+        const registerAccepted = (now: StoreData): string => {
+          let sessionId!: string;
+          registry.commit(() => {
+            sessionId = registry.openActive({ label, data: livePhotoSlot(now) }, { id: active.id, data: outgoing });
+            exchangeView(now.documentId, departed);
+          });
+          return sessionId;
+        };
+        const replacement: Action = Object.freeze({
+          type: 'REPLACE_DOCUMENT',
+          payload: Object.freeze({ ...payload, documentId, updates: Object.freeze(updates), retainOutgoing: true }),
+        });
+        if (
+          !canTransition(owner ?? undefined) ||
+          host.getCurrentState() !== before ||
+          workspace.getSnapshot() !== snapshot ||
+          (owner && !owner.delegate(replacement, before))
+        )
+          return { ok: false, reason: 'busy' };
+        try {
+          host.dispatch(replacement);
+        } catch (error) {
+          // A replacement may have committed before a disposal error surfaced.
+          const now = host.getCurrentState();
+          if (now.documentId === documentId && now.documentId !== before.documentId) {
+            registerAccepted(now);
+          }
+          throw error;
+        }
+        const now = host.getCurrentState();
+        if (now.documentId !== documentId || now.documentId === before.documentId) {
+          return { ok: false, reason: 'store-refused' };
+        }
+        return { ok: true, sessionId: registerAccepted(now) };
+      } finally {
+        owner?.release();
       }
-      const now = host.getCurrentState();
-      if (now.documentId !== request.payload.documentId || now.documentId === before.documentId) {
-        return { ok: false, reason: 'store-refused' };
-      }
-      return { ok: true, sessionId: registerAccepted(now) };
     },
     /** Closes a PARKED photo and releases its assets. The active photo and unknown ids are refused. */
     close(sessionId: string): boolean {
+      if (host.authority && !host.authority.idle()) return false;
       const snapshot = workspace.getSnapshot();
       const record = snapshot.sessions.find((session) => session.id === sessionId);
       if (!record || snapshot.activeId === sessionId) return false;

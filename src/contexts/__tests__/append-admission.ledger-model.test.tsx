@@ -5,8 +5,8 @@
  * Goes in src/contexts/__tests__/ beside layer-materialization-peak.test.tsx. No registration is needed: it is under src/.
  *
  * Each seed is a script of appends held and settled in any order, allocation failures, undo, redo, new edits that discard
- * the redo tail, a held append that is stale when it lands (document replaced, parked and switched back, closed, an
- * open gesture), a borrowed bitmap, an unmeasurable source, and a dispatch that throws on either side of the store
+ * the redo tail, a held append that is stale when it lands (document replaced, parked, closed, an
+ * open gesture), a borrowed bitmap, an unmeasurable source, a refused retaining replacement that bypasses Workspace, and a dispatch that throws on either side of the store
  * accepting the layer. After EVERY step the real ledger must agree with a count taken from the doubles alone:
  *   - reserved and not yet materialized bytes are what the admitted, unsettled appends peak at, and nothing else;
  *   - live bytes are one copy for every published copy that has not been closed, and nothing else (so no charge leaks,
@@ -26,7 +26,6 @@ import { getAssetRegistry } from '../asset-registry.ts';
 import { createLayerSource } from '../layer-utils.ts';
 import { documentFrameFromSize } from '../document-frame.ts';
 import { setExportMemoryPolicy } from '../export-memory-gate.ts';
-import { captureDocumentSlice, type DocumentSlice } from '../document-slice.ts';
 import { claimDocumentGesture, releaseDocumentGesture, resetDocumentGestures } from '../../hooks/document-gesture.ts';
 import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
 import { toolProcessors } from '../../tools/toolProcessors.ts';
@@ -180,11 +179,11 @@ const OPS: readonly Op[] = [
   'faultAfter',
   'detour',
 ];
-type Ending = 'drain' | 'replaced' | 'switchedAway' | 'parked' | 'closed' | 'resetSameId' | 'unmounted';
+type Ending = 'drain' | 'replaced' | 'retainingBypass' | 'parked' | 'closed' | 'resetSameId' | 'unmounted';
 const ENDINGS: readonly Ending[] = [
   'drain',
   'replaced',
-  'switchedAway',
+  'retainingBypass',
   'parked',
   'closed',
   'resetSameId',
@@ -261,9 +260,8 @@ function runScript(seed: number) {
   vi.stubGlobal('createImageBitmap', create);
 
   const ids: string[] = [id];
-  let live: 'live' | 'switchedAway' | 'parked' | 'closed' | 'gone' = 'live';
+  let live: 'live' | 'parked' | 'closed' | 'gone' = 'live';
   let gesture = false;
-  let incoming: DocumentSlice | null = null;
 
   const room = () => {
     const { liveBytes, unmaterializedBytes, headroomBytes } = ledger.snapshot();
@@ -427,7 +425,7 @@ function runScript(seed: number) {
       dispatchFault.when = null;
     } else if (op === 'detour') {
       if (gesture || live !== 'live') return;
-      const outgoing = captureDocumentSlice(hook.result.current.store.getCurrentState());
+      const outgoing = hook.result.current.store.getCurrentState();
       act(() => {
         hook.result.current.dispatch({
           type: 'REPLACE_DOCUMENT',
@@ -440,11 +438,9 @@ function runScript(seed: number) {
           },
         });
       });
-      ids.push(id + '-aside');
-      audit('detour away');
-      act(() => {
-        hook.result.current.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming: outgoing } });
-      });
+      // A raw retaining replacement has no accepted Workspace transaction and must not manufacture a parked document.
+      expect(hook.result.current.store.getCurrentState()).toBe(outgoing);
+      audit('refused retaining detour');
     }
   };
 
@@ -473,8 +469,8 @@ function runScript(seed: number) {
         );
         ids.push(id + '-new');
         live = 'gone';
-      } else if (ending === 'switchedAway') {
-        incoming = captureDocumentSlice(hook.result.current.store.getCurrentState());
+      } else if (ending === 'retainingBypass') {
+        const before = hook.result.current.store.getCurrentState();
         act(() =>
           hook.result.current.dispatch({
             type: 'REPLACE_DOCUMENT',
@@ -487,8 +483,7 @@ function runScript(seed: number) {
             },
           })
         );
-        ids.push(id + '-new');
-        live = 'switchedAway';
+        expect(hook.result.current.store.getCurrentState()).toBe(before);
       } else if (ending === 'parked') {
         act(() => hook.result.current.dispatch({ type: 'PARK_LIVE_DOCUMENT' }));
         live = 'parked';
@@ -520,7 +515,6 @@ function runScript(seed: number) {
         });
         audit('late settle after ' + ending);
       }
-      void incoming;
       hook.unmount();
       for (const documentId of ids) getAssetRegistry().disposeDocument(documentId);
     },

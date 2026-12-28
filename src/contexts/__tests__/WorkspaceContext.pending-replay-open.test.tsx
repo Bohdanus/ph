@@ -264,13 +264,14 @@ describe('adding a photo while the live one has an unaccepted navigation', () =>
 });
 
 describe('the store fence, without the workspace', () => {
-  it('a retaining replacement is refused before conversion or registration; a same-id reset is not', async () => {
+  it('a retaining replacement without semantic authority is refused, including same-id; ordinary reset is not', async () => {
     const env = mount();
     await env.hold('undo');
     const replace = (id: string, retainOutgoing: boolean) =>
       env.api().dispatch({ type: 'REPLACE_DOCUMENT', payload: { ...payload(id), retainOutgoing } });
     expectUntouched(env, () => act(() => replace('p', true)));
-    act(() => replace('a', true));
+    expectUntouched(env, () => act(() => replace('a', true)));
+    act(() => replace('a', false));
     expect(cursor(env)).toEqual(['a', 3, 0.7]);
   });
 

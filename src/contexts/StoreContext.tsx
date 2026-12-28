@@ -1,4 +1,6 @@
 import { finishDisposals } from './disposal-errors.ts';
+import { createEditorAuthority, type EditorAuthority } from './editor-authority.ts';
+import { WorkspaceProviderWithAuthority } from './WorkspaceContext.tsx';
 import { announceForegroundRefusal, foregroundAdmits } from './foreground-authority.ts';
 import { spendParkedReleaseReceipt, type ParkedReleaseReceipt } from './parked-release-receipt.ts';
 import { spendSaveReceipt, type SaveReceipt } from './save-receipt.ts';
@@ -715,6 +717,7 @@ export const DEFAULT_FOREGROUND_COLOR = '#000000';
 export const DEFAULT_BACKGROUND_COLOR = '#ffffff';
 
 const StoreContext = createContext<StoreContextValue | undefined>(undefined);
+const AuthorityContext = createContext<EditorAuthority | null>(null);
 
 const initialState: StoreData = {
   canvasRef: { current: null },
@@ -1653,6 +1656,7 @@ function divergentLayerIds(current: LayersRecord, next: LayersRecord): string[] 
 }
 
 export function StoreProvider({ children }: { children: ReactNode }) {
+  const [authority] = useState(createEditorAuthority);
   const devicePixelRatio = useDevicePixelRatio();
   // refs
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -2195,6 +2199,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       announceForegroundRefusal();
       return;
     }
+    if (!authority.admit(action as Action, latestStateRef.current, FOREGROUND_ACTION_POLICY[action.type] === 'owner'))
+      return;
     // The receipt is spent before the reducer sees it, and not by the reducer, which also runs once more inside React.
     if (action.type === 'APPLY_SAVE_RECEIPT' && !spendSaveReceipt(action.payload.receipt)) return;
     // A parked photo is retired only against the receipt of the workspace's accepted close of exactly that photo (PEWORK-1751), so
@@ -2986,12 +2992,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   );
   useLayoutEffect(() => {
     isStoreMountedRef.current = true;
+    authority.mount();
     selectionClipboardCharge.open();
     return () => {
       isStoreMountedRef.current = false;
+      authority.unmount();
       selectionClipboardCharge.close();
     };
-  }, [selectionClipboardCharge]);
+  }, [selectionClipboardCharge, authority]);
   // Stable, so a consumer that lists it as a dependency (the unload guard re-registers its listener) is not re-run by every
   // render of this provider; it only reads a ref.
   const getCurrentState = useCallback(() => latestStateRef.current, []);
@@ -3029,7 +3037,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setViewState,
   };
 
-  return <StoreContext.Provider value={[store, dispatch]}>{children}</StoreContext.Provider>;
+  return (
+    <AuthorityContext.Provider value={authority}>
+      <StoreContext.Provider value={[store, dispatch]}>{children}</StoreContext.Provider>
+    </AuthorityContext.Provider>
+  );
 }
 
 export const useStore = (): StoreContextValue => {
@@ -3039,3 +3051,10 @@ export const useStore = (): StoreContextValue => {
 };
 
 export const useOptionalStore = (): StoreContextValue | null => useContext(StoreContext) ?? null;
+
+/** Only this mounted semantic provider receives the actual Store's capability issuer. It is not exposed by useStore. */
+export function WorkspaceProvider({ children }: { children: ReactNode }) {
+  const authority = useContext(AuthorityContext);
+  if (!authority) throw new Error('WorkspaceProvider must be used within StoreProvider');
+  return <WorkspaceProviderWithAuthority authority={authority}>{children}</WorkspaceProviderWithAuthority>;
+}

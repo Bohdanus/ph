@@ -64,6 +64,26 @@ vi.mock('../StoreContext.tsx', async (importOriginal) => {
   };
 });
 
+vi.mock('../store-workspace.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../store-workspace.ts')>();
+  return {
+    ...actual,
+    createStoreWorkspace: (host: Parameters<typeof actual.createStoreWorkspace>[0]) =>
+      actual.createStoreWorkspace({
+        ...host,
+        dispatch(action) {
+          const mode = injected.arm?.type === action.type ? injected.arm.mode : null;
+          if (mode) injected.arm = null;
+          if (mode === 'before') throw injected.error;
+          if (mode === 'refuse') return;
+          injected.handed.push(action.type);
+          host.dispatch(action);
+          if (mode === 'after') throw injected.error;
+        },
+      }),
+  };
+});
+
 afterEach(() => {
   injected.arm = null;
   injected.handed.length = 0;

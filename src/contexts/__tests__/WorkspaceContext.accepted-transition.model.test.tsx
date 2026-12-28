@@ -27,8 +27,27 @@ import { inspectWorkspaceRegistry } from '../../__tests__/fixtures/workspaceRegi
 vi.mock('../store-workspace.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../store-workspace.ts')>();
   const { observeWorkspaceFactory } = await import('../../__tests__/fixtures/workspaceRegistryProbe.ts');
-  return observeWorkspaceFactory(actual);
+  const observed = observeWorkspaceFactory(actual);
+  return {
+    ...observed,
+    createStoreWorkspace: (host: Parameters<typeof actual.createStoreWorkspace>[0]) =>
+      observed.createStoreWorkspace({
+        ...host,
+        dispatch(action) {
+          const type =
+            action.type === 'REPLACE_DOCUMENT' && action.payload.retainOutgoing !== true ? 'plain' : action.type;
+          const index = injected.state.dispatch.findIndex((entry) => entry.type === type);
+          const hit = index < 0 ? null : injected.state.dispatch.splice(index, 1)[0]!;
+          const error = type === 'RELEASE_PARKED_DOCUMENT' ? injected.errors.release : injected.errors.dispatch;
+          if (hit) injected.state.fired.push(type);
+          if (hit?.when === 'before') throw error;
+          host.dispatch(action);
+          if (hit?.when === 'after') throw error;
+        },
+      }),
+  };
 });
+
 import { WorkspaceProvider, useEditorWorkspace } from '../WorkspaceContext.tsx';
 import { getAssetRegistry } from '../asset-registry.ts';
 import { documentFrameFromSize } from '../document-frame.ts';
@@ -84,32 +103,6 @@ const injected = vi.hoisted(() => ({
 }));
 
 const freshInjection = (): Injection => ({ dispatch: [], transform: null, sampler: null, ruler: null, fired: [] });
-
-vi.mock('../StoreContext.tsx', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../StoreContext.tsx')>();
-  const { useCallback } = await import('react');
-  return {
-    ...actual,
-    useStore: () => {
-      const [store, dispatch] = actual.useStore();
-      const faulted = useCallback(
-        (action: Parameters<typeof dispatch>[0]) => {
-          const type =
-            action.type === 'REPLACE_DOCUMENT' && action.payload.retainOutgoing !== true ? 'plain' : action.type;
-          const index = injected.state.dispatch.findIndex((entry) => entry.type === type);
-          const hit = index < 0 ? null : injected.state.dispatch.splice(index, 1)[0]!;
-          const error = type === 'RELEASE_PARKED_DOCUMENT' ? injected.errors.release : injected.errors.dispatch;
-          if (hit) injected.state.fired.push(type);
-          if (hit?.when === 'before') throw error;
-          dispatch(action);
-          if (hit?.when === 'after') throw error;
-        },
-        [dispatch]
-      );
-      return [store, faulted] as const;
-    },
-  };
-});
 
 function viewFault(slot: 'sampler' | 'ruler', step: 'capture' | 'step'): StepFault | null {
   const armed = injected.state[slot];
