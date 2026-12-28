@@ -23,6 +23,12 @@ import { act, renderHook, type RenderHookResult } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
+import { inspectWorkspaceRegistry } from '../../__tests__/fixtures/workspaceRegistryProbe.ts';
+vi.mock('../store-workspace.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../store-workspace.ts')>();
+  const { observeWorkspaceFactory } = await import('../../__tests__/fixtures/workspaceRegistryProbe.ts');
+  return observeWorkspaceFactory(actual);
+});
 import { WorkspaceProvider, useEditorWorkspace } from '../WorkspaceContext.tsx';
 import { getAssetRegistry } from '../asset-registry.ts';
 import { documentFrameFromSize } from '../document-frame.ts';
@@ -273,7 +279,7 @@ afterEach(() => {
 });
 
 const live = (hook: Hook) => hook.result.current.store.getCurrentState();
-const registry = (hook: Hook) => hook.result.current.workspace.workspace.getSnapshot();
+const registry = (hook: Hook) => inspectWorkspaceRegistry(hook.result.current.workspace);
 const workspaceOf = (hook: Hook) => hook.result.current.workspace;
 
 function rendered(layers: LayersRecord) {

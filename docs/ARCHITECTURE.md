@@ -110,6 +110,12 @@ trusting a figure stored here.
   is the only way back; `WorkspaceCarousel` calls both. `dispatchAction()` then refuses every kind that `SHELL_ACTION_POLICY` does
   not allow, `REPLACE_DOCUMENT` included, so no route can publish a document that
   no session owns.
+- **Workspace observation.** The mounted `WorkspaceProvider` exposes semantic commands and a stable, frozen
+  value-only snapshot of session identity, labels, revisions and photo flags. The actual registry and bootstrap/cleanup
+  writers stay in the provider closure; no parked document slice or raster handle crosses the context or a close decision.
+  The observation cache weakly keys internal records so it does not retain retired backing. Active content is read from the
+  Store, not the slot flags. This read boundary is not itself the common foreground/heavy-operation authority or a closed
+  Store/Workspace publication transaction.
 
 `StoreData` has **48** top-level fields. These comprise nine refs, eleven
 function-valued handles, five file/image fields, one tool field, three layer fields,

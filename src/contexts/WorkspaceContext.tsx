@@ -8,7 +8,8 @@ import {
   type ReactNode,
 } from 'react';
 import { useStore } from './StoreContext.tsx';
-import { createStoreWorkspace, livePhotoSlot } from './store-workspace.ts';
+import { createStoreWorkspace, livePhotoSlot, type ObservedPhotoSlot } from './store-workspace.ts';
+import type { SessionRegistry } from '../engine/workspace/session-registry.ts';
 import { isDocumentGestureOpen } from '../hooks/document-gesture.ts';
 import { hasFilterGalleryDraftOwners } from '../hooks/filter-gallery-draft.ts';
 import { hasLayerWork } from '../hooks/layer-work.ts';
@@ -30,7 +31,68 @@ import {
   viewTransformOf,
 } from './view-state.ts';
 
-export type EditorWorkspace = ReturnType<typeof createStoreWorkspace>;
+type WorkspaceBinding = ReturnType<typeof createStoreWorkspace>;
+type PhotoObservation = Readonly<ObservedPhotoSlot & { live: boolean }>;
+
+/** The mounted editor exposes only semantic operations and value observations. The live binding and its registry writers
+ * remain in the provider closure. No parked slice, History record, canvas or bitmap crosses this read boundary. */
+function createEditorFacade(binding: WorkspaceBinding) {
+  type InternalSnapshot = ReturnType<WorkspaceBinding['workspace']['getSnapshot']>;
+  type Observation = Readonly<Pick<SessionRegistry<PhotoObservation>, 'sessions' | 'activeId' | 'activationEpoch'>>;
+  // A read cache must not become a second persistent holder of a closed or superseded parked slice.
+  const snapshots = new WeakMap<InternalSnapshot, Observation>();
+  const records = new WeakMap<InternalSnapshot['sessions'][number], Observation['sessions'][number]>();
+  const getSnapshot = (): Observation => {
+    const current = binding.workspace.getSnapshot();
+    const cached = snapshots.get(current);
+    if (cached) return cached;
+    const sessions = current.sessions.map((record) => {
+      const { id, label, revision, branchRevision, data } = record;
+      const live = id === current.activeId;
+      const previous = records.get(record);
+      if (previous?.data.live === live) return previous;
+      const observed = Object.freeze({
+        id,
+        label,
+        revision,
+        branchRevision,
+        data: Object.freeze({
+          documentId: data.documentId,
+          hasImage: data.hasImage,
+          hasUnsavedChanges: data.hasUnsavedChanges,
+          live,
+        }),
+      });
+      records.set(record, observed);
+      return observed;
+    });
+    const observed = Object.freeze({
+      activeId: current.activeId,
+      activationEpoch: current.activationEpoch,
+      sessions: Object.freeze(sessions),
+    });
+    snapshots.set(current, observed);
+    return observed;
+  };
+  return {
+    workspace: {
+      getSnapshot,
+      subscribe: binding.workspace.subscribe,
+      switchTo: binding.workspace.switchTo,
+    },
+    addPhoto: binding.addPhoto,
+    closePhoto: binding.closePhoto,
+    closeActiveWithoutNeighbor: binding.closeActiveWithoutNeighbor,
+    closeNeighbor: binding.closeNeighbor,
+    releaseFailed: binding.releaseFailed,
+    activateFromShell: binding.activateFromShell,
+    observeLive: binding.observeLive,
+    captureLivePresentationToken: binding.captureLivePresentationToken,
+    checkLivePresentationToken: binding.checkLivePresentationToken,
+  } as const;
+}
+
+export type EditorWorkspace = ReturnType<typeof createEditorFacade>;
 const WorkspaceContext = createContext<EditorWorkspace | null>(null);
 
 type StoreHost = { store: ReturnType<typeof useStore>[0]; dispatch: ReturnType<typeof useStore>[1] };
@@ -111,7 +173,7 @@ function makeOwner(initial: StoreHost) {
   let committedId: string | null = null;
   /** Photos published since that commit. The next one draws whichever is live by then, so it ends every wait. */
   let awaitingCommit: (() => void)[] = [];
-  return {
+  const controller = {
     /** The canvas area has drawn the document React just committed: this provider's layout effects run after its children's. */
     committed(documentId: string | null) {
       committedId = documentId;
@@ -167,6 +229,7 @@ function makeOwner(initial: StoreHost) {
         }).then(nextPaint),
     }),
   };
+  return { ...controller, facade: createEditorFacade(controller.workspace) };
 }
 
 /** A single workspace binding for the lifetime of the enclosing StoreProvider. */
@@ -215,7 +278,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       owner.committed(null);
     };
   }, [owner, workspace]);
-  return <WorkspaceContext.Provider value={workspace}>{children}</WorkspaceContext.Provider>;
+  return <WorkspaceContext.Provider value={owner.facade}>{children}</WorkspaceContext.Provider>;
 }
 
 /** The workspace, or null outside a WorkspaceProvider, for state that is kept per open photo. */

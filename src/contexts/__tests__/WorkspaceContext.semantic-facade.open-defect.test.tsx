@@ -155,7 +155,7 @@ afterEach(() => {
 });
 
 describe('PEDEC-50 public Workspace facade and coherent acceptance (PEWORK-1753)', () => {
-  it.fails.each(['open', 'openActive', 'parkActive', 'close', 'update', 'commit', 'cancelPendingSwitch'] as const)(
+  it.each(['open', 'openActive', 'parkActive', 'close', 'update', 'commit', 'cancelPendingSwitch'] as const)(
     'does not expose raw registry writer %s at the runtime boundary',
     (entry) => {
       const editor = mountAB();
@@ -164,7 +164,38 @@ describe('PEDEC-50 public Workspace facade and coherent acceptance (PEWORK-1753)
     }
   );
 
-  it.fails('does not expose mutable parked content or backing through the public snapshot', async () => {
+  it.each(['adoptLive', 'close', 'cancelPendingOperations', 'publishLivePresentation'] as const)(
+    'does not expose the private controller operation %s on the mounted context',
+    (entry) => {
+      const editor = mountAB();
+      expect(Reflect.has(editor.api().owner, entry)).toBe(false);
+    }
+  );
+
+  it('returns stable frozen value observations without keeping a mutable record on the public read surface', () => {
+    const editor = mountAB();
+    const snapshot = editor.workspace.getSnapshot();
+    expect(editor.workspace.getSnapshot()).toBe(snapshot);
+    expect(Object.keys(snapshot).sort()).toEqual(['activationEpoch', 'activeId', 'sessions']);
+    expect(snapshot.sessions.map(({ data }) => data)).toEqual([
+      { documentId: editor.a, hasImage: true, hasUnsavedChanges: true, live: false },
+      { documentId: editor.b, hasImage: true, hasUnsavedChanges: true, live: true },
+    ]);
+    for (const value of [
+      snapshot,
+      snapshot.sessions,
+      ...snapshot.sessions,
+      ...snapshot.sessions.map(({ data }) => data),
+    ]) {
+      expect(Object.isFrozen(value)).toBe(true);
+    }
+    expect(Reflect.set(snapshot.sessions[0]!.data, 'documentId', editor.b)).toBe(false);
+    expect(Reflect.set(snapshot.sessions, '0', snapshot.sessions[1])).toBe(false);
+    expect(editor.workspace.getSnapshot()).toBe(snapshot);
+    expect(editor.live().documentId).toBe(editor.b);
+  });
+
+  it('does not expose mutable parked content or backing through the public snapshot', async () => {
     const editor = mountAB();
     const before = editor.topology();
     const generation = getAssetRegistry().getDocumentGeneration(editor.a);
@@ -231,6 +262,62 @@ describe('PEDEC-50 public Workspace facade and coherent acceptance (PEWORK-1753)
 });
 
 describe('PEDEC-50 semantic acceptance across synchronous observers (PEWORK-1753)', () => {
+  it('refuses Add when its outgoing accepted photo changes during final view preparation', () => {
+    const editor = mountA();
+    const before = editor.topology();
+    const container = document.createElement('div');
+    Object.defineProperties(container, {
+      clientWidth: { value: 100 },
+      offsetWidth: { value: 100 },
+      clientHeight: { value: 80 },
+      offsetHeight: { value: 80 },
+    });
+    editor.api().store.containerRef.current = container;
+    let entered = false;
+    vi.spyOn(container, 'getBoundingClientRect').mockImplementation(() => {
+      if (!entered) {
+        entered = true;
+        editor.api().dispatch({ type: 'SET_FILE_NAME', payload: 'changed-during-add.png' });
+      }
+      return new DOMRect(0, 0, 100, 80);
+    });
+    act(() => expect(editor.addB()).toMatchObject({ ok: false }));
+    expect(entered).toBe(true);
+    expect(editor.topology()).toEqual(before);
+    expect(editor.live().fileName).toBe('changed-during-add.png');
+    expect(accepted(editor.live())).toEqual(editor.acceptedA);
+  });
+
+  it.fails('cannot overwrite a later accepted photo through a reentrant external view callback', () => {
+    const editor = mountA();
+    const c = `facade-view-c-${serial}`;
+    const restore = samplers.restoreColorSamplers;
+    let nested: ReturnType<typeof editor.addB> | undefined;
+    let entered = false;
+    vi.spyOn(samplers, 'restoreColorSamplers').mockImplementation((snapshot) => {
+      if (!entered && editor.live().documentId === editor.b) {
+        entered = true;
+        nested = editor.api().owner.addPhoto({ label: 'same-name.png', payload: photo(c, [98, 36, 11, 255]) });
+        if (nested.ok) {
+          samplers.syncColorSamplerFrame({ documentId: c, ...frame });
+          samplers.addColorSampler({ x: 1, y: 1 }, '#abcdef');
+        }
+      }
+      restore(snapshot);
+    });
+    act(() => expect(editor.addB()).toMatchObject({ ok: true }));
+    expect(entered).toBe(true);
+    expect(nested).toBeDefined();
+    if (nested?.ok) {
+      expect(editor.live().documentId).toBe(c);
+      expect(editor.topology().identities.find(([id]) => id === editor.topology().activeId)?.[1]).toBe(c);
+      expect(samplers.captureColorSamplers().samplers).toMatchObject([{ point: { x: 1, y: 1 }, color: '#abcdef' }]);
+    } else {
+      expect(editor.live().documentId).toBe(editor.b);
+      expect(editor.topology().identities.map(([, doc]) => doc)).not.toContain(c);
+    }
+  });
+
   it('does not expose the outgoing photo view to a subscriber of the accepted incoming photo', () => {
     const editor = mountA();
     samplers.syncColorSamplerFrame({ documentId: editor.a, ...frame });

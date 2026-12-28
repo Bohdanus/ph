@@ -19,6 +19,12 @@ import type { Layer } from '../layer-types.ts';
 import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
 import { useHistory } from '../useHistory.ts';
 import { useLayers } from '../useLayer.ts';
+import { inspectWorkspaceRegistry } from '../../__tests__/fixtures/workspaceRegistryProbe.ts';
+vi.mock('../store-workspace.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../store-workspace.ts')>();
+  const { observeWorkspaceFactory } = await import('../../__tests__/fixtures/workspaceRegistryProbe.ts');
+  return observeWorkspaceFactory(actual);
+});
 import { WorkspaceProvider, useEditorWorkspace } from '../WorkspaceContext.tsx';
 
 vi.mock('../layer-renderer.ts', async (importOriginal) => {
@@ -87,7 +93,7 @@ function setup() {
   );
   act(() => result.current.dispatch({ type: 'REPLACE_DOCUMENT', payload: payload('a') }));
   const live = () => result.current.store.getCurrentState();
-  const registry = () => result.current.owner.workspace.getSnapshot();
+  const registry = () => inspectWorkspaceRegistry(result.current.owner);
   return {
     result,
     live,

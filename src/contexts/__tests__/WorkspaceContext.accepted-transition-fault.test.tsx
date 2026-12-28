@@ -14,6 +14,12 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
+import { inspectWorkspaceRegistry } from '../../__tests__/fixtures/workspaceRegistryProbe.ts';
+vi.mock('../store-workspace.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../store-workspace.ts')>();
+  const { observeWorkspaceFactory } = await import('../../__tests__/fixtures/workspaceRegistryProbe.ts');
+  return observeWorkspaceFactory(actual);
+});
 import { WorkspaceProvider, useEditorWorkspace } from '../WorkspaceContext.tsx';
 import { useLayers } from '../useLayer.ts';
 import { getAssetRegistry } from '../asset-registry.ts';
@@ -273,7 +279,7 @@ function openA() {
 type Hook = ReturnType<typeof openA>;
 const now = (hook: Hook) => hook.result.current;
 const live = (hook: Hook) => now(hook).store.getCurrentState();
-const registry = (hook: Hook) => now(hook).workspace.workspace.getSnapshot();
+const registry = (hook: Hook) => inspectWorkspaceRegistry(now(hook).workspace);
 
 function rendered(layers: LayersRecord) {
   const canvas = document.createElement('canvas');

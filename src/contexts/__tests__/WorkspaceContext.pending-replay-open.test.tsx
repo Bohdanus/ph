@@ -24,6 +24,12 @@ import * as storeModule from '../StoreContext.tsx';
 import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
 import { useHistory } from '../useHistory.ts';
 import type { StorePresentationToken } from '../../engine/workspace/store-session.ts';
+import { testPrivatePresentation } from '../../__tests__/fixtures/workspaceRegistryProbe.ts';
+vi.mock('../store-workspace.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../store-workspace.ts')>();
+  const { observeWorkspaceFactory } = await import('../../__tests__/fixtures/workspaceRegistryProbe.ts');
+  return observeWorkspaceFactory(actual);
+});
 import { WorkspaceProvider, useEditorWorkspace } from '../WorkspaceContext.tsx';
 
 afterEach(() => vi.restoreAllMocks());
@@ -297,7 +303,7 @@ it('closing an unrelated parked photo is allowed while the live one has an unacc
 describe('a canvas result while the live photo has an unaccepted navigation (PEWORK-1427)', () => {
   const publish = (env: Env, token: StorePresentationToken | null) => {
     const paint = vi.fn();
-    const outcome = env.api().owner.publishLivePresentation(token, () => void paint());
+    const outcome = testPrivatePresentation(env.api().owner, token, () => void paint());
     expect(paint).toHaveBeenCalledTimes(outcome.ok ? 1 : 0);
     return outcome;
   };

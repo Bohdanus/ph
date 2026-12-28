@@ -737,6 +737,15 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
       if (taken.has(request.payload.documentId)) return { ok: false, reason: 'duplicate-document' };
       const outgoing = captureDocumentSlice(before);
       const departed = { documentId: before.documentId, view: host.capturePhotoView?.() };
+      // View preparation may synchronously enter other code. Never publish from an overtaken accepted pair.
+      if (
+        !canTransition() ||
+        host.hasPendingHistory?.() ||
+        host.getCurrentState() !== before ||
+        workspace.getSnapshot() !== snapshot
+      ) {
+        return { ok: false, reason: 'busy' };
+      }
       // REPLACE_DOCUMENT spreads updates over the live state. Start document-owned fields empty before applying the new
       // photo's explicit payload, so omitted fields cannot leak from the outgoing photo. Shared workspace state stays intact.
       const updates = {

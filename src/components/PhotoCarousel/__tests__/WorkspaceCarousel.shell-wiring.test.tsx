@@ -801,6 +801,16 @@ describe('an ordinary switch at the memory limit (PEWORK-1449)', () => {
     expect(handle.store.getCurrentState()).toMatchObject({ documentId: 'b', hasUnsavedChanges: true });
     expect(snapshot().sessions.find((session) => session.label === 'a')!.data).toMatchObject({
       hasUnsavedChanges: true,
+      live: false,
+    });
+    // The public parked observation cannot expose history or its backing. Reactivate A through the
+    // real carousel, and verify the exact earlier accepted history and dirty flag.
+    await settle();
+    await press(tab('a'));
+    await waitFor(() => expect(activeLabel()).toBe('a'));
+    expect(handle.store.getCurrentState()).toMatchObject({
+      documentId: 'a',
+      hasUnsavedChanges: true,
       history: live.history,
     });
   });
