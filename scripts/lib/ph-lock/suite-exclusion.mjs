@@ -23,8 +23,11 @@ export const SUITE_CLASS = 'suite';
 /** A vitest run over more spec files than this is a "wide" run and needs the suite slot. */
 export const WIDE_RUN_FILE_LIMIT = 24;
 
-/** `ph-heavy` labels whose command runs a whole test suite (they take `suite` as well as `heavy`). */
-export const SUITE_LABELS = new Set(['test', 'test:e2e:unit', 'test:e2e:unit:coverage', 'gate:push']);
+/**
+ * `ph-heavy` labels whose command runs a whole test suite (they take `suite` as well as `heavy`). `gate:push` is not
+ * one: a push must not wait behind a full run (see ph-heavy.mjs).
+ */
+export const SUITE_LABELS = new Set(['test', 'test:e2e:unit', 'test:e2e:unit:coverage']);
 
 export function suiteExclusionRequired(env = process.env, platform = process.platform) {
   if (isCi(env)) return false;
@@ -69,10 +72,11 @@ export function ancestorPids(pid = process.pid, { parentOf = parentPid, limit = 
 }
 
 /**
- * Is one of this process's ancestors a live holder of the `suite` class? A holder counts only if its process
- * start token still matches, so a recycled pid does not.
+ * Is one of this process's ancestors a live holder of the `suite` class (or of `className`)? A holder counts only
+ * if its process start token still matches, so a recycled pid does not.
  */
 export function suiteHeldByAncestor({
+  className = SUITE_CLASS,
   env = process.env,
   cwd = process.cwd(),
   pid = process.pid,
@@ -82,14 +86,14 @@ export function suiteHeldByAncestor({
 } = {}) {
   let holders;
   try {
-    holders = holdersOf({ className: SUITE_CLASS, cwd, env });
+    holders = holdersOf({ className, cwd, env });
   } catch (error) {
     return {
       held: false,
       reason: `the lock directory could not be read (${error instanceof Error ? error.message : error})`,
     };
   }
-  if (holders.length === 0) return { held: false, reason: 'no process holds the suite slot' };
+  if (holders.length === 0) return { held: false, reason: `no process holds the ${className} slot` };
   const ancestors = new Set([pid, ...ancestorsOf(pid)]);
   const holder = holders.find(
     (candidate) =>
@@ -97,7 +101,7 @@ export function suiteHeldByAncestor({
   );
   if (holder) return { held: true, holder };
   const owners = holders.map((candidate) => candidate.cmd ?? candidate.id).join(', ');
-  return { held: false, reason: `the suite slot is held by someone else (${owners})` };
+  return { held: false, reason: `the ${className} slot is held by someone else (${owners})` };
 }
 
 export class SuiteExclusionError extends Error {
