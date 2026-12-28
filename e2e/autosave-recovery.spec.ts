@@ -375,8 +375,12 @@ test('the editor comes up while the startup read is held by a blocked delete', a
   await expect(page.getByText('Loading your workspace')).toBeVisible();
   // Longer than STARTUP_CHECK_WAIT_MS, with the delete still blocked.
   await expect(getWorkspaceCanvas(page)).toBeVisible({ timeout: 20_000 });
+  // PEWORK-1604: the usable editor says that nothing is being saved for it yet.
+  const paused = page.getByText('Automatic recovery saving is paused');
+  await expect(paused).toBeVisible();
 
   await holder.evaluate(() => (window as unknown as { releaseDatabase: () => void }).releaseDatabase());
+  await expect(paused).toBeHidden();
 
   const box = await getWorkspaceCanvas(page).boundingBox();
   if (!box) throw new Error('Workspace canvas has no visible coordinates');

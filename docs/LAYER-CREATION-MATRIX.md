@@ -254,8 +254,9 @@ Only decisions that change behaviour or the record. Every other open point is a 
    disable the selector, or record a decision.
 4. **Raster tools over text, shape and stroke layers.** Silently baking to pixels (S3) is unrecorded. Refuse, prompt,
    create a new layer (A3-like), or accept and record it?
-5. **Backing-layer policy.** Only Invert, Curves and the Filter Gallery edit the backing layer (ruling 2026-12-11).
-   Should Eraser, Paint Bucket, Gradient, tone and retouch tools do the same, or is the refusal a recorded policy?
+5. **Backing-layer policy.** Invert, Curves and the Filter Gallery edit the backing layer (ruling 2026-12-11), and
+   the Eraser and Magic Eraser follow Photoshop on it (ruling 2026-12-26). Should Paint Bucket, Gradient, tone and
+   retouch tools work on it too, or is their refusal a recorded policy?
 6. **Escape in Type.** Escape commits. Confirm it as accepted (the repository cites an Adobe page document 81 did not
    read) or change it to cancel.
 7. **Where tool-created layers land.** Strokes, type, shapes, paste and Layer via Copy go to the top of the stack;

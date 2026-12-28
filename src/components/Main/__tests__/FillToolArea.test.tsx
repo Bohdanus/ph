@@ -11,6 +11,7 @@ import type { FillToolArgs } from '../../../tools/fill.ts';
 import type { Layer, LayersRecord } from '../../../contexts/layer-types.ts';
 import type { BitmapSource, Pos, Selection } from '../../../contexts/general-types.ts';
 import type { BackgroundEdit } from '../../../contexts/useLayer.ts';
+import { openPhysicalScope } from '../../../contexts/open-physical-scope.ts';
 
 const storeState = vi.hoisted(
   (): {
@@ -728,6 +729,24 @@ describe('the Magic Eraser on the Background', () => {
     const edited = conversions[0]!.result!;
     expect(edited.args).toMatchObject({ toolName: 'magic-eraser', pos: { x: 1, y: 2 } });
     expect(pixelAt(rasters.get(edited.canvas)!, 4, 3, 3)).toEqual([200, 0, 0, 0]);
+  });
+
+  it('does nothing while a file is being opened, and erases on the next click', () => {
+    const held = Symbol('held');
+    openPhysicalScope().decoding.set(held, 'held.png');
+    const toolArea = renderArea();
+    try {
+      click(toolArea, 1, 2);
+
+      expect(getContextSpy).not.toHaveBeenCalled();
+      expect(conversions).toHaveLength(0);
+      expect(committed).toHaveLength(0);
+    } finally {
+      openPhysicalScope().decoding.delete(held);
+    }
+
+    click(toolArea, 1, 2);
+    expect(conversions).toHaveLength(1);
   });
 
   it('leaves the Background alone when the click would erase nothing', () => {

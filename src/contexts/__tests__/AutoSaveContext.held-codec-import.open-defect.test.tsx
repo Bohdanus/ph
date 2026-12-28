@@ -1,17 +1,20 @@
 /**
- * PEWORK-302 open defect, pinned as expected failures (`it.fails`). Each case states the behaviour autosave should have;
- * it fails today, so the suite passes. When the defect is fixed the case starts passing, `it.fails` turns red, and the
- * pin is to be turned into a plain test.
+ * PEWORK-302 open defect, pinned as an expected failure (`it.fails`): it fails today, so the suite passes. When the
+ * defect is fixed the case starts passing, `it.fails` turns red, and the pin is to be turned into a plain test.
  *
- * Undo then Redo, both accepted while the codec import is held, return the document to the dirty key the encode captured,
- * so the generation, dirty key, unsaved-work and provisional checks (the freshness callback after the import, the check
- * after the encode and the one in the storage queue) all pass, while the Undo closed the raster the capture aliased.
- * `savePsd` draws the closed raster after the import resolves, the layer is exported empty (the draw returns false and
- * does not throw), and `saveAutosave` replaces the valid previous record with it. The key does not change again, so the
- * empty record is never rewritten. The refusals of every action that does move the key are plain tests in
- * `AutoSaveContext.held-codec-import.test.tsx`.
+ * Undo then Redo, both accepted while the codec import is held, return the document to the dirty key the encode
+ * captured, and the Undo closed the raster the capture aliased. `savePsd` now refuses that layer (the plain tests in
+ * `AutoSaveContext.held-codec-import.test.tsx`: nothing empty is stored, the failure is reported once, the next
+ * autosave stores the accepted state). What is still open is that the encode FAILS at all: a capture that aliases live
+ * rasters has to be replaced by one pinned to what it reads, or deferred and taken again, so that the layer is drawn
+ * from a raster that is alive and no failure is reported.
  *
- * What is real and what is replaced is described in that file; the closed-raster doubles are in the harness.
+ * The `zeroed` double (a closed bitmap that keeps its size and loses its pixels, `ownedBitmapFrom` in the pixel canvas
+ * fixture) is a limit of the guard that stays pinned: the renderer sees a raster with a positive size and draws it, so
+ * the export cannot tell and writes the layer blank. A browser reports a closed bitmap as 0 by 0, so this is a controlled
+ * double and not an observed browser incident; it stays red until the capture owns what it reads.
+ *
+ * What is real and what is replaced is described in the main file; the closed-raster doubles are in the harness.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -21,7 +24,6 @@ import {
   heldScenario,
   judge,
   warmCodec,
-  type ActionName,
   type BitmapMode,
   type HoldSeam,
   type StorageSeam,
@@ -87,13 +89,9 @@ const underMode = (bitmapMode: BitmapMode) => {
 };
 
 describe('a record whose state was reached again by Undo and Redo is encoded from a closed raster', () => {
-  it.fails.each<[BitmapMode, readonly ActionName[]]>([
-    ['browser', ['undo+redo']],
-    ['zeroed', ['undo+redo']],
-    ['browser', ['undo', 'undo', 'redo', 'redo']],
-  ])('%s, %j: the stored record is the accepted state, not an empty layer', async (bitmapMode, actions) => {
-    underMode(bitmapMode);
-    const result = await heldScenario({ seams, actions });
+  it.fails('zeroed, Undo then Redo: the stored record is the accepted state, not an empty layer', async () => {
+    underMode('zeroed');
+    const result = await heldScenario({ seams, actions: ['undo+redo'] });
     expect(result.keyAfter).toBe(result.keyAtCapture);
     const stored = [...result.writesAtRelease, ...result.laterWrites];
     expect(stored.map(judge).filter((verdict) => verdict !== 'ok')).toEqual([]);

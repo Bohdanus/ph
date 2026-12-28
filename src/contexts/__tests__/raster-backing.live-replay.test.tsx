@@ -1,13 +1,13 @@
-// PROPOSED (reviewer batch R, must pass at HEAD 5c32082cd). Place as
-// src/contexts/__tests__/raster-backing.live-replay.test.tsx.
 // Drives the REAL store: a tool edit on a 2x-oversampled raster layer is committed live (updateLayerByTool ->
 // tempUpdateLayer) and then replayed through undo/redo (useHistory.applyRasterTool). Both paths must publish
 // the same backing bytes at the same position, honour a processor patch, size the eraser coverage surface by the
 // staged raster, and leave a trapezoid Transform at logical resolution.
-// Kills mutants (verified: /private/tmp/claude-501/rev-R/mut/prop-results.json): G1-47 (live patch dropped),
+// Kills mutants: G1-47 (live patch dropped),
 // G1-48 (live coverage size), G1-49 (replay: transform preserved), G1-50 (replay patch dropped), G1-51 (replay coverage
 // size), G1-52 (replay restoration skipped), and also G1-13, G1-35, G1-37, G1-44. The live trapezoid case cannot kill
 // G1-46: `commit === 'raster' && !isTransformArgs(...)` is redundant because Transform's commit kind is 'affine-operation'.
+// Limits: the SoftCanvas used here keeps its pixels across a resize, so it cannot detect a use after release, and
+// the refused-replay cases use only dense layers and a mocked Eraser.
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
