@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createAllLayersFillMask, magicEraser, paintBucket, type FillToolArgs } from '../fill.ts';
+import { createAllLayersFillMask, magicEraseIfChanged, magicEraser, paintBucket, type FillToolArgs } from '../fill.ts';
 import { faults, RefusingPixelCanvas, resetFaults } from '../../__tests__/fixtures/refusingPixelCanvas.ts';
 import { PixelOffscreenCanvas } from '../../__tests__/fixtures/pixelCanvas.ts';
 
@@ -171,5 +171,98 @@ describe('All Layers sample (PEWORK-1542)', () => {
 
     expect(expected).not.toBeNull();
     expect(actual).toEqual(expected);
+  });
+});
+
+// PEWORK-1742 (PEMSG-8173): the layer-sized result belongs to the processor until it is returned.
+describe.each([
+  ['paint bucket', paintBucket, args()],
+  ['magic eraser', magicEraser, args({ toolName: 'magic-eraser' })],
+  [
+    'magic eraser on a Background',
+    (params: Parameters<typeof magicEraseIfChanged>[0]) => (fill: FillToolArgs) => [magicEraseIfChanged(params, fill)],
+    args({ toolName: 'magic-eraser' }),
+  ],
+] as const)('%s result canvas when the fill fails', (_name, processor, fill) => {
+  const run = (overrides: Partial<FillToolArgs> = {}, extra: object = {}) => {
+    const source = sourceBitmap();
+    let thrown: unknown;
+    try {
+      processor({ size: SIZE, bitmap: source, ...extra })({ ...fill, ...overrides });
+    } catch (error) {
+      thrown = error;
+    }
+    expect([source.width, source.height]).toEqual([SIZE.width, SIZE.height]);
+    return thrown;
+  };
+  const released = () => {
+    const result = RefusingPixelCanvas.made[RESULT];
+    return [result.width, result.height];
+  };
+
+  it('is given back when reading the layer fails, with the failure unchanged', () => {
+    const primary = new Error('readback draw failed');
+    faults.drawRefused.set(READBACK, primary);
+
+    expect(run()).toBe(primary);
+    expect(released()).toEqual([0, 0]);
+  });
+
+  it('is given back when writing the pixels fails, even if the release of another side is refused', () => {
+    const primary = new Error('the write failed');
+    class RefusingWrite extends RefusingPixelCanvas {
+      constructor(width: number, height: number) {
+        super(width, height);
+        if (this.index === RESULT) {
+          this.ctx.putImageData = () => {
+            throw primary;
+          };
+        }
+      }
+    }
+    vi.stubGlobal('OffscreenCanvas', RefusingWrite as unknown as typeof OffscreenCanvas);
+    faults.widthResetRefused.add(RESULT);
+
+    expect(run()).toBe(primary);
+    expect(RefusingPixelCanvas.made[RESULT].heightWrites).toEqual([0]);
+  });
+
+  it('is given back when drawing the unmatched layer back fails', () => {
+    const primary = new Error('the draw failed');
+    faults.drawRefused.set(RESULT, primary);
+
+    // A seed outside the layer matches nothing, so the layer is drawn back as it was.
+    expect(run({ pos: { x: 99, y: 99 } })).toBe(primary);
+    expect(released()).toEqual([0, 0]);
+  });
+
+  it('is given back, and says why, when it has no 2D context', () => {
+    faults.noContext.add(RESULT);
+
+    expect(run()).toEqual(new Error('fill: no 2D context for the output'));
+    expect(released()).toEqual([0, 0]);
+  });
+});
+
+describe('an All Layers bucket that is refused', () => {
+  const allLayers = () => args({ sampleAllLayers: true, layerBounds: { x: 0, y: 0, ...SIZE } });
+
+  it.each([
+    ['there is no sample', undefined, Error],
+    ['the sample is too large to match', { bitmap: { width: 5000, height: 4000 }, x: 0, y: 0 }, RangeError],
+  ])('gives its result canvas back when %s', (_why, documentSample, kind) => {
+    const params = { size: SIZE, bitmap: sourceBitmap(), documentSample } as Parameters<typeof paintBucket>[0];
+
+    expect(() => paintBucket(params)(allLayers())).toThrow(kind);
+    expect([RefusingPixelCanvas.made[RESULT].width, RefusingPixelCanvas.made[RESULT].height]).toEqual([0, 0]);
+  });
+});
+
+describe('a new layer from the fill tools', () => {
+  it('is still an empty canvas of the right size', () => {
+    const [canvas] = paintBucket({ size: SIZE })(args()) as unknown as [RefusingPixelCanvas];
+
+    expect([canvas.width, canvas.height]).toEqual([SIZE.width, SIZE.height]);
+    expect(canvas.wasReset).toBe(false);
   });
 });
