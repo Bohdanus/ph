@@ -67,8 +67,8 @@ export type FillToolArgs = {
    */
   sampleAllLayers?: boolean;
   /**
-   * All Layers only: the document bounds of the raster `pos` addresses, as they were at the click. A
-   * replay places that raster in the composite by them, so a layer moved since fills the same pixels.
+   * All Layers only: the bounds of the raster `pos` addresses at the click. A replay uses the origin and
+   * extent it staged that raster at; the recorded ones stand in for whichever it does not supply.
    */
   layerBounds?: Pos;
   /**
@@ -174,14 +174,30 @@ export const createAllLayersFillMask = (
   return bounds.right < 0 ? null : { mask, bounds };
 };
 
+/**
+ * Where the staged raster lies in the document, which is what its pixels are projected over. The recorded click is local
+ * to the raster, but an earlier Move or Resize switched off leaves the recorded place or size behind.
+ */
+const stagedLayerBounds = (recorded: Pos, origin: Point | undefined, extent: Size | undefined): Pos => {
+  const covered = (staged: number | undefined, fallback: number) =>
+    staged !== undefined && Number.isFinite(staged) && staged > 0 ? staged : fallback;
+  return {
+    x: origin?.x ?? recorded.x,
+    y: origin?.y ?? recorded.y,
+    width: covered(extent?.width, recorded.width),
+    height: covered(extent?.height, recorded.height),
+  };
+};
+
 const resolveFillRegion = (
-  { bitmap, size, documentSample }: ProcessorToolParams,
+  { bitmap, size, documentSample, layerOrigin, layerExtent }: ProcessorToolParams,
   args: FillToolArgs
 ): FillRegion | null => {
   if (requiresDocumentSample(args)) {
     // Fail closed: matching the layer instead would fill a different region from the one clicked.
     if (!documentSample || !args.layerBounds) throw new DocumentSampleMissingError(args.toolName);
-    const match = createAllLayersFillMask(documentSample, args.layerBounds, size, args);
+    const bounds = stagedLayerBounds(args.layerBounds, layerOrigin, layerExtent);
+    const match = createAllLayersFillMask(documentSample, bounds, size, args);
     return match && { ...match, imageData: readSourcePixels(bitmap, size) };
   }
 
