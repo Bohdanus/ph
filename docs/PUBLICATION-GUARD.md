@@ -317,7 +317,7 @@ observed to hold and when, and for each required name the strongest result with 
 - A GitHub re-run of an old main run keeps its original `created_at`, so one older than the lookback window is invisible.
 - If the mirror main is ever updated without a `push` workflow run (`[skip ci]`), registration never appears and the
   guard stays `DEFERRED` (fail closed) until an owner decides.
-- An ambient `PH_HEAVY_HELD=1` in the pushing shell makes `ph-heavy` reuse an unverified slot, except on the whole-suite labels (`gate:push`, `test`, `test:e2e:unit`, `test:e2e:unit:coverage`): there it is believed only if a live `suite` holder is an ancestor process (docs/TESTING.md, whole-suite exclusion).
+- An ambient `PH_HEAVY_HELD=1` in the pushing shell makes `ph-heavy` reuse an unverified slot, except on the whole-suite labels (`gate:push` as a publication, `test`, `test:e2e:unit`, `test:e2e:unit:coverage`): there it is believed only if a live `suite` holder is an ancestor process (docs/TESTING.md, whole-suite exclusion). A branch push's `gate:push` takes no slot at all.
 - The keepalive covers origin in `publish-main.mjs` only.
 - **Windows cannot publish main, by design.** The heavy slot (`scripts/lib/ph-lock`) is a perl/fcntl keeper for linux and
   darwin only; on win32 `acquire` reports `unsupported platform win32`. Work that does not require protection still runs

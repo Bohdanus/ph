@@ -11,6 +11,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { PUSH_GATE_COMMANDS } from '../gate-push.mjs';
 import { acquire } from '../lib/ph-lock/index.mjs';
 import {
   ancestorPids,
@@ -291,7 +292,7 @@ describe.skipIf(!HAS_LOCKS)('the real queue', () => {
 
   it('a nested whole-suite label reuses the slot its ancestor really holds', () => {
     const inner = `import { spawnSync } from 'node:child_process'; const r = spawnSync(process.execPath, [${JSON.stringify(HEAVY)}, 'test:e2e:unit', '--', process.execPath, '--input-type=module', '-e', ${JSON.stringify(probeSource('nested-probe'))}], { env: process.env, encoding: 'utf8' }); process.stdout.write(r.stdout); process.exit(r.status ?? 1);`;
-    const outer = runHeavy('gate:push', inner);
+    const outer = runHeavy('gate:push', inner, { PH_HEAVY_REQUIRE_PROTECTION: '1' });
     expect(outer.status, outer.stderr + outer.stdout).toBe(0);
     expect(outer.stdout).toContain('reusing the caller');
     expect(lines('nested-probe')).toEqual(['{"held":true}']);
@@ -326,6 +327,29 @@ describe.skipIf(!HAS_LOCKS)('the real queue', () => {
     }
   });
 
+  it('a branch push gate starts while a suite holds its slots, with two workers; a publication waits', async () => {
+    const holding = `import { appendFileSync } from 'node:fs'; appendFileSync(${JSON.stringify(path.join(dir, 'holding'))}, 'x'); setTimeout(() => {}, 60_000);`;
+    const oneSlot = { PH_HEAVY_SLOTS: '1' };
+    startHeavy('test', holding, oneSlot);
+    await waitFor('holding');
+    const workers = (marker) =>
+      `import { appendFileSync } from 'node:fs'; appendFileSync(${JSON.stringify(path.join(dir, marker))}, String(process.env.VITEST_MAX_WORKERS) + '\\n');`;
+    const wait = { ...oneSlot, PH_LOCK_MAX_WAIT: '1s' };
+
+    const branch = runHeavy('gate:push', workers('branch'), { ...wait, VITEST_MAX_WORKERS: '' });
+    expect(branch.status, branch.stderr).toBe(0);
+    expect(branch.stdout).toContain('not waiting for a slot');
+    expect(lines('branch')).toEqual(['2']);
+
+    const chosen = runHeavy('gate:push', workers('chosen'), { ...wait, VITEST_MAX_WORKERS: '1' });
+    expect(chosen.status, chosen.stderr).toBe(0);
+    expect(lines('chosen')).toEqual(['1']);
+
+    const publication = runHeavy('gate:push', workers('publication'), { ...wait, PH_HEAVY_REQUIRE_PROTECTION: '1' });
+    expect(publication.status).toBe(75);
+    expect(read('publication'), 'zero starts').toBe('');
+  });
+
   it.each([
     ['vitest.config.ts', 'src/util/__tests__'],
     ['vitest.e2e.config.ts', 'e2e'],
@@ -357,6 +381,15 @@ describe('wiring', () => {
       /if \(!process\.env\.VITEST\) \{\s+assertSuiteSlotHeld/
     );
     expect(setup.indexOf('assertSuiteSlotHeld({')).toBeLessThan(setup.indexOf('recordRawPlaywrightInvocation();'));
+  });
+
+  // The branch push gate takes no slot (ph-heavy), which is safe only while its list stays this small.
+  it('the branch push gate is test:meta alone, a focused vitest run that needs no slot', () => {
+    expect(PUSH_GATE_COMMANDS).toEqual([['npm', ['run', '--silent', 'test:meta']]]);
+    const [command, flag, ...files] = JSON.parse(read('package.json')).scripts['test:meta'].split(' ');
+    expect([command, flag]).toEqual(['vitest', '--run']);
+    for (const file of files) expect(file).toMatch(/\.test\.(mjs|ts)$/);
+    expect(files.length).toBeLessThanOrEqual(WIDE_RUN_FILE_LIMIT);
   });
 
   it('e2e-run takes suite, then e2e, then heavy', () => {

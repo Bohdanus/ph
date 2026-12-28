@@ -32,14 +32,17 @@ if (separator < 1 || separator === args.length - 1) {
 } else {
   const label = args[0];
   const command = args.slice(separator + 1);
+  const requireProtection = process.env.PH_HEAVY_REQUIRE_PROTECTION === '1';
+  // A `gate:push` that is not a publication runs `test:meta` alone (`gateCommandsFor` in gate-push.mjs reads the same
+  // variable): seconds of guard tests, which take no slot so that a branch push does not wait behind a full suite.
+  const branchGate = label === 'gate:push' && !requireProtection;
   // A whole-suite label also takes the one-at-a-time `suite` slot, so a full unit run and an e2e run never overlap.
   // On such a label an inherited PH_HEAVY_HELD=1 is only believed when a live `suite` holder is an ancestor process:
   // the variable alone can be exported by anyone, and that was the way to skip the queue.
-  const suiteLabel = SUITE_LABELS.has(label);
+  const suiteLabel = SUITE_LABELS.has(label) && !branchGate;
   const suiteRequired = suiteLabel && suiteExclusionRequired(process.env);
   const inheritedSlot =
     process.env.PH_HEAVY_HELD === '1' && (!suiteRequired || suiteHeldByAncestor({ cwd: process.cwd() }).held);
-  const requireProtection = process.env.PH_HEAVY_REQUIRE_PROTECTION === '1';
   // Unlike `requireProtection` this adds no default wait limit (an e2e run can hold the slot for most of an hour);
   // it only forbids starting the command without the slot.
   const mustProtect = requireProtection || suiteRequired;
@@ -51,7 +54,9 @@ if (separator < 1 || separator === args.length - 1) {
   let lock = null;
   let deferred = null;
   try {
-    if (!inheritedSlot) {
+    if (branchGate && !inheritedSlot) {
+      console.log(PREFIX + ' ' + label + ': branch push guards only, not waiting for a slot');
+    } else if (!inheritedSlot) {
       const acquireSlots = suiteRequired ? (_, options) => acquireMany(['suite', 'heavy'], options) : acquire;
       lock = await acquireSlots('heavy', {
         env: acquireEnv,
@@ -81,6 +86,8 @@ if (separator < 1 || separator === args.length - 1) {
       ...process.env,
       PH_HEAVY_HELD: inheritedSlot || lock?.protected ? '1' : '0',
     };
+    // Nothing accounts for this run's memory, so keep it small: two workers peak near 0.8 GB, four near 1.4 GB.
+    if (branchGate) childEnv.VITEST_MAX_WORKERS ||= '2';
     const detached = !inheritedSlot && Boolean(lock?.protected);
     const groupIdentityToken = detached && process.platform === 'darwin' ? createProcessGroupIdentity() : null;
     let startProtected = inheritedSlot || Boolean(lock?.protected);

@@ -23,7 +23,10 @@ export const SUITE_CLASS = 'suite';
 /** A vitest run over more spec files than this is a "wide" run and needs the suite slot. */
 export const WIDE_RUN_FILE_LIMIT = 24;
 
-/** `ph-heavy` labels whose command runs a whole test suite (they take `suite` as well as `heavy`). */
+/**
+ * `ph-heavy` labels whose command runs a whole test suite (they take `suite` as well as `heavy`). `gate:push` does
+ * so only as a publication: a branch push's gate takes no slot (see ph-heavy.mjs).
+ */
 export const SUITE_LABELS = new Set(['test', 'test:e2e:unit', 'test:e2e:unit:coverage', 'gate:push']);
 
 export function suiteExclusionRequired(env = process.env, platform = process.platform) {
