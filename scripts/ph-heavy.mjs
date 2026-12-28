@@ -4,11 +4,17 @@ import path from 'node:path';
 
 import { acquire, acquireMany, DARWIN_GROUP_IDENTITY_REQUIRED } from './lib/ph-lock/index.mjs';
 import { formatQueuePlace } from './lib/ph-lock/queue.mjs';
-import { SUITE_LABELS, suiteExclusionRequired, suiteHeldByAncestor } from './lib/ph-lock/suite-exclusion.mjs';
+import {
+  SUITE_CLASS,
+  SUITE_LABELS,
+  suiteExclusionRequired,
+  suiteHeldByAncestor,
+} from './lib/ph-lock/suite-exclusion.mjs';
 import { createProcessGroupIdentity, processGroupIdentityArgument } from './lib/ph-lock/group-identity.mjs';
 import { signalProcessTree } from './e2e-run/process-tree.mjs';
 import { faultPoint } from './lib/fault-injection.mjs';
 import { protectionFailureAction } from './lib/protection-policy.mjs';
+import { slotlessVitestWorkers } from './lib/vitest-worker-policy.mjs';
 
 const PREFIX = '[ph-heavy]';
 // PEWORK-268 / PEDEC-30: publishing a main candidate must NEVER run unprotected. `PH_HEAVY_REQUIRE_PROTECTION=1`
@@ -32,14 +38,22 @@ if (separator < 1 || separator === args.length - 1) {
 } else {
   const label = args[0];
   const command = args.slice(separator + 1);
-  // A whole-suite label also takes the one-at-a-time `suite` slot, so a full unit run and an e2e run never overlap.
-  // On such a label an inherited PH_HEAVY_HELD=1 is only believed when a live `suite` holder is an ancestor process:
-  // the variable alone can be exported by anyone, and that was the way to skip the queue.
-  const suiteLabel = SUITE_LABELS.has(label);
-  const suiteRequired = suiteLabel && suiteExclusionRequired(process.env);
-  const inheritedSlot =
-    process.env.PH_HEAVY_HELD === '1' && (!suiteRequired || suiteHeldByAncestor({ cwd: process.cwd() }).held);
   const requireProtection = process.env.PH_HEAVY_REQUIRE_PROTECTION === '1';
+  // A `gate:push` that is not a publication runs `test:meta` alone (`gateCommandsFor` in gate-push.mjs reads the same
+  // variable): seconds of guard tests, which take no slot so that a branch push does not wait behind a full suite.
+  const branchGate = label === 'gate:push' && !requireProtection;
+  // A whole-suite label also takes the one-at-a-time `suite` slot, so a full unit run and an e2e run never overlap.
+  // A publication's `gate:push` is not a whole suite: it takes a `heavy` slot only, so it does not wait behind one.
+  const suiteRequired = SUITE_LABELS.has(label) && suiteExclusionRequired(process.env);
+  // The variable PH_HEAVY_HELD=1 can be exported by anyone, and that was the way to skip the queue. A whole suite and
+  // a protected run believe it only when a live holder of the slot is an ancestor process. Protection asks this
+  // everywhere: a CI job or a platform that is exempt from the suite rule has not thereby got a slot. A branch gate
+  // uses no slot, so it has none to inherit.
+  const proofClass = suiteRequired ? SUITE_CLASS : requireProtection ? 'heavy' : null;
+  const inheritedSlot =
+    !branchGate &&
+    process.env.PH_HEAVY_HELD === '1' &&
+    (!proofClass || suiteHeldByAncestor({ className: proofClass, cwd: process.cwd() }).held);
   // Unlike `requireProtection` this adds no default wait limit (an e2e run can hold the slot for most of an hour);
   // it only forbids starting the command without the slot.
   const mustProtect = requireProtection || suiteRequired;
@@ -51,7 +65,9 @@ if (separator < 1 || separator === args.length - 1) {
   let lock = null;
   let deferred = null;
   try {
-    if (!inheritedSlot) {
+    if (branchGate) {
+      console.log(PREFIX + ' ' + label + ': branch push guards only, not waiting for a slot');
+    } else if (!inheritedSlot) {
       const acquireSlots = suiteRequired ? (_, options) => acquireMany(['suite', 'heavy'], options) : acquire;
       lock = await acquireSlots('heavy', {
         env: acquireEnv,
@@ -81,7 +97,9 @@ if (separator < 1 || separator === args.length - 1) {
       ...process.env,
       PH_HEAVY_HELD: inheritedSlot || lock?.protected ? '1' : '0',
     };
-    const detached = !inheritedSlot && Boolean(lock?.protected);
+    if (branchGate) childEnv.VITEST_MAX_WORKERS = String(slotlessVitestWorkers());
+    // A process group of its own, so that a signal sent to this wrapper reaches the whole run.
+    const detached = !inheritedSlot && (Boolean(lock?.protected) || (branchGate && process.platform !== 'win32'));
     const groupIdentityToken = detached && process.platform === 'darwin' ? createProcessGroupIdentity() : null;
     let startProtected = inheritedSlot || Boolean(lock?.protected);
     const child = spawn(

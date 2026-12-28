@@ -489,6 +489,7 @@ export const SingleRowColumnMarqueeToolArea = ({ className, overlayCtxRef }: Sin
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={abortDrag}
+      onLostPointerCapture={abortDrag}
       style={{ userSelect: 'none' }}
     />
   );

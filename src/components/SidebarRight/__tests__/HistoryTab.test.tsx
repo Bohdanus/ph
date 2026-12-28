@@ -177,14 +177,15 @@ describe('HistoryTab', () => {
     expect(screen.getByText('No history yet.')).toBeInTheDocument();
   });
 
-  it('renders history items in reverse order (newest first)', () => {
+  it('renders history items oldest first and newest last, as Photoshop does', () => {
     render(<HistoryTab />);
     const items = screen.getAllByRole('listitem');
     expect(items).toHaveLength(3);
     expect([renameTitle, toolTitle, hideTitle]).toEqual([RENAME_LAYER_ACTION, 'brush', HIDE_LAYER_ACTION]);
-    expect(items[0]).toHaveTextContent(hideTitle);
+    expect(items[0]).toHaveTextContent(renameTitle);
     expect(items[1]).toHaveTextContent(toolTitle);
-    expect(items[2]).toHaveTextContent(renameTitle);
+    expect(items[2]).toHaveTextContent(hideTitle);
+    expect(items.map((item) => item.dataset.historyId)).toEqual(['hist-1', 'hist-2', 'hist-3']);
   });
 
   it('keeps regular history rows text-only', () => {
@@ -250,19 +251,19 @@ describe('HistoryTab', () => {
     useHistory.mockReturnValue(buildReturn(store));
     render(<HistoryTab />);
     const items = screen.getAllByRole('listitem');
-    // items[0] = hist-2 (originalIndex 1), active -> opacity-100
-    // items[1] = hist-1 (originalIndex 0), disabled -> opacity-45
-    expect(items[1]).toHaveClass('opacity-45');
-    expect(items[0]).not.toHaveClass('opacity-45');
+    // items[0] = hist-1 (originalIndex 0), disabled -> opacity-45
+    // items[1] = hist-2 (originalIndex 1), active -> opacity-100
+    expect(items[0]).toHaveClass('opacity-45');
+    expect(items[1]).not.toHaveClass('opacity-45');
   });
 
   it('shows inactive items with opacity-50', () => {
     render(<HistoryTab />);
     const items = screen.getAllByRole('listitem');
-    // items[0] = hist-3 (originalIndex 2), not active (2 > 1) -> opacity-50
-    // items[2] = hist-1 (originalIndex 0), active (0 <= 1) -> opacity-100
-    expect(items[0]).toHaveClass('opacity-50');
-    expect(items[2]).toHaveClass('opacity-100');
+    // items[2] = hist-3 (originalIndex 2), not active (2 > 1) -> opacity-50
+    // items[0] = hist-1 (originalIndex 0), active (0 <= 1) -> opacity-100
+    expect(items[2]).toHaveClass('opacity-50');
+    expect(items[0]).toHaveClass('opacity-100');
   });
 
   it('calls resetHistoryTo on item click', () => {
@@ -270,7 +271,8 @@ describe('HistoryTab', () => {
     useHistory.mockReturnValue(buildReturn(mockStore, { resetHistoryTo }));
     render(<HistoryTab />);
     const items = screen.getAllByRole('listitem');
-    fireEvent.click(items[0]);
+    // items[2] is the newest entry, hist-3, now the last row.
+    fireEvent.click(items[2]);
     expect(resetHistoryTo).toHaveBeenCalledWith(historyTarget('hist-3'));
   });
 
@@ -279,7 +281,7 @@ describe('HistoryTab', () => {
     useHistory.mockReturnValue(buildReturn(mockStore, { toggleDisabled }));
     render(<HistoryTab />);
     const items = screen.getAllByRole('listitem');
-    const eyeButton = items[0].querySelector('button');
+    const eyeButton = items[2].querySelector('button');
     fireEvent.click(eyeButton!);
     expect(toggleDisabled).toHaveBeenCalledWith('hist-3');
   });
@@ -366,8 +368,8 @@ describe('HistoryTab', () => {
 });
 
 /**
- * `mockHistory` is rendered newest-first, so the visible title doubles as a stable handle
- * for asserting which store index a row maps to.
+ * `mockHistory` is rendered oldest-first, and its three titles are distinct, so the visible
+ * title doubles as a stable handle for asserting which store index a row maps to.
  */
 function getItemByTitle(title: string): HTMLElement {
   const item = screen.getByText(title).closest('li');
@@ -467,7 +469,7 @@ describe('HistoryTab row behaviour', () => {
     expect(screen.queryAllByRole('listitem')).toHaveLength(0);
   });
 
-  // Accessibility gap — src/components/SidebarRight/HistoryTab.tsx:72-74.
+  // Accessibility gap — the row `<li>` in src/components/SidebarRight/HistoryTab.tsx.
   // The history row is the only way to travel back in time, but it is a bare `<li>`
   // with an `onClick`: it has no `tabIndex`, no `role` and no key handler, so the list is
   // completely unreachable with the keyboard. The eye control inside it is focusable, but
@@ -656,20 +658,20 @@ describe('HistoryTab durable historyPanelProjection', () => {
 
     const items = screen.getAllByRole('listitem');
     expect(items).toHaveLength(3);
-    // Rows carry the durable-derived titles (admission requires them to equal the legacy title).
-    expect(items[0]).toHaveTextContent(durableEntryTitle(durableEntryProvenance(mockHistory[2])) ?? '');
+    // Rows carry the durable-derived titles (admission requires them to equal the legacy title), oldest first.
+    expect(items[0]).toHaveTextContent(durableEntryTitle(durableEntryProvenance(mockHistory[0])) ?? '');
     expect(items[1]).toHaveTextContent(durableEntryTitle(durableEntryProvenance(mockHistory[1])) ?? '');
-    expect(items[2]).toHaveTextContent(durableEntryTitle(durableEntryProvenance(mockHistory[0])) ?? '');
+    expect(items[2]).toHaveTextContent(durableEntryTitle(durableEntryProvenance(mockHistory[2])) ?? '');
 
     // historyIndex === 1 marks the middle entry as the current state.
     expect(items[1]).toHaveClass('bg-white');
     expect(screen.getByText('👈')).toHaveAttribute('title', 'Current state');
 
-    // Dispatch still flows through the row's own originalIndex and item id.
-    fireEvent.click(items[0]);
+    // Dispatch still flows through the row's own originalIndex and item id: the last row is the newest entry.
+    fireEvent.click(items[2]);
     expect(resetHistoryTo).toHaveBeenCalledWith(historyTarget('hist-3'));
 
-    fireEvent.click(within(items[0]).getByRole('button'));
+    fireEvent.click(within(items[2]).getByRole('button'));
     expect(toggleDisabled).toHaveBeenCalledWith('hist-3');
   });
 
@@ -699,14 +701,274 @@ describe('HistoryTab durable historyPanelProjection', () => {
     // The complete legacy set renders (three rows), not the partial two-entry durable slice.
     const items = screen.getAllByRole('listitem');
     expect(items).toHaveLength(3);
-    expect(items[0]).toHaveTextContent(hideTitle);
-    expect(items[2]).toHaveTextContent(renameTitle);
+    expect(items[0]).toHaveTextContent(renameTitle);
+    expect(items[2]).toHaveTextContent(hideTitle);
 
     // Rewind/toggle target the legacy originalIndex and the legacy item id.
-    fireEvent.click(items[0]);
+    fireEvent.click(items[2]);
     expect(resetHistoryTo).toHaveBeenCalledWith(historyTarget('hist-3'));
 
-    fireEvent.click(within(items[0]).getByRole('button'));
+    fireEvent.click(within(items[2]).getByRole('button'));
     expect(toggleDisabled).toHaveBeenCalledWith('hist-3');
+  });
+});
+
+/**
+ * Where the list's rows are in the list's box. jsdom lays nothing out, so these tests give the list one:
+ * rows 24px tall 4px apart, a 120px box 100px down the page, and a scroll offset that is clamped to the content
+ * as a browser clamps it. A row's rectangle is derived from the list's CURRENT `scrollTop`, so what the
+ * assertions read is where the row would be after the panel's own scrolling, not that a method was called.
+ */
+const ROW_HEIGHT = 24;
+const ROW_GAP = 4;
+const BOX_HEIGHT = 120;
+const BOX_TOP = 100;
+
+function rectangle(top: number, height: number): DOMRect {
+  return { top, bottom: top + height, left: 0, right: 100, width: 100, height, x: 0, y: top, toJSON: () => ({}) };
+}
+
+function installListLayout(): () => void {
+  const offsets = new WeakMap<Element, number>();
+  const furthest = (list: Element) => Math.max(0, list.children.length * (ROW_HEIGHT + ROW_GAP) - ROW_GAP - BOX_HEIGHT);
+  Object.defineProperty(HTMLUListElement.prototype, 'scrollTop', {
+    configurable: true,
+    get(this: HTMLUListElement) {
+      return Math.min(offsets.get(this) ?? 0, furthest(this));
+    },
+    set(this: HTMLUListElement, value: number) {
+      offsets.set(this, Math.min(Math.max(value, 0), furthest(this)));
+    },
+  });
+  const scrollIntoView = vi.fn();
+  Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: scrollIntoView });
+  const boxes = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+    this: HTMLElement
+  ) {
+    if (this instanceof HTMLUListElement) return rectangle(BOX_TOP, BOX_HEIGHT);
+    const list = this.parentElement;
+    if (this instanceof HTMLLIElement && list instanceof HTMLUListElement) {
+      const place = Array.from(list.children).indexOf(this);
+      return rectangle(BOX_TOP + place * (ROW_HEIGHT + ROW_GAP) - list.scrollTop, ROW_HEIGHT);
+    }
+    return rectangle(0, 0);
+  });
+  return () => {
+    boxes.mockRestore();
+    delete (HTMLUListElement.prototype as unknown as Record<string, unknown>).scrollTop;
+    delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollIntoView;
+    expect(scrollIntoView).not.toHaveBeenCalled();
+  };
+}
+
+describe('HistoryTab order and what stays in view', () => {
+  let removeLayout: () => void;
+
+  const entries = (count: number, prefix = 'e') =>
+    Array.from({ length: count }, (_, place) =>
+      createMockHistoryItem({
+        id: `${prefix}${String(place + 1).padStart(2, '0')}`,
+        actionName: TOOL_ACTION,
+        args: { toolName: 'brush' },
+      })
+    );
+
+  const show = (history: readonly HistoryItem[], historyIndex: number, documentId = 'doc-1') => {
+    const store = { ...mockStore, documentId, history, historyIndex };
+    useStore.mockReturnValue([store, vi.fn()]);
+    useHistory.mockReturnValue(buildReturn(store));
+  };
+
+  const list = () => screen.getByRole('list') as HTMLUListElement;
+  const row = (id: string) => {
+    const found = list().querySelector<HTMLElement>(`[data-history-id="${id}"]`);
+    if (!found) throw new Error(`no row for ${id}`);
+    return found;
+  };
+  const inView = (id: string) => {
+    const box = list().getBoundingClientRect();
+    const rect = row(id).getBoundingClientRect();
+    return rect.top >= box.top && rect.bottom <= box.bottom;
+  };
+  const shownIds = () => screen.getAllByRole('listitem').map((item) => item.dataset.historyId);
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    removeLayout = installListLayout();
+  });
+
+  afterEach(() => {
+    removeLayout();
+  });
+
+  it('lists thirty entries from the oldest to the newest by entry id, without reordering what it was given', () => {
+    const history = Object.freeze(entries(30));
+    const store = { ...mockStore, history, historyIndex: 29 };
+    useStore.mockReturnValue([store, vi.fn()]);
+    const supplied = buildReturn(store);
+    // A frozen row list throws on an in-place reverse or sort, so a panel that reorders what it was given fails here.
+    Object.freeze(supplied.historyPanelProjection.rows);
+    useHistory.mockReturnValue(supplied);
+
+    render(<HistoryTab />);
+
+    expect(shownIds()).toEqual(history.map((item) => item.id));
+    expect(shownIds()[0]).toBe('e01');
+    expect(shownIds()[29]).toBe('e30');
+  });
+
+  it('rewinds to the entry a row is made from, whatever place the row has in the list', () => {
+    const resetHistoryTo = vi.fn();
+    const store = { ...mockStore, history: entries(30), historyIndex: 29 };
+    useStore.mockReturnValue([store, vi.fn()]);
+    useHistory.mockReturnValue(buildReturn(store, { resetHistoryTo }));
+    render(<HistoryTab />);
+
+    fireEvent.click(row('e01'));
+    fireEvent.click(row('e17'));
+    fireEvent.click(row('e30'));
+
+    expect(resetHistoryTo.mock.calls.map(([target]) => target.historyId)).toEqual(['e01', 'e17', 'e30']);
+  });
+
+  it('shows the newest entry at the bottom of the box when the list first appears', () => {
+    show(entries(30), 29);
+    render(<HistoryTab />);
+
+    expect(inView('e30')).toBe(true);
+    expect(list().scrollTop).toBe(30 * (ROW_HEIGHT + ROW_GAP) - ROW_GAP - BOX_HEIGHT);
+  });
+
+  it('shows the current entry when the list first appears with the cursor in the middle', () => {
+    show(entries(30), 14);
+    render(<HistoryTab />);
+
+    expect(inView('e15')).toBe(true);
+    expect(row('e15')).toContainElement(screen.getByTitle('Current state'));
+  });
+
+  it('moves a row that undo took out of the box to its nearest edge, and leaves one that is in the box alone', () => {
+    show(entries(30), 29);
+    const { rerender } = render(<HistoryTab />);
+    const atBottom = list().scrollTop;
+
+    show(entries(30), 28);
+    rerender(<HistoryTab />);
+    expect(list().scrollTop).toBe(atBottom);
+    expect(inView('e29')).toBe(true);
+
+    show(entries(30), 20);
+    rerender(<HistoryTab />);
+    expect(inView('e21')).toBe(true);
+    // Above the box, so its top meets the box's top: the shortest move.
+    expect(row('e21').getBoundingClientRect().top).toBe(BOX_TOP);
+
+    show(entries(30), 0);
+    rerender(<HistoryTab />);
+    expect(inView('e01')).toBe(true);
+    expect(list().scrollTop).toBe(0);
+
+    show(entries(30), 29);
+    rerender(<HistoryTab />);
+    expect(inView('e30')).toBe(true);
+    expect(list().scrollTop).toBe(atBottom);
+  });
+
+  it('moves a row that is partly in the box just far enough to show all of it, and does not move for one that is fully in it', () => {
+    show(entries(30), 29);
+    const { rerender } = render(<HistoryTab />);
+    // At 310 the rows e13..e15 are whole in the box, e12 is cut at its top and e16 at its bottom.
+    list().scrollTop = 310;
+
+    show(entries(30), 13);
+    rerender(<HistoryTab />);
+    expect(list().scrollTop).toBe(310);
+
+    show(entries(30), 15);
+    rerender(<HistoryTab />);
+    expect(list().scrollTop).toBe(324);
+    expect(row('e16').getBoundingClientRect().bottom).toBe(BOX_TOP + BOX_HEIGHT);
+
+    show(entries(30), 11);
+    rerender(<HistoryTab />);
+    expect(list().scrollTop).toBe(308);
+    expect(row('e12').getBoundingClientRect().top).toBe(BOX_TOP);
+  });
+
+  it('shows the top of the list when every entry has been undone, and the last row when the cursor is past the end', () => {
+    show(entries(30), 29);
+    const { rerender } = render(<HistoryTab />);
+    expect(list().scrollTop).toBeGreaterThan(0);
+
+    show(entries(30), -1);
+    rerender(<HistoryTab />);
+    expect(screen.queryByTitle('Current state')).toBeNull();
+    expect(list().scrollTop).toBe(0);
+
+    show(entries(30), 99);
+    rerender(<HistoryTab />);
+    expect(inView('e30')).toBe(true);
+  });
+
+  it('does not take the list back from a reader on a render that changes nothing it follows', () => {
+    show(entries(30), 29);
+    const { rerender } = render(<HistoryTab />);
+    list().scrollTop = 100;
+
+    // A new projection of the same entries: a heartbeat, a status line, a parent render.
+    show(entries(30), 29);
+    rerender(<HistoryTab />);
+    expect(list().scrollTop).toBe(100);
+
+    // An eye toggled on an older entry rebuilds its row but moves neither the cursor nor the newest entry.
+    const toggled = entries(30);
+    toggled[3] = createMockHistoryItem({
+      id: 'e04',
+      actionName: TOOL_ACTION,
+      args: { toolName: 'brush' },
+      disabled: true,
+    });
+    show(toggled, 29);
+    rerender(<HistoryTab />);
+    expect(list().scrollTop).toBe(100);
+    expect(row('e04')).toHaveClass('opacity-45');
+  });
+
+  it('shows the new entry at the bottom after an edit that replaced the entries past the cursor', () => {
+    show(entries(30), 9);
+    const { rerender } = render(<HistoryTab />);
+    expect(inView('e10')).toBe(true);
+
+    // Undo to the tenth entry, then draw: e11..e30 are gone and one new entry follows e10.
+    show([...entries(10), ...entries(1, 'n')], 10);
+    rerender(<HistoryTab />);
+
+    expect(shownIds()).toEqual([...entries(10).map((item) => item.id), 'n01']);
+    expect(inView('n01')).toBe(true);
+    expect(row('n01')).toContainElement(screen.getByTitle('Current state'));
+    expect(list().scrollTop).toBe(11 * (ROW_HEIGHT + ROW_GAP) - ROW_GAP - BOX_HEIGHT);
+  });
+
+  it('shows the current entry of another document with as many entries, even when it differs in nothing but its id', () => {
+    show(entries(30), 29, 'doc-1');
+    const { rerender } = render(<HistoryTab />);
+    list().scrollTop = 0;
+
+    show(entries(30), 29, 'doc-2');
+    rerender(<HistoryTab />);
+
+    expect(inView('e30')).toBe(true);
+    expect(list().scrollTop).toBeGreaterThan(0);
+  });
+
+  it('starts at the current entry when the list appears for a document that had no entries', () => {
+    show([], -1);
+    const { rerender } = render(<HistoryTab />);
+    expect(screen.queryByRole('list')).toBeNull();
+
+    show(entries(30), 29);
+    rerender(<HistoryTab />);
+
+    expect(inView('e30')).toBe(true);
   });
 });
