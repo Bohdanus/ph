@@ -258,7 +258,8 @@ export function refuseWhileDocumentGestureOpen(): boolean {
   if (openGesture === null) {
     // A foreground decode refuses the command too, with nothing to cancel: the operation it would cancel is not what was pressed
     // against, and the command would be refused by the Store anyway (PEWORK-1749).
-    if (foregroundAdmits()) return false;
+    // Nor does a topology command already admitted, in any Store of the page, take an independent command beside it (PEMSG-8127).
+    if (foregroundAdmits() && !foregroundTopologyHeld()) return false;
     announceForegroundRefusal();
     return true;
   }

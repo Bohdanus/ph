@@ -4,6 +4,7 @@ import {
   documentGestureEnd,
   isDocumentGestureOpen,
   readDocumentGesture,
+  refuseWhileDocumentGestureOpen,
   releaseDocumentGesture,
   resetDocumentGestures,
   subscribeDocumentGesture,
@@ -26,6 +27,15 @@ describe('document-gesture', () => {
     expect(isDocumentGestureOpen()).toBe(false);
     openPhysicalScope().endTopology(owner);
     expect(claimDocumentGesture('rectangular-selection', 1)).toBe(true);
+  });
+
+  it('the shared command helper refuses while a topology command holds the page, and not once it gives it back (PEMSG-8127)', () => {
+    const owner = {};
+    expect(refuseWhileDocumentGestureOpen()).toBe(false);
+    openPhysicalScope().beginTopology(owner);
+    expect(refuseWhileDocumentGestureOpen()).toBe(true);
+    openPhysicalScope().endTopology(owner);
+    expect(refuseWhileDocumentGestureOpen()).toBe(false);
   });
 
   it('reports no gesture before anything claims one', () => {
