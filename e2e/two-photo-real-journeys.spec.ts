@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, readFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import sharp from 'sharp';
 import { expect, test, type Page, type TestInfo } from './fixtures/extended-test';
@@ -52,6 +52,8 @@ const STROKE_CORE_DISTANCE = 40;
 type Stroke = Readonly<{ hex: string; rgba: Rgba; fromX: number; toX: number; y: number }>;
 const STROKE_A: Stroke = { hex: '#ff0000', rgba: [255, 0, 0, 255], fromX: 40, toX: 58, y: 20 };
 const STROKE_B: Stroke = { hex: '#00ff00', rgba: [0, 255, 0, 255], fromX: 6, toX: 24, y: 40 };
+/** B's second stroke, so that B's History is longer than A's. */
+const STROKE_B_SECOND: Stroke = { hex: '#ffffff', rgba: [255, 255, 255, 255], fromX: 38, toX: 56, y: 14 };
 /** The third photo, opened after B is closed. */
 const PHOTO_C: Photo = { left: [120, 40, 200, 255], right: [240, 210, 20, 255] };
 const RASTER_BYTES = SIZE * SIZE * 4;
@@ -315,22 +317,28 @@ async function expectAvailable(page: Page, bytes: number, message: string): Prom
   await expect.poll(() => availableBytes(page), { message }).toBe(bytes);
 }
 
-/** Counts the calls that start a browser decode, from now on. */
-async function countDecodes(page: Page): Promise<() => Promise<number>> {
+/**
+ * Counts, from now on, the two steps of decoding a file: an object URL for a `File` and a bitmap from an `<img>`. The
+ * carousel's thumbnails also make object URLs and bitmaps, from a `Blob` and from canvases, and are not counted.
+ */
+async function countDecodes(page: Page): Promise<() => Promise<{ files: number; images: number }>> {
   const counter = await page.evaluateHandle(() => {
-    const calls = { count: 0 };
-    const counted = <F extends (...args: never[]) => unknown>(original: F): F =>
-      new Proxy(original, {
-        apply(target, thisArg, args) {
-          calls.count += 1;
-          return Reflect.apply(target, thisArg, args);
-        },
-      });
-    globalThis.createImageBitmap = counted(globalThis.createImageBitmap);
-    URL.createObjectURL = counted(URL.createObjectURL);
+    const calls = { files: 0, images: 0 };
+    const createUrl = URL.createObjectURL.bind(URL);
+    URL.createObjectURL = (source) => {
+      if (source instanceof File) calls.files += 1;
+      return createUrl(source);
+    };
+    const createBitmap = globalThis.createImageBitmap;
+    globalThis.createImageBitmap = new Proxy(createBitmap, {
+      apply(target, thisArg, args) {
+        if (args[0] instanceof HTMLImageElement) calls.images += 1;
+        return Reflect.apply(target, thisArg, args);
+      },
+    });
     return calls;
   });
-  return () => counter.evaluate((calls) => calls.count);
+  return () => counter.evaluate((calls) => ({ ...calls }));
 }
 
 async function chooseAddPhoto(page: Page, filePath: string): Promise<void> {
@@ -468,19 +476,30 @@ test.describe('two photos opened through the test-only second-photo profile', ()
     await expect(page.getByRole('tablist', { name: 'Open photos' })).toHaveCount(0);
     await expectCanvas(page, a, 'the refused photo leaves A as edited');
     await expectHistoryEnds(page, true, false);
-    expect(await decodes(), 'nothing was decoded for the refused photo').toBe(0);
+    expect(await decodes(), 'nothing was decoded for the refused photo').toEqual({ files: 0, images: 0 });
     await expectAvailable(page, need - 1, 'the refusal holds nothing');
     await release();
 
     await addSecondPhoto(page, pathB);
-    expect(await decodes(), 'the admitted photo is decoded by the browser').toBeGreaterThan(0);
+    const decoded = await decodes();
+    expect(decoded.files, 'the admitted file is handed to the browser decoder').toBeGreaterThan(0);
+    expect(decoded.images, 'and its picture becomes the document bitmap').toBeGreaterThan(0);
     await expectCanvas(page, photoPixels(PHOTO_B), 'B opens with exactly the pixels of its file');
     await expectHistoryEnds(page, false, false);
     await expectAvailable(page, LEDGER_BUDGET_BYTES - 2 * RASTER_BYTES, 'A and the rasters of B stay charged');
     await expect(tabs(page).nth(0)).toHaveAccessibleName('photo.png (1) unsaved changes');
     await expect(tabs(page).nth(1)).toHaveAccessibleName('photo.png (2)');
-    const b = await strokePhoto(page, PHOTO_B, STROKE_B);
+    const bFirst = await strokePhoto(page, PHOTO_B, STROKE_B);
+    await drawStroke(page, STROKE_B_SECOND, { width: SIZE, height: SIZE });
+    await getUndoButton(page).click();
+    await expectCanvas(page, bFirst, 'Undo takes back only the second stroke of B');
+    await getRedoButton(page).click();
+    await expect
+      .poll(async () => strokeCoreDistance(await canvasPixels(page), STROKE_B_SECOND))
+      .toBeLessThanOrEqual(STROKE_CORE_DISTANCE);
+    const b = await canvasPixels(page);
     const historyOfB = await historyEntries(page).allInnerTexts();
+    expect(historyOfB, 'the added photo and its two strokes').toHaveLength(3);
 
     await showPhoto(page, 0, a, 'A comes back with its own stroke');
     await expect(historyEntries(page), 'A lists its own History').toHaveText(historyOfA, { useInnerText: true });
@@ -489,11 +508,14 @@ test.describe('two photos opened through the test-only second-photo profile', ()
     await expectCanvas(page, photoPixels(PHOTO_A), 'Undo on A restores the file of A');
     await expectHistoryEnds(page, false, true);
 
-    await showPhoto(page, 1, b, 'B keeps its stroke while A is undone');
+    await showPhoto(page, 1, b, 'B keeps its strokes while A is undone');
     await expect(historyEntries(page), 'B lists its own History').toHaveText(historyOfB, { useInnerText: true });
     await expectHistoryEnds(page, true, false);
     await getUndoButton(page).click();
-    await expectCanvas(page, photoPixels(PHOTO_B), 'Undo on B restores the file of B');
+    await expectCanvas(page, bFirst, 'Undo on B takes back its second stroke');
+    await getUndoButton(page).click();
+    await expectCanvas(page, photoPixels(PHOTO_B), 'a second Undo on B restores the file of B');
+    await expectHistoryEnds(page, false, true);
 
     await showPhoto(page, 0, photoPixels(PHOTO_A), 'A is still undone');
     await expectHistoryEnds(page, false, true);
@@ -503,7 +525,9 @@ test.describe('two photos opened through the test-only second-photo profile', ()
     await showPhoto(page, 1, photoPixels(PHOTO_B), 'B is still undone');
     await expectHistoryEnds(page, false, true);
     await getRedoButton(page).click();
-    await expectCanvas(page, b, 'Redo on B restores the stroke of B');
+    await expectCanvas(page, bFirst, 'Redo on B restores its first stroke');
+    await getRedoButton(page).click();
+    await expectCanvas(page, b, 'a second Redo on B restores both strokes');
   });
 
   test('Save writes the live photo its own pixels and leaves the other one unsaved and untouched', async ({
@@ -545,12 +569,13 @@ test.describe('two photos opened through the test-only second-photo profile', ()
     await showPhoto(page, 0, fileA, 'A is still undone');
     await getRedoButton(page).click();
     await expectCanvas(page, a, 'Redo on A restores its edit');
+    expect(difference(await exportPng(page, testInfo, 'a-redone'), a)).toBe('identical');
   });
 
   test('closing the live photo keeps the other one whole, and a third photo opens as itself', async ({
     page,
   }, testInfo) => {
-    const { a, b } = await openTwoStrokedPhotos(page, testInfo);
+    const { a } = await openTwoStrokedPhotos(page, testInfo);
     const pathC = await writePhoto(testInfo, 'c', PHOTO_C);
 
     await tabs(page).nth(1).hover(); // The close button takes the pointer only while its photo is hovered.
@@ -570,7 +595,6 @@ test.describe('two photos opened through the test-only second-photo profile', ()
 
     const fileC = photoPixels(PHOTO_C);
     await expectCanvas(page, fileC, 'C opens with exactly the pixels of its file');
-    expect(difference(fileC, b)).not.toBe('identical');
     await expectHistoryEnds(page, false, false);
     await expectAvailable(page, LEDGER_BUDGET_BYTES - 2 * RASTER_BYTES, 'C is charged once');
     expect(difference(await exportPng(page, testInfo, 'third'), fileC)).toBe('identical');
@@ -610,12 +634,83 @@ async function downloadRgba(page: Page, testInfo: TestInfo, name: string): Promi
   return rgbaOf(bytes);
 }
 
-/** Draws on the live photo and waits until its own tile has been redrawn. */
-async function strokeAndAwaitTile(page: Page, tile: number | null, stroke: Stroke): Promise<void> {
-  const thumb = tile === null ? null : tabs(page).nth(tile).getByTestId('photo-carousel-thumb');
-  const before = await thumb?.getAttribute('src');
+/** Draws on the live photo and returns its raster as History repaints it, not as the live preview left it. */
+async function strokePhotograph(page: Page, stroke: Stroke, file: Buffer): Promise<Buffer> {
   await drawStroke(page, stroke, { width: CROP, height: CROP });
-  if (thumb) await expect(thumb).not.toHaveAttribute('src', before!);
+  await getUndoButton(page).click();
+  await expect.poll(async () => (await canvasRgba(page)).equals(file)).toBe(true);
+  await getRedoButton(page).click();
+  await expect.poll(async () => (await canvasRgba(page)).equals(file)).toBe(false);
+  return canvasRgba(page);
+}
+
+type Tile = { width: number; height: number; data: number[] };
+
+/** The picture a photo's tile is showing. */
+const tileOf = (page: Page, index: number): Promise<Tile> =>
+  tabs(page)
+    .nth(index)
+    .getByTestId('photo-carousel-thumb')
+    .evaluate(async (element) => {
+      const image = element as HTMLImageElement;
+      await image.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = image.naturalWidth;
+      canvas.height = image.naturalHeight;
+      const context = canvas.getContext('2d')!;
+      context.drawImage(image, 0, 0);
+      const { width, height } = canvas;
+      return { width, height, data: Array.from(context.getImageData(0, 0, width, height).data) };
+    });
+
+/** The mean difference per colour channel between a tile and a full-size raster scaled to the tile's size. */
+async function tileDistance(tile: Tile, raster: Buffer): Promise<number> {
+  const scaled = await sharp(raster, { raw: { width: CROP, height: CROP, channels: 4 } })
+    .resize(tile.width, tile.height)
+    .raw()
+    .toBuffer();
+  let total = 0;
+  for (let index = 0; index < scaled.length; index += 4) {
+    for (let channel = 0; channel < 3; channel += 1) {
+      total += Math.abs(tile.data[index + channel]! - scaled[index + channel]!);
+    }
+  }
+  return total / ((scaled.length / 4) * 3);
+}
+
+/** How strongly one channel exceeds another in the tile's middle column around a document row. */
+function strokeStrength(tile: Tile, documentY: number, high: number, low: number): number {
+  const row = Math.round((documentY / CROP) * tile.height);
+  const column = Math.floor(tile.width / 2);
+  return Math.max(
+    ...[-2, -1, 0, 1, 2].map((offset) => {
+      const index = ((row + offset) * tile.width + column) * 4;
+      return tile.data[index + high]! - tile.data[index + low]!;
+    })
+  );
+}
+
+const PHOTOGRAPH_STROKE_A: Stroke = { ...STROKE_A, fromX: 60, toX: 420, y: 120 };
+const PHOTOGRAPH_STROKE_B: Stroke = { ...STROKE_B, fromX: 60, toX: 420, y: 360 };
+
+/** Waits until each tile is nearer its own edited photo than the other's, and carries its own stroke only. */
+async function expectOwnPreviews(page: Page, editedA: Buffer, editedB: Buffer): Promise<void> {
+  await expect
+    .poll(
+      async () => {
+        const [a, b] = [await tileOf(page, 0), await tileOf(page, 1)];
+        return {
+          aIsA: (await tileDistance(a, editedA)) < (await tileDistance(a, editedB)),
+          bIsB: (await tileDistance(b, editedB)) < (await tileDistance(b, editedA)),
+          aRed: strokeStrength(a, PHOTOGRAPH_STROKE_A.y, 0, 1) > 50,
+          aGreen: strokeStrength(a, PHOTOGRAPH_STROKE_B.y, 1, 0) > 50,
+          bRed: strokeStrength(b, PHOTOGRAPH_STROKE_A.y, 0, 1) > 50,
+          bGreen: strokeStrength(b, PHOTOGRAPH_STROKE_B.y, 1, 0) > 50,
+        };
+      },
+      { message: 'each tile shows its own photo and edit' }
+    )
+    .toEqual({ aIsA: true, bIsB: true, aRed: true, aGreen: false, bRed: false, bGreen: true });
 }
 
 test.describe('two photographs opened through the test-only second-photo profile', () => {
@@ -646,15 +741,11 @@ test.describe('two photographs opened through the test-only second-photo profile
     await expect.poll(() => canvasSize(page)).toEqual({ width: CROP, height: CROP });
     await expect.poll(async () => (await canvasRgba(page)).equals(fileRgba[0]!)).toBe(true);
     await holdLedgerBytes(page, CROP * CROP * 4);
-    await strokeAndAwaitTile(page, null, { ...STROKE_A, fromX: 60, toX: 420, y: 120 });
-    const editedA = await canvasRgba(page);
-    expect(editedA.equals(fileRgba[0]!), 'the stroke changed A').toBe(false);
+    const editedA = await strokePhotograph(page, PHOTOGRAPH_STROKE_A, fileRgba[0]!);
 
     await addSecondPhoto(page, crops[1]!.path);
     await expect.poll(async () => (await canvasRgba(page)).equals(fileRgba[1]!)).toBe(true);
-    await strokeAndAwaitTile(page, 1, { ...STROKE_B, fromX: 60, toX: 420, y: 360 });
-    const editedB = await canvasRgba(page);
-    expect(editedB.equals(fileRgba[1]!), 'the stroke changed B').toBe(false);
+    const editedB = await strokePhotograph(page, PHOTOGRAPH_STROKE_B, fileRgba[1]!);
 
     const shots: Record<string, string> = {};
     for (const [index, name, edited] of [
@@ -666,6 +757,7 @@ test.describe('two photographs opened through the test-only second-photo profile
       await expect.poll(async () => (await canvasRgba(page)).equals(edited)).toBe(true);
       await expect(tabs(page).nth(0)).toHaveAccessibleName('photo.png (1) unsaved changes');
       await expect(tabs(page).nth(1)).toHaveAccessibleName('photo.png (2) unsaved changes');
+      await expectOwnPreviews(page, editedA, editedB);
       // Off the carousel, so that no tile is magnified in the picture.
       await page.mouse.move(0, 0);
       await expect(page.getByTestId('photo-carousel-lens-item').nth(index)).toBeHidden();
@@ -683,9 +775,10 @@ test.describe('two photographs opened through the test-only second-photo profile
 
     const git = (...args: string[]) =>
       execFileSync('git', args, { cwd: testInfo.config.rootDir, encoding: 'utf8' }).trim();
-    await testInfo.attach('receipt', {
-      contentType: 'application/json',
-      body: JSON.stringify(
+    const receiptPath = testInfo.outputPath('receipt.json');
+    await writeFile(
+      receiptPath,
+      JSON.stringify(
         {
           photograph: PHOTOGRAPH,
           files: await Promise.all(
@@ -707,7 +800,8 @@ test.describe('two photographs opened through the test-only second-photo profile
         },
         null,
         2
-      ),
-    });
+      )
+    );
+    await testInfo.attach('receipt', { path: receiptPath, contentType: 'application/json' });
   });
 });

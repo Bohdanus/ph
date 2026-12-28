@@ -109,6 +109,29 @@ describe('the test-only second-photo profile in a development build', () => {
     expect(granted.isCurrent()).toBe(false);
   });
 
+  it.each([
+    // Each axis is rounded on its own: 3 x 2 at 1.1 stays 3 x 2, and at 1.25 becomes 4 x 3.
+    [1.1, STAGED],
+    [1.25, 4 * 4 * 3 * 4],
+  ])('rounds each staged axis at a display ratio of %s', async (ratio, scratch) => {
+    vi.stubGlobal('devicePixelRatio', ratio);
+    installTestOnlySecondPhotoProfile(profile());
+
+    expect((await grant()).scratch?.bytes).toBe(scratch);
+  });
+
+  it.each([
+    ['removed', null],
+    ['replaced by an equal one', profile()],
+  ])('stops a grant being current once the profile is %s', async (_, next) => {
+    installTestOnlySecondPhotoProfile(profile());
+    const granted = await grant();
+
+    installTestOnlySecondPhotoProfile(next);
+
+    expect(granted.isCurrent()).toBe(false);
+  });
+
   it('covers a decoded size by both of its axes, so a quarter turn outside the bounds is not covered', async () => {
     installTestOnlySecondPhotoProfile(profile());
 
