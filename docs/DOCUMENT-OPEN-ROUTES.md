@@ -123,7 +123,12 @@ The first whole-file read is the decode entry; the `ImageBitmap` is always alloc
 > reviewed decoder qualification and the active shared memory ledger. Application startup installs neither of the last
 > two, so the route is unavailable by default. Unit coverage is not a measured memory bound and does not make the route
 > safe to enable.
->
+
+A development build also accepts a test-only profile (`installTestOnlySecondPhotoProfile`), so that
+`e2e/two-photo-real-journeys.spec.ts` can open a second photo through this route. It states which small PNGs may be
+opened, needs no flag, and measures nothing. A production build refuses it and does not contain its admission code. A
+ledger is still required, and nothing charges the photo already open, so the spec reserves that itself.
+
 > `e2e/two-photo-isolation.spec.ts` remains sequential: it generates same-name, same-size PSDs with distinct pixels; its
 > first behavior test opens A, edits and undoes A, then replaces A with B, while the other behavior tests open B alone
 > or replace edited B with A. The replacement cases check stale state across replacement and give a useful oracle for

@@ -1,6 +1,8 @@
 /**
  * Runtime gate for the second-photo picker. The ordinary open path stays untouched. This gate stays closed until
- * a reviewed static-PNG decode profile is installed and the shared export/open ledger is active.
+ * a reviewed static-PNG decode profile is installed and the shared export/open ledger is active. A development
+ * build can also take a test-only profile, so that browser tests drive the real route (`installTestOnlySecondPhotoProfile`);
+ * a production build refuses one.
  *
  * THE CALLER'S ORDER, for a grant made with `outgoing` (A is the open photo, B the one being added):
  *
@@ -124,8 +126,47 @@ export type SecondPhotoGrant = OpenGrant &
 
 export type SecondPhotoAdmission = SecondPhotoGrant | SecondPhotoAdmissionRefusal;
 
+/**
+ * The browser harness's stand-in for reviewed evidence (PEWORK-1432). It measures and qualifies nothing: it only states
+ * which small PNGs the harness will open. The charge is the gate's own arithmetic on the shared ledger.
+ */
+export type TestOnlySecondPhotoProfile = Readonly<{
+  kind: 'test-only';
+  maxWidth: number;
+  maxHeight: number;
+  maxEncodedBytes: number;
+}>;
+
+/** The largest axis and file a test-only profile may state: far below any size whose memory would need a measurement. */
+export const TEST_ONLY_MAX_AXIS = 512;
+export const TEST_ONLY_MAX_ENCODED_BYTES = 1024 * 1024;
+
 let installedEvidence: SecondPhotoDecodeEvidence | null = null;
 let installedObserver: SecondPhotoRuntimeObserver | null = null;
+let installedTestProfile: TestOnlySecondPhotoProfile | null = null;
+
+const isWithin = (value: unknown, limit: number) =>
+  Number.isSafeInteger(value) && Number(value) > 0 && Number(value) <= limit;
+
+/** `import.meta.env.DEV` is a build constant: in a production build this is `null` whatever was installed or set. */
+const testProfile = (): TestOnlySecondPhotoProfile | null => (import.meta.env.DEV ? installedTestProfile : null);
+
+/**
+ * Installs, or with `null` removes, the test-only profile. Answers whether one is now installed: false in a production
+ * build, and for a profile that states no bounds or bounds above the limits here. While one is installed the route counts
+ * as enabled, so a test needs no feature flag; reviewed evidence, with the flag on, still takes precedence.
+ */
+export function installTestOnlySecondPhotoProfile(profile: TestOnlySecondPhotoProfile | null): boolean {
+  installedTestProfile =
+    import.meta.env.DEV &&
+    profile?.kind === 'test-only' &&
+    isWithin(profile.maxWidth, TEST_ONLY_MAX_AXIS) &&
+    isWithin(profile.maxHeight, TEST_ONLY_MAX_AXIS) &&
+    isWithin(profile.maxEncodedBytes, TEST_ONLY_MAX_ENCODED_BYTES)
+      ? Object.freeze({ ...profile })
+      : null;
+  return installedTestProfile !== null;
+}
 
 /**
  * Install only after a reviewer has bound a static-PNG profile to its receipts and exact runtime. No application
@@ -143,13 +184,20 @@ export function installSecondPhotoDecodeEvidence(
   installedObserver = observeRuntime;
 }
 
-type Observation = Readonly<{ runtime: QualificationRuntime; devicePixelRatio: number }>;
+type Observation = Readonly<{ runtime: QualificationRuntime | null; devicePixelRatio: number }>;
+
+/** The live display alone, or null when its ratio is unknown. A test-only profile binds no runtime. */
+function observeDisplay(): Observation | null {
+  // Not `currentDevicePixelRatio`, which answers 1 for a ratio it cannot read.
+  const { devicePixelRatio } = window;
+  return Number.isFinite(devicePixelRatio) && devicePixelRatio > 0 ? { runtime: null, devicePixelRatio } : null;
+}
 
 /** The live runtime and display, or null when either is unknown. */
 function observe(): Observation | null {
-  // Not `currentDevicePixelRatio`, which answers 1 for a ratio it cannot read.
-  const { devicePixelRatio } = window;
-  if (!Number.isFinite(devicePixelRatio) || devicePixelRatio <= 0) return null;
+  const display = observeDisplay();
+  if (!display) return null;
+  const { devicePixelRatio } = display;
   try {
     const runtime = installedObserver?.();
     return runtime ? { runtime: { ...runtime }, devicePixelRatio } : null;
@@ -160,17 +208,20 @@ function observe(): Observation | null {
 
 function sameObservation(a: Observation | null, b: Observation | null): boolean {
   if (!a || !b || a.devicePixelRatio !== b.devicePixelRatio) return false;
-  const keys = new Set([...Object.keys(a.runtime), ...Object.keys(b.runtime)]) as Set<keyof QualificationRuntime>;
-  return [...keys].every((key) => a.runtime[key] === b.runtime[key]);
+  const keys = new Set([...Object.keys(a.runtime ?? {}), ...Object.keys(b.runtime ?? {})]) as Set<
+    keyof QualificationRuntime
+  >;
+  return [...keys].every((key) => a.runtime?.[key] === b.runtime?.[key]);
 }
 
 /** Whether the operator explicitly enabled the pilot, independent of runtime qualification. */
 export function isSecondPhotoOpenFeatureEnabled(): boolean {
-  return secondPhotoOpenEnabled();
+  return secondPhotoOpenEnabled() || testProfile() !== null;
 }
 
 export function hasSecondPhotoOpenAdmission(): boolean {
-  return isSecondPhotoOpenFeatureEnabled() && installedEvidence !== null && getWorkspaceLedger() !== null;
+  const installed = (secondPhotoOpenEnabled() && installedEvidence !== null) || testProfile() !== null;
+  return installed && getWorkspaceLedger() !== null;
 }
 
 function unqualified(message: string): SecondPhotoAdmissionRefusal {
@@ -294,6 +345,98 @@ function abandonQuietly(steps: readonly (() => void)[]) {
   }
 }
 
+/** What one installed source of admission answers for one file: the scratch to hold, or why it does not cover it. */
+type Judgement = SecondPhotoAdmissionRefusal | Readonly<{ ok: true; scratchBytes: number; covers: Covers }>;
+type Covers = (width: number, height: number) => boolean;
+
+type AdmissionSource = Readonly<{
+  observe: () => Observation | null;
+  /** Whether the profile this request started with is still the installed one. */
+  isInstalled: () => boolean;
+  judge: (
+    observed: Observation,
+    header: Readonly<{ width: number; height: number }>,
+    encodedBytes: number
+  ) => Judgement;
+}>;
+
+function reviewedSource(evidence: SecondPhotoDecodeEvidence): AdmissionSource {
+  return {
+    observe,
+    isInstalled: () => evidence === installedEvidence,
+    judge(observed, header, encodedBytes) {
+      if (observed.devicePixelRatio !== evidence.profile.devicePixelRatio) {
+        return unqualified(
+          'Second-photo opening is disabled because the profile was not reviewed at this display pixel ratio.'
+        );
+      }
+      const qualify = (width: number, height: number) =>
+        qualifyDecodePlan({
+          request: {
+            format: 'png',
+            width,
+            height,
+            encodedBytes,
+            // The loader performs bounded static/APNG validation after this reservation and before decoder entry.
+            animated: false,
+          },
+          profile: evidence.profile,
+          qualification: evidence.qualification,
+          receipts: evidence.receipts,
+          observedRuntime: observed.runtime!,
+        });
+      const qualified = qualify(header.width, header.height);
+      if (qualified.kind !== 'qualified') {
+        return unqualified(`Second-photo opening is disabled: ${qualified.kind}: ${qualified.detail}`);
+      }
+      if (!evidence.qualification.claimsUpperBound) {
+        return unqualified(
+          'Second-photo opening is disabled because the reviewed profile does not claim a browser peak upper bound.'
+        );
+      }
+      if (REQUIRED_ROUTE_PHASES.some((phase) => !evidence.qualification.requiredPhases.includes(phase))) {
+        return unqualified(
+          'Second-photo opening is disabled because the profile does not cover editor surface staging, document publication, and retained workspace phases.'
+        );
+      }
+      if (qualified.plan.finalBytes !== qualified.plan.rgba8FloorBytes) {
+        return unqualified(
+          'Second-photo opening is disabled because the current ticket can retain only the decoded RGBA8 bitmap charge.'
+        );
+      }
+      if (!coversStagedSurfaces(qualified.plan, header.width, header.height, observed.devicePixelRatio)) {
+        return unqualified(
+          'Second-photo opening is disabled because the profile does not cover the four canvases staged at this size.'
+        );
+      }
+      return {
+        ok: true,
+        scratchBytes: qualified.plan.peakExtraBytes,
+        covers: (width, height) => qualify(width, height).kind === 'qualified',
+      };
+    },
+  };
+}
+
+function testOnlySource(profile: TestOnlySecondPhotoProfile): AdmissionSource {
+  return {
+    observe: observeDisplay,
+    isInstalled: () => profile === testProfile(),
+    judge({ devicePixelRatio }, header, encodedBytes) {
+      const covers = (width: number, height: number) => width <= profile.maxWidth && height <= profile.maxHeight;
+      if (!covers(header.width, header.height) || encodedBytes > profile.maxEncodedBytes) {
+        return unqualified('Second-photo opening is disabled: the test-only profile does not cover this file.');
+      }
+      // The four canvases staged for the photo, their axes rounded one by one as `coversStagedSurfaces` counts them.
+      const canvas = checkedMul(
+        checkedMul(Math.round(header.width * devicePixelRatio), Math.round(header.height * devicePixelRatio)),
+        4
+      );
+      return { ok: true, scratchBytes: checkedMul(canvas, DISPLAY_CANVAS_COUNT), covers };
+    },
+  };
+}
+
 /**
  * Read the bounded PNG header, bind a plan to the exact encoded size/runtime, then reserve synchronously before any
  * full-file preflight or decode. Static-only is enforced by the existing importer before it calls the browser decoder;
@@ -303,9 +446,12 @@ function abandonQuietly(steps: readonly (() => void)[]) {
  * reservation in one synchronous block. Any refusal leaves the ledger as it was.
  */
 export async function reserveSecondPhotoOpen(file: File, outgoing?: OutgoingPhoto): Promise<SecondPhotoAdmission> {
-  const evidence = installedEvidence;
+  const evidence = secondPhotoOpenEnabled() ? installedEvidence : null;
+  const harness = testProfile();
+  // The build constant again, here: it lets a production build drop the test-only source rather than just never reach it.
+  const source = evidence ? reviewedSource(evidence) : import.meta.env.DEV && harness ? testOnlySource(harness) : null;
   const ledger: WorkspaceMemoryLedger | null = getWorkspaceLedger();
-  if (!secondPhotoOpenEnabled() || !evidence || !ledger) {
+  if (!source || !ledger) {
     return unqualified(
       'Second-photo opening is unavailable until a reviewed decoder profile and shared memory ledger are active.'
     );
@@ -314,14 +460,14 @@ export async function reserveSecondPhotoOpen(file: File, outgoing?: OutgoingPhot
   const counted = outgoing && observeOutgoingPhoto(outgoing);
   if (counted && !counted.ok) return outgoingRefusal(counted, file.name);
 
-  const observed = observe();
+  const observed = source.observe();
   let header: Uint8Array;
   try {
     header = new Uint8Array(await file.slice(0, PNG_HEADER_BYTES).arrayBuffer());
   } catch {
     return unqualified(`Cannot inspect "${file.name}" before decoding it. Try selecting the file again.`);
   }
-  if (evidence !== installedEvidence || ledger !== getWorkspaceLedger()) {
+  if (!source.isInstalled() || ledger !== getWorkspaceLedger()) {
     return unqualified('The decoder profile or memory ledger changed while the file was being checked. Try again.');
   }
 
@@ -335,57 +481,13 @@ export async function reserveSecondPhotoOpen(file: File, outgoing?: OutgoingPhot
     return { ...refusal, message: openRefusalMessage(refusal, file.name) };
   }
 
-  if (!observed || !sameObservation(observed, observe())) {
+  if (!observed || !sameObservation(observed, source.observe())) {
     return unqualified(
       'Second-photo opening is disabled because the browser runtime is unknown or changed while the file was being checked.'
     );
   }
-  if (observed.devicePixelRatio !== evidence.profile.devicePixelRatio) {
-    return unqualified(
-      'Second-photo opening is disabled because the profile was not reviewed at this display pixel ratio.'
-    );
-  }
-
-  const qualify = (width: number, height: number) =>
-    qualifyDecodePlan({
-      request: {
-        format: 'png',
-        width,
-        height,
-        encodedBytes: file.size,
-        // The loader performs bounded static/APNG validation after this reservation and before decoder entry.
-        animated: false,
-      },
-      profile: evidence.profile,
-      qualification: evidence.qualification,
-      receipts: evidence.receipts,
-      observedRuntime: observed.runtime,
-    });
-  const qualified = qualify(headerResult.width, headerResult.height);
-  if (qualified.kind !== 'qualified') {
-    return unqualified(`Second-photo opening is disabled: ${qualified.kind}: ${qualified.detail}`);
-  }
-  if (!evidence.qualification.claimsUpperBound) {
-    return unqualified(
-      'Second-photo opening is disabled because the reviewed profile does not claim a browser peak upper bound.'
-    );
-  }
-  if (REQUIRED_ROUTE_PHASES.some((phase) => !evidence.qualification.requiredPhases.includes(phase))) {
-    return unqualified(
-      'Second-photo opening is disabled because the profile does not cover editor surface staging, document publication, and retained workspace phases.'
-    );
-  }
-  if (qualified.plan.finalBytes !== qualified.plan.rgba8FloorBytes) {
-    return unqualified(
-      'Second-photo opening is disabled because the current ticket can retain only the decoded RGBA8 bitmap charge.'
-    );
-  }
-
-  if (!coversStagedSurfaces(qualified.plan, headerResult.width, headerResult.height, observed.devicePixelRatio)) {
-    return unqualified(
-      'Second-photo opening is disabled because the profile does not cover the four canvases staged at this size.'
-    );
-  }
+  const judged = source.judge(observed, headerResult, file.size);
+  if (!judged.ok) return judged;
 
   // Nothing below yields, so no other open can take the room between the charge and the reservation.
   const charge = counted?.charge(ledger);
@@ -395,7 +497,7 @@ export async function reserveSecondPhotoOpen(file: File, outgoing?: OutgoingPhot
   // Scratch, not peak headroom: adopting the bitmap does not show that the decoder has let go of its buffers.
   let result: ReturnType<typeof admitPngOpen>;
   try {
-    result = admitPngOpen(header, ledger, { scratchBytes: qualified.plan.peakExtraBytes });
+    result = admitPngOpen(header, ledger, { scratchBytes: judged.scratchBytes });
   } catch (error) {
     giveBack();
     throw error;
@@ -414,11 +516,11 @@ export async function reserveSecondPhotoOpen(file: File, outgoing?: OutgoingPhot
     return {
       ...granted,
       isCurrent: () =>
-        secondPhotoOpenEnabled() &&
-        evidence === installedEvidence &&
+        (evidence ? secondPhotoOpenEnabled() : true) &&
+        source.isInstalled() &&
         ledger === getWorkspaceLedger() &&
-        sameObservation(observed, observe()),
-      qualifiesDecoded: (width, height) => qualify(width, height).kind === 'qualified',
+        sameObservation(observed, source.observe()),
+      qualifiesDecoded: judged.covers,
     };
   }
   giveBack();
