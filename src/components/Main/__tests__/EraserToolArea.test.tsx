@@ -725,6 +725,24 @@ describe('the Background', () => {
     }
   });
 
+  it('gives the document back when the pointer is taken away mid-stroke, and keeps a finished stroke', () => {
+    const { toolArea } = renderArea();
+
+    fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, clientX: 20, clientY: 20 });
+    fireEvent.lostPointerCapture(toolArea, { pointerId: 1 });
+
+    expect(isDocumentGestureOpen()).toBe(false);
+    fireEvent.pointerUp(toolArea, { button: 0, pointerId: 1, clientX: 40, clientY: 40 });
+    expect(updateLayerByToolMock).not.toHaveBeenCalled();
+
+    // The browser also reports the loss after an ordinary release: that one must undo nothing.
+    stroke(toolArea, [30, 30]);
+    cancelLayerPreviewMock.mockClear();
+    fireEvent.lostPointerCapture(toolArea, { pointerId: 1 });
+    expect(updateLayerByToolMock).toHaveBeenCalledTimes(1);
+    expect(cancelLayerPreviewMock).not.toHaveBeenCalled();
+  });
+
   it('drops the Shift-click anchor when another document takes its place', () => {
     const { container, rerender } = render(<EraserToolArea className="test-eraser-area" />);
     const toolArea = container.firstElementChild as HTMLDivElement;
