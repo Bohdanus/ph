@@ -138,7 +138,7 @@ describe('the decision', () => {
     expect(scope.observe().decoding).toEqual([]);
   });
 
-  it('admits for a nested section of the same custody, and when only the outer one is live', () => {
+  it('admits for a nested section of the same custody, and refuses one that names another or a revoked grant (PEMSG-7900)', () => {
     const scope = createOpenPhysicalScope();
     const token = decoding(scope, 'a.png');
     const seen: boolean[] = [];
@@ -156,11 +156,33 @@ describe('the decision', () => {
           () => true,
           () => seen.push(foregroundAdmits(scope))
         );
+        scope.delegate(
+          token,
+          () => false,
+          () => seen.push(foregroundAdmits(scope))
+        );
         seen.push(foregroundAdmits(scope));
       }
     );
-    expect(seen).toEqual([true, true, true]);
+    expect(seen).toEqual([true, false, false, true]);
     expect(foregroundAdmits(scope)).toBe(false);
+  });
+
+  it('refuses writes after the custody ends inside its own section: nothing decoding is not a pass', () => {
+    const scope = createOpenPhysicalScope();
+    const token = decoding(scope, 'a.png');
+    const seen: boolean[] = [];
+    scope.delegate(
+      token,
+      () => true,
+      () => {
+        seen.push(foregroundAdmits(scope));
+        scope.release(token);
+        seen.push(foregroundAdmits(scope));
+      }
+    );
+    expect(seen).toEqual([true, false]);
+    expect(foregroundAdmits(scope)).toBe(true);
   });
 
   it('admits nothing once the permission is revoked, though the custody still decodes: the logical and the physical end apart', () => {

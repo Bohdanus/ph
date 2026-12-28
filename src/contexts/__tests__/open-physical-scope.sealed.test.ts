@@ -140,11 +140,15 @@ describe('what a registration can undo', () => {
     const scope = createOpenPhysicalScope();
     const first = scope.registerQuestion('q', () => true);
     const second = scope.registerQuestion('q', () => false);
-    first();
-    expect(scope.observe().questions).toBe(1);
-    expect(scope.memoryUnconfirmed()).toBe(false);
+    // A second registrant of the same label neither replaces nor masks the first's unresolved debt.
+    expect(scope.observe().questions).toBe(2);
+    expect(scope.memoryUnconfirmed()).toBe(true);
     second();
+    expect(scope.memoryUnconfirmed()).toBe(true);
+    first();
+    first();
     expect(scope.observe().questions).toBe(0);
+    expect(scope.memoryUnconfirmed()).toBe(false);
 
     const owner = {};
     const told: string[] = [];

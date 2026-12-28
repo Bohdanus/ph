@@ -253,11 +253,12 @@ describe('memory an earlier command left unconfirmed keeps every producer out be
 
   it('asks again at every admission, so a close that succeeds on the retry lets the file through', async () => {
     const { scope, state } = gated();
+    // Questions are separate entries, never replacements: the gate's own stops saying yes and this one decides.
+    state.held = false;
     let attempts = 0;
     scope.registerQuestion('test', () => {
       attempts += 1;
-      state.held = attempts < 3;
-      return state.held;
+      return attempts < 3;
     });
     const a = withNotice(scope);
 

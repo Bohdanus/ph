@@ -69,7 +69,8 @@ export class OpenPhysicalScope {
    * not confirmed freed (a raster that would not close), and tries once more to confirm it. A question that throws is not an
    * answer that the memory is free: it counts as not confirmed. While one says yes, no decode starts: a new file would be read,
    * decoded and given canvases beside memory the page cannot count. They are registered by the module that owns that memory under
-   * its own name (so a module evaluated again replaces its question instead of adding one), are not cleared between tests, and are
+   * its own label, which names it and nothing more: every registration is its own entry, so a second one of the same label never
+   * replaces, hides or ends another's (PEMSG-7900), are not cleared between tests, and are
    * asked only where a producer the lane admits starts to decode (an Open, a drop, Add Photo, Recover): a New and a bare hold decode
    * nothing and are granted, and a paste, which does not go through the lane, is outside it.
    *
@@ -77,7 +78,7 @@ export class OpenPhysicalScope {
    * own, and the question removes itself once a retry confirms: it keeps producers out for exactly as long as that memory is not
    * confirmed gone, and holds the result it cannot free, never an accepted one.
    */
-  readonly #questions = new Map<string, () => boolean>();
+  readonly #questions = new Set<{ readonly label: string; readonly ask: () => boolean }>();
   /** The delegations whose publication is running right now, innermost last. Only ever non-empty inside `delegate`. */
   readonly #running: Delegation[] = [];
 
@@ -167,19 +168,23 @@ export class OpenPhysicalScope {
   }
 
   /**
-   * Whether a write of the class `owner` may be made now: nothing decodes, or the publication that is running holds the custody that
-   * does and is still permitted. A permission whose question throws does not hold.
+   * Whether a write of the class `owner` may be made now: outside a delegation, only while nothing decodes; inside one, only while
+   * the innermost delegation holds a custody that still decodes and its permission still holds. A permission that throws does not hold.
    */
   admitsWrites(): boolean {
-    if (this.#decoding.size === 0) return true;
-    return this.#running.some((delegation) => {
-      if (!this.#decoding.has(delegation.token)) return false;
+    // Inside a delegation only the innermost one speaks, and there is no idle fallback: a publication whose custody ended in the
+    // middle of its section, or a nested section that names another or a revoked grant, is refused, not waved through because
+    // nothing decodes any more or because an outer section still holds (PEMSG-7900).
+    const inner = this.#running.at(-1);
+    if (inner) {
+      if (!this.#decoding.has(inner.token)) return false;
       try {
-        return delegation.permitted();
+        return inner.permitted();
       } catch {
         return false;
       }
-    });
+    }
+    return this.#decoding.size === 0;
   }
 
   // ---- Notices.
@@ -233,26 +238,22 @@ export class OpenPhysicalScope {
   // ---- Memory that is not confirmed freed.
 
   /**
-   * Registers a question under `key`, which replaces an earlier one of the same key. The disposer removes it only while it is still
-   * this registration's, so a stale disposer cannot take a replacement away.
+   * Registers a question. The label only names it: it is a separate entry from every other, whatever their labels, so one
+   * registrant can never replace, mask or end another's unresolved debt. The disposer ends only this registration.
    */
-  registerQuestion(key: string, question: () => boolean): () => void {
-    this.#questions.set(key, question);
+  registerQuestion(label: string, question: () => boolean): () => void {
+    const entry = { label, ask: question };
+    this.#questions.add(entry);
     return () => {
-      if (this.#questions.get(key) === question) this.#questions.delete(key);
+      this.#questions.delete(entry);
     };
-  }
-
-  /** Whether a question is registered under `key`. */
-  hasQuestion(key: string): boolean {
-    return this.#questions.has(key);
   }
 
   /** Whether memory an earlier command owned is still not confirmed freed; each question tries once more to confirm it. */
   memoryUnconfirmed(): boolean {
-    for (const stillHeld of [...this.#questions.values()]) {
+    for (const { ask } of [...this.#questions]) {
       try {
-        if (stillHeld()) return true;
+        if (ask()) return true;
       } catch (error) {
         // A question that cannot answer is not an answer that the memory is free: the file is refused, and a later question that
         // answers no lets it through. The report cannot replace that outcome.

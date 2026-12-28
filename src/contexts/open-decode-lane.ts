@@ -211,18 +211,22 @@ function discard(data: ImageUploadResponse, scope: OpenPhysicalScope) {
   const failures: unknown[] = [];
   if (retirePass(data, failures)) {
     try {
-      // One key for each result, made without anything that can fail: a hand-back never throws, whatever it is handing back. A result
-      // that is handed back twice keeps the question it already has, so there is one for each result however often it is discarded.
-      let key = unretiredKeys.get(data);
-      if (key === undefined) {
-        key = `open-decode-lane:unretired:${Date.now().toString(36)}:${Math.random().toString(36).slice(2)}`;
-        unretiredKeys.set(data, key);
+      // One question for each result and scope, kept by identity and made without anything that can fail: a hand-back never throws,
+      // whatever it is handing back. A result that is handed back twice keeps the question it already has.
+      let perScope = unretiredQuestions.get(data);
+      if (perScope === undefined) {
+        perScope = new WeakSet();
+        unretiredQuestions.set(data, perScope);
       }
-      const question = key;
-      if (!scope.hasQuestion(question)) {
-        const unregister = scope.registerQuestion(question, () => {
+      if (!perScope.has(scope)) {
+        const held = perScope;
+        held.add(scope);
+        const unregister = scope.registerQuestion('open-decode-lane: unretired result', () => {
           const stillUnconfirmed = retirePass(data, []);
-          if (!stillUnconfirmed) unregister();
+          if (!stillUnconfirmed) {
+            unregister();
+            held.delete(scope);
+          }
           return stillUnconfirmed;
         });
       }
@@ -656,7 +660,7 @@ export function createOpenDecodeLane(
 
 const heldUploads = new WeakMap<ImageUploadResponse, OpenClaim>();
 /** The key of the question a result that could not be confirmed freed left with a scope: one for each result, whatever the scope. */
-const unretiredKeys = new WeakMap<ImageUploadResponse, string>();
+const unretiredQuestions = new WeakMap<ImageUploadResponse, WeakSet<object>>();
 /** What `publishUpload` has been given: a picker request's data is published once. */
 const publishedUploads = new WeakSet<ImageUploadResponse>();
 
