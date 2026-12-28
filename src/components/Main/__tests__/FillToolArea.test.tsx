@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import {
   FILL_TOOL_NO_LAYER_PIXELS,
   FILL_TOOL_PRESENTATION_UNAVAILABLE,
@@ -12,6 +12,7 @@ import type { Layer, LayersRecord } from '../../../contexts/layer-types.ts';
 import type { BitmapSource, Pos, Selection } from '../../../contexts/general-types.ts';
 import type { BackgroundEdit } from '../../../contexts/useLayer.ts';
 import { openPhysicalScope } from '../../../contexts/open-physical-scope.ts';
+import { clearCommandStatus, reportCommandRefusal, useCommandStatus } from '../../../hooks/command-status-store.ts';
 
 const storeState = vi.hoisted(
   (): {
@@ -747,6 +748,28 @@ describe('the Magic Eraser on the Background', () => {
 
     click(toolArea, 1, 2);
     expect(conversions).toHaveLength(1);
+  });
+
+  it('keeps an earlier notice while a file is being opened, and takes it down on the next click', () => {
+    const NoticeProbe = () => <p data-testid="notice">{useCommandStatus()?.refusal.message ?? ''}</p>;
+    render(<NoticeProbe />);
+    act(() => reportCommandRefusal({ code: 'locked', message: 'An earlier notice' }, 'earlier-scope'));
+    const held = Symbol('held');
+    openPhysicalScope().decoding.set(held, 'held.png');
+    const toolArea = renderArea();
+    try {
+      click(toolArea, 1, 2);
+
+      // A refused press did nothing, so it has no new answer to give in place of the notice.
+      expect(screen.getByTestId('notice')).toHaveTextContent('An earlier notice');
+    } finally {
+      openPhysicalScope().decoding.delete(held);
+    }
+
+    click(toolArea, 1, 2);
+
+    expect(screen.getByTestId('notice')).toBeEmptyDOMElement();
+    act(() => clearCommandStatus());
   });
 
   it('leaves the Background alone when the click would erase nothing', () => {
