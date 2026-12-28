@@ -18,6 +18,7 @@ import { documentRequestCount } from '../../hooks/document-requests.ts';
 import { useLayers } from '../useLayer.ts';
 import { SaveDialogLiveStoreBridge } from '../save-dialog-live-store.tsx';
 import { OPEN_STUCK_AFTER_MS } from '../open-decode-lane.ts';
+import { asDecodingOwner } from '../../__tests__/fixtures/foreground-owner.ts';
 
 const loadDocumentFile = vi.hoisted(() => vi.fn());
 vi.mock('../image-load-save-utils.ts', async (importOriginal) => ({
@@ -150,11 +151,15 @@ const newBlank = (clean = true) =>
       clean ? { hasUnsavedChanges: false } : {}
     );
   });
+// While a decode holds the page the Store refuses an edit from anyone but the decoding command (PEWORK-1749), so an edit this
+// suite makes during one is that command's own admitted write: the scenarios pin what the import does if a change lands anyway.
 const editDocument = () =>
   act(() => {
-    probe.layers.createBlankLayer(
-      { color: '#00ff00', opacity: 1, pos: { x: 0, y: 0, width: 10, height: 10 }, isBedrock: false },
-      false
+    asDecodingOwner(() =>
+      probe.layers.createBlankLayer(
+        { color: '#00ff00', opacity: 1, pos: { x: 0, y: 0, width: 10, height: 10 }, isBedrock: false },
+        false
+      )
     );
   });
 
@@ -479,14 +484,17 @@ describe('one decode at a time across File > Open and drop: the first command to
     expect(started()).toEqual(['a.png', 'c.png']); // the declined one released the lane
   });
 
-  it('spends no decode on a file chosen after a new document was made first', async () => {
+  it('refuses a new document made while a file decodes, and the file still opens', async () => {
     await mountWithDocument();
     await drop('a.png');
+    const before = live().documentId;
+    // PEWORK-1749: the Store refuses a New from anyone but the decoding command, so it neither replaces the document nor overtakes the file.
     newBlank();
-    const made = live().documentId;
+    expect(live().documentId).toBe(before);
     await decodes[0].finish();
     expect(started()).toEqual(['a.png']);
-    expect(live().documentId).toBe(made);
+    expect(live().documentId).not.toBe(before);
+    expect(live().fileName).toBe('a.png');
 
     await drop('c.png');
     expect(started()).toEqual(['a.png', 'c.png']);
@@ -709,7 +717,7 @@ describe('the custody is handed back however a route ends', () => {
   it('after a decode that finishes once the photo has been parked, which publishes nothing', async () => {
     await mountWithDocument();
     await drop('a.png');
-    act(() => probe.dispatch({ type: 'PARK_LIVE_DOCUMENT' }));
+    act(() => asDecodingOwner(() => probe.dispatch({ type: 'PARK_LIVE_DOCUMENT' })));
     expect(probe.store.isWorkspaceShell()).toBe(true);
     await decodes[0].finish();
     expect(started()).toEqual(['a.png']);

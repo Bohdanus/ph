@@ -1,14 +1,12 @@
-// Tripwires for three gaps that remain after the cleanup change: each case below asserts the behaviour the card and the
-// cleanup contract call for and is expected to FAIL today. When a gap is fixed its case starts passing, `it.fails`
-// turns red, and the case moves into durable-compositor.cleanup-custody.test.ts as an ordinary test.
+// The three gaps that remained after the cleanup change (PEMSG-6537), now closed; each case asserts the behaviour the card and
+// the cleanup contract call for.
 //
-//  1. Without createImageBitmap the scratch canvas itself is the composite bitmap. The returned release closes nothing
-//     (a canvas has no close) and never gives the canvas back, so its backing store waits for garbage collection.
-//  2. A failed composition reports a cleanup failure with console.error. When console.error itself throws, that throw
-//     leaves composeDurableDocument in place of the failure that ended the composition.
-//  3. The compositor closes an owned direct-affine source with its own closeOwnedBitmap, which only closes an
-//     ImageBitmap. The canvas a blank source is drawn from is an owned canvas, and materialization already gives such a
-//     canvas back, so it is left at full size with nobody holding it.
+//  1. Without createImageBitmap the scratch canvas itself is the composite bitmap: the returned release resets it, as every
+//     other exit of the composition does, instead of leaving its backing store to garbage collection.
+//  2. A failed composition reports a cleanup failure with console.error. A console.error that itself throws must not
+//     replace the failure that ended the composition.
+//  3. The compositor gives back the canvas an owned direct-affine source was drawn from (a blank source's canvas is an
+//     owned canvas), as materialization already does.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { AssetRegistry } from '../asset-registry.ts';
@@ -55,8 +53,8 @@ afterEach(() => {
   overrideCanvasFilterSupport(null);
 });
 
-describe('durable composition cleanup custody: open defects', () => {
-  it.fails('gives the scratch canvas back when the composite released is that canvas', async () => {
+describe('durable composition cleanup custody: owned canvases and a throwing console', () => {
+  it('gives the scratch canvas back when the composite released is that canvas', async () => {
     overrideCanvasFilterSupport(true);
     const { canvases } = installConversions();
     vi.stubGlobal('createImageBitmap', undefined);
@@ -68,7 +66,7 @@ describe('durable composition cleanup custody: open defects', () => {
     registry.shutdown();
   });
 
-  it.fails('keeps the failure that ended the composition when the report of a cleanup failure throws', async () => {
+  it('keeps the failure that ended the composition when the report of a cleanup failure throws', async () => {
     overrideCanvasFilterSupport(true);
     installConversions();
     const registry = new AssetRegistry();
@@ -92,7 +90,7 @@ describe('durable composition cleanup custody: open defects', () => {
     registry.shutdown();
   });
 
-  it.fails('gives back the canvas an owned direct-affine source was drawn from', async () => {
+  it('gives back the canvas an owned direct-affine source was drawn from', async () => {
     overrideCanvasFilterSupport(true);
     const { canvases } = installConversions();
     const registry = new AssetRegistry();

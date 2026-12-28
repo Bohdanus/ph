@@ -9,13 +9,23 @@ import {
   type PropsWithChildren,
 } from 'react';
 import { rememberSaveFreshness } from './save-freshness.ts';
+import { issueSaveReceipt } from './save-receipt.ts';
 import {
   createOpenDecodeLane,
   holdUpload,
   type OpenClaim,
   type OpenDropReason,
+  type OpenCustody,
   type OpenReservation,
 } from './open-decode-lane.ts';
+import {
+  cancelDocumentOperation,
+  isDocumentGestureOpen,
+  isDocumentOperationHeld,
+  subscribeDocumentGesture,
+  subscribeHeldOperationRefusal,
+} from '../hooks/document-gesture.ts';
+import { openPhysicalScope } from './open-physical-scope.ts';
 import { downloadBlob, loadDocumentFile, saveImageToDisk } from './image-load-save-utils.ts';
 import { exportCanvasSize, renderExportCanvas } from './export-canvas.ts';
 import {
@@ -116,7 +126,7 @@ export interface FileContextType {
    * For a command that does its own decode (Add Photo): turns the hold `reserveOpen` gave it into the decode custody of `name`
    * and returns what ends it when that decode has settled, or `null` when the hold is no longer the custody (nothing started).
    */
-  beginOpen: (reservation: OpenReservation | null | undefined, name: string) => (() => void) | null;
+  beginOpen: (reservation: OpenReservation | null | undefined, name: string) => OpenCustody | null;
   openSaveImageDialog: (data: ImageSaveInput) => Promise<ImageSaveResponse | null>;
 }
 
@@ -152,11 +162,17 @@ function openDropMessage(fileName: string, reason: OpenDropReason): string {
   return `${notOpened}: it could not be loaded.`;
 }
 
+/** What a command refused for a pending edit is told: the edit is still running, and it can be cancelled from the notice or with Escape. */
+export const HELD_EDIT_NOTICE = 'An edit is still being applied. Wait for it to finish, or cancel it.';
+
 /**
  * Said when a command finds the open custody taken: nothing was queued, so the user is told to try again. Held for a minute,
  * only its ending or a reload frees it; before a file is chosen, a question or a chooser that is not showing is the cause.
  */
-function openBusyMessage(holder: string | null, stuck: boolean): string {
+function openBusyMessage(holder: string | null, stuck: boolean, unconfirmed = false): string {
+  if (unconfirmed) {
+    return 'The memory of an earlier image could not be confirmed freed. Save your work and reload the page before opening another file.';
+  }
   if (!holder) {
     return stuck
       ? 'Another open is still waiting for a file or an answer. If nothing is showing, save your work and reload the page.'
@@ -477,26 +493,70 @@ export const FileProvider = ({ children }: FileProviderProps) => {
   // PEWORK-1504: one decode at a time across the picker and drops; what was dropped or refused is said here.
   const [openNotices, setOpenNotices] = useState<string[]>([]);
   // Who a refused command was told is opening; it goes away when the custody does.
-  const [openBusy, setOpenBusy] = useState<{ holder: string | null; stuck: boolean } | null>(null);
+  const [openBusy, setOpenBusy] = useState<{ holder: string | null; stuck: boolean; unconfirmed?: boolean } | null>(
+    null
+  );
   const [openLane] = useState(() => {
     const say = (message: string) =>
       setOpenNotices((shown) => (shown.includes(message) ? shown : [...shown, message].slice(-3)));
-    return createOpenDecodeLane((file, isWanted) => loadDocumentFile(file, { isWanted }), {
-      started: () => setOpenNotices([]),
-      busy: (holder, stuck) => setOpenBusy({ holder, stuck }),
-      idle: () => setOpenBusy(null),
-      dropped: (fileName, reason) => {
-        if (reason !== 'failed') return say(openDropMessage(fileName, reason));
-        // A lone failure stays as silent as it has been; after a dropped file it says why nothing opened.
-        const message = openDropMessage(fileName, reason);
-        setOpenNotices((shown) => (shown.length === 0 || shown.includes(message) ? shown : [...shown, message]));
+    return createOpenDecodeLane(
+      (file, isWanted) => loadDocumentFile(file, { isWanted }),
+      {
+        // A command that starts is admitted past the question about unconfirmed memory only if it decodes nothing or the memory is
+        // confirmed by now, so it ends that notice; an unrelated custody ending does not (see `idle`).
+        started: () => {
+          setOpenNotices([]);
+          setOpenBusy((current) => (current?.unconfirmed ? null : current));
+        },
+        // The same notice again is the same state, so a write refused again and again does not render again and again.
+        busy: (holder, stuck) =>
+          setOpenBusy((current) =>
+            current && !current.unconfirmed && current.holder === holder && current.stuck === stuck
+              ? current
+              : { holder, stuck }
+          ),
+        unconfirmed: () => setOpenBusy({ holder: null, stuck: true, unconfirmed: true }),
+        // The command that drew first settles first: a file chosen beside a stroke, a drag or a pending edit is not decoded.
+        gestureOpen: () => say('A stroke or an edit is still in progress. Finish it, then open the file again.'),
+        // The custody ended: a notice that a command was refused for want of it is out of date, but not the one that says memory is
+        // not confirmed freed, which only a confirmation (a command that starts) ends.
+        idle: () => setOpenBusy((current) => (current?.unconfirmed ? current : null)),
+        dropped: (fileName, reason) => {
+          if (reason !== 'failed') return say(openDropMessage(fileName, reason));
+          // A lone failure stays as silent as it has been; after a dropped file it says why nothing opened.
+          const message = openDropMessage(fileName, reason);
+          setOpenNotices((shown) => (shown.length === 0 || shown.includes(message) ? shown : [...shown, message]));
+        },
       },
-    });
+      // A provider that is replaced while its decode is still running leaves that decode's memory with the page, not with it.
+      openPhysicalScope(),
+      isDocumentGestureOpen
+    );
   });
   useEffect(() => {
     openLane.mount();
     return () => openLane.unmount();
   }, [openLane]);
+  // PEWORK-1633: a command refused because an edit is still being applied is said here, in the same notice a refused Open is, and
+  // the notice goes when the edit does. It is told only what the refusal says; it decides nothing.
+  useEffect(() => {
+    let told = false;
+    const offRefusal = subscribeHeldOperationRefusal(() => {
+      told = true;
+      setOpenNotices((shown) => (shown.includes(HELD_EDIT_NOTICE) ? shown : [...shown, HELD_EDIT_NOTICE].slice(-3)));
+    });
+    const offGesture = subscribeDocumentGesture(() => {
+      if (!told || isDocumentOperationHeld()) return;
+      told = false;
+      setOpenNotices((shown) =>
+        shown.includes(HELD_EDIT_NOTICE) ? shown.filter((n) => n !== HELD_EDIT_NOTICE) : shown
+      );
+    });
+    return () => {
+      offRefusal();
+      offGesture();
+    };
+  }, []);
   const decodeForOpen = useCallback(
     (file: File, isWanted: () => boolean, reservation?: OpenReservation | null) =>
       openLane.enter(file, () => !isWorkspaceShell() && isWanted(), reservation),
@@ -919,7 +979,20 @@ export const FileProvider = ({ children }: FileProviderProps) => {
           ...(quality === undefined ? {} : { quality }),
           ...(since ? { documentSinceSave: since } : {}),
         };
-        saveResolverRef.current?.(rememberSaveFreshness(response, sinceNow));
+        // The receipt is the writer's: it names the document the dialog opened on and the cursor that state was captured at,
+        // which is what the file holds. A writer with no live document to capture issues none.
+        const receipt = openedStoreSnapshot
+          ? issueSaveReceipt({
+              documentId: openedStoreSnapshot.documentId,
+              fileName,
+              cursor: {
+                documentRevision: openedStoreSnapshot.documentRevision,
+                branchRevision: openedStoreSnapshot.branchRevision,
+                historyIndex: openedStoreSnapshot.historyIndex,
+              },
+            })
+          : null;
+        saveResolverRef.current?.(rememberSaveFreshness(response, sinceNow, receipt));
         saveResolverRef.current = null;
         // The teardown belongs to the success branch, NOT to `finally`. A `finally` runs on
         // every exit, so it conflated "the attempt finished" with "the save worked" and tore
@@ -995,8 +1068,22 @@ export const FileProvider = ({ children }: FileProviderProps) => {
                 {notice}
               </span>
             ))}
-            {openBusy !== null && <span className="block">{openBusyMessage(openBusy.holder, openBusy.stuck)}</span>}
+            {openBusy !== null && (
+              <span className="block">{openBusyMessage(openBusy.holder, openBusy.stuck, openBusy.unconfirmed)}</span>
+            )}
           </span>
+          {openNotices.includes(HELD_EDIT_NOTICE) && (
+            // The cancel a touch or on-screen-keyboard user can reach (the Escape key is the other): the same deliberate cancel.
+            <button
+              type="button"
+              className="font-semibold underline"
+              onClick={() => {
+                cancelDocumentOperation();
+              }}
+            >
+              Cancel edit
+            </button>
+          )}
           <button
             type="button"
             aria-label="Dismiss message"

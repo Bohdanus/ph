@@ -186,12 +186,13 @@ export function liftSelectionPixels(
 }
 
 /**
- * The layer's own extent on one axis: the recorded one, which can be a fraction smaller than its
- * raster, unless a replay with an earlier entry disabled reached a layer of another size. Growing the
- * recorded size there would stretch the raster over it.
+ * Growth belongs to the staged logical bounds. Callers without those bounds retain the older
+ * inference from the recorded size and the logical raster grid.
  */
-const logicalExtent = (recorded: number, raster: number): number =>
-  Math.ceil(recorded) === raster ? recorded : raster;
+const logicalExtent = (staged: number | undefined, recorded: number, grid: number): number => {
+  if (staged !== undefined && Number.isFinite(staged) && staged > 0) return staged;
+  return Math.ceil(recorded) === grid ? recorded : grid;
+};
 
 /**
  * Draw the lifted pixels at `delta` over what they left behind. Pixels that land outside the layer
@@ -201,7 +202,7 @@ const logicalExtent = (recorded: number, raster: number): number =>
 export function placeSelectionLift(
   source: SelectionMoveSource,
   { region, rest, moved, box }: SelectionLift,
-  { delta, layerBounds }: Pick<SelectionMove, 'delta' | 'layerBounds'>
+  { delta, layerBounds, layerExtent }: Pick<SelectionMove, 'delta' | 'layerBounds'> & { layerExtent?: Size }
 ): ToolResult {
   const { raster, size } = source;
   const scale = rasterScale(source);
@@ -238,8 +239,8 @@ export function placeSelectionLift(
     {
       x: layerBounds.x - growLeft,
       y: layerBounds.y - growTop,
-      width: logicalExtent(layerBounds.width, size.width) + growLeft + growRight,
-      height: logicalExtent(layerBounds.height, size.height) + growTop + growBottom,
+      width: logicalExtent(layerExtent?.width, layerBounds.width, size.width) + growLeft + growRight,
+      height: logicalExtent(layerExtent?.height, layerBounds.height, size.height) + growTop + growBottom,
     },
   ];
 }
@@ -256,7 +257,8 @@ export function moveSelectionPixels(
     backing,
     liftOnce,
     layerOrigin,
-  }: Pick<ProcessorToolParams, 'bitmap' | 'size' | 'backing' | 'liftOnce' | 'layerOrigin'>,
+    layerExtent,
+  }: Pick<ProcessorToolParams, 'bitmap' | 'size' | 'backing' | 'liftOnce' | 'layerOrigin' | 'layerExtent'>,
   move: SelectionMove
 ): ToolResult {
   const source = { raster: backing ?? bitmap, size };
@@ -267,7 +269,7 @@ export function moveSelectionPixels(
   const layerBounds = layerOrigin ? { ...move.layerBounds, x: layerOrigin.x, y: layerOrigin.y } : move.layerBounds;
   if (!lift) return [source.raster];
   try {
-    return placeSelectionLift(source, lift, { delta: move.delta, layerBounds });
+    return placeSelectionLift(source, lift, { delta: move.delta, layerBounds, layerExtent });
   } finally {
     // A cut made for this call alone has been drawn into the result. A held one belongs to whoever holds it.
     if (!liftOnce) releaseCanvas(lift.moved);

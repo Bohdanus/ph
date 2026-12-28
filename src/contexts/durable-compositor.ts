@@ -19,7 +19,9 @@ import {
 /** For the memory census, which may not import the materializer itself. */
 export { nestedMaterializationKeys };
 import { toOwnedBitmap } from './materialization-bitmap.ts';
+import { finishDisposals } from './disposal-errors.ts';
 import { drawEvaluatedPresentation, evaluatePresentationForDraw } from './presentation-evaluator.ts';
+import { releaseCanvas } from '../util/release-canvas.ts';
 
 export type DurableCompositorRequest = Omit<MaterializationRequest, 'frame'> &
   Readonly<{
@@ -79,9 +81,43 @@ function context2d(
   return context as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 }
 
+/** Each side is tried even when the other refuses; a refusal is reported once both were. */
+function resetCanvas(canvas: OffscreenCanvas | HTMLCanvasElement): void {
+  finishDisposals([
+    () => {
+      canvas.width = 1;
+    },
+    () => {
+      canvas.height = 1;
+    },
+  ]);
+}
+
+/** Retires a raster this composition owns: closes a bitmap, or gives a canvas's backing store back. */
 function closeOwnedBitmap(bitmap: BitmapSource): void {
   if (typeof (bitmap as { close?: unknown }).close === 'function') {
     (bitmap as ImageBitmap).close();
+  } else if ('getContext' in bitmap) {
+    releaseCanvas(bitmap as HTMLCanvasElement);
+  }
+}
+
+/**
+ * Runs every cleanup step once. Failures from a successful composition are thrown
+ * so the caller sees them. After a primary failure they are logged instead, because
+ * callers identify aborts and refusals by the error that was thrown, so replacing
+ * it with a cleanup error would turn a stale composition into an unrelated failure.
+ */
+function settleCleanup(steps: readonly (() => void)[], afterFailure: boolean): void {
+  try {
+    finishDisposals(steps);
+  } catch (cleanupError) {
+    if (!afterFailure) throw cleanupError;
+    try {
+      console.error('Durable composition: cleanup failed after the composition failed', cleanupError);
+    } catch {
+      // A console that throws must not replace the failure that ended the composition.
+    }
   }
 }
 
@@ -127,6 +163,7 @@ async function drawDirectAffineSourceLayer(
 
   assertCompositionCurrent(request);
   const source = await resolveLayerSourceBitmap(layer, request);
+  let failed = false;
   try {
     assertCompositionCurrent(request);
     const start = source.pos ?? startPos(layer);
@@ -156,9 +193,19 @@ async function drawDirectAffineSourceLayer(
     } finally {
       context.restore();
     }
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
-    source.release();
-    if (!source.borrowed) closeOwnedBitmap(source.bitmap);
+    settleCleanup(
+      [
+        () => source.release(),
+        () => {
+          if (!source.borrowed) closeOwnedBitmap(source.bitmap);
+        },
+      ],
+      failed
+    );
   }
 
   return true;
@@ -202,12 +249,15 @@ export async function composeDurableDocument(
   request: DurableCompositorRequest
 ): Promise<DurableComposite> {
   const { frame = replay.frame, ...materializationRequest } = request;
+  // PEWORK-1739: a composition whose authority is already gone allocates nothing, not even the document-sized scratch.
+  assertCompositionCurrent(materializationRequest);
   const canvas = createCanvas(frame.width, frame.height);
-  const context = context2d(canvas);
   let materialized: MaterializedDocument | undefined;
   let bitmap: BitmapSource | undefined;
 
   try {
+    // Inside the try, so a surface that gives no context is still given back with the rest.
+    const context = context2d(canvas);
     materialized = await materializeDocument(
       replay,
       {
@@ -216,6 +266,8 @@ export async function composeDurableDocument(
       },
       canvas
     );
+    // The materialization awaited: nothing is drawn for authority that was revoked meanwhile.
+    assertCompositionCurrent(materializationRequest);
     requireVisibleLayerCoverage(replay, materialized.layers);
     context.setTransform(1, 0, 0, 1, 0, 0);
     context.globalAlpha = 1;
@@ -234,7 +286,10 @@ export async function composeDurableDocument(
       }
       if (!layer.visible) continue;
 
+      // The direct draw asks before it starts and after its own awaits, which covers a layer it draws. A layer it declines is
+      // drawn here instead, so ask once more: nothing is drawn for authority revoked while the direct draw awaited.
       if (await drawDirectAffineSourceLayer(context, replayLayer, frame, materializationRequest)) continue;
+      assertCompositionCurrent(materializationRequest);
 
       context.save();
       try {
@@ -251,17 +306,22 @@ export async function composeDurableDocument(
         context.restore();
       }
     }
+    // The last point before the final native conversion starts: a producer that has started cannot be taken back.
+    assertCompositionCurrent(materializationRequest);
     bitmap = await toOwnedBitmap(canvas);
     assertCompositionCurrent(materializationRequest);
-    if (bitmap !== canvas) {
-      canvas.width = 1;
-      canvas.height = 1;
-    }
+    if (bitmap !== canvas) resetCanvas(canvas);
   } catch (error) {
-    if (bitmap && bitmap !== canvas) closeOwnedBitmap(bitmap);
-    materialized?.release();
-    canvas.width = 1;
-    canvas.height = 1;
+    settleCleanup(
+      [
+        () => {
+          if (bitmap && bitmap !== canvas) closeOwnedBitmap(bitmap);
+        },
+        () => materialized?.release(),
+        () => resetCanvas(canvas),
+      ],
+      true
+    );
     throw error;
   }
   if (!materialized) throw new Error('Durable composition did not materialize visible layers');
@@ -286,8 +346,16 @@ export async function composeDurableDocument(
     release: () => {
       if (released) return;
       released = true;
-      closeOwnedBitmap(bitmap);
-      if (!layersDetached) releaseLayers();
+      settleCleanup(
+        [
+          // Without createImageBitmap the scratch canvas is the composite: it is reset, as it is on every other exit.
+          () => (bitmap === canvas ? resetCanvas(canvas) : closeOwnedBitmap(bitmap)),
+          () => {
+            if (!layersDetached) releaseLayers();
+          },
+        ],
+        false
+      );
     },
   };
 }

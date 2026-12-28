@@ -29,14 +29,16 @@ export class SelectionClipboardCharge {
 
   /**
    * A second hold on a raster held here, for a reader that may outlast a replacement. The ledger counts the object once,
-   * so it costs no byte. Answers with how to give it back; nothing is taken for a raster that is not held.
+   * so it costs no byte. Answers with how to give it back; nothing is taken for a raster that is not held. `null` when the
+   * raster is held and the ledger refused the second hold: the reader would then rely on a pin it does not have, so it must not
+   * go on (PEMSG-7607).
    */
-  borrow(ledger: HolderLedger, raster: object): () => void {
+  borrow(ledger: HolderLedger, raster: object): (() => void) | null {
     const held = this.holds.get(raster);
-    const shared = held && acquireHolder(ledger, raster, held.bytes);
-    return () => {
-      if (shared?.ok) giveBack(shared.lease);
-    };
+    if (!held) return () => undefined;
+    const shared = acquireHolder(ledger, raster, held.bytes);
+    if (!shared.ok) return null;
+    return () => giveBack(shared.lease);
   }
 
   /** Lets go of every raster but `named`. */

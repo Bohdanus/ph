@@ -2244,9 +2244,10 @@ export interface LoadDocumentOptions {
    * False once the load is not wanted any more (the Open lane's provider was torn down): asked after each wait that comes
    * before an expensive step, so a file whose sniff, loader import or payload read was still running spends no codec or
    * decode on a result nobody will take. Below that, the per-format preflights of an image ask it before each further Blob read
-   * (each chunk header of a PNG, each page of a header walk, the parse of an SVG source once it is read), and a decoded image
-   * that nobody will take is freed and the load ends as superseded. A read or decode that has already started cannot be
-   * stopped: it runs to its end and its owner frees what it made.
+   * (each chunk header of a PNG, each page of a header walk, the parse of an SVG source once it is read, each chunk header of
+   * the density scan of a PNG or JPEG), and a decoded image that nobody will take is freed and the load ends as superseded.
+   * Once false it stays false. A read or decode that has already started cannot be stopped: it runs to its end and its owner
+   * frees what it made.
    */
   isWanted?: () => boolean;
 }
@@ -2311,7 +2312,10 @@ export async function loadDocumentFile(file: File, options: LoadDocumentOptions 
     return { fileName: file.name, image: takeIfWanted(await loadImageFile(file, mimeType, isWanted)) };
   }
   const image = takeIfWanted(await loadImageFile(file, undefined, isWanted));
-  const resolution = await readRasterResolution(file);
+  // The density scan is read-only and answers null when it is stopped; whether anyone still wants the file is asked again
+  // after it, so a request that ended meanwhile frees the decoded image once and ends as superseded.
+  const resolution = await readRasterResolution(file, isWanted);
+  takeIfWanted(image);
   return { fileName: file.name, image, ...(resolution !== null ? { resolution } : {}) };
 }
 

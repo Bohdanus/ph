@@ -260,6 +260,76 @@ describe('a provider that was unmounted and mounted again', () => {
   });
 });
 
+describe('a hold knows its own lifetime (PEWORK-1672, PEMSG-7510)', () => {
+  it('is live while it is the custody, and never again once it was given back', () => {
+    const { lane } = rig();
+    const own = lane.reserve()!;
+    expect(own.isLive()).toBe(true);
+    own.release();
+    expect(own.isLive()).toBe(false);
+    // Asking it changed nothing: the custody is free and the next command takes it.
+    expect(isFree(lane)).toBe(true);
+  });
+
+  it('stays live through the decode its file started, and ends with the claim', async () => {
+    const { lane, results } = rig();
+    const own = lane.reserve()!;
+    const entering = lane.enter(file('a.png'), () => true, own);
+    await flush();
+    expect(own.isLive()).toBe(true);
+    results.get('a.png')!.resolve(image().data);
+    const claim = (await entering)!;
+    expect(own.isLive()).toBe(true);
+    claim.release();
+    expect(own.isLive()).toBe(false);
+  });
+
+  it('is false once the lane was torn down while its file decodes, though that decode keeps the physical custody', async () => {
+    const { lane, results } = rig();
+    const own = lane.reserve()!;
+    void lane.enter(file('a.png'), () => true, own);
+    await flush();
+    expect(own.isLive()).toBe(true);
+
+    lane.unmount();
+    lane.mount();
+
+    expect(own.isLive()).toBe(false);
+    // The decode is still running, so the custody is still taken: another command is refused until it ends.
+    expect(isFree(lane)).toBe(false);
+    results.get('a.png')!.resolve(image().data);
+    await flush();
+    expect(isFree(lane)).toBe(true);
+  });
+
+  it('is false once the lane was torn down, even after a remount, and a stale release ends nothing of the next hold', () => {
+    const { lane } = rig();
+    const old = lane.reserve()!;
+    lane.unmount();
+    expect(old.isLive()).toBe(false);
+    lane.mount();
+    expect(old.isLive()).toBe(false);
+
+    const fresh = lane.reserve()!;
+    expect(fresh.isLive()).toBe(true);
+    old.release();
+    expect(old.isLive()).toBe(false);
+    expect(fresh.isLive()).toBe(true);
+    expect(isFree(lane)).toBe(false);
+    fresh.release();
+    expect(isFree(lane)).toBe(true);
+  });
+
+  it('is false for a hold that another command replaced, and true only for the replacement', () => {
+    const { lane } = rig();
+    const first = lane.reserve()!;
+    first.release();
+    const second = lane.reserve()!;
+    expect(first.isLive()).toBe(false);
+    expect(second.isLive()).toBe(true);
+  });
+});
+
 describe('holds', () => {
   // PEWORK-1642 (PEMSG-7138): the picker API asks the lane whether a handle is the live hold before it touches anything.
   it('is true only for the live reserved hold of the running lifetime', () => {

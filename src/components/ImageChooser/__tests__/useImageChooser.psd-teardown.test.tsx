@@ -19,7 +19,7 @@ const picker = vi.hoisted(() => ({
   openLoadImageDialog: vi.fn(),
   openNewImageDialog: vi.fn(),
   // The one open custody (PEWORK-1642) is free: the chooser takes a hold and gives it back.
-  reserveOpen: () => ({ release: () => undefined }),
+  reserveOpen: () => ({ isLive: () => true, release: () => undefined }),
 }));
 vi.mock('../../../contexts/useFile.tsx', () => ({ useFile: () => picker }));
 

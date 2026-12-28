@@ -43,21 +43,41 @@ export function useImageChooser({ onComplete }: { onComplete?: () => void } = {}
   // One action at a time: a second activation while a dialog, a picker or a decode is in flight is ignored.
   const busy = useRef(false);
 
+  /**
+   * Runs a New and says whether it created a document. `setBlankImage` answers nothing, and refuses without a word (a torn-down
+   * editor, the workspace shell, a History replay not yet painted); an admitted New moves the import revision, a refused one does not.
+   */
+  const created = (create: () => void) => {
+    const before = documentImportRevision();
+    create();
+    return documentImportRevision() !== before;
+  };
+
   const createPreset: ImageChooserController['createPreset'] = ({ width, height }) => {
     // PEWORK-581: the workspace shell shows no image either, but creates none, so it must not complete.
     if (busy.current || store.hasImage || store.isWorkspaceShell()) return;
-    setError(null);
+    // The one open custody, taken before anything else changes (PEWORK-1748): a preset replaces the document like a custom New
+    // does, so it waits for a drop or an Open that holds it instead of starting beside it.
+    const reservation = reserveOpen();
+    if (!reservation) return;
     try {
-      setBlankImage({ color: '#ffffff', opacity: 1, size: { width, height }, isBedrock: true });
-      onComplete?.();
+      setError(null);
+      if (created(() => setBlankImage({ color: '#ffffff', opacity: 1, size: { width, height }, isBedrock: true }))) {
+        onComplete?.();
+      }
     } catch (cause) {
       console.error('Failed to create document:', cause);
       setError('Could not create the document. Please try again.');
+    } finally {
+      reservation.release();
     }
   };
 
   const openCustom = async () => {
     if (busy.current || store.hasImage) return;
+    // The one open custody, taken before anything else changes (PEWORK-1672): a custom New replaces the document like an Open does.
+    const reservation = reserveOpen();
+    if (!reservation) return;
     busy.current = true;
     setError(null);
     setCustomDialogOpen(true);
@@ -65,14 +85,15 @@ export function useImageChooser({ onComplete }: { onComplete?: () => void } = {}
     const startedAtRevision = documentImportRevision();
     try {
       const data = await openNewImageDialog();
-      if (data && documentImportRevision() === startedAtRevision) {
-        setBlankImage(data);
-        onComplete?.();
+      // The hold must still be this command's (its lane may have been retired while the dialog was up).
+      if (data && documentImportRevision() === startedAtRevision && reservation.isLive()) {
+        if (created(() => setBlankImage(data))) onComplete?.();
       }
     } catch (cause) {
       console.error('Failed to create document:', cause);
       setError('Could not create the document. Please try again.');
     } finally {
+      reservation.release();
       busy.current = false;
       setCustomDialogOpen(false);
     }
@@ -97,8 +118,11 @@ export function useImageChooser({ onComplete }: { onComplete?: () => void } = {}
       if (data) {
         setImporting(true);
         try {
-          const publish = (guard: () => ReplacementApproval | undefined) =>
-            setImageFromUpload(data, { startedAtRevision, approval: guard() });
+          const publish = (
+            guard: () => ReplacementApproval | undefined,
+            isLive: () => boolean,
+            runAsOwner: <T>(fn: () => T) => T
+          ) => setImageFromUpload(data, { startedAtRevision, approval: guard(), callerIsLive: isLive, runAsOwner });
           if (await publishUpload(data, publish)) onComplete?.();
         } finally {
           setImporting(false);

@@ -29,7 +29,7 @@
  *    session-owned, app-owned or surface-bound, so a new one cannot arrive unclassified;
  *  - every module-level `let` in `src/contexts` and `src/hooks` has a verdict.
  *
- * OWNERSHIP MAP (the classification tables below are the literal map): 30 reducer actions and about
+ * OWNERSHIP MAP (the classification tables below are the literal map): 32 reducer actions and about
  * thirty `StoreData` fields are session-owned; palette, tool name and the selection clipboard are
  * app-owned; the four canvas refs are surface-bound and re-bound on activation.
  *
@@ -891,6 +891,7 @@ const ACTION_OWNERSHIP = {
   PROMOTE_LAYER_PRESENTATIONS: 'session',
   ADOPT_LAYER_BITMAPS: 'session',
   BATCH_UPDATES: 'session',
+  APPLY_SAVE_RECEIPT: 'session',
   REORDER_LAYERS: 'session',
   COMMIT_DOCUMENT_EDIT: 'session',
   APPLY_HISTORY_REPLAY: 'session',
@@ -1043,6 +1044,10 @@ const MODULE_STATE: Readonly<Record<string, readonly [ModuleStateVerdict, string
     'a preview of the gesture in flight, so it cannot outlive the gesture that blocks activation',
   ],
   'src/hooks/temporary-hand.ts temporaryHandActive': ['app-global', 'a modifier-key state'],
+  'src/hooks/useApp.ts importInProgress': [
+    'app-global',
+    'the one import in progress across every provider: the first admitted import wins and holds the native conversions it started until they have settled, a physical custody and not session state (PEWORK-1672)',
+  ],
   'src/hooks/useApp.ts imageImportRevision': [
     'session-scoped-required',
     'one global counter makes any import overtake every other import; it becomes the per-session document revision carried by a data token',
@@ -1069,6 +1074,14 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
     'app-global',
     'the ledger charges of the one set of overlay canvases, keyed by their surface refs and returned with the canvas',
   ],
+  'src/contexts/display-backing.ts failedGrowth': [
+    'app-global',
+    'growth reservations tied to the exact overlay backing until it is restored or confirmed freed',
+  ],
+  'src/contexts/display-backing.ts retiredCharges': [
+    'app-global',
+    'retired overlay leases awaiting backing reset or with an uncertain release outcome, keyed by their exact charge',
+  ],
   'src/contexts/display-backing.ts listeners': ['app-global', 'subscribers to the retry count'],
   'src/contexts/history-model.ts ownDeepFrozenCopies': [
     'app-global',
@@ -1094,13 +1107,49 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
     'app-global',
     'a WeakMap keyed by one Save result object; the check compares the document that result was written from',
   ],
+  'src/contexts/save-freshness.ts receipts': [
+    'app-global',
+    'a WeakMap keyed by one Save result object, to the receipt the writer issued for it (none when the writer had no document); retains nothing once the result is dropped (PEWORK-1749)',
+  ],
+  'src/contexts/save-receipt.ts issued': [
+    'app-global',
+    'a WeakSet of the receipts the Save writer issued, so only an issued object is spendable; identity only, retains nothing once a receipt is dropped (PEWORK-1749)',
+  ],
+  'src/contexts/save-receipt.ts spent': [
+    'app-global',
+    'a WeakSet of the receipts the Store has spent, so one accepted Save applies once; identity only, retains nothing once a receipt is dropped (PEWORK-1749)',
+  ],
+  'src/contexts/parked-release-receipt.ts issued': [
+    'app-global',
+    'a WeakSet of the receipts the workspace close issued for an accepted parked-photo removal, so only an issued object is spendable; identity only, retains nothing once a receipt is dropped (PEWORK-1751)',
+  ],
+  'src/contexts/parked-release-receipt.ts spent': [
+    'app-global',
+    'a WeakSet of the receipts the Store has spent, so one accepted close retires its photo once; identity only, retains nothing once a receipt is dropped (PEWORK-1751)',
+  ],
+  'src/contexts/foreground-authority.ts running': [
+    'app-global',
+    'the custody tokens of the publications running right now, pushed and popped around one synchronous call: empty between calls, so it retains nothing (PEWORK-1749)',
+  ],
   'src/contexts/open-decode-lane.ts heldUploads': [
     'app-global',
     "a WeakMap keyed by one decoded upload object, ending that request's decode custody when it is published",
   ],
+  'src/contexts/open-decode-lane.ts refusedBeforePublication': [
+    'app-global',
+    'a WeakMap from the decoded data an importer said it failed on before publishing to a weak reference to that failure, spent when read, so the lane frees data it never opened from and a long-lived error object cannot retain a decoded document (PEWORK-1672)',
+  ],
+  'src/contexts/open-decode-lane.ts unretiredKeys': [
+    'app-global',
+    'a WeakMap from a decoded result that could not be confirmed freed to the key of its question in a scope, so a result discarded twice keeps one question (PEWORK-1747)',
+  ],
   'src/contexts/open-decode-lane.ts publishedUploads': [
     'app-global',
     'a WeakSet of decoded upload objects already handed to a publisher, so one file is never published twice',
+  ],
+  'src/hooks/useApp.ts unconfirmedRasters': [
+    'app-global',
+    'the rasters an abandoned import made and could not confirm closed: its physical custody does not end with it, so the next import waits until each has closed (PEWORK-1672)',
   ],
   'src/contexts/useSelectionClipboard.ts stalledRetirements': [
     'app-global',
@@ -1187,6 +1236,10 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
   'src/hooks/document-gesture.ts documentGestureListeners': [
     'app-global',
     'subscribers to the open-gesture state; the gesture itself is session-gated',
+  ],
+  'src/hooks/document-gesture.ts heldOperationRefusalListeners': [
+    'app-global',
+    'subscribers told that a command was refused for a pending edit, so the page can say so; they decide nothing',
   ],
   'src/hooks/filter-gallery-draft.ts draftOwners': [
     'session-gated',
@@ -1355,12 +1408,12 @@ describe('census: the store actions, fields and module state, classified', () =>
     expect(new Set(actions).size).toBe(actions.length);
     expect(actions.filter((a) => !Object.hasOwn(ACTION_OWNERSHIP, a))).toEqual([]);
     expect(Object.keys(ACTION_OWNERSHIP).filter((a) => !actions.includes(a))).toEqual([]);
-    expect(actions.length).toBe(38);
+    expect(actions.length).toBe(39);
   });
 
-  it('31 actions are session-owned, six are app-owned, and one is a typed no-op', () => {
+  it('32 actions are session-owned, six are app-owned, and one is a typed no-op', () => {
     const count = (kind: string) => Object.values(ACTION_OWNERSHIP).filter((v) => v === kind).length;
-    expect(count('session')).toBe(31);
+    expect(count('session')).toBe(32);
     expect(count('app')).toBe(6);
     expect(count('no-op')).toBe(1);
   });
@@ -1433,7 +1486,7 @@ describe('census: the store actions, fields and module state, classified', () =>
     const lets = moduleLevelLets();
     expect(lets.filter((l) => !Object.hasOwn(MODULE_STATE, l))).toEqual([]);
     expect(Object.keys(MODULE_STATE).filter((l) => !lets.includes(l))).toEqual([]);
-    expect(lets.length).toBe(32);
+    expect(lets.length).toBe(33);
     expect(read('src/contexts/useFile.tsx')).not.toMatch(/lastExportMarker|getLastExportMarker|exportMarkerSeq/);
   });
 
@@ -1458,7 +1511,7 @@ describe('census: the store actions, fields and module state, classified', () =>
     const containers = moduleLevelContainers();
     expect(containers.filter((c) => !Object.hasOwn(MODULE_CONTAINERS, c))).toEqual([]);
     expect(Object.keys(MODULE_CONTAINERS).filter((c) => !containers.includes(c))).toEqual([]);
-    expect(containers.length).toBe(57);
+    expect(containers.length).toBe(Object.keys(MODULE_CONTAINERS).length);
   });
 
   it('the known mutable tables are still declared in source', () => {

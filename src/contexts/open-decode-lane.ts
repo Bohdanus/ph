@@ -13,6 +13,8 @@
  * that a reload is needed.
  */
 import { releaseCanvas } from '../util/release-canvas.ts';
+import { runAsForegroundOwner } from './foreground-authority.ts';
+import { createOpenPhysicalScope, openPhysicalScope, type OpenPhysicalScope } from './open-physical-scope.ts';
 import type { ReplacementApproval } from './UnsavedChangesContext.tsx';
 import type { ImageUploadResponse } from './useFile.tsx';
 
@@ -25,7 +27,8 @@ export type OpenDropReason = 'overtaken' | 'failed';
 /**
  * What became of the decoded data, as the publisher knows it. `accepted`: a document holds it now, so it is never freed.
  * `refused`: the publisher opened nothing from it, so it belongs to no one and is freed. No outcome (the publisher threw, or
- * did not say) leaves it alone unless the claim's own guard was asked and refused.
+ * did not say) leaves it alone unless the claim's own guard was asked and refused, or the claim was never live: the command had
+ * already stopped wanting the file when its decode settled.
  */
 export type OpenOutcome = 'accepted' | 'refused';
 
@@ -33,12 +36,33 @@ export interface OpenClaim {
   readonly data: ImageUploadResponse;
   /** The approval to publish under. Once the provider is gone it neither asks anything nor allows it. */
   guard: (approval?: ReplacementApproval) => ReplacementApproval;
+  /**
+   * Whether the custody this claim was made under is still the one held, in the lifetime it began in, and the command still
+   * wanted the file when its decode settled. It asks nothing and records nothing, so a publisher may ask it before every
+   * expensive step; once it is false it stays false, and a command that had already stopped wanting the file gets a claim for
+   * which it is false from the start. It is the caller's authority to keep working, which the approval's own question (asked
+   * only at the point of replacement) is not.
+   */
+  isLive: () => boolean;
   /** Ends the custody, so the next command may take it, and frees the data if the outcome says nobody holds it. Safe to call twice. */
   release: (outcome?: OpenOutcome) => void;
+  /**
+   * Runs `fn`, the publication of this claim's file, as the owner of the custody: the Store's foreground gate admits the writes `fn`
+   * makes synchronously while this custody is still the one held (PEWORK-1749). A claim that is no longer live runs `fn` as anyone
+   * would, so the gate refuses what it writes. `fn` must not await: the delegation ends when it returns.
+   */
+  runAsOwner: <T>(fn: () => T) => T;
 }
 
 /** A command's hold on the lane before it has a file: taken synchronously, before any question or chooser. */
 export interface OpenReservation {
+  /**
+   * The hold's own lifetime, asking and recording nothing: false once it was given back, replaced, taken over and ended, or the
+   * lane it was taken in was torn down (even once remounted), and never true again. A command that waits on a question, a
+   * dialog or a renewal asks it before it goes on, so a hold whose lane was retired, and whose custody another command may
+   * hold by now, stops instead of finishing what it began (PEMSG-7510).
+   */
+  isLive: () => boolean;
   /**
    * Ends the hold when no decode took it over; a no-op once one did (the claim's `release` then ends the custody) and when
    * called twice. Safe to call from every exit of the command, so none can strand the lane.
@@ -55,8 +79,13 @@ export interface OpenDecodeLane {
   /**
    * Resolves with the claim on this file's decoded data, or `null` when it was dropped or refused, when its hold was given back
    * or replaced while `isWanted` ran (nothing is reported then), or when the lane was unmounted before the decode ended (the
-   * result is freed). Rejects when the decode fails in the lifetime it began in. `reservation` is the command's own hold;
-   * without one the file takes the custody itself, or is refused when it is taken. `isWanted` is asked before the decode starts.
+   * result is freed) or the decode stopped because the file stopped being wanted. Rejects when the decode fails in the lifetime
+   * it began in. `reservation` is the command's own hold; without one the file takes the custody itself, or is refused when it
+   * is taken. `isWanted` is asked before the decode starts and before each expensive step of it; once it has answered no, or
+   * thrown, it is not asked again and stays a no. A decode that ran to its end is handed out as a claim whatever `isWanted` says
+   * then; asked once more at that moment, a no makes it a claim that is not live (its `isLive` and guard refuse), so the
+   * publisher refuses it and frees the data. Before any of that, a file is refused (`null`, its hold given back and the refusal said)
+   * while memory an earlier command owned is not confirmed freed: no decoder or canvas is allocated beside it (PEMSG-7462).
    */
   enter: (file: File, isWanted: () => boolean, reservation?: OpenReservation | null) => Promise<OpenClaim | null>;
   /**
@@ -68,9 +97,10 @@ export interface OpenDecodeLane {
    * For a command that decodes by itself (Add Photo): turns its live hold into the decode custody of the file `name`, which the
    * refusal notices then name, and which unmount does not end. Returns the function that ends it, once the command's own physical
    * work has settled (idempotent), or `null` when `reservation` is not this lane's live hold (stale, forged, already begun, given
-   * back, or its lifetime ended), in which case nothing changed and nothing started.
+   * back, or its lifetime ended), in which case nothing changed and nothing started; also `null`, with the hold ended and the refusal
+   * said, when memory an earlier command left unconfirmed keeps every producer the lane admits out (see `enter`).
    */
-  begin: (reservation: OpenReservation | null | undefined, name: string) => (() => void) | null;
+  begin: (reservation: OpenReservation | null | undefined, name: string) => OpenCustody | null;
   mount: () => void;
   /**
    * Ends the holds that have no decode and forgets nothing that is decoding: a read or decode already running cannot be
@@ -88,51 +118,146 @@ interface LaneReports {
   started: () => void;
   /** The custody ended, however it did: a notice that a command was refused for want of it is out of date. */
   idle: () => void;
-}
-
-/** What holds the custody: a command that has not chosen a file, or the decode of one. */
-type Custody = { token: symbol; phase: 'reserved' } | { token: symbol; phase: 'decoding'; name: string };
-
-interface ReservationHandle extends OpenReservation {
-  readonly token: symbol;
-  /** The lifetime of the lane this hold was taken in: after an unmount it is never current again, even once remounted. */
-  readonly born: number;
+  /**
+   * A file was refused before any decode because memory an earlier command owned is not confirmed freed (PEMSG-7462). Said as a
+   * stuck custody (a reload is needed) when the host has no notice of its own.
+   */
+  unconfirmed?: () => void;
+  /**
+   * A file was refused before any decode because a document gesture (a stroke, a drag, a pending edit) is open (PEWORK-1749): that
+   * command was admitted first and settles first, and a decode that began beside it would have the Store refuse the commit it ends
+   * with. Said as a busy custody when the host has no notice of its own.
+   */
+  gestureOpen?: () => void;
 }
 
 /**
- * Frees the pixels of a result that no document holds. Each canvas and each side of it is tried on its own, so one that cannot
- * be reset stops nothing else, and nothing is thrown: the custody and the caller's own answer stand.
+ * The custody a command that does its own decode holds once `begin` turned its hold into one. Calling it ends the custody when
+ * that command's work has settled. `isLive()` is the exact custody's own lifetime, asking and recording nothing: false once the
+ * lane that gave it was torn down or the custody was replaced, and never true again, so the command stops at its next check
+ * while the custody itself goes on until it is ended.
  */
-function discard(data: ImageUploadResponse) {
-  const failures: unknown[] = [];
-  if ('image' in data) {
+export type OpenCustody = (() => void) & {
+  isLive: () => boolean;
+  /** Runs `fn`, a synchronous publication, as the owner of this custody (see `OpenClaim.runAsOwner`). */
+  runAsOwner: <T>(fn: () => T) => T;
+};
+
+/**
+ * What holds the custody: a command that has not chosen a file, or the decode of one. A hold is the exact handle `reserve` issued
+ * (PEWORK-1752): the lane compares that object, so a copy of it, a spread of its fields or a forged look-alike is not the hold.
+ */
+type Custody =
+  | { token: symbol; phase: 'reserved'; handle: OpenReservation; born: number }
+  | { token: symbol; phase: 'decoding'; name: string };
+
+/**
+ * One try at freeing what a result that no document holds still owns. Each canvas, each side of it and each layer record is tried
+ * on its own, so one that cannot be reset or read stops nothing else, and nothing is thrown: the custody and the caller's own
+ * answer stand. It answers whether anything is still not confirmed freed, and pushes what threw onto `failures`.
+ *
+ * Confirmed means only that the step took effect where it can be read back: a canvas that reads 0 by 0, an image whose source was
+ * removed without an error. It is not a measure of what the browser holds. A canvas or a layer that cannot be read at all is not
+ * confirmed, and neither is one whose reset did not take.
+ */
+function retirePass(data: ImageUploadResponse, failures: unknown[]): boolean {
+  let unconfirmed = false;
+  const attempt = (step: () => boolean) => {
     try {
-      data.image.removeAttribute?.('src');
+      if (step()) unconfirmed = true;
     } catch (error) {
       failures.push(error);
+      unconfirmed = true;
     }
+  };
+  if ('image' in data) {
+    attempt(() => {
+      data.image.removeAttribute?.('src');
+      return false;
+    });
   } else if ('document' in data) {
+    attempt(() => {
+      const layers = data.document.layers;
+      // Each canvas once, however many layers share it. The keys are listed first and each record is read on its own, so a record
+      // that cannot be read does not hide the ones beside it.
+      const seen = new Set<unknown>();
+      for (const key of Object.keys(layers)) {
+        attempt(() => {
+          const raster = layers[key]?.bitmap as
+            { getContext?: unknown; width: number; height: number } | null | undefined;
+          if (!raster?.getContext || seen.has(raster)) return false;
+          seen.add(raster);
+          const standing = () => raster.width !== 0 || raster.height !== 0;
+          // A canvas that already reads 0 by 0 has nothing left to give back, which is also what a repeated try finds.
+          if (standing()) releaseCanvas(raster);
+          return standing();
+        });
+      }
+      return false;
+    });
+  }
+  return unconfirmed;
+}
+
+/**
+ * Frees the pixels of a result that no document holds. What cannot be confirmed freed is registered with the page scope as a
+ * question every producer the lane admits asks before it starts (PEWORK-1747, `OpenPhysicalScope.unconfirmed`): it tries the
+ * freeing again, answers yes while any of it is still not confirmed, and removes itself once it is. So a refused file whose backing
+ * would not reset keeps independent Opens, drops, Add Photo and Recover out, beside the lane that refused it and a replaced
+ * provider's, exactly as long as the memory is not confirmed gone, and no longer. It holds the result it cannot free, and nothing
+ * of an accepted one.
+ */
+function discard(data: ImageUploadResponse, scope: OpenPhysicalScope) {
+  const failures: unknown[] = [];
+  if (retirePass(data, failures)) {
     try {
-      for (const layer of Object.values(data.document.layers)) {
-        try {
-          const raster = layer.bitmap as { getContext?: unknown; width: number; height: number } | null | undefined;
-          if (raster?.getContext) releaseCanvas(raster);
-        } catch (error) {
-          failures.push(error);
-        }
+      // One key for each result, made without anything that can fail: a hand-back never throws, whatever it is handing back. A result
+      // that is handed back twice keeps the question it already has, so there is one for each result however often it is discarded.
+      let key = unretiredKeys.get(data);
+      if (key === undefined) {
+        key = `open-decode-lane:unretired:${Date.now().toString(36)}:${Math.random().toString(36).slice(2)}`;
+        unretiredKeys.set(data, key);
+      }
+      const question = key;
+      if (!scope.unconfirmed.has(question)) {
+        scope.unconfirmed.set(question, () => {
+          const stillUnconfirmed = retirePass(data, []);
+          if (!stillUnconfirmed) scope.unconfirmed.delete(question);
+          return stillUnconfirmed;
+        });
       }
     } catch (error) {
       failures.push(error);
     }
   }
-  if (failures.length > 0) console.error('Open: freeing a result nobody holds failed', failures);
+  if (failures.length > 0) {
+    // Reporting is the last thing a hand-back does and never decides it: a console that throws must not skip what follows.
+    try {
+      console.error('Open: freeing a result nobody holds failed', failures);
+    } catch {
+      // Nothing more can be said.
+    }
+  }
 }
 
 export function createOpenDecodeLane(
-  /** `isWanted` turns false once the lane was unmounted: a decode asks it before each expensive step and stops there. */
+  /** `isWanted` turns false once the lane was unmounted or the command stopped wanting the file: a decode asks it before each expensive step and stops there. */
   decode: (file: File, isWanted: () => boolean) => Promise<ImageUploadResponse>,
-  reports: LaneReports
+  reports: LaneReports,
+  /**
+   * What every lane of the page can see of the custodies that are physically running (see `open-physical-scope.ts`). The app's
+   * provider passes the page's scope, so a provider that is replaced while its decode is still running cannot let the new one
+   * start another beside it; a lane made without one has a scope of its own and behaves as it always did.
+   */
+  physical: OpenPhysicalScope = createOpenPhysicalScope(),
+  /**
+   * Whether a document gesture is open. The first command admitted owns the document: a producer starts nothing while one is, as a
+   * stroke starts nothing while a decode holds the page, so the two never end in a write the Store refuses (PEWORK-1749).
+   */
+  gestureIsOpen: () => boolean = () => false
 ): OpenDecodeLane {
+  /** This lane, for the scope's notices to the lanes that are not it. */
+  const self = {};
   let mounted = true;
   /**
    * Counts unmounts. A hold or a decode belongs to the lifetime it began in: a provider that was torn down and mounted again
@@ -165,6 +290,8 @@ export function createOpenDecodeLane(
   function end(token: symbol) {
     if (custody?.token !== token) return;
     custody = null;
+    physical.decoding.delete(token);
+    physical.reserved.delete(token);
     stopClock();
     try {
       reports.idle();
@@ -172,25 +299,148 @@ export function createOpenDecodeLane(
       // The custody is already free: a notice that fails strands nothing.
       console.error('Open: the notice that the lane is free failed', error);
     }
+    // Another lane of the page may have refused a command for want of this custody: it is told too, and one that fails strands nothing.
+    for (const [lane, notify] of [...physical.listeners]) {
+      if (lane === self) continue;
+      try {
+        notify();
+      } catch (error) {
+        console.error('Open: the notice that another lane is free failed', error);
+      }
+    }
   }
 
-  function refuse() {
+  /** Whether memory an earlier command owned is still not confirmed freed; each question tries once more to confirm it. */
+  function memoryIsUnconfirmed(): boolean {
+    for (const stillHeld of [...physical.unconfirmed.values()]) {
+      try {
+        if (stillHeld()) return true;
+      } catch (error) {
+        // A question that cannot answer is not an answer that the memory is free: the file is refused, and a later question that
+        // answers no lets it through. The report cannot replace that outcome.
+        try {
+          console.error('Open: the question whether memory is confirmed freed failed', error);
+        } catch {
+          // The sink failed; the refusal stands.
+        }
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** A question that cannot answer is not an answer that no gesture is open. */
+  function gestureHolds(): boolean {
     try {
-      reports.busy(custody?.phase === 'decoding' ? custody.name : null, overdue);
+      return gestureIsOpen();
+    } catch (error) {
+      try {
+        console.error('Open: the question whether a gesture is open failed', error);
+      } catch {
+        // The sink failed; the refusal stands.
+      }
+      return true;
+    }
+  }
+
+  function refuseGestureOpen() {
+    try {
+      if (reports.gestureOpen) reports.gestureOpen();
+      else reports.busy(null, false);
+    } catch (error) {
+      console.error('Open: the notice about a refused file failed', error);
+    }
+  }
+
+  function refuseUnconfirmed() {
+    try {
+      if (reports.unconfirmed) reports.unconfirmed();
+      else reports.busy(null, true);
+    } catch (error) {
+      console.error('Open: the notice about a refused file failed', error);
+    }
+  }
+
+  /** The file of a custody another lane began, if one is decoding: the memory it uses is not this lane's to count or to end. */
+  function decodingElsewhere(token: symbol): string | null {
+    for (const [other, name] of physical.decoding) if (other !== token) return name;
+    return null;
+  }
+
+  /**
+   * The last look before a hold turns into a decode: a custody another lane began since this one was taken stops this one before
+   * any read or canvas, and the hold is ended and the refusal said. Holds that have not begun already keep a second lane out, so
+   * this is the defence for any other way the page could reach two begun custodies, not a path the lanes take today.
+   */
+  function refusedForForeignDecode(token: symbol): boolean {
+    const name = decodingElsewhere(token);
+    if (name === null) return false;
+    try {
+      end(token);
+    } finally {
+      refuse(name);
+    }
+    return true;
+  }
+
+  function refuse(holder: string | null = custody?.phase === 'decoding' ? custody.name : null) {
+    try {
+      reports.busy(holder, overdue);
     } catch (error) {
       console.error('Open: the notice about a refused command failed', error);
     }
   }
 
-  function reserve(): ReservationHandle | null {
+  /** The custody record when `handle` is the exact hold the lane issued, still reserved and in the lifetime it began in; else null. */
+  function reservedBy(handle: OpenReservation | null | undefined) {
+    return custody?.phase === 'reserved' && custody.handle === handle && alive(custody.born) ? custody : null;
+  }
+
+  function reserve(): OpenReservation | null {
+    const born = lifetime;
     if (!mounted) return null;
     if (custody) {
       refuse();
       return null;
     }
+    // A custody this lane does not hold is another (replaced) provider's decode that has not ended: not free, whatever this lane knows.
+    const elsewhere = physical.decoding.values().next();
+    if (!elsewhere.done) {
+      refuse(elsewhere.value);
+      return null;
+    }
+    // Another lane's hold that has not started to decode is as much a custody: its command may be asking a question or showing a
+    // chooser, and a second command of another lane asking beside it is what the hold is for (PEMSG-7566).
+    if (physical.reserved.size > 0) {
+      refuse(null);
+      return null;
+    }
+    // The command admitted first owns the document (PEWORK-1749): a stroke, a drag or a pending edit that is open settles before any
+    // file is asked about, so no question is put over it and nothing is half-opened beside it. A gesture that opens later, while a
+    // chooser is showing, is stopped again where the hold turns into a decode.
+    if (gestureHolds()) {
+      refuseGestureOpen();
+      return null;
+    }
+    // The question above ran page code that may have reserved in this lane or another, torn this lane down or begun a decode: a
+    // request takes the custody only while it is still free and in the lifetime it began in, so a reentrant reservation is never
+    // overwritten and never strands the one that was made first (PEWORK-1752).
+    if (!alive(born)) return null;
+    if (custody || physical.decoding.size > 0 || physical.reserved.size > 0) {
+      refuse();
+      return null;
+    }
     const token = Symbol('open-custody');
-    const born = lifetime;
-    custody = { token, phase: 'reserved' };
+    const handle: OpenReservation = Object.freeze({
+      // The hold's own lifetime: it stays live through the decode it became, and ends with the custody.
+      isLive: () => alive(born) && custody?.token === token,
+      release: () => {
+        if (reservedBy(handle)) end(token);
+      },
+    });
+    custody = { token, phase: 'reserved', handle, born };
+    // Recorded before any report, so a report that reserves in another lane finds this hold.
+    physical.reserved.add(token);
     startClock();
     try {
       reports.started();
@@ -200,36 +450,39 @@ export function createOpenDecodeLane(
     }
     // The notice may have ended this hold (an unmount ends every hold that has no decode, and a release ends its own) and let
     // another command take the custody: the command that asked is then not admitted, and counts and asks nothing.
-    if (custody?.token !== token) return null;
-    return {
-      token,
-      born,
-      release: () => {
-        if (custody?.token === token && custody.phase === 'reserved') end(token);
-      },
-    };
+    return reservedBy(handle) ? handle : null;
   }
 
-  function claimOn(data: ImageUploadResponse, token: symbol, born: number): OpenClaim {
+  /**
+   * `commandWanted` is the command's answer, asked once when the decode settled and never again: a command that no longer wanted
+   * the file then gets a claim that is not live from the start, whose guard refuses and whose data the lane frees on release
+   * unless the publisher says it accepted it; a publisher that ignores `isLive` and the guard keeps what it opened. It is frozen
+   * on purpose: the import moves the revision the command's question compares, so asking it again during the import would end
+   * the very import that was admitted.
+   */
+  function claimOn(data: ImageUploadResponse, token: symbol, born: number, commandWanted: boolean): OpenClaim {
     let released = false;
-    let refused = false;
+    let refused = !commandWanted;
+    const held = () => commandWanted && alive(born) && custody?.token === token;
     const stillHeld = () => {
-      if (alive(born) && custody?.token === token) return true;
+      if (held()) return true;
       refused = true;
       return false;
     };
     return {
       data,
+      isLive: held,
       guard: (approval) => ({
         isCurrent: () => stillHeld() && (approval?.isCurrent() ?? true),
         renew: async () => stillHeld() && (approval ? await approval.renew() : true) && stillHeld(),
       }),
+      runAsOwner: (fn) => (held() ? runAsForegroundOwner({ token, permitted: held }, fn) : fn()),
       release: (outcome) => {
         if (released) return;
         released = true;
         // The custody is handed on even when freeing the refused file throws. A document that holds the data is never freed.
         try {
-          if (outcome === 'refused' || (outcome === undefined && refused)) discard(data);
+          if (outcome === 'refused' || (outcome === undefined && refused)) discard(data, physical);
         } finally {
           end(token);
         }
@@ -237,16 +490,37 @@ export function createOpenDecodeLane(
     };
   }
 
-  /** Turns the command's hold into the decode of `file`. It ends only when this load, and any publication of it, has ended. */
-  async function run(file: File, token: symbol, born: number): Promise<OpenClaim | null> {
+  /**
+   * Turns the command's hold into the decode of `file`. It ends only when this load, and any publication of it, has ended.
+   * `wanted` is the command's own question whether this file is still wanted: asked before each expensive step of the decode, so
+   * a command that was overtaken or revoked while the file was being read starts no further work, and a decode that stopped for it
+   * is given no claim. That is silent, as a publisher that refused the data always was: only the question asked at the door says
+   * that a file was not opened. A decode that ran to its end is handed out as a claim whatever `wanted` says by then.
+   */
+  async function run(file: File, token: symbol, born: number, wanted: () => boolean): Promise<OpenClaim | null> {
     custody = { token, phase: 'decoding', name: file.name };
+    physical.reserved.delete(token);
+    physical.decoding.set(token, file.name);
     startClock();
+    // Set when the decoder was told to stop because of the command, not because the provider went away: whatever it then ends
+    // with is its stop, not a failure of the file.
+    let stoppedForCommand = false;
+    const decoderMayGoOn = () => {
+      if (!alive(born)) return false;
+      if (wanted()) return true;
+      stoppedForCommand = true;
+      return false;
+    };
     let data: ImageUploadResponse;
     try {
-      data = await decode(file, () => alive(born));
+      data = await decode(file, decoderMayGoOn);
     } catch (error) {
       const current = alive(born);
       end(token);
+      if (current && stoppedForCommand) {
+        console.error('Open: a load that was no longer wanted ended with', error);
+        return null;
+      }
       if (current) {
         reports.dropped(file.name, 'failed');
         throw error;
@@ -254,51 +528,99 @@ export function createOpenDecodeLane(
       console.error('Failed to load image:', error);
       return null;
     }
+    // The command is asked once, now that the file is decoded; the question may unmount the lane, so the lifetime is read after
+    // it. A decode that ran to its end is handed out even when the command stopped wanting it meanwhile, as a claim that is not
+    // live: the import refuses it at its entry and its data is freed on that answer.
+    const commandWanted = wanted();
     if (!alive(born)) {
       try {
-        discard(data);
+        discard(data, physical);
       } finally {
         end(token);
       }
       return null;
     }
-    return claimOn(data, token, born);
+    return claimOn(data, token, born, commandWanted);
   }
 
   return {
     reserve,
-    holds: (reservation) => {
-      const handle = reservation as Partial<ReservationHandle> | null | undefined;
-      return (
-        typeof handle?.token === 'symbol' &&
-        typeof handle.born === 'number' &&
-        alive(handle.born) &&
-        custody?.token === handle.token &&
-        custody.phase === 'reserved'
-      );
-    },
+    holds: (reservation) => reservedBy(reservation) !== null,
     begin: (reservation, name) => {
-      const handle = reservation as Partial<ReservationHandle> | null | undefined;
-      if (
-        typeof handle?.token !== 'symbol' ||
-        typeof handle.born !== 'number' ||
-        !alive(handle.born) ||
-        custody?.token !== handle.token ||
-        custody.phase !== 'reserved'
-      )
+      // Only the exact handle this lane issued, still reserved: a copy of it is not the hold, and confers nothing.
+      const current = reservedBy(reservation);
+      if (!current) return null;
+      const { token, born } = current;
+      const stillHeld = () => custody === current;
+      // A command that decodes by itself starts nothing beside memory an earlier command left unconfirmed: its hold is ended here
+      // (the command's own release is then a no-op), the refusal is said, and `null` tells it that nothing started.
+      const unconfirmed = memoryIsUnconfirmed();
+      // The questions ran code of the page (a close, a report) that may have given this hold back, replaced it, torn the lane down or
+      // begun this very hold (a nested begin of the same command): only the exact hold, still not begun, goes on or is refused, and
+      // whatever took its place, or became of it, is left as it is, whatever the answer was.
+      if (!stillHeld()) return null;
+      if (unconfirmed) {
+        try {
+          end(token);
+        } finally {
+          refuseUnconfirmed();
+        }
         return null;
-      const { token } = handle;
+      }
+      if (gestureHolds()) {
+        // The probe ran page code: a nested begin of this very hold may have promoted it, and that producer is not this call's to end.
+        if (!stillHeld()) return null;
+        try {
+          end(token);
+        } finally {
+          refuseGestureOpen();
+        }
+        return null;
+      }
+      if (!stillHeld()) return null;
+      if (refusedForForeignDecode(token)) return null;
       custody = { token, phase: 'decoding', name };
+      physical.reserved.delete(token);
+      physical.decoding.set(token, name);
       startClock();
-      return () => end(token);
+      const isLive = () => alive(born) && custody?.token === token;
+      return Object.assign(() => end(token), {
+        isLive,
+        runAsOwner: <T>(fn: () => T): T => (isLive() ? runAsForegroundOwner({ token, permitted: isLive }, fn) : fn()),
+      });
     },
     enter: (file, isWanted, reservation) => {
       if (!mounted) return Promise.resolve(null);
-      const handle = (reservation ?? reserve()) as ReservationHandle | null;
+      const handle = reservation ?? reserve();
       if (!handle) return Promise.resolve(null);
-      // Only the hold this command took, and still reserved, may go on: one that ended meanwhile (an unmount ends every hold that
-      // has no decode, and the command may have given it back) or was replaced starts nothing and releases nothing.
-      const holds = () => custody?.token === handle.token && custody.phase === 'reserved';
+      // Only the exact hold this command took, and still reserved, may go on: one that ended meanwhile (an unmount ends every hold
+      // that has no decode, and the command may have given it back), was replaced, promoted by a nested command or is only a copy
+      // of a handle starts nothing and releases nothing.
+      const current = reservedBy(handle);
+      if (!current) return Promise.resolve(null);
+      const holds = () => custody === current;
+      // Before any question or decode: the file is not read while memory an earlier command owned is not confirmed freed.
+      const unconfirmed = memoryIsUnconfirmed();
+      // The questions ran code of the page that may have given the hold back, replaced it, torn the lane down or begun this very hold:
+      // nothing more is asked of the command and nothing is said, and what took the hold's place, or became of it, is left as it is.
+      if (!holds()) return Promise.resolve(null);
+      if (unconfirmed) {
+        // The hold goes first (its end clears an older notice), then the refusal is said, so the notice that stays is this one.
+        try {
+          handle.release();
+        } finally {
+          refuseUnconfirmed();
+        }
+        return Promise.resolve(null);
+      }
+      if (gestureHolds()) {
+        try {
+          handle.release();
+        } finally {
+          refuseGestureOpen();
+        }
+        return Promise.resolve(null);
+      }
       if (!holds()) return Promise.resolve(null);
       // A request that can no longer open spends no decode, and gives the custody back, whatever the question does.
       let wanted: boolean;
@@ -319,14 +641,47 @@ export function createOpenDecodeLane(
         }
         return Promise.resolve(null);
       }
-      return run(file, handle.token, handle.born);
+      // Once the command stops wanting the file it never wants it again (its revision only moves on), however the question answers
+      // later, and a question that throws is a no.
+      let lapsed = false;
+      const wantedStill = () => {
+        if (lapsed) return false;
+        try {
+          lapsed = !isWanted();
+        } catch (error) {
+          console.error('Open: the question whether the file is still wanted failed', error);
+          lapsed = true;
+        }
+        return !lapsed;
+      };
+      // The question may also have opened a gesture (a callback that starts a stroke or an edit as it answers): the command admitted
+      // first owns the document, so the exact hold, still only reserved, is given back and nothing decodes. A hold that was
+      // promoted by a nested command is not this one's to end: it was checked above and `release` ends only a reserved hold.
+      if (gestureHolds()) {
+        try {
+          handle.release();
+        } finally {
+          refuseGestureOpen();
+        }
+        return Promise.resolve(null);
+      }
+      // After every question the command was asked, and immediately before the hold turns into a decode. The last question may have
+      // promoted this very hold (a nested command), so the exact hold is asked once more: a second producer never starts beside it.
+      if (!holds()) return Promise.resolve(null);
+      if (refusedForForeignDecode(current.token)) return Promise.resolve(null);
+      return run(file, current.token, current.born, wantedStill);
     },
     mount: () => {
       mounted = true;
+      physical.listeners.set(self, () => reports.idle());
+      // A write refused for the decode that holds the page is told as that file being opened (PEWORK-1749).
+      physical.refusals.set(self, () => refuse(physical.decoding.values().next().value ?? null));
     },
     unmount: () => {
       mounted = false;
       lifetime++;
+      physical.listeners.delete(self);
+      physical.refusals.delete(self);
       // A hold with no decode is only a promise to ask; its command is told by the provider going away. A decode keeps its custody.
       if (custody?.phase === 'reserved') end(custody.token);
     },
@@ -334,6 +689,8 @@ export function createOpenDecodeLane(
 }
 
 const heldUploads = new WeakMap<ImageUploadResponse, OpenClaim>();
+/** The key of the question a result that could not be confirmed freed left with a scope: one for each result, whatever the scope. */
+const unretiredKeys = new WeakMap<ImageUploadResponse, string>();
 /** What `publishUpload` has been given: a picker request's data is published once. */
 const publishedUploads = new WeakSet<ImageUploadResponse>();
 
@@ -350,12 +707,60 @@ export function outcomeOf(published: unknown): OpenOutcome | undefined {
 }
 
 /**
+ * Failures an importer has said came before it published anything (PEWORK-1672, PEMSG-7422), keyed by the exact decoded data it
+ * was importing and naming the thrown object only weakly. The data is the key, so a mark ends with the data and a long-lived
+ * error object (kept by a diagnostic, or thrown again) can never keep a decoded document alive (PEMSG-7471); an error that is
+ * shared or thrown again later cannot refuse another import's data; and a mark is spent when it is read.
+ */
+const refusedBeforePublication = new WeakMap<ImageUploadResponse, WeakRef<object>>();
+
+/**
+ * The importer's statement, made where it throws, that this failure came before anything was published: it opened nothing from
+ * `data`, so `data` belongs to no one. Only the object that is thrown is marked, so the error the caller receives is the
+ * original one; a failure that cannot be marked (a thrown primitive) stays not known, as does every failure that is not marked,
+ * for example one after the document was published.
+ */
+export function markRefusedBeforePublication(error: unknown, data: ImageUploadResponse): void {
+  if ((typeof error === 'object' && error !== null) || typeof error === 'function') {
+    refusedBeforePublication.set(data, new WeakRef(error));
+  }
+}
+
+/**
+ * `outcomeOf` for a publisher that threw while publishing `data`: `refused` when the importer marked this failure as one before
+ * publication of exactly this data, else not known. Reading spends the mark.
+ */
+export function outcomeOfFailure(error: unknown, data: ImageUploadResponse): OpenOutcome | undefined {
+  const mark = refusedBeforePublication.get(data);
+  refusedBeforePublication.delete(data);
+  const isObject = (typeof error === 'object' && error !== null) || typeof error === 'function';
+  return isObject && mark?.deref() === error ? 'refused' : undefined;
+}
+
+/**
+ * Frees the decoded pixels of data that no document holds, for a command that decoded it itself and has no claim to release
+ * (Recover): the same freeing a refused claim does, once per canvas, and nothing is thrown. Only for data whose import said it
+ * opened nothing from it, `refused` by its answer or by a failure marked as before publication.
+ */
+export function discardUnpublished(data: ImageUploadResponse, scope: OpenPhysicalScope = openPhysicalScope()): void {
+  discard(data, scope);
+}
+
+/**
  * Publishes what a picker request resolved with, then ends its custody, however publishing went, and frees the data when the
  * publisher says it opened nothing. Data is published once: a second publication of it is refused without publishing.
+ * The publisher is given the approval guard and `isLive`, the claim's own lifetime, which it hands to the import as the
+ * caller's authority so that an import whose provider is gone starts no further work (data with no claim is always live), and
+ * `runAsOwner`, which the import wraps its synchronous commit in so the Store's foreground gate admits it (PEWORK-1749; data with no
+ * claim runs it undelegated).
  */
 export async function publishUpload<T>(
   data: ImageUploadResponse,
-  publish: (guard: (approval?: ReplacementApproval) => ReplacementApproval | undefined) => Promise<T>
+  publish: (
+    guard: (approval?: ReplacementApproval) => ReplacementApproval | undefined,
+    isLive: () => boolean,
+    runAsOwner: <R>(fn: () => R) => R
+  ) => Promise<T>
 ): Promise<T> {
   if (publishedUploads.has(data)) throw new Error('This file was already published');
   publishedUploads.add(data);
@@ -363,9 +768,16 @@ export async function publishUpload<T>(
   heldUploads.delete(data);
   let outcome: OpenOutcome | undefined;
   try {
-    const published = await publish(claim ? claim.guard : (approval) => approval);
+    const published = await publish(
+      claim ? claim.guard : (approval) => approval,
+      claim ? claim.isLive : () => true,
+      claim ? claim.runAsOwner : (fn) => fn()
+    );
     outcome = outcomeOf(published);
     return published;
+  } catch (error) {
+    outcome = outcomeOfFailure(error, data);
+    throw error;
   } finally {
     claim?.release(outcome);
   }

@@ -7,6 +7,8 @@ import {
   copySelectionToCanvas,
   getActiveSelection,
   selectionCopySize,
+  type ClipboardCanvas,
+  type StrandedCanvasSink,
 } from '../util/selection.ts';
 import { admitAppendCopy, probeAppendCopy, type AppendCharge } from './append-admission.ts';
 import { getExportMemoryPolicy } from './export-memory-gate.ts';
@@ -52,6 +54,25 @@ const PREFLIGHTED_CLIPBOARD_MIME_TYPES = new Set([
 
 const mimeEssence = (mimeType: string) => mimeType.split(';', 1)[0].trim().toLowerCase();
 
+/** What a paste says when the ledger will not let it hold the clipboard's image while it copies it. */
+const CLIPBOARD_PIN_REFUSAL: RasterCommandRefusal = {
+  code: 'over-memory-budget',
+  message: 'Paste unavailable: the clipboard image could not be kept in memory while it is copied. Try again.',
+};
+
+/** What a copy says when memory from a copy that could not be published (an earlier one, or this one's scratch) is still held. */
+const STALLED_COPY_REFUSAL: RasterCommandRefusal = {
+  code: 'over-memory-budget',
+  message: 'Not copied: memory used by a clipboard copy could not be released. Reload the page to continue.',
+};
+
+/** What Layer via Copy says when memory from an earlier snapshot it could not publish is still held. */
+const STALLED_LAYER_REFUSAL: RasterCommandRefusal = {
+  code: 'over-memory-budget',
+  message:
+    'Layer not added: memory held by an earlier clipboard image could not be released. Reload the page to continue.',
+};
+
 /** What a paste says when memory from an earlier rejected bitmap is still held: it cannot start another producer beside it. */
 const STALLED_RETIREMENT_REFUSAL: RasterCommandRefusal = {
   code: 'over-memory-budget',
@@ -62,13 +83,53 @@ const STALLED_RETIREMENT_REFUSAL: RasterCommandRefusal = {
 /**
  * The exact cleanup owed for a rejected clipboard bitmap whose `close` threw: its backing may still be held, so its charge stays
  * on the ledger (nothing is credited for an uncertain bitmap) and this closes that same object and only then gives the bytes
- * back. Retried before the next paste, which is refused until it is confirmed.
+ * back. Retried before the next copy, paste or Layer via Copy, each refused until it is confirmed.
  */
 const stalledRetirements: (() => void)[] = [];
 
 /** For tests: forgets the cleanups that stalled, so one test's fault cannot refuse another's paste. */
 export function resetStalledClipboardRetirementsForTests() {
   stalledRetirements.length = 0;
+}
+
+/**
+ * Ends a snapshot the copy made and did not publish (the ledger refused to keep it, or kept nothing and threw): its backing is
+ * reset and only a reset that is confirmed gives the reservation back. A reset that is not confirmed leaves the reservation where
+ * it is (nothing is credited for backing that may still be held) and keeps the exact cleanup, which is retried before the next
+ * copy, paste or Layer via Copy, each refused until it is confirmed (PEWORK-1664, PEMSG-7607, PEMSG-7630).
+ */
+function settleUnpublishedSnapshot(
+  canvases: readonly { width: number; height: number }[],
+  pending: { fail: () => void } | undefined
+): void {
+  const confirmedReset = () => {
+    for (const canvas of canvases) releaseCanvas(canvas);
+    return canvases.every((canvas) => canvas.width === 0 && canvas.height === 0);
+  };
+  if (confirmedReset()) {
+    pending?.fail();
+    return;
+  }
+  console.error('An unpublished clipboard snapshot could not be reset');
+  // Without a reservation nothing is counted for it, so there is nothing to keep counted and nothing to refuse for.
+  if (!pending) return;
+  stalledRetirements.push(() => {
+    if (!confirmedReset()) throw new Error('The clipboard snapshot is still not reset');
+    pending.fail();
+  });
+}
+
+/**
+ * With a ledger, a command that is about to allocate retries the cleanups that stalled first and is refused, saying so, while one
+ * is still owed: nothing is allocated beside memory that may still be held (PEMSG-7607, PEMSG-7630). True when it was refused.
+ */
+function refusedWhileRetirementOwed(
+  refusal: RasterCommandRefusal,
+  scope: ReturnType<typeof commandStatusScope>
+): boolean {
+  if (!getWorkspaceLedger() || drainStalledRetirements()) return false;
+  reportAppendRefusal(refusal, scope);
+  return true;
 }
 
 /** Retries the cleanups that stalled, each on its own exact object. True when none is left. */
@@ -285,7 +346,7 @@ export const useSelectionClipboard = () => {
     pos: documentToCanvasPos(selection.pos, documentFrame),
   });
 
-  function copySelectionSnapshot(selection: Selection) {
+  function copySelectionSnapshot(selection: Selection, stranded?: StrandedCanvasSink) {
     const sourceCanvas = canvasRef.current;
     const imageSize = documentFrameSize(documentFrame);
     const backingScale = Number(sourceCanvas?.getAttribute('data-hidpi-ratio'));
@@ -303,7 +364,7 @@ export const useSelectionClipboard = () => {
             ? sourceCanvas.height / imageSize.height
             : 1,
     };
-    return copySelectionToCanvas(sourceCanvas, inCanvasSpace(selection), imageSize, sourceScale);
+    return copySelectionToCanvas(sourceCanvas, inCanvasSpace(selection), imageSize, sourceScale, stranded);
   }
 
   /** The size the snapshot of `selection` will have, or null when it would copy nothing. */
@@ -320,6 +381,8 @@ export const useSelectionClipboard = () => {
 
   function copySelection(selection: Selection | null | undefined = activeSelection): boolean {
     if (!selection) return false;
+    // With a ledger, memory an earlier unpublished snapshot still holds is not credited and nothing is allocated beside it (PEMSG-7607).
+    if (refusedWhileRetirementOwed(STALLED_COPY_REFUSAL, commandStatusScope(getCurrentState()))) return false;
     // PEWORK-1538: reserved beside whatever the clipboard still holds, so a refused copy keeps the clipboard, the
     // selection and History as they were.
     const size = snapshotSize(selection);
@@ -328,10 +391,22 @@ export const useSelectionClipboard = () => {
     // Nothing to copy: taking the snapshot would still decode the selection's mask, with no room asked for it.
     if (!size) return false;
     const pending = reservation?.pending;
+    // The snapshot this copy made and has not yet published: what it must reset before it gives the reservation back.
+    let unpublished: { width: number; height: number } | null = null;
+    // Canvases the copy made inside and could not confirm reset (a failed draw, no 2D context, a mask's scratch): they never reach
+    // this function, so what is owed for them is only known through here (PEMSG-7632).
+    const stranded: ClipboardCanvas[] = [];
 
     try {
-      const snapshot = copySelectionSnapshot(selection);
+      const snapshot = copySelectionSnapshot(selection, (canvas) => stranded.push(canvas));
       if (!snapshot) return false;
+      unpublished = snapshot.bitmap;
+      // A scratch that may still be held shares the reservation the snapshot is about to take over: nothing is published, and
+      // the finally below keeps the reservation counted until every one of them is confirmed reset.
+      if (stranded.length > 0) {
+        reportAppendRefusal(STALLED_COPY_REFUSAL, commandStatusScope(getCurrentState()));
+        return false;
+      }
 
       const clipboard: SelectionClipboard = {
         bitmap: snapshot.bitmap,
@@ -347,12 +422,17 @@ export const useSelectionClipboard = () => {
         if (!held.ok) return false;
         selectionClipboardCharge.hold(snapshot.bitmap, held.lease);
       }
+      // From here the clipboard's charge settles the snapshot: it holds it (a store that has closed gives the lease back at once),
+      // or there is no ledger and nothing counted.
+      unpublished = null;
       dispatch({ type: 'SET_SELECTION_CLIPBOARD', payload: clipboard });
       dispatch({ type: 'MARK_SELECTION_COPIED', payload: { id: selection.id } });
 
       return true;
     } finally {
-      if (pending?.state === 'pending') pending.fail();
+      const owed = unpublished ? [...stranded, unpublished] : stranded;
+      if (owed.length > 0) settleUnpublishedSnapshot(owed, pending?.state === 'pending' ? pending : undefined);
+      else if (pending?.state === 'pending') pending.fail();
     }
   }
 
@@ -362,6 +442,8 @@ export const useSelectionClipboard = () => {
     const currentState = getCurrentState();
     const currentClipboard = currentState.selectionClipboard;
     if (!currentClipboard) return false;
+    // As for the system paste: no clone beside memory an earlier snapshot or rejected bitmap may still hold (PEMSG-7630).
+    if (refusedWhileRetirementOwed(STALLED_RETIREMENT_REFUSAL, commandStatusScope(currentState))) return false;
 
     // The paste's own surface. The append keeps an immutable copy of it, never the surface itself.
     let copy: ReturnType<typeof cloneBitmapToCanvas> | undefined;
@@ -379,7 +461,15 @@ export const useSelectionClipboard = () => {
         return false;
       }
       const ledger = getWorkspaceLedger();
-      if (ledger) giveBackSource = selectionClipboardCharge.borrow(ledger, currentClipboard.bitmap);
+      if (ledger) {
+        const pinned = selectionClipboardCharge.borrow(ledger, currentClipboard.bitmap);
+        // A reader that could not be pinned would copy a raster the ledger may stop counting under it: refused before the clone.
+        if (!pinned) {
+          reportAppendRefusal(CLIPBOARD_PIN_REFUSAL, commandStatusScope(currentState));
+          return false;
+        }
+        giveBackSource = pinned;
+      }
       copy = cloneBitmapToCanvas(currentClipboard.bitmap);
       const created = await createLayerFromBitmapRef.current(
         {
@@ -563,6 +653,8 @@ export const useSelectionClipboard = () => {
   async function layerViaCopy(scope = captureDocumentRequestScope()): Promise<boolean> {
     if (!isDocumentRequestCurrent(scope)) return false;
     if (!activeSelection) return false;
+    // Before the discard below, which cannot be taken back, and before anything is allocated (PEMSG-7630).
+    if (refusedWhileRetirementOwed(STALLED_LAYER_REFUSAL, commandStatusScope(getCurrentState()))) return false;
 
     // PEWORK-1443, PEWORK-1538: the discard below cannot be taken back, so a full ledger has to refuse before it, for
     // the copy's scratch and for the append. Nothing from here to the append's own admission awaits.

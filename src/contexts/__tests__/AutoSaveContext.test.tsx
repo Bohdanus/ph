@@ -352,9 +352,11 @@ describe('AutoSaveProvider: save trigger', () => {
       { top, background },
       storeState.totalSize,
       storeState.documentFrame,
-      undefined,
+      // The last look before the rasterization (PEMSG-7530); it answers no layers of its own.
+      expect.any(Function),
       300
     );
+    expect(savePsdMock.mock.calls[0]![3]()).toBeUndefined();
     expect(saveAutosaveMock).toHaveBeenCalledTimes(1);
     expect(saveAutosaveMock.mock.calls[0]![0].metadata.background).toEqual({
       version: 1,
@@ -990,8 +992,16 @@ describe('AutoSaveProvider: recoverFromAutosave', () => {
     expect(loadPsdMock.mock.calls[0][1]?.isWanted?.()).toBe(true);
     expect(setImageFromUploadMock).toHaveBeenCalledWith(
       { fileName: baseMetadata.fileName, document: { size: TOTAL_SIZE, layers: psdLayers, warnings: [] } },
-      { hasUnsavedChanges: true, startedAtRevision: 0, approval: expect.any(Object), onPublished: expect.any(Function) }
+      {
+        hasUnsavedChanges: true,
+        startedAtRevision: 0,
+        callerIsLive: expect.any(Function),
+        approval: expect.any(Object),
+        onPublished: expect.any(Function),
+      }
     );
+    // The grant it began under is still the owner, so the import's own authority question is answered yes.
+    expect(setImageFromUploadMock.mock.calls[0][1]?.callerIsLive?.()).toBe(true);
     expect(clearAutosaveMock).not.toHaveBeenCalled();
     expect(api.autosaveMetadata).toBe(null);
   });

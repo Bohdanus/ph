@@ -51,6 +51,7 @@ import { FileProvider, useFile } from '../useFile.tsx';
 import { KeyboardEventsProvider } from '../../hooks/useKeyboardEvents.tsx';
 import { useLayers } from '../useLayer.ts';
 import { useSelectionClipboard } from '../useSelectionClipboard.ts';
+import { asDecodingOwner } from '../../__tests__/fixtures/foreground-owner.ts';
 
 /**
  * PEWORK-581: the routes that open, create or add pixels, in the workspace shell (photos parked, none active). The store
@@ -160,7 +161,8 @@ let serial = 0;
 const send = (action: Action) => act(() => routes.dispatch(action));
 const openPhoto = () => send(openAction(`p581-routes-${++serial}`));
 const park = () => {
-  send({ type: 'PARK_LIVE_DOCUMENT' });
+  // Made as the decoding command's own write when one decodes (PEWORK-1749: the Store refuses anyone else's); with none, an ordinary park.
+  act(() => asDecodingOwner(() => routes.dispatch({ type: 'PARK_LIVE_DOCUMENT' })));
   expect(routes.store.isWorkspaceShell()).toBe(true);
 };
 

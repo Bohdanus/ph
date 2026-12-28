@@ -17,7 +17,10 @@ import {
   claimDocumentGesture,
   isDocumentGestureOpen,
   isDocumentOperationHeld,
+  refuseWhileDocumentGestureOpen,
+  refuseWhileOperationHeld,
   resetDocumentGestures,
+  subscribeHeldOperationRefusal,
   transferDocumentGestureToOperation,
 } from '../document-gesture.ts';
 import {
@@ -182,6 +185,56 @@ describe('usePaintStroke with a pending edit', () => {
     expect(isDocumentGestureOpen()).toBe(false);
     expect(settled).toHaveLength(1);
     expect(rollbacks).toEqual([]);
+  });
+
+  it('commands refused meanwhile leave the real edit running: it still commits exactly once, and the next command is accepted (PEWORK-1633)', async () => {
+    const { result } = renderStroke(asyncTool());
+    strokeToPointerUp(result);
+    const said = vi.fn();
+    const off = subscribeHeldOperationRefusal(said);
+
+    // The commands a user can press while the worker computes: history, a shortcut, a tool or layer choice all ask these.
+    expect(refuseWhileDocumentGestureOpen()).toBe(true);
+    expect(refuseWhileOperationHeld()).toBe(true);
+    off();
+
+    expect(said).toHaveBeenCalledTimes(2);
+    expect(rollbacks).toEqual([]);
+    expect(pending!.operation.state()).not.toBe('aborted');
+    expect(isDocumentOperationHeld()).toBe(true);
+
+    const outcome = await deliverResult();
+    expect(outcome).toMatchObject({ status: 'committed', durability: 'memory' });
+    expect(history.appends).toBe(1);
+    expect(rollbacks).toEqual([]);
+    expect(isDocumentGestureOpen()).toBe(false);
+    // A fresh deliberate command after the settlement is accepted, and says nothing.
+    const after = vi.fn();
+    const offAfter = subscribeHeldOperationRefusal(after);
+    expect(refuseWhileDocumentGestureOpen()).toBe(false);
+    expect(refuseWhileOperationHeld()).toBe(false);
+    offAfter();
+    expect(after).not.toHaveBeenCalled();
+  });
+
+  it('the explicit cancel still aborts the real edit once, fences its late result, and a listener that throws changes no refusal', async () => {
+    const { result } = renderStroke(asyncTool());
+    strokeToPointerUp(result);
+    const offThrowing = subscribeHeldOperationRefusal(() => {
+      throw new Error('notice sink failed');
+    });
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    expect(refuseWhileOperationHeld()).toBe(true);
+    expect(quiet).toHaveBeenCalledTimes(1);
+    quiet.mockRestore();
+    offThrowing();
+
+    expect(cancelDocumentOperation()).toBe(true);
+    expect(rollbacks).toHaveLength(1);
+    expect(isDocumentGestureOpen()).toBe(false);
+    // The worker's late answer is ignored: nothing appends.
+    expect(await deliverResult()).toBeNull();
+    expect(history.appends).toBe(0);
   });
 
   it('a duplicate or late response appends nothing more and never touches a newer claim', async () => {

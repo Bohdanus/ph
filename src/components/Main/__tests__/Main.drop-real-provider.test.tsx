@@ -1,4 +1,5 @@
 import { documentRequestCount } from '../../../hooks/document-requests.ts';
+import { asDecodingOwner } from '../../../__tests__/fixtures/foreground-owner.ts';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useLayoutEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -11,6 +12,7 @@ import { useLayers } from '../../../contexts/useLayer.ts';
 import { useHistory } from '../../../contexts/useHistory.ts';
 import {
   claimDocumentGesture,
+  isDocumentGestureOpen,
   releaseDocumentGesture,
   resetDocumentGestures,
 } from '../../../hooks/document-gesture.ts';
@@ -144,18 +146,27 @@ const snap = () => {
 
 function newBlank(color: string, w = 50, h = 40, clean = true) {
   act(() => {
-    probe.app.setBlankImage(
-      { color, opacity: 1, size: { width: w, height: h }, isBedrock: true },
-      clean ? { hasUnsavedChanges: false } : {}
+    // As the decoding command's own write when one is decoding (PEWORK-1749); with none it is an ordinary New.
+    asDecodingOwner(() =>
+      probe.app.setBlankImage(
+        { color, opacity: 1, size: { width: w, height: h }, isBedrock: true },
+        clean ? { hasUnsavedChanges: false } : {}
+      )
     );
   });
 }
-/** A real edit through production: a new blank layer appended to history, marks the document dirty. */
+/**
+ * A real edit through production: a new blank layer appended to history, marks the document dirty. While a decode holds the page
+ * the Store refuses an edit from anyone but the decoding command (PEWORK-1749), so an edit the test makes during one is made as
+ * that command's own admitted write: these scenarios pin what the import does if a change lands anyway.
+ */
 function editDocument() {
   act(() => {
-    probe.layers.createBlankLayer(
-      { color: '#00ff00', opacity: 1, pos: { x: 0, y: 0, width: 10, height: 10 }, isBedrock: false },
-      false
+    asDecodingOwner(() =>
+      probe.layers.createBlankLayer(
+        { color: '#00ff00', opacity: 1, pos: { x: 0, y: 0, width: 10, height: 10 }, isBedrock: false },
+        false
+      )
     );
   });
 }
@@ -350,19 +361,21 @@ describe('600/601 drop scenarios through the real provider', () => {
     expectReleasedOnce(1);
   });
 
-  it('S2g undo during the decode is a change: asked again', async () => {
+  it('S2g undo during the decode is refused by the Store: the document is unchanged and the first yes stands', async () => {
     const finishDecode = await dropWithPendingDecode({ dirty: true });
     const index = live().historyIndex;
+    const before = snap();
     await act(async () => {
       await probe.history.undo();
     });
     await flush();
-    expect(live().historyIndex).toBe(index - 1);
-    const undone = snap();
+    // PEWORK-1749: a history replay is an edit of the document, and only the decoding command's own publication may make one.
+    expect(live().historyIndex).toBe(index);
+    expect(snap()).toEqual(before);
     await finishDecode();
-    expect(dialog()).not.toBeNull();
-    await answerPrompt('cancel');
-    expect(snap()).toEqual(undone);
+    // Nothing changed after the yes, so it is not asked again, and the dropped file opens on it.
+    expect(dialog()).toBeNull();
+    expect(live().fileName).toBe('a.png');
   });
 
   it('S2h text typed but not yet placed during the decode is a change: asked', async () => {
@@ -464,58 +477,78 @@ describe('600/601 drop scenarios through the real provider', () => {
     await flush();
   };
 
-  it('S2l a stroke in progress when the image is ready: nothing is replaced until it ends, then asked', async () => {
-    const finishDecode = await dropWithPendingDecode({ dirty: false });
+  /**
+   * PEWORK-1749: the command admitted first owns the document. A file dropped while a stroke is open is refused with a notice and
+   * decodes nothing, so the stroke settles in the ordinary way instead of ending in a commit the Store refuses; and a stroke
+   * attempted while a decode holds the page is refused at its entry (see the S2 scenarios above and StoreContext.foreground-gate).
+   */
+  it('S2l a stroke in progress when a file is dropped: the file is refused with a notice, nothing is decoded, the stroke settles', async () => {
+    await withDocumentB();
     pressBrush();
     const before = snap();
-    await finishDecode();
+    drop(png('a.png'));
+    await flush();
+    expect(loadDocumentFile).not.toHaveBeenCalled();
+    expect(screen.getByTestId('file-open-notice').textContent).toContain('A stroke or an edit is still in progress');
     expect(dialog()).toBeNull();
     expect(snap()).toEqual(before);
     await releaseBrush({ commit: true });
-    expect(dialog()).not.toBeNull();
-    const stroked = snap();
-    expect(stroked.historyIds).toHaveLength(before.historyIds.length + 1);
-    await answerPrompt('cancel');
-    expect(snap()).toEqual(stroked);
-    expectReleasedOnce(1);
+    expect(dialog()).toBeNull();
+    // The stroke committed exactly once, as it would have with no file dropped.
+    expect(snap().historyIds).toHaveLength(before.historyIds.length + 1);
+    expect(loadDocumentFile).not.toHaveBeenCalled();
+    // And a fresh drop after it settled is asked about the stroke, and opens.
+    loadDocumentFile.mockResolvedValueOnce(decoded('a.png'));
+    drop(png('a.png'));
+    fireEvent.click(await screen.findByTestId('confirm-dialog-confirm-button'));
+    await waitFor(() => expect(live().fileName).toBe('a.png'));
   });
 
-  it('S2m a stroke that ends without committing: the image opens, with no question', async () => {
-    const finishDecode = await dropWithPendingDecode({ dirty: false });
+  it('S2l2 a stroke in progress over unsaved work: the drop is refused before it asks anything', async () => {
+    await withDocumentB();
+    editDocument();
     pressBrush();
-    await finishDecode();
-    expect(live().fileName).not.toBe('a.png');
-    await releaseBrush({ commit: false });
+    const before = snap();
+    drop(png('a.png'));
+    await flush();
+    // Refused at the door: no question is put over the stroke, so there is no answer to keep, lose or replay later.
     expect(dialog()).toBeNull();
-    expect(live().fileName).toBe('a.png');
+    expect(loadDocumentFile).not.toHaveBeenCalled();
+    expect(snap()).toEqual(before);
+    await releaseBrush({ commit: false });
+    expect(snap()).toEqual(before);
+  });
+
+  it('S2m a stroke that ends without committing: the file chosen after it opens, with no question', async () => {
+    await withDocumentB();
+    pressBrush();
+    drop(png('a.png'));
+    await flush();
+    expect(loadDocumentFile).not.toHaveBeenCalled();
+    await releaseBrush({ commit: false });
+    loadDocumentFile.mockResolvedValueOnce(decoded('a.png'));
+    drop(png('a.png'));
+    await waitFor(() => expect(live().fileName).toBe('a.png'));
+    expect(dialog()).toBeNull();
     expect(imgBitmaps()).toHaveLength(1);
     expect(imgBitmaps()[0].close).not.toHaveBeenCalled();
   });
 
-  it('S2n PSD mid-stroke waits the same way instead of failing the open', async () => {
-    const logged = vi.spyOn(console, 'error');
+  it('S2n a stroke attempted while a decode holds the page is refused at its entry and said, and a fresh one works after', async () => {
     const finishDecode = await dropWithPendingDecode({ dirty: false });
-    pressBrush();
-    await finishDecode({
-      fileName: 'a.psd',
-      document: {
-        size: { width: 20, height: 10 },
-        warnings: [],
-        layers: {
-          l1: {
-            id: 'l1',
-            order: 1,
-            pos: { x: 0, y: 0, width: 20, height: 10 },
-            source: { kind: 'image', bitmap: { width: 20, height: 10, tag: 'l1' } },
-          },
-        },
-      },
+    // The press that would start a stroke: refused, so nothing previews and no commit is left for the Store to refuse.
+    let claimed = true;
+    act(() => {
+      claimed = claimDocumentGesture('brush-stroke', 1);
     });
+    expect(claimed).toBe(false);
+    expect(isDocumentGestureOpen()).toBe(false);
+    expect(screen.getByTestId('file-open-notice').textContent).toContain('"a.png" is still being opened');
+    await finishDecode();
+    expect(live().fileName).toBe('a.png');
+    pressBrush();
     await releaseBrush({ commit: true });
-    expect(dialog()).not.toBeNull();
-    await answerPrompt('cancel');
-    expectReleasedOnce(1);
-    expect(logged).not.toHaveBeenCalledWith('Failed to open file:', expect.anything());
+    expect(dialog()).toBeNull();
   });
 
   it('S3 two overlapping drops A then B (both clean-approved): B is refused, only A is published, and B opens afterwards', async () => {

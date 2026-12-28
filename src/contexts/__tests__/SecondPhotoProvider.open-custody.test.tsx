@@ -26,6 +26,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { StrictMode, useLayoutEffect, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { asDecodingOwner } from '../../__tests__/fixtures/foreground-owner.ts';
 
 const admissionMock = vi.hoisted(() => ({ reserve: vi.fn() }));
 vi.mock('../second-photo-open-admission.ts', () => ({
@@ -36,6 +37,36 @@ vi.mock('../second-photo-open-admission.ts', () => ({
 vi.mock('../image-load-save-utils.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../image-load-save-utils.ts')>();
   return { ...actual, loadDocumentFile: vi.fn() };
+});
+// The exact custody's own lifetime (PEMSG-7473): a test ends it alone, as the lane being torn down would, while everything else
+// the real FileProvider, lane and workspace do stays as it is. Off, the wrapper is transparent.
+const custodyPort = vi.hoisted(() => ({ lapsed: false }));
+vi.mock('../useFile.tsx', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../useFile.tsx')>();
+  const wrapped = new WeakMap<object, ReturnType<typeof actual.useOptionalFile>>();
+  return {
+    ...actual,
+    useOptionalFile: () => {
+      const api = actual.useOptionalFile();
+      if (!api) return api;
+      let view = wrapped.get(api);
+      if (!view) {
+        view = {
+          ...api,
+          beginOpen: (reservation, name) => {
+            const real = api.beginOpen(reservation, name);
+            if (!real) return real;
+            return Object.assign(() => real(), {
+              isLive: () => !custodyPort.lapsed && real.isLive(),
+              runAsOwner: real.runAsOwner,
+            });
+          },
+        };
+        wrapped.set(api, view);
+      }
+      return view;
+    },
+  };
 });
 const display = vi.hoisted(() => ({ failRetry: false }));
 // The reads an add makes before it asks for any memory: one of them can be made to throw, once.
@@ -76,6 +107,8 @@ const staging = vi.hoisted(() => ({
   throwOnClassify: false,
   waiting: [] as Array<() => void>,
   runs: [] as Array<() => void>,
+  /** Called once the canvases are staged and before the add goes on: something that happens during staging. */
+  afterStaged: null as null | (() => void),
 }));
 vi.mock('../../util/document-surfaces.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../util/document-surfaces.ts')>();
@@ -88,6 +121,7 @@ vi.mock('../../util/document-surfaces.ts', async (importOriginal) => {
     prepareDocumentSurfaces: (...args: Parameters<typeof actual.prepareDocumentSurfaces>) => {
       if (staging.fail) throw new Error('no second canvas');
       const staged = actual.prepareDocumentSurfaces(...args);
+      staging.afterStaged?.();
       if (!staging.hold) return staged;
       return {
         ...staged,
@@ -105,6 +139,7 @@ import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspac
 import { reserveForHolder } from '../../engine/memory/workspace-holder-lease.ts';
 import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
 import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
+import { noteDocumentRequest } from '../../hooks/document-requests.ts';
 import { crc32 } from '../../engine/memory/png-open-preflight.ts';
 import { disposeDisplayBacking } from '../display-backing.ts';
 import { setExportMemoryPolicy } from '../export-memory-gate.ts';
@@ -154,6 +189,7 @@ type Handle = {
   open: ReturnType<typeof useFile>;
   add: ReturnType<typeof useSecondPhotoOpen>;
   store: ReturnType<typeof useStore>[0];
+  dispatch: ReturnType<typeof useStore>[1];
   hide: () => void;
 };
 const handle = {} as Handle;
@@ -168,7 +204,7 @@ function Harness() {
   const [store, dispatch] = useStore();
   const open = useFile();
   const add = useSecondPhotoOpen();
-  Object.assign(handle, { open, add, store });
+  Object.assign(handle, { open, add, store, dispatch });
   return (
     <>
       <button onClick={() => dispatch({ type: 'REPLACE_DOCUMENT', payload: payload('custody-a') })}>Seed A</button>
@@ -311,6 +347,8 @@ afterEach(() => {
   staging.doubt = false;
   staging.throwOnRegister = false;
   staging.throwOnClassify = false;
+  staging.afterStaged = null;
+  custodyPort.lapsed = false;
   display.failRetry = false;
   earlyRead.failOnce = false;
   staging.runs.length = 0;
@@ -1010,6 +1048,36 @@ describe('the loader is asked, before each step that starts native work, whether
     dismiss();
   });
 
+  it('stops before any native image, in the loader itself, when the custody lapses while the file is being sniffed', async () => {
+    mount();
+    const click = stubChooser();
+    const { release, createUrl, source } = await heldPreflight();
+    const before = ledger.snapshot();
+
+    addPhoto();
+    choose('b.png', addInput(), pngFile());
+    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledOnce());
+    custodyPort.lapsed = true;
+    await release();
+
+    // The real loader refuses at its own next question, with its own words, and starts nothing native.
+    expect(await screen.findByRole('status')).toHaveTextContent(/superseded/);
+    expect(createUrl).not.toHaveBeenCalled();
+    expect(source).not.toHaveBeenCalled();
+    expect(globalThis.createImageBitmap).not.toHaveBeenCalled();
+    custodyPort.lapsed = false;
+    await waitFor(() => expect(isFree()).toBe(true));
+    expect(ledger.snapshot()).toMatchObject({
+      liveBytes: before.liveBytes,
+      unmaterializedBytes: before.unmaterializedBytes,
+      openReservations: before.openReservations,
+    });
+    expect(liveDocumentId()).toBe('custody-a');
+    addPhoto();
+    expect(click).toHaveBeenCalledTimes(2);
+    dismiss();
+  });
+
   it('stops before any native image when Add Photo is torn down while the file is being sniffed', async () => {
     render(
       <FileProvider>
@@ -1172,5 +1240,235 @@ describe('a stale hold ends nothing of a newer owner', () => {
     dismiss();
 
     expect(isFree()).toBe(true);
+  });
+});
+
+// The custody's lapse is injected as the exact interface (`isLive`), because in a mount the lane cannot be torn down without Add
+// Photo going with it, which ends the operation first; the real lane's own `isLive` is covered with the lane and with Recover.
+describe('a photo is added only while its custody and its session are as they were picked (PEWORK-1672)', () => {
+  /** The admission, held until the test lets it answer: the add is "waiting for memory". */
+  function holdAdmission() {
+    let answer!: () => void;
+    admissionMock.reserve.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = () => resolve(admit());
+        })
+    );
+    return () => act(async () => answer());
+  }
+
+  /** The native bitmap, held, with its `close` visible: a photo refused after it exists must close it. */
+  function holdVisibleBitmap() {
+    const bitmap = { ...SECOND, close: vi.fn() } as unknown as ImageBitmap;
+    let finish!: () => void;
+    vi.mocked(globalThis.createImageBitmap).mockReturnValueOnce(
+      new Promise<ImageBitmap>((resolve) => {
+        finish = () => resolve(bitmap);
+      })
+    );
+    return { bitmap, finish: () => act(async () => finish()) };
+  }
+
+  const replaceDocument = () =>
+    // A change that lands while the add's custody is decoding, made as that custody (PEWORK-1749: the Store refuses anyone else).
+    act(() => {
+      asDecodingOwner(() => handle.dispatch({ type: 'REPLACE_DOCUMENT', payload: payload('custody-elsewhere') }));
+    });
+
+  /** What a refused add must leave: the ledger as it was, no photo, the custody free again and no second native step. */
+  async function expectRefusedAlone(before: ReturnType<WorkspaceMemoryLedger['snapshot']>, documentId = 'custody-a') {
+    await waitFor(() => expect(isFree()).toBe(true));
+    expect(ledger.snapshot()).toMatchObject({
+      liveBytes: before.liveBytes,
+      unmaterializedBytes: before.unmaterializedBytes,
+      openReservations: before.openReservations,
+    });
+    expect(liveDocumentId()).toBe(documentId);
+  }
+
+  it('starts nothing at all when the custody had already lapsed by the time the file arrived', async () => {
+    mount();
+    stubChooser();
+    const before = ledger.snapshot();
+
+    addPhoto();
+    custodyPort.lapsed = true;
+    choose();
+
+    expect(await screen.findByRole('status')).toHaveTextContent(/became unavailable/);
+    expect(admissionMock.reserve).not.toHaveBeenCalled();
+    expect(loadDocumentFile).not.toHaveBeenCalled();
+    expect(globalThis.createImageBitmap).not.toHaveBeenCalled();
+    custodyPort.lapsed = false;
+    await expectRefusedAlone(before);
+  });
+
+  it('starts no read and no native image when the custody lapses while the admission is answering', async () => {
+    mount();
+    stubChooser();
+    const answer = holdAdmission();
+    const before = ledger.snapshot();
+
+    addPhoto();
+    choose();
+    await waitFor(() => expect(admissionMock.reserve).toHaveBeenCalledOnce());
+    custodyPort.lapsed = true;
+    await answer();
+
+    expect(await screen.findByRole('status')).toHaveTextContent(/became unavailable/);
+    expect(loadDocumentFile).not.toHaveBeenCalled();
+    expect(globalThis.createImageBitmap).not.toHaveBeenCalled();
+    custodyPort.lapsed = false;
+    await expectRefusedAlone(before);
+  });
+
+  it('starts no native image when the custody lapses while the file is being read, and the loader is told it is not wanted from then on', async () => {
+    mount();
+    stubChooser();
+    let wanted: (() => boolean) | undefined;
+    let finish!: (value: { fileName: string; image: HTMLImageElement }) => void;
+    vi.mocked(loadDocumentFile).mockImplementationOnce((_file, options) => {
+      wanted = options?.isWanted;
+      return new Promise((resolve) => {
+        finish = resolve;
+      });
+    });
+    const before = ledger.snapshot();
+
+    addPhoto();
+    choose();
+    await waitFor(() => expect(wanted).toBeDefined());
+    expect(wanted!()).toBe(true);
+    custodyPort.lapsed = true;
+    expect(wanted!()).toBe(false);
+    // It never turns true again, so a producer that was refused is not revived by a later read.
+    custodyPort.lapsed = false;
+    expect(wanted!()).toBe(false);
+    await act(async () => finish({ fileName: 'b.png', image: document.createElement('img') }));
+
+    expect(await screen.findByRole('status')).toHaveTextContent(/became unavailable/);
+    expect(globalThis.createImageBitmap).not.toHaveBeenCalled();
+    await expectRefusedAlone(before);
+  });
+
+  it('closes the native bitmap and publishes nothing when the custody lapses while it is being made', async () => {
+    mount();
+    stubChooser();
+    const finishDecode = holdDecode();
+    const { bitmap, finish } = holdVisibleBitmap();
+    const before = ledger.snapshot();
+    const staged = vi.fn();
+    staging.afterStaged = staged;
+
+    addPhoto();
+    choose();
+    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledOnce());
+    await finishDecode();
+    await waitFor(() => expect(globalThis.createImageBitmap).toHaveBeenCalledOnce());
+    custodyPort.lapsed = true;
+    await finish();
+
+    expect(await screen.findByRole('status')).toHaveTextContent(/became unavailable/);
+    expect(bitmap.close).toHaveBeenCalledOnce();
+    // Refused where the bitmap returns, before any canvas is staged for a photo nobody wants.
+    expect(staged).not.toHaveBeenCalled();
+    custodyPort.lapsed = false;
+    await expectRefusedAlone(before);
+  });
+
+  it('refuses at the last look, closes its bitmap and gives its charge back, when the custody lapses during staging', async () => {
+    mount();
+    stubChooser();
+    const finishDecode = holdDecode();
+    const { bitmap, finish } = holdVisibleBitmap();
+    const before = ledger.snapshot();
+    staging.afterStaged = () => {
+      custodyPort.lapsed = true;
+    };
+
+    addPhoto();
+    choose();
+    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledOnce());
+    await finishDecode();
+    await waitFor(() => expect(globalThis.createImageBitmap).toHaveBeenCalledOnce());
+    await finish();
+
+    expect(await screen.findByRole('status')).toHaveTextContent(/became unavailable/);
+    expect(bitmap.close).toHaveBeenCalledOnce();
+    custodyPort.lapsed = false;
+    await expectRefusedAlone(before);
+  });
+
+  it('refuses a photo whose active document changed during the admission, before any read starts', async () => {
+    mount();
+    stubChooser();
+    const answer = holdAdmission();
+    const before = ledger.snapshot();
+
+    addPhoto();
+    choose();
+    await waitFor(() => expect(admissionMock.reserve).toHaveBeenCalledOnce());
+    replaceDocument();
+    await answer();
+
+    expect(await screen.findByRole('status')).toHaveTextContent(/active photo changed/);
+    expect(loadDocumentFile).not.toHaveBeenCalled();
+    expect(globalThis.createImageBitmap).not.toHaveBeenCalled();
+    await waitFor(() => expect(isFree()).toBe(true));
+    expect(ledger.snapshot()).toMatchObject({ openReservations: before.openReservations });
+    expect(liveDocumentId()).toBe('custody-elsewhere');
+  });
+
+  it('starts no native image for a photo whose active document changed while the file was being read', async () => {
+    mount();
+    stubChooser();
+    const finishDecode = holdDecode();
+
+    addPhoto();
+    choose();
+    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledOnce());
+    replaceDocument();
+    await finishDecode();
+
+    expect(await screen.findByRole('status')).toHaveTextContent(/active photo changed/);
+    expect(globalThis.createImageBitmap).not.toHaveBeenCalled();
+    await waitFor(() => expect(isFree()).toBe(true));
+    expect(liveDocumentId()).toBe('custody-elsewhere');
+  });
+
+  it('says another open was asked when a request was counted meanwhile, and starts no native image', async () => {
+    mount();
+    stubChooser();
+    const finishDecode = holdDecode();
+
+    addPhoto();
+    choose();
+    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledOnce());
+    noteDocumentRequest();
+    await finishDecode();
+
+    expect(await screen.findByRole('status')).toHaveTextContent(/Another open or new image was started/);
+    expect(globalThis.createImageBitmap).not.toHaveBeenCalled();
+    await waitFor(() => expect(isFree()).toBe(true));
+    expect(liveDocumentId()).toBe('custody-a');
+  });
+
+  it('serves a fresh add once the refused one has been physically settled', async () => {
+    mount();
+    stubChooser();
+    const answer = holdAdmission();
+
+    addPhoto();
+    choose();
+    await waitFor(() => expect(admissionMock.reserve).toHaveBeenCalledOnce());
+    custodyPort.lapsed = true;
+    await answer();
+    await screen.findByRole('status');
+    custodyPort.lapsed = false;
+    await waitFor(() => expect(isFree()).toBe(true));
+
+    await addUntilPublished();
+    expect(liveDocumentId()).not.toBe('custody-a');
   });
 });

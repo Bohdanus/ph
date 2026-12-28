@@ -135,7 +135,7 @@ describe('a second holder for a reader that may outlast a replacement', () => {
     const source = raster();
     charge.hold(source, lease(source));
 
-    const giveBack = charge.borrow(ledger, source);
+    const giveBack = charge.borrow(ledger, source)!;
     expect(live()).toEqual({ bytes: BYTES, allocations: 1 });
     charge.retain(null);
     expect(live()).toEqual({ bytes: BYTES, allocations: 1 });
@@ -145,10 +145,31 @@ describe('a second holder for a reader that may outlast a replacement', () => {
     expect(live()).toEqual({ bytes: 0, allocations: 0 });
   });
 
+  it('answers null, and takes nothing, when the ledger refuses the second hold on a raster that is held', () => {
+    const { ledger, charge, lease, live } = setup();
+    const source = raster();
+    charge.hold(source, lease(source));
+    const refusing = new Proxy(ledger, {
+      get(target, key) {
+        if (key === 'adopt') {
+          return () => {
+            throw new LedgerError('over-budget', 'the ledger refused');
+          };
+        }
+        const value = Reflect.get(target, key);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+
+    expect(charge.borrow(refusing, source)).toBeNull();
+    // The first hold is untouched and still the only one.
+    expect(live()).toEqual({ bytes: BYTES, allocations: 1 });
+  });
+
   it('takes nothing for a raster that is not held, not even an empty allocation', () => {
     const { ledger, charge, live } = setup();
 
-    const giveBack = charge.borrow(ledger, raster());
+    const giveBack = charge.borrow(ledger, raster())!;
 
     expect(live()).toEqual({ bytes: 0, allocations: 0 });
     expect(() => giveBack()).not.toThrow();
@@ -159,7 +180,7 @@ describe('a second holder for a reader that may outlast a replacement', () => {
     const source = raster();
     const other = ledger.adopt(source, BYTES);
     charge.hold(source, lease(source));
-    const giveBack = charge.borrow(ledger, source);
+    const giveBack = charge.borrow(ledger, source)!;
     expect(live()).toEqual({ bytes: BYTES, allocations: 1 });
 
     charge.retain(null);
@@ -228,7 +249,7 @@ describe('a ledger that cannot say whether a release took effect', () => {
     if (!held.ok) throw new Error(held.message);
     charge.hold(source, held.lease);
 
-    const giveBack = charge.borrow(ledger, source);
+    const giveBack = charge.borrow(ledger, source)!;
     expect(() => giveBack()).not.toThrow();
 
     expect(thrown).toEqual([source]);

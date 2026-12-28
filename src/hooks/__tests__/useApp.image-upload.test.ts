@@ -179,7 +179,9 @@ describe('useApp setImageFromUpload', () => {
       undefined,
       undefined,
       undefined,
-      expect.any(Function)
+      expect.any(Function),
+      // The import was given no custody to publish under.
+      undefined
     );
     expect(harness.dispatch).toHaveBeenCalledExactlyOnceWith({ type: 'SET_FILE_NAME', payload: 'photo.png' });
     expect(harness.canvasSize).toEqual({ width: 80, height: 40 });
@@ -202,7 +204,9 @@ describe('useApp setImageFromUpload', () => {
       undefined,
       undefined,
       300,
-      expect.any(Function)
+      expect.any(Function),
+      // The import was given no custody to publish under.
+      undefined
     );
   });
 
@@ -246,6 +250,76 @@ describe('useApp setImageFromUpload', () => {
 
     expect(harness.canvasSize).toEqual({ width: 100, height: 50 });
     expect(harness.dispatch).not.toHaveBeenCalled();
+  });
+
+  describe('the caller authority of a raster upload (callerIsLive)', () => {
+    it('is part of whether the materialising request is still current, with the revision unchanged', async () => {
+      const live = { value: true };
+      let finish!: (materialized: boolean) => void;
+      layerMocks.createLayerFromBitmap.mockImplementation(
+        async (_params, _replaceDocument, isCurrentRequest) =>
+          (await new Promise<boolean>((resolve) => {
+            finish = resolve;
+          })) &&
+          (isCurrentRequest?.() ?? true)
+      );
+
+      const upload = useApp().setImageFromUpload(
+        { fileName: 'caller.png', image: createImage(80, 40) },
+        { callerIsLive: () => live.value }
+      );
+      const isCurrentRequest = layerMocks.createLayerFromBitmap.mock.calls[0][2] as () => boolean;
+      expect(isCurrentRequest()).toBe(true);
+
+      // The caller's authority ends while the raster is materialising; no document replacement has begun.
+      live.value = false;
+      expect(isCurrentRequest()).toBe(false);
+      finish(true);
+
+      await expect(upload).resolves.toBe(false);
+      expect(harness.dispatch).not.toHaveBeenCalled();
+      expect(harness.canvasSize).toEqual({ width: 640, height: 480 });
+    });
+
+    it('asks the layer nothing for a caller that has already ended', async () => {
+      await expect(
+        useApp().setImageFromUpload(
+          { fileName: 'ended.png', image: createImage(80, 40) },
+          { callerIsLive: () => false }
+        )
+      ).resolves.toBe(false);
+
+      expect(layerMocks.createLayerFromBitmap).not.toHaveBeenCalled();
+      expect(harness.canvasSize).toEqual({ width: 640, height: 480 });
+    });
+
+    it('keeps an accepted document when the caller ends after the layer was accepted', async () => {
+      const live = { value: true };
+      layerMocks.createLayerFromBitmap.mockImplementation(async (_params, _replaceDocument, isCurrentRequest) => {
+        const accepted = isCurrentRequest?.() ?? true;
+        live.value = false;
+        return accepted;
+      });
+
+      await expect(
+        useApp().setImageFromUpload(
+          { fileName: 'accepted.png', image: createImage(120, 90) },
+          { callerIsLive: () => live.value }
+        )
+      ).resolves.toBe(true);
+
+      expect(harness.canvasSize).toEqual({ width: 120, height: 90 });
+    });
+
+    it('is the same request as before when no caller authority is given', async () => {
+      layerMocks.createLayerFromBitmap.mockResolvedValue(true);
+
+      await expect(useApp().setImageFromUpload({ fileName: 'plain.png', image: createImage(80, 40) })).resolves.toBe(
+        true
+      );
+
+      expect((layerMocks.createLayerFromBitmap.mock.calls[0][2] as () => boolean)()).toBe(true);
+    });
   });
 
   it('opens nothing from a raster upload whose caller began before a newer document replacement (PEWORK-600)', async () => {

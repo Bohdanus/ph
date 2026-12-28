@@ -1,4 +1,7 @@
 import { finishDisposals } from './disposal-errors.ts';
+import { announceForegroundRefusal, foregroundAdmits } from './foreground-authority.ts';
+import { spendParkedReleaseReceipt, type ParkedReleaseReceipt } from './parked-release-receipt.ts';
+import { spendSaveReceipt, type SaveReceipt } from './save-receipt.ts';
 import React, {
   createContext,
   useContext,
@@ -466,6 +469,14 @@ export type Action =
    * hidden inside a metadata batch.
    */
   | { type: 'BATCH_UPDATES'; payload: StoreUpdates }
+  /**
+   * What an accepted Save reports back, as an exact receipt instead of a metadata batch (PEWORK-1749). The receipt is the Save
+   * writer's own (see `save-receipt.ts`) and is spent here, once; a payload nobody issued, or one already spent, changes nothing.
+   * It renames only the document the file was written from, and marks it saved only when the writer says nothing changed since and
+   * the document is still at the cursor the file was captured at. A receipt for any other document, a reopened one included,
+   * changes nothing. It is metadata only: no projection, presentation or render selector is touched.
+   */
+  | { type: 'APPLY_SAVE_RECEIPT'; payload: { receipt: SaveReceipt; markSaved: boolean } }
   | {
       type: 'COMMIT_DOCUMENT_EDIT';
       payload: CommitDocumentEditIntentPayload | CommitDocumentEditCommittedPayload;
@@ -496,7 +507,7 @@ export type Action =
    */
   | { type: 'PARK_LIVE_DOCUMENT' }
   /** End a parked document's lifetime: its assets and presentation caches are released. Refused for a live or unknown id. */
-  | { type: 'RELEASE_PARKED_DOCUMENT'; payload: { documentId: string } }
+  | { type: 'RELEASE_PARKED_DOCUMENT'; payload: { documentId: string; receipt: ParkedReleaseReceipt } }
   | {
       type: 'SET_DURABLE_STATUS';
       payload: { status: DurableDocumentStatus; diagnostics: readonly MigrationDiagnostic[] };
@@ -613,6 +624,7 @@ export const SHELL_ACTION_POLICY = {
   PROMOTE_LAYER_PRESENTATIONS: 'allowed',
   REORDER_LAYERS: 'refused',
   BATCH_UPDATES: 'refused',
+  APPLY_SAVE_RECEIPT: 'refused',
   COMMIT_DOCUMENT_EDIT: 'refused',
   APPLY_HISTORY_REPLAY: 'refused',
   REPLACE_DOCUMENT: 'refused',
@@ -640,6 +652,61 @@ export const SHELL_ACTION_POLICY = {
   ADOPT_LAYER_BITMAPS: 'allowed',
   SET_DURABLE_PRESENTATION: 'refused',
 } as const satisfies Record<StoreAction['type'], 'allowed' | 'refused'>;
+
+/**
+ * What each action kind may do while a foreground decode holds the page (PEWORK-1749, PEDEC-50; see `foreground-authority.ts`).
+ * An Open, a drop, Add Photo or a Recover that is decoding owns the editor until it ends, and the Store, not each caller, decides:
+ *  - 'owner': refused unless the publication that is running holds the custody that is decoding. A caller that skipped the disabled
+ *    controls, a keyboard shortcut or a stale handle is refused here, with the same silence the workspace shell gives.
+ *  - 'settle': always admitted, because refusing it would strand something or because it is not an edit of the document: the
+ *    promotion, adoption, release and cancel kinds that give a raster or a draft back, the durable save status an admitted write
+ *    reports, and the colours and the selection clipboard that no document owns (the shell policy says the same of them).
+ * Nothing here is classified as a pure view: pan and zoom do not pass through the Store's actions. The record is exhaustive, so a
+ * new kind does not compile until it is decided here.
+ */
+export const FOREGROUND_ACTION_POLICY = {
+  SET_HAS_IMAGE: 'owner',
+  SET_HAS_UNSAVED_CHANGES: 'owner',
+  SET_FILE_NAME: 'owner',
+  SET_ORIGINAL_IMAGE: 'owner',
+  SET_SIZE: 'owner',
+  SET_TOOL_NAME: 'owner',
+  SET_LAYERS: 'owner',
+  SET_ACTIVE_LAYER: 'owner',
+  ADD_LAYER: 'owner',
+  PROMOTE_LAYER_PRESENTATIONS: 'settle',
+  REORDER_LAYERS: 'owner',
+  BATCH_UPDATES: 'owner',
+  // The one document write that is not the decoding command's own: a Save that finished while a file decodes reports the document it
+  // wrote, and the Store applies it only to that document, only as far as the document still matches it (see the reducer).
+  APPLY_SAVE_RECEIPT: 'settle',
+  COMMIT_DOCUMENT_EDIT: 'owner',
+  APPLY_HISTORY_REPLAY: 'owner',
+  REPLACE_DOCUMENT: 'owner',
+  SWITCH_DOCUMENT: 'owner',
+  RELEASE_PARKED_DOCUMENT: 'settle',
+  CLOSE_LIVE_DOCUMENT: 'owner',
+  PARK_LIVE_DOCUMENT: 'owner',
+  SET_DURABLE_STATUS: 'settle',
+  SET_COLOR: 'settle',
+  SET_BACKGROUND_COLOR: 'settle',
+  SWAP_COLORS: 'settle',
+  RESET_COLORS: 'settle',
+  SET_SELECTIONS: 'owner',
+  ADD_SELECTION: 'owner',
+  COMMIT_SELECTION: 'owner',
+  UPDATE_SELECTION: 'owner',
+  MOVE_SELECTION: 'owner',
+  SET_ACTIVE_SELECTION: 'owner',
+  START_SELECTION_DRAFT: 'owner',
+  CANCEL_SELECTION_DRAFT: 'settle',
+  SET_SELECTION_CLIPBOARD: 'settle',
+  MARK_SELECTION_COPIED: 'owner',
+  CLEAR_SELECTIONS: 'owner',
+  PUBLISH_RUNTIME_PRESENTATION: 'owner',
+  ADOPT_LAYER_BITMAPS: 'settle',
+  SET_DURABLE_PRESENTATION: 'settle',
+} as const satisfies Record<StoreAction['type'], 'owner' | 'settle'>;
 
 type UninterceptedActionType = Exclude<StoreAction['type'], (typeof INTERCEPTED_STORE_ACTION_TYPES)[number]>;
 
@@ -1190,6 +1257,20 @@ function reducer(state: StoreData, action: StoreAction): StoreData {
       // this action here. The arm is a no-op that keeps the switch exhaustive,
       // so a new action kind cannot be added without a transition of its own.
       return state;
+    case 'APPLY_SAVE_RECEIPT': {
+      const { receipt, markSaved } = action.payload;
+      // Another document is live (a replacement, a reopened copy, another photo): this Save is not about it.
+      if (state.documentId !== receipt.documentId) return state;
+      const atSavedCursor =
+        state.documentRevision === receipt.cursor.documentRevision &&
+        state.branchRevision === receipt.cursor.branchRevision &&
+        state.historyIndex === receipt.cursor.historyIndex;
+      // Marked saved only when nothing has moved since the file's state was captured; otherwise the document takes the name and
+      // stays unsaved (PEWORK-1429). Metadata only, so nothing the renderer holds is invalidated by a Save.
+      return markSaved && atSavedCursor
+        ? { ...state, fileName: receipt.fileName, hasUnsavedChanges: false }
+        : { ...state, fileName: receipt.fileName };
+    }
     case 'BATCH_UPDATES':
       // Metadata-only in production (the sole writer passes `fileName` and
       // `hasUnsavedChanges`). The wider legacy payload type still admits
@@ -2108,6 +2189,21 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     if (liveDisposalRef.current && action.type !== 'RELEASE_PARKED_DOCUMENT' && !isLeasedAdoption) return;
     // Before anything else, so no route can edit, or publish a document, while no photo is active.
     if (isWorkspaceShell() && SHELL_ACTION_POLICY[action.type] !== 'allowed') return;
+    // While a foreground decode holds the page only its own publication edits the document (PEWORK-1749). Inert when nothing decodes.
+    if (FOREGROUND_ACTION_POLICY[action.type] === 'owner' && !foregroundAdmits()) {
+      // Refused, and said: a write that vanishes without a word is how a stroke or a menu command looks lost.
+      announceForegroundRefusal();
+      return;
+    }
+    // The receipt is spent before the reducer sees it, and not by the reducer, which also runs once more inside React.
+    if (action.type === 'APPLY_SAVE_RECEIPT' && !spendSaveReceipt(action.payload.receipt)) return;
+    // A parked photo is retired only against the receipt of the workspace's accepted close of exactly that photo (PEWORK-1751), so
+    // naming a photo, with or without the delegation of an Open, retires nothing. Spent here for the same reason as the Save receipt.
+    if (
+      action.type === 'RELEASE_PARKED_DOCUMENT' &&
+      !spendParkedReleaseReceipt(action.payload.receipt, action.payload.documentId)
+    )
+      return;
     const currentState = latestStateRef.current;
     if (!INTERCEPTED_STORE_ACTIONS.has(action.type)) {
       // The default transition, stated rather than fallen into. Every kind in

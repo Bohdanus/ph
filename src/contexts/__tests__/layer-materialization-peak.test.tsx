@@ -28,6 +28,7 @@ import {
   readPixelSource,
   stubPixelOffscreenCanvas,
 } from '../../__tests__/fixtures/pixelCanvas.ts';
+import { releaseParked } from '../../__tests__/fixtures/parked-release.ts';
 
 // A synthetic ceiling for exact-fit and one-over cases; the product value is restored per test.
 const budget = vi.hoisted(() => ({ cap: null as number | null }));
@@ -1413,7 +1414,7 @@ describe('append admission on the shared ledger (PEWORK-1443)', () => {
       (harness: Harness, id: string, ledger: WorkspaceMemoryLedger) => {
         act(() => replaceWith(harness, id + '-new', true));
         expect(charged(ledger)).toEqual({ live: COPY, pending: 0 });
-        act(() => harness.result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: id } }));
+        act(() => harness.result.current.dispatch(releaseParked(id)));
       },
     ],
     ['replaced', (harness: Harness, id: string) => act(() => replaceWith(harness, id + '-new'))],

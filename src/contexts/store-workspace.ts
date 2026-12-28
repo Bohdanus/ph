@@ -36,6 +36,7 @@ import { overtakeDocumentImports } from '../hooks/useApp.ts';
 import type { Action, StoreData } from './StoreContext.tsx';
 import { admitNeighborActivation, admitShellActivation, type ActivationAdmission } from './activation-admission.ts';
 import { getWorkspaceLedger } from './open-admission-gate.ts';
+import { issueParkedReleaseReceipt } from './parked-release-receipt.ts';
 import { leftSurfacesUnfreed } from '../util/document-surfaces.ts';
 import { checkDataToken } from '../engine/workspace/session-identity.ts';
 import {
@@ -375,7 +376,11 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
       closed = workspace.close(sessionId);
       if (!closed) return;
       try {
-        host.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId } });
+        // The registry has accepted the removal of this session: the receipt is issued here, for this photo, and nowhere else.
+        host.dispatch({
+          type: 'RELEASE_PARKED_DOCUMENT',
+          payload: { documentId, receipt: issueParkedReleaseReceipt(documentId) },
+        });
         failedReleases.delete(documentId);
         parkedViews.delete(documentId);
       } catch (error) {

@@ -7,7 +7,8 @@
  * taken and cannot strand it.
  *
  * Fails if: a later command is refused for ever after such a throw, a command that was refused is told it was taken, or a
- * throwing notice changes who holds the custody.
+ * throwing notice changes who holds the custody. A canvas or a layer that could not be freed is not forgotten (PEWORK-1747): the
+ * next producer is refused while that memory is not confirmed freed, and admitted once a new try confirms it.
  */
 import { describe, expect, it, vi } from 'vitest';
 import { createOpenDecodeLane, type OpenClaim } from '../open-decode-lane.ts';
@@ -166,19 +167,24 @@ describe('the custody survives a throw around it', () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const { lane, started, results } = rig();
     const sides: string[] = [];
+    let cannotResize = true;
+    let stubbornWidth = 1;
+    let stubbornHeight = 1;
     const stubborn = {
       getContext: () => null,
       get height() {
-        return 1;
+        return stubbornHeight;
       },
-      set height(_value: number) {
+      set height(value: number) {
         sides.push('stubborn height');
+        stubbornHeight = value;
       },
       get width() {
-        return 1;
+        return stubbornWidth;
       },
-      set width(_value: number) {
-        throw new Error('cannot resize');
+      set width(value: number) {
+        if (cannotResize) throw new Error('cannot resize');
+        stubbornWidth = value;
       },
     };
     const after = {
@@ -199,9 +205,16 @@ describe('the custody survives a throw around it', () => {
     expect(sides).toEqual(['stubborn height']);
     expect([after.width, after.height]).toEqual([0, 0]);
 
+    // The canvas that would not reset is not confirmed freed, so no file is decoded beside it, however often it is asked...
     lane.mount();
     void lane.enter(file('b.png'), () => true);
+    void lane.enter(file('b.png'), () => true);
+    expect(started).toEqual(['a.png']);
+    // ...and the first command after it can be reset is admitted: the refusal is not for ever.
+    cannotResize = false;
+    void lane.enter(file('b.png'), () => true);
     expect(started).toEqual(['a.png', 'b.png']);
+    expect([stubborn.width, stubborn.height]).toEqual([0, 0]);
     error.mockRestore();
   });
 
@@ -209,9 +222,12 @@ describe('the custody survives a throw around it', () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const { lane, started, results } = rig();
     const after = { getContext: () => null, width: 1, height: 1 };
+    let readable = false;
+    const late = { getContext: () => null, width: 1, height: 1 };
     const unreadable = {
-      get bitmap(): never {
-        throw new Error('unreadable');
+      get bitmap(): typeof late {
+        if (!readable) throw new Error('unreadable');
+        return late;
       },
     };
     const claim = await claimFirst(lane, results, {
@@ -224,9 +240,14 @@ describe('the custody survives a throw around it', () => {
     expect(() => claim!.release()).not.toThrow();
 
     expect([after.width, after.height]).toEqual([0, 0]);
+    // A layer that cannot be read may still hold a canvas, so nothing is decoded beside it until it can be read and freed.
     lane.mount();
     void lane.enter(file('b.png'), () => true);
+    expect(started).toEqual(['a.png']);
+    readable = true;
+    void lane.enter(file('b.png'), () => true);
     expect(started).toEqual(['a.png', 'b.png']);
+    expect([late.width, late.height]).toEqual([0, 0]);
     error.mockRestore();
   });
 });
