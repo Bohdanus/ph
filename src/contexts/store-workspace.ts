@@ -280,13 +280,17 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
   }
   const canTransition = (owner?: EditorOwner) =>
     (owner ? owner.current() : (host.authority?.idle() ?? true)) && (host.canTransition?.() ?? true);
+  function dispatchSemantic(action: Action, owner?: EditorOwner): void {
+    if (owner && !owner.delegate(action, host.getCurrentState())) throw new Error('semantic publication was refused');
+    host.dispatch(action);
+  }
   /** Makes a prepared photo live and proves that the store took it. Throws otherwise, inside the switch's transaction. */
-  function publishLive(incoming: DocumentSlice, target: SessionRecord<PhotoSlot>): void {
+  function publishLive(incoming: DocumentSlice, target: SessionRecord<PhotoSlot>, owner?: EditorOwner): void {
     // The incoming slice is about to be live, so its registry copy goes. A refused switch restores it with the transaction.
     registry.update(target.id, { data: livePhotoSlot(incoming) });
     const accepted = () => host.getCurrentState().documentId === target.data.documentId;
     try {
-      host.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming } });
+      dispatchSemantic({ type: 'SWITCH_DOCUMENT', payload: { incoming } }, owner);
     } catch (error) {
       if (!accepted()) throw error;
       reportAccepted(error);
@@ -308,7 +312,7 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     incoming: DocumentSlice;
     departing?: Readonly<{ live: StoreData; slice: DocumentSlice; view?: () => void }>;
   }>;
-  const registry = createWorkspaceStore<PhotoSlot, PreparedPhoto>({
+  const registry = createWorkspaceStore<PhotoSlot, PreparedPhoto, EditorOwner>({
     onListenerError: host.onListenerError,
     prepare: async (target, signal) => {
       if (!canTransition()) throw new Error('document transition is busy');
@@ -317,30 +321,41 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
       const incoming = host.prepare ? await host.prepare({ ...target, data }, signal) : data;
       return { incoming };
     },
-    preparePublication: (prepared, _target, outgoing) => {
-      if (!canTransition()) throw new Error('document transition is busy');
+    beginPublication: host.authority
+      ? (prepared, target) => {
+          if (!canTransition() || prepared.incoming.documentId !== target.data.documentId) return null;
+          return host.authority!.acquire({
+            kind: 'switch',
+            outgoing: host.getCurrentState(),
+            incoming: prepared.incoming,
+            incomingId: target.data.documentId,
+          });
+        }
+      : undefined,
+    preparePublication: (prepared, _target, outgoing, owner) => {
+      if (!canTransition(owner)) throw new Error('document transition is busy');
       const live = host.getCurrentState();
       if (live.documentId !== outgoing.data.documentId) throw new Error('the live photo is not the active session');
       const slice = captureDocumentSlice(live);
       const view = host.capturePhotoView?.();
-      if (!canTransition() || host.getCurrentState() !== live) {
+      if (!canTransition(owner) || host.getCurrentState() !== live) {
         throw new Error('the outgoing photo changed while preparing publication');
       }
       return { ...prepared, departing: { live, slice, view } };
     },
-    publish: ({ incoming, departing }, target, outgoing) => {
-      if (!canTransition() || !departing || host.getCurrentState() !== departing.live) {
+    publish: ({ incoming, departing }, target, outgoing, owner) => {
+      if (!canTransition(owner) || !departing || host.getCurrentState() !== departing.live) {
         throw new Error('the outgoing photo changed before publication');
       }
       registry.update(outgoing.id, { data: departing.slice });
-      publishLive(incoming, target);
+      publishLive(incoming, target, owner);
       exchangeView(incoming.documentId, { documentId: departing.live.documentId, view: departing.view });
     },
-    publishFromEmpty: ({ incoming }, target) => {
+    publishFromEmpty: ({ incoming }, target, owner) => {
       if (activating !== target.id)
         throw new Error('a photo leaves the workspace shell only through activateFromShell');
-      if (!canTransition()) throw new Error('document transition is busy');
-      publishLive(incoming, target);
+      if (!canTransition(owner)) throw new Error('document transition is busy');
+      publishLive(incoming, target, owner);
       exchangeView(incoming.documentId);
     },
   });
@@ -413,24 +428,37 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
   // Already closed resources are not rolled back; the store refuses switches
   // to a releasing document and permits another release attempt.
   function closeParked(sessionId: string, documentId: string): boolean {
-    let closed = false;
-    workspace.commit(() => {
-      closed = workspace.close(sessionId);
-      if (!closed) return;
-      try {
-        // The registry has accepted the removal of this session: the receipt is issued here, for this photo, and nowhere else.
-        host.dispatch({
-          type: 'RELEASE_PARKED_DOCUMENT',
-          payload: { documentId, receipt: issueParkedReleaseReceipt(documentId) },
-        });
-        failedReleases.delete(documentId);
-        parkedViews.delete(documentId);
-      } catch (error) {
-        failedReleases.add(documentId);
-        throw error;
-      }
+    const owner = host.authority?.acquire({
+      kind: 'release-parked',
+      outgoing: host.getCurrentState(),
+      parkedId: documentId,
     });
-    return closed;
+    if (host.authority && !owner) return false;
+    try {
+      let closed = false;
+      workspace.commit(() => {
+        closed = workspace.close(sessionId);
+        if (!closed) return;
+        try {
+          // The registry has accepted removal of exactly this parked photo; no public dispatch can spend this grant.
+          dispatchSemantic(
+            {
+              type: 'RELEASE_PARKED_DOCUMENT',
+              payload: { documentId, receipt: issueParkedReleaseReceipt(documentId) },
+            },
+            owner ?? undefined
+          );
+          failedReleases.delete(documentId);
+          parkedViews.delete(documentId);
+        } catch (error) {
+          failedReleases.add(documentId);
+          throw error;
+        }
+      });
+      return closed;
+    } finally {
+      owner?.release();
+    }
   }
 
   function missingReason(sessionId: unknown): 'closed' | 'missing-target' {
@@ -454,26 +482,30 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     if (!getWorkspaceLedger()) return { ok: false, reason: 'no-ledger' };
 
     const refused = new Error('the store refused to park the photo');
+    const owner = host.authority?.acquire({ kind: 'park', outgoing: live });
+    if (host.authority && !owner) return { ok: false, reason: 'busy' };
     try {
       workspace.commit(() => {
         workspace.parkActive(record.id, captureDocumentSlice(live));
         try {
-          host.dispatch({ type: 'PARK_LIVE_DOCUMENT' });
+          dispatchSemantic({ type: 'PARK_LIVE_DOCUMENT' }, owner ?? undefined);
         } catch (error) {
           // The store showing the shell is the point of no return: undoing the park would name a photo that is not live.
           if (host.getCurrentState().documentId !== UNINITIALIZED_DOCUMENT_ID) throw error;
           reportAccepted(error);
         }
-        if (host.getCurrentState().documentId === documentId) throw refused;
+        if (host.getCurrentState().documentId !== UNINITIALIZED_DOCUMENT_ID) throw refused;
+        // Already accepted: fence the old imports and reset view before exposing the new shell to listeners.
+        overtakeDocumentImports();
+        dropUnshownStage();
+        attemptView(host.resetPhotoView);
       });
     } catch (error) {
       if (error !== refused) throw error;
       return { ok: false, reason: 'store-refused' };
+    } finally {
+      owner?.release();
     }
-    // An import still decoding was asked for on the photo that just left; it may not publish into the shell.
-    overtakeDocumentImports();
-    dropUnshownStage();
-    attemptView(host.resetPhotoView);
     // A step of its own: a release that fails must not undo the park, since the store cannot make this photo live again.
     try {
       if (!closeParked(record.id, documentId)) return { ok: false, reason: 'closed' };
@@ -587,20 +619,28 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     }
 
     if (now.sessions.length === 1) {
+      const owner = host.authority?.acquire({ kind: 'close', outgoing: host.getCurrentState() });
+      if (host.authority && !owner) return { ok: false, reason: 'busy' };
       try {
-        host.dispatch({ type: 'CLOSE_LIVE_DOCUMENT' });
-      } catch (error) {
-        // A partial disposal may commit the close before surfacing its error. From then on the close has happened.
-        if (host.getCurrentState().documentId === record.data.documentId) throw error;
-        reportAccepted(error);
+        try {
+          dispatchSemantic({ type: 'CLOSE_LIVE_DOCUMENT' }, owner ?? undefined);
+        } catch (error) {
+          // A partial disposal may commit the close before surfacing its error. From then on the close has happened.
+          if (host.getCurrentState().documentId !== UNINITIALIZED_DOCUMENT_ID) throw error;
+          reportAccepted(error);
+        }
+        if (host.getCurrentState().documentId !== UNINITIALIZED_DOCUMENT_ID)
+          return { ok: false, reason: 'store-refused' };
+        workspace.commit(() => {
+          overtakeDocumentImports();
+          dropUnshownStage();
+          workspace.close(record.id);
+          attemptView(host.resetPhotoView);
+        });
+        return { ok: true, closedId: record.id, activeId: null };
+      } finally {
+        owner?.release();
       }
-      if (host.getCurrentState().documentId === record.data.documentId) return { ok: false, reason: 'store-refused' };
-      // An import still decoding was asked for on the photo that was just closed; it may not reopen the workspace.
-      overtakeDocumentImports();
-      dropUnshownStage();
-      workspace.close(record.id);
-      attemptView(host.resetPhotoView);
-      return { ok: true, closedId: record.id, activeId: null };
     }
     const neighbor = closeNeighbor(record.id);
     // Asked last, about the photos as they are now. A denial ends here: only the user may choose to close without a neighbour.

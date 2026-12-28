@@ -15,6 +15,7 @@ import { getAssetRegistry } from '../asset-registry.ts';
 import { captureDocumentSlice } from '../document-slice.ts';
 import { foregroundAdmits } from '../foreground-authority.ts';
 import { drawLayersToCanvas } from '../layer-renderer.ts';
+import { issueParkedReleaseReceipt } from '../parked-release-receipt.ts';
 import { createOpenTicket } from '../open-ticket.ts';
 import { SaveDialogLiveStoreBridge } from '../save-dialog-live-store.tsx';
 import { StoreProvider, useStore, type Action, type StoreData } from '../StoreContext.tsx';
@@ -249,14 +250,14 @@ describe('PEDEC-50 mounted semantic transaction boundary (PEMSG-7789, PEMSG-7800
     }
   );
 
-  it.fails('refuses a raw Store park that would leave the Workspace naming a live photo', () => {
+  it('refuses a raw Store park that would leave the Workspace naming a live photo', () => {
     const editor = mountTwoPhotos();
     const before = editor.topology();
     act(() => dispatchLegacyAction(editor, { type: 'PARK_LIVE_DOCUMENT' }));
     expect(editor.topology()).toEqual(before);
   });
 
-  it.fails('refuses an unissued parked slice even in a real foreground owner scope', () => {
+  it('refuses an unissued parked slice even in a real foreground owner scope', () => {
     const editor = mountTwoPhotos();
     const before = editor.topology();
     const beforeLive = acceptedState(editor.live());
@@ -271,6 +272,27 @@ describe('PEDEC-50 mounted semantic transaction boundary (PEMSG-7789, PEMSG-7800
           expect(foregroundAdmits()).toBe(true);
           dispatchLegacyAction(editor, action);
         });
+      } finally {
+        hold.end();
+      }
+    });
+    expect(editor.topology()).toEqual(before);
+    expect(acceptedState(editor.live())).toEqual(beforeLive);
+  });
+
+  it('refuses an unissued retain-outgoing replacement even as an actual foreground owner', () => {
+    const editor = mountTwoPhotos();
+    const before = editor.topology();
+    const beforeLive = acceptedState(editor.live());
+    const action = {
+      type: 'REPLACE_DOCUMENT',
+      payload: { ...makePhoto(`unissued-${serial}`, colorA), retainOutgoing: true },
+    };
+    act(() => {
+      dispatchLegacyAction(editor, action);
+      const hold = holdOpen(editor);
+      try {
+        hold.runAsOwner(() => dispatchLegacyAction(editor, action));
       } finally {
         hold.end();
       }
@@ -300,6 +322,56 @@ describe('PEDEC-50 mounted semantic transaction boundary (PEMSG-7789, PEMSG-7800
       expect(acceptedState(editor.live())).toEqual(beforeLive);
     }
   );
+
+  it('refuses even a genuine release receipt without the matching semantic registry removal', async () => {
+    const editor = mountTwoPhotos();
+    const before = editor.topology();
+    const { registry, ledger } = chargeParkedPhoto(editor);
+    const dispose = vi.spyOn(registry, 'disposeDocument');
+    act(() => {
+      const hold = holdOpen(editor);
+      try {
+        hold.runAsOwner(() =>
+          dispatchLegacyAction(editor, {
+            type: 'RELEASE_PARKED_DOCUMENT',
+            payload: { documentId: editor.a, receipt: issueParkedReleaseReceipt(editor.a) },
+          })
+        );
+      } finally {
+        hold.end();
+      }
+    });
+    expect(dispose).not.toHaveBeenCalledWith(editor.a);
+    expect(editor.topology()).toEqual(before);
+    expect(ledger.snapshot().liveBytes).toBe(4);
+    await editor.switchToA();
+  });
+
+  it('holds the same publication authority through a parked Close and its retirement callback', async () => {
+    const editor = mountTwoPhotos();
+    const before = acceptedState(editor.live());
+    const { registry, ledger } = chargeParkedPhoto(editor);
+    const originalDispose = registry.disposeDocument.bind(registry);
+    const decideNested = vi.fn(async () => 'discard' as const);
+    let nestedAdd: ReturnType<typeof editor.owner.addPhoto> | undefined;
+    let nestedClose: ReturnType<typeof editor.owner.closePhoto> | undefined;
+    vi.spyOn(registry, 'disposeDocument').mockImplementationOnce((documentId) => {
+      nestedAdd = editor.owner.addPhoto({ label: 'foreign.png', payload: makePhoto('foreign-' + serial, colorA) });
+      nestedClose = editor.owner.closePhoto(editor.workspace.getSnapshot().activeId!, decideNested);
+      editor.api().dispatch({ type: 'SET_FILE_NAME', payload: 'foreign.png' });
+      originalDispose(documentId);
+    });
+    await act(async () =>
+      expect(await editor.owner.closePhoto(editor.idA, async () => 'discard')).toMatchObject({ ok: true })
+    );
+    expect(nestedAdd).toEqual({ ok: false, reason: 'busy' });
+    expect(await nestedClose).toEqual({ ok: false, reason: 'busy' });
+    expect(decideNested).not.toHaveBeenCalled();
+    expect(acceptedState(editor.live())).toEqual(before);
+    expect(editor.live().fileName).toBe(commonTitle);
+    expect(editor.topology().identities.map(([, id]) => id)).toEqual([editor.b]);
+    expect(ledger.snapshot().liveBytes).toBe(0);
+  });
 
   it.fails.each(['disposeDocument', 'settleDocumentReleases'] as const)(
     'cannot retire accepted parked resource custody through %s',

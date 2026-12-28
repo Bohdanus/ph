@@ -16,7 +16,7 @@ import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
 import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
 import { setExportMemoryPolicy } from '../export-memory-gate.ts';
 import { documentFrameFromSize } from '../document-frame.ts';
-import { createStoreWorkspace, type StoreWorkspaceHost } from '../store-workspace.ts';
+import { createStoreWorkspace, type StoreWorkspaceHost } from '../../__tests__/fixtures/standaloneStoreWorkspace.ts';
 import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
 
 const size = { width: 8, height: 6 };
@@ -174,4 +174,11 @@ describe('what a photo has on screen, as the workspace hands it over', () => {
     await env.switchTo(env.a);
     expect(env.events).toEqual([`capture:${env.docB}`, `restore:${env.docA}`]);
   });
+});
+
+// Observe the private lifetime only in this isolated real-Store fixture.
+vi.mock('../editor-authority.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../editor-authority.ts')>();
+  const { observeStoreAuthorityFactory } = await import('../../__tests__/fixtures/storeAuthorityProbe.ts');
+  return observeStoreAuthorityFactory(actual);
 });

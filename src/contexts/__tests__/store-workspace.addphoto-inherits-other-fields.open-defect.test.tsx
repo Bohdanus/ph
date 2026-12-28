@@ -2,7 +2,7 @@ import { act, renderHook } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
-import { createStoreWorkspace } from '../store-workspace.ts';
+import { createStoreWorkspace } from '../../__tests__/fixtures/standaloneStoreWorkspace.ts';
 import type { Layer, LayersRecord } from '../layer-types.ts';
 import { documentFrameFromSize } from '../document-frame.ts';
 import { useLayers } from '../useLayer.ts';
@@ -113,4 +113,11 @@ describe('addPhoto isolates document-owned fields', () => {
     expect(state.documentId).toBe('photo-b');
     expect(state.activeLayerId === null || state.activeLayerId in state.layers).toBe(true);
   });
+});
+
+// Observe the private lifetime only in this isolated real-Store fixture.
+vi.mock('../editor-authority.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../editor-authority.ts')>();
+  const { observeStoreAuthorityFactory } = await import('../../__tests__/fixtures/storeAuthorityProbe.ts');
+  return observeStoreAuthorityFactory(actual);
 });

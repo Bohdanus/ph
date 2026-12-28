@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createEditorAuthority } from '../editor-authority.ts';
+import type { DocumentSlice } from '../document-slice.ts';
 import type { Action, StoreData } from '../StoreContext.tsx';
 
 const state = (documentId: string): StoreData => ({ documentId }) as StoreData;
@@ -55,6 +56,26 @@ describe('editor lifetime logical authority', () => {
     action.payload.documentId = 'c';
     expect(authority.admit(action, before, true)).toBe(false);
     owner.release();
+  });
+
+  it('only admits the precise mounted switch action and target, not a copied or changed parked slice', () => {
+    const authority = createEditorAuthority();
+    authority.bindWorkspace();
+    const before = state('a');
+    const incoming = { documentId: 'b' } as DocumentSlice;
+    const action: Action = { type: 'SWITCH_DOCUMENT', payload: { incoming } };
+    expect(authority.admit(action, before, true)).toBe(false);
+    const owner = authority.acquire({ kind: 'switch', outgoing: before, incoming, incomingId: 'b' })!;
+    expect(owner.delegate({ type: 'SWITCH_DOCUMENT', payload: { incoming: { ...incoming } } }, before)).toBe(false);
+    expect(owner.delegate(action, before)).toBe(true);
+    expect(authority.admit({ ...action }, before, true)).toBe(false);
+    Object.assign(incoming, { documentId: 'c' });
+    expect(authority.admit(action, before, true)).toBe(false);
+    Object.assign(incoming, { documentId: 'b' });
+    expect(authority.admit(action, before, true)).toBe(true);
+    expect(authority.admit(action, before, true)).toBe(false);
+    owner.release();
+    expect(authority.admit(action, before, true)).toBe(false);
   });
 
   it('revokes an old owner on teardown and cannot release a successor on mount', () => {

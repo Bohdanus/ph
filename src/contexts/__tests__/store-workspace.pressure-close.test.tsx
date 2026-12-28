@@ -10,7 +10,8 @@ import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
 import { WorkspaceProvider, useEditorWorkspace, type EditorWorkspace } from '../WorkspaceContext.tsx';
 import { getAssetRegistry } from '../asset-registry.ts';
 import { neighborActivationBytes, shellActivationBytes } from '../activation-admission.ts';
-import { createStoreWorkspace, type StoreWorkspaceHost } from '../store-workspace.ts';
+import { createStoreWorkspace as createPureWorkspace } from '../store-workspace.ts';
+import { createStoreWorkspace, type StoreWorkspaceHost } from '../../__tests__/fixtures/standaloneStoreWorkspace.ts';
 import { setExportMemoryPolicy } from '../export-memory-gate.ts';
 import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
 import type { Layer, LayersRecord } from '../layer-types.ts';
@@ -962,7 +963,7 @@ describe('an ordinary switch asks for memory before anything else (PEWORK-1449)'
 it('adoptLive refuses while photos are open and none is active: the live document is not theirs', () => {
   const env = twoPhotos();
   const rogue = env.live();
-  const binding = createStoreWorkspace({
+  const binding = createPureWorkspace({
     getCurrentState: () => rogue,
     dispatch: () => undefined,
   });
@@ -1247,4 +1248,11 @@ describe('in the editor provider', () => {
     });
     expect(ledger.snapshot().openReservations).toBe(0);
   });
+});
+
+// Observe the private lifetime only in this isolated real-Store fixture.
+vi.mock('../editor-authority.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../editor-authority.ts')>();
+  const { observeStoreAuthorityFactory } = await import('../../__tests__/fixtures/storeAuthorityProbe.ts');
+  return observeStoreAuthorityFactory(actual);
 });

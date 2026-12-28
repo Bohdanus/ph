@@ -114,8 +114,17 @@ trusting a figure stored here.
   value-only snapshot of session identity, labels, revisions and photo flags. The actual registry and bootstrap/cleanup
   writers stay in the provider closure; no parked document slice or raster handle crosses the context or a close decision.
   The observation cache weakly keys internal records so it does not retain retired backing. Active content is read from the
-  Store, not the slot flags. This read boundary is not itself the common foreground/heavy-operation authority or a closed
-  Store/Workspace publication transaction.
+  Store, not the slot flags.
+- **Mounted topology publication (PEWORK-1672, partial PEDEC-50 cutover).** The Store's lifetime-local logical authority
+  accepts a retaining Add, Switch, Park, last Close or parked release only from the specific privately issued action object
+  for the expected outgoing Store state and target. Ambient foreground admission alone cannot delegate any of these
+  mutations. The Switch grant spans final view capture, registry/Store acceptance and synchronous view/listener delivery;
+  Park and last Close reset the outgoing view before registry notification; parked Close holds the grant through the
+  actual receipt-authorized retirement and listeners. Refusal before acceptance retains the earlier pair. Once accepted,
+  view faults are reported without rolling back that pair. The separately committed pressure park and its physical release
+  preserve the shell on release failure. This does not yet cover the lifetime of asynchronous preparation, initial or
+  non-retaining Open/New/Recover, History replay, direct asset-registry writers, or heavy-allocation/drain custody.
+  Standalone Store-only reducer/test harnesses are not mounted topology qualification.
 
 `StoreData` has **48** top-level fields. These comprise nine refs, eleven
 function-valued handles, five file/image fields, one tool field, three layer fields,

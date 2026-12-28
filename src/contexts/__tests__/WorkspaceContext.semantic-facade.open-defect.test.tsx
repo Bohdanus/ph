@@ -400,6 +400,34 @@ describe('PEDEC-50 semantic acceptance across synchronous observers (PEWORK-1753
     }
   });
 
+  it('refuses raw last Close and publishes empty Store, registry and view together on semantic Close', async () => {
+    const editor = mountA();
+    const before = editor.topology();
+    samplers.syncColorSamplerFrame({ documentId: editor.a, ...frame });
+    samplers.addColorSampler({ x: 1, y: 1 }, '#abcdef');
+    act(() => editor.api().dispatch({ type: 'CLOSE_LIVE_DOCUMENT' }));
+    expect(editor.topology()).toEqual(before);
+    expect(samplers.captureColorSamplers().samplers).toHaveLength(1);
+    const observations: { topology: ReturnType<typeof editor.topology>; samplers: unknown }[] = [];
+    const stop = editor.workspace.subscribe(() => {
+      observations.push({ topology: editor.topology(), samplers: samplers.captureColorSamplers().samplers });
+    });
+    try {
+      await act(async () =>
+        expect(await editor.api().owner.closePhoto(editor.idA, async () => 'discard')).toMatchObject({ ok: true })
+      );
+      expect(observations.length).toBeGreaterThan(0);
+      for (const { topology, samplers: markers } of observations) {
+        expect(topology.live).toBe('uninitialized');
+        expect(topology.activeId).toBeNull();
+        expect(topology.identities).toEqual([]);
+        expect(markers).toEqual([]);
+      }
+    } finally {
+      stop();
+    }
+  });
+
   it('does not undo accepted topology when a view port and its diagnostic sink both throw', () => {
     const editor = mountA();
     const view = vi.spyOn(samplers, 'restoreColorSamplers').mockImplementationOnce(() => {
@@ -456,9 +484,9 @@ describe('PEDEC-50 semantic acceptance across synchronous observers (PEWORK-1753
     }
   });
 
-  it('refuses a Switch whose outgoing accepted photo changes during final view preparation', async () => {
+  it('refuses an independent edit during Switch final view preparation, retaining both photos', async () => {
     const editor = mountAB();
-    const before = editor.topology();
+    const beforeB = accepted(editor.live());
     const container = document.createElement('div');
     Object.defineProperties(container, {
       clientWidth: { value: 100 },
@@ -478,12 +506,16 @@ describe('PEDEC-50 semantic acceptance across synchronous observers (PEWORK-1753
     const observations: ReturnType<typeof editor.topology>[] = [];
     const stop = editor.workspace.subscribe(() => observations.push(editor.topology()));
     try {
-      await act(async () => expect(await editor.workspace.switchTo(editor.idA)).toMatchObject({ ok: false }));
+      await act(async () => expect(await editor.workspace.switchTo(editor.idA)).toMatchObject({ ok: true }));
       expect(entered).toBe(true);
-      expect(editor.live().fileName).toBe('changed-during-preparation.png');
-      expect(editor.topology()).toEqual(before);
-      expect(observations.every(({ live }) => live === editor.b)).toBe(true);
-      expect(accepted(editor.live()).pixels).toEqual([...rgbaB, ...rgbaB, ...rgbaB, ...rgbaB]);
+      expect(editor.live().documentId).toBe(editor.a);
+      expect(
+        observations.every(({ live, activeId, identities }) => identities.find(([id]) => id === activeId)?.[1] === live)
+      ).toBe(true);
+      const idB = editor.workspace.getSnapshot().sessions.find(({ data }) => data.documentId === editor.b)!.id;
+      await act(async () => expect(await editor.workspace.switchTo(idB)).toMatchObject({ ok: true }));
+      expect(accepted(editor.live())).toEqual(beforeB);
+      expect(editor.live().fileName).not.toBe('changed-during-preparation.png');
     } finally {
       stop();
     }

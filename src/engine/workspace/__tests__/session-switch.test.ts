@@ -86,6 +86,56 @@ const flush = async () => {
 };
 
 describe('session switch: prepare, then publish synchronously', () => {
+  it.each([false, true])(
+    'holds the exact publication lease through final preparation and commit, including failure %s',
+    async (fail) => {
+      let registry = createSessionRegistry<Doc>();
+      const a = openSession(registry, { label: 'a', data: { name: 'a' } });
+      registry = a.registry;
+      const b = openSession(registry, { label: 'b', data: { name: 'b' } });
+      registry = b.registry;
+      const before = registry;
+      const order: string[] = [];
+      const lease = Object.freeze({ release: vi.fn(() => order.push('release')) });
+      const discard = vi.fn();
+      const switcher = createSessionSwitcher<Doc, string>({
+        getRegistry: () => registry,
+        setRegistry: (next) => {
+          registry = next;
+        },
+        prepare: async () => {
+          order.push('prepare');
+          return 'canvas';
+        },
+        beginPublication: () => {
+          order.push('acquire');
+          return lease;
+        },
+        preparePublication: (prepared, _target, _outgoing, publication) => {
+          expect(publication).toBe(lease);
+          expect(registry).toBe(before);
+          expect(lease.release).not.toHaveBeenCalled();
+          order.push('final-read');
+          return prepared;
+        },
+        publish: (_prepared, _target, _outgoing, publication) => {
+          expect(publication).toBe(lease);
+          expect(registry.activeId).toBe(b.id);
+          expect(lease.release).not.toHaveBeenCalled();
+          order.push('publish');
+          if (fail) throw new Error('injected publication failure');
+        },
+        discard,
+      });
+      const result = await switcher.switchTo(b.id);
+      expect(result.ok).toBe(!fail);
+      expect(registry.activeId).toBe(fail ? a.id : b.id);
+      expect(order).toEqual(['prepare', 'acquire', 'final-read', 'publish', 'release']);
+      expect(lease.release).toHaveBeenCalledOnce();
+      expect(discard).toHaveBeenCalledTimes(fail ? 1 : 0);
+    }
+  );
+
   it('prepares B without touching A, then makes B active and publishes together', async () => {
     const h = harness();
     const [a, b] = h.ids;

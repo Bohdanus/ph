@@ -19,7 +19,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
 import { getAssetRegistry } from '../asset-registry.ts';
-import { createStoreWorkspace } from '../store-workspace.ts';
+import { createStoreWorkspace } from '../../__tests__/fixtures/standaloneStoreWorkspace.ts';
 import { setExportMemoryPolicy } from '../export-memory-gate.ts';
 import type { Layer, LayersRecord } from '../layer-types.ts';
 import { documentFrameFromSize } from '../document-frame.ts';
@@ -606,4 +606,11 @@ describe('PEWORK-628 S2 composition model: real store + workspace binding + asse
       expect(stats[required] ?? 0, `branch ${required} was exercised`).toBeGreaterThan(0);
     }
   }, 240_000);
+});
+
+// Observe the private lifetime only in this isolated real-Store fixture.
+vi.mock('../editor-authority.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../editor-authority.ts')>();
+  const { observeStoreAuthorityFactory } = await import('../../__tests__/fixtures/storeAuthorityProbe.ts');
+  return observeStoreAuthorityFactory(actual);
 });

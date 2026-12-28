@@ -169,6 +169,7 @@ function resetPhotoView(): void {
 }
 
 function makeOwner(initial: StoreHost, authority: EditorAuthority) {
+  authority.bindWorkspace();
   let current = initial;
   let composing = false;
   /** The document React last committed. Null once the provider is gone. */

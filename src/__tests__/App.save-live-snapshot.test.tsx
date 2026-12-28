@@ -23,7 +23,7 @@ import App from '../App.tsx';
 import { E2E_DEFAULT_DOCUMENT_STORAGE_KEY } from '../testing/e2e-startup.ts';
 import type { Action, StoreData } from '../contexts/StoreContext.tsx';
 import type { LayersRecord } from '../contexts/layer-types.ts';
-import { createStoreWorkspace } from '../contexts/store-workspace.ts';
+import { createStoreWorkspace } from './fixtures/standaloneStoreWorkspace.ts';
 import { downloadBlob, saveImageToDisk } from '../contexts/image-load-save-utils.ts';
 import { renderExportCanvas } from '../contexts/export-canvas.ts';
 import { savePsd } from '../contexts/psd-utils.ts';
@@ -585,4 +585,11 @@ describe('(5) an export already accepted keeps going; a stale acknowledgement do
     expect(live().hasUnsavedChanges).toBe(false);
     expect(live().fileName).toMatch(/\(copy\)/);
   });
+});
+
+// Observe the private lifetime only in this isolated real-Store fixture.
+vi.mock('../contexts/editor-authority.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../contexts/editor-authority.ts')>();
+  const { observeStoreAuthorityFactory } = await import('./fixtures/storeAuthorityProbe.ts');
+  return observeStoreAuthorityFactory(actual);
 });

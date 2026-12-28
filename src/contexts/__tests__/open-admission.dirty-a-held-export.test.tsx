@@ -11,7 +11,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
 import { getAssetRegistry } from '../asset-registry.ts';
-import { createStoreWorkspace } from '../store-workspace.ts';
+import { createStoreWorkspace } from '../../__tests__/fixtures/standaloneStoreWorkspace.ts';
 import type { Layer, LayersRecord } from '../layer-types.ts';
 import { documentFrameFromSize } from '../document-frame.ts';
 import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
@@ -215,4 +215,11 @@ describe('PEWORK-628 headless: dirty A + held export makes B refuse early, then 
     expect((await reserveFileOpen(three, ledger)).ok).toBe(true);
     if (b.ok) b.pending.fail();
   });
+});
+
+// Observe the private lifetime only in this isolated real-Store fixture.
+vi.mock('../editor-authority.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../editor-authority.ts')>();
+  const { observeStoreAuthorityFactory } = await import('../../__tests__/fixtures/storeAuthorityProbe.ts');
+  return observeStoreAuthorityFactory(actual);
 });
