@@ -254,3 +254,29 @@ describe('a paste whose private clone cannot be reset', () => {
     expect(used()).toEqual({ live: 0, pending: 0, allocations: 0, open: 0 });
   });
 });
+
+describe('a paste whose private clone cannot be made', () => {
+  it('answers false, reports the failure once and gives back the hold it took on the clipboard', async () => {
+    const harness = setup();
+    installLedger();
+    expect(copy(harness)).toBe(true);
+    const failure = new Error('the clone could not be made');
+    onClone = () => {
+      throw failure;
+    };
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    expect(await paste(harness)).toBe(false);
+    onClone = null;
+
+    expect(error).toHaveBeenCalledTimes(1);
+    expect(error).toHaveBeenCalledWith('Unable to paste selection clipboard', failure);
+    // The hold is taken before the clone and goes back whether or not a clone exists. The first clipboard goes when the
+    // second is copied; a hold the failed paste kept on it would stay charged after that. No layer was made, so only the
+    // second clipboard stays.
+    replaceClipboard(harness);
+    expect(used()).toEqual({ live: B, pending: 0, allocations: 1, open: 0 });
+    harness.unmount();
+    expect(used()).toEqual({ live: 0, pending: 0, allocations: 0, open: 0 });
+  });
+});

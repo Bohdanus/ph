@@ -778,6 +778,20 @@ describe('EyedropperToolArea Shift-click, which places a color sampler', () => {
     expect(storedSamplers()).toEqual([{ id: 1, point: { x: 1, y: 0 }, color: expect.any(String) }]);
   });
 
+  it('places one sampler for the whole press, and writes no swatch as that press moves or ends', () => {
+    const toolArea = renderArea();
+
+    fireEvent.pointerDown(toolArea, { button: 0, pointerId: 7, clientX: 1, clientY: 0, shiftKey: true });
+    fireEvent.pointerMove(toolArea, { button: -1, pointerId: 7, clientX: 2, clientY: 1, shiftKey: true });
+    fireEvent.pointerMove(toolArea, { button: -1, pointerId: 7, clientX: 3, clientY: 0 });
+    fireEvent.pointerUp(toolArea, { button: 0, pointerId: 7, clientX: 3, clientY: 0 });
+
+    // The press placed its sampler where it landed. A drag that went on sampling would move the swatch as well,
+    // which is the other gesture, not this one.
+    expect(storedSamplers()).toEqual([{ id: 1, point: { x: 1, y: 0 }, color: '#00ff00' }]);
+    expect(colorActions()).toEqual([]);
+  });
+
   it('still sets the foreground on a click with no modifier, so Alt keeps meaning background', () => {
     // Adobe's two gestures are on adjacent modifiers, and the check is on `shiftKey` alone. If this
     // press were captured by the sampler branch, Alt-click-to-background would be dead.
