@@ -11,7 +11,7 @@ import {
   type WorkspaceMemoryLedger,
 } from '../engine/memory/architecture-workspace-memory-ledger.ts';
 import { currentDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
-import { chargedDisplayBytes, keptDisplayScale, retryDisplayBacking } from './display-backing.ts';
+import { chargedDisplayBytes, holdDisplayRoom, keptDisplayScale, retryDisplayBacking } from './display-backing.ts';
 import { DISPLAY_CANVAS_COUNT } from './display-canvases.ts';
 import type { DocumentSlice } from './document-slice.ts';
 import { documentFrameSize } from './document-frame.ts';
@@ -123,13 +123,18 @@ function admit(estimate: (ratio: number) => number): ActivationAdmission {
   }
   const granted = ledger.tryReserve(0, bytes);
   if (!granted.ok) return { ok: false };
+  const releaseDisplayRoom = holdDisplayRoom();
   let held = true;
   return {
     ok: true,
     release: () => {
       if (!held) return;
       held = false;
-      granted.reservation.fail();
+      try {
+        granted.reservation.fail();
+      } finally {
+        releaseDisplayRoom();
+      }
       retryDisplayBacking();
     },
   };
