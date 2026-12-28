@@ -1,0 +1,231 @@
+import { act, cleanup, renderHook } from '@testing-library/react';
+import type { ReactNode } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
+import {
+  installPixelCanvasElement,
+  readPixelSource,
+  stubPixelOffscreenCanvas,
+} from '../../__tests__/fixtures/pixelCanvas.ts';
+import * as samplers from '../../tools/color-sampler-store.ts';
+import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
+import { getAssetRegistry } from '../asset-registry.ts';
+import { drawLayersToCanvas } from '../layer-renderer.ts';
+import { SaveDialogLiveStoreBridge } from '../save-dialog-live-store.tsx';
+import { StoreProvider, useStore, type Action, type StoreData } from '../StoreContext.tsx';
+import { FileProvider } from '../useFile.tsx';
+import { WorkspaceProvider, useEditorWorkspace } from '../WorkspaceContext.tsx';
+
+// PEWORK-1753: complementary qualification only. PR218 covers direct Store/registry mutation and close-decision aliases.
+// Move startup to the genuine admitted semantic Open/Add when the PE1672 runtime supplies that entry.
+vi.mock('@jsquash/avif/encode', () => ({ init: vi.fn().mockResolvedValue(undefined) }));
+
+const size = { width: 2, height: 2 };
+const frame = { x: 0, y: 0, ...size };
+const rgbaA = [220, 32, 54, 255];
+const rgbaB = [21, 100, 203, 255];
+let serial = 0;
+
+type ReplacePayload = Extract<Action, { type: 'REPLACE_DOCUMENT' }>['payload'];
+function photo(documentId: string, rgba: number[]): ReplacePayload {
+  const pixels = Uint8ClampedArray.from([...rgba, ...rgba, ...rgba, ...rgba]);
+  const bitmap = { ...size, pixels, close: vi.fn(() => pixels.fill(0)) } as unknown as ImageBitmap;
+  const layers = {
+    art: {
+      ...createMockLayer({ id: 'art', name: 'portrait', order: 0, isBedrock: false, pos: frame }),
+      bitmap,
+      source: { kind: 'image' as const, bitmap, pos: frame },
+    },
+  };
+  return {
+    documentId,
+    history: [
+      {
+        id: `${documentId}-open`,
+        actionName: OPEN_DOCUMENT_ACTION,
+        layerId: 'art',
+        documentSource: { layers, size, frame },
+      },
+    ],
+    historyIndex: 0,
+    updates: {
+      layers,
+      activeLayerId: 'art',
+      hasImage: true,
+      hasUnsavedChanges: true,
+      fileName: 'same-name.png',
+      totalSize: size,
+      documentFrame: frame,
+      selections: [
+        {
+          id: 'selection',
+          points: [
+            [
+              { x: 0, y: 0 },
+              { x: 1, y: 0 },
+              { x: 1, y: 1 },
+            ],
+          ],
+          isActive: true,
+          pos: { x: 0, y: 0, width: 1, height: 1 },
+          geometry: 'polygon',
+          lifecycle: 'committed',
+        },
+      ],
+      activeSelectionId: 'selection',
+    },
+  };
+}
+
+function Wrapper({ children }: { children: ReactNode }) {
+  return (
+    <FileProvider>
+      <StoreProvider>
+        <SaveDialogLiveStoreBridge />
+        <WorkspaceProvider>{children}</WorkspaceProvider>
+      </StoreProvider>
+    </FileProvider>
+  );
+}
+
+function accepted(state: StoreData) {
+  const output = document.createElement('canvas');
+  Object.assign(output, size);
+  expect(drawLayersToCanvas(output, Object.values(state.layers), frame)).toBe(true);
+  return {
+    documentId: state.documentId,
+    revision: state.documentRevision,
+    branch: state.branchRevision,
+    history: state.history.map(({ id }) => id),
+    cursor: state.historyIndex,
+    dirty: state.hasUnsavedChanges,
+    name: state.layers.art?.name,
+    selection: state.selections[0]?.points.map((path) => path.map(({ x, y }) => ({ x, y }))),
+    pixels: [...readPixelSource(output)!.data],
+  };
+}
+
+function mountA() {
+  installPixelCanvasElement();
+  stubPixelOffscreenCanvas();
+  const a = `facade-a-${++serial}`;
+  const b = `facade-b-${serial}`;
+  const mounted = renderHook(
+    () => {
+      const [store, dispatch] = useStore();
+      return { store, dispatch, owner: useEditorWorkspace() };
+    },
+    { wrapper: Wrapper }
+  );
+  const api = () => mounted.result.current;
+  const live = () => api().store.getCurrentState();
+  const original = photo(a, rgbaA);
+  act(() => api().dispatch({ type: 'REPLACE_DOCUMENT', payload: original }));
+  const acceptedA = accepted(live());
+  const workspace = api().owner.workspace;
+  const idA = workspace.getSnapshot().activeId!;
+  expect(idA).toBeTruthy();
+  const topology = () => {
+    const { activeId, activationEpoch, sessions } = workspace.getSnapshot();
+    return {
+      activeId,
+      activationEpoch,
+      identities: sessions.map(({ id, data }) => [id, data.documentId]),
+      live: live().documentId,
+    };
+  };
+  const addB = () => api().owner.addPhoto({ label: 'same-name.png', payload: photo(b, rgbaB) });
+  return { api, live, workspace, a, b, idA, acceptedA, original, topology, addB };
+}
+
+function mountAB() {
+  const editor = mountA();
+  act(() => expect(editor.addB()).toMatchObject({ ok: true }));
+  expect(editor.live().documentId).toBe(editor.b);
+  expect(accepted(editor.live()).pixels).toEqual([...rgbaB, ...rgbaB, ...rgbaB, ...rgbaB]);
+  return editor;
+}
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  samplers.resetColorSamplersForTest();
+});
+
+describe('PEDEC-50 public Workspace facade and coherent acceptance (PEWORK-1753)', () => {
+  it.fails.each(['open', 'openActive', 'parkActive', 'close', 'update', 'commit', 'cancelPendingSwitch'] as const)(
+    'does not expose raw registry writer %s at the runtime boundary',
+    (entry) => {
+      const editor = mountAB();
+      // A TS Pick or an undefined placeholder is not a private runtime facade.
+      expect(Reflect.has(editor.workspace, entry)).toBe(false);
+    }
+  );
+
+  it.fails('does not expose mutable parked content or backing through the public snapshot', async () => {
+    const editor = mountAB();
+    const before = editor.topology();
+    const generation = getAssetRegistry().getDocumentGeneration(editor.a);
+    const observe = vi.fn();
+    const unsubscribe = editor.workspace.subscribe(observe);
+    let exposedBacking = false;
+    try {
+      const parked = editor.workspace.getSnapshot().sessions.find(({ id }) => id === editor.idA)!;
+      expect(parked).toBeDefined();
+      // Model a JS caller that sees the actual shape rather than trusting its TS readonly surface.
+      const data = parked.data as Partial<StoreData>;
+      if (data.history?.[0]) Reflect.set(data.history[0], 'id', 'illegal-history');
+      if (data.selections?.[0]?.points[0]?.[0]) Reflect.set(data.selections[0].points[0][0], 'x', 55);
+      if (data.layers?.art) {
+        exposedBacking =
+          Boolean(data.layers.art.bitmap) ||
+          (data.layers.art.source?.kind === 'image' && Boolean(data.layers.art.source.bitmap));
+        Reflect.set(data.layers.art, 'name', 'illegal-layer');
+      }
+      expect(editor.topology()).toEqual(before);
+      expect(getAssetRegistry().getDocumentGeneration(editor.a)).toBe(generation);
+      expect(observe).not.toHaveBeenCalled();
+    } finally {
+      unsubscribe();
+    }
+    await act(async () => expect(await editor.workspace.switchTo(editor.idA)).toMatchObject({ ok: true }));
+    expect({ exposedBacking, restored: accepted(editor.live()) }).toEqual({
+      exposedBacking: false,
+      restored: editor.acceptedA,
+    });
+  });
+
+  it('publishes the accepted Store and Workspace pair before calling the external view observer', () => {
+    const editor = mountA();
+    const snapshots: ReturnType<typeof editor.topology>[] = [];
+    const restore = samplers.restoreColorSamplers;
+    const observer = vi.spyOn(samplers, 'restoreColorSamplers').mockImplementation((snapshot) => {
+      snapshots.push(editor.topology());
+      restore(snapshot);
+    });
+    act(() => expect(editor.addB()).toMatchObject({ ok: true }));
+    expect(observer).toHaveBeenCalled();
+    expect(snapshots.map(({ live }) => live)).toEqual([editor.b]);
+    expect(editor.live().documentId).toBe(editor.b);
+    expect(editor.topology().identities.find(([id]) => id === editor.topology().activeId)?.[1]).toBe(editor.b);
+    // Every observable epoch is a complete pair. The final state alone is not the oracle.
+    expect(
+      snapshots.every(({ activeId, identities, live }) => identities.find(([id]) => id === activeId)?.[1] === live)
+    ).toBe(true);
+    expect(
+      snapshots.some(
+        ({ activeId, identities, live }) =>
+          live === editor.b && identities.find(([id]) => id === activeId)?.[1] === editor.b
+      )
+    ).toBe(true);
+  });
+
+  it('retains the earlier accepted same-name photo after a real switch', async () => {
+    const editor = mountAB();
+    await act(async () => expect(await editor.workspace.switchTo(editor.idA)).toMatchObject({ ok: true }));
+    expect(accepted(editor.live())).toEqual(editor.acceptedA);
+    expect(editor.topology().identities.find(([id]) => id === editor.topology().activeId)?.[1]).toBe(editor.a);
+  });
+});
