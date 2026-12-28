@@ -654,6 +654,17 @@ export function createOpenDecodeLane(
         }
         return !lapsed;
       };
+      // The question may also have opened a gesture (a callback that starts a stroke or an edit as it answers): the command admitted
+      // first owns the document, so the exact hold, still only reserved, is given back and nothing decodes. A hold that was
+      // promoted by a nested command is not this one's to end: it was checked above and `release` ends only a reserved hold.
+      if (gestureHolds()) {
+        try {
+          handle.release();
+        } finally {
+          refuseGestureOpen();
+        }
+        return Promise.resolve(null);
+      }
       // After every question the command was asked, and immediately before the hold turns into a decode.
       if (refusedForForeignDecode(handle.token)) return Promise.resolve(null);
       return run(file, handle.token, handle.born, wantedStill);

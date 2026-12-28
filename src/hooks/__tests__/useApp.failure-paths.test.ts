@@ -4,6 +4,7 @@ import { useApp, type DocumentImportOptions, type UseAppType } from '../useApp.t
 import { createMockImageBitmap } from '@/__tests__/fixtures/canvas.ts';
 import { createMockLayer } from '@/__tests__/fixtures/layer.ts';
 import type { Selection } from '../../contexts/general-types.ts';
+import { openPhysicalScope } from '../../contexts/open-physical-scope.ts';
 import type { ImageLayerSource, Layer } from '../../contexts/layer-types.ts';
 import type { PsdDocument } from '../../contexts/psd-utils.ts';
 import type { ToolName } from '../../contexts/tool-types.ts';
@@ -279,6 +280,41 @@ describe('useApp failure paths', () => {
 
       expect(abort).not.toHaveBeenCalled();
       expect(isDocumentGestureOpen()).toBe(true);
+    });
+  });
+
+  describe('while a file decodes (PEWORK-1749)', () => {
+    const decodeToken = Symbol('held-decode');
+    beforeEach(() => openPhysicalScope().decoding.set(decodeToken, 'held.png'));
+    afterEach(() => openPhysicalScope().decoding.delete(decodeToken));
+
+    it('refuses a switch to another tool before it commits, discards or cancels anything', () => {
+      harness.state.toolName = 'draw';
+      // A stroke that began before the decode held the page (a decode cannot start over one, so the order is the stroke first).
+      openPhysicalScope().decoding.delete(decodeToken);
+      expect(claimDocumentGesture('paint-stroke', 1)).toBe(true);
+      openPhysicalScope().decoding.set(decodeToken, 'held.png');
+      expect(useApp().goToTool('paint-bucket')).toBe(false);
+      // Not even the stroke's pending edit is cancelled: a refused switch leaves the tool and what it holds as they were.
+      expect(isDocumentGestureOpen()).toBe(true);
+      expect(harness.layerMocks.commitDirtyTool).not.toHaveBeenCalled();
+      expect(harness.dispatch).not.toHaveBeenCalled();
+      resetDocumentGestures();
+    });
+
+    it('answers the tool that is already active with no work at all, so a draft the tool holds is kept', () => {
+      harness.state.toolName = 'text';
+      expect(useApp().goToTool('text')).toBe(true);
+      expect(harness.layerMocks.commitDirtyTool).not.toHaveBeenCalled();
+      expect(harness.dispatch).not.toHaveBeenCalled();
+    });
+
+    it('works as before once the decode has ended', () => {
+      harness.state.toolName = 'draw';
+      openPhysicalScope().decoding.delete(decodeToken);
+      expect(useApp().goToTool('paint-bucket')).toBe(true);
+      expect(harness.layerMocks.commitDirtyTool).toHaveBeenCalledOnce();
+      expect(harness.dispatch).toHaveBeenCalledExactlyOnceWith({ type: 'SET_TOOL_NAME', payload: 'paint-bucket' });
     });
   });
 

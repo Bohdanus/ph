@@ -79,6 +79,45 @@ describe('the lane and a gesture that was open first', () => {
     next?.release();
   });
 
+  it('refuses a file whose own question opened a gesture as it answered, and gives the reserved hold back', async () => {
+    let open = false;
+    const gestureOpen = vi.fn();
+    const { made, started } = lane(() => open, { gestureOpen });
+    const hold = made.reserve()!;
+    const answered = vi.fn(() => {
+      // The callback starts a stroke as it answers that the file is still wanted.
+      open = true;
+      return true;
+    });
+    expect(await made.enter(file('a.png'), answered, hold)).toBeNull();
+    expect(answered).toHaveBeenCalledTimes(1);
+    expect(started).toEqual([]);
+    expect(gestureOpen).toHaveBeenCalledTimes(1);
+    open = false;
+    const next = made.reserve();
+    expect(next).not.toBeNull();
+    next?.release();
+  });
+
+  it('does not end a decode a nested command began from the same hold while the question was answering', async () => {
+    let open = false;
+    const gestureOpen = vi.fn();
+    const { made } = lane(() => open, { gestureOpen });
+    const hold = made.reserve()!;
+    let nested: ReturnType<typeof made.begin> = null;
+    const answered = () => {
+      nested = made.begin(hold, 'nested.psd');
+      open = true;
+      return true;
+    };
+    expect(await made.enter(file('a.png'), answered, hold)).toBeNull();
+    // The nested command's own decode custody is untouched, and nothing was said about a gesture for it.
+    expect(nested).not.toBeNull();
+    expect((nested as unknown as { isLive: () => boolean }).isLive()).toBe(true);
+    expect(gestureOpen).not.toHaveBeenCalled();
+    (nested as unknown as () => void)();
+  });
+
   it('refuses a command that decodes by itself (Add Photo, Recover) the same way', () => {
     let open = false;
     const gestureOpen = vi.fn();

@@ -518,8 +518,10 @@ export const useApp = (): UseAppType => {
   function goToTool(nextToolName: ToolName) {
     if (!isToolVisible(nextToolName)) return false;
     // While a decode holds the page the Store refuses the switch (PEWORK-1749). It is refused here first, and said, so nothing is
-    // discarded, cancelled or committed on the way out of a tool that stays.
-    if (getCurrentState().toolName !== nextToolName && !foregroundAdmits()) {
+    // discarded, cancelled or committed on the way out of a tool that stays. Choosing the tool already active is no switch: it
+    // returns at once, before the commit and the write below that the Store would refuse, so a draft the tool holds is kept.
+    if (!foregroundAdmits()) {
+      if (getCurrentState().toolName === nextToolName) return true;
       announceForegroundRefusal();
       return false;
     }
