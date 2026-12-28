@@ -1257,7 +1257,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
           recovering={recovering}
           busy={recovering || dismissing}
           dismissError={dismissError}
-          savingPaused={hasUnsavedWork}
+          savingPaused={hasUnsavedWork && !finishedImport}
           onRecover={recoverFromAutosave}
           onDismiss={dismissAutosave}
         />
