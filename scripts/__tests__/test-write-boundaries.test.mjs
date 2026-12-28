@@ -826,6 +826,11 @@ const REVIEWED = {
       'Git fixtures (two bare remotes, clones including a shallow one, and a detached worktree) live under one unique OS temporary directory with global and system config disabled, removed after the file; one untracked file is written in a fixture clone to prove the command leaves its git directory alone.',
     patterns: `filesystem-write:mkdtempSync=1 subprocess:execFileSync=1 subprocess:spawnSync=2 filesystem-write:rmSync=1 filesystem-write:writeFileSync=3`,
   },
+  'king-reconcile-trailers.test.mjs': {
+    scope:
+      'One unique temporary Git repository under the OS temporary directory with global and system config disabled (the empty config is written inside it); the report script and its lib are copied into it and run there with npm, then everything is removed with it.',
+    patterns: `filesystem-write:mkdtempSync=1 subprocess:execFileSync=1 filesystem-write:writeFileSync=3 filesystem-write:mkdirSync=1 filesystem-write:cpSync=2 subprocess:spawnSync=1 filesystem-write:rmSync=1`,
+  },
   'ticket-prior-work.test.mjs': {
     scope:
       'Git fixtures (bare origin, author and caller clones, a detached worktree) live under one unique OS temporary directory with global and system config disabled, removed after the file; the script under test runs with its TMPDIR inside it.',
