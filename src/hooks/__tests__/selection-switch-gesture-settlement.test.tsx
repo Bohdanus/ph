@@ -138,6 +138,51 @@ afterEach(() => {
 });
 
 describe('selection switch during a real marquee gesture', () => {
+  it('cancels the marquee on owner capture loss and accepts the next drag', async () => {
+    const { probe, view, selection } = setup();
+    const historyLength = probe.current.store.getCurrentState().history.length;
+    const surface = view.container.querySelector('.marquee')!;
+    const sendPointer = (type: string, pointerId: number) => {
+      const event = new MouseEvent(type, { bubbles: true, button: 0, clientX: 85, clientY: 70 });
+      Object.defineProperty(event, 'pointerId', { value: pointerId });
+      fireEvent(surface, event);
+    };
+
+    pressMarquee(view);
+    sendPointer('pointermove', 7);
+    sendPointer('lostpointercapture', 8);
+    expect(readDocumentGesture()).toEqual({ kind: 'rectangular-selection', pointerId: 7 });
+    expect(readSelectionDragPreview()).toEqual({ kind: 'marquee' });
+    expect(probe.current.store.getCurrentState().selectionDraft.status).toBe('draft');
+
+    sendPointer('lostpointercapture', 7);
+    expect(readDocumentGesture()).toBeNull();
+    expect(readSelectionDragPreview()).toBeNull();
+    expect(probe.current.store.getCurrentState().selectionDraft.status).toBe('idle');
+    sendPointer('pointerup', 7);
+    expect(probe.current.store.getCurrentState().selections).toEqual([selection]);
+    expect(probe.current.store.getCurrentState().history).toHaveLength(historyLength);
+
+    pressMarquee(view);
+    await act(async () => {
+      sendPointer('pointerup', 7);
+      sendPointer('lostpointercapture', 7);
+    });
+    const accepted = probe.current.store.getCurrentState();
+    expect(accepted.history).toHaveLength(historyLength + 1);
+    expect(accepted.selections).toHaveLength(2);
+    expect(accepted.selections).toContainEqual({ ...selection, isActive: false });
+    expect(accepted.activeSelectionId).not.toBe(selection.id);
+    expect(accepted.selections.find((item) => item.id === accepted.activeSelectionId)).toMatchObject({
+      geometry: 'rectangle',
+      isActive: true,
+      lifecycle: 'committed',
+      pos: { x: 60, y: 45, width: 25, height: 25 },
+    });
+    expect(accepted.selectionDraft.status).toBe('idle');
+    expect(readDocumentGesture()).toBeNull();
+  });
+
   it('keeps the owner mounted until it cancels, then clears before activating an unsupported tool', async () => {
     const { probe, view, selection } = setup();
     const historyLength = probe.current.store.history.length;
