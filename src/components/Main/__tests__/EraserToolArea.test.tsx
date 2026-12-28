@@ -1,6 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render } from '@testing-library/react';
 import { EraserToolArea } from '../EraserToolArea.tsx';
+import { readBacking } from '../../../contexts/background-layer.ts';
 import { isDocumentGestureOpen, readDocumentGesture, resetDocumentGestures } from '../../../hooks/document-gesture.ts';
 import type { Layer, LayersRecord } from '../../../contexts/layer-types.ts';
 import type { Selection } from '../../../contexts/general-types.ts';
@@ -608,46 +609,6 @@ describe('the Background', () => {
     expect(isDocumentGestureOpen()).toBe(false);
   });
 
-  it('asks for a scan surface no larger than a one-pixel image', () => {
-    const surfaces: [number, number][] = [];
-    vi.stubGlobal(
-      'OffscreenCanvas',
-      class {
-        constructor(width: number, height: number) {
-          surfaces.push([width, height]);
-        }
-        getContext() {
-          return {
-            clearRect: vi.fn(),
-            drawImage: vi.fn(),
-            getImageData: () => ({ data: new Uint8ClampedArray([0, 0, 0, 0]) }),
-          };
-        }
-      }
-    );
-    storeState.history = [
-      {
-        id: 'opened',
-        layerId: 'base',
-        actionName: 'new layer',
-        layerSource: {
-          kind: 'image',
-          bitmap: { width: 1, height: 1 } as ImageBitmap,
-          name: 'dot',
-          isBedrock: true,
-          size: { width: 1, height: 1 },
-        },
-      },
-    ];
-    const { toolArea } = renderArea();
-
-    stroke(toolArea, [20, 20]);
-    vi.unstubAllGlobals();
-
-    expect(surfaces).toEqual([[1, 1]]);
-    expect(paintOf(updateLayerByToolMock)).toBeUndefined();
-  });
-
   it.each([
     ['an opaque opened image', 255, '#3366cc'],
     ['an opened image with one see-through pixel', 254, undefined],
@@ -1067,5 +1028,83 @@ describe('EraserToolArea straight line', () => {
         { x: 60, y: 70 },
       ],
     ]);
+  });
+});
+
+describe('reading whether an opened image is a Background', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  /** A canvas that reads back the alpha bytes of whatever was drawn on it. */
+  const stubScan = (failure?: 'no context' | 'read throws') => {
+    const surfaces: { width: number; height: number; asked: [number, number] }[] = [];
+    vi.stubGlobal(
+      'OffscreenCanvas',
+      class {
+        width: number;
+        height: number;
+        asked: [number, number];
+        drawn: number[] = [];
+        constructor(width: number, height: number) {
+          this.width = width;
+          this.height = height;
+          this.asked = [width, height];
+          surfaces.push(this);
+        }
+        getContext() {
+          if (failure === 'no context') return null;
+          return {
+            clearRect: () => undefined,
+            drawImage: (raster: { alpha: number[] }) => {
+              this.drawn = raster.alpha;
+            },
+            getImageData: () => {
+              if (failure === 'read throws') throw new Error('readback failed');
+              return { data: new Uint8ClampedArray(this.drawn.flatMap((alpha) => [0, 0, 0, alpha])) };
+            },
+          };
+        }
+      }
+    );
+    return surfaces;
+  };
+
+  const read = (alpha: number[]) => {
+    const size = { width: alpha.length, height: 1 };
+    return readBacking({ id: 'base', isBedrock: true } as Layer, [
+      {
+        id: 'opened',
+        layerId: 'base',
+        actionName: 'new layer',
+        layerSource: {
+          kind: 'image',
+          bitmap: { ...size, alpha } as unknown as ImageBitmap,
+          name: 'dot',
+          isBedrock: true,
+          size,
+        },
+      } as HistoryItem,
+    ]);
+  };
+
+  it.each([
+    ['a transparent pixel', [0], 'ordinary'],
+    ['an opaque pixel', [255], 'background'],
+    ['two opaque pixels', [255, 255], 'background'],
+    ['an opaque pixel beside a transparent one', [255, 0], 'ordinary'],
+  ])('reads %s on a surface of the image size', (_, alpha, backing) => {
+    const surfaces = stubScan();
+
+    expect(read(alpha)).toBe(backing);
+    expect(surfaces.map((surface) => surface.asked)).toEqual([[alpha.length, 1]]);
+    expect(surfaces[0]).toMatchObject({ width: 0, height: 0 });
+  });
+
+  it.each(['no context', 'read throws'] as const)('answers unknown and gives the surface back when %s', (failure) => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const surfaces = stubScan(failure);
+
+    expect(read([255])).toBe('unknown');
+    expect(surfaces[0]).toMatchObject({ width: 0, height: 0 });
+    error.mockRestore();
   });
 });
