@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { Activity, StrictMode, createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -435,6 +435,79 @@ describe('AutoSaveProvider: a tab that does not own the recovery slot', () => {
 
     expect(double.loads).toBe(1);
     expect(tab.api.autosaveMetadata?.fileName).toBe('a.psd');
+    expect(screen.queryByTestId('autosave-slot-notice')).toBeNull();
+  });
+
+  const dismiss = () => fireEvent.click(screen.getByRole('button', { name: 'Dismiss autosave notice' }));
+
+  it('can be put away for this warning, stays away through routine work, and can be read again (PEWORK-1775)', async () => {
+    double.slot = { metadata: copyMetadata('a.psd'), buffer: encode('copy-A') };
+    await ownedElsewhere();
+    await openTab();
+    await advance(GRACE_MS + 10);
+    // The note still lets clicks through; only its close button takes them.
+    expect(screen.getByTestId('autosave-slot-notice')).toHaveClass('pointer-events-none');
+    expect(screen.getByRole('button', { name: 'Dismiss autosave notice' })).toHaveClass('pointer-events-auto');
+
+    act(() => void dismiss());
+    await startWork();
+    await advance(30_000);
+    await saveAndReplace();
+
+    expect(screen.queryByTestId('autosave-slot-notice')).toBeNull();
+    // Putting the notice away is about the notice only: the tab still waits for the slot and has touched nothing.
+    expect(locks.waiting(AUTOSAVE_SLOT_LOCK_NAME)).toBe(1);
+    expect(double.loads).toBe(0);
+    expect(double.writes).toEqual([]);
+    expect(double.clears).toEqual([]);
+    expect(decode(double.slot?.buffer)).toBe('copy-A');
+
+    act(() => void fireEvent.click(screen.getByRole('button', { name: /^Autosave off in this tab/ })));
+
+    expect(screen.getByTestId('autosave-slot-notice').textContent).toMatch(/Another editor tab keeps/);
+    expect(screen.queryByTestId('autosave-slot-indicator')).toBeNull();
+  });
+
+  it('takes keyboard focus to the control that replaces the one pressed, and leaves a pointer press alone', async () => {
+    await ownedElsewhere();
+    await openTab();
+    await advance(GRACE_MS + 10);
+    const chip = () => screen.getByRole('button', { name: /^Autosave off in this tab/ });
+    const close = () => screen.getByRole('button', { name: 'Dismiss autosave notice' });
+
+    // A click event made by Enter or Space has no click count.
+    act(() => void fireEvent.click(close(), { detail: 0 }));
+    expect(document.activeElement).toBe(chip());
+    act(() => void fireEvent.click(chip(), { detail: 0 }));
+    expect(document.activeElement).toBe(close());
+
+    act(() => void fireEvent.click(close(), { detail: 1 }));
+    expect(document.activeElement).not.toBe(chip());
+  });
+
+  it('says a different warning after one was put away, and leaves no indicator once recovery works', async () => {
+    double.slot = { metadata: copyMetadata('a.psd'), buffer: encode('copy-A') };
+    const owner = await ownedElsewhere();
+    await openTab();
+    await advance(GRACE_MS + 10);
+    act(() => void dismiss());
+
+    double.holdReads = true;
+    owner.letGo();
+    await settle();
+    expect(screen.queryByTestId('autosave-slot-indicator')).toBeNull();
+    expect(screen.queryByTestId('autosave-slot-notice')).toBeNull();
+
+    await advance(10_010);
+    expect(screen.getByTestId('autosave-slot-notice').textContent).toMatch(/Automatic recovery saving is paused/);
+
+    act(() => void dismiss());
+    expect(screen.getByRole('button', { name: /^Autosave paused in this tab/ })).toBeInTheDocument();
+    await act(async () => {
+      double.heldReads[0]!(null);
+    });
+    await settle();
+    expect(screen.queryByTestId('autosave-slot-indicator')).toBeNull();
     expect(screen.queryByTestId('autosave-slot-notice')).toBeNull();
   });
 
