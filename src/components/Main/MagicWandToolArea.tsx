@@ -1,6 +1,7 @@
 import { type PointerEvent, type RefObject, useEffect } from 'react';
 import { v4 as uuidv4 } from 'uuid';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
+import { isPaintedForOtherDocument } from '../../contexts/painted-document.ts';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useSelectionHistory } from '../../contexts/useSelectionHistory.ts';
 import type { Point, Selection } from '../../contexts/general-types.ts';
@@ -22,8 +23,10 @@ type MagicWandToolAreaProps = {
 };
 
 export const MagicWandToolArea = ({ className, overlayCtxRef }: MagicWandToolAreaProps) => {
-  const [{ canvasRef, containerRef, selections, totalSize, documentFrame: currentFrame, renderSelector }, dispatch] =
-    useStore();
+  const [
+    { canvasRef, containerRef, selections, totalSize, documentId, documentFrame: currentFrame, renderSelector },
+    dispatch,
+  ] = useStore();
   const documentFrame = currentFrame ?? documentFrameFromSize(totalSize);
   const { toolArgs } = useCurrentTool();
   const args = toolArgs as MagicWandToolArgs;
@@ -53,7 +56,8 @@ export const MagicWandToolArea = ({ className, overlayCtxRef }: MagicWandToolAre
 
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || args.toolName !== 'magic-wand') return;
-    if (renderSelector.source === 'pending') return;
+    // The canvas is reused from photo to photo, so one still marked with another document is as stale as a pending one.
+    if (renderSelector.source === 'pending' || isPaintedForOtherDocument(canvasRef.current, documentId)) return;
 
     event.preventDefault();
 
