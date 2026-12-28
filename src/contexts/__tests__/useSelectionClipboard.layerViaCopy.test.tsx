@@ -267,19 +267,22 @@ describe('useSelectionClipboard copy guards', () => {
         geometry: 'rectangle',
         pos: { x: 10, y: 20, width: 10, height: 10 },
       });
+      // Copy hands over the sink its reservation needs; Layer via Copy holds no reservation and hands over none.
       expect(copy).toHaveBeenNthCalledWith(
         1,
         sourceCanvas,
         expectedSelection,
         { width: 100, height: 100 },
-        { x: 2, y: 2 }
+        { x: 2, y: 2 },
+        expect.any(Function)
       );
       expect(copy).toHaveBeenNthCalledWith(
         2,
         sourceCanvas,
         expectedSelection,
         { width: 100, height: 100 },
-        { x: 2, y: 2 }
+        { x: 2, y: 2 },
+        undefined
       );
     } finally {
       copy.mockRestore();

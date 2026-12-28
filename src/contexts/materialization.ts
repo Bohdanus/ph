@@ -92,9 +92,14 @@ function createCanvas(width: number, height: number): OffscreenCanvas | HTMLCanv
   if (typeof OffscreenCanvas !== 'undefined') return new OffscreenCanvas(safeWidth, safeHeight);
   if (typeof document !== 'undefined') {
     const canvas = document.createElement('canvas');
-    canvas.width = safeWidth;
-    canvas.height = safeHeight;
-    return canvas;
+    try {
+      canvas.width = safeWidth;
+      canvas.height = safeHeight;
+      return canvas;
+    } catch (error) {
+      releaseCanvas(canvas);
+      throw error;
+    }
   }
   throw new Error('No canvas implementation is available for materialization');
 }
@@ -129,6 +134,16 @@ function assertDocumentGeneration(request: MaterializationRequest): void {
   if (request.assetRegistry.getDocumentGeneration(request.documentId) !== request.baselineAssetGeneration) {
     throw new DOMException('Materialization invalidated by document disposal', 'AbortError');
   }
+}
+
+/**
+ * Whether the producer may still publish: its request was not aborted and the document it works for is the generation it started
+ * from. Asked after every await that hands the producer something new (a nested layer, a borrowed copy, a staged raster, a document
+ * sample), so a result that was revoked while it was on its way is dropped by the one that acquired it, not started on (PEWORK-1744).
+ */
+function assertProducerAuthority(request: MaterializationRequest): void {
+  if (request.signal?.aborted) throw new DOMException('Materialization aborted', 'AbortError');
+  assertDocumentGeneration(request);
 }
 
 function isAbortError(error: unknown): boolean {
@@ -215,9 +230,11 @@ function preflightFirstRasterProcessor(layer: DurableReplayLayer): void {
 
 /**
  * Resolves the raster a layer starts from, and says whether the caller may
- * publish it as this layer's own result. `borrowed` is true only for the
- * registry's asset, whose bitmap the registry — or the legacy runtime layer
- * behind a borrowed baseline — owns and may close. Every other source is created
+ * publish it as this layer's own result. `borrowed` is true for the registry's
+ * asset, whose bitmap the registry — or the legacy runtime layer behind a
+ * borrowed baseline — owns and may close, and for a text source, whose surface
+ * the text creator keeps in its own cache and answers again to the next layer
+ * that asks for the same text (PEWORK-1600). Every other source is created
  * here, so nothing outside this call can reach it.
  */
 export async function resolveLayerSourceBitmap(
@@ -258,16 +275,21 @@ export async function resolveLayerSourceBitmap(
   const renderSize = layerSize(layer);
   if (source.kind === 'blank') {
     const canvas = createCanvas(renderSize.width, renderSize.height);
-    const ctx = context2d(canvas);
-    ctx.fillStyle = source.color;
-    ctx.globalAlpha = source.opacity;
-    ctx.fillRect(0, 0, renderSize.width, renderSize.height);
-    return {
-      bitmap: canvas,
-      release: () => undefined,
-      size: renderSize,
-      borrowed: false,
-    };
+    try {
+      const ctx = context2d(canvas);
+      ctx.fillStyle = source.color;
+      ctx.globalAlpha = source.opacity;
+      ctx.fillRect(0, 0, renderSize.width, renderSize.height);
+      return {
+        bitmap: canvas,
+        release: () => undefined,
+        size: renderSize,
+        borrowed: false,
+      };
+    } catch (error) {
+      releaseCanvas(canvas);
+      throw error;
+    }
   } else {
     const toolName = source.toolName;
     const processor = toolProcessors[toolName as keyof typeof toolProcessors];
@@ -303,7 +325,9 @@ export async function resolveLayerSourceBitmap(
       bitmap: created,
       release: () => undefined,
       size: { width: created.width, height: created.height },
-      borrowed: false,
+      // The text creator's surface is the cache's, not this replay's: giving it back (as every owned raster is, once a
+      // later step replaces it) would leave the next replay of the same text a surface with no pixels and no size.
+      borrowed: source.kind === 'text',
     };
   }
 }
@@ -638,6 +662,8 @@ export async function materializeLayer(
           }
         };
         replaceOwnedBitmap(await ownedFromScratch(output, paint));
+        // Adopted first, so the cleanup that follows a refusal retires the raster this step just made.
+        assertProducerAuthority(request);
         origin = pixelGridBounds
           ? { x: pixelGridBounds.x, y: pixelGridBounds.y }
           : { x: evaluation.bounds.x, y: evaluation.bounds.y };
@@ -704,7 +730,7 @@ export async function materializeLayer(
               bitmap.width === logicalRasterSize.width && bitmap.height === logicalRasterSize.height;
             // A borrowed source can be reused without resampling only when its pixel
             // grid already matches the logical layer bounds. Copy it first so a
-            // processor that mutates its input cannot change the registry asset.
+            // processor that mutates its input cannot change the registry asset or the text creator's cached surface.
             if (retainedOperations.length === 0 && !ownsBitmap && source.borrowed && bitmapMatchesLogicalRaster) {
               const rasterSize = { width: bitmap.width, height: bitmap.height };
               assertProcessorStagingBudget(rasterSize.width, rasterSize.height, processor.maxStagingPixelCount);
@@ -735,6 +761,14 @@ export async function materializeLayer(
                   frame: capturedDocument.frame,
                 })
               : undefined;
+            // The last await before the processor: a borrowed copy, a staged raster or a document sample may have come back stale.
+            try {
+              assertProducerAuthority(request);
+            } catch (error) {
+              // The sample was acquired for a processor that will not run: it is given back here and not by a step that never starts.
+              disposeAfterFailure([() => composite?.release()]);
+              throw error;
+            }
             let processed: BitmapSource | undefined;
             let patch: Partial<Pos> | undefined;
             try {
@@ -746,6 +780,7 @@ export async function materializeLayer(
                   ? { documentSample: { bitmap: composite.bitmap, x: composite.frame.x, y: composite.frame.y } }
                   : {}),
                 layerOrigin: { x: origin.x, y: origin.y },
+                layerExtent: { width: size.width, height: size.height },
               })(operation.args as ToolArgs);
             } catch (error) {
               disposeAfterFailure([() => composite?.release()]);
@@ -808,7 +843,9 @@ export async function materializeLayer(
           !Number.isFinite(area) ||
           size.width <= 0 ||
           size.height <= 0 ||
-          (!ownsBitmap && area <= MAX_AFFINE_PIXELS);
+          // A borrowed registry raster is drawn once at its logical size so the cache owns the result. A text source is
+          // borrowed too, but it is published as before, unredrawn, through the one-to-one copy below.
+          (!ownsBitmap && layer.snapshot.source.kind !== 'text' && area <= MAX_AFFINE_PIXELS);
         const hasRetainedAffine = retainedOperations.some((operation) => operation.kind === 'apply-affine-transform');
         await renderRetainedSegment(
           retainedOperations,
@@ -823,8 +860,9 @@ export async function materializeLayer(
         // the registry's borrowed bitmap as the result, and either the registry
         // or the legacy runtime layer behind a borrowed baseline may close that
         // bitmap while this entry is still live. So an unrendered borrowed
-        // source is copied into one the cache owns; a bitmap created here (a
-        // blank or creator source) and anything an operation already replaced
+        // source (a registry raster, or the text creator's cached surface) is
+        // copied into one the cache owns; a bitmap created here (a blank or
+        // other creator source) and anything an operation already replaced
         // are published as they are.
         if (!ownsBitmap && source.borrowed) {
           replaceOwnedBitmap(await copyOwnedBitmap(bitmap, { width: bitmap.width, height: bitmap.height }));
@@ -891,9 +929,11 @@ export async function materializeLayer(
       return result;
     },
   });
-  if (request.signal?.aborted) {
+  try {
+    assertProducerAuthority(request);
+  } catch (error) {
     lease.release();
-    throw new DOMException('Materialization aborted', 'AbortError');
+    throw error;
   }
   return {
     layerId: layer.snapshot.id,

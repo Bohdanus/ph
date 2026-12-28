@@ -36,6 +36,8 @@ export type RasterCommandRefusalCode =
   | 'preview-failed'
   | 'commit-refused'
   | 'cancelled'
+  | 'unsupported-clipboard-format'
+  | 'invalid-clipboard-image'
   | 'over-memory-budget'
   | 'over-time-budget'
   | 'over-replay-freeze-ceiling'

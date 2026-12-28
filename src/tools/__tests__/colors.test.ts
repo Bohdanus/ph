@@ -103,6 +103,60 @@ describe('colors structure', () => {
   });
 });
 
+describe('colors output ownership', () => {
+  it.each(['context', 'filter', 'draw'] as const)('retires the failed output after a %s fault', (stage) => {
+    const fault = new Error(`Color ${stage} fault`);
+    const getContext = RecordingOffscreenCanvas.prototype.getContext;
+    const contextSpy = vi.spyOn(RecordingOffscreenCanvas.prototype, 'getContext').mockImplementation(function (
+      this: RecordingOffscreenCanvas
+    ) {
+      if (stage === 'context') throw fault;
+      const ctx = getContext.call(this);
+      if (stage === 'filter') {
+        Object.defineProperty(ctx, 'filter', {
+          set() {
+            throw fault;
+          },
+        });
+      } else {
+        vi.mocked(ctx.drawImage).mockImplementation(() => {
+          throw fault;
+        });
+      }
+      return ctx;
+    });
+    const bitmap = sourceBitmap(new Uint8ClampedArray(documentSize.width * documentSize.height * 4));
+    try {
+      let caught: unknown;
+      try {
+        colors({ size: documentSize, bitmap })(args());
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBe(fault);
+      expect(RecordingOffscreenCanvas.instances).toHaveLength(1);
+      expect(RecordingOffscreenCanvas.instances[0]).toMatchObject({ width: 0, height: 0 });
+      expect(bitmap).toMatchObject(documentSize);
+      expect(bitmap.close).not.toHaveBeenCalled();
+    } finally {
+      contextSpy.mockRestore();
+    }
+  });
+
+  it('reports an unavailable context and retires the output', () => {
+    const contextSpy = vi
+      .spyOn(RecordingOffscreenCanvas.prototype, 'getContext')
+      .mockReturnValueOnce(null as unknown as MockCtx);
+    try {
+      const data = new Uint8ClampedArray(documentSize.width * documentSize.height * 4);
+      expect(() => run(data, args())).toThrow('A 2D canvas context is required for Color adjustment');
+      expect(RecordingOffscreenCanvas.instances[0]).toMatchObject({ width: 0, height: 0 });
+    } finally {
+      contextSpy.mockRestore();
+    }
+  });
+});
+
 describe('normalizeColorsToolArgs isolation', () => {
   it('coerces NaN saturation to 0', () => {
     const result = normalizeColorsToolArgs({ grayscale: 0, sepia: 0, saturation: NaN, toolName: 'color' });

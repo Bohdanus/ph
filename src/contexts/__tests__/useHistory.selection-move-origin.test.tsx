@@ -8,6 +8,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { StoreProvider, useStore } from '../StoreContext.tsx';
 import { useLayers } from '../useLayer.ts';
 import { useHistory } from '../useHistory.ts';
+import { useSelectionHistory } from '../useSelectionHistory.ts';
+import { createCommittedRectangleSelection } from '../../util/selection.ts';
 import { getAssetRegistry } from '../asset-registry.ts';
 import { documentFrameFromSize } from '../document-frame.ts';
 import type { Layer } from '../layer-types.ts';
@@ -103,7 +105,7 @@ function rasterFixture() {
 
 function useHarness() {
   const [store, dispatch] = useStore();
-  return { store, dispatch, layers: useLayers(), history: useHistory() };
+  return { store, dispatch, layers: useLayers(), history: useHistory(), selection: useSelectionHistory() };
 }
 
 function mount(documentId: string, layerPos = origin) {
@@ -345,4 +347,61 @@ describe('a selected-pixel move replayed after an earlier layer move was switche
       getAssetRegistry().disposeDocument(id);
     }
   });
+});
+
+it('retains the fractional bounds of a layer after disabling a preceding resize (PEWORK-1721)', async () => {
+  const id = 'selection-move-fractional-size';
+  const base = { ...origin, width: 3.25, height: 2.5 };
+  const resized = { ...origin, width: 3.75, height: 2.75 };
+  const hook = mount(id, base);
+  try {
+    await act(async () => {
+      expect(
+        await hook.result.current.layers.updateLayerByTool({
+          id: 'raster',
+          toolArgs: { toolName: 'reposition', resize: resized } as ToolArgs,
+        })
+      ).toBe(true);
+    });
+    const resizeEntry = hook.result.current.store.history.find((entry) => entry.actionName !== OPEN_DOCUMENT_ACTION)!;
+    const selection = createCommittedRectangleSelection({
+      id: 's',
+      rect: { x1: 5, y1: 2, x2: 6, y2: 3 },
+      imageSize: { width: 40, height: 40 },
+    })!;
+    act(() => hook.result.current.selection.commitSelection(selection, 'create'));
+    await act(async () => {
+      expect(
+        await hook.result.current.layers.updateLayerByTool({
+          id: 'raster',
+          toolArgs: selectionMove(resized, 3) as unknown as ToolArgs,
+        })
+      ).toBe(true);
+    });
+    const live = current(hook);
+    expect(live.pos).toEqual({ x: 3, y: 2, width: 5.75, height: 2.75 });
+    expect(live.pixels).toEqual(grownPixels(hook.original));
+
+    await act(async () => {
+      await hook.result.current.history.toggleDisabled(resizeEntry.id);
+    });
+    expect(current(hook)).toEqual({ ...live, pos: { x: 3, y: 2, width: 5.25, height: 2.5 } });
+    expect(hook.result.current.store.selections.find(({ id: selectionId }) => selectionId === 's')?.pos.x).toBe(3);
+
+    await act(async () => {
+      await hook.result.current.history.toggleDisabled(resizeEntry.id);
+    });
+    expect(current(hook)).toEqual(live);
+    await act(async () => {
+      await hook.result.current.history.undo();
+    });
+    expect(current(hook).pos).toEqual(resized);
+    await act(async () => {
+      await hook.result.current.history.redo();
+    });
+    expect(current(hook)).toEqual(live);
+  } finally {
+    hook.unmount();
+    getAssetRegistry().disposeDocument(id);
+  }
 });

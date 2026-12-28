@@ -1,3 +1,4 @@
+import { retireCanvas } from '../contexts/retire-canvas.ts';
 import type { Point } from '../contexts/general-types.ts';
 import type { ProcessorToolParams, ToolResult } from './toolProcessors.ts';
 import { blendPixel, forEachPixelInSize, fromHex, type Rgba } from '../util/pixels.ts';
@@ -157,42 +158,47 @@ export const gradient =
   ({ type, from, to, colorA, colorB, alpha, reverse, selection }: GradientToolArgs): ToolResult => {
     const { width, height } = rasterSize(size);
     const canvas = new OffscreenCanvas(size.width, size.height);
-    const ctx = canvas.getContext('2d')!;
-    ctx.drawImage(bitmap, 0, 0);
+    try {
+      const ctx = canvas.getContext('2d')!;
+      ctx.drawImage(bitmap, 0, 0);
 
-    if (isDegenerate(from, to)) return [canvas];
+      if (isDegenerate(from, to)) return [canvas];
 
-    const axis = readAxis(from, to)!;
-    const a = readStop(reverse ? colorB : colorA);
-    const b = readStop(reverse ? colorA : colorB);
-    if (!a || !b) return [canvas];
+      const axis = readAxis(from, to)!;
+      const a = readStop(reverse ? colorB : colorA);
+      const b = readStop(reverse ? colorA : colorB);
+      if (!a || !b) return [canvas];
 
-    // The reduced-canvas guard production already uses elsewhere (`src/test/setup.ts:191`
-    // documents why the global context has no read-back): with no buffer to walk, there is
-    // nothing to rasterize into.
-    if (typeof ctx.getImageData !== 'function' || typeof ctx.putImageData !== 'function') return [canvas];
+      // The reduced-canvas guard production already uses elsewhere (`src/test/setup.ts:191`
+      // documents why the global context has no read-back): with no buffer to walk, there is
+      // nothing to rasterize into.
+      if (typeof ctx.getImageData !== 'function' || typeof ctx.putImageData !== 'function') return [canvas];
 
-    const imageData = ctx.getImageData(0, 0, width, height);
-    const positionOf = readShape(type, axis);
-    // The selection scales the gradient's opacity per pixel, once, the way the Eraser scales its
-    // erase: 0 outside leaves the source byte for byte, a feathered edge gets a partial fill.
-    const selectionMask = selection ? createSelectionAlphaMask(selection, { width, height }, selection) : null;
+      const imageData = ctx.getImageData(0, 0, width, height);
+      const positionOf = readShape(type, axis);
+      // The selection scales the gradient's opacity per pixel, once, the way the Eraser scales its
+      // erase: 0 outside leaves the source byte for byte, a feathered edge gets a partial fill.
+      const selectionMask = selection ? createSelectionAlphaMask(selection, { width, height }, selection) : null;
 
-    forEachPixelInSize({ width, height }, (x, y, offset) => {
-      const selectionCoverage = selectionMask ? (selectionMask[y * width + x] ?? 0) / 255 : 1;
-      if (!(selectionCoverage > 0)) return;
+      forEachPixelInSize({ width, height }, (x, y, offset) => {
+        const selectionCoverage = selectionMask ? (selectionMask[y * width + x] ?? 0) / 255 : 1;
+        if (!(selectionCoverage > 0)) return;
 
-      const projected = positionOf(x - from.x, y - from.y);
+        const projected = positionOf(x - from.x, y - from.y);
 
-      // Clamp rather than skip: a projection below 0 or above 1 is a defined position on the
-      // axis (behind `from`, past `to`), and Photoshop holds the nearest end colour there.
-      // Written so that the NaN of an astronomically distant drag (-Infinity + Infinity) takes the
-      // first colour instead of being painted as black.
-      const t = projected > 0 ? (projected < 1 ? projected : 1) : 0;
-      blendPixel(imageData.data, offset, sampleStop(a, b, t), alpha * selectionCoverage);
-    });
+        // Clamp rather than skip: a projection below 0 or above 1 is a defined position on the
+        // axis (behind `from`, past `to`), and Photoshop holds the nearest end colour there.
+        // Written so that the NaN of an astronomically distant drag (-Infinity + Infinity) takes the
+        // first colour instead of being painted as black.
+        const t = projected > 0 ? (projected < 1 ? projected : 1) : 0;
+        blendPixel(imageData.data, offset, sampleStop(a, b, t), alpha * selectionCoverage);
+      });
 
-    ctx.putImageData(imageData, 0, 0);
+      ctx.putImageData(imageData, 0, 0);
 
-    return [canvas];
+      return [canvas];
+    } catch (error) {
+      retireCanvas(canvas);
+      throw error;
+    }
   };

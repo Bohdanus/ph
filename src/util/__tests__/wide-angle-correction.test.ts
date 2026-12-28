@@ -696,23 +696,20 @@ describe('renderWideAngleCorrected', () => {
 const flat = (width: number, height: number, value = 255): ImageData =>
   ({ data: new Uint8ClampedArray(width * height * 4).fill(value), width, height, colorSpace: 'srgb' }) as ImageData;
 
-// The recorded numbers are exact only where they were recorded. The maths functions differ in the last bits between
-// arm64 and x64, the solver then stops after a different number of steps, and a fit that never converges ends
-// elsewhere in its flat valley (seen on Linux: up to 7e-6). Elsewhere they are compared loosely.
-const RECORDED_HERE = process.platform === 'darwin' && process.arch === 'arm64';
-
 describe('valid input gives what it gave before the work bounds (PEWORK-1393)', () => {
   // Every number and byte below except `invalidPixels` was computed by the module as it was before the change.
   it('pins a representative solve and a small render', () => {
-    const digits = RECORDED_HERE ? 10 : 4;
     const solution = solveWideAngleCorrection(geometry, throughLens(sceneLines(), TRUTH));
     if (!solution.ok) throw new Error(solution.reason);
-    expect(solution.params.k1).toBeCloseTo(-0.20013348211805923, digits);
-    expect(solution.params.blend).toBeCloseTo(0.5988964859015924, digits);
-    expect(solution.rmsBefore).toBeCloseTo(3.511933960263552, digits);
-    expect(solution.rmsAfter).toBeCloseTo(0.0006056014755817735, digits);
-    expect(solution.jacobianCondition).toBeCloseTo(50.335574576385596, RECORDED_HERE ? 5 : 2);
-    if (RECORDED_HERE) expect(solution.iterations).toBe(4);
+    // The fit is iterative and moves with the last bit of the platform's trigonometry (about 1e-10 here on hosted Linux),
+    // so its answers are compared to 1e-8, not to the digits one platform printed. The residual before it is a closed form.
+    expect(solution.params.k1).toBeCloseTo(-0.20013348211805923, 8);
+    expect(solution.params.blend).toBeCloseTo(0.5988964859015924, 8);
+    expect(solution.rmsBefore).toBeCloseTo(3.511933960263552, 10);
+    expect(solution.rmsAfter).toBeCloseTo(0.0006056014755817735, 8);
+    expect(solution.jacobianCondition).toBeCloseTo(50.335574576385596, 4);
+    // Recorded as 4; library noise moved other fits by up to 12 steps either way.
+    expect(Math.abs(solution.iterations - 4)).toBeLessThanOrEqual(12);
     expect(solution).toMatchObject({
       converged: true,
       identifiable: true,

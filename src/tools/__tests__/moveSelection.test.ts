@@ -246,6 +246,57 @@ describe('the layer grows from where it sits now (PEWORK-1450)', () => {
   });
 });
 
+describe('selection growth uses staged document-space dimensions (PEWORK-1721)', () => {
+  const size = { width: 4, height: 4 };
+
+  it.each([
+    [
+      { width: 3.2, height: 3.4 },
+      { width: 3.9, height: 3.8 },
+      { width: 4.2, height: 4.4 },
+    ],
+    [
+      { width: 3.5, height: 3.25 },
+      { width: 8.5, height: 6.5 },
+      { width: 4.5, height: 4.25 },
+    ],
+  ])('prefers staged extent %o over recorded extent %o', (layerExtent, recordedExtent, expected) => {
+    const raster = source(size, 140);
+    const before = raster.pixels.slice();
+    const recorded = moveArgs(rect(0, 0, 1, 1), { x: -1, y: -1 }, { x: 9, y: 9, ...recordedExtent });
+    const recordedBefore = structuredClone(recorded);
+    const [canvas, patch] = reposition({
+      bitmap: asBitmap(raster),
+      size,
+      layerOrigin: { x: -0.5, y: 2.25 },
+      layerExtent,
+    })(recorded);
+    expect(patch).toEqual({ x: -1.5, y: 1.25, ...expected });
+    expect(canvas).toMatchObject({ width: 5, height: 5 });
+    expect(pixel(canvas, 0, 0)).toEqual(pixel(raster, 0, 0));
+    expect(pixel(canvas, 1, 1)).toEqual(CLEAR);
+    expect(pixel(canvas, 4, 4)).toEqual(pixel(raster, 3, 3));
+    expect(raster.pixels).toEqual(before);
+    expect(recorded).toEqual(recordedBefore);
+  });
+
+  it('keeps the original backing scale when it applies a fractional logical patch', () => {
+    const backing = new PathPixelCanvas(8, 8);
+    backing.pixels.set([11, 22, 33, 99], (1 * 8 + 1) * 4);
+    backing.pixels.set([44, 55, 66, 128], (7 * 8 + 7) * 4);
+    const [canvas, patch] = reposition({
+      bitmap: asBitmap(new PathPixelCanvas(4, 4)),
+      size,
+      backing: asBitmap(backing),
+      layerExtent: { width: 3.25, height: 3.5 },
+    })(moveArgs(rect(0, 0, 1, 1), { x: -1, y: -1 }, { x: 0, y: 0, width: 3.75, height: 3.75 }));
+    expect(patch).toEqual({ x: -1, y: -1, width: 4.25, height: 4.5 });
+    expect(canvas).toMatchObject({ width: 10, height: 10 });
+    expect(pixel(canvas, 1, 1)).toEqual([11, 22, 33, 99]);
+    expect(pixel(canvas, 9, 9)).toEqual([44, 55, 66, 128]);
+  });
+});
+
 describe('the recorded selection move', () => {
   const args = moveArgs(rect(0, 0, 1, 1), { x: 1, y: 0 }, { x: 0, y: 0, width: 1, height: 1 });
 

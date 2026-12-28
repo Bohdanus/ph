@@ -1,4 +1,5 @@
 import { noteDocumentRequest } from '../../hooks/document-requests.ts';
+import { applyApprovedReplacement } from '../../hooks/replacement-approval.ts';
 import { publishUpload } from '../../contexts/open-decode-lane.ts';
 import React, { useRef } from 'react';
 import { flushSync } from 'react-dom';
@@ -25,9 +26,9 @@ const ITEM_CLASS =
 export const MobileMenuDrawer: React.FC<MobileMenuDrawerProps> = ({ isOpen, onClose }) => {
   const [{ fileName, totalSize, hasImage, documentFrame }] = useStore();
   const { setBlankImage, setImageFromUpload, handleImageSave } = useApp();
-  const { openNewImageDialog, openLoadImageDialog, openSaveImageDialog } = useFile();
+  const { openNewImageDialog, openLoadImageDialog, openSaveImageDialog, reserveOpen } = useFile();
   const { commitDirtyTool } = useLayers();
-  const { confirmDiscard, requestReplacement } = useUnsavedChanges();
+  const { requestReplacement } = useUnsavedChanges();
   const { theme, toggleTheme } = useTheme();
   const secondPhoto = useSecondPhotoOpen();
   const parkedShell = useParkedShell();
@@ -40,10 +41,10 @@ export const MobileMenuDrawer: React.FC<MobileMenuDrawerProps> = ({ isOpen, onCl
   if (!isOpen) return null;
 
   /**
-   * New and Open used to spell the guard out here, as `DesktopHeader` still did — the same
-   * two-term predicate, written out again. Both now call `confirmDiscard`, which answers
-   * `true` outright when there is nothing to discard, so neither surface carries a dirty
-   * predicate of its own to fall out of step. That matters here specifically: mobile Open
+   * New and Open used to spell the guard out here — the same two-term predicate, written out
+   * again. Both now call `requestReplacement`, which resolves an approval outright when there
+   * is nothing to discard (and `null` when the user declines), so neither surface carries a
+   * dirty predicate of its own to fall out of step. That matters here specifically: mobile Open
    * used to be able to discard a document with unsaved work while the desktop menu refused,
    * and the half that catches a typed-but-unplaced text box is the half a hand-written
    * predicate keeps losing.
@@ -55,32 +56,53 @@ export const MobileMenuDrawer: React.FC<MobileMenuDrawerProps> = ({ isOpen, onCl
    * Closing first leaves exactly one.
    */
   const handleNew = async () => {
+    let reservation: ReturnType<typeof reserveOpen> = null;
     try {
       onClose();
+      // The one open custody, taken before anything else changes (see `DesktopHeader`).
+      reservation = reserveOpen();
+      if (!reservation) return;
+      // The revision this New began under, taken before the prompt and the dialog (see `handleOpen`).
+      const startedAtRevision = documentImportRevision();
       noteDocumentRequest();
-      if (!(await confirmDiscard('new-document'))) return;
+      // The yes covers the document as it was asked about: the dialog can stay open while it changes.
+      const approval = await requestReplacement('new-document');
+      // A hold whose lane was retired while the question was open opens no dialog: another command may hold the custody now.
+      if (!approval || !reservation.isLive()) return;
       const data = await openNewImageDialog();
-      if (data) setBlankImage(data);
+      if (data)
+        await applyApprovedReplacement(approval, startedAtRevision, () => setBlankImage(data), reservation.isLive);
     } catch (error) {
       console.error('Failed to create document:', error);
+    } finally {
+      reservation?.release();
     }
   };
 
   const handleOpen = async () => {
+    let reservation: ReturnType<typeof reserveOpen> = null;
     try {
       onClose();
+      // The one open custody, taken before anything else changes (see `DesktopHeader`).
+      reservation = reserveOpen();
+      if (!reservation) return;
       // The revision this Open began under, taken before the prompt, the picker and the decode (see `DesktopHeader`).
       const startedAtRevision = documentImportRevision();
       noteDocumentRequest();
       const approval = await requestReplacement('open-document');
       if (!approval) return;
-      const data = await openLoadImageDialog({ isWanted: () => documentImportRevision() === startedAtRevision });
+      const data = await openLoadImageDialog({
+        isWanted: () => documentImportRevision() === startedAtRevision,
+        reservation,
+      });
       if (data)
-        await publishUpload(data, (guard) =>
-          setImageFromUpload(data, { startedAtRevision, approval: guard(approval) })
+        await publishUpload(data, (guard, isLive, runAsOwner) =>
+          setImageFromUpload(data, { startedAtRevision, approval: guard(approval), callerIsLive: isLive, runAsOwner })
         );
     } catch (error) {
       console.error('Failed to open file:', error);
+    } finally {
+      reservation?.release();
     }
   };
 

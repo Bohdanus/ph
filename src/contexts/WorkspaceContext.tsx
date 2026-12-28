@@ -21,6 +21,7 @@ import { prepareDocumentSurfaces } from '../util/document-surfaces.ts';
 import { MAX_CREATABLE_DOCUMENT_PIXELS } from '../util/raster-limits.ts';
 import { hasPendingText } from '../util/typeGuards.ts';
 import { finishDisposals } from './disposal-errors.ts';
+import { foregroundAdmits } from './foreground-authority.ts';
 import { documentFrameSize } from './document-frame.ts';
 import {
   preserveViewScaleCompensationAcrossDisplayScaleChange,
@@ -130,6 +131,9 @@ function makeOwner(initial: StoreHost) {
         return (
           !composing &&
           !isDocumentGestureOpen() &&
+          // A foreground decode holds the page: no photo is switched, added or closed (and none asked about) beside it, unless it is
+          // that decode's own publication (PEWORK-1751).
+          foregroundAdmits() &&
           !hasFilterGalleryDraftOwners() &&
           !hasLayerWork(live.documentId) &&
           // The provider's own refs, which tools write. getCurrentState() holds the reducer's placeholders.

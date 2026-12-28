@@ -11,12 +11,11 @@ import {
 } from '../../__tests__/fixtures/canvasFaults.ts';
 
 /**
- * Fixed in the shape tool (PEWORK-1567): a retained shape that holds no cached raster and is not drawn sharp (here because
- * the cache is preferred) is drawn from a canvas that the shape tool makes for the call. When the tool's own set-up fails
- * after the canvas exists (the canvas has no 2D context, or the figure cannot be drawn), the call throws and the tool gives
- * the canvas back, each side set to zero once, so its backing store does not wait for collection. The renderer gives back
- * every canvas the tool hands out; the tool gives back the one that it made and could not hand out. These cases were
- * `it.fails` tripwires until the fix landed.
+ * A retained shape that holds no cached raster and is not drawn sharp (here because the cache is preferred) is drawn from
+ * a canvas that the shape tool makes for the call. When the tool's own set-up fails after the canvas exists (the canvas has
+ * no 2D context, or the figure cannot be drawn), the call throws, and the canvas the tool made and could not hand out is
+ * given back, once per side, like every canvas it does hand out. These cases were expected failures while the tool dropped
+ * that canvas without giving it back; they are ordinary tests now that it does not.
  */
 
 const position = { x: 4, y: 6, width: 100, height: 50 };

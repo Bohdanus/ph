@@ -12,6 +12,7 @@ import { useLayers } from '../useLayer.ts';
 import { useHistory } from '../useHistory.ts';
 import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
 import { clearTextRasterCache } from '../../tools/text.ts';
+import { releaseParked } from '../../__tests__/fixtures/parked-release.ts';
 
 /**
  * PEWORK-1055 independent review: tests that kill the StoreContext mutants which survive the landed tests (see the review
@@ -74,7 +75,7 @@ const live = (result: Harness) => result.current.store.getCurrentState();
 const leave = (result: Harness): DocumentSlice => captureDocumentSlice(live(result));
 const release = (result: Harness, documentId: string) =>
   act(() => {
-    result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId } });
+    result.current.dispatch(releaseParked(documentId));
   });
 const close = (result: Harness) =>
   act(() => {
@@ -135,7 +136,7 @@ describe('release markers (PEWORK-1055 review)', () => {
     openPhoto(result, 'g1055-dup-a', 'A', false);
     openPhoto(result, 'g1055-dup-b', 'B', true);
     registry.attachDocumentRelease('g1055-dup-a', () => {
-      result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'g1055-dup-a' } });
+      result.current.dispatch(releaseParked('g1055-dup-a'));
     });
     release(result, 'g1055-dup-a');
     expect(scope.mock.calls.filter(([id]) => id === 'g1055-dup-a')).toHaveLength(1);

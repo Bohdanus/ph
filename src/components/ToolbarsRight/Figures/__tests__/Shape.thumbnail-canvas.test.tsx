@@ -7,7 +7,11 @@ import Shape from '../Shape.tsx';
 
 /**
  * The thumbnail in the Shape options bar is drawn from the surface the Shape tool makes for it (`shape({ size })(args)`).
- * Every render of the thumbnail makes a new one, so the bar gives each back as soon as it is drawn (PEWORK-1567).
+ * Every render of the thumbnail (each change of the thickness, the figure, the colour or the zoom) makes a new surface of
+ * the thumbnail's size, and the bar gives each one back, each side set to zero once, when the next render replaces it and
+ * when the bar goes away, so none waits for collection. The Shape tool gives back what it makes and cannot hand out, and
+ * the layer renderer gives back every surface the tool hands out to it; this caller is the third place that holds one.
+ * (This was an `it.fails` tripwire until PEWORK-1605 released the surface.)
  */
 
 const storeState = vi.hoisted(() => ({
@@ -82,6 +86,13 @@ describe('the surface the Shape options bar draws its thumbnail from', () => {
       [96, 48],
       [96, 48],
     ]);
+  });
+
+  it('is given back once per side when the next render replaces it and when the bar goes away', () => {
+    const made = useBarThroughThreeRenders();
+    expect(
+      made.filter((canvas) => releaseAttempts(canvas).width === 0 && releaseAttempts(canvas).height === 0)
+    ).toEqual([]);
   });
 
   it('is given back once per side after each drawing', () => {

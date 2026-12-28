@@ -12,7 +12,9 @@ import type { Selection } from '../general-types.ts';
 import { createHistoryItem } from '../history-utils.ts';
 import { DocumentPresentationScope } from '../layer-presentation.ts';
 import type { Layer, LayersRecord } from '../layer-types.ts';
+import { issueSaveReceipt } from '../save-receipt.ts';
 import { SHELL_ACTION_POLICY, StoreProvider, useStore, type Action, type StoreData } from '../StoreContext.tsx';
+import { releaseParked } from '../../__tests__/fixtures/parked-release.ts';
 
 /**
  * PEWORK-581: the workspace shell. The active photo has been parked and nothing took its place, so the store has no live
@@ -199,7 +201,7 @@ describe('PARK_LIVE_DOCUMENT', () => {
     expect(live(result)).toBe(before);
     // Observed through its effect: only a parked id can be released.
     const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument');
-    send(result, { type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: idB } });
+    send(result, releaseParked(idB));
     expect(dispose).not.toHaveBeenCalled();
   });
 
@@ -213,7 +215,7 @@ describe('PARK_LIVE_DOCUMENT', () => {
 
     act(() => {
       result.current.dispatch({ type: 'PARK_LIVE_DOCUMENT' });
-      result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: idB } });
+      result.current.dispatch(releaseParked(idB));
     });
 
     expect(raster.close).toHaveBeenCalledTimes(1);
@@ -237,7 +239,7 @@ describe('leaving the shell', () => {
     expect(result.current.store.isWorkspaceShell()).toBe(false);
 
     // With B released nothing may be left parked, or closing the last photo would be refused.
-    send(result, { type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: idB } });
+    send(result, releaseParked(idB));
     send(result, { type: 'CLOSE_LIVE_DOCUMENT' });
     expect(live(result).documentId).toBe('uninitialized');
     expect(result.current.store.isWorkspaceShell()).toBe(false);
@@ -307,7 +309,7 @@ describe('leaving the shell', () => {
     vi.spyOn(DocumentPresentationScope.prototype, 'releaseDocument').mockImplementationOnce(() => {
       throw BOOM;
     });
-    const release = () => send(result, { type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: idB } });
+    const release = () => send(result, releaseParked(idB));
 
     expect(release).toThrow(BOOM);
     const before = live(result);
@@ -329,9 +331,9 @@ describe('leaving the shell', () => {
 
   it('releasing the last parked photo leaves an ordinary empty workspace that can open a document', () => {
     const { result, tag, idA, idB } = shell();
-    send(result, { type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: idA } });
+    send(result, releaseParked(idA));
     expect(result.current.store.isWorkspaceShell()).toBe(true);
-    send(result, { type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: idB } });
+    send(result, releaseParked(idB));
     expect(result.current.store.isWorkspaceShell()).toBe(false);
 
     send(result, replaceAction(`${tag}-new`, 'N', false));
@@ -377,6 +379,16 @@ const SAMPLES: Record<ActionType, (h: Shell) => Record<string, unknown>> = {
   }),
   REORDER_LAYERS: () => ({ payload: { layerToMoveId: 'target', afterWhichLayerId: null } }),
   BATCH_UPDATES: () => ({ payload: { fileName: 'late.png', hasUnsavedChanges: true } }),
+  APPLY_SAVE_RECEIPT: () => ({
+    payload: {
+      receipt: issueSaveReceipt({
+        documentId: 'late-document',
+        fileName: 'late.png',
+        cursor: { documentRevision: 0, branchRevision: 0, historyIndex: 0 },
+      }),
+      markSaved: true,
+    },
+  }),
   COMMIT_DOCUMENT_EDIT: () => ({
     payload: {
       updates: { layers: photoLayers('late') },
@@ -391,7 +403,7 @@ const SAMPLES: Record<ActionType, (h: Shell) => Record<string, unknown>> = {
   }),
   REPLACE_DOCUMENT: ({ tag }) => ({ ...replaceAction(`${tag}-new`, 'N', false) }),
   SWITCH_DOCUMENT: ({ a }) => ({ payload: { incoming: a } }),
-  RELEASE_PARKED_DOCUMENT: ({ idB }) => ({ payload: { documentId: idB } }),
+  RELEASE_PARKED_DOCUMENT: ({ idB }) => releaseParked(idB),
   CLOSE_LIVE_DOCUMENT: () => ({}),
   PARK_LIVE_DOCUMENT: () => ({}),
   SET_DURABLE_STATUS: () => ({ payload: { status: 'stale', diagnostics: [] } }),

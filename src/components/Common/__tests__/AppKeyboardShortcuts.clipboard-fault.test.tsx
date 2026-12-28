@@ -11,13 +11,13 @@ import type { ToolArgs } from '../../../contexts/tool-types.ts';
  * mocks on purpose: a mock wraps a returned promise with a handler of its own to record how it settled, which
  * would hide a leaked rejection from the process-level event this file reads.
  *
- * Each `it.fails` states the wanted behaviour of a defect that exists on this source: a copy that throws
- * escapes the keydown listener, and a paste that throws or rejects (in the app clipboard, in the system
- * clipboard fallback, or in the store read around them) is never reported and leaks as an unhandled
- * rejection or an escaped error. When the containment change lands these start to pass, vitest reports
- * that, and each becomes an ordinary `it` (or the file is deleted: the patch-dependent sweep beside it states
- * the same contract over sequences). Every tripwire has ordinary controls in the last block, so none of them
- * can fail because the harness is broken, and the controls are the behaviour the change must not move.
+ * Each case in the first block states the contained behaviour: a copy that throws is reported once and does
+ * not escape the keydown listener, and a paste that throws or rejects (in the app clipboard, in the system
+ * clipboard fallback, or in the store read around them) is reported once with the original reason and never
+ * leaks as an unhandled rejection or an escaped error. These were `it.fails` tripwires until the containment
+ * change (PEWORK-1606) was published. The controls in the last block hold the behaviour that change must not
+ * move, and keep every case from failing because the harness is broken; the seeded sweep beside this file
+ * states the same contract over sequences.
  */
 
 const COPY_MESSAGE = 'Failed to copy selection';
@@ -193,27 +193,24 @@ function expectContained(probe: Probe, message: string, reason: unknown) {
   expect(report[1]).toBe(reason);
 }
 
-describe('open defects: a failing Copy or Paste shortcut escapes or leaks', () => {
+describe('a failing Copy or Paste shortcut is reported once and neither escapes nor leaks', () => {
   for (const [modifierName, modifier] of MODIFIERS) {
     for (const [reasonName, reason] of REASONS) {
-      it.fails(
-        `${modifierName}+C that throws ${reasonName} is reported once and does not escape the listener`,
-        async () => {
-          mount();
-          harness.copy = () => {
-            throw reason;
-          };
-          const probe = await observe(() => {
-            pressKey('c', modifier);
-          });
-          expectContained(probe, COPY_MESSAGE, reason);
-        }
-      );
+      it(`${modifierName}+C that throws ${reasonName} is reported once and does not escape the listener`, async () => {
+        mount();
+        harness.copy = () => {
+          throw reason;
+        };
+        const probe = await observe(() => {
+          pressKey('c', modifier);
+        });
+        expectContained(probe, COPY_MESSAGE, reason);
+      });
     }
   }
 
   for (const [reasonName, reason] of REASONS) {
-    it.fails(`Meta+V whose app paste throws ${reasonName} is reported once and does not escape`, async () => {
+    it(`Meta+V whose app paste throws ${reasonName} is reported once and does not escape`, async () => {
       mount();
       harness.internal = () => {
         throw reason;
@@ -226,7 +223,7 @@ describe('open defects: a failing Copy or Paste shortcut escapes or leaks', () =
       expect(harness.calls.system).toEqual([]);
     });
 
-    it.fails(`Ctrl+V whose app paste rejects with ${reasonName} is reported once and never leaks`, async () => {
+    it(`Ctrl+V whose app paste rejects with ${reasonName} is reported once and never leaks`, async () => {
       mount();
       harness.internal = () => Promise.reject(reason);
       const probe = await observe(async () => {
@@ -237,7 +234,7 @@ describe('open defects: a failing Copy or Paste shortcut escapes or leaks', () =
       expect(harness.calls.system).toEqual([]);
     });
 
-    it.fails(`Meta+V whose system fallback throws ${reasonName} is reported once and does not escape`, async () => {
+    it(`Meta+V whose system fallback throws ${reasonName} is reported once and does not escape`, async () => {
       mount();
       harness.internal = () => Promise.resolve(false);
       harness.system = () => {
@@ -251,7 +248,7 @@ describe('open defects: a failing Copy or Paste shortcut escapes or leaks', () =
       expect(harness.calls.system).toHaveLength(1);
     });
 
-    it.fails(`Ctrl+V whose system fallback rejects with ${reasonName} is reported once and never leaks`, async () => {
+    it(`Ctrl+V whose system fallback rejects with ${reasonName} is reported once and never leaks`, async () => {
       mount();
       harness.internal = () => Promise.resolve(false);
       harness.system = () => Promise.reject(reason);
@@ -264,7 +261,7 @@ describe('open defects: a failing Copy or Paste shortcut escapes or leaks', () =
     });
   }
 
-  it.fails('Meta+V whose store read at key down throws is reported once and calls no command', async () => {
+  it('Meta+V whose store read at key down throws is reported once and calls no command', async () => {
     mount();
     const failure = new Error('store read failed');
     harness.state = () => {
@@ -279,25 +276,22 @@ describe('open defects: a failing Copy or Paste shortcut escapes or leaks', () =
     expect(harness.calls.system).toEqual([]);
   });
 
-  it.fails(
-    'Meta+V whose store re-read before the system fallback throws is reported once and reads no image',
-    async () => {
-      mount();
-      const failure = new Error('store re-read failed');
-      let reads = 0;
-      harness.state = () => {
-        reads += 1;
-        if (reads === 2) throw failure;
-      };
-      harness.internal = () => Promise.resolve(false);
-      const probe = await observe(async () => {
-        pressKey('v', { metaKey: true });
-        await turn();
-      });
-      expectContained(probe, PASTE_MESSAGE, failure);
-      expect(harness.calls.system).toEqual([]);
-    }
-  );
+  it('Meta+V whose store re-read before the system fallback throws is reported once and reads no image', async () => {
+    mount();
+    const failure = new Error('store re-read failed');
+    let reads = 0;
+    harness.state = () => {
+      reads += 1;
+      if (reads === 2) throw failure;
+    };
+    harness.internal = () => Promise.resolve(false);
+    const probe = await observe(async () => {
+      pressKey('v', { metaKey: true });
+      await turn();
+    });
+    expectContained(probe, PASTE_MESSAGE, failure);
+    expect(harness.calls.system).toEqual([]);
+  });
 });
 
 describe('controls: the harness sees a failure, and the behaviour a containment change must not move', () => {

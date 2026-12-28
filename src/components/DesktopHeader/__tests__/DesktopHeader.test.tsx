@@ -1,3 +1,4 @@
+import { createOpenDecodeLane } from '../../../contexts/open-decode-lane.ts';
 import { documentRequestCount } from '../../../hooks/document-requests.ts';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -64,10 +65,34 @@ const app = vi.hoisted(() => ({
 // The import revision `documentImportRevision()` reports; a test moves it to model a replacement that began meanwhile.
 const importRevision = vi.hoisted(() => ({ current: 0 }));
 
+// The one open custody (PEWORK-1642): a test makes it `busy`, and counts the holds a command gave back.
+const custody = vi.hoisted(() => ({
+  busy: false,
+  released: 0,
+  retired: false,
+  /** When a test sets a real lane, the hold is that lane's own (teardown, remount and replacement are then the real ones). */
+  lane: null as null | { reserve: () => unknown },
+}));
+const reserveOpen = vi.hoisted(
+  () => () =>
+    custody.lane
+      ? (custody.lane.reserve() as { isLive: () => boolean; release: () => void } | null)
+      : custody.busy
+        ? null
+        : {
+            // A test retires the hold (its lane was torn down and another command may hold the custody) by setting `retired`.
+            isLive: () => !custody.retired,
+            release: () => {
+              custody.released += 1;
+            },
+          }
+);
+
 const file = vi.hoisted(() => ({
   openNewImageDialog: vi.fn(),
   openLoadImageDialog: vi.fn(),
   openSaveImageDialog: vi.fn(),
+  reserveOpen,
 }));
 
 const layers = vi.hoisted(() => ({
@@ -314,6 +339,10 @@ async function declineDiscard() {
 beforeEach(() => {
   vi.clearAllMocks();
   importRevision.current = 0;
+  custody.busy = false;
+  custody.released = 0;
+  custody.retired = false;
+  custody.lane = null;
   invert.refusal = null;
   storeState.canvasRef = { current: null };
   storeState.currentArgs = { current: { toolName: 'draw' } as ToolArgs };
@@ -1063,6 +1092,208 @@ describe('DesktopHeader', () => {
     await waitFor(() => expect(file.openLoadImageDialog).toHaveBeenCalledTimes(1));
   });
 
+  it('takes the open custody before it counts the request, and gives it back when the picker is cancelled', async () => {
+    file.openLoadImageDialog.mockResolvedValue(null);
+    renderHeader();
+    const requests = documentRequestCount();
+
+    await clickFileMenuItem('header-file-open-button');
+
+    await waitFor(() => expect(custody.released).toBe(1));
+    expect(documentRequestCount()).toBe(requests + 1);
+    expect(file.openLoadImageDialog).toHaveBeenCalledExactlyOnceWith({
+      isWanted: expect.any(Function),
+      reservation: expect.objectContaining({ release: expect.any(Function) }),
+    });
+  });
+
+  it('is refused before it counts a request, asks a question or opens a chooser while another open holds the custody', async () => {
+    custody.busy = true;
+    storeState.hasUnsavedChanges = true;
+    renderHeader();
+    const requests = documentRequestCount();
+
+    await clickFileMenuItem('header-file-open-button');
+
+    expect(documentRequestCount()).toBe(requests);
+    expect(screen.queryByTestId('confirm-dialog')).toBeNull();
+    expect(file.openLoadImageDialog).not.toHaveBeenCalled();
+    expect(custody.released).toBe(0);
+  });
+
+  describe('New takes the same open custody (PEWORK-1672)', () => {
+    const params = { color: '#ff0000', opacity: 0.5, size: { width: 640, height: 480 }, isBedrock: true };
+
+    it('takes it before it counts the request, and gives it back when the New dialog is cancelled', async () => {
+      file.openNewImageDialog.mockResolvedValue(null);
+      renderHeader();
+      const requests = documentRequestCount();
+
+      await clickFileMenuItem('header-file-new-button');
+
+      await waitFor(() => expect(custody.released).toBe(1));
+      expect(documentRequestCount()).toBe(requests + 1);
+      expect(file.openNewImageDialog).toHaveBeenCalledTimes(1);
+      expect(app.setBlankImage).not.toHaveBeenCalled();
+    });
+
+    it('is refused before it counts a request, asks a question or opens the dialog while another open holds the custody', async () => {
+      custody.busy = true;
+      storeState.hasUnsavedChanges = true;
+      renderHeader();
+      const requests = documentRequestCount();
+
+      await clickFileMenuItem('header-file-new-button');
+
+      expect(documentRequestCount()).toBe(requests);
+      expect(screen.queryByTestId('confirm-dialog')).toBeNull();
+      expect(file.openNewImageDialog).not.toHaveBeenCalled();
+      expect(app.setBlankImage).not.toHaveBeenCalled();
+      expect(custody.released).toBe(0);
+    });
+
+    it('gives the custody back when the discard question is declined', async () => {
+      storeState.hasUnsavedChanges = true;
+      renderHeader();
+
+      await openDiscardPrompt('header-file-new-button');
+      await declineDiscard();
+
+      expect(custody.released).toBe(1);
+      expect(file.openNewImageDialog).not.toHaveBeenCalled();
+    });
+
+    it('opens no dialog and creates nothing when the hold was retired while the discard question was open', async () => {
+      storeState.hasUnsavedChanges = true;
+      renderHeader();
+
+      await openDiscardPrompt('header-file-new-button');
+      custody.retired = true;
+      await acceptDiscard();
+
+      expect(file.openNewImageDialog).not.toHaveBeenCalled();
+      expect(app.setBlankImage).not.toHaveBeenCalled();
+      // Whatever it holds, a stale release is the lane's to ignore: the command still gives its own hold back, once.
+      expect(custody.released).toBe(1);
+    });
+
+    it('creates nothing when the hold was retired while the New dialog was open, though the consent still stands', async () => {
+      let finish!: (value: typeof params) => void;
+      file.openNewImageDialog.mockReturnValue(
+        new Promise<typeof params>((resolve) => {
+          finish = resolve;
+        })
+      );
+      renderHeader();
+      await clickFileMenuItem('header-file-new-button');
+      await waitFor(() => expect(file.openNewImageDialog).toHaveBeenCalledTimes(1));
+
+      custody.retired = true;
+      await act(async () => finish(params));
+
+      expect(app.setBlankImage).not.toHaveBeenCalled();
+      expect(screen.queryByTestId('confirm-dialog')).toBeNull();
+      expect(custody.released).toBe(1);
+    });
+
+    it('creates nothing when the hold was retired while a renewed consent was asked', async () => {
+      storeState.hasUnsavedChanges = true;
+      let finish!: (value: typeof params) => void;
+      file.openNewImageDialog.mockReturnValue(
+        new Promise<typeof params>((resolve) => {
+          finish = resolve;
+        })
+      );
+      renderHeader();
+      await clickFileMenuItem('header-file-new-button');
+      await acceptDiscard();
+      await waitFor(() => expect(file.openNewImageDialog).toHaveBeenCalledTimes(1));
+      // The document changed while the dialog was open: the consent is asked for again.
+      Object.assign(storeState, { documentRevision: 2 });
+      await act(async () => finish(params));
+      expect(await screen.findByTestId('confirm-dialog')).toBeInTheDocument();
+
+      custody.retired = true;
+      await acceptDiscard();
+
+      expect(app.setBlankImage).not.toHaveBeenCalled();
+      delete (storeState as Record<string, unknown>).documentRevision;
+    });
+
+    it('creates nothing when its lane was torn down and another command took the custody, and its release ends nothing of that one', async () => {
+      const lane = createOpenDecodeLane(
+        async () => {
+          throw new Error('nothing decodes in this test');
+        },
+        { dropped: vi.fn(), busy: vi.fn(), started: vi.fn(), idle: vi.fn() }
+      );
+      custody.lane = lane;
+      let finish!: (value: typeof params) => void;
+      file.openNewImageDialog.mockReturnValue(
+        new Promise<typeof params>((resolve) => {
+          finish = resolve;
+        })
+      );
+      renderHeader();
+      await clickFileMenuItem('header-file-new-button');
+      await waitFor(() => expect(file.openNewImageDialog).toHaveBeenCalledTimes(1));
+
+      // The lane is retired and remounted, and another command is admitted while the New dialog is still up.
+      lane.unmount();
+      lane.mount();
+      const other = lane.reserve()!;
+      expect(other.isLive()).toBe(true);
+      await act(async () => finish(params));
+
+      expect(app.setBlankImage).not.toHaveBeenCalled();
+      // The New gave its own (stale) hold back in its `finally`, which is the lane's to ignore: the other command still holds.
+      expect(other.isLive()).toBe(true);
+      expect(lane.reserve()).toBeNull();
+      other.release();
+      expect(lane.reserve()).not.toBeNull();
+    });
+
+    it('holds it while the New dialog is open and gives it back only after the document is created', async () => {
+      let finish!: (value: typeof params) => void;
+      file.openNewImageDialog.mockReturnValue(
+        new Promise<typeof params>((resolve) => {
+          finish = resolve;
+        })
+      );
+      renderHeader();
+
+      await clickFileMenuItem('header-file-new-button');
+      await waitFor(() => expect(file.openNewImageDialog).toHaveBeenCalledTimes(1));
+      expect(custody.released).toBe(0);
+
+      await act(async () => finish(params));
+
+      await waitFor(() => expect(app.setBlankImage).toHaveBeenCalledExactlyOnceWith(params));
+      expect(custody.released).toBe(1);
+    });
+
+    it('gives it back when the New dialog throws', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      file.openNewImageDialog.mockRejectedValue(new Error('dialog failed'));
+      renderHeader();
+
+      await clickFileMenuItem('header-file-new-button');
+
+      await waitFor(() => expect(custody.released).toBe(1));
+    });
+  });
+
+  it('gives the custody back when the discard question is declined', async () => {
+    storeState.hasUnsavedChanges = true;
+    renderHeader();
+
+    await openDiscardPrompt('header-file-open-button');
+    await declineDiscard();
+
+    expect(custody.released).toBe(1);
+    expect(file.openLoadImageDialog).not.toHaveBeenCalled();
+  });
+
   it.each(['header-file-new-button', 'header-file-open-button'])(
     'counts %s as a request at the click, before the discard prompt is answered',
     async (testId) => {
@@ -1414,6 +1645,78 @@ describe('DesktopHeader File > New', () => {
     expect(app.setBlankImage).not.toHaveBeenCalled();
   });
 
+  describe('a New whose dialog stays open while the document changes (PEWORK-1650)', () => {
+    const params = { color: '#ffffff', opacity: 1, size: { width: 8, height: 8 }, isBedrock: true };
+
+    /** Agrees to the discard, then holds the New dialog open until the test finishes it. */
+    async function holdNewDialog() {
+      let finish!: (value: typeof params) => void;
+      file.openNewImageDialog.mockReturnValue(
+        new Promise<typeof params>((resolve) => {
+          finish = resolve;
+        })
+      );
+      renderHeader();
+      await clickFileMenuItem('header-file-new-button');
+      if (storeState.hasUnsavedChanges) await acceptDiscard();
+      await waitFor(() => expect(file.openNewImageDialog).toHaveBeenCalledTimes(1));
+      return () => act(async () => finish(params));
+    }
+
+    afterEach(() => {
+      delete (storeState as Record<string, unknown>).documentRevision;
+    });
+
+    it('applies the New it was asked about, with no second question, when nothing changed', async () => {
+      storeState.hasUnsavedChanges = true;
+      const finishDialog = await holdNewDialog();
+
+      await finishDialog();
+
+      expect(screen.queryByTestId('confirm-dialog')).toBeNull();
+      expect(app.setBlankImage).toHaveBeenCalledExactlyOnceWith(params);
+    });
+
+    it('asks again when the document it was clean for has become dirty, and applies nothing until it is answered', async () => {
+      const finishDialog = await holdNewDialog();
+      expect(screen.queryByTestId('confirm-dialog')).toBeNull();
+      // Another document, with work in it, took the place of the one the user agreed to replace.
+      Object.assign(storeState, { documentRevision: 2, hasUnsavedChanges: true });
+
+      await finishDialog();
+
+      expect(await screen.findByTestId('confirm-dialog')).toHaveAccessibleDescription(NEW_CONFIRM_MESSAGE);
+      expect(app.setBlankImage).not.toHaveBeenCalled();
+      await declineDiscard();
+      expect(app.setBlankImage).not.toHaveBeenCalled();
+    });
+
+    it('applies once the user agrees to discard the document as it now is', async () => {
+      storeState.hasUnsavedChanges = true;
+      const finishDialog = await holdNewDialog();
+      Object.assign(storeState, { documentRevision: 2 });
+
+      await finishDialog();
+      expect(await screen.findByTestId('confirm-dialog')).toBeInTheDocument();
+      expect(app.setBlankImage).not.toHaveBeenCalled();
+      await acceptDiscard();
+
+      await waitFor(() => expect(app.setBlankImage).toHaveBeenCalledExactlyOnceWith(params));
+    });
+
+    it('applies nothing, and asks nothing, once a replacement began while the dialog was open', async () => {
+      storeState.hasUnsavedChanges = true;
+      const finishDialog = await holdNewDialog();
+      importRevision.current += 1;
+      Object.assign(storeState, { documentRevision: 2 });
+
+      await finishDialog();
+
+      expect(screen.queryByTestId('confirm-dialog')).toBeNull();
+      expect(app.setBlankImage).not.toHaveBeenCalled();
+    });
+  });
+
   it('asks before discarding a text draft the document is not yet tracking as an unsaved change', async () => {
     storeState.currentArgs = {
       current: {
@@ -1487,6 +1790,8 @@ describe('DesktopHeader File > Open', () => {
       expect(app.setImageFromUpload).toHaveBeenCalledExactlyOnceWith(upload, {
         startedAtRevision: 0,
         approval: expect.any(Object),
+        callerIsLive: expect.any(Function),
+        runAsOwner: expect.any(Function),
       })
     );
     expect(screen.queryByTestId('header-file-open-button')).toBeNull();
@@ -1522,6 +1827,8 @@ describe('DesktopHeader File > Open', () => {
       expect(app.setImageFromUpload).toHaveBeenCalledWith(upload, {
         startedAtRevision: 7,
         approval: expect.any(Object),
+        callerIsLive: expect.any(Function),
+        runAsOwner: expect.any(Function),
       });
     });
 
@@ -1551,10 +1858,14 @@ describe('DesktopHeader File > Open', () => {
       expect(app.setImageFromUpload).toHaveBeenNthCalledWith(1, fast, {
         startedAtRevision: 3,
         approval: expect.any(Object),
+        callerIsLive: expect.any(Function),
+        runAsOwner: expect.any(Function),
       });
       expect(app.setImageFromUpload).toHaveBeenNthCalledWith(2, slow, {
         startedAtRevision: 3,
         approval: expect.any(Object),
+        callerIsLive: expect.any(Function),
+        runAsOwner: expect.any(Function),
       });
     });
 
@@ -1573,6 +1884,8 @@ describe('DesktopHeader File > Open', () => {
       expect(app.setImageFromUpload).toHaveBeenCalledWith(upload, {
         startedAtRevision: 5,
         approval: expect.any(Object),
+        callerIsLive: expect.any(Function),
+        runAsOwner: expect.any(Function),
       });
     });
   });

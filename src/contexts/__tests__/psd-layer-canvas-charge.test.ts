@@ -77,8 +77,9 @@ describe('decoded PSD layer canvas charge', () => {
     expect(8192 * (4095 + 4097)).toBe(MAX_PSD_PIXELS);
 
     await expect(loadPsd(header())).rejects.toThrow('budget');
-    expect(width).toHaveBeenCalledTimes(1);
-    expect(height).toHaveBeenCalledTimes(1);
+    // Only the first canvas was ever sized (the second layer is refused first); the failed import then gives it back.
+    expect(width.mock.calls).toEqual([[8192], [0]]);
+    expect(height.mock.calls).toEqual([[4095], [0]]);
     expect(createImageData).toHaveBeenCalledTimes(1);
     expect(putImageData).toHaveBeenCalledTimes(1);
   });

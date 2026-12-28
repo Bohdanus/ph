@@ -11,6 +11,8 @@ import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
 import { useLayers } from '../useLayer.ts';
 import { useHistory } from '../useHistory.ts';
 import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
+import { releaseParked } from '../../__tests__/fixtures/parked-release.ts';
+import { issueParkedReleaseReceipt } from '../parked-release-receipt.ts';
 
 /**
  * PEWORK-578: a photo can be parked while another is live, and a switch REINSTATES the parked photo's own document
@@ -275,7 +277,7 @@ describe('parking and switching documents in the store', () => {
     });
 
     act(() => {
-      result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'photo-a' } });
+      result.current.dispatch(releaseParked('photo-a'));
     });
 
     expect(dispose).not.toHaveBeenCalledWith('photo-a');
@@ -327,6 +329,34 @@ describe('parking and switching documents in the store', () => {
     expect(live(result)).toBe(before);
   });
 
+  it('retires a parked photo only against the receipt of its own accepted close, whatever else a caller supplies (PEWORK-1751)', () => {
+    const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument');
+    const result = setup();
+    openPhoto(result, 'photo-a', 'A', false);
+    leave(result);
+    openPhoto(result, 'photo-b', 'B', true);
+    const own = issueParkedReleaseReceipt('photo-a');
+    const forged = (receipt: unknown) =>
+      ({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'photo-a', receipt } }) as unknown as Parameters<
+        typeof result.current.dispatch
+      >[0];
+
+    act(() => {
+      result.current.dispatch(forged(undefined));
+      result.current.dispatch(forged({ documentId: 'photo-a' }));
+      result.current.dispatch(forged({ ...own }));
+      result.current.dispatch(forged(issueParkedReleaseReceipt('photo-b')));
+    });
+    expect(dispose).not.toHaveBeenCalledWith('photo-a');
+    expect(dispose).not.toHaveBeenCalledWith('photo-b');
+
+    // A receipt issued for another photo was refused without being spent, so it still retires its own.
+    act(() => result.current.dispatch(forged(own)));
+    expect(dispose.mock.calls.filter(([id]) => id === 'photo-a')).toHaveLength(1);
+    act(() => result.current.dispatch(forged(own)));
+    expect(dispose.mock.calls.filter(([id]) => id === 'photo-a')).toHaveLength(1);
+  });
+
   it('releasing a parked document disposes it once and ends its lifetime; a live or unknown id is refused', () => {
     const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument');
     const result = setup();
@@ -335,15 +365,15 @@ describe('parking and switching documents in the store', () => {
     openPhoto(result, 'photo-b', 'B', true);
 
     act(() => {
-      result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'photo-b' } });
-      result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'nope' } });
+      result.current.dispatch(releaseParked('photo-b'));
+      result.current.dispatch(releaseParked('nope'));
     });
     expect(dispose).not.toHaveBeenCalledWith('photo-b');
     expect(dispose).not.toHaveBeenCalledWith('nope');
 
     act(() => {
-      result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'photo-a' } });
-      result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'photo-a' } });
+      result.current.dispatch(releaseParked('photo-a'));
+      result.current.dispatch(releaseParked('photo-a'));
     });
     expect(dispose.mock.calls.filter(([id]) => id === 'photo-a')).toHaveLength(1);
 
@@ -492,7 +522,7 @@ describe('a throwing dispatch is atomic with respect to the parked set', () => {
 
     // C is still live, so releasing it is refused; B is still parked, so releasing it disposes it.
     act(() => {
-      result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'photo-c' } });
+      result.current.dispatch(releaseParked('photo-c'));
     });
     expect(dispose).not.toHaveBeenCalledWith('photo-c');
     act(() => {
@@ -501,7 +531,7 @@ describe('a throwing dispatch is atomic with respect to the parked set', () => {
     expect(live(result).documentId).toBe('photo-b');
     // And C, which the failed switch must not have un-parked or parked wrongly, parks only with the successful one.
     act(() => {
-      result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'photo-c' } });
+      result.current.dispatch(releaseParked('photo-c'));
     });
     expect(dispose).toHaveBeenCalledWith('photo-c');
   });
@@ -520,7 +550,7 @@ describe('a throwing dispatch is atomic with respect to the parked set', () => {
     }).toThrow(BOOM);
 
     act(() => {
-      result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'photo-b' } });
+      result.current.dispatch(releaseParked('photo-b'));
     });
     expect(dispose).not.toHaveBeenCalledWith('photo-b');
     expect(live(result).documentId).toBe('photo-b');
@@ -590,13 +620,13 @@ describe('a throwing dispatch is atomic with respect to the parked set', () => {
     expect(dispose).not.toHaveBeenCalledWith('photo-a');
     // A is live and was never parked by the failed attempts, so a release of it is refused.
     act(() => {
-      result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'photo-a' } });
+      result.current.dispatch(releaseParked('photo-a'));
     });
     expect(dispose).not.toHaveBeenCalledWith('photo-a');
     // And it is not a parked id either: a switch away to a real parked photo is not confused by it.
     openPhoto(result, 'photo-c', 'C', true);
     act(() => {
-      result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'photo-a' } });
+      result.current.dispatch(releaseParked('photo-a'));
     });
     expect(dispose).toHaveBeenCalledWith('photo-a');
   });
@@ -621,14 +651,14 @@ describe('dispose ordering for release and close', () => {
 
     expect(() => {
       act(() => {
-        result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'photo-a' } });
+        result.current.dispatch(releaseParked('photo-a'));
       });
     }).toThrow(BOOM);
     expect(releaseScope).not.toHaveBeenCalledWith('photo-a');
 
     // Still parked: a switch to it is allowed (it would be refused had the id been forgotten), so check release first.
     act(() => {
-      result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'photo-a' } });
+      result.current.dispatch(releaseParked('photo-a'));
     });
     expect(dispose.mock.calls.filter(([id]) => id === 'photo-a')).toHaveLength(2);
     expect(releaseScope).toHaveBeenCalledWith('photo-a');
@@ -636,7 +666,7 @@ describe('dispose ordering for release and close', () => {
     // Now it is gone for good: a third release is refused and a switch to it is refused.
     const before = live(result);
     act(() => {
-      result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'photo-a' } });
+      result.current.dispatch(releaseParked('photo-a'));
       result.current.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming: a } });
     });
     expect(dispose.mock.calls.filter(([id]) => id === 'photo-a')).toHaveLength(2);
@@ -656,13 +686,13 @@ describe('dispose ordering for release and close', () => {
 
     expect(() => {
       act(() => {
-        result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'photo-a' } });
+        result.current.dispatch(releaseParked('photo-a'));
       });
     }).toThrow(BOOM);
 
     // The registry already marked the document disposed, so the retry never frees twice; the presentation release runs again.
     act(() => {
-      result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'photo-a' } });
+      result.current.dispatch(releaseParked('photo-a'));
     });
     expect(releaseScope.mock.calls.filter(([id]) => id === 'photo-a')).toHaveLength(2);
 
@@ -834,7 +864,7 @@ describe('close and release: refusals, success side effects and id identity', ()
     const before = live(result);
 
     act(() => {
-      result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'photo-b' } });
+      result.current.dispatch(releaseParked('photo-b'));
     });
 
     expect(dispose).toHaveBeenCalledWith('photo-b');

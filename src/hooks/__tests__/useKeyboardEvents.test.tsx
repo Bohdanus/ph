@@ -8,6 +8,7 @@ import {
   releaseDocumentGesture,
   releaseDocumentOperation,
   resetDocumentGestures,
+  subscribeHeldOperationRefusal,
   transferDocumentGestureToOperation,
 } from '../document-gesture';
 
@@ -396,7 +397,32 @@ describe('useKeyboardEvents', () => {
         return abort;
       };
 
-      it('cancels it when a document-mutating shortcut matches, and still refuses the key', () => {
+      it('refuses a document-mutating shortcut that matches, said, and leaves the edit running (PEWORK-1633)', () => {
+        const onKeyDown = vi.fn();
+        render(
+          <KeyboardEventsProvider>
+            <ShortcutProbe shortcut={{ key: 'z', mod: true, onKeyDown }} />
+          </KeyboardEventsProvider>
+        );
+        const abort = holdPendingEdit();
+        const said = vi.fn();
+        const off = subscribeHeldOperationRefusal(said);
+
+        fireEvent.keyDown(document, { key: 'z', metaKey: true });
+        off();
+
+        expect(abort).not.toHaveBeenCalled();
+        expect(isDocumentOperationHeld()).toBe(true);
+        expect(said).toHaveBeenCalledTimes(1);
+        expect(onKeyDown).not.toHaveBeenCalled();
+        // Not replayed, and not run on a later press while the edit still runs: only a fresh press after it settles.
+        fireEvent.keyDown(document, { key: 'z', metaKey: true });
+        expect(onKeyDown).not.toHaveBeenCalled();
+        releaseDocumentGesture('paint-stroke', 1);
+        expect(isDocumentOperationHeld()).toBe(true);
+      });
+
+      it('Escape cancels the pending edit once, frees the claim, and the shortcut after it is the ordinary one again', () => {
         const onKeyDown = vi.fn();
         render(
           <KeyboardEventsProvider>
@@ -405,17 +431,47 @@ describe('useKeyboardEvents', () => {
         );
         const abort = holdPendingEdit();
 
-        fireEvent.keyDown(document, { key: 'z', metaKey: true });
+        fireEvent.keyDown(document, { key: 'Escape' });
+        fireEvent.keyDown(document, { key: 'Escape' });
 
         expect(abort).toHaveBeenCalledTimes(1);
         expect(isDocumentGestureOpen()).toBe(false);
-        // Not replayed: the next press is the ordinary shortcut again.
-        expect(onKeyDown).not.toHaveBeenCalled();
         fireEvent.keyDown(document, { key: 'z', metaKey: true });
         expect(onKeyDown).toHaveBeenCalledTimes(1);
       });
 
-      it('refuses the key for every registration on that press, not only the one that cancelled', () => {
+      it('Escape that another control already took (default prevented) is not this edit to cancel', () => {
+        render(<KeyboardEventsProvider>{null}</KeyboardEventsProvider>);
+        const abort = holdPendingEdit();
+
+        const taken = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+        taken.preventDefault();
+        document.dispatchEvent(taken);
+
+        expect(abort).not.toHaveBeenCalled();
+        expect(isDocumentOperationHeld()).toBe(true);
+      });
+
+      it('Escape in a text field, or held down, cancels nothing; and never a pointer gesture', () => {
+        render(
+          <KeyboardEventsProvider>
+            <input aria-label="name" />
+          </KeyboardEventsProvider>
+        );
+        const abort = holdPendingEdit();
+
+        fireEvent.keyDown(screen.getByLabelText('name'), { key: 'Escape' });
+        fireEvent.keyDown(document, { key: 'Escape', repeat: true });
+        expect(abort).not.toHaveBeenCalled();
+        expect(isDocumentOperationHeld()).toBe(true);
+
+        resetDocumentGestures();
+        claimDocumentGesture('paint-stroke', 2);
+        fireEvent.keyDown(document, { key: 'Escape' });
+        expect(isDocumentGestureOpen()).toBe(true);
+      });
+
+      it('refuses the key for every registration on that press', () => {
         const high = vi.fn();
         const low = vi.fn();
         render(
@@ -428,9 +484,8 @@ describe('useKeyboardEvents', () => {
 
         fireEvent.keyDown(document, { key: 'z', metaKey: true });
 
-        // The higher-priority registration cancels the edit; the claim is free by the time the
-        // lower one is considered, and it must still not run on the same press.
-        expect(abort).toHaveBeenCalledTimes(1);
+        // Neither registration runs, and the edit is left running.
+        expect(abort).not.toHaveBeenCalled();
         expect(high).not.toHaveBeenCalled();
         expect(low).not.toHaveBeenCalled();
       });

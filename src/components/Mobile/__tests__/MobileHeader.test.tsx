@@ -6,8 +6,10 @@ import { MobileHeader } from '../MobileHeader.tsx';
 import {
   claimDocumentGesture,
   isDocumentGestureOpen,
+  isDocumentOperationHeld,
   releaseDocumentOperation,
   resetDocumentGestures,
+  subscribeHeldOperationRefusal,
   transferDocumentGestureToOperation,
 } from '../../../hooks/document-gesture.ts';
 
@@ -275,17 +277,22 @@ describe('MobileHeader', () => {
       expect(redoMock).not.toHaveBeenCalled();
     });
 
-    it('undo while a pending edit holds the claim cancels the edit and does not undo anything else', () => {
+    it('undo while a pending edit holds the claim is refused and said, and the edit is left running (PEWORK-1633)', () => {
       renderHeader();
       claimDocumentGesture('paint-stroke', 1);
       let ticket: symbol | null = null;
       const abort = vi.fn(() => releaseDocumentOperation(ticket!));
       ticket = transferDocumentGestureToOperation('paint-stroke', 1, { abort });
+      const said = vi.fn();
+      const off = subscribeHeldOperationRefusal(said);
 
       fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+      off();
 
-      expect(abort).toHaveBeenCalledTimes(1);
-      expect(isDocumentGestureOpen()).toBe(false);
+      expect(abort).not.toHaveBeenCalled();
+      expect(isDocumentGestureOpen()).toBe(true);
+      expect(isDocumentOperationHeld()).toBe(true);
+      expect(said).toHaveBeenCalledTimes(1);
       expect(undoMock).not.toHaveBeenCalled();
     });
 

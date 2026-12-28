@@ -156,7 +156,7 @@ export function classifyCandidate(token, git, refs = DEFAULT_REFS, { shallow = f
       if (result.status === 0) landedOn.push(ref);
       else if (result.status !== 1) return inconclusive(word, `merge-base against ${ref} failed (${result.status})`);
     }
-    const messageResult = call(git, ['log', '-1', '--format=%s%x1f%b', commit]);
+    const messageResult = call(git, ['log', '-1', '--format=%s%x1f%(trailers:only,unfold)', commit]);
     if (messageResult.status !== 0) return inconclusive(word, `log -1 failed (${messageResult.status})`);
     const [subjectText = '', bodyText = ''] = String(messageResult.stdout ?? '').split('\x1f');
     const subject = subjectText.split('\n')[0].trim() || null;
@@ -250,7 +250,7 @@ const NEGATION_BEFORE = new RegExp(NEGATOR + WORDS + CODES, 'i');
 const NEGATED_TAG = new RegExp(String.raw`${NEGATOR}${WORDS}\s+(?:${DELIVERS})\b${WORDS}\s*\(` + CODES, 'i');
 const NEGATION_WINDOW = 80;
 
-/** Card codes (upper case, unique, sorted) named by `Ticket:` / `Work-Item:` trailer lines of a commit body. */
+/** Read codes from Git-extracted trailer lines. Each value must be a complete explicit code list. */
 export function trailerCodes(body) {
   const found = new Set();
   for (const line of String(body ?? '').matchAll(TRAILER_LINE)) {
@@ -267,7 +267,7 @@ export function codesNamed(text) {
 
 /** True when `text` names `code` at least once without a negation that applies to it. */
 export function namesCodePositively(text, code) {
-  const re = new RegExp(`(?<![A-Za-z0-9])${escapeRegex(code)}(?![0-9])`, 'gi');
+  const re = new RegExp(`(?<![A-Za-z0-9_])${escapeRegex(code)}(?![A-Za-z0-9_])`, 'gi');
   const source = String(text ?? '');
   for (const hit of source.matchAll(re)) {
     const before = source.slice(Math.max(0, hit.index - NEGATION_WINDOW), hit.index);
@@ -277,7 +277,7 @@ export function namesCodePositively(text, code) {
 }
 
 const namesCodeAtAll = (text, code) =>
-  new RegExp(`(?<![A-Za-z0-9])${escapeRegex(code)}(?![0-9])`, 'i').test(String(text ?? ''));
+  new RegExp(`(?<![A-Za-z0-9_])${escapeRegex(code)}(?![A-Za-z0-9_])`, 'i').test(String(text ?? ''));
 
 const POSITIVE = new Set(['trailer', 'subject', 'merge-subject']);
 
@@ -394,7 +394,7 @@ export function cardCommitsOf(code, git, ref) {
     '--extended-regexp',
     '-i',
     `--grep=${escapeRegex(code)}([^0-9]|$)`,
-    '--format=%H%x1f%s%x1f%b%x1f%P%x1e',
+    '--format=%H%x1f%s%x1f%(trailers:only,unfold)%x1f%P%x1e',
     '-n',
     String(SEARCH_LIMIT),
   ]);

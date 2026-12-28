@@ -66,6 +66,10 @@ describe('registering the designated main worktree on WSL', () => {
 
 describe('a saved registration that reaches Windows', () => {
   const saved = () => join(root, 'foreign');
+  // On Windows the guard writes and reads the saved paths through `gitConfigPath`, which turns backslashes into forward
+  // slashes, and passes them on in that form. The caller's own path keeps the form the test built it in, so both sides are
+  // compared in the forward form (the same text on POSIX).
+  const forward = (path) => path.replaceAll('\\', '/');
 
   it('is replaced by registration without being resolved', () => {
     git('config', '--local', 'ph.mainWorktreePath', saved());
@@ -76,8 +80,8 @@ describe('a saved registration that reaches Windows', () => {
     });
 
     expect(registerMainWorktree(repo, { required: true })).toBe(true);
-    expect(assertNativeWslDesignation).toHaveBeenCalledWith(null, slashed(join(saved(), '.git')));
-    expect(git('config', '--local', '--get', 'ph.mainWorktreePath')).toBe(slashed(repo));
+    expect(assertNativeWslDesignation).toHaveBeenCalledWith(null, forward(join(saved(), '.git')));
+    expect(forward(git('config', '--local', '--get', 'ph.mainWorktreePath'))).toBe(forward(repo));
   });
 
   it('is only compared as text by the commit guard, which still protects a match', () => {
@@ -88,7 +92,7 @@ describe('a saved registration that reaches Windows', () => {
     vi.mocked(assertNativeWslDesignation).mockImplementation(refuse);
 
     expect(resolveWorktree(repo)).toMatchObject({ isMainWorktree: false, isDesignatedMainWorktree: true });
-    expect(assertNativeWslDesignation).toHaveBeenCalledWith(slashed(repo), null);
+    expect(assertNativeWslDesignation).toHaveBeenCalledWith(forward(repo), null);
     git('checkout', 'main');
   });
 });

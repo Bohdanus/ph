@@ -655,7 +655,7 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
     const target = layer ? textLayerEditTarget(layer, documentFrame) : null;
     if (!target) return;
     if (goToTool('text') === false) return;
-    setActiveLayer(target.layerId);
+    if (setActiveLayer(target.layerId) === false) return;
     beginTextLayerEdit(target.layerId);
     setToolArgs(target.args);
   }

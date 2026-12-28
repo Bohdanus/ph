@@ -80,6 +80,14 @@ path. Keep entries short and verified; delete an entry when the underlying cause
 - The boundary gate checks tracked content: stage new files before running the full suite.
 - **Autosave runs at most every 10 s.** Do not poll IndexedDB `historyIndex` for less; read the
   History panel rows instead. Recovery opens a new one-row history, so assert one row, not undo.
+- **Only the tab that holds the `ph-autosave-recovery-slot` Web Lock touches the recovery copy.** A second
+  tab of one profile (a second Playwright page, a duplicated tab) queues behind the first: it reads, offers,
+  writes and deletes nothing and shows a status note after 1.5 s. Tests that open two pages must expect that,
+  and a browser without Web Locks autosaves nothing and says so. The lock is let go behind the tab's queued
+  storage writes, and by the platform when the tab dies. Jsdom has no Web Locks: `src/test/setup.ts` gives
+  every suite a tab that owns the slot; the ownership suites use `fake-web-locks.ts` and `vi.importActual`.
+  A build cached from before this lock does not honor it: it can still write beside an owner, so after
+  deploying, reload or close every old tab; there is no cross-version protection.
 - Switching from the Marquee tool to a menu tool records a `Selection` history entry (Curves does
   the same on main). Take a baseline history count after the tool opens.
 

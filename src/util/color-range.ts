@@ -188,19 +188,39 @@ export function toleranceDistance(metric: Metric, tolerance: number): number {
 }
 
 /**
+ * The ramp line itself, with no validation: `inner` must already be `threshold * (1 - fuzziness)` for a
+ * finite, in-contract `fuzziness`. Shared by `coverageAt` below and by `classify`'s per-pixel loop, which
+ * both validate once -- per call for `coverageAt`, once up front for `classify` -- before reaching here, so
+ * this stays unchecked and free of the redundant per-pixel validation that would otherwise cost `classify`
+ * a range check on every pixel for an invariant it already confirmed for the whole image.
+ */
+function coverageRamp(distance: number, threshold: number, inner: number): number {
+  if (distance <= inner) return 1;
+  if (distance >= threshold) return 0;
+  return (threshold - distance) / (threshold - inner);
+}
+
+/**
  * Distance to coverage. 1 up to `threshold * (1 - fuzziness)` inclusive, 0 from `threshold` on, a straight line
  * between. At fuzziness 0 the two ends meet and the result is the legacy test, `distance <= threshold`; at a
  * positive fuzziness the pixel exactly at the threshold has coverage 0, which is the new behaviour and the only
  * place the two differ.
+ *
+ * `distance` and `threshold` are validated here too, not just `fuzziness`: a caller that skips classify's
+ * own clamp on `fuzziness` can otherwise reach the ramp line with a `threshold - inner` denominator that is
+ * wrong either way, but not in the same way -- a negative fuzziness flips its sign (fuzziness -1 makes it
+ * `-threshold`), while a fuzziness above 1 keeps the sign but inflates the magnitude (fuzziness 2 makes it
+ * `2 * threshold` instead of `threshold`) -- both silently finite and out of contract, not a NaN a caller
+ * could detect. Matches `toleranceDistance` above.
  */
 export function coverageAt(distance: number, threshold: number, fuzziness: number): number {
+  if (!Number.isFinite(distance) || !Number.isFinite(threshold)) {
+    throw new RangeError(`distance and threshold must be finite numbers, got ${distance}, ${threshold}`);
+  }
   if (!(fuzziness >= 0 && fuzziness <= 1)) {
     throw new RangeError(`fuzziness must be from 0 to 1, got ${fuzziness}`);
   }
-  const inner = threshold * (1 - fuzziness);
-  if (distance <= inner) return 1;
-  if (distance >= threshold) return 0;
-  return (threshold - distance) / (threshold - inner);
+  return coverageRamp(distance, threshold, threshold * (1 - fuzziness));
 }
 
 /** Coverage as 8-bit values, rounding half up; the one place a fuzzy result is allowed to lose precision. */
@@ -228,6 +248,10 @@ export function classify(image: RangeImage, samples: readonly RgbaColor[], param
     throw new RangeError(`fuzziness must be from 0 to 1, got ${params.fuzziness}`);
   }
   const threshold = toleranceDistance(params.metric, params.tolerance);
+  // fuzziness (and so inner) is already validated and fixed for the whole image, so the per-pixel loop
+  // below calls the unchecked coverageRamp directly instead of re-validating and re-deriving this on
+  // every pixel through coverageAt -- that redundant work was measurable on multi-megapixel images.
+  const inner = threshold * (1 - params.fuzziness);
   const { data, width, height } = image;
   const coverage = new Float32Array(width * height);
   const pixel: RgbaColor = { r: 0, g: 0, b: 0, a: 0 };
@@ -244,7 +268,7 @@ export function classify(image: RangeImage, samples: readonly RgbaColor[], param
       const lab = toLab(pixel);
       for (const sample of labSamples) nearest = Math.min(nearest, labDistance(lab, sample));
     }
-    coverage[i] = coverageAt(nearest, threshold, params.fuzziness);
+    coverage[i] = coverageRamp(nearest, threshold, inner);
   }
   return coverage;
 }

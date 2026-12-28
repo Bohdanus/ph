@@ -1908,8 +1908,10 @@ describe('a layer resized by Image Size', () => {
       operations: [],
       resampledFrom: { layer: before, size: { width: 4, height: 2 }, method },
     });
+    // The generation is part of the request's type: the producer now checks it after the nested layer returns (PEWORK-1744).
     const request = {
       documentId: 'doc',
+      baselineAssetGeneration: registry.getDocumentGeneration('doc'),
       documentRevision: 0,
       durableRevision: 0,
       assetRegistry: registry,

@@ -11,6 +11,7 @@ import { useLayers } from '../useLayer.ts';
 import { useHistory } from '../useHistory.ts';
 import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
 import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
+import { releaseParked } from '../../__tests__/fixtures/parked-release.ts';
 
 vi.mock('../layer-renderer.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../layer-renderer.ts')>();
@@ -224,7 +225,7 @@ describe('store workspace: the registry and the live photo move together', () =>
     expect(live(env.result)).toBe(liveBefore);
     // B is live and must not have been parked by the failed switch: releasing it is refused.
     act(() => {
-      env.result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'photo-b' } });
+      env.result.current.dispatch(releaseParked('photo-b'));
     });
     expect(dispose).not.toHaveBeenCalledWith('photo-b');
 
@@ -236,7 +237,7 @@ describe('store workspace: the registry and the live photo move together', () =>
     expect(env.binding.workspace.getSnapshot().activeId).toBe(a);
     // B is parked now, so it can be released, and A (live) cannot.
     act(() => {
-      env.result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'photo-b' } });
+      env.result.current.dispatch(releaseParked('photo-b'));
     });
     expect(dispose).toHaveBeenCalledWith('photo-b');
   });

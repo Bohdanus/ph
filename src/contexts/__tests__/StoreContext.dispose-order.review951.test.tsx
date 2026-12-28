@@ -15,6 +15,7 @@ import { useLayers } from '../useLayer.ts';
 import { useHistory } from '../useHistory.ts';
 import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
 import { clearTextRasterCache } from '../../tools/text.ts';
+import { releaseParked } from '../../__tests__/fixtures/parked-release.ts';
 
 /**
  * PEWORK-951 independent review (read-only reviewer, proposed tests). Goes through the real provider and reducer, like
@@ -79,7 +80,7 @@ const live = (result: Harness) => result.current.store.getCurrentState();
 const leave = (result: Harness): DocumentSlice => captureDocumentSlice(live(result));
 const release = (result: Harness, documentId: string) =>
   act(() => {
-    result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId } });
+    result.current.dispatch(releaseParked(documentId));
   });
 const close = (result: Harness) =>
   act(() => {
@@ -319,7 +320,7 @@ describe('disposal failure recovery', () => {
     const bitmap = ownedBitmap();
     registry.registerBaseline('r1055-nested-a', asBitmap(bitmap));
     registry.attachDocumentRelease('r1055-nested-b', () => {
-      result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'r1055-nested-a' } });
+      result.current.dispatch(releaseParked('r1055-nested-a'));
     });
     openPhoto(result, 'r1055-nested-c', 'C', false);
     expect(live(result).documentId).toBe('r1055-nested-c');

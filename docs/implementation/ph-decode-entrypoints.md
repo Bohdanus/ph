@@ -24,10 +24,12 @@ the test is where that change will be visible.
 
 ## The three user actions
 
-Open and drop share one custody (`src/contexts/open-decode-lane.ts`, PEWORK-1504): one of their files is
-decoded and published at a time, and one more `File` may wait. Elapsed time never starts a second decode: after
-`OPEN_STUCK_AFTER_MS` the waiting notice says to save and reload. Paste, Add Photo and autosave recovery do not
-take the custody, so each of those can still decode while an open or a drop does.
+Open and drop share one custody (`src/contexts/open-decode-lane.ts`, PEWORK-1504, PEWORK-1642): one of their
+files is decoded and published at a time, and the first command to take it wins. A command takes it before it asks a
+question or opens a chooser; a later one is refused with a notice, nothing waits, and nothing is replaced. Elapsed time
+never starts a second decode: after `OPEN_STUCK_AFTER_MS` the notice a refused command gets says to save and reload.
+Paste, Add Photo and autosave recovery do not take the custody, so each of those can still decode while an open or a
+drop does.
 
 All three end in one function, `loadDocumentFile` in `src/contexts/image-load-save-utils.ts`. It reads
 the first 64 bytes, then picks a loader by file extension, MIME type or byte signature, in this order:
@@ -46,6 +48,12 @@ drop) or to the layer-creation path in `src/contexts/useLayer.ts` (paste). Both 
 Paste has an allow-list of MIME types (`PREFLIGHTED_CLIPBOARD_MIME_TYPES`): BMP, GIF, ICO, JPEG, PNG, SVG
 and WebP. AVIF and TIFF are left out on purpose, and a PSD signature is refused outright. See finding 3
 below for how that list can be sidestepped.
+
+While the shared memory policy is installed, system paste is narrower: only a still PNG is eligible. Its header is measured and
+admitted against the ledger before it is decoded, the decoded size must equal the header's width and height, other encodings
+are refused with a visible reason, and an invalid PNG does not fall through to another encoding or item. A rejected bitmap whose
+`close` throws keeps its charge: nothing is credited until that same bitmap is closed, no other encoding is fetched, and the
+next paste retries the close and is refused until it is confirmed. With no policy installed the allow-list above applies unchanged.
 
 ## Decode paths
 
