@@ -1353,6 +1353,7 @@ export function useRect({
     let isHandleClicked = false;
 
     currentEdgeRef.current = null;
+    // Keep the accepted angle even when a fresh drag previews an unrotated rectangle.
     startRotationRef.current = rotationRef.current;
     sampleFreshDragModifiers(event);
 
@@ -1369,7 +1370,6 @@ export function useRect({
 
       if (!edge && resetRotationOnNewRect && rotationRef.current !== 0) {
         rotationRef.current = 0;
-        startRotationRef.current = 0;
         onRotationChange?.(0);
       }
 
@@ -1403,7 +1403,6 @@ export function useRect({
           };
           break;
         case 'rotate':
-          startRotationRef.current = rotationRef.current;
           rotationPreviousPointerAngleRef.current = angleFromCenter(rectCenter(selectionRect), point);
           rotationAccumulatedDeltaRef.current = 0;
           rotationSnapRef.current = event.shiftKey;
