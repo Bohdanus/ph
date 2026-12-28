@@ -6,6 +6,7 @@ import { SELECTION_ACTION } from '../../../util/constants.ts';
 import { SELECTION_ANCHOR_RADIUS } from '../../../util/selection.ts';
 import * as magicWandUtil from '../../../util/magicWand.ts';
 import { MagicWandToolArea } from '../MagicWandToolArea.tsx';
+import { forgetPaintedDocument, markPaintedDocument } from '../../../contexts/painted-document.ts';
 
 const dispatchMock = vi.hoisted(() => vi.fn());
 const sourceCanvas = vi.hoisted(() => document.createElement('canvas'));
@@ -39,6 +40,7 @@ vi.mock('../../../contexts/StoreContext.tsx', () => ({
   useStore: () => [
     {
       canvasRef: { current: sourceCanvas },
+      documentId: 'doc-A',
       containerRef: { current: document.createElement('div') },
       selections: storeState.selections,
       activeSelectionId: null,
@@ -330,6 +332,19 @@ describe('MagicWandToolArea', () => {
     const toolArea = container.firstElementChild as HTMLDivElement;
 
     fireEvent.pointerDown(toolArea, { button: 0, clientX: 2, clientY: 2 });
+
+    expect(dispatchMock).not.toHaveBeenCalled();
+    expect(getContextSpy).not.toHaveBeenCalled();
+  });
+
+  it('does not select from a canvas still painted with another document', () => {
+    markPaintedDocument(sourceCanvas, 'doc-B');
+    const { container } = render(
+      <MagicWandToolArea overlayCtxRef={{ current: createMockContext() }} className="test-magic-wand-area" />
+    );
+
+    fireEvent.pointerDown(container.firstElementChild as HTMLDivElement, { button: 0, clientX: 2, clientY: 2 });
+    forgetPaintedDocument(sourceCanvas);
 
     expect(dispatchMock).not.toHaveBeenCalled();
     expect(getContextSpy).not.toHaveBeenCalled();
