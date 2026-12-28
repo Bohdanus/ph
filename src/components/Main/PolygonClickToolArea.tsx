@@ -20,6 +20,7 @@ import {
   moveSelectionAnchor,
   moveSelectionByDelta,
 } from '../../util/selection.ts';
+import { blurFocusedControl } from '../../util/activatable-target.ts';
 import {
   canvasToDocumentPoint,
   documentFrameEquals,
@@ -669,6 +670,7 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
     if (event.button !== 0) return;
 
     event.preventDefault();
+    blurFocusedControl();
 
     // A freehand stroke owns this surface for as long as it runs, and this
     // component cannot ask the hook the question every other tool area asks:
@@ -975,6 +977,9 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
     key: 'Enter',
     preventDefault: true,
     allowInInput: true,
+    // Only a draft claims Enter, and a focused button keeps it even then.
+    enabled: hasDraftAnchors,
+    yieldToFocusedControl: true,
     mutatesDocument: false,
     onKeyDown: () => finishSelection(),
   });

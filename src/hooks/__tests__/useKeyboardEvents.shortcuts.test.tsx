@@ -292,6 +292,55 @@ describe('useKeyboardEvents auto-repeat', () => {
     expect(event.defaultPrevented).toBe(true);
   });
 
+  it.each(['button', 'a', 'summary', 'input-submit', 'role-button-child'])(
+    'leaves Enter to a focused %s when the registration yields to controls',
+    (kind) => {
+      const onKeyDown = vi.fn();
+      renderWithShortcut({
+        key: 'Enter',
+        preventDefault: true,
+        allowInInput: true,
+        yieldToFocusedControl: true,
+        onKeyDown,
+      });
+      const host = document.createElement('div');
+      host.innerHTML = {
+        button: '<button data-t></button>',
+        a: '<a href="#x" data-t></a>',
+        summary: '<details><summary data-t></summary></details>',
+        'input-submit': '<input type="submit" data-t />',
+        'role-button-child': '<div role="button"><span data-t></span></div>',
+      }[kind]!;
+      document.body.append(host);
+
+      const event = new KeyboardEvent('keydown', { key: 'Enter', cancelable: true, bubbles: true });
+      host.querySelector('[data-t]')!.dispatchEvent(event);
+      host.remove();
+
+      expect(onKeyDown).not.toHaveBeenCalled();
+      expect(event.defaultPrevented).toBe(false);
+    }
+  );
+
+  it.each(['checkbox', 'range', 'text'])('still claims Enter from a %s input for a yielding registration', (type) => {
+    const onKeyDown = vi.fn();
+    renderWithShortcut({
+      key: 'Enter',
+      preventDefault: true,
+      allowInInput: true,
+      yieldToFocusedControl: true,
+      onKeyDown,
+    });
+    const input = document.createElement('input');
+    input.type = type;
+    document.body.append(input);
+
+    fireEvent.keyDown(input, { key: 'Enter' });
+    input.remove();
+
+    expect(onKeyDown).toHaveBeenCalledTimes(1);
+  });
+
   it('still prevents the default for a repeat:true registration', () => {
     const onKeyDown = vi.fn();
     renderWithShortcut({ key: 'Backspace', preventDefault: true, repeat: true, onKeyDown });
