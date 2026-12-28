@@ -122,7 +122,8 @@ const failures: ReadonlyArray<Readonly<{ name: string; fault: (canvas: Scratch) 
 ];
 
 describe.each(failures)('registerBaseline of a mutable canvas when $name', ({ fault, message }) => {
-  // The call is made and checked here, so a setup that stops working cannot satisfy the expected failure.
+  // A hook that throws also satisfies `it.fails`; the ordinary cases below share this one, so a broken setup still turns
+  // the run red.
   beforeEach(() => {
     arrange = fault;
     expect(refusal()).toStrictEqual(new Error(message));
