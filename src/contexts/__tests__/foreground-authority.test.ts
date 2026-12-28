@@ -300,6 +300,21 @@ describe('who can reach the delegation', () => {
     );
   });
 
+  it('hands the whole page scope, with its custody and topology mutators, only to the lane and the authority that take it', () => {
+    // Everyone else asks the page through its read-only view, so a hook or a component cannot take or give back the page.
+    const users = productionModules()
+      .filter((path) => !path.endsWith('open-physical-scope.ts'))
+      .filter((path) => /\bopenPhysicalScope\b/.test(readFileSync(path, 'utf8')))
+      .sort();
+    expect(users).toEqual(
+      [
+        join('src', 'contexts', 'editor-authority.ts'),
+        join('src', 'contexts', 'open-decode-lane.ts'),
+        join('src', 'contexts', 'useFile.tsx'),
+      ].sort()
+    );
+  });
+
   it('is never made by a helper that exists for tests, outside the tests', () => {
     const users = productionModules()
       .filter((path) => /ForTests\b/.test(readFileSync(path, 'utf8')) && !path.endsWith('open-physical-scope.ts'))

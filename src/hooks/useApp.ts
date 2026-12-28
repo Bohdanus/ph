@@ -11,7 +11,7 @@ import type { NewDocumentBlankParams, ToolName } from '../contexts/tool-types.ts
 import { useLayers } from '../contexts/useLayer.ts';
 import { announceForegroundRefusal, foregroundAdmits } from '../contexts/foreground-authority.ts';
 import { StaleOwnerError } from '../contexts/foreground-authority.ts';
-import { openPhysicalScope } from '../contexts/open-physical-scope.ts';
+import { pageView } from '../contexts/open-physical-scope.ts';
 import type { ImageSaveResponse, ImageUploadResponse } from '../contexts/useFile.tsx';
 import { v4 as uuidv4 } from 'uuid';
 import { OPEN_DOCUMENT_ACTION } from '../util/constants.ts';
@@ -110,7 +110,7 @@ function retireUnconfirmedRasters(): boolean {
 // so a file is refused before a decoder or a native canvas is allocated beside memory this module cannot count; each question retries
 // the close. Named, so that evaluating this module again replaces the question. The importer's own refusal in `setImageFromUpload`
 // stays as the backstop for an import that did not come through the lane; a paste does not go through the lane.
-openPhysicalScope().registerQuestion('useApp: rasters of an abandoned import', () => !retireUnconfirmedRasters());
+pageView().registerQuestion('useApp: rasters of an abandoned import', () => !retireUnconfirmedRasters());
 
 /**
  * PEWORK-1672 (PEMSG-7419): the one import in progress, whichever provider or caller began it. The first admitted import wins:

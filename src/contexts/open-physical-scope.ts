@@ -344,6 +344,27 @@ const appScope: OpenPhysicalScope = createOpenPhysicalScope();
 export const openPhysicalScope = (): OpenPhysicalScope => appScope;
 
 /**
+ * What the rest of the app may know of the page without being able to take it: whether it is held, whether a write is admitted, a
+ * refusal to announce, a question to register. The custody and topology mutators (`hold`, `startDecoding`, `release`, `delegate`,
+ * `beginTopology`, `endTopology`) are not on it, so a hook or a component that asks cannot take or give back the page; only the Open
+ * lane and the editor authority, which are handed the whole scope, can.
+ */
+export type PageView = Pick<
+  OpenPhysicalScope,
+  | 'holdsPage'
+  | 'admitsWrites'
+  | 'topologyHeld'
+  | 'announceRefusal'
+  | 'registerQuestion'
+  | 'memoryUnconfirmed'
+  | 'observe'
+  | 'decoding'
+  | 'hasHold'
+>;
+
+export const pageView = (): PageView => appScope;
+
+/**
  * Test cleanup: a test that left a decode pending must not make the next test's provider refuse. The registered questions are the
  * app's own (a module registers its question when it loads), so they stay. Production code never calls it; a contract test pins
  * that, and it takes the scope it clears so a test that made its own clears only that one.

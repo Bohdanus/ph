@@ -28,8 +28,7 @@
  * publication still reaches the Store through an enclosing scope rather than by passing the permission to each write. Replacing
  * that delivery is the migration of the commands (PEDEC-50 phase 4); until then the Store refuses whatever is not inside it.
  */
-import type { OpenPhysicalScope } from './open-physical-scope.ts';
-import { openPhysicalScope } from './open-physical-scope.ts';
+import { pageView, type PageView } from './open-physical-scope.ts';
 
 /**
  * Thrown by a command's `runAsOwner` when the command no longer holds the custody it was given, before it runs the function. A
@@ -43,7 +42,7 @@ export class StaleOwnerError extends Error {
 }
 
 /** Whether a foreground decode holds the page: some custody is decoding, in any lane of the page. */
-export function foregroundHolds(scope: OpenPhysicalScope = openPhysicalScope()): boolean {
+export function foregroundHolds(scope: PageView = pageView()): boolean {
   return scope.holdsPage();
 }
 
@@ -51,12 +50,12 @@ export function foregroundHolds(scope: OpenPhysicalScope = openPhysicalScope()):
  * Whether an action of the class `owner` may be dispatched now: nothing holds, or the publication that is running holds the
  * custody that does. Asked for every `owner` action, at dispatch, against the scope as it is then.
  */
-export function foregroundAdmits(scope: OpenPhysicalScope = openPhysicalScope()): boolean {
+export function foregroundAdmits(scope: PageView = pageView()): boolean {
   return scope.admitsWrites();
 }
 
 /** Whether a topology command (Add, Switch, Close, Park) holds the page, in any Store of it. An input route asks before it starts. */
-export function foregroundTopologyHeld(scope: OpenPhysicalScope = openPhysicalScope()): boolean {
+export function foregroundTopologyHeld(scope: PageView = pageView()): boolean {
   return scope.topologyHeld();
 }
 
@@ -65,7 +64,7 @@ export function foregroundTopologyHeld(scope: OpenPhysicalScope = openPhysicalSc
  * bitmap): until the returned release is called, every producer the lanes admit asks and is refused, as for memory an earlier
  * command left unconfirmed. Releasing twice, or after the page was reset, is harmless.
  */
-export function holdForegroundMemory(label: string, scope: OpenPhysicalScope = openPhysicalScope()): () => void {
+export function holdForegroundMemory(label: string, scope: PageView = pageView()): () => void {
   return scope.registerQuestion(label, () => true);
 }
 
@@ -74,6 +73,6 @@ export function holdForegroundMemory(label: string, scope: OpenPhysicalScope = o
  * an `owner` action and an input route calls it when it refuses a stroke, a shortcut or a tool switch before any work. A listener that
  * throws does not stop the others or change the refusal, which has already been made.
  */
-export function announceForegroundRefusal(scope: OpenPhysicalScope = openPhysicalScope()): void {
+export function announceForegroundRefusal(scope: PageView = pageView()): void {
   scope.announceRefusal();
 }

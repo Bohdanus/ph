@@ -721,3 +721,22 @@ describe('a hold of one lane that has not begun keeps another lane out (PEMSG-75
     expect(scope.observe().reserved).toBe(0);
   });
 });
+
+describe('a reserve refused by a topology command says so (PEMSG-8337)', () => {
+  it('reports the topology reason when a switch or close holds the page, the ordinary one when a file holds it, and is free after', () => {
+    const scope = createOpenPhysicalScope();
+    const a = lane(scope);
+    const owner = {};
+    expect(scope.beginTopology(owner)).toBe(true);
+    expect(a.lane.reserve()).toBeNull();
+    expect(a.reports.busy).toHaveBeenLastCalledWith(null, false, 'topology');
+    scope.endTopology(owner);
+    const first = a.lane.reserve();
+    expect(first).not.toBeNull();
+    a.reports.busy.mockClear();
+    expect(a.lane.reserve()).toBeNull();
+    expect(a.reports.busy).toHaveBeenLastCalledWith(null, false);
+    first?.release();
+    expect(isFree(a.lane)).toBe(true);
+  });
+});
