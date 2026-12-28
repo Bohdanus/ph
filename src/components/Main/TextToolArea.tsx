@@ -336,7 +336,7 @@ export const TextToolArea = ({ className, overlayCtxRef }: TextToolAreaProps) =>
             // browser's default focus/selection from that same mouse or touch press; the one-shot
             // focus request below places the caret after the overlay mounts.
             event.preventDefault();
-            setActiveLayer(target.layerId);
+            if (setActiveLayer(target.layerId) === false) return;
             beginTextLayerEdit(target.layerId);
             setToolArgs(target.args, {
               persistSettings: false,

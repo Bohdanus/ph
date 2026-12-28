@@ -14,8 +14,10 @@ import type { ImageUploadResponse } from '../../contexts/useFile.tsx';
 import {
   claimDocumentGesture,
   isDocumentGestureOpen,
+  isDocumentOperationHeld,
   releaseDocumentOperation,
   resetDocumentGestures,
+  subscribeHeldOperationRefusal,
   transferDocumentGestureToOperation,
 } from '../document-gesture.ts';
 
@@ -299,15 +301,45 @@ describe('useApp failure paths', () => {
 
     afterEach(() => resetDocumentGestures());
 
-    it('is cancelled by switching tool, before the outgoing tool is committed', () => {
+    it('refuses a switch to another tool, said and with nothing committed, discarded or cancelled (PEWORK-1633)', () => {
       harness.state.toolName = 'draw';
       const abort = holdPendingEdit();
+      const said = vi.fn();
+      const off = subscribeHeldOperationRefusal(said);
+
+      expect(useApp().goToTool('paint-bucket')).toBe(false);
+      off();
+
+      expect(abort).not.toHaveBeenCalled();
+      expect(isDocumentOperationHeld()).toBe(true);
+      expect(said).toHaveBeenCalledTimes(1);
+      expect(harness.layerMocks.commitDirtyTool).not.toHaveBeenCalled();
+      expect(harness.dispatch).not.toHaveBeenCalled();
+    });
+
+    it('switches again, as a fresh deliberate choice, once the edit has settled', () => {
+      harness.state.toolName = 'draw';
+      claimDocumentGesture('paint-stroke', 1);
+      const ticket = transferDocumentGestureToOperation('paint-stroke', 1, { abort: vi.fn() });
+      expect(useApp().goToTool('paint-bucket')).toBe(false);
+
+      releaseDocumentOperation(ticket!);
+      expect(useApp().goToTool('paint-bucket')).not.toBe(false);
+      expect(harness.layerMocks.commitDirtyTool).toHaveBeenCalledOnce();
+      expect(harness.dispatch).toHaveBeenCalledWith({ type: 'SET_TOOL_NAME', payload: 'paint-bucket' });
+    });
+
+    it('says nothing about a pointer gesture that has not become an operation, which its owner still owns', () => {
+      harness.state.toolName = 'draw';
+      claimDocumentGesture('paint-stroke', 1);
+      const said = vi.fn();
+      const off = subscribeHeldOperationRefusal(said);
 
       useApp().goToTool('paint-bucket');
+      off();
 
-      expect(abort).toHaveBeenCalledTimes(1);
-      expect(isDocumentGestureOpen()).toBe(false);
-      expect(harness.layerMocks.commitDirtyTool).toHaveBeenCalledOnce();
+      expect(said).not.toHaveBeenCalled();
+      expect(isDocumentGestureOpen()).toBe(true);
     });
 
     it('is left alone when the tool chosen is the one already active', () => {

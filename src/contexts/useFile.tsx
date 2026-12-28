@@ -18,7 +18,13 @@ import {
   type OpenCustody,
   type OpenReservation,
 } from './open-decode-lane.ts';
-import { isDocumentGestureOpen } from '../hooks/document-gesture.ts';
+import {
+  cancelDocumentOperation,
+  isDocumentGestureOpen,
+  isDocumentOperationHeld,
+  subscribeDocumentGesture,
+  subscribeHeldOperationRefusal,
+} from '../hooks/document-gesture.ts';
 import { openPhysicalScope } from './open-physical-scope.ts';
 import { downloadBlob, loadDocumentFile, saveImageToDisk } from './image-load-save-utils.ts';
 import { exportCanvasSize, renderExportCanvas } from './export-canvas.ts';
@@ -155,6 +161,9 @@ function openDropMessage(fileName: string, reason: OpenDropReason): string {
   }
   return `${notOpened}: it could not be loaded.`;
 }
+
+/** What a command refused for a pending edit is told: the edit is still running, and it can be cancelled from the notice or with Escape. */
+export const HELD_EDIT_NOTICE = 'An edit is still being applied. Wait for it to finish, or cancel it.';
 
 /**
  * Said when a command finds the open custody taken: nothing was queued, so the user is told to try again. Held for a minute,
@@ -528,6 +537,26 @@ export const FileProvider = ({ children }: FileProviderProps) => {
     openLane.mount();
     return () => openLane.unmount();
   }, [openLane]);
+  // PEWORK-1633: a command refused because an edit is still being applied is said here, in the same notice a refused Open is, and
+  // the notice goes when the edit does. It is told only what the refusal says; it decides nothing.
+  useEffect(() => {
+    let told = false;
+    const offRefusal = subscribeHeldOperationRefusal(() => {
+      told = true;
+      setOpenNotices((shown) => (shown.includes(HELD_EDIT_NOTICE) ? shown : [...shown, HELD_EDIT_NOTICE].slice(-3)));
+    });
+    const offGesture = subscribeDocumentGesture(() => {
+      if (!told || isDocumentOperationHeld()) return;
+      told = false;
+      setOpenNotices((shown) =>
+        shown.includes(HELD_EDIT_NOTICE) ? shown.filter((n) => n !== HELD_EDIT_NOTICE) : shown
+      );
+    });
+    return () => {
+      offRefusal();
+      offGesture();
+    };
+  }, []);
   const decodeForOpen = useCallback(
     (file: File, isWanted: () => boolean, reservation?: OpenReservation | null) =>
       openLane.enter(file, () => !isWorkspaceShell() && isWanted(), reservation),
@@ -1043,6 +1072,18 @@ export const FileProvider = ({ children }: FileProviderProps) => {
               <span className="block">{openBusyMessage(openBusy.holder, openBusy.stuck, openBusy.unconfirmed)}</span>
             )}
           </span>
+          {openNotices.includes(HELD_EDIT_NOTICE) && (
+            // The cancel a touch or on-screen-keyboard user can reach (the Escape key is the other): the same deliberate cancel.
+            <button
+              type="button"
+              className="font-semibold underline"
+              onClick={() => {
+                cancelDocumentOperation();
+              }}
+            >
+              Cancel edit
+            </button>
+          )}
           <button
             type="button"
             aria-label="Dismiss message"

@@ -46,7 +46,7 @@ import {
   type DocumentSampleReadback,
 } from '../tools/documentSample.ts';
 import { useDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
-import { isDocumentGestureOpen } from '../hooks/document-gesture.ts';
+import { isDocumentGestureOpen, refuseWhileOperationHeld } from '../hooks/document-gesture.ts';
 import {
   discardFilterGalleryDraftsBeforeLayerCommand,
   filterGalleryDraftPreviews,
@@ -2088,7 +2088,14 @@ export const useLayers = () => {
     moveLayerAfter(currentActiveLayerId, afterWhichLayerId);
   };
 
-  const setActiveLayer = (id?: LayerId | null) => dispatch({ type: 'SET_ACTIVE_LAYER', payload: id ?? null });
+  /** Chooses the active layer. `false` means it was refused and nothing changed, so a caller must not go on as if it had chosen. */
+  const setActiveLayer = (id?: LayerId | null): boolean => {
+    // A pending asynchronous edit (PH-03) is aimed at the layer that is active: choosing another is refused, and said, rather than
+    // retargeting what the user already asked for (PEWORK-1633). A pointer gesture does not gate this, as a tool selects layers in its own.
+    if (refuseWhileOperationHeld()) return false;
+    dispatch({ type: 'SET_ACTIVE_LAYER', payload: id ?? null });
+    return true;
+  };
 
   const toggleVisibility = (id: LayerId) => {
     const current = getCurrentLayerWriteState();

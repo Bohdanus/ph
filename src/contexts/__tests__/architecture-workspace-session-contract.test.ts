@@ -1229,6 +1229,10 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
     'app-global',
     'subscribers to the open-gesture state; the gesture itself is session-gated',
   ],
+  'src/hooks/document-gesture.ts heldOperationRefusalListeners': [
+    'app-global',
+    'subscribers told that a command was refused for a pending edit, so the page can say so; they decide nothing',
+  ],
   'src/hooks/filter-gallery-draft.ts draftOwners': [
     'session-gated',
     'the open galleries and filter dialogs of the active session only, consulted by commands that must not commit a draft',

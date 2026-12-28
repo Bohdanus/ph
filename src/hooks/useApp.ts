@@ -21,7 +21,7 @@ import { appendSelectionClear } from '../contexts/useSelectionHistory.ts';
 import { finishDisposals } from '../contexts/disposal-errors.ts';
 import { markRefusedBeforePublication } from '../contexts/open-decode-lane.ts';
 import { preservesSelectionOnToolSwitch } from '../util/selection-tool-support.ts';
-import { cancelDocumentOperation, isDocumentGestureOpen } from './document-gesture.ts';
+import { isDocumentGestureOpen, refuseWhileOperationHeld } from './document-gesture.ts';
 import { discardFilterGalleryDrafts } from './filter-gallery-draft.ts';
 import { isToolVisible } from '../tools/tool-visibility.ts';
 
@@ -507,6 +507,10 @@ export const useApp = (): UseAppType => {
       announceForegroundRefusal();
       return false;
     }
+    // A pending asynchronous edit (PH-03) holds the claim after pointer-up. A switch to another tool is refused, and said, before
+    // anything is discarded, committed or cancelled: the edit is the one the user already asked for, so it settles (or is cancelled
+    // deliberately, with Escape) and the tool is chosen again after. Choosing the tool already active is not a switch (PEWORK-1633).
+    if (getCurrentState().toolName !== nextToolName && refuseWhileOperationHeld()) return false;
     // The Filter Gallery's stack is a draft on one layer, not an edit to commit on the way out
     // (`filter-gallery-draft.ts`). Opening the gallery it already shows changes nothing, and the
     // unscoped commit below would publish that draft as a history state. Leaving the gallery
@@ -517,10 +521,6 @@ export const useApp = (): UseAppType => {
       discardFilterGalleryDrafts();
     }
 
-    // A pending asynchronous edit (PH-03) holds the claim after pointer-up. Switching tool cancels
-    // it, so it does not outlive the tool that started it; a pointer gesture is left to its owner.
-    // Choosing the tool already active is not a switch.
-    if (getCurrentState().toolName !== nextToolName) cancelDocumentOperation();
     const hasOpenDocumentGesture = isDocumentGestureOpen();
     // An unsupported pixel tool must never become editable while an existing selection
     // still promises a constraint it cannot apply. The outgoing gesture owns its claim,

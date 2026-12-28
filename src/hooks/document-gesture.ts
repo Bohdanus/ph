@@ -189,8 +189,10 @@ export function releaseDocumentGesture(kind: DocumentGestureKind, pointerId: num
  * operation (the caller then owns nothing and must cancel its operation).
  *
  * While an operation holds the claim, `isDocumentGestureOpen` stays true, so every refusal that
- * guards a gesture guards the operation too. An undo, redo or keyboard shortcut does not wait for
- * it: `cancelDocumentOperation` aborts it, and the shortcut itself is still dropped, not replayed.
+ * guards a gesture guards the operation too. An undo, redo, keyboard shortcut, tool switch or layer
+ * selection that arrives meanwhile is refused and said (`refuseWhileOperationHeld`): it neither waits for
+ * the operation, nor queues, nor aborts it. The operation is the edit the user already asked for, and it
+ * ends by settling or by `cancelDocumentOperation`, which only a deliberate cancel reaches (PEWORK-1633).
  */
 export function transferDocumentGestureToOperation(
   kind: DocumentGestureKind,
@@ -221,7 +223,8 @@ export function releaseDocumentOperation(ticket: DocumentOperationTicket): void 
 }
 
 /**
- * Cancel the pending operation that holds the claim, if one does. Returns whether there was one.
+ * Cancel the pending operation that holds the claim, if one does. Returns whether there was one. This is the deliberate cancel
+ * (the Escape key, a teardown): an unrelated command that arrives while the operation runs is refused instead of cancelling it.
  *
  * The claim is released whether or not the operation's own cleanup does it: a pending edit that
  * mishandled its settlement must not leave the keyboard dead for the rest of the session.
@@ -240,10 +243,10 @@ export function cancelDocumentOperation(): boolean {
 
 /**
  * The question every input path that mutates the document asks: is a gesture open, so this action
- * must be refused? Answers yes while any claim is open, and when the claim belongs to a pending
- * operation it also cancels that operation. A user who presses undo, rewinds, or switches tool
- * while a stroke is still being computed means "not that stroke", and waiting for a worker would
- * freeze the control. The action itself is still dropped, never queued or replayed.
+ * must be refused? Answers yes while any claim is open. When the claim belongs to a pending operation
+ * the refusal is said and the operation is left running: an edit the user already asked for is not
+ * thrown away by a command that does not name it, and a fresh invocation after it settles is the way
+ * to run the command (PEWORK-1633). The action itself is dropped, never queued or replayed.
  */
 export function refuseWhileDocumentGestureOpen(): boolean {
   if (openGesture === null) {
@@ -253,7 +256,40 @@ export function refuseWhileDocumentGestureOpen(): boolean {
     announceForegroundRefusal();
     return true;
   }
-  cancelDocumentOperation();
+  refuseWhileOperationHeld();
+  return true;
+}
+
+const heldOperationRefusalListeners = new Set<() => void>();
+
+/**
+ * Hear that a command was refused because a pending operation holds the document, so the surface that shows notices can say why
+ * nothing happened. It decides nothing: the refusal has been made by the time it is told.
+ */
+export function subscribeHeldOperationRefusal(listener: () => void): () => void {
+  heldOperationRefusalListeners.add(listener);
+  return () => heldOperationRefusalListeners.delete(listener);
+}
+
+/**
+ * Whether a pending operation holds the claim, so that a command which is not that operation's own must be refused; says so when it
+ * does. A pointer gesture (nothing transferred yet) is not an operation and is not said here: its own surface already owns it.
+ * Never cancels, never queues, and changes no state: it is the one question the command routes ask (history, shortcut, tool switch,
+ * layer selection).
+ */
+export function refuseWhileOperationHeld(): boolean {
+  if (openGesture?.operation === undefined) return false;
+  for (const tell of [...heldOperationRefusalListeners]) {
+    try {
+      tell();
+    } catch (error) {
+      try {
+        console.error('A refused command could not be said', error);
+      } catch {
+        // The sink failed; the refusal stands.
+      }
+    }
+  }
   return true;
 }
 

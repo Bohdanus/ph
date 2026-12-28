@@ -22,8 +22,10 @@ import { createMockHistoryItem } from '@/__tests__/fixtures/history.ts';
 import {
   claimDocumentGesture,
   isDocumentGestureOpen,
+  isDocumentOperationHeld,
   releaseDocumentOperation,
   resetDocumentGestures,
+  subscribeHeldOperationRefusal,
   transferDocumentGestureToOperation,
 } from '../../../hooks/document-gesture.ts';
 
@@ -540,16 +542,21 @@ describe('HistoryTab document gesture gate', () => {
     expect(resetHistoryTo).not.toHaveBeenCalled();
   });
 
-  it('rewinding while a pending edit holds the claim cancels the edit and does not rewind', () => {
+  it('rewinding while a pending edit holds the claim is refused and said, and the edit is left running (PEWORK-1633)', () => {
     const resetHistoryTo = vi.fn();
     useHistory.mockReturnValue(buildReturn(mockStore, { resetHistoryTo }));
     render(<HistoryTab />);
     const abort = holdPendingEdit();
+    const said = vi.fn();
+    const off = subscribeHeldOperationRefusal(said);
 
     fireEvent.click(getItemByTitle(hideTitle));
+    off();
 
-    expect(abort).toHaveBeenCalledTimes(1);
-    expect(isDocumentGestureOpen()).toBe(false);
+    expect(abort).not.toHaveBeenCalled();
+    expect(isDocumentGestureOpen()).toBe(true);
+    expect(isDocumentOperationHeld()).toBe(true);
+    expect(said).toHaveBeenCalledTimes(1);
     expect(resetHistoryTo).not.toHaveBeenCalled();
   });
 

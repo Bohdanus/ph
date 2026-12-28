@@ -14,14 +14,16 @@ import {
   isDocumentGestureOpen,
   refuseWhileDocumentGestureOpen,
   releaseDocumentGesture,
+  releaseDocumentOperation,
   resetDocumentGestures,
+  transferDocumentGestureToOperation,
 } from '../../hooks/document-gesture.ts';
 import { KeyboardEventsProvider, useKeyDownShortcut, type KeyboardShortcut } from '../../hooks/useKeyboardEvents.tsx';
 import { announceForegroundRefusal, foregroundAdmits } from '../foreground-authority.ts';
 import { createOpenDecodeLane } from '../open-decode-lane.ts';
 import { createOpenPhysicalScope, openPhysicalScope } from '../open-physical-scope.ts';
 import { StoreProvider, useStore } from '../StoreContext.tsx';
-import { FileProvider, useFile, type ImageUploadResponse } from '../useFile.tsx';
+import { FileProvider, HELD_EDIT_NOTICE, useFile, type ImageUploadResponse } from '../useFile.tsx';
 
 const loadDocumentFile = vi.hoisted(() => vi.fn());
 vi.mock('../image-load-save-utils.ts', async (importOriginal) => ({
@@ -336,5 +338,77 @@ describe('a stroke, a drag and a shortcut while a decode holds the page', () => 
     fireEvent.keyDown(document, { key: 'z' });
     expect(mutating).not.toHaveBeenCalled();
     expect(screen.queryByTestId('file-open-notice')).toBeNull();
+  });
+});
+
+describe('what the page says when a command is refused for a pending edit (PEWORK-1633)', () => {
+  function holdPendingEdit() {
+    expect(claimDocumentGesture('paint-stroke', 1)).toBe(true);
+    const abort = vi.fn();
+    const ticket = transferDocumentGestureToOperation('paint-stroke', 1, { abort });
+    if (!ticket) throw new Error('the pending edit did not take the claim');
+    return { abort, ticket };
+  }
+
+  it('says that an edit is still being applied, once however often, and takes the notice back when the edit settles', async () => {
+    mountApp();
+    const { abort, ticket } = holdPendingEdit();
+
+    for (let i = 0; i < 5; i++) act(() => void refuseWhileDocumentGestureOpen());
+
+    expect(screen.getByTestId('file-open-notice').textContent?.match(/An edit is still being applied/g)).toHaveLength(
+      1
+    );
+    expect(screen.getByTestId('file-open-notice').textContent).toContain(HELD_EDIT_NOTICE);
+    expect(abort).not.toHaveBeenCalled();
+
+    act(() => releaseDocumentOperation(ticket));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.queryByTestId('file-open-notice')).toBeNull();
+  });
+
+  it('offers a Cancel edit control in the notice that aborts the edit once, and the notice goes with it', async () => {
+    mountApp();
+    const { abort, ticket } = holdPendingEdit();
+    abort.mockImplementation(() => releaseDocumentOperation(ticket));
+    act(() => void refuseWhileDocumentGestureOpen());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel edit' }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(abort).toHaveBeenCalledTimes(1);
+    expect(isDocumentGestureOpen()).toBe(false);
+    expect(screen.queryByTestId('file-open-notice')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Cancel edit' })).toBeNull();
+  });
+
+  it('offers no Cancel edit for a refused Open, which has nothing of the user to cancel', () => {
+    mountApp();
+    startDecode('held.png');
+    act(() => mounted.dispatch({ type: 'SET_FILE_NAME', payload: 'blocked.png' }));
+    expect(screen.getByTestId('file-open-notice')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Cancel edit' })).toBeNull();
+  });
+
+  it("says nothing for a stroke that is still the pointer's, or for a command nothing refused", async () => {
+    mountApp();
+    claimDocumentGesture('paint-stroke', 3);
+    act(() => void refuseWhileDocumentGestureOpen());
+    expect(screen.queryByTestId('file-open-notice')).toBeNull();
+    act(() => releaseDocumentGesture('paint-stroke', 3));
+    expect(refuseWhileDocumentGestureOpen()).toBe(false);
+    expect(screen.queryByTestId('file-open-notice')).toBeNull();
+  });
+
+  it('stops listening when the provider unmounts: a later refusal shows nothing and throws nothing', () => {
+    const view = mountApp();
+    view.unmount();
+    holdPendingEdit();
+    expect(() => refuseWhileDocumentGestureOpen()).not.toThrow();
+    expect(refuseWhileDocumentGestureOpen()).toBe(true);
   });
 });
