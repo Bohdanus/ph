@@ -1,4 +1,5 @@
 import React, { useRef } from 'react';
+import { TOOLBAR_NUMERIC_READOUT_BOLD_CLASS } from '../numeric-readout.ts';
 import { type ColorsToolArgs } from '../../../tools/colors.ts';
 import { defaultSettings } from '../../../tools/settings.ts';
 import { useLayers } from '../../../contexts/useLayer.ts';
@@ -139,7 +140,7 @@ const Color: React.FC<{}> = () => {
           className="flex justify-between mb-1 text-[10px] font-medium text-gray-700 dark:text-gray-300"
         >
           Grayscale
-          <span className="font-bold text-gray-900 dark:text-gray-200">{grayscale}%</span>
+          <span className={TOOLBAR_NUMERIC_READOUT_BOLD_CLASS}>{grayscale}%</span>
         </label>
         <input
           id="grayscale-slider"
@@ -158,7 +159,7 @@ const Color: React.FC<{}> = () => {
           className="flex justify-between mb-1 text-[10px] font-medium text-gray-700 dark:text-gray-300"
         >
           Sepia
-          <span className="font-bold text-gray-900 dark:text-gray-200">{sepia}%</span>
+          <span className={TOOLBAR_NUMERIC_READOUT_BOLD_CLASS}>{sepia}%</span>
         </label>
         <input
           id="sepia-slider"
@@ -177,7 +178,7 @@ const Color: React.FC<{}> = () => {
           className="flex justify-between mb-1 text-[10px] font-medium text-gray-700 dark:text-gray-300"
         >
           Saturation
-          <span className="font-bold text-gray-900 dark:text-gray-200">{saturation}%</span>
+          <span className={TOOLBAR_NUMERIC_READOUT_BOLD_CLASS}>{saturation}%</span>
         </label>
         <input
           id="saturation-slider"

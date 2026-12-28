@@ -1,4 +1,5 @@
 import React from 'react';
+import { TOOLBAR_NUMERIC_READOUT_BOLD_CLASS } from '../numeric-readout.ts';
 import { type LevelsToolArgs } from '../../../tools/levels.ts';
 import { defaultSettings } from '../../../tools/settings.ts';
 import { BRIGHTNESS_SLIDER_RANGE, CONTRAST_SLIDER_RANGE } from '../../../tools/functions.ts';
@@ -83,7 +84,7 @@ const Levels: React.FC<{}> = () => {
           className="flex justify-between mb-1 text-[10px] font-medium text-gray-700 dark:text-gray-300"
         >
           Brightness
-          <span className="font-bold text-gray-900 dark:text-gray-200">{brightness}%</span>
+          <span className={TOOLBAR_NUMERIC_READOUT_BOLD_CLASS}>{brightness}%</span>
         </label>
         <TouchSlider
           id="brightness-slider"
@@ -100,7 +101,7 @@ const Levels: React.FC<{}> = () => {
           className="flex justify-between mb-1 text-[10px] font-medium text-gray-700 dark:text-gray-300"
         >
           Contrast
-          <span className="font-bold text-gray-900 dark:text-gray-200">{contrast}%</span>
+          <span className={TOOLBAR_NUMERIC_READOUT_BOLD_CLASS}>{contrast}%</span>
         </label>
         <TouchSlider
           id="contrast-slider"
