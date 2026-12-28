@@ -18,6 +18,7 @@ import {
   removeColorSampler,
   syncColorSamplerFrame,
   colorSamplerEpoch,
+  isCurrentColorSampler,
   useColorSamplers,
 } from '../../tools/color-sampler-store.ts';
 
@@ -32,9 +33,7 @@ type SamplerDrag = {
   pointerId: number;
 };
 
-// Clear can reuse a numeric marker label within the same frame epoch.
-const isCurrentDrag = (drag: SamplerDrag) =>
-  drag.epoch === colorSamplerEpoch() && colorSamplerAt(drag.sampler.point) === drag.sampler;
+const isCurrentDrag = (drag: SamplerDrag) => isCurrentColorSampler(drag.sampler, drag.epoch);
 
 /** The marker's arm half-width in screen (CSS) px, before the division by the screen scale. */
 const MARKER_ARM_CSS = 7;

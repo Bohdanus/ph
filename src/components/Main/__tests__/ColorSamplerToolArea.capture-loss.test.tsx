@@ -5,6 +5,7 @@ import {
   addColorSampler,
   captureColorSamplers,
   clearColorSamplers,
+  moveColorSampler,
   resetColorSamplersForTest,
 } from '../../../tools/color-sampler-store.ts';
 import { ColorSamplerToolArea } from '../ColorSamplerToolArea.tsx';
@@ -155,6 +156,27 @@ describe('Color Sampler drag settlement with real pointer tracking', () => {
     if (move) send(area, 'pointerMove', 70, 70);
     send(area, 'pointerUp', 110, 70);
     expect(samplers()).toBe(replacement);
+  });
+
+  it('still moves the original marker if a different marker overlaps its starting point', () => {
+    act(() => {
+      addColorSampler({ x: 50, y: 50 }, '#112233');
+    });
+    const { area, label } = mount();
+    const original = samplers()[0];
+    send(area, 'pointerDown', 20, 20);
+    send(area, 'pointerMove', 60, 50);
+    act(() => {
+      moveColorSampler(2, point);
+    });
+    expect(samplers()[0]).toBe(original);
+    send(area, 'pointerMove', 65, 55);
+    expect(label).toHaveBeenCalledWith('1', 75, 55);
+    send(area, 'pointerUp', 65, 55);
+    expect(samplers()).toEqual([
+      { id: 1, point: { x: 65, y: 55 }, color: '#abcdef' },
+      { id: 2, point, color: '#112233' },
+    ]);
   });
 
   it('does not retarget a prior sampler when a new empty press follows pointer cancellation', () => {

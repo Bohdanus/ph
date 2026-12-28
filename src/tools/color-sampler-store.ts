@@ -176,6 +176,10 @@ export const restoreColorSamplers = (snapshot?: ColorSamplerSnapshot): void => {
  */
 export const colorSamplerEpoch = (): number => epoch;
 
+/** A captured marker must still belong to the same frame activation, regardless of overlapping markers. */
+export const isCurrentColorSampler = (expected: ColorSampler, expectedEpoch: number): boolean =>
+  expectedEpoch === epoch && current.includes(expected);
+
 /** Test seam: the whole module state, so a test can start from a known list. */
 export const resetColorSamplersForTest = (): void => {
   current = [];
