@@ -8,6 +8,8 @@ import { encodeRasterSelectionMask } from '../../util/selection-mask.ts';
 import type { Selection, SelectionClipboard } from '../general-types.ts';
 import type { DocumentFrame } from '../document-frame.ts';
 import * as selectionUtils from '../../util/selection.ts';
+import { registerFilterGalleryDraftOwner } from '../../hooks/filter-gallery-draft.ts';
+import { markPaintedDocument } from '../painted-document.ts';
 import { useSelectionClipboard } from '../useSelectionClipboard.ts';
 
 const dispatchMock = vi.hoisted(() => vi.fn());
@@ -115,6 +117,50 @@ beforeEach(() => {
 });
 
 describe('useSelectionClipboard copy guards', () => {
+  it('refuses both readers until the canvas has the live photo’s paint', async () => {
+    stubPixelOffscreenCanvas();
+    const api = renderProbe();
+    const canvas = storeState.canvasRef.current as HTMLCanvasElement;
+    markPaintedDocument(canvas, 'other');
+    expect(api.copyActiveSelection()).toBe(false);
+    await expect(api.layerViaCopy()).resolves.toBe(false);
+    expect(dispatchMock).not.toHaveBeenCalled();
+    expect(createLayerFromBitmapMock).not.toHaveBeenCalled();
+
+    markPaintedDocument(canvas, storeState.documentId);
+    expect(api.copyActiveSelection()).toBe(true);
+    await expect(api.layerViaCopy()).resolves.toBe(true);
+    expect(createLayerFromBitmapMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('checks Layer via Copy on both sides of Gallery discard', async () => {
+    stubPixelOffscreenCanvas();
+    const api = renderProbe();
+    const canvas = storeState.canvasRef.current as HTMLCanvasElement;
+    const discard = vi.fn(() => markPaintedDocument(canvas, 'other'));
+    const unregister = registerFilterGalleryDraftOwner({ discard, preview: () => null });
+    try {
+      markPaintedDocument(canvas, 'other');
+      await expect(api.layerViaCopy()).resolves.toBe(false);
+      expect(discard).not.toHaveBeenCalled();
+      markPaintedDocument(canvas, storeState.documentId);
+      await expect(api.layerViaCopy()).resolves.toBe(false);
+      expect(discard).toHaveBeenCalledTimes(1);
+      expect(createLayerFromBitmapMock).not.toHaveBeenCalled();
+    } finally {
+      unregister();
+    }
+  });
+
+  it('rejects a retained Copy callback even when the canvas still matches that callback', () => {
+    stubPixelOffscreenCanvas();
+    const api = renderProbe();
+    markPaintedDocument(storeState.canvasRef.current as HTMLCanvasElement, storeState.documentId);
+    storeState.documentId = 'other';
+    expect(api.copyActiveSelection()).toBe(false);
+    expect(dispatchMock).not.toHaveBeenCalled();
+  });
+
   it('reports failure without dispatching when the requested selection is null', () => {
     const api = renderProbe();
 

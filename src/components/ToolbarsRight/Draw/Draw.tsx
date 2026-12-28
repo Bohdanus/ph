@@ -12,6 +12,7 @@ import { useDevicePixelRatio } from '../../../hooks/useDevicePixelRatio.ts';
 import { isLightColor } from '../../../util/color.ts';
 import { useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
 import { useStore } from '../../../contexts/StoreContext.tsx';
+import { releaseCanvas } from '../../../util/release-canvas.ts';
 import type { Point } from '../../../contexts/general-types.ts';
 import {
   AIRBRUSH_INTERVAL_MS,
@@ -200,7 +201,12 @@ const Draw: React.FC<{}> = () => {
     const [toolCanvas] = draw({ size: { width: scaledWidth, height: scaledHeight } })(previewArgs);
 
     // 1:1, because `scaledWidth`/`scaledHeight` were already multiplied by `dpr` above.
-    ctx.drawImage(toolCanvas, 0, 0, PREVIEW_WIDTH * dpr, PREVIEW_HEIGHT * dpr);
+    try {
+      ctx.drawImage(toolCanvas, 0, 0, PREVIEW_WIDTH * dpr, PREVIEW_HEIGHT * dpr);
+    } finally {
+      // The tool made this surface for this one drawing, and nothing else holds it.
+      releaseCanvas(toolCanvas);
+    }
   }, [args, brushScale, color, dpr, penType]);
 
   return (

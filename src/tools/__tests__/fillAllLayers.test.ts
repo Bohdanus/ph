@@ -109,6 +109,29 @@ describe('paint bucket All Layers processor', () => {
     expect(match!.bounds).toEqual({ left: 0, top: 0, right: 1, bottom: 3 });
   });
 
+  // The record says the raster was 12 wide at the click, double what this replay staged: columns 0 to 2 lie before
+  // the blue only when the 6 pixels are projected over the staged extent (PEWORK-1742).
+  it('projects the raster over the staged extent, and over the recorded one without a usable staged extent', () => {
+    const recorded = args({ layerBounds: { x: 10, y: 20, width: 12, height: 4 } });
+    const run = (layerExtent?: { width: number; height: number }) => {
+      const [canvas] = paintBucket({
+        bitmap: raster(size.width, size.height, () => CLEAR),
+        size,
+        documentSample: sample(),
+        ...(layerExtent ? { layerExtent } : {}),
+      })(recorded as unknown as ToolArgs);
+      return Array.from(readPixelSource(canvas)!.data);
+    };
+    const over = (columns: number) => expected((x) => x < columns);
+
+    expect(run({ width: 6, height: 4 })).toEqual(over(3));
+    // Fractional: pixel centres sit at 10.375, 11.125, 11.875, 12.625, 13.375 and 14.125.
+    expect(run({ width: 4.5, height: 4 })).toEqual(over(4));
+    expect(run()).toEqual(over(1));
+    for (const width of [0, -6, Number.NaN, Number.POSITIVE_INFINITY])
+      expect(run({ width, height: 4 })).toEqual(over(1));
+  });
+
   it('asks for a composite only for a bucket or version 2 Smudge record that turned it on', () => {
     expect(requiresDocumentSample({ toolName: 'paint-bucket', sampleAllLayers: true })).toBe(true);
     expect(requiresDocumentSample({ toolName: 'paint-bucket', sampleAllLayers: false })).toBe(false);

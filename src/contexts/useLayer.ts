@@ -1,5 +1,6 @@
 import { restoreToolRasterBacking } from './raster-processor-backing.ts';
 import { releaseCanvas } from '../util/release-canvas.ts';
+import { retireCanvas } from './retire-canvas.ts';
 import { captureDataToken, checkDataToken } from '../engine/workspace/session-identity.ts';
 import { useCallback, useEffect, useRef } from 'react';
 import { v4 as uuidv4 } from 'uuid';
@@ -37,7 +38,7 @@ import {
   insertLayerRecordAfter,
 } from './layer-utils.ts';
 import { composeDocumentSample, drawLayerSource, drawLayersToCanvas } from './layer-renderer.ts';
-import { markPaintedDocument } from './painted-document.ts';
+import { markPaintedDocument, paintedDocument } from './painted-document.ts';
 import { createSmudgePreviewSession, type SmudgePreviewSession } from '../tools/smudge-preview-session.ts';
 import {
   documentSampleStack,
@@ -46,7 +47,11 @@ import {
   type DocumentSampleReadback,
 } from '../tools/documentSample.ts';
 import { useDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
-import { isDocumentGestureOpen, refuseWhileOperationHeld } from '../hooks/document-gesture.ts';
+import {
+  isDocumentGestureOpen,
+  refuseWhileDocumentGestureOpen,
+  refuseWhileOperationHeld,
+} from '../hooks/document-gesture.ts';
 import {
   discardFilterGalleryDraftsBeforeLayerCommand,
   filterGalleryDraftPreviews,
@@ -174,6 +179,9 @@ export type LayerEditParams = {
   /** A sampling stroke's kept composite pixels, handed to the processor. See `DocumentSampleReadback`. */
   documentReadback?: DocumentSampleReadback;
 };
+
+/** A change made to a Background's pixels as it becomes an ordinary layer. `null` abandons the conversion. */
+export type BackgroundEdit = (raster: BitmapSource, bounds: Pos) => { canvas: OffscreenCanvas; args: ToolArgs } | null;
 
 function createPresentationCanvas(width: number, height: number): OffscreenCanvas | HTMLCanvasElement {
   const safeWidth = Math.max(1, Math.ceil(width));
@@ -2020,10 +2028,9 @@ export const useLayers = () => {
     // The runtime layer takes the DERIVED patch, not the caller's: the durable
     // entry is what the store will publish, and letting a caller reach the live
     // layer with fields legacy replay would ignore makes the layer change on
-    // commit and not revert. Falls back to the validated snapshot only when the
-    // derivation refused, which keeps the pre-derivation behaviour for a
-    // malformed rename.
-    const runtimePatch = derivedLayerPropertyPatch(planned?.durableEntry) ?? snapshot;
+    // commit and not revert. When nothing could be derived it takes the named
+    // property alone, for the same reason: a rename may arrive with extra fields.
+    const runtimePatch = derivedLayerPropertyPatch(planned?.durableEntry) ?? { [key]: value };
     const newLayers = { ...current.layers, [id]: { ...layer, ...runtimePatch } } as LayersRecord;
     dispatch({
       type: 'COMMIT_DOCUMENT_EDIT',
@@ -2897,7 +2904,8 @@ export const useLayers = () => {
    */
   const applyCanvasSize = (size: Size, anchor: CanvasAnchor): boolean => {
     const requested = getCurrentState();
-    if (!isStoreMounted() || isDocumentGestureOpen() || !renderSnapshotIsCurrent(requested)) return false;
+    // A file being opened refuses here too: the Store would refuse the write only after the layers were made.
+    if (!isStoreMounted() || refuseWhileDocumentGestureOpen() || !renderSnapshotIsCurrent(requested)) return false;
     if (canvasSizeRefusal(size, requested.totalSize, requested.layers) !== null) return false;
     if (size.width === requested.totalSize.width && size.height === requested.totalSize.height) return true;
     // A crop box is stored relative to the frame, so moving the frame would move it over the content.
@@ -2928,7 +2936,7 @@ export const useLayers = () => {
   const applyImageSize = (size: Size, method: ResampleMethod | null, resolution?: number): string | null => {
     const busy = 'The image could not be resized now. Finish the current edit, then try again.';
     const requested = getCurrentState();
-    if (!isStoreMounted() || isDocumentGestureOpen() || !renderSnapshotIsCurrent(requested)) return busy;
+    if (!isStoreMounted() || refuseWhileDocumentGestureOpen() || !renderSnapshotIsCurrent(requested)) return busy;
     // A crop box is stored relative to the frame, and an open text box would become a text layer.
     const toolArgs = currentArgsRef.current;
     if ((toolArgs?.toolName === 'crop' || toolArgs?.toolName === 'text') && toolArgs.rect) return busy;
@@ -2985,6 +2993,14 @@ export const useLayers = () => {
       return null;
     }
 
+    // A deferred repaint can leave the preceding photo on this same element.
+    // Check before discarding drafts, then again after the dirty tool has flushed.
+    const hasForeignPaint = (canvas: HTMLCanvasElement | null) => {
+      const paint = canvas && paintedDocument(canvas);
+      return paint !== null && paint.documentId !== requestState.documentId;
+    };
+    if (hasForeignPaint(canvasRef.current)) return null;
+
     // A Filter Gallery draft is not an edit to flush: only its Apply commits it (PEWORK-261).
     discardFilterGalleryDraftsBeforeLayerCommand();
     const currentLayers = commitDirtyTool(false, undefined, { baseLayers: requestState.layers });
@@ -3002,7 +3018,7 @@ export const useLayers = () => {
     }
 
     const canvas = canvasRef.current;
-    if (!canvas) return null;
+    if (!canvas || hasForeignPaint(canvas)) return null;
     const mergeFrame = mergeState.documentFrame ?? documentFrameFromSize(mergeState.totalSize);
     const canvasBitmap = await createImageBitmap(canvas);
     let published = false;
@@ -3104,9 +3120,10 @@ export const useLayers = () => {
    * legacy replay and by `sourceToRuntimeLayer` in the durable one). So layers
    * above stay above it, with no second reorder entry.
    */
-  async function convertBedrockLayer(id?: LayerId | null): Promise<Layer | null> {
+  /** `edit` changes the pixels as part of the conversion, so both are one history state, named for its tool. */
+  async function convertBedrockLayer(id?: LayerId | null, edit?: BackgroundEdit): Promise<Layer | null> {
     const bedrockId = id ?? activeLayerId ?? undefined;
-    if (!bedrockId || !isStoreMounted() || isDocumentGestureOpen()) return null;
+    if (!bedrockId || !isStoreMounted() || refuseWhileDocumentGestureOpen()) return null;
 
     // This action can await raster materialization. Admit it only from a current
     // logical snapshot; a cache-only promotion is safe, but a pending edit,
@@ -3230,6 +3247,17 @@ export const useLayers = () => {
         ownsBitmap = typeof (pixels as { close?: unknown }).close !== 'function';
       }
 
+      let editArgs: ToolArgs | undefined;
+      if (edit) {
+        const edited = edit(pixels, sourcePosition);
+        if (rasterCanvas && rasterCanvas !== edited?.canvas) retireCanvas(rasterCanvas);
+        if (!edited) return null;
+        rasterCanvas = edited.canvas;
+        pixels = edited.canvas;
+        ownsBitmap = true;
+        editArgs = edited.args;
+      }
+
       // Through `immutableRaster`, so the editable layer can never alias a
       // mutable surface. The request keeps the original pixels alive until this
       // copy settles; only a copy owned by this conversion may be closed on
@@ -3256,7 +3284,8 @@ export const useLayers = () => {
         );
       if (
         !isStoreMounted() ||
-        isDocumentGestureOpen() ||
+        // Also a file that started opening during the copy: the Store would refuse the write and the copy would be adopted.
+        refuseWhileDocumentGestureOpen() ||
         hasPendingDirtyToolState() ||
         latestState.documentId !== conversionState.documentId ||
         latestState.documentRevision !== conversionState.documentRevision ||
@@ -3282,7 +3311,12 @@ export const useLayers = () => {
       publicationHistory = latestState.history;
       _addLayer(
         converted,
-        { layerId: bedrockId, actionName: NEW_LAYER_ACTION, layerSource: source },
+        {
+          layerId: bedrockId,
+          actionName: NEW_LAYER_ACTION,
+          layerSource: source,
+          ...(editArgs ? { args: editArgs } : {}),
+        },
         undefined,
         latestState.layers
       );

@@ -1,9 +1,18 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render } from '@testing-library/react';
 import { EraserToolArea } from '../EraserToolArea.tsx';
-import { isDocumentGestureOpen, readDocumentGesture, resetDocumentGestures } from '../../../hooks/document-gesture.ts';
+import { readBacking } from '../../../contexts/background-layer.ts';
+import {
+  isDocumentGestureOpen,
+  readDocumentGesture,
+  resetDocumentGestures,
+  claimDocumentGesture,
+  releaseDocumentGesture,
+} from '../../../hooks/document-gesture.ts';
 import type { Layer, LayersRecord } from '../../../contexts/layer-types.ts';
 import type { Selection } from '../../../contexts/general-types.ts';
+import type { HistoryItem } from '../../../contexts/history-types.ts';
+import { openPhysicalScope } from '../../../contexts/open-physical-scope.ts';
 
 const updateLayerByToolMock = vi.hoisted(() => vi.fn());
 const tempUpdateLayerMock = vi.hoisted(() => vi.fn());
@@ -17,7 +26,13 @@ const storeState = vi.hoisted(
     activeLayerId: string | null;
     selections: Selection[];
     activeSelectionId: string | null;
+    backgroundColor: string;
+    documentRevision: number;
+    history: HistoryItem[];
   } => ({
+    backgroundColor: '#ffffff',
+    documentRevision: 1,
+    history: [],
     documentFrame: null,
     layers: {},
     activeLayerId: null,
@@ -48,6 +63,16 @@ vi.mock('../../../contexts/StoreContext.tsx', () => ({
       },
       get activeSelectionId() {
         return storeState.activeSelectionId;
+      },
+      documentId: 'document',
+      get documentRevision() {
+        return storeState.documentRevision;
+      },
+      get backgroundColor() {
+        return storeState.backgroundColor;
+      },
+      get history() {
+        return storeState.history;
       },
     },
     vi.fn(),
@@ -447,37 +472,322 @@ describe('EraserToolArea', () => {
 
     expect(container.firstElementChild).toHaveClass('test-eraser-area', 'cursor-draw');
   });
-  it('refuses to erase the bedrock layer, which has nothing beneath it to restore from', () => {
-    storeState.layers = { base: { ...makeLayer('base', { x: 0, y: 0, width: 300, height: 200 }), isBedrock: true } };
+});
+
+describe('the Background', () => {
+  const backgroundLayer = () => ({ ...makeLayer('base', { x: 0, y: 0, width: 300, height: 200 }), isBedrock: true });
+  const blankEntry = (opacity: number): HistoryItem => ({
+    id: 'created',
+    layerId: 'base',
+    actionName: 'new layer',
+    layerSource: { kind: 'blank', color: '#ffffff', opacity, isBedrock: true, size: { width: 300, height: 200 } },
+  });
+  const paintOf = (mock: typeof updateLayerByToolMock, call = 0) =>
+    (mock.mock.calls[call] as [{ toolArgs: Record<string, unknown> }])[0].toolArgs.backgroundPaint;
+
+  beforeEach(() => {
+    resetDocumentGestures();
+    updateLayerByToolMock.mockClear();
+    tempUpdateLayerMock.mockClear();
+    cancelLayerPreviewMock.mockClear();
+    pointerState.activePointer = null;
+    pointerState.isMouseDown.current = false;
+    storeState.documentFrame = null;
+    storeState.layers = { base: backgroundLayer() };
     storeState.activeLayerId = 'base';
+    storeState.selections = [];
+    storeState.activeSelectionId = null;
+    storeState.backgroundColor = '#3366cc';
+    storeState.documentRevision = 1;
+    storeState.history = [blankEntry(1)];
+    toolState.toolArgs = { toolName: 'eraser', mode: 'brush', alpha: 1, color: '#000000', lineWidth: 10, points: [] };
+  });
+
+  it('paints the background colour, in the preview and in the commit', () => {
     const { toolArea } = renderArea();
 
     stroke(toolArea, [20, 20], [90, 60]);
 
-    // Bedrock is the document's own backing image and the floor every other layer composites
-    // over. The Eraser is the one tool whose whole job is to punch holes, so erasing it changes
-    // the colour of the transparent regions the rest of the stack is judged against and leaves
-    // no layer to restore from. `MoveToolArea.tsx:35` reads the same flag for the same reason,
-    // as do `SmudgeToolArea`, `DodgeToolArea`, `CloneStampToolArea` and `FillToolArea`.
-    expect(tempUpdateLayerMock).not.toHaveBeenCalled();
-    expect(updateLayerByToolMock).not.toHaveBeenCalled();
+    expect(paintOf(tempUpdateLayerMock)).toBe('#3366cc');
+    expect(updateLayerByToolMock).toHaveBeenCalledTimes(1);
+    expect(paintOf(updateLayerByToolMock)).toBe('#3366cc');
   });
-});
 
-it('refuses to erase the bedrock layer, which has nothing beneath it to restore from', () => {
-  storeState.layers = { base: { ...makeLayer('base', { x: 0, y: 0, width: 300, height: 200 }), isBedrock: true } };
-  storeState.activeLayerId = 'base';
-  const { toolArea } = renderArea();
+  it('keeps the colour the stroke started with when the swatch changes under it', () => {
+    const { toolArea } = renderArea();
 
-  stroke(toolArea, [20, 20], [90, 60]);
+    fireEvent.pointerDown(toolArea, { button: 0, clientX: 20, clientY: 20 });
+    storeState.backgroundColor = '#ff0000';
+    fireEvent.pointerMove(toolArea, { button: 0, clientX: 90, clientY: 60 });
+    fireEvent.pointerUp(toolArea, { button: 0, clientX: 90, clientY: 60 });
 
-  // Bedrock is the document's own backing image and the floor every other layer composites
-  // over. The Eraser is the one tool whose whole job is to punch holes, so erasing it changes
-  // the colour of the transparent regions the rest of the stack is judged against and leaves
-  // no layer to restore from. `MoveToolArea.tsx:35` reads the same flag for the same reason,
-  // as do `SmudgeToolArea`, `DodgeToolArea`, `CloneStampToolArea` and `FillToolArea`.
-  expect(tempUpdateLayerMock).not.toHaveBeenCalled();
-  expect(updateLayerByToolMock).not.toHaveBeenCalled();
+    expect(paintOf(updateLayerByToolMock)).toBe('#3366cc');
+
+    stroke(toolArea, [30, 30]);
+
+    expect(paintOf(updateLayerByToolMock, 1)).toBe('#ff0000');
+  });
+
+  it('takes the colour at the Shift press for a straight line', () => {
+    const { toolArea } = renderArea();
+
+    stroke(toolArea, [20, 20]);
+    storeState.backgroundColor = '#00ff00';
+    fireEvent.pointerDown(toolArea, { button: 0, clientX: 90, clientY: 60, shiftKey: true });
+    fireEvent.pointerUp(toolArea, { button: 0, clientX: 90, clientY: 60 });
+
+    expect(paintOf(updateLayerByToolMock, 1)).toBe('#00ff00');
+  });
+
+  it('erases an ordinary layer to transparency, with no colour recorded', () => {
+    storeState.layers = { base: makeLayer('base', { x: 0, y: 0, width: 300, height: 200 }) };
+    const { toolArea } = renderArea();
+
+    stroke(toolArea, [20, 20], [90, 60]);
+
+    expect(paintOf(updateLayerByToolMock)).toBeUndefined();
+  });
+
+  it('erases the first layer of a Transparent document to transparency', () => {
+    storeState.history = [blankEntry(0)];
+    const { toolArea } = renderArea();
+
+    stroke(toolArea, [20, 20], [90, 60]);
+
+    expect(updateLayerByToolMock).toHaveBeenCalledTimes(1);
+    expect(paintOf(updateLayerByToolMock)).toBeUndefined();
+  });
+
+  it('erases a partly transparent new document to transparency', () => {
+    storeState.history = [blankEntry(0.5)];
+    const { toolArea } = renderArea();
+
+    stroke(toolArea, [20, 20], [90, 60]);
+
+    expect(paintOf(updateLayerByToolMock)).toBeUndefined();
+  });
+
+  it.each([
+    ['the history does not say what it was made from', (): HistoryItem[] => []],
+    [
+      'the opened image cannot be read',
+      (): HistoryItem[] => {
+        vi.stubGlobal(
+          'OffscreenCanvas',
+          class {
+            getContext() {
+              return {
+                clearRect: vi.fn(),
+                drawImage: vi.fn(),
+                getImageData: () => {
+                  throw new DOMException('out of memory', 'InvalidStateError');
+                },
+              };
+            }
+          }
+        );
+        return [
+          {
+            id: 'opened',
+            layerId: 'base',
+            actionName: 'new layer',
+            layerSource: {
+              kind: 'image',
+              bitmap: { width: 30, height: 20 } as ImageBitmap,
+              name: 'photo',
+              isBedrock: true,
+              size: { width: 30, height: 20 },
+            },
+          },
+        ];
+      },
+    ],
+  ])('starts no stroke when %s', (_name, history) => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    storeState.history = history();
+    const { toolArea } = renderArea();
+
+    stroke(toolArea, [20, 20], [90, 60]);
+    vi.unstubAllGlobals();
+    error.mockRestore();
+
+    expect(updateLayerByToolMock).not.toHaveBeenCalled();
+    expect(tempUpdateLayerMock).not.toHaveBeenCalled();
+    expect(isDocumentGestureOpen()).toBe(false);
+  });
+
+  it.each([
+    ['an opaque opened image', 255, '#3366cc'],
+    ['an opened image with one see-through pixel', 254, undefined],
+  ])('reads %s from the pixels it was opened with', (_name, lastAlpha, expected) => {
+    const reads: number[] = [];
+    vi.stubGlobal(
+      'OffscreenCanvas',
+      class {
+        width: number;
+        height: number;
+        constructor(width: number, height: number) {
+          this.width = width;
+          this.height = height;
+        }
+        getContext() {
+          return {
+            clearRect: vi.fn(),
+            drawImage: vi.fn(),
+            getImageData: (_x: number, _y: number, width: number, height: number) => {
+              reads.push(height);
+              const data = new Uint8ClampedArray(width * height * 4).fill(255);
+              // The last pixel of the second band, so a scan that stops after one band misses it.
+              if (reads.length === 2) data[data.length - 1] = lastAlpha;
+              return { data };
+            },
+          };
+        }
+      }
+    );
+    const bitmap = { width: 1024, height: 1500 } as ImageBitmap;
+    storeState.history = [
+      {
+        id: 'opened',
+        layerId: 'base',
+        actionName: 'new layer',
+        layerSource: {
+          kind: 'image',
+          bitmap,
+          name: 'cutout',
+          isBedrock: true,
+          size: { width: 1024, height: 1500 },
+        },
+      },
+    ];
+    const { toolArea } = renderArea();
+
+    stroke(toolArea, [20, 20]);
+    stroke(toolArea, [30, 30]);
+    vi.unstubAllGlobals();
+
+    expect(paintOf(updateLayerByToolMock)).toBe(expected);
+    // Read once, in bands, and remembered for the next stroke.
+    expect(reads).toEqual([1024, 476]);
+  });
+
+  it('reads no opened image while a file is being opened', () => {
+    const allocated = vi.fn();
+    vi.stubGlobal(
+      'OffscreenCanvas',
+      class {
+        constructor() {
+          allocated();
+        }
+      }
+    );
+    const size = { width: 4, height: 4 };
+    const layerSource = { kind: 'image' as const, bitmap: { ...size } as ImageBitmap, isBedrock: true as const, size };
+    storeState.history = [{ id: 'opened', layerId: 'base', actionName: 'new layer', layerSource }];
+    const held = Symbol('held');
+    openPhysicalScope().decoding.set(held, 'held.png');
+
+    try {
+      stroke(renderArea().toolArea, [20, 20]);
+
+      expect(allocated).not.toHaveBeenCalled();
+      expect(updateLayerByToolMock).not.toHaveBeenCalled();
+      expect(isDocumentGestureOpen()).toBe(false);
+    } finally {
+      openPhysicalScope().decoding.delete(held);
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('reads no opened image while another gesture holds the document', () => {
+    const allocated = vi.fn();
+    vi.stubGlobal(
+      'OffscreenCanvas',
+      class {
+        constructor() {
+          allocated();
+        }
+      }
+    );
+    const size = { width: 4, height: 4 };
+    const layerSource = { kind: 'image' as const, bitmap: { ...size } as ImageBitmap, isBedrock: true as const, size };
+    storeState.history = [{ id: 'opened', layerId: 'base', actionName: 'new layer', layerSource }];
+    expect(claimDocumentGesture('layer-transform', 7)).toBe(true);
+
+    try {
+      stroke(renderArea().toolArea, [20, 20]);
+
+      expect(allocated).not.toHaveBeenCalled();
+      expect(updateLayerByToolMock).not.toHaveBeenCalled();
+    } finally {
+      releaseDocumentGesture('layer-transform', 7);
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('gives the document back when the pointer is taken away mid-stroke, and keeps a finished stroke', () => {
+    const { toolArea } = renderArea();
+
+    fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, clientX: 20, clientY: 20 });
+    fireEvent.lostPointerCapture(toolArea, { pointerId: 1 });
+
+    expect(isDocumentGestureOpen()).toBe(false);
+    fireEvent.pointerUp(toolArea, { button: 0, pointerId: 1, clientX: 40, clientY: 40 });
+    expect(updateLayerByToolMock).not.toHaveBeenCalled();
+
+    // The browser also reports the loss after an ordinary release: that one must undo nothing.
+    stroke(toolArea, [30, 30]);
+    cancelLayerPreviewMock.mockClear();
+    fireEvent.lostPointerCapture(toolArea, { pointerId: 1 });
+    expect(updateLayerByToolMock).toHaveBeenCalledTimes(1);
+    expect(cancelLayerPreviewMock).not.toHaveBeenCalled();
+  });
+
+  it('drops the Shift-click anchor when another document takes its place', () => {
+    const { container, rerender } = render(<EraserToolArea className="test-eraser-area" />);
+    const toolArea = container.firstElementChild as HTMLDivElement;
+    stroke(toolArea, [20, 20]);
+
+    storeState.documentRevision = 2;
+    rerender(<EraserToolArea className="test-eraser-area" />);
+    fireEvent.pointerDown(toolArea, { button: 0, clientX: 90, clientY: 60, shiftKey: true });
+    fireEvent.pointerUp(toolArea, { button: 0, clientX: 90, clientY: 60 });
+
+    const [params] = updateLayerByToolMock.mock.calls[1] as [{ toolArgs: { points: unknown[] } }];
+    expect(params.toolArgs.points).toEqual([{ x: 90, y: 60 }]);
+  });
+
+  it('drops the anchor when the document is replaced in the middle of a stroke', () => {
+    const { container, rerender } = render(<EraserToolArea className="test-eraser-area" />);
+    const toolArea = container.firstElementChild as HTMLDivElement;
+    stroke(toolArea, [20, 20]);
+    fireEvent.pointerDown(toolArea, { button: 0, clientX: 50, clientY: 40 });
+
+    storeState.documentRevision = 2;
+    rerender(<EraserToolArea className="test-eraser-area" />);
+    fireEvent.pointerUp(toolArea, { button: 0, clientX: 50, clientY: 40 });
+    updateLayerByToolMock.mockClear();
+    fireEvent.pointerDown(toolArea, { button: 0, clientX: 90, clientY: 60, shiftKey: true });
+    fireEvent.pointerUp(toolArea, { button: 0, clientX: 90, clientY: 60 });
+
+    const [params] = updateLayerByToolMock.mock.calls[0] as [{ toolArgs: { points: unknown[] } }];
+    expect(params.toolArgs.points).toEqual([{ x: 90, y: 60 }]);
+  });
+
+  it('commits nothing when the document is replaced under an unfinished stroke', () => {
+    const { container, rerender } = render(<EraserToolArea className="test-eraser-area" />);
+    const toolArea = container.firstElementChild as HTMLDivElement;
+
+    fireEvent.pointerDown(toolArea, { button: 0, clientX: 20, clientY: 20 });
+    // Same layer id in the new document: only the document's revision says it is another one.
+    storeState.documentRevision = 2;
+    rerender(<EraserToolArea className="test-eraser-area" />);
+    fireEvent.pointerUp(toolArea, { button: 0, clientX: 90, clientY: 60 });
+
+    expect(updateLayerByToolMock).not.toHaveBeenCalled();
+    expect(cancelLayerPreviewMock).toHaveBeenCalledWith('base');
+    expect(isDocumentGestureOpen()).toBe(false);
+  });
 });
 
 describe('document gesture gate', () => {
@@ -797,5 +1107,83 @@ describe('EraserToolArea straight line', () => {
         { x: 60, y: 70 },
       ],
     ]);
+  });
+});
+
+describe('reading whether an opened image is a Background', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  /** A canvas that reads back the alpha bytes of whatever was drawn on it. */
+  const stubScan = (failure?: 'no context' | 'read throws') => {
+    const surfaces: { width: number; height: number; asked: [number, number] }[] = [];
+    vi.stubGlobal(
+      'OffscreenCanvas',
+      class {
+        width: number;
+        height: number;
+        asked: [number, number];
+        drawn: number[] = [];
+        constructor(width: number, height: number) {
+          this.width = width;
+          this.height = height;
+          this.asked = [width, height];
+          surfaces.push(this);
+        }
+        getContext() {
+          if (failure === 'no context') return null;
+          return {
+            clearRect: () => undefined,
+            drawImage: (raster: { alpha: number[] }) => {
+              this.drawn = raster.alpha;
+            },
+            getImageData: () => {
+              if (failure === 'read throws') throw new Error('readback failed');
+              return { data: new Uint8ClampedArray(this.drawn.flatMap((alpha) => [0, 0, 0, alpha])) };
+            },
+          };
+        }
+      }
+    );
+    return surfaces;
+  };
+
+  const read = (alpha: number[]) => {
+    const size = { width: alpha.length, height: 1 };
+    return readBacking({ id: 'base', isBedrock: true } as Layer, [
+      {
+        id: 'opened',
+        layerId: 'base',
+        actionName: 'new layer',
+        layerSource: {
+          kind: 'image',
+          bitmap: { ...size, alpha } as unknown as ImageBitmap,
+          name: 'dot',
+          isBedrock: true,
+          size,
+        },
+      } as HistoryItem,
+    ]);
+  };
+
+  it.each([
+    ['a transparent pixel', [0], 'ordinary'],
+    ['an opaque pixel', [255], 'background'],
+    ['two opaque pixels', [255, 255], 'background'],
+    ['an opaque pixel beside a transparent one', [255, 0], 'ordinary'],
+  ])('reads %s on a surface of the image size', (_, alpha, backing) => {
+    const surfaces = stubScan();
+
+    expect(read(alpha)).toBe(backing);
+    expect(surfaces.map((surface) => surface.asked)).toEqual([[alpha.length, 1]]);
+    expect(surfaces[0]).toMatchObject({ width: 0, height: 0 });
+  });
+
+  it.each(['no context', 'read throws'] as const)('answers unknown and gives the surface back when %s', (failure) => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const surfaces = stubScan(failure);
+
+    expect(read([255])).toBe('unknown');
+    expect(surfaces[0]).toMatchObject({ width: 0, height: 0 });
+    error.mockRestore();
   });
 });

@@ -20,6 +20,8 @@ vi.setConfig({ testTimeout: 30_000 });
 const refuse = () => {
   throw new Error('preflight-stop');
 };
+// The guard hands Git config paths on with forward slashes, on Windows too.
+const slashed = (path) => path.replaceAll('\\', '/');
 
 let root;
 let repo;
@@ -72,7 +74,10 @@ describe('a saved registration that reaches Windows', () => {
   it('is replaced by registration without being resolved', () => {
     git('config', '--local', 'ph.mainWorktreePath', saved());
     git('config', '--local', 'ph.mainWorktreeGitDir', join(saved(), '.git'));
-    vi.mocked(assertNativeWslDesignation).mockImplementation(refuse);
+    // Only the foreign saved values are refused: registration also checks the checkout's own Git directory.
+    vi.mocked(assertNativeWslDesignation).mockImplementation((...paths) => {
+      if (paths.some((path) => typeof path === 'string' && slashed(path).startsWith(slashed(saved())))) refuse();
+    });
 
     expect(registerMainWorktree(repo, { required: true })).toBe(true);
     expect(assertNativeWslDesignation).toHaveBeenCalledWith(null, forward(join(saved(), '.git')));

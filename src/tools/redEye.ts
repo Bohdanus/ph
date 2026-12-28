@@ -1,3 +1,4 @@
+import { retireCanvas } from '../contexts/retire-canvas.ts';
 import type { Point } from '../contexts/general-types.ts';
 import type { ProcessorToolParams, ToolResult } from './toolProcessors.ts';
 
@@ -185,17 +186,23 @@ export const redEye =
     if (!width || !height) return [bitmap];
 
     const canvas = new OffscreenCanvas(width, height);
-    const context = canvas.getContext('2d');
-    if (!context) throw new Error('Red Eye could not create a 2D canvas context');
+    let outputReady = false;
+    try {
+      const context = canvas.getContext('2d');
+      if (!context) throw new Error('Red Eye could not create a 2D canvas context');
 
-    context.drawImage(bitmap, 0, 0, width, height);
-    const image = context.getImageData(0, 0, width, height);
-    const correction = correctRedEyePixels(image, args.point, args.pupilSize, args.darkenAmount, args.algorithm);
-    if (correction.status === 'too-large') {
-      throw new Error(`Red Eye region exceeds ${RED_EYE_MAX_PIXELS} pixels`);
+      context.drawImage(bitmap, 0, 0, width, height);
+      const image = context.getImageData(0, 0, width, height);
+      const correction = correctRedEyePixels(image, args.point, args.pupilSize, args.darkenAmount, args.algorithm);
+      if (correction.status === 'too-large') {
+        throw new Error(`Red Eye region exceeds ${RED_EYE_MAX_PIXELS} pixels`);
+      }
+      if (correction.status === 'unchanged') return [bitmap];
+
+      context.putImageData(image, 0, 0);
+      outputReady = true;
+      return [canvas];
+    } finally {
+      if (!outputReady) retireCanvas(canvas);
     }
-    if (correction.status === 'unchanged') return [bitmap];
-
-    context.putImageData(image, 0, 0);
-    return [canvas];
   };

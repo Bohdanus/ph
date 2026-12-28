@@ -67,8 +67,8 @@ export type FillToolArgs = {
    */
   sampleAllLayers?: boolean;
   /**
-   * All Layers only: the document bounds of the raster `pos` addresses, as they were at the click. A
-   * replay places that raster in the composite by them, so a layer moved since fills the same pixels.
+   * All Layers only: the bounds of the raster `pos` addresses at the click. A replay uses the origin and
+   * extent it staged that raster at; the recorded ones stand in for whichever it does not supply.
    */
   layerBounds?: Pos;
   /**
@@ -174,14 +174,30 @@ export const createAllLayersFillMask = (
   return bounds.right < 0 ? null : { mask, bounds };
 };
 
+/**
+ * Where the staged raster lies in the document, which is what its pixels are projected over. The recorded click is local
+ * to the raster, but an earlier Move or Resize switched off leaves the recorded place or size behind.
+ */
+const stagedLayerBounds = (recorded: Pos, origin: Point | undefined, extent: Size | undefined): Pos => {
+  const covered = (staged: number | undefined, fallback: number) =>
+    staged !== undefined && Number.isFinite(staged) && staged > 0 ? staged : fallback;
+  return {
+    x: origin?.x ?? recorded.x,
+    y: origin?.y ?? recorded.y,
+    width: covered(extent?.width, recorded.width),
+    height: covered(extent?.height, recorded.height),
+  };
+};
+
 const resolveFillRegion = (
-  { bitmap, size, documentSample }: ProcessorToolParams,
+  { bitmap, size, documentSample, layerOrigin, layerExtent }: ProcessorToolParams,
   args: FillToolArgs
 ): FillRegion | null => {
   if (requiresDocumentSample(args)) {
     // Fail closed: matching the layer instead would fill a different region from the one clicked.
     if (!documentSample || !args.layerBounds) throw new DocumentSampleMissingError(args.toolName);
-    const match = createAllLayersFillMask(documentSample, args.layerBounds, size, args);
+    const bounds = stagedLayerBounds(args.layerBounds, layerOrigin, layerExtent);
+    const match = createAllLayersFillMask(documentSample, bounds, size, args);
     return match && { ...match, imageData: readSourcePixels(bitmap, size) };
   }
 
@@ -269,28 +285,57 @@ export const paintBucket =
  * does. The region's RGB is deliberately left alone: erasing to transparent discards alpha, not
  * colour, and keeps a later re-fill from inheriting a darkened edge.
  */
+const eraseRegion =
+  (changed: () => void) => (region: FillRegion, fillArgs: FillToolArgs, selectionMask: Uint8Array | null) => {
+    const { data, width } = region.imageData;
+    const { left, top, right, bottom } = region.bounds;
+    // An opacity that is not a finite number cannot say how much to erase, so it erases nothing
+    // (the bucket's `blendPixel` refuses the same inputs); a finite one outside 0..1 is clamped,
+    // so a negative value can no longer ADD alpha and a value above 1 cannot overshoot.
+    const opacity = Number.isFinite(fillArgs.alpha) ? Math.min(1, fillArgs.alpha) : 0;
+    if (!(opacity > 0)) return;
+
+    for (let y = top; y <= bottom; y++) {
+      for (let x = left; x <= right; x++) {
+        const pixelIndex = y * width + x;
+        if (!region.mask[pixelIndex]) continue;
+
+        const coverage = selectionMask ? selectionMask[pixelIndex] / 255 : 1;
+        // Outside the selection nothing is erased, before any alpha arithmetic touches the pixel.
+        if (!(coverage > 0)) continue;
+        const effectiveAlpha = opacity * coverage;
+        const alpha = Math.round(data[pixelIndex * 4 + 3] * (1 - effectiveAlpha));
+        if (alpha === data[pixelIndex * 4 + 3]) continue;
+        data[pixelIndex * 4 + 3] = alpha;
+        changed();
+      }
+    }
+  };
+
 export const magicEraser =
   (params: ProcessorToolParams | CreatorToolParams) =>
   (args: ToolArgs): ToolResult =>
-    fillLayer(params, args, (region, fillArgs, selectionMask) => {
-      const { data, width } = region.imageData;
-      const { left, top, right, bottom } = region.bounds;
-      // An opacity that is not a finite number cannot say how much to erase, so it erases nothing
-      // (the bucket's `blendPixel` refuses the same inputs); a finite one outside 0..1 is clamped,
-      // so a negative value can no longer ADD alpha and a value above 1 cannot overshoot.
-      const opacity = Number.isFinite(fillArgs.alpha) ? Math.min(1, fillArgs.alpha) : 0;
-      if (!(opacity > 0)) return;
+    fillLayer(
+      params,
+      args,
+      eraseRegion(() => {})
+    )();
 
-      for (let y = top; y <= bottom; y++) {
-        for (let x = left; x <= right; x++) {
-          const pixelIndex = y * width + x;
-          if (!region.mask[pixelIndex]) continue;
+/**
+ * The same erase for a Background, where a click that changes no pixel must not convert the layer: no match,
+ * nothing selected, an opacity too low to move a byte, or a raster over the flood fill's budget. `null` then.
+ */
+export const magicEraseIfChanged = (params: ProcessorToolParams, args: ToolArgs): OffscreenCanvas | null => {
+  let changed = false;
+  const [canvas] = fillLayer(
+    params,
+    args,
+    eraseRegion(() => {
+      changed = true;
+    })
+  )();
+  if (changed) return canvas as OffscreenCanvas;
+  retireCanvas(canvas as OffscreenCanvas);
 
-          const coverage = selectionMask ? selectionMask[pixelIndex] / 255 : 1;
-          // Outside the selection nothing is erased, before any alpha arithmetic touches the pixel.
-          if (!(coverage > 0)) continue;
-          const effectiveAlpha = opacity * coverage;
-          data[pixelIndex * 4 + 3] = Math.round(data[pixelIndex * 4 + 3] * (1 - effectiveAlpha));
-        }
-      }
-    })();
+  return null;
+};

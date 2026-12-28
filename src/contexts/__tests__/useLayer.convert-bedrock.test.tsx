@@ -13,6 +13,7 @@ import { legacyHistoryToDurable } from '../history-adapter.ts';
 import { replayDurableDocument } from '../durable-replay.ts';
 import { NEW_LAYER_ACTION } from '../../util/constants.ts';
 import type { ToolProcessorDefinition } from '../../tools/toolProcessors.ts';
+import { openPhysicalScope } from '../open-physical-scope.ts';
 
 const mockStoreAdoptLayerBitmaps = vi.hoisted(() => vi.fn());
 const mockDrawLayersToCanvas = vi.hoisted(() => vi.fn());
@@ -161,6 +162,58 @@ describe('useLayers convertBedrockLayer', () => {
 
     const converted = await act(async () => result.current.layers.convertBedrockLayer());
     expect(converted).toBeNull();
+  });
+
+  it('copies no pixels while a file is being opened', async () => {
+    const result = setup({ layers: { 'bedrock-layer': makeLayer('bedrock-layer') }, activeLayerId: 'bedrock-layer' });
+    const copy = vi.fn();
+    vi.stubGlobal('createImageBitmap', copy);
+    const held = Symbol('held');
+    openPhysicalScope().decoding.set(held, 'held.png');
+
+    try {
+      const converted = await act(async () => result.current.layers.convertBedrockLayer());
+
+      expect(converted).toBeNull();
+      expect(copy).not.toHaveBeenCalled();
+      expect(mockDrawLayersToCanvas).not.toHaveBeenCalled();
+    } finally {
+      openPhysicalScope().decoding.delete(held);
+    }
+  });
+
+  it('publishes nothing when a file starts opening while its pixels are being copied', async () => {
+    const result = setup({ layers: { 'bedrock-layer': makeLayer('bedrock-layer') }, activeLayerId: 'bedrock-layer' });
+    const copy = { ...size, close: vi.fn() } as unknown as ImageBitmap;
+    let finishCopy!: (bitmap: ImageBitmap) => void;
+    vi.stubGlobal(
+      'createImageBitmap',
+      vi.fn(
+        () =>
+          new Promise<ImageBitmap>((resolve) => {
+            finishCopy = resolve;
+          })
+      )
+    );
+    let conversion!: Promise<Layer | null>;
+    act(() => {
+      conversion = result.current.layers.convertBedrockLayer();
+    });
+    const held = Symbol('held');
+    openPhysicalScope().decoding.set(held, 'held.png');
+
+    try {
+      await act(async () => {
+        finishCopy(copy);
+        await expect(conversion).resolves.toBeNull();
+      });
+
+      expect(mockStoreAdoptLayerBitmaps).not.toHaveBeenCalled();
+      expect(copy.close).toHaveBeenCalledTimes(1);
+      expect(result.current.store.layers['bedrock-layer']?.isBedrock).toBe(true);
+    } finally {
+      openPhysicalScope().decoding.delete(held);
+    }
   });
 
   it('uses the temporary canvas when the bedrock bitmap is absent', async () => {
@@ -956,5 +1009,49 @@ describe('Layer from Background keeps the stacking position', () => {
     expect(result.current.store.layers[background]!.isBedrock).toBe(true);
     expect(result.current.store.history.filter((entry) => entry.layerId === background)).toHaveLength(1);
     expect(converted.close).toHaveBeenCalledOnce();
+  });
+});
+
+describe('useLayers convertBedrockLayer with an edit of the pixels', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  const edited = () => new OffscreenCanvas(size.width, size.height);
+
+  it('records one state holding the edited raster and the tool that made it', async () => {
+    const { result, background } = await openStack(0);
+    const before = result.current.store.history.length;
+
+    await act(async () => {
+      await result.current.layers.convertBedrockLayer(background, () => ({
+        canvas: edited(),
+        args: { toolName: 'magic-eraser', tolerance: 0, contiguous: true, alpha: 1 } as never,
+      }));
+    });
+
+    const { history, layers } = result.current.store;
+    expect(history).toHaveLength(before + 1);
+    expect(history.at(-1)).toMatchObject({ actionName: NEW_LAYER_ACTION, args: { toolName: 'magic-eraser' } });
+    expect(layers[background]!.isBedrock).toBe(false);
+  });
+
+  it.each([
+    ['abandons the conversion', () => null],
+    [
+      'throws',
+      () => {
+        throw new Error('no memory');
+      },
+    ],
+  ])('leaves the Background and the history alone when the edit %s', async (_name, edit) => {
+    const { result, background } = await openStack(0);
+    const { history, layers } = result.current.store;
+
+    await act(async () => {
+      await result.current.layers.convertBedrockLayer(background, edit).catch(() => null);
+    });
+
+    expect(result.current.store.history).toBe(history);
+    expect(result.current.store.layers).toBe(layers);
+    expect(layers[background]!.isBedrock).toBe(true);
   });
 });

@@ -3,6 +3,7 @@ import { render, screen, fireEvent } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Brush from '../../Brush/Brush.tsx';
 import Pencil from '../../Pencil/Pencil.tsx';
+import { installFaultCanvas, releaseAttempts } from '../../../../__tests__/fixtures/canvasFaults.ts';
 import { PAINT_BLEND_MODES, PAINT_PRESETS, PAINT_SIZE_MAX, PAINT_SIZE_MIN } from '../../../../tools/brush.ts';
 import { defaultSettings, lastSavedSettings } from '../../../../tools/settings.ts';
 import type { PaintToolArgs } from '../../../../tools/draw.ts';
@@ -614,5 +615,24 @@ describe('the two paint bars are independent', () => {
 
     expect(brushArgs).not.toBe(pencilArgs);
     expect(brushArgs.lineWidth).not.toBe(pencilArgs.lineWidth);
+  });
+});
+
+describe('the surface a paint bar draws its thumbnail from', () => {
+  beforeEach(() => {
+    resetState();
+    resetToolArgs('brush');
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each([
+    ['brush', Brush],
+    ['pencil', Pencil],
+  ] as const)('is given back once per side after the %s bar draws', (name, Bar) => {
+    resetToolArgs(name);
+    const made = installFaultCanvas();
+    render(<Bar />).unmount();
+    expect(made.length).toBeGreaterThan(0);
+    expect(made.map((canvas) => releaseAttempts(canvas))).toEqual(made.map(() => ({ width: 1, height: 1 })));
   });
 });

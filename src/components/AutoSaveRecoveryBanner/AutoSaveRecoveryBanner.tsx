@@ -8,6 +8,7 @@ interface AutoSaveRecoveryBannerProps {
   /** Either answer is under way: neither button can start another. Defaults to `recovering`. */
   busy?: boolean;
   dismissError?: string | null;
+  savingPaused?: boolean;
   onRecover: () => Promise<void>;
   onDismiss: () => Promise<void>;
 }
@@ -21,6 +22,7 @@ const AutoSaveRecoveryBanner = ({
   recovering,
   busy = recovering,
   dismissError = null,
+  savingPaused = false,
   onRecover,
   onDismiss,
 }: AutoSaveRecoveryBannerProps) => {
@@ -56,6 +58,12 @@ const AutoSaveRecoveryBanner = ({
               AutoSave found a recovery copy of your previous document.
             </p>
             <p className="m-0 text-xs text-gray-500 dark:text-gray-400">Saved at {formattedTime}</p>
+            {/* Not while recovering: the incoming document itself counts as unsaved work. */}
+            {savingPaused && !recovering && (
+              <p className="m-0 mt-3 text-sm text-gray-700 dark:text-gray-300">
+                Your current work is not saved automatically until you choose.
+              </p>
+            )}
             {dismissError && <p className="m-0 mt-3 text-sm text-red-700 dark:text-red-300">{dismissError}</p>}
           </div>
           <div className="flex items-center justify-end rounded-b border-t border-solid border-gray-200 p-4 dark:border-gray-700">

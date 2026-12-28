@@ -10,6 +10,7 @@ import {
 import type { BitmapSource, Point, Pos, Size } from '../contexts/general-types.ts';
 import { invertHomography, solveHomography } from '../util/homography.ts';
 import { resampleThroughHomographyRowByRow } from '../util/homography-resample.ts';
+import { releaseCanvas } from '../util/release-canvas.ts';
 import type { ProcessorToolParams, ToolResult } from './toolProcessors.ts';
 
 export type TransformToolArgs = {
@@ -76,13 +77,19 @@ function renderAffine(bitmap: BitmapSource, size: Size, args: TransformToolArgs)
   const { width, height } = rasterizeBounds(bounds);
 
   const canvas = new OffscreenCanvas(width, height);
-  const ctx = canvas.getContext('2d')!;
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = 'high';
+  try {
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('A 2D canvas context is required for affine transform');
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
 
-  const draw = getTransformDrawMatrix(transform, bounds);
-  ctx.setTransform(draw.a, draw.b, draw.c, draw.d, draw.e, draw.f);
-  ctx.drawImage(bitmap, 0, 0, size.width, size.height);
+    const draw = getTransformDrawMatrix(transform, bounds);
+    ctx.setTransform(draw.a, draw.b, draw.c, draw.d, draw.e, draw.f);
+    ctx.drawImage(bitmap, 0, 0, size.width, size.height);
+  } catch (error) {
+    releaseCanvas(canvas);
+    throw error;
+  }
 
   if (width === size.width && height === size.height) return [canvas];
   return [canvas, { width, height }];
@@ -90,11 +97,16 @@ function renderAffine(bitmap: BitmapSource, size: Size, args: TransformToolArgs)
 
 function readSourcePixels(bitmap: BitmapSource, size: Size): ImageData {
   const sourceCanvas = new OffscreenCanvas(size.width, size.height);
-  const context = sourceCanvas.getContext('2d')!;
-  context.imageSmoothingEnabled = true;
-  context.imageSmoothingQuality = 'high';
-  context.drawImage(bitmap, 0, 0, size.width, size.height);
-  return context.getImageData(0, 0, size.width, size.height);
+  try {
+    const context = sourceCanvas.getContext('2d');
+    if (!context) throw new Error('A 2D canvas context is required for transform readback');
+    context.imageSmoothingEnabled = true;
+    context.imageSmoothingQuality = 'high';
+    context.drawImage(bitmap, 0, 0, size.width, size.height);
+    return context.getImageData(0, 0, size.width, size.height);
+  } finally {
+    releaseCanvas(sourceCanvas);
+  }
 }
 
 function renderTrapezoid(bitmap: BitmapSource, size: Size, trapezoid: number): ToolResult {
@@ -113,8 +125,14 @@ function renderTrapezoid(bitmap: BitmapSource, size: Size, trapezoid: number): T
   const sourceImage = readSourcePixels(bitmap, size);
 
   const canvas = new OffscreenCanvas(width, height);
-  const ctx = canvas.getContext('2d')!;
-  resampleThroughHomographyRowByRow(sourceImage, ctx, width, height, inverse);
+  try {
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('A 2D canvas context is required for trapezoid transform');
+    resampleThroughHomographyRowByRow(sourceImage, ctx, width, height, inverse);
+  } catch (error) {
+    releaseCanvas(canvas);
+    throw error;
+  }
 
   if (width === size.width && height === size.height) return [canvas];
   return [canvas, { width, height }];
