@@ -45,6 +45,7 @@ import { useCanvasSize } from '../../hooks/useCanvasSize.ts';
 import ImageSizeDialog from '../ImageSizeDialog/ImageSizeDialog.tsx';
 import { useImageSize } from '../../hooks/useImageSize.ts';
 import { refuseWhileDocumentGestureOpen } from '../../hooks/document-gesture.ts';
+import lightshopyLogo from '../../assets/lightshopy-logo.svg';
 
 const TOOL_MENU_ITEMS: Array<{ toolName: ToolName; label: string; figure?: FigureType }> = [
   { toolName: 'reposition', label: 'Reposition' },
@@ -510,12 +511,7 @@ const DesktopHeader = () => {
           instead, which is the rule that caught it here. `sr-only` keeps it out of the
           visual design. `MobileHeader` carries the same heading for the mobile shell. */}
       <h1 className="sr-only">Photo App</h1>
-      <span
-        className="mr-3 flex h-8 w-16 items-center justify-center rounded border border-white/40 text-xs text-white/60"
-        aria-label="Logo placeholder"
-      >
-        Logo
-      </span>
+      <img className="mr-3 h-8 w-16 shrink-0 object-contain" src={lightshopyLogo} alt="Lightshopy logo" />
       <ul className="mr-auto flex list-none items-center p-0">
         <li className="relative" ref={fileMenuRef}>
           <button
@@ -661,7 +657,7 @@ const DesktopHeader = () => {
                 <button
                   className="w-full bg-transparent px-4 py-1 text-left text-gray-800 hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50 dark:text-gray-200 dark:hover:bg-gray-700"
                   type="button"
-                  disabled={parkedShell}
+                  disabled={parkedShell || !hasImage}
                   aria-describedby={parkedShell ? 'header-file-parked-reason' : undefined}
                   onClick={async () => {
                     try {
@@ -714,6 +710,7 @@ const DesktopHeader = () => {
                       <button
                         className={MENU_ITEM_BUTTON}
                         type="button"
+                        disabled={!hasImage}
                         onClick={() => {
                           const figure = menuFigure ?? FIGURE_TOOLS[toolName];
                           if (goToTool(figure ? 'shape' : toolName) === false) return;
@@ -794,7 +791,10 @@ const DesktopHeader = () => {
                             className={MENU_ITEM_BUTTON}
                             type="button"
                             disabled={
-                              parkedShell || (toolName === undefined && command === undefined) || refusal !== null
+                              !hasImage ||
+                              parkedShell ||
+                              (toolName === undefined && command === undefined) ||
+                              refusal !== null
                             }
                             title={refusal ?? undefined}
                             aria-describedby={
@@ -1070,7 +1070,7 @@ const DesktopHeader = () => {
                 <button
                   className={MENU_ITEM_BUTTON}
                   type="button"
-                  disabled={parkedShell}
+                  disabled={parkedShell || !hasImage}
                   aria-describedby={parkedShell ? 'header-edit-parked-reason' : undefined}
                   onClick={handleFreeTransform}
                   data-testid="edit-menu-free-transform-button"

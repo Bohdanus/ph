@@ -13,6 +13,7 @@ import {
   restoreColorSamplers,
   syncColorSamplerFrame,
   colorSamplerEpoch,
+  isCurrentColorSampler,
   useColorSamplers,
 } from '../color-sampler-store.ts';
 
@@ -379,6 +380,20 @@ describe('captureColorSamplers and restoreColorSamplers', () => {
     const before = colorSamplerEpoch();
     restoreColorSamplers(captureColorSamplers());
     expect(colorSamplerEpoch()).not.toBe(before);
+  });
+
+  it('requires both the exact marker instance and its frame activation', () => {
+    syncColorSamplerFrame(frame('A'));
+    addColorSampler({ x: 1, y: 1 }, SAMPLE);
+    const snapshot = captureColorSamplers();
+    const marker = snapshot.samplers[0];
+    const before = colorSamplerEpoch();
+
+    expect(isCurrentColorSampler(marker, before)).toBe(true);
+    expect(isCurrentColorSampler({ ...marker }, before)).toBe(false);
+    restoreColorSamplers(snapshot);
+    expect(isCurrentColorSampler(marker, before)).toBe(false);
+    expect(isCurrentColorSampler(marker, colorSamplerEpoch())).toBe(true);
   });
 });
 

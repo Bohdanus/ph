@@ -816,8 +816,8 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
   };
 
   const handlePointerCancel = (event: PointerEvent<HTMLDivElement>) => {
-    // Cancellation ends only the gesture whose pointerId matches this event. A second pointer may
-    // receive its own cancel while the captured selection drag is still in progress.
+    // Capture can be revoked while the pointer is still down. Cancel only the gesture whose
+    // pointer owns this event, including when a second pointer loses its capture.
     if (abortSelectionDrag(event)) return;
 
     if (isFreehand) {
@@ -1060,6 +1060,7 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
       onPointerUp={handlePointerUp}
       onPointerLeave={handlePointerLeave}
       onPointerCancel={handlePointerCancel}
+      onLostPointerCapture={handlePointerCancel}
       style={{ userSelect: 'none' }}
     />
   );

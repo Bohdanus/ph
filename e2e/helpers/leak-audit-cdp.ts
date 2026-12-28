@@ -37,15 +37,17 @@ export type DomReading = { canvases: number; rows: number; current: number };
 
 /**
  * Runs inside the page (`page.evaluate(readDocumentCounts)`): canvas elements, history rows, and the index,
- * counted from the top, of the row marked "Current state" (-1 when none is). It must stay self-contained, because
- * Playwright serialises its source.
+ * counted from the newest row, of the row marked "Current state" (-1 when none is). The panel lists the newest entry
+ * last, so the newest row is the one at the end and the opening state is `rows - 1` from it. It must stay
+ * self-contained, because Playwright serialises its source.
  */
 export function readDocumentCounts(): DomReading {
   const rows = Array.from(document.querySelectorAll('li[title="Click to go back to this state"]'));
+  const marked = rows.findIndex((row) => row.querySelector('[title="Current state"]') !== null);
   return {
     canvases: document.querySelectorAll('canvas').length,
     rows: rows.length,
-    current: rows.findIndex((row) => row.querySelector('[title="Current state"]') !== null),
+    current: marked === -1 ? -1 : rows.length - 1 - marked,
   };
 }
 
@@ -542,7 +544,7 @@ export async function readSnapshot(context: AuditContext): Promise<AuditSnapshot
     liveOffscreenCanvas: await liveObjects(context, 'OffscreenCanvas'),
     liveImageBitmap: await liveObjects(context, 'ImageBitmap'),
     historyRows: dom.rows,
-    currentFromTop: dom.current,
+    currentFromNewest: dom.current,
   };
 }
 
