@@ -13,7 +13,9 @@
  * made, the previous record stays, and the next accepted autosave writes once; the same actions run after the encode
  * but before its result is used are refused by the fences after it; run before the capture, while the write is held, or
  * after it, they store the right state; a cache-only promotion and a park-and-return are harmless. The one action the
- * key cannot see (Undo then Redo, same cursor and branch) is in
+ * key cannot see (Undo then Redo, same cursor and branch) returns to the captured key with the captured raster closed:
+ * `savePsd` refuses that layer, the previous record stays, the failure is reported, and the next autosave stores the
+ * accepted state. What that case still lacks (drawing from a live raster, so that no failure is reported at all) is in
  * `AutoSaveContext.held-codec-import.open-defect.test.tsx`.
  *
  * What is real: the providers, `useApp`, `useLayers`, `useHistory`, the presentation scope that closes promoted bitmaps,
@@ -424,6 +426,31 @@ describe('actions the dirty key cannot see, or that leave the captured rasters a
       expect(result.errors).toEqual([]);
       expect(result.pendingTimers).toBe(0);
       expectCustody(result);
+    }
+  );
+});
+
+describe('Undo then Redo while the import is held: the export refuses the closed raster', () => {
+  // Both actions are accepted, the dirty key is the one the encode captured, and the Undo closed the raster the capture
+  // aliased: no fence that compares keys can see it, so the refusal comes from the export itself (a browser reports a
+  // closed bitmap as 0 by 0).
+  it.each<[string, readonly ActionName[]]>([
+    ['Undo then Redo', ['undo+redo']],
+    ['two Undos then two Redos', ['undo', 'undo', 'redo', 'redo']],
+  ])(
+    '%s: nothing empty is stored, the failure is reported once, and the accepted state is stored afterwards',
+    async (_label, actions) => {
+      const result = await run(actions);
+      expect(result.keyAfter).toBe(result.keyAtCapture);
+      expect(result.errors).toEqual([expect.stringContaining('PSD raster source unavailable: photo')]);
+      expect(result.writesAtRelease).toEqual([]);
+      expect(
+        everything(result)
+          .map(judge)
+          .filter((verdict) => verdict !== 'ok')
+      ).toEqual([]);
+      expect(result.laterWrites.length).toBeGreaterThan(0);
+      expect(judge(result.slotLater)).toBe('ok');
     }
   );
 });
