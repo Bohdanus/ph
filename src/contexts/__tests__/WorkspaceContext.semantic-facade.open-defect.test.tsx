@@ -159,8 +159,8 @@ describe('PEDEC-50 public Workspace facade and coherent acceptance (PEWORK-1753)
     'does not expose raw registry writer %s at the runtime boundary',
     (entry) => {
       const editor = mountAB();
-      // Neither a TS Pick nor a readonly annotation is sufficient: the callable property must be absent at runtime.
-      expect(typeof Reflect.get(editor.workspace, entry)).not.toBe('function');
+      // A TS Pick or an undefined placeholder is not a private runtime facade.
+      expect(Reflect.has(editor.workspace, entry)).toBe(false);
     }
   );
 
@@ -179,7 +179,9 @@ describe('PEDEC-50 public Workspace facade and coherent acceptance (PEWORK-1753)
       if (data.history?.[0]) Reflect.set(data.history[0], 'id', 'illegal-history');
       if (data.selections?.[0]?.points[0]?.[0]) Reflect.set(data.selections[0].points[0][0], 'x', 55);
       if (data.layers?.art) {
-        exposedBacking = Boolean(data.layers.art.bitmap);
+        exposedBacking =
+          Boolean(data.layers.art.bitmap) ||
+          (data.layers.art.source?.kind === 'image' && Boolean(data.layers.art.source.bitmap));
         Reflect.set(data.layers.art, 'name', 'illegal-layer');
       }
       expect(editor.topology()).toEqual(before);
@@ -210,6 +212,12 @@ describe('PEDEC-50 public Workspace facade and coherent acceptance (PEWORK-1753)
     // Every observable epoch is a complete pair. The final state alone is not the oracle.
     expect(
       snapshots.every(({ activeId, identities, live }) => identities.find(([id]) => id === activeId)?.[1] === live)
+    ).toBe(true);
+    expect(
+      snapshots.some(
+        ({ activeId, identities, live }) =>
+          live === editor.b && identities.find(([id]) => id === activeId)?.[1] === editor.b
+      )
     ).toBe(true);
   });
 
