@@ -19,7 +19,7 @@ const module = (tasks) => ({
   filepath: '/checkout/src/example.test.ts',
   tasks,
 });
-const blob = (files, errors = []) => stringify(['5.0.5', files, errors, null, 123, {}]);
+const blob = (files, errors = []) => stringify(['5.1.2', files, errors, null, 123, {}]);
 const request = (files, overrides = {}) => ({
   blob: blob(files),
   expected: provenance,
@@ -123,7 +123,7 @@ describe('named Vitest proof', () => {
     });
   });
 
-  describe('hook failures and shapes taken from a real Vitest 5.0.5 report', () => {
+  describe('hook failures and shapes taken from a real Vitest report', () => {
     // Real shapes: a failing afterAll leaves its children `pass` but gives the suite `result.errors`; a failing
     // sibling makes every ancestor `state: fail` with NO errors of its own; a failing beforeAll skips the children.
     const withResult = (task, result) => ({ ...task, result });

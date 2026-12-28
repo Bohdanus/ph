@@ -1010,19 +1010,57 @@ describe('SingleRowColumnMarqueeToolArea', () => {
       expect(dispatchMock).toHaveBeenLastCalledWith({ type: 'CANCEL_SELECTION_DRAFT' });
     });
 
-    it('snaps an abandoned MOVE back without writing anything', () => {
-      storeState.selections = [bandSelection(60)];
-      storeState.activeSelectionId = 'selection-1';
+    it.each(BOTH_TOOL_NAMES)('%s cancels its own lost capture and accepts a fresh drag', (toolName) => {
+      storeState.toolName = toolName;
       const toolArea = renderArea();
 
-      fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, ...canvas(100, 60) });
-      fireEvent.pointerMove(toolArea, { button: 0, pointerId: 1, ...canvas(100, 90) });
-      fireEvent.pointerCancel(toolArea, { button: 0, pointerId: 1, ...canvas(100, 90) });
+      fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, ...canvas(5, 20) });
+      fireEvent.pointerMove(toolArea, { pointerId: 1, ...canvas(30, 45) });
+      fireEvent.lostPointerCapture(toolArea, { pointerId: 2, buttons: 1 });
+      expect(isDocumentGestureOpen()).toBe(true);
+      expect(pointerState.activePointer).toBe(1);
 
-      // The store still shows the un-moved band, so the repaint is the snap-back. No draft was
-      // opened by this press, so none is cancelled — the cancel dispatch is the create arm's.
-      expect(dispatchedTypes()).toEqual([]);
+      fireEvent.lostPointerCapture(toolArea, { pointerId: 1, buttons: 1 });
+      expect(isDocumentGestureOpen()).toBe(false);
+      expect(pointerState.activePointer).toBeNull();
+      fireEvent.pointerUp(toolArea, { button: 0, pointerId: 1, ...canvas(30, 45) });
+      expect(selectionEdits()).toEqual([]);
+      expect(dispatchedTypes()).toEqual(['START_SELECTION_DRAFT', 'CANCEL_SELECTION_DRAFT']);
+
+      fireEvent.pointerDown(toolArea, { button: 0, pointerId: 2, ...canvas(5, 20) });
+      expect(pointerState.activePointer).toBe(2);
+      fireEvent.pointerUp(toolArea, { button: 0, pointerId: 2, ...canvas(30, 45) });
+      fireEvent.lostPointerCapture(toolArea, { pointerId: 2, buttons: 0 });
+      expect(dispatchedTypes()).toEqual([
+        'START_SELECTION_DRAFT',
+        'CANCEL_SELECTION_DRAFT',
+        'START_SELECTION_DRAFT',
+        'COMMIT_DOCUMENT_EDIT',
+      ]);
+      expect(isDocumentGestureOpen()).toBe(false);
     });
+
+    it.each(['pointerCancel', 'lostPointerCapture'] as const)(
+      'abandons a move on %s without writing History',
+      (end) => {
+        storeState.selections = [bandSelection(60)];
+        storeState.activeSelectionId = 'selection-1';
+        const toolArea = renderArea();
+
+        fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, ...canvas(100, 60) });
+        fireEvent.pointerMove(toolArea, { button: 0, pointerId: 1, ...canvas(100, 90) });
+        expect(readSelectionDragPreview()?.kind).toBe('follow');
+        fireEvent[end](toolArea, { button: 0, pointerId: 1, ...canvas(100, 90) });
+        expect(readSelectionDragPreview()).toBeNull();
+        expect(isDocumentGestureOpen()).toBe(false);
+        expect(pointerState.activePointer).toBeNull();
+        fireEvent.pointerUp(toolArea, { button: 0, pointerId: 1, ...canvas(100, 90) });
+
+        // The store still shows the un-moved band, so the repaint is the snap-back. No draft was
+        // opened by this press, so none is cancelled — the cancel dispatch is the create arm's.
+        expect(dispatchedTypes()).toEqual([]);
+      }
+    );
 
     it('commits nothing on the release of a press it refused', () => {
       const toolArea = renderArea();

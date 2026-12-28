@@ -55,8 +55,8 @@ export type CloneStampToolArgs = {
    */
   sample?: CloneStampSample;
   /**
-   * Composite modes only: the document bounds of the raster the points address, at stroke start. A
-   * replay places that raster in the composite by them, so a layer moved since clones the same pixels.
+   * Composite modes only: the bounds of the raster the local points address at stroke start.
+   * A staged replay position takes precedence over this recorded origin.
    */
   layerBounds?: Pos;
   /** Selection snapshot in processor-raster coordinates. */
@@ -455,7 +455,7 @@ const cloneStroke = (
  * holding the very object it already had, and the preview would show no edit at all.
  */
 export const cloneStamp =
-  ({ bitmap, size, documentSample, documentReadback }: ProcessorToolParams) =>
+  ({ bitmap, size, documentSample, documentReadback, layerOrigin }: ProcessorToolParams) =>
   (args: CloneStampToolArgs): ToolResult => {
     const {
       size: tipSize,
@@ -473,7 +473,7 @@ export const cloneStamp =
     let composite: CompositeRead | null = null;
     if (requiresDocumentSample(args)) {
       if (!documentSample || !layerBounds) throw new DocumentSampleMissingError('clone-stamp');
-      composite = { sample: documentSample, layerBounds, readback: documentReadback ?? {} };
+      composite = { sample: documentSample, layerBounds: layerOrigin ?? layerBounds, readback: documentReadback ?? {} };
     }
 
     const canvas = new OffscreenCanvas(size.width, size.height);

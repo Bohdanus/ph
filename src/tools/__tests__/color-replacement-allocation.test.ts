@@ -80,9 +80,13 @@ const argsFor = (limits: ColorReplacementToolArgs['limits'], smoothness: number)
   points: [{ x: 20.5, y: 32.5 }],
 });
 
-const measure = (limits: ColorReplacementToolArgs['limits'], smoothness: number) => {
+const measure = (
+  limits: ColorReplacementToolArgs['limits'],
+  smoothness: number,
+  sampleColor: ColorReplacementToolArgs['sampleColor'] = argsFor(limits, smoothness).sampleColor
+) => {
   const image = buildImage();
-  const args = argsFor(limits, smoothness);
+  const args = { ...argsFor(limits, smoothness), sampleColor };
   let changed = 0;
 
   const allocations = recordAllocations(() => {
@@ -123,6 +127,16 @@ describe('Color Replacement allocation footprint (measured in the test)', () => 
 
     expect(result.changed).toBeGreaterThan(0);
     expect(result.bytesPerPixel).toBe(13);
+  });
+
+  it('contiguous, nothing under the brush matches the sample: the flood queue is never allocated', () => {
+    const result = measure('contiguous', 0, { r: 255, g: 255, b: 255, a: 255 });
+
+    expect(result.changed).toBe(0);
+    expect(result.allocations.map((allocation) => allocation.constructor).sort()).toEqual(
+      ['Float32Array', 'Uint8Array'].sort()
+    );
+    expect(result.bytesPerPixel).toBe(5);
   });
 
   it('discontinuous, smoothness 25: Float32 coverage + Uint8 eligibility + blur buffer', () => {
