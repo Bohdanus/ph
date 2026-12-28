@@ -182,7 +182,8 @@ test('applying the migration again changes nothing, and the rollback restores th
   assert.deepEqual({ acl: await acl(), guards: await truncateGuards(), rows: await contents() }, before);
   await db.query("set ph.rollback_authorized_by = 'test'");
   await as('king_owner', rollback);
-  await db.query('reset ph.rollback_authorized_by');
+  // One authorization, one run.
+  await assert.rejects(as('king_owner', rollback), /PEWORK-235 rollback refused/);
   assert.deepEqual(await acl(), originalAcl);
   assert.deepEqual(await truncateGuards(), []);
   assert.deepEqual(await contents(), rows);
