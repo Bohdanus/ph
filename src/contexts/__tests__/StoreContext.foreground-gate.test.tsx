@@ -150,6 +150,7 @@ describe('the policy table', () => {
       .sort();
     expect(settle).toEqual([
       'ADOPT_LAYER_BITMAPS',
+      'APPLY_SAVE_RECEIPT',
       'CANCEL_SELECTION_DRAFT',
       'PROMOTE_LAYER_PRESENTATIONS',
       'RELEASE_PARKED_DOCUMENT',

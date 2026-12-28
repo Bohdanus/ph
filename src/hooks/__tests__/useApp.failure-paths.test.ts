@@ -212,12 +212,17 @@ describe('useApp failure paths', () => {
     );
   });
 
-  it('marks the document as saved through a batched update', () => {
+  it('hands the Store an exact receipt of the save: the document, the name and the cursor it was at', () => {
+    Object.assign(harness.state, { documentId: 'doc-1', documentRevision: 3, branchRevision: 1, historyIndex: 4 });
     useApp().handleImageSave({ fileName: 'out.png', format: 'image/png' });
 
     expect(harness.dispatch).toHaveBeenCalledExactlyOnceWith({
-      type: 'BATCH_UPDATES',
-      payload: { fileName: 'out.png', hasUnsavedChanges: false },
+      type: 'APPLY_SAVE_RECEIPT',
+      payload: {
+        documentId: 'doc-1',
+        fileName: 'out.png',
+        unchangedAt: { documentRevision: 3, branchRevision: 1, historyIndex: 4 },
+      },
     });
   });
 

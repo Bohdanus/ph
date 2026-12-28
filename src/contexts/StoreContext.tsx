@@ -363,6 +363,14 @@ type StoreUpdates = Partial<
   >
 >;
 
+/** What a Save leaves with the Store (see `APPLY_SAVE_RECEIPT`). */
+export type SaveReceipt = {
+  documentId: string;
+  fileName: string;
+  /** Present only when the live document is the one the file holds: the revisions the save was applied at. */
+  unchangedAt?: { documentRevision: number; branchRevision: number; historyIndex: number };
+};
+
 /**
  * `BATCH_UPDATES` is the intended shape of a metadata-only batch. The action
  * keeps the wider legacy payload for compatibility with existing callers; no
@@ -467,6 +475,12 @@ export type Action =
    * hidden inside a metadata batch.
    */
   | { type: 'BATCH_UPDATES'; payload: StoreUpdates }
+  /**
+   * What an accepted Save reports back, as an exact receipt instead of a metadata batch (PEWORK-1749). It names the document the file
+   * was written from and, when that document has not changed since, the cursor it was at. It renames only that document, and marks
+   * it saved only if it is still at that cursor; a receipt for any other document, a reopened one included, changes nothing.
+   */
+  | { type: 'APPLY_SAVE_RECEIPT'; payload: SaveReceipt }
   | {
       type: 'COMMIT_DOCUMENT_EDIT';
       payload: CommitDocumentEditIntentPayload | CommitDocumentEditCommittedPayload;
@@ -614,6 +628,7 @@ export const SHELL_ACTION_POLICY = {
   PROMOTE_LAYER_PRESENTATIONS: 'allowed',
   REORDER_LAYERS: 'refused',
   BATCH_UPDATES: 'refused',
+  APPLY_SAVE_RECEIPT: 'refused',
   COMMIT_DOCUMENT_EDIT: 'refused',
   APPLY_HISTORY_REPLAY: 'refused',
   REPLACE_DOCUMENT: 'refused',
@@ -666,6 +681,9 @@ export const FOREGROUND_ACTION_POLICY = {
   PROMOTE_LAYER_PRESENTATIONS: 'settle',
   REORDER_LAYERS: 'owner',
   BATCH_UPDATES: 'owner',
+  // The one document write that is not the decoding command's own: a Save that finished while a file decodes reports the document it
+  // wrote, and the Store applies it only to that document, only as far as the document still matches it (see the reducer).
+  APPLY_SAVE_RECEIPT: 'settle',
   COMMIT_DOCUMENT_EDIT: 'owner',
   APPLY_HISTORY_REPLAY: 'owner',
   REPLACE_DOCUMENT: 'owner',
@@ -1243,6 +1261,20 @@ function reducer(state: StoreData, action: StoreAction): StoreData {
       // this action here. The arm is a no-op that keeps the switch exhaustive,
       // so a new action kind cannot be added without a transition of its own.
       return state;
+    case 'APPLY_SAVE_RECEIPT': {
+      const { documentId, fileName, unchangedAt } = action.payload;
+      // Another document is live (a replacement, a reopened copy, another photo): this Save is not about it.
+      if (state.documentId !== documentId) return state;
+      const unchanged =
+        unchangedAt !== undefined &&
+        state.documentRevision === unchangedAt.documentRevision &&
+        state.branchRevision === unchangedAt.branchRevision &&
+        state.historyIndex === unchangedAt.historyIndex;
+      // Marked saved only when nothing has moved since the file was written; otherwise the document takes the name and stays unsaved.
+      return unchanged
+        ? reducer(state, { type: 'BATCH_UPDATES', payload: { fileName, hasUnsavedChanges: false } })
+        : { ...state, fileName };
+    }
     case 'BATCH_UPDATES':
       // Metadata-only in production (the sole writer passes `fileName` and
       // `hasUnsavedChanges`). The wider legacy payload type still admits

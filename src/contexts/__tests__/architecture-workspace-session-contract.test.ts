@@ -29,7 +29,7 @@
  *    session-owned, app-owned or surface-bound, so a new one cannot arrive unclassified;
  *  - every module-level `let` in `src/contexts` and `src/hooks` has a verdict.
  *
- * OWNERSHIP MAP (the classification tables below are the literal map): 30 reducer actions and about
+ * OWNERSHIP MAP (the classification tables below are the literal map): 32 reducer actions and about
  * thirty `StoreData` fields are session-owned; palette, tool name and the selection clipboard are
  * app-owned; the four canvas refs are surface-bound and re-bound on activation.
  *
@@ -891,6 +891,7 @@ const ACTION_OWNERSHIP = {
   PROMOTE_LAYER_PRESENTATIONS: 'session',
   ADOPT_LAYER_BITMAPS: 'session',
   BATCH_UPDATES: 'session',
+  APPLY_SAVE_RECEIPT: 'session',
   REORDER_LAYERS: 'session',
   COMMIT_DOCUMENT_EDIT: 'session',
   APPLY_HISTORY_REPLAY: 'session',
@@ -1105,6 +1106,10 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
   'src/contexts/save-freshness.ts checks': [
     'app-global',
     'a WeakMap keyed by one Save result object; the check compares the document that result was written from',
+  ],
+  'src/contexts/save-freshness.ts writtenFrom': [
+    'app-global',
+    'a WeakMap keyed by one Save result object, to the id of the document that file was written from (null: the writer had none); retains nothing once the result is dropped (PEWORK-1749)',
   ],
   'src/contexts/foreground-authority.ts running': [
     'app-global',
@@ -1383,12 +1388,12 @@ describe('census: the store actions, fields and module state, classified', () =>
     expect(new Set(actions).size).toBe(actions.length);
     expect(actions.filter((a) => !Object.hasOwn(ACTION_OWNERSHIP, a))).toEqual([]);
     expect(Object.keys(ACTION_OWNERSHIP).filter((a) => !actions.includes(a))).toEqual([]);
-    expect(actions.length).toBe(38);
+    expect(actions.length).toBe(39);
   });
 
-  it('31 actions are session-owned, six are app-owned, and one is a typed no-op', () => {
+  it('32 actions are session-owned, six are app-owned, and one is a typed no-op', () => {
     const count = (kind: string) => Object.values(ACTION_OWNERSHIP).filter((v) => v === kind).length;
-    expect(count('session')).toBe(31);
+    expect(count('session')).toBe(32);
     expect(count('app')).toBe(6);
     expect(count('no-op')).toBe(1);
   });

@@ -1,8 +1,8 @@
 import { prepareDocumentSurfaces } from '../util/document-surfaces.ts';
-import { documentSinceSaveAtApply } from '../contexts/save-freshness.ts';
+import { documentSinceSaveAtApply, savedDocumentId } from '../contexts/save-freshness.ts';
 import { currentDevicePixelRatio } from './useDevicePixelRatio.ts';
 import type { BitmapSource, Size } from '../contexts/general-types.ts';
-import { useStore, type StoreMetadataUpdates } from '../contexts/StoreContext.tsx';
+import { useStore } from '../contexts/StoreContext.tsx';
 import type { ReplacementApproval } from '../contexts/UnsavedChangesContext.tsx';
 import type { Layer, LayersRecord } from '../contexts/layer-types.ts';
 import type { NewDocumentBlankParams, ToolName } from '../contexts/tool-types.ts';
@@ -202,14 +202,30 @@ export const useApp = (): UseAppType => {
     const documentSinceSave = documentSinceSaveAtApply(response);
     // The file belongs to a document that is no longer live: neither its name nor its save state applies here.
     if (documentSinceSave === 'replaced') return;
-    // The live state is newer than the file: it takes the name but stays unsaved (PEWORK-1429).
-    if (documentSinceSave === 'edited') {
-      _setFileName(fileName);
-      return;
-    }
-    // Save state is the only thing a batch is allowed to carry.
-    const metadata: StoreMetadataUpdates = { fileName, hasUnsavedChanges: false };
-    dispatch({ type: 'BATCH_UPDATES', payload: metadata });
+    // The receipt names the document the file was written from (the writer's record; the live one only when none was kept) and, when
+    // nothing moved since, the cursor it is at now: the Store applies it to that document alone, and marks it saved only if the
+    // cursor is still there when it reduces, as a Save that finishes while a file decodes must be (PEWORK-1749). A live state newer
+    // than the file takes the name but stays unsaved (PEWORK-1429).
+    const written = savedDocumentId(response);
+    // A writer that had no document to record cannot say which one the file holds, so no live document is named for it.
+    if (written === null) return;
+    const live = getCurrentState();
+    dispatch({
+      type: 'APPLY_SAVE_RECEIPT',
+      payload: {
+        documentId: written ?? live.documentId,
+        fileName,
+        ...(documentSinceSave === 'edited'
+          ? {}
+          : {
+              unchangedAt: {
+                documentRevision: live.documentRevision,
+                branchRevision: live.branchRevision,
+                historyIndex: live.historyIndex,
+              },
+            }),
+      },
+    });
   }
 
   function _setFileName(fileName: string) {

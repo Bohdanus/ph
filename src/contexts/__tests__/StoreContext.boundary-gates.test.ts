@@ -250,6 +250,7 @@ const ALL_PUBLIC_ACTIONS: Record<PublicAction['type'], true> = {
   PROMOTE_LAYER_PRESENTATIONS: true,
   REORDER_LAYERS: true,
   BATCH_UPDATES: true,
+  APPLY_SAVE_RECEIPT: true,
   COMMIT_DOCUMENT_EDIT: true,
   APPLY_HISTORY_REPLAY: true,
   REPLACE_DOCUMENT: true,
@@ -430,7 +431,7 @@ describe('StoreContext boundary gates', () => {
 
   it('keeps the public action union exhaustive and rejects internal actions', () => {
     const actionTypes = Object.keys(ALL_PUBLIC_ACTIONS) as PublicAction['type'][];
-    expect(actionTypes).toHaveLength(35);
+    expect(actionTypes).toHaveLength(36);
     expect(new Set(actionTypes).size).toBe(actionTypes.length);
     expect(ALL_PUBLIC_ACTIONS as Record<Action['type'], true>).toEqual(ALL_PUBLIC_ACTIONS);
 

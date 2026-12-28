@@ -377,6 +377,7 @@ const SAMPLES: Record<ActionType, (h: Shell) => Record<string, unknown>> = {
   }),
   REORDER_LAYERS: () => ({ payload: { layerToMoveId: 'target', afterWhichLayerId: null } }),
   BATCH_UPDATES: () => ({ payload: { fileName: 'late.png', hasUnsavedChanges: true } }),
+  APPLY_SAVE_RECEIPT: () => ({ payload: { documentId: 'late-document', fileName: 'late.png' } }),
   COMMIT_DOCUMENT_EDIT: () => ({
     payload: {
       updates: { layers: photoLayers('late') },

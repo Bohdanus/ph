@@ -50,6 +50,7 @@ const qualificationInventory = {
   PROMOTE_LAYER_PRESENTATIONS: 'receipt',
   REORDER_LAYERS: 'owner',
   BATCH_UPDATES: 'owner',
+  APPLY_SAVE_RECEIPT: 'receipt',
   COMMIT_DOCUMENT_EDIT: 'owner',
   APPLY_HISTORY_REPLAY: 'owner',
   REPLACE_DOCUMENT: 'owner',
@@ -304,6 +305,7 @@ describe('Store foreground authority qualification (PEWORK-1749)', () => {
     expect(qualificationInventory.SET_TOOL_NAME).toBe('owner');
     expect(qualificationInventory.ADOPT_LAYER_BITMAPS).toBe('receipt');
     expect(qualificationInventory.BATCH_UPDATES).toBe('owner');
+    expect(qualificationInventory.APPLY_SAVE_RECEIPT).toBe('receipt');
   });
 
   // Control: these are valid mutations against a live document, not trivially refused/no-op actions.

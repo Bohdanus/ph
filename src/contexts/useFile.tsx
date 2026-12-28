@@ -949,7 +949,7 @@ export const FileProvider = ({ children }: FileProviderProps) => {
           ...(quality === undefined ? {} : { quality }),
           ...(since ? { documentSinceSave: since } : {}),
         };
-        saveResolverRef.current?.(rememberSaveFreshness(response, sinceNow));
+        saveResolverRef.current?.(rememberSaveFreshness(response, sinceNow, openedStoreSnapshot?.documentId ?? null));
         saveResolverRef.current = null;
         // The teardown belongs to the success branch, NOT to `finally`. A `finally` runs on
         // every exit, so it conflated "the attempt finished" with "the save worked" and tore
