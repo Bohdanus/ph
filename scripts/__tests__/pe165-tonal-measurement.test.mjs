@@ -93,6 +93,16 @@ describe('PEWORK-165 tonal accumulation measurement', () => {
     expect([...new Set(found.map((item) => item.verdict))]).toEqual(['undecided']);
   });
 
+  it('lists a case it cannot scale or that one side did not measure, never leaving it out as the same', () => {
+    const weak = run(MODELS.coverage);
+    weak['dodge.pass-1'].effect = [0.8, 0.8];
+    const partial = run(MODELS.coverage);
+    delete partial['dodge.hold-2s'];
+
+    expect(compare(run(MODELS.distance), weak)).toContainEqual({ id: 'dodge.pass-3-quick', verdict: 'undecided' });
+    expect(compare(run(MODELS.coverage), partial)).toContainEqual({ id: 'dodge.hold-2s', verdict: 'undecided' });
+  });
+
   it('counts the spread of the single pass against every multiple of it', () => {
     const shaky = run(MODELS.coverage);
     shaky['dodge.pass-1'].spread = 6;

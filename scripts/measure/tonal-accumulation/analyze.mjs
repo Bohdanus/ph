@@ -162,9 +162,11 @@ export function compare(left, right, cases = expandCases()) {
     };
   };
   return cases.flatMap((item) => {
+    if (!left[item.id] && !right[item.id]) return [];
     const a = scaled(left, item.id, referenceOf(item));
     const b = scaled(right, item.id, referenceOf(item));
-    if (!a || !b) return [];
+    // Measured by one side only, or one side's single pass is too weak to scale by.
+    if (!a || !b) return [{ id: item.id, verdict: 'undecided' }];
     const difference = Math.max(...a.values.map((value, index) => Math.abs(value - b.values[index])));
     const apart = a.ranges.some(([low, high], index) => low > b.ranges[index][1] || high < b.ranges[index][0]);
     // A range one pass wide is a multiple known to within half a pass either way.

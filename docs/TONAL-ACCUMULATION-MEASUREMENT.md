@@ -85,8 +85,9 @@ browser batched pointer events.
 To compare two applications, run the same cases in both and pass
 `--compare <other-results>`. Each case is scaled by that application's own single
 pass first, so a different tone curve alone is not reported. A case is listed as
-`differs`, or as `undecided` when a repeat is missing or the multiples are not
-known to within half a pass; the spread of the single pass counts against them.
+`differs`, or as `undecided` when a repeat or one side is missing, the single pass
+is too weak to scale by, or the multiples are not known to within half a pass; the
+spread of the single pass counts against them.
 
 This app has no airbrush button and no spacing setting for these three tools, so
 the `-airbrush` groups and the `spacing-1` and `spacing-100` variants cannot be run
