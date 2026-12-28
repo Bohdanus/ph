@@ -34,6 +34,10 @@ export interface OpenPhysicalScope {
    * module that owns that memory under its own name (so a module evaluated again replaces its question instead of adding one), are
    * not cleared between tests, and are asked only where a producer the lane admits starts to decode (an Open, a drop, Add Photo,
    * Recover): a New and a bare hold decode nothing and are granted, and a paste, which does not go through the lane, is outside it.
+   *
+   * The lane itself registers one for each refused result whose backing it could not confirm freed (PEWORK-1747), under a key of its
+   * own, and the question removes itself once a retry confirms: it keeps producers out for exactly as long as that memory is not
+   * confirmed gone, and holds the result it cannot free, never an accepted one.
    */
   readonly unconfirmed: Map<string, () => boolean>;
 }

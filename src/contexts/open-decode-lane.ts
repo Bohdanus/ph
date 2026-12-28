@@ -14,7 +14,7 @@
  */
 import { releaseCanvas } from '../util/release-canvas.ts';
 import { runAsForegroundOwner } from './foreground-authority.ts';
-import { createOpenPhysicalScope, type OpenPhysicalScope } from './open-physical-scope.ts';
+import { createOpenPhysicalScope, openPhysicalScope, type OpenPhysicalScope } from './open-physical-scope.ts';
 import type { ReplacementApproval } from './UnsavedChangesContext.tsx';
 import type { ImageUploadResponse } from './useFile.tsx';
 
@@ -147,32 +147,72 @@ interface ReservationHandle extends OpenReservation {
 }
 
 /**
- * Frees the pixels of a result that no document holds. Each canvas and each side of it is tried on its own, so one that cannot
- * be reset stops nothing else, and nothing is thrown: the custody and the caller's own answer stand.
+ * One try at freeing what a result that no document holds still owns. Each canvas, each side of it and each layer record is tried
+ * on its own, so one that cannot be reset or read stops nothing else, and nothing is thrown: the custody and the caller's own
+ * answer stand. It answers whether anything is still not confirmed freed, and pushes what threw onto `failures`.
+ *
+ * Confirmed means only that the step took effect where it can be read back: a canvas that reads 0 by 0, an image whose source was
+ * removed without an error. It is not a measure of what the browser holds. A canvas or a layer that cannot be read at all is not
+ * confirmed, and neither is one whose reset did not take.
  */
-function discard(data: ImageUploadResponse) {
-  const failures: unknown[] = [];
-  if ('image' in data) {
+function retirePass(data: ImageUploadResponse, failures: unknown[]): boolean {
+  let unconfirmed = false;
+  const attempt = (step: () => boolean) => {
     try {
-      data.image.removeAttribute?.('src');
+      if (step()) unconfirmed = true;
     } catch (error) {
       failures.push(error);
+      unconfirmed = true;
     }
+  };
+  if ('image' in data) {
+    attempt(() => {
+      data.image.removeAttribute?.('src');
+      return false;
+    });
   } else if ('document' in data) {
-    try {
-      // Each canvas once, however many layers share it.
-      const released = new Set<unknown>();
-      for (const layer of Object.values(data.document.layers)) {
-        try {
-          const raster = layer.bitmap as { getContext?: unknown; width: number; height: number } | null | undefined;
-          if (raster?.getContext && !released.has(raster)) {
-            released.add(raster);
-            releaseCanvas(raster);
-          }
-        } catch (error) {
-          failures.push(error);
-        }
+    attempt(() => {
+      const layers = data.document.layers;
+      // Each canvas once, however many layers share it. The keys are listed first and each record is read on its own, so a record
+      // that cannot be read does not hide the ones beside it.
+      const seen = new Set<unknown>();
+      for (const key of Object.keys(layers)) {
+        attempt(() => {
+          const raster = layers[key]?.bitmap as
+            { getContext?: unknown; width: number; height: number } | null | undefined;
+          if (!raster?.getContext || seen.has(raster)) return false;
+          seen.add(raster);
+          const standing = () => raster.width !== 0 || raster.height !== 0;
+          // A canvas that already reads 0 by 0 has nothing left to give back, which is also what a repeated try finds.
+          if (standing()) releaseCanvas(raster);
+          return standing();
+        });
       }
+      return false;
+    });
+  }
+  return unconfirmed;
+}
+
+/**
+ * Frees the pixels of a result that no document holds. What cannot be confirmed freed is registered with the page scope as a
+ * question every producer the lane admits asks before it starts (PEWORK-1747, `OpenPhysicalScope.unconfirmed`): it tries the
+ * freeing again, answers yes while any of it is still not confirmed, and removes itself once it is. So a refused file whose backing
+ * would not reset keeps independent Opens, drops, Add Photo and Recover out, beside the lane that refused it and a replaced
+ * provider's, exactly as long as the memory is not confirmed gone, and no longer. It holds the result it cannot free, and nothing
+ * of an accepted one.
+ */
+function discard(data: ImageUploadResponse, scope: OpenPhysicalScope) {
+  const failures: unknown[] = [];
+  if (retirePass(data, failures)) {
+    try {
+      // One key for each result, made without anything that can fail: a hand-back never throws, whatever it is handing back.
+      const key = `open-decode-lane:unretired:${Date.now().toString(36)}:${Math.random().toString(36).slice(2)}`;
+      scope.unconfirmed.set(key, () => {
+        const stillUnconfirmed = retirePass(data, []);
+        if (!stillUnconfirmed) scope.unconfirmed.delete(key);
+        return stillUnconfirmed;
+      });
     } catch (error) {
       failures.push(error);
     }
@@ -382,7 +422,7 @@ export function createOpenDecodeLane(
         released = true;
         // The custody is handed on even when freeing the refused file throws. A document that holds the data is never freed.
         try {
-          if (outcome === 'refused' || (outcome === undefined && refused)) discard(data);
+          if (outcome === 'refused' || (outcome === undefined && refused)) discard(data, physical);
         } finally {
           end(token);
         }
@@ -434,7 +474,7 @@ export function createOpenDecodeLane(
     const commandWanted = wanted();
     if (!alive(born)) {
       try {
-        discard(data);
+        discard(data, physical);
       } finally {
         end(token);
       }
@@ -617,8 +657,8 @@ export function outcomeOfFailure(error: unknown, data: ImageUploadResponse): Ope
  * (Recover): the same freeing a refused claim does, once per canvas, and nothing is thrown. Only for data whose import said it
  * opened nothing from it, `refused` by its answer or by a failure marked as before publication.
  */
-export function discardUnpublished(data: ImageUploadResponse): void {
-  discard(data);
+export function discardUnpublished(data: ImageUploadResponse, scope: OpenPhysicalScope = openPhysicalScope()): void {
+  discard(data, scope);
 }
 
 /**
