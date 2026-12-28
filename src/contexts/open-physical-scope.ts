@@ -177,12 +177,15 @@ export class OpenPhysicalScope {
     // nothing decodes any more or because an outer section still holds (PEMSG-7900).
     const inner = this.#running.at(-1);
     if (inner) {
-      if (!this.#decoding.has(inner.token)) return false;
+      // The permission is asked first and custody is looked at afterwards, so a permission that ends the custody while it answers
+      // does not pass on the strength of a check made before it ran (PEMSG-7967).
+      let permitted: boolean;
       try {
-        return inner.permitted();
+        permitted = inner.permitted();
       } catch {
         return false;
       }
+      return permitted && this.#decoding.has(inner.token);
     }
     return this.#decoding.size === 0;
   }
@@ -251,9 +254,16 @@ export class OpenPhysicalScope {
 
   /** Whether memory an earlier command owned is still not confirmed freed; each question tries once more to confirm it. */
   memoryUnconfirmed(): boolean {
-    for (const { ask } of [...this.#questions]) {
+    // Debt that a question registers while it is being asked is part of this decision: the count is looked at again after the pass,
+    // so a question that adds a new unresolved one and answers no does not let the file through (PEMSG-7967).
+    const before = new Set(this.#questions);
+    let unconfirmed = false;
+    for (const entry of [...before]) {
       try {
-        if (ask()) return true;
+        if (entry.ask()) {
+          unconfirmed = true;
+          break;
+        }
       } catch (error) {
         // A question that cannot answer is not an answer that the memory is free: the file is refused, and a later question that
         // answers no lets it through. The report cannot replace that outcome.
@@ -265,6 +275,8 @@ export class OpenPhysicalScope {
         return true;
       }
     }
+    if (unconfirmed) return true;
+    for (const entry of this.#questions) if (!before.has(entry)) return true;
     return false;
   }
 }

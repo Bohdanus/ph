@@ -198,4 +198,33 @@ describe('the reset that tests use', () => {
     expect(own.observe()).toEqual({ decoding: [], reserved: 0, questions: 0, idleWatchers: 0, refusalWatchers: 0 });
     expect(other.observe()).toMatchObject({ reserved: 1, questions: 1 });
   });
+
+  it('a permission that ends the custody while it answers does not admit (PEMSG-7967)', () => {
+    const scope = createOpenPhysicalScope();
+    const token = Symbol('t');
+    scope.hold(token);
+    scope.startDecoding(token, 'a.png');
+    let admitted: boolean | null = null;
+    scope.delegate(
+      token,
+      () => {
+        scope.release(token);
+        return true;
+      },
+      () => {
+        admitted = scope.admitsWrites();
+      }
+    );
+    expect(admitted).toBe(false);
+  });
+
+  it('debt a question registers while it is asked is part of the same answer (PEMSG-7967)', () => {
+    const scope = createOpenPhysicalScope();
+    scope.registerQuestion('old', () => {
+      scope.registerQuestion('new', () => true);
+      return false;
+    });
+    expect(scope.memoryUnconfirmed()).toBe(true);
+    expect(scope.observe().questions).toBe(2);
+  });
 });
