@@ -349,7 +349,8 @@ const applyDodgeBurn = (
   const canvas = new OffscreenCanvas(size.width, size.height);
   try {
     const ctx = canvas.getContext('2d');
-    if (!ctx) return [canvas];
+    // Nothing can be drawn, and a blank canvas must not pass for the edited layer (PEWORK-1768).
+    if (!ctx) throw new Error(`${towardWhite ? 'dodge' : 'burn'}: no 2D context for the output`);
 
     // Always the committed layer raster: a preview never extends a previous preview (PEWORK-200).
     ctx.drawImage(bitmap, 0, 0);
