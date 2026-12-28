@@ -280,6 +280,22 @@ describe('selection growth uses staged document-space dimensions (PEWORK-1721)',
     expect(recorded).toEqual(recordedBefore);
   });
 
+  it.each([0, -3, Number.NaN, Number.POSITIVE_INFINITY])(
+    'grows from the recorded extent when the staged one is %s',
+    (unusable) => {
+      const recorded = moveArgs(rect(0, 0, 1, 1), { x: -1, y: -1 }, { x: 9, y: 9, width: 3.5, height: 3.25 });
+      const [, patch] = reposition({
+        bitmap: asBitmap(source(size, 140)),
+        size,
+        layerOrigin: { x: -0.5, y: 2.25 },
+        layerExtent: { width: unusable, height: unusable },
+      })(recorded);
+
+      // The same growth as above, from the recorded size, which rounds up to this raster's own grid.
+      expect(patch).toEqual({ x: -1.5, y: 1.25, width: 4.5, height: 4.25 });
+    }
+  );
+
   it('keeps the original backing scale when it applies a fractional logical patch', () => {
     const backing = new PathPixelCanvas(8, 8);
     backing.pixels.set([11, 22, 33, 99], (1 * 8 + 1) * 4);

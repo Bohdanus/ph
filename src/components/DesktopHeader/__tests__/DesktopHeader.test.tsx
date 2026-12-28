@@ -2243,3 +2243,145 @@ describe('DesktopHeader View menu edge cases', () => {
     expect(screen.queryByTestId('header-view-menu')).toBeNull();
   });
 });
+
+// PEWORK-1769: the audit of the whole menu bar, kept as a test. With no image open, only the commands that need no document
+// stay enabled. A new menu command is therefore disabled without one, or is added to this list deliberately.
+describe('the menu bar with no image open (PEWORK-1769)', () => {
+  const HOSTS = ['File', 'Tools', 'Image', 'Select', 'Filter', 'Edit', 'View', 'Window', 'Help'] as const;
+  const NEEDS_NO_DOCUMENT = ['header-file-new-button', 'header-file-open-button', 'window-menu-reset-workspace-button'];
+
+  beforeEach(() => {
+    visibilityFlags.toolsMenu = true;
+    visibilityFlags.experimentalTools = true;
+  });
+  afterEach(() => {
+    visibilityFlags.toolsMenu = false;
+    visibilityFlags.experimentalTools = false;
+  });
+
+  const hostButton = (name: string) => screen.getByRole('button', { name, expanded: false });
+
+  /** Every command of every host, submenus expanded. A submenu opener is not a command, so it is expanded and left out. */
+  const collectCommands = () => {
+    const commands = new Map<string, boolean>();
+    for (const host of HOSTS) {
+      const opener = hostButton(host);
+      fireEvent.click(opener);
+      const menu = screen.getByTestId(`header-${host.toLowerCase()}-menu`);
+      const openers = within(menu)
+        .queryAllByRole('button')
+        .filter((button) => button.getAttribute('aria-haspopup') === 'true');
+      const read = () => {
+        for (const button of within(menu).queryAllByRole('button')) {
+          if (button.getAttribute('aria-haspopup') === 'true') continue;
+          // Keyed by test id, so a command without one is named here instead of being folded into the next.
+          const id = button.getAttribute('data-testid');
+          expect(id, button.textContent ?? '').not.toBeNull();
+          commands.set(id!, !(button as HTMLButtonElement).disabled);
+        }
+      };
+      read();
+      // One submenu is open at a time, so each is read while it is.
+      for (const submenu of openers) {
+        fireEvent.click(submenu);
+        read();
+      }
+      fireEvent.click(opener);
+    }
+    return commands;
+  };
+
+  const enabledOf = (commands: Map<string, boolean>) =>
+    [...commands].filter(([, enabled]) => enabled).map(([id]) => id);
+
+  it('disables every command that needs a document, in every menu and submenu', () => {
+    storeState.hasImage = false;
+    renderHeader();
+
+    const commands = collectCommands();
+
+    expect(enabledOf(commands).sort()).toEqual([...NEEDS_NO_DOCUMENT].sort());
+    // The walk reached the submenus and the flagged menu: without these the list above would pass on less than the whole bar.
+    expect([...commands.keys()]).toEqual(
+      expect.arrayContaining([
+        'header-file-save-button',
+        'tools-menu-draw-button',
+        'image-menu-adjustments-brightness-contrast-button',
+        'image-menu-adjustments-invert-button',
+        'filter-menu-gaussian-blur-button',
+        'edit-menu-free-transform-button',
+      ])
+    );
+  });
+
+  it('does nothing when a disabled command is clicked', () => {
+    storeState.hasImage = false;
+    renderHeader();
+
+    for (const [host, submenu, item] of [
+      ['File', null, 'header-file-save-button'],
+      ['Tools', null, 'tools-menu-draw-button'],
+      ['Image', 'image-menu-adjustments-button', 'image-menu-adjustments-brightness-contrast-button'],
+      ['Image', 'image-menu-adjustments-button', 'image-menu-adjustments-invert-button'],
+      ['Edit', null, 'edit-menu-free-transform-button'],
+    ] as const) {
+      const opener = hostButton(host);
+      fireEvent.click(opener);
+      if (submenu) fireEvent.click(screen.getByTestId(submenu));
+      fireEvent.click(screen.getByTestId(item));
+      fireEvent.click(opener);
+    }
+
+    expect(app.goToTool).not.toHaveBeenCalled();
+    expect(invertActiveLayer).not.toHaveBeenCalled();
+    expect(layers.commitDirtyTool).not.toHaveBeenCalled();
+    expect(file.openSaveImageDialog).not.toHaveBeenCalled();
+  });
+
+  it('follows the last document closing and the next one opening while a menu is up', () => {
+    const view = renderHeader();
+    openMenu('Edit');
+    const item = () => screen.getByTestId('edit-menu-free-transform-button');
+    const rerender = () =>
+      view.rerender(
+        <SecondPhotoOpenContext.Provider
+          value={{
+            enabled: false,
+            available: false,
+            busy: false,
+            unavailableReason: SECOND_PHOTO_UNAVAILABLE_REASON,
+            openPicker: vi.fn(),
+          }}
+        >
+          <UnsavedChangesProvider>
+            <DesktopHeader />
+          </UnsavedChangesProvider>
+        </SecondPhotoOpenContext.Provider>
+      );
+    expect(item()).not.toBeDisabled();
+
+    storeState.hasImage = false;
+    rerender();
+    expect(item()).toBeDisabled();
+
+    storeState.hasImage = true;
+    rerender();
+    expect(item()).not.toBeDisabled();
+  });
+
+  it('enables them again with an image', () => {
+    renderHeader();
+
+    const commands = collectCommands();
+
+    for (const id of [
+      'header-file-save-button',
+      'tools-menu-draw-button',
+      'image-menu-adjustments-brightness-contrast-button',
+      'image-menu-adjustments-invert-button',
+      'edit-menu-free-transform-button',
+      'view-menu-zoom-in-button',
+    ])
+      expect(commands.get(id), id).toBe(true);
+  });
+});

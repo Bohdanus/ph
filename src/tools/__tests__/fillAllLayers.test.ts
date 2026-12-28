@@ -132,6 +132,29 @@ describe('paint bucket All Layers processor', () => {
       expect(run({ width, height: 4 })).toEqual(over(1));
   });
 
+  // The same projection down the rows. This composite is clear above document y = 22 and blue from there, and the record
+  // says the raster was 8 tall at the click, double what this replay staged.
+  it('projects the raster over the staged height, and over the recorded one without a usable staged height', () => {
+    const recorded = args({ layerBounds: { x: 10, y: 20, width: 6, height: 8 } });
+    const run = (layerExtent?: { width: number; height: number }) => {
+      const [canvas] = paintBucket({
+        bitmap: raster(size.width, size.height, () => CLEAR),
+        size,
+        documentSample: { bitmap: raster(6, 4, (_x, y) => (y >= 2 ? BLUE : CLEAR)), x: 10, y: 20 },
+        ...(layerExtent ? { layerExtent } : {}),
+      })(recorded as unknown as ToolArgs);
+      return Array.from(readPixelSource(canvas)!.data);
+    };
+    const over = (rows: number) => expected((_x, y) => y < rows);
+
+    expect(run({ width: 6, height: 4 })).toEqual(over(2));
+    // Fractional: pixel centres sit at 20.375, 21.125, 21.875 and 22.625.
+    expect(run({ width: 6, height: 3 })).toEqual(over(3));
+    expect(run()).toEqual(over(1));
+    for (const height of [0, -4, Number.NaN, Number.POSITIVE_INFINITY])
+      expect(run({ width: 6, height })).toEqual(over(1));
+  });
+
   it('asks for a composite only for a bucket or version 2 Smudge record that turned it on', () => {
     expect(requiresDocumentSample({ toolName: 'paint-bucket', sampleAllLayers: true })).toBe(true);
     expect(requiresDocumentSample({ toolName: 'paint-bucket', sampleAllLayers: false })).toBe(false);
