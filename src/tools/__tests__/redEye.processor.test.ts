@@ -28,6 +28,22 @@ const largeRedRegion = () => {
   return { size, centre, data, disc, image: { width: size, height: size, data } };
 };
 
+/** What a canvas gives back for `getImageData(x, y, width, height)`: that rectangle of the raster, as its own image. */
+const rectangleOf = (
+  raster: { width: number; data: Uint8ClampedArray },
+  x: number,
+  y: number,
+  w: number,
+  h: number
+) => {
+  const data = new Uint8ClampedArray(w * h * 4);
+  for (let row = 0; row < h; row += 1) {
+    const from = ((y + row) * raster.width + x) * 4;
+    data.set(raster.data.subarray(from, from + w * 4), row * w * 4);
+  }
+  return { width: w, height: h, data };
+};
+
 const correct = (rgba: Rgba, darken: number, algorithm?: number) => {
   const image = imageWithPixels(3, 3, { 4: rgba });
   const result = correctRedEyePixels(image, { x: 1, y: 1 }, 50, darken, algorithm);
@@ -115,7 +131,11 @@ describe('the registered red-eye processor replays the recorded arithmetic (PEWO
     const canvas = {
       width: size,
       height: size,
-      getContext: () => ({ drawImage: vi.fn(), getImageData: () => image, putImageData }),
+      getContext: () => ({
+        drawImage: vi.fn(),
+        getImageData: (x: number, y: number, w: number, h: number) => rectangleOf(image, x, y, w, h),
+        putImageData,
+      }),
     };
     vi.stubGlobal(
       'OffscreenCanvas',
