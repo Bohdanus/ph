@@ -44,6 +44,24 @@ export function resizePeakBytes(current: Backing, next: Backing): number {
   return Math.max(bytesOf(next), between);
 }
 
+/** Photo switches holding their own reservation, which counts the three overlays at the size they are about to take. */
+let switchesHoldingRoom = 0;
+
+/**
+ * For a photo switch, until its reservation is returned: the overlays do not ask for its new size a second time. One that
+ * holds a charge and grew meanwhile is charged for that size when the reservation is back.
+ */
+export function holdDisplayRoom(): () => void {
+  switchesHoldingRoom += 1;
+  let held = true;
+  return () => {
+    if (!held) return;
+    held = false;
+    switchesHoldingRoom -= 1;
+    if (!switchesHoldingRoom) settleCharges(true);
+  };
+}
+
 /** What the overlays kept a refused growth at, for an estimate of the backings that are really there. */
 export const keptDisplayScale = (): number | null => keptScale;
 
@@ -158,17 +176,24 @@ function settleFailedGrowth(growth: Growth, retire: boolean): boolean {
   }
 }
 
-/** Lowers each charge to a backing that has since shrunk. */
-function settleCharges() {
+/** Lowers each charge to a backing that has since shrunk, and with `raise` lifts it to one that has grown. */
+function settleCharges(raise = false) {
   // A copy: recharging moves an entry to the end of the map.
   for (const [surface, { canvas, lease }] of [...charges]) {
     if (failedGrowth.has(surface)) continue;
     const bytes = bytesOf(canvas);
-    if (bytes < lease.bytes) charge(surface, canvas, bytes);
+    if (bytes < lease.bytes || (raise && bytes > lease.bytes && surface.current === canvas))
+      charge(surface, canvas, bytes);
   }
 }
 
-/** Sizes the overlays for a `width` x `height` document at `ratio`, or keeps their scale when growing does not fit. */
+/**
+ * Sizes the overlays for a `width` x `height` document at `ratio`. A backing that has to grow, for whatever reason, asks
+ * for the room first (PEWORK-1785). Refused, it keeps its scale, and takes the new size only if that does not grow it.
+ *
+ * Only a growth of the scale leaves a charge behind, or a growth of an overlay that holds one already. A larger document
+ * at the same scale is counted by the estimates that look at the canvases, and a charge would count it a second time.
+ */
 export function applyDisplayBacking(surfaces: readonly Surface[], width: number, height: number, ratio: number): void {
   for (const growth of failedGrowth.values()) {
     settleFailedGrowth(growth, growth.surface.current !== growth.canvas);
@@ -191,9 +216,10 @@ export function applyDisplayBacking(surfaces: readonly Surface[], width: number,
     setKeptScale(scale);
   };
   const ledger = getWorkspaceLedger();
-  const growing = ledger
-    ? entries.filter(({ canvas, kept }) => ratio > kept && resizePeakBytes(canvas, next) > bytesOf(canvas))
-    : [];
+  const grows = (canvas: HTMLCanvasElement, size: Backing) => resizePeakBytes(canvas, size) > bytesOf(canvas);
+  // A switch has reserved the new size at the scale the overlays have, not a rise of it.
+  const covered = switchesHoldingRoom > 0;
+  const growing = ledger ? entries.filter(({ canvas, kept }) => grows(canvas, next) && (ratio > kept || !covered)) : [];
   if (!ledger || !growing.length) {
     for (const { canvas } of entries) resize(canvas, ratio);
     settle(null);
@@ -222,7 +248,10 @@ export function applyDisplayBacking(surfaces: readonly Surface[], width: number,
   }
   if (grants.length !== growing.length) {
     for (const { pending } of grants) pending.fail();
-    for (const { canvas, kept } of growing) resize(canvas, kept);
+    for (const { canvas, kept } of growing) {
+      const atKept = { width: Math.round(width * kept), height: Math.round(height * kept) };
+      if (covered || !grows(canvas, atKept)) resize(canvas, kept);
+    }
     for (const entry of entries) if (!growing.includes(entry)) resize(entry.canvas, ratio);
     settle(smallestKept);
     return;
@@ -251,7 +280,11 @@ export function applyDisplayBacking(surfaces: readonly Surface[], width: number,
 
   let admitted = true;
   for (const growth of grants) {
-    const { surface, canvas, pending } = growth;
+    const { surface, canvas, pending, kept } = growth;
+    if (ratio <= kept && !charges.has(surface)) {
+      pending.fail();
+      continue;
+    }
     const held = pending.acquire({});
     if (!held.ok) {
       admitted = false;

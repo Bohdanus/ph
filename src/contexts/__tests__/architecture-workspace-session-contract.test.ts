@@ -989,6 +989,10 @@ const MODULE_STATE: Readonly<Record<string, readonly [ModuleStateVerdict, string
     'app-global',
     'one IndexedDB connection; per-session autosave slots are not decided here',
   ],
+  'src/contexts/display-backing.ts switchesHoldingRoom': [
+    'app-global',
+    'how many switch reservations are open over the one ledger, so the one set of overlays does not ask for their room twice',
+  ],
   'src/contexts/display-backing.ts revision': ['app-global', 'a count of retried overlay resizes on the one display'],
   'src/contexts/display-backing.ts keptScale': [
     'app-global',
@@ -1498,7 +1502,7 @@ describe('census: the store actions, fields and module state, classified', () =>
     const lets = moduleLevelLets();
     expect(lets.filter((l) => !Object.hasOwn(MODULE_STATE, l))).toEqual([]);
     expect(Object.keys(MODULE_STATE).filter((l) => !lets.includes(l))).toEqual([]);
-    expect(lets.length).toBe(34);
+    expect(lets.length).toBe(35);
     expect(read('src/contexts/useFile.tsx')).not.toMatch(/lastExportMarker|getLastExportMarker|exportMarkerSeq/);
   });
 
