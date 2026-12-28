@@ -111,8 +111,9 @@ function setup() {
   });
   const retainedDraw = result.current.layers.drawAllLayers;
   act(() => expect(retainedDraw()).toBe('rendered'));
-  const context = pixelHtmlCanvasContexts.get(canvas);
-  if (!context) throw new Error('Visible fixture canvas has no pixel context');
+  const installedContext = pixelHtmlCanvasContexts.get(canvas);
+  if (!installedContext) throw new Error('Visible fixture canvas has no pixel context');
+  const context = installedContext;
   const readRight = () => Array.from(context.getImageData(2, 0, 2, 2).data);
   expect(readRight()).toEqual(right);
   expect(Array.from(context.getImageData(0, 0, 2, 2).data)).toEqual(left);
