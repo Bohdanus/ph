@@ -279,6 +279,25 @@ describe('PolygonClickToolArea', () => {
   });
 
   describe('closing the polygon', () => {
+    // A tap is down, up, then the browser reporting the implicit capture gone: that loss is not an abort.
+    it('keeps the placed vertices through the capture loss that follows every tap', () => {
+      const toolArea = renderArea({ current: createMockContext() }).ctx;
+
+      for (const [x, y] of [
+        [10, 10],
+        [100, 10],
+        [100, 100],
+      ]) {
+        const at = { button: 0, pointerId: 5, clientX: x, clientY: y };
+        fireEvent.pointerDown(toolArea, at);
+        fireEvent.pointerUp(toolArea, at);
+        fireEvent.lostPointerCapture(toolArea, { pointerId: 5, buttons: 0 });
+      }
+      fireEvent.contextMenu(toolArea);
+
+      expect(selectionEdits()).toHaveLength(1);
+    });
+
     it('closes the polygon on right click', () => {
       const ctx = createMockContext();
       const toolArea = renderArea({ current: ctx }).ctx;

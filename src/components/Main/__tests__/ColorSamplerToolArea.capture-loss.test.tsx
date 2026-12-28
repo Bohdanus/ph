@@ -129,6 +129,22 @@ describe('Color Sampler drag settlement with real pointer tracking', () => {
     }
   );
 
+  // No release ever arrives after a real loss, so the handler itself has to free the pointer.
+  it.each(['pointerCancel', 'lostPointerCapture'] as const)(
+    'accepts the same pointer again after %s with no release',
+    (end) => {
+      const { area } = mount();
+      send(area, 'pointerDown', 20, 20);
+      send(area, 'pointerMove', 60, 50);
+      send(area, end, 60, 50);
+
+      send(area, 'pointerDown', 70, 70);
+      send(area, 'pointerUp', 70, 70);
+
+      expect(samplers()).toHaveLength(2);
+    }
+  );
+
   it('publishes the moved marker only on its owning release, then permits deletion', () => {
     const { area } = mount();
     const accepted = samplers();
