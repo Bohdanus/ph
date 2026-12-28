@@ -1,5 +1,5 @@
 import { prepareDocumentSurfaces } from '../util/document-surfaces.ts';
-import { documentSinceSaveAtApply, savedDocumentId } from '../contexts/save-freshness.ts';
+import { documentSinceSaveAtApply, savedReceiptOf } from '../contexts/save-freshness.ts';
 import { currentDevicePixelRatio } from './useDevicePixelRatio.ts';
 import type { BitmapSource, Size } from '../contexts/general-types.ts';
 import { useStore } from '../contexts/StoreContext.tsx';
@@ -198,34 +198,16 @@ export const useApp = (): UseAppType => {
   }
 
   function handleImageSave(response: ImageSaveResponse) {
-    const { fileName } = response;
     const documentSinceSave = documentSinceSaveAtApply(response);
     // The file belongs to a document that is no longer live: neither its name nor its save state applies here.
     if (documentSinceSave === 'replaced') return;
-    // The receipt names the document the file was written from (the writer's record; the live one only when none was kept) and, when
-    // nothing moved since, the cursor it is at now: the Store applies it to that document alone, and marks it saved only if the
-    // cursor is still there when it reduces, as a Save that finishes while a file decodes must be (PEWORK-1749). A live state newer
-    // than the file takes the name but stays unsaved (PEWORK-1429).
-    const written = savedDocumentId(response);
-    // A writer that had no document to record cannot say which one the file holds, so no live document is named for it.
-    if (written === null) return;
-    const live = getCurrentState();
-    dispatch({
-      type: 'APPLY_SAVE_RECEIPT',
-      payload: {
-        documentId: written ?? live.documentId,
-        fileName,
-        ...(documentSinceSave === 'edited'
-          ? {}
-          : {
-              unchangedAt: {
-                documentRevision: live.documentRevision,
-                branchRevision: live.branchRevision,
-                historyIndex: live.historyIndex,
-              },
-            }),
-      },
-    });
+    // Only a Save the writer accepted has a receipt, and it names the document and cursor the file was captured at. A result with
+    // none (nothing issued it, or it had no document to export from) is not an accepted Save of any document: nothing is renamed
+    // and nothing is marked saved, whatever is live. The Store spends the receipt once and applies it to that document alone; a
+    // state newer than the file takes the name but stays unsaved (PEWORK-1429), and that is also decided there (PEWORK-1749).
+    const receipt = savedReceiptOf(response);
+    if (!receipt) return;
+    dispatch({ type: 'APPLY_SAVE_RECEIPT', payload: { receipt, markSaved: documentSinceSave === undefined } });
   }
 
   function _setFileName(fileName: string) {

@@ -1,5 +1,6 @@
 import { finishDisposals } from './disposal-errors.ts';
 import { announceForegroundRefusal, foregroundAdmits } from './foreground-authority.ts';
+import { spendSaveReceipt, type SaveReceipt } from './save-receipt.ts';
 import React, {
   createContext,
   useContext,
@@ -363,14 +364,6 @@ type StoreUpdates = Partial<
   >
 >;
 
-/** What a Save leaves with the Store (see `APPLY_SAVE_RECEIPT`). */
-export type SaveReceipt = {
-  documentId: string;
-  fileName: string;
-  /** Present only when the live document is the one the file holds: the revisions the save was applied at. */
-  unchangedAt?: { documentRevision: number; branchRevision: number; historyIndex: number };
-};
-
 /**
  * `BATCH_UPDATES` is the intended shape of a metadata-only batch. The action
  * keeps the wider legacy payload for compatibility with existing callers; no
@@ -476,11 +469,13 @@ export type Action =
    */
   | { type: 'BATCH_UPDATES'; payload: StoreUpdates }
   /**
-   * What an accepted Save reports back, as an exact receipt instead of a metadata batch (PEWORK-1749). It names the document the file
-   * was written from and, when that document has not changed since, the cursor it was at. It renames only that document, and marks
-   * it saved only if it is still at that cursor; a receipt for any other document, a reopened one included, changes nothing.
+   * What an accepted Save reports back, as an exact receipt instead of a metadata batch (PEWORK-1749). The receipt is the Save
+   * writer's own (see `save-receipt.ts`) and is spent here, once; a payload nobody issued, or one already spent, changes nothing.
+   * It renames only the document the file was written from, and marks it saved only when the writer says nothing changed since and
+   * the document is still at the cursor the file was captured at. A receipt for any other document, a reopened one included,
+   * changes nothing. It is metadata only: no projection, presentation or render selector is touched.
    */
-  | { type: 'APPLY_SAVE_RECEIPT'; payload: SaveReceipt }
+  | { type: 'APPLY_SAVE_RECEIPT'; payload: { receipt: SaveReceipt; markSaved: boolean } }
   | {
       type: 'COMMIT_DOCUMENT_EDIT';
       payload: CommitDocumentEditIntentPayload | CommitDocumentEditCommittedPayload;
@@ -1262,18 +1257,18 @@ function reducer(state: StoreData, action: StoreAction): StoreData {
       // so a new action kind cannot be added without a transition of its own.
       return state;
     case 'APPLY_SAVE_RECEIPT': {
-      const { documentId, fileName, unchangedAt } = action.payload;
+      const { receipt, markSaved } = action.payload;
       // Another document is live (a replacement, a reopened copy, another photo): this Save is not about it.
-      if (state.documentId !== documentId) return state;
-      const unchanged =
-        unchangedAt !== undefined &&
-        state.documentRevision === unchangedAt.documentRevision &&
-        state.branchRevision === unchangedAt.branchRevision &&
-        state.historyIndex === unchangedAt.historyIndex;
-      // Marked saved only when nothing has moved since the file was written; otherwise the document takes the name and stays unsaved.
-      return unchanged
-        ? reducer(state, { type: 'BATCH_UPDATES', payload: { fileName, hasUnsavedChanges: false } })
-        : { ...state, fileName };
+      if (state.documentId !== receipt.documentId) return state;
+      const atSavedCursor =
+        state.documentRevision === receipt.cursor.documentRevision &&
+        state.branchRevision === receipt.cursor.branchRevision &&
+        state.historyIndex === receipt.cursor.historyIndex;
+      // Marked saved only when nothing has moved since the file's state was captured; otherwise the document takes the name and
+      // stays unsaved (PEWORK-1429). Metadata only, so nothing the renderer holds is invalidated by a Save.
+      return markSaved && atSavedCursor
+        ? { ...state, fileName: receipt.fileName, hasUnsavedChanges: false }
+        : { ...state, fileName: receipt.fileName };
     }
     case 'BATCH_UPDATES':
       // Metadata-only in production (the sole writer passes `fileName` and
@@ -2199,6 +2194,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       announceForegroundRefusal();
       return;
     }
+    // The receipt is spent before the reducer sees it, and not by the reducer, which also runs once more inside React.
+    if (action.type === 'APPLY_SAVE_RECEIPT' && !spendSaveReceipt(action.payload.receipt)) return;
     const currentState = latestStateRef.current;
     if (!INTERCEPTED_STORE_ACTIONS.has(action.type)) {
       // The default transition, stated rather than fallen into. Every kind in

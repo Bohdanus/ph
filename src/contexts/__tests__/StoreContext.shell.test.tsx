@@ -12,6 +12,7 @@ import type { Selection } from '../general-types.ts';
 import { createHistoryItem } from '../history-utils.ts';
 import { DocumentPresentationScope } from '../layer-presentation.ts';
 import type { Layer, LayersRecord } from '../layer-types.ts';
+import { issueSaveReceipt } from '../save-receipt.ts';
 import { SHELL_ACTION_POLICY, StoreProvider, useStore, type Action, type StoreData } from '../StoreContext.tsx';
 
 /**
@@ -377,7 +378,16 @@ const SAMPLES: Record<ActionType, (h: Shell) => Record<string, unknown>> = {
   }),
   REORDER_LAYERS: () => ({ payload: { layerToMoveId: 'target', afterWhichLayerId: null } }),
   BATCH_UPDATES: () => ({ payload: { fileName: 'late.png', hasUnsavedChanges: true } }),
-  APPLY_SAVE_RECEIPT: () => ({ payload: { documentId: 'late-document', fileName: 'late.png' } }),
+  APPLY_SAVE_RECEIPT: () => ({
+    payload: {
+      receipt: issueSaveReceipt({
+        documentId: 'late-document',
+        fileName: 'late.png',
+        cursor: { documentRevision: 0, branchRevision: 0, historyIndex: 0 },
+      }),
+      markSaved: true,
+    },
+  }),
   COMMIT_DOCUMENT_EDIT: () => ({
     payload: {
       updates: { layers: photoLayers('late') },

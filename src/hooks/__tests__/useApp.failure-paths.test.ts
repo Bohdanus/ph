@@ -5,6 +5,8 @@ import { createMockImageBitmap } from '@/__tests__/fixtures/canvas.ts';
 import { createMockLayer } from '@/__tests__/fixtures/layer.ts';
 import type { Selection } from '../../contexts/general-types.ts';
 import { openPhysicalScope } from '../../contexts/open-physical-scope.ts';
+import { rememberSaveFreshness } from '../../contexts/save-freshness.ts';
+import { issueSaveReceipt } from '../../contexts/save-receipt.ts';
 import type { ImageLayerSource, Layer } from '../../contexts/layer-types.ts';
 import type { PsdDocument } from '../../contexts/psd-utils.ts';
 import type { ToolName } from '../../contexts/tool-types.ts';
@@ -213,18 +215,54 @@ describe('useApp failure paths', () => {
     );
   });
 
-  it('hands the Store an exact receipt of the save: the document, the name and the cursor it was at', () => {
-    Object.assign(harness.state, { documentId: 'doc-1', documentRevision: 3, branchRevision: 1, historyIndex: 4 });
-    useApp().handleImageSave({ fileName: 'out.png', format: 'image/png' });
+  it('hands the Store the receipt the Save writer issued, and says whether the document is unchanged since', () => {
+    const receipt = issueSaveReceipt({
+      documentId: 'doc-1',
+      fileName: 'out.png',
+      cursor: { documentRevision: 3, branchRevision: 1, historyIndex: 4 },
+    });
+    const saved = rememberSaveFreshness({ fileName: 'out.png', format: 'image/png' }, () => undefined, receipt);
+    useApp().handleImageSave(saved);
 
     expect(harness.dispatch).toHaveBeenCalledExactlyOnceWith({
       type: 'APPLY_SAVE_RECEIPT',
-      payload: {
-        documentId: 'doc-1',
-        fileName: 'out.png',
-        unchangedAt: { documentRevision: 3, branchRevision: 1, historyIndex: 4 },
-      },
+      payload: { receipt, markSaved: true },
     });
+  });
+
+  it('does not mark the document saved when the document was edited while the file was written', () => {
+    const receipt = issueSaveReceipt({
+      documentId: 'doc-1',
+      fileName: 'out.png',
+      cursor: { documentRevision: 3, branchRevision: 1, historyIndex: 4 },
+    });
+    useApp().handleImageSave(
+      rememberSaveFreshness(
+        { fileName: 'out.png', format: 'image/png', documentSinceSave: 'edited' },
+        () => 'edited',
+        receipt
+      )
+    );
+
+    expect(harness.dispatch).toHaveBeenCalledExactlyOnceWith({
+      type: 'APPLY_SAVE_RECEIPT',
+      payload: { receipt, markSaved: false },
+    });
+  });
+
+  it('drops a result no writer issued a receipt for, and one for a document that is no longer live', () => {
+    Object.assign(harness.state, { documentId: 'doc-1' });
+    // Nothing infers the live document for a result that names none.
+    useApp().handleImageSave({ fileName: 'out.png', format: 'image/png' });
+    const receipt = issueSaveReceipt({
+      documentId: 'doc-1',
+      fileName: 'out.png',
+      cursor: { documentRevision: 3, branchRevision: 1, historyIndex: 4 },
+    });
+    useApp().handleImageSave(
+      rememberSaveFreshness({ fileName: 'out.png', format: 'image/png' }, () => 'replaced', receipt)
+    );
+    expect(harness.dispatch).not.toHaveBeenCalled();
   });
 
   it('preserves the active selection when a dirty tool is committed on the way to another tool', () => {

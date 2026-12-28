@@ -1,3 +1,4 @@
+import type { SaveReceipt } from './save-receipt.ts';
 import type { ImageSaveResponse } from './useFile.tsx';
 
 type Check = () => ImageSaveResponse['documentSinceSave'];
@@ -7,28 +8,25 @@ type Check = () => ImageSaveResponse['documentSinceSave'];
  * written, can be out of date by then. The writer records how to ask again and whoever applies the result asks.
  */
 const checks = new WeakMap<ImageSaveResponse, Check>();
-/**
- * The document the file was written from (PEWORK-1749): the writer's record, not whatever is live at apply. `null` is a writer that
- * had no live document to record, which names no document a receipt could apply to.
- */
-const writtenFrom = new WeakMap<ImageSaveResponse, string | null>();
+/** The receipt the writer issued for this result (PEWORK-1749). A writer with no document to export from issues none. */
+const receipts = new WeakMap<ImageSaveResponse, SaveReceipt>();
 
 export function rememberSaveFreshness(
   response: ImageSaveResponse,
   check: Check,
-  documentId?: string | null
+  receipt?: SaveReceipt | null
 ): ImageSaveResponse {
   checks.set(response, check);
-  if (documentId !== undefined) writtenFrom.set(response, documentId);
+  if (receipt) receipts.set(response, receipt);
   return response;
 }
 
 /**
- * The id of the document this Save's file was written from: a string the writer recorded, `null` when the writer recorded that it
- * had none, `undefined` for a result no writer made (a caller that hands one in names the live document by being the caller).
+ * The receipt the Save writer issued for this result, or `undefined` for a result it did not make (or made without a document to
+ * export from). Nothing names a live document in its place: a Save with no receipt changes no document's name or saved state.
  */
-export function savedDocumentId(response: ImageSaveResponse): string | null | undefined {
-  return writtenFrom.get(response);
+export function savedReceiptOf(response: ImageSaveResponse): SaveReceipt | undefined {
+  return receipts.get(response);
 }
 
 export function documentSinceSaveAtApply(response: ImageSaveResponse): ImageSaveResponse['documentSinceSave'] {

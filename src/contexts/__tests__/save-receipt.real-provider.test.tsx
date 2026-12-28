@@ -15,8 +15,9 @@ import { useApp } from '../../hooks/useApp.ts';
 import type { Layer, LayersRecord } from '../layer-types.ts';
 import { openPhysicalScope } from '../open-physical-scope.ts';
 import { rememberSaveFreshness } from '../save-freshness.ts';
+import { issueSaveReceipt, type SaveReceipt } from '../save-receipt.ts';
 import { SaveDialogLiveStoreBridge } from '../save-dialog-live-store.tsx';
-import { StoreProvider, useStore, type SaveReceipt } from '../StoreContext.tsx';
+import { StoreProvider, useStore, type StoreData } from '../StoreContext.tsx';
 import { UnsavedChangesProvider } from '../UnsavedChangesContext.tsx';
 import { CurrentToolProvider } from '../useCurrentTool.tsx';
 import { FileProvider, useFile, type ImageSaveResponse, type ImageUploadResponse } from '../useFile.tsx';
@@ -105,10 +106,20 @@ async function decoding(name: string) {
   return claim;
 }
 
-/** The response a finished Save hands back, written from `from` (what the writer recorded), unchanged unless `since` says so. */
-function saved(fileName: string, from: string, since?: 'edited'): ImageSaveResponse {
+const cursorOf = (state: StoreData) => ({
+  documentRevision: state.documentRevision,
+  branchRevision: state.branchRevision,
+  historyIndex: state.historyIndex,
+});
+
+/**
+ * What the Save writer hands back for a file written from the live document as it is now: a receipt it issued for that document
+ * and cursor, remembered with the freshness answer it will give when the result is applied (`since`, stale by then or not).
+ */
+function acceptedSave(fileName: string, since?: 'edited', from: StoreData = live()): ImageSaveResponse {
+  const receipt = issueSaveReceipt({ documentId: from.documentId, fileName, cursor: cursorOf(from) });
   const response: ImageSaveResponse = { fileName, format: 'psd', ...(since ? { documentSinceSave: since } : {}) };
-  return rememberSaveFreshness(response, () => since, from);
+  return rememberSaveFreshness(response, () => since, receipt);
 }
 
 beforeEach(() => {
@@ -133,8 +144,9 @@ describe('a Save that finishes while a file decodes', () => {
   it('names and marks saved the document it wrote, which is still live, although the decode holds the page', async () => {
     render(tree);
     const idA = await openDirty('a.psd');
+    const written = acceptedSave('saved-a.psd');
     const claim = await decoding('b.psd');
-    act(() => probe.app.handleImageSave(saved('saved-a.psd', idA)));
+    act(() => probe.app.handleImageSave(written));
     expect(live().documentId).toBe(idA);
     expect(live().fileName).toBe('saved-a.psd');
     expect(live().hasUnsavedChanges).toBe(false);
@@ -143,23 +155,25 @@ describe('a Save that finishes while a file decodes', () => {
 
   it('is the only document write beside the decode that is admitted: other metadata writes are still refused', async () => {
     render(tree);
-    const idA = await openDirty('a.psd');
+    await openDirty('a.psd');
+    const written = acceptedSave('saved-a.psd');
     const claim = await decoding('b.psd');
     act(() => probe.dispatch({ type: 'BATCH_UPDATES', payload: { fileName: 'forged.psd', hasUnsavedChanges: false } }));
     expect(live().fileName).toBe('a.psd');
     expect(live().hasUnsavedChanges).toBe(true);
     act(() => probe.dispatch({ type: 'SET_FILE_NAME', payload: 'forged.psd' }));
     expect(live().fileName).toBe('a.psd');
-    act(() => probe.app.handleImageSave(saved('saved-a.psd', idA)));
+    act(() => probe.app.handleImageSave(written));
     expect(live().fileName).toBe('saved-a.psd');
     act(() => claim.release('refused'));
   });
 
   it('takes the name but stays unsaved when the document was edited while the file was written', async () => {
     render(tree);
-    const idA = await openDirty('a.psd');
+    await openDirty('a.psd');
+    const written = acceptedSave('saved-a.psd', 'edited');
     const claim = await decoding('b.psd');
-    act(() => probe.app.handleImageSave(saved('saved-a.psd', idA, 'edited')));
+    act(() => probe.app.handleImageSave(written));
     expect(live().fileName).toBe('saved-a.psd');
     expect(live().hasUnsavedChanges).toBe(true);
     act(() => claim.release('refused'));
@@ -168,6 +182,8 @@ describe('a Save that finishes while a file decodes', () => {
   it('changes nothing in a document that replaced the one it wrote, and never marks it saved', async () => {
     render(tree);
     const idA = await openDirty('a.psd');
+    // The writer finished for A; the freshness answer is a stale "unchanged"; B replaces A before the result is applied.
+    const written = acceptedSave('saved-a.psd');
     const claim = await decoding('b.psd');
     await act(async () => {
       await probe.app.setImageFromUpload(psd('b.psd'), { runAsOwner: claim.runAsOwner });
@@ -176,84 +192,132 @@ describe('a Save that finishes while a file decodes', () => {
     const idB = live().documentId;
     expect(idB).not.toBe(idA);
     act(() => probe.dispatch({ type: 'SET_HAS_UNSAVED_CHANGES', payload: true }));
-    // The Save of A finishes late, and its writer still knows which document it wrote: the live one is not that.
-    act(() => probe.app.handleImageSave(saved('saved-a.psd', idA)));
+    act(() => probe.app.handleImageSave(written));
     expect(live().documentId).toBe(idB);
     expect(live().fileName).toBe('b.psd');
     expect(live().hasUnsavedChanges).toBe(true);
   });
 
-  it('names no live document for a Save whose writer had none to record, and changes nothing', async () => {
+  it('is not a Save at all when nothing issued a receipt for it: no name, no saved state, whatever is live', async () => {
     render(tree);
     await openDirty('a.psd');
-    const response: ImageSaveResponse = { fileName: 'saved-nothing.psd', format: 'psd' };
-    // The dialog opened with no live document, a document became live, and the Save then finished: the file is not from it.
-    act(() => probe.app.handleImageSave(rememberSaveFreshness(response, () => undefined, null)));
+    const raw: ImageSaveResponse = { fileName: 'raw.psd', format: 'psd' };
+    act(() => probe.app.handleImageSave(raw));
     expect(live().fileName).toBe('a.psd');
     expect(live().hasUnsavedChanges).toBe(true);
+    // The same during a decode, and for a result remembered with a freshness answer but no receipt (a writer with no document).
+    const claim = await decoding('b.psd');
+    act(() => probe.app.handleImageSave(rememberSaveFreshness({ ...raw }, () => undefined, null)));
+    act(() => probe.app.handleImageSave(raw));
+    expect(live().fileName).toBe('a.psd');
+    expect(live().hasUnsavedChanges).toBe(true);
+    act(() => claim.release('refused'));
   });
 
-  it('records the writer’s document, not whichever is live when the result is applied', async () => {
+  it('applies one accepted Save once: the same result handed in again changes nothing', async () => {
     render(tree);
-    const idA = await openDirty('a.psd');
-    // The freshness check reports nothing changed (it is a stale answer), but the file was written from A and B is live.
-    await act(async () => {
-      await probe.app.setImageFromUpload(psd('b.psd'), {});
-    });
+    await openDirty('a.psd');
+    const written = acceptedSave('saved-a.psd');
+    act(() => probe.app.handleImageSave(written));
+    expect(live().hasUnsavedChanges).toBe(false);
+    // Unsaved work with no history step (the cursor has not moved), then the same result arrives again.
     act(() => probe.dispatch({ type: 'SET_HAS_UNSAVED_CHANGES', payload: true }));
-    const idB = live().documentId;
-    act(() => probe.app.handleImageSave(saved('saved-a.psd', idA)));
-    expect(live().documentId).toBe(idB);
-    expect(live().fileName).toBe('b.psd');
+    act(() => probe.dispatch({ type: 'SET_FILE_NAME', payload: 'kept.psd' }));
+    act(() => probe.app.handleImageSave(written));
+    expect(live().fileName).toBe('kept.psd');
     expect(live().hasUnsavedChanges).toBe(true);
   });
 });
 
 describe('the receipt action in the Store', () => {
-  const at = () => ({
-    documentRevision: live().documentRevision,
-    branchRevision: live().branchRevision,
-    historyIndex: live().historyIndex,
-  });
-  const send = (payload: SaveReceipt) => act(() => probe.dispatch({ type: 'APPLY_SAVE_RECEIPT', payload }));
+  const send = (payload: { receipt: SaveReceipt; markSaved: boolean }) =>
+    act(() => probe.dispatch({ type: 'APPLY_SAVE_RECEIPT', payload }));
+  const receiptFor = (
+    fileName: string,
+    change: Partial<ReturnType<typeof cursorOf>> = {},
+    documentId = live().documentId
+  ) => issueSaveReceipt({ documentId, fileName, cursor: { ...cursorOf(live()), ...change } });
 
-  it('marks the document saved only when the cursor it names is the live one', async () => {
+  it('marks the document saved only when the cursor the file was captured at is the live one', async () => {
     render(tree);
-    const idA = await openDirty('a.psd');
-    const cursor = at();
-    send({ documentId: idA, fileName: 'x.psd', unchangedAt: { ...cursor, historyIndex: cursor.historyIndex + 1 } });
+    await openDirty('a.psd');
+    const at = cursorOf(live());
+    send({ receipt: receiptFor('x.psd', { historyIndex: at.historyIndex + 1 }), markSaved: true });
     expect(live().fileName).toBe('x.psd');
     expect(live().hasUnsavedChanges).toBe(true);
-    send({
-      documentId: idA,
-      fileName: 'y.psd',
-      unchangedAt: { ...cursor, documentRevision: cursor.documentRevision - 1 },
-    });
+    send({ receipt: receiptFor('y.psd', { documentRevision: at.documentRevision - 1 }), markSaved: true });
     expect(live().hasUnsavedChanges).toBe(true);
-    send({ documentId: idA, fileName: 'z.psd', unchangedAt: { ...cursor, branchRevision: cursor.branchRevision + 1 } });
+    send({ receipt: receiptFor('z.psd', { branchRevision: at.branchRevision + 1 }), markSaved: true });
     expect(live().hasUnsavedChanges).toBe(true);
-    send({ documentId: idA, fileName: 'saved.psd', unchangedAt: cursor });
+    // The writer's own answer says the document changed since: the name is taken and the document stays unsaved.
+    send({ receipt: receiptFor('w.psd'), markSaved: false });
+    expect(live().fileName).toBe('w.psd');
+    expect(live().hasUnsavedChanges).toBe(true);
+    send({ receipt: receiptFor('saved.psd'), markSaved: true });
     expect(live().fileName).toBe('saved.psd');
     expect(live().hasUnsavedChanges).toBe(false);
   });
 
-  it('ignores a receipt for a document that is not live, whatever cursor it names', async () => {
+  it('ignores a payload nobody issued, however exactly it matches the live document and cursor', async () => {
+    render(tree);
+    await openDirty('a.psd');
+    const real = receiptFor('forged.psd');
+    send({ receipt: { ...real, cursor: { ...real.cursor } }, markSaved: true });
+    send({ receipt: Object.freeze({ ...real }), markSaved: true });
+    send({
+      receipt: { documentId: real.documentId, fileName: 'forged.psd', cursor: cursorOf(live()) },
+      markSaved: true,
+    });
+    expect(live().fileName).toBe('a.psd');
+    expect(live().hasUnsavedChanges).toBe(true);
+    send({ receipt: null as unknown as SaveReceipt, markSaved: true });
+    expect(live().fileName).toBe('a.psd');
+    // The one that was issued still works, once.
+    send({ receipt: real, markSaved: true });
+    expect(live().fileName).toBe('forged.psd');
+    expect(live().hasUnsavedChanges).toBe(false);
+    act(() => probe.dispatch({ type: 'SET_HAS_UNSAVED_CHANGES', payload: true }));
+    send({ receipt: real, markSaved: true });
+    expect(live().hasUnsavedChanges).toBe(true);
+  });
+
+  it('ignores a receipt issued for a document that is not live, whatever cursor it names', async () => {
+    render(tree);
+    await openDirty('a.psd');
+    send({ receipt: receiptFor('other.psd', {}, 'some-other-document'), markSaved: true });
+    send({ receipt: receiptFor('other.psd', {}, 'some-other-document'), markSaved: false });
+    expect(live().fileName).toBe('a.psd');
+    expect(live().hasUnsavedChanges).toBe(true);
+  });
+
+  it('is metadata only: the projection, the presentation and the render selector are what they were', async () => {
     render(tree);
     await openDirty('a.psd');
     const before = live();
-    send({ documentId: 'some-other-document', fileName: 'forged.psd', unchangedAt: at() });
-    send({ documentId: 'some-other-document', fileName: 'forged.psd' });
-    expect(live().fileName).toBe(before.fileName);
-    expect(live().hasUnsavedChanges).toBe(true);
+    send({ receipt: receiptFor('saved.psd'), markSaved: true });
+    const after = live();
+    expect(after.fileName).toBe('saved.psd');
+    expect(after.hasUnsavedChanges).toBe(false);
+    expect(after.durableStatus).toBe(before.durableStatus);
+    expect(after.durableDocument).toBe(before.durableDocument);
+    expect(after.durablePresentation).toBe(before.durablePresentation);
+    expect(after.durableRenderProjection).toBe(before.durableRenderProjection);
+    expect(after.renderSelector).toBe(before.renderSelector);
+    expect(after.layers).toBe(before.layers);
+    expect(after.history).toBe(before.history);
   });
 
   it('is applied while a decode holds the page, and a forged one is ignored there as well', async () => {
     render(tree);
-    const idA = await openDirty('a.psd');
+    await openDirty('a.psd');
     const claim = await decoding('b.psd');
-    send({ documentId: 'forged-document', fileName: 'forged.psd', unchangedAt: at() });
+    send({ receipt: receiptFor('forged.psd', {}, 'forged-document'), markSaved: true });
+    send({
+      receipt: { documentId: live().documentId, fileName: 'forged.psd', cursor: cursorOf(live()) },
+      markSaved: true,
+    });
     expect(live().fileName).toBe('a.psd');
-    send({ documentId: idA, fileName: 'saved.psd', unchangedAt: at() });
+    send({ receipt: receiptFor('saved.psd'), markSaved: true });
     expect(live().fileName).toBe('saved.psd');
     expect(live().hasUnsavedChanges).toBe(false);
     act(() => claim.release('refused'));

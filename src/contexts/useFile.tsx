@@ -9,6 +9,7 @@ import {
   type PropsWithChildren,
 } from 'react';
 import { rememberSaveFreshness } from './save-freshness.ts';
+import { issueSaveReceipt } from './save-receipt.ts';
 import {
   createOpenDecodeLane,
   holdUpload,
@@ -949,7 +950,20 @@ export const FileProvider = ({ children }: FileProviderProps) => {
           ...(quality === undefined ? {} : { quality }),
           ...(since ? { documentSinceSave: since } : {}),
         };
-        saveResolverRef.current?.(rememberSaveFreshness(response, sinceNow, openedStoreSnapshot?.documentId ?? null));
+        // The receipt is the writer's: it names the document the dialog opened on and the cursor that state was captured at,
+        // which is what the file holds. A writer with no live document to capture issues none.
+        const receipt = openedStoreSnapshot
+          ? issueSaveReceipt({
+              documentId: openedStoreSnapshot.documentId,
+              fileName,
+              cursor: {
+                documentRevision: openedStoreSnapshot.documentRevision,
+                branchRevision: openedStoreSnapshot.branchRevision,
+                historyIndex: openedStoreSnapshot.historyIndex,
+              },
+            })
+          : null;
+        saveResolverRef.current?.(rememberSaveFreshness(response, sinceNow, receipt));
         saveResolverRef.current = null;
         // The teardown belongs to the success branch, NOT to `finally`. A `finally` runs on
         // every exit, so it conflated "the attempt finished" with "the save worked" and tore

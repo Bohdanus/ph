@@ -1107,9 +1107,17 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
     'app-global',
     'a WeakMap keyed by one Save result object; the check compares the document that result was written from',
   ],
-  'src/contexts/save-freshness.ts writtenFrom': [
+  'src/contexts/save-freshness.ts receipts': [
     'app-global',
-    'a WeakMap keyed by one Save result object, to the id of the document that file was written from (null: the writer had none); retains nothing once the result is dropped (PEWORK-1749)',
+    'a WeakMap keyed by one Save result object, to the receipt the writer issued for it (none when the writer had no document); retains nothing once the result is dropped (PEWORK-1749)',
+  ],
+  'src/contexts/save-receipt.ts issued': [
+    'app-global',
+    'a WeakSet of the receipts the Save writer issued, so only an issued object is spendable; identity only, retains nothing once a receipt is dropped (PEWORK-1749)',
+  ],
+  'src/contexts/save-receipt.ts spent': [
+    'app-global',
+    'a WeakSet of the receipts the Store has spent, so one accepted Save applies once; identity only, retains nothing once a receipt is dropped (PEWORK-1749)',
   ],
   'src/contexts/foreground-authority.ts running': [
     'app-global',

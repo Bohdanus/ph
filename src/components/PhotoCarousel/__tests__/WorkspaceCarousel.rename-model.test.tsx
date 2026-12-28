@@ -8,9 +8,10 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useLayoutEffect } from 'react';
 import { describe, expect, it } from 'vitest';
-import { StoreProvider, useStore, type Action } from '../../../contexts/StoreContext.tsx';
+import { StoreProvider, useStore, type Action, type StoreData } from '../../../contexts/StoreContext.tsx';
 import { WorkspaceProvider, useEditorWorkspace, type EditorWorkspace } from '../../../contexts/WorkspaceContext.tsx';
 import { documentFrameFromSize } from '../../../contexts/document-frame.ts';
+import { acceptedSave } from '../../../__tests__/fixtures/accepted-save.ts';
 import { createMockLayer } from '../../../__tests__/fixtures/layer.ts';
 import { useApp } from '../../../hooks/useApp.ts';
 import { OPEN_DOCUMENT_ACTION } from '../../../util/constants.ts';
@@ -40,6 +41,7 @@ type Handle = {
   owner: EditorWorkspace;
   dispatch: ReturnType<typeof useStore>[1];
   acknowledge: ReturnType<typeof useApp>['handleImageSave'];
+  live: () => StoreData;
 };
 const handle = {} as Handle;
 function Harness() {
@@ -47,7 +49,7 @@ function Harness() {
   const owner = useEditorWorkspace();
   const { handleImageSave } = useApp();
   useLayoutEffect(() => {
-    Object.assign(handle, { owner, dispatch, acknowledge: handleImageSave });
+    Object.assign(handle, { owner, dispatch, acknowledge: handleImageSave, live: () => store.getCurrentState() });
   });
   return (
     <>
@@ -140,7 +142,13 @@ describe('the title of a tile through accepted saves and switches', () => {
           const since = [undefined, undefined, 'edited', 'replaced'][Math.floor(next() * 4)] as
             'edited' | 'replaced' | undefined;
           act(() =>
-            handle.acknowledge({ format: 'image/png', fileName: name, ...(since ? { documentSinceSave: since } : {}) })
+            handle.acknowledge(
+              acceptedSave(handle.live(), {
+                format: 'image/png',
+                fileName: name,
+                ...(since ? { documentSinceSave: since } : {}),
+              })
+            )
           );
           if (since === 'replaced') tally.ignored += 1;
           else {
@@ -204,7 +212,7 @@ describe('the step that follows a title, and what it leaves alone', () => {
   it('settles a name with outer spaces once, instead of rewriting the registry on every change', async () => {
     mountTwo('first.png');
     await waitFor(() => expect(screen.getByTestId('live-document')).toHaveTextContent('second'));
-    act(() => handle.acknowledge({ format: 'image/png', fileName: ' spaced name ' }));
+    act(() => handle.acknowledge(acceptedSave(handle.live(), { format: 'image/png', fileName: ' spaced name ' })));
     expect(activeSession().label).toBe(' spaced name ');
     const before = snapshot();
     act(() => handle.dispatch({ type: 'SET_HAS_UNSAVED_CHANGES', payload: true }));
