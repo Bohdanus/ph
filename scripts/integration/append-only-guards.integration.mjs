@@ -43,10 +43,15 @@ let db;
 const connect = async ({ root, data }, database) => {
   const client = new pg.Client({ host: root, port: Number(port), user: 'postgres', database });
   await client.connect();
-  const { rows } = await client.query(
-    "select current_setting('data_directory') as data, inet_server_addr() as address"
-  );
-  assert.deepEqual(rows[0], { data, address: null });
+  try {
+    const { rows } = await client.query(
+      "select current_setting('data_directory') as data, inet_server_addr() as address"
+    );
+    assert.deepEqual(rows[0], { data, address: null });
+  } catch (error) {
+    await client.end();
+    throw error;
+  }
   return client;
 };
 
@@ -134,6 +139,11 @@ let originalAcl;
 test('the migration file is the statement the King ledger records', () => {
   const digest = createHash('md5').update(migration.replace(/\n$/, '')).digest('hex');
   assert.equal(digest, '91162142014a16249ed1611871488d42');
+});
+
+test('a server other than the one started in its directory is refused', async () => {
+  // The source's socket answers, but not from the directory the caller named.
+  await assert.rejects(connect({ root: source.root, data: target.data }, 'postgres'), assert.AssertionError);
 });
 
 test('without the guards, the owner and the service role can both truncate the log', async () => {

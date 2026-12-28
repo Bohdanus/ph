@@ -1,8 +1,8 @@
 -- Undoes 20261220075548_pework_235_block_truncate_and_delete. Only on the owner's instruction: it lets one
 -- statement from a service key or the owner role erase the King log again, and there may be no backup.
--- Prefer a forward fix. The grants below assume service_role held Supabase's default privileges before the
--- migration; the live catalog of that time was not recorded here, so compare before running. Re-running the
--- migration file restores the protection.
+-- Prefer a forward fix. It grants back exactly the two privileges the migration revoked. That service_role held
+-- them before is recorded on PEWORK-235 (catalog read of 10 December 2026: TRUNCATE and DELETE on every public
+-- table). Re-running the migration file restores the protection.
 -- It refuses to run until the session names the owner's decision, and each run uses the name up:
 --   set ph.rollback_authorized_by = 'PEDEC-n';
 -- It is one statement, so a client that carries on after an error, or rolls back a failed statement by itself,
