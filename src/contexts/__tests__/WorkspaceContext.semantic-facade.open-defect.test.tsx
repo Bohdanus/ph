@@ -228,3 +228,103 @@ describe('PEDEC-50 public Workspace facade and coherent acceptance (PEWORK-1753)
     expect(editor.topology().identities.find(([id]) => id === editor.topology().activeId)?.[1]).toBe(editor.a);
   });
 });
+
+describe('PEDEC-50 semantic acceptance across synchronous observers (PEWORK-1753)', () => {
+  it('does not expose the outgoing photo view to a subscriber of the accepted incoming photo', () => {
+    const editor = mountA();
+    samplers.syncColorSamplerFrame({ documentId: editor.a, ...frame });
+    samplers.addColorSampler({ x: 1, y: 1 }, '#abcdef');
+    expect(samplers.captureColorSamplers().samplers).toMatchObject([{ point: { x: 1, y: 1 }, color: '#abcdef' }]);
+    const observations: { topology: ReturnType<typeof editor.topology>; samplers: unknown }[] = [];
+    const stop = editor.workspace.subscribe(() => {
+      if (editor.live().documentId === editor.b) {
+        observations.push({
+          topology: editor.topology(),
+          samplers: samplers.captureColorSamplers().samplers,
+        });
+      }
+    });
+    try {
+      act(() => expect(editor.addB()).toMatchObject({ ok: true }));
+      expect(observations.length).toBeGreaterThan(0);
+      for (const { topology, samplers: markers } of observations) {
+        expect(topology.identities.find(([id]) => id === topology.activeId)?.[1]).toBe(editor.b);
+        expect(markers).toEqual([]);
+      }
+    } finally {
+      stop();
+    }
+  });
+
+  it('does not let an earlier publication overwrite a later accepted photo view', () => {
+    const editor = mountA();
+    const c = `facade-c-${serial}`;
+    const observations: ReturnType<typeof editor.topology>[] = [];
+    let nested: ReturnType<typeof editor.addB> | undefined;
+    let entered = false;
+    const stop = editor.workspace.subscribe(() => {
+      observations.push(editor.topology());
+      if (entered || editor.live().documentId !== editor.b) return;
+      entered = true;
+      nested = editor.api().owner.addPhoto({
+        label: 'same-name.png',
+        payload: photo(c, [98, 36, 11, 255]),
+      });
+      if (nested.ok) {
+        samplers.syncColorSamplerFrame({ documentId: c, ...frame });
+        samplers.addColorSampler({ x: 1, y: 1 }, '#abcdef');
+      }
+    });
+    try {
+      act(() => expect(editor.addB()).toMatchObject({ ok: true }));
+      expect(entered).toBe(true);
+      expect(nested).toBeDefined();
+      expect(
+        observations.every(({ activeId, identities, live }) => identities.find(([id]) => id === activeId)?.[1] === live)
+      ).toBe(true);
+      if (nested?.ok) {
+        expect(editor.live().documentId).toBe(c);
+        expect(editor.topology().identities.find(([id]) => id === editor.topology().activeId)?.[1]).toBe(c);
+        expect(samplers.captureColorSamplers().samplers).toMatchObject([{ point: { x: 1, y: 1 }, color: '#abcdef' }]);
+      } else {
+        expect(editor.live().documentId).toBe(editor.b);
+        expect(editor.topology().identities.map(([, doc]) => doc)).not.toContain(c);
+      }
+    } finally {
+      stop();
+    }
+  });
+
+  it.fails('keeps outgoing geometry measurement and incoming publication on coherent accepted epochs', async () => {
+    const editor = mountAB();
+    const container = document.createElement('div');
+    Object.defineProperties(container, {
+      clientWidth: { value: 100 },
+      offsetWidth: { value: 100 },
+      clientHeight: { value: 80 },
+      offsetHeight: { value: 80 },
+    });
+    editor.api().store.containerRef.current = container;
+    const measure: string[][] = [];
+    const notify: string[][] = [];
+    const readAcceptedPair = () => {
+      const topology = editor.topology();
+      return [topology.live, topology.identities.find(([id]) => id === topology.activeId)?.[1] ?? 'none'];
+    };
+    vi.spyOn(container, 'getBoundingClientRect').mockImplementation(() => {
+      measure.push(readAcceptedPair());
+      return new DOMRect(0, 0, 100, 80);
+    });
+    const stop = editor.workspace.subscribe(() => notify.push(readAcceptedPair()));
+    try {
+      await act(async () => expect(await editor.workspace.switchTo(editor.idA)).toMatchObject({ ok: true }));
+      expect(accepted(editor.live())).toEqual(editor.acceptedA);
+      expect(measure[0]).toEqual([editor.b, editor.b]);
+      expect(measure.every(([store, workspace]) => store === workspace)).toBe(true);
+      expect(notify).toContainEqual([editor.a, editor.a]);
+      expect(notify.every(([store, workspace]) => store === workspace)).toBe(true);
+    } finally {
+      stop();
+    }
+  });
+});
