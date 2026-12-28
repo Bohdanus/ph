@@ -1,5 +1,6 @@
 import { finishDisposals } from './disposal-errors.ts';
 import { announceForegroundRefusal, foregroundAdmits } from './foreground-authority.ts';
+import { spendParkedReleaseReceipt, type ParkedReleaseReceipt } from './parked-release-receipt.ts';
 import { spendSaveReceipt, type SaveReceipt } from './save-receipt.ts';
 import React, {
   createContext,
@@ -506,7 +507,7 @@ export type Action =
    */
   | { type: 'PARK_LIVE_DOCUMENT' }
   /** End a parked document's lifetime: its assets and presentation caches are released. Refused for a live or unknown id. */
-  | { type: 'RELEASE_PARKED_DOCUMENT'; payload: { documentId: string } }
+  | { type: 'RELEASE_PARKED_DOCUMENT'; payload: { documentId: string; receipt: ParkedReleaseReceipt } }
   | {
       type: 'SET_DURABLE_STATUS';
       payload: { status: DurableDocumentStatus; diagnostics: readonly MigrationDiagnostic[] };
@@ -2196,6 +2197,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
     // The receipt is spent before the reducer sees it, and not by the reducer, which also runs once more inside React.
     if (action.type === 'APPLY_SAVE_RECEIPT' && !spendSaveReceipt(action.payload.receipt)) return;
+    // A parked photo is retired only against the receipt of the workspace's accepted close of exactly that photo (PEWORK-1751), so
+    // naming a photo, with or without the delegation of an Open, retires nothing. Spent here for the same reason as the Save receipt.
+    if (
+      action.type === 'RELEASE_PARKED_DOCUMENT' &&
+      !spendParkedReleaseReceipt(action.payload.receipt, action.payload.documentId)
+    )
+      return;
     const currentState = latestStateRef.current;
     if (!INTERCEPTED_STORE_ACTIONS.has(action.type)) {
       // The default transition, stated rather than fallen into. Every kind in

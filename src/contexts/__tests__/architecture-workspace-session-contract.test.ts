@@ -1119,6 +1119,14 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
     'app-global',
     'a WeakSet of the receipts the Store has spent, so one accepted Save applies once; identity only, retains nothing once a receipt is dropped (PEWORK-1749)',
   ],
+  'src/contexts/parked-release-receipt.ts issued': [
+    'app-global',
+    'a WeakSet of the receipts the workspace close issued for an accepted parked-photo removal, so only an issued object is spendable; identity only, retains nothing once a receipt is dropped (PEWORK-1751)',
+  ],
+  'src/contexts/parked-release-receipt.ts spent': [
+    'app-global',
+    'a WeakSet of the receipts the Store has spent, so one accepted close retires its photo once; identity only, retains nothing once a receipt is dropped (PEWORK-1751)',
+  ],
   'src/contexts/foreground-authority.ts running': [
     'app-global',
     'the custody tokens of the publications running right now, pushed and popped around one synchronous call: empty between calls, so it retains nothing (PEWORK-1749)',
