@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef } from 'react';
 import type { Pos, Selection, SelectionClipboard, Size } from './general-types.ts';
 import { paintedDocument } from './painted-document.ts';
 import { useStore } from './StoreContext.tsx';
+import { refuseWhileDocumentGestureOpen } from '../hooks/document-gesture.ts';
 import { useLayers } from './useLayer.ts';
 import {
   cloneBitmapToCanvas,
@@ -395,6 +396,9 @@ export const useSelectionClipboard = () => {
 
   function copySelection(selection: Selection | null | undefined = activeSelection): boolean {
     if (!selection || !canCopyFrom(canvasRef.current)) return false;
+    // The toolbar's Copy does not go through the keyboard's gate. Refused here, before anything is allocated: during a
+    // decode the Store takes the new clipboard and drops the mark on the selection, leaving half a copy (PEWORK-1538).
+    if (refuseWhileDocumentGestureOpen()) return false;
     // With a ledger, memory an earlier unpublished snapshot still holds is not credited and nothing is allocated beside it (PEMSG-7607).
     if (refusedWhileRetirementOwed(STALLED_COPY_REFUSAL, commandStatusScope(getCurrentState()))) return false;
     // PEWORK-1538: reserved beside whatever the clipboard still holds, so a refused copy keeps the clipboard, the
@@ -667,6 +671,7 @@ export const useSelectionClipboard = () => {
   async function layerViaCopy(scope = captureDocumentRequestScope()): Promise<boolean> {
     if (!isDocumentRequestCurrent(scope)) return false;
     if (!activeSelection || !canCopyFrom(canvasRef.current)) return false;
+    if (refuseWhileDocumentGestureOpen()) return false;
     // Before the discard below, which cannot be taken back, and before anything is allocated (PEMSG-7630).
     if (refusedWhileRetirementOwed(STALLED_LAYER_REFUSAL, commandStatusScope(getCurrentState()))) return false;
 

@@ -5,6 +5,7 @@ import { stubPixelOffscreenCanvas } from '@/__tests__/fixtures/pixelCanvas.ts';
 import type { Selection, SelectionClipboard } from '../general-types.ts';
 import type { DocumentFrame } from '../document-frame.ts';
 import { useSelectionClipboard } from '../useSelectionClipboard.ts';
+import { openPhysicalScope } from '../open-physical-scope.ts';
 import { deriveLayerNameAndOrder } from '../layer-utils.ts';
 
 const dispatchMock = vi.hoisted(() => vi.fn());
@@ -1033,5 +1034,55 @@ describe('pasteSelectionClipboard', () => {
     it('keeps max + 1 for ordinary and zero-padded labels and ignores non-matching names', async () => {
       await expect(pasteWithLayerNames(['Layer 9', 'Layer 007', 'layer 40', 'Layer 3 copy'])).resolves.toBe('Layer 10');
     });
+  });
+});
+
+// The toolbar's Copy button does not go through the keyboard's gate, so the command refuses for itself.
+describe('copying while a file is decoding (PEWORK-1538)', () => {
+  const held = Symbol('held');
+  beforeEach(() => {
+    resetStoreState();
+  });
+  afterEach(() => {
+    openPhysicalScope().decoding.delete(held);
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('allocates and records nothing, keeps the clipboard, and works once the decode has ended', async () => {
+    stubPixelOffscreenCanvas();
+    const Canvas = globalThis.OffscreenCanvas;
+    const allocations = vi.fn();
+    vi.stubGlobal(
+      'OffscreenCanvas',
+      class extends Canvas {
+        constructor(width: number, height: number) {
+          allocations(width, height);
+          super(width, height);
+        }
+      }
+    );
+    storeState.selectionClipboard = createClipboard();
+    const { result } = renderHook(() => useSelectionClipboard());
+    const commands = async () => {
+      let outcomes: boolean[] = [];
+      await act(async () => {
+        outcomes = [result.current.copyActiveSelection(), await result.current.layerViaCopy()];
+      });
+      return outcomes;
+    };
+
+    openPhysicalScope().decoding.set(held, 'held.png');
+
+    expect(await commands()).toEqual([false, false]);
+    expect(allocations).not.toHaveBeenCalled();
+    expect(dispatchMock).not.toHaveBeenCalled();
+    expect(createLayerFromBitmapMock).not.toHaveBeenCalled();
+
+    openPhysicalScope().decoding.delete(held);
+
+    expect(await commands()).toEqual([true, true]);
+    expect(dispatchMock).toHaveBeenCalledWith({ type: 'MARK_SELECTION_COPIED', payload: { id: 'selection-1' } });
+    expect(createLayerFromBitmapMock).toHaveBeenCalledOnce();
   });
 });
