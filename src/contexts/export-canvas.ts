@@ -86,7 +86,7 @@ export function renderExportCanvas(layers: LayersRecord, size: Size, frame?: Doc
       undefined,
       1,
       false,
-      'throw'
+      'export'
     );
     const { width, height } = documentFrameSize(documentFrame);
     if (!published || canvas.width !== width || canvas.height !== height) {

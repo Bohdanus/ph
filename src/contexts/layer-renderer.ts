@@ -638,7 +638,7 @@ function drawLayersToCanvasAttempt(
   previewLayerIds: ReadonlySet<string> | undefined,
   backingScale: number,
   requireVisibleLayerBitmaps: boolean,
-  filterFailure: 'skip-layer' | 'throw',
+  purpose: 'display' | 'export',
   telemetry: MutableLayerRenderTelemetry | null
 ): boolean {
   const size = documentFrameSize(documentFrame);
@@ -667,7 +667,12 @@ function drawLayersToCanvasAttempt(
           if (isPreview && layer.tmpCanvas) rasterPreviewCanvases.add(layer.tmpCanvas as object);
           const hasRasterPreview = layer.tmpCanvas !== null && rasterPreviewCanvases.has(layer.tmpCanvas as object);
           if (!drawLayer(stagingContext, layer, documentFrame, isPreview || hasRasterPreview, backingScale)) {
-            if (requireVisibleLayerBitmaps) {
+            // Image layers with positive geometry need a usable raster. Empty
+            // extents can legitimately draw nothing, and tool sources have their
+            // own rematerialization path.
+            const missingImage =
+              purpose === 'export' && layer.source?.kind === 'image' && layer.pos.width > 0 && layer.pos.height > 0;
+            if (requireVisibleLayerBitmaps || missingImage) {
               if (telemetry) {
                 telemetry.failedLayerId = layer.id;
                 telemetry.outcome = 'required-layer-bitmap-missing';
@@ -682,7 +687,7 @@ function drawLayersToCanvasAttempt(
         } catch (error) {
           // The display can show the remaining layers. A raster file cannot
           // recover an omitted layer, so propagate the cause to the Save dialog.
-          if (filterFailure === 'throw') {
+          if (purpose === 'export') {
             if (telemetry) telemetry.failedLayerId = layer.id;
             throw error;
           }
@@ -702,7 +707,7 @@ function drawLayersToCanvasAttempt(
     } catch (error) {
       if (telemetry) telemetry.outcome = 'composition-failed';
       if (
-        filterFailure === 'throw' &&
+        purpose === 'export' &&
         (error instanceof FilterArgumentUnrenderableError || error instanceof CanvasFilterUnsupportedError)
       ) {
         throw error;
@@ -782,7 +787,7 @@ export function drawLayersToCanvas(
   previewLayerIds?: ReadonlySet<string>,
   backingScale = 1,
   requireVisibleLayerBitmaps = false,
-  filterFailure: 'skip-layer' | 'throw' = 'skip-layer'
+  purpose: 'display' | 'export' = 'display'
 ): boolean {
   // Server-side rendering has no canvas attempt to measure; preserve the existing no-op result.
   if (typeof document === 'undefined') return true;
@@ -814,7 +819,7 @@ export function drawLayersToCanvas(
       previewLayerIds,
       backingScale,
       requireVisibleLayerBitmaps,
-      filterFailure,
+      purpose,
       telemetry
     );
   } catch (error) {
