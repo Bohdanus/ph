@@ -10,6 +10,9 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { foregroundAdmits } from '../foreground-authority.ts';
+import { createOpenDecodeLane } from '../open-decode-lane.ts';
+import { openPhysicalScope } from '../open-physical-scope.ts';
 import { StoreProvider, useStore } from '../StoreContext.tsx';
 import { useLayers } from '../useLayer.ts';
 import { useHistory } from '../useHistory.ts';
@@ -491,4 +494,56 @@ describe.each(['shape', 'text'] as const)('a %s layer edited with the brush, thr
       Object.defineProperty(window, 'devicePixelRatio', { value: original, configurable: true });
     }
   });
+});
+
+describe('History admission while Open holds physical custody', () => {
+  it.each(['undo', 'redo', 'row'] as const)(
+    'refuses %s before raster replay starts and preserves accepted state',
+    async (command) => {
+      const hook = mount(`history-held-open-${command}`);
+      await paint(hook, 'brush', 110, 0);
+      await paint(hook, 'brush', 120, 1);
+      if (command === 'redo') await run(() => hook.result.current.history.undo());
+      const before = hook.result.current.store;
+      const acceptedPixels = bytesOf(before.layers.raster!.bitmap).slice();
+      const target = command === 'redo' ? 2 : 1;
+      const navigate = () =>
+        command === 'row' ? hook.result.current.history.resetHistoryTo(target) : hook.result.current.history[command]();
+      const processor = vi.mocked(toolProcessors.brush.imageProcessor);
+      processor.mockClear();
+      const lane = createOpenDecodeLane(
+        vi.fn(),
+        {
+          dropped: vi.fn(),
+          busy: vi.fn(),
+          started: vi.fn(),
+          idle: vi.fn(),
+        },
+        openPhysicalScope()
+      );
+      const finish = lane.begin(lane.reserve(), 'held.png');
+      expect(finish).not.toBeNull();
+      let processorCallsWhileHeld: number;
+      try {
+        expect(foregroundAdmits()).toBe(false);
+        await run(navigate);
+        const after = hook.result.current.store;
+        expect(after.historyIndex).toBe(before.historyIndex);
+        expect(after.branchRevision).toBe(before.branchRevision);
+        expect(after.history).toBe(before.history);
+        expect(after.layers).toBe(before.layers);
+        expect(after.hasUnsavedChanges).toBe(before.hasUnsavedChanges);
+        expect(bytesOf(after.layers.raster!.bitmap)).toEqual(acceptedPixels);
+        processorCallsWhileHeld = processor.mock.calls.length;
+      } finally {
+        finish?.();
+      }
+      expect(foregroundAdmits()).toBe(true);
+      processor.mockClear();
+      await run(navigate);
+      expect(hook.result.current.store.historyIndex).toBe(target);
+      expect(processor.mock.calls.length).toBeGreaterThan(0);
+      expect(processorCallsWhileHeld, 'legacy raster processor calls during Open custody').toBe(0);
+    }
+  );
 });
