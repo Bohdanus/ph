@@ -572,7 +572,16 @@ describe('Move tool Auto-Select: what a press and a hover must leave alone', () 
     expect(isDocumentGestureOpen()).toBe(true);
     expect(live().store.previewLayers.current[ids.top]).toBeDefined();
 
-    await fire(end, 9.5, 17.5, {});
+    const previewLayers = live().store.previewLayers;
+    const previews = previewLayers.current;
+    const publishPreview = vi.fn(Reflect.set);
+    previewLayers.current = new Proxy(previews, { set: publishPreview });
+    try {
+      await fire(end, 9.5, 17.5, {});
+    } finally {
+      previewLayers.current = previews;
+    }
+    expect(publishPreview).not.toHaveBeenCalled();
     expect(isDocumentGestureOpen()).toBe(false);
     expect(live().store.previewLayers.current[ids.top]).toBeUndefined();
     await fire('pointerUp', 9.5, 17.5, {}, 0);
@@ -596,6 +605,36 @@ describe('Move tool Auto-Select: what a press and a hover must leave alone', () 
     expect(positions()).toEqual(before);
     expect(live().store.history).toBe(history);
     expect(isDocumentGestureOpen()).toBe(false);
+  });
+
+  it('clears the preview and claim if the rectangle overlay throws during capture loss', async () => {
+    await mount();
+    const { history, rectOverlayRef } = live().store;
+    await fire('pointerDown', 6.5, 15.5, {});
+    await fire('pointerMove', 9.5, 17.5, {});
+    await waitFor(() => expect(live().store.previewLayers.current[ids.top]).toBeDefined());
+
+    const failure = new Error('rectangle overlay unavailable');
+    const errors: unknown[] = [];
+    const recordOverlayError = (event: ErrorEvent) => {
+      if (event.error !== failure) return;
+      event.preventDefault();
+      errors.push(event.error);
+    };
+    vi.spyOn(rectOverlayRef.current!, 'getContext').mockImplementationOnce(() => {
+      throw failure;
+    });
+    window.addEventListener('error', recordOverlayError);
+    try {
+      await fire('lostPointerCapture', 9.5, 17.5, {});
+    } finally {
+      window.removeEventListener('error', recordOverlayError);
+    }
+
+    expect(errors).toEqual([failure]);
+    expect(isDocumentGestureOpen()).toBe(false);
+    expect(live().store.previewLayers.current[ids.top]).toBeUndefined();
+    expect(live().store.history).toBe(history);
   });
 });
 
