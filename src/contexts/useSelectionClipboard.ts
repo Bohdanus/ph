@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef } from 'react';
 import type { Pos, Selection, SelectionClipboard, Size } from './general-types.ts';
 import { paintedDocument } from './painted-document.ts';
 import { useStore } from './StoreContext.tsx';
+import { refuseWhileDocumentGestureOpen } from '../hooks/document-gesture.ts';
 import { useLayers } from './useLayer.ts';
 import {
   cloneBitmapToCanvas,
@@ -33,7 +34,6 @@ import { preflightBmpFile } from './bmp-utils.ts';
 import { ClipboardImageTurnedAway, readImageFromClipboard } from '../util/clipboard.ts';
 import { discardFilterGalleryDraftsBeforeLayerCommand } from '../hooks/filter-gallery-draft.ts';
 import { beginLayerWork } from '../hooks/layer-work.ts';
-import { refuseWhileDocumentGestureOpen } from '../hooks/document-gesture.ts';
 
 const SELECTION_LAYER_NAME = 'Selection copy';
 type DocumentRequestScope = { documentId: string; documentRevision: number };
@@ -396,8 +396,10 @@ export const useSelectionClipboard = () => {
 
   function copySelection(selection: Selection | null | undefined = activeSelection): boolean {
     if (!selection || !canCopyFrom(canvasRef.current)) return false;
-    // A foreground owner of the document (an Open that reserves or decodes, a topology command) came first: no snapshot is allocated,
-    // no clipboard is replaced and no mark is set beside it, and the refusal is said (PEMSG-8121, owner priority). Before anything.
+    // The toolbar's Copy does not go through the keyboard's gate. Refused here, before anything is allocated: during a
+    // decode the Store takes the new clipboard and drops the mark on the selection, leaving half a copy (PEWORK-1538).
+    // A topology command that holds the page, an Open that reserves, and a decode all refuse it alike (PEMSG-8121), which is what
+    // `refuseWhileDocumentGestureOpen` asks the page for; nothing is allocated, replaced or marked.
     if (refuseWhileDocumentGestureOpen()) return false;
     // With a ledger, memory an earlier unpublished snapshot still holds is not credited and nothing is allocated beside it (PEMSG-7607).
     if (refusedWhileRetirementOwed(STALLED_COPY_REFUSAL, commandStatusScope(getCurrentState()))) return false;
@@ -671,6 +673,7 @@ export const useSelectionClipboard = () => {
   async function layerViaCopy(scope = captureDocumentRequestScope()): Promise<boolean> {
     if (!isDocumentRequestCurrent(scope)) return false;
     if (!activeSelection || !canCopyFrom(canvasRef.current)) return false;
+    if (refuseWhileDocumentGestureOpen()) return false;
     // Before the discard below, which cannot be taken back, and before anything is allocated (PEMSG-7630).
     if (refusedWhileRetirementOwed(STALLED_LAYER_REFUSAL, commandStatusScope(getCurrentState()))) return false;
 

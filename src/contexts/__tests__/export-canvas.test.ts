@@ -230,6 +230,20 @@ describe('renderExportCanvas', () => {
     expect({ width: canvas.width, height: canvas.height }).toEqual({ width: 800, height: 600 });
   });
 
+  it('rejects a surface at the right height and the wrong width', () => {
+    // The mirror of the case above. A check on the height alone accepts a compositor that matched the frame on the y axis and
+    // not on the x axis, and the encoded file is then as wide as that surface and not as wide as the document.
+    drawLayersToCanvasMock.mockImplementationOnce((canvas) => {
+      canvas.width = 400;
+      canvas.height = 600;
+      return true;
+    });
+
+    expect(() => renderExportCanvas(record(blankLayer()), { width: 800, height: 600 })).toThrow(
+      /Unable to render the document for export/
+    );
+  });
+
   it('detaches the surface from the document, so no visible canvas is reachable from an export', () => {
     const canvas = renderExportCanvas(record(blankLayer()), { width: 800, height: 600 });
 
