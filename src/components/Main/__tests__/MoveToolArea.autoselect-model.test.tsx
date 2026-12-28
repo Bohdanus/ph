@@ -1,6 +1,6 @@
 // Goes next to MoveToolArea.autoselect.test.tsx (src/components/Main/__tests__/). No registration needed:
 // it lives under src/, not scripts/__tests__.
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useLayoutEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -196,7 +196,7 @@ function rng(seed: number) {
 }
 
 const fire = (
-  type: 'pointerDown' | 'pointerMove' | 'pointerUp' | 'pointerCancel' | 'pointerLeave',
+  type: 'pointerDown' | 'pointerMove' | 'pointerUp' | 'pointerCancel' | 'pointerLeave' | 'lostPointerCapture',
   x: number,
   y: number,
   mods: Partial<Mods>,
@@ -560,20 +560,30 @@ describe('Move tool Auto-Select: what a press and a hover must leave alone', () 
     expect(live().store.durableDocument).toBe(durableDocument);
   });
 
-  it('commits nothing when a drag is cancelled, and the layer returns to where it was', async () => {
+  it.each(['pointerCancel', 'lostPointerCapture'] as const)('rolls back a whole-layer drag on %s', async (end) => {
     await mount();
     const { history } = live().store;
     const before = positions();
     await fire('pointerDown', 6.5, 15.5, {});
     await fire('pointerMove', 9.5, 17.5, {});
-    await fire('pointerCancel', 9.5, 17.5, {});
+    await waitFor(() => expect(live().store.previewLayers.current[ids.top]).toBeDefined());
+
+    await act(async () => void fireEvent[end](area(), { pointerId: 99 }));
+    expect(isDocumentGestureOpen()).toBe(true);
+    expect(live().store.previewLayers.current[ids.top]).toBeDefined();
+
+    await fire(end, 9.5, 17.5, {});
+    expect(isDocumentGestureOpen()).toBe(false);
+    expect(live().store.previewLayers.current[ids.top]).toBeUndefined();
+    await fire('pointerUp', 9.5, 17.5, {}, 0);
     expect(positions()).toEqual(before);
     expect(live().store.history).toBe(history);
-    expect(isDocumentGestureOpen()).toBe(false);
     expect(area().style.cursor).not.toBe('not-allowed');
-    // The next press works.
+
     await press(6.5, 15.5, 2, 0);
+    await fire('lostPointerCapture', 8.5, 15.5, {}, 0);
     expect(layerOf('top').pos.x).toBe(7);
+    expect(live().store.history).toHaveLength(history.length + 1);
   });
 
   it('abandons a drag when the pointer leaves the canvas, with no entry and no stuck claim', async () => {
