@@ -17,14 +17,22 @@ import { setExportMemoryPolicy } from '../export-memory-gate.ts';
 import { foregroundAdmits } from '../foreground-authority.ts';
 import { drawLayersToCanvas } from '../layer-renderer.ts';
 import { getWorkspaceLedger } from '../open-admission-gate.ts';
+import type { OpenClaim, OpenReservation } from '../open-decode-lane.ts';
 import { createOpenTicket } from '../open-ticket.ts';
 import { SaveDialogLiveStoreBridge } from '../save-dialog-live-store.tsx';
 import { StoreProvider, useStore, type Action, type StoreData } from '../StoreContext.tsx';
-import { FileProvider, useFile } from '../useFile.tsx';
+import { FileProvider, useFile, type ImageUploadResponse } from '../useFile.tsx';
 import { WorkspaceProvider, useEditorWorkspace } from '../WorkspaceContext.tsx';
+import { useApp } from '../../hooks/useApp.ts';
 
-// PEWORK-1672 and PEWORK-1664 use these mounted baseline failures alongside the PEWORK-1753 public facade tests.
-// When integrating the runtime, migrate the fixture's initial Open and custody to the semantic commands and promote the cases.
+// PEWORK-1672 and PEWORK-1664 use these mounted boundary checks alongside the PEWORK-1753 public facade tests. The first photo
+// enters through FileProvider's real decode claim and useApp's Open path, so later failures cover the accepted parked document.
+// Keep current-main bypasses marked as expected failures; promote them as the integrated lower boundaries reject them.
+const loadDocumentFile = vi.hoisted(() => vi.fn());
+vi.mock('../image-load-save-utils.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../image-load-save-utils.ts')>()),
+  loadDocumentFile,
+}));
 vi.mock('@jsquash/avif/encode', () => ({ init: vi.fn().mockResolvedValue(undefined) }));
 
 const size = { width: 1, height: 1 };
@@ -104,7 +112,7 @@ function Wrapper({ children }: { children: ReactNode }) {
 
 function useEditor() {
   const [store, dispatch] = useStore();
-  return { store, dispatch, files: useFile(), owner: useEditorWorkspace() };
+  return { store, dispatch, app: useApp(), files: useFile(), owner: useEditorWorkspace() };
 }
 
 function acceptedState(live: StoreData) {
@@ -123,17 +131,57 @@ function acceptedState(live: StoreData) {
   };
 }
 
-function mountTwoPhotos() {
+function makeOpenData(seed: string, rgba: number[]): ImageUploadResponse {
+  const photo = makePhoto(seed, rgba);
+  const layers = photo.updates.layers;
+  if (!layers) throw new Error('test failed to make Open layers');
+  return { fileName: commonTitle, document: { size, layers, warnings: [] } };
+}
+
+async function mountTwoPhotos() {
   installPixelCanvasElement();
   stubPixelOffscreenCanvas();
-  const a = `semantic-workspace-a-${++serial}`;
-  const b = `semantic-workspace-b-${serial}`;
+  const seed = `semantic-workspace-open-${++serial}`;
   const mounted = renderHook(useEditor, { wrapper: Wrapper });
   const api = () => mounted.result.current;
   const live = () => api().store.getCurrentState();
   const owner = api().owner;
   const workspace = owner.workspace;
-  act(() => api().dispatch({ type: 'REPLACE_DOCUMENT', payload: makePhoto(a, colorA) }));
+  const openData = makeOpenData(seed, colorA);
+  loadDocumentFile.mockReset().mockResolvedValueOnce(openData);
+  const held: { reservation: OpenReservation | null } = { reservation: null };
+  act(() => {
+    held.reservation = api().files.reserveOpen();
+  });
+  const reservation = held.reservation;
+  if (!reservation) throw new Error('test failed to reserve the semantic Open custody');
+  const decoded: { claim: OpenClaim | null } = { claim: null };
+  try {
+    await act(async () => {
+      decoded.claim = await api().files.decodeForOpen(new File(['fixture'], commonTitle), () => true, reservation);
+    });
+    const claim = decoded.claim;
+    if (!claim) throw new Error('test failed to decode the semantic Open fixture');
+    let opened = false;
+    try {
+      await act(async () => {
+        const options = {
+          hasUnsavedChanges: true,
+          callerIsLive: claim.isLive,
+          runAsOwner: claim.runAsOwner,
+          ...('receipt' in claim ? { receipt: claim.receipt } : {}),
+        } as Parameters<ReturnType<typeof useApp>['setImageFromUpload']>[1];
+        opened = await api().app.setImageFromUpload(claim.data, options);
+      });
+    } finally {
+      act(() => claim.release(opened ? 'accepted' : 'refused'));
+    }
+    if (!opened) throw new Error('test failed to publish the semantic Open fixture');
+  } finally {
+    act(() => reservation.release());
+  }
+  const a = live().documentId;
+  const b = `semantic-workspace-b-${serial}`;
   const earlierA = captureDocumentSlice(live());
   const acceptedA = acceptedState(live());
   const idA = workspace.getSnapshot().activeId;
@@ -167,7 +215,7 @@ function mountTwoPhotos() {
   return { api, live, owner, workspace, a, b, idA, earlierA, topology, switchToA };
 }
 
-type Editor = ReturnType<typeof mountTwoPhotos>;
+type Editor = Awaited<ReturnType<typeof mountTwoPhotos>>;
 
 function holdOpen(editor: Editor) {
   const file = editor.api().files;
@@ -227,7 +275,7 @@ afterEach(async () => {
 
 describe('PEDEC-50 mounted semantic transaction boundary (PEMSG-7789, PEMSG-7800)', () => {
   it('admits a valid Add under the current owner and retains the earlier parked charge', async () => {
-    const editor = mountTwoPhotos();
+    const editor = await mountTwoPhotos();
     const c = `semantic-workspace-c-${serial}`;
     const { ledger } = chargeParkedPhoto(editor);
     act(() => {
@@ -253,7 +301,7 @@ describe('PEDEC-50 mounted semantic transaction boundary (PEMSG-7789, PEMSG-7800
   it.fails.each(['close neighbor', 'close decision'] as const)(
     'preserves parked History on reactivation after a write attempted through %s',
     async (source) => {
-      const editor = mountTwoPhotos();
+      const editor = await mountTwoPhotos();
       const before = editor.topology();
       const listener = vi.fn();
       const unsubscribe = editor.workspace.subscribe(listener);
@@ -282,7 +330,7 @@ describe('PEDEC-50 mounted semantic transaction boundary (PEMSG-7789, PEMSG-7800
   );
 
   it.fails('refuses a raw Store park that would leave the Workspace naming a live photo', async () => {
-    const editor = mountTwoPhotos();
+    const editor = await mountTwoPhotos();
     const before = editor.topology();
     act(() => attemptLegacyMutation(() => dispatchLegacyAction(editor, { type: 'PARK_LIVE_DOCUMENT' })));
     expect(editor.topology()).toEqual(before);
@@ -290,7 +338,7 @@ describe('PEDEC-50 mounted semantic transaction boundary (PEMSG-7789, PEMSG-7800
   });
 
   it.fails('refuses a raw Switch delegated by an unrelated real Open owner', async () => {
-    const editor = mountTwoPhotos();
+    const editor = await mountTwoPhotos();
     const before = editor.topology();
     const beforeLive = acceptedState(editor.live());
     const incoming = { ...editor.earlierA, history: [], historyIndex: -1 };
@@ -314,7 +362,7 @@ describe('PEDEC-50 mounted semantic transaction boundary (PEMSG-7789, PEMSG-7800
   });
 
   it('accepts the exact target prepared by a real Switch command at the lower publication boundary', async () => {
-    const editor = mountTwoPhotos();
+    const editor = await mountTwoPhotos();
     const { ledger } = chargeParkedPhoto(editor);
     const intercept = vi.fn((action: SwitchAction) => action);
     switchPublication.transform = intercept;
@@ -332,7 +380,7 @@ describe('PEDEC-50 mounted semantic transaction boundary (PEMSG-7789, PEMSG-7800
   it.fails.each(['cursor outside History', 'unissued replacement History'] as const)(
     'refuses a Switch publication with %s under the matching semantic command',
     async (fault) => {
-      const editor = mountTwoPhotos();
+      const editor = await mountTwoPhotos();
       const { ledger } = chargeParkedPhoto(editor);
       const before = editor.topology();
       const beforeLive = acceptedState(editor.live());
@@ -375,8 +423,8 @@ describe('PEDEC-50 mounted semantic transaction boundary (PEMSG-7789, PEMSG-7800
     }
   );
 
-  it.fails('refuses the shell identity in a semantic Add even in a real foreground owner scope', () => {
-    const editor = mountTwoPhotos();
+  it.fails('refuses the shell identity in a semantic Add even in a real foreground owner scope', async () => {
+    const editor = await mountTwoPhotos();
     const before = editor.topology();
     const beforeLive = acceptedState(editor.live());
     act(() => {
@@ -397,7 +445,7 @@ describe('PEDEC-50 mounted semantic transaction boundary (PEMSG-7789, PEMSG-7800
   it.fails.each(['disposeDocument', 'settleDocumentReleases'] as const)(
     'cannot retire accepted parked resource custody through %s',
     async (operation) => {
-      const editor = mountTwoPhotos();
+      const editor = await mountTwoPhotos();
       const { registry, ledger } = chargeParkedPhoto(editor);
       const before = editor.topology();
       attemptLegacyMutation(() => {
