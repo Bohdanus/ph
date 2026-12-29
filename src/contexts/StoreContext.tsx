@@ -1,7 +1,13 @@
 import { finishDisposals } from './disposal-errors.ts';
 import { createEditorAuthority, type EditorAuthority } from './editor-authority.ts';
 import { WorkspaceProviderWithAuthority } from './WorkspaceContext.tsx';
-import { announceForegroundRefusal, foregroundAdmits, holdForegroundMemory } from './foreground-authority.ts';
+import {
+  announceForegroundRefusal,
+  foregroundAdmits,
+  foregroundRunningResult,
+  holdForegroundMemory,
+} from './foreground-authority.ts';
+import { commitResult, isIssuedReceipt, type ResultReceipt } from './open-decode-lane.ts';
 import {
   isLiveParkedReleaseReceipt,
   spendParkedReleaseReceipt,
@@ -446,6 +452,8 @@ type ReplaceDocumentIntentPayload = {
    * when the id changes; the caller captures the outgoing slice with `captureDocumentSlice(getCurrentState())` first.
    */
   retainOutgoing?: boolean;
+  /** An Open's replacement carries the receipt of the file it publishes; the Store accepts it at the commit. */
+  result?: ResultReceipt;
   durableDiagnostics?: readonly MigrationDiagnostic[];
   durableDocument?: never;
   durableStatus?: never;
@@ -2216,6 +2224,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       !isLiveParkedReleaseReceipt(action.payload.receipt, action.payload.documentId)
     )
       return;
+    // An Open's publication runs under the receipt of the exact file it decoded, and replaces the document only with that receipt,
+    // still admitting the result: an absent, other, spent or look-alike receipt publishes nothing (PEMSG-8492). Checked before the
+    // authority is asked, so it cannot use up the delegation of the action it came with.
+    if (action.type === 'REPLACE_DOCUMENT') {
+      const given = action.payload.result;
+      const running = foregroundRunningResult();
+      if (given !== undefined || running !== null) {
+        if (given !== running || !isIssuedReceipt(given) || !given.admits()) {
+          announceForegroundRefusal();
+          return;
+        }
+      }
+    }
     if (!authority.admit(action as Action, latestStateRef.current, FOREGROUND_ACTION_POLICY[action.type] === 'owner'))
       return;
     // Spent only once the authority has admitted the action, so a refusal for any other reason does not burn the one receipt the
@@ -2758,6 +2779,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const parked = parkedDocumentIdsRef.current;
       // Project first: a projection that throws must leave the parked set and the outgoing document's assets untouched.
       const nextState = projectReplacedDocument(currentState, action.payload, converted);
+      // The acceptance of an Open's file: here, where the replacement is certain, before anything is disposed or any callback runs.
+      if (action.payload.result !== undefined && !commitResult(action.payload.result)) return;
       let disposalFault: { error: unknown } | undefined;
       if (currentState.documentId !== action.payload.documentId) {
         if (action.payload.retainOutgoing && canPark(currentState)) {

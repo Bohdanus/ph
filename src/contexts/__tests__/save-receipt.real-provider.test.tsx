@@ -186,7 +186,7 @@ describe('a Save that finishes while a file decodes', () => {
     const written = acceptedSave('saved-a.psd');
     const claim = await decoding('b.psd');
     await act(async () => {
-      await probe.app.setImageFromUpload(psd('b.psd'), { runAsOwner: claim.runAsOwner });
+      await probe.app.setImageFromUpload(claim.data, { runAsOwner: claim.runAsOwner, receipt: claim.receipt });
     });
     act(() => claim.release('accepted'));
     const idB = live().documentId;

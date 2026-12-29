@@ -44,6 +44,7 @@ export type RefusalReason = 'open' | 'topology';
 interface Delegation {
   readonly token: symbol;
   readonly permitted: () => boolean;
+  readonly result?: object;
 }
 
 /** Set by the class body, so the helpers meant for tests can reach the private fields without being members of the class. */
@@ -163,13 +164,21 @@ export class OpenPhysicalScope {
    * token still holds a decoding custody and whether the permission still holds is asked when a write arrives (`admitsWrites`), so a
    * token that never was or has ended, or a revoked permission, is not an error but admits nothing. Nested scopes are fine.
    */
-  delegate<T>(token: symbol, permitted: () => boolean, fn: () => T): T {
-    this.#running.push({ token, permitted });
+  delegate<T>(token: symbol, permitted: () => boolean, fn: () => T, result?: object): T {
+    this.#running.push({ token, permitted, result });
     try {
       return fn();
     } finally {
       this.#running.pop();
     }
+  }
+
+  /**
+   * The result receipt of the delegation that is running, or null: an Open's publication runs under the receipt of the exact file
+   * it decoded, and the Store then accepts a replacement only with that receipt. A delegation of any other custody has none.
+   */
+  runningResult(): object | null {
+    return this.#running.at(-1)?.result ?? null;
   }
 
   /**
@@ -352,6 +361,7 @@ export const openPhysicalScope = (): OpenPhysicalScope => appScope;
 export type PageView = Pick<
   OpenPhysicalScope,
   | 'holdsPage'
+  | 'runningResult'
   | 'admitsWrites'
   | 'topologyHeld'
   | 'announceRefusal'

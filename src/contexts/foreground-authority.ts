@@ -54,6 +54,11 @@ export function foregroundAdmits(scope: PageView = pageView()): boolean {
   return scope.admitsWrites();
 }
 
+/** The result receipt of the Open publication that is running, or null: the Store accepts its replacement only with this one. */
+export function foregroundRunningResult(scope: PageView = pageView()): object | null {
+  return scope.runningResult();
+}
+
 /** Whether a topology command (Add, Switch, Close, Park) holds the page, in any Store of it. An input route asks before it starts. */
 export function foregroundTopologyHeld(scope: PageView = pageView()): boolean {
   return scope.topologyHeld();

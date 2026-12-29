@@ -243,15 +243,11 @@ export const useApp = (): UseAppType => {
     // The result the claim holds, and no other, and only while that claim is live: a receipt that does not admit it opens nothing.
     const receipt = given.receipt;
     // Only a receipt a claim issued, for this very result, still admitting it. Anything else opens nothing.
-    if (receipt && (!isIssuedReceipt(receipt) || !receipt.admits(data))) return false;
+    if (receipt && (!isIssuedReceipt(receipt) || receipt.data !== data || !receipt.admits())) return false;
     const callerLive = given.callerIsLive;
-    // Wanted until this import accepts, only while the receipt still admits it (nothing else may have spent it); once this import
-    // accepted, for as long as the claim lives, so a late failure changes nothing.
-    let acceptedHere = false;
-    const wanted = () => (receipt ? (acceptedHere ? receipt.bound(data) : receipt.admits(data)) : true);
-    const accept = () => {
-      if (receipt && receipt.consume(data)) acceptedHere = true;
-    };
+    // Wanted until the Store accepts the file, only while the receipt still admits it; once the Store accepted it (the receipt says
+    // so, nothing here spends it), for as long as the claim lives, so a late failure changes nothing.
+    const wanted = () => (receipt ? (receipt.accepted() ? receipt.bound() : receipt.admits()) : true);
     const options: DocumentImportOptions = receipt
       ? { ...given, callerIsLive: () => wanted() && (callerLive === undefined || callerLive()) }
       : given;
@@ -272,7 +268,7 @@ export const useApp = (): UseAppType => {
       if (!retireUnconfirmedRasters()) return false;
       // Retiring ran code that is not this import's; its caller may have gone or the document been replaced meanwhile.
       if (!mayStart()) return false;
-      return await importUpload(data, options, { wanted, accept });
+      return await importUpload(data, options, { wanted });
     } finally {
       importInProgress = false;
     }
@@ -281,7 +277,7 @@ export const useApp = (): UseAppType => {
   async function importUpload(
     data: ImageUploadResponse,
     options: DocumentImportOptions,
-    gate: { wanted: () => boolean; accept: () => void }
+    gate: { wanted: () => boolean }
   ): Promise<boolean> {
     // The writes this import makes to the Store: while a decode holds the page, only its own custody may make them (PEWORK-1749).
     const asOwner = <T>(fn: () => T): T => (options.runAsOwner ? options.runAsOwner(fn) : fn());
@@ -414,6 +410,7 @@ export const useApp = (): UseAppType => {
             type: 'REPLACE_DOCUMENT',
             payload: {
               documentId,
+              result: options.receipt,
               history,
               updates: {
                 fileName,
@@ -436,7 +433,6 @@ export const useApp = (): UseAppType => {
           });
         });
         if (getCurrentState().documentId !== documentId) throw new Error('Document replacement was refused');
-        gate.accept();
         reportPublished();
         setRefValue(currentArgsRef, {} as typeof currentArgsRef.current);
         clearPreviewLayers?.();
@@ -467,8 +463,6 @@ export const useApp = (): UseAppType => {
           markRefusedBeforePublication(error, data);
           throw error;
         }
-        // The dispatch threw after it committed: it is the same acceptance, once.
-        gate.accept();
         reportPublished();
         try {
           setRefValue(currentArgsRef, {} as typeof currentArgsRef.current);
@@ -508,9 +502,9 @@ export const useApp = (): UseAppType => {
       resolution,
       () => {
         publishedDocumentId = getCurrentState().documentId;
-        gate.accept();
       },
-      options.runAsOwner
+      options.runAsOwner,
+      options.receipt
     );
     if (!created) return false;
     // The size and the name belong to the document that was published. One that replaced it while the result was on its way

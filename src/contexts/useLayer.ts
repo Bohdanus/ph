@@ -10,6 +10,7 @@ import type { ReplacementApproval } from './UnsavedChangesContext.tsx';
 import type { BitmapSource, Ctx2D, Pos, RectXY, Size } from './general-types.ts';
 import { useSetToolArgs } from './set-tool-args.ts';
 import { StaleOwnerError } from './foreground-authority.ts';
+import type { ResultReceipt } from './open-decode-lane.ts';
 import { admitAppendCopy } from './append-admission.ts';
 import {
   carryAppendRefusal,
@@ -595,6 +596,8 @@ export const useLayers = () => {
       hasUnsavedChanges: boolean;
       fileName: string;
       resolution?: DocumentResolution;
+      /** An Open's file: the replacement carries its receipt, which the Store accepts at the commit. */
+      result?: ResultReceipt;
     },
     currentLayers: LayersRecord = layers
   ): boolean => {
@@ -607,6 +610,7 @@ export const useLayers = () => {
         type: 'REPLACE_DOCUMENT',
         payload: {
           documentId: replacementId,
+          result: newDocument.result,
           history: [entry],
           updates: {
             layers: { [layer.id]: layer },
@@ -773,7 +777,9 @@ export const useLayers = () => {
     onBitmapAccepted?: () => void,
     // For a replacement that publishes under a decode custody: runs the publication as that custody's owner, so the Store's
     // foreground gate admits it (PEWORK-1749). Absent for every other caller, whose writes the gate may refuse.
-    runAsOwner?: <T>(fn: () => T) => T
+    runAsOwner?: <T>(fn: () => T) => T,
+    // For an Open's replacement: the receipt of the file, carried by the replacement the Store accepts it from.
+    result?: ResultReceipt
   ) => {
     // A document gesture owns its in-flight preview until its pointer-up/cancel
     // path decides whether to publish it. Do not let an append commit that draft
@@ -893,6 +899,7 @@ export const useLayers = () => {
                 hasUnsavedChanges: false,
                 fileName: params.name ?? '',
                 resolution,
+                result,
               }
             : undefined,
           currentLayers

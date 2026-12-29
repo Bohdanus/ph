@@ -3,7 +3,13 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { foregroundAdmits, foregroundHolds, StaleOwnerError } from '../foreground-authority.ts';
-import { createOpenDecodeLane, type OpenClaim, type OpenDecodeLane } from '../open-decode-lane.ts';
+import {
+  commitResult,
+  createOpenDecodeLane,
+  isIssuedReceipt,
+  type OpenClaim,
+  type OpenDecodeLane,
+} from '../open-decode-lane.ts';
 import { createOpenPhysicalScope, type OpenPhysicalScope } from '../open-physical-scope.ts';
 import type { ImageUploadResponse } from '../useFile.tsx';
 
@@ -315,6 +321,15 @@ describe('who can reach the delegation', () => {
     );
   });
 
+  it('spends a result receipt only in the Store, at the commit that publishes the file', () => {
+    // The import asks a receipt and carries it; nothing but the Store's replacement can accept a result.
+    const spenders = productionModules()
+      .filter((path) => !path.endsWith('open-decode-lane.ts'))
+      .filter((path) => /import\s*\{[^}]*\bcommitResult\b[^}]*\}/.test(readFileSync(path, 'utf8')))
+      .sort();
+    expect(spenders).toEqual([join('src', 'contexts', 'StoreContext.tsx')]);
+  });
+
   it('is never made by a helper that exists for tests, outside the tests', () => {
     const users = productionModules()
       .filter((path) => /ForTests\b/.test(readFileSync(path, 'utf8')) && !path.endsWith('open-physical-scope.ts'))
@@ -356,45 +371,60 @@ describe('what a claim and a custody can enter', () => {
     return claim as unknown as OpenClaim;
   }
 
-  it('a result receipt admits exactly its own result while its claim is live, and only acceptance spends it', async () => {
+  it("a result receipt is its claim's alone, admits while that claim lives, and is spent only by the Store's commit", async () => {
     const scope = createOpenPhysicalScope();
     const claim = await claimFirst(scope);
-    const other = data('other.png');
     const { receipt } = claim;
-    expect(receipt.admits(claim.data)).toBe(true);
-    expect(receipt.admits(other)).toBe(false);
-    expect(receipt.consume(other)).toBe(false);
-    // Reading the data, asking again and running a section as the owner spend nothing.
-    expect(claim.runAsOwner(() => receipt.admits(claim.data))).toBe(true);
-    expect(receipt.admits(claim.data)).toBe(true);
-    expect(receipt.consume(claim.data)).toBe(true);
-    // Accepted: not admitted again and not consumed twice, yet still the caller's authority until the claim ends.
-    expect(receipt.admits(claim.data)).toBe(false);
-    expect(receipt.consume(claim.data)).toBe(false);
-    expect(receipt.bound(claim.data)).toBe(true);
+    expect(isIssuedReceipt(receipt)).toBe(true);
+    expect(receipt.data).toBe(claim.data);
+    expect(Object.keys(receipt).sort()).toEqual(['accepted', 'admits', 'bound', 'data']);
+    // The delegation of the claim runs under its receipt, and nothing else's.
+    expect(claim.runAsOwner(() => scope.runningResult())).toBe(receipt);
+    expect(scope.runningResult()).toBeNull();
+    // Asking spends nothing; a look-alike has no spender.
+    expect(receipt.admits()).toBe(true);
+    expect(receipt.admits()).toBe(true);
+    expect(isIssuedReceipt({ ...receipt })).toBe(false);
+    expect(commitResult({ ...receipt })).toBe(false);
+    expect(commitResult(undefined)).toBe(false);
+    expect(receipt.accepted()).toBe(false);
+    // The Store's commit: once.
+    expect(commitResult(receipt)).toBe(true);
+    expect(receipt.accepted()).toBe(true);
+    expect(receipt.admits()).toBe(false);
+    expect(commitResult(receipt)).toBe(false);
+    expect(receipt.bound()).toBe(true);
     claim.release('accepted');
-    expect(receipt.bound(claim.data)).toBe(false);
+    expect(receipt.bound()).toBe(false);
   });
 
-  it('a result accepted by its receipt is never freed by a release that says it was refused', async () => {
+  it('a result accepted by the Store is never freed by a release that says it was refused, and an unaccepted one is freed once', async () => {
     const scope = createOpenPhysicalScope();
-    const claim = await claimFirst(scope);
-    const removeAttribute = vi.fn();
-    (claim.data as { image: unknown }).image = { removeAttribute, width: 1, height: 1 };
-    expect(claim.receipt.consume(claim.data)).toBe(true);
-    claim.release('refused');
-    expect(removeAttribute).not.toHaveBeenCalled();
+    const accepted = await claimFirst(scope);
+    const kept = vi.fn();
+    (accepted.data as { image: unknown }).image = { removeAttribute: kept, width: 1, height: 1 };
+    expect(commitResult(accepted.receipt)).toBe(true);
+    accepted.release('refused');
+    expect(kept).not.toHaveBeenCalled();
     expect(scope.observe().decoding).toEqual([]);
+
+    const refused = await claimFirst(scope);
+    const freed = vi.fn();
+    (refused.data as { image: unknown }).image = { removeAttribute: freed, width: 1, height: 1 };
+    refused.release('refused');
+    refused.release('refused');
+    expect(freed).toHaveBeenCalledTimes(1);
   });
 
-  it('a receipt of a claim that ended before acceptance admits nothing and consumes nothing', async () => {
+  it('a receipt of a claim that ended before the commit admits nothing and is not spent by it', async () => {
     const scope = createOpenPhysicalScope();
     const claim = await claimFirst(scope);
     const { receipt } = claim;
     claim.release('refused');
-    expect(receipt.admits(claim.data)).toBe(false);
-    expect(receipt.bound(claim.data)).toBe(false);
-    expect(receipt.consume(claim.data)).toBe(false);
+    expect(receipt.admits()).toBe(false);
+    expect(receipt.bound()).toBe(false);
+    expect(commitResult(receipt)).toBe(false);
+    expect(receipt.accepted()).toBe(false);
   });
 
   it('a reservation writes as its own owner while it holds, nobody else does, and a given-back hold runs nothing (a New decodes nothing)', () => {

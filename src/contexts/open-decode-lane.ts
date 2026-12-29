@@ -38,43 +38,53 @@ export type OpenDropReason = 'overtaken' | 'failed';
 export type OpenOutcome = 'accepted' | 'refused';
 
 /**
- * What an import is given with a decoded file: bound to that exact result and to the live claim that decoded it. `admits` says the
- * result is the one the claim holds, the claim is still live and the result has not been accepted; `consume` is the logical
- * acceptance, once, at the synchronous point where the Store or the Workspace takes the document. Reading the data or running
- * a section as the owner is neither: only acceptance spends it, and a refusal, a stale provider or a cancel before it spends nothing.
+ * What an Open's import is given with a decoded file: bound to that exact result and to the live claim that decoded it. It can say
+ * whether the result is still admitted and whether it was accepted, and nothing else: it cannot be spent by the import, only by the
+ * Store at the commit that publishes the file (`commitResult`). So a result is accepted when, and only when, a document was
+ * published from it, and the claim settles its decoded backing by that record, not by what a caller says became of it.
  */
 export interface ResultReceipt {
-  /** The result is this receipt's, its claim is live and it has not been accepted. Asks and records nothing. */
-  admits: (data: ImageUploadResponse) => boolean;
-  /** The result is this receipt's and its claim is live (accepted or not): the caller's authority to keep working. */
-  bound: (data: ImageUploadResponse) => boolean;
-  /** The logical acceptance. True once, for an admitted result; false for anything else, and ever after. */
-  consume: (data: ImageUploadResponse) => boolean;
-  /** Whether the result was accepted. The custody's settlement reads this, not what a caller says became of it. */
+  /** The exact decoded result this receipt belongs to. */
+  readonly data: ImageUploadResponse;
+  /** The claim is live and the result has not been accepted. Asks and records nothing. */
+  admits: () => boolean;
+  /** The claim is live (accepted or not): the caller's authority to keep working. */
+  bound: () => boolean;
+  /** Whether a document was published from the result. */
   accepted: () => boolean;
 }
 
-/** The receipts a claim issued: a structural look-alike is not one, so it authorizes nothing. */
-const issuedReceipts = new WeakSet<object>();
+/** The receipts a claim issued, each with the one way to spend it: a look-alike has neither, so it authorizes nothing. */
+const receiptSpenders = new WeakMap<object, () => boolean>();
 
 export function isIssuedReceipt(receipt: unknown): receipt is ResultReceipt {
-  return typeof receipt === 'object' && receipt !== null && issuedReceipts.has(receipt);
+  return typeof receipt === 'object' && receipt !== null && receiptSpenders.has(receipt);
 }
 
-/** Issues the receipt of `data` for a claim whose lifetime is `held`. Only a claim makes one. */
-export function issueResultReceipt(data: ImageUploadResponse, held: () => boolean): ResultReceipt {
+/**
+ * The logical acceptance, for the Store's commit of a replacement: true once, for a receipt a claim issued while that claim is
+ * still live; false for anything else and ever after. Only the Store takes this (a scan test pins the importers), at the point
+ * where the document is published, before any callback runs.
+ */
+export function commitResult(receipt: unknown): boolean {
+  if (typeof receipt !== 'object' || receipt === null) return false;
+  return receiptSpenders.get(receipt)?.() ?? false;
+}
+
+/** Issues the receipt of `data` for a claim whose lifetime is `held`. Private to the lane: only a claim makes one. */
+function issueResultReceipt(data: ImageUploadResponse, held: () => boolean): ResultReceipt {
   let accepted = false;
   const receipt: ResultReceipt = Object.freeze({
-    bound: (given: ImageUploadResponse) => given === data && held(),
-    admits: (given: ImageUploadResponse) => given === data && !accepted && held(),
-    consume: (given: ImageUploadResponse) => {
-      if (given !== data || accepted || !held()) return false;
-      accepted = true;
-      return true;
-    },
+    data,
+    bound: () => held(),
+    admits: () => !accepted && held(),
     accepted: () => accepted,
   });
-  issuedReceipts.add(receipt);
+  receiptSpenders.set(receipt, () => {
+    if (accepted || !held()) return false;
+    accepted = true;
+    return true;
+  });
   return receipt;
 }
 
@@ -377,10 +387,10 @@ export function createOpenDecodeLane(
    * The publication of the custody `token` names, for the command that holds `permitted`. A command that no longer holds it runs
    * nothing and is told so: it must not make a write as anyone would, which an idle editor admits (PEMSG-7819).
    */
-  function ownerRunner(token: symbol, permitted: () => boolean): <T>(fn: () => T) => T {
+  function ownerRunner(token: symbol, permitted: () => boolean, result?: object): <T>(fn: () => T) => T {
     return <T>(fn: () => T): T => {
       if (!permitted()) throw new StaleOwnerError();
-      return physical.delegate(token, permitted, fn);
+      return physical.delegate(token, permitted, fn, result);
     };
   }
 
@@ -520,7 +530,7 @@ export function createOpenDecodeLane(
         isCurrent: () => stillHeld() && (approval?.isCurrent() ?? true),
         renew: async () => stillHeld() && (approval ? await approval.renew() : true) && stillHeld(),
       }),
-      runAsOwner: ownerRunner(token, held),
+      runAsOwner: ownerRunner(token, held, receipt),
       release: (outcome) => {
         if (released) return;
         released = true;

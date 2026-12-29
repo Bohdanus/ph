@@ -133,7 +133,7 @@ describe('a PSD document published while its own decode holds the page', () => {
     const claim = await decoded('doc.psd', psd('doc.psd'));
     let opened: boolean | undefined;
     await act(async () => {
-      opened = await probe.app.setImageFromUpload(psd('doc.psd'), { runAsOwner: claim.runAsOwner });
+      opened = await probe.app.setImageFromUpload(claim.data, { runAsOwner: claim.runAsOwner, receipt: claim.receipt });
     });
     expect(opened).toBe(true);
     expect(live().documentId).not.toBe(before);
@@ -174,10 +174,11 @@ describe('a New started while a decode holds the page', () => {
     expect(documentImportRevision()).toBe(revision);
     expect(live().documentId).toBe(before.documentId);
 
+    // An Open's delegation publishes its own file and nothing else: a blank document under it carries no receipt, so the Store
+    // refuses it (a New is the reservation's own publication, not a decoded file's).
     act(() => claim.runAsOwner(() => probe.app.setBlankImage(blank, { hasUnsavedChanges: false })));
-    expect(documentImportRevision()).toBe(revision + 1);
-    expect(live().documentId).not.toBe(before.documentId);
-    act(() => claim.release('accepted'));
+    expect(live().documentId).toBe(before.documentId);
+    act(() => claim.release('refused'));
   });
 });
 
@@ -245,7 +246,7 @@ describe('a single image published while its own decode holds the page', () => {
     const claim = await decoded('photo.png', photo('photo.png'));
     let opened: boolean | undefined;
     await act(async () => {
-      opened = await probe.app.setImageFromUpload(photo('photo.png'), { runAsOwner: claim.runAsOwner });
+      opened = await probe.app.setImageFromUpload(claim.data, { runAsOwner: claim.runAsOwner, receipt: claim.receipt });
     });
     expect(opened).toBe(true);
     expect(live().documentId).not.toBe(before);

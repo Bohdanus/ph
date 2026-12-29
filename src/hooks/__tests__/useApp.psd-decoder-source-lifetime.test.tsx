@@ -83,11 +83,12 @@ async function decodedDocument() {
   });
   const publish = (wanted: () => boolean = () => true) => {
     holdUpload(held);
-    return publishUpload(data, (guard, isLive, runAsOwner) =>
+    return publishUpload(data, (guard, isLive, runAsOwner, receipt) =>
       view.result.current.app.setImageFromUpload(data, {
         approval: guard(),
         callerIsLive: () => isLive() && wanted(),
         runAsOwner,
+        receipt,
       })
     );
   };
