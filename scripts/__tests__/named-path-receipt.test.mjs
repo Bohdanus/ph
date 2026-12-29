@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { inspectNamedPaths } from '../lib/named-path-receipt.mjs';
+import { runGit } from '../lib/review-dossier.mjs';
 
 // Each receipt invokes Git against a disposable repository; allow for process contention in the full gate.
 vi.setConfig({ testTimeout: 30_000 });
@@ -191,5 +192,40 @@ describe('named path receipts', () => {
     expect(inspect(['file-0'])[0]).toMatchObject({ status: 'changed', base: { oid: firstBlob } });
     expect(git(['count-objects', '-v'])).toBe(before);
     expect(git(['for-each-ref', '--format=%(refname)', 'refs/replace/'])).toBe(`refs/replace/${baseSha}`);
+  });
+
+  it.each([
+    ['timeout', null],
+    ['output-cap', null],
+    ['spawn', null],
+    [null, 128],
+  ])('says which Git read failed (%s, status %s) without its output, and recovers next time', (kind, status) => {
+    let failures = 1;
+    const run = (cwd, args, options) =>
+      args[0] === 'ls-tree' && failures-- > 0
+        ? { ok: false, kind, status, stdout: Buffer.alloc(0), stderr: 'private detail' }
+        : runGit(cwd, args, options);
+    const [failed] = inspect(['unchanged'], { run });
+    expect(failed).toMatchObject({
+      status: 'unknown',
+      reason: 'tree-unavailable',
+      git: { command: 'ls-tree', kind: kind ?? 'exit', status },
+      base: null,
+    });
+    expect(JSON.stringify(failed)).not.toContain('private detail');
+    expect(inspect(['unchanged'], { run })[0].status).toBe('same');
+  });
+
+  it('says that the overall deadline passed before a read could start', () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValueOnce(0).mockReturnValue(60_000);
+    try {
+      expect(inspect(['unchanged'])[0]).toMatchObject({
+        status: 'unknown',
+        reason: 'endpoint-unavailable',
+        git: { command: 'cat-file', kind: 'deadline', status: null },
+      });
+    } finally {
+      now.mockRestore();
+    }
   });
 });
