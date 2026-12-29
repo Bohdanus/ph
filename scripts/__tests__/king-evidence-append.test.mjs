@@ -27,12 +27,13 @@ function statement(overrides = {}) {
 }
 
 let db;
+const PGLITE_SETUP_TIMEOUT_MS = 30_000;
 beforeAll(async () => {
   db = new PGlite();
   await db.exec(
     'create table public.work_items (code text primary key, owner_agent_id uuid, state text, attempt integer, evidence text)'
   );
-});
+}, PGLITE_SETUP_TIMEOUT_MS);
 afterAll(async () => db.close());
 beforeEach(async () => {
   await db.exec(`truncate public.work_items; insert into public.work_items values
