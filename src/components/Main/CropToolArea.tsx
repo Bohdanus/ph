@@ -417,6 +417,7 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
       // An open popover dismisses itself on Escape and keeps the draft (PEWORK-1895).
       if (event.key === 'Escape' && event.target instanceof Element && event.target.closest('[data-own-escape]'))
         return;
+      if (event.key === 'Escape' && document.querySelector('[data-escape-first]')) return;
       // A modified O is the browser's (Open), not the overlay cycle.
       if (event.key.toLowerCase() === 'o' && !event.ctrlKey && !event.metaKey && !event.altKey) {
         event.preventDefault();
