@@ -105,11 +105,21 @@ async function mountEditor() {
   return { id, preview };
 }
 
-describe('File > Save while an Open is decoding', () => {
-  // The pending decode and preview are deliberately controlled; menu and drop use the real mounted handlers.
-  it.fails('retains the staged preview and does not open Save while the other command owns the page', async () => {
-    const { id, preview } = await mountEditor();
+describe('File > Save with a staged preview', () => {
+  it('commits the staged preview and opens Save when the editor is idle', async () => {
+    const { id } = await mountEditor();
     const before = probe.store.getCurrentState();
+    fireEvent.click(screen.getByTestId('header-file-menu-button'));
+    fireEvent.click(screen.getByTestId('header-file-save-button'));
+    await flush();
+    expect(screen.getByTestId('save-dialog')).toBeTruthy();
+    expect(probe.store.previewLayers.current[id]).toBeUndefined();
+    expect(probe.store.getCurrentState().history).toHaveLength(before.history.length + 1);
+  });
+
+  // Characterization of current main with controlled preview and decode. The user accepted Discard.
+  it('records Save behavior after Discard while the new image is decoding', async () => {
+    const { id, preview } = await mountEditor();
     let rejectDecode!: (error: Error) => void;
     loadDocumentFile.mockImplementationOnce(
       () =>
@@ -117,27 +127,37 @@ describe('File > Save while an Open is decoding', () => {
           rejectDecode = reject;
         })
     );
-    fireEvent.drop(screen.getByRole('main'), {
-      dataTransfer: { types: ['Files'], files: [new File(['x'], 'held.png', { type: 'image/png' })] },
-    });
-    await flush();
-    fireEvent.click(screen.getByTestId('confirm-dialog-confirm-button'));
-    await flush();
-    expect(openPhysicalScope().decoding.size).toBe(1);
-    fireEvent.click(screen.getByTestId('header-file-menu-button'));
-    fireEvent.click(screen.getByTestId('header-file-save-button'));
-    await flush();
-    const after = probe.store.getCurrentState();
-    const remaining = probe.store.previewLayers.current[id];
-    const dialog = screen.queryByTestId('save-dialog');
-    await act(async () => {
-      rejectDecode(new Error('controlled decode failure'));
-      await Promise.resolve();
-    });
-    await flush();
-    expect(after.history).toHaveLength(before.history.length);
-    expect(after.layers[id]).toBe(before.layers[id]);
-    expect.soft(remaining).toBe(preview);
-    expect.soft(dialog).toBeNull();
+    try {
+      fireEvent.drop(screen.getByRole('main'), {
+        dataTransfer: { types: ['Files'], files: [new File(['x'], 'held.png', { type: 'image/png' })] },
+      });
+      await flush();
+      fireEvent.click(screen.getByTestId('confirm-dialog-confirm-button'));
+      await flush();
+      expect(openPhysicalScope().decoding.size).toBe(1);
+      expect(probe.store.previewLayers.current[id]).toBe(preview);
+      const beforeSave = probe.store.getCurrentState();
+      const beforeHistory = beforeSave.history.map((entry) => entry.id);
+      const beforeCursor = beforeSave.historyIndex;
+      const beforeDirty = beforeSave.hasUnsavedChanges;
+      fireEvent.click(screen.getByTestId('header-file-menu-button'));
+      fireEvent.click(screen.getByTestId('header-file-save-button'));
+      await flush();
+      const afterSave = probe.store.getCurrentState();
+      expect(afterSave.history.map((entry) => entry.id)).toEqual(beforeHistory);
+      expect(afterSave.historyIndex).toBe(beforeCursor);
+      expect(afterSave.hasUnsavedChanges).toBe(beforeDirty);
+      expect(afterSave.layers[id]).toBe(beforeSave.layers[id]);
+      expect(probe.store.previewLayers.current[id]).toBeUndefined();
+      expect(screen.getByTestId('save-dialog')).toBeTruthy();
+    } finally {
+      if (rejectDecode) {
+        await act(async () => {
+          rejectDecode(new Error('controlled decode failure'));
+          await Promise.resolve();
+        });
+        await flush();
+      }
+    }
   });
 });

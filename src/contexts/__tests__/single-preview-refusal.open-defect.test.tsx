@@ -174,20 +174,39 @@ describe('one pending preview while Open owns the page', () => {
       await opening?.catch(() => undefined);
       reservation?.release();
     });
-    return { before, after, preview, remainingPreview, committed };
+    return { result, before, after, preview, remainingPreview, committed };
   }
 
-  it.fails('retains the preview when the Store refuses the flush', async () => {
+  it('retains the preview when the Store refuses the flush', async () => {
     const { before, after, preview, remainingPreview } = await heldFlush();
     expect(after.history).toHaveLength(before.history.length);
     expect(after.layers.a).toBe(before.layers.a);
     expect(remainingPreview).toBe(preview);
   });
 
-  it.fails('returns a refusal instead of an uncommitted layer map', async () => {
+  it('returns a refusal instead of an uncommitted layer map', async () => {
     const { before, after, committed } = await heldFlush();
     expect(after.history).toHaveLength(before.history.length);
     expect(after.layers.a).toBe(before.layers.a);
     expect(committed).toBeNull();
+  });
+  it('retries the same preview once after a refused flush and Open settlement', async () => {
+    const { result, before, after, preview, remainingPreview, committed } = await heldFlush();
+    expect(committed).toBeNull();
+    expect(remainingPreview).toBe(preview);
+    expect(after.layers.a).toBe(before.layers.a);
+    expect(after.history).toHaveLength(before.history.length);
+    expect(after.historyIndex).toBe(before.historyIndex);
+    expect(after.hasUnsavedChanges).toBe(before.hasUnsavedChanges);
+    let retry: ReturnType<typeof result.current.layers.commitDirtyTool> = null;
+    act(() => {
+      retry = result.current.layers.commitDirtyTool();
+    });
+    expect(retry).not.toBeNull();
+    expect(result.current.store.previewLayers.current.a).toBeUndefined();
+    expect(result.current.store.getCurrentState().history).toHaveLength(before.history.length + 1);
+    await act(async () => {
+      await Promise.resolve();
+    });
   });
 });
