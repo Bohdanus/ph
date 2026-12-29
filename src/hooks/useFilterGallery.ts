@@ -510,11 +510,17 @@ export const useFilterGallery = ({
           // A writer that rejects reports nothing. The History says whether it took the edit first: if not, the draft
           // stays for an explicit retry and the failure is shown; if so, the draft is spent.
           if (current().history === state.history) {
-            if (draftRef.current === committing) draftRef.current = retryDraft;
+            if (draftRef.current === committing) {
+              // A recomputing writer stages its result before publishing it; a later flush would record that.
+              if (!reusable) live.cancelLayerPreview(built.layerId);
+              draftRef.current = retryDraft;
+            }
             record({ ok: false, refusal: rasterCommandFailure('filter', 'commit-refused') }, scope);
           } else if (draftRef.current === committing) {
             draftRef.current = null;
             advanceDraftVersion();
+            // The stack is committed; left in the panel it would preview a second time on top of itself.
+            liveRef.current.onDraftDiscarded?.();
           }
           throw error;
         } finally {

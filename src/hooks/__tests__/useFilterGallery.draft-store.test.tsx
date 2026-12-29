@@ -587,6 +587,27 @@ describe('an Apply whose writer rejects', () => {
     expect(actions(result)).toEqual([...history, [TOOL_ACTION, a]]);
   });
 
+  it('removes the preview a recomputing writer had staged before it rejected', async () => {
+    const { result, a } = mountTwoLayers();
+    const history = actions(result);
+    expect(preview(result)).toEqual({ ok: true });
+    // Evicted cache: this Apply recomputes, and the writer stages that result before publishing.
+    Object.assign(slot(result, a)!.layer, { tmpCanvas: null });
+    const stage = result.current.layers.tempUpdateLayer;
+    writer.fail = () => {
+      stage({ id: a, toolArgs: { toolName: 'filter', stack: invertStack } as ToolArgs });
+      expect(slot(result, a)).toBeDefined();
+      return Promise.reject(new Error('writer lost'));
+    };
+
+    await applyRejected(result);
+
+    expect(slot(result, a), 'nothing is left for a later flush to record').toBeUndefined();
+    expect(actions(result)).toEqual(history);
+    expect(await applyWith(result.current.gallery.applyStack)).toEqual({ ok: true });
+    expect(actions(result)).toEqual([...history, [TOOL_ACTION, a]]);
+  });
+
   it('retires the draft without claiming a refusal when the edit was recorded first', async () => {
     const { result, a } = mountTwoLayers();
     const history = actions(result);
@@ -600,6 +621,7 @@ describe('an Apply whose writer rejects', () => {
 
     expect(actions(result)).toEqual([...history, [TOOL_ACTION, a]]);
     expect(result.current.gallery.status).toBeNull();
+    expect(onDraftDiscarded, 'the panel empties its stack').toHaveBeenCalledTimes(1);
     expect((await applyWith(result.current.gallery.applyStack)).ok).toBe(false);
     expect(actions(result)).toEqual([...history, [TOOL_ACTION, a]]);
   });
