@@ -34,6 +34,23 @@ const twoFrames = (page: Page) =>
 
 const inMore = (page: Page) => page.locator(SLIDER).evaluate((input) => !!input.closest('[data-bar-overflow]'));
 
+const overflowMembership = (page: Page) =>
+  page
+    .locator('[data-bar-row]')
+    .evaluate((row) =>
+      Array.from(row.children).flatMap((child, index) => (child.hasAttribute('data-bar-overflow') ? [index] : []))
+    );
+
+const settledMembership = async (page: Page) => {
+  const samples: string[] = [];
+  for (let sample = 0; sample < 5; sample += 1) {
+    await twoFrames(page);
+    samples.push(JSON.stringify(await overflowMembership(page)));
+  }
+  expect(new Set(samples).size, 'membership stays stable after the viewport settles').toBe(1);
+  return JSON.parse(samples[0]) as number[];
+};
+
 /** Resizes and returns once the bar has read the same for three looks in a row. */
 const atWidth = async (page: Page, width: number) => {
   await page.setViewportSize({ width, height: 900 });
@@ -188,17 +205,79 @@ test.describe('options bar at its overflow width', () => {
     expect(movedFrames(trace).length).toBeGreaterThan(0);
   });
 
-  // Known defect: once More is shown it takes room from the row it is measured against, so a window that grows to
-  // this width keeps the slider in More, and one that shrinks to it keeps the slider on the bar.
-  test('a window width shows the same bar whether it was reached by growing or shrinking', async ({ page }) => {
+  test('membership is stable across direction, adjacent widths, and an open More panel', async ({ page }) => {
     await openTextTool(page);
     const width = await thresholdWidth(page);
+    const targets = [width - 1, width, width + 1];
+    const expected = new Map<number, number[]>();
+    const moreButton = page.getByRole('button', { name: 'More options' });
+
+    await fromWide(page, 2600);
+    expect(await settledMembership(page), 'a wide row has no overflow').toEqual([]);
+    await expect(moreButton).toHaveCount(0);
+
+    for (const target of targets) {
+      await fromWide(page, target);
+      const membership = await settledMembership(page);
+      expected.set(target, membership);
+      await expect(moreButton).toHaveCount(membership.length > 0 ? 1 : 0);
+      if (target === width - 1) expect(await inMore(page)).toBe(true);
+      if (target >= width) expect(await inMore(page)).toBe(false);
+    }
 
     await atWidth(page, 800);
-    await atWidth(page, width);
+    const narrowMembership = await settledMembership(page);
+    expect(narrowMembership.length).toBeGreaterThan(0);
+    expect(await inMore(page)).toBe(true);
+    await expect(moreButton).toHaveCount(1);
+    const moreSlotWidth = await moreButton.evaluate((button) => {
+      const style = getComputedStyle(button);
+      const rect = button.getBoundingClientRect();
+      return rect.width + (Number.parseFloat(style.marginLeft) || 0) + (Number.parseFloat(style.marginRight) || 0);
+    });
+    expect(moreSlotWidth, 'the reserved More slot includes its button and margins').toBeLessThanOrEqual(72);
+    const closedRowFits = await page.locator('[data-bar-row]').evaluate((row) => {
+      const toolbar = row.closest<HTMLElement>('[data-chrome="options"]')!;
+      const more = toolbar.querySelector<HTMLButtonElement>('button[aria-label="More options"]')!;
+      const moreRect = more.getBoundingClientRect();
+      const toolbarRect = toolbar.getBoundingClientRect();
+      const rightPadding = Number.parseFloat(getComputedStyle(toolbar).paddingRight) || 0;
+      const visibleRight = Array.from(row.children)
+        .filter((child) => !child.hasAttribute('data-bar-overflow'))
+        .reduce(
+          (right, child) => Math.max(right, child.getBoundingClientRect().right),
+          row.getBoundingClientRect().left
+        );
+      return visibleRight <= moreRect.left + 1 && moreRect.right <= toolbarRect.right - rightPadding + 1;
+    });
+    expect(closedRowFits, 'visible controls and More stay inside the toolbar').toBe(true);
 
-    test.fail(); // Only from here: a failure above is not the known defect.
-    expect(await inMore(page)).toBe(false);
+    for (const target of targets) {
+      await atWidth(page, 800);
+      await atWidth(page, target);
+      const membership = await settledMembership(page);
+      expect(membership).toEqual(expected.get(target));
+      await expect(moreButton).toHaveCount(membership.length > 0 ? 1 : 0);
+    }
+
+    await atWidth(page, 800);
+    await moreButton.click();
+    await expect(moreButton).toHaveAttribute('aria-expanded', 'true');
+    await expect(page.locator(SLIDER)).toBeVisible();
+    const openPanelFits = await page.locator('[data-bar-row]').evaluate((row) => {
+      const rowRect = row.getBoundingClientRect();
+      return Array.from(row.children)
+        .filter((child) => child.getBoundingClientRect().width > 0)
+        .every((child) => {
+          const rect = child.getBoundingClientRect();
+          return rect.left >= rowRect.left - 1 && rect.right <= rowRect.right + 1;
+        });
+    });
+    expect(openPanelFits, 'expanded controls stay inside the More panel').toBe(true);
+    await atWidth(page, width - 1);
+    expect(await settledMembership(page)).toEqual(expected.get(width - 1));
+    await expect(moreButton).toHaveAttribute('aria-expanded', 'true');
+    await expect(page.locator(SLIDER)).toBeVisible();
   });
 
   test('the widest shape thickness fits its readout without overflow', async ({ page }) => {
