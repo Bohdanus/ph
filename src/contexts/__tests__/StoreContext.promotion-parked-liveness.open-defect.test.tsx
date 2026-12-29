@@ -139,7 +139,7 @@ describe('promotion retirement after a semantic photo change', () => {
   });
 
   // Stale native-result close is a controlled callback. Add and Switch use the actual semantic workspace.
-  it('keeps the accepted backing of A when stale cleanup adds B and parks A', async () => {
+  it('defers Add during stale cleanup and keeps the accepted backing when A is then parked', async () => {
     const editor = mount();
     const add = vi.fn(() => editor.api().owner.addPhoto({ label: 'photo-b.png', payload: editor.incomingPhoto }));
     editor.stale.close.mockImplementation(() => {
@@ -147,7 +147,11 @@ describe('promotion retirement after a semantic photo change', () => {
     });
     await editor.promote();
     expect(add).toHaveBeenCalledOnce();
-    expect(add.mock.results[0]?.value).toMatchObject({ ok: true });
+    expect(add.mock.results[0]?.value).toMatchObject({ ok: false, reason: 'busy' });
+    expect(editor.live().documentId).toBe('photo-a');
+    expect(editor.live().layers[layerId]?.bitmap).toBe(editor.accepted);
+    expect(editor.accepted.close).not.toHaveBeenCalled();
+    act(() => expect(add()).toMatchObject({ ok: true }));
     expect(editor.live().documentId).toBe('photo-b');
     expect(editor.live().history.map(({ id }) => id)).toEqual(['photo-b-open']);
     expect(editor.incoming.close).not.toHaveBeenCalled();
