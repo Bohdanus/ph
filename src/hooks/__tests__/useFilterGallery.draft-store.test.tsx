@@ -29,6 +29,24 @@ import { FINGERPRINT, RECEIPT, profileFor } from '../../filters/__tests__/filter
 
 // PEWORK-1033: the Filter Gallery checks the GPU before it runs (Invert runs on the GPU only), and jsdom has
 // none: the oracle stand-in runner (`oracle-webgl2-runner.ts`) is the GPU here, as in the apply-reuse test.
+/** PEWORK-1847: wraps the real writer, so a test can make it reject before or after it publishes. */
+const writer = vi.hoisted(() => ({ fail: null as null | ((run: () => Promise<boolean>) => Promise<boolean>) }));
+
+vi.mock('../../contexts/useLayer.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../contexts/useLayer.ts')>();
+  return {
+    ...actual,
+    useLayers: () => {
+      const layers = actual.useLayers();
+      return {
+        ...layers,
+        updateLayerByTool: (params: Parameters<typeof layers.updateLayerByTool>[0]) =>
+          writer.fail ? writer.fail(() => layers.updateLayerByTool(params)) : layers.updateLayerByTool(params),
+      };
+    },
+  };
+});
+
 vi.mock('../../filters/webgl2-filter-runner.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../filters/webgl2-filter-runner.ts')>();
   const { oracleWebGL2Runner } = await import('../../__tests__/fixtures/oracle-webgl2-runner.ts');
@@ -537,6 +555,53 @@ describe('layer commands discard the draft instead of committing it', () => {
       expect(onDraftDiscarded).not.toHaveBeenCalled();
       expect(actions(result)).toEqual([...history, [TOOL_ACTION, background], [NEW_LAYER_ACTION, background]]);
     });
+  });
+});
+
+// A writer that rejects reports nothing itself; only the History says whether the edit was taken.
+describe('an Apply whose writer rejects', () => {
+  const applyRejected = async (result: Harness) => {
+    let thrown: unknown;
+    await act(async () => {
+      try {
+        await result.current.gallery.applyStack(invertStack);
+      } catch (error) {
+        thrown = error;
+      }
+    });
+    writer.fail = null;
+    expect(thrown).toEqual(new Error('writer lost'));
+  };
+
+  it('keeps the draft and says so when nothing was recorded, and applies once on retry', async () => {
+    const { result, a } = mountTwoLayers();
+    const history = actions(result);
+    expect(preview(result)).toEqual({ ok: true });
+    writer.fail = () => Promise.reject(new Error('writer lost'));
+
+    await applyRejected(result);
+
+    expect(actions(result)).toEqual(history);
+    expect(result.current.gallery.status?.code).toBe('commit-refused');
+    expect(await applyWith(result.current.gallery.applyStack)).toEqual({ ok: true });
+    expect(actions(result)).toEqual([...history, [TOOL_ACTION, a]]);
+  });
+
+  it('retires the draft without claiming a refusal when the edit was recorded first', async () => {
+    const { result, a } = mountTwoLayers();
+    const history = actions(result);
+    expect(preview(result)).toEqual({ ok: true });
+    writer.fail = async (run) => {
+      await run();
+      throw new Error('writer lost');
+    };
+
+    await applyRejected(result);
+
+    expect(actions(result)).toEqual([...history, [TOOL_ACTION, a]]);
+    expect(result.current.gallery.status).toBeNull();
+    expect((await applyWith(result.current.gallery.applyStack)).ok).toBe(false);
+    expect(actions(result)).toEqual([...history, [TOOL_ACTION, a]]);
   });
 });
 

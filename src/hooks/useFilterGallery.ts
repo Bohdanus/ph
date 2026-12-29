@@ -506,6 +506,17 @@ export const useFilterGallery = ({
                 ok: false,
                 refusal: gpuRunRefusal(started.gpuFailure) ?? rasterCommandFailure('filter', 'commit-refused'),
               };
+        } catch (error) {
+          // A writer that rejects reports nothing. The History says whether it took the edit first: if not, the draft
+          // stays for an explicit retry and the failure is shown; if so, the draft is spent.
+          if (current().history === state.history) {
+            if (draftRef.current === committing) draftRef.current = retryDraft;
+            record({ ok: false, refusal: rasterCommandFailure('filter', 'commit-refused') }, scope);
+          } else if (draftRef.current === committing) {
+            draftRef.current = null;
+            advanceDraftVersion();
+          }
+          throw error;
         } finally {
           if (applyingVersionRef.current === draftVersion) applyingVersionRef.current = null;
         }
