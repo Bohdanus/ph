@@ -453,6 +453,26 @@ test.describe('Layers', () => {
     await expect(historyRows).toHaveCount(before + 2);
   });
 
+  // Crop listens for Enter ahead of everything; a focused row's Enter is still the row's.
+  test('Enter on a history row goes back to it while a crop is pending', async ({ page }) => {
+    await page.goto('/');
+    await expect(getWorkspaceCanvas(page)).toBeVisible();
+    const historyRows = page.getByTitle(HISTORY_ROW_TITLE);
+    const before = await historyRows.count();
+    await page.getByTestId('layers-new-layer-button').click();
+    await expect(historyRows).toHaveCount(before + 1);
+
+    await clickToolButton(page, 'crop');
+    const box = (await getWorkspaceCanvas(page).boundingBox())!;
+    await drawLine(page, box, 120, 120, 320, 260, { steps: 8 });
+
+    const earlier = historyRows.nth(before - 1);
+    await earlier.focus();
+    await page.keyboard.press('Enter');
+    await expect(earlier).toHaveAttribute('aria-current', 'step');
+    await expect(historyRows, 'no crop was applied').toHaveCount(before + 1);
+  });
+
   test('dropping a layer on the bottom drop zone sends it to the bottom', async ({ page }) => {
     test.setTimeout(DEFAULT_TEST_TIMEOUT_MS);
 

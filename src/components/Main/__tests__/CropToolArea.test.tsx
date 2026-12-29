@@ -1303,6 +1303,20 @@ describe('CropToolArea', () => {
       expect(setToolArgsMock).not.toHaveBeenCalled();
     });
 
+    it('leaves Enter to a focused element that acts on it, and keeps the draft', () => {
+      toolArgsState.toolArgs.rect = DRAWN;
+      render(<CropToolArea className="test" overlayCtxRef={overlayCtxRef} />);
+      const row = document.body.appendChild(document.createElement('li'));
+      row.setAttribute('data-enter-activates', '');
+      const event = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+
+      act(() => void row.dispatchEvent(event));
+      row.remove();
+
+      expect(event.defaultPrevented).toBe(false);
+      expect(applyDocumentCropMock).not.toHaveBeenCalled();
+    });
+
     it.each(['ctrlKey', 'metaKey', 'altKey'])('leaves O with %s to the browser', (modifier) => {
       render(<CropToolArea className="test" overlayCtxRef={overlayCtxRef} />);
       const event = new KeyboardEvent('keydown', { key: 'o', [modifier]: true, bubbles: true, cancelable: true });

@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import HistoryTab from '../HistoryTab.tsx';
+import { isActivatableTarget } from '@/util/activatable-target.ts';
 import { historyOperationIconName } from '../history-operation-icon-name.ts';
 import type { HistoryItem } from '@/contexts/history-types.ts';
 import { getHistoryItemTitle, selectHistoryPanelProjection } from '@/contexts/useHistory.ts';
@@ -480,6 +481,8 @@ describe('HistoryTab row behaviour', () => {
     const row = getItemByTitle(toolTitle);
     expect(row).toHaveAttribute('tabindex', '0');
     expect(row).toHaveAttribute('aria-current', 'step');
+    // Canvas tools yield Enter to it, and a canvas press that keeps focus releases it.
+    expect(isActivatableTarget(row)).toBe(true);
 
     expect(fireEvent.keyDown(row, { key }), 'the key is consumed').toBe(false);
 

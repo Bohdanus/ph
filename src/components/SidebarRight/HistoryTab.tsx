@@ -162,6 +162,7 @@ export default function HistoryTab() {
                 data-history-id={item.id}
                 onClick={() => handleRewind(item.id)}
                 tabIndex={0}
+                data-enter-activates
                 aria-current={isCurrent ? 'step' : undefined}
                 onKeyDown={(event) => handleRowKeyDown(event, item.id)}
                 className={[

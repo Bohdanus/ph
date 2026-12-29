@@ -403,7 +403,9 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
         event.target instanceof HTMLTextAreaElement ||
         event.target instanceof HTMLSelectElement ||
         // A layer name being renamed: its letters, Enter and Escape are text editing.
-        (event.target instanceof Element && event.target.closest('[contenteditable="true"]') !== null)
+        (event.target instanceof Element && event.target.closest('[contenteditable="true"]') !== null) ||
+        // A focused History row's Enter goes back to that state (PEWORK-1861).
+        (event.key === 'Enter' && event.target instanceof Element && event.target.closest('[data-enter-activates]'))
       )
         return;
       // A dialog or the mobile menu owns the keyboard while it is open. This listener is at window capture, ahead
