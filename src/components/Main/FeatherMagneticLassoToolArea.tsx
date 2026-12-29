@@ -1,6 +1,7 @@
 import { type PointerEvent, type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { v4 as uuidv4 } from 'uuid';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
+import { isPaintedForOtherDocument } from '../../contexts/painted-document.ts';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useSelectionHistory } from '../../contexts/useSelectionHistory.ts';
 import type { Point, Selection } from '../../contexts/general-types.ts';
@@ -10,6 +11,7 @@ import { useKeyDownShortcut } from '../../hooks/useKeyboardEvents.tsx';
 import type { FeatherMagneticLassoToolArgs } from '../../tools/featherMagneticLasso.ts';
 import { magneticLassoAnchorSpan, normalizeMagneticLassoEdgeContrast } from '../../tools/featherMagneticLasso.ts';
 import { createCommittedPolygonSelection, distanceBetweenPoints, drawSelectionAnchors } from '../../util/selection.ts';
+import { blurFocusedControl } from '../../util/activatable-target.ts';
 import {
   createEdgeMapFromCanvas,
   createMagneticSegment,
@@ -146,8 +148,10 @@ function drawFeatherMagneticOverlay({
 }
 
 export const FeatherMagneticLassoToolArea = ({ className, overlayCtxRef }: FeatherMagneticLassoToolAreaProps) => {
-  const [{ canvasRef, containerRef, selections, totalSize, documentFrame: currentFrame, renderSelector }, dispatch] =
-    useStore();
+  const [
+    { canvasRef, containerRef, selections, totalSize, documentId, documentFrame: currentFrame, renderSelector },
+    dispatch,
+  ] = useStore();
   // `clearSelections` is gone with `removeLastAnchor`'s empty-list arm: a
   // Backspace aimed at nothing is a no-op now, not a deselect. `commitSelection`
   // stays, and is the one writer this component owns.
@@ -499,12 +503,14 @@ export const FeatherMagneticLassoToolArea = ({ className, overlayCtxRef }: Feath
 
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
-    if (renderSelectorSourceRef.current === 'pending') {
+    // The canvas is reused from photo to photo, so one still marked with another document is as stale as a pending one.
+    if (renderSelectorSourceRef.current === 'pending' || isPaintedForOtherDocument(canvasRef.current, documentId)) {
       cancelSelectionDraft();
       return;
     }
 
     event.preventDefault();
+    blurFocusedControl();
     cancelPendingPointerMoveFrame();
 
     const coords = clampToImage(getLocalCoords(event));
@@ -578,6 +584,9 @@ export const FeatherMagneticLassoToolArea = ({ className, overlayCtxRef }: Feath
     key: 'Enter',
     preventDefault: true,
     allowInInput: true,
+    // Only a draft claims Enter, and a focused button keeps it even then.
+    enabled: hasDraftAnchors,
+    yieldToFocusedControl: true,
     mutatesDocument: false,
     onKeyDown: finishSelection,
   });

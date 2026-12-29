@@ -607,6 +607,40 @@ describe('Move tool Auto-Select: what a press and a hover must leave alone', () 
     expect(isDocumentGestureOpen()).toBe(false);
   });
 
+  // PEWORK-1877: a press whose capture is refused never gets its pointer-up, so nothing may be taken for it.
+  it.each(['capture', 'viewport'])(
+    'takes nothing for a press refused for its %s, and drags on the next one',
+    async (why) => {
+      await mount();
+      act(() => live().layers.setActiveLayer(ids.lock));
+      const { history, containerRef } = live().store;
+      const before = positions();
+      const rect = containerRef.current!.getBoundingClientRect;
+      if (why === 'capture')
+        vi.mocked(area().setPointerCapture).mockImplementationOnce(() => {
+          throw new DOMException('gone', 'NotFoundError');
+        });
+      else containerRef.current!.getBoundingClientRect = () => new DOMRect(0, 0, 0, 0);
+
+      await fire('pointerDown', 6.5, 15.5, {});
+      containerRef.current!.getBoundingClientRect = rect;
+      await fire('pointerUp', 6.5, 15.5, {}, 0);
+
+      expect(activeName()).toBe('lock');
+      expect(isDocumentGestureOpen()).toBe(false);
+      expect(live().store.history).toBe(history);
+      expect(positions()).toEqual(before);
+
+      await fire('pointerDown', 6.5, 15.5, {});
+      await fire('pointerMove', 9.5, 17.5, {});
+      await fire('pointerUp', 9.5, 17.5, {}, 0);
+
+      expect(activeName()).toBe('top');
+      expect(isDocumentGestureOpen()).toBe(false);
+      expect(live().store.history).toHaveLength(history.length + 1);
+    }
+  );
+
   it('clears the preview and claim if the rectangle overlay throws during capture loss', async () => {
     await mount();
     const { history, rectOverlayRef } = live().store;
