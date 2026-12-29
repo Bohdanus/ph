@@ -1,3 +1,4 @@
+import { pageView } from '../open-physical-scope.ts';
 /**
  * PEWORK-1456: Add Photo through the real admission module, qualification, provider, ledger and document surfaces. Only
  * the two decode steps are held or faked. The reviewed evidence was measured at device pixel ratio 1.
@@ -427,16 +428,18 @@ describe('Add Photo bound to the live runtime', () => {
     expect(free()).toBe(PEAK - RETAINED);
   });
 
-  /** From here on `canvas` keeps its backing store whatever is asked of it. */
+  /** Fail only retirement writes, and restore the actual setter for the settlement control. */
   function refuseRelease(canvas: HTMLCanvasElement) {
-    const { width } = canvas;
+    const nativeWidth = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'width')!;
     Object.defineProperty(canvas, 'width', {
       configurable: true,
-      get: () => width,
+      get: () => nativeWidth.get!.call(canvas),
       set: (value: number) => {
         if (value === 0) throw new Error('release refused');
+        nativeWidth.set!.call(canvas, value);
       },
     });
+    return () => Reflect.deleteProperty(canvas, 'width');
   }
 
   it('frees the outgoing canvases, so the next photo is admitted at the exact limit', async () => {
@@ -463,11 +466,14 @@ describe('Add Photo bound to the live runtime', () => {
   it('keeps the scratch charged when an outgoing canvas cannot be freed, and shows the photo', async () => {
     const reported = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     start();
-    refuseRelease(store.toolOverlayRef.current!);
+    const restore = refuseRelease(store.toolOverlayRef.current!);
     pick();
     await screen.findByRole('tab', { name: 'b.png' });
     expect(free()).toBe(0);
     expect(reported).toHaveBeenCalled();
+    restore();
+    expect(pageView().retryUnsettledMemory()).toBe(false);
+    expect(free()).toBe(PEAK - RETAINED);
   });
 
   it('keeps the scratch charged when staging fails and a staged canvas cannot be freed', async () => {
@@ -475,13 +481,14 @@ describe('Add Photo bound to the live runtime', () => {
     start();
     const create = document.createElement.bind(document);
     let canvases = 0;
+    const restores: (() => boolean)[] = [];
     vi.spyOn(document, 'createElement').mockImplementation((tag: string) => {
       const element = create(tag);
       if (tag !== 'canvas') return element;
       canvases += 1;
       if (canvases === 2) throw new Error('no second canvas');
       element.setAttribute('width', String(PHOTO_B.width));
-      refuseRelease(element as HTMLCanvasElement);
+      restores.push(refuseRelease(element as HTMLCanvasElement));
       return element;
     });
     pick();
@@ -490,6 +497,9 @@ describe('Add Photo bound to the live runtime', () => {
     // The bitmap was closed and its charge returned; the canvases are the rest of the peak.
     expect(bitmapClose).toHaveBeenCalledTimes(1);
     expect(free()).toBe(RETAINED);
+    for (const restore of restores) restore();
+    expect(pageView().retryUnsettledMemory()).toBe(false);
+    expect(free()).toBe(PEAK);
   });
 
   it('gives the scratch back when the editor goes away before the staged canvases are shown', async () => {

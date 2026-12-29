@@ -4,7 +4,11 @@ import { documentRequestCount } from '../hooks/document-requests.ts';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { v4 as uuidv4 } from 'uuid';
 import { OPEN_DOCUMENT_ACTION } from '../util/constants.ts';
-import { leftSurfacesUnfreed, prepareDocumentSurfaces } from '../util/document-surfaces.ts';
+import {
+  leftSurfacesUnfreed,
+  prepareDocumentSurfaces,
+  whenFailedDocumentSurfacesSettled,
+} from '../util/document-surfaces.ts';
 import { createHistoryItem } from './history-utils.ts';
 import { documentFrameFromSize } from './document-frame.ts';
 import { createLayerSource } from './layer-utils.ts';
@@ -175,7 +179,7 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
       let stagedSurfaces: ReturnType<typeof prepareDocumentSurfaces> | undefined;
       let ticketAttached = false;
       let scratch: ScratchHold | undefined;
-      let surfacesUnfreed = false;
+      let failedSurfacePreparation: unknown;
       let published = false;
       // Published, but the store could not take ownership of it: nothing else will close it.
       let untracked: ImageBitmap | null = null;
@@ -391,7 +395,7 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
         // Cleanup is in doubt until every step below has run: if one of them throws out of here, the exit that follows must not
         // take the memory for freed.
         cleanupUncertain = true;
-        surfacesUnfreed = leftSurfacesUnfreed(error);
+        if (leftSurfacesUnfreed(error)) failedSurfacePreparation = error;
         const faults: unknown[] = [];
         // Each step is its own attempt: one that throws must not skip another, or leave the picker busy.
         const attempt = (step: () => void): boolean => {
@@ -429,7 +433,7 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
           error instanceof Error ? error.message : 'The photo could not be added. The current photo was kept.'
         );
         // Last, so that a throw anywhere above leaves the doubt in place.
-        cleanupUncertain = faults.length > 0 || surfacesUnfreed;
+        cleanupUncertain = faults.length > 0;
       } finally {
         // Every decode step has settled and the source buffers are unreferenced. JavaScript cannot observe more than
         // that; the reviewed profile's retained-workspace phase is what measures that nothing else stays.
@@ -471,19 +475,24 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
         };
         // The scratch also covers the staged canvases, which a layout effect puts on screen after the photo is published.
         // It stays charged while any of them, or a canvas they replaced, is not known to be freed.
-        // If they cannot be confirmed freed, `drain` never runs (the scratch stays charged) and the user is told instead.
+        // The shared receipt retains the exact unsettled surfaces. Let a later producer retry that receipt
+        // while the numerical scratch remains held. Other unresolved steps still retain the original custody.
+        const reportStagedDebt = () => {
+          if (!cleanupUncertain && pageView().hasUnsettledMemory()) custody?.();
+          reportMemoryUnconfirmed();
+        };
         if (stagedSurfaces) {
           try {
-            stagedSurfaces.whenSettled(drain, reportMemoryUnconfirmed);
+            stagedSurfaces.whenSettled(drain, reportStagedDebt);
           } catch (fault) {
             // It may have taken `drain` before it threw: that run must find the memory in doubt.
             cleanupUncertain = true;
             console.error('Scratch stays charged: waiting for the staged canvases failed', fault);
             reportMemoryUnconfirmed();
           }
-        } else if (surfacesUnfreed) {
-          console.error('Scratch stays charged: a staged canvas could not be freed');
-          reportMemoryUnconfirmed();
+        } else if (failedSurfacePreparation) {
+          if (whenFailedDocumentSurfacesSettled(failedSurfacePreparation, drain)) reportStagedDebt();
+          else reportMemoryUnconfirmed();
         } else drain();
       }
     },

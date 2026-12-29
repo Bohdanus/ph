@@ -34,6 +34,7 @@ import { clipRaster, keptRasterRect } from './delete-cropped.ts';
 // A cycle by design: a Sample All Layers stroke composites the document it was made over, and that
 // composite materializes layers. Only called at run time, never during module evaluation.
 import { composeDurableDocument } from './durable-compositor.ts';
+import type { WorkspaceMemoryLedger } from '../engine/memory/architecture-workspace-memory-ledger.ts';
 
 export type MaterializationRequest = Readonly<{
   documentId: string;
@@ -42,6 +43,8 @@ export type MaterializationRequest = Readonly<{
   frame?: DocumentFrame;
   pixelGridFrame?: DocumentFrame;
   assetRegistry: RuntimeAssetRegistry;
+  /** Nested document samples share the caller's backing policy. Export can cover them in its job reservation. */
+  memoryLedger?: WorkspaceMemoryLedger | null;
   signal?: AbortSignal;
 }>;
 

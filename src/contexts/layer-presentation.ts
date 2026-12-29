@@ -44,22 +44,27 @@ function isOwnedPresentationBitmap(bitmap: BitmapSource): bitmap is ImageBitmap 
  * lease, and no other owner. A borrowed raster from an import or a replay is
  * never owned here and is never passed in.
  */
-export function closePresentationBitmap(bitmap: BitmapSource): void {
-  if (isOwnedPresentationBitmap(bitmap)) {
-    let failure: unknown;
-    if (
-      !pageView().retire(bitmap, () => {
-        try {
-          bitmap.close();
-          return true;
-        } catch (error) {
-          failure = error;
-          return false;
-        }
-      })
-    )
-      throw failure ?? new Error('Presentation bitmap retirement remains unsettled');
+export function closePresentationBitmap(bitmap: BitmapSource, afterClose?: () => void): void {
+  if (!isOwnedPresentationBitmap(bitmap)) {
+    afterClose?.();
+    return;
   }
+  let failure: unknown;
+  let closed = false;
+  const settled = pageView().retire(bitmap, () => {
+    try {
+      if (!closed) {
+        bitmap.close();
+        closed = true;
+      }
+      afterClose?.();
+      return true;
+    } catch (error) {
+      failure = error;
+      return false;
+    }
+  });
+  if (!settled) throw failure ?? new Error('Presentation bitmap retirement remains unsettled');
 }
 
 export function isSamePresentationCanvas(layer: Layer | undefined, canvas: BitmapSource | null | undefined): boolean {
@@ -257,6 +262,7 @@ export class DocumentPresentationScope {
       closePresentationBitmap(bitmap);
       return;
     }
+    if (pageView().retirementStarted(bitmap)) throw new Error('Cannot publish a retiring presentation bitmap');
     pageView().noteBacking(bitmap);
     const owned = this.published.get(documentId) ?? new Set<BitmapSource>();
     if (owned.has(bitmap)) return;
@@ -305,9 +311,12 @@ export class DocumentPresentationScope {
     if (releases?.size) {
       finishDisposals(releases);
     } else {
-      closePresentationBitmap(bitmap);
+      // The exact close receipt also owns completion of the document's settlement.
+      // A retry can confirm the pending close after this provider has been replaced.
+      closePresentationBitmap(bitmap, () => this.confirmClosed(bitmap));
+      return;
     }
-    // Not reached when a release threw. A release callback may have reclaimed the bitmap, which then is still open.
+    // A lease callback may have reclaimed the bitmap, which then is still open.
     if (!this.owners.has(bitmap)) this.confirmClosed(bitmap);
   }
 
@@ -323,8 +332,8 @@ export class DocumentPresentationScope {
 
   /**
    * Calls `done` once nothing this scope published for `documentId` is still open: now if that is already so, else when
-   * the last close succeeds, which for a shared bitmap waits for its last owner. A close that threw is never retried, so
-   * `done` is then never called.
+   * the last close succeeds, which for a shared bitmap waits for its last owner. A failed private close
+   * keeps its callback on the page receipt until the retry confirms retirement.
    */
   whenClosed(documentId: string, done: () => void): void {
     if (this.unclosed.has(documentId)) this.awaitingClose.set(documentId, done);

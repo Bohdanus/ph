@@ -420,6 +420,11 @@ export class OpenPhysicalScope {
     }
   }
 
+  /** A backing already committed to destructive retirement cannot be published again. */
+  retirementStarted(receipt: object): boolean {
+    return this.#retirements.has(receipt) || this.#settled.has(receipt);
+  }
+
   /** A composite job reservation must not be credited while any other settlement is outstanding. */
   hasOtherRetirements(receipt: object): boolean {
     return this.#retirements.size > (this.#retirements.has(receipt) ? 1 : 0);
@@ -492,6 +497,7 @@ export type PageView = Pick<
   | 'topologyHeld'
   | 'announceRefusal'
   | 'retire'
+  | 'retirementStarted'
   | 'noteBacking'
   | 'claimFreshBacking'
   | 'retryUnsettledMemory'

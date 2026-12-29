@@ -456,6 +456,10 @@ export function createOpenDecodeLane(
     const token = Symbol('open-custody');
     // The scope takes the hold only while nothing holds, whatever this lane knows, and the two are one step: no code runs between.
     if (custody || !physical.hold(token)) {
+      if (!custody && physical.hasUnsettledMemory() && !physical.topologyHeld() && !physical.heavyHeld()) {
+        refuseUnconfirmed();
+        return null;
+      }
       // With no custody of a file anywhere, what refused it is a topology command (a switch, a close) that holds the page.
       refuse(
         undefined,

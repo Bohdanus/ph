@@ -38,7 +38,7 @@ import type { EditorAuthority, EditorOwner } from './editor-authority.ts';
 import { admitNeighborActivation, admitShellActivation, type ActivationAdmission } from './activation-admission.ts';
 import { getWorkspaceLedger } from './open-admission-gate.ts';
 import { issueParkedReleaseReceipt } from './parked-release-receipt.ts';
-import { leftSurfacesUnfreed } from '../util/document-surfaces.ts';
+import { leftSurfacesUnfreed, whenFailedDocumentSurfacesSettled } from '../util/document-surfaces.ts';
 import { checkDataToken } from '../engine/workspace/session-identity.ts';
 import {
   closeSession,
@@ -576,7 +576,8 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
           staged = host.stageSurfaces?.(data);
         } catch (error) {
           abandoned = true;
-          if (!leftSurfacesUnfreed(error)) admission.release();
+          if (!whenFailedDocumentSurfacesSettled(error, admission.release) && !leftSurfacesUnfreed(error))
+            admission.release();
           return { ok: false, reason: 'prepare-failed', error };
         }
         releasePreparing = abandon;

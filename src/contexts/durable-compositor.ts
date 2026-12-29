@@ -21,14 +21,11 @@ export { nestedMaterializationKeys };
 import { finishDisposals } from './disposal-errors.ts';
 import { drawEvaluatedPresentation, evaluatePresentationForDraw } from './presentation-evaluator.ts';
 import { releaseCanvas } from '../util/release-canvas.ts';
-import type { WorkspaceMemoryLedger } from '../engine/memory/architecture-workspace-memory-ledger.ts';
 import { reserveCompositionBacking } from './physical-backing-custody.ts';
 
 export type DurableCompositorRequest = Omit<MaterializationRequest, 'frame'> &
   Readonly<{
     frame?: DocumentFrame;
-    /** Store composition is not covered by the export job reservation. */
-    memoryLedger?: WorkspaceMemoryLedger | null;
   }>;
 
 export type DurableCompositionRefusalCode = 'materialization-refused' | 'layer-coverage' | 'renderer-incompatible';
@@ -251,11 +248,11 @@ export async function composeDurableDocument(
   replay: DurableReplayResult,
   request: DurableCompositorRequest
 ): Promise<DurableComposite> {
-  const { frame = replay.frame, memoryLedger = null, ...materializationRequest } = request;
+  const { frame = replay.frame, ...materializationRequest } = request;
   // PEWORK-1739: a composition whose authority is already gone allocates nothing, not even the document-sized scratch.
   assertCompositionCurrent(materializationRequest);
   const convert: ((source: ImageBitmapSource) => Promise<ImageBitmap>) | undefined = globalThis.createImageBitmap;
-  const custody = reserveCompositionBacking(memoryLedger, frame.width, frame.height, Boolean(convert));
+  const custody = reserveCompositionBacking(request.memoryLedger ?? null, frame.width, frame.height, Boolean(convert));
   let canvas: ReturnType<typeof createCanvas> | undefined;
   let materialized: MaterializedDocument | undefined;
   let bitmap: BitmapSource | undefined;
