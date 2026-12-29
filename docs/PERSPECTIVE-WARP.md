@@ -97,10 +97,18 @@ corners of the other forming an edge, in either direction (`findSharedEdges`). S
 resampling of the original pixels. Planes are never resampled from each other. Weighted premultiplied accumulation in
 float64 then converts to bytes once. Layout mode and an empty model return a copy of the source.
 
-[repo] A homography within 1e-9 of the identity is replaced by the exact identity before resampling. Without that the
-existing resampler picks 2x2 supersampling when the footprint comes out as 1 + 1e-16, which blurs. Planes that are
-pure integer translations, or any exact scale 1 that the DLT returns as 1 + epsilon, are not snapped and can meet the
-same effect. See open questions.
+[repo] Homography entries within 1e-9 of a whole number are made exact before resampling. Without that the resampler
+picks 2x2 supersampling when the footprint comes out as 1 + 1e-16, and a plane only moved by whole pixels was blurred
+all over (PEWORK-1391: on a one-pixel checkerboard nearly every interior pixel changed, by up to 96 of 255). The
+resampler itself is unchanged, so a scale of 1 + epsilon in a matrix that is otherwise not near whole numbers can still
+meet the same effect.
+
+**Limits** (`RangeError`, before anything is allocated): an image above `MAX_PERSPECTIVE_WARP_PIXELS` (25 million), more
+than `MAX_PERSPECTIVE_WARP_PLANES` (64) planes, or plane tiles that add up to more than
+`MAX_PERSPECTIVE_WARP_TILE_PIXELS` (four times the image limit). The numbers are judgement, not measurement. A render
+holds five float64 accumulators, 40 bytes a pixel (about 1 GB at the pixel limit), besides the output and one tile.
+**Cancellation:** `options.signal` is polled before each plane and each output row, and an aborted render throws
+`OperationAbortedError`. The call is synchronous, and resampling one plane's tile is not interrupted.
 
 ### Invariants tested
 
@@ -112,6 +120,9 @@ same effect. See open questions.
 | Identity quad pair renders byte for byte                              | full image, sub-region plane, two adjoining planes               |
 | Shared edge continuity                                                | geometric (both homographies), solid image (no seam), ramp image |
 | Determinism                                                           | repeated render equal                                            |
+| Whole-pixel moves and quarter turns copy the source exactly           | `perspective-warp-seams.test.ts`                                 |
+| Seam jump and junction alpha, as measured limits                      | the same file                                                    |
+| Render limits and cancellation                                        | the same file                                                    |
 
 ## Adaptive Wide Angle
 
@@ -200,13 +211,15 @@ residual on held-out lines not used for the fit, and parameter stability under l
    for-layout rule. Confirm and record any departure in `OVERRIDES.md` only if the operator decides to depart.
 2. **Auto-level and vertical straightening** (Shift-click a line, level buttons) are not implemented: they need line
    input and a rule for how a leveled plane re-solves its destination quad.
-3. **Seam content continuity.** Position continuity holds; parameterisation continuity does not. Options: blend wider,
-   constrain neighbouring planes to share a vanishing line, or accept.
+3. **Seam content continuity.** Position continuity holds; parameterisation continuity does not. Measured
+   (PEWORK-1391): with the top edge of one of two 50 px wide planes halved in length, the middle of the 100 px seam
+   samples source row 50 from one side and row 66.7 from the other, a jump the two-pixel cross-fade only ghosts.
+   Options: constrain neighbouring planes so that they agree along the edge, blend wider, or accept.
 4. **Edge pixel fill.** The existing resampler returns transparent outside the source, so edge extension is not
    available through it, and crop is not implemented. A product choice among transparent, edge extension and crop is
    still needed; the ticket asks for it to be defined.
 5. **Near-identity resampling.** The resampler's supersample count is `ceil(footprint)`, so a footprint of 1 + epsilon
-   doubles the taps. Either the resampler gets an epsilon, or callers snap. The prototype snaps only exact identities.
+   doubles the taps. The warp now snaps near-whole matrix entries (above); other callers of the resampler do not.
 6. **Fit quality.** The DLT minimises an algebraic error, not reprojection error, and has no outlier rejection.
    A geometric refinement (and RANSAC if pairs come from detection) is a later card.
 7. **Overlapping destinations.** Two valid quads can overlap after a warp. The renderer normalises total mask weight
@@ -216,7 +229,12 @@ residual on held-out lines not used for the fit, and parameter stability under l
    document format and layer handling are not designed here.
 9. **Adaptive Wide Angle semantics** against the Adobe page, and whether an output-projection blend (stereographic at
    the periphery, as in the 2009 paper) belongs in scope before a mesh solver.
-10. **Mask near vertices.** The product of edge ramps is not a partition of unity where more than two planes meet.
+10. **Mask near vertices.** Four square planes meeting at a point still sum to one. Once the shared vertex is dragged
+    and the edges slant, they do not: an opaque image comes out slightly see-through there (lowest alpha 248 of 255 with
+    the default blend, 238 with a blend of 8, on 24 px planes).
+
+Native captures still needed before any of this can be compared with Photoshop: a striped facade across a seam, a
+three- and a four-plane junction, partial alpha, overlapping destinations, and content outside every plane.
 
 ## Not done
 
