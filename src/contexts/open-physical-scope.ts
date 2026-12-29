@@ -91,7 +91,8 @@ export class OpenPhysicalScope {
   /** Known identities, including borrowed/published ones. Weak keys do not retain settled resources. */
   readonly #knownBacking = new WeakSet<object>();
   #checkingMemory = false;
-  #admittingHeavy = false;
+  #retirementDepth = 0;
+  #admittingProducer = false;
   /**
    * The one topology command (Add, Switch, Close, Park, retire) that holds the page right now, whichever Store it belongs to. It is
    * the same page-wide exclusion as `#decoding` and `#reserved`, kept in the same place so that an Open and a topology command can
@@ -130,8 +131,8 @@ export class OpenPhysicalScope {
   hold(token: symbol): boolean {
     if (
       this.#checkingMemory ||
-      this.#admittingHeavy ||
-      [...this.#retirements.values()].some((entry) => entry.running) ||
+      this.#admittingProducer ||
+      this.#retirementDepth > 0 ||
       this.#decoding.size > 0 ||
       this.#reserved.size > 0 ||
       this.#topology !== null ||
@@ -142,9 +143,10 @@ export class OpenPhysicalScope {
     return true;
   }
 
-  /** Turns the hold of `token` into the decode of `file`. False, and nothing changed, when `token` holds nothing here. */
+  /** Promote the exact held reservation only if callback-free custody is still clear. */
   startDecoding(token: symbol, file: string): boolean {
-    if (!this.#reserved.has(token) && !this.#decoding.has(token)) return false;
+    if (!this.#reserved.has(token) || this.hasUnsettledMemory() || this.#heavy.size > 0 || this.#topology !== null)
+      return false;
     this.#reserved.delete(token);
     this.#decoding.set(token, file);
     return true;
@@ -208,12 +210,27 @@ export class OpenPhysicalScope {
    * Takes the page for a topology command `owner`: only while no other topology command holds and no custody holds, except that the
    * publication of the custody that decodes may make its own (Add Photo adds the photo its decode produced). Atomic with the check.
    */
-  beginTopology(owner: object): boolean {
-    if (this.#checkingMemory || this.#admittingHeavy || this.#topology !== null || this.#heavy.size > 0) return false;
-    if ((this.#decoding.size > 0 || this.#reserved.size > 0) && !this.#insideValidDelegation()) return false;
-    if (this.#topology !== null || this.#heavy.size > 0) return false;
-    this.#topology = owner;
-    return true;
+  beginTopology(owner: object, mode: 'allocating' | 'release-only' = 'allocating'): boolean {
+    if (
+      this.#checkingMemory ||
+      this.#retirementDepth > 0 ||
+      this.#admittingProducer ||
+      this.#topology !== null ||
+      this.#heavy.size > 0
+    )
+      return false;
+    this.#admittingProducer = true;
+    try {
+      // A release-only Close may remove its own backing while unrelated debt waits.
+      // An allocating topology command must first settle earlier receipts.
+      if (mode === 'allocating' && this.retryUnsettledMemory()) return false;
+      if ((this.#decoding.size > 0 || this.#reserved.size > 0) && !this.#insideValidDelegation()) return false;
+      if (mode === 'allocating' && this.hasUnsettledMemory()) return false;
+      this.#topology = owner;
+      return true;
+    } finally {
+      this.#admittingProducer = false;
+    }
   }
 
   /** Gives the page back from `owner`. Another owner's is left alone, so a stale release is harmless. */
@@ -340,8 +357,8 @@ export class OpenPhysicalScope {
    * publication) or a topology command does. Releasing twice, or after a reset, is harmless.
    */
   holdHeavy(label: string): (() => void) | null {
-    if (this.#checkingMemory || this.#admittingHeavy || this.#topology !== null || this.#heavy.size > 0) return null;
-    this.#admittingHeavy = true;
+    if (this.#checkingMemory || this.#admittingProducer || this.#topology !== null || this.#heavy.size > 0) return null;
+    this.#admittingProducer = true;
     try {
       // Retry debt before acquiring, then check ownership again. Both retry and delegation can invoke external code.
       if ((this.#decoding.size > 0 || this.#reserved.size > 0) && !this.#insideValidDelegation()) return null;
@@ -354,7 +371,7 @@ export class OpenPhysicalScope {
         if (this.#heavy.delete(entry)) this.notifyIdle(entry);
       };
     } finally {
-      this.#admittingHeavy = false;
+      this.#admittingProducer = false;
     }
   }
 
@@ -403,6 +420,7 @@ export class OpenPhysicalScope {
     const entry = this.#retirements.get(receipt);
     if (!entry || entry.running) return this.#settled.has(receipt);
     entry.running = true;
+    this.#retirementDepth++;
     try {
       if (!entry.attempt()) return false;
       this.#settled.add(receipt);
@@ -416,6 +434,7 @@ export class OpenPhysicalScope {
       }
       return false;
     } finally {
+      this.#retirementDepth--;
       entry.running = false;
     }
   }

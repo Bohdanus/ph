@@ -1,5 +1,6 @@
+import { openPhysicalScope } from '../open-physical-scope.ts';
 import { issueParkedReleaseReceipt } from '../parked-release-receipt.ts';
-import { act, cleanup, renderHook } from '@testing-library/react';
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -13,6 +14,7 @@ import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspac
 import { reserveForHolder } from '../../engine/memory/workspace-holder-lease.ts';
 import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
 import { getAssetRegistry } from '../asset-registry.ts';
+import { setExportMemoryPolicy } from '../export-memory-gate.ts';
 import { captureDocumentSlice } from '../document-slice.ts';
 import { foregroundAdmits } from '../foreground-authority.ts';
 import { drawLayersToCanvas } from '../layer-renderer.ts';
@@ -143,6 +145,67 @@ function mountTwoPhotos() {
 
   return { api, live, owner, workspace, a, b, idA, earlierA, topology, switchToA };
 }
+
+it('keeps the active photo and its pixels when an independent switch meets unfinished retirement', async () => {
+  const editor = mountTwoPhotos();
+  const scope = openPhysicalScope();
+  const before = acceptedState(editor.live());
+  const topology = editor.topology();
+  let ready = false;
+  let nested: ReturnType<typeof editor.workspace.switchTo> | undefined;
+  try {
+    expect(
+      scope.retire({}, () => {
+        nested ??= editor.workspace.switchTo(editor.idA);
+        return ready;
+      })
+    ).toBe(false);
+    expect(await nested).toMatchObject({ ok: false, reason: 'busy' });
+    await act(async () => {
+      expect(await editor.workspace.switchTo(editor.idA)).toMatchObject({ ok: false, reason: 'busy' });
+    });
+    expect(editor.topology()).toEqual(topology);
+    expect(acceptedState(editor.live())).toEqual(before);
+    ready = true;
+    await editor.switchToA();
+  } finally {
+    ready = true;
+    expect(scope.retryUnsettledMemory()).toBe(false);
+  }
+});
+
+it('allows release-only Close but refuses shell activation before allocating while old backing is unresolved', async () => {
+  const editor = mountTwoPhotos();
+  const ledger = new WorkspaceMemoryLedger(1024 * 1024);
+  setExportMemoryPolicy({ ledger, canvasCopies: 1, encoderCopies: 0, qualified: true });
+  const scope = openPhysicalScope();
+  let ready = false;
+  scope.retire({}, () => ready);
+  try {
+    act(() => {
+      const current = editor.workspace.getSnapshot().activeId!;
+      expect(editor.owner.closeActiveWithoutNeighbor(current)).toMatchObject({ ok: true });
+    });
+    const parked = editor.workspace.getSnapshot();
+    const before = ledger.snapshot();
+    expect(parked.activeId).toBeNull();
+    await act(async () => {
+      expect(await editor.owner.activateFromShell(editor.idA)).toMatchObject({ ok: false, reason: 'busy' });
+    });
+    expect(editor.workspace.getSnapshot()).toBe(parked);
+    expect(ledger.snapshot()).toEqual(before);
+    ready = true;
+    await act(async () => {
+      expect(await editor.owner.activateFromShell(editor.idA)).toMatchObject({ ok: true });
+    });
+    expect(acceptedState(editor.live()).pixels).toEqual(colorA);
+    await waitFor(() => expect(ledger.snapshot().openReservations).toBe(0));
+  } finally {
+    ready = true;
+    expect(scope.retryUnsettledMemory()).toBe(false);
+    setExportMemoryPolicy(null);
+  }
+});
 
 type Editor = ReturnType<typeof mountTwoPhotos>;
 

@@ -19,7 +19,7 @@ import * as compositor from '../durable-compositor.ts';
 import { loadDocumentFile } from '../image-load-save-utils.ts';
 import type { HistoryItem } from '../history-types.ts';
 import type { Layer, LayersRecord } from '../layer-types.ts';
-import type { OpenReservation } from '../open-decode-lane.ts';
+import { discardUnpublished, type OpenReservation } from '../open-decode-lane.ts';
 import { openPhysicalScope } from '../open-physical-scope.ts';
 import { SaveDialogLiveStoreBridge } from '../save-dialog-live-store.tsx';
 import { StoreProvider, useStore, type StoreData } from '../StoreContext.tsx';
@@ -905,6 +905,43 @@ describe('PEDEC-50: accepted append may not start optional composition over budg
       expect(pixel(editor.live().layers.c?.tmpCanvas)).toEqual([0, 0, 255, 255]);
     }
   });
+});
+
+it('refuses the whole History presentation when physical debt starts during native conversion', async () => {
+  const editor = mountEditor();
+  editor.stageNavigation();
+  const before = editor.live();
+  const port = holdBitmap();
+  const navigation = navigate(editor);
+  const scope = openPhysicalScope();
+  let mayDetach = false;
+  try {
+    await port.waitForStart(navigation);
+    discardUnpublished(
+      {
+        fileName: 'refused-pending-raster.png',
+        image: {
+          removeAttribute: () => {
+            if (!mayDetach) throw new Error('injected detach refusal');
+          },
+        },
+      } as unknown as ImageUploadResponse,
+      scope
+    );
+    expect(scope.hasUnsettledMemory()).toBe(true);
+    await act(async () => {
+      port.finish();
+      expect((await navigation).status).toBe('stale');
+    });
+    expect(editor.live().layers).toBe(before.layers);
+    expect(editor.live().durableRenderProjection).toBeNull();
+    expect(logicalState(editor.live())).toEqual(logicalState(before));
+  } finally {
+    mayDetach = true;
+    port.finish();
+    await navigation;
+    expect(scope.retryUnsettledMemory()).toBe(false);
+  }
 });
 
 describe('PEDEC-50: qualified policy lifetime during durable composition', () => {

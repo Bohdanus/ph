@@ -256,6 +256,10 @@ export class DocumentPresentationScope {
     }));
   }
 
+  canTrackPublished(bitmap: BitmapSource): boolean {
+    return !this.disposed && !pageView().retirementStarted(bitmap);
+  }
+
   /** Records a bitmap the store just published, keyed by owning document. */
   trackPublished(documentId: string, bitmap: BitmapSource): void {
     if (this.disposed) {

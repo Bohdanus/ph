@@ -530,6 +530,19 @@ export function createOpenDecodeLane(
     };
   }
 
+  function promoteDecode(token: symbol, name: string): boolean {
+    if (!physical.startDecoding(token, name)) {
+      const unsettled = physical.hasUnsettledMemory();
+      end(token);
+      if (unsettled) refuseUnconfirmed();
+      else refuse(null);
+      return false;
+    }
+    custody = { token, phase: 'decoding', name };
+    startClock();
+    return true;
+  }
+
   /**
    * Turns the command's hold into the decode of `file`. It ends only when this load, and any publication of it, has ended.
    * `wanted` is the command's own question whether this file is still wanted: asked before each expensive step of the decode, so
@@ -538,9 +551,7 @@ export function createOpenDecodeLane(
    * that a file was not opened. A decode that ran to its end is handed out as a claim whatever `wanted` says by then.
    */
   async function run(file: File, token: symbol, born: number, wanted: () => boolean): Promise<OpenClaim | null> {
-    custody = { token, phase: 'decoding', name: file.name };
-    physical.startDecoding(token, file.name);
-    startClock();
+    if (!promoteDecode(token, file.name)) return null;
     // Set when the decoder was told to stop because of the command, not because the provider went away: whatever it then ends
     // with is its stop, not a failure of the file.
     let stoppedForCommand = false;
@@ -617,9 +628,7 @@ export function createOpenDecodeLane(
         return null;
       }
       if (!stillHeld()) return null;
-      custody = { token, phase: 'decoding', name };
-      physical.startDecoding(token, name);
-      startClock();
+      if (!promoteDecode(token, name)) return null;
       const isLive = () => alive(born) && custody?.token === token;
       return Object.assign(() => end(token), {
         isLive,

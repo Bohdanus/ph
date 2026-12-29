@@ -549,7 +549,10 @@ type InternalAction =
   | { type: 'ADOPT_LAYER_BITMAPS'; payload: { bitmaps: readonly BitmapSource[]; lease?: BitmapLease } }
   | {
       type: 'SET_DURABLE_PRESENTATION';
-      payload: DurablePresentationPublication & { projection: DurableRenderProjection | null };
+      payload: DurablePresentationPublication & {
+        projection: DurableRenderProjection | null;
+        runtimeLayers?: LayersRecord;
+      };
     };
 
 type StoreAction = Action | InternalAction;
@@ -1255,6 +1258,7 @@ function reducer(state: StoreData, action: StoreAction): StoreData {
       };
       return {
         ...state,
+        layers: publication.runtimeLayers ?? state.layers,
         durablePresentation: Object.freeze({ ...publication.record }),
         durableRenderProjection: action.payload.projection,
         renderSelector,
@@ -1957,9 +1961,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     historyReplayAttemptId?: number
   ): Promise<DurableNavigationPresentationOutcome> => {
     const replay = replayDurableAtCursor(document, durableCursor);
+    let composite: Awaited<ReturnType<typeof composeDurableDocument>> | undefined;
+    let detached: ReturnType<NonNullable<typeof composite>['takeLayers']> | undefined;
     const publishRecord = (
       record: DurablePresentationRecord,
-      projection: DurableRenderProjection | null = null
+      projection: DurableRenderProjection | null = null,
+      runtimeLayers?: LayersRecord,
+      holdings: readonly { bitmap: BitmapSource; release: () => void }[] = []
     ): boolean => {
       const action: Extract<InternalAction, { type: 'SET_DURABLE_PRESENTATION' }> = {
         type: 'SET_DURABLE_PRESENTATION',
@@ -1972,6 +1980,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           allowLegacySelector,
           record,
           projection,
+          runtimeLayers,
         },
       };
       const latest = latestStateRef.current;
@@ -1980,6 +1989,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
       const next = reducer(latest, action);
       if (next === latest) return false;
+      if (runtimeLayers) {
+        if (
+          pageView().hasUnsettledMemory() ||
+          !holdings.every(({ bitmap }) => presentationScope.canTrackPublished(bitmap))
+        )
+          return false;
+        // The reducer has accepted both the projection and runtime caches. Transfer the exact
+        // leases and install the complete state before any presentation cleanup runs.
+        for (const { bitmap, release } of holdings) {
+          presentationScope.trackPublishedLease(state.documentId, bitmap, release);
+        }
+        detached = undefined;
+      }
       latestStateRef.current = next;
       rawDispatch(action);
       return true;
@@ -2013,12 +2035,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
 
     const registry = getAssetRegistry();
-    let composite: Awaited<ReturnType<typeof composeDurableDocument>> | undefined;
-    let detached: ReturnType<NonNullable<typeof composite>['takeLayers']> | undefined;
     let failureReason: DurablePresentationReason = 'materialization-refused';
     const assertFresh = () => {
       const latest = latestStateRef.current;
       if (
+        pageView().hasUnsettledMemory() ||
+        !isStoreMountedRef.current ||
         (historyReplayAttemptId !== undefined && !isHistoryReplayPresentationCurrent(historyReplayAttemptId)) ||
         latest.documentId !== state.documentId ||
         latest.historyIndex !== state.historyIndex ||
@@ -2043,6 +2065,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         failureReason = 'stale';
         throw new Error('Durable presentation refused: another command holds the page');
       }
+      assertFresh();
       composite = await composeDurableDocument(replay, {
         documentId: state.documentId,
         baselineAssetGeneration: registry.getDocumentGeneration(state.documentId),
@@ -2124,33 +2147,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         materializedLayers: detached.layers,
       });
 
-      for (const layerId of visibleLayerIds) {
-        const materialized = detached.layers[layerId];
-        if (!materialized.bitmap || !materialized.lease) continue;
-        presentationScope.trackPublishedLease(state.documentId, materialized.bitmap, materialized.lease.release);
-      }
-      const action: Extract<InternalAction, { type: 'PUBLISH_RUNTIME_PRESENTATION' }> = {
-        type: 'PUBLISH_RUNTIME_PRESENTATION',
-        payload: { layers: nextLayers },
-      };
-      latestStateRef.current = reducer(latest, action);
-      rawDispatch(action);
+      const holdings = Object.values(detached.layers).flatMap(({ bitmap, lease }) =>
+        bitmap && lease ? [{ bitmap, release: lease.release }] : []
+      );
       const published = publishRecord(
-        {
-          status: 'durable',
-          cursor: durableCursor,
-          reason: null,
-        },
-        projection
+        { status: 'durable', cursor: durableCursor, reason: null },
+        projection,
+        nextLayers,
+        holdings
       );
       if (!published) {
-        // The runtime cache may already be visible through the legacy layer
-        // record, but the durable authority gate rejected this publication.
-        // Keep the cache owned by that record and report the refusal so the
-        // caller can preserve or restore the complete legacy presentation.
         failureReason = 'stale';
-        detached = undefined;
-        return { status: 'stale', reason: 'stale', cursor: durableCursor };
+        throw new Error('Durable presentation was refused at publication');
       }
       // Navigation has only published a candidate projection here. Its caller
       // still has to draw that projection onto the visible canvas; a refusal

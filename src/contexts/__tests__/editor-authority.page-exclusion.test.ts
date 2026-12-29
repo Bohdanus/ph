@@ -13,6 +13,29 @@ function pageWith(...count: number[]) {
 }
 
 describe('one page, one holder: a topology command and an Open exclude each other (PEMSG-7995)', () => {
+  it('refuses allocating topology during a retirement and until it drains, but admits a release-only parked Close', () => {
+    const { scope, authorities } = pageWith(0, 1);
+    const outgoing = state('a');
+    const close = { kind: 'close' as const, outgoing, targetId: 'parked', transition: 'parked' as const };
+    let ready = false;
+    const receipt = {};
+    expect(
+      scope.retire(receipt, () => {
+        expect(authorities[0].acquire(add(outgoing))).toBeNull();
+        expect(authorities[1].acquire(close)).toBeNull();
+        return ready;
+      })
+    ).toBe(false);
+    expect(authorities[0].acquire(add(outgoing))).toBeNull();
+    const retiring = authorities[1].acquire(close);
+    expect(retiring).not.toBeNull();
+    retiring?.release();
+    ready = true;
+    const next = authorities[0].acquire(add(outgoing));
+    expect(next).not.toBeNull();
+    next?.release();
+  });
+
   it('refuses an Open hold while a topology command holds, and takes it again once that is released', () => {
     const { scope, authorities } = pageWith(0);
     const owner = authorities[0].acquire(add(state('a')))!;

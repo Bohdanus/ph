@@ -77,6 +77,55 @@ describe('the question a refused result leaves behind', () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
   });
 
+  it.each(['intent', 'gesture'] as const)(
+    'refuses late debt registered by the %s callback at decode promotion',
+    async (boundary) => {
+      const scope = createOpenPhysicalScope();
+      const holds = { width: true, height: true };
+      const previous = layered(canvas(holds).bitmap);
+      const decode = vi.fn(async () => layered());
+      const unconfirmed = vi.fn();
+      let arm = false;
+      const owner = createOpenDecodeLane(
+        decode,
+        { dropped: vi.fn(), busy: vi.fn(), started: vi.fn(), idle: vi.fn(), unconfirmed },
+        scope,
+        () => {
+          if (arm && boundary === 'gesture') discardUnpublished(previous, scope);
+          return false;
+        }
+      );
+      owner.mount();
+      try {
+        const reservation = owner.reserve()!;
+        expect(reservation).not.toBeNull();
+        arm = true;
+        if (boundary === 'intent') {
+          expect(
+            await owner.enter(
+              file(),
+              () => {
+                discardUnpublished(previous, scope);
+                return true;
+              },
+              reservation
+            )
+          ).toBeNull();
+        } else {
+          expect(owner.begin(reservation, 'next.psd')).toBeNull();
+        }
+        expect(decode).not.toHaveBeenCalled();
+        expect(unconfirmed).toHaveBeenCalledOnce();
+        expect(scope.observe()).toMatchObject({ decoding: [], reserved: 0, questions: 1 });
+        arm = false;
+        holds.width = holds.height = false;
+        expect(await opens(scope)).toBe(true);
+      } finally {
+        owner.unmount();
+      }
+    }
+  );
+
   it('is one question for one refused result, however often it is asked, and removes itself once a retry confirms', async () => {
     const scope = createOpenPhysicalScope();
     const holds = { width: true, height: false };

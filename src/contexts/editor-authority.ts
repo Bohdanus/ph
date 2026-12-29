@@ -103,7 +103,14 @@ export function createEditorAuthority(readState?: () => StoreData, page: () => O
     if (!steps) return null;
     const owner: ActiveOwner = { steps, index: 0, expected: intent.outgoing, spent: false };
     // The page is one: a topology command and an Open exclude each other in the page's own state, whichever Store they belong to.
-    if (!page().beginTopology(owner)) return null;
+    const scope = page();
+    const allocates = steps.some((step) => step.kind === 'add' || step.kind === 'switch');
+    if (!scope.beginTopology(owner, allocates ? 'allocating' : 'release-only')) return null;
+    // Retirement retry can invoke a callback that changes the Store before this grant is issued.
+    if (!live || active || (readState && readState() !== intent.outgoing)) {
+      scope.endTopology(owner);
+      return null;
+    }
     active = owner;
     const current = () => live && active === owner;
     return Object.freeze({
@@ -123,7 +130,7 @@ export function createEditorAuthority(readState?: () => StoreData, page: () => O
       },
       release() {
         if (active === owner) active = null;
-        page().endTopology(owner);
+        scope.endTopology(owner);
       },
     });
   }
@@ -151,6 +158,8 @@ export function createEditorAuthority(readState?: () => StoreData, page: () => O
         active.expected === state &&
         matches(active.steps[active.index], action)
       ) {
+        const step = active.steps[active.index];
+        if ((step?.kind === 'add' || step?.kind === 'switch') && page().hasUnsettledMemory()) return false;
         active.spent = true;
         spentActions.set(action, active);
         return true;
