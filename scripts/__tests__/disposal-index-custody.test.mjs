@@ -11,11 +11,12 @@ import { registerMainWorktree } from '../main-worktree-guard.mjs';
 vi.setConfig({ testTimeout: 60_000 });
 
 const roots = [];
+const gitGlobalConfigNullDevice = (platform = process.platform) => (platform === 'win32' ? 'NUL' : devNull);
 const env = {
   PATH: process.env.PATH,
   SystemRoot: process.env.SystemRoot,
   HOME: tmpdir(),
-  GIT_CONFIG_GLOBAL: devNull,
+  GIT_CONFIG_GLOBAL: gitGlobalConfigNullDevice(),
   GIT_CONFIG_NOSYSTEM: '1',
   GIT_OPTIONAL_LOCKS: '0',
 };
@@ -78,6 +79,12 @@ function fixture() {
 }
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+describe('isolated Git fixture configuration', () => {
+  it('uses Git for Windows NUL for the global config path', () => {
+    expect(gitGlobalConfigNullDevice('win32')).toBe('NUL');
+  });
 });
 
 describe('self-disposal index custody', () => {
