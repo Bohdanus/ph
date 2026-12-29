@@ -15,7 +15,7 @@ import { legacyHistoryToDurable } from '../history-adapter.ts';
 import { replayHistory } from '../history-replay.ts';
 import { createInsertionAnchors, createLayerSource, getSortedLayersArray } from '../layer-utils.ts';
 import type { HistoryItem } from '../history-types.ts';
-import { NEW_LAYER_ACTION } from '../../util/constants.ts';
+import { NEW_LAYER_ACTION, RENAME_LAYER_ACTION } from '../../util/constants.ts';
 
 vi.mock('../layer-renderer.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../layer-renderer.ts')>()),
@@ -27,6 +27,7 @@ type ProbeValue = {
   layers: ReturnType<typeof useLayers>;
   toggle: (historyId: string) => Promise<void>;
   undo: () => Promise<void>;
+  redo: () => Promise<void>;
 };
 
 const probeRef = { current: null as ProbeValue | null };
@@ -34,9 +35,9 @@ const probeRef = { current: null as ProbeValue | null };
 function Probe() {
   const [store] = useStore();
   const layers = useLayers();
-  const { toggleDisabled, undo } = useHistory();
+  const { toggleDisabled, undo, redo } = useHistory();
   useLayoutEffect(() => {
-    probeRef.current = { getState: store.getCurrentState, layers, toggle: toggleDisabled, undo };
+    probeRef.current = { getState: store.getCurrentState, layers, toggle: toggleDisabled, undo, redo };
   });
   return null;
 }
@@ -111,6 +112,76 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+describe('generated names when an independent creation is disabled', () => {
+  beforeEach(() => {
+    a = newLayer(base);
+    b = newLayer(base);
+  });
+
+  it('keeps the surviving name, identity and history while its order adapts', async () => {
+    const before = state();
+    const name = before.layers[b]!.name;
+    const oldOrder = before.layers[b]!.order;
+    const historyIds = before.history.map((item) => item.id);
+    const cursor = before.historyIndex;
+    expect(name).not.toBe(before.layers[a]!.name);
+    expect(before.history.find((item) => item.layerId === b)?.insertAfterLayerId).toBe(base);
+
+    await toggle(createRow(a));
+
+    expect(stack()).toEqual([base, b]);
+    expect(activeId()).toBe(b);
+    expect(state().history.map((item) => item.id)).toEqual(historyIds);
+    expect(state().historyIndex).toBe(cursor);
+    expect(state().history.find((item) => item.id === createRow(a))?.disabled).toBe(true);
+    expect(state().layers[b]!.order).not.toBe(oldOrder);
+    expect(state().layers[b]!.name).toBe(name);
+  });
+
+  it('keeps the accepted name in durable conversion of the filtered history', async () => {
+    const acceptedName = state().layers[b]!.name;
+    await toggle(createRow(a));
+    const { history, historyIndex } = state();
+    const converted = legacyHistoryToDurable(history, { documentId: 'generated-name-parity' });
+    expect(converted.diagnostics.filter((item) => item.severity === 'error')).toEqual([]);
+    const durable = replayDurableDocument(converted.document, converted.legacyCursorToDurableCursor[historyIndex]!);
+    expect(durable.layers[b]?.snapshot.name).toBe(acceptedName);
+  });
+
+  it('restores both accepted names and places when the creation is switched on again', async () => {
+    const before = places();
+    const ids = state().history.map((item) => item.id);
+    const cursor = state().historyIndex;
+    await toggle(createRow(a));
+    await toggle(createRow(a));
+    expect(places()).toEqual(before);
+    expect(state().history.map((item) => item.id)).toEqual(ids);
+    expect(state().historyIndex).toBe(cursor);
+    expect(state().history.find((item) => item.id === createRow(a))?.disabled).toBe(false);
+  });
+
+  it('preserves a user rename across the same toggle and repeated undo and redo', async () => {
+    act(() => probeRef.current!.layers.updateLayer(b, { name: 'Portrait' }, RENAME_LAYER_ACTION));
+    expect(state().layers[b]!.name).toBe('Portrait');
+    await toggle(createRow(a));
+    expect(state().layers[b]!.name).toBe('Portrait');
+    for (let i = 0; i < 2; i += 1) {
+      await act(async () => probeRef.current!.undo());
+      expect(state().layers[b]!.name).not.toBe('Portrait');
+      await act(async () => probeRef.current!.redo());
+      expect(state().layers[b]!.name).toBe('Portrait');
+    }
+  });
+
+  it('chooses a distinct generated name for a new layer after the toggle', async () => {
+    await toggle(createRow(a));
+    const survivor = state().layers[b]!.name;
+    const next = newLayer(base);
+    expect(next).not.toBe(b);
+    expect(state().layers[next]!.name).not.toBe(survivor);
+  });
 });
 
 describe('switching off the creation a later layer was added above', () => {
