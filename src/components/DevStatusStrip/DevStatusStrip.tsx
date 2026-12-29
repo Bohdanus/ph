@@ -76,6 +76,7 @@ const DevStatusStripContents = () => {
     <span
       data-testid="dev-status-strip"
       data-status={durableStatus}
+      data-document-id={documentId}
       data-presentation-status={durablePresentation.status}
       data-durable-cursor={durablePresentation.cursor ?? ''}
       data-durable-fallback-reason={durablePresentation.reason ?? ''}
