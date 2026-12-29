@@ -10,6 +10,7 @@ import {
 import {
   createAffineLayerOperation,
   createLayerOperation,
+  createInsertionAnchors,
   insertLayerRecordAfter,
   nameAfterSourceReplacement,
   reorderLayers,
@@ -218,10 +219,25 @@ export function replayHistory(
   const diagnostics: ReplayDiagnostic[] = [];
   let skippedResize: SkippedResize = null;
 
+  const anchors = createInsertionAnchors();
+
   for (let index = 0; index <= targetIndex; index += 1) {
     const item = history[index];
     if (!item) continue;
     if (item.disabled) {
+      const skipped = item.layerSource ?? (item.args as LayerSource | undefined);
+      // Layer from Background replaces the Background, so switching it off takes no layer out of the stack.
+      if (
+        (item.actionName === NEW_LAYER_ACTION ||
+          (item.actionName === TOOL_ACTION && item.layerSource?.kind === 'tool')) &&
+        !(skipped?.kind === 'image' && skipped.fromBackground === true)
+      ) {
+        anchors.skip(
+          item.layerId,
+          item.insertAfterLayerId,
+          Object.values(layers).map((layer) => [layer.id, layer.order] as const)
+        );
+      }
       const frames = item.actionName === SET_DOCUMENT_FRAME_ACTION ? (item.args as DocumentFrameHistoryArgs) : null;
       if (
         frames?.resample !== undefined &&
@@ -380,8 +396,10 @@ export function replayHistory(
 
     if (actionName === NEW_LAYER_ACTION || (actionName === TOOL_ACTION && layerSource?.kind === 'tool')) {
       if (!source) continue;
-      const layer = dependencies.createLayer({ layerId, layers, source, insertAfterLayerId: item.insertAfterLayerId });
-      layers = insertLayerRecordAfter(layers, layer, item.insertAfterLayerId);
+      const insertAfterLayerId = anchors.resolve(item.insertAfterLayerId, (id) => Object.hasOwn(layers, id));
+      const layer = dependencies.createLayer({ layerId, layers, source, insertAfterLayerId });
+      layers = insertLayerRecordAfter(layers, layer, insertAfterLayerId);
+      anchors.added(layer.id, item.insertAfterLayerId);
       continue;
     }
     if (actionName === SHOW_LAYER_ACTION || actionName === HIDE_LAYER_ACTION) {
@@ -449,6 +467,7 @@ export function replayHistory(
         layerToMoveId: LayerId;
         afterWhichLayerId?: LayerId | null;
       };
+      anchors.reordered(layerToMoveId, afterWhichLayerId);
       if (!layers[layerToMoveId] || (afterWhichLayerId && !layers[afterWhichLayerId])) continue;
       layers = cloneLayers(layers);
       reorderLayers({ layers, layerToMoveId, afterWhichLayerId });
