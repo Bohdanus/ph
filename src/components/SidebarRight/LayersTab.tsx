@@ -1030,6 +1030,10 @@ export default function LayersTab() {
                           e.preventDefault();
                           e.currentTarget.blur();
                         } else if (e.key === 'Escape') {
+                          if (isEditable) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                          }
                           e.currentTarget.textContent = layer.name;
                           setEditingLayerId(null);
                           e.currentTarget.blur();
