@@ -1,5 +1,6 @@
 import { expect, test, type Page } from './fixtures/extended-test';
 import { acceptDiscardPrompt } from './helpers/discard-prompt';
+import { RULER_READOUT_LAYOUT_TEST_TIMEOUT_MS } from './helpers/timeouts';
 
 type Size = { width: number; height: number };
 type Rect = { x: number; y: number; width: number; height: number };
@@ -149,7 +150,7 @@ const traceAndAssertStable = async (
 
 test.describe('Ruler readout layout', () => {
   test('keeps the readouts and Clear fixed through long, signed measurements on desktop canvases', async ({ page }) => {
-    test.setTimeout(90_000);
+    test.setTimeout(RULER_READOUT_LAYOUT_TEST_TIMEOUT_MS);
     await page.setViewportSize({ width: 1024, height: 900 });
     await page.goto('/');
     await expect(page.getByTestId('workspace-canvas')).toBeVisible();
