@@ -29,6 +29,60 @@ export function insertLayerRecordAfter(layers: LayersRecord, layer: Layer, after
   return Object.fromEntries(entries);
 }
 
+/**
+ * Where a create goes when the layer it was added above is missing because the History row that made it is switched off
+ * (PEWORK-1882). Each switched-off layer keeps the layer it sits directly on, as if it were still there, and the
+ * recorded anchor is followed down through them. Anything else is handed back as recorded, so that it is still refused:
+ * an anchor no switched-off row made, one with nothing under it, or one that a reorder has since disturbed.
+ */
+export function createInsertionAnchors() {
+  /** Switched-off layer to the layer directly under it, present or switched off; null once that cannot be told. */
+  const below = new Map<LayerId, LayerId | null>();
+
+  /** A layer went directly above `under`, so whatever switched-off layer sat there now sits on the new one. */
+  const insertedAbove = (under: LayerId, layerId: LayerId): void => {
+    for (const [id, value] of below) if (value === under && id !== layerId) below.set(id, layerId);
+  };
+
+  return {
+    resolve(anchorId: LayerId | undefined, has: (id: LayerId) => boolean): LayerId | undefined {
+      const seen = new Set<LayerId>();
+      let id = anchorId;
+      while (id !== undefined && !has(id)) {
+        const next = below.get(id);
+        if (!next || seen.has(id)) return anchorId;
+        seen.add(id);
+        id = next;
+      }
+      return id;
+    },
+    /** A create that is switched on, with its anchor as recorded. */
+    added(layerId: LayerId, anchorId: LayerId | undefined): void {
+      if (anchorId !== undefined) insertedAbove(anchorId, layerId);
+    },
+    /** A switched-off create, with its anchor as recorded. `stack` is each present layer and its order. */
+    skip(layerId: LayerId, anchorId: LayerId | undefined, stack: ReadonlyArray<readonly [LayerId, number]>): void {
+      const present = new Set(stack.map(([id]) => id));
+      // A create that names a layer already there replaces it (Layer from Background), so nothing goes missing.
+      if (present.has(layerId)) return;
+      // With no anchor the layer would have gone on top.
+      const under =
+        anchorId === undefined
+          ? [...stack].sort((left, right) => left[1] - right[1]).at(-1)?.[0]
+          : present.has(anchorId) || below.has(anchorId)
+            ? anchorId
+            : undefined;
+      if (anchorId !== undefined && under !== undefined) insertedAbove(under, layerId);
+      below.set(layerId, under ?? null);
+    },
+    /** A reorder that is switched on named these layers: a switched-off layer on or under one of them is lost. */
+    reordered(...ids: ReadonlyArray<LayerId | null | undefined>): void {
+      const named = new Set(ids);
+      for (const [id, under] of below) if (named.has(id) || (under !== null && named.has(under))) below.set(id, null);
+    },
+  };
+}
+
 export function setLayerMapEntryAfter<T>(
   layers: Map<LayerId, T>,
   layerId: LayerId,
