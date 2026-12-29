@@ -22,8 +22,10 @@
  *  - Foreground-bleed guard (`protectSharp`, default on): a tap q is skipped when d > r(q), i.e.
  *    when q's own blur reach does not extend to p. A sharp subject (r = 0) therefore never
  *    contributes to a blurred neighbour, so its colour cannot halo into the blurred region. With a
- *    uniform radius field the guard is a no-op. Blurred pixels still bleed onto sharper ones, as a
- *    real defocus does. The radius field is the only depth proxy this reference has.
+ *    uniform radius field the guard is a no-op. A blurred pixel's colour reaches a sharper one only
+ *    where that pixel itself has a radius of at least 1 px (below that it is copied), so where the
+ *    radius jumps from under 1 px to a blur the edge stays hard from both sides; radii that differ
+ *    above 1 px still mix. The radius field is the only depth proxy this reference has.
  *  - Alpha: colour is averaged weighted by alpha (so transparent pixels never tint opaque ones) and
  *    alpha is the plain mean over taps. A neighbourhood with no opaque tap keeps the source RGB.
  *  - Highlight boost: each tap's weight is multiplied by a gain g(L) = 1 + amount * smoothstep(

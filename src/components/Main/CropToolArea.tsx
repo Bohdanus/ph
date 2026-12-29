@@ -414,6 +414,9 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
       // The autosave notice's buttons keep their Enter (PEWORK-1870). Opt-in, not every button: after one of the crop
       // options, which can keep focus, Enter still applies the crop.
       if (event.key === 'Enter' && event.target instanceof Element && event.target.closest('[data-own-enter]')) return;
+      // An open popover dismisses itself on Escape and keeps the draft (PEWORK-1895).
+      if (event.key === 'Escape' && event.target instanceof Element && event.target.closest('[data-own-escape]'))
+        return;
       // A modified O is the browser's (Open), not the overlay cycle.
       if (event.key.toLowerCase() === 'o' && !event.ctrlKey && !event.metaKey && !event.altKey) {
         event.preventDefault();
@@ -447,7 +450,8 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
         event.stopPropagation();
         cropKeysRef.current.commit();
       } else if (event.key === 'Escape') {
-        if (!cropKeysRef.current.hasDraft) return;
+        // A key still held after it dismissed something must not go on to cancel the crop.
+        if (event.repeat || !cropKeysRef.current.hasDraft) return;
         event.preventDefault();
         event.stopPropagation();
         cropKeysRef.current.cancel();

@@ -11,11 +11,16 @@ import { registerMainWorktree } from '../main-worktree-guard.mjs';
 vi.setConfig({ testTimeout: 60_000 });
 
 const roots = [];
+// Native Windows reports no owner-only file mode, so self-disposal refuses at the owner record before it reaches the
+// index. Agent work runs under WSL there (AGENTS.md); what must hold natively is that the refusal changes nothing.
+const selfDisposalRefusal = (reason) =>
+  process.platform === 'win32' ? /owner record permissions must be 0600/ : reason;
+const gitGlobalConfigNullDevice = (platform = process.platform) => (platform === 'win32' ? 'NUL' : devNull);
 const env = {
   PATH: process.env.PATH,
   SystemRoot: process.env.SystemRoot,
   HOME: tmpdir(),
-  GIT_CONFIG_GLOBAL: devNull,
+  GIT_CONFIG_GLOBAL: gitGlobalConfigNullDevice(),
   GIT_CONFIG_NOSYSTEM: '1',
   GIT_OPTIONAL_LOCKS: '0',
 };
@@ -80,6 +85,22 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
+describe('isolated Git fixture configuration', () => {
+  it('uses Git for Windows NUL for the global config path', () => {
+    expect(gitGlobalConfigNullDevice('win32')).toBe('NUL');
+  });
+
+  it('keeps the host null device for non-Windows Git', () => {
+    expect(gitGlobalConfigNullDevice('linux')).toBe(devNull);
+  });
+
+  it('wires the host null device into fixture Git commands by default', () => {
+    const expected = process.platform === 'win32' ? 'NUL' : devNull;
+    expect(gitGlobalConfigNullDevice()).toBe(expected);
+    expect(env.GIT_CONFIG_GLOBAL).toBe(expected);
+  });
+});
+
 describe('self-disposal index custody', () => {
   it.each(['working-B', 'reverted-H', 'staged-only-A', 'rename', 'delete'])(
     'preserves a distinct staged state: %s',
@@ -107,7 +128,7 @@ describe('self-disposal index custody', () => {
       expect(() => captureDisposalIndex({ worktreePath: f.task, head: f.head })).toThrow(/staged/);
       const child = f.runDispose();
       expect(child.status).not.toBe(0);
-      expect(child.stderr).toMatch(/staged/);
+      expect(child.stderr).toMatch(selfDisposalRefusal(/staged/));
       expect(readFileSync(join(f.gitDir, 'index'))).toEqual(index);
       expect(f.git(f.task, 'ls-files', '--stage', '-z')).toEqual(entries);
       expect(f.git(f.root, 'for-each-ref', '--format=%(refname) %(objectname)')).toEqual(refs);
@@ -124,23 +145,28 @@ describe('self-disposal index custody', () => {
     expect(() => captureDisposalIndex({ worktreePath: f.task, head: f.head })).toThrow(/hidden/);
     writeFileSync(join(f.task, 'file.txt'), 'hidden');
     const before = readFileSync(join(f.gitDir, 'index'));
+    const refs = f.str(f.root, 'for-each-ref', '--format=%(refname) %(objectname)');
     const child = f.runDispose();
     expect(child.status).not.toBe(0);
-    expect(child.stderr).toMatch(/hidden/);
+    expect(child.stderr).toMatch(selfDisposalRefusal(/hidden/));
     expect(readFileSync(join(f.gitDir, 'index'))).toEqual(before);
     expect(readFileSync(join(f.task, 'file.txt'), 'utf8')).toBe('hidden');
+    expect(f.str(f.root, 'for-each-ref', '--format=%(refname) %(objectname)')).toBe(refs);
+    expect(f.str(f.task, 'rev-parse', 'HEAD')).toBe(f.head);
   });
 
   it.each(['--assume-unchanged', '--skip-worktree'])('refuses unchanged entries marked %s', (flag) => {
     const f = fixture();
     f.git(f.task, 'update-index', flag, 'file.txt');
     const before = readFileSync(join(f.gitDir, 'index'));
+    const refs = f.str(f.root, 'for-each-ref', '--format=%(refname) %(objectname)');
     const child = f.runDispose();
     expect(child.status).not.toBe(0);
-    expect(child.stderr).toMatch(/hidden/);
+    expect(child.stderr).toMatch(selfDisposalRefusal(/hidden/));
     expect(readFileSync(join(f.gitDir, 'index'))).toEqual(before);
     expect(readFileSync(join(f.task, 'file.txt'), 'utf8')).toBe('H');
     expect(f.str(f.task, 'rev-parse', 'HEAD')).toBe(f.head);
+    expect(f.str(f.root, 'for-each-ref', '--format=%(refname) %(objectname)')).toBe(refs);
   });
 
   it('rechecks the index after capture and accepts ordinary working-only changes', () => {
