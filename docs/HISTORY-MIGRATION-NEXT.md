@@ -605,6 +605,14 @@ case remains an explicit UX contract question: the visible refusal should be mad
 and the product behavior for disabling a referenced create should be chosen before changing replay
 semantics.
 
+**Decided 29 December 2026 (PEWORK-1882), replacing the open question above.** The owner chose to
+keep the later layer: switching off a create that a later create was inserted above places the later
+layer on whatever the switched-off layer sat on. `createInsertionAnchors()` in `layer-utils.ts` does
+this for legacy replay, durable conversion and durable replay. The history journal is not rewritten.
+It still refuses, by throwing as before, when the place cannot be told: an anchor no switched-off row
+made, one with nothing under it, one whose layer underneath has since been deleted, or one that a
+reorder has since disturbed. That refusal is not yet explained on screen.
+
 ### Cross-chat reconciliation and limits
 
 The local Kilo database scan covered 7,973 sessions under `/Users/bkalynovskyi/ph`, including 1,097
@@ -705,9 +713,8 @@ task/history-migration-current-20261115-2` gate (require exit 0). Confirm the la
    wrapper with the required `Branch: task/history-migration-current-20261115-2` trailer. Verify
    both parents, landed tree, and clean local `main`. Do not push. If the shared remote advances
    again, record and review that drift separately instead of silently widening this candidate.
-2. Keep the referenced-anchor toggle fail-closed. Decide and document its user-facing refusal before
-   any behavior change; never silently drop the dependent layer or treat a missing anchor as top
-   insertion.
+2. Decided on 29 December 2026, see the note under the current proof slice. Still in force: never
+   silently drop the dependent layer or treat a missing anchor as top insertion.
 3. After this proof slice lands, resume open issue `ph-93` in a fresh worktree from the then-current
    approved local `main`. Recheck the issue and producer ownership first. Trace `commitDirtyTool` →
    `replaceLayerSource` → `REPLACE_LAYER_SOURCE_ACTION`; prove append and navigation fallback,
