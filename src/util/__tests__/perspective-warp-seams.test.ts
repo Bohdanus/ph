@@ -82,6 +82,72 @@ describe('a plane that is only moved or turned', () => {
   });
 });
 
+describe('what making near-whole entries exact must not change', () => {
+  /** Every pixel differs from its neighbours in colour and in alpha. */
+  const distinct = image(32, 32, (x, y) => [
+    (x * 37 + y) % 256,
+    (y * 53 + x) % 256,
+    (x * y) % 256,
+    1 + ((x + 3 * y) % 255),
+  ]);
+  const model = warping(32, 32, [['p', quadFromRect(4, 4, 24, 24)]]);
+  const rendered = (destination: Quad) =>
+    renderPerspectiveWarp(distinct, { ...model, planes: [{ ...model.planes[0]!, destination }] });
+  const [topLeft, topRight, bottomRight, bottomLeft] = quadFromRect(4, 4, 24, 24);
+
+  it.each<[string, Quad, (x: number, y: number) => [number, number]]>([
+    ['clockwise', [topRight, bottomRight, bottomLeft, topLeft], (x, y) => [y, 23 - x]],
+    ['anticlockwise', [bottomLeft, topLeft, topRight, bottomRight], (x, y) => [23 - y, x]],
+  ])('copies colour and alpha through a quarter turn %s', (_name, destination, from) => {
+    const out = rendered(destination);
+
+    for (let y = 1; y < 23; y++) {
+      for (let x = 1; x < 23; x++) {
+        const [sourceX, sourceY] = from(x, y);
+        expect(pixel(out, 4 + x, 4 + y)).toEqual(pixel(distinct, 4 + sourceX, 4 + sourceY));
+      }
+    }
+  });
+
+  it('still averages a plane shrunk to half its width', () => {
+    const stripes = image(32, 32, (x) => (x % 2 ? [255, 255, 255, 255] : [0, 0, 0, 255]));
+
+    const out = renderPerspectiveWarp(stripes, {
+      ...model,
+      planes: [{ ...model.planes[0]!, destination: quadFromRect(4, 4, 12, 24) }],
+    });
+
+    expect(pixel(out, 10, 16)[0]).toBeGreaterThan(100);
+    expect(pixel(out, 10, 16)[0]).toBeLessThan(155);
+  });
+
+  it('keeps a perspective too small to see in one entry but not across a long image', () => {
+    const [width, height, shrink] = [20000, 20, 1.6e-4];
+    const ramp = image(width, height, (x) => [(x % 10) * 25, 0, 0, 255]);
+    const source = quadFromRect(0, 0, width, height);
+    const destination: Quad = [
+      { x: 0, y: 0 },
+      { x: width, y: shrink },
+      { x: width, y: height - shrink },
+      { x: 0, y: height },
+    ];
+    const estimate = quadHomography(source, destination);
+    if (!estimate.ok) throw new Error(estimate.reason);
+    expect(Math.abs(estimate.matrix.g)).toBeLessThan(1e-9);
+    expect(Math.abs(estimate.matrix.g)).toBeGreaterThan(5e-10);
+
+    const out = renderPerspectiveWarp(ramp, {
+      ...createPerspectiveWarpModel(width, height),
+      mode: 'warp',
+      planes: [{ id: 'p', source, destination }],
+    });
+
+    // Flattening g would sample 0.32 px to the left here, taking 125 to 117.
+    expect(pixel(out, 19985, 10)[0]).toBeGreaterThanOrEqual(124);
+    expect(pixel(out, 19985, 10)[0]).toBeLessThanOrEqual(126);
+  });
+});
+
 describe('two planes that see their shared edge differently', () => {
   // The right plane's top edge is shortened, so it is in perspective along the seam and the left one is not.
   const model = expectOk(
@@ -181,6 +247,59 @@ describe('render limits', () => {
 
   it('refuses planes whose tiles add up past the limit', () => {
     expect(() => renderPerspectiveWarp(empty(5000, 5000), planes(5, 5000, 5000))).toThrow(/plane tiles cover/);
+  });
+
+  it.each(['warp', 'layout'] as const)('refuses a %s source that is not four bytes a pixel', (mode) => {
+    const short = { data: new Uint8ClampedArray(8 * 8 * 4 - 1), width: 8, height: 8, colorSpace: 'srgb' } as ImageData;
+
+    expect(() => renderPerspectiveWarp(short, { ...planes(1, 8, 8), mode })).toThrow(/holds 255 bytes, not 256/);
+  });
+
+  it('refuses a size that is not whole', () => {
+    expect(() => renderPerspectiveWarp(empty(2.5, 8), planes(1, 2.5, 8))).toThrow(/whole positive image size/);
+  });
+
+  it.each([Number.NaN, Number.POSITIVE_INFINITY])('refuses a blend width of %s', (blendWidth) => {
+    expect(() =>
+      renderPerspectiveWarp(
+        image(8, 8, () => [1, 2, 3, 255]),
+        planes(1, 8, 8),
+        { blendWidth }
+      )
+    ).toThrow(/finite blend width/);
+  });
+
+  it('refuses a later unsolvable plane before reading or blending any pixel', () => {
+    const model = planes(2, 8, 8);
+    const crossed: Quad = [
+      { x: 0, y: 0 },
+      { x: 8, y: 8 },
+      { x: 8, y: 0 },
+      { x: 0, y: 8 },
+    ];
+    const broken = { ...model, planes: [model.planes[0]!, { ...model.planes[1]!, destination: crossed }] };
+
+    // The source holds no bytes: reaching the byte check or a pixel loop would report something else.
+    expect(() => renderPerspectiveWarp(empty(8, 8), broken)).toThrow(/plane "1" has/);
+  });
+
+  it('polls once for each resampled, blended and finished row', () => {
+    let seen = 0;
+    const signal = {
+      get aborted() {
+        seen++;
+        return false;
+      },
+    } as AbortSignal;
+
+    renderPerspectiveWarp(
+      image(16, 16, () => [1, 2, 3, 255]),
+      planes(1, 16, 16),
+      { signal }
+    );
+
+    // On entry, before the plane, 16 resampled rows, 16 blended rows, 16 output rows.
+    expect(seen).toBe(1 + 1 + 16 + 16 + 16);
   });
 
   it.each([0, 1, 5, 40])('stops with an AbortError when aborted after %i polls, returning nothing', (polls) => {

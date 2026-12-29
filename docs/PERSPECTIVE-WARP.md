@@ -105,10 +105,14 @@ meet the same effect.
 
 **Limits** (`RangeError`, before anything is allocated): an image above `MAX_PERSPECTIVE_WARP_PIXELS` (25 million), more
 than `MAX_PERSPECTIVE_WARP_PLANES` (64) planes, or plane tiles that add up to more than
-`MAX_PERSPECTIVE_WARP_TILE_PIXELS` (four times the image limit). The numbers are judgement, not measurement. A render
-holds five float64 accumulators, 40 bytes a pixel (about 1 GB at the pixel limit), besides the output and one tile.
-**Cancellation:** `options.signal` is polled before each plane and each output row, and an aborted render throws
-`OperationAbortedError`. The call is synchronous, and resampling one plane's tile is not interrupted.
+`MAX_PERSPECTIVE_WARP_TILE_PIXELS` (four times the image limit). A source whose byte length is not four per pixel, a size
+that is not whole, a non-finite `blendWidth` and a plane that cannot be solved are refused at the same point. The numbers
+are judgement, not measurement, and they are a preflight bound on the inputs, **not a memory admission**: a render holds
+five float64 accumulators (40 bytes a pixel), the source and the output (4 each) and one tile, more than 1 GB at the
+pixel limit. Wiring this in would need the app's memory admission and a tiled accumulator.
+**Cancellation:** `options.signal` is polled before each plane and after each resampled, blended and output row, and an
+aborted render throws `OperationAbortedError`. The call is synchronous, so the poll only sees an abort that had already
+happened or that the same call stack raised: a user cancel needs a worker that is terminated, or a version that yields.
 
 ### Invariants tested
 
