@@ -27,6 +27,8 @@ import { toolbarMap, type ToolbarTool } from '../toolbar-mapping.ts';
  */
 
 const BAR = '[data-chrome="options"]';
+/** A desktop width at which the Magnetic Lasso bar needs its More control. */
+const NARROW_DESKTOP_PX = 1420;
 const TALL = 1400; // the whole rail fits, so every group tile is on screen
 const AXE_RULES = [
   'color-contrast',
@@ -191,5 +193,34 @@ test.describe('every options bar, against the UI polish rules', () => {
         expect(report(audits), 'no scrolling, no overlap, labels before controls, readable text').toBe('');
       });
     }
+  }
+});
+
+// PEWORK-1848: the audit above opens More only when a bar happens to overflow, and measures it without axe. This one
+// requires an overflow and runs the same rules on the open panel.
+test.describe('the open More panel, against the accessibility rules', () => {
+  for (const theme of ['dark', 'light'] as const) {
+    test(`${theme}: Magnetic Lasso's overflow controls have names, contrast and valid ARIA`, async ({ page }) => {
+      await openBlankDocument(page, theme, NARROW_DESKTOP_PX);
+      await openToolFlyout(page, 'freehand-lasso');
+      await selectFromFlyout(page, { toolName: 'feather-magnetic-lasso', label: 'Magnetic Lasso Tool' });
+      const bar = page.locator(BAR);
+      const more = page.getByRole('button', { name: 'More options', exact: true });
+      const hidden = bar.getByRole('slider', { name: /^Smooth /, includeHidden: true });
+      await expect(hidden).toBeHidden();
+
+      await more.click();
+      await expect(more).toHaveAttribute('aria-expanded', 'true');
+      await expect(hidden).toBeVisible();
+      const audit = () => new AxeBuilder({ page }).include(BAR).withRules(AXE_RULES).analyze();
+      expect((await audit()).violations.map((violation) => violation.id)).toEqual([]);
+
+      // Negative control: a defect on a control inside the panel is reported while the panel is open, and only then.
+      await hidden.evaluate((element) => element.setAttribute('aria-checked', 'true'));
+      expect((await audit()).violations.map((violation) => violation.id)).toEqual(['aria-allowed-attr']);
+      await more.click();
+      await expect(hidden).toBeHidden();
+      expect((await audit()).violations).toEqual([]);
+    });
   }
 });

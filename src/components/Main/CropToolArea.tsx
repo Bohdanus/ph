@@ -401,7 +401,9 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
       if (
         (event.target instanceof HTMLInputElement && event.target.id !== 'crop-delete-pixels') ||
         event.target instanceof HTMLTextAreaElement ||
-        event.target instanceof HTMLSelectElement
+        event.target instanceof HTMLSelectElement ||
+        // A layer name being renamed: its letters, Enter and Escape are text editing.
+        (event.target instanceof Element && event.target.closest('[contenteditable="true"]') !== null)
       )
         return;
       // A dialog or the mobile menu owns the keyboard while it is open. This listener is at window capture, ahead
@@ -410,7 +412,8 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
       // The autosave notice's buttons keep their Enter (PEWORK-1870). Opt-in, not every button: after one of the crop
       // options, which can keep focus, Enter still applies the crop.
       if (event.key === 'Enter' && event.target instanceof Element && event.target.closest('[data-own-enter]')) return;
-      if (event.key.toLowerCase() === 'o') {
+      // A modified O is the browser's (Open), not the overlay cycle.
+      if (event.key.toLowerCase() === 'o' && !event.ctrlKey && !event.metaKey && !event.altKey) {
         event.preventDefault();
         event.stopPropagation();
         const current = overlayKeysRef.current;
