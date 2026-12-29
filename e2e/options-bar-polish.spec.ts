@@ -276,13 +276,18 @@ test.describe('the More readiness wait', () => {
 
   test('reports no More once a button that was shown for a moment has gone', async ({ page }) => {
     await page.setContent(bar(`<span data-bar-overflow>control</span>${button}`));
+    // The button goes on the second frame the wait itself asks for, so a single look would still report it.
     await page.evaluate(() => {
-      requestAnimationFrame(() =>
-        requestAnimationFrame(() => {
+      const realFrame = window.requestAnimationFrame.bind(window);
+      let frames = 0;
+      window.requestAnimationFrame = (callback) => {
+        frames += 1;
+        if (frames === 2) {
           document.querySelector('button')?.remove();
           document.querySelector('[data-bar-overflow]')?.removeAttribute('data-bar-overflow');
-        })
-      );
+        }
+        return realFrame(callback);
+      };
     });
     expect(await settledMore(page)).toBe(false);
   });
