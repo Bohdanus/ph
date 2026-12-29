@@ -62,7 +62,7 @@ describe('durable composition cleanup custody: owned canvases and a throwing con
     const composite = await composeDurableDocument(oneLayer(), requestOn(registry));
     expect(composite.bitmap).toBe(canvases[0]);
     composite.release();
-    expect([canvases[0]?.width, canvases[0]?.height]).toEqual([1, 1]);
+    expect([canvases[0]?.width, canvases[0]?.height]).toEqual([0, 0]);
     registry.shutdown();
   });
 

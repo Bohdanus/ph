@@ -324,3 +324,22 @@ describe('the reset that tests use', () => {
     scope.endTopology(owner);
   });
 });
+
+it('refuses heavy admission until a failed-retirement question settles, including a reentrant probe', () => {
+  const scope = createOpenPhysicalScope();
+  let unresolved = true;
+  const reentrant: Array<(() => void) | null> = [];
+  const end = scope.registerQuestion('failed frame retirement', () => {
+    reentrant.push(scope.holdHeavy('reentrant producer'));
+    return unresolved;
+  });
+  expect(scope.holdHeavy('durable composition')).toBeNull();
+  unresolved = false;
+  const release = scope.holdHeavy('durable composition');
+  expect(release).not.toBeNull();
+  expect(scope.memoryUnconfirmed()).toBe(true);
+  release?.();
+  end();
+  expect(reentrant).toEqual([null, null, null]);
+  expect(scope.memoryUnconfirmed()).toBe(false);
+});

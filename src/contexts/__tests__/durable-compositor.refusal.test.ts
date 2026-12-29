@@ -426,8 +426,8 @@ describe('durable document refusal and composition', () => {
         expect(close).toHaveBeenCalledTimes(1);
         expect(releaseSpies).toHaveLength(1);
         expect(releaseSpies[0]).toHaveBeenCalledTimes(1);
-        expect(compositionCanvas?.width).toBe(1);
-        expect(compositionCanvas?.height).toBe(1);
+        expect(compositionCanvas?.width).toBe(0);
+        expect(compositionCanvas?.height).toBe(0);
       } finally {
         registry.shutdown();
       }

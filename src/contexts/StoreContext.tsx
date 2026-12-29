@@ -99,6 +99,7 @@ import {
 } from './history-append.ts';
 import { replayDurableAtCursor, replayDurableDocument, type DurableReplayLayer } from './durable-replay.ts';
 import { composeDurableDocument, DurableCompositionRefusal } from './durable-compositor.ts';
+import { getWorkspaceLedger } from './open-admission-gate.ts';
 import {
   durableLayerPresentationMismatch,
   projectDurableRender,
@@ -2036,6 +2037,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         baselineAssetGeneration: registry.getDocumentGeneration(state.documentId),
         operationSetRevision: document.durableRevision,
         assetRegistry: registry,
+        memoryLedger: getWorkspaceLedger(),
       });
       assertFresh();
       detached = composite.takeLayers();
@@ -2156,15 +2158,34 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       detached = undefined;
       return { status: 'durable', layers: projection.layers, frame: projection.frame, cursor: durableCursor };
     } catch (error) {
-      detached?.release();
+      try {
+        detached?.release();
+      } catch (cleanupError) {
+        try {
+          console.error('Unable to release refused durable presentation layers', cleanupError);
+        } catch {
+          // The primary refusal remains authoritative.
+        }
+      }
       const reason: DurablePresentationReason = error instanceof DurableCompositionRefusal ? error.code : failureReason;
       const detail = error instanceof Error ? error.message : String(error);
       const accepted = publishRecord({ status: 'legacy-fallback', cursor: durableCursor, reason, detail });
       if (!accepted || String(reason) === 'stale') return { status: 'stale', reason: 'stale', cursor: durableCursor };
       return { status: 'legacy-fallback', reason, cursor: durableCursor };
     } finally {
-      composite?.release();
-      releaseHeavy?.();
+      try {
+        composite?.release();
+      } catch (cleanupError) {
+        // The compositor retains a failed private-backing retirement. Its
+        // cleanup diagnostic cannot undo an accepted presentation or edit.
+        try {
+          console.error('Unable to retire durable composition backing', cleanupError);
+        } catch {
+          // The accepted outcome or primary refusal stands.
+        }
+      } finally {
+        releaseHeavy?.();
+      }
     }
   };
 

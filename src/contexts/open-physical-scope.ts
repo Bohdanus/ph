@@ -83,6 +83,7 @@ export class OpenPhysicalScope {
    * confirmed gone, and holds the result it cannot free, never an accepted one.
    */
   readonly #questions = new Set<{ readonly label: string; readonly ask: () => boolean }>();
+  #checkingRetirement = false;
   /** The delegations whose publication is running right now, innermost last. Only ever non-empty inside `delegate`. */
   readonly #running: Delegation[] = [];
   /**
@@ -158,7 +159,7 @@ export class OpenPhysicalScope {
     return {
       decoding: [...this.#decoding.values()],
       reserved: this.#reserved.size,
-      questions: this.#questions.size,
+      questions: this.#questions.size + this.#heavy.size,
       idleWatchers: this.#idleWatchers.size,
       refusalWatchers: this.#refusalWatchers.size,
     };
@@ -326,12 +327,14 @@ export class OpenPhysicalScope {
   holdHeavy(label: string): (() => void) | null {
     if (this.#topology !== null) return null;
     if ((this.#decoding.size > 0 || this.#reserved.size > 0) && !this.#insideValidDelegation()) return null;
-    const entry = {};
+    if (this.#retirementUnconfirmed()) return null;
+    // A retirement callback may synchronously change the page's ownership.
+    if (this.#topology !== null) return null;
+    if ((this.#decoding.size > 0 || this.#reserved.size > 0) && !this.#insideValidDelegation()) return null;
+    const entry = { label };
     this.#heavy.add(entry);
-    const endQuestion = this.registerQuestion(label, () => true);
     return () => {
       this.#heavy.delete(entry);
-      endQuestion();
     };
   }
 
@@ -356,6 +359,21 @@ export class OpenPhysicalScope {
 
   /** Whether memory an earlier command owned is still not confirmed freed; each question tries once more to confirm it. */
   memoryUnconfirmed(): boolean {
+    const debt = this.#retirementUnconfirmed();
+    return debt || this.#heavy.size > 0;
+  }
+
+  #retirementUnconfirmed(): boolean {
+    if (this.#checkingRetirement) return true;
+    this.#checkingRetirement = true;
+    try {
+      return this.#askRetirementQuestions();
+    } finally {
+      this.#checkingRetirement = false;
+    }
+  }
+
+  #askRetirementQuestions(): boolean {
     // Every question is asked on every pass, so one that answers yes for good, or cannot answer, does not starve another's retry. Debt
     // that a question registers while it is asked is part of this decision: the entries are looked at again after the pass, so a
     // question that adds a new unresolved one and answers no does not let the file through (PEMSG-7967).
