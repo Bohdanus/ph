@@ -294,6 +294,8 @@ export type GpuLifecycle = Readonly<{
   subscribe: (listener: (snapshot: GpuLifecycleSnapshot) => void) => () => void;
 }>;
 
+const NOTIFICATION_LIMIT = 1000;
+
 /** A lifecycle store around `nextGpuLifecycle`, with an injected clock. */
 export function createGpuLifecycle({
   now,
@@ -302,6 +304,38 @@ export function createGpuLifecycle({
   const checked = readGpuLifecyclePolicy(policy);
   let current = INITIAL_GPU_LIFECYCLE;
   const listeners = new Set<(snapshot: GpuLifecycleSnapshot) => void>();
+  const notifications: {
+    snapshot: GpuLifecycleSnapshot;
+    listeners: readonly ((snapshot: GpuLifecycleSnapshot) => void)[];
+  }[] = [];
+  let notifying = false;
+  const notify = (snapshot: GpuLifecycleSnapshot) => {
+    // Keep each transition's listener set, but queue reentrant transitions until the current snapshot has reached
+    // every listener. State mutation remains synchronous; only observer delivery is serialized.
+    notifications.push({ snapshot, listeners: [...listeners] });
+    if (notifying) return;
+    notifying = true;
+    try {
+      for (let cursor = 0; cursor < notifications.length; cursor++) {
+        // A listener that answers every transition with another one would otherwise never let the queue drain.
+        if (cursor === NOTIFICATION_LIMIT) {
+          console.error('GPU state listeners keep causing transitions; later notifications were dropped');
+          break;
+        }
+        const notification = notifications[cursor]!;
+        for (const listener of notification.listeners) {
+          try {
+            listener(notification.snapshot);
+          } catch (error) {
+            console.error('A GPU state listener failed', error);
+          }
+        }
+      }
+    } finally {
+      notifications.length = 0;
+      notifying = false;
+    }
+  };
   return Object.freeze({
     snapshot: () => current,
     mayCreate: () => mayCreateGpuContext(current, now(), checked),
@@ -310,14 +344,9 @@ export function createGpuLifecycle({
       const next = nextGpuLifecycle(current, event, now(), checked);
       if (next === current) return current;
       current = next;
-      for (const listener of [...listeners]) {
-        try {
-          listener(next);
-        } catch (error) {
-          console.error('A GPU state listener failed', error);
-        }
-      }
-      return current;
+      notify(next);
+      // This transition's snapshot, even if a listener has moved the state on; `snapshot()` reads the latest.
+      return next;
     },
     subscribe: (listener: (snapshot: GpuLifecycleSnapshot) => void) => {
       const own = (snapshot: GpuLifecycleSnapshot) => listener(snapshot);
