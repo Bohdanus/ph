@@ -105,9 +105,8 @@ describe('staging on an HTML canvas element', () => {
     expect(() => stageProcessorInput(layer, bitmap)).toThrow(`${side} refused`);
   });
 
-  // Known defects, reported to the owner of the staging code. Each test passes once its defect is fixed.
-  it.fails.each(['width', 'height'] as const)(
-    'gives the element back when setting its %s throws (it is tracked only after both sizes are set)',
+  it.each(['width', 'height'] as const)(
+    'gives the element back when setting its %s throws (it is tracked before it is sized)',
     (side) => {
       const made = installElements({ [side]: 1 });
 
@@ -117,7 +116,7 @@ describe('staging on an HTML canvas element', () => {
     }
   );
 
-  it.fails('reports the draw error when the restore that follows it fails too', () => {
+  it('reports the draw error when the restore that follows it fails too', () => {
     const draw = new Error('draw failed');
     installElements({ draw, restore: new Error('restore failed') });
 
