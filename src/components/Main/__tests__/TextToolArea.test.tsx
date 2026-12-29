@@ -1189,6 +1189,19 @@ describe('TextToolArea', () => {
       expect(h.setToolArgs).not.toHaveBeenCalled();
     });
 
+    // PEWORK-1878: the hook only keeps the open draft's box if the refusal reaches it.
+    it('tells the hook it did not take the new box when the commit is refused', () => {
+      const open = { x1: 10, y1: 10, x2: 40, y2: 30 };
+      toolArgs = makeTextArgs({ text: 'typed so far', rect: open, kind: 'point' });
+      h.commitDirtyTool.mockReturnValueOnce(null);
+      renderArea();
+
+      let answer: unknown;
+      act(() => void (answer = h.useRectProps.current!.onChangeEnd({ x1: 100, y1: 100, x2: 100, y2: 100 })));
+
+      expect(answer).toBe(false);
+    });
+
     it('a press inside an existing box moves it without committing or re-seeding the text', () => {
       const existing = { x1: 10, y1: 10, x2: 120, y2: 40 };
       const moved = { x1: 12, y1: 12, x2: 122, y2: 42 };
