@@ -68,8 +68,11 @@ test('a crop that deletes pixels stays deleted on a larger canvas, and undo rest
   await option.check();
   await dragOnDocument(page, CROP.from, CROP.to);
   await expect(page.getByRole('button', { name: 'Apply', exact: true })).toBeEnabled();
-  // Enter with the focus still where a click on the option leaves it.
+  // The option keeps its key. A subsequent canvas Enter commits the crop.
   await option.focus();
+  await page.keyboard.press('Enter');
+  expect(await documentSize(page)).toEqual(OPENING);
+  await page.getByTestId('workspace-container').focus();
   await page.keyboard.press('Enter');
   await expect.poll(async () => (await documentSize(page)).width, 'the crop commits').toBeLessThan(OPENING.width);
   const cropped = await documentSize(page);

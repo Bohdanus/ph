@@ -1,3 +1,4 @@
+import { canvasKey } from '../../hooks/keyboard-ownership.ts';
 import { noteDocumentRequest } from '../../hooks/document-requests.ts';
 import { DocumentSurface } from './DocumentSurface.tsx';
 import { publishDocumentSurfaces } from '../../util/document-surfaces.ts';
@@ -152,7 +153,7 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (!beginTemporaryHandFromSpace(event, hasImage, toolName)) return;
+      if (!canvasKey(event) || !beginTemporaryHandFromSpace(event, hasImage, toolName)) return;
       setSpacePressed(true);
     };
     const handleKeyUp = (event: KeyboardEvent) => {
@@ -166,12 +167,12 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
       setSpacePressed(false);
     };
     window.addEventListener('keydown', handleKeyDown);
-    window.addEventListener('keyup', handleKeyUp);
+    window.addEventListener('keyup', handleKeyUp, true);
     window.addEventListener('blur', handleBlur);
     return () => {
       setTemporaryHandActive(false);
       window.removeEventListener('keydown', handleKeyDown);
-      window.removeEventListener('keyup', handleKeyUp);
+      window.removeEventListener('keyup', handleKeyUp, true);
       window.removeEventListener('blur', handleBlur);
     };
   }, [hasImage, toolName]);
@@ -653,6 +654,8 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
       // lets the e2e suite name that element instead of selecting a bare `main` tag and
       // trusting that it is the one the fit was computed from.
       data-testid="workspace-container"
+      data-keyboard-canvas={hasImage ? '' : undefined}
+      tabIndex={hasImage ? -1 : undefined}
       data-file-drop-target=""
       data-view-pan-x={String((viewState ?? DEFAULT_VIEW_STATE).panX)}
       data-view-pan-y={String((viewState ?? DEFAULT_VIEW_STATE).panY)}

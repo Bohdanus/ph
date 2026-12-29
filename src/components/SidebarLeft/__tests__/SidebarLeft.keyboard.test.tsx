@@ -207,8 +207,10 @@ describe('SidebarLeft keyboard activation', () => {
     act(() => frames.shift()?.(0));
     expect(frames).toHaveLength(1);
 
+    // The flyout has finished positioning but the focus retry has not run.
+    keyboardMenu.style.visibility = 'visible';
     act(() => fireEvent.keyDown(window, { key: 'Escape' }));
-    expect(screen.queryByRole('menu')).toBeNull();
+    expect(keyboardMenu).not.toBeInTheDocument();
 
     longPress(brushButton);
     const pointerMenu = screen.getByRole('menu');

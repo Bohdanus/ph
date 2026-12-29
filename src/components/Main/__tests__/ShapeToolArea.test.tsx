@@ -242,12 +242,12 @@ describe('ShapeToolArea', () => {
       const { unmount } = render(<ShapeToolArea overlayCtxRef={{ current: storeMocks.ctx }} />);
 
       expect(addSpy).toHaveBeenCalledWith('keydown', expect.any(Function));
-      expect(addSpy).toHaveBeenCalledWith('keyup', expect.any(Function));
+      expect(addSpy).toHaveBeenCalledWith('keyup', expect.any(Function), true);
 
       unmount();
 
       expect(removeSpy).toHaveBeenCalledWith('keydown', expect.any(Function));
-      expect(removeSpy).toHaveBeenCalledWith('keyup', expect.any(Function));
+      expect(removeSpy).toHaveBeenCalledWith('keyup', expect.any(Function), true);
     });
 
     it('toggles pan mode via Space key', () => {

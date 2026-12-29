@@ -686,7 +686,7 @@ describe('PolygonClickToolArea', () => {
       // appending a deselect the user never asked for.
       expect(dispatchMock).not.toHaveBeenCalled();
       // Both registrations are gated on a draft as well, so the key is not even
-      // consumed — no `preventDefault` and no `allowInInput`, which is what keeps
+      // consumed. The provider also protects editable controls, keeping
       // a Backspace inside a text field deleting the character it was aimed at.
       expect(rawShortcuts.get('Backspace')?.enabled).toBe(false);
       expect(rawShortcuts.get('Delete')?.enabled).toBe(false);

@@ -1,3 +1,4 @@
+import { keyboardContext } from '../../hooks/keyboard-ownership.ts';
 // src/components/SidebarRight/LayersTab.tsx
 import { type PointerEvent as ReactPointerEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useStore } from '../../contexts/StoreContext.tsx';
@@ -1021,6 +1022,7 @@ export default function LayersTab() {
                         handleNameChange(layer.id, e.currentTarget.textContent || '', e.currentTarget);
                       }}
                       onKeyDown={(e) => {
+                        if (keyboardContext(e.nativeEvent).composing) return;
                         if (!isEditable && (e.key === 'Enter' || e.key === ' ')) {
                           e.preventDefault();
                           selectLayer(layer.id, false);
@@ -1029,7 +1031,8 @@ export default function LayersTab() {
                         if (e.key === 'Enter') {
                           e.preventDefault();
                           e.currentTarget.blur();
-                        } else if (e.key === 'Escape') {
+                        } else if (isEditable && e.key === 'Escape') {
+                          e.preventDefault();
                           e.currentTarget.textContent = layer.name;
                           setEditingLayerId(null);
                           e.currentTarget.blur();
@@ -1123,7 +1126,8 @@ export default function LayersTab() {
           data-testid="layers-arrange-disclosure"
           className="relative"
           onKeyDown={(event) => {
-            if (event.key !== 'Escape') return;
+            if (event.key !== 'Escape' || !event.currentTarget.open || event.defaultPrevented || event.repeat) return;
+            if (keyboardContext(event.nativeEvent).composing) return;
             event.preventDefault();
             event.currentTarget.open = false;
             event.currentTarget.querySelector('summary')?.focus();

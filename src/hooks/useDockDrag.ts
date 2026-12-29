@@ -1,3 +1,4 @@
+import { keyboardContext } from './keyboard-ownership.ts';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { lockDragCursor, unlockDragCursor } from './dragCursorLock.ts';
 
@@ -198,7 +199,11 @@ export function useDockDrag({ onStart, onMove, onEnd, cancelSignal = false }: Do
     };
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') finish(true);
+      if (event.key !== 'Escape' || event.defaultPrevented || event.repeat) return;
+      const { surface, composing, overlay } = keyboardContext(event);
+      if (surface !== 'drag' || composing || overlay) return;
+      event.preventDefault();
+      finish(true);
     };
 
     // `cancelSignal` is read through the ref above for the same reason `onMove` is: this

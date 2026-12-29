@@ -461,7 +461,7 @@ describe('Move tool layer nudge shortcuts', () => {
     }
   );
 
-  it('still nudges from a focused control that has no use for arrows', () => {
+  it('leaves checkbox arrows local and still nudges on the canvas', () => {
     enableNudging();
     renderShortcuts();
     const checkbox = document.createElement('input');
@@ -469,7 +469,9 @@ describe('Move tool layer nudge shortcuts', () => {
     document.body.append(checkbox);
 
     try {
-      expect(press('ArrowRight', {}, checkbox)).toBe(true);
+      expect(press('ArrowRight', {}, checkbox)).toBe(false);
+      expect(nudgeLayerByKeyboard).not.toHaveBeenCalled();
+      expect(press('ArrowRight')).toBe(true);
       expect(nudgeLayerByKeyboard).toHaveBeenCalledTimes(1);
     } finally {
       checkbox.remove();
@@ -674,13 +676,15 @@ describe('AppKeyboardShortcuts guards', () => {
     expect(goToTool).not.toHaveBeenCalled();
   });
 
-  it('still runs shortcuts from a non text-like input control', () => {
+  it('keeps bare tools off checkbox keys and runs them on the canvas', () => {
     renderShortcuts();
     const checkbox = document.createElement('input');
     checkbox.type = 'checkbox';
     document.body.appendChild(checkbox);
 
     press('t', {}, checkbox);
+    expect(goToTool).not.toHaveBeenCalled();
+    press('t');
 
     expect(goToTool).toHaveBeenCalledExactlyOnceWith('text');
   });
@@ -1350,7 +1354,7 @@ describe('AppKeyboardShortcuts save', () => {
     if (tag === 'input') (field as HTMLInputElement).type = 'text';
     document.body.appendChild(field);
 
-    // `allowInInput` defaults to false and `useKeyboardEvents` tests the editable target BEFORE
+    // `useKeyboardEvents` checks editable ownership BEFORE
     // `preventDefault`, so a focused text field neither runs the save flow nor has its browser
     // Save Page cancelled. That is the file's uniform rule and it is what stops a Ctrl+S aimed at
     // the SaveDialog's own file-name field from re-entering the save flow underneath the dialog.

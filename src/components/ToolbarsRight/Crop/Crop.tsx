@@ -1,3 +1,4 @@
+import { useKeyboardPopup } from '../../../hooks/keyboard-ownership.ts';
 import React, { useRef, useState } from 'react';
 import {
   CROP_OVERLAYS,
@@ -68,6 +69,16 @@ const Crop: React.FC<{}> = () => {
     currentFrame.width > 0 && currentFrame.height > 0 ? currentFrame.width / currentFrame.height : null;
   const [settingsOpen, setSettingsOpen] = useState(false);
   const settingsButtonRef = useRef<HTMLButtonElement>(null);
+  const settingsRef = useRef<HTMLDivElement>(null);
+  useKeyboardPopup(
+    settingsRef,
+    settingsOpen,
+    () => {
+      setSettingsOpen(false);
+      settingsButtonRef.current?.focus();
+    },
+    settingsButtonRef
+  );
   const orientationValue =
     typeof overlayOrientation === 'number' ? overlayOrientation : overlayOrientation === 'flipped' ? 1 : 0;
   const orientationCount = overlayType === 'triangle' ? 4 : 8;
@@ -162,19 +173,7 @@ const Crop: React.FC<{}> = () => {
         </select>
       </div>
 
-      {/* While it is open, Escape dismisses this popover and leaves the draft (PEWORK-1895). The crop tool listens at
-          window capture, so `data-own-escape` is how it knows to let the key through to the handler here. */}
-      <div
-        className="relative"
-        data-own-escape={settingsOpen || undefined}
-        onKeyDown={(event) => {
-          if (event.key !== 'Escape' || !settingsOpen) return;
-          event.preventDefault();
-          event.stopPropagation();
-          setSettingsOpen(false);
-          settingsButtonRef.current?.focus();
-        }}
-      >
+      <div className="relative" ref={settingsRef}>
         <button
           ref={settingsButtonRef}
           type="button"

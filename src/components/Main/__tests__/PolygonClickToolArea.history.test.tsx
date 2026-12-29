@@ -46,11 +46,16 @@ describe('polygon anchor removal through real selection history (PEWORK-602)', (
     const { container } = render(
       <StoreProvider>
         <KeyboardEventsProvider>
-          <Harness apiRef={apiRef} />
+          <main data-keyboard-canvas="" tabIndex={-1}>
+            <Harness apiRef={apiRef} />
+          </main>
+          <input type="range" />
+          <input type="text" />
         </KeyboardEventsProvider>
       </StoreProvider>
     );
-    const area = container.firstElementChild as HTMLElement;
+    const canvas = container.querySelector('main')!;
+    const area = canvas.firstElementChild as HTMLElement;
     act(() => {
       apiRef.current!.store.canvasRef.current = document.createElement('canvas');
       apiRef.current!.store.toolOverlayRef.current = document.createElement('canvas');
@@ -73,13 +78,25 @@ describe('polygon anchor removal through real selection history (PEWORK-602)', (
       fireEvent(area, new MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: x, clientY: y }));
     }
     expect(apiRef.current!.store.selectionDraft.status).not.toBe('idle');
-    fireEvent.keyDown(document, { key });
+    const draft = apiRef.current!.store.selectionDraft;
+    for (const control of container.querySelectorAll('input')) {
+      control.focus();
+      for (const local of ['Enter', 'Escape', 'Backspace', 'Delete', 'o']) {
+        expect(fireEvent.keyDown(control, { key: local })).toBe(true);
+      }
+    }
+    canvas.focus();
+    expect(fireEvent.keyDown(canvas, { key: 'Enter', isComposing: true })).toBe(true);
+    expect(apiRef.current!.store.selectionDraft).toBe(draft);
+    expect(apiRef.current!.store.history).toHaveLength(initialHistoryLength);
+    expect(apiRef.current!.store.selections).toHaveLength(0);
+    fireEvent.keyDown(canvas, { key });
     vi.setSystemTime(1_050);
     fireEvent(area, new MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: 12, clientY: 101 }));
     expect(apiRef.current!.store.selections).toHaveLength(0);
     expect(apiRef.current!.store.history).toHaveLength(initialHistoryLength);
 
-    fireEvent.keyDown(document, { key: 'Enter' });
+    fireEvent.keyDown(canvas, { key: 'Enter' });
     expect(apiRef.current!.store.selections).toHaveLength(1);
     expect(apiRef.current!.store.history).toHaveLength(initialHistoryLength + 1);
     expect(apiRef.current!.store.history.at(-1)?.actionName).toBe(SELECTION_ACTION);

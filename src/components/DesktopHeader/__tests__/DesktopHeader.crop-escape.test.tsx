@@ -131,6 +131,15 @@ describe('Escape in an open desktop menu with a crop pending', () => {
     expect(menuButton('file')).toHaveFocus();
   });
 
+  it('ignores a hidden menu and lets the canvas cancel once', async () => {
+    await openMenu('file');
+    screen.getByRole('banner').style.display = 'none';
+    screen.getByTestId('workspace-container').focus();
+    await escape();
+    expect(pendingRect()).toBeNull();
+    expect(menu('file')).toBeInTheDocument();
+  });
+
   it('keeps the draft from an open submenu', async () => {
     await openMenu('image');
     const adjustments = screen.getByRole('button', { name: /Adjustments/ });
@@ -144,7 +153,7 @@ describe('Escape in an open desktop menu with a crop pending', () => {
     expect({ picture: picture(), draft: draft() }).toEqual(before);
   });
 
-  it('cancels the crop on the next Escape, and not on a held repeat', async () => {
+  it('only cancels on a fresh canvas Escape after focus restoration', async () => {
     await openMenu('file');
     const { historyIndex } = picture();
     await escape();
@@ -153,6 +162,9 @@ describe('Escape in an open desktop menu with a crop pending', () => {
     await flush();
     expect(pendingRect()).toEqual(RECT);
 
+    await escape();
+    expect(pendingRect()).toEqual(RECT);
+    screen.getByTestId('workspace-container').focus();
     await escape();
     expect(pendingRect()).toBeNull();
     expect(picture().historyIndex).toBe(historyIndex);

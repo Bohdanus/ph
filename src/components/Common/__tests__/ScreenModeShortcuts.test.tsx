@@ -47,9 +47,11 @@ function renderShortcuts() {
 function mountWorkspace() {
   const workspace = document.createElement('main');
   workspace.dataset.testid = 'workspace-container';
+  workspace.dataset.keyboardCanvas = '';
   const surface = document.createElement('canvas');
   const viewSurface = document.createElement('div');
   viewSurface.tabIndex = 0;
+  viewSurface.dataset.keyboardCanvas = '';
   const control = document.createElement('button');
   workspace.append(surface, viewSurface, control);
   document.body.append(workspace);

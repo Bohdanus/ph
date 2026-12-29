@@ -484,7 +484,7 @@ function renderDialog({ proposedName = 'design' }: { proposedName?: string } = {
 }
 
 const UndoProbe = ({ onKeyDown }: { onKeyDown: () => void }) => {
-  useKeyDownShortcut({ key: 'z', mod: true, preventDefault: true, onKeyDown });
+  useKeyDownShortcut({ key: 'z', scope: 'editor', mod: true, preventDefault: true, onKeyDown });
   return null;
 };
 

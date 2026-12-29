@@ -131,6 +131,7 @@ test.describe('Selection, Invert and screen-mode shortcuts', () => {
     await selectFromFlyout(page, { toolName: 'polygonal-lasso', label: 'Polygonal Lasso Tool' });
     await verifyPrimaryTool(page, 'polygonal-lasso', 'Polygonal Lasso Tool');
 
+    await page.getByTestId('workspace-container').focus();
     await page.keyboard.press('f');
     await page.keyboard.press('f');
 

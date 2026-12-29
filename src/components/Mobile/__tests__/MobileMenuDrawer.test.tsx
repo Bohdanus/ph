@@ -869,6 +869,7 @@ describe('MobileMenuDrawer', () => {
     render(
       <KeyboardEventsProvider>
         <Probe />
+        <main data-keyboard-canvas="" tabIndex={-1} />
         <Harness />
       </KeyboardEventsProvider>
     );
@@ -886,6 +887,11 @@ describe('MobileMenuDrawer', () => {
     expect(onEscape).not.toHaveBeenCalled();
     expect(document.activeElement).toBe(trigger);
 
+    await user.keyboard('j');
+    await user.keyboard('{Escape}');
+    expect(onJ).not.toHaveBeenCalled();
+    expect(onEscape).not.toHaveBeenCalled();
+    screen.getByRole('main').focus();
     await user.keyboard('j');
     await user.keyboard('{Escape}');
     expect(onJ).toHaveBeenCalledTimes(1);

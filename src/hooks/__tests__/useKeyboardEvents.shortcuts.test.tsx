@@ -201,7 +201,7 @@ describe('useKeyboardEvents guards', () => {
   });
 
   it.each(['range', 'radio', 'checkbox', 'color', 'file', 'date', 'button', 'submit'])(
-    'allows shortcuts in %s inputs',
+    'keeps canvas shortcuts out of %s inputs',
     (type) => {
       const onKeyDown = vi.fn();
       render(
@@ -211,9 +211,8 @@ describe('useKeyboardEvents guards', () => {
         </KeyboardEventsProvider>
       );
 
-      fireEvent.keyDown(screen.getByTestId('field'), { key: 'a' });
-
-      expect(onKeyDown).toHaveBeenCalledTimes(1);
+      expect(fireEvent.keyDown(screen.getByTestId('field'), { key: 'a' })).toBe(true);
+      expect(onKeyDown).not.toHaveBeenCalled();
     }
   );
 });
@@ -266,17 +265,12 @@ describe('useKeyboardEvents auto-repeat', () => {
     expect(event.defaultPrevented).toBe(true);
   });
 
-  it('keeps preventing the default for a held key that allowInInput runs inside a contenteditable field', () => {
-    // The layer-rename field in LayersTab is a contenteditable span whose local
-    // onKeyDown does not stopPropagation, so a Backspace aimed at it reaches the
-    // document listener while a lasso/polygon draft is active. Suppressing the
-    // repeat must not hand the browser a held-Backspace default it has never had,
-    // or the field mungs its own text for as long as the key is held.
+  it('leaves repeating Backspace with the layer rename field even during a canvas draft', () => {
     const onKeyDown = vi.fn();
     render(
       <KeyboardEventsProvider>
         <div contentEditable data-testid="rename-field" />
-        <ShortcutProbe shortcut={{ key: 'Backspace', preventDefault: true, allowInInput: true, onKeyDown }} />
+        <ShortcutProbe shortcut={{ key: 'Backspace', preventDefault: true, mutatesDocument: false, onKeyDown }} />
       </KeyboardEventsProvider>
     );
 
@@ -287,9 +281,8 @@ describe('useKeyboardEvents auto-repeat', () => {
       bubbles: true,
     });
     screen.getByTestId('rename-field').dispatchEvent(event);
-
     expect(onKeyDown).not.toHaveBeenCalled();
-    expect(event.defaultPrevented).toBe(true);
+    expect(event.defaultPrevented).toBe(false);
   });
 
   it.each(['button', 'a', 'summary', 'input-submit', 'role-button-child'])(
@@ -299,8 +292,6 @@ describe('useKeyboardEvents auto-repeat', () => {
       renderWithShortcut({
         key: 'Enter',
         preventDefault: true,
-        allowInInput: true,
-        yieldToFocusedControl: true,
         onKeyDown,
       });
       const host = document.createElement('div');
@@ -322,22 +313,21 @@ describe('useKeyboardEvents auto-repeat', () => {
     }
   );
 
-  it.each(['checkbox', 'range', 'text'])('still claims Enter from a %s input for a yielding registration', (type) => {
+  it.each(['checkbox', 'range', 'text'])('leaves Enter with a %s input', (type) => {
     const onKeyDown = vi.fn();
     renderWithShortcut({
       key: 'Enter',
       preventDefault: true,
-      allowInInput: true,
-      yieldToFocusedControl: true,
       onKeyDown,
     });
     const input = document.createElement('input');
     input.type = type;
     document.body.append(input);
 
-    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(fireEvent.keyDown(input, { key: 'Enter' })).toBe(true);
     input.remove();
-
+    expect(onKeyDown).not.toHaveBeenCalled();
+    fireEvent.keyDown(document, { key: 'Enter' });
     expect(onKeyDown).toHaveBeenCalledTimes(1);
   });
 

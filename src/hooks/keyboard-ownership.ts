@@ -1,0 +1,193 @@
+import { useEffectEvent, useLayoutEffect, type RefObject } from 'react';
+import { heldDocumentOperation, type DocumentOperationTicket } from './document-gesture.ts';
+import { isDraggingChrome } from './dragCursorLock.ts';
+import { isContentEditableTarget, preservesNativeSpaceAction } from './temporary-hand.ts';
+
+// The dialog focus trap and the keyboard router must agree even when a disabled
+// prompt leaves focus on body. Dialogs are painted in document order.
+export const openPanels = new Map<HTMLElement, { opener: HTMLElement | null; takeFocus: () => void }>();
+
+function visible(root: HTMLElement) {
+  if (!root.isConnected || root.closest('[hidden], [inert], [aria-hidden="true"]')) return false;
+  for (let node: HTMLElement | null = root; node; node = node.parentElement) {
+    const style = getComputedStyle(node);
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+  }
+  return true;
+}
+
+export function topDialog() {
+  let top: HTMLElement | undefined;
+  for (const panel of openPanels.keys()) {
+    if ((!top || top.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING) && visible(panel)) top = panel;
+  }
+  return top;
+}
+
+type Popup = { root: HTMLElement; anchor: HTMLElement };
+const popups = new Set<Popup>();
+
+// A portal is a descendant for keyboard and focus purposes through its
+// trigger. Walk the same chain for nested popups and for the dialog trap.
+export function withinPanel(panel: HTMLElement, target: Node) {
+  const visited = new Set<Popup>();
+  let current = target;
+  while (!panel.contains(current)) {
+    const parent = [...popups].find(
+      (p) => !visited.has(p) && p.root.contains(current) && visible(p.root) && visible(p.anchor)
+    );
+    if (!parent) return false;
+    visited.add(parent);
+    current = parent.anchor;
+  }
+  return true;
+}
+
+// A popup opened from another popup (including a portal) outranks its opener.
+// A modal covers every popup except one opened from inside that modal.
+function activeOverlay() {
+  const panel =
+    topDialog() ?? [...document.querySelectorAll<HTMLElement>('[aria-modal="true"]')].reverse().find(visible);
+  let top: Popup | undefined;
+  for (const popup of popups) {
+    if (!visible(popup.root) || !visible(popup.anchor)) continue;
+    if (panel && !withinPanel(panel, popup.anchor)) continue;
+    if (!top || !withinPanel(popup.root, top.anchor)) top = popup;
+  }
+  return top?.root ?? panel;
+}
+
+type Surface = 'canvas' | 'editable' | 'ui' | 'unowned' | 'drag';
+type KeyboardContext = Readonly<{
+  surface: Surface;
+  overlay?: HTMLElement;
+  composing: boolean;
+  escapeTicket: DocumentOperationTicket | null;
+}>;
+const contexts = new WeakMap<KeyboardEvent, KeyboardContext>();
+
+function surfaceOf(path: EventTarget[]): Surface {
+  for (const node of path) {
+    if (!(node instanceof Element) || node === document.body || node === document.documentElement) continue;
+    if (
+      isContentEditableTarget(node) ||
+      node.closest('textarea,select,[role="textbox"],[role="searchbox"]') ||
+      (node instanceof HTMLInputElement &&
+        !['range', 'checkbox', 'radio', 'button', 'reset', 'submit', 'color'].includes(node.type))
+    )
+      return 'editable';
+    if (node.matches('[data-keyboard-canvas]')) return 'canvas';
+    if (preservesNativeSpaceAction(node) || node.matches('[tabindex],[role],[data-enter-activates],[data-chrome]'))
+      return 'ui';
+  }
+  return 'ui';
+}
+
+// The editor receives the initial unfocused page. After interaction, only
+// an actual canvas press/focus can return body keys to it. Losing a control
+// (including its removal during dispatch) is never such a transfer.
+let bodySurface: Element | 'initial' | null = 'initial';
+
+function pageSurface(): Surface {
+  const focused = document.activeElement;
+  if (focused && focused !== document.body) return surfaceOf([focused]);
+  if (bodySurface === 'initial') return 'canvas';
+  return bodySurface?.isConnected && bodySurface.hasAttribute('data-keyboard-canvas') ? 'canvas' : 'unowned';
+}
+
+export function keyboardContext(event: KeyboardEvent): KeyboardContext {
+  const existing = contexts.get(event);
+  if (existing) return existing;
+  const path = event.composedPath();
+  const origin = path[0] ?? event.target;
+  const page =
+    origin === window || origin === document || origin === document.body || origin === document.documentElement;
+  const surface: Surface = isDraggingChrome()
+    ? 'drag'
+    : page
+      ? pageSurface()
+      : surfaceOf(path.length ? path : origin ? [origin] : []);
+  const context = Object.freeze({
+    surface,
+    overlay: activeOverlay(),
+    composing: event.isComposing || event.keyCode === 229,
+    // Snapshot the exact ticket. Capture and bubble must agree even if an
+    // earlier listener completed the edit and started a different one.
+    escapeTicket: surface === 'canvas' && event.key === 'Escape' ? heldDocumentOperation() : null,
+  });
+  contexts.set(event, context);
+  return context;
+}
+
+export function canvasKey(event: KeyboardEvent) {
+  const { surface, overlay, composing, escapeTicket } = keyboardContext(event);
+  return surface === 'canvas' && !escapeTicket && !overlay && !composing && !event.defaultPrevented;
+}
+
+export function observeKeyboardOrigin() {
+  bodySurface = document.activeElement === document.body ? 'initial' : null;
+  const remember = (event: Event) => {
+    const path = event.composedPath();
+    bodySurface =
+      surfaceOf(path) === 'canvas'
+        ? (path.find((node): node is Element => node instanceof Element && node.hasAttribute('data-keyboard-canvas')) ??
+          null)
+        : null;
+  };
+  // Some tools cancel pointerdown to avoid a native drag. That also cancels
+  // the browser focus transfer, leaving the last toolbar control in charge.
+  // Wait for the tool and preserve any focus it deliberately moved.
+  const finishPress = (event: PointerEvent) => {
+    if (!event.defaultPrevented || event.button !== 0 || !(bodySurface instanceof HTMLElement)) return;
+    if (!event.composedPath().includes(bodySurface) || !bodySurface.isConnected || activeOverlay()) return;
+    if (document.activeElement !== document.body && document.activeElement !== bodySurface) {
+      bodySurface.focus({ preventScroll: true });
+    }
+  };
+  const clear = () => {
+    bodySurface = null;
+  };
+  window.addEventListener('keydown', keyboardContext, true);
+  window.addEventListener('pointerdown', remember, true);
+  window.addEventListener('pointerdown', finishPress);
+  window.addEventListener('focusin', remember, true);
+  window.addEventListener('blur', clear);
+  return () => {
+    clear();
+    window.removeEventListener('keydown', keyboardContext, true);
+    window.removeEventListener('pointerdown', remember, true);
+    window.removeEventListener('pointerdown', finishPress);
+    window.removeEventListener('focusin', remember, true);
+    window.removeEventListener('blur', clear);
+  };
+}
+
+// A registration belongs to the mounted surface, not the identity of its
+// callback. Re-rendering a lower popup must not move it above its child.
+export function useKeyboardPopup(
+  rootRef: RefObject<HTMLElement | null> | undefined,
+  open: boolean,
+  dismiss: () => void,
+  anchorRef: RefObject<HTMLElement | null> | HTMLElement | undefined = rootRef
+) {
+  const close = useEffectEvent(dismiss);
+  useLayoutEffect(() => {
+    const root = rootRef?.current;
+    const anchor = anchorRef instanceof HTMLElement ? anchorRef : anchorRef?.current;
+    if (!open || !root || !anchor) return;
+    const popup = { root, anchor };
+    popups.add(popup);
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.repeat) return;
+      const context = keyboardContext(event);
+      if (context.overlay !== root || context.composing) return;
+      event.preventDefault();
+      close();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      popups.delete(popup);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [open, rootRef, anchorRef]);
+}

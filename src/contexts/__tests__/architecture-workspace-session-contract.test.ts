@@ -1042,6 +1042,10 @@ const MODULE_STATE: Readonly<Record<string, readonly [ModuleStateVerdict, string
     'one document-committing gesture at a time: the model refuses activation, close and replace of the active session while it is open',
   ],
   'src/hooks/document-requests.ts requestCount': ['app-global', 'a monotonic count of replacement requests'],
+  'src/hooks/keyboard-ownership.ts bodySurface': [
+    'app-global',
+    'the page focus origin, cleared on blur and provider teardown',
+  ],
   'src/hooks/dragCursorLock.ts liveLocks': ['app-global', 'a cursor lock count'],
   'src/hooks/selection-drag-preview.ts preview': [
     'session-gated',
@@ -1257,7 +1261,15 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
     'session-gated',
     'pastes, merges and conversions in flight, each with its document id: activation, close and add are refused while the live one has any',
   ],
-  'src/hooks/useDialogFocusContainment.ts openPanels': [
+  'src/hooks/keyboard-ownership.ts contexts': [
+    'app-global',
+    'the original ownership decision keyed weakly by the native event',
+  ],
+  'src/hooks/keyboard-ownership.ts popups': [
+    'app-global',
+    'mounted popup roots and their triggers, removed on close or unmount',
+  ],
+  'src/hooks/keyboard-ownership.ts openPanels': [
     'app-global',
     'the mounted dialog panels, added and removed by each dialog layout effect: keyboard ownership belongs to the page, not to a document or session',
   ],
@@ -1498,7 +1510,7 @@ describe('census: the store actions, fields and module state, classified', () =>
     const lets = moduleLevelLets();
     expect(lets.filter((l) => !Object.hasOwn(MODULE_STATE, l))).toEqual([]);
     expect(Object.keys(MODULE_STATE).filter((l) => !lets.includes(l))).toEqual([]);
-    expect(lets.length).toBe(34);
+    expect(lets.length).toBe(35);
     expect(read('src/contexts/useFile.tsx')).not.toMatch(/lastExportMarker|getLastExportMarker|exportMarkerSeq/);
   });
 

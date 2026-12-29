@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect, useCallback, useLayoutEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { useKeyDownShortcut } from '../../../hooks/useKeyboardEvents.tsx';
+import { keyboardContext, useKeyboardPopup } from '../../../hooks/keyboard-ownership.ts';
 import { FONT_FAMILIES } from '../../../tools/text.ts';
 
 const LIST_ID = 'font-family-list';
@@ -73,31 +73,25 @@ const FontSelect: React.FC<FontSelectProps> = ({ value, onChange, onCommit }) =>
     if (activeOptionId) document.getElementById(activeOptionId)?.scrollIntoView?.({ block: 'nearest' });
   }, [activeOptionId]);
 
-  // Focus search input when dropdown opens
-  useLayoutEffect(() => {
-    if (listIsMounted && searchInputRef.current) {
-      searchInputRef.current.focus();
-    }
-  }, [listIsMounted]);
-
-  // `mutatesDocument: false`: this Escape belongs to the popup, not to the
-  // document. `useKeyboardEvents` refuses document-mutating shortcuts while a
-  // document-committing gesture is open, and closing a popup is neither a
-  // document write nor a step of that gesture — it restores the font the toolbar
-  // was showing before the popup opened, which is local state.
-  useKeyDownShortcut({
-    key: 'Escape',
-    enabled: isOpen,
-    mutatesDocument: false,
-    allowInInput: true,
-    onKeyDown: () => {
+  useKeyboardPopup(
+    listRef,
+    listIsMounted,
+    () => {
       if (hasPreviewRef.current) onChange(initialValue, { preview: false });
       hasPreviewRef.current = false;
       returnFocusToTriggerIfHeld();
       setIsOpen(false);
       setSearchQuery('');
     },
-  });
+    triggerRef
+  );
+
+  // Focus search input when dropdown opens
+  useLayoutEffect(() => {
+    if (listIsMounted && searchInputRef.current) {
+      searchInputRef.current.focus();
+    }
+  }, [listIsMounted]);
 
   // The popup is portalled to `document.body`, so it is no longer a descendant of the
   // toolbar and therefore no longer clipped by it. That is load-bearing: the toolbar is
@@ -175,16 +169,16 @@ const FontSelect: React.FC<FontSelectProps> = ({ value, onChange, onCommit }) =>
   }, [isOpen, initialValue, onChange]);
 
   const handleSearchKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    const { overlay, composing } = keyboardContext(event.nativeEvent);
+    if (composing || overlay !== listRef.current || event.defaultPrevented) return;
     if (event.key === 'Enter') {
       // The editor must never interpret a search Enter as a text commit.
       event.stopPropagation();
-      if (event.nativeEvent.isComposing || event.keyCode === 229) return;
       event.preventDefault();
       if (highlightedIndex !== null && filteredFonts[highlightedIndex]) handleSelect(filteredFonts[highlightedIndex]);
       return;
     }
     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     event.preventDefault();
     event.stopPropagation();
     if (!filteredFonts.length) return;

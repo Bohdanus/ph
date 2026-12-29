@@ -1,3 +1,4 @@
+import { canvasKey } from '../../hooks/keyboard-ownership.ts';
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import {
@@ -73,7 +74,7 @@ export function ViewToolArea({ className, mode }: { className?: string; mode: Vi
         !gesture ||
         mode !== 'zoom' ||
         gesture.scrubbyZoomEnabled ||
-        event.defaultPrevented ||
+        !canvasKey(event) ||
         event.isComposing ||
         event.altKey ||
         event.ctrlKey ||
@@ -101,9 +102,10 @@ export function ViewToolArea({ className, mode }: { className?: string; mode: Vi
         return;
       }
 
+      gesture.marqueeSpacePressed = false;
+      if (!canvasKey(event)) return;
       event.preventDefault();
       event.stopPropagation();
-      gesture.marqueeSpacePressed = false;
     };
     const handleWindowBlur = () => {
       if (gestureRef.current) gestureRef.current.marqueeSpacePressed = false;
@@ -450,6 +452,7 @@ export function ViewToolArea({ className, mode }: { className?: string; mode: Vi
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       role="application"
+      data-keyboard-canvas=""
       style={{ touchAction: 'none' }}
       tabIndex={0}
       data-testid={mode + '-tool-area'}

@@ -1,3 +1,4 @@
+import { useKeyboardPopup } from '../../hooks/keyboard-ownership.ts';
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 
 /**
@@ -126,19 +127,19 @@ export function useBarOverflow(wrapperRef: RefObject<HTMLElement | null>, toolKe
     };
   }, [wrapperRef, toolKey, measure]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
+  if (open && !overflowing) setOpen(false);
+  useKeyboardPopup(
+    wrapperRef,
+    open && overflowing,
+    () => {
       const active = document.activeElement;
       if (active && wrapperRef.current?.contains(active) && active.closest('[data-bar-overflow]')) {
         moreButtonRef.current?.focus();
       }
       setOpen(false);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, wrapperRef]);
+    },
+    moreButtonRef
+  );
 
   return { overflowing, open: open && overflowing, setOpen, moreButtonRef };
 }

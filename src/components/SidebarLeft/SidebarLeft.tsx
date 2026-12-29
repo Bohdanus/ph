@@ -1,3 +1,4 @@
+import { useKeyboardPopup, keyboardContext } from '../../hooks/keyboard-ownership.ts';
 import {
   type ChangeEvent,
   type ComponentType,
@@ -556,18 +557,13 @@ const SidebarLeft = () => {
     };
   }, []);
 
-  useEffect(() => {
-    if (openGroup === null) return;
-
-    const handleEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        closeFlyout(true);
-      }
-    };
-
-    window.addEventListener('keydown', handleEscape);
-    return () => window.removeEventListener('keydown', handleEscape);
-  }, [openGroup, closeFlyout]);
+  const menuRef = useRef<HTMLUListElement>(null);
+  useKeyboardPopup(
+    menuRef,
+    !!flyoutAnchor && openGroup === flyoutAnchor.groupIndex && !isMobile,
+    () => closeFlyout(true),
+    flyoutAnchor?.element
+  );
 
   useEffect(() => {
     if (openGroup === null) return;
@@ -755,7 +751,7 @@ const SidebarLeft = () => {
               openFlyout(groupIndex);
             }}
             onKeyDown={(event) => {
-              if (!hasFlyout) return;
+              if (!hasFlyout || keyboardContext(event.nativeEvent).composing) return;
               // A long press leaves focus on the tile, so Tab from there is the common way
               // out of a flyout opened by mouse. The menu's own handler covers the case
               // where focus is already inside it.
@@ -931,8 +927,11 @@ const SidebarLeft = () => {
                * the longest label plus its icon, gaps and shortcut.
                */
               className="pointer-events-auto max-h-[calc(100vh-1rem)] min-w-36 list-none overflow-y-auto overscroll-contain rounded-lg border border-gray-300 bg-gray-100 p-0.5 shadow-xl dark:border-gray-600 dark:bg-gray-800"
+              ref={menuRef}
               data-toolbar-flyout={groupIndex}
               onKeyDown={(event) => {
+                const context = keyboardContext(event.nativeEvent);
+                if (context.composing || context.overlay !== event.currentTarget) return;
                 // Tab leaves the menu rather than walking it. The overlay lives in
                 // `document.body`, so the items are no longer in the tile's focus ring and
                 // Tab is the only key that can move focus out of the menu — which is also

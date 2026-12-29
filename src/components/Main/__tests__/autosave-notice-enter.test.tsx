@@ -51,9 +51,7 @@ function Probe() {
   useKeyDownShortcut({
     key: 'Enter',
     preventDefault: true,
-    allowInInput: true,
     mutatesDocument: false,
-    yieldToFocusedControl: true,
     onKeyDown: claimed,
   });
   useLayoutEffect(() => {
@@ -145,10 +143,13 @@ describe('Enter on the autosave notice with a crop pending', () => {
     expect(claimed).not.toHaveBeenCalled();
   });
 
-  it('still cancels the draft on Escape from a notice button', async () => {
+  it('keeps notice Escape local, then cancels on canvas Escape', async () => {
     const user = userEvent.setup();
     const before = picture();
     act(() => dismiss().focus());
+    await user.keyboard('{Escape}');
+    expect(pendingRect()).toEqual(RECT);
+    screen.getByTestId('workspace-container').focus();
     await user.keyboard('{Escape}');
     expect(pendingRect()).toBeNull();
     expect(picture()).toEqual(before);
@@ -162,10 +163,14 @@ describe('Enter on the autosave notice with a crop pending', () => {
     expect(picture().frame).not.toEqual(before.frame);
   });
 
-  it('still applies the crop on Enter from the Delete Cropped Pixels box', async () => {
+  it('requires canvas focus to apply after using Delete Cropped Pixels', async () => {
     const user = userEvent.setup();
     const before = picture();
     act(() => screen.getByRole('checkbox', { name: 'Delete Cropped Pixels' }).focus());
+    await user.keyboard('{Enter}');
+    expect(pendingRect()).toEqual(RECT);
+    expect(picture()).toEqual(before);
+    screen.getByTestId('workspace-container').focus();
     await user.keyboard('{Enter}');
     expect(picture().historyIndex).toBe(before.historyIndex + 1);
   });

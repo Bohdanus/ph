@@ -1259,7 +1259,6 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
           <button
             type="button"
             data-testid="autosave-slot-indicator"
-            data-own-enter
             ref={takeNoticeFocus}
             aria-label={`Autosave ${slotNotice === 'unresolved' ? 'paused' : 'off'} in this tab. Show why`}
             onClick={(event) => {
@@ -1285,7 +1284,6 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
             <button
               type="button"
               aria-label="Dismiss autosave notice"
-              data-own-enter
               ref={takeNoticeFocus}
               onClick={(event) => {
                 focusNoticeControl.current = event.detail === 0;

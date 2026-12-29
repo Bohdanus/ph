@@ -177,6 +177,10 @@ describe('Transform toolbar', () => {
       expect(previewArgs().toolArgs).toMatchObject({ rotate: 120, referencePoint: 'top' });
 
       await user.keyboard('{Escape}');
+      expect(previewArgs().toolArgs).toMatchObject({ rotate: 120, referencePoint: 'top' });
+      const { getByRole } = render(<main data-keyboard-canvas="" tabIndex={-1} />);
+      getByRole('main').focus();
+      await user.keyboard('{Escape}');
       expect(lastArgs()).toMatchObject({ rotate: 0, referencePoint: 'top' });
     });
   });
@@ -850,9 +854,7 @@ describe('Transform toolbar', () => {
       const user = userEvent.setup();
       render(<Transform />);
 
-      // There is no discard control on the bar any more, so Escape is the only route and
-      // it must work with focus wherever it happens to be — including on body, which is
-      // where it lands after the last icon button.
+      // Before any UI interaction the editor owns the initial page.
       await user.keyboard('{Escape}');
 
       expect(mockCancelLayerPreview).toHaveBeenCalledTimes(1);
@@ -860,12 +862,17 @@ describe('Transform toolbar', () => {
       expect(mockSetToolArgs).toHaveBeenCalledTimes(1);
     });
 
-    it('escape key still discards when a control holds focus', async () => {
+    it('Escape waits for canvas focus before discarding a preview', async () => {
       const user = userEvent.setup();
       render(<Transform />);
       const mvBtn = mirrorVButton();
 
       mvBtn.focus();
+      await user.keyboard('{Escape}');
+      expect(mockCancelLayerPreview).not.toHaveBeenCalled();
+      expect(mockSetToolArgs).not.toHaveBeenCalled();
+      const { getByRole } = render(<main data-keyboard-canvas="" tabIndex={-1} />);
+      getByRole('main').focus();
       await user.keyboard('{Escape}');
 
       expect(mockSetToolArgs).toHaveBeenCalledWith(

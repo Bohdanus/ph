@@ -183,6 +183,7 @@ export const AppKeyboardShortcuts = () => {
   }, [layersVisible, toggleLayersVisibility]);
 
   useKeyDownShortcut({
+    scope: 'editor',
     key: 'F7',
     ctrl: false,
     shift: false,
@@ -385,10 +386,6 @@ export const AppKeyboardShortcuts = () => {
   };
 
   const handleLayerNudge = (deltaX: number, deltaY: number) => (event: KeyboardEvent) => {
-    // Preserve arrow keys already claimed by a focused toolbar or other control.
-    if (event.defaultPrevented) return;
-    // A focused slider steps itself after this handler, so nothing has claimed the key yet (PEWORK-1902).
-    if (event.target instanceof HTMLInputElement && event.target.type === 'range') return;
     const distance = event.shiftKey ? MOVE_NUDGE_SHIFT_STEP : MOVE_NUDGE_STEP;
     if (canNudgeSelection) {
       event.preventDefault();
@@ -454,6 +451,7 @@ export const AppKeyboardShortcuts = () => {
 
   useKeyDownShortcut({
     key: 'z',
+    scope: 'editor',
     mod: true,
     preventDefault: true,
     enabled: hasImage,
@@ -466,6 +464,7 @@ export const AppKeyboardShortcuts = () => {
 
   useKeyDownShortcut({
     key: 'z',
+    scope: 'editor',
     mod: true,
     shift: true,
     preventDefault: true,
@@ -479,6 +478,7 @@ export const AppKeyboardShortcuts = () => {
 
   useKeyDownShortcut({
     key: 'y',
+    scope: 'editor',
     mod: true,
     preventDefault: true,
     enabled: hasImage,
@@ -491,6 +491,7 @@ export const AppKeyboardShortcuts = () => {
 
   useKeyDownShortcut({
     key: ']',
+    scope: 'editor',
     mod: true,
     shift: false,
     preventDefault: true,
@@ -500,6 +501,7 @@ export const AppKeyboardShortcuts = () => {
 
   useKeyDownShortcut({
     key: '}',
+    scope: 'editor',
     mod: true,
     shift: true,
     preventDefault: true,
@@ -509,6 +511,7 @@ export const AppKeyboardShortcuts = () => {
 
   useKeyDownShortcut({
     key: '[',
+    scope: 'editor',
     mod: true,
     shift: false,
     preventDefault: true,
@@ -518,6 +521,7 @@ export const AppKeyboardShortcuts = () => {
 
   useKeyDownShortcut({
     key: '{',
+    scope: 'editor',
     mod: true,
     shift: true,
     preventDefault: true,
@@ -567,6 +571,7 @@ export const AppKeyboardShortcuts = () => {
 
   useKeyDownShortcut({
     key: 'c',
+    scope: 'editor',
     mod: true,
     preventDefault: true,
     enabled: hasImage,
@@ -585,6 +590,7 @@ export const AppKeyboardShortcuts = () => {
 
   useKeyDownShortcut({
     key: 'v',
+    scope: 'editor',
     mod: true,
     preventDefault: true,
     enabled: hasImage,
@@ -659,6 +665,7 @@ export const AppKeyboardShortcuts = () => {
 
   useKeyDownShortcut({
     key: '0',
+    scope: 'editor',
     mod: true,
     preventDefault: true,
     enabled: hasImage,
@@ -668,6 +675,7 @@ export const AppKeyboardShortcuts = () => {
 
   useKeyDownShortcut({
     key: '1',
+    scope: 'editor',
     mod: true,
     preventDefault: true,
     enabled: hasImage,
@@ -694,6 +702,7 @@ export const AppKeyboardShortcuts = () => {
 
   useKeyDownShortcut({
     key: '+',
+    scope: 'editor',
     mod: true,
     preventDefault: true,
     enabled: hasImage,
@@ -703,6 +712,7 @@ export const AppKeyboardShortcuts = () => {
 
   useKeyDownShortcut({
     key: '=',
+    scope: 'editor',
     mod: true,
     preventDefault: true,
     enabled: hasImage,
@@ -712,6 +722,7 @@ export const AppKeyboardShortcuts = () => {
 
   useKeyDownShortcut({
     key: '-',
+    scope: 'editor',
     mod: true,
     preventDefault: true,
     enabled: hasImage,
@@ -721,6 +732,7 @@ export const AppKeyboardShortcuts = () => {
 
   useKeyDownShortcut({
     key: '_',
+    scope: 'editor',
     mod: true,
     preventDefault: true,
     enabled: hasImage,
@@ -756,6 +768,7 @@ export const AppKeyboardShortcuts = () => {
 
   useKeyDownShortcut({
     key: 'j',
+    scope: 'editor',
     mod: true,
     preventDefault: true,
     // `hasImage` alone, deliberately NOT `hasImage && hasActiveSelection`. `enabled` is
@@ -824,6 +837,7 @@ export const AppKeyboardShortcuts = () => {
    */
   useKeyDownShortcut({
     key: 's',
+    scope: 'editor',
     mod: true,
     preventDefault: true,
     enabled: hasImage,
@@ -876,6 +890,7 @@ export const AppKeyboardShortcuts = () => {
 
   useKeyDownShortcut({
     key: 't',
+    scope: 'editor',
     mod: true,
     shift: false,
     alt: false,

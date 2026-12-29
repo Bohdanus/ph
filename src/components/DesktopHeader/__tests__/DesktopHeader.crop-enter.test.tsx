@@ -1,6 +1,6 @@
 // PEWORK-1884 and PEWORK-1887: the desktop header's buttons keep their Enter. The crop tool listens at window capture,
 // ahead of a button's native activation, so with the tool selected Enter on File, Undo or the theme toggle applied the
-// pending crop, or was swallowed. Everything outside the header still applies the crop: the canvas and the crop options.
+// pending crop, or was swallowed. Canvas Enter still applies the draft after leaving the options.
 import { act, cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useLayoutEffect } from 'react';
@@ -194,7 +194,7 @@ describe('Enter on the other header buttons with a crop pending', () => {
   });
 });
 
-describe('Enter outside the header still applies the crop, once', () => {
+describe('Canvas Enter applies the crop once, including after leaving a control', () => {
   it.each([
     ['nothing focused', () => null],
     ['the Delete Cropped Pixels box focused', () => document.getElementById('crop-delete-pixels')],
@@ -202,7 +202,15 @@ describe('Enter outside the header still applies the crop, once', () => {
     const user = userEvent.setup();
     const { historyIndex } = picture();
     const target = control();
-    if (target) act(() => target.focus());
+    if (target) {
+      act(() => target.focus());
+      const before = picture();
+      await user.keyboard('{Enter}');
+      await flush();
+      expect(pendingRect()).toEqual(RECT);
+      expect(picture()).toEqual(before);
+      screen.getByTestId('workspace-container').focus();
+    }
 
     await user.keyboard('{Enter}');
     await flush();
