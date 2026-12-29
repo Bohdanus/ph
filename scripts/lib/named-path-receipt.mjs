@@ -26,8 +26,10 @@ function validPath(path) {
  * Return same, changed, absent-both or unknown for each requested path. Invalid arguments throw.
  * Unknown results never establish that a path is unchanged. Directory and gitlink paths are
  * intentionally unsupported as file receipts. Renames appear as a deletion and an addition.
+ * When a Git read failed, the unknown result says which command and how in `git`; it never
+ * carries Git's output. `run` is replaceable so that tests can inject those failures.
  */
-export function inspectNamedPaths({ cwd, baseSha, headSha, paths }) {
+export function inspectNamedPaths({ cwd, baseSha, headSha, paths, run = runGit }) {
   if (
     typeof cwd !== 'string' ||
     !cwd ||
@@ -55,20 +57,24 @@ export function inspectNamedPaths({ cwd, baseSha, headSha, paths }) {
     const key = JSON.stringify(args);
     if (cache.has(key)) return cache.get(key);
     const remaining = deadline - Date.now();
-    if (remaining <= 0) return null;
-    const result = runGit(cwd, args, { timeoutMs: Math.min(5000, remaining), maxOutputBytes });
-    const output = result.ok ? result.stdout : null;
-    cache.set(key, output);
-    return output;
+    if (remaining <= 0) return { output: null, git: { command: args[0], kind: 'deadline', status: null } };
+    const result = run(cwd, args, { timeoutMs: Math.min(5000, remaining), maxOutputBytes });
+    const answer = result.ok
+      ? { output: result.stdout, git: null }
+      : { output: null, git: { command: args[0], kind: result.kind ?? 'exit', status: result.status } };
+    cache.set(key, answer);
+    return answer;
   }
   function typeOf(oid) {
-    return read(['cat-file', '-t', oid])?.toString('ascii').trim() ?? null;
+    const { output, git } = read(['cat-file', '-t', oid]);
+    return { type: output?.toString('ascii').trim() ?? null, git };
   }
   function lookup(sha, path) {
-    if (typeOf(sha) !== 'commit') return { error: 'endpoint-unavailable' };
+    const endpoint = typeOf(sha);
+    if (endpoint.type !== 'commit') return { error: 'endpoint-unavailable', git: endpoint.git };
     // A literal, single-path query avoids wildcard expansion and directory-prefix inventories.
-    const raw = read(['ls-tree', '--full-tree', '-z', sha, '--', ':(literal)' + path]);
-    if (!raw) return { error: 'tree-unavailable' };
+    const { output: raw, git } = read(['ls-tree', '--full-tree', '-z', sha, '--', ':(literal)' + path]);
+    if (!raw) return { error: 'tree-unavailable', git };
     if (raw.length === 0) return { identity: null };
     const tab = raw.indexOf(9);
     const nul = raw.indexOf(0);
@@ -81,7 +87,8 @@ export function inspectNamedPaths({ cwd, baseSha, headSha, paths }) {
     if (identity.type !== 'blob' || !['100644', '100755', '120000'].includes(identity.mode)) {
       return { identity, error: 'not-a-file' };
     }
-    if (typeOf(identity.oid) !== 'blob') return { identity, error: 'object-unavailable' };
+    const object = typeOf(identity.oid);
+    if (object.type !== 'blob') return { identity, error: 'object-unavailable', git: object.git };
     return { identity };
   }
 
@@ -89,10 +96,12 @@ export function inspectNamedPaths({ cwd, baseSha, headSha, paths }) {
     const base = lookup(baseSha, path);
     const head = lookup(headSha, path);
     if (base.error || head.error) {
+      const failed = base.error ? base : head;
       return {
         path,
         status: 'unknown',
-        reason: base.error ?? head.error,
+        reason: failed.error,
+        ...(failed.git ? { git: failed.git } : {}),
         base: base.identity ?? null,
         head: head.identity ?? null,
       };
