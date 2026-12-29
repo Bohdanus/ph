@@ -512,7 +512,9 @@ const DesktopHeader = () => {
           visual design. `MobileHeader` carries the same heading for the mobile shell. */}
       <h1 className="sr-only">Photo App</h1>
       <img className="mr-3 h-8 w-16 shrink-0 object-contain" src={lightshopyLogo} alt="Lightshopy logo" />
-      <ul className="mr-auto flex list-none items-center p-0">
+      {/* The menus keep their Enter (PEWORK-1884): the crop tool listens at window capture, ahead of a button's own
+          activation. Only this list: after Undo or the theme toggle, which keep focus, Enter still applies a crop. */}
+      <ul className="mr-auto flex list-none items-center p-0" data-own-enter>
         <li className="relative" ref={fileMenuRef}>
           <button
             className="bg-transparent px-2 py-1 text-white opacity-75 hover:opacity-100"
