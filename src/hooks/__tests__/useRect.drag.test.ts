@@ -1319,6 +1319,36 @@ describe('useRect fresh-drag modifiers', () => {
     expect(onChange).toHaveBeenCalledExactlyOnceWith({ x1: 250, y1: 250, x2: 550, y2: 350 });
   });
 
+  // PEWORK-1783: the fixed-ratio marquee drawn from the centre lost its ratio, and flattened to nothing on an axis.
+  it.each([
+    ['down and right, taller than the ratio', { x: 201, y: 202 }, { x1: 199, y1: 199.5, x2: 201, y2: 200.5 }],
+    ['up and left, taller than the ratio', { x: 199, y: 198 }, { x1: 201, y1: 200.5, x2: 199, y2: 199.5 }],
+    ['wider than the ratio', { x: 240, y: 205 }, { x1: 190, y1: 195, x2: 210, y2: 205 }],
+  ] as const)('keeps the chosen ratio under alt, centred on the press point: %s', (_name, to, expected) => {
+    const onChange = dragFrom(
+      { from: { x: 200, y: 200 }, to, down: { altKey: true }, move: { altKey: true } },
+      { aspectRatio: 2, constrainToSquare: true, fromCentre: true }
+    );
+
+    const rect = onChange.mock.calls[0][0];
+    expect(rect).toEqual({
+      x1: Math.min(expected.x1, expected.x2),
+      y1: Math.min(expected.y1, expected.y2),
+      x2: Math.max(expected.x1, expected.x2),
+      y2: Math.max(expected.y1, expected.y2),
+    });
+    expect((rect.x2 - rect.x1) / (rect.y2 - rect.y1)).toBe(2);
+  });
+
+  it('takes no ratio from an existing selection under alt', () => {
+    const onChange = dragFrom(
+      { from: { x: 500, y: 500 }, to: { x: 700, y: 550 }, down: { altKey: true }, move: { altKey: true } },
+      { initialRect: RATIO_RECT, constrainToSquare: true, fromCentre: true }
+    );
+
+    expect(onChange).toHaveBeenCalledExactlyOnceWith({ x1: 300, y1: 450, x2: 700, y2: 550 });
+  });
+
   it('leaves a consumer that opts out of both modifiers completely alone', () => {
     const onChange = dragFrom({
       from: { x: 100, y: 100 },
