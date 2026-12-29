@@ -126,14 +126,14 @@ the E2E run is deterministic and does not depend on network access.
 The lifecycle spec resizes the licensed landscape photograph above with Sharp,
 checks its source checksum, and records the generated JPEG checksum and decoded
 dimensions. The enlargement provides photographic variation for a deterministic
-lifecycle test. It does not reproduce the detail of a native 24 MP photograph.
+lifecycle test. It does not reproduce the detail of a native 25 MP photograph.
 
 Run the independent stages through the normal browser wrapper.
 
     PH_PHOTO_LIFECYCLE_STAGE=poc npm run test:e2e -- e2e/photo-lifecycle.spec.ts --project="Google Chrome"
     PH_PHOTO_LIFECYCLE_STAGE=initial npm run test:e2e -- e2e/photo-lifecycle.spec.ts --project="Google Chrome"
 
-The POC uses 4000 x 3000 pixels. Initial uses 6000 x 4000 pixels and five
+The POC uses 4000 x 3000 pixels. Initial uses 5000 x 5000 pixels and five
 edit, history, layer and export cycles. Both reopen the export and then open a
 different document. Small controls exercise the same paths with low resource
 cost. The spec writes a JSON receipt alongside the test artifacts. It records
