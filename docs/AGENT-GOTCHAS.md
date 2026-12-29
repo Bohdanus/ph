@@ -7,8 +7,8 @@ Traps that cost real sessions time, with the move that avoids each. One line eac
 An agent's context is the scarcest thing in a session. In one long orchestration session 25 tool results above 8 KB made up 38 percent of all tool output, and the 92 KB board call was only caught because the harness spilled it to a file.
 
 - MCP results cannot be piped through a script, so shape the query. Select named columns, wrap bodies in `left(col, 300)`, always `limit`.
-- Never call `claim_work_item` or `transition_work_item` bare in a select: they return the whole row including the search vector, 15 KB each. Use `select (transition_work_item('PEWORK-1', '<agent-uuid>'::uuid, 'Review', interval '1 hour')).state;`.
-- Add evidence with `update work_items set evidence = coalesce(evidence, '') || E'\n\ntext' where code = 'PEWORK-1' returning code;`. Never `returning *`.
+- Never call `claim_work_item` or a transition function bare in a select: they return the whole row including the search vector, 15 KB each. Select one column, inside the transaction that sets `app.actor`: `select (public.transition_work_item_fenced('PEWORK-1', '<agent-uuid>'::uuid, 'Review', <attempt>, interval '1 hour')).state;`.
+- Add evidence only with the guarded [evidence append](SUPABASE-WORKFLOW.md#appending-evidence): one named card, your own claim, one operation key. Never a bare `UPDATE`, never `returning *`.
 - A multi-statement `execute_sql` returns only the last statement's result. Put the one you need last.
 - To read a long document, filter its lines: `select left(l, 300) from documents, lateral regexp_split_to_table(body, E'\n') l where id = 2 and l ~* '(never|do not|must)' limit 40;`.
 - Drive: search `title contains 'PEWORK-143'` with a small page size and `excludeContentSnippets`. A listing such as `title contains '.patch'` at page size 100 is 53 KB. Read a patch with `download_file_content`, which saves to a file; open the file only as far as needed.

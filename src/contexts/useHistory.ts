@@ -5,7 +5,8 @@ import type { Layer, LayersRecord } from './layer-types.ts';
 import type { HistoryItem } from './history-types.ts';
 import type { ToolArgs } from './tool-types.ts';
 import { findToolProcessor, type ToolResult } from '../tools/toolProcessors.ts';
-import { createLayerSource, getSortedLayersArray } from './layer-utils.ts';
+import { createLayerSource, getSortedLayersArray, MissingInsertionAnchorError } from './layer-utils.ts';
+import { commandStatusScope, reportCommandRefusal } from '../hooks/command-status-store.ts';
 import { composeDocumentSample, drawLayersToCanvas } from './layer-renderer.ts';
 import { documentSampleStack, requiresDocumentSample } from '../tools/documentSample.ts';
 import { foregroundAdmits } from './foreground-authority.ts';
@@ -197,6 +198,14 @@ export function selectHistoryPanelProjection(input: HistoryPanelProjectionInput)
   }
 
   return { source: 'durable', rows: Object.freeze(durableRows) };
+}
+
+/** Whether replay stopped because a layer's recorded place is gone, however the error was wrapped on the way. */
+function refusedForMissingAnchor(error: unknown): boolean {
+  for (let cause = error; cause instanceof Error; cause = cause.cause) {
+    if (cause instanceof MissingInsertionAnchorError) return true;
+  }
+  return false;
 }
 
 export const useHistory = () => {
@@ -727,6 +736,16 @@ export const useHistory = () => {
         dispatch({ type: 'SET_DURABLE_STATUS', payload: { status: 'unavailable', diagnostics: [diagnostic] } });
       } catch (statusError) {
         console.error('History replay: reporting the unavailable presentation failed after the rollback', statusError);
+      }
+      // The durable status is not shown to users; say why the click did nothing (PEWORK-1882).
+      if (refusedForMissingAnchor(error)) {
+        reportCommandRefusal(
+          {
+            code: 'history-anchor-missing',
+            message: 'History was not changed: a later layer would lose its place in the stack without that step.',
+          },
+          commandStatusScope(getCurrentState())
+        );
       }
       if (attemptId !== null && !unverified) {
         let finalized: boolean | undefined;
