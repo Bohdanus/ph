@@ -480,6 +480,7 @@ export function useRect({
   const freshDragModifiersRef = useRef<FreshDragModifiers>({ ...NO_MODIFIERS });
   const rotationRef = useRef(rotation);
   const startRotationRef = useRef(rotation);
+  const gestureChangedRotationRef = useRef(false);
   const rotationPreviousPointerAngleRef = useRef(0);
   const rotationAccumulatedDeltaRef = useRef(0);
   const rotationSnapRef = useRef(false);
@@ -1282,6 +1283,7 @@ export function useRect({
           rotationRef.current = rotationSnapRef.current
             ? Math.round(angle / ROTATION_SNAP_INCREMENT) * ROTATION_SNAP_INCREMENT
             : angle;
+          gestureChangedRotationRef.current = true;
           onRotationChange?.(rotationRef.current);
           ({ x1, y1, x2, y2 } = _initialRect);
           break;
@@ -1353,7 +1355,9 @@ export function useRect({
     let isHandleClicked = false;
 
     currentEdgeRef.current = null;
+    // Keep the accepted angle even when a fresh drag previews an unrotated rectangle.
     startRotationRef.current = rotationRef.current;
+    gestureChangedRotationRef.current = false;
     sampleFreshDragModifiers(event);
 
     const point = getLocalCoords(event);
@@ -1369,7 +1373,7 @@ export function useRect({
 
       if (!edge && resetRotationOnNewRect && rotationRef.current !== 0) {
         rotationRef.current = 0;
-        startRotationRef.current = 0;
+        gestureChangedRotationRef.current = true;
         onRotationChange?.(0);
       }
 
@@ -1403,7 +1407,6 @@ export function useRect({
           };
           break;
         case 'rotate':
-          startRotationRef.current = rotationRef.current;
           rotationPreviousPointerAngleRef.current = angleFromCenter(rectCenter(selectionRect), point);
           rotationAccumulatedDeltaRef.current = 0;
           rotationSnapRef.current = event.shiftKey;
@@ -1543,7 +1546,8 @@ export function useRect({
     }
     hasPendingClientPointRef.current = false;
     rectUnsortedRef.current = startRectRef.current ? { ...startRectRef.current } : null;
-    if (rotationRef.current !== startRotationRef.current) {
+    // Only undo this drag's own change: the press may have switched to a layer with another angle.
+    if (gestureChangedRotationRef.current && rotationRef.current !== startRotationRef.current) {
       rotationRef.current = startRotationRef.current;
       onRotationChange?.(startRotationRef.current);
     }

@@ -1,6 +1,6 @@
 // Goes next to MoveToolArea.autoselect.test.tsx (src/components/Main/__tests__/). No registration needed:
 // it lives under src/, not scripts/__tests__.
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useLayoutEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -196,7 +196,7 @@ function rng(seed: number) {
 }
 
 const fire = (
-  type: 'pointerDown' | 'pointerMove' | 'pointerUp' | 'pointerCancel' | 'pointerLeave',
+  type: 'pointerDown' | 'pointerMove' | 'pointerUp' | 'pointerCancel' | 'pointerLeave' | 'lostPointerCapture',
   x: number,
   y: number,
   mods: Partial<Mods>,
@@ -560,20 +560,39 @@ describe('Move tool Auto-Select: what a press and a hover must leave alone', () 
     expect(live().store.durableDocument).toBe(durableDocument);
   });
 
-  it('commits nothing when a drag is cancelled, and the layer returns to where it was', async () => {
+  it.each(['pointerCancel', 'lostPointerCapture'] as const)('rolls back a whole-layer drag on %s', async (end) => {
     await mount();
     const { history } = live().store;
     const before = positions();
     await fire('pointerDown', 6.5, 15.5, {});
     await fire('pointerMove', 9.5, 17.5, {});
-    await fire('pointerCancel', 9.5, 17.5, {});
+    await waitFor(() => expect(live().store.previewLayers.current[ids.top]).toBeDefined());
+
+    await act(async () => void fireEvent[end](area(), { pointerId: 99 }));
+    expect(isDocumentGestureOpen()).toBe(true);
+    expect(live().store.previewLayers.current[ids.top]).toBeDefined();
+
+    const previewLayers = live().store.previewLayers;
+    const previews = previewLayers.current;
+    const publishPreview = vi.fn(Reflect.set);
+    previewLayers.current = new Proxy<typeof previews>(previews, { set: publishPreview });
+    try {
+      await fire(end, 9.5, 17.5, {});
+    } finally {
+      previewLayers.current = previews;
+    }
+    expect(publishPreview).not.toHaveBeenCalled();
+    expect(isDocumentGestureOpen()).toBe(false);
+    expect(live().store.previewLayers.current[ids.top]).toBeUndefined();
+    await fire('pointerUp', 9.5, 17.5, {}, 0);
     expect(positions()).toEqual(before);
     expect(live().store.history).toBe(history);
-    expect(isDocumentGestureOpen()).toBe(false);
     expect(area().style.cursor).not.toBe('not-allowed');
-    // The next press works.
+
     await press(6.5, 15.5, 2, 0);
+    await fire('lostPointerCapture', 8.5, 15.5, {}, 0);
     expect(layerOf('top').pos.x).toBe(7);
+    expect(live().store.history).toHaveLength(history.length + 1);
   });
 
   it('abandons a drag when the pointer leaves the canvas, with no entry and no stuck claim', async () => {
@@ -586,6 +605,36 @@ describe('Move tool Auto-Select: what a press and a hover must leave alone', () 
     expect(positions()).toEqual(before);
     expect(live().store.history).toBe(history);
     expect(isDocumentGestureOpen()).toBe(false);
+  });
+
+  it('clears the preview and claim if the rectangle overlay throws during capture loss', async () => {
+    await mount();
+    const { history, rectOverlayRef } = live().store;
+    await fire('pointerDown', 6.5, 15.5, {});
+    await fire('pointerMove', 9.5, 17.5, {});
+    await waitFor(() => expect(live().store.previewLayers.current[ids.top]).toBeDefined());
+
+    const failure = new Error('rectangle overlay unavailable');
+    const errors: unknown[] = [];
+    const recordOverlayError = (event: ErrorEvent) => {
+      if (event.error !== failure) return;
+      event.preventDefault();
+      errors.push(event.error);
+    };
+    vi.spyOn(rectOverlayRef.current!, 'getContext').mockImplementationOnce(() => {
+      throw failure;
+    });
+    window.addEventListener('error', recordOverlayError);
+    try {
+      await fire('lostPointerCapture', 9.5, 17.5, {});
+    } finally {
+      window.removeEventListener('error', recordOverlayError);
+    }
+
+    expect(errors).toEqual([failure]);
+    expect(isDocumentGestureOpen()).toBe(false);
+    expect(live().store.previewLayers.current[ids.top]).toBeUndefined();
+    expect(live().store.history).toBe(history);
   });
 });
 
