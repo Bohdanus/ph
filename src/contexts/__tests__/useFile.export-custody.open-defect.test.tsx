@@ -225,16 +225,19 @@ function setUp() {
     </FileProvider>
   );
 
+  /** What each opened dialog's caller was told. */
+  const outcomes: Array<Promise<unknown>> = [];
   /** Opens the dialog when it is closed, then presses Save. */
   const pressSave = () => {
     if (!screen.queryByRole('dialog')) {
       act(() => {
-        void filesRef.current!.openSaveImageDialog({
+        const outcome = filesRef.current!.openSaveImageDialog({
           fileName: 'drawing.png',
           layers: exposed.layers,
           size,
           documentFrame: frame,
         });
+        outcomes.push(outcome);
       });
     }
     fireEvent.change(screen.getByTestId('save-dialog-format-select'), { target: { value: 'image/png' } });
@@ -246,7 +249,7 @@ function setUp() {
     await waitFor(() => expect(encodes).toHaveLength(before + 1));
     return encodes[before]!;
   };
-  return { ledger, release, encodes, pressSave, startEncode };
+  return { ledger, release, encodes, outcomes, pressSave, startEncode };
 }
 
 const nextTask = () =>
@@ -305,6 +308,32 @@ describe('export custody: controls', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('Unable to save the file: encoder refused');
     expect(ledger.snapshot().openReservations).toBe(0);
     expect(release).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('export custody: controls on the failing paths', () => {
+  it('releases both when the canvas cannot be rendered, without starting an encode', async () => {
+    const { ledger, release, encodes, pressSave } = setUp();
+    vi.mocked(renderExportCanvas).mockImplementation(() => {
+      throw new Error('Unable to render the document for export');
+    });
+
+    pressSave();
+
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Unable to render the document'));
+    expect(ledger.snapshot().openReservations).toBe(0);
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(encodes).toHaveLength(0);
+  });
+
+  it('still tells the caller an accepted export was saved when the composite release throws', async () => {
+    const { release, outcomes, startEncode } = setUp();
+    release.mockImplementation(failingRelease);
+
+    await settle((await startEncode()).succeed);
+
+    await expect(outcomes[0]).resolves.toMatchObject({ fileName: 'drawing.png', format: 'image/png' });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 });
 
