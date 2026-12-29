@@ -1,6 +1,6 @@
-// PEWORK-1884: the desktop menus keep their Enter. The crop tool listens at window capture, ahead of a button's native
-// activation, so with the tool selected Enter on File (or on a menu item) applied the pending crop, or was swallowed,
-// instead of opening the menu. Everything else still applies the crop: the canvas and the crop options.
+// PEWORK-1884 and PEWORK-1887: the desktop header's buttons keep their Enter. The crop tool listens at window capture,
+// ahead of a button's native activation, so with the tool selected Enter on File, Undo or the theme toggle applied the
+// pending crop, or was swallowed. Everything outside the header still applies the crop: the canvas and the crop options.
 import { act, cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useLayoutEffect } from 'react';
@@ -19,9 +19,15 @@ import Crop from '../../ToolbarsRight/Crop/Crop.tsx';
 import Main from '../../Main/Main.tsx';
 import DesktopHeader from '../DesktopHeader.tsx';
 
+const toggles = vi.fn();
+// The layers panel toggle is only in the header at tablet width.
+vi.mock('../../../hooks/useMediaQuery.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../hooks/useMediaQuery.ts')>()),
+  useIsTabletViewport: () => true,
+}));
 vi.mock('@jsquash/avif/encode', () => ({ init: vi.fn().mockResolvedValue(undefined) }));
 vi.mock('../../../contexts/ThemeContext.tsx', () => ({
-  useTheme: () => ({ theme: 'light', toggleTheme: () => undefined }),
+  useTheme: () => ({ theme: 'light', toggleTheme: () => toggles() }),
 }));
 vi.mock('../../../hooks/useWorkspaceFitScale.ts', () => ({ useWorkspaceFitScale: () => 1 }));
 
@@ -52,10 +58,12 @@ const picture = () => ({ historyIndex: live().historyIndex, frame: live().docume
 const pendingRect = () => (probe.tool.toolArgs as { rect?: unknown }).rect;
 const RECT = { x1: 5, y1: 5, x2: 25, y2: 20 };
 const CROPPED = { x: 5, y: 5, width: 20, height: 15 };
+const DRAFT = { x1: 2, y1: 2, x2: 12, y2: 10 };
 const menuButton = (name: string) => screen.getByTestId(`header-${name}-menu-button`);
 const menu = (name: string) => screen.queryByTestId(`header-${name}-menu`);
 
 beforeEach(async () => {
+  toggles.mockReset();
   render(
     <FileProvider>
       <StoreProvider>
@@ -138,12 +146,58 @@ describe('Enter in the desktop menus with a crop pending', () => {
   });
 });
 
-describe('Enter outside the menus still applies the crop, once', () => {
+describe('Enter on the other header buttons with a crop pending', () => {
+  it('toggles the theme once and applies nothing', async () => {
+    const before = picture();
+
+    await enterOn(screen.getByTestId('theme-toggle-button'));
+
+    expect(toggles).toHaveBeenCalledTimes(1);
+    expect(picture()).toEqual(before);
+    expect(pendingRect()).toEqual(RECT);
+  });
+
+  it('opens the layers panel once and applies nothing', async () => {
+    const toggle = screen.getByTestId('right-panel-toggle');
+    const before = picture();
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+
+    await enterOn(toggle);
+
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(picture()).toEqual(before);
+    expect(pendingRect()).toEqual(RECT);
+  });
+
+  const activate = {
+    Enter: enterOn,
+    click: async (control: HTMLElement) => {
+      await userEvent.setup().click(control);
+      await flush();
+    },
+  };
+
+  it.each(['Enter', 'click'] as const)('Undo then Redo move one step each by %s, with a draft pending', async (way) => {
+    const original = picture();
+    await userEvent.setup().keyboard('{Enter}');
+    await flush();
+    const cropped = picture();
+    expect(cropped).toEqual({ historyIndex: original.historyIndex + 1, frame: CROPPED });
+    act(() => probe.tool.setToolArgs({ toolName: 'crop', rect: DRAFT, preRatioRect: null, aspectRatio: null }));
+    await flush();
+
+    await activate[way](screen.getByTestId('undo-button'));
+    expect(picture()).toEqual(original);
+
+    await activate[way](screen.getByTestId('redo-button'));
+    expect(picture()).toEqual(cropped);
+  });
+});
+
+describe('Enter outside the header still applies the crop, once', () => {
   it.each([
     ['nothing focused', () => null],
     ['the Delete Cropped Pixels box focused', () => document.getElementById('crop-delete-pixels')],
-    // It keeps focus after a click, so only the menus opt out.
-    ['the theme toggle focused', () => screen.getByTestId('theme-toggle-button')],
   ])('with %s', async (_name, control) => {
     const user = userEvent.setup();
     const { historyIndex } = picture();
