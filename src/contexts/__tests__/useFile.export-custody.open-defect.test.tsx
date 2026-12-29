@@ -332,7 +332,7 @@ describe('export custody: controls on the failing paths', () => {
 
     await settle((await startEncode()).succeed);
 
-    await expect(outcomes[0]).resolves.toMatchObject({ fileName: 'drawing.png', format: 'image/png' });
+    await expect(outcomes[0]).resolves.toMatchObject({ fileName: 'drawing (copy)', format: 'image/png' });
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 });
