@@ -417,6 +417,42 @@ test.describe('Layers', () => {
    * element in the panel carries, rather than by position — position is fragile when the
    * `isOverBottom` indicator appears mid-drag and shifts the sibling chain.
    */
+  // PEWORK-1861: a row could only be clicked. Enter and Space now go back to it; its eye button still only toggles.
+  test('a history row is reached and activated from the keyboard', async ({ page }) => {
+    await page.goto('/');
+    await expect(getWorkspaceCanvas(page)).toBeVisible();
+    const historyRows = page.getByTitle(HISTORY_ROW_TITLE);
+    const newLayer = page.getByTestId('layers-new-layer-button');
+    const before = await historyRows.count();
+    await newLayer.click();
+    await newLayer.click();
+    await expect(historyRows).toHaveCount(before + 2);
+    const row = (index: number) => historyRows.nth(before - 1 + index);
+    const expectCurrent = (index: number) => expect(row(index)).toHaveAttribute('aria-current', 'step');
+
+    await row(1).focus();
+    await page.keyboard.press('Enter');
+    await expectCurrent(1);
+    await expect(row(1)).toBeFocused();
+
+    await row(2).focus();
+    await page.keyboard.press('Space');
+    await expectCurrent(2);
+
+    // Tab goes on from a row to its eye, which toggles without moving the current state. The last step is the one
+    // toggled: nothing later depends on it.
+    await row(1).focus();
+    await page.keyboard.press('Enter');
+    await expectCurrent(1);
+    await row(2).focus();
+    await page.keyboard.press('Tab');
+    await expect(row(2).getByRole('button')).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(row(2).getByRole('button', { name: 'Enable history item' })).toBeVisible();
+    await expectCurrent(1);
+    await expect(historyRows).toHaveCount(before + 2);
+  });
+
   test('dropping a layer on the bottom drop zone sends it to the bottom', async ({ page }) => {
     test.setTimeout(DEFAULT_TEST_TIMEOUT_MS);
 

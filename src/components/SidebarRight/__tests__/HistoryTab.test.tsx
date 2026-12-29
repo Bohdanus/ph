@@ -470,23 +470,34 @@ describe('HistoryTab row behaviour', () => {
     expect(screen.queryAllByRole('listitem')).toHaveLength(0);
   });
 
-  // Accessibility gap — the row `<li>` in src/components/SidebarRight/HistoryTab.tsx.
-  // The history row is the only way to travel back in time, but it is a bare `<li>`
-  // with an `onClick`: it has no `tabIndex`, no `role` and no key handler, so the list is
-  // completely unreachable with the keyboard. The eye control inside it is focusable, but
-  // focusing it does not make the row activatable.
-  it.fails('lets a keyboard user travel to a history row and activate it with Enter', () => {
+  // PEWORK-1861. The row stays a list item: a button role would take its name from the entry and collide with the
+  // commands of the same name.
+  it.each(['Enter', ' '])('lets a keyboard user focus a history row and activate it with "%s"', (key) => {
     const resetHistoryTo = vi.fn();
     useHistory.mockReturnValue(buildReturn(mockStore, { resetHistoryTo }));
     render(<HistoryTab />);
 
     const row = getItemByTitle(toolTitle);
     expect(row).toHaveAttribute('tabindex', '0');
-    expect(row).toHaveAttribute('role', 'button');
+    expect(row).toHaveAttribute('aria-current', 'step');
 
-    fireEvent.keyDown(row, { key: 'Enter' });
+    expect(fireEvent.keyDown(row, { key }), 'the key is consumed').toBe(false);
 
-    expect(resetHistoryTo).toHaveBeenCalledWith(historyTarget('hist-2'));
+    expect(resetHistoryTo).toHaveBeenCalledExactlyOnceWith(historyTarget('hist-2'));
+  });
+
+  it('leaves the eye button, a held key and a modified key alone', () => {
+    const resetHistoryTo = vi.fn();
+    useHistory.mockReturnValue(buildReturn(mockStore, { resetHistoryTo }));
+    render(<HistoryTab />);
+    const row = getItemByTitle(toolTitle);
+
+    fireEvent.keyDown(within(row).getByRole('button'), { key: 'Enter' });
+    fireEvent.keyDown(row, { key: 'Enter', repeat: true });
+    fireEvent.keyDown(row, { key: 'Enter', ctrlKey: true });
+    fireEvent.keyDown(row, { key: 'a' });
+
+    expect(resetHistoryTo).not.toHaveBeenCalled();
   });
 });
 
