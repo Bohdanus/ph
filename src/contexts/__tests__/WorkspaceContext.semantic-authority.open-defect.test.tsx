@@ -1,4 +1,4 @@
-import { act, cleanup, renderHook } from '@testing-library/react';
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -13,8 +13,10 @@ import { reserveForHolder } from '../../engine/memory/workspace-holder-lease.ts'
 import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
 import { getAssetRegistry } from '../asset-registry.ts';
 import { captureDocumentSlice } from '../document-slice.ts';
+import { setExportMemoryPolicy } from '../export-memory-gate.ts';
 import { foregroundAdmits } from '../foreground-authority.ts';
 import { drawLayersToCanvas } from '../layer-renderer.ts';
+import { getWorkspaceLedger } from '../open-admission-gate.ts';
 import { createOpenTicket } from '../open-ticket.ts';
 import { SaveDialogLiveStoreBridge } from '../save-dialog-live-store.tsx';
 import { StoreProvider, useStore, type Action, type StoreData } from '../StoreContext.tsx';
@@ -33,6 +35,33 @@ const commonTitle = 'same-name.png';
 let serial = 0;
 
 type ReplacePayload = Extract<Action, { type: 'REPLACE_DOCUMENT' }>['payload'];
+type SwitchAction = Extract<Action, { type: 'SWITCH_DOCUMENT' }>;
+
+const switchPublication = vi.hoisted(() => ({
+  transform: null as ((action: SwitchAction) => SwitchAction) | null,
+}));
+
+vi.mock('../StoreContext.tsx', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../StoreContext.tsx')>();
+  const { useCallback } = await import('react');
+  return {
+    ...actual,
+    useStore: () => {
+      const [store, dispatch] = actual.useStore();
+      const intercept = useCallback(
+        (...args: Parameters<typeof dispatch>) => {
+          const action = args[0];
+          if (action.type === 'SWITCH_DOCUMENT' && switchPublication.transform) {
+            args[0] = switchPublication.transform(action);
+          }
+          return dispatch(...args);
+        },
+        [dispatch]
+      );
+      return [store, intercept] as const;
+    },
+  };
+});
 
 function makePhoto(documentId: string, rgba: number[]): ReplacePayload {
   const pixels = Uint8ClampedArray.from(rgba);
@@ -167,9 +196,19 @@ function dispatchLegacyAction(editor: Editor, action: unknown): void {
   (editor.api().dispatch as (untypedAction: unknown) => void)(action);
 }
 
+function attemptLegacyMutation(action: () => void): void {
+  try {
+    action();
+  } catch {
+    // A retired or guarded low-level entry may report refusal by throwing.
+  }
+}
+
 function chargeParkedPhoto(editor: Editor) {
   const registry = getAssetRegistry();
-  const ledger = new WorkspaceMemoryLedger(1024);
+  const ledger = new WorkspaceMemoryLedger(1024 * 1024);
+  setExportMemoryPolicy({ ledger, canvasCopies: 1, encoderCopies: 0, qualified: true });
+  expect(getWorkspaceLedger()).toBe(ledger);
   const reserved = reserveForHolder(ledger, 4, 0);
   if (!reserved.ok) throw new Error('test charge was refused');
   const bitmap = editor.earlierA.layers.art!.bitmap as ImageBitmap;
@@ -180,8 +219,14 @@ function chargeParkedPhoto(editor: Editor) {
   return { registry, ledger };
 }
 
-afterEach(() => {
+afterEach(async () => {
+  switchPublication.transform = null;
+  const ledger = getWorkspaceLedger();
   cleanup();
+  if (ledger) {
+    await waitFor(() => expect(ledger.snapshot()).toMatchObject({ liveBytes: 0, openReservations: 0 }));
+    setExportMemoryPolicy(null);
+  }
   vi.unstubAllGlobals();
 });
 
@@ -241,14 +286,15 @@ describe('PEDEC-50 mounted semantic transaction boundary (PEMSG-7789, PEMSG-7800
     }
   );
 
-  it.fails('refuses a raw Store park that would leave the Workspace naming a live photo', () => {
+  it.fails('refuses a raw Store park that would leave the Workspace naming a live photo', async () => {
     const editor = mountTwoPhotos();
     const before = editor.topology();
-    act(() => dispatchLegacyAction(editor, { type: 'PARK_LIVE_DOCUMENT' }));
+    act(() => attemptLegacyMutation(() => dispatchLegacyAction(editor, { type: 'PARK_LIVE_DOCUMENT' })));
     expect(editor.topology()).toEqual(before);
+    await editor.switchToA();
   });
 
-  it.fails('refuses an unissued parked slice even in a real foreground owner scope', () => {
+  it.fails('refuses a raw Switch delegated by an unrelated real Open owner', async () => {
     const editor = mountTwoPhotos();
     const before = editor.topology();
     const beforeLive = acceptedState(editor.live());
@@ -257,11 +303,11 @@ describe('PEDEC-50 mounted semantic transaction boundary (PEMSG-7789, PEMSG-7800
     act(() => {
       const hold = holdOpen(editor);
       try {
-        dispatchLegacyAction(editor, action);
+        attemptLegacyMutation(() => dispatchLegacyAction(editor, action));
         expect(editor.topology()).toEqual(before);
         hold.runAsOwner(() => {
           expect(foregroundAdmits()).toBe(true);
-          dispatchLegacyAction(editor, action);
+          attemptLegacyMutation(() => dispatchLegacyAction(editor, action));
         });
       } finally {
         hold.end();
@@ -269,7 +315,70 @@ describe('PEDEC-50 mounted semantic transaction boundary (PEMSG-7789, PEMSG-7800
     });
     expect(editor.topology()).toEqual(before);
     expect(acceptedState(editor.live())).toEqual(beforeLive);
+    await editor.switchToA();
   });
+
+  it('accepts the exact target prepared by a real Switch command at the lower publication boundary', async () => {
+    const editor = mountTwoPhotos();
+    const { ledger } = chargeParkedPhoto(editor);
+    const intercept = vi.fn((action: SwitchAction) => action);
+    switchPublication.transform = intercept;
+
+    await editor.switchToA();
+
+    expect(intercept).toHaveBeenCalledOnce();
+    expect(intercept.mock.calls[0]?.[0].payload.incoming.documentId).toBe(editor.a);
+    const { activeId, identities, liveId } = editor.topology();
+    expect(identities.find(([id]) => id === activeId)?.[1]).toBe(editor.a);
+    expect(liveId).toBe(editor.a);
+    expect(ledger.snapshot().liveBytes).toBe(4);
+  });
+
+  it.fails.each(['cursor outside History', 'unissued replacement History'] as const)(
+    'refuses a Switch publication with %s under the matching semantic command',
+    async (fault) => {
+      const editor = mountTwoPhotos();
+      const { ledger } = chargeParkedPhoto(editor);
+      const before = editor.topology();
+      const beforeLive = acceptedState(editor.live());
+      const beforeCharge = ledger.snapshot();
+      const listener = vi.fn(() => editor.topology());
+      const unsubscribe = editor.workspace.subscribe(listener);
+
+      // Change only the payload at the actual Store call made by Switch. Preserve the command, requested session,
+      // document identity, revision and any delegation arguments used by that call.
+      const intercept = vi.fn((action: SwitchAction): SwitchAction => {
+        const { incoming } = action.payload;
+        const invalid =
+          fault === 'cursor outside History'
+            ? { ...incoming, historyIndex: incoming.history.length }
+            : { ...incoming, history: incoming.history.map((item) => ({ ...item, id: `${item.id}-unissued` })) };
+        return { ...action, payload: { ...action.payload, incoming: invalid } };
+      });
+      switchPublication.transform = intercept;
+      try {
+        let accepted: boolean | undefined;
+        await act(async () => {
+          const outcome = await editor.workspace.switchTo(editor.idA);
+          accepted = outcome.ok;
+        });
+        expect(intercept).toHaveBeenCalledOnce();
+        expect(intercept.mock.calls[0]?.[0].payload.incoming.documentId).toBe(editor.a);
+        expect({
+          accepted,
+          topology: editor.topology(),
+          live: acceptedState(editor.live()),
+          charge: ledger.snapshot(),
+        }).toEqual({ accepted: false, topology: before, live: beforeLive, charge: beforeCharge });
+        for (const observed of listener.mock.results) expect(observed.value).toEqual(before);
+      } finally {
+        switchPublication.transform = null;
+        unsubscribe();
+      }
+
+      await editor.switchToA();
+    }
+  );
 
   it.fails('refuses the shell identity in a semantic Add even in a real foreground owner scope', () => {
     const editor = mountTwoPhotos();
@@ -296,12 +405,15 @@ describe('PEDEC-50 mounted semantic transaction boundary (PEMSG-7789, PEMSG-7800
       const editor = mountTwoPhotos();
       const { registry, ledger } = chargeParkedPhoto(editor);
       const before = editor.topology();
-      (registry as Partial<Record<typeof operation, (id: string) => void>>)[operation]?.(editor.a);
+      attemptLegacyMutation(() => {
+        (registry as Partial<Record<typeof operation, (id: string) => void>>)[operation]?.(editor.a);
+      });
       expect({ topology: editor.topology(), bytes: ledger.snapshot().liveBytes }).toEqual({
         topology: before,
         bytes: 4,
       });
       await editor.switchToA();
+      expect(ledger.snapshot().liveBytes).toBe(4);
     }
   );
 });
