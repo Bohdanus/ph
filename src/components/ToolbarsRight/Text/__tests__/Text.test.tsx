@@ -19,6 +19,10 @@ const storeState = vi.hoisted(() => ({
   documentRevision: 0,
   documentFrame: undefined as DocumentFrame | undefined,
   totalSize: { width: 800, height: 600 },
+  // The history moves once for each create that returned a layer (or nothing): a null or a throw leaves it.
+  getCurrentState: (): { history: unknown } => ({
+    history: mockCreateLayerFromTool.mock.results.filter((r) => r.type === 'return' && r.value !== null).length,
+  }),
 }));
 
 const toolArgs = vi.hoisted(() => ({

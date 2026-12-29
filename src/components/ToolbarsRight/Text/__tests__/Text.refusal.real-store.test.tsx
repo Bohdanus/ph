@@ -14,6 +14,7 @@ import {
 } from '../../../../hooks/document-gesture.ts';
 import { clearCommandStatus, commandStatusScope, useCommandStatus } from '../../../../hooks/command-status-store.ts';
 import { documentFrameFromSize } from '../../../../contexts/document-frame.ts';
+import { clearOpenPhysicalScope, openPhysicalScope } from '../../../../contexts/open-physical-scope.ts';
 import type { ToolArgs } from '../../../../contexts/tool-types.ts';
 import { toolProcessors, type ToolResult } from '../../../../tools/toolProcessors.ts';
 import { NEW_LAYER_ACTION, OPEN_DOCUMENT_ACTION } from '../../../../util/constants.ts';
@@ -98,6 +99,7 @@ beforeEach(() => {
 afterEach(() => {
   resetDocumentGestures();
   clearCommandStatus();
+  clearOpenPhysicalScope();
   vi.restoreAllMocks();
 });
 
@@ -261,5 +263,56 @@ describe('what a refused Text Commit tells the user (PEWORK-1807)', () => {
     expect(caught).toHaveBeenCalledTimes(1);
     expectNotice(REFUSED);
     expect(draftText()).toBe('Hello');
+  });
+});
+
+describe('Text Commit judges acceptance by the Store, not by what the writer did (PEWORK-1879, PEWORK-1881)', () => {
+  const throwOnCommit = () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const caught = vi.fn((event: ErrorEvent) => event.preventDefault());
+    window.addEventListener('error', caught);
+    try {
+      commit();
+    } finally {
+      window.removeEventListener('error', caught);
+      errors.mockRestore();
+    }
+    return caught;
+  };
+
+  it('spends the draft and says nothing was wrong with it when a fault follows an accepted layer', () => {
+    mount();
+    const overlay = live().store.toolOverlayRef.current!;
+    vi.spyOn(overlay, 'getContext').mockImplementationOnce(() => {
+      throw new Error('overlay unavailable');
+    });
+
+    const caught = throwOnCommit();
+
+    expect(caught).toHaveBeenCalledTimes(1);
+    expect(layerIds()).toHaveLength(1);
+    expect(live().store.history).toHaveLength(1);
+    expect(live().status).toBeNull();
+    expect(draftText()).toBe('');
+    // Nothing is left to commit again, so a retry cannot add the layer twice.
+    expect(screen.queryByRole('button', { name: 'Commit' })).toBeNull();
+  });
+
+  it('keeps the draft and says why when the Store refuses a layer the writer still returned', () => {
+    mount();
+    const held = Symbol('decode');
+    openPhysicalScope().decoding.set(held, 'photo.png');
+
+    commit();
+
+    expect(layerIds()).toEqual([]);
+    expect(live().store.history).toEqual([]);
+    expect(draftText()).toBe('Hello');
+    expect(live().status?.refusal.message).toBe('The text could not be committed. Nothing was changed.');
+
+    openPhysicalScope().decoding.delete(held);
+    commit();
+    expect(layerIds()).toHaveLength(1);
+    expect(draftText()).toBe('');
   });
 });

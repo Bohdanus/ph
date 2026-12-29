@@ -54,6 +54,7 @@ const Text: React.FC<{}> = () => {
       documentRevision,
       branchRevision,
       historyIndex,
+      getCurrentState,
     },
   ] = useStore();
   const { createLayerFromTool, replaceLayerSource, cancelLayerPreview } = useLayers();
@@ -354,6 +355,11 @@ const Text: React.FC<{}> = () => {
     const { editingLayerId: _editingLayerId, ...persistedArgs } = commitArgs;
     void _editingLayerId;
     const committedArgs = { ...persistedArgs, placeholderUntouched: false, rect: measuredRect };
+    const finishApply = () => {
+      clearCommandStatus();
+      appliedArgsRef.current = commitArgs;
+      onChange(clearTextDraftArgs(persistedArgs));
+    };
     const editsActiveLayer =
       activeTextLayer !== null &&
       (Boolean(editingLayerId) || (pos.x === activeTextLayer.pos.x && pos.y === activeTextLayer.pos.y));
@@ -378,22 +384,25 @@ const Text: React.FC<{}> = () => {
       // bricked, and no second attempt could recover it. Arming it after the create keeps the guard
       // doing its real job, which is a repeated invocation of THIS handler within one tick, without
       // letting a failure consume the user's next try.
+      // Acceptance is read from the Store: a late fault can follow an accepted layer (PEWORK-1879), and a dispatch the
+      // Store refused can still hand a layer back (PEWORK-1881).
+      const historyBefore = getCurrentState().history;
+      const accepted = () => getCurrentState().history !== historyBefore;
       let created: ReturnType<typeof createLayerFromTool>;
       try {
         created = createLayerFromTool({ args: committedArgs });
       } catch (error) {
-        // Said here and thrown on: the draft stays for a retry and the error keeps its diagnostics.
-        refuseApply();
+        // Thrown on, keeping its diagnostics. An accepted layer spends the draft, so a retry cannot add it twice.
+        if (accepted()) finishApply();
+        else refuseApply();
         throw error;
       }
       // A refused create (null: stale document, open gesture, stale render snapshot) made no layer. Consuming
       // the draft or arming the guard now would lose the user's text and brick the retry, exactly as a throw
       // did (PEWORK-617), so the draft stays and the next Commit tries again.
-      if (created === null) return refuseApply();
+      if (created === null || !accepted()) return refuseApply();
     }
-    clearCommandStatus();
-    appliedArgsRef.current = commitArgs;
-    onChange(clearTextDraftArgs(persistedArgs));
+    finishApply();
   };
 
   /** The open draft, or else the active text layer: what Convert to Point / Paragraph Text acts on. */
