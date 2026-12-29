@@ -2292,7 +2292,11 @@ export async function loadDocumentFile(file: File, options: LoadDocumentOptions 
   if (isBmpFile(file, signature)) {
     const { loadBmpFile } = await import('./bmp-utils.ts');
     stillWanted();
-    return { fileName: file.name, image: takeIfWanted(await loadBmpFile(file)) };
+    const image = await (isWanted ? loadBmpFile(file, stillWanted) : loadBmpFile(file)).catch((error: unknown) => {
+      stillWanted();
+      throw error;
+    });
+    return { fileName: file.name, image: takeIfWanted(image) };
   }
   if (isAvifFile(file, signature)) {
     const { loadAvifFile } = await import('./avif-utils.ts');

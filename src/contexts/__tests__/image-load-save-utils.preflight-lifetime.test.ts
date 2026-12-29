@@ -428,6 +428,21 @@ describe('a decoded image that nobody will take any more', () => {
     return { removeAttribute, image: { width: 1, height: 1, removeAttribute } as unknown as HTMLImageElement };
   };
 
+  it.each([true, false])('keeps a BMP read failure only while the caller remains current: %s', async (wanted) => {
+    const { file } = countedFile(Uint8Array.from(ascii('BM        ')), 'photo.bmp', 'image/bmp');
+    const readError = new Error('BMP read failed');
+    let interested = true;
+    loadBmpFile.mockImplementation(async (_file, checkWanted: () => void) => {
+      checkWanted();
+      interested = wanted;
+      throw readError;
+    });
+
+    await expect(loadDocumentFile(file, { isWanted: () => interested })).rejects.toThrow(
+      wanted ? readError.message : SUPERSEDED
+    );
+  });
+
   it.each([
     ['TIFF', loadTiffFile, 'photo.tif', 'image/tiff', Uint8Array.from([0x49, 0x49, 0x2a, 0x00])],
     ['BMP', loadBmpFile, 'photo.bmp', 'image/bmp', Uint8Array.from(ascii('BM        '))],
