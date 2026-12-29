@@ -19,8 +19,11 @@ afterEach(() => {
 describe('synchronous registry materialization reentry', () => {
   const createRequest = () => {
     const first = createMockBitmap(4, 4);
-    const duplicate = createMockBitmap(4, 4);
-    const duplicateProducer = vi.fn(() => duplicate.bitmap);
+    let duplicate: ReturnType<typeof createMockBitmap> | undefined;
+    const duplicateProducer = vi.fn(() => {
+      duplicate = createMockBitmap(4, 4);
+      return duplicate.bitmap;
+    });
     const nested = createDeferredPromise<PromiseSettledResult<MaterializationLease>>();
 
     const request = registry.materialize({
@@ -36,26 +39,43 @@ describe('synchronous registry materialization reentry', () => {
       },
     });
 
-    return { request, nested: nested.promise, first, duplicate, duplicateProducer };
+    return { request, nested: nested.promise, first, peekDuplicate: () => duplicate, duplicateProducer };
   };
 
   let observed: Awaited<ReturnType<typeof observe>>;
 
-  async function observe() {
-    const { request, nested, first, duplicate, duplicateProducer } = createRequest();
+  async function observe(releaseFirst: 'nested' | 'outer') {
+    const { request, nested, first, peekDuplicate, duplicateProducer } = createRequest();
     const [lease, reentrant] = await Promise.all([request, nested]);
     const holdings = registry.censusHoldings();
+    const duplicate = peekDuplicate();
 
-    // These are controls on the setup, so unrelated failures cannot satisfy it.fails.
     expect(lease.bitmap).toBe(first.bitmap);
     expect(lease.byteSize).toBe(bytesFor4x4);
     expect(holdings.pendingMaterializations).toBe(0);
     expect(first.close).not.toHaveBeenCalled();
-    lease.release();
-    lease.release();
     if (reentrant.status === 'fulfilled') {
-      reentrant.value.release();
-      reentrant.value.release();
+      const joined = reentrant.value;
+      const sharesBacking = joined.bitmap === first.bitmap;
+      const [released, held] = releaseFirst === 'nested' ? [joined, lease] : [lease, joined];
+      const heldBacking = held.bitmap === first.bitmap ? first : duplicate;
+      expect(heldBacking?.bitmap).toBe(held.bitmap);
+
+      released.release();
+      released.release();
+      registry.clearMaterializations();
+      expect(heldBacking?.close).not.toHaveBeenCalled();
+      if (sharesBacking) {
+        expect(registry.censusHoldings().cache).toEqual([
+          expect.objectContaining({ bitmap: held.bitmap, retainCount: 1 }),
+        ]);
+      }
+      held.release();
+      held.release();
+    } else {
+      expect(reentrant.reason).toMatchObject({ name: 'AbortError' });
+      lease.release();
+      lease.release();
     }
     registry.clearMaterializations();
     expect(first.close).toHaveBeenCalledOnce();
@@ -64,41 +84,55 @@ describe('synchronous registry materialization reentry', () => {
     return { reentrant, first, duplicate, duplicateProducer, holdings };
   }
 
-  beforeEach(async () => {
-    observed = await observe();
-  });
-
-  // Promote when the shared registry reserves the key before invoking its producer.
-  it.fails('publishes one backing and never starts a second same-key producer', () => {
-    expect(observed.duplicateProducer).not.toHaveBeenCalled();
-    expect(observed.duplicate.close).not.toHaveBeenCalled();
-    const { reentrant } = observed;
-    if (reentrant.status === 'fulfilled') {
-      expect(reentrant.value.bitmap).toBe(observed.first.bitmap);
-      expect(observed.holdings.cache).toEqual([expect.objectContaining({ retainCount: 2 })]);
-    } else {
-      expect(reentrant.reason).toMatchObject({ name: 'AbortError' });
-      expect(observed.holdings.cache).toEqual([expect.objectContaining({ retainCount: 1 })]);
-    }
-  });
-
-  // A residual cache charge evicts this otherwise fitting entry on release.
-  describe('after clearing all leases', () => {
-    let retry: ReturnType<typeof createMockBitmap>;
-
+  describe.each(['nested', 'outer'] as const)('release %s lease first', (releaseFirst) => {
     beforeEach(async () => {
-      retry = createMockBitmap(4, 4);
-      const lease = await registry.materialize({ documentId, key: 'preview', producer: () => retry.bitmap });
-      expect(lease.byteSize).toBe(bytesFor4x4);
-      expect(lease.bitmap).toBe(retry.bitmap);
-      lease.release();
+      observed = await observe(releaseFirst);
     });
 
-    it.fails('retains a fresh entry that fits the full cache budget', () => {
-      expect(registry.censusHoldings().cache).toEqual([expect.objectContaining({ bitmap: retry.bitmap })]);
-      expect(retry.close).not.toHaveBeenCalled();
-      registry.clearMaterializations();
-      expect(retry.close).toHaveBeenCalledOnce();
+    it('settles the reentrant request and keeps the remaining consumer live until release', () => {
+      expect(observed.holdings.pendingMaterializations).toBe(0);
+      expect(observed.first.close).toHaveBeenCalledOnce();
+      expect(registry.censusHoldings().cache).toEqual([]);
+    });
+
+    // Promote when the shared registry reserves the key before invoking its producer.
+    it.fails('publishes one backing and never starts a second same-key producer', () => {
+      expect(observed.duplicateProducer).not.toHaveBeenCalled();
+      expect(observed.duplicate).toBeUndefined();
+      const { reentrant } = observed;
+      if (reentrant.status === 'fulfilled') {
+        expect(reentrant.value.bitmap).toBe(observed.first.bitmap);
+        expect(observed.holdings.cache).toEqual([expect.objectContaining({ retainCount: 2 })]);
+      } else {
+        expect(reentrant.reason).toMatchObject({ name: 'AbortError' });
+        expect(observed.holdings.cache).toEqual([expect.objectContaining({ retainCount: 1 })]);
+      }
+    });
+
+    // A residual cache charge evicts this otherwise fitting entry on release.
+    describe('after clearing all leases', () => {
+      let retry: ReturnType<typeof createMockBitmap>;
+
+      beforeEach(async () => {
+        retry = createMockBitmap(4, 4);
+        const lease = await registry.materialize({ documentId, key: 'preview', producer: () => retry.bitmap });
+        expect(lease.byteSize).toBe(bytesFor4x4);
+        expect(lease.bitmap).toBe(retry.bitmap);
+        lease.release();
+      });
+
+      it('delivers the fresh lease and drains its backing once', () => {
+        registry.clearMaterializations();
+        expect(retry.close).toHaveBeenCalledOnce();
+        expect(registry.censusHoldings().cache).toEqual([]);
+      });
+
+      it.fails('retains a fresh entry that fits the full cache budget', () => {
+        expect(registry.censusHoldings().cache).toEqual([expect.objectContaining({ bitmap: retry.bitmap })]);
+        expect(retry.close).not.toHaveBeenCalled();
+        registry.clearMaterializations();
+        expect(retry.close).toHaveBeenCalledOnce();
+      });
     });
   });
 });
@@ -139,11 +173,21 @@ describe('registry transaction rollback', () => {
     expect(shared.close).not.toHaveBeenCalled();
   });
 
-  describe('independently committed registration during another open transaction', () => {
+  describe('legacy raw API permits overlapping same-document transactions', () => {
     let committed: ReturnType<typeof createMockBitmap>;
     let committedId: ReturnType<AssetRegistry['registerBaseline']>;
 
+    const prior = () => {
+      const firstAccepted = registry.beginDocumentAssetTransaction(documentId);
+      const baseline = createMockBitmap();
+      const id = registry.registerBaseline(documentId, baseline.bitmap);
+      firstAccepted.commit();
+      return { id, baseline };
+    };
+    let accepted: ReturnType<typeof prior>;
+
     beforeEach(() => {
+      accepted = prior();
       const first = registry.beginDocumentAssetTransaction(documentId);
       const rejected = createMockBitmap();
       const rejectedId = registry.registerBaseline(documentId, rejected.bitmap);
@@ -159,9 +203,16 @@ describe('registry transaction rollback', () => {
       expect(registry.getRecord(rejectedId)).toBeUndefined();
     });
 
-    // Raw API counterexample to two independent publications, not a nested savepoint contract.
-    // The authority may instead reject the second transaction before it can register or commit.
-    it.fails('does not retire the source of a different accepted publication', () => {
+    it('preserves a baseline accepted before the rollback and accepts a fresh transaction', () => {
+      expect(registry.matchesRegisteredSource(accepted.id, accepted.baseline.bitmap, documentId)).toBe(true);
+      expect(accepted.baseline.close).not.toHaveBeenCalled();
+      const fresh = prior();
+      expect(registry.matchesRegisteredSource(fresh.id, fresh.baseline.bitmap, documentId)).toBe(true);
+    });
+
+    // Historical counterexample for the permissive raw API. The semantic command test belongs at
+    // the actual acquisition boundary and must accept a typed refusal before staging or allocation.
+    it.fails('legacy rollback leaves the separately committed registration live', () => {
       expect(registry.matchesRegisteredSource(committedId, committed.bitmap, documentId)).toBe(true);
       expect(committed.close).not.toHaveBeenCalled();
     });
@@ -169,6 +220,35 @@ describe('registry transaction rollback', () => {
 });
 
 describe('materialization reentry controls', () => {
+  it.each([0, 1] as const)('keeps an ordinary same-key join live after lease %s releases', async (firstToRelease) => {
+    const raster = createMockBitmap(4, 4);
+    const pending = createDeferredPromise<typeof raster.bitmap>();
+    const produce = vi.fn(() => pending.promise);
+    const duplicateProducer = vi.fn(() => createMockBitmap(4, 4).bitmap);
+    const request = registry.materialize({ documentId, key: 'preview', producer: produce });
+    const joined = registry.materialize({ documentId, key: 'preview', producer: duplicateProducer });
+    pending.resolve(raster.bitmap);
+    const leases = await Promise.all([request, joined]);
+
+    expect(produce).toHaveBeenCalledOnce();
+    expect(duplicateProducer).not.toHaveBeenCalled();
+    const [released, held] = firstToRelease === 0 ? leases : [leases[1], leases[0]];
+    expect(released.bitmap).toBe(raster.bitmap);
+    expect(held.bitmap).toBe(raster.bitmap);
+    released.release();
+    released.release();
+    registry.clearMaterializations();
+    expect(raster.close).not.toHaveBeenCalled();
+    expect(registry.censusHoldings().cache).toEqual([
+      expect.objectContaining({ bitmap: raster.bitmap, retainCount: 1 }),
+    ]);
+    held.release();
+    held.release();
+    registry.clearMaterializations();
+    expect(raster.close).toHaveBeenCalledOnce();
+    expect(registry.censusHoldings().cache).toEqual([]);
+  });
+
   it('keeps different-key reentry isolated when the outer producer throws and retries', async () => {
     const other = createMockBitmap(2, 2);
     const retry = createMockBitmap(2, 2);
