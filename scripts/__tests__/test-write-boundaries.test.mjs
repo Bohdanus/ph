@@ -656,16 +656,11 @@ const REVIEWED = {
   'orphan-branches.test.mjs': {
     scope:
       'Git fixtures use unique temporary repositories for merge conflicts, renames, ambiguous refs and read-only reporting; all writes and Git commands stay inside those fixtures.',
-    patterns: `filesystem-write:mkdirSync=1 filesystem-write:mkdtempSync=5 filesystem-write:rmSync=11 filesystem-write:writeFileSync=12 subprocess:execFileSync=16`,
+    patterns: `filesystem-write:mkdirSync=1 filesystem-write:mkdtempSync=5 filesystem-write:rmSync=12 filesystem-write:writeFileSync=12 subprocess:execFileSync=18`,
   },
   'orphan-branches.review-gaps.test.mjs': {
     scope:
       'Pure orphan-scan tests over an injected git runner and a frozen clock; the test performs no filesystem, network or subprocess operations.',
-    patterns: ``,
-  },
-  'orphan-branches.open-defect.test.mjs': {
-    scope:
-      'Pure orphan-scan tripwire over an injected git runner and a frozen clock; the test performs no filesystem, network or subprocess operations.',
     patterns: ``,
   },
   'ownership-orchestration.test.mjs': {

@@ -58,6 +58,24 @@ describe('a branch nobody holds', () => {
     }
   });
 
+  it('still lists branches from a detached worktree, leaving out the detached commit itself', () => {
+    // `git branch --no-merged` prints a "(HEAD detached ...)" row here, which the strict roster rejected.
+    const root = fixture();
+    try {
+      const g = (...args) => execFileSync('git', args, { cwd: root, stdio: 'ignore' });
+      const detached = join(root, 'detached-wt');
+      g('worktree', 'add', '--quiet', '--detach', detached, 'main');
+      execFileSync('git', ['commit', '--quiet', '--allow-empty', '-m', 'on no branch'], {
+        cwd: detached,
+        stdio: 'ignore',
+      });
+      const rows = collectOrphanBranches({ cwd: detached, base: 'main' });
+      expect(rows.map((r) => r.name)).toEqual(['orphan']);
+    } finally {
+      rmSync(root, rmOptions);
+    }
+  });
+
   it('counts a conflicting path from BOTH of git phrasings', () => {
     // `modify/delete` prints "deleted in X and modified in Y", never "Merge conflict in".
     // A regex that reads only the first phrasing undercounts the class that has no marker.
@@ -334,7 +352,7 @@ describe('bounded orphan inspection', () => {
       if (args[0] === 'show-ref') return ok('');
       if (args[0] === 'rev-parse') return ok(oid(1) + '\n');
       if (args[0] === 'worktree') return ok('worktree /repo\0HEAD ' + oid(1) + '\0branch refs/heads/main\0\0');
-      if (args[0] === 'branch')
+      if (args[0] === 'for-each-ref')
         return ok(
           ['c', 'a', 'b']
             .map((name, i) => 'refs/heads/' + name + '\t' + oid(i + 2) + '\t2026-01-02T00:00:00Z\n')
@@ -359,7 +377,7 @@ describe('bounded orphan inspection', () => {
       ranking: 'inspected-only',
       branches: [],
     });
-    expect(calls.map((c) => c.args[0])).toEqual(['show-ref', 'rev-parse', 'worktree', 'branch']);
+    expect(calls.map((c) => c.args[0])).toEqual(['show-ref', 'rev-parse', 'worktree', 'for-each-ref']);
   });
 
   it('ranks the full roster before applying the output limit when the scan completes', () => {
@@ -514,7 +532,7 @@ describe('bounded orphan inspection', () => {
     expect(calls.at(-1).options.timeout).toBe(1);
   });
 
-  it.each(['worktree', 'branch', 'rev-parse'])('fails closed on unreadable %s enumeration', (command) => {
+  it.each(['worktree', 'for-each-ref', 'rev-parse'])('fails closed on unreadable %s enumeration', (command) => {
     const { run } = fixtureRunner({
       failure: (args) => (args[0] === command ? { status: null, error: new Error('timeout') } : null),
     });
@@ -524,8 +542,8 @@ describe('bounded orphan inspection', () => {
   it('rejects malformed or truncated rosters rather than claiming no orphans', () => {
     for (const [command, output] of [
       ['worktree', 'worktree /repo\0branch refs/heads/main\0'],
-      ['branch', 'refs/heads/bad\tinvalid\t2026-01-02T00:00:00Z\n'],
-      ['branch', 'refs/heads/a\t' + oid(2) + '\t2026-01-02T00:00:00Z'],
+      ['for-each-ref', 'refs/heads/bad\tinvalid\t2026-01-02T00:00:00Z\n'],
+      ['for-each-ref', 'refs/heads/a\t' + oid(2) + '\t2026-01-02T00:00:00Z'],
     ]) {
       const { run } = fixtureRunner({ failure: (args) => (args[0] === command ? ok(output) : null) });
       expect(() => scanOrphanBranches({ run })).toThrow(/roster/i);
