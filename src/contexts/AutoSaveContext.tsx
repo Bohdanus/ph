@@ -333,6 +333,18 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
   // storage there is nothing to own.
   const slotGrantRef = useRef<SlotGrant | null>(null);
   const [slotNotice, setSlotNotice] = useState<'waiting' | 'unsupported' | 'unresolved' | null>(null);
+  // PEWORK-1775: the notice can be put away, in this tab and for this warning only. A different warning, or the same one
+  // after recovery came back, is said again. Nothing about ownership or storage follows from it.
+  const [dismissedNotice, setDismissedNotice] = useState<typeof slotNotice>(null);
+  if (dismissedNotice !== null && dismissedNotice !== slotNotice) setDismissedNotice(null);
+  // A keyboard press takes focus to the control that replaces the one pressed. A pointer press does not, so that the
+  // next Space still pans the picture instead of pressing the chip.
+  const focusNoticeControl = useRef(false);
+  const takeNoticeFocus = useCallback((node: HTMLButtonElement | null) => {
+    if (!node || !focusNoticeControl.current) return;
+    focusNoticeControl.current = false;
+    node.focus();
+  }, []);
   // `grant` is what the caller captured when it began (before it encoded, asked or queued anything): only that grant, not
   // retired by the provider's teardown and still the owner, may use the slot. A remount makes a new grant and retires the
   // old one, so the new one cannot authorize what the old one began, even for the same document and dirty key.
@@ -1239,21 +1251,52 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
   return (
     <AutoSaveContext.Provider value={value}>
       {children}
-      {slotNotice && (
-        <div
-          role="status"
-          data-testid="autosave-slot-notice"
-          className="pointer-events-none fixed bottom-[72px] left-3 z-[1040] max-w-sm rounded border md:bottom-3 border-gray-300 bg-white px-3 py-2 text-sm text-gray-800 shadow dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100"
-        >
-          {
-            {
-              waiting: SLOT_WAITING_NOTICE,
-              unsupported: SLOT_UNSUPPORTED_NOTICE,
-              unresolved: RECOVERY_UNRESOLVED_NOTICE,
-            }[slotNotice]
-          }
-        </div>
-      )}
+      {/* On a phone the bottom holds the tools and their options, and the top strip the command messages: the note goes
+          below those, over the picture. It also stacks under the options sheet (z-40), which on a short screen reaches up
+          to it. While it holds keyboard focus it comes to the front, so focus is never behind the sheet (PEWORK-1775). */}
+      {slotNotice &&
+        (dismissedNotice === slotNotice ? (
+          <button
+            type="button"
+            data-testid="autosave-slot-indicator"
+            data-own-enter
+            ref={takeNoticeFocus}
+            aria-label={`Autosave ${slotNotice === 'unresolved' ? 'paused' : 'off'} in this tab. Show why`}
+            onClick={(event) => {
+              focusNoticeControl.current = event.detail === 0;
+              setDismissedNotice(null);
+            }}
+            className="fixed top-28 left-1/2 z-[39] focus-visible:z-[1040] md:z-[1040] -translate-x-1/2 whitespace-nowrap rounded-full border border-gray-300 bg-white px-3 py-1 text-xs text-gray-800 shadow md:bottom-10 md:top-auto dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100"
+          >
+            Autosave {slotNotice === 'unresolved' ? 'paused' : 'off'}
+          </button>
+        ) : (
+          <div className="pointer-events-none fixed top-28 left-1/2 z-[39] has-[:focus-visible]:z-[1040] md:z-[1040] flex w-[min(24rem,calc(100vw-1.5rem))] -translate-x-1/2 items-start gap-2 rounded border border-gray-300 bg-white py-2 pl-3 pr-1 text-sm text-gray-800 shadow md:bottom-10 md:top-auto dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100">
+            <span role="status" data-testid="autosave-slot-notice" className="pointer-events-none">
+              {
+                {
+                  waiting: SLOT_WAITING_NOTICE,
+                  unsupported: SLOT_UNSUPPORTED_NOTICE,
+                  unresolved: RECOVERY_UNRESOLVED_NOTICE,
+                }[slotNotice]
+              }
+            </span>
+            {/* The one part of the note that takes a click: the rest lets it through to the editor. */}
+            <button
+              type="button"
+              aria-label="Dismiss autosave notice"
+              data-own-enter
+              ref={takeNoticeFocus}
+              onClick={(event) => {
+                focusNoticeControl.current = event.detail === 0;
+                setDismissedNotice(slotNotice);
+              }}
+              className="pointer-events-auto flex h-11 w-11 shrink-0 items-center justify-center rounded text-xl leading-none hover:bg-gray-100 md:h-8 md:w-8 dark:hover:bg-gray-700"
+            >
+              <span aria-hidden="true">×</span>
+            </button>
+          </div>
+        ))}
       {autosaveMetadata && !askingDiscard && (
         <AutoSaveRecoveryBanner
           metadata={autosaveMetadata}

@@ -1,0 +1,32 @@
+{
+  "photograph": {
+    "file": "fixtures/landscape-photo.jpg",
+    "sha256": "b22b6cdeb8425f0c2f2f19b54e521361638c6a0093c9ee7948f3cc165cae7ca4"
+  },
+  "files": [
+    {
+      "title": "photo.png",
+      "left": 0,
+      "width": 480,
+      "height": 480,
+      "sha256": "9b637fade10ee47e8412601e7149ed65155fe44a6a7fa9e40673c660bb3572b6"
+    },
+    {
+      "title": "photo.png",
+      "left": 480,
+      "width": 480,
+      "height": 480,
+      "sha256": "9de0130b192b96b93dfccd94e8ca76e97ec00ac992a0a1ddfc1cff55aa874da2"
+    }
+  ],
+  "screenshots": {
+    "a-active": "cf29f9a58ec5024e91f0f360a1b71fd7fb08f6fac475b7fe8eafe1cef76e4c71",
+    "b-active": "ac251db5cb1769026dfe5461b4468c5e6cbbd5c4b2aa70519b434656377db4e8"
+  },
+  "revision": "88ac597673f75e6c75acd5f8b0f35ae03b6f5d43",
+  "uncommitted": false,
+  "browser": "159.0.8154.113",
+  "devicePixelRatio": 1,
+  "backend": "canvas 2D, headless",
+  "admission": "test-only profile (PEWORK-1432); not a decoder qualification"
+}

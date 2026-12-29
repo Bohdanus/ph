@@ -1,4 +1,5 @@
 import React, { type ChangeEvent, useEffect, useRef, useState } from 'react';
+import { TOOLBAR_NUMERIC_READOUT_BOLD_CLASS } from '../numeric-readout.ts';
 import { isEqual } from 'lodash-es';
 import { draw, type DrawToolArgs, type DrawToolSettings, type PenType } from '../../../tools/draw.ts';
 import { savedDrawPerPen } from '../../../tools/settings.ts';
@@ -233,7 +234,7 @@ const Draw: React.FC<{}> = () => {
           className="flex justify-between mb-1 text-[10px] font-medium text-gray-700 dark:text-gray-300"
         >
           Size
-          <span className="font-bold text-gray-900 dark:text-gray-200">{brushSize}px</span>
+          <span className={TOOLBAR_NUMERIC_READOUT_BOLD_CLASS}>{brushSize}px</span>
         </label>
         <TouchSlider
           id="size-slider"
@@ -254,7 +255,7 @@ const Draw: React.FC<{}> = () => {
               className="flex justify-between mb-1 text-[10px] font-medium text-gray-700 dark:text-gray-300"
             >
               Dash
-              <span className="font-bold text-gray-900 dark:text-gray-200">{lineDash[0]}px</span>
+              <span className={TOOLBAR_NUMERIC_READOUT_BOLD_CLASS}>{lineDash[0]}px</span>
             </label>
             <TouchSlider
               id="dash-size"
@@ -272,7 +273,7 @@ const Draw: React.FC<{}> = () => {
               className="flex justify-between mb-1 text-[10px] font-medium text-gray-700 dark:text-gray-300"
             >
               Gap
-              <span className="font-bold text-gray-900 dark:text-gray-200">{lineDash[1]}px</span>
+              <span className={TOOLBAR_NUMERIC_READOUT_BOLD_CLASS}>{lineDash[1]}px</span>
             </label>
             <TouchSlider
               id="gap-size"
@@ -292,7 +293,7 @@ const Draw: React.FC<{}> = () => {
           className="flex justify-between mb-1 text-[10px] font-medium text-gray-700 dark:text-gray-300"
         >
           Opacity
-          <span className="font-bold text-gray-900 dark:text-gray-200">{Math.round(alpha * 100)}%</span>
+          <span className={TOOLBAR_NUMERIC_READOUT_BOLD_CLASS}>{Math.round(alpha * 100)}%</span>
         </label>
         <TouchSlider
           id="alpha-slider"
@@ -312,9 +313,7 @@ const Draw: React.FC<{}> = () => {
             className="flex justify-between mb-1 text-[10px] font-medium text-gray-700 dark:text-gray-300"
           >
             Flow
-            <span className="font-bold text-gray-900 dark:text-gray-200">
-              {Math.round(args.flow ?? PAINT_FLOW_DEFAULT)}%
-            </span>
+            <span className={TOOLBAR_NUMERIC_READOUT_BOLD_CLASS}>{Math.round(args.flow ?? PAINT_FLOW_DEFAULT)}%</span>
           </label>
           <TouchSlider
             id="flow-slider"

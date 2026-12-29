@@ -19,11 +19,12 @@ import {
   type OpenReservation,
 } from './open-decode-lane.ts';
 import {
-  cancelDocumentOperation,
   isDocumentGestureOpen,
-  isDocumentOperationHeld,
   subscribeDocumentGesture,
   subscribeHeldOperationRefusal,
+  cancelHeldDocumentOperation,
+  heldDocumentOperation,
+  type DocumentOperationTicket,
 } from '../hooks/document-gesture.ts';
 import { openPhysicalScope } from './open-physical-scope.ts';
 import { downloadBlob, loadDocumentFile, saveImageToDisk } from './image-load-save-utils.ts';
@@ -539,15 +540,16 @@ export const FileProvider = ({ children }: FileProviderProps) => {
   }, [openLane]);
   // PEWORK-1633: a command refused because an edit is still being applied is said here, in the same notice a refused Open is, and
   // the notice goes when the edit does. It is told only what the refusal says; it decides nothing.
+  // The edit the notice was last said about: the notice and its Cancel belong to that one, not to whatever holds the claim later.
+  const noticeOperationRef = useRef<DocumentOperationTicket | null>(null);
   useEffect(() => {
-    let told = false;
     const offRefusal = subscribeHeldOperationRefusal(() => {
-      told = true;
+      noticeOperationRef.current = heldDocumentOperation();
       setOpenNotices((shown) => (shown.includes(HELD_EDIT_NOTICE) ? shown : [...shown, HELD_EDIT_NOTICE].slice(-3)));
     });
     const offGesture = subscribeDocumentGesture(() => {
-      if (!told || isDocumentOperationHeld()) return;
-      told = false;
+      if (noticeOperationRef.current === null || heldDocumentOperation() === noticeOperationRef.current) return;
+      noticeOperationRef.current = null;
       setOpenNotices((shown) =>
         shown.includes(HELD_EDIT_NOTICE) ? shown.filter((n) => n !== HELD_EDIT_NOTICE) : shown
       );
@@ -1078,7 +1080,7 @@ export const FileProvider = ({ children }: FileProviderProps) => {
               type="button"
               className="font-semibold underline"
               onClick={() => {
-                cancelDocumentOperation();
+                if (noticeOperationRef.current) cancelHeldDocumentOperation(noticeOperationRef.current);
               }}
             >
               Cancel edit

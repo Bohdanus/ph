@@ -49,6 +49,7 @@ const h = vi.hoisted(() => ({
   pointerDown: vi.fn(),
   pointerMove: vi.fn(),
   pointerUp: vi.fn(),
+  pointerCancel: vi.fn(),
   // `useRect`'s own record of what the current press hit: `null` for a press on empty canvas, and
   // `'inside'` or an edge name for a press on an existing box. The component reads it to decide
   // whether the gesture may change what KIND of box the draft is.
@@ -158,6 +159,7 @@ vi.mock('../../../hooks/useRect.ts', () => ({
         onPointerDown: h.pointerDown,
         onPointerMove: h.pointerMove,
         onPointerUp: h.pointerUp,
+        onPointerCancel: h.pointerCancel,
       },
       rectHandles: { redraw: h.redraw, clearSelection: vi.fn(), edgeAtPoint: h.edgeAtPoint },
       pointerState: {
@@ -240,6 +242,7 @@ describe('TextToolArea', () => {
     h.pointerDown.mockReset();
     h.pointerMove.mockReset();
     h.pointerUp.mockReset();
+    h.pointerCancel.mockReset();
     h.currentEdgeRef.current = null;
     h.edgeAtPoint.mockReset();
     h.edgeAtPoint.mockReturnValue(null);
@@ -342,6 +345,22 @@ describe('TextToolArea', () => {
       expect(h.pointerMove).toHaveBeenCalledTimes(1);
       expect(h.pointerUp).toHaveBeenCalledTimes(1);
     });
+
+    it.each(['pointerCancel', 'lostPointerCapture'] as const)(
+      'routes %s through rectangle rollback without committing the open text draft',
+      (end) => {
+        toolArgs = makeTextArgs({ kind: 'paragraph', text: 'Keep this draft', rect: { x1: 5, y1: 5, x2: 60, y2: 40 } });
+        const { container } = renderArea();
+        const area = container.firstElementChild as HTMLDivElement;
+
+        fireEvent[end](area, { pointerId: 17 });
+
+        expect(h.pointerCancel).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ pointerId: 17 }));
+        expect(h.pointerUp).not.toHaveBeenCalled();
+        expect(h.commitDirtyTool).not.toHaveBeenCalled();
+        expect(h.setToolArgs).not.toHaveBeenCalled();
+      }
+    );
   });
 
   describe('re-entering an existing text layer from the canvas', () => {
@@ -1168,6 +1187,19 @@ describe('TextToolArea', () => {
 
       expect(h.commitDirtyTool).toHaveBeenCalledOnce();
       expect(h.setToolArgs).not.toHaveBeenCalled();
+    });
+
+    // PEWORK-1878: the hook only keeps the open draft's box if the refusal reaches it.
+    it('tells the hook it did not take the new box when the commit is refused', () => {
+      const open = { x1: 10, y1: 10, x2: 40, y2: 30 };
+      toolArgs = makeTextArgs({ text: 'typed so far', rect: open, kind: 'point' });
+      h.commitDirtyTool.mockReturnValueOnce(null);
+      renderArea();
+
+      let answer: unknown;
+      act(() => void (answer = h.useRectProps.current!.onChangeEnd({ x1: 100, y1: 100, x2: 100, y2: 100 })));
+
+      expect(answer).toBe(false);
     });
 
     it('a press inside an existing box moves it without committing or re-seeding the text', () => {

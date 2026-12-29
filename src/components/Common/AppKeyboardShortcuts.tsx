@@ -387,6 +387,8 @@ export const AppKeyboardShortcuts = () => {
   const handleLayerNudge = (deltaX: number, deltaY: number) => (event: KeyboardEvent) => {
     // Preserve arrow keys already claimed by a focused toolbar or other control.
     if (event.defaultPrevented) return;
+    // A focused slider steps itself after this handler, so nothing has claimed the key yet (PEWORK-1902).
+    if (event.target instanceof HTMLInputElement && event.target.type === 'range') return;
     const distance = event.shiftKey ? MOVE_NUDGE_SHIFT_STEP : MOVE_NUDGE_STEP;
     if (canNudgeSelection) {
       event.preventDefault();

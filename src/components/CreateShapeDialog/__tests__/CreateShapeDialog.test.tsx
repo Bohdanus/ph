@@ -99,6 +99,44 @@ describe('CreateShapeDialog', () => {
       expect(onClose).toHaveBeenCalledTimes(1);
     });
 
+    it('says so when the write is refused, and drops the notice once a field is edited', () => {
+      const { onCreate } = renderDialog();
+      onCreate.mockReturnValue(false);
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+      submit();
+      expect(screen.getByRole('alert')).toHaveTextContent('The shape could not be applied. Nothing was changed.');
+
+      setNumber('create-shape-width-input', '50');
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+      submit();
+      expect(screen.getByRole('alert')).toBeInTheDocument();
+      fireEvent.click(screen.getByTestId('create-shape-from-center'));
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
+
+    it('inserts a new notice for a second refusal, so it is announced again', () => {
+      const { onCreate } = renderDialog();
+      onCreate.mockReturnValue(false);
+
+      submit();
+      const first = screen.getByRole('alert');
+      submit();
+
+      expect(screen.getByRole('alert')).not.toBe(first);
+      expect(screen.getAllByRole('alert')).toHaveLength(1);
+    });
+
+    it.each([true, undefined])('shows no notice when the caller returns %s', (answer) => {
+      const { onCreate } = renderDialog();
+      onCreate.mockReturnValue(answer);
+
+      submit();
+
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
+
     it('reports the typed size and closes', () => {
       const { onClose, onCreate } = renderDialog();
 

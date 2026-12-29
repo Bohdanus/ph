@@ -1101,6 +1101,55 @@ test.describe('Rectangular Marquee Tool', () => {
       .toBe(true);
   });
 
+  test('native capture loss cancels a rectangular marquee before release', async ({ page }) => {
+    await clickToolButton(page, 'rectangular-selection');
+    const box = await measureCanvas(page);
+    const rect = marqueeRect(box);
+    const start = marqueeTopLeft(box, rect);
+    const end = marqueeBottomRight(box, rect);
+    const undo = page.getByTestId('undo-button');
+    await expect(undo).toBeDisabled();
+
+    await page.evaluate(() => {
+      document.addEventListener(
+        'gotpointercapture',
+        (capture) => {
+          if (!(capture.target instanceof HTMLElement)) throw new Error('Expected the marquee to capture the pointer');
+          const target = capture.target;
+          target.dataset.marqueeCaptureId = String(capture.pointerId);
+          target.addEventListener(
+            'lostpointercapture',
+            (loss) => {
+              if (loss.isTrusted && loss.pointerId === capture.pointerId && loss.buttons === 1) {
+                document.documentElement.dataset.marqueeCaptureLost = 'true';
+              }
+            },
+            { once: true }
+          );
+        },
+        { once: true, capture: true }
+      );
+    });
+
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await page.mouse.move(start.x + 1, start.y + 1);
+    await page.locator('[data-marquee-capture-id]').evaluate((target) => {
+      const pointerId = Number(target.getAttribute('data-marquee-capture-id'));
+      if (!target.hasPointerCapture(pointerId)) throw new Error('The marquee lost its pointer before the test release');
+      target.releasePointerCapture(pointerId);
+    });
+    await page.mouse.move(end.x, end.y, { steps: 8 });
+    await expect(page.locator('html')).toHaveAttribute('data-marquee-capture-lost', 'true');
+    await page.mouse.up();
+    await expect(undo).toBeDisabled();
+    expect(await hasNoCommittedAnts(page)).toBe(true);
+
+    await dragOnCanvas(page, start, end, { steps: 8 });
+    await waitForCommittedAnts(page, 'the selection after a fresh drag');
+    await expect(undo).toBeEnabled();
+  });
+
   test('the Style select swaps fields for rectangular marquee', async ({ page }) => {
     await clickToolButton(page, 'rectangular-selection');
     const style = marqueeBar(page);

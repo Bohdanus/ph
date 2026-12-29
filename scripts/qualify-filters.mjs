@@ -66,7 +66,13 @@ function changedPaths(root = ROOT) {
     const record = records[i];
     if (record.length < 4) continue;
     paths.push(record.slice(3));
-    if (record[0] === 'R' || record[0] === 'C') i += 1; // the next record is the rename source
+    // A rename or copy, staged or not, is followed by a record holding the bare source path. A rename changed the
+    // source too; a copy left it as it was.
+    const renamed = record[0] === 'R' || record[1] === 'R';
+    if (renamed || record[0] === 'C' || record[1] === 'C') {
+      i += 1;
+      if (renamed && records[i]) paths.push(records[i]);
+    }
   }
   return paths;
 }

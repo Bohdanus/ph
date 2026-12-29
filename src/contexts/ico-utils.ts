@@ -187,13 +187,24 @@ function decodeBmpIcon(data: Uint8Array): ReturnType<typeof decodeBmp> {
   new Uint8Array(synthetic, 14 + pixelDataOffset).set(data.subarray(pixelDataOffset, pixelDataOffset + xorSize));
 
   const decoded = decodeBmp(synthetic);
+  // A 32-bpp BI_RGB icon carries its transparency in the fourth byte of each XOR pixel, which `decodeBmp` rightly
+  // ignores for a plain BMP (PEWORK-1886). An icon whose fourth bytes are all zero does not use it, and keeps
+  // only its AND mask.
+  let hasXorAlpha = false;
+  if (layout.bitsPerPixel === 32 && layout.compression === 0) {
+    for (let at = pixelDataOffset + 3; !hasXorAlpha && at < pixelDataOffset + xorSize; at += 4) {
+      hasXorAlpha = data[at] !== 0;
+    }
+  }
   const maskOffset = pixelDataOffset + xorSize;
   for (let sourceY = 0; sourceY < height; sourceY++) {
     const targetY = height - sourceY - 1;
     const rowOffset = maskOffset + sourceY * maskStride;
     for (let x = 0; x < width; x++) {
+      const alphaOffset = (targetY * width + x) * 4 + 3;
+      if (hasXorAlpha) decoded.data[alphaOffset] = data[pixelDataOffset + sourceY * layout.rowStride + x * 4 + 3];
       const maskByte = data[rowOffset + Math.floor(x / 8)];
-      if (((maskByte >> (7 - (x % 8))) & 1) === 1) decoded.data[(targetY * width + x) * 4 + 3] = 0;
+      if (((maskByte >> (7 - (x % 8))) & 1) === 1) decoded.data[alphaOffset] = 0;
     }
   }
   return decoded;

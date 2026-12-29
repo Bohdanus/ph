@@ -49,6 +49,7 @@ import { trialClosure } from './closure-trial.mjs';
  * CI passed. Those are separate questions this read-only report does not answer (PEDEC-31 keeps them separate).
  */
 import { compareCodes } from './dispatch-validator.mjs';
+import { csvCell } from './csv-cell.mjs';
 
 export const ALLOWED_GIT_COMMANDS = Object.freeze(new Set(['rev-parse', 'cat-file', 'merge-base', 'log']));
 export const DEFAULT_REFS = Object.freeze(['origin/main', 'mirror/main']);
@@ -584,11 +585,6 @@ export function reconcileRows(input, git, options = {}) {
   for (const v of VERDICTS) counts[v] = rows.filter((r) => r.verdict === v).length;
   return { shallow, refs: [...refs], grepRef, refTips, counts, rows };
 }
-
-const csvCell = (value) => {
-  const text = String(value ?? '');
-  return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
-};
 
 /** One line per row: code,state,verdict,candidates,card_commits,reasons. */
 export function reconcileToCsv(report) {

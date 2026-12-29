@@ -1,4 +1,5 @@
 import React from 'react';
+import { TOOLBAR_NUMERIC_READOUT_BOLD_CLASS } from '../numeric-readout.ts';
 
 import { useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
 import type { PatchToolArgs } from '../../../tools/patch.ts';
@@ -35,7 +36,7 @@ const Patch: React.FC = () => {
         value={args.diffusion}
         onChange={(event) => patchToolArgs('patch', { diffusion: Number(event.target.value) })}
       />
-      <span className="text-[11px] font-bold text-gray-900 dark:text-gray-200">{args.diffusion}</span>
+      <span className={`${TOOLBAR_NUMERIC_READOUT_BOLD_CLASS} text-[11px]`}>{args.diffusion}</span>
     </div>
   );
 };

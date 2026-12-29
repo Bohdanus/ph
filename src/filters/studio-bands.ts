@@ -240,6 +240,8 @@ export function createStudioFilterJob(
   spec: StudioFilterSpec,
   options: StudioJobOptions = {}
 ): SlicedJob<Uint8ClampedArray> {
+  // The caller may retain a writable alias while this job yields between units.
+  spec = { ...spec };
   assertStudioFilterSpec(spec);
   const { width, height } = image;
   if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 0 || height < 0) {

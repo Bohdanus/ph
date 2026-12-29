@@ -105,21 +105,20 @@ const strokeCoreDistance = (pixels: readonly number[], stroke: Stroke) => {
   return Math.max(...pixelAt(pixels, middle, stroke.y).map((value, channel) => Math.abs(value - stroke.rgba[channel])));
 };
 
-/** Rows and columns within this of the stroke may differ from the file; the brush and its soft edge stay inside. */
+/** Rows and columns within this of a stroke may differ from what was under it; the brush and its soft edge stay inside. */
 const STROKE_REACH = 10;
 
-/** A photo with its stroke: the core is painted, and every pixel away from the stroke is the file's own. */
-function expectStroked(pixels: readonly number[], photo: Photo, stroke: Stroke): void {
+/** A raster with one more stroke: the core is painted, and every pixel away from the stroke is the base's own. */
+function expectStroked(pixels: readonly number[], base: readonly number[], stroke: Stroke): void {
   expect(strokeCoreDistance(pixels, stroke), 'the core of the stroke').toBeLessThanOrEqual(STROKE_CORE_DISTANCE);
-  const file = photoPixels(photo);
   const awayFromStroke = pixels.map((value, index) => {
     const x = Math.floor(index / 4) % SIZE;
     const y = Math.floor(index / 4 / SIZE);
     const near =
       x >= stroke.fromX - STROKE_REACH && x <= stroke.toX + STROKE_REACH && Math.abs(y - stroke.y) <= STROKE_REACH;
-    return near ? file[index] : value;
+    return near ? base[index] : value;
   });
-  expect(difference(awayFromStroke, file), 'every pixel away from the stroke').toBe('identical');
+  expect(difference(awayFromStroke, base), 'every pixel away from the stroke').toBe('identical');
 }
 
 async function enableSecondPhotoFlag(page: Page): Promise<void> {
@@ -272,7 +271,7 @@ async function strokePhoto(page: Page, photo: Photo, stroke: Stroke): Promise<nu
     .toBeLessThanOrEqual(STROKE_CORE_DISTANCE);
   await expect(getRedoButton(page)).toBeDisabled();
   const edited = await canvasPixels(page);
-  expectStroked(edited, photo, stroke);
+  expectStroked(edited, photoPixels(photo), stroke);
   return edited;
 }
 
@@ -305,16 +304,48 @@ async function holdLedgerBytes(page: Page, bytes: number): Promise<() => Promise
   return () => handle.evaluate((reservation) => reservation.fail());
 }
 
-const availableBytes = (page: Page): Promise<number> =>
+/** What the ledger holds, field by field: the same free total can hide a reservation that never became an allocation. */
+type Holdings = Readonly<{
+  /** Bytes of adopted allocations: the bitmap of an added photo. */
+  liveBytes: number;
+  /** Bytes reserved and not adopted: in these journeys, only what the harness itself reserves. */
+  unmaterializedBytes: number;
+  liveAllocations: number;
+  openReservations: number;
+}>;
+
+const NOTHING: Holdings = { liveBytes: 0, unmaterializedBytes: 0, liveAllocations: 0, openReservations: 0 };
+/** The harness's reservation for A, which the product does not charge. */
+const HARNESS_A: Holdings = { ...NOTHING, unmaterializedBytes: RASTER_BYTES, openReservations: 1 };
+/** That, and the retained raster of one added photo. */
+const HARNESS_A_AND_ADDED: Holdings = { ...HARNESS_A, liveBytes: RASTER_BYTES, liveAllocations: 1 };
+
+const holdings = (page: Page) =>
   page.evaluate(async () => {
     const { getWorkspaceLedger } = await import(
       new URL('/src/contexts/open-admission-gate.ts', window.location.origin).href
     );
-    return getWorkspaceLedger().snapshot().availableBytes as number;
+    const now = getWorkspaceLedger().snapshot();
+    return {
+      liveBytes: now.liveBytes,
+      unmaterializedBytes: now.unmaterializedBytes,
+      liveAllocations: now.liveAllocations,
+      openReservations: now.openReservations,
+      headroomBytes: now.headroomBytes,
+      cancelledBytes: now.cancelledBytes,
+      availableBytes: now.availableBytes,
+    };
   });
 
-async function expectAvailable(page: Page, bytes: number, message: string): Promise<void> {
-  await expect.poll(() => availableBytes(page), { message }).toBe(bytes);
+async function expectHoldings(page: Page, held: Holdings, message: string): Promise<void> {
+  await expect
+    .poll(() => holdings(page), { message })
+    .toEqual({
+      ...held,
+      headroomBytes: 0,
+      cancelledBytes: 0,
+      availableBytes: LEDGER_BUDGET_BYTES - held.liveBytes - held.unmaterializedBytes,
+    });
 }
 
 /**
@@ -368,21 +399,24 @@ async function expectHistoryEnds(page: Page, undo: boolean, redo: boolean): Prom
   await expect(getRedoButton(page)).toBeEnabled({ enabled: redo });
 }
 
-/** The History panel's entries as it lists them, newest first; the current one carries its marker. */
+/** The History panel's entries as it lists them, oldest first; the current one carries its marker. */
 const historyEntries = (page: Page) => page.getByTitle('Click to go back to this state');
 
 /** A and B with the same file name from different folders, each opened and stroked; B is left live. */
-async function openTwoStrokedPhotos(page: Page, testInfo: TestInfo): Promise<{ a: number[]; b: number[] }> {
+async function openTwoStrokedPhotos(
+  page: Page,
+  testInfo: TestInfo
+): Promise<{ a: number[]; b: number[]; releaseA: () => Promise<void> }> {
   const pathA = await writePhoto(testInfo, 'a', PHOTO_A);
   const pathB = await writePhoto(testInfo, 'b', PHOTO_B);
   await openPhotoA(page, pathA);
-  await holdLedgerBytes(page, RASTER_BYTES);
+  const releaseA = await holdLedgerBytes(page, RASTER_BYTES);
   const a = await strokePhoto(page, PHOTO_A, STROKE_A);
   await addSecondPhoto(page, pathB);
   await expectCanvas(page, photoPixels(PHOTO_B), 'B opens with exactly the pixels of its file');
   await expectHistoryEnds(page, false, false);
   const b = await strokePhoto(page, PHOTO_B, STROKE_B);
-  return { a, b };
+  return { a, b, releaseA };
 }
 
 /** Saves through the dialog and decodes the downloaded file outside the browser. */
@@ -433,7 +467,7 @@ test.describe('two photos through the real second-photo admission', () => {
     await expectCanvas(page, editedA, 'the refused photo leaves A as edited');
 
     const exportedEdit = await exportPng(page, testInfo, 'a-edited');
-    expectStroked(exportedEdit, PHOTO_A, STROKE_A);
+    expectStroked(exportedEdit, photoPixels(PHOTO_A), STROKE_A);
     expect(difference(exportedEdit, editedA)).toBe('identical');
 
     await getUndoButton(page).click();
@@ -477,7 +511,11 @@ test.describe('two photos opened through the test-only second-photo profile', ()
     await expectCanvas(page, a, 'the refused photo leaves A as edited');
     await expectHistoryEnds(page, true, false);
     expect(await decodes(), 'nothing was decoded for the refused photo').toEqual({ files: 0, images: 0 });
-    await expectAvailable(page, need - 1, 'the refusal holds nothing');
+    await expectHoldings(
+      page,
+      { ...NOTHING, unmaterializedBytes: LEDGER_BUDGET_BYTES - (need - 1), openReservations: 2 },
+      'the refusal holds nothing beside the harness reservations'
+    );
     await release();
 
     await addSecondPhoto(page, pathB);
@@ -486,7 +524,7 @@ test.describe('two photos opened through the test-only second-photo profile', ()
     expect(decoded.images, 'and its picture becomes the document bitmap').toBeGreaterThan(0);
     await expectCanvas(page, photoPixels(PHOTO_B), 'B opens with exactly the pixels of its file');
     await expectHistoryEnds(page, false, false);
-    await expectAvailable(page, LEDGER_BUDGET_BYTES - 2 * RASTER_BYTES, 'A and the rasters of B stay charged');
+    await expectHoldings(page, HARNESS_A_AND_ADDED, 'B holds its adopted raster and nothing else');
     await expect(tabs(page).nth(0)).toHaveAccessibleName('photo.png (1) unsaved changes');
     await expect(tabs(page).nth(1)).toHaveAccessibleName('photo.png (2)');
     const bFirst = await strokePhoto(page, PHOTO_B, STROKE_B);
@@ -498,6 +536,7 @@ test.describe('two photos opened through the test-only second-photo profile', ()
       .poll(async () => strokeCoreDistance(await canvasPixels(page), STROKE_B_SECOND))
       .toBeLessThanOrEqual(STROKE_CORE_DISTANCE);
     const b = await canvasPixels(page);
+    expectStroked(b, bFirst, STROKE_B_SECOND);
     const historyOfB = await historyEntries(page).allInnerTexts();
     expect(historyOfB, 'the added photo and its two strokes').toHaveLength(3);
 
@@ -539,7 +578,7 @@ test.describe('two photos opened through the test-only second-photo profile', ()
 
     const savedB = await exportPng(page, testInfo, 'saved-b');
     expect(difference(savedB, b), 'the download of B is B').toBe('identical');
-    expectStroked(savedB, PHOTO_B, STROKE_B);
+    expectStroked(savedB, fileB, STROKE_B);
     await expect(tabs(page).nth(1)).toHaveAccessibleName('saved-b');
     await expect(tabs(page).nth(0)).toHaveAccessibleName('photo.png unsaved changes');
 
@@ -547,7 +586,7 @@ test.describe('two photos opened through the test-only second-photo profile', ()
     await expectHistoryEnds(page, true, false);
     const savedA = await exportPng(page, testInfo, 'saved-a');
     expect(difference(savedA, a), 'the download of A is A').toBe('identical');
-    expectStroked(savedA, PHOTO_A, STROKE_A);
+    expectStroked(savedA, fileA, STROKE_A);
     await expect(tabs(page).nth(0)).toHaveAccessibleName('saved-a');
     await expect(tabs(page).nth(1)).toHaveAccessibleName('saved-b');
 
@@ -575,7 +614,8 @@ test.describe('two photos opened through the test-only second-photo profile', ()
   test('closing the live photo keeps the other one whole, and a third photo opens as itself', async ({
     page,
   }, testInfo) => {
-    const { a } = await openTwoStrokedPhotos(page, testInfo);
+    const { a, releaseA } = await openTwoStrokedPhotos(page, testInfo);
+    await expectHoldings(page, HARNESS_A_AND_ADDED, 'B is held before it is closed');
     const pathC = await writePhoto(testInfo, 'c', PHOTO_C);
 
     await tabs(page).nth(1).hover(); // The close button takes the pointer only while its photo is hovered.
@@ -584,7 +624,7 @@ test.describe('two photos opened through the test-only second-photo profile', ()
     await expect(page.getByRole('tablist', { name: 'Open photos' })).toHaveCount(0);
     await expectCanvas(page, a, 'A is shown with its own stroke');
     await expectHistoryEnds(page, true, false);
-    await expectAvailable(page, LEDGER_BUDGET_BYTES - RASTER_BYTES, 'closing B gives its charge back');
+    await expectHoldings(page, HARNESS_A, 'closing B gives back its holder and leaves the reservation for A');
     expect(difference(await exportPng(page, testInfo, 'survivor'), a)).toBe('identical');
     await getUndoButton(page).click();
     await expectCanvas(page, photoPixels(PHOTO_A), 'Undo on the survivor restores its file');
@@ -596,10 +636,19 @@ test.describe('two photos opened through the test-only second-photo profile', ()
     const fileC = photoPixels(PHOTO_C);
     await expectCanvas(page, fileC, 'C opens with exactly the pixels of its file');
     await expectHistoryEnds(page, false, false);
-    await expectAvailable(page, LEDGER_BUDGET_BYTES - 2 * RASTER_BYTES, 'C is charged once');
+    await expectHoldings(page, HARNESS_A_AND_ADDED, 'C holds one adopted raster');
     expect(difference(await exportPng(page, testInfo, 'third'), fileC)).toBe('identical');
     await showPhoto(page, 0, a, 'A is unchanged by C');
     await showPhoto(page, 1, fileC, 'C is unchanged by A');
+
+    await tabs(page).nth(1).hover();
+    // Saving C named it after its download, and it is clean, so its button offers a plain close.
+    await page.getByRole('button', { name: 'Close third', exact: true }).click();
+    await expect(page.getByRole('tablist', { name: 'Open photos' })).toHaveCount(0);
+    await expectCanvas(page, a, 'A is shown after C is closed');
+    await expectHoldings(page, HARNESS_A, 'closing C gives back its holder');
+    await releaseA();
+    await expectHoldings(page, NOTHING, 'nothing is left on the ledger');
   });
 });
 
@@ -634,14 +683,44 @@ async function downloadRgba(page: Page, testInfo: TestInfo, name: string): Promi
   return rgbaOf(bytes);
 }
 
-/** Draws on the live photo and returns its raster as History repaints it, not as the live preview left it. */
+/**
+ * A photograph with its stroke: the core is painted at three places along it, and every byte away from the stroke is
+ * the file's own.
+ */
+function expectPhotographStroked(raster: Buffer, file: Buffer, stroke: Stroke): void {
+  for (const x of [stroke.fromX + 20, (stroke.fromX + stroke.toX) / 2, stroke.toX - 20]) {
+    const at = (stroke.y * CROP + x) * 4;
+    const far = Math.max(...stroke.rgba.map((value, channel) => Math.abs(raster[at + channel]! - value)));
+    expect(far, `the core of the stroke at (${x}, ${stroke.y})`).toBeLessThanOrEqual(STROKE_CORE_DISTANCE);
+  }
+  const awayFromStroke = Buffer.from(raster);
+  for (let y = stroke.y - STROKE_REACH; y <= stroke.y + STROKE_REACH; y += 1) {
+    const from = (y * CROP + stroke.fromX - STROKE_REACH) * 4;
+    const to = (y * CROP + stroke.toX + STROKE_REACH + 1) * 4;
+    file.copy(awayFromStroke, from, from, to);
+  }
+  expect(awayFromStroke.equals(file), 'every byte away from the stroke').toBe(true);
+}
+
+/** Draws on the live photo, checks exact Undo and Redo, and returns its raster as History repaints it. */
 async function strokePhotograph(page: Page, stroke: Stroke, file: Buffer): Promise<Buffer> {
   await drawStroke(page, stroke, { width: CROP, height: CROP });
   await getUndoButton(page).click();
-  await expect.poll(async () => (await canvasRgba(page)).equals(file)).toBe(true);
+  await expect
+    .poll(async () => (await canvasRgba(page)).equals(file), { message: 'Undo restores the file' })
+    .toBe(true);
+  await expect(getUndoButton(page), 'the stroke is the one History entry').toBeDisabled();
   await getRedoButton(page).click();
-  await expect.poll(async () => (await canvasRgba(page)).equals(file)).toBe(false);
-  return canvasRgba(page);
+  await expect.poll(async () => (await canvasRgba(page)).equals(file), { message: 'Redo paints' }).toBe(false);
+  await expect(getRedoButton(page)).toBeDisabled();
+  const edited = await canvasRgba(page);
+  expectPhotographStroked(edited, file, stroke);
+  // A second round: the stroke History repaints is the same to the byte every time.
+  await getUndoButton(page).click();
+  await expect.poll(async () => (await canvasRgba(page)).equals(file), { message: 'Undo again' }).toBe(true);
+  await getRedoButton(page).click();
+  await expect.poll(async () => (await canvasRgba(page)).equals(edited), { message: 'Redo is exact' }).toBe(true);
+  return edited;
 }
 
 type Tile = { width: number; height: number; data: number[] };

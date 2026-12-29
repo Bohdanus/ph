@@ -1105,6 +1105,38 @@ describe('determinism and the digest', () => {
   });
 });
 
+describe('CSV text a spreadsheet would read as a formula', () => {
+  const cellFor = (code) =>
+    reportToCsv({ rows: [{ code, id: -1, state: 'Proposed', lane: 'blocked', eligible: false, reasons: [] }] }).slice(
+      'code,id,state,lane,eligible,reasons\n'.length,
+      -',-1,Proposed,blocked,false,\n'.length
+    );
+
+  it('marks formula-leading text as text, also behind whitespace and in full width', () => {
+    for (const [code, cell] of [
+      ['=1+1', "'=1+1"],
+      ['+SUM(A1)', "'+SUM(A1)"],
+      ['-2', "'-2"],
+      ['@cmd', "'@cmd"],
+      ['  =A1', "'  =A1"],
+      ['\tplain', "'\tplain"],
+      ['\rplain', '"\'\rplain"'],
+      ['\nplain', '"\'\nplain"'],
+      ['\n=A1', '"\'\n=A1"'],
+      ['\uFF1D1', "'\uFF1D1"],
+      ['=HYPERLINK("x","y")', '"\'=HYPERLINK(""x"",""y"")"'],
+    ]) {
+      expect(cellFor(code), JSON.stringify(code)).toBe(cell);
+    }
+  });
+
+  it('leaves ordinary labels and negative numbers alone', () => {
+    for (const code of ['PEWORK-1', 'REVIEW-SUMMARY', 'a=b', 'x - y', 'me@host', ' plain', '']) {
+      expect(cellFor(code), JSON.stringify(code)).toBe(code);
+    }
+  });
+});
+
 describe('input validation', () => {
   it('rejects a malformed snapshot with a TypeError and reports a malformed row instead of dropping it', () => {
     for (const bad of [
