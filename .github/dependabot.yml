@@ -8,6 +8,8 @@ updates:
     groups:
       minor-and-patch:
         update-types: [minor, patch]
+        # Playwright moves only with the Chrome for Testing pin (docs/TESTING.md), so it gets its own pull request.
+        exclude-patterns: ['@playwright/test', 'playwright', 'playwright-core']
     commit-message:
       prefix: 'deps'
   - package-ecosystem: 'github-actions'
