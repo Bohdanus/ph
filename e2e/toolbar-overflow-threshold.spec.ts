@@ -191,13 +191,13 @@ test.describe('options bar at its overflow width', () => {
   // Known defect: once More is shown it takes room from the row it is measured against, so a window that grows to
   // this width keeps the slider in More, and one that shrinks to it keeps the slider on the bar.
   test('a window width shows the same bar whether it was reached by growing or shrinking', async ({ page }) => {
-    test.fail();
     await openTextTool(page);
     const width = await thresholdWidth(page);
 
     await atWidth(page, 800);
     await atWidth(page, width);
 
+    test.fail(); // Only from here: a failure above is not the known defect.
     expect(await inMore(page)).toBe(false);
   });
 
