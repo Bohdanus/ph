@@ -471,6 +471,20 @@ describe('PEDEC-50 mounted semantic transaction boundary (PEMSG-7789, PEMSG-7800
     expect(typeof sharedLedger.release).toBe('undefined');
   });
 
+  it.fails('does not expose the live Store History array through its observation API', async () => {
+    const editor = await mountTwoPhotos();
+    const before = acceptedState(editor.live());
+    const history = editor.live().history;
+    const acceptedHistory = [...history];
+
+    try {
+      attemptLegacyMutation(() => history.splice(0, history.length));
+      expect(acceptedState(editor.live())).toEqual(before);
+    } finally {
+      if (history.length !== acceptedHistory.length) history.splice(0, history.length, ...acceptedHistory);
+    }
+  });
+
   it.fails.each(['disposeDocument', 'settleDocumentReleases'] as const)(
     'cannot retire accepted parked resource custody through %s',
     async (operation) => {
