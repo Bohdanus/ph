@@ -40,6 +40,7 @@ function fixture() {
   write(join(root, 'base.txt'), 'main moves\n');
   g('add', '-A');
   g('commit', '--quiet', '-m', 'main moves on');
+  g('branch', 'merged', 'main');
   return root;
 }
 
