@@ -47,7 +47,8 @@ const activeId = () => state().activeLayerId!;
 const stack = () => getSortedLayersArray(state().layers).map((layer) => layer.id);
 const places = () => getSortedLayersArray(state().layers).map((layer) => [layer.id, layer.name, layer.order]);
 
-function newLayer(above: string) {
+/** New Layer above `above`; without one the row records no anchor and the layer goes on top. */
+function newLayer(above?: string) {
   act(() => {
     probeRef.current!.layers.createBlankLayer(
       { color: '#ffffff', opacity: 0, pos: { x: 0, y: 0, ...SIZE } },
@@ -185,6 +186,75 @@ describe('a chain of three creations', () => {
   });
 });
 
+describe('two switched-off layers, each with a later one above it', () => {
+  it.each([
+    ['neither row records an anchor', false],
+    ['only the first records one', true],
+  ])('keeps the later layers in order when %s', async (_label, anchored) => {
+    a = newLayer(anchored ? base : undefined);
+    b = newLayer();
+    const aboveA = newLayer(a);
+    const aboveB = newLayer(b);
+    expect(stack()).toEqual([base, a, aboveA, b, aboveB]);
+
+    await toggle(createRow(a));
+    await expectStackAfterToggling(b, [base, aboveA, aboveB]);
+  });
+});
+
+describe('Layer from Background switched off along with the row that opened the Background', () => {
+  const bitmap = Object.assign(document.createElement('canvas'), SIZE);
+  const image = { kind: 'image' as const, bitmap, pos: { x: 0, y: 0, ...SIZE } };
+  const blank = { kind: 'blank' as const, color: '#ffffff', opacity: 0, pos: { x: 0, y: 0, ...SIZE } };
+  const create = (id: string, layerId: string, extra: Partial<HistoryItem>): HistoryItem => ({
+    id,
+    layerId,
+    actionName: NEW_LAYER_ACTION,
+    ...extra,
+  });
+  const replay = (history: readonly HistoryItem[]) =>
+    Object.values(
+      replayHistory(history, history.length - 1, SIZE, {
+        createLayer: ({ layerId, layers, source, insertAfterLayerId }) =>
+          createLayerSource({ layerId, layers, source, insertAfterLayerId }),
+        applyRasterTool: (layer) => layer,
+      }).layers
+    )
+      .sort((left, right) => left.order - right.order)
+      .map((layer) => layer.id);
+
+  it('refuses a layer added above the Background instead of putting it on top', () => {
+    expect(() =>
+      replay([
+        create('open', 'background', { disabled: true, layerSource: { ...image, isBedrock: true, size: SIZE } }),
+        create('top', 'top', { layerSource: blank }),
+        create('from', 'background', { disabled: true, layerSource: { ...image, fromBackground: true } }),
+        create('later', 'later', { layerSource: blank, insertAfterLayerId: 'background' }),
+      ])
+    ).toThrow(/missing layer "background"/);
+  });
+
+  it('follows a switched-off layer down to the Background that Layer from Background brings back', () => {
+    const history = [
+      create('open', 'background', { disabled: true, layerSource: { ...image, isBedrock: true, size: SIZE } }),
+      create('a', 'a', { disabled: true, layerSource: blank, insertAfterLayerId: 'background' }),
+      create('from', 'background', { layerSource: { ...image, fromBackground: true } }),
+      create('later', 'later', { layerSource: blank, insertAfterLayerId: 'a' }),
+    ];
+    const converted = legacyHistoryToDurable(history, { documentId: 'from-background' });
+
+    expect(replay(history)).toEqual(['background', 'later']);
+    expect(converted.diagnostics.filter((diagnostic) => diagnostic.severity === 'error')).toEqual([]);
+    const durable = replayDurableDocument(converted.document, converted.document.history.length);
+    expect(
+      Object.values(durable.layers)
+        .map(({ snapshot }) => snapshot)
+        .sort((left, right) => left.order - right.order)
+        .map((snapshot) => snapshot.id)
+    ).toEqual(['background', 'later']);
+  });
+});
+
 describe('what happened between the creation and the click', () => {
   it('keeps a layer inserted under the missing one underneath the later layer', async () => {
     a = newLayer(base);
@@ -261,6 +331,69 @@ describe('an anchor that no row created', () => {
     expect(diagnostics.filter((diagnostic) => diagnostic.severity === 'error')).toEqual([
       expect.objectContaining({ message: expect.stringContaining('never-created') }),
     ]);
+  });
+});
+
+// The rule in one line: switching creations off leaves the other layers in the order they had with every row on.
+describe('every way of stacking four new layers, with every set of those rows switched off', () => {
+  const blank = { kind: 'blank' as const, color: '#ffffff', opacity: 0, pos: { x: 0, y: 0, ...SIZE } };
+  const row = (layerId: string, insertAfterLayerId?: string): HistoryItem => ({
+    id: layerId,
+    layerId,
+    actionName: NEW_LAYER_ACTION,
+    layerSource: blank,
+    ...(insertAfterLayerId === undefined ? {} : { insertAfterLayerId }),
+  });
+  /** Each new layer records no anchor, or one of the layers already there. */
+  const histories = ['a', 'b', 'c', 'd'].reduce<HistoryItem[][]>(
+    (partial, layerId) =>
+      partial.flatMap((history) =>
+        [undefined, ...history.map((item) => item.layerId)].map((anchor) => [...history, row(layerId, anchor)])
+      ),
+    [[row('base')]]
+  );
+  const ordered = (layers: Record<string, { id: string; order: number }>) =>
+    Object.values(layers)
+      .sort((left, right) => left.order - right.order)
+      .map((layer) => layer.id);
+  const replay = (history: readonly HistoryItem[]) =>
+    ordered(
+      replayHistory(history, history.length - 1, SIZE, {
+        createLayer: ({ layerId, layers, source, insertAfterLayerId }) =>
+          createLayerSource({ layerId, layers, source, insertAfterLayerId }),
+        applyRasterTool: (layer) => layer,
+      }).layers
+    );
+
+  it('matches the all-on stack without them, in the legacy and the durable replay', () => {
+    const wrong: string[] = [];
+    let cases = 0;
+    for (const history of histories) {
+      const allOn = replay(history);
+      for (let mask = 1; mask < 16; mask += 1) {
+        const toggled = history.map((item, index) =>
+          index > 0 && mask & (1 << (index - 1)) ? { ...item, disabled: true } : item
+        );
+        const expected = allOn.filter((id) => !toggled.find((item) => item.layerId === id)!.disabled).join();
+        const converted = legacyHistoryToDurable(toggled, { documentId: 'exhaustive' });
+        const durable = replayDurableDocument(converted.document, converted.document.history.length);
+        const found = [
+          replay(toggled).join(),
+          ordered(
+            Object.fromEntries(Object.values(durable.layers).map(({ snapshot }) => [snapshot.id, snapshot]))
+          ).join(),
+        ];
+        cases += 1;
+        if (found.some((value) => value !== expected)) {
+          wrong.push(
+            `${history.map((item) => item.insertAfterLayerId ?? '-').join(' ')} off ${mask}: ${found.join(' | ')}`
+          );
+        }
+      }
+    }
+
+    expect(cases).toBe(1800);
+    expect(wrong).toEqual([]);
   });
 });
 

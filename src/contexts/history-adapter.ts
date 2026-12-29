@@ -1431,17 +1431,26 @@ export function legacyHistoryToDurable(
       const source = legacyLayerSourceFromItem(item);
       if ((item.actionName === NEW_LAYER_ACTION || (item.actionName === TOOL_ACTION && source)) && source) {
         const insertAfterLayerId = anchors.resolve(item.insertAfterLayerId, (id) => currentLayers.has(id));
-        const runtimeLayer = sourceToRuntimeLayer(item.layerId, source, currentLayers, insertAfterLayerId);
-        const layer = convertLayer(runtimeLayer, assetOwnerId, registry);
-        if (enabled) {
-          setLayerMapEntryAfter(currentLayers, layer.id, layer, insertAfterLayerId);
-          anchors.added(layer.id, item.insertAfterLayerId);
-        } else {
+        // Before the conversion below, which can refuse: what hangs off this row still has to be followed.
+        if (!enabled && !(source.kind === 'image' && source.fromBackground === true)) {
           anchors.skip(
             item.layerId,
             item.insertAfterLayerId,
             [...currentLayers.values()].map((present) => [present.id, present.order] as const)
           );
+        }
+        // A switched-off create is recorded even when its own place cannot be told: only what hangs off it is refused.
+        const placeable = enabled || (insertAfterLayerId !== undefined && currentLayers.has(insertAfterLayerId));
+        const runtimeLayer = sourceToRuntimeLayer(
+          item.layerId,
+          source,
+          currentLayers,
+          placeable ? insertAfterLayerId : undefined
+        );
+        const layer = convertLayer(runtimeLayer, assetOwnerId, registry);
+        if (enabled) {
+          setLayerMapEntryAfter(currentLayers, layer.id, layer, insertAfterLayerId);
+          anchors.added(layer.id, item.insertAfterLayerId);
         }
         operation = Object.freeze({
           kind: 'create-layer',

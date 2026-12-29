@@ -33,7 +33,8 @@ export function insertLayerRecordAfter(layers: LayersRecord, layer: Layer, after
  * Where a create goes when the layer it was added above is missing because the History row that made it is switched off
  * (PEWORK-1882). Each switched-off layer keeps the layer it sits directly on, as if it were still there, and the
  * recorded anchor is followed down through them. Anything else is handed back as recorded, so that it is still refused:
- * an anchor no switched-off row made, one with nothing under it, or one that a reorder has since disturbed.
+ * an anchor no switched-off row made, one with nothing under it, one whose layer underneath has since been deleted,
+ * or one that a reorder has since disturbed.
  */
 export function createInsertionAnchors() {
   /** Switched-off layer to the layer directly under it, present or switched off; null once that cannot be told. */
@@ -42,6 +43,18 @@ export function createInsertionAnchors() {
   /** A layer went directly above `under`, so whatever switched-off layer sat there now sits on the new one. */
   const insertedAbove = (under: LayerId, layerId: LayerId): void => {
     for (const [id, value] of below) if (value === under && id !== layerId) below.set(id, layerId);
+  };
+
+  /** The highest switched-off layer stacked directly on `id`, or `id` itself. */
+  const topOfSwitchedOff = (id: LayerId): LayerId => {
+    const seen = new Set([id]);
+    let top = id;
+    for (const entries = [...below]; ;) {
+      const next = entries.find(([other, under]) => under === top && !seen.has(other));
+      if (!next) return top;
+      top = next[0];
+      seen.add(top);
+    }
   };
 
   return {
@@ -63,12 +76,15 @@ export function createInsertionAnchors() {
     /** A switched-off create, with its anchor as recorded. `stack` is each present layer and its order. */
     skip(layerId: LayerId, anchorId: LayerId | undefined, stack: ReadonlyArray<readonly [LayerId, number]>): void {
       const present = new Set(stack.map(([id]) => id));
-      // A create that names a layer already there replaces it (Layer from Background), so nothing goes missing.
-      if (present.has(layerId)) return;
-      // With no anchor the layer would have gone on top.
+      // A create that names a layer already there, or already switched off, gives that layer no new place.
+      if (present.has(layerId) || below.has(layerId)) return;
+      // With no anchor the layer would have gone on top, above any switched-off layer already up there.
+      const top = [...stack].sort((left, right) => left[1] - right[1]).at(-1)?.[0];
       const under =
         anchorId === undefined
-          ? [...stack].sort((left, right) => left[1] - right[1]).at(-1)?.[0]
+          ? top === undefined
+            ? undefined
+            : topOfSwitchedOff(top)
           : present.has(anchorId) || below.has(anchorId)
             ? anchorId
             : undefined;

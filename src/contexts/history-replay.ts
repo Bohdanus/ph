@@ -225,9 +225,12 @@ export function replayHistory(
     const item = history[index];
     if (!item) continue;
     if (item.disabled) {
+      const skipped = item.layerSource ?? (item.args as LayerSource | undefined);
+      // Layer from Background replaces the Background, so switching it off takes no layer out of the stack.
       if (
-        item.actionName === NEW_LAYER_ACTION ||
-        (item.actionName === TOOL_ACTION && item.layerSource?.kind === 'tool')
+        (item.actionName === NEW_LAYER_ACTION ||
+          (item.actionName === TOOL_ACTION && item.layerSource?.kind === 'tool')) &&
+        !(skipped?.kind === 'image' && skipped.fromBackground === true)
       ) {
         anchors.skip(
           item.layerId,
