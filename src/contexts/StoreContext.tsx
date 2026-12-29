@@ -1,4 +1,4 @@
-import { openPhysicalScope, pageView } from './open-physical-scope.ts';
+import { openPhysicalScope, pageView, type HeavyRelease } from './open-physical-scope.ts';
 import { finishDisposals } from './disposal-errors.ts';
 import { createEditorAuthority, type EditorAuthority } from './editor-authority.ts';
 import { WorkspaceProviderWithAuthority } from './WorkspaceContext.tsx';
@@ -2058,7 +2058,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     // The pending bitmaps of this composition are heavy memory the page cannot see: no Open, drop, Add Photo or Recover starts until
     // it has settled, and none is told "memory unconfirmed" for longer than the composition runs (PEWORK-1750).
     // One acquisition: taken only while no file or topology command holds the page, as a file is taken only while no heavy work does.
-    let releaseHeavy: (() => void) | null = null;
+    let releaseHeavy: HeavyRelease | null = null;
     try {
       releaseHeavy = holdForegroundMemory('store: durable composition in flight');
       if (!releaseHeavy) {
@@ -2072,6 +2072,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         operationSetRevision: document.durableRevision,
         assetRegistry: registry,
         memoryLedger: getWorkspaceLedger(),
+        operationOwner: releaseHeavy,
       });
       assertFresh();
       detached = composite.takeLayers();

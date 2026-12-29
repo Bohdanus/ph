@@ -22,6 +22,7 @@ import { finishDisposals } from './disposal-errors.ts';
 import { drawEvaluatedPresentation, evaluatePresentationForDraw } from './presentation-evaluator.ts';
 import { releaseCanvas } from '../util/release-canvas.ts';
 import { reserveCompositionBacking } from './physical-backing-custody.ts';
+import { beginHeavyResource, pageView, type HeavyResource } from './open-physical-scope.ts';
 
 export type DurableCompositorRequest = Omit<MaterializationRequest, 'frame'> &
   Readonly<{
@@ -134,6 +135,8 @@ function hasOnlyAffineOperations(layer: DurableReplayLayer): boolean {
 }
 
 function assertCompositionCurrent(request: MaterializationRequest): void {
+  if (request.operationCurrent && !request.operationCurrent())
+    throw new DOMException('Durable composition operation revoked', 'AbortError');
   if (request.signal?.aborted) throw new DOMException('Durable composition aborted', 'AbortError');
   if (request.assetRegistry.getDocumentGeneration(request.documentId) !== request.baselineAssetGeneration) {
     throw new DOMException('Materialization invalidated by document disposal', 'AbortError');
@@ -248,18 +251,83 @@ export async function composeDurableDocument(
   replay: DurableReplayResult,
   request: DurableCompositorRequest
 ): Promise<DurableComposite> {
+  // A standalone composition is a legitimate independent entry only when the
+  // page grants it a real operation. A nested composition must carry the
+  // exact parent owner; never borrow an ambient or unrelated heavy grant.
+  assertCompositionCurrent(request);
+  const own = request.operationOwner === undefined;
+  const owner = request.operationOwner ?? pageView().holdHeavy('standalone durable composition');
+  if (!owner) throw new DOMException('Durable composition refused: another operation owns the page', 'AbortError');
+  const producer = beginHeavyResource(owner);
+  if (!producer) {
+    if (own) owner();
+    throw new DOMException('Durable composition has no live operation authority', 'AbortError');
+  }
+  let handedOver = false;
+  try {
+    producer.start();
+    const composite = await composeOwnedDocument(
+      replay,
+      {
+        ...request,
+        operationOwner: owner,
+        operationCurrent: producer.current,
+      },
+      producer
+    );
+    try {
+      if (!producer.current()) throw new DOMException('Durable composition operation revoked', 'AbortError');
+    } catch (error) {
+      settleCleanup([composite.release], true);
+      throw error;
+    }
+    handedOver = true;
+    return {
+      ...composite,
+      release() {
+        try {
+          composite.release();
+        } finally {
+          // Any unsettled fresh backing remains owned by its page retirement receipt after this child ends.
+          producer.finish();
+          if (own) owner();
+        }
+      },
+    };
+  } finally {
+    if (!handedOver) {
+      producer.finish();
+      if (own) owner();
+    }
+  }
+}
+
+async function composeOwnedDocument(
+  replay: DurableReplayResult,
+  request: DurableCompositorRequest,
+  producer: HeavyResource
+): Promise<DurableComposite> {
   const { frame = replay.frame, ...materializationRequest } = request;
   // PEWORK-1739: a composition whose authority is already gone allocates nothing, not even the document-sized scratch.
   assertCompositionCurrent(materializationRequest);
   const convert: ((source: ImageBitmapSource) => Promise<ImageBitmap>) | undefined = globalThis.createImageBitmap;
-  const custody = reserveCompositionBacking(request.memoryLedger ?? null, frame.width, frame.height, Boolean(convert));
+  const custody = reserveCompositionBacking(
+    request.memoryLedger ?? null,
+    frame.width,
+    frame.height,
+    Boolean(convert),
+    producer
+  );
   let canvas: ReturnType<typeof createCanvas> | undefined;
   let materialized: MaterializedDocument | undefined;
   let bitmap: BitmapSource | undefined;
 
   try {
+    assertCompositionCurrent(materializationRequest);
     canvas = createCanvas(frame.width, frame.height, (backing) => custody.frame.bind(backing));
+    assertCompositionCurrent(materializationRequest);
     custody.frame.confirm();
+    assertCompositionCurrent(materializationRequest);
     // Inside the try, so a surface that gives no context is still given back with the rest.
     const context = context2d(canvas);
     materialized = await materializeDocument(

@@ -28,7 +28,7 @@
  * publication still reaches the Store through an enclosing scope rather than by passing the permission to each write. Replacing
  * that delivery is the migration of the commands (PEDEC-50 phase 4); until then the Store refuses whatever is not inside it.
  */
-import { pageView, type PageView } from './open-physical-scope.ts';
+import { pageView, type PageView, type HeavyRelease } from './open-physical-scope.ts';
 
 /**
  * Thrown by a command's `runAsOwner` when the command no longer holds the custody it was given, before it runs the function. A
@@ -69,7 +69,7 @@ export function foregroundTopologyHeld(scope: PageView = pageView()): boolean {
  * bitmap): until the returned release is called, every producer the lanes admit asks and is refused, as for memory an earlier
  * command left unconfirmed. Releasing twice, or after the page was reset, is harmless.
  */
-export function holdForegroundMemory(label: string, scope: PageView = pageView()): (() => void) | null {
+export function holdForegroundMemory(label: string, scope: PageView = pageView()): HeavyRelease | null {
   return scope.holdHeavy(label);
 }
 

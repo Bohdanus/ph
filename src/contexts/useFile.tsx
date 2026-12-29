@@ -26,7 +26,7 @@ import {
   heldDocumentOperation,
   type DocumentOperationTicket,
 } from '../hooks/document-gesture.ts';
-import { openPhysicalScope, pageView } from './open-physical-scope.ts';
+import { openPhysicalScope, pageView, type HeavyRelease } from './open-physical-scope.ts';
 import { downloadBlob, loadDocumentFile, saveImageToDisk } from './image-load-save-utils.ts';
 import { exportCanvasSize, renderExportCanvas } from './export-canvas.ts';
 import {
@@ -786,7 +786,7 @@ export const FileProvider = ({ children }: FileProviderProps) => {
     let physicalSettled = false;
     // PEDEC-27 / PEWORK-290: the export's admission, held until the encode and download have finished.
     let exportLease: ExportMemoryLease | undefined;
-    let releasePhysical: (() => void) | null = null;
+    let releasePhysical: HeavyRelease | null = null;
     // The request this encode belongs to. Past this point the dialog may be closed or reopened under it.
     const operation = saveOperationRef.current;
     const isCurrentRequest = () => saveOperationRef.current === operation;
@@ -871,6 +871,7 @@ export const FileProvider = ({ children }: FileProviderProps) => {
               baselineAssetGeneration: getAssetRegistry().getDocumentGeneration(current.documentId),
               operationSetRevision: current.durableDocument.durableRevision,
               assetRegistry: getAssetRegistry(),
+              operationOwner: releasePhysical,
             });
             durableComposite = composite;
             composites.add(composite);

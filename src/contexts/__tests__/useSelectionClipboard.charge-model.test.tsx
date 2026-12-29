@@ -581,14 +581,14 @@ async function run(sequence: Sequence): Promise<Disagreement | null> {
         case 'layerViaCopy': {
           if (inShell || !kind) break;
           const want = predictCopy('layer');
+          const admitted = pastes.length === 0 && want.admitted;
           let ok = false;
           const revision = live().documentRevision;
           await act(async () => {
             ok = await harness.result.current.clipboard.layerViaCopy();
           });
           count(ok ? 'layer via copy admitted' : 'layer via copy refused');
-          if (ok !== want.admitted)
-            return { step, what: `${label}: Layer via Copy answered ${ok}, the model ${want.admitted}` };
+          if (ok !== admitted) return { step, what: `${label}: Layer via Copy answered ${ok}, the model ${admitted}` };
           if (ok) {
             const error = absorbNewLayers(ledgerOn ? want.snapshot! : 0, true);
             if (error) return { step, what: `${label}: ${error}` };
@@ -602,7 +602,7 @@ async function run(sequence: Sequence): Promise<Disagreement | null> {
           const named = live().selectionClipboard;
           const held = clipHeld && clip ? { canvas: clip.canvas, bytes: clip.bytes } : null;
           const bytes = named ? named.bitmap.width * named.bitmap.height * 4 : 0;
-          const admitted = !!named && (!ledgerOn || 2 * bytes <= availableNow());
+          const admitted = pastes.length === 0 && !!named && (!ledgerOn || 2 * bytes <= availableNow());
           const gate = deferred();
           gateNext = gate;
           const pendingBefore = ledger.snapshot().unmaterializedBytes + ledger.snapshot().headroomBytes;

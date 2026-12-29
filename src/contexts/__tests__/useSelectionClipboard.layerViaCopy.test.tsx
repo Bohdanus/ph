@@ -363,7 +363,16 @@ describe('useSelectionClipboard copy guards', () => {
     dispatchMock.mockClear();
     await expect(api.layerViaCopy()).resolves.toBe(true);
     expect(createLayerFromBitmapMock).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ pos: { x: 94, y: 94, width: 6, height: 6 } })
+      expect.objectContaining({ pos: { x: 94, y: 94, width: 6, height: 6 } }),
+      false,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      expect.any(Function)
     );
   });
 
@@ -402,7 +411,16 @@ describe('useSelectionClipboard copy guards', () => {
     dispatchMock.mockClear();
     await expect(api.layerViaCopy()).resolves.toBe(true);
     expect(createLayerFromBitmapMock).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ pos: { x: 89, y: 89, width: 12, height: 12 } })
+      expect.objectContaining({ pos: { x: 89, y: 89, width: 12, height: 12 } }),
+      false,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      expect.any(Function)
     );
   });
 });
@@ -453,7 +471,16 @@ describe('useSelectionClipboard layerViaCopy', () => {
     await expect(api.layerViaCopy()).resolves.toBe(true);
 
     expect(createLayerFromBitmapMock).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ pos: { x: 10, y: 20, width: 31, height: 41 } })
+      expect.objectContaining({ pos: { x: 10, y: 20, width: 31, height: 41 } }),
+      false,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      expect.any(Function)
     );
   });
 
@@ -464,7 +491,18 @@ describe('useSelectionClipboard layerViaCopy', () => {
 
     await expect(api.layerViaCopy()).resolves.toBe(true);
 
-    expect(createLayerFromBitmapMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: 'Layer 4' }));
+    expect(createLayerFromBitmapMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ name: 'Layer 4' }),
+      false,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      expect.any(Function)
+    );
   });
 
   it('does not repeat or overflow the copied layer number after an extreme rename', async () => {
@@ -478,7 +516,18 @@ describe('useSelectionClipboard layerViaCopy', () => {
 
     await expect(api.layerViaCopy()).resolves.toBe(true);
 
-    expect(createLayerFromBitmapMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: 'Layer 4' }));
+    expect(createLayerFromBitmapMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ name: 'Layer 4' }),
+      false,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      expect.any(Function)
+    );
   });
 
   it('falls back to the first selection flagged active when no id points at one', async () => {

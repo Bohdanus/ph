@@ -5,70 +5,121 @@ import type { Size } from './general-types.ts';
 import type { ImageLayerSource } from './layer-types.ts';
 import { getWorkspaceLedger } from './open-admission-gate.ts';
 import { FreshBacking } from './physical-backing-custody.ts';
-import { pageView } from './open-physical-scope.ts';
+import { beginHeavyResource, pageView, type HeavyRelease } from './open-physical-scope.ts';
 
 export type AppendCharge = Readonly<{
+  /** Last check before this producer submits its native work. */
+  start(): void;
+  current(): boolean;
   /** Gives back an untransferred grant, including a private result that failed confirmation. */
   abandon(): void;
   /** Bind and confirm exactly once BEFORE publication. The release owns only the exact fresh copy. */
   keep(copy: ImageBitmap): (() => void) | undefined;
+  /** Called after the exact Store edit was accepted and its retained result handed to the document. */
+  transfer(): void;
 }>;
 
 export type AppendAdmission =
   Readonly<{ ok: true; charge: AppendCharge }> | Readonly<{ ok: false; refusal: RasterCommandRefusal }>;
 
-const refused = (message: string): AppendAdmission => ({
-  ok: false,
-  refusal: { code: 'over-memory-budget', message },
-});
-
-export function admitAppendCopy(source: ImageLayerSource['bitmap'] | Size): AppendAdmission | null {
-  const ledger = getWorkspaceLedger();
+const refused = (message: string): AppendAdmission => ({ ok: false, refusal: { code: 'over-memory-budget', message } });
+const refusalMessage = 'Layer not added: the image size or available memory cannot be admitted.';
+function dimensions(source: ImageLayerSource['bitmap'] | Size) {
   const { naturalWidth, naturalHeight, width, height } = source as {
     naturalWidth?: number;
     naturalHeight?: number;
-    width?: number;
-    height?: number;
+    width: number;
+    height: number;
   };
-  const w = naturalWidth ?? (width as number);
-  const h = naturalHeight ?? (height as number);
+  return { w: naturalWidth ?? width, h: naturalHeight ?? height };
+}
+
+/** A real independent or explicitly delegated heavy owner is required even with no ledger. */
+export function admitAppendCopy(
+  source: ImageLayerSource['bitmap'] | Size | undefined,
+  owner: HeavyRelease
+): AppendAdmission {
+  const producer = beginHeavyResource(owner);
+  if (!producer) return refused('Layer not added: another operation owns the editor.');
+  let backing: FreshBacking | undefined;
   try {
-    const bytes = rgba8Bytes(w, h);
-    const backing = new FreshBacking(ledger, w, h, bytes);
-    // A real source object is not a fresh result, even if the native API unexpectedly returns it.
-    if ('getContext' in source || 'close' in source || 'naturalWidth' in source) pageView().noteBacking(source);
+    const ledger = getWorkspaceLedger();
+    const size = source ? dimensions(source) : undefined;
+    if (!producer.current()) throw new Error('Append authority ended before reservation');
+    // Without a qualified numerical policy an unmeasured native decoder still
+    // receives an exclusive receipt BEFORE submission; size is validated after bind.
+    backing = new FreshBacking(ledger, size?.w, size?.h, size ? rgba8Bytes(size.w, size.h) : 0);
+    if (source && ('getContext' in source || 'close' in source || 'naturalWidth' in source))
+      pageView().noteBacking(source);
+    const owned = backing;
+    let started = false;
     let spent = false;
     let kept = false;
     let abandoned = false;
+    const release = () => {
+      try {
+        owned.release();
+      } finally {
+        // An unsettled exact retirement receipt outlives this child and blocks new allocation admission.
+        if (owned.settled || owned.retirementTracked) producer.finish();
+      }
+    };
     return {
       ok: true,
       charge: {
+        start() {
+          producer.start();
+          started = true;
+        },
+        current: producer.current,
         abandon() {
           if (kept || abandoned) return;
           abandoned = true;
           spent = true;
-          backing.release();
+          release();
         },
         keep(copy) {
-          if (spent) return undefined;
+          if (spent || !started) return undefined;
           spent = true;
-          backing.bind(copy);
-          backing.confirm();
+          // Even a logically revoked producer must take custody of its genuine late result.
+          owned.bind(copy);
+          if (!producer.current()) throw new Error('Append authority ended during the native producer');
+          owned.confirm();
+          if (!producer.current()) throw new Error('Append authority ended during confirmation');
           kept = true;
-          return backing.release;
+          return release;
+        },
+        transfer() {
+          if (!kept) throw new Error('No private append result to transfer');
+          producer.finish();
         },
       },
     };
   } catch {
-    return refused('Layer not added: the image size or available memory cannot be admitted.');
+    try {
+      backing?.release();
+    } catch {
+      // Any unresolved release remains in the exact page retirement map.
+    } finally {
+      if (!backing || backing.settled || backing.retirementTracked) producer.finish();
+    }
+    return refused(refusalMessage);
   }
 }
 
-/** A probe takes no continuing ownership. */
-export function probeAppendCopy(size: Size): RasterCommandRefusal | null {
-  const admission = admitAppendCopy(size);
-  if (!admission) return null;
-  if (!admission.ok) return admission.refusal;
-  admission.charge.abandon();
-  return null;
+/** A probe is bytes-only: reserve and immediately fail, with no producer receipt or native allocation. */
+export function probeAppendCopy(source: ImageLayerSource['bitmap'] | Size): RasterCommandRefusal | null {
+  try {
+    const { w, h } = dimensions(source);
+    const bytes = rgba8Bytes(w, h);
+    const ledger = getWorkspaceLedger();
+    if (ledger) {
+      const grant = ledger.tryReserve(bytes, bytes);
+      if (!grant.ok) return { code: 'over-memory-budget', message: refusalMessage };
+      grant.reservation.fail();
+    }
+    return null;
+  } catch {
+    return { code: 'over-memory-budget', message: refusalMessage };
+  }
 }

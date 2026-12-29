@@ -47,8 +47,26 @@ interface Delegation {
   readonly result?: object;
 }
 
+/**
+ * A heavy release is also the exact operation capability. Only the scope that
+ * issued this function may authorize a child producer. The child remains pinned
+ * through native submission. If cleanup is still unsettled, its exact receipt
+ * stays in this scope and blocks producer/decode and allocating-topology
+ * admission until settlement; finishing the child cannot clear that receipt.
+ */
+declare const heavyReleaseBrand: unique symbol;
+export type HeavyRelease = (() => void) & { readonly [heavyReleaseBrand]: true };
+export type HeavyResource = Readonly<{
+  start(): void;
+  current(): boolean;
+  finish(): void;
+}>;
+type HeavyEntry = { label: string; accepting: boolean; children: Set<object> };
+
 /** Set by the class body, so the helpers meant for tests can reach the private fields without being members of the class. */
 let clearScope: (scope: OpenPhysicalScope) => void;
+let beginOwnedHeavyResource: (scope: OpenPhysicalScope, owner: HeavyRelease) => HeavyResource | null;
+let isOwnedHeavyResourceCurrent: (scope: OpenPhysicalScope, resource: HeavyResource) => boolean;
 let delegateAsDecoder: <T>(scope: OpenPhysicalScope, fn: () => T) => T;
 
 export class OpenPhysicalScope {
@@ -104,9 +122,13 @@ export class OpenPhysicalScope {
    * excludes, so taking the page for a file and taking it for heavy work are one check on one object, not a custody here and a
    * question registered beside it.
    */
-  readonly #heavy = new Set<object>();
+  readonly #heavy = new Set<HeavyEntry>();
+  readonly #heavyOwners = new WeakMap<HeavyRelease, HeavyEntry>();
+  readonly #heavyResources = new WeakSet<HeavyResource>();
 
   static {
+    beginOwnedHeavyResource = (scope, owner) => scope.#beginHeavyResource(owner);
+    isOwnedHeavyResourceCurrent = (scope, resource) => scope.#heavyResources.has(resource) && resource.current();
     clearScope = (scope) => {
       scope.#decoding.clear();
       scope.#reserved.clear();
@@ -356,7 +378,7 @@ export class OpenPhysicalScope {
    * page's questions is refused, until the returned release is called. Refused (null) while a file holds the page (outside its own
    * publication) or a topology command does. Releasing twice, or after a reset, is harmless.
    */
-  holdHeavy(label: string): (() => void) | null {
+  holdHeavy(label: string): HeavyRelease | null {
     if (this.#checkingMemory || this.#admittingProducer || this.#topology !== null || this.#heavy.size > 0) return null;
     this.#admittingProducer = true;
     try {
@@ -365,14 +387,65 @@ export class OpenPhysicalScope {
       if (this.retryUnsettledMemory()) return null;
       if ((this.#decoding.size > 0 || this.#reserved.size > 0) && !this.#insideValidDelegation()) return null;
       if (this.#topology !== null || this.#heavy.size > 0 || this.#retirements.size > 0) return null;
-      const entry = { label };
+      const entry: HeavyEntry = { label, accepting: true, children: new Set() };
       this.#heavy.add(entry);
-      return () => {
-        if (this.#heavy.delete(entry)) this.notifyIdle(entry);
-      };
+      const release = (() => {
+        entry.accepting = false;
+        this.#finishHeavy(entry);
+      }) as HeavyRelease;
+      this.#heavyOwners.set(release, entry);
+      return release;
     } finally {
       this.#admittingProducer = false;
     }
+  }
+
+  #finishHeavy(entry: HeavyEntry): void {
+    if (!entry.accepting && entry.children.size === 0 && this.#heavy.delete(entry)) this.notifyIdle(entry);
+  }
+
+  /**
+   * Demonstration for independent heavy operations: attach a private child to
+   * the exact still-live operation before reservation or a native factory.
+   * Open-specific explicit delegation is intentionally outside this pilot.
+   * The returned finish belongs to the resource factory, never the UI consumer.
+   */
+  #beginHeavyResource(owner: HeavyRelease): HeavyResource | null {
+    const entry = this.#heavyOwners.get(owner);
+    if (
+      !entry?.accepting ||
+      !this.#heavy.has(entry) ||
+      this.#reserved.size ||
+      this.#decoding.size ||
+      this.#topology !== null ||
+      this.#checkingMemory ||
+      this.#retirements.size
+    )
+      return null;
+    const child = {};
+    entry.children.add(child);
+    let started = false;
+    const current = () =>
+      entry.accepting &&
+      this.#heavy.has(entry) &&
+      entry.children.has(child) &&
+      !this.#reserved.size &&
+      !this.#decoding.size &&
+      this.#topology === null &&
+      !this.#checkingMemory &&
+      this.#retirements.size === 0;
+    const resource = Object.freeze({
+      current,
+      start() {
+        if (started || !current()) throw new Error('Resource producer has no live operation authority');
+        started = true;
+      },
+      finish: () => {
+        if (entry.children.delete(child)) this.#finishHeavy(entry);
+      },
+    });
+    this.#heavyResources.add(resource);
+    return resource;
   }
 
   /** Whether heavy work holds the page. */
@@ -529,6 +602,13 @@ export type PageView = Pick<
 >;
 
 export const pageView = (): PageView => appScope;
+
+/** Factory-only port: a closure issued by another scope cannot authorize work. */
+export const beginHeavyResource = (owner: HeavyRelease): HeavyResource | null =>
+  beginOwnedHeavyResource(appScope, owner);
+/** Lower factory gate: a structural fake or revoked child authorizes nothing. */
+export const isCurrentHeavyResource = (resource: HeavyResource): boolean =>
+  isOwnedHeavyResourceCurrent(appScope, resource);
 
 /**
  * Test cleanup: a test that left a decode pending must not make the next test's provider refuse. The registered questions are the

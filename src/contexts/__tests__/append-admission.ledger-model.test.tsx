@@ -282,7 +282,8 @@ function runScript(seed: number) {
       held: false,
       borrowed: !!options.borrowed,
       fitted: room() >= PEAK,
-      mayAdmit: live === 'live' && !gesture,
+      // PEDEC-50 first-wins: a genuinely held earlier producer excludes independent append even with free bytes.
+      mayAdmit: live === 'live' && !gesture && !requests.some((prior) => prior.held && prior.outcome === 'pending'),
     };
     requests.push(request);
     heldNext = !!options.held;

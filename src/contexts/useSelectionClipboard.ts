@@ -1,4 +1,4 @@
-import { pageView } from './open-physical-scope.ts';
+import { pageView, type HeavyRelease } from './open-physical-scope.ts';
 import { useLayoutEffect, useRef } from 'react';
 import type { Pos, Selection, SelectionClipboard, Size } from './general-types.ts';
 import { paintedDocument } from './painted-document.ts';
@@ -147,23 +147,8 @@ function drainStalledRetirements(): boolean {
   return stalledRetirements.length === 0;
 }
 
-/** A paste's charge that can be told to stay where it is: the one thing its `abandon` must never do for an uncertain bitmap. */
-type PasteCharge = AppendCharge & { retain: () => () => void };
-
-function pasteCharge(charge: AppendCharge): PasteCharge {
-  let retained = false;
-  return {
-    abandon: () => {
-      if (!retained) charge.abandon();
-    },
-    keep: (copy) => charge.keep(copy),
-    /** Stops `abandon` from crediting; the returned function is the one real credit, for when the cleanup is confirmed. */
-    retain: () => {
-      retained = true;
-      return () => charge.abandon();
-    },
-  };
-}
+/** System Paste now borrows the same owner-bound append charge, not another accounting receipt. */
+type PasteCharge = AppendCharge;
 
 /**
  * Ends a bitmap this paste rejected: its charge is returned only when its close is confirmed. When it throws, the charge stays
@@ -439,7 +424,10 @@ export const useSelectionClipboard = () => {
     }
   }
 
-  async function pasteSelectionClipboardForScope(scope: DocumentRequestScope): Promise<boolean> {
+  async function pasteSelectionClipboardForScope(
+    scope: DocumentRequestScope,
+    operationOwner: HeavyRelease
+  ): Promise<boolean> {
     // PEWORK-581: the clipboard survives into the workspace shell, where nothing can take the paste.
     if (isWorkspaceShell() || !isDocumentRequestCurrent(scope)) return false;
     const currentState = getCurrentState();
@@ -482,7 +470,13 @@ export const useSelectionClipboard = () => {
         },
         false,
         undefined,
-        (latest) => centredPastePos(latest, width, height)
+        (latest) => centredPastePos(latest, width, height),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        operationOwner
       );
       if (!created) return false;
     } catch (error) {
@@ -499,7 +493,17 @@ export const useSelectionClipboard = () => {
   }
 
   async function pasteSelectionClipboard(): Promise<boolean> {
-    return pasteSelectionClipboardForScope(captureDocumentRequestScope());
+    const scope = captureDocumentRequestScope();
+    const owner = pageView().holdHeavy('selection clipboard Paste');
+    if (!owner) {
+      reportAppendRefusal(STALLED_RETIREMENT_REFUSAL, commandStatusScope(getCurrentState()));
+      return false;
+    }
+    try {
+      return await pasteSelectionClipboardForScope(scope, owner);
+    } finally {
+      owner();
+    }
   }
 
   async function pasteSystemClipboardImage(scope = captureDocumentRequestScope()): Promise<boolean> {
@@ -513,7 +517,7 @@ export const useSelectionClipboard = () => {
     }
     const endWork = beginLayerWork(scope.documentId);
     try {
-      return await pasteSystemClipboardImageForScope(scope);
+      return await pasteSystemClipboardImageForScope(scope, releasePhysical);
     } finally {
       try {
         endWork();
@@ -523,7 +527,10 @@ export const useSelectionClipboard = () => {
     }
   }
 
-  async function pasteSystemClipboardImageForScope(scope: DocumentRequestScope): Promise<boolean> {
+  async function pasteSystemClipboardImageForScope(
+    scope: DocumentRequestScope,
+    operationOwner: HeavyRelease
+  ): Promise<boolean> {
     // Capture the policy before the permission prompt. Even a replacement using the same ledger is a new request.
     const policy = getExportMemoryPolicy();
     const gated = getWorkspaceLedger() !== null;
@@ -567,51 +574,45 @@ export const useSelectionClipboard = () => {
      * The refusal reports the stall, not the request that was cut short by it.
      */
     function mayStart() {
-      if (!isWanted()) return false;
+      if (!isWanted() || (charge && !charge.current())) return false;
       if (stalledRetirements.length === 0 && !pageView().retryUnsettledMemory()) return true;
       refusal = STALLED_RETIREMENT_REFUSAL;
       return false;
     }
 
     async function decodeImage(blob: Blob, mimeType: string): Promise<ImageBitmap> {
-      if (!gated) {
-        const bitmap = await decodePreflightedClipboardImage(blob, mimeType, mayStart);
-        const admitted = admitAppendCopy({ width: bitmap.width, height: bitmap.height });
-        if (!admitted?.ok) throw new ClipboardImageTurnedAway('The clipboard result could not be admitted');
-        charge = pasteCharge(admitted.charge);
-        privateRelease = charge.keep(bitmap);
-        if (!privateRelease) throw new ClipboardImageTurnedAway('Clipboard custody was refused');
-        return bitmap;
+      let size: Size | undefined;
+      // The unqualified mode can use other preflighted representations; it
+      // still takes an exclusive unmeasured child receipt BEFORE native work.
+      if (gated) {
+        if (stalledRetirements.length > 0) throw stalledRetirement();
+        const header = new Uint8Array(await blob.slice(0, PNG_HEADER_BYTES).arrayBuffer());
+        if (!isWanted()) throw new ClipboardImageTurnedAway('The clipboard request is no longer current');
+        if (stalledRetirements.length > 0) throw stalledRetirement();
+        const measured = admitPngHeader(header);
+        if (!measured.ok) throw new Error('Clipboard PNG header cannot be measured');
+        size = measured;
       }
-      // Another paste may have stalled while this one waited for its permission prompt or its bytes: nothing starts beside it.
-      if (stalledRetirements.length > 0) throw stalledRetirement();
-
-      const header = new Uint8Array(await blob.slice(0, PNG_HEADER_BYTES).arrayBuffer());
-      if (!isWanted()) throw new ClipboardImageTurnedAway('The clipboard request is no longer current');
-      // The header was awaited: a stall that began meanwhile stops this paste before it reserves anything.
-      if (stalledRetirements.length > 0) throw stalledRetirement();
-      const size = admitPngHeader(header);
-      if (!size.ok) throw new Error('Clipboard PNG header cannot be measured');
-      const admitted = admitAppendCopy(size);
-      if (!admitted) throw new ClipboardImageTurnedAway('The clipboard memory policy is no longer active');
+      const admitted = admitAppendCopy(size, operationOwner);
       if (!admitted.ok) {
         refusal = admitted.refusal;
         throw new ClipboardImageTurnedAway(admitted.refusal.message);
       }
-      const admission = pasteCharge(admitted.charge);
+      const admission = admitted.charge;
+      charge = admission;
+      privateRelease = undefined;
 
       try {
-        // The remaining steps (signature, file preflights, native decode, bitmap copy) ask `mayStart`, so a later stall also stops them.
+        admission.start();
         const bitmap = await decodePreflightedClipboardImage(blob, mimeType, mayStart, size);
-        charge = admission;
-        // A shared or malformed result is refused before the Store can publish it.
+        // Bind before checking late freshness: a genuine late result belongs to this receipt for retirement.
         privateRelease = admission.keep(bitmap);
         if (!privateRelease) throw new ClipboardImageTurnedAway('Clipboard custody was refused');
         return bitmap;
       } catch (error) {
         if (!retireRejectedBitmap(privateRelease, admission)) throw stalledRetirement();
-        // A stall that began while the file was loading comes back as the loader's own "superseded" error, which would only end
-        // this encoding: it ends the whole paste, so no other item is fetched, and what is reported is the stall.
+        charge = undefined;
+        privateRelease = undefined;
         if (!(error instanceof ClipboardImageTurnedAway) && stalledRetirements.length > 0 && isWanted()) {
           throw stalledRetirement();
         }
@@ -652,7 +653,11 @@ export const useSelectionClipboard = () => {
             // The charge goes with the raster: its owner's release closes it and only then gives the bytes back.
             const release = privateRelease;
             if (release) adoptLayerBitmaps([bitmap], { documentId: scope.documentId, release });
-          }
+            charge?.transfer();
+          },
+          undefined,
+          undefined,
+          operationOwner
         );
         if (created) accepted = true;
         return accepted;
@@ -676,6 +681,20 @@ export const useSelectionClipboard = () => {
 
   async function layerViaCopy(scope = captureDocumentRequestScope()): Promise<boolean> {
     if (!isDocumentRequestCurrent(scope)) return false;
+    const owner = pageView().holdHeavy('layer via copy');
+    if (!owner) {
+      reportAppendRefusal(STALLED_LAYER_REFUSAL, commandStatusScope(getCurrentState()));
+      return false;
+    }
+    try {
+      return await layerViaCopyOwned(scope, owner);
+    } finally {
+      owner();
+    }
+  }
+
+  async function layerViaCopyOwned(scope: DocumentRequestScope, owner: HeavyRelease): Promise<boolean> {
+    if (!isDocumentRequestCurrent(scope)) return false;
     if (!activeSelection || !canCopyFrom(canvasRef.current)) return false;
     if (refuseWhileDocumentGestureOpen()) return false;
     // Before the discard below, which cannot be taken back, and before anything is allocated (PEMSG-7630).
@@ -696,11 +715,22 @@ export const useSelectionClipboard = () => {
 
     // The snapshot is this command's own surface: the append keeps an immutable copy of it, never the surface itself.
     try {
-      const created = await createLayerFromBitmap({
-        bitmap: snapshot.bitmap,
-        name: getNextLayerName(Object.values(layers)),
-        pos: canvasToDocumentPos(snapshot.pos, documentFrame),
-      });
+      const created = await createLayerFromBitmap(
+        {
+          bitmap: snapshot.bitmap,
+          name: getNextLayerName(Object.values(layers)),
+          pos: canvasToDocumentPos(snapshot.pos, documentFrame),
+        },
+        false,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        owner
+      );
       if (!created) return false;
     } catch (error) {
       console.error('Unable to create a layer from the active selection', error);
