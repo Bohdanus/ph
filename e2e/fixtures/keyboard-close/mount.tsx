@@ -1,3 +1,10 @@
+/// <reference types="vite/client" />
+/// <reference path="../../../src/types/css-tree-subpaths.d.ts" />
+/// <reference path="../../../src/types/gifenc.d.ts" />
+/// <reference path="../../../src/types/lodash-es.d.ts" />
+/// <reference path="../../../src/types/pako.d.ts" />
+/// <reference path="../../../src/types/utif.d.ts" />
+
 import { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { AppKeyboardShortcuts } from '../../../src/components/Common/AppKeyboardShortcuts';
