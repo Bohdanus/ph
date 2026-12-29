@@ -14,6 +14,8 @@ const ACTIVATABLE = [
   '[role="option"]',
   '[role="switch"]',
   '[role="tab"]',
+  // A focusable element that acts on Enter itself without being one of the controls above.
+  '[data-enter-activates]',
 ].join(',');
 
 export function isActivatableTarget(target: EventTarget | null): boolean {
