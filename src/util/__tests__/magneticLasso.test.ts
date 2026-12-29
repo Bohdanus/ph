@@ -579,7 +579,7 @@ describe('findStrongestGradientPoint', () => {
     'leaves the cursor where it is over a featureless area at contrast 0, strength %s',
     (strength) => {
       expect(findStrongestGradientPoint(edgeMap, { x: 20, y: 10 }, 3, 0, strength)).toEqual({
-        point: { x: 20, y: 20 },
+        point: { x: 20, y: 10 },
         confidence: 0,
         gradient: 0,
         usedMagnetic: false,
