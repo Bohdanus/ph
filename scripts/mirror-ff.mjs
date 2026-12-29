@@ -6,7 +6,8 @@
  *
  * Origin is canonical; the mirror only ever follows it. Since PEWORK-410 this command pushes nothing itself: a
  * fast-forward is handed to `publish-main`, which holds the publication lease, runs (or, for a half-delivered
- * batch, reuses) the one full gate, waits for CI and confirms both push destinations. Run it from a CLEAN
+ * batch, reuses) the one full gate, validates the exact CI workflow precondition or waits for hosted CI, and
+ * confirms both push destinations. Run it from a CLEAN
  * worktree whose HEAD is the commit being published: the gate tests the working tree.
  *
  * It refuses when the mirror is not an ancestor of the target (mirror-only commits are proposals to merge and
@@ -16,7 +17,7 @@
  */
 import { spawnSync } from 'node:child_process';
 import { isEntryPoint } from './lib/entrypoint.mjs';
-import { exitCodeFor } from './lib/publication-guard.mjs';
+import { exitCodeFor, OUTCOME } from './lib/publication-guard.mjs';
 import { describeError, describeOutcome, publishMain } from './publish-main.mjs';
 
 /**
@@ -148,6 +149,9 @@ export async function main(argv, git = defaultRunGit, { publish = publishMain } 
   try {
     const result = await publish(target, { requireOrigin: true });
     out(describeOutcome(result));
+    if (result.outcome === OUTCOME.PUBLISHED && result.priorMirrorSha) {
+      out(`pre-push mirror/main: ${result.priorMirrorSha}`);
+    }
     return exitCodeFor(result.outcome);
   } catch (error) {
     process.stderr.write(`${describeError(error)}\n`);
