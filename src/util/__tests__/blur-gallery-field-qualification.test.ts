@@ -122,6 +122,16 @@ describe('sharp against blurred, red and blue', () => {
     expect(bytes(blurWithRadiusField(split, blueBlurred))).toEqual(bytes(split));
   });
 
+  it('still mixes where both sides have a radius of 1 px or more', () => {
+    const out = blurWithRadiusField(
+      split,
+      Float32Array.from({ length: 24 * 8 }, (_, index) => (index % 24 < 12 ? 2 : 6))
+    );
+
+    expect(pixel(out, 11, 4)[2]).toBeGreaterThan(0);
+    expect(pixel(out, 12, 4)[0]).toBeGreaterThan(0);
+  });
+
   it('softens only the blurred side when the guard is turned off', () => {
     const out = blurWithRadiusField(split, redBlurred, { protectSharp: false });
 
