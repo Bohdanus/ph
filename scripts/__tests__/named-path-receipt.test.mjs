@@ -156,7 +156,19 @@ describe('named path receipts', () => {
   });
 
   it('never converts missing objects or endpoints into unchanged or absent', () => {
-    expect(inspect(['missing-object'])[0]).toMatchObject({ status: 'unknown', reason: 'object-unavailable' });
+    expect(inspect(['missing-object'])[0]).toMatchObject({
+      status: 'unknown',
+      reason: 'object-unavailable',
+      git: { command: 'cat-file', kind: 'exit' },
+    });
+    // Read, but not a file: no Git read failed, so there is nothing to report about Git.
+    expect(inspect(['directory'])[0]).not.toHaveProperty('git');
+    expect(inspect(['unchanged'], { headSha: 'e'.repeat(40) })[0]).toMatchObject({
+      reason: 'endpoint-unavailable',
+      git: { command: 'cat-file', kind: 'exit' },
+      base: { oid: firstBlob },
+      head: null,
+    });
     expect(inspect(['unchanged'], { headSha: 'e'.repeat(40) })[0]).toMatchObject({
       status: 'unknown',
       reason: 'endpoint-unavailable',
