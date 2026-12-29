@@ -12,6 +12,7 @@ import {
   releaseDocumentGesture,
   resetDocumentGestures,
 } from '../../../../hooks/document-gesture.ts';
+import { clearCommandStatus, commandStatusScope, useCommandStatus } from '../../../../hooks/command-status-store.ts';
 import { documentFrameFromSize } from '../../../../contexts/document-frame.ts';
 import type { ToolArgs } from '../../../../contexts/tool-types.ts';
 import { toolProcessors, type ToolResult } from '../../../../tools/toolProcessors.ts';
@@ -22,6 +23,7 @@ type Probe = {
   store: ReturnType<typeof useStore>[0];
   dispatch: ReturnType<typeof useStore>[1];
   tool: ReturnType<typeof useCurrentTool>;
+  status: ReturnType<typeof useCommandStatus>;
 };
 const probe: { current: Probe | null } = { current: null };
 const live = (): Probe => {
@@ -32,8 +34,9 @@ const live = (): Probe => {
 function Probe() {
   const [store, dispatch] = useStore();
   const tool = useCurrentTool();
+  const status = useCommandStatus();
   useLayoutEffect(() => {
-    probe.current = { store, dispatch, tool };
+    probe.current = { store, dispatch, tool, status };
   });
   return null;
 }
@@ -94,6 +97,7 @@ beforeEach(() => {
 
 afterEach(() => {
   resetDocumentGestures();
+  clearCommandStatus();
   vi.restoreAllMocks();
 });
 
@@ -198,5 +202,64 @@ describe('Text Commit against the real store when the layer write is refused (PE
     expect(layerIds()).toEqual([]);
     expect(processor).not.toHaveBeenCalled();
     expect(live().store.history).toHaveLength(1);
+  });
+});
+
+describe('what a refused Text Commit tells the user (PEWORK-1807)', () => {
+  const expectNotice = (message: string) => {
+    const { documentId, documentRevision, branchRevision, historyIndex, activeLayerId } = live().store;
+    expect(live().status).toEqual({
+      refusal: { code: 'commit-refused', message },
+      scope: commandStatusScope({ documentId, documentRevision, branchRevision, historyIndex, activeLayerId }),
+    });
+  };
+  const REFUSED = 'The text could not be committed. Nothing was changed.';
+
+  it('says why a new layer was refused, and retires the reason when the retry is accepted', () => {
+    mount();
+    act(() => void claimDocumentGesture('patch-tool', 41));
+
+    commit();
+    expectNotice(REFUSED);
+
+    act(() => releaseDocumentGesture('patch-tool', 41));
+    commit();
+    expect(layerIds()).toHaveLength(1);
+    expect(live().status).toBeNull();
+  });
+
+  it('says why a change to an existing text layer was refused, and keeps the draft', () => {
+    mount();
+    commit();
+    const id = layerIds()[0]!;
+    act(() => live().tool.setToolArgs({ ...draft(), text: 'Changed', editingLayerId: id } as ToolArgs));
+    act(() => void claimDocumentGesture('patch-tool', 41));
+    const historyBefore = live().store.history;
+
+    commit();
+
+    expectNotice(REFUSED);
+    expect(draftText()).toBe('Changed');
+    expect(live().store.history).toBe(historyBefore);
+  });
+
+  it('says why when the create throws, and still surfaces the error', () => {
+    mount();
+    processor.mockImplementationOnce(() => {
+      throw new Error('raster failed');
+    });
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const caught = vi.fn((event: ErrorEvent) => event.preventDefault());
+    window.addEventListener('error', caught);
+    try {
+      commit();
+    } finally {
+      window.removeEventListener('error', caught);
+    }
+    errors.mockRestore();
+
+    expect(caught).toHaveBeenCalledTimes(1);
+    expectNotice(REFUSED);
+    expect(draftText()).toBe('Hello');
   });
 });

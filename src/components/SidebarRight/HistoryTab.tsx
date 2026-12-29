@@ -1,10 +1,11 @@
-import { useLayoutEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import type { MouseEvent } from 'react';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { getHistoryItemTitle, useHistory } from '../../contexts/useHistory.ts';
 import { refuseWhileDocumentGestureOpen } from '../../hooks/document-gesture.ts';
 import { ICON_TOGGLE_BUTTON_VISIBLE, ICON_TOGGLE_BUTTON_HIDDEN } from '../ToolbarsRight/buttonStyles.ts';
 import { EyeIcon } from '../Icons/EyeIcon.tsx';
+import { HistoryOperationIcon } from './HistoryOperationIcon.tsx';
 
 /**
  * Brings one row of the panel's own list into view by moving the list's scroll offset and nothing else. A
@@ -12,20 +13,27 @@ import { EyeIcon } from '../Icons/EyeIcon.tsx';
  * distance, and no row (the cursor is before the first entry) takes the list to its top. It reads the
  * rectangles of the list and the row rather than assuming a row height, and never calls `scrollIntoView`,
  * which may also scroll the dock or the page that contain the list.
+ *
+ * Returns false, having moved nothing, when the list has no layout box: a hidden panel (Tab hides the
+ * panels, a narrow screen keeps the right panel closed, a rolled-up panel) reports every rectangle as zero,
+ * and reading them would conclude that every row is already in view. The caller then keeps the row to reveal
+ * until the list has a box again.
  */
-function revealRowInList(list: HTMLUListElement, rowId: string | null): void {
+function revealRowInList(list: HTMLUListElement, rowId: string | null): boolean {
+  const listBox = list.getBoundingClientRect();
+  if (listBox.height === 0) return false;
   if (rowId === null) {
     list.scrollTop = 0;
-    return;
+    return true;
   }
   const row = Array.from(list.children).find(
     (child): child is HTMLElement => child instanceof HTMLElement && child.dataset.historyId === rowId
   );
-  if (!row) return;
-  const listBox = list.getBoundingClientRect();
+  if (!row) return true;
   const rowBox = row.getBoundingClientRect();
   if (rowBox.top < listBox.top) list.scrollTop += rowBox.top - listBox.top;
   else if (rowBox.bottom > listBox.bottom) list.scrollTop += rowBox.bottom - listBox.bottom;
+  return true;
 }
 
 export default function HistoryTab() {
@@ -60,11 +68,28 @@ export default function HistoryTab() {
   // scrolled up to read older entries. Every committed edit moves the cursor onto the entry it appends, so
   // an edit after an undo, which drops the entries past the cursor, changes that entry too. The document id
   // is a dependency because two documents with equal-length histories can differ in nothing else.
+  //
+  // A panel that is hidden when the cursor moves cannot be measured, so the row to reveal is kept, not
+  // dropped, and shown the first time the list has a box again (the observer below). Showing the panel
+  // with nothing kept leaves the list where the reader left it.
+  const pendingRevealRef = useRef<{ id: string | null } | null>(null);
   useLayoutEffect(() => {
     const list = listRef.current;
     if (!list) return;
-    revealRowInList(list, revealId);
+    pendingRevealRef.current = revealRowInList(list, revealId) ? null : { id: revealId };
   }, [store.documentId, revealId]);
+
+  const hasList = rows.length > 0;
+  useEffect(() => {
+    const list = listRef.current;
+    if (!list || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      const pending = pendingRevealRef.current;
+      if (pending && revealRowInList(list, pending.id)) pendingRevealRef.current = null;
+    });
+    observer.observe(list);
+    return () => observer.disconnect();
+  }, [hasList]);
 
   // Both controls below reach `APPLY_HISTORY_REPLAY` through `useHistory`, the
   // same dispatch the keyboard refuses while a pointer gesture owns the document
@@ -116,7 +141,10 @@ export default function HistoryTab() {
       {rows.length === 0 ? (
         <div className="text-sm text-gray-500 dark:text-gray-400">No history yet.</div>
       ) : (
-        <ul ref={listRef} className="flex flex-col list-none p-0 gap-1 overflow-y-auto min-h-0">
+        <ul
+          ref={listRef}
+          className="flex flex-col list-none p-0 overflow-y-auto min-h-0 divide-y divide-gray-200 dark:divide-gray-700/70"
+        >
           {rows.map(({ item, isActive, isCurrent, title: itemTitle }) => {
             return (
               <li
@@ -124,29 +152,27 @@ export default function HistoryTab() {
                 data-history-id={item.id}
                 onClick={() => handleRewind(item.id)}
                 className={[
-                  'flex items-center gap-2 rounded px-2 py-0 select-none cursor-pointer',
-                  'border border-transparent cursor-pointer',
-                  'hover:bg-white/70 dark:hover:bg-gray-700/40',
-                  isCurrent ? 'bg-white dark:bg-gray-700/60 border-gray-200 dark:border-gray-600' : 'bg-transparent',
+                  'flex min-h-7 shrink-0 items-center gap-2 px-2 py-0.5 select-none cursor-pointer',
+                  // The current state is one solid band across the whole row, with an accent edge, not a chip.
+                  isCurrent
+                    ? 'bg-blue-50 shadow-[inset_3px_0_0_0_var(--color-blue-500)] dark:bg-gray-700'
+                    : 'bg-transparent hover:bg-white/70 dark:hover:bg-gray-700/40',
                   item.disabled ? 'opacity-45' : !isActive ? 'opacity-50' : 'opacity-100',
                 ].join(' ')}
-                style={{
-                  paddingTop: '1px',
-                  paddingBottom: '1px',
-                }}
                 title="Click to go back to this state"
               >
                 <button
                   type="button"
                   onClick={(e) => handleToggleDisabled(e, item.id)}
                   className={[
-                    'h-6 w-6 grid place-items-center rounded border',
+                    'h-5 w-5 shrink-0 grid place-items-center rounded border',
                     !item.disabled ? ICON_TOGGLE_BUTTON_VISIBLE : ICON_TOGGLE_BUTTON_HIDDEN,
                   ].join(' ')}
                   title={!item.disabled ? 'Disable history item' : 'Enable history item'}
                 >
                   <EyeIcon open={!item.disabled} />
                 </button>
+                <HistoryOperationIcon item={item} />
                 <div className="flex-1 min-w-0">
                   <div className="text-sm font-medium text-gray-800 dark:text-gray-100 truncate flex items-center gap-2">
                     <span className="capitalize">{itemTitle}</span>

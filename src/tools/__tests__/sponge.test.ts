@@ -439,3 +439,36 @@ describe('sponge edge cases', () => {
     expect(px).not.toEqual(SEED);
   });
 });
+
+// PEWORK-1768: with no 2D context nothing was drawn, so the blank canvas must not be handed back as the edited layer.
+describe('sponge with no 2D context', () => {
+  it.each([['sponge', sponge]])(
+    'refuses, gives the private canvas back, and leaves the source alone: %s',
+    (_name, processor) => {
+      const made: { width: number; height: number }[] = [];
+      vi.stubGlobal(
+        'OffscreenCanvas',
+        class {
+          width: number;
+          height: number;
+          constructor(width: number, height: number) {
+            this.width = width;
+            this.height = height;
+            made.push(this);
+          }
+          getContext() {
+            return null;
+          }
+        }
+      );
+      const close = vi.fn();
+      const source = { width: 8, height: 4, close } as unknown as BitmapSource;
+
+      expect(() => processor({ bitmap: source, size: { width: 8, height: 4 } })(args())).toThrow('no 2D context');
+
+      expect(made.map(({ width, height }) => [width, height])).toEqual([[0, 0]]);
+      expect(close).not.toHaveBeenCalled();
+      expect([(source as ImageBitmap).width, (source as ImageBitmap).height]).toEqual([8, 4]);
+    }
+  );
+});

@@ -63,6 +63,15 @@ function release(canvas: HTMLCanvasElement): boolean {
   }
 }
 
+/** A log sink that fails must not stop the waiters that follow, nor replace the failure being reported (PEWORK-1673). */
+function report(...message: unknown[]) {
+  try {
+    console.error(...message);
+  } catch {
+    // There is nowhere left to report it.
+  }
+}
+
 /** Tries every canvas, whatever happens to the others. */
 const releaseAll = (canvases: readonly HTMLCanvasElement[]) => canvases.map(release).every(Boolean);
 
@@ -72,7 +81,7 @@ function runWaiters(waiting: readonly (() => void)[]) {
   try {
     finishDisposals(waiting);
   } catch (error) {
-    console.error('A document canvas settlement callback failed', error);
+    report('A document canvas settlement callback failed', error);
   }
 }
 
@@ -86,7 +95,7 @@ function settle(prepared: Prepared, freed: boolean) {
   if (freed) runWaiters(waiting);
   else {
     unfreedCanvases = true;
-    console.error('A document canvas could not be freed; memory held for it stays charged');
+    report('A document canvas could not be freed; memory held for it stays charged');
     runWaiters(doubtful);
   }
 }
@@ -198,7 +207,9 @@ export function prepareDocumentSurfaces(
 
 /** Whether the owner the entry was staged for is still the one registered for its ref, and still shows `shown`. */
 function holdsOwner(entry: Prepared['entries'][number], shown: HTMLCanvasElement): boolean {
-  return owners.get(entry.ref) === entry.owner && entry.owner.current() === shown;
+  const registered = () => owners.get(entry.ref) === entry.owner;
+  // Asked again after `current`: that is owner code, and it can remove or replace the owner it belongs to (PEWORK-1673).
+  return registered() && entry.owner.current() === shown && registered();
 }
 
 /** The React owner calls this in its first layout effect, before resizing overlays or painting. */
@@ -212,8 +223,6 @@ export function publishDocumentSurfaces(key: CanvasRef, documentId: string) {
   // Publication consumes the pending handle, but overlapping staging is still refused until settlement.
   pending.delete(key);
   const replaced: typeof prepared.entries = [];
-  /** The entry whose `replace` is running: if it throws, the DOM may have changed before the owner's `current` says so. */
-  let replacing: (typeof prepared.entries)[number] | undefined;
   let freed = false;
   try {
     // All owners are checked before the first replacement, with no asynchronous boundary.
@@ -226,10 +235,12 @@ export function publishDocumentSurfaces(key: CanvasRef, documentId: string) {
       if (!holdsOwner(entry, entry.old)) throw new Error('Document canvas owner changed during publication');
       // Include a throwing replacement: it may have changed the DOM before throwing.
       replaced.push(entry);
-      replacing = entry;
       entry.owner.replace(entry.next);
-      replacing = undefined;
     }
+    // Owner code has run since each canvas went in. One that did nothing with it, or that was removed or replaced since, may
+    // still be showing the outgoing canvas, so nothing is given up unless every surface holds its new one.
+    if (!prepared.entries.every((entry) => holdsOwner(entry, entry.next)))
+      throw new Error('Document canvas owner did not keep the replacement');
     // Only now can no rollback need them. Dropping them is not enough where their memory is accounted for: a held 2D
     // context keeps its canvas alive. Otherwise they are left as they are, since a reader that reached the outgoing
     // canvas just before the swap gets the old picture and not an empty one.
@@ -237,11 +248,10 @@ export function publishDocumentSurfaces(key: CanvasRef, documentId: string) {
   } catch (error) {
     for (const entry of replaced.reverse()) {
       try {
-        // Only an owner that is still registered, and still shows the staged canvas, gets the outgoing one back: a removed owner
-        // is not repopulated, and a canvas some other code put there is not overwritten. The owner whose own replacement threw
-        // may have changed the DOM without saying so: while it still reports the outgoing canvas it is asked to show it again.
-        if (holdsOwner(entry, entry.next) || (entry === replacing && holdsOwner(entry, entry.old)))
-          entry.owner.replace(entry.old);
+        // Only an owner that is still registered gets the outgoing one back: a removed owner is not repopulated, and a canvas
+        // some other code put there is not overwritten. One that still reports the outgoing canvas may have changed the DOM
+        // without saying so (its replacement threw, or only half ran), so it is asked to show it again too.
+        if (holdsOwner(entry, entry.next) || holdsOwner(entry, entry.old)) entry.owner.replace(entry.old);
       } catch {
         /* Report the original post-publication failure. */
       }
@@ -251,8 +261,10 @@ export function publishDocumentSurfaces(key: CanvasRef, documentId: string) {
       .map((entry) => {
         if (!replaced.includes(entry)) return release(entry.next);
         try {
-          const current = entry.owner.current();
-          return current !== entry.next && release(entry.next) && current === entry.old;
+          // A canvas that the owner it went to, or the one registered for its ref now, still shows is not reset.
+          if (entry.owner.current() === entry.next || owners.get(entry.ref)?.current() === entry.next) return false;
+          // Only the same owner, still registered and showing the outgoing canvas, confirms that nothing else took it.
+          return release(entry.next) && holdsOwner(entry, entry.old);
         } catch {
           return false;
         }

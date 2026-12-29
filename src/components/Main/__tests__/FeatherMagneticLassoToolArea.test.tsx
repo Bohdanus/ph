@@ -5,6 +5,7 @@ import type { FeatherMagneticLassoToolArgs } from '../../../tools/featherMagneti
 import { SELECTION_ACTION } from '../../../util/constants.ts';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { FeatherMagneticLassoToolArea } from '../FeatherMagneticLassoToolArea.tsx';
+import { forgetPaintedDocument, markPaintedDocument } from '../../../contexts/painted-document.ts';
 
 /**
  * The registration shape `useKeyDownShortcut` is handed. `mutatesDocument` is
@@ -65,6 +66,7 @@ vi.mock('../../../contexts/StoreContext.tsx', () => ({
     {
       activeSelectionId: h.activeSelectionId,
       canvasRef: { current: h.canvas },
+      documentId: 'doc-A',
       containerRef: { current: document.createElement('div') },
       history: [],
       historyIndex: -1,
@@ -381,6 +383,18 @@ describe('FeatherMagneticLassoToolArea', () => {
     const { ctx } = renderArea({ current: createMockContext() });
 
     fireEvent.pointerDown(ctx, { button: 0, clientX: 10, clientY: 10 });
+
+    expect(getContextSpy).not.toHaveBeenCalled();
+    expect(h.dispatch).not.toHaveBeenCalled();
+  });
+
+  it('does not build an edge map from a canvas still painted with another document', () => {
+    installEdgeMapCanvas();
+    markPaintedDocument(h.canvas!, 'doc-B');
+    const { ctx } = renderArea({ current: createMockContext() });
+
+    fireEvent.pointerDown(ctx, { button: 0, clientX: 10, clientY: 10 });
+    forgetPaintedDocument(h.canvas!);
 
     expect(getContextSpy).not.toHaveBeenCalled();
     expect(h.dispatch).not.toHaveBeenCalled();
