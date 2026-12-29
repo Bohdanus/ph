@@ -120,7 +120,9 @@ function AppContainer({ firstRun }: { firstRun: boolean }) {
   const rightPanelPlacement = edgePlacement(layout.dockSide, isDockFullHeight ? 'full' : 'bottom');
   // A full-height dock also takes the footer row, where the photo notices are. While one is up, the dock ends above that
   // row, so its bottom buttons and the notice are both in reach (PEWORK-1421).
-  const dockClearsNotices = isDockFullHeight ? '[&:has([data-photo-notice])>#right-panel]:[grid-row:3/4]' : '';
+  const dockClearsNotices = isDockFullHeight
+    ? '[&:has([data-photo-notice])>:is(#right-panel,.right-dock-stand-in)]:[grid-row:3/4]'
+    : '';
 
   // Close both mobile surfaces on leaving the mobile band.
   //
@@ -186,7 +188,7 @@ function AppContainer({ firstRun }: { firstRun: boolean }) {
 
         <ErrorBoundary
           label="Right sidebar"
-          fallbackClassName={`relative flex min-h-0 flex-col overflow-y-auto bg-gray-100 dark:bg-gray-800 dark:border-gray-700 max-md:hidden ${
+          fallbackClassName={`right-dock-stand-in relative flex min-h-0 flex-col overflow-y-auto bg-gray-100 dark:bg-gray-800 dark:border-gray-700 max-md:hidden ${
             layout.dockSide === 'left' ? 'border-r border-gray-300' : 'border-l border-gray-300'
           } ${isRightPanelOpen && visibility.panels ? rightPanelPlacement : 'hidden'}`}
           fallbackStyle={{ width: layout.effectiveDockWidth }}
