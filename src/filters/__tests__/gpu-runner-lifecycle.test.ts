@@ -446,6 +446,56 @@ describe('createGpuLifecycle: the store', () => {
     expect(lifecycle.snapshot().runFailures).toBe(1);
   });
 
+  it('notifies subscribers in transition order when a listener dispatches reentrantly', () => {
+    let now = 0;
+    const lifecycle = createGpuLifecycle({ now: () => now++ });
+    const seenA: GpuLifecycleSnapshot[] = [];
+    const seenB: GpuLifecycleSnapshot[] = [];
+    let reentered = false;
+    let noOpResult: GpuLifecycleSnapshot | undefined;
+    let nestedResult: GpuLifecycleSnapshot | undefined;
+
+    lifecycle.subscribe((snapshot) => {
+      seenA.push(snapshot);
+      if (snapshot.state !== 'available' || reentered) return;
+      reentered = true;
+      noOpResult = lifecycle.dispatch(restored);
+      nestedResult = lifecycle.dispatch(lost);
+    });
+    lifecycle.subscribe((snapshot) => seenB.push(snapshot));
+
+    const result = lifecycle.dispatch(created);
+
+    expect(noOpResult?.state).toBe('available');
+    expect(nestedResult?.state).toBe('lost');
+    expect(seenA.map(({ state }) => state)).toEqual(['available', 'lost']);
+    expect(seenB.map(({ state }) => state)).toEqual(['available', 'lost']);
+    expect(result.state).toBe('available');
+    expect(lifecycle.snapshot()).toBe(nestedResult);
+  });
+
+  it('stops notifying a listener that answers every transition with another one', () => {
+    const lifecycle = createGpuLifecycle({ now: () => 0 });
+    lifecycle.dispatch(created);
+    const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let calls = 0;
+    const off = lifecycle.subscribe(() => {
+      // The guard keeps a regression from hanging the run.
+      if (++calls <= 5000) lifecycle.dispatch(runFailed('out-of-memory'));
+    });
+
+    lifecycle.dispatch(runFailed('out-of-memory'));
+
+    expect(calls).toBe(1000);
+    expect(report).toHaveBeenCalledOnce();
+    off();
+    const later = vi.fn();
+    lifecycle.subscribe(later);
+    lifecycle.dispatch(runFailed('out-of-memory'));
+    expect(later).toHaveBeenCalledOnce();
+    report.mockRestore();
+  });
+
   it('a throwing listener is reported and does not stop the others', () => {
     const lifecycle = createGpuLifecycle({ now: () => 0 });
     const report = vi.spyOn(console, 'error').mockImplementation(() => {});

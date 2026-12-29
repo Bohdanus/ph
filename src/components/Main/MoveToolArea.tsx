@@ -619,6 +619,8 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
 
   function handlePointerLeave(event: React.PointerEvent<HTMLDivElement>) {
     lastHoverRef.current = null;
+    // With no press the outline is the hover's, and the pointer that drew it has gone.
+    if (pointerIdRef.current === null) ants.clear();
     if (pointerIdRef.current !== event.pointerId) return;
 
     abandonInteraction();
