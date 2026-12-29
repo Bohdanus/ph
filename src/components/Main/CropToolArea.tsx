@@ -771,6 +771,7 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
       className={`${className} cursor-crop`}
       data-rotation={angle}
       {...pointerHandlers}
+      onLostPointerCapture={pointerHandlers.onPointerCancel}
       onDragStart={(event) => event.preventDefault()}
     >
       {painted && angle === 0 && (
