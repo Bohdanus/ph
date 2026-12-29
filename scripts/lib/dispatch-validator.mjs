@@ -59,6 +59,7 @@
  * demoted to `related`) and checks the result is acyclic; applying it needs owner approval and is not done here.
  */
 import { createHash } from 'node:crypto';
+import { csvCell } from './csv-cell.mjs';
 
 export const EDGE_KINDS = Object.freeze(['hard', 'related', 'decision', 'verification']);
 export const LANES = Object.freeze(['dispatch', 'blocked', 'reconciliation', 'claimed', 'review', 'done', 'other']);
@@ -756,11 +757,6 @@ export function checkCode(report, code) {
   const eligible = matches.length === 1 && matches[0].eligible;
   return { code, eligible, lane: matches[0].lane, reasons, notes };
 }
-
-const csvCell = (value) => {
-  const text = String(value ?? '');
-  return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
-};
 
 /** One line per row: code,id,state,lane,eligible,reasons (joined by ' | '). Deterministic. */
 export function reportToCsv(report) {
