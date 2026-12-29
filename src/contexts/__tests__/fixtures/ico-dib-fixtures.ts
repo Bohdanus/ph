@@ -13,9 +13,8 @@
  * writes an all-zero AND mask of w * h / 4 bytes: 64 at 16x16 (exactly the DWORD-aligned 16 rows x 4) and
  * 256 at 32x32 (twice the 32 rows x 4 a reader needs). Its transparency is carried ONLY in the 4th byte of
  * each XOR pixel (B, G, R, A, bottom-up rows): A = 0 exactly where the PNG pattern above has alpha 0, else
- * 255, as Windows and Pillow read it. This decoder currently forces alpha to 255 for every 32-bpp BI_RGB
- * entry (`decodeBmp`), so these files, and most real-world 32-bit icons, open with that transparency
- * dropped; PEWORK-490 owns that rule, and the test file pins the XOR alpha bytes so it can assert them.
+ * 255, as Windows and Pillow read it. The ICO decoder reads it that way too (PEWORK-1886);
+ * `decodeBmp` alone would force it to 255, as it should for a plain BMP. The test file also pins the XOR bytes.
  *
  * `rgb-*`, `rgb24-*`, `rgb8-*`, `alpha-*`: written by an independent stdlib-only Python generator (`gen_ico.py`,
  * sha256 5532d4696c5f4f83…, `python3 -I gen_ico.py <dir>`) that follows the
