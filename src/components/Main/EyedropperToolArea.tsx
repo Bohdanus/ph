@@ -11,6 +11,7 @@ import {
   syncColorSamplerFrame,
 } from '../../tools/color-sampler-store.ts';
 import { documentFrameSize } from '../../contexts/document-frame.ts';
+import { isPaintedForOtherDocument } from '../../contexts/painted-document.ts';
 
 type EyedropperToolAreaProps = {
   className?: string;
@@ -128,8 +129,9 @@ export const EyedropperToolArea = ({ className }: EyedropperToolAreaProps) => {
     }
 
     // A pending replay keeps the previous accepted pixels visible until the target is rendered.
-    // Refuse foreground samples and sampler placements during that interval.
-    if (renderSelector.source === 'pending') return;
+    // Refuse foreground samples and sampler placements during that interval. The canvas is also reused from
+    // photo to photo, so refuse one still marked with another document.
+    if (renderSelector.source === 'pending' || isPaintedForOtherDocument(canvas, documentId)) return;
 
     // Adobe's Shift-click path, resolved BEFORE the readback below because it does not use this
     // tool's sample at all: it places a sampler, which is the Color Sampler's store and overlay.
