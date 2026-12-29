@@ -94,6 +94,9 @@ const CreateShapeDialog = ({
   const [height, setHeight] = useState(DIALOG_DEFAULTS.height);
   const [fromCenter, setFromCenter] = useState(initialFromCenter);
   const [radius, setRadius] = useState(cornerRadius);
+  // Refused attempts since the last edit. It also keys the notice, so that a second refusal inserts a new one and
+  // is announced again.
+  const [refusals, setRefusals] = useState(0);
 
   // A field that cannot describe a drawable shape is not a field. `min="1"` on the inputs
   // is the browser's half of this; this is the half that also covers an emptied input,
@@ -109,7 +112,10 @@ const CreateShapeDialog = ({
       fromCenter,
       ...(figure === 'rectangle' ? { cornerRadius: radius } : {}),
     });
-    if (accepted === false) return;
+    if (accepted === false) {
+      setRefusals((count) => count + 1);
+      return;
+    }
     onClose();
   };
 
@@ -152,7 +158,7 @@ const CreateShapeDialog = ({
               <span className="relative top-[-7px] block h-6 w-6 text-2xl">×</span>
             </button>
           </div>
-          <form onSubmit={handleCreate} data-testid="create-shape-dialog-form">
+          <form onSubmit={handleCreate} onChange={() => setRefusals(0)} data-testid="create-shape-dialog-form">
             <div className="relative flex-auto p-6">
               <div className="mb-4">
                 <label
@@ -219,6 +225,11 @@ const CreateShapeDialog = ({
                 />
                 From Center
               </label>
+              {refusals > 0 && (
+                <p key={refusals} role="alert" className="mb-0 mt-4 text-sm text-red-700 dark:text-red-400">
+                  The shape could not be applied. Nothing was changed.
+                </p>
+              )}
             </div>
             <div className="flex items-center justify-end rounded-b border-t border-solid border-gray-200 p-4 dark:border-gray-700">
               <button
