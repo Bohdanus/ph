@@ -678,6 +678,78 @@ describe('opening an image kills the outgoing document history and layers', () =
     expect(result.current.store.fileName).toBe('photo.png');
   });
 
+  /** A receipt double that records what the import asks of it, over the exact result it is bound to. */
+  function receiptFor(admitted: boolean) {
+    const consumed: unknown[] = [];
+    const receipt = {
+      admits: vi.fn(() => admitted),
+      bound: vi.fn(() => true),
+      consume: vi.fn((given: unknown) => {
+        consumed.push(given);
+        return true;
+      }),
+    };
+    return { receipt, consumed };
+  }
+
+  it('consumes the result receipt once, when the raster is accepted, and not before', async () => {
+    const result = setup();
+    await seedOutgoingDocument(result);
+    const data = { fileName: 'photo.png', image: createImage(64, 48) };
+    const { receipt, consumed } = receiptFor(true);
+
+    await act(async () => {
+      expect(await result.current.app.setImageFromUpload(data, { receipt })).toBe(true);
+    });
+
+    expect(consumed).toEqual([data]);
+    expect(result.current.store.fileName).toBe('photo.png');
+  });
+
+  it('consumes the result receipt once when a layered document is accepted', async () => {
+    const result = setup();
+    await seedOutgoingDocument(result);
+    const data = { fileName: 'design.psd', document: createPsdDocument() };
+    const { receipt, consumed } = receiptFor(true);
+
+    await act(async () => {
+      expect(await result.current.app.setImageFromUpload(data, { receipt })).toBe(true);
+    });
+
+    expect(consumed).toEqual([data]);
+    expect(result.current.store.fileName).toBe('design.psd');
+  });
+
+  it('opens nothing and consumes nothing for a result its receipt does not admit, and a fresh admitted one then opens', async () => {
+    const result = setup();
+    await seedOutgoingDocument(result);
+    const before = result.current.store.fileName;
+    const refused = receiptFor(false);
+
+    await act(async () => {
+      expect(
+        await result.current.app.setImageFromUpload(
+          { fileName: 'photo.png', image: createImage(64, 48) },
+          { receipt: refused.receipt }
+        )
+      ).toBe(false);
+    });
+    expect(refused.consumed).toEqual([]);
+    expect(result.current.store.fileName).toBe(before);
+
+    const retry = receiptFor(true);
+    await act(async () => {
+      expect(
+        await result.current.app.setImageFromUpload(
+          { fileName: 'photo.png', image: createImage(64, 48) },
+          { receipt: retry.receipt }
+        )
+      ).toBe(true);
+    });
+    expect(retry.consumed).toHaveLength(1);
+    expect(result.current.store.fileName).toBe('photo.png');
+  });
+
   it('leaves only the imported layers after opening a layered document', async () => {
     const result = setup();
     await seedOutgoingDocument(result);

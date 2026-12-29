@@ -619,12 +619,13 @@ const DesktopHeader = () => {
                         reservation,
                       });
                       if (data)
-                        await publishUpload(data, (guard, isLive, runAsOwner) =>
+                        await publishUpload(data, (guard, isLive, runAsOwner, receipt) =>
                           setImageFromUpload(data, {
                             startedAtRevision,
                             approval: guard(approval),
                             callerIsLive: isLive,
                             runAsOwner,
+                            receipt,
                           })
                         );
                     } catch (error) {

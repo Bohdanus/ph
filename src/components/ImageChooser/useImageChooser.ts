@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useFile } from '../../contexts/useFile.tsx';
-import { publishUpload, runAsReservedOwner } from '../../contexts/open-decode-lane.ts';
+import { publishUpload, runAsReservedOwner, type ResultReceipt } from '../../contexts/open-decode-lane.ts';
 import type { ReplacementApproval } from '../../contexts/UnsavedChangesContext.tsx';
 import { documentImportRevision, useApp } from '../../hooks/useApp.ts';
 import type { StartImagePreset } from './imageChooserPresets.ts';
@@ -127,8 +127,16 @@ export function useImageChooser({ onComplete }: { onComplete?: () => void } = {}
           const publish = (
             guard: () => ReplacementApproval | undefined,
             isLive: () => boolean,
-            runAsOwner: <T>(fn: () => T) => T
-          ) => setImageFromUpload(data, { startedAtRevision, approval: guard(), callerIsLive: isLive, runAsOwner });
+            runAsOwner: <T>(fn: () => T) => T,
+            receipt?: ResultReceipt
+          ) =>
+            setImageFromUpload(data, {
+              startedAtRevision,
+              approval: guard(),
+              callerIsLive: isLive,
+              runAsOwner,
+              receipt,
+            });
           if (await publishUpload(data, publish)) onComplete?.();
         } finally {
           setImporting(false);

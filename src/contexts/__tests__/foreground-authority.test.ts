@@ -356,6 +356,36 @@ describe('what a claim and a custody can enter', () => {
     return claim as unknown as OpenClaim;
   }
 
+  it('a result receipt admits exactly its own result while its claim is live, and only acceptance spends it', async () => {
+    const scope = createOpenPhysicalScope();
+    const claim = await claimFirst(scope);
+    const other = data('other.png');
+    const { receipt } = claim;
+    expect(receipt.admits(claim.data)).toBe(true);
+    expect(receipt.admits(other)).toBe(false);
+    expect(receipt.consume(other)).toBe(false);
+    // Reading the data, asking again and running a section as the owner spend nothing.
+    expect(claim.runAsOwner(() => receipt.admits(claim.data))).toBe(true);
+    expect(receipt.admits(claim.data)).toBe(true);
+    expect(receipt.consume(claim.data)).toBe(true);
+    // Accepted: not admitted again and not consumed twice, yet still the caller's authority until the claim ends.
+    expect(receipt.admits(claim.data)).toBe(false);
+    expect(receipt.consume(claim.data)).toBe(false);
+    expect(receipt.bound(claim.data)).toBe(true);
+    claim.release('accepted');
+    expect(receipt.bound(claim.data)).toBe(false);
+  });
+
+  it('a receipt of a claim that ended before acceptance admits nothing and consumes nothing', async () => {
+    const scope = createOpenPhysicalScope();
+    const claim = await claimFirst(scope);
+    const { receipt } = claim;
+    claim.release('refused');
+    expect(receipt.admits(claim.data)).toBe(false);
+    expect(receipt.bound(claim.data)).toBe(false);
+    expect(receipt.consume(claim.data)).toBe(false);
+  });
+
   it('a reservation writes as its own owner while it holds, nobody else does, and a given-back hold runs nothing (a New decodes nothing)', () => {
     const scope = createOpenPhysicalScope();
     const { lane: made } = rig(scope);

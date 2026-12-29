@@ -37,8 +37,25 @@ export type OpenDropReason = 'overtaken' | 'failed';
  */
 export type OpenOutcome = 'accepted' | 'refused';
 
+/**
+ * What an import is given with a decoded file: bound to that exact result and to the live claim that decoded it. `admits` says the
+ * result is the one the claim holds, the claim is still live and the result has not been accepted; `consume` is the logical
+ * acceptance, once, at the synchronous point where the Store or the Workspace takes the document. Reading the data or running
+ * a section as the owner is neither: only acceptance spends it, and a refusal, a stale provider or a cancel before it spends nothing.
+ */
+export interface ResultReceipt {
+  /** The result is this receipt's, its claim is live and it has not been accepted. Asks and records nothing. */
+  admits: (data: ImageUploadResponse) => boolean;
+  /** The result is this receipt's and its claim is live (accepted or not): the caller's authority to keep working. */
+  bound: (data: ImageUploadResponse) => boolean;
+  /** The logical acceptance. True once, for an admitted result; false for anything else, and ever after. */
+  consume: (data: ImageUploadResponse) => boolean;
+}
+
 export interface OpenClaim {
   readonly data: ImageUploadResponse;
+  /** This result's receipt, for the import that accepts it. */
+  readonly receipt: ResultReceipt;
   /** The approval to publish under. Once the provider is gone it neither asks anything nor allows it. */
   guard: (approval?: ReplacementApproval) => ReplacementApproval;
   /**
@@ -468,8 +485,19 @@ export function createOpenDecodeLane(
       refused = true;
       return false;
     };
+    let accepted = false;
+    const receipt: ResultReceipt = Object.freeze({
+      bound: (given: ImageUploadResponse) => given === data && held(),
+      admits: (given: ImageUploadResponse) => given === data && !accepted && held(),
+      consume: (given: ImageUploadResponse) => {
+        if (given !== data || accepted || !held()) return false;
+        accepted = true;
+        return true;
+      },
+    });
     return {
       data,
+      receipt,
       isLive: held,
       guard: (approval) => ({
         isCurrent: () => stillHeld() && (approval?.isCurrent() ?? true),
@@ -757,7 +785,8 @@ export async function publishUpload<T>(
   publish: (
     guard: (approval?: ReplacementApproval) => ReplacementApproval | undefined,
     isLive: () => boolean,
-    runAsOwner: <R>(fn: () => R) => R
+    runAsOwner: <R>(fn: () => R) => R,
+    receipt?: ResultReceipt
   ) => Promise<T>
 ): Promise<T> {
   if (publishedUploads.has(data)) throw new Error('This file was already published');
@@ -769,7 +798,8 @@ export async function publishUpload<T>(
     const published = await publish(
       claim ? claim.guard : (approval) => approval,
       claim ? claim.isLive : () => true,
-      claim ? claim.runAsOwner : (fn) => fn()
+      claim ? claim.runAsOwner : (fn) => fn(),
+      claim?.receipt
     );
     outcome = outcomeOf(published);
     return published;

@@ -22,7 +22,7 @@ import { createHistoryItem } from '../contexts/history-utils.ts';
 import { documentFrameFromSize } from '../contexts/document-frame.ts';
 import { appendSelectionClear } from '../contexts/useSelectionHistory.ts';
 import { finishDisposals } from '../contexts/disposal-errors.ts';
-import { markRefusedBeforePublication } from '../contexts/open-decode-lane.ts';
+import { markRefusedBeforePublication, type ResultReceipt } from '../contexts/open-decode-lane.ts';
 import { preservesSelectionOnToolSwitch } from '../util/selection-tool-support.ts';
 import { isDocumentGestureOpen, refuseWhileOperationHeld } from './document-gesture.ts';
 import { discardFilterGalleryDrafts } from './filter-gallery-draft.ts';
@@ -156,6 +156,12 @@ export interface DocumentImportOptions {
    * for an import with no custody, whose writes the gate then refuses only if some other decode holds the page.
    */
   runAsOwner?: <T>(fn: () => T) => T;
+  /**
+   * The receipt of the decoded result this import was given with its claim (Open: the picker and a drop). The import refuses a result
+   * the receipt does not admit, treats a receipt whose claim ended as an ended caller, and consumes it once at the point where the
+   * Store accepts the document. An import without one (Recover, Add, a test) is as it always was.
+   */
+  receipt?: ResultReceipt;
 }
 
 /**
@@ -233,7 +239,14 @@ export const useApp = (): UseAppType => {
     }
   }
 
-  async function setImageFromUpload(data: ImageUploadResponse, options: DocumentImportOptions = {}): Promise<boolean> {
+  async function setImageFromUpload(data: ImageUploadResponse, given: DocumentImportOptions = {}): Promise<boolean> {
+    // The result the claim holds, and no other, and only while that claim is live: a receipt that does not admit it opens nothing.
+    const receipt = given.receipt;
+    if (receipt && !receipt.admits(data)) return false;
+    const callerLive = given.callerIsLive;
+    const options: DocumentImportOptions = receipt
+      ? { ...given, callerIsLive: () => receipt.bound(data) && (callerLive === undefined || callerLive()) }
+      : given;
     // A torn-down provider opens nothing, and its late call must not overtake a live provider's import.
     // Nor does the workspace shell, where the store refuses the replacement: ask before prompting or materializing anything.
     const mayStart = () =>
@@ -408,6 +421,7 @@ export const useApp = (): UseAppType => {
           })
         );
         if (getCurrentState().documentId !== documentId) throw new Error('Document replacement was refused');
+        options.receipt?.consume(data);
         reportPublished();
         setRefValue(currentArgsRef, {} as typeof currentArgsRef.current);
         clearPreviewLayers?.();
@@ -477,6 +491,7 @@ export const useApp = (): UseAppType => {
       resolution,
       () => {
         publishedDocumentId = getCurrentState().documentId;
+        options.receipt?.consume(data);
       },
       options.runAsOwner
     );
