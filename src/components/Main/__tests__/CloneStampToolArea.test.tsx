@@ -31,6 +31,8 @@ const pointerState = vi.hoisted(() => ({
    * expose it. The second is `usePaintStroke`'s, which is the one that ever captures a pointer.
    */
   hookCalls: [] as { ref: unknown; imageSize: unknown }[],
+  /** The contain fit's scale; 0 is what a collapsed viewport measures. */
+  scale: 1,
 }));
 
 /**
@@ -165,7 +167,10 @@ vi.mock('../../../hooks/usePointerPosition.ts', () => ({
         pointerState.isMouseDown.current = false;
         return true;
       }),
-      getLocalCoords: (event: PointerEvent) => ({ x: event.clientX, y: event.clientY }),
+      getLocalCoords: (event: PointerEvent) => ({
+        x: event.clientX / pointerState.scale,
+        y: event.clientY / pointerState.scale,
+      }),
       isMouseDown: pointerState.isMouseDown,
     };
   },
@@ -944,6 +949,19 @@ describe('CloneStampToolArea', () => {
   });
 
   describe('the Alt-click and its source marker', () => {
+    // PEWORK-1846: a collapsed viewport has scale 0, and the conversion then gives no usable point.
+    it('keeps the earlier source when the viewport gives no finite point', () => {
+      const { toolArea } = renderArea();
+      pointerState.scale = 0;
+      try {
+        fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, altKey: true, clientX: 40, clientY: 0 });
+      } finally {
+        pointerState.scale = 1;
+      }
+
+      expect(patchToolArgsMock).not.toHaveBeenCalled();
+    });
+
     it('records the sampled source in document space and starts no stroke', () => {
       const overlay = makeSpyContext();
       const { toolArea } = renderArea(asOverlayRef(overlay.context));
