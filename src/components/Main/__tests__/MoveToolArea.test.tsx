@@ -131,10 +131,24 @@ vi.mock('../../../hooks/useRect.ts', () => ({
 
     return {
       pointerHandlers: {
-        onPointerDown: h.useRectPointerDown,
+        // Track the owner as the real hook does: MoveToolArea reads it to tell an accepted press from a refused one.
+        onPointerDown: (event: { button: number; pointerId: number }, ...rest: unknown[]) => {
+          const isHandle = (h.useRectPointerDown as (...args: unknown[]) => boolean)(event, ...rest);
+          if (event.button === 0 && !h.isMouseDownRef.current) {
+            h.isMouseDownRef.current = true;
+            h.pointerIdRef.current = event.pointerId;
+          }
+          return isHandle;
+        },
         onPointerMove: h.useRectPointerMove,
-        onPointerUp: h.useRectPointerUp,
-        onPointerCancel: h.useRectPointerCancel,
+        onPointerUp: (event: { pointerId: number }) => {
+          (h.useRectPointerUp as (event: unknown) => void)(event);
+          if (event.pointerId === h.pointerIdRef.current) h.isMouseDownRef.current = false;
+        },
+        onPointerCancel: (event: { pointerId: number }) => {
+          (h.useRectPointerCancel as (event: unknown) => void)(event);
+          if (event.pointerId === h.pointerIdRef.current) h.isMouseDownRef.current = false;
+        },
       },
       rectHandles: { redraw: vi.fn(), clearSelection: h.clearSelection },
       pointerState: {

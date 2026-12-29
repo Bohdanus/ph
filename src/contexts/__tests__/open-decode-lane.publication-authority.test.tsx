@@ -201,6 +201,30 @@ describe('a tool switch while a decode holds the page', () => {
     expect(live().toolName).toBe(target);
   });
 
+  it('says that a file is being opened when it refuses a switch, and says nothing for the tool that is already active', async () => {
+    render(tree);
+    const current = live().toolName;
+    const target = current === 'brush' ? 'eraser' : 'brush';
+    const claim = await decoded('photo.png', photo('photo.png'));
+    // Beside the lane's own listener, which shows the notice: this one only counts what the page was told.
+    const told = vi.fn();
+    const key = {};
+    const unwatch = openPhysicalScope().watchRefusals(key, told);
+    try {
+      act(() => {
+        probe.app.goToTool(current);
+      });
+      expect(told).not.toHaveBeenCalled();
+      act(() => {
+        probe.app.goToTool(target);
+      });
+      expect(told).toHaveBeenCalledTimes(1);
+    } finally {
+      unwatch();
+      act(() => claim.release('refused'));
+    }
+  });
+
   it('choosing the tool that is already active is not a switch, and is not refused', async () => {
     render(tree);
     const current = live().toolName;

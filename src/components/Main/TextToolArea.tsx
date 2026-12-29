@@ -223,7 +223,8 @@ export const TextToolArea = ({ className, overlayCtxRef }: TextToolAreaProps) =>
         flushSync(() => {
           committed = commitDirtyTool() !== null;
         });
-        if (!committed) return;
+        // The open draft stays, so its box must too (PEWORK-1878).
+        if (!committed) return false;
       }
 
       // Adobe's placeholder, born with the box rather than typed into it: "A layer is created
@@ -268,7 +269,7 @@ export const TextToolArea = ({ className, overlayCtxRef }: TextToolAreaProps) =>
       const widthable = kind === 'paragraph' && placed.x2 - placed.x1 < 1 ? { ...placed, x2: placed.x1 + 1 } : placed;
 
       const newRect = calculateNewRect({ ...seeded, rect: widthable, kind }, toolOverlayRef, totalSize);
-      if (!newRect) return;
+      if (!newRect) return false;
 
       const documentBacked = !placing && (isDocumentBacked || Boolean(editingLayerId));
       const nextArgs = { ...seeded, rect: newRect, kind };
@@ -364,6 +365,8 @@ export const TextToolArea = ({ className, overlayCtxRef }: TextToolAreaProps) =>
         releaseRef.current = { x: event.clientX, y: event.clientY };
         pointerHandlers.onPointerUp(event);
       },
+      onPointerCancel: pointerHandlers.onPointerCancel,
+      onLostPointerCapture: pointerHandlers.onPointerCancel,
     };
   }, [
     activeLayerId,

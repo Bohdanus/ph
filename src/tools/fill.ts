@@ -229,28 +229,36 @@ const fillLayer =
   (): ToolResult => {
     const { size } = params;
     const canvas = new OffscreenCanvas(size.width, size.height);
-    const ctx = canvas.getContext('2d')!;
-
     // No source bitmap means the `createLayerFromTool` path: a brand-new layer that has nothing to
     // fill, so the answer is an empty canvas of the right size.
     if (!('bitmap' in params)) return [canvas];
 
-    const fillArgs = args as unknown as FillToolArgs;
-    const region = resolveFillRegion(params, fillArgs);
+    // Nobody else holds the canvas until it is returned, so a refusal or a failed read or write gives it back here
+    // instead of leaving a layer-sized surface to the collector (PEWORK-1742).
+    try {
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('fill: no 2D context for the output');
 
-    if (!region) {
-      ctx.drawImage(params.bitmap, 0, 0, size.width, size.height);
+      const fillArgs = args as unknown as FillToolArgs;
+      const region = resolveFillRegion(params, fillArgs);
+
+      if (!region) {
+        ctx.drawImage(params.bitmap, 0, 0, size.width, size.height);
+        return [canvas];
+      }
+
+      const selectionMask = fillArgs.selection
+        ? createSelectionAlphaMask(fillArgs.selection, size, fillArgs.selection)
+        : null;
+
+      paint(region, fillArgs, selectionMask);
+      ctx.putImageData(region.imageData, 0, 0);
+
       return [canvas];
+    } catch (error) {
+      retireCanvas(canvas);
+      throw error;
     }
-
-    const selectionMask = fillArgs.selection
-      ? createSelectionAlphaMask(fillArgs.selection, size, fillArgs.selection)
-      : null;
-
-    paint(region, fillArgs, selectionMask);
-    ctx.putImageData(region.imageData, 0, 0);
-
-    return [canvas];
   };
 
 /**

@@ -185,21 +185,35 @@ export const redEye =
     const height = Math.max(0, Math.floor(size.height));
     if (!width || !height) return [bitmap];
 
+    // A click can read or change only the square around it (PEWORK-1766). A click that lies outside the raster has no such
+    // square, and nothing is allocated for it: the source is the result.
+    const search = redEyeSearchRegion({ width, height }, args.point, args.pupilSize);
+    if (!search) return [bitmap];
+
     const canvas = new OffscreenCanvas(width, height);
     let outputReady = false;
     try {
       const context = canvas.getContext('2d');
       if (!context) throw new Error('Red Eye could not create a 2D canvas context');
 
+      // The output is the whole raster, drawn as it always was; only the square is read back and written again, so the frame is
+      // never copied into script memory a second time.
       context.drawImage(bitmap, 0, 0, width, height);
-      const image = context.getImageData(0, 0, width, height);
-      const correction = correctRedEyePixels(image, args.point, args.pupilSize, args.darkenAmount, args.algorithm);
+      const image = context.getImageData(search.x, search.y, search.width, search.height);
+      const correction = correctRedEyePixels(
+        image,
+        { x: args.point.x - search.x, y: args.point.y - search.y },
+        args.pupilSize,
+        args.darkenAmount,
+        args.algorithm,
+        { width, height }
+      );
       if (correction.status === 'too-large') {
         throw new Error(`Red Eye region exceeds ${RED_EYE_MAX_PIXELS} pixels`);
       }
       if (correction.status === 'unchanged') return [bitmap];
 
-      context.putImageData(image, 0, 0);
+      context.putImageData(image, search.x, search.y);
       outputReady = true;
       return [canvas];
     } finally {

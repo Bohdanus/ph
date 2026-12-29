@@ -408,7 +408,7 @@ describe('a file dragged where nothing takes it', () => {
  * document and tool, and the cascade of the stylesheet Tailwind builds from exactly those classes. e2e/pressure-close-shell.spec.ts
  * measures what covers what.
  */
-const DOCK_RULE = '[&:has([data-photo-notice])>#right-panel]:[grid-row:3/4]';
+const DOCK_RULE = '[&:has([data-photo-notice])>:is(#right-panel,.right-dock-stand-in)]:[grid-row:3/4]';
 
 function shellGrid(container: HTMLElement) {
   return container.firstElementChild as HTMLElement;
@@ -483,5 +483,28 @@ describe('the dock above photo notices', () => {
     // Only a notice marks it: any other element in the footer leaves the dock where it is.
     footer.appendChild(document.createElement('div')).setAttribute('role', 'alert');
     expect(row()).toBe('3/5');
+  });
+
+  it('ends the stand-in for a failed dock above the notice row too', async () => {
+    storeState.hasImage = true;
+    storeState.toolName = 'reposition';
+    sidebarCrash.on = true;
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { container } = render(<App />);
+    const grid = shellGrid(container);
+    const fallback = screen.getByTestId('error-boundary-fallback');
+
+    const compiler = await compile('@tailwind utilities;');
+    const style = document.head.appendChild(document.createElement('style'));
+    style.setAttribute('data-dock-test', '');
+    style.textContent = compiler.build(
+      [...grid.className.split(/\s+/), ...fallback.className.split(/\s+/)].filter(Boolean)
+    );
+
+    const row = () => getComputedStyle(fallback).getPropertyValue('grid-row');
+    expect(row()).toBe('3/5');
+    const notice = grid.querySelector('[data-chrome="footer"]')!.appendChild(document.createElement('div'));
+    notice.setAttribute('data-photo-notice', '');
+    expect(row()).toBe('3/4');
   });
 });

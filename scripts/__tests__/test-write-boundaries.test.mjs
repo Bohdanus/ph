@@ -12,6 +12,11 @@ function scriptTests() {
 }
 
 const REVIEWED = {
+  'disposal-index-custody.test.mjs': {
+    scope:
+      'Creates disposable Git repositories and owned task worktrees under the OS temporary directory. The disposal subprocess can only target the fixture; its index, files and refs are verified before cleanup.',
+    patterns: `filesystem-write:mkdirSync=1 filesystem-write:mkdtempSync=1 filesystem-write:renameSync=1 filesystem-write:rmSync=3 filesystem-write:writeFileSync=13 subprocess:execFileSync=1 subprocess:spawnSync=1`,
+  },
   'pe165-tonal-measurement.test.mjs': {
     scope: 'Builds images in memory and reads the protocol file; no filesystem writes, subprocess or network access.',
     patterns: '',
@@ -125,6 +130,19 @@ const REVIEWED = {
   'dispatch-validator-input-integrity.test.mjs': {
     scope:
       'Pure functions over in-memory snapshot objects; the test performs no filesystem, network or subprocess operations.',
+    patterns: ``,
+  },
+  'king-retrieval-evaluation.test.mjs': {
+    scope: 'Pure deterministic scoring of frozen synthetic retrieval intents; no external resources.',
+    patterns: ``,
+  },
+  'king-retrieval-r1.test.mjs': {
+    scope: 'Pure in-memory pagination and authorization fixtures; no external resources.',
+    patterns: ``,
+  },
+  'king-retrieval-postgres.test.mjs': {
+    scope:
+      'Creates an isolated in-memory PostgreSQL WASM database for scoped retrieval tests; no filesystem, network, subprocess or live King access.',
     patterns: ``,
   },
   'king-agent-client.test.mjs': {
@@ -736,8 +754,8 @@ const REVIEWED = {
   },
   'ph-heavy-protection.test.mjs': {
     scope:
-      'Runs the real ph-heavy entrypoint against a lock directory inside one unique OS temporary directory (PH_LOCK_DIR) removed after each test, with a counter file as the guarded command; the slot holder child is killed in afterEach, and the hook cases run .husky/pre-push with stub node and npm binaries placed in that directory.',
-    patterns: `filesystem-write:mkdirSync=1 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=4 subprocess:spawn=1 subprocess:spawnSync=2`,
+      'Runs the real ph-heavy entrypoint against a lock directory inside one unique OS temporary directory (PH_LOCK_DIR) removed after each test, with a counter file as the guarded command; the slot holder child is killed in afterEach, one case runs a second ph-heavy nested in the first over the same lock directory, and the hook cases run .husky/pre-push with stub node and npm binaries placed in that directory.',
+    patterns: `filesystem-write:mkdirSync=1 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=5 subprocess:spawn=1 subprocess:spawnSync=3`,
   },
   'ph-lock-fairness.test.mjs': {
     scope:
@@ -796,7 +814,7 @@ const REVIEWED = {
   'qualify-filters-source-identity.test.mjs': {
     scope:
       'Disposable git repositories under unique OS temporary directories, removed after each test; git is run only inside them and the GPU run is an injected stand-in.',
-    patterns: `filesystem-write:mkdirSync=1 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=2 filesystem-write:writeFileSync=1 subprocess:execFileSync=1`,
+    patterns: `filesystem-write:mkdirSync=1 filesystem-write:mkdtempSync=1 filesystem-write:renameSync=1 filesystem-write:rmSync=2 filesystem-write:writeFileSync=1 subprocess:execFileSync=1`,
   },
   'quiet-command.test.mjs': {
     scope: 'Subprocess invocation is the command-wrapper behavior under test; review command and cwd.',

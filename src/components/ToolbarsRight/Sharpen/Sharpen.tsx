@@ -1,4 +1,5 @@
 import React, { type ChangeEvent } from 'react';
+import { TOOLBAR_NUMERIC_READOUT_BOLD_CLASS } from '../numeric-readout.ts';
 import { useLayers } from '../../../contexts/useLayer.ts';
 import { useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
 import { useSliderFrame } from '../../../hooks/useSliderFrame.ts';
@@ -23,7 +24,7 @@ import {
  */
 const FIELD_CLASS = 'flex flex-col';
 const LABEL_CLASS = 'flex justify-between mb-1 text-[10px] font-medium text-gray-700 dark:text-gray-300';
-const VALUE_CLASS = 'font-bold text-gray-900 dark:text-gray-200';
+const VALUE_CLASS = TOOLBAR_NUMERIC_READOUT_BOLD_CLASS;
 const SLIDER_CLASS = 'h-1.5 w-48 cursor-pointer appearance-none rounded-lg bg-gray-200 dark:bg-gray-700';
 
 /** One slider value clamped into its Photoshop range, for display. */

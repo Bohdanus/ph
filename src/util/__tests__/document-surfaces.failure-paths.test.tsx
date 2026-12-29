@@ -742,3 +742,219 @@ describe('owner authority during publication', () => {
     expect(hasUnfreedDocumentSurfaces()).toBe(false);
   });
 });
+
+// PEWORK-1673 (PEMSG-7687): an owner is outside code. What it says it shows, and whether it is still the registered one, are
+// asked again after it has run, and nothing is reset while a surface may still be showing it.
+describe('an owner that does not keep its side of a publication', () => {
+  const staging = (refs: Ref[]) => {
+    const settled = vi.fn();
+    const doubtful = vi.fn();
+    const stage = prepareDocumentSurfaces(refs, 'new', 20, 30, 1, { freeReplaced: true });
+    stage.whenSettled(settled, doubtful);
+    return { stage, settled, doubtful };
+  };
+  const mute = () => vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+  it('is stopped when its replacement does nothing: every outgoing canvas stays, and the staged ones go', () => {
+    const { refs, old } = group();
+    const offered: HTMLCanvasElement[] = [];
+    registerDocumentSurface(refs[1]!, { current: () => refs[1]!.current, replace: (next) => offered.push(next) });
+    const { settled, doubtful } = staging(refs);
+    mute();
+
+    expect(() => publishDocumentSurfaces(refs[0]!, 'new')).toThrow('did not keep the replacement');
+
+    expect(refs.map((ref) => ref.current)).toEqual(old);
+    expect(old.map(backing)).toEqual([
+      [13, 17],
+      [13, 17],
+      [13, 17],
+    ]);
+    expect(backing(offered[0]!)).toEqual([0, 0]);
+    expect(settled).toHaveBeenCalledOnce();
+    expect(doubtful).not.toHaveBeenCalled();
+    expect(refs.some(isDocumentSurfacePending)).toBe(false);
+  });
+
+  it('is not shown anything when asking what it shows registered another owner for its ref', () => {
+    const { refs, old } = group();
+    const stale = vi.fn();
+    const fresh = { current: () => refs[1]!.current, replace: vi.fn() };
+    let asked = 0;
+    registerDocumentSurface(refs[1]!, {
+      // Asked when the canvases are staged, again before the first replacement, and once more just before its own.
+      current: () => {
+        if (++asked === 3) registerDocumentSurface(refs[1]!, fresh);
+        return refs[1]!.current;
+      },
+      replace: stale,
+    });
+    staging(refs);
+    mute();
+
+    expect(() => publishDocumentSurfaces(refs[0]!, 'new')).toThrow('owner changed during publication');
+
+    expect(stale).not.toHaveBeenCalled();
+    expect(fresh.replace).not.toHaveBeenCalled();
+    expect(refs.map((ref) => ref.current)).toEqual(old);
+  });
+
+  it('does not lose a canvas that the owner now registered for its ref still shows', () => {
+    const { refs, old, failures } = group();
+    let onScreen: HTMLCanvasElement = old[0]!;
+    registerDocumentSurface(refs[0]!, {
+      // Keeps answering with what it first showed.
+      current: () => old[0]!,
+      replace: (next) => {
+        onScreen = next;
+        registerDocumentSurface(refs[0]!, { current: () => onScreen, replace: vi.fn() });
+      },
+    });
+    failures[1] = () => {
+      throw new Error('the second surface refused');
+    };
+    const { settled, doubtful } = staging(refs);
+    mute();
+
+    expect(() => publishDocumentSurfaces(refs[0]!, 'new')).toThrow('the second surface refused');
+
+    expect(backing(onScreen)).toEqual([20, 30]);
+    expect(hasUnfreedDocumentSurfaces()).toBe(true);
+    expect(settled).not.toHaveBeenCalled();
+    expect(doubtful).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['its own replacement, before the others', 0, 0],
+    ['its own replacement, the last one', 2, 2],
+    ['a later replacement', 2, 0],
+  ])('is not treated as published when it is removed during %s', (_when, during, removed) => {
+    const { refs, old, shown, failures } = group();
+    const unregister = registerDocumentSurface(refs[removed]!, {
+      current: () => refs[removed]!.current,
+      replace(next) {
+        refs[removed]!.current = next;
+        shown[removed]!.push(next);
+        failures[removed]!(next);
+      },
+    });
+    failures[during] = () => {
+      failures[during] = () => undefined;
+      unregister();
+      refs[removed]!.current = null;
+    };
+    const { settled, doubtful } = staging(refs);
+    mute();
+
+    expect(() => publishDocumentSurfaces(refs[0]!, 'new')).toThrow(/owner (changed|did not keep)/);
+
+    // Nothing this publication would have replaced is reset, and nothing goes back into the owner that is gone.
+    expect(old.map(backing)).toEqual([
+      [13, 17],
+      [13, 17],
+      [13, 17],
+    ]);
+    expect(refs[removed]!.current).toBeNull();
+    expect(shown[removed]!.length).toBeLessThanOrEqual(1);
+    refs.forEach((ref, index) => {
+      if (index !== removed) expect(ref.current).toBe(old[index]);
+    });
+    expect(settled).not.toHaveBeenCalled();
+    expect(doubtful).toHaveBeenCalledOnce();
+  });
+
+  it('is asked to show the outgoing canvas again when the new one reached the screen without the owner saying so', () => {
+    const { refs, old } = group();
+    let onScreen: HTMLCanvasElement = old[0]!;
+    registerDocumentSurface(refs[0]!, {
+      current: () => old[0]!,
+      replace: (next) => {
+        onScreen = next;
+      },
+    });
+    const { settled } = staging(refs);
+    mute();
+
+    expect(() => publishDocumentSurfaces(refs[0]!, 'new')).toThrow('did not keep the replacement');
+
+    expect(onScreen).toBe(old[0]);
+    expect(backing(onScreen)).toEqual([13, 17]);
+    expect(settled).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the stage unfreed when an owner that is gone still reports its outgoing canvas', () => {
+    const { refs, old, failures } = group();
+    const unregister: () => void = registerDocumentSurface(refs[0]!, {
+      current: () => old[0]!,
+      replace: () => unregister(),
+    });
+    failures[1] = () => {
+      throw new Error('the second surface refused');
+    };
+    const { settled, doubtful } = staging(refs);
+    mute();
+
+    expect(() => publishDocumentSurfaces(refs[0]!, 'new')).toThrow('the second surface refused');
+
+    expect(hasUnfreedDocumentSurfaces()).toBe(true);
+    expect(settled).not.toHaveBeenCalled();
+    expect(doubtful).toHaveBeenCalledOnce();
+  });
+
+  describe('when the log itself fails', () => {
+    const descriptor = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'width')!;
+    const failingLog = () =>
+      vi.spyOn(console, 'error').mockImplementation(() => {
+        throw new Error('the log sink failed');
+      });
+    const stopResizing = () =>
+      Object.defineProperty(HTMLCanvasElement.prototype, 'width', {
+        ...descriptor,
+        set() {
+          throw new Error('cannot resize');
+        },
+      });
+    afterEach(() => Object.defineProperty(HTMLCanvasElement.prototype, 'width', descriptor));
+
+    it('still tells whoever asked that a canvas was not freed', () => {
+      const { refs } = group();
+      const { stage, settled, doubtful } = staging(refs);
+      stopResizing();
+      failingLog();
+
+      expect(() => stage.cancel()).not.toThrow();
+
+      expect(doubtful).toHaveBeenCalledOnce();
+      expect(settled).not.toHaveBeenCalled();
+    });
+
+    it('still runs the waiters after one that failed', () => {
+      const { refs } = group();
+      const stage = prepareDocumentSurfaces(refs, 'new', 20, 30, 1);
+      stage.whenSettled(() => {
+        throw new Error('a waiter failed');
+      });
+      const after = vi.fn();
+      stage.whenSettled(after);
+      failingLog();
+
+      expect(() => stage.cancel()).not.toThrow();
+
+      expect(after).toHaveBeenCalledOnce();
+    });
+
+    it('still reports the publication failure and not the log failure', () => {
+      const { refs, failures } = group();
+      failures[1] = () => {
+        stopResizing();
+        throw new Error('the second surface refused');
+      };
+      const { doubtful } = staging(refs);
+      failingLog();
+
+      expect(() => publishDocumentSurfaces(refs[0]!, 'new')).toThrow('the second surface refused');
+
+      expect(doubtful).toHaveBeenCalledOnce();
+    });
+  });
+});

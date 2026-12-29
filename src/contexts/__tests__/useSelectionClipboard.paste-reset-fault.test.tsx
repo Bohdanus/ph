@@ -28,13 +28,16 @@ import {
   stubPixelOffscreenCanvas,
 } from '../../__tests__/fixtures/pixelCanvas.ts';
 
-/** Set by a test to make the clone the paste takes of the clipboard refuse to be reset. */
+/** Set by a test to make the clone the paste takes of the clipboard refuse to be reset, or to throw once it exists. */
 let onClone: ((canvas: { width: number; height: number }) => void) | null = null;
+/** Set by a test to make the clone fail before anything is allocated, as a canvas constructor that throws would. */
+let beforeClone: (() => void) | null = null;
 vi.mock('../../util/selection.ts', async (importOriginal) => {
   const original = await importOriginal<typeof import('../../util/selection.ts')>();
   return {
     ...original,
     cloneBitmapToCanvas: (source: Parameters<typeof original.cloneBitmapToCanvas>[0]) => {
+      beforeClone?.();
       const canvas = original.cloneBitmapToCanvas(source);
       onClone?.(canvas);
       return canvas;
@@ -226,6 +229,7 @@ function replaceClipboard(harness: Harness) {
 
 afterEach(() => {
   onClone = null;
+  beforeClone = null;
 });
 
 describe('a paste whose private clone cannot be reset', () => {
@@ -255,19 +259,35 @@ describe('a paste whose private clone cannot be reset', () => {
   });
 });
 
-describe('a paste whose private clone cannot be made', () => {
+describe.each([
+  {
+    stage: 'before anything is allocated',
+    fail: (failure: Error) => {
+      beforeClone = () => {
+        throw failure;
+      };
+    },
+  },
+  {
+    stage: 'after the clone exists and was drawn',
+    fail: (failure: Error) => {
+      onClone = () => {
+        throw failure;
+      };
+    },
+  },
+])('a paste whose private clone fails $stage', ({ fail }) => {
   it('answers false, reports the failure once and gives back the hold it took on the clipboard', async () => {
     const harness = setup();
     installLedger();
     expect(copy(harness)).toBe(true);
-    const failure = new Error('the clone could not be made');
-    onClone = () => {
-      throw failure;
-    };
+    const failure = new Error('the clone failed');
+    fail(failure);
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
 
     expect(await paste(harness)).toBe(false);
     onClone = null;
+    beforeClone = null;
 
     expect(error).toHaveBeenCalledTimes(1);
     expect(error).toHaveBeenCalledWith('Unable to paste selection clipboard', failure);

@@ -29,6 +29,8 @@ const state = vi.hoisted(() => ({
   updateLayerByTool: vi.fn(),
   cancelLayerPreview: vi.fn(),
   patchToolArgs: vi.fn(),
+  /** The contain fit's scale; 0 is what a collapsed viewport measures. */
+  scale: 1,
   pointerId: { current: null as number | null },
   isMouseDown: { current: false },
   isPointerDownValid: vi.fn((event: PointerEvent) => {
@@ -98,7 +100,7 @@ vi.mock('../../../hooks/usePointerPosition.ts', () => ({
     isPointerMoveValid: state.isPointerMoveValid,
     isPointerUpValid: state.isPointerUpValid,
     releasePointer: state.releasePointer,
-    getLocalCoords: (event: PointerEvent) => ({ x: event.clientX, y: event.clientY }),
+    getLocalCoords: (event: PointerEvent) => ({ x: event.clientX / state.scale, y: event.clientY / state.scale }),
     isMouseDown: state.isMouseDown,
     pointerIdRef: state.pointerId,
     dimensionsRef: { current: null },
@@ -204,6 +206,20 @@ describe('HealingBrushToolArea', () => {
   });
 
   describe('Alt-key source picking', () => {
+    // PEWORK-1846: a collapsed viewport has scale 0, and the conversion then gives no usable point.
+    it('keeps the earlier source when the viewport gives no finite point', () => {
+      const { toolArea } = renderArea();
+      state.scale = 0;
+      try {
+        fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, clientX: 100, clientY: 0, altKey: true });
+      } finally {
+        state.scale = 1;
+      }
+
+      expect(state.patchToolArgs).not.toHaveBeenCalled();
+      expect(paintStrokeHandlers.onPointerDown).not.toHaveBeenCalled();
+    });
+
     it('sets source on Alt+pointerDown and does not start stroke', () => {
       const { toolArea } = renderArea();
 

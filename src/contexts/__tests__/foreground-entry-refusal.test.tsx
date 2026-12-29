@@ -25,6 +25,28 @@ import { createOpenPhysicalScope, openPhysicalScope } from '../open-physical-sco
 import { StoreProvider, useStore } from '../StoreContext.tsx';
 import { FileProvider, HELD_EDIT_NOTICE, useFile, type ImageUploadResponse } from '../useFile.tsx';
 
+// What this file's mounted providers have subscribed to in the gesture module and not yet unsubscribed from. Everything passes
+// through to the real module; only the two subscriptions a provider takes are counted.
+const subscriptions = vi.hoisted(() => ({ refusal: 0, gesture: 0 }));
+vi.mock('../../hooks/document-gesture.ts', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../../hooks/document-gesture.ts')>();
+  const counted =
+    (subscribe: (listener: () => void) => () => void, kind: 'refusal' | 'gesture') => (listener: () => void) => {
+      subscriptions[kind]++;
+      const unsubscribe = subscribe(listener);
+      let live = true;
+      return () => {
+        if (live) subscriptions[kind]--;
+        live = false;
+        return unsubscribe();
+      };
+    };
+  return {
+    ...real,
+    subscribeHeldOperationRefusal: counted(real.subscribeHeldOperationRefusal, 'refusal'),
+    subscribeDocumentGesture: counted(real.subscribeDocumentGesture, 'gesture'),
+  };
+});
 const loadDocumentFile = vi.hoisted(() => vi.fn());
 vi.mock('../image-load-save-utils.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../image-load-save-utils.ts')>()),
@@ -379,6 +401,49 @@ describe('what the page says when a command is refused for a pending edit (PEWOR
     expect(screen.queryByTestId('file-open-notice')).toBeNull();
   });
 
+  // PEWORK-1811: claim changes are announced in one microtask, so a successor can hold the document before the page hears.
+  it('neither cancels the next edit from an old notice nor leaves that notice up', async () => {
+    mountApp();
+    const first = holdPendingEdit();
+    act(() => void refuseWhileDocumentGestureOpen());
+    const cancel = screen.getByRole('button', { name: 'Cancel edit' });
+
+    let second: ReturnType<typeof holdPendingEdit> | undefined;
+    await act(async () => {
+      releaseDocumentOperation(first.ticket);
+      second = holdPendingEdit();
+      fireEvent.click(cancel);
+      await Promise.resolve();
+    });
+
+    expect(second!.abort).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('file-open-notice')).toBeNull();
+
+    act(() => void refuseWhileDocumentGestureOpen());
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel edit' }));
+    expect(second!.abort).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await Promise.resolve();
+    });
+  });
+
+  it('keeps the notice while the edit is still held when the claim is announced as changed, and takes it back once it ends', async () => {
+    mountApp();
+    let ticket: ReturnType<typeof holdPendingEdit>['ticket'] | undefined;
+    // The claim passes to the edit and a command is refused before the change in the claim is announced to the page.
+    await act(async () => {
+      ticket = holdPendingEdit().ticket;
+      refuseWhileDocumentGestureOpen();
+    });
+    expect(screen.getByTestId('file-open-notice').textContent).toContain(HELD_EDIT_NOTICE);
+
+    act(() => releaseDocumentOperation(ticket!));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.queryByTestId('file-open-notice')).toBeNull();
+  });
+
   it('offers a Cancel edit control in the notice that aborts the edit once, and the notice goes with it', async () => {
     mountApp();
     const { abort, ticket } = holdPendingEdit();
@@ -415,8 +480,13 @@ describe('what the page says when a command is refused for a pending edit (PEWOR
   });
 
   it('stops listening when the provider unmounts: a later refusal shows nothing and throws nothing', () => {
+    const before = { ...subscriptions };
     const view = mountApp();
+    // The provider listens to refused commands and to the claim changing hands.
+    expect(subscriptions.refusal).toBe(before.refusal + 1);
+    expect(subscriptions.gesture).toBeGreaterThan(before.gesture);
     view.unmount();
+    expect(subscriptions).toEqual(before);
     holdPendingEdit();
     expect(() => refuseWhileDocumentGestureOpen()).not.toThrow();
     expect(refuseWhileDocumentGestureOpen()).toBe(true);

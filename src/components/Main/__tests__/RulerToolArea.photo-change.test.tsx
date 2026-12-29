@@ -57,13 +57,16 @@ vi.mock('../../../contexts/StoreContext.tsx', () => ({ useStore: () => [storeSta
 vi.mock('../../../contexts/useCurrentTool.tsx', () => ({
   useCurrentTool: () => ({ toolArgs: { toolName: 'ruler' } }),
 }));
+const releasePointer = () => {
+  h.tracked.current = null;
+};
 vi.mock('../../../hooks/usePointerPosition.ts', () => ({
   usePointerPosition: () => ({
     pointerIdRef: h.tracked,
     dimensionsRef: { current: { offsetX: 0, offsetY: 0, scale: 1 } },
     getLocalCoords: () => h.local,
     isMouseDown: { current: false },
-    releasePointer: vi.fn(),
+    releasePointer,
     isPointerDownValid: (event: { pointerId: number }) => {
       if (h.tracked.current !== null) return false;
       h.tracked.current = event.pointerId;

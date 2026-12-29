@@ -155,6 +155,20 @@ function hasUsableRaster(bitmap: BitmapSource | null): bitmap is BitmapSource {
   );
 }
 
+/**
+ * A visible layer with a positive extent that drew nothing although pixels belong to it. An imported image always
+ * has pixels. A raster edit clears the source, so there the raster object the record holds is the only sign: one
+ * with no usable size was retired. A record that holds none is empty, and a text or vector source redraws itself.
+ */
+function hasLostRaster(layer: Layer): boolean {
+  if (!(layer.pos.width > 0 && layer.pos.height > 0)) return false;
+  const source = layer.source;
+  if (source?.kind === 'image') return true;
+  if (source?.kind === 'tool' && isToolSourceRematerializedAtBounds(source.args.toolName)) return false;
+  if (hasUsableRaster(layer.tmpCanvas) || hasUsableRaster(layer.bitmap)) return false;
+  return Boolean(layer.tmpCanvas || layer.bitmap);
+}
+
 function hasDrawRasterAtBackingScale(bitmap: BitmapSource | null, position: Pos, backingScale: number): boolean {
   if (!hasUsableRaster(bitmap) || !Number.isFinite(backingScale) || backingScale <= 0) return false;
   // The Draw processor constructs OffscreenCanvas from `size * backingScale`; Web IDL
@@ -667,12 +681,8 @@ function drawLayersToCanvasAttempt(
           if (isPreview && layer.tmpCanvas) rasterPreviewCanvases.add(layer.tmpCanvas as object);
           const hasRasterPreview = layer.tmpCanvas !== null && rasterPreviewCanvases.has(layer.tmpCanvas as object);
           if (!drawLayer(stagingContext, layer, documentFrame, isPreview || hasRasterPreview, backingScale)) {
-            // Image layers with positive geometry need a usable raster. Empty
-            // extents can legitimately draw nothing, and tool sources have their
-            // own rematerialization path.
-            const missingImage =
-              purpose === 'export' && layer.source?.kind === 'image' && layer.pos.width > 0 && layer.pos.height > 0;
-            if (requireVisibleLayerBitmaps || missingImage) {
+            // A file must not be written without pixels the document holds. The display keeps what it can.
+            if (requireVisibleLayerBitmaps || (purpose === 'export' && hasLostRaster(layer))) {
               if (telemetry) {
                 telemetry.failedLayerId = layer.id;
                 telemetry.outcome = 'required-layer-bitmap-missing';

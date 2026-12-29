@@ -34,6 +34,15 @@ import {
   type ViewportClip,
 } from './canvas-helpers';
 
+/**
+ * The two ends of a list of History panel rows. The panel lists the oldest entry first and the newest last, as
+ * Photoshop's does (PEWORK-1767), so a spec names the end it means instead of writing `.first()` or `.last()`,
+ * whose meaning would depend on an order that is the panel's to change. Both work on a filtered list too: the
+ * newest of the rows that remain.
+ */
+export const oldestOf = (rows: Locator): Locator => rows.first();
+export const newestOf = (rows: Locator): Locator => rows.last();
+
 export const UNDO_BUTTON_TEST_ID = 'undo-button';
 export const REDO_BUTTON_TEST_ID = 'redo-button';
 

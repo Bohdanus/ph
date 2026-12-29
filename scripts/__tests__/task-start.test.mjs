@@ -1789,6 +1789,11 @@ describe('failure report hardening', () => {
         'a:',
         'A1_'.repeat(11) + ' ',
         '-----BEGIN A-----',
+        'password="',
+        'password=\\"',
+        '"token":[',
+        '"Cookie: a="',
+        'Authorization: x\n ',
       ]) {
         const out = sanitizeFailureText(unit.repeat(Math.ceil(500_000 / unit.length)), noEnv);
         expect(out.length).toBeLessThanOrEqual(500 + '...[truncated]'.length);

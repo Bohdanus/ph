@@ -90,10 +90,8 @@ export const EllipticalSelectionToolArea = ({ className, overlayCtxRef }: Ellipt
   useLayoutEffect(() => {
     dispatchRef.current = dispatch;
   }, [dispatch]);
-  const { getLocalCoords, isPointerDownValid, isPointerMoveValid, isPointerUpValid } = usePointerPosition({
-    ref: containerRef,
-    imageSize: totalSize,
-  });
+  const { getLocalCoords, isPointerDownValid, isPointerMoveValid, isPointerUpValid, releasePointer } =
+    usePointerPosition({ ref: containerRef, imageSize: totalSize });
 
   /**
    * Repaint the whole overlay: the live marquee, and nothing else.
@@ -291,6 +289,8 @@ export const EllipticalSelectionToolArea = ({ className, overlayCtxRef }: Ellipt
     if (!drag || drag.pointerId !== (typeof event.pointerId === 'number' ? event.pointerId : null)) return;
 
     takeDrag();
+    // Capture loss may arrive without pointercancel or pointerup to clear the tracked press.
+    releasePointer();
     clearSelectionDragPreview();
     // What the repaint still has to do is drop the create arm's marquee. The snap-back an
     // abandoned MOVE gets is not drawn here: the store still shows the un-moved selection, and
@@ -331,6 +331,7 @@ export const EllipticalSelectionToolArea = ({ className, overlayCtxRef }: Ellipt
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={abortDrag}
+      onLostPointerCapture={abortDrag}
       style={{ userSelect: 'none' }}
     />
   );

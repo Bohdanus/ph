@@ -247,6 +247,16 @@ export function cancelDocumentOperation(): boolean {
   return true;
 }
 
+/** Names the pending operation holding the claim, so a control offered for it cannot act on its successor. */
+export function heldDocumentOperation(): DocumentOperationTicket | null {
+  return openGesture?.operation?.ticket ?? null;
+}
+
+/** `cancelDocumentOperation`, only while the operation holding the claim is still `ticket`. */
+export function cancelHeldDocumentOperation(ticket: DocumentOperationTicket): boolean {
+  return openGesture?.operation?.ticket === ticket && cancelDocumentOperation();
+}
+
 /**
  * The question every input path that mutates the document asks: is a gesture open, so this action
  * must be refused? Answers yes while any claim is open. When the claim belongs to a pending operation

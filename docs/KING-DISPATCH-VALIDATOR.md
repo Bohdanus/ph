@@ -12,6 +12,10 @@ node scripts/king-dispatch-validator.mjs snapshot.json --code PEWORK-n  # yes/no
 npm run king:dispatch-validate -- snapshot.json --code PEWORK-n
 ```
 
+In `--csv` output (here and in the reconcile report below), a text cell that a spreadsheet would read as a formula
+(it starts with `=`, `+`, `-` or `@`, possibly after whitespace, or with a tab or carriage return) gets a leading
+apostrophe. The JSON report is unchanged.
+
 `--code` exit status: `0` eligible (one line on stdout, plus a `note:` line per accepted partial receipt), `1` not eligible (the lane and every reason on stderr, nothing on stdout), `2` usage or unreadable snapshot. A code that is not in the snapshot is `1` with reason `unknown-code`, never `0`. A duplicated code is `1` with `duplicate-code`.
 
 ## Making the snapshot

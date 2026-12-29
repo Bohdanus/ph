@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { OPEN_DOCUMENT_ACTION, SET_LAYER_OPACITY_ACTION } from '../../util/constants.ts';
 import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
+import type { Layer } from '../layer-types.ts';
 import {
   installPixelCanvasElement,
   readPixelSource,
@@ -76,132 +77,181 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it('refuses a missing accepted image raster and retries the same PNG dialog', async () => {
-  const encoded: number[][] = [];
-  vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(function (this: HTMLCanvasElement, done) {
-    encoded.push(pixels(this));
-    done(new Blob(['png'], { type: 'image/png' }));
-  });
-  vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:test');
-  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
-  const download = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
-  vi.spyOn(console, 'error').mockImplementation(() => {});
-  let files!: FileContextType;
-  let editor!: ReturnType<typeof useStore>;
-  function Probe() {
-    editor = useStore();
-    files = useFile();
-    return null;
-  }
-  render(
-    <FileProvider>
-      <StoreProvider>
-        <SaveDialogLiveStoreBridge />
-        <Probe />
-      </StoreProvider>
-    </FileProvider>
-  );
-
-  const layers = scene();
-  act(() => {
-    editor[1]({
-      type: 'REPLACE_DOCUMENT',
-      payload: {
-        documentId: 'required-raster',
-        history: [
-          {
-            id: 'open',
-            layerId: 'base',
-            actionName: OPEN_DOCUMENT_ACTION,
-            documentSource: {
-              layers: { ...layers, top: { ...layers.top, opacity: 0.5 } },
-              size,
-              frame,
-            },
-          },
-          { id: 'accepted', layerId: 'top', actionName: SET_LAYER_OPACITY_ACTION, args: { opacity: 1 } },
-          { id: 'redo', layerId: 'top', actionName: SET_LAYER_OPACITY_ACTION, args: { opacity: 0 } },
-        ],
-        historyIndex: 1,
-        updates: {
-          layers,
-          totalSize: size,
-          documentFrame: frame,
-          fileName: 'test.png',
-          activeLayerId: 'top',
-          hasImage: true,
-          hasUnsavedChanges: true,
-        },
-      },
+it.each(['imported image', 'edited raster'] as const)(
+  'refuses a missing %s backing and retries the same PNG dialog',
+  async (kind) => {
+    const encoded: number[][] = [];
+    vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(function (this: HTMLCanvasElement, done) {
+      encoded.push(pixels(this));
+      done(new Blob(['png'], { type: 'image/png' }));
     });
-  });
-  const capture = () => editor[0].getCurrentState();
-  const accepted = capture();
-  expect(accepted.hasUnsavedChanges).toBe(true);
-  expect(accepted.historyIndex).toBe(1);
-  expect(accepted.history.map((entry) => entry.id)).toEqual(['open', 'accepted', 'redo']);
-  const fingerprint = {
-    documentId: accepted.documentId,
-    documentRevision: accepted.documentRevision,
-    branchRevision: accepted.branchRevision,
-    historyIndex: 1,
-    activeLayerId: 'top',
-    hasUnsavedChanges: true,
-  };
-  function expectAcceptedState() {
-    const current = capture();
-    expect(current).toMatchObject(fingerprint);
-    expect(current.layers).toBe(accepted.layers);
-    expect(current.history).toBe(accepted.history);
-    expect(current.history.map((entry) => entry.id)).toEqual(['open', 'accepted', 'redo']);
-  }
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:test');
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const download = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    let files!: FileContextType;
+    let editor!: ReturnType<typeof useStore>;
+    function Probe() {
+      editor = useStore();
+      files = useFile();
+      return null;
+    }
+    render(
+      <FileProvider>
+        <StoreProvider>
+          <SaveDialogLiveStoreBridge />
+          <Probe />
+        </StoreProvider>
+      </FileProvider>
+    );
 
-  const top = accepted.layers.top.bitmap;
-  expect(top).toBe(layers.top.bitmap);
-  if (!(top instanceof HTMLCanvasElement)) throw new Error('Expected the accepted top canvas');
-
-  let saveDialog: HTMLElement | undefined;
-  async function save() {
-    let result!: ReturnType<FileContextType['openSaveImageDialog']>;
+    const layers = scene();
+    // A raster edit clears the source: the layer's accepted pixels are then only its bitmap.
+    if (kind === 'edited raster') layers.top = { ...layers.top, source: undefined };
     act(() => {
-      result = files.openSaveImageDialog({
-        fileName: 'test.png',
-        layers: capture().layers,
-        size,
-        documentFrame: frame,
+      editor[1]({
+        type: 'REPLACE_DOCUMENT',
+        payload: {
+          documentId: 'required-raster',
+          history: [
+            {
+              id: 'open',
+              layerId: 'base',
+              actionName: OPEN_DOCUMENT_ACTION,
+              documentSource: {
+                layers: { ...layers, top: { ...layers.top, opacity: 0.5 } },
+                size,
+                frame,
+              },
+            },
+            { id: 'accepted', layerId: 'top', actionName: SET_LAYER_OPACITY_ACTION, args: { opacity: 1 } },
+            { id: 'redo', layerId: 'top', actionName: SET_LAYER_OPACITY_ACTION, args: { opacity: 0 } },
+          ],
+          historyIndex: 1,
+          updates: {
+            layers,
+            totalSize: size,
+            documentFrame: frame,
+            fileName: 'test.png',
+            activeLayerId: 'top',
+            hasImage: true,
+            hasUnsavedChanges: true,
+          },
+        },
       });
     });
-    saveDialog = screen.getByRole('dialog');
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-    let response: Awaited<typeof result> | undefined;
-    await act(async () => {
-      response = await result;
-    });
-    return response;
+    const capture = () => editor[0].getCurrentState();
+    const accepted = capture();
+    expect(accepted.hasUnsavedChanges).toBe(true);
+    expect(accepted.historyIndex).toBe(1);
+    expect(accepted.history.map((entry) => entry.id)).toEqual(['open', 'accepted', 'redo']);
+    const fingerprint = {
+      documentId: accepted.documentId,
+      documentRevision: accepted.documentRevision,
+      branchRevision: accepted.branchRevision,
+      historyIndex: 1,
+      activeLayerId: 'top',
+      hasUnsavedChanges: true,
+    };
+    function expectAcceptedState() {
+      const current = capture();
+      expect(current).toMatchObject(fingerprint);
+      expect(current.layers).toBe(accepted.layers);
+      expect(current.history).toBe(accepted.history);
+      expect(current.history.map((entry) => entry.id)).toEqual(['open', 'accepted', 'redo']);
+    }
+
+    const top = accepted.layers.top.bitmap;
+    expect(top).toBe(layers.top.bitmap);
+    if (!(top instanceof HTMLCanvasElement)) throw new Error('Expected the accepted top canvas');
+
+    let saveDialog: HTMLElement | undefined;
+    async function save() {
+      let result!: ReturnType<FileContextType['openSaveImageDialog']>;
+      act(() => {
+        result = files.openSaveImageDialog({
+          fileName: 'test.png',
+          layers: capture().layers,
+          size,
+          documentFrame: frame,
+        });
+      });
+      saveDialog = screen.getByRole('dialog');
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      let response: Awaited<typeof result> | undefined;
+      await act(async () => {
+        response = await result;
+      });
+      return response;
+    }
+
+    expect(await save()).toMatchObject({ format: 'image/png' });
+    expect(encoded).toEqual([[...red, ...blue]]);
+
+    // Simulate an unavailable backing without altering the accepted record, geometry, or History.
+    top.width = 0;
+    top.height = 0;
+    expectAcceptedState();
+    expect(await save()).toBeNull();
+    expect(await screen.findByTestId('save-dialog-error')).toHaveTextContent(
+      'Unable to render the document for export'
+    );
+    expect(encoded).toEqual([[...red, ...blue]]);
+    expect(download).toHaveBeenCalledTimes(1);
+    expectAcceptedState();
+    expect(screen.getByRole('dialog')).toBe(saveDialog);
+
+    paint(top, blue, 1);
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Save' })));
+    expect(encoded).toEqual([
+      [...red, ...blue],
+      [...red, ...blue],
+    ]);
+    expect(download).toHaveBeenCalledTimes(2);
+    expectAcceptedState();
   }
+);
 
-  expect(await save()).toMatchObject({ format: 'image/png' });
-  expect(encoded).toEqual([[...red, ...blue]]);
+it.each(['bitmap', 'preview'] as const)('refuses an edited layer whose only %s was retired', (held) => {
+  const { base, top } = scene();
+  const retired = raster(blue, 1);
+  retired.width = 0;
+  const layer = {
+    ...top,
+    source: undefined,
+    bitmap: null,
+    tmpCanvas: null,
+    [held === 'bitmap' ? 'bitmap' : 'tmpCanvas']: retired,
+  };
+  vi.spyOn(console, 'error').mockImplementation(() => {});
 
-  // Simulate an unavailable backing without altering the accepted record, geometry, or History.
-  top.width = 0;
-  top.height = 0;
-  expectAcceptedState();
-  expect(await save()).toBeNull();
-  expect(await screen.findByTestId('save-dialog-error')).toHaveTextContent('Unable to render the document for export');
-  expect(encoded).toEqual([[...red, ...blue]]);
-  expect(download).toHaveBeenCalledTimes(1);
-  expectAcceptedState();
-  expect(screen.getByRole('dialog')).toBe(saveDialog);
+  expect(() => renderExportCanvas({ base, top: layer }, size, frame)).toThrow(
+    'Unable to render the document for export'
+  );
+});
 
-  paint(top, blue, 1);
-  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Save' })));
-  expect(encoded).toEqual([
-    [...red, ...blue],
-    [...red, ...blue],
-  ]);
-  expect(download).toHaveBeenCalledTimes(2);
-  expectAcceptedState();
+it('refuses a retired raster behind a tool source that cannot redraw it', () => {
+  const { base, top } = scene();
+  const retired = raster(blue, 1);
+  retired.width = 0;
+  top.bitmap = retired;
+  top.source = {
+    kind: 'tool',
+    isBedrock: false,
+    pos: top.pos,
+    args: { toolName: 'gradient' },
+  } as unknown as Layer['source'];
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+
+  expect(() => renderExportCanvas({ base, top }, size, frame)).toThrow('Unable to render the document for export');
+});
+
+it('exports a layer that never held a raster', () => {
+  const { base, top } = scene();
+  const empty = { ...top, source: undefined, bitmap: null, tmpCanvas: null };
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+
+  expect(pixels(renderExportCanvas({ base, top: empty }, size, frame))).toEqual([...red, ...red]);
 });
 
 it.each([
@@ -233,7 +283,7 @@ it('still paints available layers on screen when an image raster is unavailable'
   expect(pixels(canvas)).toEqual([...red, ...red]);
 });
 
-it('exports a retained text source without a cached raster', () => {
+it.each(['absent', 'retired'] as const)('redraws a retained text source whose cached raster is %s', (cached) => {
   const { base, top } = scene();
   top.bitmap = null;
   top.source = {
@@ -252,6 +302,11 @@ it('exports a retained text source without a cached raster', () => {
       lineHeight: 1,
     },
   };
+  if (cached === 'retired') {
+    const retired = raster(blue, 1);
+    retired.width = 0;
+    top.bitmap = retired;
+  }
   const renderedText = raster(blue, 1);
   const materialize = vi.spyOn(toolProcessors.text, 'imageProcessor').mockReturnValue(() => [renderedText]);
   expect(pixels(renderExportCanvas({ base, top }, size, frame))).toEqual([...red, ...blue]);

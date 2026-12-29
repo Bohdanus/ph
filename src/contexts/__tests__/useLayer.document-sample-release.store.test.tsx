@@ -313,6 +313,34 @@ describe('useLayers: the composite a sampling stroke reads', () => {
     expect(live().history).toHaveLength(entries + 1);
   });
 
+  // PEWORK-1806, what the hook does today: a cancel naming ANOTHER layer also retires a held stroke's composite. No tool
+  // route reaches this mid-stroke (shortcuts are refused then, and a toolbar switch ends the stroke first), and the next
+  // preview composes again, so this records the behaviour rather than asking the hook to keep it.
+  it.each(['current-and-below', 'all-layers'] as const)(
+    'is composed again, with the same result, after an unrelated cancel in the middle of a %s stroke',
+    async (sample) => {
+      const { a } = await openA();
+      const entries = live().history.length;
+      const sources = a.borrowed.map(pixelsOf);
+      await preview(a.target, sample);
+      expect(sizes()).toEqual([SIZE]);
+
+      await cancel(a.borrowed[1]!);
+      expect(sizes()).toEqual([ZERO]);
+      expect(live().history).toHaveLength(entries);
+      expect(a.borrowed.map(pixelsOf)).toEqual(sources);
+
+      await preview(a.target, sample);
+      expect(sizes()).toEqual([ZERO, SIZE]);
+
+      await commit(a.target, sample);
+      expect(sizes()).toEqual([ZERO, ZERO]);
+      expect(live().history).toHaveLength(entries + 1);
+      expect(dabOf(a.target)).toEqual(sample === 'all-layers' ? GREEN : RED);
+      expect(a.borrowed.map(pixelsOf)).toEqual(sources);
+    }
+  );
+
   it('stays while a preview is held, and goes with the photo when a draft commit bypassed the gesture', async () => {
     const { a } = await openA();
     const b = await openB();
@@ -362,7 +390,7 @@ describe('useLayers: the composite a sampling stroke reads', () => {
 
       expect(surface.height).toBe(0);
       expect(live().history).toHaveLength(entries + (ending === 'commit' ? 1 : 0));
-      expect(live().previewLayers.current).toEqual({});
+      expect(probe.current.store.previewLayers.current).toEqual({});
     }
   );
 
@@ -405,5 +433,67 @@ describe('useLayers: the composite a sampling stroke reads', () => {
     await commit(a.target, 'current-layer');
     expect(sizes()).toEqual([]);
     expect(live().history).toHaveLength(entries + 1);
+  });
+
+  it.each(['another layer of the photo', 'a layer of the other photo', 'a layer that does not exist'] as const)(
+    'ending %s while a Sample All Layers stroke is held leaves its preview, committed pixels and History as they were',
+    async (what) => {
+      const { a } = await openA();
+      const b = await openB();
+      await show(a.documentId);
+      const entries = live().history.length;
+      const previewPixels = (id: string) => {
+        const canvas = probe.current.store.previewLayers.current[id]?.layer.tmpCanvas;
+        return canvas ? Array.from(readPixelSource(canvas)!.data) : null;
+      };
+      await preview(a.target, 'all-layers');
+      await preview(a.target, 'all-layers');
+      const held = previewPixels(a.target);
+      expect(held).not.toBeNull();
+
+      const unrelated =
+        what === 'another layer of the photo'
+          ? a.borrowed[2]!
+          : what === 'a layer of the other photo'
+            ? b.target
+            : 'no-such-layer';
+      await cancel(unrelated);
+
+      expect(previewPixels(a.target)).toEqual(held);
+      handed.length = 0;
+      await preview(a.target, 'all-layers');
+      // The processor is handed a whole composite, never a released one.
+      expect(handed).toEqual([SIZE]);
+      expect(previewPixels(a.target)).toEqual(held);
+
+      await commit(a.target, 'all-layers');
+      expect(dabOf(a.target)).toEqual(GREEN);
+      expect(live().history).toHaveLength(entries + 1);
+      expect(await durablePixels(a.target)).toEqual(pixelsOf(a.target));
+      expect(sizes().every(({ width, height }) => width === 0 && height === 0)).toBe(true);
+    }
+  );
+
+  it('is released when the editor goes to a photo that has the same revision as the one it leaves', async () => {
+    const { a } = await openA();
+    const b = await openB();
+    await show(a.documentId);
+    const c = await addPhotoB();
+    documents.push(c.documentId);
+    await show(b.documentId);
+    await show(c.documentId);
+    expect(live().documentRevision).toBe(2);
+    await show(b.documentId);
+    expect(live().documentRevision).toBe(2);
+    await show(c.documentId);
+
+    await preview(c.target, 'all-layers');
+    expect(sizes()).toEqual([SIZE]);
+    // A draft publishes without a gesture end, so the workspace lets the editor leave.
+    await run(() => expect(probe.current.layers.commitDirtyTool()).not.toBeNull());
+    await show(b.documentId);
+
+    expect(live().documentRevision).toBe(2);
+    expect(sizes()).toEqual([ZERO]);
   });
 });

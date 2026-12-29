@@ -67,7 +67,7 @@ describe('optInSpecIgnores', () => {
       expect(() => photoStage(stage)).toThrow(PHOTO_STAGE_ENV);
     }
     expect(PHOTO_SIZES.poc.width * PHOTO_SIZES.poc.height).toBe(12_000_000);
-    expect(PHOTO_SIZES.initial.width * PHOTO_SIZES.initial.height).toBe(24_000_000);
+    expect(PHOTO_SIZES.initial.width * PHOTO_SIZES.initial.height).toBe(25_000_000);
     expect(PHOTO_SPEC_GLOB).toBe('**/photo-lifecycle.spec.ts');
     expect(specFiles(join(REPO_ROOT, 'e2e')).filter((f) => f.endsWith('/photo-lifecycle.spec.ts'))).toEqual([
       'e2e/photo-lifecycle.spec.ts',

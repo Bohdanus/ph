@@ -947,6 +947,75 @@ test.describe('Selection tools', () => {
     });
   });
 
+  // PEWORK-1871: the lasso registers Enter on the document and used to cancel a focused button's own activation.
+  test('Enter on a focused button presses the button, idle or mid polygonal lasso', async ({ page }) => {
+    const box = await workspaceBox(page);
+    const clip = await overlayClip(page, box);
+    await selectPolygonalLasso(page);
+    await page.evaluate(() => {
+      const probe = document.createElement('button');
+      probe.textContent = 'Enter probe';
+      probe.dataset.presses = '0';
+      probe.addEventListener('click', () => {
+        probe.dataset.presses = String(Number(probe.dataset.presses) + 1);
+      });
+      document.body.append(probe);
+    });
+    const probe = page.getByRole('button', { name: 'Enter probe' });
+
+    await probe.press('Enter');
+    await expect(probe).toHaveAttribute('data-presses', '1');
+
+    const points = [
+      { x: Math.round(box.width * 0.3), y: Math.round(box.height * 0.3) },
+      { x: Math.round(box.width * 0.6), y: Math.round(box.height * 0.36) },
+      { x: Math.round(box.width * 0.36), y: Math.round(box.height * 0.64) },
+    ];
+    for (const point of points) await page.mouse.click(box.x + point.x, box.y + point.y);
+    await waitForSelectionBlue(page, clip, 'the open draft polyline');
+
+    await probe.press('Enter');
+    await expect(probe).toHaveAttribute('data-presses', '2');
+    expect(await committedAntsOutline(page), 'the draft is still open').toBeNull();
+
+    // A canvas click takes focus off the button, so Enter finishes the polygon again.
+    await page.mouse.click(box.x + points[2].x, box.y + points[2].y + 20);
+    await page.keyboard.press('Enter');
+    await waitForCommittedAnts(page, 'the polygon committed by Enter after a canvas click');
+    await expect(probe).toHaveAttribute('data-presses', '2');
+  });
+
+  // PEWORK-1876: the rename's Enter must not also finish the polygon. It holds because React has put the name back to
+  // a button by the time the lasso's document shortcut looks at the target.
+  test('Enter that finishes a layer rename leaves the open polygonal lasso alone', async ({ page }) => {
+    const box = await workspaceBox(page);
+    const clip = await overlayClip(page, box);
+    await selectPolygonalLasso(page);
+    const points = [
+      { x: Math.round(box.width * 0.3), y: Math.round(box.height * 0.3) },
+      { x: Math.round(box.width * 0.6), y: Math.round(box.height * 0.36) },
+      { x: Math.round(box.width * 0.36), y: Math.round(box.height * 0.64) },
+    ];
+    for (const point of points) await page.mouse.click(box.x + point.x, box.y + point.y);
+    await waitForSelectionBlue(page, clip, 'the open draft polyline');
+
+    const name = page.getByTestId('layer-name').first();
+    await name.dblclick();
+    await expect(name).toHaveAttribute('contenteditable', 'true');
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.type('Renamed');
+    await page.keyboard.press('Enter');
+
+    await expect(name).toHaveText('Renamed');
+
+    // Checked after another canvas round trip, so an outline committed by the rename would have been drawn.
+    await page.mouse.click(box.x + points[2].x, box.y + points[2].y + 20);
+    await waitForSelectionBlue(page, clip, 'the draft with its fourth anchor');
+    expect(await committedAntsOutline(page), 'the draft is still open').toBeNull();
+    await page.keyboard.press('Enter');
+    await waitForCommittedAnts(page, 'the polygon committed by Enter after a canvas click');
+  });
+
   test('Escape cancels a polygonal lasso and leaves no outline', async ({ page }) => {
     const box = await workspaceBox(page);
     const clip = await overlayClip(page, box);

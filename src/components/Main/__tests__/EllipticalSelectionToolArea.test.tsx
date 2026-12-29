@@ -88,27 +88,33 @@ vi.mock('../../../contexts/useCurrentTool.tsx', () => ({
  * event through would let a second pointer steer a drag it did not start, and every case below
  * would still pass.
  */
-vi.mock('../../../hooks/usePointerPosition.ts', () => ({
-  usePointerPosition: () => ({
-    isPointerDownValid: vi.fn((event: PointerEvent) => {
-      if (event.button !== 0) return false;
-      if (pointerState.activePointer !== null) return false;
-      pointerState.activePointer = event.pointerId;
-      pointerState.isMouseDown.current = true;
-      return true;
+vi.mock('../../../hooks/usePointerPosition.ts', () => {
+  const releasePointer = () => {
+    pointerState.activePointer = null;
+    pointerState.isMouseDown.current = false;
+  };
+  return {
+    usePointerPosition: () => ({
+      isPointerDownValid: vi.fn((event: PointerEvent) => {
+        if (event.button !== 0) return false;
+        if (pointerState.activePointer !== null) return false;
+        pointerState.activePointer = event.pointerId;
+        pointerState.isMouseDown.current = true;
+        return true;
+      }),
+      isPointerMoveValid: vi.fn(() => pointerState.activePointer !== null && pointerState.isMouseDown.current),
+      isPointerUpValid: vi.fn((event: PointerEvent) => {
+        if (event.button !== 0) return false;
+        if (pointerState.activePointer !== event.pointerId) return false;
+        releasePointer();
+        return true;
+      }),
+      releasePointer,
+      getLocalCoords: (event: PointerEvent) => ({ x: event.clientX, y: event.clientY }),
+      isMouseDown: pointerState.isMouseDown,
     }),
-    isPointerMoveValid: vi.fn(() => pointerState.activePointer !== null && pointerState.isMouseDown.current),
-    isPointerUpValid: vi.fn((event: PointerEvent) => {
-      if (event.button !== 0) return false;
-      if (pointerState.activePointer !== event.pointerId) return false;
-      pointerState.activePointer = null;
-      pointerState.isMouseDown.current = false;
-      return true;
-    }),
-    getLocalCoords: (event: PointerEvent) => ({ x: event.clientX, y: event.clientY }),
-    isMouseDown: pointerState.isMouseDown,
-  }),
-}));
+  };
+});
 
 /**
  * The tool overlay is one 2D context for the whole session, and this area repaints it on mount,
@@ -622,6 +628,68 @@ describe('EllipticalSelectionToolArea', () => {
     expect(readSelectionDragPreview()).toBeNull();
     expect(selectionEdits()).toEqual([]);
     // The store still shows the un-moved selection
+    expect(storeState.selections[0].pos).toEqual({ x: 0, y: 0, width: 200, height: 120 });
+  });
+
+  it('cancels a new marquee on capture loss and accepts another drag', () => {
+    const ctx = createOverlayContext();
+    const toolArea = renderArea(ctx);
+    fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, clientX: 40, clientY: 30 });
+    fireEvent.pointerMove(toolArea, { pointerId: 1, clientX: 120, clientY: 80 });
+    expect(readDocumentGesture()).toEqual({ kind: 'elliptical-selection', pointerId: 1 });
+    expect(ctx.stroke).toHaveBeenCalled();
+    vi.mocked(ctx.clearRect).mockClear();
+
+    fireEvent.lostPointerCapture(toolArea, { pointerId: 2 });
+    expect(readDocumentGesture()).toEqual({ kind: 'elliptical-selection', pointerId: 1 });
+    expect(pointerState.activePointer).toBe(1);
+    expect(ctx.clearRect).not.toHaveBeenCalled();
+
+    fireEvent.lostPointerCapture(toolArea, { pointerId: 1 });
+    expect(readDocumentGesture()).toBeNull();
+    expect(pointerState.activePointer).toBeNull();
+    expect(ctx.clearRect).toHaveBeenCalled();
+    expect(dispatchMock.mock.calls).toEqual([
+      [{ type: 'START_SELECTION_DRAFT', payload: { sourceTool: ELLIPTICAL_SELECTION_SOURCE_TOOL } }],
+      [{ type: 'CANCEL_SELECTION_DRAFT' }],
+    ]);
+
+    fireEvent.pointerUp(toolArea, { button: 0, pointerId: 1, clientX: 120, clientY: 80 });
+    expect(selectionEdits()).toEqual([]);
+    fireEvent.pointerDown(toolArea, { button: 0, pointerId: 3, clientX: 40, clientY: 30 });
+    expect(readDocumentGesture()).toEqual({ kind: 'elliptical-selection', pointerId: 3 });
+    fireEvent.pointerUp(toolArea, { button: 0, pointerId: 3, clientX: 120, clientY: 80 });
+    fireEvent.lostPointerCapture(toolArea, { pointerId: 3 });
+    expect(readDocumentGesture()).toBeNull();
+    expect(selectionEdits()).toHaveLength(1);
+    expect(dispatchMock.mock.calls.map(([action]) => action.type)).toEqual([
+      'START_SELECTION_DRAFT',
+      'CANCEL_SELECTION_DRAFT',
+      'START_SELECTION_DRAFT',
+      'COMMIT_DOCUMENT_EDIT',
+    ]);
+  });
+
+  it('drops the moving preview on capture loss and preserves the committed selection', () => {
+    const selection = coveringSelection();
+    storeState.selections = [selection];
+    storeState.activeSelectionId = selection.id;
+    const toolArea = renderArea();
+
+    fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, clientX: 100, clientY: 60 });
+    fireEvent.pointerMove(toolArea, { pointerId: 1, clientX: 120, clientY: 80 });
+    const preview = { kind: 'follow', selection: moveSelectionByDelta(selection, { x: 20, y: 20 }) };
+    expect(readSelectionDragPreview()).toEqual(preview);
+
+    fireEvent.lostPointerCapture(toolArea, { pointerId: 2 });
+    expect(readSelectionDragPreview()).toEqual(preview);
+    fireEvent.lostPointerCapture(toolArea, { pointerId: 1 });
+    expect(readSelectionDragPreview()).toBeNull();
+    expect(readDocumentGesture()).toBeNull();
+    expect(pointerState.activePointer).toBeNull();
+    fireEvent.pointerUp(toolArea, { button: 0, pointerId: 1, clientX: 120, clientY: 80 });
+    expect(selectionEdits()).toEqual([]);
+    expect(draftDispatches()).toEqual([]);
     expect(storeState.selections[0].pos).toEqual({ x: 0, y: 0, width: 200, height: 120 });
   });
 
