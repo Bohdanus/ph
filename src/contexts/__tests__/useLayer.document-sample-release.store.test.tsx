@@ -313,6 +313,34 @@ describe('useLayers: the composite a sampling stroke reads', () => {
     expect(live().history).toHaveLength(entries + 1);
   });
 
+  // PEWORK-1806, what the hook does today: a cancel naming ANOTHER layer also retires a held stroke's composite. No tool
+  // route reaches this mid-stroke (shortcuts are refused then, and a toolbar switch ends the stroke first), and the next
+  // preview composes again, so this records the behaviour rather than asking the hook to keep it.
+  it.each(['current-and-below', 'all-layers'] as const)(
+    'is composed again, with the same result, after an unrelated cancel in the middle of a %s stroke',
+    async (sample) => {
+      const { a } = await openA();
+      const entries = live().history.length;
+      const sources = a.borrowed.map(pixelsOf);
+      await preview(a.target, sample);
+      expect(sizes()).toEqual([SIZE]);
+
+      await cancel(a.borrowed[1]!);
+      expect(sizes()).toEqual([ZERO]);
+      expect(live().history).toHaveLength(entries);
+      expect(a.borrowed.map(pixelsOf)).toEqual(sources);
+
+      await preview(a.target, sample);
+      expect(sizes()).toEqual([ZERO, SIZE]);
+
+      await commit(a.target, sample);
+      expect(sizes()).toEqual([ZERO, ZERO]);
+      expect(live().history).toHaveLength(entries + 1);
+      expect(dabOf(a.target)).toEqual(sample === 'all-layers' ? GREEN : RED);
+      expect(a.borrowed.map(pixelsOf)).toEqual(sources);
+    }
+  );
+
   it('stays while a preview is held, and goes with the photo when a draft commit bypassed the gesture', async () => {
     const { a } = await openA();
     const b = await openB();
