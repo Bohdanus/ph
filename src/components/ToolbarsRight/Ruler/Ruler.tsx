@@ -5,7 +5,19 @@ import { formatRulerAngle, formatRulerDistance, measureRuler } from '../../../to
 import { clearRulerMeasurement, useRulerMeasurement } from '../../../tools/ruler-measurement-store.ts';
 
 const BAR_CLASS = 'flex h-full flex-row items-center gap-5';
-const READOUT_CLASS = 'flex min-w-14 flex-col text-[10px] font-medium text-gray-700 dark:text-gray-300';
+const READOUT_CLASS = 'text-[10px] font-medium text-gray-700 dark:text-gray-300';
+const DISTANCE_READOUT_STYLE: React.CSSProperties = {
+  display: 'flex',
+  flexDirection: 'column',
+  width: '5rem',
+  flex: '0 0 5rem',
+};
+const ANGLE_READOUT_STYLE: React.CSSProperties = {
+  display: 'flex',
+  flexDirection: 'column',
+  width: '4rem',
+  flex: '0 0 4rem',
+};
 const VALUE_CLASS =
   'h-7 rounded border border-gray-300 bg-white px-2 text-xs tabular-nums dark:border-gray-600 dark:bg-gray-800';
 const CLEAR_CLASS =
@@ -57,9 +69,19 @@ const Ruler: React.FC<{}> = () => {
   return (
     <div className={BAR_CLASS}>
       {cells.map(({ id, label, value }) => (
-        <label className={READOUT_CLASS} key={id} htmlFor={id}>
+        <label
+          className={READOUT_CLASS}
+          style={id === 'ruler-a' ? ANGLE_READOUT_STYLE : DISTANCE_READOUT_STYLE}
+          key={id}
+          htmlFor={id}
+        >
           {label}
-          <output className={VALUE_CLASS} id={id} data-testid={id}>
+          <output
+            className={VALUE_CLASS}
+            style={{ display: 'block', width: '100%', boxSizing: 'border-box', whiteSpace: 'nowrap' }}
+            id={id}
+            data-testid={id}
+          >
             {value}
           </output>
         </label>
