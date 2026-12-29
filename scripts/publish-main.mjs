@@ -10,6 +10,7 @@ import { publicationGraphEnv } from './lib/publication-git-graph.mjs';
 import {
   BATCH_ENV,
   BATCH_VERSION,
+  ciPreconditionForCandidate,
   currentGateHash,
   fileProofStore,
   hashDestinations,
@@ -26,7 +27,6 @@ import {
   exitCodeFor,
   OUTCOME,
 } from './lib/publication-guard.mjs';
-import { givesEveryMainPushItsOwnRun } from './lib/ci-push-guard.mjs';
 import { checkTmpSpace } from './lib/tmp-space-preflight.mjs';
 import { stampEnvironment } from './lib/push-gate-stamp.mjs';
 import { resolveKeepalive, sanitizeFailure } from './lib/ssh-origin-keepalive.mjs';
@@ -173,16 +173,6 @@ function fetchRemoteMain(remote, expectedSha, cwd, dependencies) {
     return fetchedSha.toLowerCase();
   } finally {
     if (fetched) dependencies.git(['update-ref', '-d', fetchRef], { cwd });
-  }
-}
-
-/** The pushed commit's own workflow decides which runs its push cancels. Unreadable means wait. */
-function pushCancelsNothing(sha, cwd, deps) {
-  try {
-    const workflow = deps.gitResult(['show', `${sha}:.github/workflows/ci.yml`], { cwd });
-    return workflow.status === 0 && givesEveryMainPushItsOwnRun(String(workflow.stdout));
-  } catch {
-    return false;
   }
 }
 
@@ -468,9 +458,8 @@ function mayNeedNoGate(target, sha, cwd, deps) {
  * The single protected publication entrypoint. Under PEDEC-43, one paid model may act as publisher.
  * Every path goes through the same decision before any CI poll or ref write:
  *   lease (a duplicate request is BUSY) -> fresh live refs -> ALREADY-DELIVERED (zero CI poll, zero push)
- *   -> lineage checks -> bounded CI wait (two registered snapshots, quiet unless the push cancels nothing;
- *      a wait ending is never permission)
- *   -> re-read the live refs after the wait (moved: start over, bounded) -> the pinned pushes.
+ *   -> lineage checks -> exact reviewed workflow precondition or bounded CI wait (a wait ending is never permission)
+ *   -> re-read the live refs after that precondition (moved: start over, bounded) -> the pinned pushes.
  */
 export async function publishMain(
   sha,
@@ -661,6 +650,7 @@ async function ensureGate(sha, tips, deps) {
     if (verdict.ok) {
       stored.publisherPid = process.pid;
       stored.ciReady = false;
+      stored.ciPrecondition = null;
       deps.proof.save(stored);
       return { batch: stored };
     }
@@ -703,6 +693,7 @@ async function ensureGate(sha, tips, deps) {
     passedAtMs: Date.now(),
     publisherPid: process.pid,
     ciReady: false,
+    ciPrecondition: null,
     legs: {
       origin: contains(sha, tips.origin) ? { state: 'delivered', tip: tips.origin } : { state: 'pending' },
       mirror: tips.mirror === sha ? { state: 'delivered' } : { state: 'pending' },
@@ -792,18 +783,17 @@ async function publishOnce(normalizedSha, cwd, deps, guard) {
   if (gated.stop) return gated.stop;
   const { batch } = gated;
 
-  // One bounded wait for the prior mirror main to be registered in CI and, unless the candidate's push cannot
-  // cancel an earlier run, for CI to be idle. Origin and mirror are ONE batch: this is the only wait, before the
-  // first push, never between the two legs.
-  const ci = await guard.waitForCi({
-    priorMirrorSha: mirrorSha,
-    ...(pushCancelsNothing(normalizedSha, cwd, deps) && { runsMayOverlap: true }),
-  });
-  if (ci.outcome !== 'READY') {
-    return outcomeResult(ci.outcome ?? OUTCOME.DEFERRED, normalizedSha, ci.reason ?? 'CI was not proven idle', {
-      origin: originSha,
-      mirror: mirrorSha,
-    });
+  // Only the exact reviewed workflow blob gets a local precondition; all other candidates retain the full hosted-CI
+  // registration/idle wait. The hook independently checks the same exact blob for each in-flight push leg.
+  const ciPrecondition = ciPreconditionForCandidate(normalizedSha, cwd, deps.gitResult);
+  if (ciPrecondition === null) {
+    const ci = await guard.waitForCi({ priorMirrorSha: mirrorSha });
+    if (ci.outcome !== 'READY') {
+      return outcomeResult(ci.outcome ?? OUTCOME.DEFERRED, normalizedSha, ci.reason ?? 'CI was not proven idle', {
+        origin: originSha,
+        mirror: mirrorSha,
+      });
+    }
   }
   // The wait can be long: the endpoints and live refs must still be what the preflight judged.
   assertDestinations(deps);
@@ -811,8 +801,9 @@ async function publishOnce(normalizedSha, cwd, deps, guard) {
     return 'MOVED';
   }
 
-  // The hook accepts a leg only after this invocation's CI wait and live-tip checks.
-  batch.ciReady = true;
+  // A local receipt is not a CI success claim. ciReady remains reserved for a real hosted-CI wait.
+  batch.ciReady = ciPrecondition === null;
+  batch.ciPrecondition = ciPrecondition;
   deps.proof.save(batch);
   const pushes = { origin: 0, mirror: 0 };
   // Set only when a failed push was read back and found accepted: that read is the fresh one, so it is not repeated.
@@ -973,6 +964,7 @@ async function publishOnce(normalizedSha, cwd, deps, guard) {
     sha: normalizedSha,
     origin: finalOriginSha,
     mirror: publishedMirrorSha,
+    priorMirrorSha: batch.tips.mirror,
     delivery: delivery ?? null,
     pushes,
   };
@@ -1072,6 +1064,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       ? publishMain(sha, { untilDelivered: { sha: untilDelivered, waitSec } })
       : publishMain(sha));
     process.stdout.write(`${describeOutcome(result)}\n`);
+    if (result.outcome === OUTCOME.PUBLISHED && result.priorMirrorSha) {
+      process.stdout.write(`pre-push mirror/main: ${result.priorMirrorSha}\n`);
+    }
     if (result.gateRuns > 0) process.stdout.write(`full gate runs in this invocation: ${result.gateRuns}\n`);
     const transport = describeTransport(result.transport);
     if (transport) process.stdout.write(`${transport}\n`);

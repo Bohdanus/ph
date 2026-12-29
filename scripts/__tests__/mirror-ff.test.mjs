@@ -93,7 +93,13 @@ function fakeGit({ status = '', head = B, origin = B, mirror = A, ancestor = tru
 }
 
 const published = () =>
-  vi.fn(async (sha) => ({ outcome: OUTCOME.PUBLISHED, sha, pushes: { origin: 0, mirror: 1 }, reason: '' }));
+  vi.fn(async (sha) => ({
+    outcome: OUTCOME.PUBLISHED,
+    sha,
+    priorMirrorSha: A,
+    pushes: { origin: 0, mirror: 1 },
+    reason: '',
+  }));
 
 describe('main', () => {
   let lines;
@@ -111,6 +117,7 @@ describe('main', () => {
     expect(publish.mock.calls).toEqual([[B, { requireOrigin: true }]]);
     expect(calls.some((call) => call.args[0] === 'push')).toBe(false);
     expect(lines.join('\n')).toContain('PUBLISHED');
+    expect(lines).toContain(`pre-push mirror/main: ${A}`);
   });
 
   it('never publishes on --dry-run, from a dirty tree, or from the wrong head', async () => {
