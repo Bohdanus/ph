@@ -156,3 +156,9 @@ export const PATCH_PHOTO_POC_TEST_TIMEOUT_MS = 300_000;
  * measures its bar, opens More and runs an axe scan, so a group of six tools is minutes of work, not seconds.
  */
 export const OPTIONS_BAR_AUDIT_TEST_TIMEOUT_MS = 300_000;
+
+/** A ruler readout layout test that drags long signed measurements across several desktop canvas sizes. */
+export const RULER_READOUT_LAYOUT_TEST_TIMEOUT_MS = 90_000;
+
+/** The options-bar overflow threshold test checks adjacent widths, resize direction, and the open More panel. */
+export const OPTIONS_BAR_OVERFLOW_THRESHOLD_TEST_TIMEOUT_MS = 90_000;
