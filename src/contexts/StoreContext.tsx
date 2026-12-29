@@ -2222,33 +2222,55 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       // retirement call after the publication below, which has to consult the
       // history because a replaced cache may be an adopted raster that live
       // history still names.
-      const promotions = action.payload.promotions.filter(({ layerId, canvas, bitmap }) => {
+      const promotions: Array<(typeof action.payload.promotions)[number]> = [];
+      const superseded: BitmapSource[] = [];
+      for (const { layerId, canvas, bitmap } of action.payload.promotions) {
         if (isSamePresentationCanvas(currentState.layers[layerId], canvas)) {
           presentationScope.trackPublished(currentState.documentId, bitmap);
-          return true;
+          promotions.push({ layerId, canvas, bitmap });
+        } else {
+          superseded.push(bitmap);
         }
-        // A failed close must not abort the filter: the promotions after this one still have to publish.
-        try {
-          closePresentationBitmap(bitmap);
-        } catch (error) {
-          console.error('Unable to close a superseded presentation bitmap', error);
+      }
+
+      // Capture the accepted identity set before cleanup: a bitmap can be aliased
+      // by both a stale request and a current request in this batch. The stale
+      // request must never close the object that the accepted request publishes.
+      const acceptedBitmaps = new Set(promotions.map(({ bitmap }) => bitmap));
+      const staleBitmaps = [...new Set(superseded)].filter((bitmap) => !acceptedBitmaps.has(bitmap));
+      const closeStaleBitmaps = () => {
+        // A failed close must not abort the remaining stale cleanup.
+        for (const bitmap of staleBitmaps) {
+          try {
+            closePresentationBitmap(bitmap);
+          } catch (error) {
+            console.error('Unable to close a superseded presentation bitmap', error);
+          }
         }
-        return false;
-      });
-      if (!promotions.length) return;
+      };
+
+      if (!promotions.length) {
+        closeStaleBitmaps();
+        return;
+      }
       const accepted: Extract<Action, { type: 'PROMOTE_LAYER_PRESENTATIONS' }> =
         promotions.length === action.payload.promotions.length
           ? action
           : { type: 'PROMOTE_LAYER_PRESENTATIONS', payload: { promotions } };
-      latestStateRef.current = reducer(currentState, accepted);
-      rawDispatch(accepted);
-      // Retire only after the publication, so a dropped update can never leave a
-      // live layer pointing at a closed bitmap. The replaced cache is not retired
-      // by name: an ADOPTED raster — an import, a merge, a document import — is
-      // also named by the layer's `source` and by the `layerSource`/`args`
-      // reference a history entry retains, so `history-replay` reads it back on
-      // undo. Retiring by name here closed it under a live history entry, and
-      // the next undo of the import then drew from a closed bitmap.
+      const nextState = reducer(currentState, accepted);
+      latestStateRef.current = nextState;
+      try {
+        rawDispatch(accepted);
+      } finally {
+        // Publication is the point of no return. Cleanup callbacks may re-enter
+        // dispatch, so they run only after the synchronous authority and React
+        // reducer have received the accepted promotion. No captured pre-cleanup
+        // state is written after this point.
+        closeStaleBitmaps();
+      }
+      // Retirement can also invoke external close callbacks. Re-entrant actions
+      // from stale cleanup have already been accepted, so retire against the
+      // latest synchronous state rather than the pre-cleanup promotion snapshot.
       retireDepartedPresentationBitmaps(
         presentationScope,
         currentState.documentId,
