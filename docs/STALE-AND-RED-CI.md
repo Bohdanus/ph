@@ -31,6 +31,10 @@ the checkout log or source artifact of the named job. Record `repository`, `runI
 the full `testedSourceSha`, optional full `workflowSha`, and `source` (`checkout-log` or `artifact-manifest`).
 The tool binds the operator-supplied receipt to that job and retains the API head SHA separately.
 A missing receipt means the tested checkout is unknown; one job receipt is not a run-wide assertion.
+Supplied logs for completed successful jobs can contribute recognized retry flakes. Nonpassing jobs
+get the log budget first. An inspected successful log with no recognized flake is recorded as
+`no-observed-flakes`. Successful jobs with missing or uninspected logs leave flake coverage partial.
+
 The baseline comparison carries evidence coverage from both runs; unread or missing logs leave absence unverified.
 
 ## Optional free-model summary

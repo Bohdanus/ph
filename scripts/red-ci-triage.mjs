@@ -25,6 +25,7 @@ const signatureId = (kind, key) =>
     .digest('hex');
 const complete = (job) => job.status === 'completed';
 const acceptable = (job) => ['success', 'skipped', 'neutral'].includes(job.conclusion);
+const successful = (job) => complete(job) && job.conclusion === 'success';
 
 function boundedRead(path, limit) {
   const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
@@ -112,6 +113,11 @@ function coverageSummary(value) {
     if (!Number.isSafeInteger(value[key]) || value[key] < 0) return { status: 'unknown' };
     result[key] = value[key];
   }
+  const successfulLogs = value.uninspectedSuccessfulLogs;
+  if (successfulLogs !== undefined && (!Number.isSafeInteger(successfulLogs) || successfulLogs < 0)) {
+    return { status: 'unknown' };
+  }
+  result.uninspectedSuccessfulLogs = successfulLogs ?? null;
   return result;
 }
 
@@ -120,7 +126,7 @@ export function gather({
   run,
   jobs: exportedJobs,
   jobsAttempt = null,
-  readLog = () => null,
+  readLog,
   baseline = null,
   testedReceipt = null,
 }) {
@@ -214,60 +220,70 @@ export function gather({
   const signatures = new Map();
   let reads = 0;
   let unread = 0;
-  for (const job of candidates) {
-    if (!complete(job) || !acceptable(job)) {
-      const ref = 'JOB-' + job.id;
-      const evidence = {
-        ref,
-        name: short(job.name),
-        status: statusOf(job),
-        conclusion: typeof job.conclusion === 'string' ? short(job.conclusion) : null,
-        log: 'not-requested',
-      };
-      const step = Array.isArray(job.steps)
-        ? job.steps.find(
-            (s) => typeof s?.name === 'string' && ['failure', 'timed_out', 'cancelled'].includes(s.conclusion)
-          )
-        : null;
-      if (step) evidence.firstNonpassingStep = { name: short(step.name), conclusion: step.conclusion };
-      packet.jobs.push(evidence);
-      if (!packet.citations.includes(ref)) packet.citations.push(ref);
-      if (!complete(job) || job.conclusion === 'cancelled') continue;
-      if (reads >= MAX_LOGS) {
-        evidence.log = 'budget-limit';
-        unread++;
-        continue;
-      }
-      reads++;
-      let log;
-      try {
-        log = readLog(job.id);
-      } catch {
-        log = null;
-      }
-      if (typeof log !== 'string' || !log.trim() || Buffer.byteLength(log) > MAX_LOG) {
-        evidence.log = 'missing-or-unreadable';
-        unread++;
-        continue;
-      }
-      const parsed = extractFailures(log);
-      evidence.log = 'parsed';
-      const entries = [
-        ...parsed.failed.map((key) => ['test-failed', key]),
-        ...parsed.flaky.map((key) => ['test-flaky', key]),
-        ...parsed.causes.map(([key]) => ['error-hint', key]),
-      ];
-      if (!entries.length) evidence.log = 'unattributed';
-      for (const [kind, key] of entries) {
-        const cleaned = clean(key);
-        const id = signatureId(kind, cleaned);
-        if (!signatures.has(id))
-          signatures.set(id, { signatureId: id, kind, signature: cleaned.slice(0, MAX_TEXT), jobRefs: new Set() });
-        signatures.get(id).jobRefs.add(ref);
-      }
+  // Spend the shared log budget on the nonpassing diagnostics before looking for successful retry flakes.
+  const reviewOrder = candidates
+    .filter((job) => !complete(job) || !acceptable(job))
+    .concat(candidates.filter(successful));
+  for (const job of reviewOrder) {
+    const ref = 'JOB-' + job.id;
+    const evidence = {
+      ref,
+      name: short(job.name),
+      status: statusOf(job),
+      conclusion: typeof job.conclusion === 'string' ? short(job.conclusion) : null,
+      log: 'not-requested',
+    };
+    const step = Array.isArray(job.steps)
+      ? job.steps.find(
+          (s) => typeof s?.name === 'string' && ['failure', 'timed_out', 'cancelled'].includes(s.conclusion)
+        )
+      : null;
+    if (step) evidence.firstNonpassingStep = { name: short(step.name), conclusion: step.conclusion };
+    packet.jobs.push(evidence);
+    if (!packet.citations.includes(ref)) packet.citations.push(ref);
+    if (!complete(job) || job.conclusion === 'cancelled' || (successful(job) && !readLog)) continue;
+    if (reads >= MAX_LOGS) {
+      evidence.log = 'budget-limit';
+      unread++;
+      continue;
+    }
+    reads++;
+    let log;
+    try {
+      log = readLog?.(job.id);
+    } catch {
+      log = null;
+    }
+    if (typeof log !== 'string' || !log.trim() || Buffer.byteLength(log) > MAX_LOG) {
+      evidence.log = 'missing-or-unreadable';
+      unread++;
+      continue;
+    }
+    const parsed = extractFailures(log);
+    const flakes = parsed.flaky.map((key) => ['test-flaky', key]);
+    const entries = successful(job)
+      ? flakes
+      : [
+          ...parsed.failed.map((key) => ['test-failed', key]),
+          ...flakes,
+          ...parsed.causes.map(([key]) => ['error-hint', key]),
+        ];
+    evidence.log = entries.length ? 'parsed' : successful(job) ? 'no-observed-flakes' : 'unattributed';
+    for (const [kind, key] of entries) {
+      const cleaned = clean(key);
+      const id = signatureId(kind, cleaned);
+      if (!signatures.has(id))
+        signatures.set(id, { signatureId: id, kind, signature: cleaned.slice(0, MAX_TEXT), jobRefs: new Set() });
+      signatures.get(id).jobRefs.add(ref);
     }
   }
-  if (unread) packet.gaps.push(unread + ' nonpassing job logs were unavailable or capped.');
+  if (unread) packet.gaps.push(unread + ' job logs were unavailable or capped.');
+  const inspected = (job) => ['parsed', 'unattributed', 'no-observed-flakes'].includes(job.log);
+  const successfulCount = candidates.filter(successful).length;
+  const inspectedSuccessful = packet.jobs.filter((job) => job.conclusion === 'success' && inspected(job)).length;
+  const uninspectedSuccessfulLogs = successfulCount - inspectedSuccessful;
+  if (uninspectedSuccessfulLogs)
+    packet.gaps.push(uninspectedSuccessfulLogs + ' successful job logs were not inspected for flakes.');
   if (packet.jobs.some((job) => job.log === 'unattributed'))
     packet.gaps.push('One or more readable job logs had no recognized signatures.');
   const priority = { 'test-failed': 0, 'test-flaky': 1, 'error-hint': 2 };
@@ -279,7 +295,7 @@ export function gather({
       byName(a.signatureId, b.signatureId)
   );
   const unavailableLogs = unread;
-  const inspectedLogs = packet.jobs.filter((job) => ['parsed', 'unattributed'].includes(job.log)).length;
+  const inspectedLogs = packet.jobs.filter(inspected).length;
   const unattributedLogs = packet.jobs.filter((job) => job.log === 'unattributed').length;
   const pendingOrIncompleteJobs = candidates.filter((job) => ['pending', 'incomplete'].includes(statusOf(job))).length;
   const omittedSignatures = Math.max(0, ordered.length - MAX_SIGNATURES);
@@ -290,6 +306,7 @@ export function gather({
       pendingOrIncompleteJobs ||
       unavailableLogs ||
       unattributedLogs ||
+      uninspectedSuccessfulLogs ||
       omittedSignatures
         ? 'partial'
         : 'bounded',
@@ -299,6 +316,7 @@ export function gather({
     inspectedLogs,
     unavailableLogs,
     unattributedLogs,
+    uninspectedSuccessfulLogs,
     omittedSignatures,
   };
   if (ordered.length > MAX_SIGNATURES) packet.gaps.push('Signature output capped; absence is not evidence.');

@@ -55,6 +55,59 @@ test('flaky dirty File Open is grouped across jobs, not inferred as product loss
   assert.ok(result.gaps.some((gap) => /unavailable/.test(gap)));
 });
 
+test('reports only retry-pass flakes from a supplied successful shard log', () => {
+  const reads = [];
+  const result = packetFor([job(2, { conclusion: 'success' }), job(5, { conclusion: 'cancelled' }), job(8)], {
+    readLog: (id) => {
+      reads.push(id);
+      return id === 2 ? logs : null;
+    },
+  });
+  assert.deepEqual(reads, [8, 2]);
+  assert.equal(result.signatures.length, 1);
+  assert.equal(result.signatures[0].kind, 'test-flaky');
+  assert.deepEqual(result.signatures[0].jobRefs, ['JOB-2']);
+  assert.ok(result.citations.includes('JOB-2'));
+  assert.equal(result.jobs.find(({ ref }) => ref === 'JOB-2').conclusion, 'success');
+  assert.equal(result.coverage.inspectedLogs, 1);
+  assert.equal(result.coverage.uninspectedSuccessfulLogs, 0);
+});
+
+test('distinguishes inspected success with no observed flake from absent evidence', () => {
+  const success = (id) => job(id, { conclusion: 'success' });
+  const result = packetFor([success(2), success(3)], { readLog: (id) => (id === 2 ? '  136 passed (12.6m)' : null) });
+  assert.deepEqual(
+    result.jobs.map(({ log }) => log),
+    ['no-observed-flakes', 'missing-or-unreadable']
+  );
+  assert.deepEqual(result.signatures, []);
+  assert.equal(result.coverage.status, 'partial');
+  assert.equal(result.coverage.inspectedLogs, 1);
+  assert.equal(result.coverage.uninspectedSuccessfulLogs, 1);
+
+  const omitted = packetFor([success(2)]);
+  assert.equal(omitted.jobs[0].log, 'not-requested');
+  assert.equal(omitted.coverage.status, 'partial');
+  assert.equal(omitted.coverage.uninspectedSuccessfulLogs, 1);
+});
+
+test('prioritizes failed jobs before successful flakes under the shared read budget', () => {
+  const reads = [];
+  const failed = Array.from({ length: 12 }, (_, i) => job(i + 10));
+  const result = packetFor([job(2, { conclusion: 'success' }), ...failed], {
+    readLog: (id) => {
+      reads.push(id);
+      return logs;
+    },
+  });
+  assert.deepEqual(
+    reads,
+    failed.map(({ id }) => id)
+  );
+  assert.equal(result.jobs.find(({ ref }) => ref === 'JOB-2').log, 'budget-limit');
+  assert.equal(result.coverage.uninspectedSuccessfulLogs, 1);
+});
+
 test('enforces exact attempt identity, rejects duplicates, and labels partial pagination', () => {
   assert.throws(() => packetFor([job(8, { run_attempt: 1 })]), /not bound/);
   assert.throws(() => packetFor([job(8), job(8)]), /duplicated/);
@@ -140,6 +193,23 @@ test('exposes current and baseline partial evidence independently', () => {
   assert.match(result.baseline.note, /does not prove .* fixed/);
   const { coverage: missing, ...legacy } = baseline;
   assert.equal(packetFor([job(8)], { baseline: legacy }).baseline.baselineCoverage.status, 'unknown');
+});
+
+test('compares a successful-shard flake while preserving missing baseline coverage', () => {
+  const priorRun = { ...run, id: 100, head_sha: 'b'.repeat(40) };
+  const priorJobs = [10, 11].map((id) =>
+    job(id, { run_id: priorRun.id, head_sha: priorRun.head_sha, conclusion: 'success' })
+  );
+  const baseline = gather({
+    run: priorRun,
+    jobs: { total_count: 2, jobs: priorJobs },
+    readLog: (id) => (id === 10 ? logs : null),
+  });
+  const result = packetFor([job(12, { conclusion: 'success' })], { baseline, readLog: () => logs });
+  assert.equal(result.signatures[0].observedInBaseline, true);
+  assert.equal(result.baseline.common, 1);
+  assert.equal(result.baseline.currentCoverage.uninspectedSuccessfulLogs, 0);
+  assert.equal(result.baseline.baselineCoverage.uninspectedSuccessfulLogs, 1);
 });
 
 test('compares observed signatures only against a different comparable attempt', () => {
