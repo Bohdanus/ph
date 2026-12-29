@@ -202,7 +202,7 @@ test.describe('Photo lifecycle qualification', () => {
 
   if (stage) {
     test(
-      stage === 'poc' ? '12 MP single-document lifecycle' : '24 MP repeated layer and history lifecycle',
+      stage === 'poc' ? '12 MP single-document lifecycle' : '25 MP repeated layer and history lifecycle',
       async ({ page, browser }, info) => {
         const size = PHOTO_SIZES[stage];
         const fixture = await setupPhoto(page, info, size);
