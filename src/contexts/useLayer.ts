@@ -2366,12 +2366,26 @@ export const useLayers = () => {
       const canvas = canvasRef.current;
       if (!canvas) return 'deferred';
 
-      const setDevPaintState = (source: 'pending' | 'rendering' | 'durable' | 'legacy' | 'failed', cursor: number) => {
+      const setDevPaintState = (
+        source: 'pending' | 'rendering' | 'durable' | 'legacy' | 'failed',
+        cursor: number,
+        previewLayerCount: number | null = null,
+        committedPaint: ReturnType<typeof paintedDocument> = null
+      ) => {
         if (!import.meta.env.DEV) return;
         if (canvas.dataset.presentationPaintSource !== source) canvas.dataset.presentationPaintSource = source;
         const cursorValue = String(cursor);
         if (canvas.dataset.presentationPaintCursor !== cursorValue)
           canvas.dataset.presentationPaintCursor = cursorValue;
+        if (previewLayerCount === null) delete canvas.dataset.presentationPreviewLayerCount;
+        else canvas.dataset.presentationPreviewLayerCount = String(previewLayerCount);
+        if (committedPaint) {
+          canvas.dataset.presentationPaintDocumentId = committedPaint.documentId;
+          canvas.dataset.presentationPaintSequence = String(committedPaint.paint);
+        } else {
+          delete canvas.dataset.presentationPaintDocumentId;
+          delete canvas.dataset.presentationPaintSequence;
+        }
       };
 
       // Navigation has moved logical state but no complete presentation authority
@@ -2424,7 +2438,12 @@ export const useLayers = () => {
           );
           // A preview is provisional: only committed pixels may be read back as this document's.
           if (!hasPreview) markPaintedDocument(canvas, documentId);
-          setDevPaintState(durableProjection ? 'durable' : 'legacy', durableProjection?.historyCursor ?? historyIndex);
+          setDevPaintState(
+            durableProjection ? 'durable' : 'legacy',
+            durableProjection?.historyCursor ?? historyIndex,
+            previewLayerIds.length,
+            import.meta.env.DEV && !hasPreview ? paintedDocument(canvas) : null
+          );
           return 'rendered';
         } else {
           setDevPaintState('failed', durableProjection?.historyCursor ?? historyIndex);

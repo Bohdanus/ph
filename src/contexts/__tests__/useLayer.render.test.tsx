@@ -209,6 +209,34 @@ describe('useLayers drawAllLayers', () => {
     expect(rendered.map((layer) => layer.id)).toEqual(['background', 'draft', 'edited']);
   });
 
+  it('exposes committed paint identity only after a successful preview-free render', () => {
+    const canvas = document.createElement('canvas');
+    const { result } = setup({ layers: { layer: makeLayer('layer', 0) }, canvas });
+
+    act(() => {
+      expect(result.current.layers.drawAllLayers()).toBe('rendered');
+    });
+    expect(canvas.dataset.presentationPreviewLayerCount).toBe('0');
+    expect(canvas.dataset.presentationPaintDocumentId).toBe(result.current.store.documentId);
+    expect(canvas.dataset.presentationPaintSequence).toMatch(/^[1-9][0-9]*$/);
+
+    act(() => {
+      result.current.store.previewLayers.current = { layer: { layer: makeLayer('layer', 0), toolArgs: undefined } };
+      expect(result.current.layers.drawAllLayers()).toBe('rendered');
+    });
+    expect(canvas.dataset.presentationPreviewLayerCount).toBe('1');
+    expect(canvas.dataset.presentationPaintDocumentId).toBeUndefined();
+    expect(canvas.dataset.presentationPaintSequence).toBeUndefined();
+
+    act(() => {
+      result.current.store.previewLayers.current = {};
+      expect(result.current.layers.drawAllLayers()).toBe('rendered');
+    });
+    expect(canvas.dataset.presentationPreviewLayerCount).toBe('0');
+    expect(canvas.dataset.presentationPaintDocumentId).toBe(result.current.store.documentId);
+    expect(canvas.dataset.presentationPaintSequence).toMatch(/^[1-9][0-9]*$/);
+  });
+
   it('keeps drawing committed layers again after the preview is cancelled', () => {
     const committed = makeLayer('edited', 3);
     const { result } = setup({ layers: { edited: committed } });
