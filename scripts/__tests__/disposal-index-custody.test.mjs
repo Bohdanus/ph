@@ -85,6 +85,16 @@ describe('isolated Git fixture configuration', () => {
   it('uses Git for Windows NUL for the global config path', () => {
     expect(gitGlobalConfigNullDevice('win32')).toBe('NUL');
   });
+
+  it('keeps the host null device for non-Windows Git', () => {
+    expect(gitGlobalConfigNullDevice('linux')).toBe(devNull);
+  });
+
+  it('wires the host null device into fixture Git commands by default', () => {
+    const expected = process.platform === 'win32' ? 'NUL' : devNull;
+    expect(gitGlobalConfigNullDevice()).toBe(expected);
+    expect(env.GIT_CONFIG_GLOBAL).toBe(expected);
+  });
 });
 
 describe('self-disposal index custody', () => {
