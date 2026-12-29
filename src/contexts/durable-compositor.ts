@@ -18,14 +18,17 @@ import {
 
 /** For the memory census, which may not import the materializer itself. */
 export { nestedMaterializationKeys };
-import { toOwnedBitmap } from './materialization-bitmap.ts';
 import { finishDisposals } from './disposal-errors.ts';
 import { drawEvaluatedPresentation, evaluatePresentationForDraw } from './presentation-evaluator.ts';
 import { releaseCanvas } from '../util/release-canvas.ts';
+import type { WorkspaceMemoryLedger } from '../engine/memory/architecture-workspace-memory-ledger.ts';
+import { reserveCompositionBacking } from './durable-composition-custody.ts';
 
 export type DurableCompositorRequest = Omit<MaterializationRequest, 'frame'> &
   Readonly<{
     frame?: DocumentFrame;
+    /** Store composition is not covered by the export job reservation. */
+    memoryLedger?: WorkspaceMemoryLedger | null;
   }>;
 
 export type DurableCompositionRefusalCode = 'materialization-refused' | 'layer-coverage' | 'renderer-incompatible';
@@ -60,14 +63,24 @@ export type DurableComposite = Readonly<{
   release: () => void;
 }>;
 
-function createCanvas(width: number, height: number): OffscreenCanvas | HTMLCanvasElement {
+function createCanvas(
+  width: number,
+  height: number,
+  bind: (canvas: OffscreenCanvas | HTMLCanvasElement) => void
+): OffscreenCanvas | HTMLCanvasElement {
   const safeWidth = Math.max(1, Math.ceil(width));
   const safeHeight = Math.max(1, Math.ceil(height));
-  if (typeof OffscreenCanvas !== 'undefined') return new OffscreenCanvas(safeWidth, safeHeight);
+  if (typeof OffscreenCanvas !== 'undefined') {
+    const canvas = new OffscreenCanvas(safeWidth, safeHeight);
+    bind(canvas);
+    return canvas;
+  }
   if (typeof document !== 'undefined') {
     const canvas = document.createElement('canvas');
-    canvas.width = safeWidth;
+    bind(canvas);
+    canvas.width = 0;
     canvas.height = safeHeight;
+    canvas.width = safeWidth;
     return canvas;
   }
   throw new Error('No canvas implementation is available for durable composition');
@@ -79,18 +92,6 @@ function context2d(
   const context = canvas.getContext('2d');
   if (!context) throw new Error('A 2D canvas context is required for durable composition');
   return context as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
-}
-
-/** Each side is tried even when the other refuses; a refusal is reported once both were. */
-function resetCanvas(canvas: OffscreenCanvas | HTMLCanvasElement): void {
-  finishDisposals([
-    () => {
-      canvas.width = 1;
-    },
-    () => {
-      canvas.height = 1;
-    },
-  ]);
 }
 
 /** Retires a raster this composition owns: closes a bitmap, or gives a canvas's backing store back. */
@@ -248,14 +249,17 @@ export async function composeDurableDocument(
   replay: DurableReplayResult,
   request: DurableCompositorRequest
 ): Promise<DurableComposite> {
-  const { frame = replay.frame, ...materializationRequest } = request;
+  const { frame = replay.frame, memoryLedger = null, ...materializationRequest } = request;
   // PEWORK-1739: a composition whose authority is already gone allocates nothing, not even the document-sized scratch.
   assertCompositionCurrent(materializationRequest);
-  const canvas = createCanvas(frame.width, frame.height);
+  const convert: ((source: ImageBitmapSource) => Promise<ImageBitmap>) | undefined = globalThis.createImageBitmap;
+  const custody = reserveCompositionBacking(memoryLedger, frame.width, frame.height, Boolean(convert));
+  let canvas: ReturnType<typeof createCanvas> | undefined;
   let materialized: MaterializedDocument | undefined;
   let bitmap: BitmapSource | undefined;
 
   try {
+    canvas = createCanvas(frame.width, frame.height, (backing) => custody.frame.bind(backing));
     // Inside the try, so a surface that gives no context is still given back with the rest.
     const context = context2d(canvas);
     materialized = await materializeDocument(
@@ -308,18 +312,14 @@ export async function composeDurableDocument(
     }
     // The last point before the final native conversion starts: a producer that has started cannot be taken back.
     assertCompositionCurrent(materializationRequest);
-    bitmap = await toOwnedBitmap(canvas);
+    bitmap = convert ? await convert.call(globalThis, canvas) : canvas;
+    if (bitmap !== canvas) custody.result?.bind(bitmap);
     assertCompositionCurrent(materializationRequest);
-    if (bitmap !== canvas) resetCanvas(canvas);
+    if (bitmap !== canvas) custody.frame.release();
+    else custody.result?.release();
   } catch (error) {
     settleCleanup(
-      [
-        () => {
-          if (bitmap && bitmap !== canvas) closeOwnedBitmap(bitmap);
-        },
-        () => materialized?.release(),
-        () => resetCanvas(canvas),
-      ],
+      [() => custody.result?.release(), () => materialized?.release(), () => custody.frame.release()],
       true
     );
     throw error;
@@ -349,7 +349,7 @@ export async function composeDurableDocument(
       settleCleanup(
         [
           // Without createImageBitmap the scratch canvas is the composite: it is reset, as it is on every other exit.
-          () => (bitmap === canvas ? resetCanvas(canvas) : closeOwnedBitmap(bitmap)),
+          () => (bitmap === canvas ? custody.frame.release() : custody.result?.release()),
           () => {
             if (!layersDetached) releaseLayers();
           },
