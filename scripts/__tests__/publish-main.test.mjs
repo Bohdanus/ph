@@ -1,7 +1,11 @@
-import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { describeError, describeOutcome, describeTransport, parseArgs, publishMain } from '../publish-main.mjs';
 import { DELIVERY_WAIT, exitCodeFor, OUTCOME } from '../lib/publication-guard.mjs';
+import {
+  CI_PRECONDITION_VERSION,
+  NON_CANCELLING_CI_WORKFLOW_BLOB,
+  NON_CANCELLING_WORKFLOWS_TREE,
+} from '../lib/publication-batch.mjs';
 
 /** A guard that never touches the network or the lease: the existing cases are about the push protocol. */
 const readyGuard = {
@@ -487,46 +491,102 @@ describe('publishMain temp-space preflight: it protects a gate run, never a no-o
     expect(harness.pushes).toEqual([]);
   });
 
-  describe('the CI wait and the pushed commit\u2019s own workflow', () => {
-    const workflow = readFileSync('.github/workflows/ci.yml', 'utf8').replaceAll('\r\n', '\n');
-    const asks = async (shown) => {
+  describe('the CI wait and exact workflow precondition', () => {
+    const exactTree = '040000 tree ' + NON_CANCELLING_WORKFLOWS_TREE + '\t.github/workflows\n';
+    const exactEntry = '100644 blob ' + NON_CANCELLING_CI_WORKFLOW_BLOB + '\t.github/workflows/ci.yml\n';
+    const asks = async (treeEntries, ciOutcome = { outcome: 'READY' }) => {
       const harness = createHarness();
-      const shownRefs = [];
+      const treeRefs = [];
       const waits = [];
+      const entries = Array.isArray(treeEntries) ? treeEntries : [treeEntries];
       const gitResult = (args, options) =>
-        args[0] === 'show' ? (shownRefs.push(args[1]), shown) : harness.gitResult(args, options);
-      const guard = { ...readyGuard, waitForCi: async (request) => (waits.push(request), { outcome: 'READY' }) };
-      await run({ ...harness, gitResult }, { guard, tmpSpace: () => SPACE_OK });
-      return { shownRefs, waits };
+        args[0] === 'ls-tree'
+          ? (treeRefs.push(args), entries[treeRefs.length - 1] ?? { status: 128, stdout: '' })
+          : harness.gitResult(args, options);
+      const guard = {
+        ...readyGuard,
+        waitForCi: async (request) => (waits.push(request), ciOutcome),
+      };
+      const result = await run({ ...harness, gitResult }, { guard, tmpSpace: () => SPACE_OK });
+      return { harness, treeRefs, waits, result };
     };
 
-    it('lets runs overlap when the candidate gives every main push a run of its own', async () => {
-      const { shownRefs, waits } = await asks({ status: 0, stdout: workflow });
-      expect(shownRefs).toEqual([`${REVIEWED}:.github/workflows/ci.yml`]);
-      expect(waits).toEqual([{ priorMirrorSha: ORIGIN, runsMayOverlap: true }]);
+    it('skips hosted CI only for the exact reviewed regular-file workflow blob and records a local receipt', async () => {
+      const { harness, treeRefs, waits, result } = await asks([
+        { status: 0, stdout: exactTree },
+        { status: 0, stdout: exactEntry },
+      ]);
+      expect(treeRefs).toEqual([
+        ['ls-tree', REVIEWED, '--', '.github/workflows'],
+        ['ls-tree', REVIEWED, '--', '.github/workflows/ci.yml'],
+      ]);
+      expect(waits).toEqual([]);
+      expect(result.outcome).toBe(OUTCOME.PUBLISHED);
+      expect(result.priorMirrorSha).toBe(ORIGIN);
+      expect(harness.proof.load()).toMatchObject({
+        ciReady: false,
+        ciPrecondition: {
+          version: CI_PRECONDITION_VERSION,
+          kind: 'non-cancelling-ci',
+          workflowBlob: NON_CANCELLING_CI_WORKFLOW_BLOB,
+          workflowTree: NON_CANCELLING_WORKFLOWS_TREE,
+        },
+      });
     });
 
     it.each([
       [
-        'the older group, which cancels the previous run',
-        { status: 0, stdout: workflow.replace("github.event_name == 'push' && github.sha || ", '') },
-      ],
-      ['a commented out group line', { status: 0, stdout: workflow.replace('  group: ci-', '  # group: ci-') }],
-      [
-        'a second concurrency block on a job',
-        { status: 0, stdout: `${workflow}\n    concurrency:\n      group: one\n      cancel-in-progress: true\n` },
+        'a changed workflows directory',
+        [
+          { status: 0, stdout: '040000 tree ' + 'd'.repeat(40) + '\t.github/workflows\n' },
+          { status: 0, stdout: exactEntry },
+        ],
       ],
       [
-        'the group line under another key',
-        {
-          status: 0,
-          stdout: workflow.replace('\nconcurrency:\n', '\nconcurrency:\n  cancel-in-progress: true\nenv:\n'),
-        },
+        'a changed CI blob inside the approved tree',
+        [
+          { status: 0, stdout: exactTree },
+          { status: 0, stdout: '100644 blob ' + 'd'.repeat(40) + '\t.github/workflows/ci.yml\n' },
+        ],
       ],
-      ['an unreadable workflow', { status: 128, stdout: '' }],
-    ])('asks for an idle CI with %s', async (_name, shown) => {
-      const { waits } = await asks(shown);
+      [
+        'an executable CI entry',
+        [
+          { status: 0, stdout: exactTree },
+          { status: 0, stdout: '100755 blob ' + NON_CANCELLING_CI_WORKFLOW_BLOB + '\t.github/workflows/ci.yml\n' },
+        ],
+      ],
+      [
+        'a symlink CI entry',
+        [
+          { status: 0, stdout: exactTree },
+          { status: 0, stdout: '120000 blob ' + NON_CANCELLING_CI_WORKFLOW_BLOB + '\t.github/workflows/ci.yml\n' },
+        ],
+      ],
+      ['a missing workflow directory', { status: 0, stdout: '' }],
+      ['an unreadable workflow tree', { status: 128, stdout: '' }],
+      [
+        'a malformed multi-entry CI listing',
+        [
+          { status: 0, stdout: exactTree },
+          {
+            status: 0,
+            stdout:
+              '100644 blob ' +
+              NON_CANCELLING_CI_WORKFLOW_BLOB +
+              '\t.github/workflows/ci.yml\n100644 blob ' +
+              NON_CANCELLING_CI_WORKFLOW_BLOB +
+              '\t.github/workflows/ci.yml\n',
+          },
+        ],
+      ],
+    ])('keeps the full hosted-CI wait for %s', async (_name, treeEntry) => {
+      const deferred = { outcome: OUTCOME.DEFERRED, reason: 'CI registration unavailable' };
+      const { treeRefs, waits, result, harness } = await asks(treeEntry, deferred);
+      expect(treeRefs.length).toBeGreaterThanOrEqual(1);
       expect(waits).toEqual([{ priorMirrorSha: ORIGIN }]);
+      expect(result.outcome).toBe(OUTCOME.DEFERRED);
+      expect(harness.pushes).toEqual([]);
     });
   });
 
@@ -545,6 +605,36 @@ describe('publishMain temp-space preflight: it protects a gate run, never a no-o
       const result = await run(harness, { guard: readyGuard, tmpSpace: scripted(SPACE_LOW).tmpSpace });
 
       expect(result).toMatchObject({ outcome: OUTCOME.PUBLISHED, pushes: { origin: 1, mirror: 1 } });
+      expect(harness.gateRuns).toEqual([REVIEWED]);
+    });
+
+    it('clears a stale local receipt before reusing a version-2 proof and rechecks the full CI wait', async () => {
+      const harness = createHarness();
+      await afterGateButBeforePush(harness);
+      harness.proof.save({
+        ...harness.proof.load(),
+        ciPrecondition: {
+          version: CI_PRECONDITION_VERSION,
+          kind: 'non-cancelling-ci',
+          workflowBlob: NON_CANCELLING_CI_WORKFLOW_BLOB,
+          workflowTree: NON_CANCELLING_WORKFLOWS_TREE,
+        },
+      });
+      const waits = [];
+      const guard = {
+        ...readyGuard,
+        waitForCi: async (request) => {
+          waits.push(request);
+          expect(harness.proof.load()).toMatchObject({ ciReady: false, ciPrecondition: null });
+          return { outcome: 'READY' };
+        },
+      };
+
+      const result = await run(harness, { guard, tmpSpace: () => SPACE_OK });
+
+      expect(result.outcome).toBe(OUTCOME.PUBLISHED);
+      expect(waits).toEqual([{ priorMirrorSha: ORIGIN }]);
+      expect(harness.proof.load()).toMatchObject({ ciReady: true, ciPrecondition: null });
       expect(harness.gateRuns).toEqual([REVIEWED]);
     });
 
