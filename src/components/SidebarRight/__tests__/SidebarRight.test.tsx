@@ -288,6 +288,10 @@ describe('SidebarRight', () => {
       fireEvent.pointerUp(document, { pointerId: 1 });
 
       expect(dock().style.width).toBe('40px');
+
+      // PEWORK-1810: the width to come back to is still the one chosen before the collapse, not the one dragged to.
+      fireEvent.click(container.querySelector('[data-testid="dock-icon-layers"]')!);
+      expect(Number.parseFloat(dock().style.width)).toBe(250);
     } finally {
       restoreLayout();
     }

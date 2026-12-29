@@ -28,6 +28,16 @@ function transactionResult<T>(
     tx.oncomplete = () => (failure ? reject(failure.cause) : resolve(value));
     tx.onabort = () =>
       reject(failure ? failure.cause : (tx.error ?? new DOMException('Tile transaction aborted', 'AbortError')));
+    // A connection the browser force-closes can fire this and never `abort`. Nothing calls preventDefault, so the
+    // transaction cannot commit after it.
+    tx.onerror = (event) =>
+      reject(
+        failure
+          ? failure.cause
+          : (tx.error ??
+              (event.target as IDBRequest | null)?.error ??
+              new DOMException('Tile transaction failed', 'AbortError'))
+      );
     try {
       const request = issue(tx.objectStore(storeName));
       request.onsuccess = () => {

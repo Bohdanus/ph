@@ -7,7 +7,7 @@ import {
   refuseWhileOperationHeld,
   resetDocumentGestures,
 } from './document-gesture.ts';
-import { isOwnEnter } from '../util/own-enter.ts';
+import { isActivatableTarget } from '../util/activatable-target.ts';
 
 export type KeyboardShortcut = {
   key: string;
@@ -17,6 +17,7 @@ export type KeyboardShortcut = {
   preventDefault?: boolean;
   stopPropagation?: boolean;
   allowInInput?: boolean; // Default: false. Set to true for shortcuts that should work in input fields (tool commands, not text editing)
+  yieldToFocusedControl?: boolean; // Default: false. Leaves the key to a focused button or link, default action and all. For a bare `Enter` registration on a canvas tool.
   repeat?: boolean; // Default: false. Set to true for shortcuts that should re-fire while held (a zoom stepper, a scrub). The default is the safety property: one press is one intent. A `repeat: true` registration is resolved independently of the last-registered-wins rule used for the initial press, so a key already owned by a later registration will dispatch the earlier one while held.
   ctrl?: boolean;
   shift?: boolean;
@@ -112,7 +113,6 @@ export const KeyboardEventsProvider = ({ children }: { children: React.ReactNode
     resetDocumentGestures();
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (isOwnEnter(event)) return;
       const shortcuts = keyDownShortcutsRef.current;
       // Read once per key press: cancelling a pending edit below frees the claim, and a lower
       // priority registration for the same key must still be refused on this press, not run.
@@ -177,6 +177,7 @@ export const KeyboardEventsProvider = ({ children }: { children: React.ReactNode
         }
 
         if (!shortcut.allowInInput && isEditableTarget(event.target)) continue;
+        if (shortcut.yieldToFocusedControl && isActivatableTarget(event.target)) continue;
 
         if (!matchesShortcut(event, shortcut)) continue;
 

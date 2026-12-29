@@ -1,4 +1,5 @@
 import React, { type ChangeEvent, type KeyboardEvent, useLayoutEffect, useRef, useState } from 'react';
+import { TOOLBAR_NUMERIC_READOUT_CLASS } from '../numeric-readout.ts';
 import { calculateNewRect, canvasRectToLocal as toLocal, sortRect, sortedRectToPos } from '../../../util/rect.ts';
 import { useStore } from '../../../contexts/StoreContext.tsx';
 import { useLayers } from '../../../contexts/useLayer.ts';
@@ -314,6 +315,12 @@ const Text: React.FC<{}> = () => {
    * this function was the odd one out rather than the rule being wrong somewhere.
    */
   const applyText = () => {
+    const scope = commandStatusScope({ documentId, documentRevision, branchRevision, historyIndex, activeLayerId });
+    const refuseApply = () =>
+      reportCommandRefusal(
+        { code: 'commit-refused', message: 'The text could not be committed. Nothing was changed.' },
+        scope
+      );
     const commitArgs = getToolArgsForCommit('text');
     if (!commitArgs || !isTextToolArgs(commitArgs) || !commitArgs.rect || (!commitArgs.text && !canCommitEmptyEdit))
       return;
@@ -363,7 +370,7 @@ const Text: React.FC<{}> = () => {
         args: { ...persistedArgs, ...committedArgs, rect: replacementRect },
         pos,
       });
-      if (replaced === null) return;
+      if (replaced === null) return refuseApply();
     } else {
       // The re-entrancy guard is armed AFTER the create, not before it. Armed before, a throw from
       // `createLayerFromTool` left it armed against a `toolArgs` identity nothing has changed, so
@@ -371,12 +378,20 @@ const Text: React.FC<{}> = () => {
       // bricked, and no second attempt could recover it. Arming it after the create keeps the guard
       // doing its real job, which is a repeated invocation of THIS handler within one tick, without
       // letting a failure consume the user's next try.
-      const created = createLayerFromTool({ args: committedArgs });
+      let created: ReturnType<typeof createLayerFromTool>;
+      try {
+        created = createLayerFromTool({ args: committedArgs });
+      } catch (error) {
+        // Said here and thrown on: the draft stays for a retry and the error keeps its diagnostics.
+        refuseApply();
+        throw error;
+      }
       // A refused create (null: stale document, open gesture, stale render snapshot) made no layer. Consuming
       // the draft or arming the guard now would lose the user's text and brick the retry, exactly as a throw
       // did (PEWORK-617), so the draft stays and the next Commit tries again.
-      if (created === null) return;
+      if (created === null) return refuseApply();
     }
+    clearCommandStatus();
     appliedArgsRef.current = commitArgs;
     onChange(clearTextDraftArgs(persistedArgs));
   };
@@ -561,7 +576,7 @@ const Text: React.FC<{}> = () => {
           <span
             data-testid="line-height-readout"
             aria-hidden="true"
-            className="text-[11px] font-mono text-gray-900 dark:text-gray-100 min-w-[1.75rem] text-right"
+            className={`${TOOLBAR_NUMERIC_READOUT_CLASS} text-[11px] font-mono text-gray-900 dark:text-gray-100`}
           >
             {style.leading === undefined ? style.lineHeight.toFixed(1) : '—'}
           </span>
@@ -634,7 +649,7 @@ const Text: React.FC<{}> = () => {
           <span
             data-testid="tracking-readout"
             aria-hidden="true"
-            className="text-[11px] font-mono text-gray-900 dark:text-gray-100 min-w-[2rem] text-right"
+            className={`${TOOLBAR_NUMERIC_READOUT_CLASS} text-[11px] font-mono text-gray-900 dark:text-gray-100`}
           >
             {style.tracking}
           </span>

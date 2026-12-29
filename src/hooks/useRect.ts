@@ -1217,6 +1217,11 @@ export function useRect({
     }
 
     if (!modifiers.constrainToSquare && !modifiers.fromCentre) return adjustFreePoint(point, _aspectRatio);
+    if (!modifiers.constrainToSquare && _aspectRatio) {
+      // The ratio is taken on the drag first, then mirrored through the press point.
+      const free = adjustFreePoint(point, _aspectRatio);
+      return { x1: 2 * free.x1 - free.x2, y1: 2 * free.y1 - free.y2, x2: free.x2, y2: free.y2 };
+    }
 
     const x1 = startPointRef.current!.x;
     const y1 = startPointRef.current!.y;
@@ -1292,12 +1297,16 @@ export function useRect({
           ({ x1, y1, x2, y2 } = adjustFreePoint(localPoint, _aspectRatio));
       }
     } else {
-      // A marquee under a modifier is not held to the last one's ratio: `adjustFreshPoint` takes
-      // the square on its own, and `getEdgeAtPoint` no longer records anything for a press that
-      // landed on empty canvas, so `customAspectRatioRef` can only hold a RESIZE's ratio here.
+      // A marquee under a modifier is not held to the last one's ratio: `getEdgeAtPoint` no longer records
+      // anything for a press that landed on empty canvas, so `customAspectRatioRef` can only hold a RESIZE's
+      // ratio here. Shift takes the square whatever the ratio says; Alt alone keeps the consumer's own ratio.
       const modifiers = freshDragModifiersRef.current;
-      const isModified = modifiers.constrainToSquare || modifiers.fromCentre;
-      ({ x1, y1, x2, y2 } = adjustFreshPoint(point, modifiers, isModified ? null : _aspectRatio));
+      const freshRatio = modifiers.constrainToSquare
+        ? null
+        : modifiers.fromCentre
+          ? effectiveAspectRatio
+          : _aspectRatio;
+      ({ x1, y1, x2, y2 } = adjustFreshPoint(point, modifiers, freshRatio));
     }
 
     const result = {

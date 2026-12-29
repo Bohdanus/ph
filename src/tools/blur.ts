@@ -1,5 +1,6 @@
 import type { ProcessorToolParams, ToolResult } from './toolProcessors.ts';
 import { requireCanvasFilter } from '../util/canvas-filter.ts';
+import { releaseCanvas } from '../util/release-canvas.ts';
 import { gaussianBlurRgba8, gaussianWeights } from '../filters/gaussian.ts';
 import { clampBrushTipSettings } from '../util/brush-engine.ts';
 import {
@@ -198,29 +199,31 @@ export const blur =
   (args: BlurToolArgs): ToolResult => {
     if (!bitmap) throw new Error('Blur tool requires a source bitmap');
 
-    if (isBlurStrokeArgs(args)) {
-      const canvas = new OffscreenCanvas(size.width, size.height);
-      const ctx = canvas.getContext('2d')!;
+    const stroke = isBlurStrokeArgs(args);
+    let radius = 0;
+    if (!stroke) {
+      requireCanvasFilter('blur');
+      radius = normalizeBlurToolArgs(args).radius;
+    }
+
+    const canvas = new OffscreenCanvas(size.width, size.height);
+    try {
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('A 2D canvas context is required for Blur');
+      if (!stroke) ctx.filter = buildBlurFilter(radius);
       ctx.drawImage(bitmap, 0, 0);
 
+      if (!stroke) return [canvas];
+
       const extent = rasterSize(size);
-      // The reduced-canvas guard the raster processors already use: with no read-back there is no
-      // buffer to convolve, and the source already drawn above is the honest answer rather than a throw.
+      // A reduced context without read-back still returns the source drawn above.
       if (extent.width < 1 || extent.height < 1 || typeof ctx.getImageData !== 'function') return [canvas];
       if (typeof ctx.putImageData !== 'function') return [canvas];
 
       blurStroke(ctx, extent, args);
       return [canvas];
+    } catch (error) {
+      releaseCanvas(canvas);
+      throw error;
     }
-
-    requireCanvasFilter('blur');
-    const { radius } = normalizeBlurToolArgs(args);
-
-    const canvas = new OffscreenCanvas(size.width, size.height);
-    const ctx = canvas.getContext('2d')!;
-
-    ctx.filter = buildBlurFilter(radius);
-    ctx.drawImage(bitmap, 0, 0);
-
-    return [canvas];
   };

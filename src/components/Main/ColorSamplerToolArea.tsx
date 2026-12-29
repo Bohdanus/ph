@@ -11,6 +11,7 @@ import { clearCanvasBackingStore, resetOverlayAlpha } from '../../util/canvas.ts
 import type { Point, Size } from '../../contexts/general-types.ts';
 import { COLOR_SAMPLER_HIT_RADIUS, type ColorSampler, type ColorSamplerToolArgs } from '../../tools/colorSampler.ts';
 import { readColorSampler } from '../../tools/color-sampler-readback.ts';
+import { isPaintedForOtherDocument } from '../../contexts/painted-document.ts';
 import {
   addColorSampler,
   colorSamplerAt,
@@ -236,11 +237,13 @@ export const ColorSamplerToolArea = ({ className, overlayCtxRef }: ColorSamplerT
     // A press on empty canvas places. The cap refuses loudly and changes nothing; see
     // `samplerCapReached` for why it refuses rather than replacing.
     // During replay, the visible canvas is the previous accepted presentation, not the requested
-    // history state. Do not create a measurement from that stale image.
-    if (renderSelector.source === 'pending') return;
+    // history state. Do not create a measurement from that stale image, nor from one still marked with
+    // another document.
+    const canvas = canvasRef.current;
+    if (renderSelector.source === 'pending' || isPaintedForOtherDocument(canvas, documentId)) return;
 
     const args = toolArgs as ColorSamplerToolArgs;
-    const readback = readColorSampler(canvasRef.current, pointer, args.sampleSize, totalSize);
+    const readback = readColorSampler(canvas, pointer, args.sampleSize, totalSize);
     if (!readback.ok) {
       console.error(readback.reason, 'the color sampler cannot read the composited canvas');
       return;

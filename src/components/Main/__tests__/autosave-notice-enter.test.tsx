@@ -1,6 +1,7 @@
-// PEWORK-1870: the autosave notice's buttons keep their Enter. The crop tool listens at window capture and the lasso
-// tools through the shortcut hook, both ahead of a button's native activation, so a pending draft took the key and the
-// notice could not be dismissed from the keyboard. The real slot ownership runs here against a lock another tab holds.
+// PEWORK-1870: the autosave notice's buttons keep their Enter. The crop tool listens at window capture, ahead of a
+// button's native activation, so a pending crop took the key and the notice could not be dismissed from the keyboard.
+// The lasso tools yield to a focused button through the shortcut hook (PEWORK-1871); their registration is mirrored here
+// against the real notice. The real slot ownership runs against a lock another tab holds.
 import { act, cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useLayoutEffect } from 'react';
@@ -52,6 +53,7 @@ function Probe() {
     preventDefault: true,
     allowInInput: true,
     mutatesDocument: false,
+    yieldToFocusedControl: true,
     onKeyDown: claimed,
   });
   useLayoutEffect(() => {

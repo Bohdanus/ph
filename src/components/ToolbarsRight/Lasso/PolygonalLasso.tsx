@@ -1,4 +1,5 @@
 import React from 'react';
+import { TOOLBAR_NUMERIC_READOUT_CLASS } from '../numeric-readout.ts';
 import { useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
 
 const PolygonalLasso: React.FC<{}> = () => {
@@ -44,7 +45,7 @@ const PolygonalLasso: React.FC<{}> = () => {
         htmlFor="polygonal-lasso-size"
         className="flex flex-col text-[10px] font-medium text-gray-700 dark:text-gray-300"
       >
-        Size <span>{lineWidth}px</span>
+        Size <span className={TOOLBAR_NUMERIC_READOUT_CLASS}>{lineWidth}px</span>
         <input
           id="polygonal-lasso-size"
           type="range"
@@ -59,7 +60,7 @@ const PolygonalLasso: React.FC<{}> = () => {
         htmlFor="polygonal-lasso-opacity"
         className="flex flex-col text-[10px] font-medium text-gray-700 dark:text-gray-300"
       >
-        Opacity <span>{Math.round(alpha * 100)}%</span>
+        Opacity <span className={TOOLBAR_NUMERIC_READOUT_CLASS}>{Math.round(alpha * 100)}%</span>
         <input
           id="polygonal-lasso-opacity"
           type="range"
@@ -75,7 +76,7 @@ const PolygonalLasso: React.FC<{}> = () => {
         htmlFor="polygonal-lasso-feather"
         className="flex flex-col text-[10px] font-medium text-gray-700 dark:text-gray-300"
       >
-        Feather <span>{featherRadius}px</span>
+        Feather <span className={TOOLBAR_NUMERIC_READOUT_CLASS}>{featherRadius}px</span>
         <input
           id="polygonal-lasso-feather"
           type="range"

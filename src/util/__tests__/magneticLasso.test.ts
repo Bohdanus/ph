@@ -574,16 +574,16 @@ describe('findStrongestGradientPoint', () => {
     expect(snap.point.y).toBeLessThanOrEqual(15);
   });
 
-  it.fails(
-    'PROD src/util/magneticLasso.ts:260 reports a magnetic snap with zero gradient and zero confidence over a featureless neighbourhood at edgeContrast 0',
-    () => {
-      // The cursor sits in the flat half of the image, so every gradient in the search
-      // radius is 0 and the contrast threshold is 0 too. `bestGradient < contrastThreshold`
-      // compares 0 < 0, lets the snap through, and the result is
-      // `{ point: { x: 20, y: 17 }, confidence: 0, gradient: 0, usedMagnetic: true }`:
-      // an internally inconsistent "I snapped" that moved the cursor to an arbitrary
-      // neighbouring pixel.
-      expect(findStrongestGradientPoint(edgeMap, { x: 20, y: 20 }, 3, 0, 1).usedMagnetic).toBe(false);
+  // PEWORK-1782: with no gradient in reach there is no edge to snap to, whatever the contrast threshold says.
+  it.each([0.25, 0.5, 1])(
+    'leaves the cursor where it is over a featureless area at contrast 0, strength %s',
+    (strength) => {
+      expect(findStrongestGradientPoint(edgeMap, { x: 20, y: 10 }, 3, 0, strength)).toEqual({
+        point: { x: 20, y: 10 },
+        confidence: 0,
+        gradient: 0,
+        usedMagnetic: false,
+      });
     }
   );
 });

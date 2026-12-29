@@ -1,8 +1,6 @@
-// OPEN DEFECT (PEWORK-944, independent review, 19 Dec): saveLastSettings stores the WHOLE args object for blur and sharpen
-// (settings.ts), so the first committed brush stroke would copy its `points` and `selection` into the next gesture's seed, and a
-// non-empty `points` plus a finite `strength` selects the STROKE form of both tools. The sibling brush tools empty `points` and the
-// fill arm drops `selection` for exactly this reason. Latent today (nothing sends the stroke form until S3/S5), and the test states the
-// required behaviour, so it is `it.fails`: flip it to `it` when settings.ts is fixed.
+// PEWORK-944 / PEWORK-1839: in their stroke form Blur and Sharpen carry the committed path and the document's selection.
+// Persisting those would seed the next gesture with them, and a non-empty `points` plus a finite `strength` selects the
+// stroke form.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { cloneDeep } from 'lodash-es';
 
@@ -34,7 +32,7 @@ const selection = {
 
 describe('saveLastSettings does not keep one brush stroke for the next gesture', () => {
   for (const toolName of ['blur', 'sharpen'] as const) {
-    it.fails(`${toolName}: the committed path and the selection snapshot are not persisted`, () => {
+    it(`${toolName}: the committed path and the selection snapshot are not persisted`, () => {
       saveLastSettings({
         toolName,
         radius: 3,
@@ -53,7 +51,17 @@ describe('saveLastSettings does not keep one brush stroke for the next gesture',
       const points = saved.points as unknown[] | undefined;
       expect(points === undefined || points.length === 0, 'points must not survive').toBe(true);
       expect(saved.selection, 'selection must not survive').toBeUndefined();
-      // The Strength, Size and Hardness are settings the user chose and may stay (S5 decides the field names).
+      // The choices the user made are settings and stay.
+      expect(saved).toMatchObject({ toolName, radius: 3, amount: 100, size: 18, hardness: 40, strength: 70 });
+    });
+
+    it(`${toolName}: leaves the caller's own args untouched`, () => {
+      const args = { toolName, radius: 3, amount: 100, points: [{ x: 4, y: 4 }], selection };
+
+      saveLastSettings(args as unknown as ToolArgs);
+
+      expect(args.points).toEqual([{ x: 4, y: 4 }]);
+      expect(args.selection).toBe(selection);
     });
   }
 });
