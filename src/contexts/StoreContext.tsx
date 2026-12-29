@@ -2779,8 +2779,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const parked = parkedDocumentIdsRef.current;
       // Project first: a projection that throws must leave the parked set and the outgoing document's assets untouched.
       const nextState = projectReplacedDocument(currentState, action.payload, converted);
-      // The acceptance of an Open's file: here, where the replacement is certain, before anything is disposed or any callback runs.
-      if (action.payload.result !== undefined && !commitResult(action.payload.result)) return;
+      // An Open's file still admitted here, after the projection ran: nothing is disposed for a replacement that cannot be accepted.
+      const openedResult = action.payload.result;
+      if (openedResult !== undefined && !openedResult.admits()) return;
       let disposalFault: { error: unknown } | undefined;
       if (currentState.documentId !== action.payload.documentId) {
         if (action.payload.retainOutgoing && canPark(currentState)) {
@@ -2790,6 +2791,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
       }
       latestStateRef.current = nextState;
+      // The acceptance of an Open's file is the replacement itself: spent where the document is published, so a disposal that threw
+      // earlier published nothing and spent nothing, and before any callback runs.
+      if (openedResult !== undefined) commitResult(openedResult);
       const committedPayload: ReplaceDocumentCommittedPayload = {
         documentId: action.payload.documentId,
         updates: action.payload.updates,

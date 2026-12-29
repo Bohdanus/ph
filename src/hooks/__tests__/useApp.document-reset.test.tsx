@@ -795,6 +795,41 @@ describe('opening an image kills the outgoing document history and layers', () =
     lane.unmount();
   });
 
+  it('spends the receipt only where the document is published: a disposal that throws first publishes nothing and spends nothing', async () => {
+    const result = setup();
+    await seedOutgoingDocument(result);
+    const before = result.current.store.documentId;
+    const { claim, lane } = await claimOf({ fileName: 'photo.png', image: createImage(64, 48) });
+    const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument').mockImplementation(() => {
+      throw new Error('the outgoing document could not be disposed');
+    });
+    try {
+      act(() => {
+        try {
+          claim.runAsOwner(() =>
+            result.current.dispatch({
+              type: 'REPLACE_DOCUMENT',
+              payload: {
+                documentId: 'opened',
+                history: [],
+                updates: { layers: {}, activeLayerId: null, hasImage: false },
+                result: claim.receipt,
+              },
+            } as never)
+          );
+        } catch {
+          // The disposal failure is the caller's to see.
+        }
+      });
+    } finally {
+      dispose.mockRestore();
+    }
+    expect(result.current.store.documentId).toBe(before);
+    expect(claim.receipt.accepted()).toBe(false);
+    claim.release('refused');
+    lane.unmount();
+  });
+
   it('leaves only the imported layers after opening a layered document', async () => {
     const result = setup();
     await seedOutgoingDocument(result);
