@@ -27,6 +27,7 @@ const REPOSITORY = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const RUN_ID = /^[1-9][0-9]{0,15}$/;
 const EVENT_NAME = /^[a-z][a-z_]{0,39}$/;
 const WORKFLOW_NAME = /^[^\u0000-\u001f\u007f]{1,100}$/;
+const BRANCH_NAME = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
 const MAX_REQUIRED = 20;
 
 export class UsageError extends Error {}
@@ -42,6 +43,7 @@ const VALUE_FLAGS = new Set([
   'observations',
   'workflow',
   'event',
+  'branch',
 ]);
 const LIST_FLAGS = new Set(['run', 'require']);
 const BOOLEAN_FLAGS = new Set(['json']);
@@ -78,6 +80,8 @@ export function parseArgs(argv) {
     throw new UsageError('--event must be a GitHub event name');
   if (flags.workflow !== undefined && !WORKFLOW_NAME.test(flags.workflow))
     throw new UsageError('--workflow must be a plain workflow name');
+  if (flags.branch !== undefined && !BRANCH_NAME.test(flags.branch))
+    throw new UsageError('--branch must be a plain branch name');
   if (flags.run.length > 0 && !flags.github) throw new UsageError('--run needs --github OWNER/REPO');
   if (flags.require.length > MAX_REQUIRED) throw new UsageError(`at most ${MAX_REQUIRED} --require names`);
   if (flags.observations && (flags.github || flags.run.length > 0)) {
@@ -128,30 +132,79 @@ export function gitAncestry(git) {
 
 const workflowPath = (run) => (typeof run?.path === 'string' ? run.path : null);
 
+const positiveId = (id) =>
+  (typeof id === 'number' && Number.isSafeInteger(id) && id > 0) || (typeof id === 'string' && RUN_ID.test(id));
+
+function inventory(payload, key, label) {
+  const rows = payload?.[key];
+  const total = payload?.total_count;
+  if (!Array.isArray(rows) || !Number.isSafeInteger(total) || total < 0 || total < rows.length || rows.length > 100)
+    throw new Error(`${label} inventory is malformed or incomplete`);
+  const seen = new Set();
+  for (const row of rows) {
+    if (!positiveId(row?.id) || seen.has(String(row.id)))
+      throw new Error(`${label} inventory has invalid or duplicate IDs`);
+    seen.add(String(row.id));
+  }
+  return { rows, truncated: total > rows.length };
+}
+
 /** Workflow runs for the candidate: the explicit ids, plus every run whose head is exactly the candidate. */
 export function collectRuns({ github, runIds, candidate, getJson }) {
   const ids = [...runIds];
   let truncated = false;
   const exact = getJson(`repos/${github}/actions/runs?head_sha=${candidate}&per_page=100`);
-  if (Array.isArray(exact?.workflow_runs)) {
-    for (const run of exact.workflow_runs)
-      if (run?.id !== undefined && !ids.includes(String(run.id))) ids.push(String(run.id));
-    if (Number.isSafeInteger(exact.total_count) && exact.total_count > exact.workflow_runs.length) truncated = true;
-  }
+  const listing = inventory(exact, 'workflow_runs', 'run');
+  truncated ||= listing.truncated;
+  for (const run of listing.rows) if (!ids.includes(String(run.id))) ids.push(String(run.id));
   const runs = [];
   for (const id of ids) {
     const run = getJson(`repos/${github}/actions/runs/${id}`);
-    const jobs = getJson(`repos/${github}/actions/runs/${id}/jobs?per_page=100&filter=latest`);
-    if (Number.isSafeInteger(jobs?.total_count) && jobs.total_count > (jobs.jobs ?? []).length) truncated = true;
+    if (
+      !positiveId(run?.id) ||
+      String(run.id) !== String(id) ||
+      !Number.isSafeInteger(run.run_attempt) ||
+      run.run_attempt < 1 ||
+      !workflowPath(run) ||
+      typeof run.event !== 'string' ||
+      !isFullSha(run.head_sha) ||
+      typeof run.status !== 'string' ||
+      (run.status === 'completed' && typeof run.conclusion !== 'string')
+    )
+      throw new Error('run detail has an invalid or mismatched identity');
+    const listed = listing.rows.find((entry) => String(entry.id) === String(id));
+    if (listed && run.head_sha !== candidate) throw new Error('exact run listing does not match the run detail SHA');
+    for (const field of ['head_sha', 'head_branch', 'run_attempt', 'event', 'path']) {
+      if (listed && Object.hasOwn(listed, field) && listed[field] !== run[field])
+        throw new Error('run listing and detail identity do not match');
+    }
+    const jobs = getJson(`repos/${github}/actions/runs/${id}/attempts/${run.run_attempt}/jobs?per_page=100`);
+    const jobListing = inventory(jobs, 'jobs', 'job');
+    for (const job of jobListing.rows) {
+      if (
+        typeof job.name !== 'string' ||
+        job.name === '' ||
+        typeof job.status !== 'string' ||
+        (run.status === 'completed' && job.status !== 'completed') ||
+        (job.status === 'completed' && typeof job.conclusion !== 'string') ||
+        !positiveId(job.run_id) ||
+        String(job.run_id) !== String(run.id) ||
+        (job.head_sha !== undefined && job.head_sha !== run.head_sha) ||
+        (job.run_attempt !== undefined && job.run_attempt !== run.run_attempt)
+      )
+        throw new Error('job inventory has malformed or mismatched run details');
+    }
+    truncated ||= jobListing.truncated;
     runs.push({
       id: run?.id ?? id,
       attempt: run?.run_attempt,
       workflow: workflowPath(run),
       event: run?.event,
+      branch: run?.head_branch,
       headSha: run?.head_sha,
       status: run?.status,
       conclusion: run?.conclusion,
-      jobs: (jobs?.jobs ?? []).map((job) => ({ name: job?.name, status: job?.status, conclusion: job?.conclusion })),
+      jobs: jobListing.rows.map((job) => ({ name: job?.name, status: job?.status, conclusion: job?.conclusion })),
     });
   }
   return { runs, truncated };
@@ -189,6 +242,7 @@ export function main(
   const expect = {};
   if (flags.workflow) expect.workflow = flags.workflow;
   if (flags.event) expect.event = flags.event;
+  if (flags.branch) expect.branch = flags.branch;
   let input;
   if (flags.observations) {
     const file = JSON.parse(readFile(resolve(flags.observations), 'utf8'));
