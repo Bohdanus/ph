@@ -1,5 +1,6 @@
 import { expect, test, type Page } from './fixtures/extended-test';
 import { clickToolButton } from './helpers/toolbar-helpers';
+import { OPTIONS_BAR_OVERFLOW_THRESHOLD_TEST_TIMEOUT_MS } from './helpers/timeouts';
 
 /**
  * PEWORK-1780: the options bar at the one width where it has no room to spare, with More closed. A value that needs
@@ -174,7 +175,7 @@ const openTextTool = async (page: Page) => {
 };
 
 test.describe('options bar at its overflow width', () => {
-  test.describe.configure({ timeout: 90_000 });
+  test.describe.configure({ timeout: OPTIONS_BAR_OVERFLOW_THRESHOLD_TEST_TIMEOUT_MS });
 
   test('no tracking value moves a control or sends one to More', async ({ page }) => {
     await openTextTool(page);
