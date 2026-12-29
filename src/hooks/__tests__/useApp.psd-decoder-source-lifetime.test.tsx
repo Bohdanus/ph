@@ -163,7 +163,8 @@ async function publishAccepted() {
 
 describe('PEWORK-1705: decoded PSD input ownership through the mounted Open lane', () => {
   describe('after an accepted publication', () => {
-    // The publication is checked in the hook, so a failure in it cannot satisfy the expected failure below.
+    // A hook that throws also satisfies `it.fails` below; the ordinary case shares it, so a broken publication still
+    // turns the run red.
     let accepted: Awaited<ReturnType<typeof publishAccepted>>;
     beforeEach(async () => {
       accepted = await publishAccepted();
