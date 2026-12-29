@@ -12,6 +12,11 @@ function scriptTests() {
 }
 
 const REVIEWED = {
+  'disposal-index-custody.test.mjs': {
+    scope:
+      'Creates disposable Git repositories and owned task worktrees under the OS temporary directory. The disposal subprocess can only target the fixture; its index, files and refs are verified before cleanup.',
+    patterns: `filesystem-write:mkdirSync=1 filesystem-write:mkdtempSync=1 filesystem-write:renameSync=1 filesystem-write:rmSync=3 filesystem-write:writeFileSync=13 subprocess:execFileSync=1 subprocess:spawnSync=1`,
+  },
   'pe165-tonal-measurement.test.mjs': {
     scope: 'Builds images in memory and reads the protocol file; no filesystem writes, subprocess or network access.',
     patterns: '',

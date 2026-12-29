@@ -438,6 +438,9 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
           : layer,
       ignoreInside
     );
+    // `false` also means "accepted, not a handle", so acceptance is read from the live pointer: a press refused for
+    // capture or viewport gets no pointer-up, and nothing may be selected, claimed or recorded for it (PEWORK-1877).
+    if (!isMouseDown.current || pointerIdRef.current !== pointerId) return;
     if (dragHandleClicked) {
       startLayerInteraction(selectedLayerIdRef.current, pointerId);
       // The resize half of the gesture, and the reason this claim is taken on
@@ -616,6 +619,8 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
 
   function handlePointerLeave(event: React.PointerEvent<HTMLDivElement>) {
     lastHoverRef.current = null;
+    // With no press the outline is the hover's, and the pointer that drew it has gone.
+    if (pointerIdRef.current === null) ants.clear();
     if (pointerIdRef.current !== event.pointerId) return;
 
     abandonInteraction();

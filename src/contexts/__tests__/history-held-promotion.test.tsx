@@ -480,3 +480,238 @@ describe('a document made by the New command', () => {
     expect(photo.state().historyIndex).toBe(1);
   });
 });
+
+/**
+ * Added after an independent review of PEWORK-297. Real compositor and real (soft) bitmaps with TWO navigations parked at
+ * once, which the tests above do not do (they park one Undo and fail a newer one before it reaches the compositor), plus the
+ * unmount leak check that the test "newer Undo fails after its first replayed stroke painted" lacks. A publish that goes stale
+ * while a promotion landed must draw the store's layers, not the replay's. A rejected createImageBitmap, which the card lists as
+ * not covered, settles through the legacy fallback: accepted, nothing pending, every minted bitmap closed once.
+ */
+describe('PEWORK-297 review additions: two navigations parked in the real compositor', () => {
+  /** Undo from the accepted state, held in the compositor; returns the parked requests and the navigation. */
+  async function parkUndo(photo: Photo) {
+    let navigation!: Promise<void>;
+    await act(async () => {
+      navigation = photo.api().history.undo();
+    });
+    await settle();
+    return { navigation, requests: factory.parked.splice(0) };
+  }
+  const releaseAll = (requests: { go: () => void }[], navigation: Promise<void>) =>
+    act(async () => {
+      for (const { go } of requests) go();
+      await navigation;
+    });
+
+  it('B parked, a newer Undo refused by the draw, then B completes late: C is restored with usable pixels, nothing leaks', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const photo = await openComposed('pe297-review-two-parked-refused');
+    await photo.stroke(10);
+    await photo.stroke(20);
+    const accepted = photo.state();
+    const rollbackCaches = cachesOf(photo.layer());
+    factory.holding = true;
+    const b = await parkUndo(photo);
+    expect(b.requests.length).toBeGreaterThan(0);
+    const a = await parkUndo(photo);
+    expect(photo.state().historyIndex).toBe(0);
+    expect(a.requests.length).toBeGreaterThan(0);
+    factory.holding = false;
+    drawAccepted = false;
+    visible = null;
+    await releaseAll(a.requests, a.navigation);
+    await settle();
+    expect(photo.state().historyIndex).toBe(accepted.historyIndex);
+    expect(photo.state().layers).toEqual(accepted.layers);
+    expect(photo.pending()).toBe(false);
+    expect(visible).toBeNull();
+    expect(closesOf(rollbackCaches)).toEqual(rollbackCaches.map(() => 0));
+    await releaseAll(b.requests, b.navigation); // the older one resumes late
+    await settle();
+    expect(photo.state().layers).toEqual(accepted.layers);
+    expect(photo.state().historyIndex).toBe(accepted.historyIndex);
+    expect(visible).toBeNull();
+    expect(bytesOf(photo.layer().tmpCanvas ?? photo.layer().bitmap)).toEqual(paint(20));
+    photo.unmount();
+    expect(factory.minted.map(({ closes }) => closes)).toEqual(factory.minted.map(() => 1));
+  });
+
+  it('B parked, a newer Undo accepted, then B completes late: the newer pixels stay on screen, nothing leaks', async () => {
+    const photo = await openComposed('pe297-review-two-parked-accepted');
+    await photo.stroke(10);
+    await photo.stroke(20);
+    factory.holding = true;
+    const b = await parkUndo(photo);
+    const a = await parkUndo(photo);
+    factory.holding = false;
+    await releaseAll(a.requests, a.navigation);
+    await settle();
+    expect(photo.state().historyIndex).toBe(0);
+    expect(visible).toEqual(paint(255));
+    const shown = visible;
+    await releaseAll(b.requests, b.navigation);
+    await settle();
+    expect(photo.state().historyIndex).toBe(0);
+    expect(visible).toEqual(shown);
+    expect(photo.pending()).toBe(false);
+    photo.unmount();
+    expect(factory.minted.map(({ closes }) => closes)).toEqual(factory.minted.map(() => 1));
+  });
+
+  it('B accepted first, then a refused Undo: the rollback is B with its own pixels, nothing leaks', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const photo = await openComposed('pe297-review-b-accepted-then-refused');
+    await photo.stroke(10);
+    await photo.stroke(20);
+    await act(async () => {
+      await photo.api().history.undo();
+    });
+    await settle();
+    expect(visible).toEqual(paint(10));
+    const accepted = photo.state();
+    drawAccepted = false;
+    visible = null;
+    await act(async () => {
+      await photo.api().history.undo();
+    });
+    await settle();
+    expect(photo.state().historyIndex).toBe(accepted.historyIndex);
+    expect(photo.state().layers).toEqual(accepted.layers);
+    expect(bytesOf(photo.layer().tmpCanvas ?? photo.layer().bitmap)).toEqual(paint(10));
+    expect(photo.pending()).toBe(false);
+    photo.unmount();
+    expect(factory.minted.map(({ closes }) => closes)).toEqual(factory.minted.map(() => 1));
+  });
+
+  it('a newer Undo that fails after provisional pixels, then the late B completes: every minted bitmap is closed once on unmount', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const photo = await openComposed('pe297-review-newer-fails-no-leak', ['L', 'M']);
+    await photo.stroke(10);
+    await photo.stroke(20);
+    act(() => photo.api().layers.removeLayer('M'));
+    await photo.stroke(30);
+    await act(async () => {
+      await photo.api().history.undo();
+    });
+    act(() => void photo.api().app.goToTool('hand'));
+    act(() => photo.api().dispatch({ type: 'BATCH_UPDATES', payload: { hasUnsavedChanges: false } }));
+    await settle();
+    const { accepted, resume } = await holdUndo(photo, true, 20);
+    strokeFails = true;
+    await act(async () => {
+      await photo.api().history.undo();
+    });
+    strokeFails = false;
+    expect(photo.state().layers).toEqual(accepted.layers);
+    await resume();
+    expect(photo.state().layers).toEqual(accepted.layers);
+    expect(photo.pending()).toBe(false);
+    photo.unmount();
+    expect(factory.minted.map(({ closes }) => closes)).toEqual(factory.minted.map(() => 1));
+  });
+
+  it('a publish that goes stale while a promotion landed draws the store layers, not the replay layers', async () => {
+    const photo = await openComposed('pe297-review-stale-after-promotion');
+    await photo.stroke(10);
+    await photo.stroke(20);
+    const drawn: unknown[] = [];
+    vi.spyOn(renderer, 'drawLayersToCanvas').mockImplementation((_canvas, layers) => {
+      drawn.push(...layers.map((layer) => layer.bitmap ?? layer.tmpCanvas));
+      visible = layers.flatMap((layer) => bytesOf(layer.tmpCanvas ?? layer.bitmap));
+      return true;
+    });
+    const { resume } = await holdUndo(photo, true, 10); // B parked, its canvas promoted to a bitmap by the tool switch
+    // The metadata batch a Save sends lands while the navigation composes: its durable projection goes stale.
+    act(() => photo.api().dispatch({ type: 'BATCH_UPDATES', payload: { fileName: 'saved.png' } }));
+    await resume();
+    const store = photo.layer();
+    expect(drawn).toEqual([store.bitmap ?? store.tmpCanvas]);
+    expect(photo.state().historyIndex).toBe(1);
+    expect(photo.pending()).toBe(false);
+    expect(visible).toEqual(paint(10));
+    photo.unmount();
+    expect(factory.minted.map(({ closes }) => closes)).toEqual(factory.minted.map(() => 1));
+  });
+  /** `createImageBitmap` whose parked requests can be rejected as well as resolved (the file's factory only resolves). */
+  function rejectingBitmaps() {
+    const requests: { source: unknown; ok: () => void; fail: (error: Error) => void }[] = [];
+    vi.stubGlobal('createImageBitmap', (source: SoftCanvas) => {
+      const mint = () => {
+        const bitmap = new SoftBitmap(source);
+        factory.minted.push(bitmap);
+        return bitmap;
+      };
+      if (!factory.holding) return Promise.resolve(mint());
+      return new Promise((resolve, reject) => {
+        requests.push({ source, ok: () => resolve(mint()), fail: reject });
+      });
+    });
+    return requests;
+  }
+
+  it('a rejected createImageBitmap settles through the legacy fallback: the Undo is painted and accepted, nothing leaks', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const photo = await openComposed('pe297-review-rejected-bitmap');
+    await photo.stroke(10);
+    await photo.stroke(20);
+    const requests = rejectingBitmaps();
+    factory.holding = true;
+    let navigation!: Promise<void>;
+    await act(async () => {
+      navigation = photo.api().history.undo();
+    });
+    await settle();
+    expect(requests.length).toBeGreaterThan(0);
+    await act(async () => {
+      for (const request of requests.splice(0)) request.fail(new Error('createImageBitmap rejected'));
+      await navigation;
+    });
+    await settle();
+    expect(photo.state().historyIndex).toBe(1);
+    expect(photo.pending()).toBe(false);
+    expect(visible).toEqual(paint(10));
+    expect(photo.state().durablePresentation.status).toBe('legacy-fallback');
+    photo.unmount();
+    expect(factory.minted.map(({ closes }) => closes)).toEqual(factory.minted.map(() => 1));
+  });
+
+  it("B parked, the newer Undo's bitmap request is rejected, then B completes late: the newer one is accepted and B changes nothing", async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const photo = await openComposed('pe297-review-rejected-bitmap-newer');
+    await photo.stroke(10);
+    await photo.stroke(20);
+    const requests = rejectingBitmaps();
+    factory.holding = true;
+    let b!: Promise<void>;
+    await act(async () => {
+      b = photo.api().history.undo();
+    });
+    await settle();
+    const bRequests = requests.splice(0);
+    let a!: Promise<void>;
+    await act(async () => {
+      a = photo.api().history.undo();
+    });
+    await settle();
+    const aRequests = requests.splice(0);
+    factory.holding = false;
+    await act(async () => {
+      for (const request of aRequests) request.fail(new Error('createImageBitmap rejected'));
+      await a;
+    });
+    await settle();
+    expect(photo.state().historyIndex).toBe(0);
+    expect(photo.pending()).toBe(false);
+    expect(visible).toEqual(paint(255));
+    await act(async () => {
+      for (const request of bRequests) request.ok();
+      await b;
+    });
+    await settle();
+    expect(photo.state().historyIndex).toBe(0);
+    expect(visible).toEqual(paint(255));
+    photo.unmount();
+    expect(factory.minted.map(({ closes }) => closes)).toEqual(factory.minted.map(() => 1));
+  });
+});

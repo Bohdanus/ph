@@ -391,6 +391,32 @@ describe('what the page says when a command is refused for a pending edit (PEWOR
     expect(screen.queryByTestId('file-open-notice')).toBeNull();
   });
 
+  // PEWORK-1811: claim changes are announced in one microtask, so a successor can hold the document before the page hears.
+  it('neither cancels the next edit from an old notice nor leaves that notice up', async () => {
+    mountApp();
+    const first = holdPendingEdit();
+    act(() => void refuseWhileDocumentGestureOpen());
+    const cancel = screen.getByRole('button', { name: 'Cancel edit' });
+
+    let second: ReturnType<typeof holdPendingEdit> | undefined;
+    await act(async () => {
+      releaseDocumentOperation(first.ticket);
+      second = holdPendingEdit();
+      fireEvent.click(cancel);
+      await Promise.resolve();
+    });
+
+    expect(second!.abort).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('file-open-notice')).toBeNull();
+
+    act(() => void refuseWhileDocumentGestureOpen());
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel edit' }));
+    expect(second!.abort).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await Promise.resolve();
+    });
+  });
+
   it('keeps the notice while the edit is still held when the claim is announced as changed, and takes it back once it ends', async () => {
     mountApp();
     let ticket: ReturnType<typeof holdPendingEdit>['ticket'] | undefined;

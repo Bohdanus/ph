@@ -1,11 +1,7 @@
 /**
- * OPEN DEFECT (tripwire): a connection the browser force-closes can give a transaction an `error` event and then
- * neither `abort` nor `complete`; the keyed recovery module settles on that `error` and says so, the tile archive settles
- * only on `complete` and `abort`. A put or get on such a connection never settles and keeps its ledger charge for the
- * life of the ledger. The double delivers the error event and nothing after it.
- *
- * `it.fails` passes while the defect is there. When the archive settles on the error event, this test starts failing:
- * turn `it.fails` into `it` and rename the file.
+ * PEWORK-1799: a connection the browser force-closes can give a transaction an `error` event and then neither `abort` nor
+ * `complete`. A put or get on it must settle on the error and return its ledger charge. The double delivers the error
+ * event and nothing after it.
  */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
@@ -28,7 +24,7 @@ const turn = () =>
 beforeEach(() => vi.stubGlobal('Blob', FakeBlob));
 afterEach(() => vi.unstubAllGlobals());
 
-it.fails('settles a put and a get on a force-closed connection and returns their charge', async () => {
+it('settles a put and a get on a force-closed connection and returns their charge', async () => {
   const ledger = new CountingLedger(10_000);
   const closed = () => ({ kind: 'force-closed', error: dom('AbortError', 'the connection was closed') }) as const;
   const writes = new FakeIdb('tiles', closed);
@@ -36,18 +32,29 @@ it.fails('settles a put and a get on a force-closed connection and returns their
   const id = refId(refEncode(META as never, PIXELS));
   reads.data.set(id, new FakeBlob([refEncode(META as never, PIXELS)]));
   const ended: string[] = [];
+  const causes: unknown[] = [];
   void new TileArchive(writes.db, 'tiles', ledger).put(META, PIXELS).then(
     () => ended.push('put resolved'),
-    () => ended.push('put rejected')
+    (cause) => {
+      causes.push(cause);
+      ended.push('put rejected');
+    }
   );
   void new TileArchive(reads.db, 'tiles', ledger).get(id as never, META).then(
     () => ended.push('get resolved'),
-    () => ended.push('get rejected')
+    (cause) => {
+      causes.push(cause);
+      ended.push('get rejected');
+    }
   );
   for (let guard = 0; guard < 20; guard++) {
     for (const idb of [writes, reads]) if (idb.runnable() > 0) idb.step(0);
     await turn();
   }
   expect(ended.sort()).toEqual(['get rejected', 'put rejected']);
+  expect(causes).toEqual([
+    expect.objectContaining({ name: 'AbortError', message: 'the connection was closed' }),
+    expect.objectContaining({ name: 'AbortError', message: 'the connection was closed' }),
+  ]);
   expect(ledger.inner.snapshot()).toMatchObject({ unmaterializedBytes: 0, headroomBytes: 0, openReservations: 0 });
 });
