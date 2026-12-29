@@ -19,11 +19,16 @@ const storeState = vi.hoisted(() => ({
   documentRevision: 0,
   documentFrame: undefined as DocumentFrame | undefined,
   totalSize: { width: 800, height: 600 },
+  // Set by a test whose Store holds newer layer objects than the last render and appends nothing.
+  latestLayers: null as Record<string, unknown> | null,
   // The history moves once for each write that returned a layer (or nothing): a null or a throw leaves it.
-  getCurrentState: (): { history: unknown } => ({
-    history: [...mockCreateLayerFromTool.mock.results, ...mockReplaceLayerSource.mock.results].filter(
-      (r) => r.type === 'return' && r.value !== null
-    ).length,
+  getCurrentState: (): { history: unknown; layers: Record<string, unknown> } => ({
+    layers: storeState.latestLayers ?? storeState.layers,
+    history: storeState.latestLayers
+      ? 'unchanged'
+      : [...mockCreateLayerFromTool.mock.results, ...mockReplaceLayerSource.mock.results].filter(
+          (r) => r.type === 'return' && r.value !== null
+        ).length,
   }),
 }));
 
@@ -1395,6 +1400,30 @@ describe('Text toolbar', () => {
 
       expect(mockSetToolArgs).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ fontSize: 1296 }));
     });
+  });
+
+  // The Store's copy of a layer can differ from the rendered one (a promoted presentation); an unchanged Commit answers
+  // with that copy and appends nothing.
+  it('accepts an unchanged edit answered with the Store copy of the layer', () => {
+    const rect = { x1: 0, y1: 0, x2: 100, y2: 50 };
+    const layer = {
+      id: 'text-layer-1',
+      pos: { x: 0, y: 0, width: 100, height: 50 },
+      source: { kind: 'tool', args: { toolName: 'text', text: 'Hello', rect } },
+    };
+    resetToolArgs({ text: 'Hello', rect, editingLayerId: 'text-layer-1' });
+    resetStoreState({ activeLayerId: 'text-layer-1', layers: { 'text-layer-1': layer } });
+    const current = { ...layer };
+    storeState.latestLayers = { 'text-layer-1': current };
+    mockReplaceLayerSource.mockReturnValueOnce(current);
+    try {
+      renderWithProvider(<Text />);
+      fireEvent.click(screen.getByRole('button', { name: 'Commit' }));
+    } finally {
+      storeState.latestLayers = null;
+    }
+
+    expect(mockSetToolArgs).toHaveBeenCalledWith(expect.objectContaining({ text: '', rect: null }));
   });
 
   describe('Commit flow when createLayerFromTool throws', () => {

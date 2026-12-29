@@ -377,9 +377,10 @@ const Text: React.FC<{}> = () => {
         args: { ...persistedArgs, ...committedArgs, rect: replacementRect },
         pos,
       });
-      // An unchanged source answers with the layer itself and appends nothing; any other accepted change appends.
-      if (replaced === null || (replaced !== activeLayer && getCurrentState().history === historyBefore))
-        return refuseApply();
+      // An unchanged source answers with the Store's own layer (not always the rendered object) and appends nothing; any
+      // other accepted change appends.
+      const unchanged = () => replaced === getCurrentState().layers[activeLayer.id];
+      if (replaced === null || (getCurrentState().history === historyBefore && !unchanged())) return refuseApply();
     } else {
       // The re-entrancy guard is armed AFTER the create, not before it. Armed before, a throw from
       // `createLayerFromTool` left it armed against a `toolArgs` identity nothing has changed, so
