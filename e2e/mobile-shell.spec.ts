@@ -698,6 +698,90 @@ test.describe('Touch tool tile presentation', () => {
     });
   }
 
+  // PEWORK-1849: the tests above scroll the tile into view and press Enter. This one only does what a finger can: the
+  // bar's own pager to reach a tile, then a tap where the tile is drawn. Emulated touch, not a physical device.
+  for (const viewport of [
+    { width: 320, height: 640, startsOffscreen: true },
+    { width: 390, height: 844, startsOffscreen: false },
+    { width: 600, height: 900, startsOffscreen: false },
+    { width: 744, height: 1133, startsOffscreen: false },
+  ]) {
+    test(`Move and Hand are reached and tapped by touch alone at ${viewport.width}px`, async ({ page }) => {
+      await page.setViewportSize(viewport);
+      await page.goto('/');
+      const bar = bottomBar(page);
+      await expect(bar).toBeVisible();
+      const next = page.getByRole('button', { name: 'Scroll tools right' });
+      const previous = page.getByRole('button', { name: 'Scroll tools left' });
+
+      const tileState = (name: string) =>
+        bar.getByRole('button', { name: `${name} Tool`, exact: true }).evaluate((tile) => {
+          const port = tile.closest('[data-testid="mobile-bottom-bar"]')!.getBoundingClientRect();
+          const box = tile.getBoundingClientRect();
+          const x = box.left + box.width / 2;
+          const y = box.top + box.height / 2;
+          const icon = tile.querySelector('svg[aria-hidden="true"]');
+          const label = [...tile.querySelectorAll('span')].find((span) => span.textContent?.trim().length);
+          // Whether the icon and the label are whole, inside the tile and inside the visible strip.
+          const whole = [icon, label].every((part) => {
+            const rect = part?.getBoundingClientRect();
+            return (
+              !!rect &&
+              rect.width > 0 &&
+              rect.left >= Math.max(box.left, port.left) - 0.5 &&
+              rect.right <= Math.min(box.right, port.right) + 0.5
+            );
+          });
+          return {
+            x,
+            y,
+            // At 320px a paged position can clip a few pixels of a tile's padding; its picture and name stay whole.
+            where: whole ? 'inside' : x < port.left + port.width / 2 ? 'left' : 'right',
+            hit: tile.contains(document.elementFromPoint(x, y)),
+            iconAboveLabel:
+              !!icon && !!label && icon.getBoundingClientRect().bottom <= label.getBoundingClientRect().top + 0.5,
+          };
+        });
+
+      /** Pages with the bar's own buttons until the tile's icon and label are visible, then taps its centre. */
+      const tapTool = async (name: string) => {
+        let state = await tileState(name);
+        for (let presses = 0; state.where !== 'inside'; presses += 1) {
+          expect(presses, `${name} is reachable with the pager`).toBeLessThan(8);
+          await (state.where === 'right' ? next : previous).tap();
+          let last = Number.NaN;
+          await expect
+            .poll(async () => {
+              const before = last;
+              last = await bar.evaluate((element) => element.scrollLeft);
+              return last === before;
+            })
+            .toBe(true);
+          state = await tileState(name);
+        }
+        expect(state.hit, `${name} is not covered`).toBe(true);
+        expect(state.iconAboveLabel, `${name} draws its icon above its label`).toBe(true);
+        await page.touchscreen.tap(state.x, state.y);
+        await expect(bar.getByRole('button', { name: `${name} Tool`, exact: true })).toHaveAttribute(
+          'aria-pressed',
+          'true'
+        );
+      };
+
+      if (viewport.startsOffscreen) expect((await tileState('Hand')).where).not.toBe('inside');
+      await tapTool('Hand');
+      await tapTool('Move');
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
+
+      // Control: a tile under something else is reported as not hit.
+      await page.evaluate(() => {
+        const cover = document.body.appendChild(document.createElement('div'));
+        cover.style.cssText = 'position:fixed;inset:auto 0 0 0;height:80px;z-index:9999';
+      });
+      expect((await tileState('Move')).hit).toBe(false);
+    });
+  }
+
   test('landscape tablet keeps the existing desktop rail', async ({ page }) => {
     await page.setViewportSize({ width: 1133, height: 744 });
     await page.goto('/');
