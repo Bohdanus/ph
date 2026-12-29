@@ -174,8 +174,12 @@ export function saveLastSettings(args: ToolArgs, persistenceOptions?: { lineDash
       ...(lastSavedSettings[toolName] ?? {}),
       ...(args as ToolArgs),
     });
-  } else if (toolName === 'blur') {
-    lastSavedSettings.blur = cloneDeep(args as BlurToolArgs);
+  } else if (toolName === 'blur' || toolName === 'sharpen') {
+    // In their stroke form `points` is the committed path and `selection` belongs to that document, so neither is a
+    // setting: reseeding them would make the next gesture replay the last one.
+    (lastSavedSettings as Record<string, ToolArgs>)[toolName] = cloneDeep(
+      omit(args as BlurToolArgs, 'points', 'selection')
+    ) as ToolArgs;
   } else if (toolName === 'color') {
     lastSavedSettings.color = cloneDeep(args as ColorsToolArgs);
   } else if (toolName === 'levels') {
@@ -188,7 +192,6 @@ export function saveLastSettings(args: ToolArgs, persistenceOptions?: { lineDash
     toolName === 'elliptical-selection' ||
     toolName === 'quick-selection' ||
     toolName === 'gradient' ||
-    toolName === 'sharpen' ||
     toolName === 'patch'
   ) {
     // None of these carry stroke geometry, so the whole args object is the

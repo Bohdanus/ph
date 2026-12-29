@@ -11,6 +11,7 @@ import { useKeyDownShortcut } from '../../hooks/useKeyboardEvents.tsx';
 import type { FeatherMagneticLassoToolArgs } from '../../tools/featherMagneticLasso.ts';
 import { magneticLassoAnchorSpan, normalizeMagneticLassoEdgeContrast } from '../../tools/featherMagneticLasso.ts';
 import { createCommittedPolygonSelection, distanceBetweenPoints, drawSelectionAnchors } from '../../util/selection.ts';
+import { blurFocusedControl } from '../../util/activatable-target.ts';
 import {
   createEdgeMapFromCanvas,
   createMagneticSegment,
@@ -509,6 +510,7 @@ export const FeatherMagneticLassoToolArea = ({ className, overlayCtxRef }: Feath
     }
 
     event.preventDefault();
+    blurFocusedControl();
     cancelPendingPointerMoveFrame();
 
     const coords = clampToImage(getLocalCoords(event));
@@ -582,6 +584,9 @@ export const FeatherMagneticLassoToolArea = ({ className, overlayCtxRef }: Feath
     key: 'Enter',
     preventDefault: true,
     allowInInput: true,
+    // Only a draft claims Enter, and a focused button keeps it even then.
+    enabled: hasDraftAnchors,
+    yieldToFocusedControl: true,
     mutatesDocument: false,
     onKeyDown: finishSelection,
   });
