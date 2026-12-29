@@ -480,6 +480,13 @@ describe('reconcileRows', () => {
     expect(lines).toHaveLength(7);
     expect(lines[2]).toContain('PEWORK-7,Proposed,landed');
   });
+
+  it('the CSV keeps formula-leading card text inert', () => {
+    const csv = reconcileToCsv({
+      rows: [{ code: '=1+1', state: '@cmd', verdict: 'landed', candidates: [], cardCommits: [], reasons: ['-2'] }],
+    });
+    expect(csv.split('\n')[1]).toBe("'=1+1,'@cmd,landed,,,'-2");
+  });
 });
 
 /**

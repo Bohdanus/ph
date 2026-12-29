@@ -1121,6 +1121,7 @@ describe('CSV text a spreadsheet would read as a formula', () => {
       ['  =A1', "'  =A1"],
       ['\tplain', "'\tplain"],
       ['\rplain', '"\'\rplain"'],
+      ['\nplain', '"\'\nplain"'],
       ['\n=A1', '"\'\n=A1"'],
       ['\uFF1D1', "'\uFF1D1"],
       ['=HYPERLINK("x","y")', '"\'=HYPERLINK(""x"",""y"")"'],
