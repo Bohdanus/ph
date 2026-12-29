@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, type ChangeEvent } from 'react';
+import { TOOLBAR_NUMERIC_READOUT_BOLD_CLASS } from '../numeric-readout.ts';
 import { useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
 import { BRUSH_HARDNESS_MAX, BRUSH_HARDNESS_MIN, BRUSH_SIZE_MAX, BRUSH_SIZE_MIN } from '../../../util/brush-engine.ts';
 import type { ToolPatch } from '../../../contexts/tool-types.ts';
@@ -24,7 +25,7 @@ import {
  */
 const FIELD_CLASS = 'flex min-w-28 flex-col text-[10px] font-medium text-gray-700 dark:text-gray-300';
 const CAPTION_CLASS = 'flex items-baseline justify-between gap-1';
-const VALUE_CLASS = 'font-bold text-gray-900 dark:text-gray-200';
+const VALUE_CLASS = TOOLBAR_NUMERIC_READOUT_BOLD_CLASS;
 const SLIDER_CLASS = 'h-1.5 w-28 cursor-pointer appearance-none rounded-lg bg-gray-200 dark:bg-gray-700';
 const CHECKBOX_CLASS = 'h-3.5 w-3.5 rounded border-gray-300 text-blue-600 focus:ring-blue-500';
 const SELECT_CLASS = 'h-7 rounded border border-gray-300 bg-white px-2 text-xs dark:border-gray-600 dark:bg-gray-800';

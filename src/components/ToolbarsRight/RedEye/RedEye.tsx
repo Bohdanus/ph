@@ -1,4 +1,5 @@
 import type { ChangeEvent } from 'react';
+import { TOOLBAR_NUMERIC_READOUT_CLASS } from '../numeric-readout.ts';
 
 import { useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
 import {
@@ -27,7 +28,7 @@ const RedEye = () => {
     <div className="flex h-full flex-row items-center gap-4">
       <label className={FIELD_CLASS} htmlFor="red-eye-pupil-size">
         <span className="flex justify-between">
-          Pupil Size <output>{args.pupilSize}%</output>
+          Pupil Size <output className={TOOLBAR_NUMERIC_READOUT_CLASS}>{args.pupilSize}%</output>
         </span>
         <input
           aria-label="Pupil Size"
@@ -42,7 +43,7 @@ const RedEye = () => {
       </label>
       <label className={FIELD_CLASS} htmlFor="red-eye-darken-amount">
         <span className="flex justify-between">
-          Darken Amount <output>{args.darkenAmount}%</output>
+          Darken Amount <output className={TOOLBAR_NUMERIC_READOUT_CLASS}>{args.darkenAmount}%</output>
         </span>
         <input
           aria-label="Darken Amount"

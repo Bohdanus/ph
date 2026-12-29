@@ -1,4 +1,5 @@
 import { type ChangeEvent } from 'react';
+import { TOOLBAR_NUMERIC_READOUT_BOLD_CLASS } from '../numeric-readout.ts';
 import { useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
 import { useStore } from '../../../contexts/StoreContext.tsx';
 import {
@@ -15,6 +16,7 @@ import type { ToolbarRightComponent } from '../types.ts';
 
 const FIELD_CLASS = 'flex min-w-28 flex-col text-[10px] font-medium text-gray-700 dark:text-gray-300';
 const VALUE_CLASS = 'font-bold text-gray-900 dark:text-gray-200';
+const NUMERIC_VALUE_CLASS = TOOLBAR_NUMERIC_READOUT_BOLD_CLASS;
 const SLIDER_CLASS = 'h-1.5 w-28 cursor-pointer appearance-none rounded-lg bg-gray-200 dark:bg-gray-700';
 const SELECT_CLASS =
   'rounded border border-gray-300 bg-white px-3 py-1 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:border-gray-600 dark:bg-gray-700 dark:text-white';
@@ -112,7 +114,7 @@ const ColorReplacement: ToolbarRightComponent = () => {
       {/* First, where Photoshop puts its Brush Preset picker. It also keeps Size on the bar: when the row is too
           narrow, sliders move into More from the end. */}
       <label className={FIELD_CLASS} htmlFor="color-replacement-size">
-        Size <span className={VALUE_CLASS}>{Math.round(lineWidth)}px</span>
+        Size <span className={NUMERIC_VALUE_CLASS}>{Math.round(lineWidth)}px</span>
         <input
           className={SLIDER_CLASS}
           id="color-replacement-size"
@@ -162,7 +164,7 @@ const ColorReplacement: ToolbarRightComponent = () => {
       </label>
 
       <label className={FIELD_CLASS} htmlFor="color-replacement-tolerance">
-        Tolerance <span className={VALUE_CLASS}>{tolerance}</span>
+        Tolerance <span className={NUMERIC_VALUE_CLASS}>{tolerance}</span>
         {/* `max` is 100: this tool's scale, not the fills' 255. The value is unitless, so the max is
             the only thing that states the scale, which is why it is the shared constant. */}
         <input
@@ -178,7 +180,7 @@ const ColorReplacement: ToolbarRightComponent = () => {
       </label>
 
       <label className={FIELD_CLASS} htmlFor="color-replacement-smoothness">
-        Smoothness <span className={VALUE_CLASS}>{smoothness}</span>
+        Smoothness <span className={NUMERIC_VALUE_CLASS}>{smoothness}</span>
         {/* 0-50, not 0-100: Photoshop's Smoothness (Anti-aliased on older builds) is a half-scale
             control and the bar is where that fact is written down. */}
         <input
@@ -194,7 +196,7 @@ const ColorReplacement: ToolbarRightComponent = () => {
       </label>
 
       <label className={FIELD_CLASS} htmlFor="color-replacement-opacity">
-        Opacity <span className={VALUE_CLASS}>{Math.round(alpha * 100)}%</span>
+        Opacity <span className={NUMERIC_VALUE_CLASS}>{Math.round(alpha * 100)}%</span>
         <input
           className={SLIDER_CLASS}
           id="color-replacement-opacity"

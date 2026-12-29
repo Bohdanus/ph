@@ -378,6 +378,13 @@ function itWithHeaderMenuRenderTimeout(name: string, run: () => void): void {
 }
 
 describe('DesktopHeader', () => {
+  it('uses the bundled Lightshopy logo with a stable accessible name and header footprint', () => {
+    renderHeader();
+
+    const logo = screen.getByRole('img', { name: 'Lightshopy logo' });
+    expect(logo).toHaveAttribute('src', expect.stringContaining('lightshopy-logo.svg'));
+    expect(logo).toHaveClass('h-8', 'w-16', 'shrink-0', 'object-contain');
+  });
   itWithHeaderMenuRenderTimeout('renders the File, Image, Select, Edit, View and Window menu buttons', () => {
     renderHeader();
 
