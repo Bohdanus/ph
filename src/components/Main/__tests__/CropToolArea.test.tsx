@@ -231,11 +231,13 @@ describe('CropToolArea', () => {
       expect(pointerHandlers.onPointerUp).toHaveBeenCalledTimes(1);
     });
 
-    it('routes pointer cancellation through the crop gesture handler', () => {
+    it.each(['pointerCancel', 'lostPointerCapture'] as const)('routes %s through the crop gesture handler', (end) => {
       const { container } = render(<CropToolArea className="test-crop" overlayCtxRef={overlayCtxRef} />);
       const element = container.firstElementChild as HTMLDivElement;
-      fireEvent.pointerCancel(element);
-      expect(pointerHandlers.onPointerCancel).toHaveBeenCalledTimes(1);
+      fireEvent[end](element, { pointerId: 17 });
+      expect(pointerHandlers.onPointerCancel).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ pointerId: 17 })
+      );
     });
   });
 

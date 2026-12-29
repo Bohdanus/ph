@@ -85,6 +85,7 @@ const BUDGETED = [
   'fleet-capacity.test.mjs',
   'process-candidates.test.mjs',
   'review-preview-custody.test.mjs',
+  'disposal-index-custody.test.mjs',
   'agent-board.test.mjs',
   'agent-commit-profile.test.mjs',
   'agents-citations.test.mjs',

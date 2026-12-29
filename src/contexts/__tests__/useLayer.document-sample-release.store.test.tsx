@@ -362,7 +362,7 @@ describe('useLayers: the composite a sampling stroke reads', () => {
 
       expect(surface.height).toBe(0);
       expect(live().history).toHaveLength(entries + (ending === 'commit' ? 1 : 0));
-      expect(live().previewLayers.current).toEqual({});
+      expect(probe.current.store.previewLayers.current).toEqual({});
     }
   );
 
@@ -405,5 +405,67 @@ describe('useLayers: the composite a sampling stroke reads', () => {
     await commit(a.target, 'current-layer');
     expect(sizes()).toEqual([]);
     expect(live().history).toHaveLength(entries + 1);
+  });
+
+  it.each(['another layer of the photo', 'a layer of the other photo', 'a layer that does not exist'] as const)(
+    'ending %s while a Sample All Layers stroke is held leaves its preview, committed pixels and History as they were',
+    async (what) => {
+      const { a } = await openA();
+      const b = await openB();
+      await show(a.documentId);
+      const entries = live().history.length;
+      const previewPixels = (id: string) => {
+        const canvas = probe.current.store.previewLayers.current[id]?.layer.tmpCanvas;
+        return canvas ? Array.from(readPixelSource(canvas)!.data) : null;
+      };
+      await preview(a.target, 'all-layers');
+      await preview(a.target, 'all-layers');
+      const held = previewPixels(a.target);
+      expect(held).not.toBeNull();
+
+      const unrelated =
+        what === 'another layer of the photo'
+          ? a.borrowed[2]!
+          : what === 'a layer of the other photo'
+            ? b.target
+            : 'no-such-layer';
+      await cancel(unrelated);
+
+      expect(previewPixels(a.target)).toEqual(held);
+      handed.length = 0;
+      await preview(a.target, 'all-layers');
+      // The processor is handed a whole composite, never a released one.
+      expect(handed).toEqual([SIZE]);
+      expect(previewPixels(a.target)).toEqual(held);
+
+      await commit(a.target, 'all-layers');
+      expect(dabOf(a.target)).toEqual(GREEN);
+      expect(live().history).toHaveLength(entries + 1);
+      expect(await durablePixels(a.target)).toEqual(pixelsOf(a.target));
+      expect(sizes().every(({ width, height }) => width === 0 && height === 0)).toBe(true);
+    }
+  );
+
+  it('is released when the editor goes to a photo that has the same revision as the one it leaves', async () => {
+    const { a } = await openA();
+    const b = await openB();
+    await show(a.documentId);
+    const c = await addPhotoB();
+    documents.push(c.documentId);
+    await show(b.documentId);
+    await show(c.documentId);
+    expect(live().documentRevision).toBe(2);
+    await show(b.documentId);
+    expect(live().documentRevision).toBe(2);
+    await show(c.documentId);
+
+    await preview(c.target, 'all-layers');
+    expect(sizes()).toEqual([SIZE]);
+    // A draft publishes without a gesture end, so the workspace lets the editor leave.
+    await run(() => expect(probe.current.layers.commitDirtyTool()).not.toBeNull());
+    await show(b.documentId);
+
+    expect(live().documentRevision).toBe(2);
+    expect(sizes()).toEqual([ZERO]);
   });
 });

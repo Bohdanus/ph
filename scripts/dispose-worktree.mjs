@@ -116,6 +116,7 @@ import {
 import { readOperationsForSafety } from './lib/git-operation-marker-status.mjs';
 import { listWorktrees } from './lib/worktree-inventory/git.mjs';
 import { assertSupportedPlatform } from './lib/platform.mjs';
+import { assertDisposalIndexUnchanged, captureDisposalIndex } from './lib/ownership/index-custody.mjs';
 import {
   archiveRefFor,
   createArchiveSnapshot,
@@ -1758,6 +1759,33 @@ export function dispose(
     };
   }
 
+  // The salvage above holds the working tree against HEAD and nothing of the index, so a staged or hidden state has no
+  // copy anywhere and stops the removal here (PEWORK-1824). A missing directory fails that salvage and never gets this far.
+  let capturedIndex = null;
+  if (existsSync(gitState.absolutePath)) {
+    try {
+      capturedIndex = captureDisposalIndex({ worktreePath: gitState.absolutePath, head: gitState.tip });
+    } catch (err) {
+      steps.push(`KEPT worktree ${gitState.absolutePath}: ${firstLine(err)}`);
+      return {
+        steps,
+        branchDeleted: false,
+        worktreeRemoved: false,
+        anchorRef: ref,
+        salvage: saved,
+        branchKept: null,
+      };
+    }
+  }
+  const assertIndexUnchanged = () => {
+    if (!capturedIndex) return;
+    assertDisposalIndexUnchanged({
+      worktreePath: gitState.absolutePath,
+      head: gitState.tip,
+      captured: capturedIndex,
+    });
+  };
+
   const hasDirtyWork = (gitState.modified ?? 0) + (gitState.untracked ?? 0) > 0;
   if (keepBranch && hasDirtyWork) {
     if (!saved || saved.written?.length === 0) {
@@ -1778,6 +1806,7 @@ export function dispose(
         run(gitState.absolutePath, ['apply', '--check', '--reverse', join(saved.dir, 'tracked.patch')]);
       }
       checkOperations(gitState.absolutePath);
+      assertIndexUnchanged();
       run(gitState.absolutePath, ['reset', '--hard', 'HEAD']);
       checkOperations(gitState.absolutePath);
       run(gitState.absolutePath, ['clean', '-fd']);
@@ -1819,6 +1848,7 @@ export function dispose(
   // as text an operator reads rather than as an exception an agent routes around.
   try {
     checkOperations(gitState.absolutePath);
+    assertIndexUnchanged();
     run(cwd, ['worktree', 'remove', gitState.absolutePath]);
     steps.push(`removed worktree ${gitState.absolutePath}`);
   } catch (err) {
@@ -2208,6 +2238,7 @@ export function disposeOwnedSelf({
     );
   }
 
+  const capturedIndex = captureDisposalIndex({ worktreePath: root, head: state.tip });
   const archivePlan = isArchiveNeeded({ worktreePath: root, tip: state.tip, mainHead: state.mainHead });
   const plannedArchiveRef = archivePlan.needed ? archiveRefFor({ branch: state.branch, date: now }) : null;
   if (dryRun) {
@@ -2271,6 +2302,7 @@ export function disposeOwnedSelf({
     // already archived and has just been compared byte-for-byte as a Git tree,
     // so clean it back to HEAD before the ordinary non-force removal path.
     assertNoGitOperation(root, { allowStaleAutoMerge: true });
+    assertDisposalIndexUnchanged({ worktreePath: root, head: state.tip, captured: capturedIndex });
     defaultRun(root, ['reset', '--hard', state.tip]);
     assertNoGitOperation(root, { allowStaleAutoMerge: true });
     defaultRun(root, ['clean', '-fd']);
@@ -2281,6 +2313,7 @@ export function disposeOwnedSelf({
   if (finalStatus.trim()) throw new Error('worktree did not become clean after archival; preserving it');
 
   assertNoGitOperation(root, { allowStaleAutoMerge: true });
+  assertDisposalIndexUnchanged({ worktreePath: root, head: state.tip, captured: capturedIndex });
   process.chdir(state.mainWorktreePath);
   defaultRun(state.mainWorktreePath, ['worktree', 'remove', '--', root]);
   return {

@@ -350,6 +350,16 @@ describe('Move tool Auto-Select modifier', () => {
     expect([active(), at('top').x]).toEqual(['top', 7]);
   });
 
+  it('drops the hover outline when the pointer leaves the canvas with no button down', async () => {
+    await mount();
+    await pointer('pointerMove', 15, 15, { buttons: 0 });
+    expect(outlined()).toBe('low');
+    await act(
+      async () => void fireEvent.pointerLeave(area(), { pointerId: 1, clientX: 15 * ZOOM, clientY: 15 * ZOOM })
+    );
+    expect(outlined()).toBeNull();
+  });
+
   it('is read at the press: a change during the drag keeps the same layer', async () => {
     await mount();
     await pointer('pointerDown', 28, 15, { ctrlKey: true });

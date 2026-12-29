@@ -407,6 +407,9 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
       // A dialog or the mobile menu owns the keyboard while it is open. This listener is at window capture, ahead
       // of the modal's own handlers, so it would otherwise commit or cancel a crop behind it and swallow the key.
       if (document.querySelector('[aria-modal="true"]')) return;
+      // The autosave notice's buttons keep their Enter (PEWORK-1870). Opt-in, not every button: after one of the crop
+      // options, which can keep focus, Enter still applies the crop.
+      if (event.key === 'Enter' && event.target instanceof Element && event.target.closest('[data-own-enter]')) return;
       if (event.key.toLowerCase() === 'o') {
         event.preventDefault();
         event.stopPropagation();
@@ -771,6 +774,7 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
       className={`${className} cursor-crop`}
       data-rotation={angle}
       {...pointerHandlers}
+      onLostPointerCapture={pointerHandlers.onPointerCancel}
       onDragStart={(event) => event.preventDefault()}
     >
       {painted && angle === 0 && (
