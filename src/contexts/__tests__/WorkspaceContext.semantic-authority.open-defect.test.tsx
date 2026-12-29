@@ -442,6 +442,35 @@ describe('PEDEC-50 mounted semantic transaction boundary (PEMSG-7789, PEMSG-7800
     expect(acceptedState(editor.live())).toEqual(beforeLive);
   });
 
+  it.fails('cannot release a parked photo charge by identity through the shared ledger', async () => {
+    const editor = await mountTwoPhotos();
+    const { ledger } = chargeParkedPhoto(editor);
+    const sharedLedger = getWorkspaceLedger();
+    if (sharedLedger !== ledger) throw new Error('test charge is not installed as the workspace ledger');
+    const before = editor.topology();
+    const beforeGeneration = getAssetRegistry().getDocumentGeneration(editor.a);
+    const bitmap = editor.earlierA.layers.art?.bitmap;
+    if (!bitmap) throw new Error('test Open did not retain A bitmap identity');
+
+    attemptLegacyMutation(() => sharedLedger.release(bitmap));
+
+    expect({
+      topology: editor.topology(),
+      generation: getAssetRegistry().getDocumentGeneration(editor.a),
+      bytes: ledger.snapshot().liveBytes,
+    }).toEqual({ topology: before, generation: beforeGeneration, bytes: 4 });
+    await editor.switchToA();
+  });
+
+  it.fails('does not expose the shared ledger identity-release primitive to editor callers', async () => {
+    const editor = await mountTwoPhotos();
+    chargeParkedPhoto(editor);
+    const sharedLedger = getWorkspaceLedger();
+    if (!sharedLedger) throw new Error('test charge is not installed as the workspace ledger');
+
+    expect(typeof sharedLedger.release).toBe('undefined');
+  });
+
   it.fails.each(['disposeDocument', 'settleDocumentReleases'] as const)(
     'cannot retire accepted parked resource custody through %s',
     async (operation) => {
