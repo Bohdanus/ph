@@ -3,6 +3,7 @@ import path from 'node:path';
 import sharp from 'sharp';
 import { expect, test, type Page, type TestInfo } from './fixtures/extended-test';
 import { INTEGRATION_TEST_TIMEOUT_MS } from './export/helpers';
+import { installBitmapProducerOracle, type BitmapOracleWindow } from './helpers/bitmap-producer-oracle';
 import { getWorkspaceCanvas } from './helpers/canvas-helpers';
 import { getUndoButton } from './helpers/history-helpers';
 import { clickToolButton, openToolFlyout, selectFromFlyout } from './helpers/toolbar-helpers';
@@ -82,11 +83,11 @@ function installSurfaceMeter() {
     },
   });
   const createBitmap = window.createImageBitmap;
-  window.createImageBitmap = async (...args: unknown[]) => {
-    const bitmap = await (createBitmap as (...input: unknown[]) => Promise<ImageBitmap>)(...args);
-    measure(bitmap, 'bitmap', bitmap.width * bitmap.height * 4);
-    return bitmap;
-  };
+  window.createImageBitmap = (...args: unknown[]) =>
+    (createBitmap as (...input: unknown[]) => Promise<ImageBitmap>)(...args).then((bitmap) => {
+      measure(bitmap, 'bitmap', bitmap.width * bitmap.height * 4);
+      return bitmap;
+    });
   const close = ImageBitmap.prototype.close;
   ImageBitmap.prototype.close = function () {
     close.call(this);
@@ -101,6 +102,76 @@ function installSurfaceMeter() {
     } as typeof read;
   }
 }
+
+
+/** Test-only native wrapper, installed before the oracle in the same init script. */
+function installHeldNativeControl() {
+  const native = window.createImageBitmap;
+  const host = window as Window & { __holdBitmapSource?: OffscreenCanvas; __releaseBitmapResult?: () => void };
+  window.createImageBitmap = function (...args: unknown[]) {
+    const result: Promise<ImageBitmap> = Reflect.apply(native, window, args);
+    if (!host.__holdBitmapSource || args[0] !== host.__holdBitmapSource) return result;
+    const held = new Promise<void>((resolve) => {
+      host.__releaseBitmapResult = resolve;
+    });
+    return result.then(async (bitmap) => {
+      await held;
+      return bitmap;
+    });
+  };
+}
+
+/** Browser-backed control: the native call runs, but delivery of its result is held by the test. */
+test('bitmap oracle sees an actual browser invocation before the held result is delivered', async ({ page }) => {
+  await page.addInitScript({
+    content: `(${installHeldNativeControl.toString()})();\n(${installBitmapProducerOracle.toString()})();`,
+  });
+  await page.goto('/');
+  await expect(getWorkspaceCanvas(page)).toBeAttached({ timeout: 60_000 });
+  const result = await page.evaluate(async () => {
+    const host = window as unknown as BitmapOracleWindow & {
+      __holdBitmapSource?: OffscreenCanvas;
+      __releaseBitmapResult?: () => void;
+    };
+    const oracle = host.__bitmapOracle;
+    const source = new OffscreenCanvas(13, 11);
+    const ctx = source.getContext('2d')!;
+    ctx.fillStyle = '#ff0000';
+    ctx.fillRect(0, 0, 13, 11);
+    const previous = oracle.snapshot().attempts.at(-1)?.id ?? 0;
+    const attempt = () => oracle.snapshot().attempts.find(({ id }) => id === previous + 1);
+    host.__holdBitmapSource = source;
+    const received = window.createImageBitmap(source);
+    const started = attempt();
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    const stillHeld = attempt();
+    // Always return the held native result, even if an observation is wrong.
+    host.__holdBitmapSource = undefined;
+    host.__releaseBitmapResult?.();
+    const bitmap = await received;
+    const delivered = attempt();
+    const output = new OffscreenCanvas(13, 11);
+    const destination = output.getContext('2d')!;
+    let rgba: number[];
+    try {
+      destination.drawImage(bitmap, 0, 0);
+      rgba = Array.from(destination.getImageData(0, 0, 1, 1).data);
+    } finally {
+      bitmap.close();
+      source.width = 0;
+      source.height = 0;
+      output.width = 0;
+      output.height = 0;
+      delete host.__releaseBitmapResult;
+    }
+    return { started, stillHeld, delivered, rgba, closed: attempt()?.closed };
+  });
+  expect(result.started).toMatchObject({ expectedOutputBytes: 13 * 11 * 4, outcome: 'pending', closed: false });
+  expect(result.stillHeld).toMatchObject({ outcome: 'pending', closed: false });
+  expect(result.delivered).toMatchObject({ outcome: 'resolved', closed: false });
+  expect(result.rgba).toEqual([255, 0, 0, 255]);
+  expect(result.closed).toBe(true);
+});
 
 const CASES = [
   { name: 'the same size', active: [1000, 800], parked: [1000, 800] },
@@ -129,6 +200,7 @@ for (const ratio of [1, 2]) {
           });
 
           expect(result.outcome).toMatchObject({ ok: true });
+          expect(result.bitmapProducers.pending).toBe(0);
           expect(result.allocated, result.log.join('\n')).toBeLessThanOrEqual(result.estimate);
           if ('copies' in photos) {
             // One for each copy at least, hidden ones included: at 1x a text shares its surface between photo and layer list.
@@ -145,7 +217,10 @@ for (const ratio of [1, 2]) {
 
 /** The photo that is activated is B, opened first and parked; A is active on top of it. */
 async function openPhotos(page: Page, testInfo: TestInfo, { active: a, parked: b, ...photo }: Photos) {
-  await page.addInitScript(installSurfaceMeter);
+  // One init script installs both observers before app code, in a defined order.
+  await page.addInitScript({
+    content: `(${installSurfaceMeter.toString()})();\n(${installBitmapProducerOracle.toString()})();`,
+  });
   await page.route('**/src/contexts/second-photo-open-admission.ts*', (route) =>
     route.fulfill({ status: 200, contentType: 'text/javascript', body: ADMISSION })
   );
@@ -256,10 +331,27 @@ async function measureActivation(
       };
       const workspace = find((root as unknown as Record<string, Fiber>)[key]!)!;
       const meter = (window as unknown as MeterWindow).__surfaceMeter;
-      const settle = () =>
-        new Promise<void>((resolve) => {
-          setTimeout(resolve, 700);
-        });
+      const oracle = (window as unknown as BitmapOracleWindow).__bitmapOracle;
+      const { getWorkspaceLedger } = await import(
+        new URL('/src/contexts/open-admission-gate.ts', window.location.origin).href
+      );
+      // Preserve the original observation interval for the surface estimate.
+      // Neither elapsed time nor a quiet frame proves causal producer drainage.
+      // This waits for the known reservation and already observed native calls;
+      // owner-bound settlement requires the shared authority's receipt.
+      const observe = async () => {
+        await new Promise<void>((resolve) => setTimeout(resolve, 700));
+        const deadline = performance.now() + 10_000;
+        for (;;) {
+          await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+          const observed = oracle.snapshot();
+          const reservations = getWorkspaceLedger()?.snapshot().openReservations;
+          if (reservations === 0 && observed.pending === 0) return;
+          if (performance.now() >= deadline) {
+            throw new Error(`Observed activation work still pending: ${JSON.stringify({ reservations, observed })}`);
+          }
+        }
+      };
       const { shellActivationBytes, neighborActivationBytes } = await import(
         new URL('/src/contexts/activation-admission.ts', window.location.origin).href
       );
@@ -291,26 +383,30 @@ async function measureActivation(
       const main = document.querySelector<HTMLCanvasElement>('[data-testid="workspace-canvas"]')!;
       const outgoingSize = { width: main.width / ratio, height: main.height / ratio };
       const outgoing = { totalSize: outgoingSize, documentFrame: { x: 0, y: 0, ...outgoingSize } };
+      await observe();
       let outcome: { ok: boolean };
       let before: number;
       let onScreen: number;
+      let bitmapWindowAfterId: number;
       if (how === 'shell') {
         workspace.closeActiveWithoutNeighbor(activeId!);
-        await settle();
+        await observe();
         onScreen = display();
         before = meter.live;
         meter.reset();
+        bitmapWindowAfterId = oracle.checkpoint();
         outcome = await workspace.activateFromShell(parked);
       } else {
         onScreen = display();
         before = meter.live;
         meter.reset();
+        bitmapWindowAfterId = oracle.checkpoint();
         outcome =
           how === 'switch'
             ? await workspace.workspace.switchTo(parked)
             : await workspace.closePhoto(activeId!, async () => 'discard');
       }
-      await settle();
+      await observe();
       return {
         outcome,
         estimate: (how === 'shell'
@@ -319,6 +415,9 @@ async function measureActivation(
         allocated: meter.peak - before + onScreen,
         shown: how === 'shell' ? display() : onScreen,
         log: meter.log,
+        bitmapProducers: oracle.snapshot(),
+        bitmapWindowAfterId,
+        observationOnly: true,
       };
     },
     { how: way, ratio: pixelRatio, copies: copyCount }
