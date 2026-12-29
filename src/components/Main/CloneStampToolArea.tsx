@@ -477,6 +477,8 @@ export const CloneStampToolArea = ({ className, overlayCtxRef }: cloneStampToolA
       // must not start one.
       event.preventDefault();
       const local = getLocalCoords(event);
+      // A collapsed viewport measures scale 0: keep the earlier source rather than store NaN or Infinity.
+      if (!Number.isFinite(local.x) || !Number.isFinite(local.y)) return;
       altHoverCanvasRef.current = local;
       // The one write, in DOCUMENT space, matching exactly what `points` will be. The
       // canvas->document conversion is `canvasToDocumentPoint` — the same one

@@ -185,26 +185,38 @@ function memoryRefusal(plan: FilterMemoryPlan, profile: QualifiedFilterBudgetPro
   return null;
 }
 
-type ReadCall = Readonly<{ live: ReadLive; purpose: FilterRunPurpose; profile: QualifiedFilterBudgetProfile | null }>;
+type LiveReadCall = Readonly<{
+  live: ReadLive;
+  purpose: 'preview' | 'commit';
+  profile: QualifiedFilterBudgetProfile | null;
+}>;
+type ReadCall = Readonly<{ purpose: 'replay' }> | LiveReadCall;
 
 function readCall(input: object): ReadCall | Refusal {
-  let live: ReturnType<typeof readLive>;
   let purpose: unknown;
-  let profile: unknown;
   try {
-    purpose = ownData(input, 'purpose') ?? 'preview';
-    profile = ownData(input, 'profile');
-    live = readLive(ownData(input, 'live'));
+    const providedPurpose = ownData(input, 'purpose');
+    purpose = providedPurpose === undefined ? 'preview' : providedPurpose;
   } catch {
     return refusal('invalid-request', 'This filter cannot be run as asked: the request cannot be read.');
   }
   if (typeof purpose !== 'string' || !PURPOSES.includes(purpose)) {
     return refusal('invalid-request', 'This filter cannot be run as asked: purpose is not preview, commit or replay.');
   }
+  if (purpose === 'replay') return { purpose };
+
+  let live: ReturnType<typeof readLive>;
+  let profile: unknown;
+  try {
+    profile = ownData(input, 'profile');
+    live = readLive(ownData(input, 'live'));
+  } catch {
+    return refusal('invalid-request', 'This filter cannot be run as asked: the request cannot be read.');
+  }
   if (typeof live === 'string') return refusal('invalid-request', `This filter cannot be run as asked: ${live}.`);
   return {
     live,
-    purpose: purpose as FilterRunPurpose,
+    purpose: purpose as 'preview' | 'commit',
     profile: isQualifiedFilterBudgetProfile(profile) ? profile : null,
   };
 }
@@ -255,7 +267,7 @@ function estimateFromPlan(plan: FilterMemoryPlan, profile: QualifiedFilterBudget
 
 function admitPlan(
   plan: FilterMemoryPlan,
-  call: ReadCall,
+  call: LiveReadCall,
   estimateMs: (profile: QualifiedFilterBudgetProfile) => number | null,
   kind: 'run' | 'stack'
 ): FilterAdmission {

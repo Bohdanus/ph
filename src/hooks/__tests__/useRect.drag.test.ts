@@ -1661,3 +1661,47 @@ describe('useRect drag edge cases: non-finite deltas, zero-area and constraints'
     expect(onChangeEnd).not.toHaveBeenCalled();
   });
 });
+
+// PEWORK-1878: an owner that refuses the released rect keeps its own one, so the hook must keep it too.
+describe('useRect when onChangeEnd does not accept the released rect', () => {
+  beforeEach(resetPointerMock);
+
+  const dragElsewhere = (api: ReturnType<typeof setup>) => {
+    startDrag(api, { x: 500, y: 400 });
+    act(() => api.result.current.pointerHandlers.onPointerMove(api.event(600, 500)));
+    api.flushFrame();
+    act(() => api.result.current.pointerHandlers.onPointerUp(api.event(600, 500)));
+    pointer.data.isMouseDown.current = false;
+  };
+  const edges = (api: ReturnType<typeof setup>) => [
+    api.result.current.rectHandles.edgeAtPoint({ x: 200, y: 175 }),
+    api.result.current.rectHandles.edgeAtPoint({ x: 550, y: 450 }),
+  ];
+
+  it('keeps the earlier rect for hit testing when it answers false', () => {
+    const api = setup({ initialRect: RECT, onChangeEnd: vi.fn(() => false) });
+    dragElsewhere(api);
+    expect(edges(api)).toEqual(['inside', null]);
+  });
+
+  it('keeps the earlier rect and ends the gesture when it throws, and lets the error out', () => {
+    const onChangeEnd = vi.fn(() => {
+      throw new Error('commit failed');
+    });
+    const api = setup({ initialRect: RECT, onChangeEnd });
+    startDrag(api, { x: 500, y: 400 });
+    act(() => api.result.current.pointerHandlers.onPointerMove(api.event(600, 500)));
+    api.flushFrame();
+    expect(() => api.result.current.pointerHandlers.onPointerUp(api.event(600, 500))).toThrow('commit failed');
+    expect(edges(api)).toEqual(['inside', null]);
+    // Nothing of the gesture is left for a cancel to undo.
+    act(() => api.result.current.pointerHandlers.onPointerCancel(api.event(600, 500)));
+    expect(edges(api)).toEqual(['inside', null]);
+  });
+
+  it('adopts the released rect when it answers nothing', () => {
+    const api = setup({ initialRect: RECT });
+    dragElsewhere(api);
+    expect(edges(api)).toEqual([null, 'inside']);
+  });
+});

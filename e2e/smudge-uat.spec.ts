@@ -958,3 +958,340 @@ test.describe('Smudge acceptance (PEMSG-830)', () => {
     await expectDocument(page, painted, 'redo replays the stroke to the same pixels');
   });
 });
+
+// DPR 2 also exposes a separate shared raster-staging defect (PEWORK-1148).
+test.describe('Draw to Smudge on the automatically selected layer (PEWORK-1147)', () => {
+  test.use({ deviceScaleFactor: 1 });
+  test.describe.configure({ timeout: PAINT_TOOLS_TEST_TIMEOUT_MS });
+
+  async function backing(page: Page): Promise<ImageDataResult> {
+    const url = await getWorkspaceCanvas(page).evaluate((node) => (node as HTMLCanvasElement).toDataURL('image/png'));
+    return await loadImageData(Buffer.from(url.split(',')[1]!, 'base64'));
+  }
+
+  async function expectBacking(page: Page, expected: ImageDataResult, message: string): Promise<void> {
+    await expect
+      .poll(async () => sameRaster(await backing(page), expected), {
+        timeout: PIXEL_POLL_TIMEOUT_MS,
+        intervals: [PIXEL_POLL_INTERVAL_MS],
+        message,
+      })
+      .toBe(true);
+  }
+
+  async function changedAndSettled(page: Page, before: ImageDataResult, message: string): Promise<ImageDataResult> {
+    let previous: ImageDataResult | undefined;
+    let settled: ImageDataResult | undefined;
+    await expect
+      .poll(
+        async () => {
+          const next = await readDocument(page);
+          const ready = !sameRaster(next, before) && previous !== undefined && sameRaster(next, previous);
+          previous = next;
+          if (ready) settled = next;
+          return ready;
+        },
+        { timeout: PIXEL_POLL_TIMEOUT_MS, intervals: [PIXEL_POLL_INTERVAL_MS], message }
+      )
+      .toBe(true);
+    return settled!;
+  }
+
+  for (const startOnLine of [false, true]) {
+    test(`pulls ink when starting ${startOnLine ? 'on the line' : 'in blank space'}`, async ({ page }, testInfo) => {
+      await openBlankDocument(page);
+      const blank = await readDocument(page);
+      await clickToolButton(page, 'draw');
+      const line = [
+        { x: 320, y: 300 },
+        { x: 480, y: 300 },
+      ];
+      await pressAndDrag(page, line, 24);
+      await page.mouse.up();
+      const before = await changedAndSettled(page, blank, 'Draw commits visible ink');
+      const beforeBacking = await backing(page);
+      expect(distance(pixel(before, 400, 300), WHITE), 'the line crosses the test point').toBeGreaterThan(60);
+      const activeName = page.getByTestId('layer-name').and(page.locator('[aria-pressed="true"]'));
+      await expect(activeName).toHaveCount(1);
+      const activeLayerId = await activeName
+        .locator('xpath=ancestor::li[@data-layer-id]')
+        .getAttribute('data-layer-id');
+      expect(activeLayerId, 'Draw activates its new layer').toBeTruthy();
+
+      // Switch tools directly. Do not select or edit a layer or change Smudge options.
+      await clickToolButton(page, 'smudge');
+      const switchDifference = difference(await readDocument(page), before);
+      expect(
+        switchDifference.count,
+        `switching tools preserves the drawn image: ${JSON.stringify(switchDifference)}`
+      ).toBe(0);
+      const sampleAllLayers = page.getByRole('checkbox', { name: 'Sample All Layers' });
+      const sampleAllLayersAvailable = (await sampleAllLayers.count()) > 0;
+      // Older builds do not offer this option and always sample the active layer.
+      if (sampleAllLayersAvailable) await expect(sampleAllLayers).not.toBeChecked();
+      await expect(page.getByRole('checkbox', { name: 'Finger Painting' })).not.toBeChecked();
+      await expect(activeName.locator('xpath=ancestor::li[@data-layer-id]')).toHaveAttribute(
+        'data-layer-id',
+        activeLayerId!
+      );
+      const options = Object.fromEntries(
+        await Promise.all(
+          ['Size', 'Hardness', 'Strength'].map(async (name) => [
+            name,
+            await page.getByRole('slider', { name }).inputValue(),
+          ])
+        )
+      );
+      const route = [
+        { x: 400, y: startOnLine ? 300 : 270 },
+        { x: 400, y: 345 },
+      ];
+      const destination = { left: 390, top: 320, right: 410, bottom: 345 };
+      expect(pixel(before, 400, 330), 'the destination starts blank').toEqual(WHITE);
+      await pressAndDrag(page, route, 24);
+      const preview = await changedAndSettled(page, before, 'the held Smudge preview changes the drawn pixels');
+      const previewBacking = await backing(page);
+      await page.mouse.up();
+      await expectDocument(page, preview, 'the committed Smudge matches the held preview');
+      await expectBacking(page, previewBacking, 'every backing pixel matches the held preview');
+      const committed = await readDocument(page);
+      const committedBacking = await backing(page);
+      const reach = strokeBox(route, Number(options.Size));
+      const outside = difference(committed, before, reach, true);
+      expect(outside.count, `outside the brush reach is unchanged: ${JSON.stringify(outside)}`).toBe(0);
+      const ratio = committedBacking.width / DOCUMENT.width;
+      const backingReach = {
+        left: reach.left * ratio,
+        top: reach.top * ratio,
+        right: reach.right * ratio,
+        bottom: reach.bottom * ratio,
+      };
+      expect(
+        difference(committedBacking, beforeBacking, backingReach, true).count,
+        'all backing pixels outside the stroke are unchanged'
+      ).toBe(0);
+      expect(distance(pixel(committed, 400, 330), WHITE), 'ink moves into previously blank space').toBeGreaterThan(10);
+      const environment = await page.evaluate(() => ({
+        dpr: window.devicePixelRatio,
+        zoom: document.querySelector('[data-testid="workspace-container"]')?.getAttribute('data-view-effective-zoom'),
+      }));
+      testInfo.annotations.push({
+        type: 'draw-smudge-evidence',
+        description: JSON.stringify({
+          build: process.env.GITHUB_SHA ?? process.env.PH_TEST_SOURCE_SHA ?? 'unknown',
+          platform: process.platform,
+          browser: page.context().browser()?.version(),
+          project: testInfo.project.name,
+          ...environment,
+          activeLayerId,
+          options,
+          sampleAllLayers: sampleAllLayersAvailable ? false : 'unavailable',
+          fingerPainting: false,
+          line,
+          route,
+          changed: difference(committed, before),
+          destination: difference(committed, before, destination),
+        }),
+      });
+      await undo(page);
+      await expectDocument(page, before, 'one undo restores the exact drawn image');
+      await expectBacking(page, beforeBacking, 'one undo restores every drawn backing pixel');
+      await undo(page);
+      await expectDocument(page, blank, 'the next undo removes the Draw action');
+      await redo(page);
+      await expectDocument(page, before, 'redo restores Draw');
+      await redo(page);
+      await expectDocument(page, committed, 'redo restores the exact Smudge');
+      await expectBacking(page, committedBacking, 'redo restores every smudged backing pixel');
+    });
+  }
+
+  test('tracks two Draw layers through first Smudge, active-layer no-op, and explicit selection', async ({
+    page,
+  }, testInfo) => {
+    await openBlankDocument(page);
+    const historyRows = page.getByTitle('Click to go back to this state');
+    const rows = page.getByTestId('layer-row');
+    const activeName = page.locator('[data-testid="layer-name"][aria-pressed="true"]');
+
+    const stableHistoryCount = async (): Promise<number> => {
+      let previous = -1;
+      let consecutiveMatches = 0;
+      let stableCount = -1;
+      await expect
+        .poll(
+          async () => {
+            const count = await historyRows.count();
+            consecutiveMatches = count === previous ? consecutiveMatches + 1 : 0;
+            previous = count;
+            if (consecutiveMatches >= 2) stableCount = count;
+            return stableCount >= 0;
+          },
+          { timeout: PIXEL_POLL_TIMEOUT_MS, intervals: [PIXEL_POLL_INTERVAL_MS], message: 'history rows settle' }
+        )
+        .toBe(true);
+      return stableCount;
+    };
+
+    const activeLayerId = async (): Promise<string> => {
+      await expect(activeName).toHaveCount(1);
+      const id = await activeName.locator('xpath=ancestor::li[@data-layer-id]').getAttribute('data-layer-id');
+      if (!id) throw new Error('The active layer row has no stable layer id');
+      return id;
+    };
+    const rowFor = (id: string) => page.locator(`[data-testid="layer-row"][data-layer-id="${id}"]`);
+    const expectUnchangedAfterSettle = async (expected: ImageDataResult, message: string): Promise<void> => {
+      let consecutiveMatches = 0;
+      await expect
+        .poll(
+          async () => {
+            consecutiveMatches = sameRaster(await readDocument(page), expected) ? consecutiveMatches + 1 : 0;
+            return consecutiveMatches >= 3;
+          },
+          { timeout: PIXEL_POLL_TIMEOUT_MS, intervals: [PIXEL_POLL_INTERVAL_MS], message }
+        )
+        .toBe(true);
+    };
+
+    const draw = async (line: readonly DocPoint[], message: string) => {
+      const historyBefore = await stableHistoryCount();
+      const before = await readDocument(page);
+      await clickToolButton(page, 'draw');
+      await pressAndDrag(page, line, 24);
+      await page.mouse.up();
+      const committed = await changedAndSettled(page, before, `${message} commits visible ink`);
+      expect(difference(committed, before).count, `${message} changes the composed pixels`).toBeGreaterThan(0);
+      expect((await stableHistoryCount()) - historyBefore, `${message} is one history action`).toBe(1);
+      const layerId = await activeLayerId();
+      return { before, committed, layerId, changed: difference(committed, before) };
+    };
+
+    const smudge = async (route: readonly DocPoint[], targetLayerId: string, message: string) => {
+      await clickToolButton(page, 'smudge');
+      expect(await activeLayerId(), `${message} targets the selected layer`).toBe(targetLayerId);
+      const sampleAllLayers = page.getByRole('checkbox', { name: 'Sample All Layers' });
+      if ((await sampleAllLayers.count()) > 0) await expect(sampleAllLayers).not.toBeChecked();
+      await expect(page.getByRole('checkbox', { name: 'Finger Painting' })).not.toBeChecked();
+      const before = await readDocument(page);
+      const beforeBacking = await backing(page);
+      await pressAndDrag(page, route, 24);
+      const preview = await changedAndSettled(page, before, `${message} preview changes pixels`);
+      const previewBacking = await backing(page);
+      await page.mouse.up();
+      await expectDocument(page, preview, `${message} commit matches its held preview`);
+      await expectBacking(page, previewBacking, `${message} commit matches every held preview backing pixel`);
+      const committed = await readDocument(page);
+      const committedBacking = await backing(page);
+      const changed = difference(committed, before);
+      expect(changed.count, `${message} changes composed pixels`).toBeGreaterThan(0);
+      expect(difference(committedBacking, beforeBacking).count, `${message} changes backing pixels`).toBeGreaterThan(0);
+      expect(await activeLayerId(), `${message} keeps its target selected`).toBe(targetLayerId);
+      return { before, committed, committedBacking, changed };
+    };
+
+    await expect(rows).toHaveCount(1);
+    const blank = await readDocument(page);
+    const lineA = [
+      { x: 320, y: 300 },
+      { x: 480, y: 300 },
+    ] as const;
+    const routeA = [
+      { x: 400, y: 270 },
+      { x: 400, y: 345 },
+    ] as const;
+    const lineB = [
+      { x: 520, y: 420 },
+      { x: 680, y: 420 },
+    ] as const;
+    const routeB = [
+      { x: 600, y: 390 },
+      { x: 600, y: 465 },
+    ] as const;
+
+    const drawA = await draw(lineA, 'Draw A');
+    expect(difference(drawA.committed, blank).bounds, 'Draw A publishes a bounded nonempty source').not.toBeNull();
+    const smudgeA = await smudge(routeA, drawA.layerId, 'the first Smudge of A');
+    await undo(page);
+    await expectDocument(page, drawA.committed, 'one undo removes the first Smudge of A');
+    await redo(page);
+    await expectDocument(page, smudgeA.committed, 'one redo restores the first Smudge of A exactly');
+    await expectBacking(page, smudgeA.committedBacking, 'redo restores the first Smudge backing pixels exactly');
+
+    const drawB = await draw(lineB, 'Draw B');
+    expect(drawB.layerId, 'separate Draw strokes create distinct layer identities').not.toBe(drawA.layerId);
+    const smudgeB = await smudge(routeB, drawB.layerId, 'the Smudge of B');
+
+    // Sample All Layers is off, so an A stroke while B is selected must not edit A. Record whether
+    // the pixel-identical no-op still creates a history row; this ticket does not define that policy.
+    expect(await activeLayerId(), 'B remains the selected target').toBe(drawB.layerId);
+    const beforeUnselectedA = await readDocument(page);
+    const beforeUnselectedABacking = await backing(page);
+    const historyBeforeUnselectedA = await stableHistoryCount();
+    await pressAndDrag(page, routeA, 24);
+    await page.mouse.up();
+    await expectUnchangedAfterSettle(beforeUnselectedA, 'A is unchanged while the blank B layer is selected');
+    expect(
+      sameRaster(await backing(page), beforeUnselectedABacking),
+      'the unselected stroke changes no backing pixel'
+    ).toBe(true);
+    const historyAfterUnselectedA = await stableHistoryCount();
+    const unselectedHistoryDelta = historyAfterUnselectedA - historyBeforeUnselectedA;
+    expect(unselectedHistoryDelta, 'the unselected attempt adds at most one history row').toBeGreaterThanOrEqual(0);
+    expect(unselectedHistoryDelta, 'the unselected attempt adds at most one history row').toBeLessThanOrEqual(1);
+
+    // If the no-op has a history row, undo that pixel-identical row before undoing B's Smudge.
+    await undo(page);
+    await expectDocument(
+      page,
+      unselectedHistoryDelta === 1 ? smudgeB.committed : drawB.committed,
+      'undo respects the observed no-op history row count'
+    );
+    if (unselectedHistoryDelta === 1) {
+      await undo(page);
+      await expectDocument(page, drawB.committed, 'the next undo removes B Smudge');
+    }
+    await redo(page);
+    await expectDocument(page, smudgeB.committed, 'redo restores B Smudge exactly');
+    await expectBacking(page, smudgeB.committedBacking, 'redo restores B Smudge backing pixels exactly');
+
+    const rowA = rowFor(drawA.layerId);
+    const rowB = rowFor(drawB.layerId);
+    await rowA.click({ position: { x: 48, y: 16 } });
+    await page.mouse.move(0, 0);
+    await expect(rowA.getByTestId('layer-name')).toHaveAttribute('aria-pressed', 'true');
+    await expect(rowB.getByTestId('layer-name')).not.toHaveAttribute('aria-pressed', 'true');
+    const historyBeforeSelectedA = await stableHistoryCount();
+    const selectedSmudgeA = await smudge(routeA, drawA.layerId, 'explicitly selected A Smudge');
+    const selectedHistoryDelta = (await stableHistoryCount()) - historyBeforeSelectedA;
+    await undo(page);
+    await expectDocument(page, smudgeB.committed, 'one undo removes only the explicitly selected A Smudge');
+    await redo(page);
+    await expectDocument(page, selectedSmudgeA.committed, 'one redo restores the exact selected A Smudge');
+    await expectBacking(page, selectedSmudgeA.committedBacking, 'redo restores selected A backing pixels exactly');
+
+    const environment = await page.evaluate(() => ({
+      dpr: window.devicePixelRatio,
+      zoom: document.querySelector('[data-testid="workspace-container"]')?.getAttribute('data-view-effective-zoom'),
+    }));
+    testInfo.annotations.push({
+      type: 'draw-smudge-layer-sequence',
+      description: JSON.stringify({
+        build: process.env.GITHUB_SHA ?? process.env.PH_TEST_SOURCE_SHA ?? 'unknown',
+        platform: process.platform,
+        browser: page.context().browser()?.version(),
+        project: testInfo.project.name,
+        ...environment,
+        layerA: drawA.layerId,
+        layerB: drawB.layerId,
+        drawA: drawA.changed,
+        smudgeA: smudgeA.changed,
+        drawB: drawB.changed,
+        smudgeB: smudgeB.changed,
+        selectedSmudgeA: selectedSmudgeA.changed,
+        unselectedHistoryDelta,
+        selectedHistoryDelta,
+        historyRowsAfterUnselectedA: historyAfterUnselectedA,
+      }),
+    });
+  });
+});

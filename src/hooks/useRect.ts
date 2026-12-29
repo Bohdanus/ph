@@ -134,7 +134,8 @@ export type UseRectProps = {
   onRepaint?: (sortedRect: RectXYSorted) => void; // is called on redraw (RAF throttled)
   onCancel?: () => void;
   onChange?: (sortedRect: RectXYSorted) => void; // is called on resize (RAF throttled)
-  onChangeEnd: (sortedRect: RectXYSorted) => void; // is called after final change, when mouse is up
+  // Is called after final change, when mouse is up. `false` refuses the rect: the hook keeps the one it had.
+  onChangeEnd: (sortedRect: RectXYSorted) => boolean | void | Promise<void>;
 };
 
 /** The modifier state a fresh drag reads, sampled from the pointer event that carries it. */
@@ -1521,27 +1522,33 @@ export function useRect({
       }
     }
     const sortedRect = sortRect(calculateMaskRect(point));
-    onChangeEnd(sortedRect);
+    let accepted = false;
+    // The gesture ends whatever the owner answers, and also when it throws; the error still propagates.
+    try {
+      accepted = onChangeEnd(sortedRect) !== false;
+    } finally {
+      // A rect the owner did not take is not adopted: the box, its handles and its hit test stay where they were.
+      if (accepted) startRectRef.current = { ...sortedRect };
+      else rectUnsortedRef.current = startRectRef.current ? { ...startRectRef.current } : null;
+      startPointRef.current = null;
+      lastPointerPointRef.current = null;
+      currentEdgeRef.current = null;
+      rotationAccumulatedDeltaRef.current = 0;
+      rotationSnapRef.current = false;
+      customAspectRatioRef.current = null;
+      gesturePointerIdRef.current = null;
+      Object.assign(freshDragModifiersRef.current, NO_MODIFIERS);
 
-    startRectRef.current = { ...sortedRect };
-    startPointRef.current = null;
-    lastPointerPointRef.current = null;
-    currentEdgeRef.current = null;
-    rotationAccumulatedDeltaRef.current = 0;
-    rotationSnapRef.current = false;
-    customAspectRatioRef.current = null;
-    gesturePointerIdRef.current = null;
-    Object.assign(freshDragModifiersRef.current, NO_MODIFIERS);
+      cancelAnimationFrame(frameRequested.current!);
+      frameRequested.current = null;
+      hasPendingClientPointRef.current = false;
 
-    cancelAnimationFrame(frameRequested.current!);
-    frameRequested.current = null;
-    hasPendingClientPointRef.current = false;
+      // With the rest of the gesture's own state, and before the final paint: the paint below is
+      // of a finished gesture, not of a live one.
+      endGesture();
 
-    // With the rest of the gesture's own state, and before the final paint: the paint below is
-    // of a finished gesture, not of a live one.
-    endGesture();
-
-    drawMask();
+      drawMask();
+    }
   };
 
   const handlePointerCancel = (event: PointerEvent<HTMLDivElement>) => {

@@ -1285,6 +1285,48 @@ describe('CropToolArea', () => {
       expect(setToolArgsMock).not.toHaveBeenCalled();
     });
 
+    // PEWORK-1880: a layer name being edited is a contenteditable span; its letters, Enter and Escape are not Crop's.
+    it.each(['o', 'O', 'Enter', 'Escape'])('leaves %s to a name being edited and keeps the draft', (key) => {
+      toolArgsState.toolArgs.rect = DRAWN;
+      render(<CropToolArea className="test" overlayCtxRef={overlayCtxRef} />);
+      const name = document.createElement('span');
+      name.setAttribute('contenteditable', 'true');
+      const inner = name.appendChild(document.createElement('b'));
+      document.body.appendChild(name);
+      const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+
+      act(() => void inner.dispatchEvent(event));
+      name.remove();
+
+      expect(event.defaultPrevented).toBe(false);
+      expect(applyDocumentCropMock).not.toHaveBeenCalled();
+      expect(setToolArgsMock).not.toHaveBeenCalled();
+    });
+
+    it('leaves Enter to a focused element that acts on it, and keeps the draft', () => {
+      toolArgsState.toolArgs.rect = DRAWN;
+      render(<CropToolArea className="test" overlayCtxRef={overlayCtxRef} />);
+      const row = document.body.appendChild(document.createElement('li'));
+      row.setAttribute('data-enter-activates', '');
+      const event = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+
+      act(() => void row.dispatchEvent(event));
+      row.remove();
+
+      expect(event.defaultPrevented).toBe(false);
+      expect(applyDocumentCropMock).not.toHaveBeenCalled();
+    });
+
+    it.each(['ctrlKey', 'metaKey', 'altKey'])('leaves O with %s to the browser', (modifier) => {
+      render(<CropToolArea className="test" overlayCtxRef={overlayCtxRef} />);
+      const event = new KeyboardEvent('keydown', { key: 'o', [modifier]: true, bubbles: true, cancelable: true });
+
+      act(() => void document.body.dispatchEvent(event));
+
+      expect(event.defaultPrevented).toBe(false);
+      expect(setToolArgsMock).not.toHaveBeenCalled();
+    });
+
     // A dialog or the mobile menu owns the keyboard while it is open. This listener sits at window capture,
     // ahead of every handler the modal has, so it has to step aside by itself.
     it.each(['Enter', 'Escape', 'o'])('leaves %s to an open modal and keeps the draft', (key) => {

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
-import type { MouseEvent } from 'react';
+import type { KeyboardEvent, MouseEvent } from 'react';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { getHistoryItemTitle, useHistory } from '../../contexts/useHistory.ts';
 import { refuseWhileDocumentGestureOpen } from '../../hooks/document-gesture.ts';
@@ -126,6 +126,16 @@ export default function HistoryTab() {
     resetHistoryTo({ historyId, documentId: store.documentId, documentRevision: store.documentRevision });
   };
 
+  // The keyboard's click. Only the row's own keys: the eye button's Enter and Space are its own. The row keeps them
+  // from the document shortcuts, which would finish a polygon or take Space for the hand.
+  const handleRowKeyDown = (event: KeyboardEvent<HTMLLIElement>, historyId: string) => {
+    if (event.target !== event.currentTarget || (event.key !== 'Enter' && event.key !== ' ')) return;
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!event.repeat) handleRewind(historyId);
+  };
+
   // `stopPropagation` runs first and unconditionally: acting on the eye control
   // must never also rewind the timeline, and that is a fact about the DOM shape,
   // not about the gesture. The gesture is refused after it, so a refused eye
@@ -151,8 +161,13 @@ export default function HistoryTab() {
                 key={item.id}
                 data-history-id={item.id}
                 onClick={() => handleRewind(item.id)}
+                tabIndex={0}
+                data-enter-activates
+                aria-current={isCurrent ? 'step' : undefined}
+                onKeyDown={(event) => handleRowKeyDown(event, item.id)}
                 className={[
                   'flex min-h-7 shrink-0 items-center gap-2 px-2 py-0.5 select-none cursor-pointer',
+                  'focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-blue-500',
                   // The current state is one solid band across the whole row, with an accent edge, not a chip.
                   isCurrent
                     ? 'bg-blue-50 shadow-[inset_3px_0_0_0_var(--color-blue-500)] dark:bg-gray-700'
