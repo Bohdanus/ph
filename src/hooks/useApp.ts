@@ -22,7 +22,7 @@ import { createHistoryItem } from '../contexts/history-utils.ts';
 import { documentFrameFromSize } from '../contexts/document-frame.ts';
 import { appendSelectionClear } from '../contexts/useSelectionHistory.ts';
 import { finishDisposals } from '../contexts/disposal-errors.ts';
-import { markRefusedBeforePublication, type ResultReceipt } from '../contexts/open-decode-lane.ts';
+import { isIssuedReceipt, markRefusedBeforePublication, type ResultReceipt } from '../contexts/open-decode-lane.ts';
 import { preservesSelectionOnToolSwitch } from '../util/selection-tool-support.ts';
 import { isDocumentGestureOpen, refuseWhileOperationHeld } from './document-gesture.ts';
 import { discardFilterGalleryDrafts } from './filter-gallery-draft.ts';
@@ -242,10 +242,18 @@ export const useApp = (): UseAppType => {
   async function setImageFromUpload(data: ImageUploadResponse, given: DocumentImportOptions = {}): Promise<boolean> {
     // The result the claim holds, and no other, and only while that claim is live: a receipt that does not admit it opens nothing.
     const receipt = given.receipt;
-    if (receipt && !receipt.admits(data)) return false;
+    // Only a receipt a claim issued, for this very result, still admitting it. Anything else opens nothing.
+    if (receipt && (!isIssuedReceipt(receipt) || !receipt.admits(data))) return false;
     const callerLive = given.callerIsLive;
+    // Wanted until this import accepts, only while the receipt still admits it (nothing else may have spent it); once this import
+    // accepted, for as long as the claim lives, so a late failure changes nothing.
+    let acceptedHere = false;
+    const wanted = () => (receipt ? (acceptedHere ? receipt.bound(data) : receipt.admits(data)) : true);
+    const accept = () => {
+      if (receipt && receipt.consume(data)) acceptedHere = true;
+    };
     const options: DocumentImportOptions = receipt
-      ? { ...given, callerIsLive: () => receipt.bound(data) && (callerLive === undefined || callerLive()) }
+      ? { ...given, callerIsLive: () => wanted() && (callerLive === undefined || callerLive()) }
       : given;
     // A torn-down provider opens nothing, and its late call must not overtake a live provider's import.
     // Nor does the workspace shell, where the store refuses the replacement: ask before prompting or materializing anything.
@@ -264,13 +272,17 @@ export const useApp = (): UseAppType => {
       if (!retireUnconfirmedRasters()) return false;
       // Retiring ran code that is not this import's; its caller may have gone or the document been replaced meanwhile.
       if (!mayStart()) return false;
-      return await importUpload(data, options);
+      return await importUpload(data, options, { wanted, accept });
     } finally {
       importInProgress = false;
     }
   }
 
-  async function importUpload(data: ImageUploadResponse, options: DocumentImportOptions): Promise<boolean> {
+  async function importUpload(
+    data: ImageUploadResponse,
+    options: DocumentImportOptions,
+    gate: { wanted: () => boolean; accept: () => void }
+  ): Promise<boolean> {
     // The writes this import makes to the Store: while a decode holds the page, only its own custody may make them (PEWORK-1749).
     const asOwner = <T>(fn: () => T): T => (options.runAsOwner ? options.runAsOwner(fn) : fn());
     const { fileName } = data;
@@ -394,7 +406,10 @@ export const useApp = (): UseAppType => {
           size.height,
           currentDevicePixelRatio()
         );
-        asOwner(() =>
+        asOwner(() => {
+          // The receipt is asked at the commit itself: a result another section spent while the file was being prepared is not
+          // published, and nothing of the import has been written yet.
+          if (options.receipt && !gate.wanted()) throw new Error('This file is no longer the one being opened');
           dispatch({
             type: 'REPLACE_DOCUMENT',
             payload: {
@@ -418,10 +433,10 @@ export const useApp = (): UseAppType => {
                 selectionClipboard: null,
               },
             },
-          })
-        );
+          });
+        });
         if (getCurrentState().documentId !== documentId) throw new Error('Document replacement was refused');
-        options.receipt?.consume(data);
+        gate.accept();
         reportPublished();
         setRefValue(currentArgsRef, {} as typeof currentArgsRef.current);
         clearPreviewLayers?.();
@@ -452,6 +467,8 @@ export const useApp = (): UseAppType => {
           markRefusedBeforePublication(error, data);
           throw error;
         }
+        // The dispatch threw after it committed: it is the same acceptance, once.
+        gate.accept();
         reportPublished();
         try {
           setRefValue(currentArgsRef, {} as typeof currentArgsRef.current);
@@ -491,7 +508,7 @@ export const useApp = (): UseAppType => {
       resolution,
       () => {
         publishedDocumentId = getCurrentState().documentId;
-        options.receipt?.consume(data);
+        gate.accept();
       },
       options.runAsOwner
     );

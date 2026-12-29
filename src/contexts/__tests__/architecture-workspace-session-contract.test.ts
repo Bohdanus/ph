@@ -1151,6 +1151,10 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
     'app-global',
     'a WeakMap from a decoded result that could not be confirmed freed to the scopes that hold a question for it, so a result discarded twice keeps one question in each (PEWORK-1747)',
   ],
+  'src/contexts/open-decode-lane.ts issuedReceipts': [
+    'app-global',
+    'a WeakSet of the result receipts a claim issued, so a structural look-alike authorizes nothing; identity only, retains nothing once a receipt is dropped (PEDEC-50)',
+  ],
   'src/contexts/open-decode-lane.ts publishedUploads': [
     'app-global',
     'a WeakSet of decoded upload objects already handed to a publisher, so one file is never published twice',

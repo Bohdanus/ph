@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { StoreProvider, useStore } from '../../contexts/StoreContext.tsx';
 import { useHistory } from '../../contexts/useHistory.ts';
 import { useApp } from '../useApp.ts';
+import { issueResultReceipt } from '../../contexts/open-decode-lane.ts';
+import type { ImageUploadResponse } from '../../contexts/useFile.tsx';
 import { createHistoryItem } from '../../contexts/history-utils.ts';
 import { documentFrameFromSize } from '../../contexts/document-frame.ts';
 import { NEW_LAYER_ACTION, OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
@@ -678,76 +680,82 @@ describe('opening an image kills the outgoing document history and layers', () =
     expect(result.current.store.fileName).toBe('photo.png');
   });
 
-  /** A receipt double that records what the import asks of it, over the exact result it is bound to. */
-  function receiptFor(admitted: boolean) {
-    const consumed: unknown[] = [];
-    const receipt = {
-      admits: vi.fn(() => admitted),
-      bound: vi.fn(() => true),
-      consume: vi.fn((given: unknown) => {
-        consumed.push(given);
-        return true;
-      }),
-    };
-    return { receipt, consumed };
+  /** A receipt a claim would issue for `data`, live while `live.value` is true. */
+  function receiptFor(data: ImageUploadResponse, live = { value: true }) {
+    return { receipt: issueResultReceipt(data, () => live.value), live };
   }
 
-  it('consumes the result receipt once, when the raster is accepted, and not before', async () => {
+  it('accepts the result receipt once, when the raster is accepted', async () => {
     const result = setup();
     await seedOutgoingDocument(result);
     const data = { fileName: 'photo.png', image: createImage(64, 48) };
-    const { receipt, consumed } = receiptFor(true);
+    const { receipt } = receiptFor(data);
 
     await act(async () => {
       expect(await result.current.app.setImageFromUpload(data, { receipt })).toBe(true);
     });
 
-    expect(consumed).toEqual([data]);
+    expect(receipt.accepted()).toBe(true);
+    expect(receipt.consume(data)).toBe(false);
     expect(result.current.store.fileName).toBe('photo.png');
   });
 
-  it('consumes the result receipt once when a layered document is accepted', async () => {
+  it('accepts the result receipt once when a layered document is accepted', async () => {
     const result = setup();
     await seedOutgoingDocument(result);
     const data = { fileName: 'design.psd', document: createPsdDocument() };
-    const { receipt, consumed } = receiptFor(true);
+    const { receipt } = receiptFor(data);
 
     await act(async () => {
       expect(await result.current.app.setImageFromUpload(data, { receipt })).toBe(true);
     });
 
-    expect(consumed).toEqual([data]);
+    expect(receipt.accepted()).toBe(true);
     expect(result.current.store.fileName).toBe('design.psd');
   });
 
-  it('opens nothing and consumes nothing for a result its receipt does not admit, and a fresh admitted one then opens', async () => {
+  it("opens nothing for a receipt that is spent, ended or not a claim's, and a fresh admitted one then opens", async () => {
     const result = setup();
     await seedOutgoingDocument(result);
     const before = result.current.store.fileName;
-    const refused = receiptFor(false);
+    const data = { fileName: 'photo.png', image: createImage(64, 48) };
+    const spent = receiptFor(data).receipt;
+    expect(spent.consume(data)).toBe(true);
+    const ended = receiptFor(data, { value: false }).receipt;
+    const forged = { admits: () => true, bound: () => true, consume: () => true, accepted: () => false };
 
-    await act(async () => {
-      expect(
-        await result.current.app.setImageFromUpload(
-          { fileName: 'photo.png', image: createImage(64, 48) },
-          { receipt: refused.receipt }
-        )
-      ).toBe(false);
-    });
-    expect(refused.consumed).toEqual([]);
-    expect(result.current.store.fileName).toBe(before);
+    for (const receipt of [spent, ended, forged]) {
+      await act(async () => {
+        expect(await result.current.app.setImageFromUpload(data, { receipt })).toBe(false);
+      });
+      expect(result.current.store.fileName).toBe(before);
+    }
 
-    const retry = receiptFor(true);
+    const retry = receiptFor(data).receipt;
     await act(async () => {
-      expect(
-        await result.current.app.setImageFromUpload(
-          { fileName: 'photo.png', image: createImage(64, 48) },
-          { receipt: retry.receipt }
-        )
-      ).toBe(true);
+      expect(await result.current.app.setImageFromUpload(data, { receipt: retry })).toBe(true);
     });
-    expect(retry.consumed).toHaveLength(1);
+    expect(retry.accepted()).toBe(true);
     expect(result.current.store.fileName).toBe('photo.png');
+  });
+
+  it('publishes nothing of a layered file whose receipt another section spent while it was prepared', async () => {
+    const result = setup();
+    await seedOutgoingDocument(result);
+    const before = result.current.store.fileName;
+    const data = { fileName: 'design.psd', document: createPsdDocument() };
+    const { receipt } = receiptFor(data);
+    const callerIsLive = vi.fn(() => {
+      // The first question is the entry gate; the next one finds the receipt spent by someone else.
+      if (callerIsLive.mock.calls.length === 2) receipt.consume(data);
+      return true;
+    });
+
+    await act(async () => {
+      await result.current.app.setImageFromUpload(data, { receipt, callerIsLive }).catch(() => false);
+    });
+
+    expect(result.current.store.fileName).toBe(before);
   });
 
   it('leaves only the imported layers after opening a layered document', async () => {

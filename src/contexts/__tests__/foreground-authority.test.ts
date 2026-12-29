@@ -376,6 +376,17 @@ describe('what a claim and a custody can enter', () => {
     expect(receipt.bound(claim.data)).toBe(false);
   });
 
+  it('a result accepted by its receipt is never freed by a release that says it was refused', async () => {
+    const scope = createOpenPhysicalScope();
+    const claim = await claimFirst(scope);
+    const removeAttribute = vi.fn();
+    (claim.data as { image: unknown }).image = { removeAttribute, width: 1, height: 1 };
+    expect(claim.receipt.consume(claim.data)).toBe(true);
+    claim.release('refused');
+    expect(removeAttribute).not.toHaveBeenCalled();
+    expect(scope.observe().decoding).toEqual([]);
+  });
+
   it('a receipt of a claim that ended before acceptance admits nothing and consumes nothing', async () => {
     const scope = createOpenPhysicalScope();
     const claim = await claimFirst(scope);

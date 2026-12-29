@@ -50,6 +50,32 @@ export interface ResultReceipt {
   bound: (data: ImageUploadResponse) => boolean;
   /** The logical acceptance. True once, for an admitted result; false for anything else, and ever after. */
   consume: (data: ImageUploadResponse) => boolean;
+  /** Whether the result was accepted. The custody's settlement reads this, not what a caller says became of it. */
+  accepted: () => boolean;
+}
+
+/** The receipts a claim issued: a structural look-alike is not one, so it authorizes nothing. */
+const issuedReceipts = new WeakSet<object>();
+
+export function isIssuedReceipt(receipt: unknown): receipt is ResultReceipt {
+  return typeof receipt === 'object' && receipt !== null && issuedReceipts.has(receipt);
+}
+
+/** Issues the receipt of `data` for a claim whose lifetime is `held`. Only a claim makes one. */
+export function issueResultReceipt(data: ImageUploadResponse, held: () => boolean): ResultReceipt {
+  let accepted = false;
+  const receipt: ResultReceipt = Object.freeze({
+    bound: (given: ImageUploadResponse) => given === data && held(),
+    admits: (given: ImageUploadResponse) => given === data && !accepted && held(),
+    consume: (given: ImageUploadResponse) => {
+      if (given !== data || accepted || !held()) return false;
+      accepted = true;
+      return true;
+    },
+    accepted: () => accepted,
+  });
+  issuedReceipts.add(receipt);
+  return receipt;
 }
 
 export interface OpenClaim {
@@ -485,16 +511,7 @@ export function createOpenDecodeLane(
       refused = true;
       return false;
     };
-    let accepted = false;
-    const receipt: ResultReceipt = Object.freeze({
-      bound: (given: ImageUploadResponse) => given === data && held(),
-      admits: (given: ImageUploadResponse) => given === data && !accepted && held(),
-      consume: (given: ImageUploadResponse) => {
-        if (given !== data || accepted || !held()) return false;
-        accepted = true;
-        return true;
-      },
-    });
+    const receipt = issueResultReceipt(data, held);
     return {
       data,
       receipt,
@@ -509,7 +526,9 @@ export function createOpenDecodeLane(
         released = true;
         // The custody is handed on even when freeing the refused file throws. A document that holds the data is never freed.
         try {
-          if (outcome === 'refused' || (outcome === undefined && refused)) discard(data, physical);
+          // A result the receipt says was accepted is never freed, whatever the caller's outcome says (it may be inconsistent).
+          if (!receipt.accepted() && (outcome === 'refused' || (outcome === undefined && refused)))
+            discard(data, physical);
         } finally {
           end(token);
         }
