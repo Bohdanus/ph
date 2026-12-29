@@ -1,5 +1,5 @@
 import React, { type ChangeEvent, type KeyboardEvent, useEffect, useRef, useState } from 'react';
-import { TOOLBAR_NUMERIC_READOUT_BOLD_CLASS } from '../numeric-readout.ts';
+import { TOOLBAR_NUMERIC_READOUT_BOLD_CLASS, TOOLBAR_NUMERIC_READOUT_BOLD_WIDE_CLASS } from '../numeric-readout.ts';
 import { savedArgsPerFigure } from '../../../tools/settings.ts';
 import { usePointerPosition } from '../../../hooks/usePointerPosition.ts';
 import { useDevicePixelRatio } from '../../../hooks/useDevicePixelRatio.ts';
@@ -328,7 +328,7 @@ const Shape: React.FC = () => {
           className="flex justify-between mb-1 text-[10px] font-medium text-gray-700 dark:text-gray-300"
         >
           Thickness
-          <span className={TOOLBAR_NUMERIC_READOUT_BOLD_CLASS}>{lineWidth}px</span>
+          <span className={TOOLBAR_NUMERIC_READOUT_BOLD_WIDE_CLASS}>{lineWidth}px</span>
         </label>
         <input
           id="thickness-slider"
