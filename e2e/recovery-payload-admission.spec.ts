@@ -201,3 +201,73 @@ test('measures recovery payloads delivered by legacy and keyed IndexedDB reads',
   expect(proof.afterDiscard).toBe('missing');
   expect(proof.legacyAfterKeyedDiscard).toEqual(legacyA);
 });
+
+test('discarding one keyed copy leaves the other copy byte for byte', async ({ page }) => {
+  await page.route('**/recovery-payload-probe', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Recovery payload probe</title>' })
+  );
+  await page.goto('/recovery-payload-probe');
+
+  const proof = await page.evaluate(async (payloadBytes) => {
+    const keyedUrl = '/src/contexts/keyed-recovery-storage.ts';
+    const keyed = (await import(
+      /* @vite-ignore */ keyedUrl
+    )) as typeof import('../src/contexts/keyed-recovery-storage');
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('recovery-payload-two-keys', 1);
+      request.onupgradeneeded = () => request.result.createObjectStore('documents', { keyPath: 'key' });
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => resolve(request.result);
+    });
+    try {
+      const storage = keyed.createKeyedRecoveryStorage(db);
+      const seed = async (documentId: string, marker: number) => {
+        const authority = storage.issue();
+        const bytes = new Uint8Array(payloadBytes).map((_, index) => (index * marker) % 251);
+        const metadata = {
+          fileName: documentId + '.psd',
+          documentId,
+          documentRevision: 1,
+          branchRevision: 0,
+          historyIndex: 1,
+          toolName: 'draw' as const,
+          color: '#123456',
+          backgroundColor: '#ffffff',
+          totalSize: { width: 2, height: 2 },
+          documentFrame: { x: 0, y: 0, width: 2, height: 2 },
+          savedAt: marker,
+        };
+        const begun = await storage.begin(authority);
+        const written = await storage.write(authority, 0, 1, { metadata, buffer: bytes.buffer });
+        if (begun.status !== 'ok' || written.status !== 'ok') throw new Error('Could not seed ' + documentId);
+        return { authority, bytes };
+      };
+      const a = await seed('two-A', 3);
+      const b = await seed('two-B', 7);
+      const discarded = (await storage.discard(a.authority, 1)).status;
+      const left = await storage.read(a.authority);
+      const kept = await storage.read(b.authority);
+      return {
+        discarded,
+        a: left.status === 'refused' ? left.reason : left.status,
+        b:
+          kept.status === 'ok' && kept.value.kind === 'committed'
+            ? {
+                documentId: kept.value.record.metadata.documentId,
+                generation: kept.value.generation,
+                identical: new Uint8Array(kept.value.record.buffer).every((byte, index) => byte === b.bytes[index]),
+                byteLength: kept.value.record.buffer.byteLength,
+              }
+            : null,
+      };
+    } finally {
+      db.close();
+    }
+  }, PAYLOAD_BYTES);
+
+  expect(proof).toEqual({
+    discarded: 'ok',
+    a: 'missing',
+    b: { documentId: 'two-B', generation: 1, identical: true, byteLength: PAYLOAD_BYTES },
+  });
+});
