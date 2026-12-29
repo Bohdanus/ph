@@ -185,6 +185,41 @@ describe('admitFilterRun: needs-gpu and replay', () => {
     }
   });
 
+  it('exempts replay before reading live metadata for either pure entry point', () => {
+    let liveReads = 0;
+    const absentLive = { purpose: 'replay' };
+    const throwingLive = Object.defineProperty({ purpose: 'replay' }, 'live', {
+      enumerable: true,
+      get: () => {
+        liveReads += 1;
+        throw new Error('replay must not read live metadata');
+      },
+    });
+    const expected = { ok: true, gate: 'replay-exempt', estimate: null };
+
+    for (const admit of [admitFilterRun, admitFilterStack]) {
+      expect(admit(absentLive)).toEqual(expected);
+      expect(admit(throwingLive)).toEqual(expected);
+    }
+    expect(liveReads).toBe(0);
+  });
+
+  it.each(['preview', 'commit'] as const)('keeps %s dependent on readable live metadata', (purpose) => {
+    for (const admit of [admitFilterRun, admitFilterStack]) {
+      expect(admit({ purpose })).toMatchObject({ ok: false, reason: 'invalid-request' });
+    }
+  });
+
+  it('still refuses malformed purposes at both pure entry points', () => {
+    for (const admit of [admitFilterRun, admitFilterStack]) {
+      expect(admit({ purpose: 'export', live: LIVE })).toMatchObject({ ok: false, reason: 'invalid-request' });
+    }
+    expect(admitFilterRun({ plan, profile: null, live: LIVE, purpose: null })).toMatchObject({
+      ok: false,
+      reason: 'invalid-request',
+    });
+  });
+
   it('an overflowing plan is over the memory budget, with or without a profile', () => {
     const overflow = planFilterPeak({ ...GAUSS, width: 2 ** 30, height: 2 ** 30, hasSelection: false, stackLength: 1 });
     expect(admitFilterRun({ plan: overflow, profile: null, live: LIVE })).toMatchObject({
@@ -400,6 +435,20 @@ describe('admitFilterStack: the stack bound (audit A5)', () => {
         purpose: 'replay',
       })
     ).toMatchObject({ ok: true, gate: 'replay-exempt' });
+  });
+
+  it('refuses an explicit null purpose instead of defaulting it to preview', () => {
+    expect(
+      admitFilterStack({
+        stack: stackOf(1),
+        width: 10,
+        height: 10,
+        hasSelection: false,
+        profile: null,
+        live: LIVE,
+        purpose: null,
+      })
+    ).toMatchObject({ ok: false, reason: 'invalid-request' });
   });
 });
 
