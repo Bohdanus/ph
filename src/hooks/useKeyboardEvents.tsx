@@ -7,7 +7,6 @@ import {
   refuseWhileOperationHeld,
   resetDocumentGestures,
 } from './document-gesture.ts';
-import { isOwnEnter } from '../util/own-enter.ts';
 
 export type KeyboardShortcut = {
   key: string;
@@ -112,7 +111,6 @@ export const KeyboardEventsProvider = ({ children }: { children: React.ReactNode
     resetDocumentGestures();
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (isOwnEnter(event)) return;
       const shortcuts = keyDownShortcutsRef.current;
       // Read once per key press: cancelling a pending edit below frees the claim, and a lower
       // priority registration for the same key must still be refused on this press, not run.

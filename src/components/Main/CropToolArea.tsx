@@ -6,7 +6,6 @@ import { sortRoundRect } from '../../util/rect.ts';
 import { HANDLE_SIZE, SET_DOCUMENT_FRAME_ACTION } from '../../util/constants.ts';
 import { commitCropDraft, cropDraftKey } from '../../tools/crop-commit.ts';
 import type { ContainDimensions } from '../../util/contain-fit.ts';
-import { isOwnEnter } from '../../util/own-enter.ts';
 import { CROP_OVERLAYS, type CropToolArgs, type CropOverlayType } from '../../tools/crop.ts';
 import { getCropOverlayGeometry, sampleCropGuideColor, type CropGuideSample } from '../../tools/crop-overlay.ts';
 import { useStore } from '../../contexts/StoreContext.tsx';
@@ -408,8 +407,6 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
       // A dialog or the mobile menu owns the keyboard while it is open. This listener is at window capture, ahead
       // of the modal's own handlers, so it would otherwise commit or cancel a crop behind it and swallow the key.
       if (document.querySelector('[aria-modal="true"]')) return;
-      // A control that keeps its Enter, such as the autosave notice's buttons, is not a crop commit.
-      if (isOwnEnter(event)) return;
       if (event.key.toLowerCase() === 'o') {
         event.preventDefault();
         event.stopPropagation();
