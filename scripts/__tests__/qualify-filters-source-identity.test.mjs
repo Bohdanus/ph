@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -286,6 +286,21 @@ describe('qualify-filters check: the committed verdict and the dirty workspace s
 
     expect(text).toContain('these surface files have uncommitted changes');
     expect(text).toContain(`${SURFACE_FILE} (assume-unchanged flag hides its state from git status)`);
+  });
+
+  // PEWORK-1823: `-z` porcelain puts the source of a rename in a record of its own, staged ("R ") or not (" R").
+  it.each(['staged', 'intent-to-add'])('lists both ends of a %s rename that leaves the surface', (how) => {
+    const root = makeRepo();
+    const moved = 'src/filters/renamed-filter.ts';
+    renameSync(join(root, SURFACE_FILE), join(root, moved));
+    if (how === 'staged') git(root, 'add', '-A');
+    else git(root, 'add', '-N', moved);
+    expect(git(root, 'status', '--porcelain=v1').slice(0, 2)).toBe(how === 'staged' ? 'R ' : ' R');
+
+    const { status, errors } = runLocal(root, vi.fn());
+
+    expect(status).toBe(2);
+    expect(errors.slice(1)).toEqual([`  ${moved}`, `  ${SURFACE_FILE}`]);
   });
 
   it('lists nothing as dirty on a clean repository with no flags', () => {
