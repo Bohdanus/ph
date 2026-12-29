@@ -1,7 +1,8 @@
-// PEWORK-1836: what the filter dialog does when its commit rejects instead of answering. `submit` marks the dialog busy
-// and awaits `ok()` with nothing to catch a rejection, so OK stays disabled, so does Cancel for a filter that is not
-// sliced, and nothing says what happened. The store can fail on either side of publication, Before it, the dialog stays
-// stuck. After it, the session closes itself with the accepted pixels kept, and only the unhandled rejection is left.
+// PEWORK-1836: what the mounted filter dialog does when its commit rejects instead of answering. `submit` marks the
+// dialog busy and awaits `ok()` with nothing to catch a rejection, so before publication OK and Cancel stay disabled and
+// nothing says what happened. After publication the session finds itself stale and closes itself with the accepted
+// pixels kept. The dialog cannot tell the two apart from the error, so, as the recovered PEWORK-1240 cases beside this
+// file have it, it must not commit again and must ask the user to check the document.
 //
 // The real dialog, session and store run. The fault is injected at `updateLayerByTool`, the port the commit publishes
 // through, and the GPU is stubbed present (jsdom has none). The `it.fails` cases pin the defect; drop `.fails` once the
@@ -178,21 +179,22 @@ describe('a filter commit that rejects before publishing', () => {
     expect(rejected).toEqual([]);
   });
 
-  it.fails('gives OK and Cancel back', () => {
-    expect(okButton()).toBeEnabled();
-    expect(cancelButton()).toBeEnabled();
-  });
-
-  it.fails('says that the filter was not applied', () => {
-    expect(screen.getByTestId('filter-dialog-status').textContent).not.toBe('');
-  });
-
-  it.fails('records one entry when the next try goes through', async () => {
+  it('cannot commit a second time from the same dialog', async () => {
     fault.at = null;
 
     await press(okButton());
 
-    expect([history() - before, dialog()]).toEqual([1, null]);
+    expect(history() - before).toBe(0);
+  });
+
+  it.fails('gives Cancel back', async () => {
+    await press(cancelButton());
+
+    expect(dialog()).toBeNull();
+  });
+
+  it.fails('asks the user to check the document', () => {
+    expect(screen.getByTestId('filter-dialog-status').textContent).toMatch(/check.*document/i);
   });
 });
 
