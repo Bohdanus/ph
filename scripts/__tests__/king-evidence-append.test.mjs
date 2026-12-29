@@ -52,7 +52,20 @@ describe('the documented evidence append', () => {
   it('appends the note to the one named card and leaves every other row alone', async () => {
     expect(template).toBeDefined();
     await db.exec(statement());
+    // Only what the statement itself committed survives this.
+    await db.exec('rollback');
     expect((await rows()).map((row) => row.evidence)).toEqual([`earlier\n\n[${key}] checked: it's done`, 'untouched']);
+  });
+
+  it('starts the evidence of a card that has none', async () => {
+    await db.exec("update public.work_items set evidence = null where code = 'PEWORK-1'");
+    await db.exec(statement());
+    expect((await rows())[0].evidence).toBe(`[${key}] checked: it's done`);
+  });
+
+  it('reports the key as present in its last result, however long the note is', async () => {
+    const results = await db.exec(statement({ 'note-hex': Buffer.from('x'.repeat(500)).toString('hex') }));
+    expect(results.at(-1).rows).toEqual([{ code: 'PEWORK-1', state: 'In progress', attempt: 2, appended: true }]);
   });
 
   it('refuses a retry with the same operation key, so a lost response cannot duplicate the note', async () => {
