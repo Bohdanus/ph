@@ -120,4 +120,26 @@ describe('the pending-edit notice belongs to the operation refused', () => {
       await Promise.resolve();
     });
   });
+
+  it('removes A’s notice before a later separately started edit and leaves B alone', async () => {
+    mountPage();
+    const first = beginPendingEdit(1);
+    act(() => void refuseWhileDocumentGestureOpen());
+    const oldButton = screen.getByRole('button', { name: 'Cancel edit' });
+    await act(async () => {
+      releaseDocumentOperation(first.ticket);
+      await Promise.resolve();
+    });
+    expect(screen.queryByRole('button', { name: 'Cancel edit' })).toBeNull();
+    let second!: ReturnType<typeof beginPendingEdit>;
+    await act(async () => {
+      second = beginPendingEdit(2);
+      await Promise.resolve();
+    });
+    fireEvent.click(oldButton);
+    expect(first.abort).not.toHaveBeenCalled();
+    expect(second.abort).not.toHaveBeenCalled();
+    expect(isDocumentOperationHeld()).toBe(true);
+    act(() => releaseDocumentOperation(second.ticket));
+  });
 });
