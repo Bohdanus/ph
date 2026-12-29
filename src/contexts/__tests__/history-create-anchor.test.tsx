@@ -2,13 +2,14 @@
 // that created that anchor takes the anchor's layer away, not the later one: the later layer goes above whatever the
 // missing one sat on, in the legacy and the durable replay alike, and returns to its exact place when the row is switched
 // on again. The recorded History keeps its anchor. Where the place cannot be told, the toggle is still refused.
-import { act, render } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import { useLayoutEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { StoreProvider, useStore, type StoreData } from '../StoreContext.tsx';
 import { useLayers } from '../useLayer.ts';
 import { useHistory } from '../useHistory.ts';
+import Footer from '../../components/Footer/Footer.tsx';
 import { replayDurableDocument } from '../durable-replay.ts';
 import { legacyHistoryToDurable } from '../history-adapter.ts';
 import { replayHistory } from '../history-replay.ts';
@@ -99,6 +100,7 @@ beforeEach(() => {
   render(
     <StoreProvider>
       <Probe />
+      <Footer />
     </StoreProvider>
   );
   act(() => {
@@ -301,6 +303,23 @@ describe('what happened between the creation and the click', () => {
     expect(places()).toEqual(before);
     expect(state().historyIndex).toBe(historyIndex);
     expect(replayFailures()).toHaveLength(1);
+    expect(screen.getByTestId('footer-command-status')).toHaveTextContent(
+      'History was not changed: a later layer would lose its place in the stack without that step.'
+    );
+  });
+
+  it('drops that reason once something else is done', async () => {
+    const c = newLayer(base);
+    a = newLayer(c);
+    act(() => {
+      probeRef.current!.layers.moveLayerAfter(a, base);
+    });
+    b = newLayer(a);
+    await toggle(createRow(a));
+
+    newLayer(b);
+
+    expect(screen.queryByTestId('footer-command-status')).not.toBeInTheDocument();
   });
 });
 

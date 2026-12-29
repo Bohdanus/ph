@@ -18,13 +18,21 @@ export function getSortedLayersArray(layersRecord: Record<LayerId, Layer>): Laye
   return Object.values(layersRecord).sort((a, b) => a.order - b.order);
 }
 
+/** A create records the layer it went above, and replay refuses when that layer is not there. */
+export class MissingInsertionAnchorError extends Error {
+  constructor(afterLayerId: LayerId) {
+    super(`Cannot insert a layer after missing layer "${afterLayerId}"`);
+    this.name = 'MissingInsertionAnchorError';
+  }
+}
+
 export function insertLayerRecordAfter(layers: LayersRecord, layer: Layer, afterLayerId?: LayerId): LayersRecord {
   // A record replacing one with its own id keeps that key's position, which breaks equal-order ties.
   if (afterLayerId === undefined) return { ...layers, [layer.id]: layer };
 
   const entries = Object.entries(layers).filter(([id]) => id !== layer.id);
   const anchorIndex = entries.findIndex(([id]) => id === afterLayerId);
-  if (anchorIndex < 0) throw new Error(`Cannot insert a layer after missing layer "${afterLayerId}"`);
+  if (anchorIndex < 0) throw new MissingInsertionAnchorError(afterLayerId);
   entries.splice(anchorIndex + 1, 0, [layer.id, layer]);
   return Object.fromEntries(entries);
 }
@@ -112,7 +120,7 @@ export function setLayerMapEntryAfter<T>(
   }
 
   const anchorIndex = entries.findIndex(([id]) => id === afterLayerId);
-  if (anchorIndex < 0) throw new Error(`Cannot insert a layer after missing layer "${afterLayerId}"`);
+  if (anchorIndex < 0) throw new MissingInsertionAnchorError(afterLayerId);
   entries.splice(anchorIndex + 1, 0, [layerId, layer]);
   layers.clear();
   for (const [id, value] of entries) layers.set(id, value);
@@ -284,7 +292,7 @@ function getNameFromSource(source: LayerSource) {
 function orderImmediatelyAfter(layers: LayerOrderRecord, afterLayerId: LayerId): number {
   const ordered = Object.entries(layers).sort(([, left], [, right]) => left.order - right.order);
   const targetIndex = ordered.findIndex(([id]) => id === afterLayerId);
-  if (targetIndex < 0) throw new Error(`Cannot insert a layer after missing layer "${afterLayerId}"`);
+  if (targetIndex < 0) throw new MissingInsertionAnchorError(afterLayerId);
 
   const target = ordered[targetIndex]![1];
   if (!Number.isFinite(target.order)) {

@@ -50,7 +50,8 @@ export type RasterCommandRefusalCode =
   | 'text-not-editable'
   | 'text-overflow'
   | 'text-transformed'
-  | 'text-outside-canvas';
+  | 'text-outside-canvas'
+  | 'history-anchor-missing';
 
 export type RasterCommandRefusal = Readonly<{ code: RasterCommandRefusalCode; message: string }>;
 
