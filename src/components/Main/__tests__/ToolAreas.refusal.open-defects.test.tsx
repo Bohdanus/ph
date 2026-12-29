@@ -225,6 +225,9 @@ describe('a refused commit must not silently discard valid input (PEWORK-617)', 
     expect(layerIds()).toEqual([]);
     expect(live().store.history).toEqual([]);
     expect(dialog()).not.toBeNull();
+    expect(dialog()!.querySelector('[role="alert"]')?.textContent).toBe(
+      'The shape could not be applied. Nothing was changed.'
+    );
     expect(field('create-shape-width-input').value).toBe('120');
     expect(field('create-shape-height-input').value).toBe('80');
 
