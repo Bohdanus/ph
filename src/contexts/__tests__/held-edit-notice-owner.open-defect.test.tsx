@@ -25,7 +25,7 @@ function beginPendingEdit(pointerId: number) {
 function mountPage() {
   return render(
     <FileProvider>
-      <StoreProvider />
+      <StoreProvider>{null}</StoreProvider>
     </FileProvider>
   );
 }
