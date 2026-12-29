@@ -195,7 +195,7 @@ describe('useLayers: a composite sample whose sides will not reset', () => {
       expect(attempts).toEqual({ width: 1, height: 1 });
       expect(live(editor).history).toHaveLength(entries + 1);
       expect(dabOf(editor, target)).toEqual([0, 255, 0, 255]);
-      expect(live(editor).previewLayers.current).toEqual({});
+      expect(editor.current.store.previewLayers.current).toEqual({});
     });
 
     it('still cancels: the preview is dropped, nothing is recorded, and the other side is still tried', async () => {
@@ -208,7 +208,7 @@ describe('useLayers: a composite sample whose sides will not reset', () => {
 
       expect(attempts).toEqual({ width: 1, height: 1 });
       expect(live(editor).history).toHaveLength(entries);
-      expect(live(editor).previewLayers.current).toEqual({});
+      expect(editor.current.store.previewLayers.current).toEqual({});
     });
 
     it.each(['commit', 'cancel'] as const)(
