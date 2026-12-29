@@ -984,6 +984,14 @@ const MODULE_STATE: Readonly<Record<string, readonly [ModuleStateVerdict, string
     'app-global',
     'a function reference the scope class body sets once, so the test reset reaches the private fields without being a member of the class; it holds no state (PEDEC-50)',
   ],
+  'src/contexts/open-physical-scope.ts beginOwnedHeavyResource': [
+    'app-global',
+    'a function reference the scope class body sets once, so the module helper can reach the private heavy-resource method without holding scope state (PEDEC-50)',
+  ],
+  'src/contexts/open-physical-scope.ts isOwnedHeavyResourceCurrent': [
+    'app-global',
+    'a function reference the scope class body sets once, so the module helper can check exact heavy-resource identity without holding scope state (PEDEC-50)',
+  ],
   'src/contexts/open-physical-scope.ts delegateAsDecoder': [
     'app-global',
     'a function reference the scope class body sets once, for the helper tests use to publish as the decoding custody; it holds no state (PEDEC-50)',
@@ -1498,7 +1506,7 @@ describe('census: the store actions, fields and module state, classified', () =>
     const lets = moduleLevelLets();
     expect(lets.filter((l) => !Object.hasOwn(MODULE_STATE, l))).toEqual([]);
     expect(Object.keys(MODULE_STATE).filter((l) => !lets.includes(l))).toEqual([]);
-    expect(lets.length).toBe(35);
+    expect(lets.length).toBe(37);
     expect(read('src/contexts/useFile.tsx')).not.toMatch(/lastExportMarker|getLastExportMarker|exportMarkerSeq/);
   });
 
