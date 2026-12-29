@@ -41,25 +41,20 @@ const switchPublication = vi.hoisted(() => ({
   transform: null as ((action: SwitchAction) => SwitchAction) | null,
 }));
 
-vi.mock('../StoreContext.tsx', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../StoreContext.tsx')>();
-  const { useCallback } = await import('react');
+vi.mock('../store-workspace.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../store-workspace.ts')>();
   return {
     ...actual,
-    useStore: () => {
-      const [store, dispatch] = actual.useStore();
-      const intercept = useCallback(
-        (...args: Parameters<typeof dispatch>) => {
-          const action = args[0];
-          if (action.type === 'SWITCH_DOCUMENT' && switchPublication.transform) {
-            args[0] = switchPublication.transform(action);
-          }
-          return dispatch(...args);
-        },
-        [dispatch]
-      );
-      return [store, intercept] as const;
-    },
+    createStoreWorkspace: (host: Parameters<typeof actual.createStoreWorkspace>[0]) =>
+      actual.createStoreWorkspace({
+        ...host,
+        dispatch: (action) =>
+          host.dispatch(
+            action.type === 'SWITCH_DOCUMENT' && switchPublication.transform
+              ? switchPublication.transform(action)
+              : action
+          ),
+      }),
   };
 });
 
