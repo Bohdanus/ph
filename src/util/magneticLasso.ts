@@ -262,7 +262,8 @@ export function findStrongestGradientPoint(
     }
   }
 
-  if (bestGradient < contrastThreshold) {
+  // No gradient at all is no edge, even when contrast 0 makes the threshold 0.
+  if (bestGradient <= 0 || bestGradient < contrastThreshold) {
     return { point: clampedPoint, confidence: 0, gradient: bestGradient, usedMagnetic: false };
   }
 
