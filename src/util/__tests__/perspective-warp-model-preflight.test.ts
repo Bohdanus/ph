@@ -21,7 +21,11 @@ function fixture() {
   }
   const image = { width, height, data, colorSpace: 'srgb' } as ImageData;
   let layout = createPerspectiveWarpModel(width, height);
-  for (const [id, x] of [['A', 2], ['B', 10], ['C', 25]] as const) {
+  for (const [id, x] of [
+    ['A', 2],
+    ['B', 10],
+    ['C', 25],
+  ] as const) {
     const edit = addPlane(layout, id, quadFromRect(x, 2, 8, 8));
     if (!edit.ok) throw new Error(edit.reason);
     layout = edit.model;
@@ -49,18 +53,24 @@ function assertRefusalBeforePixelWork(image: ImageData, invalid: PerspectiveWarp
   const OriginalBytes = globalThis.Uint8ClampedArray;
   const OriginalFloats = globalThis.Float64Array;
   try {
-    vi.stubGlobal('Uint8ClampedArray', new Proxy(OriginalBytes, {
-      construct(target, args, newTarget) {
-        allocations++;
-        return Reflect.construct(target, args, newTarget);
-      },
-    }));
-    vi.stubGlobal('Float64Array', new Proxy(OriginalFloats, {
-      construct(target, args, newTarget) {
-        allocations++;
-        return Reflect.construct(target, args, newTarget);
-      },
-    }));
+    vi.stubGlobal(
+      'Uint8ClampedArray',
+      new Proxy(OriginalBytes, {
+        construct(target, args, newTarget) {
+          allocations++;
+          return Reflect.construct(target, args, newTarget);
+        },
+      })
+    );
+    vi.stubGlobal(
+      'Float64Array',
+      new Proxy(OriginalFloats, {
+        construct(target, args, newTarget) {
+          allocations++;
+          return Reflect.construct(target, args, newTarget);
+        },
+      })
+    );
     expect(() => renderPerspectiveWarp(source, invalid, { blendWidth: 8 })).toThrow(RangeError);
     expect(reads).toBe(0);
     expect(allocations).toBe(0);
@@ -85,7 +95,7 @@ describe('perspective render model preflight', () => {
     const { image, warp } = fixture();
     const duplicate = {
       ...warp,
-      planes: warp.planes.map((plane, index) => index === 2 ? { ...plane, id: 'A' } : plane),
+      planes: warp.planes.map((plane, index) => (index === 2 ? { ...plane, id: 'A' } : plane)),
     };
     assertRefusalBeforePixelWork(image, duplicate);
     expect(alphaAt(renderPerspectiveWarp(image, warp, { blendWidth: 8 }), 32, 5)).toBe(255);
