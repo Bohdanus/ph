@@ -52,6 +52,163 @@ functions, or per-agent authentication. Verify those separately before
 changing grants or exposing a client route. No policies or grants are
 changed by this documentation.
 
+### Appending evidence
+
+`work_items.evidence` is one text column, so an append is an `UPDATE`. A bare one is dangerous: on 15 Dec 2026 an
+`UPDATE` without `WHERE` appended the same text to every card. Use this shape, which changes exactly one card you
+own or nothing. Replace each `<…>` with a validated value as described above; `<note-hex>` is the note's UTF-8 bytes
+in hex, and `<operation-key>` is a fresh random UUID that names this note. The connector shows only the last result,
+so the block checks the saved text itself, before the commit.
+
+```sql
+begin;
+select pg_catalog.set_config('app.actor', '<agent-uuid>', true);
+do $append$
+declare
+  note text;
+  entry text;
+  saved text;
+  changed integer;
+begin
+  note := pg_catalog.convert_from(pg_catalog.decode('<note-hex>', 'hex'), 'UTF8');
+  entry := '[<operation-key>]#bytes=' || pg_catalog.octet_length(pg_catalog.convert_to(note, 'UTF8'))::text || '# ' || note;
+  update public.work_items
+     set evidence = coalesce(evidence || E'\n\n', '') || entry
+   where code = '<code>'
+     and owner_agent_id = '<agent-uuid>'
+     and state = '<state>'
+     and attempt = <attempt>
+     and pg_catalog.strpos(coalesce(evidence, ''), '[<operation-key>]') = 0
+  returning evidence into saved;
+  get diagnostics changed = row_count;
+  if changed <> 1 then
+    raise exception 'evidence append changed % rows', changed;
+  end if;
+  if pg_catalog.right(saved, pg_catalog.length(entry)) <> entry then
+    raise exception 'evidence append saved different text';
+  end if;
+end
+$append$;
+commit;
+```
+
+A raised error leaves the row as it was; a session that stays open needs `rollback` before its next statement. A
+refusal means the key is already on the card or your claim changed, so read the card before doing anything else.
+The append block verifies the exact saved entry before commit. A marker found in a later read does not prove that the
+requested note was saved; use the reconciliation below after an unknown commit outcome.
+
+#### Reconciling an unknown evidence append
+
+Before the first append attempt, retain the exact `evidence` value from the target card, including whether it was
+`NULL`, along with the requested owner, state, attempt, operation UUID and note bytes. This before-image is only a
+reconciliation input, not a second write precondition. Preserve `NULL` separately from empty text. For example, read
+the relevant values before starting the append transaction:
+
+```sql
+select code, owner_agent_id, state, attempt,
+       evidence is null as prior_is_null,
+       pg_catalog.encode(pg_catalog.convert_to(coalesce(evidence, ''), 'UTF8'), 'hex') as prior_evidence_hex
+  from public.work_items
+ where code = '<code>';
+```
+
+After an unknown commit result, run this query against the authoritative primary. Replace `<prior-is-null>` with
+`true` or `false` from that saved read; `<prior-evidence-hex>` is its UTF-8 hex value (empty for `NULL` and empty
+text). Reuse the original operation UUID and note bytes. The query checks the exact expected append as a UTF-8 byte
+prefix and accepts only end-of-text or one complete later framed record as its boundary:
+
+```sql
+with request as (
+  select '<code>'::text as code,
+         '<agent-uuid>'::uuid as owner_id,
+         '<state>'::text as expected_state,
+         <attempt>::integer as expected_attempt,
+         '<operation-key>'::text as operation_key,
+         pg_catalog.convert_from(pg_catalog.decode('<note-hex>', 'hex'), 'UTF8') as note,
+         case when <prior-is-null> then null::text
+              else pg_catalog.convert_from(pg_catalog.decode('<prior-evidence-hex>', 'hex'), 'UTF8')
+          end as prior_evidence
+),
+payload as (
+  select request.*,
+         '[' || operation_key || ']#bytes=' || pg_catalog.octet_length(pg_catalog.convert_to(note, 'UTF8'))::text || '# ' || note as framed_entry,
+         '[' || operation_key || '] ' || note as legacy_entry
+    from request
+),
+expected as (
+  select payload.*,
+         coalesce(prior_evidence || E'\n\n', '') || framed_entry as framed_evidence,
+         coalesce(prior_evidence || E'\n\n', '') || legacy_entry as legacy_evidence
+    from payload
+),
+observed as (
+  select expected.*, item.owner_agent_id, item.state as item_state, item.attempt as item_attempt,
+         item.evidence,
+         pg_catalog.substr(item.evidence, pg_catalog.char_length(expected.framed_evidence) + 1) as tail
+    from expected
+    left join public.work_items item on item.code = expected.code
+),
+later as (
+  select observed.*,
+         pg_catalog.regexp_match(
+           tail,
+           E'^\\n\\n\\[([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\\]#bytes=([0-9]+)# '
+         ) as later_header
+    from observed
+)
+select later.code, later.item_state as state, later.item_attempt as attempt,
+       case
+         when later.owner_agent_id = later.owner_id
+          and later.item_state::text = later.expected_state
+          and later.item_attempt = later.expected_attempt
+          and pg_catalog.strpos(coalesce(later.prior_evidence, ''), '[' || later.operation_key || ']') = 0
+          and later.evidence is not null
+          and (
+                (
+                  pg_catalog.convert_to(
+                    pg_catalog.left(later.evidence, pg_catalog.char_length(later.framed_evidence)), 'UTF8'
+                  ) = pg_catalog.convert_to(later.framed_evidence, 'UTF8')
+                  and (
+                    later.tail = ''
+                    or (
+                      later.later_header is not null
+                      and later.later_header[1] <> later.operation_key
+                      and later.later_header[2] = (
+                        pg_catalog.octet_length(pg_catalog.convert_to(later.tail, 'UTF8'))
+                        - pg_catalog.octet_length(pg_catalog.convert_to(
+                            E'\n\n[' || later.later_header[1] || ']#bytes=' || later.later_header[2] || '# ',
+                            'UTF8'
+                          ))
+                      )::text
+                    )
+                  )
+                )
+                or (
+                  later.note !~ E'\\n\\n\\[[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\] '
+                  and later.note !~ E'\\n\\n\\[[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\]#bytes=[0-9]+# '
+                  and pg_catalog.convert_to(later.evidence, 'UTF8') = pg_catalog.convert_to(later.legacy_evidence, 'UTF8')
+                )
+              )
+         then 'exact append observed'
+         else 'unknown'
+       end as receipt
+  from later;
+```
+
+New entries record the note's exact UTF-8 byte length after the operation UUID, for example
+`[<operation-key>]#bytes=19# <note>`. The `#` makes this frame disjoint from legacy `[<operation-key>] <note>`
+entries. This frame makes embedded newlines and record-looking text part of the note unambiguously. Existing
+unframed entries are still readable: reconciliation accepts one only when the entire saved
+evidence value equals the expected old-format append and the note has no embedded legacy or framed record header. It
+never rewrites old evidence.
+
+Treat a missing row or `unknown` as unresolved and stop for operator help. The byte count plus exact byte comparison
+binds a framed entry to the original note even if one distinct later framed append follows it. The later entry's
+declared byte length must cover the entire remaining text, and its UUID must differ from the requested operation key;
+extra or malformed later records return `unknown`. An append made before this request can make the retained
+before-image no longer match; the append may have succeeded while reconciliation remains unknown. This verifies the
+observed text; mutable evidence cannot prove which privileged caller wrote identical bytes.
+
 ### Append-only log protection and recovery
 
 `messages` and `work_item_events` refuse row UPDATE and DELETE through their own

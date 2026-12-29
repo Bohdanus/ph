@@ -11,6 +11,7 @@ import type { NewDocumentBlankParams, ToolName } from '../contexts/tool-types.ts
 import { useLayers } from '../contexts/useLayer.ts';
 import { announceForegroundRefusal, foregroundAdmits } from '../contexts/foreground-authority.ts';
 import { StaleOwnerError } from '../contexts/foreground-authority.ts';
+import { getWorkspaceLedger } from '../contexts/open-admission-gate.ts';
 import { pageView } from '../contexts/open-physical-scope.ts';
 import type { ImageSaveResponse, ImageUploadResponse } from '../contexts/useFile.tsx';
 import { v4 as uuidv4 } from 'uuid';
@@ -21,7 +22,6 @@ import { setRefValue } from '../util/ref.ts';
 import { createHistoryItem } from '../contexts/history-utils.ts';
 import { documentFrameFromSize } from '../contexts/document-frame.ts';
 import { appendSelectionClear } from '../contexts/useSelectionHistory.ts';
-import { finishDisposals } from '../contexts/disposal-errors.ts';
 import { isIssuedReceipt, markRefusedBeforePublication, type ResultReceipt } from '../contexts/open-decode-lane.ts';
 import { preservesSelectionOnToolSwitch } from '../util/selection-tool-support.ts';
 import { isDocumentGestureOpen, refuseWhileOperationHeld } from './document-gesture.ts';
@@ -43,7 +43,14 @@ async function immutableRaster(bitmap: BitmapSource): Promise<{ bitmap: BitmapSo
   if (!globalThis.createImageBitmap) {
     throw new Error('createImageBitmap is required to import a mutable raster source');
   }
-  return { bitmap: await globalThis.createImageBitmap(bitmap as CanvasImageSource), owned: true };
+  pageView().noteBacking(bitmap);
+  const immutable = await globalThis.createImageBitmap(bitmap as CanvasImageSource);
+  if (getWorkspaceLedger()?.hasAllocation(immutable)) {
+    pageView().noteBacking(immutable);
+    throw new Error('PSD conversion returned an already-owned ledger allocation');
+  }
+  if (!pageView().claimFreshBacking(immutable)) throw new Error('PSD conversion returned a known backing');
+  return { bitmap: immutable, owned: true };
 }
 
 /**
@@ -54,7 +61,6 @@ async function immutableRaster(bitmap: BitmapSource): Promise<{ bitmap: BitmapSo
  * `ImageBitmap.close()` does not throw in a browser, so this is a platform fault), and the refusal is silent for the caller
  * beyond the console report, like the first-wins refusal.
  */
-const unconfirmedRasters = new Set<ImageBitmap>();
 
 /** A report that can never replace the outcome it describes: a failing log sink is left unreported. */
 function report(message: string, error: unknown) {
@@ -68,49 +74,17 @@ function report(message: string, error: unknown) {
 /**
  * Releases the rasters an abandoned import created. Each is attempted once even if another refuses to
  * close, and a refusal is reported here so it never replaces the import's own outcome. A raster that would not close stays
- * on record in `unconfirmedRasters` and is tried again before the next import is admitted.
+ * in the page custody ledger and is tried again before the next producer is admitted.
  */
 function closeOwnedRasters(rasters: readonly { bitmap: BitmapSource; owned: boolean }[]) {
-  try {
-    finishDisposals(
-      rasters.flatMap((raster) =>
-        raster.owned
-          ? [
-              () => {
-                try {
-                  (raster.bitmap as ImageBitmap).close();
-                } catch (error) {
-                  unconfirmedRasters.add(raster.bitmap as ImageBitmap);
-                  throw error;
-                }
-              },
-            ]
-          : []
-      )
-    );
-  } catch (error) {
-    report('Unable to release every raster of an abandoned PSD import', error);
+  for (const raster of rasters) {
+    if (!raster.owned) continue;
+    pageView().retire(raster, () => {
+      (raster.bitmap as ImageBitmap).close();
+      return true;
+    });
   }
 }
-
-/** Whether every raster an earlier abandoned import left open has now closed; each one that still will not stays on record. */
-function retireUnconfirmedRasters(): boolean {
-  for (const bitmap of [...unconfirmedRasters]) {
-    try {
-      bitmap.close();
-      unconfirmedRasters.delete(bitmap);
-    } catch (error) {
-      report('A raster an earlier import left open has not closed yet; a new import waits until it does', error);
-    }
-  }
-  return unconfirmedRasters.size === 0;
-}
-
-// The Open lane asks this before it lets a producer it admits (an Open, a drop, Add Photo, Recover) read or decode a file (PEMSG-7462),
-// so a file is refused before a decoder or a native canvas is allocated beside memory this module cannot count; each question retries
-// the close. Named, so that evaluating this module again replaces the question. The importer's own refusal in `setImageFromUpload`
-// stays as the backstop for an import that did not come through the lane; a paste does not go through the lane.
-pageView().registerQuestion('useApp: rasters of an abandoned import', () => !retireUnconfirmedRasters());
 
 /**
  * PEWORK-1672 (PEMSG-7419): the one import in progress, whichever provider or caller began it. The first admitted import wins:
@@ -119,7 +93,6 @@ pageView().registerQuestion('useApp: rasters of an abandoned import', () => !ret
  * released only when the whole import has ended: every conversion that started has settled, what it made is closed or adopted,
  * and the document is published or refused. A caller whose request was refused asks again once the holder is done.
  */
-let importInProgress = false;
 
 /** Names the document an import made live. The id is minted for that import, so no other document ever has it. */
 export interface DocumentImportReceipt {
@@ -260,17 +233,26 @@ export const useApp = (): UseAppType => {
       (!options.callerIsLive || options.callerIsLive());
     if (!mayStart()) return false;
     // The first admitted import wins; a competing one is refused with nothing changed (PEWORK-1672).
-    if (importInProgress) return false;
-    importInProgress = true;
+    // Direct import and lane-delegated import use the same physical authority.
+    // The delegate is synchronous, but the acquired memory hold survives every await.
+    let releaseHeavy: (() => void) | null;
+    try {
+      releaseHeavy = options.runAsOwner
+        ? options.runAsOwner(() => pageView().holdHeavy('document import'))
+        : pageView().holdHeavy('document import');
+    } catch {
+      return false;
+    }
+    if (!releaseHeavy) return false;
     try {
       // So is one that finds an earlier import's raster still open: that import's physical custody has not ended. The hold is
       // taken first: a close that re-enters is refused by it, so it cannot start an import beside this one (PEMSG-7457).
-      if (!retireUnconfirmedRasters()) return false;
+      if (pageView().retryUnsettledMemory()) return false;
       // Retiring ran code that is not this import's; its caller may have gone or the document been replaced meanwhile.
       if (!mayStart()) return false;
       return await importUpload(data, options, { wanted });
     } finally {
-      importInProgress = false;
+      releaseHeavy();
     }
   }
 
@@ -314,6 +296,7 @@ export const useApp = (): UseAppType => {
       for (const [, layer] of imageLayers) {
         if (isOvertaken()) break;
         try {
+          if (pageView().retryUnsettledMemory()) throw new Error('Unsettled physical custody prevents PSD conversion');
           const raster = await immutableRaster((layer.source as Extract<Layer['source'], { kind: 'image' }>).bitmap);
           rasterResults.push({ status: 'fulfilled', value: raster });
         } catch (reason) {

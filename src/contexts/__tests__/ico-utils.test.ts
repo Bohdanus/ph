@@ -531,16 +531,37 @@ describe('ICO decoding of explicit alpha in a 40-byte BI_BITFIELDS header', () =
     expect(Array.from(image.data)).toEqual([10, 20, 30, 255, 40, 50, 60, 255]);
   });
 
-  it('stays opaque for a 32-bit BI_RGB entry, which has no alpha channel to preserve', async () => {
+  // PEWORK-1886: sips, Windows and Pillow put a 32-bpp BI_RGB icon's transparency in the fourth XOR byte.
+  const biRgbIcon = async (width: number, rows: IconRow[]) => {
     installImageHarness();
-    const dib = buildDib({
-      width: 2,
-      height: 1,
-      bitsPerPixel: 32,
-      compression: 0,
-      rows: [{ rgba: [10, 20, 30, 64, 40, 50, 60, 192] }],
-    });
-    expect(Array.from((await decodeIco(icon(dib, 2, 1))).data)).toEqual([10, 20, 30, 255, 40, 50, 60, 255]);
+    const dib = buildDib({ width, height: rows.length, bitsPerPixel: 32, compression: 0, rows });
+    return Array.from((await decodeIco(icon(dib, width, rows.length))).data);
+  };
+
+  it('keeps the per-pixel alpha of a 32-bit BI_RGB entry', async () => {
+    expect(await biRgbIcon(2, [{ rgba: [10, 20, 30, 64, 40, 50, 60, 192] }])).toEqual([
+      10, 20, 30, 64, 40, 50, 60, 192,
+    ]);
+  });
+
+  it('keeps zero, partial and full alpha row by row, and lets the AND bit clear a pixel', async () => {
+    const data = await biRgbIcon(3, [
+      { rgba: [1, 2, 3, 0, 4, 5, 6, 128, 7, 8, 9, 255], transparent: [false, false, true] },
+      { rgba: [11, 12, 13, 200, 14, 15, 16, 0, 17, 18, 19, 1] },
+    ]);
+    expect(data).toEqual([1, 2, 3, 0, 4, 5, 6, 128, 7, 8, 9, 0, 11, 12, 13, 200, 14, 15, 16, 0, 17, 18, 19, 1]);
+  });
+
+  it('reads the alpha channel when only one pixel of it is set', async () => {
+    expect(await biRgbIcon(2, [{ rgba: [1, 2, 3, 0, 4, 5, 6, 0] }, { rgba: [7, 8, 9, 0, 10, 11, 12, 9] }])).toEqual([
+      1, 2, 3, 0, 4, 5, 6, 0, 7, 8, 9, 0, 10, 11, 12, 9,
+    ]);
+  });
+
+  it('leaves a BI_RGB entry with no alpha at all opaque apart from its AND mask', async () => {
+    expect(await biRgbIcon(2, [{ rgba: [10, 20, 30, 0, 40, 50, 60, 0], transparent: [false, true] }])).toEqual([
+      10, 20, 30, 255, 40, 50, 60, 0,
+    ]);
   });
 
   it('keeps explicit alpha on every row of a multi-row icon, flipped like the colour channels', async () => {
@@ -1016,7 +1037,7 @@ describe('ICO directory selection over entries whose payload range is unusable',
     setEntry(ico, 0, 'size', 0);
 
     const image = await decodeIco(ico);
-    expect(Array.from(image.data.slice(0, 4))).toEqual([60, 60, 60, 255]);
+    expect(Array.from(image.data.slice(0, 4))).toEqual([60, 60, 60, 60]);
   });
 
   it('keeps the first entry of equal area when every entry is valid', async () => {
@@ -1029,7 +1050,7 @@ describe('ICO directory selection over entries whose payload range is unusable',
     ]);
 
     const image = await decodeIco(ico);
-    expect(Array.from(image.data.slice(0, 4))).toEqual([60, 60, 60, 255]);
+    expect(Array.from(image.data.slice(0, 4))).toEqual([60, 60, 60, 60]);
   });
 
   it('hands exactly the intact PNG payload to the browser when a larger PNG entry is truncated', async () => {
@@ -1157,7 +1178,7 @@ describe('ICO directory selection over entries whose payload range is unusable',
 
     const image = await decodeIco(ico);
     expect([image.width, image.height]).toEqual([5, 5]);
-    expect(Array.from(image.data.slice(0, 4))).toEqual([60, 60, 60, 255]);
+    expect(Array.from(image.data.slice(0, 4))).toEqual([60, 60, 60, 60]);
   });
 
   it('keeps the first of two usable entries of equal area but different shape', async () => {
@@ -1170,7 +1191,7 @@ describe('ICO directory selection over entries whose payload range is unusable',
 
     const image = await decodeIco(ico);
     expect([image.width, image.height]).toEqual([4, 4]);
-    expect(Array.from(image.data.slice(0, 4))).toEqual([60, 60, 60, 255]);
+    expect(Array.from(image.data.slice(0, 4))).toEqual([60, 60, 60, 60]);
   });
 
   // The card says browser decodes are not retried. The existing no-fallback cases stop at the pre-decode geometry
@@ -1567,16 +1588,18 @@ describe('ICO decoding of DIB entries with a DWORD-aligned AND mask', () => {
   );
 
   it.each(sipsCases)(
-    'alpha is currently 255 for the 32-bpp BI_RGB $name (PEWORK-490 will flip this to the XOR alpha)',
-    async ({ name }) => {
+    'opens the 32-bpp BI_RGB $name with the transparency in its XOR bytes (PEWORK-1886)',
+    async ({ name, edge }) => {
       installImageHarness();
 
       const image = await decodeDib(icoFixture(name));
 
-      // PEWORK-490: sips, Windows and Pillow carry a 32-bpp BI_RGB icon's alpha in the 4th XOR byte (pinned
-      // in the next test), and sips' AND mask is all zero. `decodeBmp` forces that channel to 255, so these
-      // icons open with their transparency dropped. This line is the pin PEWORK-490 is meant to change.
-      expect(new Set(channels(image.data, 3, 1))).toEqual(new Set([255]));
+      // sips' AND mask is all zero (pinned in the next test), so every transparent pixel comes from the XOR alpha.
+      expect(channels(image.data, 3, 1)).toEqual(
+        Array.from({ length: edge * edge }, (_pixel, at) =>
+          sipsTransparent(at % edge, Math.floor(at / edge), edge) ? 0 : 255
+        )
+      );
     }
   );
 

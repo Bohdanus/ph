@@ -285,6 +285,11 @@ export class WorkspaceMemoryLedger {
     return this.#budgetBytes;
   }
 
+  /** A shared holder is not permission to destructively retire an already-owned allocation. */
+  hasAllocation(identity: AllocationIdentity): boolean {
+    return this.#allocations.has(identity);
+  }
+
   snapshot(): LedgerSnapshot {
     const committed = this.#live + this.#unmaterialized + this.#headroom;
     return Object.freeze({

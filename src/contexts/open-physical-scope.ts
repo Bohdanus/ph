@@ -85,6 +85,13 @@ export class OpenPhysicalScope {
   readonly #questions = new Set<{ readonly label: string; readonly ask: () => boolean }>();
   /** The delegations whose publication is running right now, innermost last. Only ever non-empty inside `delegate`. */
   readonly #running: Delegation[] = [];
+  /** Exact settlement receipts survive a provider replacement. The callback may only settle this receipt. */
+  readonly #retirements = new Map<object, { attempt: () => boolean; running: boolean }>();
+  readonly #settled = new WeakSet<object>();
+  /** Known identities, including borrowed/published ones. Weak keys do not retain settled resources. */
+  readonly #knownBacking = new WeakSet<object>();
+  #checkingMemory = false;
+  #admittingHeavy = false;
   /**
    * The one topology command (Add, Switch, Close, Park, retire) that holds the page right now, whichever Store it belongs to. It is
    * the same page-wide exclusion as `#decoding` and `#reserved`, kept in the same place so that an Open and a topology command can
@@ -121,7 +128,15 @@ export class OpenPhysicalScope {
    * taken, otherwise. Atomic with the check, so two commands never both hold.
    */
   hold(token: symbol): boolean {
-    if (this.#decoding.size > 0 || this.#reserved.size > 0 || this.#topology !== null || this.#heavy.size > 0)
+    if (
+      this.#checkingMemory ||
+      this.#admittingHeavy ||
+      [...this.#retirements.values()].some((entry) => entry.running) ||
+      this.#decoding.size > 0 ||
+      this.#reserved.size > 0 ||
+      this.#topology !== null ||
+      this.#heavy.size > 0
+    )
       return false;
     this.#reserved.add(token);
     return true;
@@ -158,7 +173,7 @@ export class OpenPhysicalScope {
     return {
       decoding: [...this.#decoding.values()],
       reserved: this.#reserved.size,
-      questions: this.#questions.size,
+      questions: this.#questions.size + this.#retirements.size,
       idleWatchers: this.#idleWatchers.size,
       refusalWatchers: this.#refusalWatchers.size,
     };
@@ -194,8 +209,9 @@ export class OpenPhysicalScope {
    * publication of the custody that decodes may make its own (Add Photo adds the photo its decode produced). Atomic with the check.
    */
   beginTopology(owner: object): boolean {
-    if (this.#topology !== null) return false;
+    if (this.#checkingMemory || this.#admittingHeavy || this.#topology !== null || this.#heavy.size > 0) return false;
     if ((this.#decoding.size > 0 || this.#reserved.size > 0) && !this.#insideValidDelegation()) return false;
+    if (this.#topology !== null || this.#heavy.size > 0) return false;
     this.#topology = owner;
     return true;
   }
@@ -324,15 +340,22 @@ export class OpenPhysicalScope {
    * publication) or a topology command does. Releasing twice, or after a reset, is harmless.
    */
   holdHeavy(label: string): (() => void) | null {
-    if (this.#topology !== null) return null;
-    if ((this.#decoding.size > 0 || this.#reserved.size > 0) && !this.#insideValidDelegation()) return null;
-    const entry = {};
-    this.#heavy.add(entry);
-    const endQuestion = this.registerQuestion(label, () => true);
-    return () => {
-      this.#heavy.delete(entry);
-      endQuestion();
-    };
+    if (this.#checkingMemory || this.#admittingHeavy || this.#topology !== null || this.#heavy.size > 0) return null;
+    this.#admittingHeavy = true;
+    try {
+      // Retry debt before acquiring, then check ownership again. Both retry and delegation can invoke external code.
+      if ((this.#decoding.size > 0 || this.#reserved.size > 0) && !this.#insideValidDelegation()) return null;
+      if (this.retryUnsettledMemory()) return null;
+      if ((this.#decoding.size > 0 || this.#reserved.size > 0) && !this.#insideValidDelegation()) return null;
+      if (this.#topology !== null || this.#heavy.size > 0 || this.#retirements.size > 0) return null;
+      const entry = { label };
+      this.#heavy.add(entry);
+      return () => {
+        if (this.#heavy.delete(entry)) this.notifyIdle(entry);
+      };
+    } finally {
+      this.#admittingHeavy = false;
+    }
   }
 
   /** Whether heavy work holds the page. */
@@ -354,30 +377,93 @@ export class OpenPhysicalScope {
     };
   }
 
-  /** Whether memory an earlier command owned is still not confirmed freed; each question tries once more to confirm it. */
-  memoryUnconfirmed(): boolean {
-    // Every question is asked on every pass, so one that answers yes for good, or cannot answer, does not starve another's retry. Debt
-    // that a question registers while it is asked is part of this decision: the entries are looked at again after the pass, so a
-    // question that adds a new unresolved one and answers no does not let the file through (PEMSG-7967).
+  /** A shared or already-published backing is not a fresh destructive acquisition. */
+  noteBacking(backing: object): void {
+    this.#knownBacking.add(backing);
+  }
+
+  /** Exactly one fresh acquisition may claim this identity, even with no numeric memory policy. */
+  claimFreshBacking(backing: object): boolean {
+    if (this.#knownBacking.has(backing)) return false;
+    this.#knownBacking.add(backing);
+    return true;
+  }
+
+  /**
+   * Record an exact obligation BEFORE its first cleanup call. A producer may retry only the same receipt;
+   * an executing receipt is still unsettled, including during reentrant callbacks. Returning true confirms settlement.
+   */
+  retire(receipt: object, attempt: () => boolean): boolean {
+    if (this.#settled.has(receipt)) return true;
+    if (!this.#retirements.has(receipt)) this.#retirements.set(receipt, { attempt, running: false });
+    return this.#tryRetirement(receipt, false);
+  }
+
+  #tryRetirement(receipt: object, report = true): boolean {
+    const entry = this.#retirements.get(receipt);
+    if (!entry || entry.running) return this.#settled.has(receipt);
+    entry.running = true;
+    try {
+      if (!entry.attempt()) return false;
+      this.#settled.add(receipt);
+      this.#retirements.delete(receipt);
+      return true;
+    } catch (error) {
+      try {
+        if (report) console.error('Physical custody: retirement remains unsettled', error);
+      } catch {
+        // Logging cannot settle an obligation.
+      }
+      return false;
+    } finally {
+      entry.running = false;
+    }
+  }
+
+  /** A composite job reservation must not be credited while any other settlement is outstanding. */
+  hasOtherRetirements(receipt: object): boolean {
+    return this.#retirements.size > (this.#retirements.has(receipt) ? 1 : 0);
+  }
+
+  /** Callback-free observation, including debt created by a callback after an earlier check. */
+  hasUnsettledMemory(): boolean {
+    return this.#retirements.size > 0 || this.#checkingMemory;
+  }
+
+  /**
+   * Retry exact obligations. The final decision uses their actual membership, not a series of cached boolean answers.
+   * Legacy question registrations are retained for the isolated scope contract tests; production retirement uses receipts.
+   */
+  retryUnsettledMemory(): boolean {
+    if (this.#checkingMemory) return true;
+    this.#checkingMemory = true;
+    try {
+      for (const receipt of [...this.#retirements.keys()]) this.#tryRetirement(receipt);
+    } finally {
+      this.#checkingMemory = false;
+    }
+    // Compatibility for isolated legacy question fixtures. No production producer registers a question.
     const before = new Set(this.#questions);
     let unconfirmed = false;
-    for (const entry of [...before]) {
+    for (const entry of before) {
       try {
         if (entry.ask()) unconfirmed = true;
       } catch (error) {
-        // A question that cannot answer is not an answer that the memory is free: the file is refused, and a later question that
-        // answers no lets it through. The report cannot replace that outcome.
         unconfirmed = true;
         try {
           console.error('Open: the question whether memory is confirmed freed failed', error);
         } catch {
-          // The sink failed; the refusal stands.
+          // The refusal stands.
         }
       }
     }
-    if (unconfirmed) return true;
-    for (const entry of this.#questions) if (!before.has(entry)) return true;
-    return false;
+    return unconfirmed || this.#retirements.size > 0 || [...this.#questions].some((entry) => !before.has(entry));
+  }
+
+  /** Heavy custody and unsettled physical backing both forbid independent producers. */
+  memoryUnconfirmed(): boolean {
+    const debt = this.retryUnsettledMemory();
+    return debt || this.#heavy.size > 0;
   }
 }
 
@@ -405,7 +491,12 @@ export type PageView = Pick<
   | 'admitsWrites'
   | 'topologyHeld'
   | 'announceRefusal'
-  | 'registerQuestion'
+  | 'retire'
+  | 'noteBacking'
+  | 'claimFreshBacking'
+  | 'retryUnsettledMemory'
+  | 'hasUnsettledMemory'
+  | 'hasOtherRetirements'
   | 'memoryUnconfirmed'
   | 'observe'
   | 'decoding'

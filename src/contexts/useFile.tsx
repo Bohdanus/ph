@@ -26,7 +26,7 @@ import {
   heldDocumentOperation,
   type DocumentOperationTicket,
 } from '../hooks/document-gesture.ts';
-import { openPhysicalScope } from './open-physical-scope.ts';
+import { openPhysicalScope, pageView } from './open-physical-scope.ts';
 import { downloadBlob, loadDocumentFile, saveImageToDisk } from './image-load-save-utils.ts';
 import { exportCanvasSize, renderExportCanvas } from './export-canvas.ts';
 import {
@@ -780,12 +780,20 @@ export const FileProvider = ({ children }: FileProviderProps) => {
 
   async function handleImageSave({ fileName, format, quality }: ImageSaveResponse): Promise<ImageSaveResponse | null> {
     let durableComposite: Awaited<ReturnType<typeof composeDurableDocument>> | undefined;
+    let exportCanvas: HTMLCanvasElement | undefined;
+    const composites = new Set<NonNullable<typeof durableComposite>>();
+    const retirement = {};
+    let physicalSettled = false;
     // PEDEC-27 / PEWORK-290: the export's admission, held until the encode and download have finished.
     let exportLease: ExportMemoryLease | undefined;
+    let releasePhysical: (() => void) | null = null;
     // The request this encode belongs to. Past this point the dialog may be closed or reopened under it.
     const operation = saveOperationRef.current;
     const isCurrentRequest = () => saveOperationRef.current === operation;
     try {
+      releasePhysical = pageView().holdHeavy('Save/export');
+      if (!releasePhysical)
+        throw new Error('Save refused: another operation or unsettled physical memory holds the editor');
       const input = fileInput!;
       const { size, documentFrame } = input;
       let layers = input.layers;
@@ -865,11 +873,13 @@ export const FileProvider = ({ children }: FileProviderProps) => {
               assetRegistry: getAssetRegistry(),
             });
             durableComposite = composite;
+            composites.add(composite);
 
             // Capture fingerprint AFTER composition
             const afterCurrent = getCurrentStoreSnapshot();
             if (!afterCurrent) {
               composite.release();
+              composites.delete(composite);
               durableComposite = undefined;
               layers = currentLayersForFileInput(getCurrentStoreSnapshot(), openedStoreSnapshot, input);
               exportLayers = layers;
@@ -881,6 +891,7 @@ export const FileProvider = ({ children }: FileProviderProps) => {
               // Freshness check: fingerprints must match (per ADR-0002)
               if (!fingerprintsMatch(fingerprintBefore, fingerprintAfter)) {
                 composite.release();
+                composites.delete(composite);
                 durableComposite = undefined;
                 layers = currentLayersForFileInput(getCurrentStoreSnapshot(), openedStoreSnapshot, input);
                 exportLayers = layers;
@@ -900,6 +911,7 @@ export const FileProvider = ({ children }: FileProviderProps) => {
                 });
                 if (!materializedBoundsApprovedForExport) {
                   composite.release();
+                  composites.delete(composite);
                   durableComposite = undefined;
                   exportLayers = layers;
                   exportSize = size;
@@ -917,6 +929,7 @@ export const FileProvider = ({ children }: FileProviderProps) => {
                     durableExportCursor(latest, { layers, size, documentFrame }) !== durableCursor
                   ) {
                     composite.release();
+                    composites.delete(composite);
                     durableComposite = undefined;
                     exportLayers = layers;
                     exportSize = size;
@@ -934,7 +947,13 @@ export const FileProvider = ({ children }: FileProviderProps) => {
             }
           }
         } catch {
-          durableComposite?.release();
+          // A composition cleanup failure is not permission to allocate a fallback beside it.
+          if (pageView().hasUnsettledMemory())
+            throw new Error('Save refused: durable composition retirement is unsettled');
+          if (durableComposite) {
+            durableComposite.release();
+            composites.delete(durableComposite);
+          }
           durableComposite = undefined;
           layers = currentLayersForFileInput(getCurrentStoreSnapshot(), openedStoreSnapshot, input);
           exportLayers = layers;
@@ -970,6 +989,7 @@ export const FileProvider = ({ children }: FileProviderProps) => {
           return layers;
         };
         refreshSnapshotBeforeRasterize();
+        if (pageView().retryUnsettledMemory()) throw new Error('Save refused: physical memory retirement is unsettled');
         const buffer = exportFrame
           ? await savePsd(exportLayers, exportSize, exportFrame, refreshSnapshotBeforeRasterize, ...named)
           : await savePsd(exportLayers, exportSize, undefined, refreshSnapshotBeforeRasterize, ...named);
@@ -983,13 +1003,9 @@ export const FileProvider = ({ children }: FileProviderProps) => {
           const exported = exportCanvasSize(exportSize, exportFrame);
           exportLease.ensure(exported.width, exported.height, { format, durable: durableExportSelected });
         }
-        await saveImageToDisk(
-          renderExportCanvas(exportLayers, exportSize, exportFrame),
-          fileName,
-          format,
-          quality,
-          ...named
-        );
+        if (pageView().retryUnsettledMemory()) throw new Error('Save refused: physical memory retirement is unsettled');
+        exportCanvas = renderExportCanvas(exportLayers, exportSize, exportFrame);
+        await saveImageToDisk(exportCanvas, fileName, format, quality, ...named);
       }
       if (isCurrentRequest()) {
         const sinceNow = () => documentSinceSave(getCurrentStoreSnapshot(), openedStoreSnapshot, input);
@@ -1041,8 +1057,47 @@ export const FileProvider = ({ children }: FileProviderProps) => {
       }
       throw error;
     } finally {
-      durableComposite?.release();
-      exportLease?.release();
+      try {
+        if (releasePhysical) {
+          pageView().retire(retirement, () => {
+            if (!physicalSettled) {
+              for (const composite of composites) {
+                try {
+                  composite.release();
+                } catch (error) {
+                  console.error('Save composition cleanup failed', error);
+                  if (!(
+                    composite.backingSettled?.() ??
+                    (composite.bitmap.width === 0 && composite.bitmap.height === 0)
+                  ))
+                    continue;
+                }
+                if (composite.backingSettled && !composite.backingSettled()) continue;
+                composites.delete(composite);
+              }
+              if (exportCanvas) {
+                try {
+                  exportCanvas.width = 0;
+                } catch {
+                  /* Retry this exact canvas. */
+                }
+                try {
+                  exportCanvas.height = 0;
+                } catch {
+                  /* Retry this exact canvas. */
+                }
+                if (exportCanvas.width === 0 && exportCanvas.height === 0) exportCanvas = undefined;
+              }
+              if (composites.size > 0 || exportCanvas || pageView().hasOtherRetirements(retirement)) return false;
+              physicalSettled = true;
+            }
+            exportLease?.release();
+            return true;
+          });
+        }
+      } finally {
+        releasePhysical?.();
+      }
     }
   }
 

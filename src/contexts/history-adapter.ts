@@ -79,6 +79,7 @@ import {
   UNLOCK_LAYER_ACTION,
 } from '../util/constants.ts';
 import {
+  createInsertionAnchors,
   deriveLayerNameAndOrder,
   reorderLayerOrderValues,
   type LayerOrderRecord,
@@ -1300,6 +1301,7 @@ export function legacyHistoryToDurable(
   const legacyCursorToDurableCursor: number[] = [];
   let firstErrorIndex: number | undefined;
   let currentLayers = new Map(initial.layers.map((layer) => [layer.id, layer]));
+  const anchors = createInsertionAnchors();
   let currentFrame = { ...initial.frame };
   let currentSelections: SelectionSnapshot = selectionBaseline;
   let skippedResize: SkippedResize = null;
@@ -1432,9 +1434,28 @@ export function legacyHistoryToDurable(
       if (malformedSource) throw new Error(malformedSource);
       const source = legacyLayerSourceFromItem(item);
       if ((item.actionName === NEW_LAYER_ACTION || (item.actionName === TOOL_ACTION && source)) && source) {
-        const runtimeLayer = sourceToRuntimeLayer(item.layerId, source, currentLayers, item.insertAfterLayerId);
+        const insertAfterLayerId = anchors.resolve(item.insertAfterLayerId, (id) => currentLayers.has(id));
+        // Before the conversion below, which can refuse: what hangs off this row still has to be followed.
+        if (!enabled && !(source.kind === 'image' && source.fromBackground === true)) {
+          anchors.skip(
+            item.layerId,
+            item.insertAfterLayerId,
+            [...currentLayers.values()].map((present) => [present.id, present.order] as const)
+          );
+        }
+        // A switched-off create is recorded even when its own place cannot be told: only what hangs off it is refused.
+        const placeable = enabled || (insertAfterLayerId !== undefined && currentLayers.has(insertAfterLayerId));
+        const runtimeLayer = sourceToRuntimeLayer(
+          item.layerId,
+          source,
+          currentLayers,
+          placeable ? insertAfterLayerId : undefined
+        );
         const layer = convertLayer(runtimeLayer, assetOwnerId, registry);
-        if (enabled) setLayerMapEntryAfter(currentLayers, layer.id, layer, item.insertAfterLayerId);
+        if (enabled) {
+          setLayerMapEntryAfter(currentLayers, layer.id, layer, insertAfterLayerId);
+          anchors.added(layer.id, item.insertAfterLayerId);
+        }
         operation = Object.freeze({
           kind: 'create-layer',
           layer,
@@ -1461,6 +1482,7 @@ export function legacyHistoryToDurable(
         // performs. The cursor map below already treats a null operation as
         // "map to the preceding durable cursor", the same as a dropped rename.
         const anchorPresent = !afterWhichLayerId || currentLayers.has(afterWhichLayerId);
+        if (enabled) anchors.reordered(layerToMoveId, afterWhichLayerId);
         if (layerToMoveId && currentLayers.has(layerToMoveId) && anchorPresent) {
           const orderByLayerId = reorderLayerOrderValues({
             orderByLayerId: Object.fromEntries([...currentLayers.values()].map((layer) => [layer.id, layer.order])),

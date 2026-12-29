@@ -1056,10 +1056,6 @@ const MODULE_STATE: Readonly<Record<string, readonly [ModuleStateVerdict, string
     'a preview of the gesture in flight, so it cannot outlive the gesture that blocks activation',
   ],
   'src/hooks/temporary-hand.ts temporaryHandActive': ['app-global', 'a modifier-key state'],
-  'src/hooks/useApp.ts importInProgress': [
-    'app-global',
-    'the one import in progress across every provider: the first admitted import wins and holds the native conversions it started until they have settled, a physical custody and not session state (PEWORK-1672)',
-  ],
   'src/hooks/document-import-revision.ts imageImportRevision': [
     'session-scoped-required',
     'one global counter makes any import overtake every other import; it becomes the per-session document revision carried by a data token',
@@ -1082,6 +1078,10 @@ const MODULE_STATE: Readonly<Record<string, readonly [ModuleStateVerdict, string
  * A populated literal table (`new Set([...])`) is a read-only lookup and is not a container here.
  */
 const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, string]>> = {
+  'src/contexts/StoreContext.tsx acceptedEditActions': [
+    'app-global',
+    'weak exact action identities accepted at the authoritative Store commit; no document or pixel is retained',
+  ],
   'src/contexts/background-layer.ts opaqueRasters': [
     'app-global',
     'a WeakMap keyed by bitmap identity, memoizing whether an immutable creation raster is opaque',
@@ -1151,10 +1151,6 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
     'app-global',
     'a WeakMap from the decoded data an importer said it failed on before publishing to a weak reference to that failure, spent when read, so the lane frees data it never opened from and a long-lived error object cannot retain a decoded document (PEWORK-1672)',
   ],
-  'src/contexts/open-decode-lane.ts unretiredQuestions': [
-    'app-global',
-    'a WeakMap from a decoded result that could not be confirmed freed to the scopes that hold a question for it, so a result discarded twice keeps one question in each (PEWORK-1747)',
-  ],
   'src/contexts/open-decode-lane.ts receiptSpenders': [
     'app-global',
     "a WeakMap from each result receipt a claim issued to the one way to spend it (the Store's commit), so a structural look-alike has neither; identity only, retains nothing once a receipt is dropped (PEDEC-50)",
@@ -1162,10 +1158,6 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
   'src/contexts/open-decode-lane.ts publishedUploads': [
     'app-global',
     'a WeakSet of decoded upload objects already handed to a publisher, so one file is never published twice',
-  ],
-  'src/hooks/useApp.ts unconfirmedRasters': [
-    'app-global',
-    'the rasters an abandoned import made and could not confirm closed: its physical custody does not end with it, so the next import waits until each has closed (PEWORK-1672)',
   ],
   'src/contexts/useSelectionClipboard.ts stalledRetirements': [
     'app-global',
@@ -1506,7 +1498,7 @@ describe('census: the store actions, fields and module state, classified', () =>
     const lets = moduleLevelLets();
     expect(lets.filter((l) => !Object.hasOwn(MODULE_STATE, l))).toEqual([]);
     expect(Object.keys(MODULE_STATE).filter((l) => !lets.includes(l))).toEqual([]);
-    expect(lets.length).toBe(36);
+    expect(lets.length).toBe(35);
     expect(read('src/contexts/useFile.tsx')).not.toMatch(/lastExportMarker|getLastExportMarker|exportMarkerSeq/);
   });
 

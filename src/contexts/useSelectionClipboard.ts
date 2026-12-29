@@ -1,3 +1,4 @@
+import { pageView } from './open-physical-scope.ts';
 import { useLayoutEffect, useRef } from 'react';
 import type { Pos, Selection, SelectionClipboard, Size } from './general-types.ts';
 import { paintedDocument } from './painted-document.ts';
@@ -169,31 +170,13 @@ function pasteCharge(charge: AppendCharge): PasteCharge {
  * and the cleanup is kept to be retried on that exact bitmap (with a ledger; with none nothing was charged and a failure
  * changes nothing). True when the bitmap is confirmed closed.
  */
-function retireRejectedBitmap(bitmap: ImageBitmap, charge: PasteCharge | undefined): boolean {
-  // The charge goes with the bitmap, so that only a close that succeeded gives the bytes back. A ledger that fails to take the
-  // bitmap over has taken nothing: the bitmap is still closed, and the reservation stays this paste's until that is confirmed.
-  let retire: (() => void) | undefined;
+function retireRejectedBitmap(release: (() => void) | undefined, charge: PasteCharge | undefined): boolean {
   try {
-    retire = charge?.keep(bitmap);
-  } catch (error) {
-    console.error('The memory ledger could not take over a rejected clipboard image:', error);
-  }
-  try {
-    if (retire) retire();
-    else bitmap.close();
+    if (release) release();
+    else charge?.abandon();
     return true;
   } catch (error) {
-    // Cleanup cannot replace the refusal, and cannot give an unaccepted bitmap a second owner.
     console.error('A rejected clipboard image could not be closed; its memory stays counted until it is:', error);
-    if (!charge) return true;
-    if (retire) stalledRetirements.push(retire);
-    else {
-      const credit = charge.retain();
-      stalledRetirements.push(() => {
-        bitmap.close();
-        credit();
-      });
-    }
     return false;
   }
 }
@@ -523,11 +506,20 @@ export const useSelectionClipboard = () => {
     // PEWORK-581: the workspace shell takes no paste, so the clipboard is not read or decoded.
     if (isWorkspaceShell() || !isDocumentRequestCurrent(scope)) return false;
     // Reading and decoding come before the layer is made, and the photo has to stay for them too.
+    const releasePhysical = pageView().holdHeavy('clipboard Paste');
+    if (!releasePhysical) {
+      reportAppendRefusal(STALLED_RETIREMENT_REFUSAL, commandStatusScope(getCurrentState()));
+      return false;
+    }
     const endWork = beginLayerWork(scope.documentId);
     try {
       return await pasteSystemClipboardImageForScope(scope);
     } finally {
-      endWork();
+      try {
+        endWork();
+      } finally {
+        releasePhysical();
+      }
     }
   }
 
@@ -538,6 +530,7 @@ export const useSelectionClipboard = () => {
     const isWanted = () => getExportMemoryPolicy() === policy && !isWorkspaceShell() && isDocumentRequestCurrent(scope);
     let refusal: RasterCommandRefusal | undefined;
     let charge: PasteCharge | undefined;
+    let privateRelease: (() => void) | undefined;
 
     // Memory an earlier rejected clipboard bitmap still holds is not credited, and no other producer starts beside it: this is
     // asked before the permission prompt and before anything is fetched. The cleanup is retried on its own exact object.
@@ -575,13 +568,21 @@ export const useSelectionClipboard = () => {
      */
     function mayStart() {
       if (!isWanted()) return false;
-      if (stalledRetirements.length === 0) return true;
+      if (stalledRetirements.length === 0 && !pageView().retryUnsettledMemory()) return true;
       refusal = STALLED_RETIREMENT_REFUSAL;
       return false;
     }
 
     async function decodeImage(blob: Blob, mimeType: string): Promise<ImageBitmap> {
-      if (!gated) return decodePreflightedClipboardImage(blob, mimeType, isWanted);
+      if (!gated) {
+        const bitmap = await decodePreflightedClipboardImage(blob, mimeType, mayStart);
+        const admitted = admitAppendCopy({ width: bitmap.width, height: bitmap.height });
+        if (!admitted?.ok) throw new ClipboardImageTurnedAway('The clipboard result could not be admitted');
+        charge = pasteCharge(admitted.charge);
+        privateRelease = charge.keep(bitmap);
+        if (!privateRelease) throw new ClipboardImageTurnedAway('Clipboard custody was refused');
+        return bitmap;
+      }
       // Another paste may have stalled while this one waited for its permission prompt or its bytes: nothing starts beside it.
       if (stalledRetirements.length > 0) throw stalledRetirement();
 
@@ -602,14 +603,13 @@ export const useSelectionClipboard = () => {
       try {
         // The remaining steps (signature, file preflights, native decode, bitmap copy) ask `mayStart`, so a later stall also stops them.
         const bitmap = await decodePreflightedClipboardImage(blob, mimeType, mayStart, size);
-        if (bitmap.width !== size.width || bitmap.height !== size.height) {
-          if (!retireRejectedBitmap(bitmap, admission)) throw stalledRetirement();
-          throw new Error('Clipboard PNG did not decode to the size in its header');
-        }
         charge = admission;
+        // A shared or malformed result is refused before the Store can publish it.
+        privateRelease = admission.keep(bitmap);
+        if (!privateRelease) throw new ClipboardImageTurnedAway('Clipboard custody was refused');
         return bitmap;
       } catch (error) {
-        admission.abandon();
+        if (!retireRejectedBitmap(privateRelease, admission)) throw stalledRetirement();
         // A stall that began while the file was loading comes back as the loader's own "superseded" error, which would only end
         // this encoding: it ends the whole paste, so no other item is fetched, and what is reported is the stall.
         if (!(error instanceof ClipboardImageTurnedAway) && stalledRetirements.length > 0 && isWanted()) {
@@ -650,7 +650,7 @@ export const useSelectionClipboard = () => {
           () => {
             accepted = true;
             // The charge goes with the raster: its owner's release closes it and only then gives the bytes back.
-            const release = charge?.keep(bitmap);
+            const release = privateRelease;
             if (release) adoptLayerBitmaps([bitmap], { documentId: scope.documentId, release });
           }
         );
@@ -660,13 +660,17 @@ export const useSelectionClipboard = () => {
         console.error('Unable to paste system clipboard image', error);
         return accepted;
       } finally {
-        if (!accepted && !retireRejectedBitmap(image.bitmap, charge) && isWanted()) {
+        if (!accepted && !retireRejectedBitmap(privateRelease, charge) && isWanted()) {
           reportAppendRefusal(STALLED_RETIREMENT_REFUSAL, commandStatusScope(getCurrentState()));
         }
       }
     } finally {
       // A no-op once the charge moved to the published bitmap; otherwise that bitmap is closed by now or never existed.
-      charge?.abandon();
+      try {
+        charge?.abandon();
+      } catch (error) {
+        console.error('Clipboard retirement remains unsettled', error);
+      }
     }
   }
 

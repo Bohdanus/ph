@@ -3,8 +3,17 @@ import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
-import { ownedBitmapFrom, readPixelSource, stubPixelOffscreenCanvas } from '../../__tests__/fixtures/pixelCanvas.ts';
+import {
+  ownedBitmapFrom,
+  pixelCanvases,
+  readPixelSource,
+  stubPixelOffscreenCanvas,
+  type PixelCanvas,
+} from '../../__tests__/fixtures/pixelCanvas.ts';
 import { NEW_LAYER_ACTION, OPEN_DOCUMENT_ACTION, SET_DOCUMENT_FRAME_ACTION } from '../../util/constants.ts';
+import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
+import { setExportMemoryPolicy } from '../export-memory-gate.ts';
+import { getWorkspaceLedger, reserveFileOpen } from '../open-admission-gate.ts';
 import { getAssetRegistry } from '../asset-registry.ts';
 import * as compositor from '../durable-compositor.ts';
 import { loadDocumentFile } from '../image-load-save-utils.ts';
@@ -399,7 +408,7 @@ describe('durable Store presentation and foreground ownership (PEWORK-1750)', ()
         try {
           await act(async () => {
             port.finish();
-            await Promise.all(compose.mock.results.map(({ value }) => value));
+            await Promise.allSettled(compose.mock.results.map(({ value }) => value));
           });
         } finally {
           await open?.release();
@@ -501,4 +510,506 @@ describe('durable Store presentation and foreground ownership (PEWORK-1750)', ()
     expect(compose).not.toHaveBeenCalled();
     expect(editor.live().history).toHaveLength(3);
   });
+});
+
+function pngHeader(width: number, height: number): Uint8Array<ArrayBuffer> {
+  const out = new Uint8Array(33);
+  out.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+  const view = new DataView(out.buffer);
+  view.setUint32(8, 13);
+  out.set([0x49, 0x48, 0x44, 0x52], 12);
+  view.setUint32(16, width);
+  view.setUint32(20, height);
+  out[24] = 8;
+  out[25] = 6;
+  let crc = 0xffffffff;
+  for (let i = 12; i < 29; i += 1) {
+    crc ^= out[i];
+    for (let b = 0; b < 8; b += 1) crc = (crc & 1) === 1 ? (crc >>> 1) ^ 0xedb88320 : crc >>> 1;
+  }
+  view.setUint32(29, (crc ^ 0xffffffff) >>> 0);
+  return out;
+}
+
+function pngHeaderFile(width: number, height: number) {
+  return new File([pngHeader(width, height)], 'budget-probe.png', { type: 'image/png' });
+}
+describe('PEWORK-1924: failed composition retirement', () => {
+  it.each(['before-reset', 'after-reset', 'no-fault'] as const)(
+    'only admits a fresh Open once failed composition scratch is retired (%s)',
+    async (fault) => {
+      const editor = mountEditor();
+      editor.stageNavigation();
+      const before = logicalState(editor.live());
+      const initialCanvasCount = pixelCanvases.length;
+      const ledger = new WorkspaceMemoryLedger(1024);
+      setExportMemoryPolicy({ ledger, canvasCopies: 1, encoderCopies: 0, qualified: true });
+      expect(getWorkspaceLedger()).toBe(ledger);
+      let atPort: ReturnType<WorkspaceMemoryLedger['snapshot']> | undefined;
+      const primary = new Error('injected final composition conversion refusal');
+      const cleanupError = new Error('injected composition scratch reset fault');
+      const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const resetAttempts: string[] = [];
+      let scratch: PixelCanvas | undefined;
+      let restore: (() => void) | undefined;
+      const convert = vi.fn(async (source: ImageBitmapSource) => {
+        // composeDurableDocument constructs its frame scratch before materializing
+        // any layer; only fault the conversion of that exact private canvas.
+        if (source !== (pixelCanvases[initialCanvasCount] as unknown as ImageBitmapSource)) return bitmapFor(source);
+        atPort = ledger.snapshot();
+        scratch = pixelCanvases[initialCanvasCount];
+        const target = scratch;
+        const values = { width: target.width, height: target.height };
+        for (const key of ['width', 'height'] as const) {
+          Object.defineProperty(target, key, {
+            configurable: true,
+            get: () => values[key],
+            set: (value: number) => {
+              resetAttempts.push(key);
+              if (fault === 'before-reset') throw cleanupError;
+              values[key] = value;
+              if (fault === 'after-reset') throw cleanupError;
+            },
+          });
+        }
+        restore = () => {
+          for (const key of ['width', 'height'] as const) {
+            Object.defineProperty(target, key, { configurable: true, writable: true, value: values[key] });
+          }
+        };
+        throw primary;
+      });
+      vi.stubGlobal('createImageBitmap', convert);
+      let outcome: Awaited<ReturnType<typeof navigate>> | undefined;
+      let opening: ReturnType<typeof startOpen> | undefined;
+      let observation: unknown;
+      try {
+        await act(async () => {
+          outcome = await navigate(editor);
+        });
+        expect(scratch, 'actual final composition reached the native conversion port').toBeDefined();
+        expect(resetAttempts).toEqual(['width', 'height']);
+        expect(outcome).toMatchObject({ status: 'legacy-fallback', reason: 'materialization-refused' });
+        expect(editor.live().durablePresentation.detail).toBe(primary.message);
+        expect(logicalState(editor.live())).toEqual(before);
+        const scope = openPhysicalScope();
+        const registry = getAssetRegistry().censusHoldings();
+        const presentation = editor.result.current.store.censusPresentationHoldings();
+        const scopeDebt = scope.memoryUnconfirmed();
+        if (scopeDebt) {
+          const allocations = pixelCanvases.length;
+          const nativeStarts = convert.mock.calls.length;
+          editor.stageNavigation();
+          await act(async () => {
+            expect((await navigate(editor)).status).not.toBe('durable');
+          });
+          expect(pixelCanvases).toHaveLength(allocations);
+          expect(convert.mock.calls).toHaveLength(nativeStarts);
+        }
+        opening = startOpen(editor);
+        ledger.assertConsistent();
+        const afterFailure = ledger.snapshot();
+        // Exercise the real lower file-header reservation boundary. This is NOT a
+        // full Open route and does not prove a native decode of the synthetic header.
+        const probe = await reserveFileOpen(pngHeaderFile(256, 1), ledger);
+        if (probe.ok) probe.pending.fail();
+        ledger.assertConsistent();
+        observation = {
+          atPortAvailable: atPort?.availableBytes,
+          afterFailureAvailable: afterFailure.availableBytes,
+          afterFailureLive: afterFailure.liveBytes,
+          afterFailurePending: afterFailure.unmaterializedBytes + afterFailure.headroomBytes,
+          fullBudgetGrant: probe.ok,
+          dimensions: [scratch!.width, scratch!.height],
+          stillHasOriginalPixels: pixel(scratch).join(',') === '255,0,0,255',
+          cleanupReported: report.mock.calls.some(([message]) =>
+            String(message).includes('Durable composition: cleanup failed after the composition failed')
+          ),
+          scopeDebt,
+          openStarts: opening.starts,
+          registryHasScratch: [...registry.assets, ...registry.cache].some(
+            ({ bitmap }) => (bitmap as unknown) === scratch
+          ),
+          presentationHasScratch: presentation.some(({ bitmap }) => (bitmap as unknown) === scratch),
+        };
+      } finally {
+        await opening?.release();
+        restore?.();
+        expect(openPhysicalScope().memoryUnconfirmed()).toBe(false);
+        expect(ledger.snapshot().availableBytes).toBe(1024);
+        setExportMemoryPolicy(null);
+      }
+      const fresh = startOpen(editor);
+      try {
+        expect(fresh.starts).toBe(1);
+      } finally {
+        await fresh.release();
+      }
+      if (fault === 'before-reset')
+        expect(observation).toMatchObject({ fullBudgetGrant: false, afterFailureAvailable: 976, afterFailureLive: 48 });
+      expect(observation).toMatchObject({
+        atPortAvailable: 928,
+        dimensions: fault === 'before-reset' ? [4, 3] : [0, 0],
+        cleanupReported: fault !== 'no-fault',
+        scopeDebt: fault === 'before-reset',
+        openStarts: fault === 'before-reset' ? 0 : 1,
+      });
+    }
+  );
+});
+
+describe('PEWORK-1924: already-converted bitmap when composition refuses', () => {
+  it.each(['close-refused', 'close-confirmed'] as const)(
+    'tracks a converted private bitmap through cleanup after reset throws (%s)',
+    async (fault) => {
+      const editor = mountEditor();
+      editor.stageNavigation();
+      const before = logicalState(editor.live());
+      const initialCanvasCount = pixelCanvases.length;
+      const ledger = new WorkspaceMemoryLedger(1024);
+      setExportMemoryPolicy({ ledger, canvasCopies: 1, encoderCopies: 0, qualified: true });
+      expect(getWorkspaceLedger()).toBe(ledger);
+      let atPort: ReturnType<WorkspaceMemoryLedger['snapshot']> | undefined;
+      const resetError = new Error('injected reset diagnostic after dimension changes');
+      const closeError = new Error('injected bitmap close refusal');
+      const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+      let scratch: PixelCanvas | undefined;
+      let output: ImageBitmap | undefined;
+      let realClose: (() => void) | undefined;
+      let closeAttempts = 0;
+      let restore: (() => void) | undefined;
+      const convert = vi.fn(async (source: ImageBitmapSource) => {
+        if (source !== (pixelCanvases[initialCanvasCount] as unknown as ImageBitmapSource)) return bitmapFor(source);
+        atPort = ledger.snapshot();
+        scratch = pixelCanvases[initialCanvasCount];
+        const target = scratch;
+        const values = { width: target.width, height: target.height };
+        for (const key of ['width', 'height'] as const) {
+          Object.defineProperty(target, key, {
+            configurable: true,
+            get: () => values[key],
+            set: (value: number) => {
+              values[key] = value;
+              throw resetError;
+            },
+          });
+        }
+        restore = () => {
+          for (const key of ['width', 'height'] as const) {
+            Object.defineProperty(target, key, { configurable: true, writable: true, value: values[key] });
+          }
+        };
+        output = bitmapFor(source);
+        realClose = output.close.bind(output);
+        vi.spyOn(output, 'close').mockImplementation(() => {
+          closeAttempts++;
+          if (fault === 'close-refused') throw closeError;
+          realClose!();
+        });
+        return output;
+      });
+      vi.stubGlobal('createImageBitmap', convert);
+      let opening: ReturnType<typeof startOpen> | undefined;
+      let observation: unknown;
+      try {
+        await act(async () => {
+          expect((await navigate(editor)).status).toBe('legacy-fallback');
+        });
+        expect(output).toBeDefined();
+        expect(scratch).toBeDefined();
+        expect(closeAttempts).toBe(1);
+        expect(editor.live().durablePresentation.detail).toBe('Multiple resource disposals failed');
+        expect(logicalState(editor.live())).toEqual(before);
+        const scope = openPhysicalScope();
+        const registry = getAssetRegistry().censusHoldings();
+        const presentation = editor.result.current.store.censusPresentationHoldings();
+        const scopeDebt = scope.memoryUnconfirmed();
+        if (scopeDebt) {
+          const allocations = pixelCanvases.length;
+          const nativeStarts = convert.mock.calls.length;
+          editor.stageNavigation();
+          await act(async () => {
+            expect((await navigate(editor)).status).not.toBe('durable');
+          });
+          expect(pixelCanvases).toHaveLength(allocations);
+          expect(convert.mock.calls).toHaveLength(nativeStarts);
+        }
+        opening = startOpen(editor);
+        ledger.assertConsistent();
+        const afterFailure = ledger.snapshot();
+        // Exercise the real lower file-header reservation boundary. This is NOT a
+        // full Open route and does not prove a native decode of the synthetic header.
+        const probe = await reserveFileOpen(pngHeaderFile(256, 1), ledger);
+        if (probe.ok) probe.pending.fail();
+        ledger.assertConsistent();
+        observation = {
+          atPortAvailable: atPort?.availableBytes,
+          afterFailureAvailable: afterFailure.availableBytes,
+          afterFailureLive: afterFailure.liveBytes,
+          afterFailurePending: afterFailure.unmaterializedBytes + afterFailure.headroomBytes,
+          fullBudgetGrant: probe.ok,
+          scratchDimensions: [scratch!.width, scratch!.height],
+          outputPixel: pixel(output),
+          closeAttempts,
+          scopeDebt,
+          openStarts: opening.starts,
+          registryHasBitmap: [...registry.assets, ...registry.cache].some(({ bitmap }) => bitmap === output),
+          presentationHasBitmap: presentation.some(({ bitmap }) => bitmap === output),
+          cleanupReported: report.mock.calls.some(([message]) =>
+            String(message).includes('Durable composition: cleanup failed after the composition failed')
+          ),
+        };
+      } finally {
+        await opening?.release();
+        restore?.();
+        if (fault === 'close-refused' && output && realClose) vi.mocked(output.close).mockImplementation(realClose);
+        expect(openPhysicalScope().memoryUnconfirmed()).toBe(false);
+        expect(ledger.snapshot().availableBytes).toBe(1024);
+        setExportMemoryPolicy(null);
+      }
+      const fresh = startOpen(editor);
+      try {
+        expect(fresh.starts).toBe(1);
+      } finally {
+        await fresh.release();
+      }
+      if (fault === 'close-refused')
+        expect(observation).toMatchObject({ fullBudgetGrant: false, afterFailureAvailable: 976, afterFailureLive: 48 });
+      expect(observation).toMatchObject({
+        atPortAvailable: 928,
+        scratchDimensions: [0, 0],
+        outputPixel: fault === 'close-refused' ? [255, 0, 0, 255] : [0, 0, 0, 0],
+        closeAttempts: fault === 'close-refused' ? expect.any(Number) : 1,
+        scopeDebt: fault === 'close-refused',
+        openStarts: fault === 'close-refused' ? 0 : 1,
+        cleanupReported: fault === 'close-refused',
+      });
+    }
+  );
+});
+
+describe('PEDEC-50: idle composition must honor qualified ledger capacity', () => {
+  it.each([0, 48, 92, 1024])('checks capacity before allocation (available %s)', async (available) => {
+    const editor = mountEditor();
+    editor.stageNavigation();
+    const before = logicalState(editor.live());
+    const initialCanvasCount = pixelCanvases.length;
+    const ledger = new WorkspaceMemoryLedger(1024);
+    // Legitimately acquired byte capacity, not a held foreground/heavy owner.
+    const backing =
+      available < 1024
+        ? ownedBitmapFrom({
+            width: (1024 - available) / 4,
+            height: 1,
+            data: new Uint8ClampedArray(1024 - available).fill(127),
+            colorSpace: 'srgb',
+          } as ImageData)
+        : undefined;
+    const retained = backing ? ledger.adopt(backing, 1024 - available) : undefined;
+    setExportMemoryPolicy({ ledger, canvasCopies: 1, encoderCopies: 0, qualified: true });
+    const native = vi.mocked(createImageBitmap);
+    const calls = native.mock.calls.length;
+    const atPort: ReturnType<WorkspaceMemoryLedger['snapshot']>[] = [];
+    native.mockImplementation(async (source) => {
+      atPort.push(ledger.snapshot());
+      return bitmapFor(source);
+    });
+    let outcome: Awaited<ReturnType<typeof navigate>> | undefined;
+    let observed: unknown;
+    try {
+      expect(getWorkspaceLedger()).toBe(ledger);
+      expect(ledger.snapshot().availableBytes).toBe(available);
+      await act(async () => {
+        outcome = await navigate(editor);
+      });
+      ledger.assertConsistent();
+      expect(logicalState(editor.live())).toEqual(before);
+      observed = {
+        allocations: pixelCanvases.length - initialCanvasCount,
+        nativeStarts: native.mock.calls.length - calls,
+        availableAtNative: atPort.map((s) => s.availableBytes),
+        liveAtNative: atPort.map((s) => s.liveBytes),
+        pendingAtNative: atPort.map((s) => s.unmaterializedBytes + s.headroomBytes),
+        outcome: outcome?.status,
+        availableAfter: ledger.snapshot().availableBytes,
+      };
+    } finally {
+      backing?.close();
+      retained?.release();
+      setExportMemoryPolicy(null);
+    }
+    if (available < 96) {
+      expect(observed).toMatchObject({ allocations: 0, nativeStarts: 0, availableAfter: available });
+      expect(outcome?.status).not.toBe('durable');
+    } else {
+      expect(outcome?.status).toBe('durable');
+      expect(pixel(editor.live().layers.a?.tmpCanvas)).toEqual([255, 0, 0, 255]);
+    }
+  });
+});
+
+describe('PEDEC-50: accepted append may not start optional composition over budget', () => {
+  it.each([0, 1024])('preserves accepted append at qualified headroom %s', async (available) => {
+    const editor = mountEditor();
+    const before = editor.live();
+    const initialCanvasCount = pixelCanvases.length;
+    const ledger = new WorkspaceMemoryLedger(1024);
+    const backing =
+      available === 0
+        ? ownedBitmapFrom({
+            width: 256,
+            height: 1,
+            data: new Uint8ClampedArray(1024).fill(127),
+            colorSpace: 'srgb',
+          } as ImageData)
+        : undefined;
+    const retained = backing ? ledger.adopt(backing, 1024) : undefined;
+    setExportMemoryPolicy({ ledger, canvasCopies: 1, encoderCopies: 0, qualified: true });
+    const native = vi.mocked(createImageBitmap);
+    const calls = native.mock.calls.length;
+    const atPort: ReturnType<WorkspaceMemoryLedger['snapshot']>[] = [];
+    native.mockImplementation(async (source) => {
+      atPort.push(ledger.snapshot());
+      return bitmapFor(source);
+    });
+    const compose = vi.spyOn(compositor, 'composeDurableDocument');
+    let observed: unknown;
+    try {
+      expect(getWorkspaceLedger()).toBe(ledger);
+      expect(ledger.snapshot().availableBytes).toBe(available);
+      editor.append();
+      await act(async () => {
+        await Promise.allSettled(compose.mock.results.map(({ value }) => value));
+      });
+      ledger.assertConsistent();
+      expect(editor.live().history).toHaveLength(before.history.length + 1);
+      expect(editor.live().layers.c).toBeDefined();
+      observed = {
+        allocations: pixelCanvases.length - initialCanvasCount,
+        nativeStarts: native.mock.calls.length - calls,
+        availableAtNative: atPort.map((s) => s.availableBytes),
+        liveAtNative: atPort.map((s) => s.liveBytes),
+        pendingAtNative: atPort.map((s) => s.unmaterializedBytes + s.headroomBytes),
+        selector: editor.live().renderSelector.source,
+        availableAfter: ledger.snapshot().availableBytes,
+      };
+    } finally {
+      backing?.close();
+      retained?.release();
+      setExportMemoryPolicy(null);
+    }
+    if (available === 0) {
+      expect(observed).toMatchObject({ allocations: 0, nativeStarts: 0, selector: 'legacy' });
+    } else {
+      expect(editor.live().renderSelector.source).toBe('durable');
+      expect(pixel(editor.live().layers.c?.tmpCanvas)).toEqual([0, 0, 255, 255]);
+    }
+  });
+});
+
+describe('PEDEC-50: qualified policy lifetime during durable composition', () => {
+  it.each([false, true])(
+    'does not replace the accounting authority while native conversion is pending (separate explicit reservation: %s)',
+    async (chargedControl) => {
+      const editor = mountEditor();
+      editor.stageNavigation();
+      const before = logicalState(editor.live());
+      const ledger = new WorkspaceMemoryLedger(1024);
+      const replacement = new WorkspaceMemoryLedger(1024);
+      const policy = { ledger, canvasCopies: 1, encoderCopies: 0, qualified: true };
+      const next = { ...policy, ledger: replacement };
+      setExportMemoryPolicy(policy);
+      const explicit = chargedControl ? ledger.reserve(48) : undefined;
+      const port = holdBitmap();
+      const navigation = navigate(editor);
+      let observed: unknown;
+      try {
+        await port.waitForStart(navigation);
+        expect(port.results).toHaveLength(0);
+        ledger.assertConsistent();
+        const duringNative = ledger.snapshot();
+        let swapThrew = false;
+        try {
+          setExportMemoryPolicy(next);
+        } catch {
+          swapThrew = true;
+        }
+        observed = {
+          oldLive: duringNative.liveBytes,
+          oldPending: duringNative.unmaterializedBytes + duringNative.headroomBytes,
+          swapThrew,
+          currentIsOld: getWorkspaceLedger() === ledger,
+          currentIsNew: getWorkspaceLedger() === replacement,
+          stillPending: port.results.length === 0,
+        };
+      } finally {
+        await act(async () => {
+          port.finish();
+          expect((await navigation).status).toBe('durable');
+        });
+        explicit?.fail();
+        // Restore/remove only after native settlement in the scratch fixture.
+        // No claim that current production startup dynamically swaps a policy.
+        setExportMemoryPolicy(null);
+      }
+      expect(logicalState(editor.live())).toEqual(before);
+      expect(pixel(editor.live().layers.a?.tmpCanvas)).toEqual([255, 0, 0, 255]);
+      expect(observed).toMatchObject({ swapThrew: true, currentIsOld: true, stillPending: true });
+    }
+  );
+});
+
+it('preserves accepted durable publication when its final private bitmap refuses retirement', async () => {
+  const editor = mountEditor();
+  editor.stageNavigation();
+  const before = logicalState(editor.live());
+  const ledger = new WorkspaceMemoryLedger(1024);
+  setExportMemoryPolicy({ ledger, canvasCopies: 1, encoderCopies: 0, qualified: true });
+  const canvasIndex = pixelCanvases.length;
+  const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+  let output: ImageBitmap | undefined;
+  let realClose: (() => void) | undefined;
+  vi.stubGlobal('createImageBitmap', async (source: ImageBitmapSource) => {
+    const bitmap = bitmapFor(source);
+    if (source === (pixelCanvases[canvasIndex] as unknown as ImageBitmapSource)) {
+      output = bitmap;
+      realClose = bitmap.close.bind(bitmap);
+      vi.spyOn(bitmap, 'close').mockImplementation(() => {
+        throw new Error('injected final private bitmap retirement failure');
+      });
+    }
+    return bitmap;
+  });
+  let opening: ReturnType<typeof startOpen> | undefined;
+  try {
+    await act(async () => {
+      expect((await navigate(editor)).status).toBe('durable');
+    });
+    expect(logicalState(editor.live())).toEqual(before);
+    expect(pixel(editor.live().layers.a?.tmpCanvas)).toEqual([255, 0, 0, 255]);
+    expect(pixel(output)).toEqual([255, 0, 0, 255]);
+    expect(report).toHaveBeenCalledWith(
+      'Unable to retire durable composition backing',
+      expect.objectContaining({ message: 'injected final private bitmap retirement failure' })
+    );
+    expect(openPhysicalScope().heavyHeld()).toBe(false);
+    expect(openPhysicalScope().memoryUnconfirmed()).toBe(true);
+    expect(ledger.snapshot()).toMatchObject({ liveBytes: 48, availableBytes: 976 });
+    opening = startOpen(editor);
+    expect(opening.starts).toBe(0);
+    expect(() => setExportMemoryPolicy(null)).toThrow('still in use');
+  } finally {
+    await opening?.release();
+    if (output && realClose) vi.mocked(output.close).mockImplementation(realClose);
+    expect(openPhysicalScope().memoryUnconfirmed()).toBe(false);
+    expect(ledger.snapshot().availableBytes).toBe(1024);
+    setExportMemoryPolicy(null);
+  }
+  expect(pixel(output)).toEqual([0, 0, 0, 0]);
+  const fresh = startOpen(editor);
+  try {
+    expect(fresh.starts).toBe(1);
+  } finally {
+    await fresh.release();
+  }
 });

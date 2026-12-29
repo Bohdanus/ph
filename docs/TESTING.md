@@ -546,7 +546,9 @@ the child exit and signal, completeness and every contributing cause. A Linux
   Testing build in `scripts/chrome-for-testing.ts`; each run reports the launched
   browser version, and CI fails if it differs from the pin. A deliberate browser
   update changes the Chrome for Testing pin and `@playwright/test` together in a
-  reviewed change. The cross-platform export-baseline workflow
+  reviewed change. Dependabot keeps Playwright out of its grouped minor and patch
+  pull request, so a Playwright proposal arrives on its own; do not merge it
+  without the matching pin. The cross-platform export-baseline workflow
   (`capture-platform-export-baselines.yml`) includes a `browser-version.txt`
   sidecar in each platform artifact; preserve it with that artifact when
   reviewing or promoting the corresponding capture.

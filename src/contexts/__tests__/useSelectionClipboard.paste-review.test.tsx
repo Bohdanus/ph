@@ -768,9 +768,7 @@ describe('system PNG: the header is measured and the ledger answers before the d
       await act(async () => {
         requests.push(harness.result.current.clipboard.pasteSystemClipboardImage());
         requests.push(harness.result.current.clipboard.pasteSystemClipboardImage());
-        await vi.waitFor(() =>
-          expect(releases.length + (harness.result.current.status?.refusal ? 1 : 0)).toBeGreaterThan(0)
-        );
+        await vi.waitFor(() => expect(releases.length).toBe(1));
       });
       return { harness, ledger, releases, requests };
     }
@@ -788,15 +786,18 @@ describe('system PNG: the header is measured and the ledger answers before the d
       expect(used(ledger)).toEqual({ live: rgba8(2, 2), unmaterialized: 0, headroom: 0 });
     });
 
-    it('admits both when the ledger holds two, and charges each its own raster', async () => {
+    it('admits only one even when the ledger holds two; after settlement a new paste is admitted', async () => {
       const { harness, ledger, releases, requests } = await raced(4 * rgba8(2, 2));
-      expect(used(ledger)).toEqual({ live: 0, unmaterialized: 2 * rgba8(2, 2), headroom: 2 * rgba8(2, 2) });
+      expect(used(ledger)).toEqual({ live: 0, unmaterialized: rgba8(2, 2), headroom: rgba8(2, 2) });
       let results: boolean[] = [];
       await act(async () => {
         for (const release of releases) release();
         results = await Promise.all(requests);
       });
-      expect(results).toEqual([true, true]);
+      expect(results).toEqual([true, false]);
+      expect(layerCount(harness)).toBe(2);
+      decode.mockImplementation(copyPixels);
+      expect(await pasteSystem(harness)).toBe(true);
       expect(layerCount(harness)).toBe(3);
       expect(used(ledger)).toEqual({ live: 2 * rgba8(2, 2), unmaterialized: 0, headroom: 0 });
       replaceDocument(harness);

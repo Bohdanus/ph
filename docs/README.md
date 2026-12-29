@@ -295,6 +295,7 @@ are **not current** and are not maintained as part of this hierarchy.
 | `VECTOR-PATH-RASTER.md`                      | Vector path model, analytic coverage rasterizer and feather reference (PEWORK-194)                                                      |
 | `LIQUIFY-FIELD.md`                           | Liquify displacement-field contract, evidence ledger and open questions (PEWORK-188)                                                    |
 | `BLUR-GALLERY.md`                            | Blur Gallery CPU reference (PEWORK-195): radius fields, disc gather, highlight boost, limits                                            |
+| `HISTORY-BRUSH.md`                           | History Brush research (PEWORK-1353): sources, what the replayed History forces, fixtures and captures still needed                     |
 | `HARDENING-HARVEST-HANDOFF-20261017.md`      | Dated handoff for the October 17 hardening sweep; its inventory and worktree dispositions are historical                                |
 | File                                         | What it is                                                                                                                              |
 | -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |

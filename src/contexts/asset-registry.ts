@@ -1,5 +1,6 @@
 import { v4 as uuidv4 } from 'uuid';
 
+import { pageView } from './open-physical-scope.ts';
 import { finishDisposals } from './disposal-errors.ts';
 import type { AssetId } from './history-model.ts';
 import type { BitmapSource } from './general-types.ts';
@@ -251,6 +252,8 @@ class RuntimeAssetRegistry {
     const storedBitmap = originalSourceType === 'image-bitmap' ? bitmap : immutableRasterCopy(bitmap);
     // A borrowed mutable input remains caller-owned, but its immutable copy
     // is always registry-owned and must be closed on final release.
+    pageView().noteBacking(bitmap);
+    pageView().noteBacking(storedBitmap);
     const ownership = originalSourceType === 'image-bitmap' ? requestedOwnership : 'adopt';
     const width = bitmapDimension(storedBitmap, 'width');
     const height = bitmapDimension(storedBitmap, 'height');
@@ -473,6 +476,7 @@ class RuntimeAssetRegistry {
           lastUsed: ++this.#clock,
           invalidated: false,
         };
+        pageView().noteBacking(result.bitmap);
         this.#cache.set(cacheKey, entry);
         this.#cacheBytes += entry.byteSize;
         // The new entry is already retained, so a throw here would strand it with no lease holder. A failed close of

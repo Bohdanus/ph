@@ -441,6 +441,41 @@ describe('Move tool layer nudge shortcuts', () => {
     }
   });
 
+  it.each(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'])(
+    'leaves %s to a focused slider, held or shifted, so its own step still happens',
+    (key) => {
+      enableNudging();
+      renderShortcuts();
+      const slider = document.createElement('input');
+      slider.type = 'range';
+      document.body.append(slider);
+
+      try {
+        for (const init of [{}, { repeat: true }, { shiftKey: true }]) {
+          expect(press(key, init, slider)).toBe(false);
+        }
+        expect(nudgeLayerByKeyboard).not.toHaveBeenCalled();
+      } finally {
+        slider.remove();
+      }
+    }
+  );
+
+  it('still nudges from a focused control that has no use for arrows', () => {
+    enableNudging();
+    renderShortcuts();
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    document.body.append(checkbox);
+
+    try {
+      expect(press('ArrowRight', {}, checkbox)).toBe(true);
+      expect(nudgeLayerByKeyboard).toHaveBeenCalledTimes(1);
+    } finally {
+      checkbox.remove();
+    }
+  });
+
   it('does not move the layer when a focused control already claimed the arrow key', () => {
     enableNudging();
     renderShortcuts();

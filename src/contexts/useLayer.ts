@@ -5,12 +5,13 @@ import { captureDataToken, checkDataToken } from '../engine/workspace/session-id
 import { useCallback, useEffect, useRef } from 'react';
 import { v4 as uuidv4 } from 'uuid';
 import { isEqual } from 'lodash-es';
-import { useStore, type StoreData } from './StoreContext.tsx';
+import { useStore, wasDocumentEditAccepted, type StoreData } from './StoreContext.tsx';
 import type { ReplacementApproval } from './UnsavedChangesContext.tsx';
 import type { BitmapSource, Ctx2D, Pos, RectXY, Size } from './general-types.ts';
 import { useSetToolArgs } from './set-tool-args.ts';
 import { StaleOwnerError } from './foreground-authority.ts';
 import type { ResultReceipt } from './open-decode-lane.ts';
+import { pageView } from './open-physical-scope.ts';
 import { admitAppendCopy } from './append-admission.ts';
 import {
   carryAppendRefusal,
@@ -639,8 +640,8 @@ export const useLayers = () => {
       return true;
     }
 
-    dispatch({
-      type: 'COMMIT_DOCUMENT_EDIT',
+    const action = {
+      type: 'COMMIT_DOCUMENT_EDIT' as const,
       payload: {
         updates: {
           layers: insertLayerRecordAfter(currentLayers, layer, historyItem.insertAfterLayerId),
@@ -648,7 +649,9 @@ export const useLayers = () => {
         },
         historyItem: entry,
       },
-    });
+    };
+    dispatch(action);
+    if (!wasDocumentEditAccepted(action)) return false;
     requestPresentation(layer);
     return true;
   };
@@ -823,11 +826,12 @@ export const useLayers = () => {
       statusScope: string;
     } | null = null;
     let transferred = false;
+    let privateRelease: (() => void) | undefined;
     // A new layer goes to the document it was asked for, so that one stays on screen until the raster is ready.
     const endWork = replaceDocument ? undefined : beginLayerWork(requestDocumentId);
     // The published raster changes hands: the presentation scope gets it, and its charge with it.
     const handOver = (published: ImageLayerSource['bitmap']) => {
-      const release = charge?.keep(published as ImageBitmap);
+      const release = privateRelease;
       // A replacement leaves the document a reason was about, so it takes none with it.
       if (publication && !replaceDocument) {
         carryAppendRefusal(publication.statusScope, commandStatusScope(getCurrentState()));
@@ -849,7 +853,13 @@ export const useLayers = () => {
         discardFilterGalleryDraftsBeforeLayerCommand();
         if (commitDirtyTool(false, undefined, { baseLayers: requestState.layers }) === null) return false;
       }
+      // Dirty-tool cleanup was an external callback boundary. Check immediately before native copy.
+      if (pageView().retryUnsettledMemory()) return false;
       bitmap = await immutableRaster(params.bitmap);
+      if (charge) {
+        privateRelease = charge.keep(bitmap as ImageBitmap);
+        if (!privateRelease) return false;
+      }
 
       // PEWORK-601: an edit made while the raster materialised is asked about. A request that can no longer open is not.
       while (
@@ -924,8 +934,15 @@ export const useLayers = () => {
         if (publication && isPublishedImage(publication.layerId, bitmap, publication.history)) {
           // A post-publication failure leaves the new layer and history live.
           handOver(bitmap);
-        } else if (ownsMaterializedBitmap) {
-          (bitmap as ImageBitmap).close();
+        } else if (privateRelease) {
+          privateRelease();
+        } else if (ownsMaterializedBitmap && !charge) {
+          // Replacement conversion remains the Open owner's private result.
+          const rejected = bitmap as ImageBitmap;
+          pageView().retire(rejected, () => {
+            rejected.close();
+            return true;
+          });
         }
       }
       // Only now that the copy is gone or was never made; a no-op once the charge moved to the published copy.
@@ -2381,12 +2398,26 @@ export const useLayers = () => {
       const canvas = canvasRef.current;
       if (!canvas) return 'deferred';
 
-      const setDevPaintState = (source: 'pending' | 'rendering' | 'durable' | 'legacy' | 'failed', cursor: number) => {
+      const setDevPaintState = (
+        source: 'pending' | 'rendering' | 'durable' | 'legacy' | 'failed',
+        cursor: number,
+        previewLayerCount: number | null = null,
+        committedPaint: ReturnType<typeof paintedDocument> = null
+      ) => {
         if (!import.meta.env.DEV) return;
         if (canvas.dataset.presentationPaintSource !== source) canvas.dataset.presentationPaintSource = source;
         const cursorValue = String(cursor);
         if (canvas.dataset.presentationPaintCursor !== cursorValue)
           canvas.dataset.presentationPaintCursor = cursorValue;
+        if (previewLayerCount === null) delete canvas.dataset.presentationPreviewLayerCount;
+        else canvas.dataset.presentationPreviewLayerCount = String(previewLayerCount);
+        if (committedPaint) {
+          canvas.dataset.presentationPaintDocumentId = committedPaint.documentId;
+          canvas.dataset.presentationPaintSequence = String(committedPaint.paint);
+        } else {
+          delete canvas.dataset.presentationPaintDocumentId;
+          delete canvas.dataset.presentationPaintSequence;
+        }
       };
 
       // Navigation has moved logical state but no complete presentation authority
@@ -2439,7 +2470,12 @@ export const useLayers = () => {
           );
           // A preview is provisional: only committed pixels may be read back as this document's.
           if (!hasPreview) markPaintedDocument(canvas, documentId);
-          setDevPaintState(durableProjection ? 'durable' : 'legacy', durableProjection?.historyCursor ?? historyIndex);
+          setDevPaintState(
+            durableProjection ? 'durable' : 'legacy',
+            durableProjection?.historyCursor ?? historyIndex,
+            previewLayerIds.length,
+            import.meta.env.DEV && !hasPreview ? paintedDocument(canvas) : null
+          );
           return 'rendered';
         } else {
           setDevPaintState('failed', durableProjection?.historyCursor ?? historyIndex);

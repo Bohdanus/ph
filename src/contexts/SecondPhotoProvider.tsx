@@ -1,3 +1,5 @@
+import { pageView } from './open-physical-scope.ts';
+import { getWorkspaceLedger } from './open-admission-gate.ts';
 import { documentRequestCount } from '../hooks/document-requests.ts';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { v4 as uuidv4 } from 'uuid';
@@ -279,7 +281,18 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
         if (typeof globalThis.createImageBitmap !== 'function') {
           throw new Error('This browser cannot create a stable photo bitmap.');
         }
-        bitmap = await globalThis.createImageBitmap(image);
+        if (pageView().retryUnsettledMemory())
+          throw new Error('Photo admission refused: physical memory remains unsettled');
+        refuseIfStale(admission);
+        pageView().noteBacking(image);
+        const result = await globalThis.createImageBitmap(image);
+        // Do not assign a foreign result to this command's destructive cleanup slot.
+        if (getWorkspaceLedger()?.hasAllocation(result)) {
+          pageView().noteBacking(result);
+          throw new Error('The photo decoder returned an already-owned bitmap.');
+        }
+        if (!pageView().claimFreshBacking(result)) throw new Error('The photo decoder returned a known backing.');
+        bitmap = result;
         image.removeAttribute('src');
 
         const size = { width: bitmap.width, height: bitmap.height };

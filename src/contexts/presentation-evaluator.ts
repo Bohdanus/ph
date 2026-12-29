@@ -587,26 +587,33 @@ export function stageProcessorInput(
   // Each surface made here belongs to this call until the staging is handed over: a step that fails gives them back.
   const made: { width: number; height: number }[] = [];
   try {
-    const surface =
-      typeof OffscreenCanvas !== 'undefined'
-        ? new OffscreenCanvas(rasterSize.width, rasterSize.height)
-        : (() => {
-            if (typeof document === 'undefined') throw new Error('No canvas implementation is available');
-            const canvas = document.createElement('canvas');
-            canvas.width = rasterSize.width;
-            canvas.height = rasterSize.height;
-            return canvas;
-          })();
+    const offscreen = typeof OffscreenCanvas !== 'undefined';
+    if (!offscreen && typeof document === 'undefined') throw new Error('No canvas implementation is available');
+    const surface = offscreen
+      ? new OffscreenCanvas(rasterSize.width, rasterSize.height)
+      : document.createElement('canvas');
     made.push(surface);
+    // An element is sized only once it is tracked: a size setter that throws must not leave it unreleased.
+    if (!offscreen) {
+      surface.width = rasterSize.width;
+      surface.height = rasterSize.height;
+    }
     const context = surface.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
     if (!context) throw new Error('A 2D canvas context is required to stage a presented raster');
 
     context.save();
     try {
       drawEvaluatedPresentation(context, bitmap, evaluation, { kind: 'bounds' });
-    } finally {
-      context.restore();
+    } catch (error) {
+      // The draw's own failure is the one to report, even where the restore that follows it fails too.
+      try {
+        context.restore();
+      } catch {
+        // The draw error stands.
+      }
+      throw error;
     }
+    context.restore();
 
     const physical = options.preserveBacking
       ? renderRasterBacking(bitmap, untransformedRasterSize, evaluation, options.maxPixelCount)

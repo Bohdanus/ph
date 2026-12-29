@@ -1,3 +1,4 @@
+import { pageView } from './open-physical-scope.ts';
 import { finishDisposals } from './disposal-errors.ts';
 import { isEqual } from 'lodash-es';
 
@@ -44,7 +45,21 @@ function isOwnedPresentationBitmap(bitmap: BitmapSource): bitmap is ImageBitmap 
  * never owned here and is never passed in.
  */
 export function closePresentationBitmap(bitmap: BitmapSource): void {
-  if (isOwnedPresentationBitmap(bitmap)) bitmap.close();
+  if (isOwnedPresentationBitmap(bitmap)) {
+    let failure: unknown;
+    if (
+      !pageView().retire(bitmap, () => {
+        try {
+          bitmap.close();
+          return true;
+        } catch (error) {
+          failure = error;
+          return false;
+        }
+      })
+    )
+      throw failure ?? new Error('Presentation bitmap retirement remains unsettled');
+  }
 }
 
 export function isSamePresentationCanvas(layer: Layer | undefined, canvas: BitmapSource | null | undefined): boolean {
@@ -242,6 +257,7 @@ export class DocumentPresentationScope {
       closePresentationBitmap(bitmap);
       return;
     }
+    pageView().noteBacking(bitmap);
     const owned = this.published.get(documentId) ?? new Set<BitmapSource>();
     if (owned.has(bitmap)) return;
     owned.add(bitmap);

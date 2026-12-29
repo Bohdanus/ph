@@ -280,31 +280,8 @@ function retirePass(data: ImageUploadResponse, failures: unknown[]): boolean {
  */
 function discard(data: ImageUploadResponse, scope: OpenPhysicalScope) {
   const failures: unknown[] = [];
-  if (retirePass(data, failures)) {
-    try {
-      // One question for each result and scope, kept by identity and made without anything that can fail: a hand-back never throws,
-      // whatever it is handing back. A result that is handed back twice keeps the question it already has.
-      let perScope = unretiredQuestions.get(data);
-      if (perScope === undefined) {
-        perScope = new WeakSet();
-        unretiredQuestions.set(data, perScope);
-      }
-      if (!perScope.has(scope)) {
-        const held = perScope;
-        held.add(scope);
-        const unregister = scope.registerQuestion('open-decode-lane: unretired result', () => {
-          const stillUnconfirmed = retirePass(data, []);
-          if (!stillUnconfirmed) {
-            unregister();
-            held.delete(scope);
-          }
-          return stillUnconfirmed;
-        });
-      }
-    } catch (error) {
-      failures.push(error);
-    }
-  }
+  // Enrol before executing even the first cleanup callback: another producer must not start from inside it.
+  scope.retire(data, () => !retirePass(data, failures));
   if (failures.length > 0) {
     // Reporting is the last thing a hand-back does and never decides it: a console that throws must not skip what follows.
     try {
@@ -748,7 +725,7 @@ export function createOpenDecodeLane(
 
 const heldUploads = new WeakMap<ImageUploadResponse, OpenClaim>();
 /** The key of the question a result that could not be confirmed freed left with a scope: one for each result, whatever the scope. */
-const unretiredQuestions = new WeakMap<ImageUploadResponse, WeakSet<object>>();
+
 /** What `publishUpload` has been given: a picker request's data is published once. */
 const publishedUploads = new WeakSet<ImageUploadResponse>();
 

@@ -140,6 +140,11 @@ const REVIEWED = {
     scope: 'Pure in-memory pagination and authorization fixtures; no external resources.',
     patterns: ``,
   },
+  'king-evidence-append.test.mjs': {
+    scope:
+      'Reads the documented SQL from one repository file and runs it in an isolated in-memory PostgreSQL WASM database; no filesystem writes, network, subprocess or live King access.',
+    patterns: ``,
+  },
   'king-retrieval-postgres.test.mjs': {
     scope:
       'Creates an isolated in-memory PostgreSQL WASM database for scoped retrieval tests; no filesystem, network, subprocess or live King access.',
@@ -656,16 +661,11 @@ const REVIEWED = {
   'orphan-branches.test.mjs': {
     scope:
       'Git fixtures use unique temporary repositories for merge conflicts, renames, ambiguous refs and read-only reporting; all writes and Git commands stay inside those fixtures.',
-    patterns: `filesystem-write:mkdirSync=1 filesystem-write:mkdtempSync=5 filesystem-write:rmSync=11 filesystem-write:writeFileSync=12 subprocess:execFileSync=16`,
+    patterns: `filesystem-write:mkdirSync=1 filesystem-write:mkdtempSync=5 filesystem-write:rmSync=12 filesystem-write:writeFileSync=12 subprocess:execFileSync=18`,
   },
   'orphan-branches.review-gaps.test.mjs': {
     scope:
       'Pure orphan-scan tests over an injected git runner and a frozen clock; the test performs no filesystem, network or subprocess operations.',
-    patterns: ``,
-  },
-  'orphan-branches.open-defect.test.mjs': {
-    scope:
-      'Pure orphan-scan tripwire over an injected git runner and a frozen clock; the test performs no filesystem, network or subprocess operations.',
     patterns: ``,
   },
   'ownership-orchestration.test.mjs': {
@@ -1004,8 +1004,8 @@ const REVIEWED = {
   },
   'publication-batch.test.mjs': {
     scope:
-      'Disposable work repository, linked worktree, two local bare remotes and their hooks, created under one unique OS temporary directory per test and removed afterwards; scripts are copied from this repository into it (read-only source). Children are git, npm, node and the fixture hooks, with an isolated HOME and git config and every inherited GIT_*/PH_* variable removed; the one hook that kills a process kills its own parent receive-pack. No network. Skipped on Windows.',
-    patterns: `filesystem-write:chmodSync=3 filesystem-write:cpSync=2 filesystem-write:mkdirSync=3 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=3 filesystem-write:writeFileSync=15 subprocess:execFileSync=1 subprocess:spawnSync=6`,
+      'Disposable work repository, linked worktree, two local bare remotes and their hooks, created under one unique OS temporary directory per test and removed afterwards; scripts and approved workflow fixture bytes are copied from this repository (read-only source). Children are git, npm, node and the fixture hooks, with an isolated HOME and git config and every inherited GIT_*/PH_* variable removed; the one hook that kills a process kills its own parent receive-pack. No network. Skipped on Windows.',
+    patterns: `filesystem-write:chmodSync=3 filesystem-write:cpSync=3 filesystem-write:mkdirSync=4 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=3 filesystem-write:writeFileSync=17 subprocess:execFileSync=1 subprocess:spawnSync=6`,
   },
   'pinned-git-transport.test.mjs': {
     scope:

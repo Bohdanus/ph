@@ -1,3 +1,4 @@
+import { openPhysicalScope, pageView } from './open-physical-scope.ts';
 import { finishDisposals } from './disposal-errors.ts';
 import { createEditorAuthority, type EditorAuthority } from './editor-authority.ts';
 import { WorkspaceProviderWithAuthority } from './WorkspaceContext.tsx';
@@ -99,6 +100,7 @@ import {
 } from './history-append.ts';
 import { replayDurableAtCursor, replayDurableDocument, type DurableReplayLayer } from './durable-replay.ts';
 import { composeDurableDocument, DurableCompositionRefusal } from './durable-compositor.ts';
+import { getWorkspaceLedger } from './open-admission-gate.ts';
 import {
   durableLayerPresentationMismatch,
   projectDurableRender,
@@ -553,6 +555,12 @@ type InternalAction =
 type StoreAction = Action | InternalAction;
 
 export type PublicAction = Action;
+/** Exact public action identities whose authoritative state was installed; cleanup cannot revoke this receipt. */
+const acceptedEditActions = new WeakSet<object>();
+export function wasDocumentEditAccepted(action: PublicAction): boolean {
+  return acceptedEditActions.has(action);
+}
+
 export type StoreDispatch = Dispatch<PublicAction>;
 type ReplayAnchor = {
   attempt: number;
@@ -1637,6 +1645,8 @@ function retireDepartedPresentationBitmaps(
   state: StoreData,
   held?: ReplayAnchor | null
 ): void {
+  // A cleanup callback may have switched/parked the document. Never use another document's reachability.
+  if (state.documentId !== documentId) return;
   // The thunk is the cost control, not a style choice: `state` is the post-transition
   // record, and a document the scope has published nothing for has nothing to
   // retire, so walking the unbounded history to answer a question that cannot change
@@ -1815,6 +1825,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // actions rebase on the logical state. A concurrent render can represent an
   // older lane snapshot; syncing from it in an effect would rewind accepted work.
   const latestStateRef = useRef(storeState);
+  const queuedAppendRef = useRef<{ state: StoreData; document: DurableDocument } | null>(null);
+  const drainQueuedAppendRef = useRef<() => void>(() => undefined);
   const getCurrentState = useCallback(() => latestStateRef.current, []);
   const [authority] = useState(createEditorAuthority);
   // Documents that are open but not live (PEWORK-578). Their assets and presentation caches must outlive the id change that
@@ -2036,6 +2048,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         baselineAssetGeneration: registry.getDocumentGeneration(state.documentId),
         operationSetRevision: document.durableRevision,
         assetRegistry: registry,
+        memoryLedger: getWorkspaceLedger(),
       });
       assertFresh();
       detached = composite.takeLayers();
@@ -2156,15 +2169,34 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       detached = undefined;
       return { status: 'durable', layers: projection.layers, frame: projection.frame, cursor: durableCursor };
     } catch (error) {
-      detached?.release();
+      try {
+        detached?.release();
+      } catch (cleanupError) {
+        try {
+          console.error('Unable to release refused durable presentation layers', cleanupError);
+        } catch {
+          // The primary refusal remains authoritative.
+        }
+      }
       const reason: DurablePresentationReason = error instanceof DurableCompositionRefusal ? error.code : failureReason;
       const detail = error instanceof Error ? error.message : String(error);
       const accepted = publishRecord({ status: 'legacy-fallback', cursor: durableCursor, reason, detail });
       if (!accepted || String(reason) === 'stale') return { status: 'stale', reason: 'stale', cursor: durableCursor };
       return { status: 'legacy-fallback', reason, cursor: durableCursor };
     } finally {
-      composite?.release();
-      releaseHeavy?.();
+      try {
+        composite?.release();
+      } catch (cleanupError) {
+        // The compositor retains a failed private-backing retirement. Its
+        // cleanup diagnostic cannot undo an accepted presentation or edit.
+        try {
+          console.error('Unable to retire durable composition backing', cleanupError);
+        } catch {
+          // The accepted outcome or primary refusal stands.
+        }
+      } finally {
+        releaseHeavy?.();
+      }
     }
   };
 
@@ -2181,8 +2213,30 @@ export function StoreProvider({ children }: { children: ReactNode }) {
    * names the same logical state. This keeps pointer previews paintable while the durable
    * cache is in flight; navigation remains the only path that requires a pending selector.
    */
-  const publishDurableAppendPresentation = (state: StoreData, document: DurableDocument) =>
-    publishDurablePresentation(state, document, document.cursor, true);
+  const publishDurableAppendPresentation = (state: StoreData, document: DurableDocument) => {
+    if (pageView().heavyHeld()) {
+      // The newest logical commit is already visible through legacy. Coalesce only its optional
+      // background presentation, never run two producers concurrently.
+      queuedAppendRef.current = { state, document };
+      return;
+    }
+    void publishDurablePresentation(state, document, document.cursor, true);
+  };
+  const drainQueuedAppend = () => {
+    const queued = queuedAppendRef.current;
+    if (!queued || pageView().heavyHeld()) return;
+    queuedAppendRef.current = null;
+    const latest = latestStateRef.current;
+    if (
+      !isStoreMountedRef.current ||
+      latest.documentId !== queued.state.documentId ||
+      latest.documentRevision !== queued.state.documentRevision ||
+      latest.historyIndex !== queued.state.historyIndex ||
+      latest.durableDocument !== queued.document
+    )
+      return;
+    void publishDurablePresentation(latest, queued.document, queued.document.cursor, true);
+  };
 
   /**
    * Disposes the live document that is being replaced or closed. Its memory charge stays held until the effect that
@@ -2272,33 +2326,55 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       // retirement call after the publication below, which has to consult the
       // history because a replaced cache may be an adopted raster that live
       // history still names.
-      const promotions = action.payload.promotions.filter(({ layerId, canvas, bitmap }) => {
+      const promotions: Array<(typeof action.payload.promotions)[number]> = [];
+      const superseded: BitmapSource[] = [];
+      for (const { layerId, canvas, bitmap } of action.payload.promotions) {
         if (isSamePresentationCanvas(currentState.layers[layerId], canvas)) {
           presentationScope.trackPublished(currentState.documentId, bitmap);
-          return true;
+          promotions.push({ layerId, canvas, bitmap });
+        } else {
+          superseded.push(bitmap);
         }
-        // A failed close must not abort the filter: the promotions after this one still have to publish.
-        try {
-          closePresentationBitmap(bitmap);
-        } catch (error) {
-          console.error('Unable to close a superseded presentation bitmap', error);
+      }
+
+      // Capture the accepted identity set before cleanup: a bitmap can be aliased
+      // by both a stale request and a current request in this batch. The stale
+      // request must never close the object that the accepted request publishes.
+      const acceptedBitmaps = new Set(promotions.map(({ bitmap }) => bitmap));
+      const staleBitmaps = [...new Set(superseded)].filter((bitmap) => !acceptedBitmaps.has(bitmap));
+      const closeStaleBitmaps = () => {
+        // A failed close must not abort the remaining stale cleanup.
+        for (const bitmap of staleBitmaps) {
+          try {
+            closePresentationBitmap(bitmap);
+          } catch (error) {
+            console.error('Unable to close a superseded presentation bitmap', error);
+          }
         }
-        return false;
-      });
-      if (!promotions.length) return;
+      };
+
+      if (!promotions.length) {
+        closeStaleBitmaps();
+        return;
+      }
       const accepted: Extract<Action, { type: 'PROMOTE_LAYER_PRESENTATIONS' }> =
         promotions.length === action.payload.promotions.length
           ? action
           : { type: 'PROMOTE_LAYER_PRESENTATIONS', payload: { promotions } };
-      latestStateRef.current = reducer(currentState, accepted);
-      rawDispatch(accepted);
-      // Retire only after the publication, so a dropped update can never leave a
-      // live layer pointing at a closed bitmap. The replaced cache is not retired
-      // by name: an ADOPTED raster — an import, a merge, a document import — is
-      // also named by the layer's `source` and by the `layerSource`/`args`
-      // reference a history entry retains, so `history-replay` reads it back on
-      // undo. Retiring by name here closed it under a live history entry, and
-      // the next undo of the import then drew from a closed bitmap.
+      const nextState = reducer(currentState, accepted);
+      latestStateRef.current = nextState;
+      try {
+        rawDispatch(accepted);
+      } finally {
+        // Publication is the point of no return. Cleanup callbacks may re-enter
+        // dispatch, so they run only after the synchronous authority and React
+        // reducer have received the accepted promotion. No captured pre-cleanup
+        // state is written after this point.
+        closeStaleBitmaps();
+      }
+      // Retirement can also invoke external close callbacks. Re-entrant actions
+      // from stale cleanup have already been accepted, so retire against the
+      // latest synchronous state rather than the pre-cleanup promotion snapshot.
       retireDepartedPresentationBitmaps(
         presentationScope,
         currentState.documentId,
@@ -2612,7 +2688,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           console.error('Unable to plan a durable append publication; rebuilding the durable document', error);
         }
         if (published) {
+          if (latestStateRef.current !== currentState) {
+            published.transaction.rollback();
+            return;
+          }
           latestStateRef.current = published.state;
+          acceptedEditActions.add(action);
           rawDispatch(published.action);
           // Past `rawDispatch` the append is published, so a failure here is
           // contained: reported, and never re-entered through the rebuild. The
@@ -2687,7 +2768,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         durableStatus: converted.status,
         durableDiagnostics: converted.diagnostics,
       });
+      if (latestStateRef.current !== currentState) return;
       latestStateRef.current = nextState;
+      acceptedEditActions.add(action);
       rawDispatch(committedAction);
       // Retirement runs after the transition is published, and only against the
       // record that transition actually produced: a delete, a merge, and a
@@ -3053,11 +3136,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     [storeState.documentId, isStillOpen]
   );
   useLayoutEffect(() => {
+    drainQueuedAppendRef.current = drainQueuedAppend;
+  });
+  useLayoutEffect(() => {
     isStoreMountedRef.current = true;
     authority.mount(getCurrentState);
+    const stopIdle = openPhysicalScope().watchIdle(authority, () => drainQueuedAppendRef.current());
     selectionClipboardCharge.open();
     return () => {
       isStoreMountedRef.current = false;
+      stopIdle();
+      queuedAppendRef.current = null;
       authority.unmount();
       selectionClipboardCharge.close();
     };

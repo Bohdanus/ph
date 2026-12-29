@@ -552,7 +552,8 @@ describe('second-photo picker integration', () => {
   it.each([
     ['before decoding', 1],
     ['after the file was decoded', 2],
-    ['after the bitmap was made', 3],
+    ['immediately before native conversion', 3],
+    ['after the bitmap was made', 4],
   ])('says so and gives everything back when admission lapses %s', async (_when, lapsedOnCall) => {
     let calls = 0;
     const granted = await admissionMock.reserve();
@@ -560,7 +561,7 @@ describe('second-photo picker integration', () => {
     seedAndPick();
     await expectRefused('became unavailable');
     expect(loadDocumentFile).toHaveBeenCalledTimes(lapsedOnCall === 1 ? 0 : 1);
-    expect(bitmapClose).toHaveBeenCalledTimes(lapsedOnCall === 3 ? 1 : 0);
+    expect(bitmapClose).toHaveBeenCalledTimes(lapsedOnCall === 4 ? 1 : 0);
   });
 
   it('opens one picker per add and recovers from a dismissed or empty one', async () => {

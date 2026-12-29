@@ -501,8 +501,14 @@ const DesktopHeader = () => {
   });
 
   return (
+    // Every button in here keeps its Enter (PEWORK-1884, PEWORK-1887): the crop tool listens at window capture, ahead
+    // of a button's own activation. A button focused by a click therefore takes the next Enter, as with any other tool.
     <header
       data-chrome="header"
+      data-own-enter
+      // An open menu takes Escape wherever focus is: a clicked menu button does not get focus in every browser, and Tab
+      // leaves a menu open (PEWORK-1904). The crop tool listens at window capture, so this is how it knows to wait.
+      data-escape-first={openMenu !== null || undefined}
       className="flex h-[50px] items-center bg-[#212529] px-3 max-md:hidden [grid-area:header] dark:bg-gray-950"
     >
       {/* The document's top-level heading, so a screen-reader user has something to
