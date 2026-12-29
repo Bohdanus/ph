@@ -1,7 +1,7 @@
-import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { devNull, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { captureDisposalIndex, assertDisposalIndexUnchanged } from '../lib/ownership/index-custody.mjs';
@@ -10,25 +10,17 @@ import { registerMainWorktree } from '../main-worktree-guard.mjs';
 
 vi.setConfig({ testTimeout: 60_000 });
 
-// The long form of a new temporary directory: a Windows one can be an 8.3 name, which Git reports differently.
-const temporary = (prefix) => realpathSync.native(mkdtempSync(join(tmpdir(), prefix)));
-// A real empty file, not os.devNull: Git for Windows cannot open `\\.\nul` as a configuration file (PEWORK-1888).
-const configHome = temporary('ph-disposal-index-config-');
-const emptyConfig = join(configHome, 'gitconfig');
-writeFileSync(emptyConfig, '');
-afterAll(() => rmSync(configHome, { recursive: true, force: true }));
-
 const roots = [];
 const env = {
   PATH: process.env.PATH,
   SystemRoot: process.env.SystemRoot,
   HOME: tmpdir(),
-  GIT_CONFIG_GLOBAL: emptyConfig,
+  GIT_CONFIG_GLOBAL: devNull,
   GIT_CONFIG_NOSYSTEM: '1',
   GIT_OPTIONAL_LOCKS: '0',
 };
 function fixture() {
-  const root = temporary('ph-disposal-index-');
+  const root = mkdtempSync(join(tmpdir(), 'ph-disposal-index-'));
   roots.push(root);
   const git = (cwd, ...args) => execFileSync('git', args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
   const str = (cwd, ...args) =>
