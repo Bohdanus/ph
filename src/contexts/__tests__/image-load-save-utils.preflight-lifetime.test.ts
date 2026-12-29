@@ -428,6 +428,21 @@ describe('a decoded image that nobody will take any more', () => {
     return { removeAttribute, image: { width: 1, height: 1, removeAttribute } as unknown as HTMLImageElement };
   };
 
+  it.each([true, false])('keeps an AVIF codec rejection only while wanted: %s', async (wanted) => {
+    const { file } = countedFile(Uint8Array.from(ascii('xxxxftypavifavifmif1')), 'photo.avif', 'image/avif');
+    const codecError = new Error('AVIF codec rejected');
+    let interested = true;
+    loadAvifFile.mockImplementation(async (_file, checkWanted: () => void) => {
+      checkWanted();
+      interested = wanted;
+      throw codecError;
+    });
+
+    await expect(loadDocumentFile(file, { isWanted: () => interested })).rejects.toThrow(
+      wanted ? codecError.message : SUPERSEDED
+    );
+  });
+
   it.each([
     ['TIFF', loadTiffFile, 'photo.tif', 'image/tiff', Uint8Array.from([0x49, 0x49, 0x2a, 0x00])],
     ['BMP', loadBmpFile, 'photo.bmp', 'image/bmp', Uint8Array.from(ascii('BM        '))],
