@@ -1,0 +1,118 @@
+import { expect, test, type Page } from './fixtures/extended-test';
+import { drawLine, getWorkspaceCanvas } from './helpers/canvas-helpers';
+import { clickToolButton, openToolFlyout, selectFromFlyout } from './helpers/toolbar-helpers';
+
+const rows = (page: Page) => page.getByTitle('Click to go back to this state');
+const workspace = (page: Page) => page.getByTestId('workspace-container');
+
+async function overlay(page: Page) {
+  return page.getByTestId('tool-overlay-canvas').evaluate((element) => {
+    const canvas = element as HTMLCanvasElement;
+    const { width, height } = canvas;
+    const data = canvas.getContext('2d')!.getImageData(0, 0, width, height).data;
+    let painted = 0;
+    for (let i = 3; i < data.length; i += 4) if (data[i]) painted++;
+    return { width, height, painted, pixels: canvas.toDataURL() };
+  });
+}
+
+test('Enter and Escape on a rail flyout leave the Crop draft and frame intact', async ({ page }) => {
+  await page.goto('/');
+  const canvas = getWorkspaceCanvas(page);
+  await expect(canvas).toBeVisible();
+  await clickToolButton(page, 'crop');
+  await drawLine(page, (await canvas.boundingBox())!, 120, 120, 320, 260, { steps: 8 });
+  const apply = page.getByRole('button', { name: 'Apply', exact: true });
+  await expect(apply).toBeEnabled();
+  const before = await rows(page).count();
+  const outline = page.getByTestId('crop-selection-outline');
+  await expect(outline).toBeVisible();
+  const draft = await outline.boundingBox();
+  const frame = await canvas.evaluate((el) => (el as HTMLCanvasElement).toDataURL());
+  const tile = page.getByTestId('tool-button-freehand-lasso');
+  await tile.focus();
+  await page.keyboard.press('Enter');
+  await expect(tile).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.locator('[data-toolbar-flyout] [role=menuitemradio]').first()).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(tile).toBeFocused();
+  await expect(apply).toBeEnabled();
+  await expect(rows(page)).toHaveCount(before);
+  expect(await outline.boundingBox()).toEqual(draft);
+  expect((await canvas.evaluate((el) => (el as HTMLCanvasElement).toDataURL())) === frame).toBe(true);
+  await workspace(page).focus();
+  await page.keyboard.press('Enter');
+  await expect(rows(page)).toHaveCount(before + 1);
+});
+
+test('More takes Escape before Magnetic Lasso, then a canvas Escape clears the path', async ({ page }) => {
+  await page.setViewportSize({ width: 1420, height: 800 });
+  await page.goto('/');
+  const canvas = getWorkspaceCanvas(page);
+  await expect(canvas).toBeVisible();
+  await openToolFlyout(page, 'freehand-lasso');
+  await selectFromFlyout(page, { toolName: 'feather-magnetic-lasso', label: 'Magnetic Lasso Tool' });
+  const box = (await canvas.boundingBox())!;
+  const before = await rows(page).count();
+  for (const [x, y] of [
+    [0.38, 0.38],
+    [0.6, 0.4],
+    [0.56, 0.62],
+  ] as const) {
+    await page.mouse.click(box.x + x * box.width, box.y + y * box.height);
+  }
+  const more = page.getByRole('button', { name: 'More options' });
+  await more.click();
+  const slider = page.getByRole('slider', { name: /^Smooth \d+(?:\.\d+)?px$/ });
+  await expect(slider).toBeVisible();
+  expect(await slider.evaluate((el) => !!el.closest('[data-bar-overflow]'))).toBe(true);
+  await slider.focus();
+  await expect(slider).toBeFocused();
+  const draft = await overlay(page);
+  expect(draft.painted).toBeGreaterThan(0);
+  await page.keyboard.press('Escape');
+  await expect(more).toHaveAttribute('aria-expanded', 'false');
+  await expect(more).toBeFocused();
+  await expect(rows(page)).toHaveCount(before);
+  expect((await overlay(page)).pixels === draft.pixels).toBe(true);
+  await workspace(page).focus();
+  await page.keyboard.press('Escape');
+  await expect.poll(async () => (await overlay(page)).painted).toBe(0);
+  await expect(rows(page)).toHaveCount(before);
+});
+
+test('layer rename retains typing and Escape while a polygon waits for canvas Enter', async ({ page }) => {
+  await page.goto('/');
+  const canvas = getWorkspaceCanvas(page);
+  await expect(canvas).toBeVisible();
+  await openToolFlyout(page, 'freehand-lasso');
+  await selectFromFlyout(page, { toolName: 'polygonal-lasso', label: 'Polygonal Lasso Tool' });
+  const box = (await canvas.boundingBox())!;
+  for (const [x, y] of [
+    [0.35, 0.35],
+    [0.65, 0.35],
+    [0.6, 0.65],
+  ] as const) {
+    await page.mouse.click(box.x + x * box.width, box.y + y * box.height);
+  }
+  const name = page.getByTestId('layer-name').first();
+  const original = await name.innerText();
+  const before = await rows(page).count();
+  await name.dblclick();
+  await expect(name).toHaveAttribute('contenteditable', 'true');
+  await expect(name).toBeFocused();
+  const draft = await overlay(page);
+  expect(draft.painted).toBeGreaterThan(0);
+  await page.keyboard.press('Control+a');
+  await page.keyboard.type('oo');
+  await page.keyboard.press('Backspace');
+  await expect(name).toHaveText('o');
+  await page.keyboard.press('Escape');
+  await expect(name).toHaveText(original);
+  await expect(name).toHaveAttribute('contenteditable', 'false');
+  await expect(rows(page)).toHaveCount(before);
+  expect((await overlay(page)).pixels === draft.pixels).toBe(true);
+  await workspace(page).focus();
+  await page.keyboard.press('Enter');
+  await expect(rows(page)).toHaveCount(before + 1);
+});
