@@ -39,6 +39,10 @@ const AXE_RULES = [
   'aria-valid-attr-value',
 ];
 
+/** Frames the More membership must stay unchanged, and how long the bar gets to reach that. */
+const SETTLED_FRAMES = 6;
+const SETTLE_LIMIT_MS = 5_000;
+
 type Audit = { tool: string; issues: string[] };
 
 const GROUPS: readonly (readonly ToolbarTool[])[] = toolbarMap.flatMap((section) =>
@@ -143,6 +147,44 @@ async function auditCurrentBar(page: Page, tool: string, withAxe: boolean): Prom
   return { tool, issues };
 }
 
+/**
+ * Whether the settled bar has a More button. The bar re-measures while a panel mounts, so one look can catch a button
+ * that is about to go, and a click on it then waits for the whole test. Settled means unchanged for a few frames with
+ * the button shown exactly when controls were moved out of the row.
+ */
+async function settledMore(page: Page, limitMs: number = SETTLE_LIMIT_MS): Promise<boolean> {
+  const state = await page.evaluate(
+    async ({ barSelector, frames, limit }) => {
+      await document.fonts.ready;
+      const read = () => {
+        const bar = document.querySelector<HTMLElement>(barSelector);
+        const button = bar?.querySelector<HTMLElement>('button[aria-label="More options"]');
+        return {
+          more: !!button && button.getClientRects().length > 0,
+          moved: bar?.querySelectorAll('[data-bar-overflow]').length ?? 0,
+          width: bar?.scrollWidth ?? 0,
+        };
+      };
+      const deadline = performance.now() + limit;
+      let now = read();
+      let same = 0;
+      while (performance.now() < deadline) {
+        await new Promise(requestAnimationFrame);
+        const next = read();
+        same = JSON.stringify(next) === JSON.stringify(now) ? same + 1 : 0;
+        now = next;
+        if (same >= frames && now.more === now.moved > 0) return { ...now, settled: true };
+      }
+      return { ...now, settled: false };
+    },
+    { barSelector: BAR, frames: SETTLED_FRAMES, limit: limitMs }
+  );
+  if (!state.settled) {
+    throw new Error(`More did not settle: button ${state.more ? 'shown' : 'absent'}, ${state.moved} controls moved`);
+  }
+  return state.more;
+}
+
 async function auditGroup(
   page: Page,
   group: readonly ToolbarTool[],
@@ -156,10 +198,12 @@ async function auditGroup(
     try {
       await selectTool(page, group, tool);
       await expect(page.locator(BAR)).toBeVisible();
+      const hasMore = await settledMore(page);
       audits.push(await auditCurrentBar(page, label, true));
-      const more = page.getByRole('button', { name: 'More options' });
-      if ((await more.count()) > 0 && (await more.first().isVisible())) {
-        await more.first().click();
+      if (hasMore) {
+        const more = page.locator(BAR).getByRole('button', { name: 'More options' });
+        await more.click({ timeout: SETTLE_LIMIT_MS });
+        await expect(more).toHaveAttribute('aria-expanded', 'true');
         audits.push(await auditCurrentBar(page, `${label} with More open`, false));
         await page.keyboard.press('Escape');
       }
@@ -223,4 +267,33 @@ test.describe('the open More panel, against the accessibility rules', () => {
       expect((await audit()).violations).toEqual([]);
     });
   }
+});
+
+// PEWORK-1890: the two ways a single look at More misleads the audit.
+test.describe('the More readiness wait', () => {
+  const bar = (inner: string) => `<div data-chrome="options">${inner}</div>`;
+  const button = '<button aria-label="More options">More</button>';
+
+  test('reports no More once a button that was shown for a moment has gone', async ({ page }) => {
+    await page.setContent(bar(`<span data-bar-overflow>control</span>${button}`));
+    // The button goes on the second frame the wait itself asks for, so a single look would still report it.
+    await page.evaluate(() => {
+      const realFrame = window.requestAnimationFrame.bind(window);
+      let frames = 0;
+      window.requestAnimationFrame = (callback) => {
+        frames += 1;
+        if (frames === 2) {
+          document.querySelector('button')?.remove();
+          document.querySelector('[data-bar-overflow]')?.removeAttribute('data-bar-overflow');
+        }
+        return realFrame(callback);
+      };
+    });
+    expect(await settledMore(page)).toBe(false);
+  });
+
+  test('fails when controls were moved out but no More button reaches them', async ({ page }) => {
+    await page.setContent(bar('<span data-bar-overflow>control</span>'));
+    await expect(settledMore(page, 500)).rejects.toThrow(/button absent, 1 controls moved/);
+  });
 });

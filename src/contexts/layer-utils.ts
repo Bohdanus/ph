@@ -18,15 +18,93 @@ export function getSortedLayersArray(layersRecord: Record<LayerId, Layer>): Laye
   return Object.values(layersRecord).sort((a, b) => a.order - b.order);
 }
 
+/** A create records the layer it went above, and replay refuses when that layer is not there. */
+export class MissingInsertionAnchorError extends Error {
+  constructor(afterLayerId: LayerId) {
+    super(`Cannot insert a layer after missing layer "${afterLayerId}"`);
+    this.name = 'MissingInsertionAnchorError';
+  }
+}
+
 export function insertLayerRecordAfter(layers: LayersRecord, layer: Layer, afterLayerId?: LayerId): LayersRecord {
   // A record replacing one with its own id keeps that key's position, which breaks equal-order ties.
   if (afterLayerId === undefined) return { ...layers, [layer.id]: layer };
 
   const entries = Object.entries(layers).filter(([id]) => id !== layer.id);
   const anchorIndex = entries.findIndex(([id]) => id === afterLayerId);
-  if (anchorIndex < 0) throw new Error(`Cannot insert a layer after missing layer "${afterLayerId}"`);
+  if (anchorIndex < 0) throw new MissingInsertionAnchorError(afterLayerId);
   entries.splice(anchorIndex + 1, 0, [layer.id, layer]);
   return Object.fromEntries(entries);
+}
+
+/**
+ * Where a create goes when the layer it was added above is missing because the History row that made it is switched off
+ * (PEWORK-1882). Each switched-off layer keeps the layer it sits directly on, as if it were still there, and the
+ * recorded anchor is followed down through them. Anything else is handed back as recorded, so that it is still refused:
+ * an anchor no switched-off row made, one with nothing under it, one whose layer underneath has since been deleted,
+ * or one that a reorder has since disturbed.
+ */
+export function createInsertionAnchors() {
+  /** Switched-off layer to the layer directly under it, present or switched off; null once that cannot be told. */
+  const below = new Map<LayerId, LayerId | null>();
+
+  /** A layer went directly above `under`, so whatever switched-off layer sat there now sits on the new one. */
+  const insertedAbove = (under: LayerId, layerId: LayerId): void => {
+    for (const [id, value] of below) if (value === under && id !== layerId) below.set(id, layerId);
+  };
+
+  /** The highest switched-off layer stacked directly on `id`, or `id` itself. */
+  const topOfSwitchedOff = (id: LayerId): LayerId => {
+    const seen = new Set([id]);
+    let top = id;
+    for (const entries = [...below]; ;) {
+      const next = entries.find(([other, under]) => under === top && !seen.has(other));
+      if (!next) return top;
+      top = next[0];
+      seen.add(top);
+    }
+  };
+
+  return {
+    resolve(anchorId: LayerId | undefined, has: (id: LayerId) => boolean): LayerId | undefined {
+      const seen = new Set<LayerId>();
+      let id = anchorId;
+      while (id !== undefined && !has(id)) {
+        const next = below.get(id);
+        if (!next || seen.has(id)) return anchorId;
+        seen.add(id);
+        id = next;
+      }
+      return id;
+    },
+    /** A create that is switched on, with its anchor as recorded. */
+    added(layerId: LayerId, anchorId: LayerId | undefined): void {
+      if (anchorId !== undefined) insertedAbove(anchorId, layerId);
+    },
+    /** A switched-off create, with its anchor as recorded. `stack` is each present layer and its order. */
+    skip(layerId: LayerId, anchorId: LayerId | undefined, stack: ReadonlyArray<readonly [LayerId, number]>): void {
+      const present = new Set(stack.map(([id]) => id));
+      // A create that names a layer already there, or already switched off, gives that layer no new place.
+      if (present.has(layerId) || below.has(layerId)) return;
+      // With no anchor the layer would have gone on top, above any switched-off layer already up there.
+      const top = [...stack].sort((left, right) => left[1] - right[1]).at(-1)?.[0];
+      const under =
+        anchorId === undefined
+          ? top === undefined
+            ? undefined
+            : topOfSwitchedOff(top)
+          : present.has(anchorId) || below.has(anchorId)
+            ? anchorId
+            : undefined;
+      if (anchorId !== undefined && under !== undefined) insertedAbove(under, layerId);
+      below.set(layerId, under ?? null);
+    },
+    /** A reorder that is switched on named these layers: a switched-off layer on or under one of them is lost. */
+    reordered(...ids: ReadonlyArray<LayerId | null | undefined>): void {
+      const named = new Set(ids);
+      for (const [id, under] of below) if (named.has(id) || (under !== null && named.has(under))) below.set(id, null);
+    },
+  };
 }
 
 export function setLayerMapEntryAfter<T>(
@@ -42,7 +120,7 @@ export function setLayerMapEntryAfter<T>(
   }
 
   const anchorIndex = entries.findIndex(([id]) => id === afterLayerId);
-  if (anchorIndex < 0) throw new Error(`Cannot insert a layer after missing layer "${afterLayerId}"`);
+  if (anchorIndex < 0) throw new MissingInsertionAnchorError(afterLayerId);
   entries.splice(anchorIndex + 1, 0, [layerId, layer]);
   layers.clear();
   for (const [id, value] of entries) layers.set(id, value);
@@ -214,7 +292,7 @@ function getNameFromSource(source: LayerSource) {
 function orderImmediatelyAfter(layers: LayerOrderRecord, afterLayerId: LayerId): number {
   const ordered = Object.entries(layers).sort(([, left], [, right]) => left.order - right.order);
   const targetIndex = ordered.findIndex(([id]) => id === afterLayerId);
-  if (targetIndex < 0) throw new Error(`Cannot insert a layer after missing layer "${afterLayerId}"`);
+  if (targetIndex < 0) throw new MissingInsertionAnchorError(afterLayerId);
 
   const target = ordered[targetIndex]![1];
   if (!Number.isFinite(target.order)) {
