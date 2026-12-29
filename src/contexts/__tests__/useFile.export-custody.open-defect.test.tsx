@@ -10,6 +10,10 @@
  * the behaviour is missing; drop `.fails` when a repair lands. The composite release failure is injected: none has been
  * observed, and with no qualified policy the gate is dormant, so only the canvas tripwires describe behaviour that is
  * live today. A failing lease release itself is PEWORK-1241 (export-memory-gate.lease-settlement.open-defect.test.ts).
+ *
+ * A release that throws says nothing about the bytes. Only a composite seen to be gone may be credited back; otherwise
+ * the charge stays, and only work that does not fit beside it is refused. There is no way yet to drain such a charge
+ * later, so the retry after a drain is not pinned here.
  */
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useLayoutEffect } from 'react';
@@ -249,7 +253,7 @@ function setUp() {
     await waitFor(() => expect(encodes).toHaveLength(before + 1));
     return encodes[before]!;
   };
-  return { ledger, release, encodes, outcomes, pressSave, startEncode };
+  return { composite, ledger, release, encodes, outcomes, pressSave, startEncode };
 }
 
 const nextTask = () =>
@@ -263,6 +267,13 @@ const settle = (finish: () => void) =>
   });
 const failingRelease = () => {
   throw new Error('composite release failed');
+};
+/** Gives the composite's pixels back and only then fails: what is left is a late diagnostic, not a held raster. */
+const releaseThenFail = (composite: DurableComposite) => () => {
+  const pixels = composite.bitmap as HTMLCanvasElement;
+  pixels.width = 0;
+  pixels.height = 0;
+  failingRelease();
 };
 
 beforeEach(() => {
@@ -337,20 +348,35 @@ describe('export custody: controls on the failing paths', () => {
   });
 });
 
-describe('export custody: tripwires', () => {
-  it.fails('gives the lease back when the composite release throws', async () => {
-    const { ledger, release, startEncode } = setUp();
+describe('export custody: a release that cannot be confirmed', () => {
+  it('keeps the charge and refuses an export that does not fit beside it', async () => {
+    const { ledger, release, encodes, pressSave, startEncode } = setUp();
     release.mockImplementation(failingRelease);
+    await settle((await startEncode()).succeed);
+
+    pressSave();
+
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('0 MiB is available'));
+    expect(ledger.snapshot().openReservations).toBe(1);
+    expect(encodes).toHaveLength(1);
+  });
+});
+
+describe('export custody: tripwires', () => {
+  it.fails('gives the lease back when a release that did give the pixels back throws', async () => {
+    const { composite, ledger, release, startEncode } = setUp();
+    release.mockImplementation(releaseThenFail(composite));
     const encode = await startEncode();
 
     await settle(encode.succeed);
 
+    expect(composite.bitmap.width).toBe(0);
     expect(ledger.snapshot().openReservations).toBe(0);
   });
 
-  it.fails('admits the next export after a composite release threw', async () => {
-    const { release, encodes, pressSave, startEncode } = setUp();
-    release.mockImplementationOnce(failingRelease);
+  it.fails('admits the next export after such a late failure', async () => {
+    const { composite, release, encodes, pressSave, startEncode } = setUp();
+    release.mockImplementationOnce(releaseThenFail(composite));
     await settle((await startEncode()).succeed);
 
     pressSave();

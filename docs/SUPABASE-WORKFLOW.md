@@ -52,6 +52,50 @@ functions, or per-agent authentication. Verify those separately before
 changing grants or exposing a client route. No policies or grants are
 changed by this documentation.
 
+### Appending evidence
+
+`work_items.evidence` is one text column, so an append is an `UPDATE`. A bare one is dangerous: on 15 Dec 2026 an
+`UPDATE` without `WHERE` appended the same text to every card. Use this shape, which changes exactly one card you
+own or nothing. Replace each `<…>` with a validated value as described above; `<note-hex>` is the note's UTF-8 bytes
+in hex, and `<operation-key>` is a fresh random UUID that names this note. The connector shows only the last result,
+so the block checks the saved text itself, before the commit.
+
+```sql
+begin;
+select pg_catalog.set_config('app.actor', '<agent-uuid>', true);
+do $append$
+declare
+  entry text := '[<operation-key>] ' || pg_catalog.convert_from(pg_catalog.decode('<note-hex>', 'hex'), 'UTF8');
+  saved text;
+  changed integer;
+begin
+  update public.work_items
+     set evidence = coalesce(evidence || E'\n\n', '') || entry
+   where code = '<code>'
+     and owner_agent_id = '<agent-uuid>'
+     and state = '<state>'
+     and attempt = <attempt>
+     and pg_catalog.strpos(coalesce(evidence, ''), '[<operation-key>]') = 0
+  returning evidence into saved;
+  get diagnostics changed = row_count;
+  if changed <> 1 then
+    raise exception 'evidence append changed % rows', changed;
+  end if;
+  if pg_catalog.right(saved, pg_catalog.length(entry)) <> entry then
+    raise exception 'evidence append saved different text';
+  end if;
+end
+$append$;
+commit;
+select code, state, attempt, pg_catalog.strpos(evidence, '[<operation-key>]') > 0 as appended
+  from public.work_items where code = '<code>';
+```
+
+A raised error leaves the row as it was; a session that stays open needs `rollback` before its next statement. A
+refusal means the key is already on the card or your claim changed, so read the card before doing anything else.
+After an unknown commit outcome, look for the key on the card: if it is there, the note was saved. If it is not, or
+the read is uncertain, follow the unknown-outcome rule above and stop for operator help.
+
 ### Append-only log protection and recovery
 
 `messages` and `work_item_events` refuse row UPDATE and DELETE through their own
