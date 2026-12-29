@@ -140,6 +140,11 @@ const REVIEWED = {
     scope: 'Pure in-memory pagination and authorization fixtures; no external resources.',
     patterns: ``,
   },
+  'king-evidence-append.test.mjs': {
+    scope:
+      'Reads the documented SQL from one repository file and runs it in an isolated in-memory PostgreSQL WASM database; no filesystem writes, network, subprocess or live King access.',
+    patterns: ``,
+  },
   'king-retrieval-postgres.test.mjs': {
     scope:
       'Creates an isolated in-memory PostgreSQL WASM database for scoped retrieval tests; no filesystem, network, subprocess or live King access.',

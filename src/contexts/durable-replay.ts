@@ -15,7 +15,7 @@ import type { Pos, Size } from './general-types.ts';
 import { documentAffineToLayerLocal, type AffineTransform } from './affine-transform.ts';
 import type { DocumentResolution } from './document-resolution.ts';
 import { resizeOrigin, scaleLayerPos, type ResampleMethod, type SkippedResize } from './image-size.ts';
-import { setLayerMapEntryAfter } from './layer-utils.ts';
+import { createInsertionAnchors, setLayerMapEntryAfter } from './layer-utils.ts';
 import { documentSampleStack, requiresDocumentSample } from '../tools/documentSample.ts';
 import { selectionsAfterToolArgs } from '../tools/moveSelection.ts';
 
@@ -201,11 +201,20 @@ export function replayDurableDocument(document: DurableDocument, targetCursor = 
   let activeLayerId = document.baseline.activeLayerId;
   let skippedResize: SkippedResize = null;
 
+  const anchors = createInsertionAnchors();
+
   for (let index = 0; index <= normalizedCursor; index += 1) {
     const entry = document.history[index];
     if (!entry) continue;
     const operation = entry.operation;
     if (!entry.enabled) {
+      if (operation.kind === 'create-layer') {
+        anchors.skip(
+          operation.layer.id,
+          operation.insertAfterLayerId,
+          [...layers.values()].map(({ snapshot }) => [snapshot.id, snapshot.order] as const)
+        );
+      }
       if (operation.kind === 'set-document-frame' && operation.resample !== undefined) {
         const actual = resizeOrigin(operation.previous, frame, skippedResize);
         skippedResize = { recorded: operation.next, actual };
@@ -218,8 +227,9 @@ export function replayDurableDocument(document: DurableDocument, targetCursor = 
           layers,
           operation.layer.id,
           Object.freeze({ snapshot: cloneLayerSnapshot(operation.layer), operations: Object.freeze([]) }),
-          operation.insertAfterLayerId
+          anchors.resolve(operation.insertAfterLayerId, (id) => layers.has(id))
         );
+        anchors.added(operation.layer.id, operation.insertAfterLayerId);
         activeLayerId = operation.layer.id;
         break;
       case 'remove-layer':
