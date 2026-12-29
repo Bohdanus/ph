@@ -434,7 +434,7 @@ export function createOpenDecodeLane(
     reason: RefusalReason = 'open'
   ) {
     try {
-      if (reason === 'topology') reports.busy(holder, overdue, reason);
+      if (reason !== 'open') reports.busy(holder, overdue, reason);
       else reports.busy(holder, overdue);
     } catch (error) {
       console.error('Open: the notice about a refused command failed', error);
@@ -480,7 +480,10 @@ export function createOpenDecodeLane(
     // The scope takes the hold only while nothing holds, whatever this lane knows, and the two are one step: no code runs between.
     if (custody || !physical.hold(token)) {
       // With no custody of a file anywhere, what refused it is a topology command (a switch, a close) that holds the page.
-      refuse(undefined, !custody && physical.topologyHeld() ? 'topology' : 'open');
+      refuse(
+        undefined,
+        custody ? 'open' : physical.topologyHeld() ? 'topology' : physical.heavyHeld() ? 'heavy' : 'open'
+      );
       return null;
     }
     const handle: OpenReservation = Object.freeze({

@@ -38,7 +38,7 @@ export interface ScopeObservation {
 }
 
 /** What held the page when a write was refused: a file being opened, or a topology command (a switch or a close). */
-export type RefusalReason = 'open' | 'topology';
+export type RefusalReason = 'open' | 'topology' | 'heavy';
 
 /** What a delegation is: the custody it runs for and whether the command is still allowed to publish under it. */
 interface Delegation {
@@ -91,6 +91,12 @@ export class OpenPhysicalScope {
    * never both hold, and no second lock sits beside this one (PEMSG-7995, PEDEC-50: one authority).
    */
   #topology: object | null = null;
+  /**
+   * The heavy work (a durable composition's pending bitmaps) that holds the page's memory right now. Kept with the custody it
+   * excludes, so taking the page for a file and taking it for heavy work are one check on one object, not a custody here and a
+   * question registered beside it.
+   */
+  readonly #heavy = new Set<object>();
 
   static {
     clearScope = (scope) => {
@@ -100,6 +106,7 @@ export class OpenPhysicalScope {
       scope.#refusalWatchers.clear();
       scope.#running.length = 0;
       scope.#topology = null;
+      scope.#heavy.clear();
     };
     delegateAsDecoder = (scope, fn) => {
       const [token] = scope.#decoding.keys();
@@ -114,7 +121,8 @@ export class OpenPhysicalScope {
    * taken, otherwise. Atomic with the check, so two commands never both hold.
    */
   hold(token: symbol): boolean {
-    if (this.#decoding.size > 0 || this.#reserved.size > 0 || this.#topology !== null) return false;
+    if (this.#decoding.size > 0 || this.#reserved.size > 0 || this.#topology !== null || this.#heavy.size > 0)
+      return false;
     this.#reserved.add(token);
     return true;
   }
@@ -286,11 +294,17 @@ export class OpenPhysicalScope {
   announceRefusal(): void {
     // Said as what holds the page: a topology command (a switch, a close) when no file is reserved or decoding, else a file being opened.
     const reason: RefusalReason =
-      this.#topology !== null && this.#decoding.size === 0 && this.#reserved.size === 0 ? 'topology' : 'open';
+      this.#decoding.size > 0 || this.#reserved.size > 0
+        ? 'open'
+        : this.#topology !== null
+          ? 'topology'
+          : this.#heavy.size > 0
+            ? 'heavy'
+            : 'open';
     for (const { tell } of [...this.#refusalWatchers]) {
       try {
         // The ordinary notice (a file being opened) is told with no reason, as before; only a topology command says what it is.
-        if (reason === 'topology') tell(reason);
+        if (reason !== 'open') tell(reason);
         else tell();
       } catch (error) {
         try {
@@ -300,6 +314,30 @@ export class OpenPhysicalScope {
         }
       }
     }
+  }
+
+  // ---- Heavy work that owns memory the page cannot see yet.
+
+  /**
+   * Takes the page for heavy work: no file is reserved or decoded, no topology command begins, and every producer that asks the
+   * page's questions is refused, until the returned release is called. Refused (null) while a file holds the page (outside its own
+   * publication) or a topology command does. Releasing twice, or after a reset, is harmless.
+   */
+  holdHeavy(label: string): (() => void) | null {
+    if (this.#topology !== null) return null;
+    if ((this.#decoding.size > 0 || this.#reserved.size > 0) && !this.#insideValidDelegation()) return null;
+    const entry = {};
+    this.#heavy.add(entry);
+    const endQuestion = this.registerQuestion(label, () => true);
+    return () => {
+      this.#heavy.delete(entry);
+      endQuestion();
+    };
+  }
+
+  /** Whether heavy work holds the page. */
+  heavyHeld(): boolean {
+    return this.#heavy.size > 0;
   }
 
   // ---- Memory that is not confirmed freed.
@@ -362,6 +400,8 @@ export type PageView = Pick<
   OpenPhysicalScope,
   | 'holdsPage'
   | 'runningResult'
+  | 'holdHeavy'
+  | 'heavyHeld'
   | 'admitsWrites'
   | 'topologyHeld'
   | 'announceRefusal'

@@ -69,8 +69,8 @@ export function foregroundTopologyHeld(scope: PageView = pageView()): boolean {
  * bitmap): until the returned release is called, every producer the lanes admit asks and is refused, as for memory an earlier
  * command left unconfirmed. Releasing twice, or after the page was reset, is harmless.
  */
-export function holdForegroundMemory(label: string, scope: PageView = pageView()): () => void {
-  return scope.registerQuestion(label, () => true);
+export function holdForegroundMemory(label: string, scope: PageView = pageView()): (() => void) | null {
+  return scope.holdHeavy(label);
 }
 
 /**

@@ -2023,8 +2023,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
     // The pending bitmaps of this composition are heavy memory the page cannot see: no Open, drop, Add Photo or Recover starts until
     // it has settled, and none is told "memory unconfirmed" for longer than the composition runs (PEWORK-1750).
-    const releaseHeavy = holdForegroundMemory('store: durable composition in flight');
+    // One acquisition: taken only while no file or topology command holds the page, as a file is taken only while no heavy work does.
+    let releaseHeavy: (() => void) | null = null;
     try {
+      releaseHeavy = holdForegroundMemory('store: durable composition in flight');
+      if (!releaseHeavy) {
+        failureReason = 'stale';
+        throw new Error('Durable presentation refused: another command holds the page');
+      }
       composite = await composeDurableDocument(replay, {
         documentId: state.documentId,
         baselineAssetGeneration: registry.getDocumentGeneration(state.documentId),
@@ -2158,7 +2164,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       return { status: 'legacy-fallback', reason, cursor: durableCursor };
     } finally {
       composite?.release();
-      releaseHeavy();
+      releaseHeavy?.();
     }
   };
 

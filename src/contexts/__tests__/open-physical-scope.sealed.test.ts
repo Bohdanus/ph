@@ -284,4 +284,43 @@ describe('the reset that tests use', () => {
     scope.announceRefusal();
     expect(told.mock.calls).toEqual([['topology'], []]);
   });
+
+  it('takes the page for heavy work in the same check that takes it for a file, and says which held it', () => {
+    const scope = createOpenPhysicalScope();
+    const told = vi.fn();
+    scope.watchRefusals({}, told);
+    const release = scope.holdHeavy('composition');
+    expect(release).not.toBeNull();
+    expect(scope.heavyHeld()).toBe(true);
+    // A file cannot be taken while it runs, a question registered for it is asked, and the refusal names it.
+    expect(scope.hold(Symbol('open'))).toBe(false);
+    expect(scope.memoryUnconfirmed()).toBe(true);
+    scope.announceRefusal();
+    expect(told).toHaveBeenLastCalledWith('heavy');
+    release?.();
+    release?.();
+    expect(scope.heavyHeld()).toBe(false);
+    expect(scope.memoryUnconfirmed()).toBe(false);
+    const token = Symbol('open');
+    expect(scope.hold(token)).toBe(true);
+    // And heavy work cannot be taken while a file holds the page, except inside that file's own publication.
+    expect(scope.holdHeavy('late composition')).toBeNull();
+    scope.startDecoding(token, 'x.png');
+    expect(scope.holdHeavy('late composition')).toBeNull();
+    let inside: (() => void) | null = null;
+    scope.delegate(
+      token,
+      () => true,
+      () => {
+        inside = scope.holdHeavy('own publication');
+      }
+    );
+    expect(inside).not.toBeNull();
+    (inside as unknown as () => void)();
+    scope.release(token);
+    const owner = {};
+    scope.beginTopology(owner);
+    expect(scope.holdHeavy('during a switch')).toBeNull();
+    scope.endTopology(owner);
+  });
 });

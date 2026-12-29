@@ -170,7 +170,14 @@ export const HELD_EDIT_NOTICE = 'An edit is still being applied. Wait for it to 
  * Said when a command finds the open custody taken: nothing was queued, so the user is told to try again. Held for a minute,
  * only its ending or a reload frees it; before a file is chosen, a question or a chooser that is not showing is the cause.
  */
-function openBusyMessage(holder: string | null, stuck: boolean, unconfirmed = false, topology = false): string {
+function openBusyMessage(
+  holder: string | null,
+  stuck: boolean,
+  unconfirmed = false,
+  topology = false,
+  heavy = false
+): string {
+  if (heavy) return 'The document is still being prepared. Try again once it has finished.';
   if (topology) return 'A photo is being switched or closed. Try again once it has finished.';
   if (unconfirmed) {
     return 'The memory of an earlier image could not be confirmed freed. Save your work and reload the page before opening another file.';
@@ -500,6 +507,7 @@ export const FileProvider = ({ children }: FileProviderProps) => {
     stuck: boolean;
     unconfirmed?: boolean;
     topology?: boolean;
+    heavy?: boolean;
   } | null>(null);
   const [openLane] = useState(() => {
     const say = (message: string) =>
@@ -517,13 +525,15 @@ export const FileProvider = ({ children }: FileProviderProps) => {
         busy: (holder, stuck, reason) =>
           setOpenBusy((current) => {
             const topology = reason === 'topology';
+            const heavy = reason === 'heavy';
             return current &&
               !current.unconfirmed &&
               current.holder === holder &&
               current.stuck === stuck &&
-              Boolean(current.topology) === topology
+              Boolean(current.topology) === topology &&
+              Boolean(current.heavy) === heavy
               ? current
-              : { holder, stuck, topology };
+              : { holder, stuck, topology, heavy };
           }),
         unconfirmed: () => setOpenBusy({ holder: null, stuck: true, unconfirmed: true }),
         // The command that drew first settles first: a file chosen beside a stroke, a drag or a pending edit is not decoded.
@@ -1081,7 +1091,13 @@ export const FileProvider = ({ children }: FileProviderProps) => {
             ))}
             {openBusy !== null && (
               <span className="block">
-                {openBusyMessage(openBusy.holder, openBusy.stuck, openBusy.unconfirmed, openBusy.topology)}
+                {openBusyMessage(
+                  openBusy.holder,
+                  openBusy.stuck,
+                  openBusy.unconfirmed,
+                  openBusy.topology,
+                  openBusy.heavy
+                )}
               </span>
             )}
           </span>

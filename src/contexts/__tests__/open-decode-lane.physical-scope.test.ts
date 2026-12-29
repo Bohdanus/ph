@@ -740,3 +740,15 @@ describe('a reserve refused by a topology command says so (PEMSG-8337)', () => {
     expect(isFree(a.lane)).toBe(true);
   });
 });
+
+describe('a reserve refused by heavy work says so', () => {
+  it('reports the heavy reason while a composition holds the page, and is free after', () => {
+    const scope = createOpenPhysicalScope();
+    const a = lane(scope);
+    const release = scope.holdHeavy('composition');
+    expect(a.lane.reserve()).toBeNull();
+    expect(a.reports.busy).toHaveBeenLastCalledWith(null, false, 'heavy');
+    release?.();
+    expect(isFree(a.lane)).toBe(true);
+  });
+});
