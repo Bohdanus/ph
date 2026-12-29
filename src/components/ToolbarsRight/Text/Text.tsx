@@ -371,12 +371,15 @@ const Text: React.FC<{}> = () => {
       // so preserve it with the original position rather than reducing it a second time.
       const replacementRect = canCommitEmptyEdit ? originalRect : toLocal(measuredRect, pos, currentDocumentFrame);
       if (!isValidTextLayerGeometry(replacementRect, pos)) return;
+      const historyBefore = getCurrentState().history;
       const replaced = replaceLayerSource(activeLayer.id, {
         kind: 'tool',
         args: { ...persistedArgs, ...committedArgs, rect: replacementRect },
         pos,
       });
-      if (replaced === null) return refuseApply();
+      // An unchanged source answers with the layer itself and appends nothing; any other accepted change appends.
+      if (replaced === null || (replaced !== activeLayer && getCurrentState().history === historyBefore))
+        return refuseApply();
     } else {
       // The re-entrancy guard is armed AFTER the create, not before it. Armed before, a throw from
       // `createLayerFromTool` left it armed against a `toolArgs` identity nothing has changed, so

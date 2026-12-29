@@ -315,4 +315,25 @@ describe('Text Commit judges acceptance by the Store, not by what the writer did
     expect(layerIds()).toHaveLength(1);
     expect(draftText()).toBe('');
   });
+
+  it('keeps an edit to an existing layer when the Store refuses it', () => {
+    mount();
+    commit();
+    const id = layerIds()[0]!;
+    act(() => live().tool.setToolArgs({ ...draft(), text: 'Changed', editingLayerId: id } as ToolArgs));
+    const historyBefore = live().store.history;
+    const held = Symbol('decode');
+    openPhysicalScope().decoding.set(held, 'photo.png');
+
+    commit();
+
+    expect(live().store.history).toBe(historyBefore);
+    expect(draftText()).toBe('Changed');
+    expect(live().status?.refusal.message).toBe('The text could not be committed. Nothing was changed.');
+
+    openPhysicalScope().decoding.delete(held);
+    commit();
+    expect(live().store.history).toHaveLength(historyBefore.length + 1);
+    expect(draftText()).toBe('');
+  });
 });
