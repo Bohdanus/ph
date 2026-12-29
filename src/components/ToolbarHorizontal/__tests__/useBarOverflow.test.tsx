@@ -4,49 +4,70 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useBarOverflow } from '../useBarOverflow.ts';
 
 /**
- * PEWORK-950: the options bar's mouse policy, with the layout supplied by hand. jsdom has no layout, so every
- * element's `offsetWidth` is its `data-w` and the wrapper's `clientWidth` is its `data-w` too; what is under test
- * is the decision (which children move into More, in which order, and which never do), not the browser's boxes.
+ * PEWORK-950: the options bar's mouse policy, with the layout supplied by hand. jsdom has no layout, so each
+ * element's `offsetWidth` and `clientWidth` come from `data-w`. The parent content width stays stable when More
+ * mounts, while the wrapper mock shrinks by its 72px slot; the tests cover decisions, not browser box behavior.
  */
 
 type Part = { id: string; w: number; kind?: 'slider' | 'help' | 'button' | 'select'; text?: string };
 
-function Bar({ width, parts }: { width: number; parts: Part[] }) {
+function Bar({
+  width,
+  parts,
+  parentPadding = 0,
+  intrinsicWidth = 0,
+}: {
+  width: number;
+  parts: Part[];
+  parentPadding?: number;
+  intrinsicWidth?: number;
+}) {
   const ref = useRef<HTMLDivElement>(null);
   const { overflowing, open, setOpen, moreButtonRef } = useBarOverflow(ref, 'tool');
   return (
     <>
-      <div ref={ref} data-w={width} data-testid="wrapper" data-overflowing={String(overflowing)}>
-        <div data-testid="row" style={{ columnGap: '16px' }}>
-          {parts.map((part) => {
-            if (part.kind === 'help') {
+      <div
+        data-testid="parent"
+        data-w={width + parentPadding * 2}
+        style={{ paddingLeft: parentPadding, paddingRight: parentPadding }}
+      >
+        <div
+          ref={ref}
+          data-w={Math.max(intrinsicWidth, width - (overflowing ? 72 : 0))}
+          data-testid="wrapper"
+          data-overflowing={String(overflowing)}
+        >
+          <div data-testid="row" style={{ columnGap: '16px' }}>
+            {parts.map((part) => {
+              if (part.kind === 'help') {
+                return (
+                  <div key={part.id} data-id={part.id} data-w={part.w} className="bg-blue-50">
+                    <div>{part.text ?? 'Click to start'}</div>
+                  </div>
+                );
+              }
+              if (part.kind === 'button') {
+                return (
+                  <div key={part.id} data-id={part.id} data-w={part.w}>
+                    <button type="button">{part.text ?? 'Copy'}</button>
+                  </div>
+                );
+              }
               return (
-                <div key={part.id} data-id={part.id} data-w={part.w} className="bg-blue-50">
-                  <div>{part.text ?? 'Click to start'}</div>
-                </div>
+                <label key={part.id} data-id={part.id} data-w={part.w}>
+                  {part.id}
+                  {part.kind === 'slider' ? <input type="range" /> : <select />}
+                </label>
               );
-            }
-            if (part.kind === 'button') {
-              return (
-                <div key={part.id} data-id={part.id} data-w={part.w}>
-                  <button type="button">{part.text ?? 'Copy'}</button>
-                </div>
-              );
-            }
-            return (
-              <label key={part.id} data-id={part.id} data-w={part.w}>
-                {part.id}
-                {part.kind === 'slider' ? <input type="range" /> : <select />}
-              </label>
-            );
-          })}
+            })}
+          </div>
         </div>
+        {overflowing && (
+          <button ref={moreButtonRef} type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
+            More
+          </button>
+        )}
       </div>
-      {overflowing && (
-        <button ref={moreButtonRef} type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
-          More
-        </button>
-      )}
     </>
   );
 }
@@ -140,6 +161,39 @@ describe('useBarOverflow', () => {
     expect(moved(container)).toEqual(['s2', 's3']);
     expect(container.querySelector('[data-testid=wrapper]')?.getAttribute('data-overflowing')).toBe('true');
     expect(container.querySelector('[data-testid=row]')?.hasAttribute('data-bar-row')).toBe(true);
+  });
+
+  it('keeps membership stable after More takes width from its wrapper', () => {
+    const parts: Part[] = [
+      { id: 'select', w: 430, kind: 'select' },
+      { id: 'slider', w: 120, kind: 'slider' },
+      { id: 'last', w: 80, kind: 'select' },
+    ];
+    const { container } = render(<Bar width={650} parentPadding={8} parts={parts} />);
+
+    expect(moved(container)).toEqual(['slider']);
+    expect(container.querySelector('[data-testid=wrapper]')?.getAttribute('data-w')).toBe('578');
+
+    // More has mounted and the wrapper is 72px narrower. A resize remeasurement must still use the parent's
+    // stable 650px content width, not subtract the More slot for a second time.
+    fireEvent(window, new Event('resize'));
+    expect(moved(container)).toEqual(['slider']);
+  });
+
+  it('keeps an intrinsically wider scroll row at its natural width', () => {
+    const { container } = render(
+      <Bar
+        width={650}
+        intrinsicWidth={800}
+        parts={[
+          { id: 'select', w: 650, kind: 'select' },
+          { id: 'slider', w: 100, kind: 'slider' },
+        ]}
+      />
+    );
+
+    expect(moved(container)).toEqual([]);
+    expect(container.querySelector('[data-testid=wrapper]')?.getAttribute('data-overflowing')).toBe('false');
   });
 
   it('counts the help box toward the width, and never moves it', () => {

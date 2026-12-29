@@ -70,7 +70,18 @@ export function useBarOverflow(wrapperRef: RefObject<HTMLElement | null>, toolKe
     }
     row.setAttribute('data-bar-row', '');
     const gap = Number.parseFloat(getComputedStyle(row).columnGap) || 0;
-    const available = wrapper.clientWidth;
+    // The More button is a sibling of the wrapper. Once shown it takes width from the wrapper, so using only
+    // wrapper.clientWidth would reserve the button twice on the next measurement and make membership depend on
+    // which direction the viewport reached this width. Use the stable parent content width, while retaining a
+    // wider intrinsic wrapper when the tool intentionally uses its natural scroll width.
+    const parent = wrapper.parentElement;
+    const parentStyle = parent ? getComputedStyle(parent) : null;
+    const parentContentWidth = parent
+      ? parent.clientWidth -
+        (Number.parseFloat(parentStyle?.paddingLeft ?? '') || 0) -
+        (Number.parseFloat(parentStyle?.paddingRight ?? '') || 0)
+      : 0;
+    const available = Math.max(wrapper.clientWidth, parentContentWidth);
     // Help boxes take room on the row like any other child, so they count here; they are only exempt from moving.
     const shown = children.filter((child) => child.offsetWidth > 0);
     const widthOf = (items: HTMLElement[]) =>
@@ -104,6 +115,7 @@ export function useBarOverflow(wrapperRef: RefObject<HTMLElement | null>, toolKe
     measure();
     const resize = typeof ResizeObserver === 'function' ? new ResizeObserver(() => measure()) : null;
     resize?.observe(wrapper);
+    if (wrapper.parentElement) resize?.observe(wrapper.parentElement);
     const mutation = new MutationObserver(() => measure());
     mutation.observe(wrapper, { childList: true, subtree: true, characterData: true });
     window.addEventListener('resize', measure);
