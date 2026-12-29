@@ -748,7 +748,10 @@ test.describe('Touch tool tile presentation', () => {
         let state = await tileState(name);
         for (let presses = 0; state.where !== 'inside'; presses += 1) {
           expect(presses, `${name} is reachable with the pager`).toBeLessThan(8);
+          const start = await bar.evaluate((element) => element.scrollLeft);
           await (state.where === 'right' ? next : previous).tap();
+          // The pager scrolls smoothly: wait for it to leave where it was, then to come to rest.
+          await expect.poll(() => bar.evaluate((element) => element.scrollLeft)).not.toBe(start);
           let last = Number.NaN;
           await expect
             .poll(async () => {
