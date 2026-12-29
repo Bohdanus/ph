@@ -132,6 +132,19 @@ const REVIEWED = {
       'Pure functions over in-memory snapshot objects; the test performs no filesystem, network or subprocess operations.',
     patterns: ``,
   },
+  'king-retrieval-evaluation.test.mjs': {
+    scope: 'Pure deterministic scoring of frozen synthetic retrieval intents; no external resources.',
+    patterns: ``,
+  },
+  'king-retrieval-r1.test.mjs': {
+    scope: 'Pure in-memory pagination and authorization fixtures; no external resources.',
+    patterns: ``,
+  },
+  'king-retrieval-postgres.test.mjs': {
+    scope:
+      'Creates an isolated in-memory PostgreSQL WASM database for scoped retrieval tests; no filesystem, network, subprocess or live King access.',
+    patterns: ``,
+  },
   'king-agent-client.test.mjs': {
     scope:
       'Pure adapter tests over injected transport callbacks and deterministic in-memory messages; the test performs no filesystem, network or subprocess operations.',
