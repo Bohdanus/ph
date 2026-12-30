@@ -22,16 +22,27 @@ with inputs(label, body, evidence, complete) as (
     'evidence_tail', right(coalesce(r.evidence, ''), 800),
     'scope', case
     when length(r.body) + length(coalesce(r.evidence, '')) <= 6000
-    then jsonb_build_object('body', r.body, 'evidence', r.evidence)
+    then jsonb_build_object(
+      'body', r.body,
+      'evidence', r.evidence,
+      'state', r.state,
+      'dependencies', to_jsonb(r.dependencies)
+    )
     else null
   end
   ) as payload
-  from inputs r
+  from (
+    select inputs.*, 'In progress'::text as state, array['PEWORK-40', 'PEWORK-50'] as dependencies
+    from inputs
+  ) r
 )
 select label, length(body) + length(coalesce(evidence, '')) as combined_chars,
        payload->'scope' is distinct from 'null'::jsonb as actual_complete,
        (payload->'scope') is not distinct from
-         case when complete then jsonb_build_object('body', body, 'evidence', evidence) else 'null'::jsonb end
+         case when complete then jsonb_build_object(
+           'body', body, 'evidence', evidence,
+           'state', 'In progress', 'dependencies', '["PEWORK-40", "PEWORK-50"]'::jsonb
+         ) else 'null'::jsonb end
          and (payload->>'body') is not distinct from left(body,2000)
          and (payload->'body_truncated') is not distinct from
            coalesce(to_jsonb(length(body) > 2000), 'null'::jsonb)
