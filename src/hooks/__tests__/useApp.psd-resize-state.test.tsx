@@ -1,5 +1,11 @@
 import { useLayoutEffect } from 'react';
-import { registerDocumentSurface, publishDocumentSurfaces } from '../../util/document-surfaces.ts';
+import {
+  registerDocumentSurface,
+  publishDocumentSurfaces,
+  hasUnfreedDocumentSurfaces,
+  leftSurfacesUnfreed,
+} from '../../util/document-surfaces.ts';
+import { pageView } from '../../contexts/open-physical-scope.ts';
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -30,7 +36,12 @@ vi.mock('../../contexts/history-utils.ts', async (importOriginal) => {
 
 const failures = new Map<string, Error>();
 const writes = new Map<string, string[]>();
+let resizeFailureInjected = false;
 beforeEach(() => {
+  resizeFailureInjected = false;
+  expect(pageView().hasUnsettledMemory()).toBe(false);
+  expect(pageView().heavyHeld()).toBe(false);
+  expect(hasUnfreedDocumentSurfaces()).toBe(false);
   const descriptor = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'width')!;
   vi.spyOn(HTMLCanvasElement.prototype, 'width', 'set').mockImplementation(function (
     this: HTMLCanvasElement,
@@ -44,11 +55,25 @@ beforeEach(() => {
   });
 });
 afterEach(() => {
-  failures.clear();
-  writes.clear();
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-  historyFailure.error = null;
+  // A failed beforeEach must not retry page debt owned by a different test.
+  const ownsResizeFailure = resizeFailureInjected;
+  if (ownsResizeFailure) failures.clear();
+  try {
+    if (ownsResizeFailure) {
+      // Clearing the injected setter fault is not physical custody settlement.
+      expect(pageView().retryUnsettledMemory()).toBe(false);
+    }
+    // Non-owning tests verify cleanup but never retry another test's debt.
+    expect(pageView().hasUnsettledMemory()).toBe(false);
+    expect(pageView().heavyHeld()).toBe(false);
+    expect(hasUnfreedDocumentSurfaces()).toBe(false);
+  } finally {
+    resizeFailureInjected = false;
+    writes.clear();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    historyFailure.error = null;
+  }
 });
 
 const size = { width: 20, height: 10 };
@@ -125,6 +150,7 @@ function canvas(failure?: Error): HTMLCanvasElement {
   result.width = 1;
   result.height = 1;
   if (failure) {
+    resizeFailureInjected = true;
     const key = String(failures.size);
     failures.set(key, failure);
     result.dataset.resizeFailure = key;
@@ -137,18 +163,20 @@ describe('PSD import resize failure', () => {
     'preserves the outgoing tool state when %s cannot resize',
     async (failingRef) => {
       const { result, args, previews } = setup();
+      const argsSnapshot = structuredClone(args);
+      const previewsSnapshot = structuredClone(previews);
       const failure = new Error('resize failed');
       act(() => {
         for (const ref of ['canvasRef', 'toolOverlayRef', 'rectOverlayRef'] as const) {
           result.current.store[ref].current = canvas(ref === failingRef ? failure : undefined);
         }
       });
+      const outgoingRefs = ['canvasRef', 'toolOverlayRef', 'rectOverlayRef'] as const;
+      const outgoing = outgoingRefs.map((ref) => result.current.store[ref].current);
       const mutable = { ...size } as unknown as HTMLCanvasElement;
       const owned = { ...size, close: vi.fn() } as unknown as ImageBitmap;
-      vi.stubGlobal(
-        'createImageBitmap',
-        vi.fn(async () => owned)
-      );
+      const decode = vi.fn(async () => owned);
+      vi.stubGlobal('createImageBitmap', decode);
       const layer = blankLayer('next');
       layer.bitmap = mutable;
       layer.source = { kind: 'image', bitmap: mutable, pos: layer.pos, isBedrock: false };
@@ -160,7 +188,73 @@ describe('PSD import resize failure', () => {
       });
       expect(result.current.store.documentId).toBe('old-document');
       expect(result.current.store.currentArgs.current).toBe(args);
+      expect(result.current.store.currentArgs.current).toEqual(argsSnapshot);
       expect(result.current.store.previewLayers.current).toBe(previews);
+      expect(result.current.store.previewLayers.current).toEqual(previewsSnapshot);
+      expect(owned.close).toHaveBeenCalledTimes(1);
+      expect(leftSurfacesUnfreed(failure)).toBe(true);
+      const expectOutgoingUnchanged = () => {
+        for (const [index, ref] of outgoingRefs.entries()) {
+          expect(result.current.store[ref].current).toBe(outgoing[index]);
+        }
+        expect(outgoing.map((surface) => [surface?.width, surface?.height])).toEqual([
+          [1, 1],
+          [1, 1],
+          [1, 1],
+        ]);
+      };
+      expectOutgoingUnchanged();
+      expect(hasUnfreedDocumentSurfaces()).toBe(true);
+      expect(pageView().hasUnsettledMemory()).toBe(true);
+      expect(pageView().heavyHeld()).toBe(false);
+      // The logical import may end; the exact shared retirement obligation still fences producers.
+
+      // The staged setter had changed the physical size before throwing, so a 0x0 value alone
+      // is not proof of confirmed retirement. A fresh independent producer stays out.
+      await act(async () => {
+        await expect(
+          result.current.app.setImageFromUpload({ fileName: 'refused.psd', document: incoming })
+        ).resolves.toBe(false);
+      });
+      expect(decode).toHaveBeenCalledOnce();
+      expect(result.current.store.documentId).toBe('old-document');
+      expect(result.current.store.currentArgs.current).toBe(args);
+      expect(result.current.store.currentArgs.current).toEqual(argsSnapshot);
+      expect(result.current.store.previewLayers.current).toBe(previews);
+      expect(result.current.store.previewLayers.current).toEqual(previewsSnapshot);
+      expectOutgoingUnchanged();
+      expect(leftSurfacesUnfreed(failure)).toBe(true);
+      expect(pageView().hasUnsettledMemory()).toBe(true);
+      expect(pageView().heavyHeld()).toBe(false);
+      expect(owned.close).toHaveBeenCalledTimes(1);
+
+      // Remove only the injected fault and settle the actual held page receipt before a fresh import.
+      failures.clear();
+      expect(pageView().retryUnsettledMemory()).toBe(false);
+      expect(hasUnfreedDocumentSurfaces()).toBe(false);
+      expect(pageView().heavyHeld()).toBe(false);
+      expect(leftSurfacesUnfreed(failure)).toBe(false);
+      expect(pageView().hasUnsettledMemory()).toBe(false);
+      await act(async () => {
+        await expect(
+          result.current.app.setImageFromUpload({ fileName: 'fresh.psd', document: incomingPsd() })
+        ).resolves.toBe(true);
+      });
+      expect(result.current.store.documentId).not.toBe('old-document');
+      expect(pageView().hasUnsettledMemory()).toBe(false);
+      expect(pageView().heavyHeld()).toBe(false);
+      expect(hasUnfreedDocumentSurfaces()).toBe(false);
+      expect(result.current.store.currentArgs.current).toEqual({});
+      expect(result.current.store.previewLayers.current).toEqual({});
+      for (const [index, ref] of outgoingRefs.entries()) {
+        const published = result.current.store[ref].current;
+        expect(published).not.toBe(outgoing[index]);
+        expect([published?.width, published?.height]).toEqual([size.width, size.height]);
+      }
+      // The fresh blank PSD neither decodes again nor reuses the closed staged bitmap.
+      expect(decode).toHaveBeenCalledOnce();
+      expect(result.current.store.layers.next?.source?.kind).toBe('blank');
+      expect(result.current.store.layers.next?.bitmap).not.toBe(owned);
       expect(owned.close).toHaveBeenCalledTimes(1);
     }
   );
