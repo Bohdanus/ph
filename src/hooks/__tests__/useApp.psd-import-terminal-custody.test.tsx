@@ -6,6 +6,7 @@ import { FileProvider, useFile, type FileContextType } from '../../contexts/useF
 import { StoreProvider, useStore } from '../../contexts/StoreContext.tsx';
 import { createHistoryItem } from '../../contexts/history-utils.ts';
 import { documentFrameFromSize } from '../../contexts/document-frame.ts';
+import { pageView } from '../../contexts/open-physical-scope.ts';
 import type { Layer } from '../../contexts/layer-types.ts';
 import type { PsdDocument } from '../../contexts/psd-utils.ts';
 import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
@@ -31,7 +32,17 @@ vi.mock('../../contexts/image-load-save-utils.ts', async (importOriginal) => {
   return { ...actual, loadDocumentFile: loader.loadDocumentFile };
 });
 
-afterEach(() => vi.unstubAllGlobals());
+// Even a failed assertion must not strand intentionally uncloseable test backing on the shared page.
+const faultedImportRasters = new Set<Raster>();
+afterEach(() => {
+  try {
+    for (const owned of faultedImportRasters) owned.close.mockReset();
+    if (faultedImportRasters.size > 0) expect(pageView().retryUnsettledMemory()).toBe(false);
+  } finally {
+    faultedImportRasters.clear();
+    vi.unstubAllGlobals();
+  }
+});
 
 const size = { width: 20, height: 10 };
 
@@ -205,6 +216,7 @@ async function failedAfterOneLayer(result: Harness, closeBehaviour: (owned: Rast
   const created = stubCreateImageBitmap(Object.values(sources));
   const failure = new Error('second layer refused');
   const owned = raster();
+  faultedImportRasters.add(owned);
   closeBehaviour(owned);
   let importPromise!: Promise<boolean>;
   await act(async () => {
@@ -214,9 +226,12 @@ async function failedAfterOneLayer(result: Harness, closeBehaviour: (owned: Rast
     });
     importPromise.catch(() => undefined);
   });
+  expect(created.stub).toHaveBeenCalledWith(sources.first);
   await act(async () => {
     created.pending(sources.first).resolve(owned);
   });
+  // Reject only a decoder that actually started; a refused admission never owns this deferred promise.
+  expect(created.stub).toHaveBeenCalledWith(sources.refused);
   await act(async () => {
     created.pending(sources.refused).reject(failure);
     await expect(importPromise).rejects.toBe(failure);
@@ -241,10 +256,6 @@ describe('a raster an abandoned import could not close keeps the next import out
         });
       });
       expect(owned.close).toHaveBeenCalledTimes(1);
-      expect(report).toHaveBeenCalledWith(
-        'Unable to release every raster of an abandoned PSD import',
-        expect.any(Error)
-      );
       expectUnchanged(result, before);
 
       const revision = documentImportRevision();
@@ -254,6 +265,7 @@ describe('a raster an abandoned import could not close keeps the next import out
       // The retry of A's retirement failed too: B started nothing, warned nothing and moved nothing.
       expect(refused).toBe(false);
       expect(owned.close).toHaveBeenCalledTimes(2);
+      expect(report).toHaveBeenCalledWith('Physical custody: retirement remains unsettled', expect.any(Error));
       expect(created.stub).not.toHaveBeenCalled();
       expect(confirm).not.toHaveBeenCalled();
       expect(documentImportRevision()).toBe(revision);
