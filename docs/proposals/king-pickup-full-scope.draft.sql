@@ -11,6 +11,17 @@ begin
   )) is distinct from 'c618461d9f213fa68240b53e3d914a97' then
     raise exception 'pickup definition drifted; regenerate against the current reviewed function';
   end if;
+  -- This proposal preserves legacy Review dependency handling. A dispatch rollout
+  -- can change admission without changing the pickup function's fingerprint.
+  if pg_catalog.to_regclass('public.dispatch_claim_admissions') is not null
+     or pg_catalog.to_regclass('public.dispatch_retry_receipts') is not null
+     or exists (
+       select 1 from pg_catalog.pg_trigger
+       where tgrelid = 'public.work_items'::regclass
+         and tgname in ('dispatch_transition_guard', 'dispatch_check_update', 'dispatch_write_serialization')
+     ) then
+    raise exception 'dispatch admission profile changed; reconcile pickup and claim policy before applying';
+  end if;
 end;
 $preflight$;
 
