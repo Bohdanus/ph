@@ -112,6 +112,13 @@ export function restoreRasterBacking(
   const width = copyX + canvas.width + Math.round((processed.width - offsetX - baseline.width) * scaleX);
   const height = copyY + canvas.height + Math.round((processed.height - offsetY - baseline.height) * scaleY);
   assertBackingBudget(width, height, backing.limit);
+  if (eraserCoverage) {
+    const { width: coverageWidth, height: coverageHeight } = eraserCoverage;
+    assertBackingBudget(coverageWidth, coverageHeight);
+    if (coverageWidth !== processed.width || coverageHeight !== processed.height || offsetX || offsetY) {
+      throw new Error('Invalid eraser coverage placement');
+    }
+  }
   if (width !== canvas.width || height !== canvas.height || offsetX || offsetY) {
     canvas = new OffscreenCanvas(width, height);
   }
