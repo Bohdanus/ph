@@ -81,6 +81,56 @@ live('nightly runner through the real heavy-slot wrapper', () => {
     expect(holders()).toEqual([]);
   });
 
+  it('drains same-group descendants without a caller-lifetime pipe before releasing the slot', async () => {
+    const marker = path.join(lockDir, 'unwatched-descendant');
+    const descendant = `process.on('SIGTERM', () => {}); require('node:fs').writeFileSync(${JSON.stringify(marker)}, String(process.pid)); setInterval(() => {}, 1000);`;
+    const command = `require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(descendant)}], { stdio: 'ignore' }); setTimeout(() => process.exit(0), 150);`;
+    const directEnv = { ...env };
+    delete directEnv.PH_CALLER_LIFETIME_FD;
+    const wrapper = spawn(
+      process.execPath,
+      [
+        path.join(repoRoot, 'scripts/ph-heavy.mjs'),
+        'nightly:unwatched-descendant',
+        '--',
+        process.execPath,
+        '-e',
+        command,
+      ],
+      {
+        cwd: repoRoot,
+        env: directEnv,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }
+    );
+    let pid;
+    let output = '';
+    wrapper.stdout.on('data', (chunk) => {
+      output += chunk.toString();
+    });
+    wrapper.stderr.on('data', (chunk) => {
+      output += chunk.toString();
+    });
+    const result = await new Promise((resolve, reject) => {
+      wrapper.once('error', reject);
+      wrapper.once('close', (code, signal) => resolve({ code, signal, output }));
+    });
+    try {
+      pid = Number(await readFile(marker, 'utf8'));
+      expect(pid).toBeGreaterThan(0);
+      expect(result.code, result.output).not.toBe(0);
+      expect(alive(pid)).toBe(false);
+      expect(holders()).toEqual([]);
+    } finally {
+      if (pid && alive(pid)) {
+        try {
+          process.kill(pid, 'SIGKILL');
+        } catch {}
+      }
+      if (wrapper.exitCode === null && wrapper.signalCode === null) wrapper.kill('SIGKILL');
+    }
+  });
+
   it('drains the guarded command when the caller is killed without cleanup', async () => {
     const marker = path.join(lockDir, 'started');
     // Both descendants ignore TERM so the wrapper must escalate against its verified group.
@@ -201,6 +251,57 @@ live('nightly runner through the real heavy-slot wrapper', () => {
     expect(result.exitCode).not.toBe(0);
     expect(alive(pid)).toBe(false);
     expect(holders()).toEqual([]);
+  });
+
+  it('does not release protection after group-directed TERM leaves a descendant alive', async () => {
+    const marker = path.join(lockDir, 'group-term-descendant');
+    const descendant = `process.on('SIGTERM', () => {}); require('node:fs').writeFileSync(${JSON.stringify(marker)}, String(process.pid)); setTimeout(() => {}, 25000);`;
+    const command = `require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(descendant)}], { stdio: 'ignore' });
+      process.on('SIGTERM', () => process.exit(0)); setInterval(() => {}, 1000);`;
+    const pending = runThroughHeavySlot('nightly:group-term-drain', [process.execPath, '-e', command], {
+      cwd: repoRoot,
+      env,
+      timeoutMs: 20000,
+      drainGraceMs: 10000,
+    });
+    let pgid;
+    const until = async (predicate, ms) => {
+      const deadline = Date.now() + ms;
+      while (Date.now() < deadline) {
+        if (await predicate()) return true;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      return false;
+    };
+    try {
+      expect(
+        await until(async () => {
+          try {
+            await readFile(marker);
+            const holder = holders().find((entry) => entry.cmd === 'nightly:group-term-drain' && entry.pgid > 1);
+            if (holder) pgid = holder.pgid;
+            return Boolean(pgid);
+          } catch {
+            return false;
+          }
+        }, 8000)
+      ).toBe(true);
+      process.kill(-pgid, 'SIGTERM');
+
+      const result = await pending;
+      expect(result.exitCode).not.toBe(0);
+      expect(result.drained).toBe(true);
+      expect(holders()).toEqual([]);
+      expect(alive(pgid)).toBe(false);
+      expect(alive(Number(await readFile(marker, 'utf8')))).toBe(false);
+    } finally {
+      if (pgid) {
+        try {
+          process.kill(-pgid, 'SIGKILL');
+        } catch {}
+      }
+      await pending;
+    }
   });
 
   it('keeps an ambiguous record when the gated leader is killed before its command exits', async () => {

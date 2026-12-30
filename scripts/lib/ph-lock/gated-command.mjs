@@ -34,6 +34,18 @@ if (process.exitCode === 2) {
   let groupSignalPoll = null;
   let groupKillTimer = null;
   let childClosed = false;
+  const scheduleGroupKill = () => {
+    if (groupKillTimer) return;
+    groupKillTimer = setTimeout(() => {
+      groupKillTimer = null;
+      try {
+        process.kill(-process.pid, 'SIGKILL');
+      } catch {
+        // The parent observes the nonzero/unproven exit and leaves the holder quarantined.
+        process.exitCode = process.exitCode || 1;
+      }
+    }, 4_000);
+  };
   const clearGroupSignalWait = () => {
     clearTimeout(groupSignalTimer);
     clearInterval(groupSignalPoll);
@@ -47,6 +59,7 @@ if (process.exitCode === 2) {
       process.exitCode = 128 + (constants.signals.SIGTERM ?? 15);
       return;
     }
+    scheduleGroupKill();
     // Keep the identity-bearing group leader alive while TERM is handled by
     // descendants. The stale-lock reaper can then verify the same group again
     // before escalating to KILL instead of risking a recycled numeric PGID.
@@ -74,13 +87,16 @@ if (process.exitCode === 2) {
   const waitForDescendants = () => {
     if (!groupTerminationRequested || process.platform === 'win32') return;
     const deadline = Date.now() + 15_000;
+    const finish = (drained) => {
+      if (!drained) process.exitCode = process.exitCode || 1;
+      clearGroupSignalWait();
+    };
     groupSignalPoll = setInterval(() => {
       const hasOthers = groupHasOtherMembers();
-      if (hasOthers === false || Date.now() >= deadline) {
-        clearGroupSignalWait();
-      }
+      if (hasOthers === false) finish(true);
+      else if (Date.now() >= deadline) finish(false);
     }, 100);
-    groupSignalTimer = setTimeout(clearGroupSignalWait, 15_000);
+    groupSignalTimer = setTimeout(() => finish(groupHasOtherMembers() === false), 15_000);
     groupSignalTimer.unref?.();
   };
   if (groupIdentityToken && process.platform !== 'win32') {
@@ -118,7 +134,7 @@ if (process.exitCode === 2) {
         groupTerminationRequested = true;
         process.exitCode = 1;
         process.kill(-process.pid, 'SIGTERM');
-        groupKillTimer = setTimeout(() => process.kill(-process.pid, 'SIGKILL'), 4_000);
+        scheduleGroupKill();
       }
       if (groupTerminationRequested && process.platform !== 'win32') waitForDescendants();
       else clearGroupSignalWait();

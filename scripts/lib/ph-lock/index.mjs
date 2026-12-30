@@ -23,6 +23,7 @@ const KEEPER = path.join(import.meta.dirname, 'keeper.pl');
 const PREFIX = '[ph-lock]';
 const DEFAULT_MAX_HOLD_MS = 60 * 60_000;
 export const AMBIGUOUS_DARWIN_PROCESS_GROUP = 'PH_LOCK_AMBIGUOUS_PROCESS_GROUP';
+export const AMBIGUOUS_PROCESS_GROUP = 'PH_LOCK_AMBIGUOUS_PROCESS_GROUP';
 export const DARWIN_GROUP_IDENTITY_REQUIRED = 'PH_LOCK_DARWIN_GROUP_IDENTITY_REQUIRED';
 const SUPPORTED_FS = new Set(['ext2', 'ext3', 'ext4', 'xfs', 'btrfs', 'tmpfs', 'overlay', 'zfs', 'apfs']);
 const DENIED_FS = new Set(['9p', 'v9fs', 'drvfs', 'nfs', 'nfs4', 'cifs', 'smb3', 'vboxsf', 'virtiofs']);
@@ -272,9 +273,7 @@ async function waitForProcessGroupExit(pgid, timeoutMs) {
   }
 }
 
-function darwinGroupIdentityRequiredError(
-  message = 'Darwin process-group registration requires its title identity UUID'
-) {
+function darwinGroupIdentityRequiredError(message = 'Process-group registration requires its title identity UUID') {
   const error = new Error(message);
   error.code = DARWIN_GROUP_IDENTITY_REQUIRED;
   return error;
@@ -307,7 +306,7 @@ async function refuseUnprovableGroup(recordPath, probe, probeClosed, pgid) {
   await probeClosed;
   const members = Number.isSafeInteger(pgid) ? darwinGroupMemberPids(pgid) : null;
   const detail = members?.length ? ` Live members: ${members.join(', ')}.` : '';
-  throw ambiguousDarwinProcessGroupError(
+  throw ambiguousProtectedProcessGroupError(
     pgid,
     `${path.basename(recordPath)} in ${path.dirname(path.dirname(recordPath))}.${detail}`
   );
@@ -319,6 +318,20 @@ function ambiguousDarwinProcessGroupError(pgid, detail = '') {
   );
   error.code = AMBIGUOUS_DARWIN_PROCESS_GROUP;
   return error;
+}
+
+function ambiguousProcessGroupError(pgid, detail = '') {
+  const error = new Error(
+    `Stale process group ${pgid} still exists or could not be inspected; refusing to signal it or release its holder record.${detail ? ` Blocking record: ${detail}` : ''}`
+  );
+  error.code = AMBIGUOUS_PROCESS_GROUP;
+  return error;
+}
+
+function ambiguousProtectedProcessGroupError(pgid, detail = '') {
+  return process.platform === 'darwin'
+    ? ambiguousDarwinProcessGroupError(pgid, detail)
+    : ambiguousProcessGroupError(pgid, detail);
 }
 
 async function reapStaleUnlocked(root, className, perlPath = 'perl') {
@@ -345,6 +358,7 @@ async function reapStaleUnlocked(root, className, perlPath = 'perl') {
     const probeClosed = new Promise((resolve) => probe.once('close', resolve));
     let output = '';
     let probeTimer;
+    const staleRecordLine = () => output.match(/(?:^|\r?\n)STALE ([^\r\n]+)\r?\n/);
     const result = await new Promise((resolve) => {
       const finish = (status) => {
         clearTimeout(probeTimer);
@@ -352,13 +366,10 @@ async function reapStaleUnlocked(root, className, perlPath = 'perl') {
       };
       probe.stdout.on('data', (chunk) => {
         output += chunk.toString();
-        if (output.includes('STALE\n') || output.includes('LIVE\n'))
-          finish(output.includes('STALE\n') ? 'stale' : 'live');
+        if (staleRecordLine() || output.includes('LIVE\n')) finish(staleRecordLine() ? 'stale' : 'live');
       });
       probe.once('error', () => finish('unknown'));
-      probe.once('close', () =>
-        finish(output.includes('STALE\n') ? 'stale' : output.includes('LIVE\n') ? 'live' : 'unknown')
-      );
+      probe.once('close', () => finish(staleRecordLine() ? 'stale' : output.includes('LIVE\n') ? 'live' : 'unknown'));
       probeTimer = setTimeout(() => finish('unknown'), 2_000);
       probeTimer.unref?.();
     });
@@ -389,6 +400,33 @@ async function reapStaleUnlocked(root, className, perlPath = 'perl') {
         }
       }
       throw new Error('could not determine holder-record liveness for ' + name);
+    }
+    // The pre-probe JSON snapshot can be older than the keeper's final group
+    // registration. The probe now returns JSON read from its exclusively
+    // flocked descriptor; using that copy closes the pgid:null unlink race.
+    const staleLine = staleRecordLine();
+    if (!staleLine) {
+      probe.stdin.end();
+      await probeClosed;
+      throw new Error('stale holder probe did not return its locked record for ' + name);
+    }
+    try {
+      const currentRecord = JSON.parse(staleLine[1]);
+      if (currentRecord.id !== record.id || currentRecord.keeperPid !== record.keeperPid) {
+        probe.stdin.end();
+        await probeClosed;
+        continue;
+      }
+      record = currentRecord;
+    } catch (error) {
+      probe.stdin.end();
+      await probeClosed;
+      throw new Error(
+        'could not decode stale holder probe record ' +
+          name +
+          ': ' +
+          (error instanceof Error ? error.message : String(error))
+      );
     }
     const pgid = Number(record.pgid);
     let darwinIdentityProven = false;
@@ -430,17 +468,20 @@ async function reapStaleUnlocked(root, className, perlPath = 'perl') {
       }
     }
 
-    if (!darwinIdentityProven) {
-      const recordedGroupToken = record.groupStartToken;
-      const currentGroupToken = processStartToken(pgid);
-      if (recordedGroupToken && currentGroupToken && recordedGroupToken !== currentGroupToken) {
-        probe.stdin.end();
-        await probeClosed;
+    if (!identityProtected && Number.isSafeInteger(pgid) && pgid > 1) {
+      // Old records without a UUID title cannot be signalled safely: their
+      // numeric group id may have been reused after the leader exited. Retain
+      // the record until the group is actually absent.
+      const exists = processGroupExists(pgid);
+      probe.stdin.end();
+      await probeClosed;
+      if (exists === false) {
         try {
           unlinkSync(recordPath);
         } catch {}
         continue;
       }
+      throw ambiguousProcessGroupError(pgid, path.basename(recordPath));
     }
     if (identityProtected) {
       try {
@@ -457,16 +498,23 @@ async function reapStaleUnlocked(root, className, perlPath = 'perl') {
           }
           probe.stdin.end();
           await probeClosed;
-          throw ambiguousDarwinProcessGroupError(pgid);
+          throw ambiguousProtectedProcessGroupError(pgid);
         }
       }
       if (!(await waitForProcessGroupExit(pgid, 5_000))) {
         // The gated leader handles TERM while it waits for remaining group
         // members, keeping this marker available for the escalation check.
         if (!processGroupIdentityMatches(pgid, record.groupIdentityToken)) {
+          const exists = processGroupExists(pgid);
           probe.stdin.end();
           await probeClosed;
-          throw ambiguousDarwinProcessGroupError(pgid);
+          if (exists === false) {
+            try {
+              unlinkSync(recordPath);
+            } catch {}
+            continue;
+          }
+          throw ambiguousProtectedProcessGroupError(pgid);
         }
         try {
           process.kill(-pgid, 'SIGKILL');
@@ -474,13 +522,13 @@ async function reapStaleUnlocked(root, className, perlPath = 'perl') {
           if (error?.code !== 'ESRCH' && !(error?.code === 'EPERM' && (await waitForProcessGroupExit(pgid, 0)))) {
             probe.stdin.end();
             await probeClosed;
-            throw ambiguousDarwinProcessGroupError(pgid);
+            throw ambiguousProtectedProcessGroupError(pgid);
           }
         }
         if (!(await waitForProcessGroupExit(pgid, 1_000))) {
           probe.stdin.end();
           await probeClosed;
-          throw ambiguousDarwinProcessGroupError(pgid);
+          throw ambiguousProtectedProcessGroupError(pgid);
         }
       }
     } else {
@@ -733,7 +781,12 @@ async function acquireAtQueued(className, options, rootOverride, queue) {
   try {
     await reapStale(root, className, perlPath, waitDeadline);
   } catch (error) {
-    if (error?.code === AMBIGUOUS_DARWIN_PROCESS_GROUP || error?.code === DARWIN_GROUP_IDENTITY_REQUIRED) throw error;
+    if (
+      error?.code === AMBIGUOUS_DARWIN_PROCESS_GROUP ||
+      error?.code === AMBIGUOUS_PROCESS_GROUP ||
+      error?.code === DARWIN_GROUP_IDENTITY_REQUIRED
+    )
+      throw error;
     if (error?.code === 'PH_LOCK_MAX_WAIT') return unavailableHandle('max-wait', { log });
     return unavailableHandle(`stale-holder scan failed (${error instanceof Error ? error.message : String(error)})`, {
       log,
@@ -789,6 +842,8 @@ async function acquireAtQueued(className, options, rootOverride, queue) {
   let closed = false;
   let lost = false;
   let released = false;
+  let releaseResult = null;
+  let keeperExit = null;
   let lostReason = null;
   const callbacks = new Set();
   const groupWaiters = [];
@@ -810,8 +865,8 @@ async function acquireAtQueued(className, options, rootOverride, queue) {
     get reason() {
       return lostReason;
     },
-    // Closing without RELEASE asks the keeper to drain the registered group. If its identity is lost,
-    // the keeper preserves the stale record so the next acquirer cannot assume the group is safe.
+    // Closing without RELEASE asks the keeper to drain the registered group. The optional release drain mode
+    // does the same for an owned wrapper after normal completion; ambiguous groups retain their records.
     abandon: async () => {
       if (!acquired || released || closed) return;
       released = true;
@@ -821,23 +876,41 @@ async function acquireAtQueued(className, options, rootOverride, queue) {
         new Promise((resolve) => setTimeout(resolve, 7_000)),
       ]);
     },
-    release: async () => {
-      if (!acquired || released || closed) return;
+    release: async ({ drainGroup = false } = {}) => {
+      if (!acquired) return undefined;
+      if (released) return releaseResult;
+      if (closed) return false;
       released = true;
       try {
-        child.stdin.write('RELEASE\n');
+        child.stdin.write(drainGroup ? 'RELEASE DRAIN\n' : 'RELEASE\n');
       } catch {
-        return;
+        releaseResult = false;
+        return releaseResult;
       }
-      await Promise.race([
-        new Promise((resolve) => child.once('close', resolve)),
-        new Promise((resolve) => setTimeout(resolve, 2_000)),
+      let timeout;
+      const outcome = await Promise.race([
+        new Promise((resolve) => {
+          if (keeperExit) resolve(keeperExit);
+          else child.once('close', (code, signal) => resolve({ code, signal }));
+        }),
+        new Promise((resolve) => {
+          timeout = setTimeout(() => resolve(null), 8_000);
+        }),
       ]);
-      if (!closed) child.kill('SIGTERM');
+      clearTimeout(timeout);
+      if (!outcome) {
+        child.kill('SIGTERM');
+        releaseResult = false;
+      } else {
+        // RELEASE is verified by the keeper before it unlinks the holder. A
+        // retained record means the process group was ambiguous or undrained.
+        releaseResult = outcome.code === 0 && !existsSync(recordPath);
+      }
+      return releaseResult;
     },
     registerGroup: async (pgid, groupIdentityToken = null) => {
       if (!handle.protected || !Number.isInteger(pgid) || pgid <= 1) return false;
-      if (process.platform === 'darwin' || groupIdentityToken !== null) {
+      if (process.platform !== 'win32' || groupIdentityToken !== null) {
         if (!isProcessGroupIdentity(groupIdentityToken)) throw darwinGroupIdentityRequiredError();
         const identityDeadline = Date.now() + 2_000;
         let identityReady = false;
@@ -850,7 +923,9 @@ async function acquireAtQueued(className, options, rootOverride, queue) {
         }
         if (!identityReady) {
           throw darwinGroupIdentityRequiredError(
-            'Darwin process-group registration requires a live detached group leader with the matching title identity'
+            process.platform === 'darwin'
+              ? 'Darwin process-group registration requires a live detached group leader with the matching title identity'
+              : 'Process-group registration requires a live detached group leader with the matching title identity'
           );
         }
       }
@@ -926,6 +1001,7 @@ async function acquireAtQueued(className, options, rootOverride, queue) {
     child.stderr.on('data', (chunk) => log(`${PREFIX} keeper: ${chunk.toString().trim()}`));
     child.once('error', (error) => finish(unavailableHandle(error.message, { log })));
     child.once('close', (code, signal) => {
+      keeperExit = { code, signal };
       const wasAcquired = acquired;
       if (wasAcquired && !released) notifyLost(`keeper-exit-${signal ?? code ?? 'unknown'}`);
       if (!wasAcquired && !closed)
@@ -1039,6 +1115,7 @@ export async function acquire(className, options = {}) {
   }
   const parts = [first, second];
   let released = false;
+  let releaseResult;
   const arm = () => parts.forEach((part) => part.arm?.());
   // The hold limit counts from the moment BOTH slots are held, never from the first one while queueing for the second.
   if (!options.deferArm) arm();
@@ -1057,10 +1134,15 @@ export async function acquire(className, options = {}) {
     get reason() {
       return parts.find((part) => part.reason)?.reason ?? null;
     },
-    release: async () => {
-      if (released) return;
+    release: async (releaseOptions) => {
+      if (released) return releaseResult;
       released = true;
-      for (const part of [...parts].reverse()) await part.release();
+      let allReleased = true;
+      for (const part of [...parts].reverse()) {
+        if ((await part.release(releaseOptions)) === false) allReleased = false;
+      }
+      releaseResult = allReleased;
+      return releaseResult;
     },
     abandon: async () => {
       if (released) return;
@@ -1127,6 +1209,7 @@ export async function acquireMany(classes, options = {}) {
   const arm = () => handles.forEach((handle) => handle.arm?.());
   if (!options.deferArm) arm();
   let released = false;
+  let releaseResult;
   return {
     handles,
     arm,
@@ -1152,10 +1235,15 @@ export async function acquireMany(classes, options = {}) {
       released = true;
       for (const handle of [...handles].reverse()) await handle.abandon?.();
     },
-    release: async () => {
-      if (released) return;
+    release: async (releaseOptions) => {
+      if (released) return releaseResult;
       released = true;
-      for (const handle of [...handles].reverse()) await handle.release();
+      let allReleased = true;
+      for (const handle of [...handles].reverse()) {
+        if ((await handle.release(releaseOptions)) === false) allReleased = false;
+      }
+      releaseResult = allReleased;
+      return releaseResult;
     },
   };
 }

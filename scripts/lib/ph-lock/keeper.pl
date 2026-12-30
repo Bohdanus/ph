@@ -12,7 +12,11 @@ if (($ARGV[0] // '') eq '--probe') {
   my $path = $ARGV[1];
   open my $probe, '+<', $path or exit 2;
   if (!flock($probe, LOCK_EX | LOCK_NB)) { print "LIVE\n"; exit 0; }
-  $| = 1; print "STALE\n";
+  seek($probe, 0, 0);
+  my $record_text = do { local $/; <$probe> };
+  my $record = eval { decode_json($record_text) };
+  ref($record) eq 'HASH' or exit 2;
+  $| = 1; print 'STALE ' . encode_json($record) . "\n";
   while (defined <STDIN>) { }
   exit 0;
 }
@@ -62,27 +66,42 @@ sub wait_for_lock {
 }
 sub group_identity_matches {
   my $identity = $meta->{groupIdentityToken};
-  return 1 unless defined $identity; # Preserve the existing non-identity path.
+  return 0 unless defined $identity;
   return 0 unless $identity =~ /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
   my $line = `LC_ALL=C ps -ww -p $pgid -o pid=,pgid=,command= 2>/dev/null`;
   return $? == 0 && $line =~ /^\s*\Q$pgid\E\s+\Q$pgid\E\s+ph-lock-group-\Q$identity\E\s*$/;
 }
+sub group_is_absent {
+  my ($target_pgid) = @_;
+  return 0 if kill 0, -$target_pgid;
+  return $! == ESRCH;
+}
+sub wait_for_group_absence {
+  my ($target_pgid, $seconds) = @_;
+  my $until = time() + $seconds;
+  while (time() < $until) {
+    return 1 if group_is_absent($target_pgid);
+    sleep 0.1;
+  }
+  return group_is_absent($target_pgid);
+}
 sub stop_group {
   if ($pgid && $pgid > 1) {
-    return 1 if !kill(0, -$pgid) && $! == ESRCH;
+    return 1 if group_is_absent($pgid);
     return 0 unless group_identity_matches();
-    kill 'TERM', -$pgid;
-    my $until = time() + 5;
-    while (time() < $until) {
-      my $alive = kill 0, -$pgid;
-      last unless $alive;
-      sleep 0.1;
+    my $term_sent = kill 'TERM', -$pgid;
+    return 0 unless $term_sent || $! == ESRCH;
+    return 1 if wait_for_group_absence($pgid, 5);
+    return 0 unless group_identity_matches();
+    # PH_FAULT is the existing child-only test fault mechanism. Skipping this
+    # signal lets the integration test prove that a live group keeps its record.
+    if (($ENV{PH_FAULT} // '') ne 'keeper-before-sigkill') {
+      my $kill_sent = kill 'KILL', -$pgid;
+      return 0 unless $kill_sent || $! == ESRCH;
     }
-    if (kill 0, -$pgid) {
-      return 0 unless group_identity_matches();
-      kill 'KILL', -$pgid;
-    }
-    return 1;
+    # Sending a signal is not proof of exit. Preserve the stale record whenever
+    # the group survives, the signal fails, or its state cannot be established.
+    return wait_for_group_absence($pgid, 1);
   }
   return unless $hold_expired;
   my $owner_pid = $meta->{pid};
@@ -167,6 +186,9 @@ while (!$stop && !$released) {
       write_record($record_fh, $meta); print "GROUPED\n";
     } elsif ($line eq 'ARM') {
       $armed = 1; $acquired_at = time();
+    } elsif ($line eq 'RELEASE DRAIN') {
+      # Managed wrappers request verified group drainage before releasing their slot.
+      $stop = 1; print "RELEASING\n";
     } elsif ($line eq 'RELEASE') {
       $released = 1; print "RELEASED\n";
     }

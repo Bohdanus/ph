@@ -68,6 +68,7 @@ if (separator < 1 || separator === args.length - 1) {
       ? { ...process.env, PH_LOCK_MAX_WAIT: DEFAULT_PROTECTED_MAX_WAIT }
       : process.env;
   let lock = null;
+  let groupIdentityToken = null;
   let deferred = null;
   let abandonProtection = false;
   // An opt-in pipe is held open only by the caller. EOF also works when that caller is killed.
@@ -123,8 +124,12 @@ if (separator < 1 || separator === args.length - 1) {
     if (branchGate) childEnv.VITEST_MAX_WORKERS = String(slotlessVitestWorkers());
     // A process group of its own, so that a signal sent to this wrapper reaches the whole run.
     const detached = !inheritedSlot && (Boolean(lock?.protected) || (branchGate && process.platform !== 'win32'));
-    const groupIdentityToken =
-      detached && (process.platform === 'darwin' || watchCaller) ? createProcessGroupIdentity() : null;
+    groupIdentityToken =
+      detached &&
+      process.platform !== 'win32' &&
+      (process.platform === 'darwin' || watchCaller || Boolean(lock?.protected))
+        ? createProcessGroupIdentity()
+        : null;
     let startProtected = inheritedSlot || Boolean(lock?.protected);
     const child = spawn(
       process.execPath,
@@ -136,7 +141,9 @@ if (separator < 1 || separator === args.length - 1) {
       ],
       {
         cwd: process.cwd(),
-        env: { ...childEnv, ...(watchCaller ? { PH_DRAIN_GROUP_ON_EXIT: '1' } : {}) },
+        // Every identity-bearing isolated group must drain same-group descendants before the
+        // wrapper releases its slot, including invocations without a caller-lifetime pipe.
+        env: { ...childEnv, ...(groupIdentityToken ? { PH_DRAIN_GROUP_ON_EXIT: '1' } : {}) },
         stdio: ['pipe', 'inherit', 'inherit'],
         detached,
         windowsHide: true,
@@ -241,7 +248,12 @@ if (separator < 1 || separator === args.length - 1) {
         } else {
           console.warn(PREFIX + ' UNPROTECTED: process group registration failed; command continues without the queue');
         }
-        await lock.release();
+        const released = await lock.release();
+        if (released === false) {
+          if (protectionFailureAction({ requireProtection: mustProtect }) === 'defer')
+            deferNow(label, 'heavy slot release could not be verified');
+          throw new Error('heavy slot release could not be verified; refusing to run without the queue');
+        }
         startProtected = false;
       }
     }
@@ -264,6 +276,11 @@ if (separator < 1 || separator === args.length - 1) {
   } finally {
     callerPipe?.destroy();
     if (abandonProtection) await lock?.abandon?.();
-    else await lock?.release?.();
+    else if (
+      (await lock?.release?.({ drainGroup: Boolean(groupIdentityToken) })) === false &&
+      process.exitCode !== DEFERRED_EXIT_CODE &&
+      !process.exitCode
+    )
+      process.exitCode = 1;
   }
 }

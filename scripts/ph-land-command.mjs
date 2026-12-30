@@ -19,6 +19,7 @@ if (separator !== 0 || separator === args.length - 1) {
 } else {
   const command = args.slice(separator + 1);
   let lock = null;
+  let groupIdentityToken = null;
   let child = null;
   let lockLost = false;
   let killTimer = null;
@@ -64,7 +65,8 @@ if (separator !== 0 || separator === args.length - 1) {
     if (!lock.protected) throw new Error('land lock is unavailable; refusing to change the main mirror');
 
     const env = { ...process.env, PH_LAND_HELD: '1' };
-    const groupIdentityToken = process.platform === 'darwin' ? createProcessGroupIdentity() : null;
+    groupIdentityToken = process.platform === 'win32' ? null : createProcessGroupIdentity();
+    if (groupIdentityToken) env.PH_DRAIN_GROUP_ON_EXIT = '1';
     child = spawn(
       process.execPath,
       [
@@ -134,6 +136,7 @@ if (separator !== 0 || separator === args.length - 1) {
   } finally {
     clearTimeout(killTimer);
     cleanupSignals();
-    await lock?.release?.();
+    const released = await lock?.release?.({ drainGroup: Boolean(groupIdentityToken) });
+    if (released === false && !process.exitCode) process.exitCode = 1;
   }
 }
