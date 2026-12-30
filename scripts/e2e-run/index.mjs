@@ -56,7 +56,7 @@ export async function runPlaywright(args, options = {}) {
   const lock = options.lock ?? null;
   const gate = path.resolve(import.meta.dirname, '../lib/ph-lock/gated-command.mjs');
   const stdio = quiet ? ['pipe', 'pipe', 'pipe'] : ['pipe', 'inherit', 'inherit'];
-  const groupIdentityToken = process.platform === 'darwin' ? createProcessGroupIdentity() : null;
+  const groupIdentityToken = process.platform === 'win32' ? null : createProcessGroupIdentity();
   const child = spawn(
     process.execPath,
     [
@@ -69,7 +69,7 @@ export async function runPlaywright(args, options = {}) {
     ],
     {
       cwd,
-      env,
+      env: groupIdentityToken ? { ...env, PH_DRAIN_GROUP_ON_EXIT: '1' } : env,
       stdio,
       detached: process.platform !== 'win32',
       windowsHide: true,
@@ -215,11 +215,19 @@ export async function runPlaywright(args, options = {}) {
     startProtected = false;
     console.error(PREFIX + ' UNPROTECTED: ' + registrationFailure + '; starting the suite without the queue');
     try {
-      await lock?.release?.();
+      const released = await lock?.release?.();
+      if (released === false) {
+        child.stdin.end();
+        await completion;
+        throw new Error('process-group release could not be verified; refusing the unprotected fallback');
+      }
     } catch (error) {
+      child.stdin.end();
+      await completion;
       console.error(
         PREFIX + ' could not release the incomplete lock: ' + (error instanceof Error ? error.message : String(error))
       );
+      throw error;
     }
     if (env && typeof env === 'object') {
       env.PH_E2E_LOCK_HELD = '0';
@@ -338,7 +346,7 @@ export async function run(argv, options = {}) {
   }
 
   if (suiteRequired && !skipReason && lock?.forClass?.('suite')?.status !== 'locked' && !options.lock) {
-    await lock?.release?.();
+    await lock?.release?.({ drainGroup: process.platform !== 'win32' });
     throw new SuiteExclusionError(
       `REFUSED: the suite slot could not be held (${lockSetupReason ?? lock?.reason ?? 'lock unavailable'}), ` +
         'so this e2e run was not started. Fix the lock directory (perl, a local filesystem) and run it again.'
@@ -416,8 +424,9 @@ export async function run(argv, options = {}) {
     log(PREFIX + ' lock lost (' + reason + '); the suite is stopping and the run record was updated');
   });
 
+  let code;
   try {
-    const code = await spawnSuite(playwrightArgv, {
+    code = await spawnSuite(playwrightArgv, {
       ...options,
       env: childEnv,
       quiet,
@@ -432,14 +441,15 @@ export async function run(argv, options = {}) {
         classes: { suite: classState('suite'), e2e: classState('e2e'), heavy: classState('heavy') },
       };
     }
-    writeRunRecord(
-      { ...runRecord, lock: lockInfo, exitCode: code, finishedAt: new Date().toISOString() },
-      runRecordPath
-    );
-    return code;
   } finally {
-    await lock?.release?.();
+    const released = await lock?.release?.({ drainGroup: process.platform !== 'win32' });
+    if (released === false) {
+      code = 1;
+      log(PREFIX + ' could not verify process-group drainage; preserving the heavy-slot blocker');
+    }
   }
+  writeRunRecord({ ...runRecord, lock: lockInfo, exitCode: code, finishedAt: new Date().toISOString() }, runRecordPath);
+  return code;
 }
 const HELP = [
   `${PREFIX} node scripts/e2e-run.mjs [playwright args...]`,
