@@ -24,6 +24,7 @@ import {
 import { documentFrameFromSize } from '../document-frame.ts';
 import { setExportMemoryPolicy } from '../export-memory-gate.ts';
 import {
+  LedgerError,
   MAX_LEDGER_METADATA_UNITS,
   Reservation,
   WorkspaceMemoryLedger,
@@ -290,6 +291,41 @@ describe('what is charged after a growth', () => {
     applyDisplayBacking(refs, 0, 0, 1);
     expect(chargedDisplayBytes()).toBe(0);
     expect(free()).toBe(BUDGET);
+    ledger.assertConsistent();
+  });
+
+  it('keeps each live overlay charged when shrink replacement holders are refused', () => {
+    const refs = mounted();
+    applyDisplayBacking(refs, 3, 3, 1.5);
+    expect(ledger.snapshot().liveBytes).toBe(300);
+    expect(dims(refs)).toEqual(all(5));
+
+    const adopt = vi.mocked(ledger.adopt);
+    const original = adopt.getMockImplementation()!;
+    const refusal = new LedgerError('over-budget', 'replacement overlay holder refused');
+    const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      adopt.mockImplementation((identity, bytes) => {
+        if (bytes === 64) throw refusal;
+        return original(identity, bytes);
+      });
+      applyDisplayBacking(refs, 3, 3, 1.25);
+      expect(dims(refs)).toEqual(all(4));
+      expect(scales(refs)).toEqual(['1.25', '1.25', '1.25']);
+      expect(ledger.snapshot().liveBytes).toBe(300);
+      expect(chargedDisplayBytes()).toBe(300);
+      expect(ledger.snapshot().openReservations).toBe(0);
+    } finally {
+      adopt.mockImplementation(original);
+      report.mockRestore();
+    }
+
+    applyDisplayBacking(refs, 3, 3, 1.25);
+    expect(dims(refs)).toEqual(all(4));
+    expect(ledger.snapshot().liveBytes).toBe(192);
+    expect(chargedDisplayBytes()).toBe(192);
+    disposeDisplayBacking();
+    expect(ledger.snapshot()).toMatchObject({ liveBytes: 0, openReservations: 0 });
     ledger.assertConsistent();
   });
 
