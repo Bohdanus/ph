@@ -379,6 +379,15 @@ async function run(scenario: Scenario, oracle: Oracle) {
     })
   );
   const outcomes: Outcome[] = scenario.imports.map(() => ({ state: 'pending' }));
+  const publications = scenario.imports.map(
+    () =>
+      [] as Array<{
+        receipt: string;
+        currentDocument: string;
+        bitmaps: unknown[];
+        sourceBitmaps: unknown[];
+      }>
+  );
   const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
   const firstLateOutcomes: boolean[] = [];
   const observedDebt: boolean[] = [];
@@ -407,15 +416,34 @@ async function run(scenario: Scenario, oracle: Oracle) {
           const { result } = providers[scenario.imports[step.imp]!.prov]!;
           const outcome = outcomes[step.imp]!;
           await act(async () => {
-            result.current.app.setImageFromUpload(upload(step.imp)).then(
-              (value) => {
-                outcome.state = value ? 'true' : 'false';
-              },
-              (reason: unknown) => {
-                outcome.state = 'rejected';
-                outcome.reason = reason;
-              }
-            );
+            result.current.app
+              .setImageFromUpload(upload(step.imp), {
+                onPublished: ({ documentId }) => {
+                  const current = result.current.store.getCurrentState();
+                  const ids = [
+                    `borrowed${step.imp}`,
+                    ...scenario.imports[step.imp]!.refuses.map((_, layer) => `l${step.imp}.${layer}`),
+                  ];
+                  publications[step.imp]!.push({
+                    receipt: documentId,
+                    currentDocument: current.documentId,
+                    bitmaps: ids.map((id) => current.layers[id]?.bitmap),
+                    sourceBitmaps: ids.map((id) => {
+                      const source = current.layers[id]?.source;
+                      return source?.kind === 'image' ? source.bitmap : undefined;
+                    }),
+                  });
+                },
+              })
+              .then(
+                (value) => {
+                  outcome.state = value ? 'true' : 'false';
+                },
+                (reason: unknown) => {
+                  outcome.state = 'rejected';
+                  outcome.reason = reason;
+                }
+              );
             await Promise.resolve();
           });
           await drain();
@@ -494,6 +522,7 @@ async function run(scenario: Scenario, oracle: Oracle) {
     finished = true;
     return {
       outcomes,
+      publications,
       rasters,
       rasterCloseCounts: rasters.map(closeCounts),
       borrowed,
@@ -560,6 +589,19 @@ async function verify(name: string, scenario: Scenario, oracle: Oracle) {
     const got = outcome.outcomes[imp]!;
     const label = `${name} import ${imp}`;
     expect(got.state, label).toBe(expected.kind);
+    const publications = outcome.publications[imp]!;
+    expect(publications, `${label} publication callbacks`).toHaveLength(expected.kind === 'true' ? 1 : 0);
+    if (expected.kind === 'true') {
+      const published = publications[0]!;
+      expect(published.receipt, `${label} accepted document receipt`).toBe(published.currentDocument);
+      const expectedBitmaps = [outcome.borrowed[imp]!, ...outcome.rasters[imp]!];
+      expect(published.bitmaps).toHaveLength(expectedBitmaps.length);
+      expect(published.sourceBitmaps).toHaveLength(expectedBitmaps.length);
+      expectedBitmaps.forEach((bitmap, layer) => {
+        expect(published.bitmaps[layer], `${label} bitmap ${layer}`).toBe(bitmap);
+        expect(published.sourceBitmaps[layer], `${label} source bitmap ${layer}`).toBe(bitmap);
+      });
+    }
     if (expected.kind === 'rejected') {
       // Several layers may refuse; the import reports the first refusing layer, never a close failure.
       expect(got.reason, label).toBe(outcome.decodeFailures[imp]![expected.failedLayer]);
