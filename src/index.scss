@@ -413,8 +413,17 @@ body {
     }
 
     // Controls keep their natural width: a shrunk label reads as "fits" to the overflow measure while its content
-    // spills over the next control. Only the help text is flexible.
-    [data-bar-row] > :not([data-bar-help]) {
+    // spills over the next control. Help boxes and wrappers containing them can shrink to the measured floor.
+    [data-bar-row] > :not([data-bar-help]):not(:has([data-bar-help])) {
+      flex-shrink: 0;
+    }
+
+    [data-bar-row] > :has([data-bar-help]) {
+      flex-shrink: 1;
+      min-width: 0;
+    }
+
+    [data-bar-row] > :has([data-bar-help]) :not([data-bar-help]):not(:has([data-bar-help])) {
       flex-shrink: 0;
     }
 
