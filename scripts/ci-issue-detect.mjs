@@ -52,6 +52,7 @@ const MAX_FAILURE_EVIDENCE_CHARS = 4_000;
 const MAX_FAILED_JOB_LOGS = 20;
 const MAX_CANCELLED_JOB_LOGS = 8;
 const MAX_JOB_PAGES = 100;
+const JOB_PAGE_SIZE = 100;
 const MAX_COMMIT_GRAPH_ROWS = 64;
 const MAX_PUSH_RANGE_COMMITS = 128;
 const MAX_PUSH_BOUNDARY_RECEIPT_BYTES = 16 * 1024;
@@ -364,10 +365,11 @@ function getRunJobs(runId, repo, { attempt: runAttempt, active = false, ...optio
     ? `/repos/${repo}/actions/runs/${runId}/attempts/${runAttempt}/jobs`
     : `/repos/${repo}/actions/runs/${runId}/jobs`;
   for (let page = 1; page <= MAX_JOB_PAGES; page += 1) {
-    const result = runGhApi(`${endpoint}?per_page=100&page=${page}`, repo, options);
+    const result = runGhApi(`${endpoint}?per_page=${JOB_PAGE_SIZE}&page=${page}`, repo, options);
     if (!Array.isArray(result.jobs))
       throw new Error(`GitHub Actions jobs response for page ${page} is missing the jobs array`);
     const pageJobs = result.jobs;
+    if (pageJobs.length > JOB_PAGE_SIZE) reject(`page ${page} exceeds the requested ${JOB_PAGE_SIZE} jobs`);
     const pageTotal = result.total_count;
     if (!Number.isSafeInteger(pageTotal) || pageTotal < 0) reject(`page ${page} has no valid total_count`);
     if (totalCount !== null && pageTotal !== totalCount) {
@@ -377,20 +379,24 @@ function getRunJobs(runId, repo, { attempt: runAttempt, active = false, ...optio
     for (const job of pageJobs) {
       if (!Number.isSafeInteger(job?.id) || job.id < 1) reject(`page ${page} has a job without a valid ID`);
       if (seenIds.has(job.id)) reject(`page ${page} repeats job ID ${job.id}`);
-      if (job.run_id !== undefined && String(job.run_id) !== String(runId)) {
-        reject(`job ${job.id} belongs to a different run`);
-      }
-      if (runAttempt && job.run_attempt !== undefined && job.run_attempt !== runAttempt) {
-        reject(`job ${job.id} belongs to a different run attempt`);
+      if (!Number.isSafeInteger(job.run_id) || job.run_id < 1) reject(`job ${job.id} has no valid run ID`);
+      if (String(job.run_id) !== runId) reject(`job ${job.id} belongs to a different run`);
+      if (job.run_attempt !== undefined) {
+        if (!Number.isSafeInteger(job.run_attempt) || job.run_attempt < 1) {
+          reject(`job ${job.id} has no valid run attempt`);
+        }
+        if (runAttempt && job.run_attempt !== runAttempt) reject(`job ${job.id} belongs to a different run attempt`);
       }
       seenIds.add(job.id);
       jobs.push(job);
     }
     if (jobs.length > totalCount) reject(`received ${jobs.length} jobs but total_count is ${totalCount}`);
-    if (pageJobs.length < 100 && jobs.length === totalCount) return { ...result, jobs };
+    if (jobs.length === totalCount && (pageJobs.length < JOB_PAGE_SIZE || page === MAX_JOB_PAGES)) {
+      return { ...result, jobs };
+    }
     if (pageJobs.length === 0) reject(`received ${jobs.length} of ${totalCount} jobs; page ${page} was empty`);
   }
-  throw new Error(`GitHub Actions returned ${MAX_JOB_PAGES * 100} or more jobs; pagination cap reached`);
+  reject(`pagination cap reached after ${MAX_JOB_PAGES} pages with ${jobs.length} of ${totalCount} jobs`);
 }
 
 function getRunArtifacts(runId, repo, options = {}) {
