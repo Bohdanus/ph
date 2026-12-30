@@ -12,6 +12,7 @@ import { useLayers } from '../contexts/useLayer.ts';
 import { announceForegroundRefusal, foregroundAdmits } from '../contexts/foreground-authority.ts';
 import { StaleOwnerError } from '../contexts/foreground-authority.ts';
 import { getWorkspaceLedger } from '../contexts/open-admission-gate.ts';
+import { workspaceMemoryHasAllocation } from '../engine/memory/architecture-workspace-memory-ledger.ts';
 import { pageView } from '../contexts/open-physical-scope.ts';
 import type { ImageSaveResponse, ImageUploadResponse } from '../contexts/useFile.tsx';
 import { v4 as uuidv4 } from 'uuid';
@@ -45,7 +46,7 @@ async function immutableRaster(bitmap: BitmapSource): Promise<{ bitmap: BitmapSo
   }
   pageView().noteBacking(bitmap);
   const immutable = await globalThis.createImageBitmap(bitmap as CanvasImageSource);
-  if (getWorkspaceLedger()?.hasAllocation(immutable)) {
+  if (workspaceMemoryHasAllocation(getWorkspaceLedger(), immutable)) {
     pageView().noteBacking(immutable);
     throw new Error('PSD conversion returned an already-owned ledger allocation');
   }

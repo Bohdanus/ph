@@ -172,6 +172,7 @@ type Settler = {
   materialize(ledger: WorkspaceMemoryLedger, reservation: Reservation, identity: AllocationIdentity): HolderCapability;
   release(ledger: WorkspaceMemoryLedger, reservation: Reservation): void;
   cancel(ledger: WorkspaceMemoryLedger, reservation: Reservation): void;
+  hasAllocation(ledger: WorkspaceMemoryLedger, identity: AllocationIdentity): boolean;
 };
 let settle: Settler;
 
@@ -283,11 +284,6 @@ export class WorkspaceMemoryLedger {
 
   get budgetBytes(): number {
     return this.#budgetBytes;
-  }
-
-  /** A shared holder is not permission to destructively retire an already-owned allocation. */
-  hasAllocation(identity: AllocationIdentity): boolean {
-    return this.#allocations.has(identity);
   }
 
   snapshot(): LedgerSnapshot {
@@ -456,6 +452,7 @@ export class WorkspaceMemoryLedger {
       materialize: (ledger, reservation, identity) => own(ledger).#materializeReservation(reservation, identity),
       release: (ledger, reservation) => own(ledger).#releaseReservation(reservation),
       cancel: (ledger, reservation) => own(ledger).#markCancelled(reservation),
+      hasAllocation: (ledger, identity) => own(ledger).#allocations.has(identity),
     };
   }
 
@@ -537,4 +534,12 @@ export class WorkspaceMemoryLedger {
       );
     }
   }
+}
+
+/** Read allocation identity without adding an inspection hook to the ledger instance API. */
+export function workspaceMemoryHasAllocation(
+  ledger: WorkspaceMemoryLedger | null | undefined,
+  identity: AllocationIdentity
+): boolean {
+  return ledger ? settle.hasAllocation(ledger, identity) : false;
 }
