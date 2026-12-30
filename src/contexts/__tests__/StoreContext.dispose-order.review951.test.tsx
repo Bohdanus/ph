@@ -1,5 +1,5 @@
-import { act, renderHook } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, renderHook } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { withFixtureTopology } from '../../__tests__/fixtures/editorAuthorityProbe.ts';
 vi.mock('../editor-authority.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../editor-authority.ts')>();
@@ -8,6 +8,7 @@ vi.mock('../editor-authority.ts', async (importOriginal) => {
 });
 
 import { StoreProvider, useStore } from '../StoreContext.tsx';
+import { pageView } from '../open-physical-scope.ts';
 import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
 import { reserveForHolder } from '../../engine/memory/workspace-holder-lease.ts';
 import { createOpenTicket } from '../open-ticket.ts';
@@ -116,10 +117,30 @@ vi.mock('../../tools/text.ts', async (importOriginal) => {
   return { ...actual, clearTextRasterCache: vi.fn(actual.clearTextRasterCache) };
 });
 
+// The common physical retirement ledger survives provider teardown. A deliberate close fault must
+// not contaminate the next coverage case; only remove fixture-owned failures, then retry real debt.
+const faultRecovery = new Set<() => void>();
+beforeEach(() => {
+  expect(pageView().hasUnsettledMemory()).toBe(false);
+});
 afterEach(() => {
-  // mockReset returns the wrapper to the real implementation it was created with.
-  vi.mocked(clearTextRasterCache).mockReset();
-  vi.restoreAllMocks();
+  try {
+    cleanup();
+  } finally {
+    try {
+      for (const recover of faultRecovery) recover();
+      if (pageView().hasUnsettledMemory()) {
+        expect(faultRecovery.size).toBeGreaterThan(0);
+        expect(pageView().retryUnsettledMemory()).toBe(false);
+      }
+      expect(pageView().heavyHeld()).toBe(false);
+    } finally {
+      faultRecovery.clear();
+      // mockReset returns the wrapper to the real implementation it was created with.
+      vi.mocked(clearTextRasterCache).mockReset();
+      vi.restoreAllMocks();
+    }
+  }
 });
 
 describe('CLOSE_LIVE_DOCUMENT: what the dispatcher itself does, and in what order', () => {
@@ -403,6 +424,9 @@ describe('a parked photo keeps its memory charge until it is really released (PE
     const close = vi.fn().mockImplementationOnce(() => {
       throw BOOM;
     });
+    faultRecovery.add(() => {
+      close.mockImplementation(() => undefined);
+    });
     act(() => {
       result.current.store.adoptLayerBitmaps([{ width: 800, height: 600, close } as unknown as ImageBitmap]);
     });
@@ -472,9 +496,14 @@ describe('the live photo keeps its memory charge until its bitmap is closed (PEW
   ) {
     const admittedDuringClose: boolean[] = [];
     const bitmap = ownedBitmap();
+    let failure = fault;
+    if (failure)
+      faultRecovery.add(() => {
+        failure = undefined;
+      });
     bitmap.close.mockImplementation(() => {
       admittedDuringClose.push(canReserve());
-      if (fault) throw fault;
+      if (failure) throw failure;
     });
     const reserved = reserveForHolder(ledger, BYTES);
     if (!reserved.ok) throw new Error('test reservation failed');
@@ -532,6 +561,14 @@ describe('the live photo keeps its memory charge until its bitmap is closed (PEW
       expect(photo.bitmap.close).toHaveBeenCalledTimes(1);
       expect(view.memory.canReserve()).toBe(false);
     }
+    // Logical close/teardown did not free the backing; independently retry only the exact pending receipt.
+    expect(pageView().hasUnsettledMemory()).toBe(true);
+    for (const recover of faultRecovery) recover();
+    expect(pageView().retryUnsettledMemory()).toBe(false);
+    expect(photo.bitmap.close).toHaveBeenCalledTimes(2);
+    expect(photo.admittedDuringClose).toEqual([false, false]);
+    expect(photo.ticket.state).toBe('released');
+    expect(view.memory.canReserve()).toBe(true);
   });
 
   it('leaves the other photos alone when one close throws at teardown', () => {
@@ -544,8 +581,19 @@ describe('the live photo keeps its memory charge until its bitmap is closed (PEW
     view.unmount();
 
     expect(broken.ticket.state).toBe('adopted');
+    expect(broken.bitmap.close).toHaveBeenCalledTimes(1);
+    expect(view.memory.canReserve()).toBe(false);
     expect(sound.admittedDuringClose).toEqual([false]);
+    expect(sound.bitmap.close).toHaveBeenCalledTimes(1);
     expect(sound.ticket.state).toBe('released');
+    expect(other.canReserve()).toBe(true);
+    expect(pageView().hasUnsettledMemory()).toBe(true);
+    for (const recover of faultRecovery) recover();
+    expect(pageView().retryUnsettledMemory()).toBe(false);
+    expect(broken.bitmap.close).toHaveBeenCalledTimes(2);
+    expect(broken.ticket.state).toBe('released');
+    expect(view.memory.canReserve()).toBe(true);
+    expect(sound.bitmap.close).toHaveBeenCalledTimes(1);
   });
 
   it('returns a parked photo charge at teardown only after its bitmap is closed', () => {
@@ -654,6 +702,8 @@ describe('the live photo keeps its memory charge until its bitmap is closed (PEW
     act(() => {
       view.result.current.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming: sliceA } });
     });
+    expect(live(view.result).documentId).toBe('p1457-replaced-a');
+    expect(photo.bitmap.close).not.toHaveBeenCalled();
     openPhoto(view.result, 'p1457-replaced-c', 'C', false);
 
     expect(live(view.result).documentId).toBe('p1457-replaced-c');

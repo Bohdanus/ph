@@ -2,6 +2,7 @@
 use strict;
 use warnings;
 use Fcntl qw(:flock);
+use Errno qw(ESRCH);
 use IO::Select;
 use IO::Handle;
 use JSON::PP qw(decode_json encode_json);
@@ -11,7 +12,11 @@ if (($ARGV[0] // '') eq '--probe') {
   my $path = $ARGV[1];
   open my $probe, '+<', $path or exit 2;
   if (!flock($probe, LOCK_EX | LOCK_NB)) { print "LIVE\n"; exit 0; }
-  $| = 1; print "STALE\n";
+  seek($probe, 0, 0);
+  my $record_text = do { local $/; <$probe> };
+  my $record = eval { decode_json($record_text) };
+  ref($record) eq 'HASH' or exit 2;
+  $| = 1; print 'STALE ' . encode_json($record) . "\n";
   while (defined <STDIN>) { }
   exit 0;
 }
@@ -45,17 +50,58 @@ sub write_record {
   seek($fh, 0, 0); truncate($fh, 0);
   print {$fh} encode_json($data), "\n"; $fh->flush();
 }
+sub caller_closed {
+  return 0 unless $selector->can_read(0);
+  my $read = sysread(STDIN, my $discard, 4096);
+  return !defined($read) || $read == 0;
+}
+sub wait_for_lock {
+  my ($fh) = @_;
+  while (!$stop) {
+    return 0 if caller_closed();
+    return 1 if flock($fh, LOCK_EX | LOCK_NB);
+    sleep 0.1;
+  }
+  return 0;
+}
+sub group_identity_matches {
+  my $identity = $meta->{groupIdentityToken};
+  return 0 unless defined $identity;
+  return 0 unless $identity =~ /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  my $line = `LC_ALL=C ps -ww -p $pgid -o pid=,pgid=,command= 2>/dev/null`;
+  return $? == 0 && $line =~ /^\s*\Q$pgid\E\s+\Q$pgid\E\s+ph-lock-group-\Q$identity\E\s*$/;
+}
+sub group_is_absent {
+  my ($target_pgid) = @_;
+  return 0 if kill 0, -$target_pgid;
+  return $! == ESRCH;
+}
+sub wait_for_group_absence {
+  my ($target_pgid, $seconds) = @_;
+  my $until = time() + $seconds;
+  while (time() < $until) {
+    return 1 if group_is_absent($target_pgid);
+    sleep 0.1;
+  }
+  return group_is_absent($target_pgid);
+}
 sub stop_group {
   if ($pgid && $pgid > 1) {
-    kill 'TERM', -$pgid;
-    my $until = time() + 5;
-    while (time() < $until) {
-      my $alive = kill 0, -$pgid;
-      last unless $alive;
-      sleep 0.1;
+    return 1 if group_is_absent($pgid);
+    return 0 unless group_identity_matches();
+    my $term_sent = kill 'TERM', -$pgid;
+    return 0 unless $term_sent || $! == ESRCH;
+    return 1 if wait_for_group_absence($pgid, 5);
+    return 0 unless group_identity_matches();
+    # PH_FAULT is the existing child-only test fault mechanism. Skipping this
+    # signal lets the integration test prove that a live group keeps its record.
+    if (($ENV{PH_FAULT} // '') ne 'keeper-before-sigkill') {
+      my $kill_sent = kill 'KILL', -$pgid;
+      return 0 unless $kill_sent || $! == ESRCH;
     }
-    kill 'KILL', -$pgid if kill 0, -$pgid;
-    return;
+    # Sending a signal is not proof of exit. Preserve the stale record whenever
+    # the group survives, the signal fails, or its state cannot be established.
+    return wait_for_group_absence($pgid, 1);
   }
   return unless $hold_expired;
   my $owner_pid = $meta->{pid};
@@ -78,7 +124,7 @@ if (@$locks == 1) {
   open my $try, '>>', $candidate or do { print "UNAVAILABLE: cannot open lock file\n"; exit 2; };
   if (!flock($try, LOCK_EX | LOCK_NB)) {
     print "QUEUED\n";
-    if (flock($try, LOCK_EX)) {
+    if (wait_for_lock($try)) {
       $lock_fh = $try; $slot = $candidate; $acquired_at = time();
     } elsif (!$stop) {
       print "UNAVAILABLE: cannot acquire lock file\n"; exit 2;
@@ -93,9 +139,7 @@ if (@$locks == 1) {
   if ($admission_path) {
     open $admission_fh, '>>', $admission_path or do { print "UNAVAILABLE: cannot open admission lock\n"; exit 2; };
     print "QUEUED\n";
-    if (!flock($admission_fh, LOCK_EX) && !$stop) {
-      print "UNAVAILABLE: cannot acquire admission lock\n"; exit 2;
-    }
+    $stop = 1 unless wait_for_lock($admission_fh);
   }
   while (!$lock_fh && !$stop) {
     for my $offset (0 .. $#$locks) {
@@ -142,12 +186,17 @@ while (!$stop && !$released) {
       write_record($record_fh, $meta); print "GROUPED\n";
     } elsif ($line eq 'ARM') {
       $armed = 1; $acquired_at = time();
+    } elsif ($line eq 'RELEASE DRAIN') {
+      # Managed wrappers request verified group drainage before releasing their slot.
+      $stop = 1; print "RELEASING\n";
     } elsif ($line eq 'RELEASE') {
       $released = 1; print "RELEASED\n";
     }
   }
 }
-stop_group() if $stop && !$released;
+my $safe_to_remove = 1;
+$safe_to_remove = stop_group() if $stop && !$released && $pgid && $pgid > 1;
+stop_group() if $stop && !$released && !$pgid;
 close $record_fh if $record_fh;
-unlink $record_path if -e $record_path;
+unlink $record_path if $safe_to_remove && -e $record_path;
 exit 0;
