@@ -103,6 +103,7 @@ const FilterGallery: React.FC<{}> = () => {
           <button
             key={entry.type}
             type="button"
+            data-keyboard-tools="all"
             className={`${SECONDARY_BUTTON} h-7 px-2 text-[11px] disabled:opacity-50`}
             disabled={!entry.available || full || applying}
             title={entry.available ? `Add ${entry.label}` : entry.unavailableReason}
@@ -139,6 +140,7 @@ const FilterGallery: React.FC<{}> = () => {
             </label>
             <button
               type="button"
+              data-keyboard-tools="all"
               className={`${SECONDARY_BUTTON} h-6 px-1 disabled:opacity-50`}
               disabled={applying || index === 0}
               onClick={() => update(moveFilter(stack, index, index - 1))}
@@ -148,6 +150,7 @@ const FilterGallery: React.FC<{}> = () => {
             </button>
             <button
               type="button"
+              data-keyboard-tools="all"
               className={`${SECONDARY_BUTTON} h-6 px-1 disabled:opacity-50`}
               disabled={applying || index === stack.filters.length - 1}
               onClick={() => update(moveFilter(stack, index, index + 1))}
@@ -157,6 +160,7 @@ const FilterGallery: React.FC<{}> = () => {
             </button>
             <button
               type="button"
+              data-keyboard-tools="all"
               className={`${SECONDARY_BUTTON} h-6 px-1`}
               disabled={applying}
               onClick={() => update(removeFilter(stack, entry.id))}
@@ -171,6 +175,7 @@ const FilterGallery: React.FC<{}> = () => {
       <div className="flex flex-row items-center gap-2">
         <button
           type="button"
+          data-keyboard-tools="all"
           className={PRIMARY_BUTTON}
           onClick={() => void handleApply()}
           disabled={!hasActive || applying || refusal !== null}
@@ -182,6 +187,7 @@ const FilterGallery: React.FC<{}> = () => {
         </button>
         <button
           type="button"
+          data-keyboard-tools="all"
           className={SECONDARY_BUTTON}
           onClick={handleCancel}
           disabled={applying || stack.filters.length === 0}

@@ -1,5 +1,16 @@
 import { expect, test, type Page } from './fixtures/extended-test';
-import { drawLine, getWorkspaceCanvas } from './helpers/canvas-helpers';
+import { documentToCanvasOffset, drawLine, getWorkspaceCanvas } from './helpers/canvas-helpers';
+import {
+  BLUE,
+  B_POINT,
+  buildTwoLayers,
+  expectLayers,
+  RED,
+  settledHistoryCount,
+  SIZE,
+  YELLOW,
+} from './helpers/filter-gallery-layers';
+import { DEFAULT_TEST_TIMEOUT_MS } from './helpers/timeouts';
 import { clickToolButton, openToolFlyout, selectFromFlyout } from './helpers/toolbar-helpers';
 
 const rows = (page: Page) => page.getByTitle('Click to go back to this state');
@@ -179,4 +190,38 @@ test('releasing Control first cannot turn a layer arrangement into a brush size 
   await expect(size).toHaveValue(String(initial + 2));
   await page.keyboard.up('BracketRight');
   await expect(rows(page)).toHaveCount(before + 1);
+});
+
+test('a held Move arrow stays with the original layer across canvas Auto-Select', async ({ page }, testInfo) => {
+  test.setTimeout(DEFAULT_TEST_TIMEOUT_MS * 2);
+  await buildTwoLayers(page, testInfo);
+  await clickToolButton(page, 'reposition');
+  await expect(page.getByRole('checkbox', { name: 'Auto-Select' })).toBeChecked();
+  const before = await settledHistoryCount(page);
+
+  // The two 28px-wide copies each cover their centre until moved by 20px.
+  await page.keyboard.down('Shift');
+  await page.keyboard.down('ArrowLeft');
+  await expect(rows(page)).toHaveCount(before + 1);
+  await page.keyboard.down('ArrowLeft');
+  await expect(rows(page)).toHaveCount(before + 2);
+  await expectLayers(page, { a: RED, b: YELLOW }, 'the original press and repeat moved only A');
+
+  const box = await getWorkspaceCanvas(page).boundingBox();
+  if (!box) throw new Error('the workspace canvas has no box');
+  const point = documentToCanvasOffset(box, B_POINT.x, B_POINT.y, SIZE);
+  await page.mouse.click(box.x + point.x, box.y + point.y);
+  await page.keyboard.down('ArrowLeft');
+  await page.keyboard.down('ArrowLeft');
+  await page.keyboard.up('ArrowLeft');
+  expect(await settledHistoryCount(page)).toBe(before + 2);
+  await expectLayers(page, { a: RED, b: YELLOW }, 'the old press did not follow Auto-Select to B');
+
+  await page.keyboard.down('ArrowLeft');
+  await expect(rows(page)).toHaveCount(before + 3);
+  await page.keyboard.down('ArrowLeft');
+  await page.keyboard.up('ArrowLeft');
+  await page.keyboard.up('Shift');
+  await expect(rows(page)).toHaveCount(before + 4);
+  await expectLayers(page, { a: RED, b: BLUE }, 'a new press and repeat move B');
 });

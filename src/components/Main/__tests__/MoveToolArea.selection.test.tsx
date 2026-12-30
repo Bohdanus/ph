@@ -368,6 +368,24 @@ describe('Move tool inside an active selection', () => {
     expect(previewed()).toBeUndefined();
   });
 
+  it('drops the preview and leaves the original pixels alone when a different layer becomes active', async () => {
+    await mount();
+    const background = Object.values(live().store.layers).find(({ isBedrock }) => isBedrock)!;
+    const entries = live().store.history.length;
+    await pointer('pointerDown', 13, 13);
+    await pointer('pointerMove', 15, 13);
+    expect(previewed()).toBeDefined();
+    act(() => live().dispatch({ type: 'SET_ACTIVE_LAYER', payload: background.id }));
+    expect(live().store.activeLayerId).toBe(background.id);
+    await pointer('pointerUp', 19, 15);
+    expect(live().store.history).toHaveLength(entries);
+    expect(at(12, 12)).toEqual(RED);
+    expect(outline()).toMatchObject({ x: 12, y: 12 });
+    expect(previewed()).toBeUndefined();
+    expect(readSelectionDragPreview()).toBeNull();
+    expect(isDocumentGestureOpen()).toBe(false);
+  });
+
   it('drops the drag when the document changed under it', async () => {
     await mount();
     await pointer('pointerDown', 13, 13);

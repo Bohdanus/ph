@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { KeyboardEventsProvider } from '../../../hooks/useKeyboardEvents.tsx';
+import { KeyboardEventsProvider, useKeyDownShortcut } from '../../../hooks/useKeyboardEvents.tsx';
 import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createOpenDecodeLane, markRefusedBeforePublication } from '../../../contexts/open-decode-lane.ts';
@@ -355,6 +355,34 @@ describe('Main tool-area routing', () => {
     expect(isTemporaryHandActive()).toBe(false);
     editable.remove();
     button.remove();
+  });
+
+  it('ends a held command on same-ID replacement even when the workspace retains focus', () => {
+    const onKeyDown = vi.fn();
+    function Repeat() {
+      useKeyDownShortcut({ key: ']', repeat: true, onKeyDown });
+      return null;
+    }
+    const view = () => (
+      <KeyboardEventsProvider>
+        <GuardedMain />
+        <Repeat />
+      </KeyboardEventsProvider>
+    );
+    const { rerender } = render(view());
+    const workspace = screen.getByTestId('workspace-container');
+    workspace.focus();
+    fireEvent.keyDown(workspace, { key: ']' });
+    fireEvent.keyDown(workspace, { key: ']', repeat: true });
+    expect(onKeyDown).toHaveBeenCalledTimes(2);
+    storeState.documentRevision = 1;
+    rerender(view());
+    expect(workspace).toHaveFocus();
+    fireEvent.keyDown(workspace, { key: ']', repeat: true });
+    expect(onKeyDown).toHaveBeenCalledTimes(2);
+    fireEvent.keyUp(workspace, { key: ']' });
+    fireEvent.keyDown(workspace, { key: ']' });
+    expect(onKeyDown).toHaveBeenCalledTimes(3);
   });
 
   it('returns a vacated page to a newly opened image and preserves explicit focus', () => {

@@ -129,15 +129,16 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
   const shellHeadingRef = useRef<HTMLHeadingElement>(null);
   const startHeadingRef = useRef<HTMLHeadingElement>(null);
   const wasShellShown = useRef(false);
-  const previousDocument = useRef(documentId);
-  useEffect(() => {
-    if (previousDocument.current === documentId) return;
+  const previousDocument = useRef({ documentId, documentRevision });
+  useLayoutEffect(() => {
+    const previous = previousDocument.current;
+    if (previous.documentId === documentId && previous.documentRevision === documentRevision) return;
     invalidateKeyboardPresses();
-    previousDocument.current = documentId;
+    previousDocument.current = { documentId, documentRevision };
     // A completed File > Open replaces the document after the menu and
     // chooser are gone. Only reclaim a vacant page, never a focused control.
     if (hasImage && document.activeElement === document.body) focusWorkspace();
-  }, [documentId, hasImage]);
+  }, [documentId, documentRevision, hasImage]);
   const shellShown = !hasImage && !isCheckingAutosave && parkedShell;
   // The shell replaces the canvas and, once its last photo closes, the start page replaces it: lost focus follows.
   useEffect(() => {

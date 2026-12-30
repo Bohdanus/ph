@@ -137,6 +137,8 @@ export const AppKeyboardShortcuts = () => {
   const [
     {
       fileName,
+      documentId,
+      documentRevision,
       totalSize,
       documentFrame,
       getCurrentState,
@@ -154,13 +156,22 @@ export const AppKeyboardShortcuts = () => {
   const { canUndo, undo, canRedo, redo } = useHistory();
   const { goToTool, handleImageSave } = useApp();
   const { toolArgs, patchToolArgs } = useCurrentTool();
-  const { copyActiveSelection, hasActiveSelection, pasteSelectionClipboard, pasteSystemClipboardImage, layerViaCopy } =
-    useSelectionClipboard();
+  const {
+    activeSelection,
+    copyActiveSelection,
+    hasActiveSelection,
+    pasteSelectionClipboard,
+    pasteSystemClipboardImage,
+    layerViaCopy,
+  } = useSelectionClipboard();
   const { openSaveImageDialog } = useFile();
   const { arrangeLayer, commitDirtyTool, nudgeLayerByKeyboard } = useLayers();
   const { layersVisible, toggleLayersVisibility } = usePanelLayout();
   const activeLayer = activeLayerId ? layers[activeLayerId] : undefined;
   const nudgeSelection = useMoveSelectionNudge();
+  // The replacement revision distinguishes reopened documents with reused IDs.
+  // Position and history change on each accepted nudge and must not end the press.
+  const nudgeTarget = JSON.stringify([documentId, documentRevision, activeLayerId, activeSelection?.id ?? null]);
   // Enabled whatever the layer is, because a refused selection move says why.
   const canNudgeSelection = hasImage && toolName === 'reposition' && hasActiveSelection;
   const canNudgeActiveLayer =
@@ -535,7 +546,7 @@ export const AppKeyboardShortcuts = () => {
     meta: false,
     alt: false,
     repeat: true,
-    repeatTarget: canNudgeSelection ? 'selection' : 'layer',
+    repeatTarget: nudgeTarget,
     enabled: canNudgeActiveLayer || canNudgeSelection,
     onKeyDown: handleLayerNudge(-1, 0),
   });
@@ -546,7 +557,7 @@ export const AppKeyboardShortcuts = () => {
     meta: false,
     alt: false,
     repeat: true,
-    repeatTarget: canNudgeSelection ? 'selection' : 'layer',
+    repeatTarget: nudgeTarget,
     enabled: canNudgeActiveLayer || canNudgeSelection,
     onKeyDown: handleLayerNudge(1, 0),
   });
@@ -557,7 +568,7 @@ export const AppKeyboardShortcuts = () => {
     meta: false,
     alt: false,
     repeat: true,
-    repeatTarget: canNudgeSelection ? 'selection' : 'layer',
+    repeatTarget: nudgeTarget,
     enabled: canNudgeActiveLayer || canNudgeSelection,
     onKeyDown: handleLayerNudge(0, -1),
   });
@@ -568,7 +579,7 @@ export const AppKeyboardShortcuts = () => {
     meta: false,
     alt: false,
     repeat: true,
-    repeatTarget: canNudgeSelection ? 'selection' : 'layer',
+    repeatTarget: nudgeTarget,
     enabled: canNudgeActiveLayer || canNudgeSelection,
     onKeyDown: handleLayerNudge(0, 1),
   });

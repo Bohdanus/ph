@@ -46,8 +46,8 @@ function renderShortcuts() {
 
 function mountWorkspace() {
   const workspace = document.createElement('main');
-  workspace.dataset.testid = 'workspace-container';
   workspace.dataset.keyboardCanvas = '';
+  workspace.tabIndex = -1;
   const surface = document.createElement('canvas');
   const viewSurface = document.createElement('div');
   viewSurface.tabIndex = 0;
@@ -107,6 +107,30 @@ describe('ScreenModeShortcuts', () => {
 
     expect(press('Tab')).toBe(true);
     expect(togglePanels).toHaveBeenCalledTimes(1);
+  });
+
+  it('hides and restores panels from the programmatically focused workspace without a pointer press', () => {
+    renderShortcuts();
+    const { workspace } = mountWorkspace();
+    workspace.focus();
+    expect(document.activeElement).toBe(workspace);
+    for (const count of [1, 2]) {
+      expect(press('Tab', {}, workspace)).toBe(true);
+      expect(togglePanels).toHaveBeenCalledTimes(count);
+      fireEvent.keyUp(workspace, { key: 'Tab' });
+    }
+  });
+
+  it('leaves startup Tab to composition and an open modal even when the workspace still has focus', () => {
+    renderShortcuts();
+    const { workspace } = mountWorkspace();
+    workspace.focus();
+    expect(press('Tab', { isComposing: true }, workspace)).toBe(false);
+    const dialog = document.createElement('div');
+    dialog.setAttribute('aria-modal', 'true');
+    document.body.append(dialog);
+    expect(press('Tab', {}, workspace)).toBe(false);
+    expect(togglePanels).not.toHaveBeenCalled();
   });
 
   it('toggles the panels on Tab from the canvas surface', () => {

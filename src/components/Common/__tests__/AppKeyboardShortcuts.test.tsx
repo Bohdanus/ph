@@ -102,7 +102,7 @@ const toolState = vi.hoisted(() => ({ toolArgs: { toolName: 'brush' } as ToolArg
  * Default `true` — a document with a selection is the ordinary state for every other test here,
  * and it is what keeps `layerViaCopy` reachable for the press the clipboard describe block makes.
  */
-const clipboardState = vi.hoisted(() => ({ hasActiveSelection: true }));
+const clipboardState = vi.hoisted(() => ({ hasActiveSelection: true, selectionId: 'selection-1' }));
 
 const dispatch = vi.hoisted(() => vi.fn());
 
@@ -137,6 +137,7 @@ vi.mock('../../../contexts/useSelectionClipboard.ts', () => ({
   useSelectionClipboard: () => ({
     copyActiveSelection,
     hasActiveSelection: clipboardState.hasActiveSelection,
+    activeSelection: clipboardState.hasActiveSelection ? { id: clipboardState.selectionId } : null,
     pasteSelectionClipboard,
     pasteSystemClipboardImage,
     layerViaCopy,
@@ -190,6 +191,7 @@ beforeEach(() => {
   // refused layer in every test that presses the key.
   layerViaCopy.mockResolvedValue(true);
   clipboardState.hasActiveSelection = true;
+  clipboardState.selectionId = 'selection-1';
   openSaveImageDialog.mockResolvedValue({ fileName: 'saved.png', format: 'image/png' });
   handleImageSave.mockReset();
   commitDirtyTool.mockReturnValue({ committed: 'layer' });
@@ -266,6 +268,28 @@ describe('Move tool selection nudge shortcuts', () => {
     renderShortcuts();
     expect(press('ArrowLeft')).toBe(true);
     expect(nudgeSelection).toHaveBeenCalledOnce();
+  });
+
+  it.each(['selection', 'document', 'same-ID replacement'])('ends the press on a different %s', (change) => {
+    const view = renderShortcuts();
+    const refresh = () =>
+      view.rerender(
+        <KeyboardEventsProvider>
+          <AppKeyboardShortcuts />
+        </KeyboardEventsProvider>
+      );
+    expect(press('ArrowRight')).toBe(true);
+    refresh();
+    expect(press('ArrowRight', { repeat: true })).toBe(true);
+    if (change === 'selection') clipboardState.selectionId = 'selection-2';
+    if (change === 'document') storeState.documentId = 'document-2';
+    if (change === 'same-ID replacement') storeState.documentRevision++;
+    refresh();
+    expect(press('ArrowRight', { repeat: true })).toBe(false);
+    expect(nudgeSelection).toHaveBeenCalledTimes(2);
+    fireEvent.keyUp(document, { key: 'ArrowRight' });
+    expect(press('ArrowRight')).toBe(true);
+    expect(nudgeSelection).toHaveBeenCalledTimes(3);
   });
 
   it('leaves the arrow keys to other tools', () => {
@@ -421,7 +445,7 @@ describe('Move tool layer nudge shortcuts', () => {
     expect(nudgeSelection).toHaveBeenCalledExactlyOnceWith({ x: 1, y: 0 });
   });
 
-  it('uses the latest active layer on a repeated key after a render', () => {
+  it('requires a new press before moving another layer on the same canvas', () => {
     enableNudging();
     const view = renderShortcuts();
 
@@ -440,7 +464,11 @@ describe('Move tool layer nudge shortcuts', () => {
       </KeyboardEventsProvider>
     );
 
-    expect(press('ArrowLeft', { repeat: true })).toBe(true);
+    expect(press('ArrowLeft', { repeat: true })).toBe(false);
+    expect(press('ArrowLeft', { repeat: true })).toBe(false);
+    expect(nudgeLayerByKeyboard).not.toHaveBeenCalled();
+    fireEvent.keyUp(document, { key: 'ArrowLeft' });
+    expect(press('ArrowLeft')).toBe(true);
     expect(nudgeLayerByKeyboard).toHaveBeenCalledExactlyOnceWith({
       id: 'layer-2',
       deltaX: -1,

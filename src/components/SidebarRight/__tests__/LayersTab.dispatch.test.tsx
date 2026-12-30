@@ -48,7 +48,10 @@ const currentToolState = vi.hoisted(() => ({ toolArgs: { toolName: 'move' }, set
 
 vi.mock('uuid', () => ({ v4: uuidMock }));
 
-vi.mock('@/contexts/StoreContext.tsx', () => ({
+vi.mock('@/contexts/StoreContext.tsx', async (importOriginal) => ({
+  // The dispatch spy records intent only. Keep the real receipt reader
+  // so recording an action never pretends that the Store installed it.
+  ...(await importOriginal<typeof import('@/contexts/StoreContext.tsx')>()),
   useStore: () => [storeRef.current as StoreWithDispatch, (storeRef.current as StoreWithDispatch).dispatch],
 }));
 

@@ -489,11 +489,18 @@ which `renderToolGroup()`'s contract comment states in as many words.
 
 Register commands with `useKeyDownShortcut()` in `src/hooks/useKeyboardEvents.tsx`.
 The default scope is the canvas. Opt into repeat only for continuous actions.
-If one binding can perform distinct actions, set `repeatTarget` to identify
-the action, as Move does for a layer versus a selection. Keep changing values
-such as brush size in the callback. A new render then reads the latest value
-without giving the press to another command. Document admission still applies
-on each dispatch.
+Set `repeatTarget` to the stable identity of the action and its destination.
+Move uses the document ID and replacement revision, layer ID and resolved
+selection ID. The writer also checks the live target before touching pixels,
+since a repeat can arrive before React renders the new selection. Position,
+History index and brush size can change during an uninterrupted press.
+Document admission still applies on each dispatch.
+
+A control that permits tool selection can opt in with `data-keyboard-tools`.
+For example, the Gallery buttons allow switching tools while their activation
+keys remain native. Keep that permission on the individual control. The
+workspace can receive programmatic focus when a document opens. Tab toggles
+panels there, while a keyboard user can Tab through the focusable view tools.
 
 ## Options bars
 
