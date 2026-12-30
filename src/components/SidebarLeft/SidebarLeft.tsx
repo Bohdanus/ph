@@ -1,4 +1,4 @@
-import { useKeyboardPopup, keyboardContext } from '../../hooks/keyboard-ownership.ts';
+import { useKeyboardPopup, keyboardContext, focusWorkspace } from '../../hooks/keyboard-ownership.ts';
 import {
   type ChangeEvent,
   type ComponentType,
@@ -562,7 +562,9 @@ const SidebarLeft = () => {
     menuRef,
     !!flyoutAnchor && openGroup === flyoutAnchor.groupIndex && !isMobile,
     () => closeFlyout(true),
-    flyoutAnchor?.element
+    // The fit plan already closes any group that disappears. The visible
+    // rail is the stable anchor across container-query overflow layouts.
+    railElement ?? undefined
   );
 
   useEffect(() => {
@@ -602,9 +604,11 @@ const SidebarLeft = () => {
   const isToolSelected = (tool: ToolbarTool) =>
     tool.name === toolName && (!tool.figure || (toolArgs.toolName === 'shape' && toolArgs.figure === tool.figure));
 
-  const selectTool = (tool: ToolbarTool) => {
+  const selectTool = (tool: ToolbarTool, detail: number) => {
     if (goToTool(tool.name) === false) return;
     if (tool.figure) patchToolArgs('shape', { figure: tool.figure });
+    // Keyboard and assistive activation keep the rail's focus order.
+    if (detail > 0) focusWorkspace();
   };
 
   const renderToolGroup = (
@@ -734,11 +738,11 @@ const SidebarLeft = () => {
                   openFlyout(groupIndex);
                   return;
                 }
-                selectTool(primaryTool);
+                selectTool(primaryTool, event.detail);
                 return;
               }
 
-              selectTool(primaryTool);
+              selectTool(primaryTool, event.detail);
             }}
             onDoubleClick={() => {
               if (primaryTool.name === 'hand') {
@@ -751,7 +755,13 @@ const SidebarLeft = () => {
               openFlyout(groupIndex);
             }}
             onKeyDown={(event) => {
-              if (!hasFlyout || keyboardContext(event.nativeEvent).composing) return;
+              const context = keyboardContext(event.nativeEvent);
+              if (context.composing) return;
+              if ((event.key === 'Enter' || event.key === ' ') && event.repeat) {
+                event.preventDefault();
+                return;
+              }
+              if (!hasFlyout) return;
               // A long press leaves focus on the tile, so Tab from there is the common way
               // out of a flyout opened by mouse. The menu's own handler covers the case
               // where focus is already inside it.
@@ -932,6 +942,10 @@ const SidebarLeft = () => {
               onKeyDown={(event) => {
                 const context = keyboardContext(event.nativeEvent);
                 if (context.composing || context.overlay !== event.currentTarget) return;
+                if (event.repeat && (event.key === 'Enter' || event.key === ' ')) {
+                  event.preventDefault();
+                  return;
+                }
                 // Tab leaves the menu rather than walking it. The overlay lives in
                 // `document.body`, so the items are no longer in the tile's focus ring and
                 // Tab is the only key that can move focus out of the menu — which is also
@@ -1036,7 +1050,7 @@ const SidebarLeft = () => {
                       onFocus={() => {
                         if (isFlyoutItemNew) markToolAsSeen(toolDescriptionKey);
                       }}
-                      onClick={() => {
+                      onClick={(event) => {
                         // The three-dots tile is excluded: its identity is the tile's, so a
                         // pick must not promote anything to be its icon. Every other tile
                         // keeps the promotion, which is what makes a chosen nested tool
@@ -1047,10 +1061,7 @@ const SidebarLeft = () => {
                         if (isFlyoutItemNew) {
                           markToolAsSeen(toolDescriptionKey);
                         }
-                        selectTool(tool);
-                        // No focus restore: a click here may be a mouse pick, which has
-                        // already put focus where the user aimed. The keyboard's Enter path
-                        // restores it above, from the keydown, where the gesture is known.
+                        selectTool(tool, event.detail);
                         closeFlyout();
                       }}
                       role="menuitemradio"
@@ -1196,6 +1207,7 @@ const SidebarLeft = () => {
               }}
               title={isSingleColumn ? 'Use two columns' : 'Use one column'}
               type="button"
+              data-keyboard-tools="all"
               data-testid="toolbar-layout-toggle"
             >
               <LayoutIcon singleColumn={isSingleColumn} />

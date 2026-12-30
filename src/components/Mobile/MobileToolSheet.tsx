@@ -1,3 +1,4 @@
+import { focusWorkspace } from '../../hooks/keyboard-ownership.ts';
 import React from 'react';
 
 import { toolsMap } from '../../tools/toolsMap.ts';
@@ -77,7 +78,7 @@ export const MobileToolSheet: React.FC<MobileToolSheetProps> = ({ isOpen, onTogg
                   <button
                     key={`${tool.name}-${tool.label}`}
                     type="button"
-                    onClick={() => selectTool(tool)}
+                    onClick={(event) => selectTool(tool, event.detail > 0 ? focusWorkspace : undefined)}
                     aria-pressed={isToolSelected(tool)}
                     className={`min-h-11 min-w-11 shrink-0 whitespace-nowrap rounded-lg border px-3 text-xs font-medium transition-colors ${
                       isToolSelected(tool)

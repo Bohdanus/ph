@@ -62,7 +62,9 @@ const overlayCtxRef = { current: null };
 const Both = () => (
   <>
     <Crop />
-    <CropToolArea className="surface" overlayCtxRef={overlayCtxRef} />
+    <main data-keyboard-canvas="" tabIndex={-1}>
+      <CropToolArea className="surface" overlayCtxRef={overlayCtxRef} />
+    </main>
   </>
 );
 
@@ -149,7 +151,7 @@ describe('Delete Cropped Pixels in the Crop tool', () => {
     expect(screen.getByRole('button', { name: 'Apply' })).toBeDisabled();
   });
 
-  it('applies on Enter while the checkbox has focus, and still ignores Enter in another field', () => {
+  it('reserves Enter for the crop surface while leaving the checkbox and other inputs alone', () => {
     render(
       <>
         <Both />
@@ -160,7 +162,12 @@ describe('Delete Cropped Pixels in the Crop tool', () => {
     pressEnter(screen.getByLabelText('other'));
     expect(apply).not.toHaveBeenCalled();
 
+    checkbox().focus();
     pressEnter(checkbox());
+    expect(apply).not.toHaveBeenCalled();
+    const canvas = screen.getByRole('main');
+    canvas.focus();
+    pressEnter(canvas);
     expect(apply).toHaveBeenCalledOnce();
   });
 });

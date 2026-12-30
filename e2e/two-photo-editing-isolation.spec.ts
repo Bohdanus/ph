@@ -641,8 +641,11 @@ test.describe('editing two photos', () => {
     await tab(page, 0).click();
     await expect(page.getByRole('alert')).toContainText('Finish the current edit');
     await expect(tab(page, 1)).toHaveAttribute('aria-selected', 'true');
+    const workspace = page.getByTestId('workspace-container');
+    await expect(workspace, 'the refused switch hands control back to the draft').toBeFocused();
     await page.keyboard.press('Escape');
     await show(page, 0, PIXELS_A, 'A');
+    await workspace.focus();
     await page.keyboard.press('Enter');
     await expect(getUndoButton(page)).toBeDisabled();
     await show(page, 1, PIXELS_B, 'B');

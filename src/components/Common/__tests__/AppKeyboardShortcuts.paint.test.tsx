@@ -188,6 +188,9 @@ describe("Photoshop's bracket tip-size keys", () => {
   it('steps while the key is held, which is what makes a large tip reachable', () => {
     renderShortcuts();
 
+    expect(press(']')).toBe(false);
+    expect(onlyPatch()).toEqual(['eraser', { lineWidth: 41 }]);
+    patchToolArgs.mockClear();
     // Auto-repeat is suppressed unless the registration opted in, so a repeat event firing at all
     // IS the assertion — and `]` does not claim the key from the browser, so `press` reports no
     // `preventDefault`.

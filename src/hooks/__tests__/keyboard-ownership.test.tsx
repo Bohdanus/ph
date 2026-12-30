@@ -47,7 +47,118 @@ function PopupDialog({ close }: { close: () => void }) {
   );
 }
 
+function RepeatingCommand({ execute }: { execute: () => void }) {
+  useKeyDownShortcut({ key: 'ArrowRight', repeat: true, preventDefault: true, onKeyDown: execute });
+  return null;
+}
+
 describe('one owner for the original keydown', () => {
+  it('requires an uninterrupted physical press for repeats and always observes release', () => {
+    const execute = vi.fn();
+    const mount = () =>
+      render(
+        <KeyboardEventsProvider>
+          <RepeatingCommand execute={execute} />
+          <button
+            onKeyUp={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+            }}
+          >
+            Action
+          </button>
+          <main data-keyboard-canvas="" tabIndex={-1} />
+        </KeyboardEventsProvider>
+      );
+    const view = mount();
+    const key = { key: 'ArrowRight', code: 'ArrowRight', location: 0 };
+    const repeated = { ...key, repeat: true };
+    const canvas = screen.getByRole('main');
+    const control = screen.getByRole('button');
+    control.focus();
+    expect(fireEvent.keyDown(control, key)).toBe(true);
+    canvas.focus();
+    expect(fireEvent.keyDown(canvas, repeated)).toBe(true);
+    expect(execute).not.toHaveBeenCalled();
+    fireEvent.keyUp(canvas, key);
+    expect(fireEvent.keyDown(canvas, key)).toBe(false);
+    expect(fireEvent.keyDown(canvas, { ...repeated, location: 3 })).toBe(true);
+    expect(fireEvent.keyDown(canvas, repeated)).toBe(false);
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(fireEvent.keyUp(control, key)).toBe(false);
+    expect(fireEvent.keyDown(canvas, repeated)).toBe(true);
+    expect(execute).toHaveBeenCalledTimes(2);
+    for (const interrupt of [
+      () => {
+        control.focus();
+        canvas.focus();
+      },
+      () => fireEvent.blur(window),
+      () => fireEvent.keyDown(canvas, { ...repeated, isComposing: true }),
+    ]) {
+      expect(fireEvent.keyDown(canvas, key)).toBe(false);
+      execute.mockClear();
+      interrupt();
+      expect(fireEvent.keyDown(canvas, repeated)).toBe(true);
+      expect(execute).not.toHaveBeenCalled();
+    }
+    expect(fireEvent.keyDown(canvas, key)).toBe(false);
+    view.unmount();
+    mount();
+    expect(fireEvent.keyDown(screen.getByRole('main'), repeated)).toBe(true);
+    expect(execute).toHaveBeenCalledOnce();
+  });
+
+  it.each(['popup', 'modal'])('invalidates held canvas keys when a %s opens even if focus never moves', (kind) => {
+    function BusyDialog() {
+      const { panelRef } = useDialogFocusContainment({ onEscape: () => {} });
+      return (
+        <div ref={panelRef} role="dialog" aria-modal="true">
+          <button disabled>Busy</button>
+        </div>
+      );
+    }
+    function Menu({ open }: { open: boolean }) {
+      const ref = useRef<HTMLDivElement>(null);
+      useKeyboardPopup(ref, open, () => {});
+      return open ? <div ref={ref} role="menu" /> : null;
+    }
+    const execute = vi.fn();
+    const tree = (open: boolean) => (
+      <KeyboardEventsProvider>
+        <RepeatingCommand execute={execute} />
+        <main data-keyboard-canvas="" tabIndex={-1} />
+        {kind === 'popup' ? <Menu open={open} /> : open && <BusyDialog />}
+      </KeyboardEventsProvider>
+    );
+    const { rerender } = render(tree(false));
+    const canvas = screen.getByRole('main');
+    canvas.focus();
+    const key = { key: 'ArrowRight', code: 'ArrowRight' };
+    fireEvent.keyDown(canvas, key);
+    rerender(tree(true));
+    expect(canvas).toHaveFocus();
+    rerender(tree(false));
+    expect(canvas).toHaveFocus();
+    expect(fireEvent.keyDown(canvas, { ...key, repeat: true })).toBe(true);
+    expect(execute).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the existing text caret when the canvas refuses a pointer press', () => {
+    render(
+      <KeyboardEventsProvider>
+        <main data-keyboard-canvas="" tabIndex={-1} onPointerDown={(event) => event.preventDefault()}>
+          <textarea defaultValue="unfinished" />
+        </main>
+      </KeyboardEventsProvider>
+    );
+    const field = screen.getByRole('textbox') as HTMLTextAreaElement;
+    field.focus();
+    field.setSelectionRange(2, 5);
+    fireEvent(screen.getByRole('main'), new MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 }));
+    expect(field).toHaveFocus();
+    expect([field.selectionStart, field.selectionEnd]).toEqual([2, 5]);
+  });
   it('retains the original editable subtree after React removes its role and moves focus', () => {
     const execute = vi.fn();
     const seen: ReturnType<typeof keyboardContext>[] = [];

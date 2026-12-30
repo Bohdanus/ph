@@ -1,4 +1,4 @@
-import { canvasKey } from '../../hooks/keyboard-ownership.ts';
+import { canvasKey, focusWorkspace, invalidateKeyboardPresses } from '../../hooks/keyboard-ownership.ts';
 import { noteDocumentRequest } from '../../hooks/document-requests.ts';
 import { DocumentSurface } from './DocumentSurface.tsx';
 import { publishDocumentSurfaces } from '../../util/document-surfaces.ts';
@@ -125,6 +125,15 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
   const shellHeadingRef = useRef<HTMLHeadingElement>(null);
   const startHeadingRef = useRef<HTMLHeadingElement>(null);
   const wasShellShown = useRef(false);
+  const previousDocument = useRef(documentId);
+  useEffect(() => {
+    if (previousDocument.current === documentId) return;
+    invalidateKeyboardPresses();
+    previousDocument.current = documentId;
+    // A completed File > Open replaces the document after the menu and
+    // chooser are gone. Only reclaim a vacant page, never a focused control.
+    if (hasImage && document.activeElement === document.body) focusWorkspace();
+  }, [documentId, hasImage]);
   const shellShown = !hasImage && !isCheckingAutosave && parkedShell;
   // The shell replaces the canvas and, once its last photo closes, the start page replaces it: lost focus follows.
   useEffect(() => {

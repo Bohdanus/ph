@@ -218,13 +218,13 @@ describe('useKeyboardEvents guards', () => {
 });
 
 describe('useKeyboardEvents auto-repeat', () => {
-  it('fires a repeat:true registration on an auto-repeated keydown', () => {
+  it('ignores an orphan auto-repeat even with a repeat:true registration', () => {
     const onKeyDown = vi.fn();
     renderWithShortcut({ key: '=', repeat: true, onKeyDown });
 
     fireEvent.keyDown(document, { key: '=', repeat: true });
 
-    expect(onKeyDown).toHaveBeenCalledTimes(1);
+    expect(onKeyDown).not.toHaveBeenCalled();
   });
 
   it('fires a repeat:true registration on the initial press as well', () => {
@@ -253,6 +253,8 @@ describe('useKeyboardEvents auto-repeat', () => {
     const onKeyDown = vi.fn();
     renderWithShortcut({ key: 'Backspace', preventDefault: true, onKeyDown });
 
+    expect(fireEvent.keyDown(document.body, { key: 'Backspace' })).toBe(false);
+    onKeyDown.mockClear();
     const event = new KeyboardEvent('keydown', {
       key: 'Backspace',
       repeat: true,
@@ -335,6 +337,8 @@ describe('useKeyboardEvents auto-repeat', () => {
     const onKeyDown = vi.fn();
     renderWithShortcut({ key: 'Backspace', preventDefault: true, repeat: true, onKeyDown });
 
+    expect(fireEvent.keyDown(document.body, { key: 'Backspace' })).toBe(false);
+    onKeyDown.mockClear();
     const event = new KeyboardEvent('keydown', {
       key: 'Backspace',
       repeat: true,

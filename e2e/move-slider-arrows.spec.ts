@@ -49,8 +49,11 @@ for (const { summary, label } of [
       new Set([`set ${label === 'Layer opacity' ? 'layer opacity' : 'layer fill opacity'}`])
     );
 
-    // Away from the slider the same arrow still moves the layer.
+    // Losing the slider does not hand its key to a layer.
     await slider.blur();
+    await page.keyboard.press('ArrowRight');
+    expect(await stepNames(historyRows)).toEqual([...before, ...added]);
+    await page.getByTestId('workspace-container').focus();
     await page.keyboard.press('ArrowRight');
     await expect(historyRows).toHaveCount(before.length + 6);
     const last = (await stepNames(historyRows)).at(-1);

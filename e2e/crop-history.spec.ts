@@ -6787,7 +6787,11 @@ test.describe('Crop history', () => {
     await expect(overlaySelect, 'O advances to Grid').toHaveValue('grid');
 
     await overlaySelect.selectOption('goldenSpiral');
-    await overlaySelect.evaluate((element) => (element as HTMLSelectElement).blur());
+    await overlaySelect.focus();
+    await overlaySelect.blur();
+    await page.keyboard.press('o');
+    await expect(overlaySelect, 'blurring a control does not transfer the keyboard').toHaveValue('goldenSpiral');
+    await page.getByTestId('workspace-container').focus();
     await page.keyboard.press('o');
     await expect(overlaySelect, 'O wraps after Golden Spiral').toHaveValue('ruleOfThirds');
   });

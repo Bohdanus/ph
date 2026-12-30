@@ -338,9 +338,13 @@ test.describe('Mobile shell', () => {
     await expect(opener).toBeFocused();
     expect(await rotation(), 'closing the drawer must not reset the rotation').toBe(tilted);
 
-    // The drawer is gone, so the next Escape is Rotate View's again.
+    // The opener retains local keys until the canvas has the keyboard again.
     await page.keyboard.press('Escape');
-    await expect.poll(rotation, 'Escape resets the view again once the drawer has closed').toBe(0);
+    await expect(opener).toBeFocused();
+    expect(await rotation()).toBe(tilted);
+    await workspace.focus();
+    await page.keyboard.press('Escape');
+    await expect.poll(rotation, 'a fresh canvas Escape resets the view').toBe(0);
   });
 
   /**

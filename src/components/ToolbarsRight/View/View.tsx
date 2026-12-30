@@ -169,6 +169,7 @@ function PhotoZoom() {
       </label>
       <input
         className="w-80 shrink-0"
+        data-keyboard-tools="view"
         id="view-zoom-slider"
         type="range"
         min={0}

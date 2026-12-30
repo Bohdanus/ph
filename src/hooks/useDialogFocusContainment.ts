@@ -1,4 +1,10 @@
-import { keyboardContext, openPanels, topDialog, withinPanel } from './keyboard-ownership.ts';
+import {
+  invalidateKeyboardPresses,
+  keyboardContext,
+  openPanels,
+  topDialog,
+  withinPanel,
+} from './keyboard-ownership.ts';
 import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, RefObject } from 'react';
 
@@ -79,6 +85,7 @@ export function useDialogFocusContainment({
       opener: document.activeElement as HTMLElement | null,
       takeFocus: () => pullFocusIntoPanel(panel, lastFocusedRef.current),
     };
+    invalidateKeyboardPresses();
     openPanels.set(panel, entry);
 
     // Containment, leg 1: a click on the panel's own non-interactive text (a title, a

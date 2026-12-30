@@ -1,3 +1,4 @@
+import { focusWorkspace } from '../../hooks/keyboard-ownership.ts';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 
 import type { ToolName } from '../../contexts/tool-types.ts';
@@ -166,7 +167,7 @@ export const MobileBottomBar: React.FC<MobileBottomBarProps> = ({
               <button
                 type="button"
                 disabled={!hasImage}
-                onClick={() => selectTool(group.primary)}
+                onClick={(event) => selectTool(group.primary, event.detail > 0 ? focusWorkspace : undefined)}
                 data-testid={group.id}
                 aria-label={group.tools[0].label}
                 aria-pressed={isActive}

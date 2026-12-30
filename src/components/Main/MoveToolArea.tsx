@@ -164,6 +164,7 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
   );
 
   const lastHoverRef = useRef<HoverPoint | null>(null);
+  const hoverInverted = useRef(false);
   const selectedLayerIdRef = useRef<LayerId | null>(null);
   const interactionLayerIdRef = useRef<LayerId | null>(null);
   const interactionStartPosRef = useRef<Pos | null>(null);
@@ -476,6 +477,7 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
   }
 
   function updateHover(hover: HoverPoint, isInverted: boolean) {
+    hoverInverted.current = isInverted;
     // `useRect` reads only the pointer position and the targets of a hover.
     const event = hover as React.PointerEvent<HTMLDivElement>;
     const point = documentPointOf(event);
@@ -520,10 +522,9 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
     };
   });
   useEffect(() => {
-    let inverted = false;
     const reset = () => {
-      if (inverted) refreshHoverRef.current(false);
-      inverted = false;
+      if (hoverInverted.current) refreshHoverRef.current(false);
+      hoverInverted.current = false;
     };
     const handleKey = (event: KeyboardEvent) => {
       if (event.key !== 'Meta' && event.key !== 'Control') return;
@@ -532,8 +533,7 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
         return;
       }
       if (!canvasKey(event)) return;
-      inverted = invertsAutoSelect(event);
-      refreshHoverRef.current(inverted);
+      refreshHoverRef.current(invertsAutoSelect(event));
     };
     window.addEventListener('blur', reset);
     window.addEventListener('keydown', handleKey);

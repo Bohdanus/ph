@@ -43,11 +43,14 @@ export function withinPanel(panel: HTMLElement, target: Node) {
   return true;
 }
 
+function activeModal() {
+  return topDialog() ?? [...document.querySelectorAll<HTMLElement>('[aria-modal="true"]')].reverse().find(visible);
+}
+
 // A popup opened from another popup (including a portal) outranks its opener.
 // A modal covers every popup except one opened from inside that modal.
 function activeOverlay() {
-  const panel =
-    topDialog() ?? [...document.querySelectorAll<HTMLElement>('[aria-modal="true"]')].reverse().find(visible);
+  const panel = activeModal();
   let top: Popup | undefined;
   for (const popup of popups) {
     if (!visible(popup.root) || !visible(popup.anchor)) continue;
@@ -57,14 +60,33 @@ function activeOverlay() {
   return top?.root ?? panel;
 }
 
-type Surface = 'canvas' | 'editable' | 'ui' | 'unowned' | 'drag';
+type Surface = 'tools' | 'view' | 'canvas' | 'editable' | 'ui' | 'unowned' | 'drag';
 type KeyboardContext = Readonly<{
   surface: Surface;
   overlay?: HTMLElement;
   composing: boolean;
+  blockedRepeat: boolean;
   escapeTicket: DocumentOperationTicket | null;
 }>;
 const contexts = new WeakMap<KeyboardEvent, KeyboardContext>();
+
+// The WeakMap answers for one native event. The down/up pair can span
+// many events and several focus changes. A missed initial keydown (including
+// a key held across a window blur) cannot authorize an editor action.
+const heldKeys = new Map<string, Surface>();
+const physicalKey = (event: KeyboardEvent) => JSON.stringify([event.code || event.key, event.location]);
+
+// A dialog may have no focusable control, and a document may be replaced
+// without remounting its main element. Neither can inherit a held command.
+export function invalidateKeyboardPresses() {
+  heldKeys.clear();
+}
+
+// Only a deliberate transfer to an available workspace may move focus.
+export function focusWorkspace() {
+  const workspace = document.querySelector<HTMLElement>('main[data-keyboard-canvas]');
+  if (workspace && !activeModal() && !workspace.closest('[inert]')) workspace.focus({ preventScroll: true });
+}
 
 function surfaceOf(path: EventTarget[]): Surface {
   for (const node of path) {
@@ -76,6 +98,8 @@ function surfaceOf(path: EventTarget[]): Surface {
         !['range', 'checkbox', 'radio', 'button', 'reset', 'submit', 'color'].includes(node.type))
     )
       return 'editable';
+    if (node.matches('[data-keyboard-tools="view"]')) return 'view';
+    if (node.matches('[data-keyboard-tools="all"]')) return 'tools';
     if (node.matches('[data-keyboard-canvas]')) return 'canvas';
     if (preservesNativeSpaceAction(node) || node.matches('[tabindex],[role],[data-enter-activates],[data-chrome]'))
       return 'ui';
@@ -107,10 +131,13 @@ export function keyboardContext(event: KeyboardEvent): KeyboardContext {
     : page
       ? pageSurface()
       : surfaceOf(path.length ? path : origin ? [origin] : []);
+  const overlay = activeOverlay();
+  const composing = event.isComposing || event.keyCode === 229;
   const context = Object.freeze({
     surface,
-    overlay: activeOverlay(),
-    composing: event.isComposing || event.keyCode === 229,
+    overlay,
+    composing,
+    blockedRepeat: event.repeat && heldKeys.get(physicalKey(event)) !== surface,
     // Snapshot the exact ticket. Capture and bubble must agree even if an
     // earlier listener completed the edit and started a different one.
     escapeTicket: surface === 'canvas' && event.key === 'Escape' ? heldDocumentOperation() : null,
@@ -120,16 +147,21 @@ export function keyboardContext(event: KeyboardEvent): KeyboardContext {
 }
 
 export function canvasKey(event: KeyboardEvent) {
-  const { surface, overlay, composing, escapeTicket } = keyboardContext(event);
-  return surface === 'canvas' && !escapeTicket && !overlay && !composing && !event.defaultPrevented;
+  const { surface, overlay, composing, escapeTicket, blockedRepeat } = keyboardContext(event);
+  return surface === 'canvas' && !blockedRepeat && !escapeTicket && !overlay && !composing && !event.defaultPrevented;
 }
 
 export function observeKeyboardOrigin() {
+  invalidateKeyboardPresses();
   bodySurface = document.activeElement === document.body ? 'initial' : null;
   const remember = (event: Event) => {
     const path = event.composedPath();
+    const surface = surfaceOf(path);
+    for (const [id, origin] of heldKeys) {
+      if (origin !== surface) heldKeys.delete(id);
+    }
     bodySurface =
-      surfaceOf(path) === 'canvas'
+      surface === 'canvas'
         ? (path.find((node): node is Element => node instanceof Element && node.hasAttribute('data-keyboard-canvas')) ??
           null)
         : null;
@@ -140,21 +172,41 @@ export function observeKeyboardOrigin() {
   const finishPress = (event: PointerEvent) => {
     if (!event.defaultPrevented || event.button !== 0 || !(bodySurface instanceof HTMLElement)) return;
     if (!event.composedPath().includes(bodySurface) || !bodySurface.isConnected || activeOverlay()) return;
-    if (document.activeElement !== document.body && document.activeElement !== bodySurface) {
+    // A refused press on locked text deliberately leaves the live draft
+    // and its caret intact. The browser would not blur it on this press.
+    const focused = document.activeElement;
+    if (focused && bodySurface.contains(focused) && surfaceOf([focused]) === 'editable') {
+      bodySurface = null;
+      return;
+    }
+    if (focused !== document.body && focused !== bodySurface) {
       bodySurface.focus({ preventScroll: true });
     }
   };
+  const observe = (event: KeyboardEvent) => {
+    const { surface, overlay, composing, blockedRepeat } = keyboardContext(event);
+    const id = physicalKey(event);
+    if (blockedRepeat || composing || overlay || surface === 'editable' || surface === 'drag' || event.defaultPrevented)
+      heldKeys.delete(id);
+    else if (!event.repeat) heldKeys.set(id, surface);
+  };
+  const release = (event: KeyboardEvent) => {
+    heldKeys.delete(physicalKey(event));
+  };
   const clear = () => {
+    invalidateKeyboardPresses();
     bodySurface = null;
   };
-  window.addEventListener('keydown', keyboardContext, true);
+  window.addEventListener('keydown', observe, true);
+  window.addEventListener('keyup', release, true);
   window.addEventListener('pointerdown', remember, true);
   window.addEventListener('pointerdown', finishPress);
   window.addEventListener('focusin', remember, true);
   window.addEventListener('blur', clear);
   return () => {
     clear();
-    window.removeEventListener('keydown', keyboardContext, true);
+    window.removeEventListener('keydown', observe, true);
+    window.removeEventListener('keyup', release, true);
     window.removeEventListener('pointerdown', remember, true);
     window.removeEventListener('pointerdown', finishPress);
     window.removeEventListener('focusin', remember, true);
@@ -176,6 +228,7 @@ export function useKeyboardPopup(
     const anchor = anchorRef instanceof HTMLElement ? anchorRef : anchorRef?.current;
     if (!open || !root || !anchor) return;
     const popup = { root, anchor };
+    invalidateKeyboardPresses();
     popups.add(popup);
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.repeat) return;

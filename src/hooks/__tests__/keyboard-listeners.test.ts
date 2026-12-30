@@ -23,8 +23,9 @@ const modifiers = [
   'components/Main/MoveToolArea.tsx window keydown handleKey',
   'components/Main/ShapeToolArea.tsx window keydown onKeyDown',
 ];
-const observation = 'hooks/keyboard-ownership.ts window keydown keyboardContext';
+const observation = 'hooks/keyboard-ownership.ts window keydown observe';
 const cleanup = [
+  'hooks/keyboard-ownership.ts window keyup release',
   'components/Main/CloneStampToolArea.tsx window keyup onKeyUp',
   'components/Main/Main.tsx window keyup handleKeyUp',
   'components/Main/MoveToolArea.tsx window keyup handleKey',
@@ -61,7 +62,10 @@ it('routes every global command and modifier and keeps keyup cleanup in capture'
           const id = [file, target, key.text, name].join(' ');
           found.push(id);
           if (key.text === 'keyup') expect(capture?.getText(tree), id).toBe('true');
-          else if (id !== observation) expect(handlers.get(name), id).toMatch(/\b(canvasKey|keyboardContext)\s*\(/);
+          else if (id === observation) {
+            expect(capture?.getText(tree), id).toBe('true');
+            expect(handlers.get(name), id).toMatch(/\bkeyboardContext\s*\(/);
+          } else expect(handlers.get(name), id).toMatch(/\b(canvasKey|keyboardContext)\s*\(/);
         }
       }
       ts.forEachChild(node, visit);

@@ -1,4 +1,4 @@
-import { keyboardContext } from '../../hooks/keyboard-ownership.ts';
+import { invalidateKeyboardPresses, keyboardContext } from '../../hooks/keyboard-ownership.ts';
 import { useEffect, useRef, type RefObject } from 'react';
 
 const FOCUSABLE_SELECTOR = [
@@ -65,7 +65,7 @@ export function useModalA11y(
 
   useEffect(() => {
     if (!isOpen) return;
-
+    invalidateKeyboardPresses();
     const panel = panelRef.current;
     const activeElement = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     restoreFocusRef.current = activeElement;

@@ -482,6 +482,8 @@ test.describe('history navigation held in the compositor, seeded opening state',
     await expectAccepted(page, 1, 2, WHITE, 'the refused Undo');
     await page.keyboard.press('ControlOrMeta+z');
     await expectAccepted(page, 0, 2, RED, 'the accepted Undo');
+    // Undo is an editor chord. The next bare tool key belongs to the canvas.
+    await page.getByTestId('workspace-container').focus();
     await page.keyboard.press('z');
     await settled(page);
 

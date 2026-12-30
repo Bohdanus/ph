@@ -84,10 +84,11 @@ export const makeSelectTool =
   (
     goToTool: (name: ToolName) => boolean | void,
     patchToolArgs: (name: ToolName, args: { figure: string }) => void
-  ): ((tool: ToolbarTool) => void) =>
-  (tool) => {
+  ): ((tool: ToolbarTool, onSelected?: () => void) => void) =>
+  (tool, onSelected) => {
     if (goToTool(tool.name) === false) return;
     if (tool.figure) patchToolArgs('shape', { figure: tool.figure });
+    onSelected?.();
   };
 
 /** The group the current tool belongs to, or `undefined` for an unregistered tool name. */

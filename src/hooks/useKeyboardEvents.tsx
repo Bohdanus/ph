@@ -16,7 +16,9 @@ export type KeyboardShortcut = {
   preventDefault?: boolean;
   stopPropagation?: boolean;
   // The default is canvas only. Editor chords also work on nonediting UI.
-  scope?: 'editor';
+  // Tool selection is explicit on the few surfaces that share it. A
+  // view control can select another view tool, never a document tool.
+  scope?: 'editor' | 'tool' | 'view';
   repeat?: boolean; // Default: false. Set to true for shortcuts that should re-fire while held (a zoom stepper, a scrub). The default is the safety property: one press is one intent. A `repeat: true` registration is resolved independently of the last-registered-wins rule used for the initial press, so a key already owned by a later registration will dispatch the earlier one while held.
   ctrl?: boolean;
   shift?: boolean;
@@ -86,7 +88,7 @@ export const KeyboardEventsProvider = ({ children }: { children: React.ReactNode
     resetDocumentGestures();
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      const { surface, composing, overlay, escapeTicket } = keyboardContext(event);
+      const { surface, composing, overlay, escapeTicket, blockedRepeat } = keyboardContext(event);
       if (event.defaultPrevented || composing || overlay || surface === 'drag' || surface === 'editable') return;
       const shortcuts = keyDownShortcutsRef.current;
       // A held edit takes the entire canvas Escape. A local dismissal, even
@@ -104,8 +106,14 @@ export const KeyboardEventsProvider = ({ children }: { children: React.ReactNode
         const shortcut = shortcuts[i]();
         if (!shortcut || shortcut.enabled === false) continue;
 
-        if (surface !== 'canvas' && (shortcut.scope !== 'editor' || (!shortcut.mod && shortcut.key !== 'F7'))) continue;
         if (!matchesShortcut(event, shortcut)) continue;
+        const chord = shortcut.scope === 'editor' && (shortcut.mod || shortcut.key === 'F7');
+        if (blockedRepeat && !chord) continue;
+        if (surface !== 'canvas') {
+          const tool = surface === 'tools' && (shortcut.scope === 'tool' || shortcut.scope === 'view');
+          const view = surface === 'view' && shortcut.scope === 'view';
+          if (!chord && !tool && !view) continue;
+        }
 
         // Only a shortcut owned by this surface can reach refusal reporting.
         if (shortcut.mutatesDocument !== false && (gestureOpenAtKeyDown || decodeHoldsPage)) {
@@ -119,6 +127,10 @@ export const KeyboardEventsProvider = ({ children }: { children: React.ReactNode
         if (shortcut.preventDefault) {
           event.preventDefault();
         }
+
+        // An enabled editor chord still reserves its browser default (e.g.
+        // Ctrl+J opens Downloads). Without a matching press it cannot run.
+        if (blockedRepeat) return;
 
         if (shortcut.stopPropagation) {
           event.stopPropagation();

@@ -350,6 +350,10 @@ test.describe('what is unfinished when the active photo is closed at the memory 
     await page.screenshot({ path: testInfo.outputPath('crop-offer.png') });
 
     // The offer stays open and follows the tool: another one drops the box, and a new box is named again.
+    await close.focus();
+    await page.keyboard.press('z');
+    await expect(warned, 'a shortcut on the close button must not discard the draft').toBeVisible();
+    await page.getByTestId('workspace-container').focus();
     await page.keyboard.press('z');
     await expect(plain).toBeVisible();
     await expect(warned).toHaveCount(0);

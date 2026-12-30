@@ -621,6 +621,7 @@ export const AppKeyboardShortcuts = () => {
 
   useKeyDownShortcut({
     key: 'j',
+    scope: 'tool',
     mod: false,
     enabled: hasImage,
     onKeyDown: () => goToTool('healing-brush'),
@@ -628,6 +629,7 @@ export const AppKeyboardShortcuts = () => {
 
   useKeyDownShortcut({
     key: 'h',
+    scope: 'view',
     mod: false,
     enabled: hasImage,
     onKeyDown: (event) => {
@@ -642,6 +644,7 @@ export const AppKeyboardShortcuts = () => {
 
   useKeyDownShortcut({
     key: 'z',
+    scope: 'view',
     mod: false,
     enabled: hasImage,
     onKeyDown: () => goToTool('zoom'),
@@ -649,6 +652,7 @@ export const AppKeyboardShortcuts = () => {
 
   useKeyDownShortcut({
     key: 'r',
+    scope: 'view',
     mod: false,
     enabled: hasImage,
     onKeyDown: () => goToTool('rotate-view'),
@@ -742,6 +746,7 @@ export const AppKeyboardShortcuts = () => {
 
   useKeyDownShortcut({
     key: 'v',
+    scope: 'tool',
     mod: false,
     enabled: hasImage,
     onKeyDown: () => goToTool('reposition'),
@@ -753,6 +758,7 @@ export const AppKeyboardShortcuts = () => {
   // divergence and no longer does.
   useKeyDownShortcut({
     key: 'i',
+    scope: 'tool',
     mod: false,
     enabled: hasImage,
     onKeyDown: (event) => selectMeasurementTool(event.shiftKey),
@@ -760,6 +766,7 @@ export const AppKeyboardShortcuts = () => {
 
   useKeyDownShortcut({
     key: 'i',
+    scope: 'tool',
     mod: false,
     shift: true,
     enabled: hasImage,
@@ -846,6 +853,7 @@ export const AppKeyboardShortcuts = () => {
 
   useKeyDownShortcut({
     key: 'b',
+    scope: 'tool',
     mod: false,
     enabled: hasImage,
     onKeyDown: (event) => selectBrushTool(event.shiftKey),
@@ -853,6 +861,7 @@ export const AppKeyboardShortcuts = () => {
 
   useKeyDownShortcut({
     key: 'b',
+    scope: 'tool',
     mod: false,
     shift: true,
     enabled: hasImage,
@@ -861,6 +870,7 @@ export const AppKeyboardShortcuts = () => {
 
   useKeyDownShortcut({
     key: 'c',
+    scope: 'tool',
     mod: false,
     enabled: hasImage,
     onKeyDown: () => goToTool('crop'),
@@ -868,6 +878,7 @@ export const AppKeyboardShortcuts = () => {
 
   useKeyDownShortcut({
     key: 'u',
+    scope: 'tool',
     mod: false,
     enabled: hasImage,
     onKeyDown: (event) => selectShapeTool(event.shiftKey),
@@ -875,6 +886,7 @@ export const AppKeyboardShortcuts = () => {
 
   useKeyDownShortcut({
     key: 'u',
+    scope: 'tool',
     mod: false,
     shift: true,
     enabled: hasImage,
@@ -883,6 +895,7 @@ export const AppKeyboardShortcuts = () => {
 
   useKeyDownShortcut({
     key: 't',
+    scope: 'tool',
     mod: false,
     enabled: hasImage,
     onKeyDown: () => goToTool('text'),
@@ -901,6 +914,7 @@ export const AppKeyboardShortcuts = () => {
 
   useKeyDownShortcut({
     key: 'l',
+    scope: 'tool',
     mod: false,
     enabled: hasImage,
     onKeyDown: (event) => selectLassoTool(event.shiftKey),
@@ -908,6 +922,7 @@ export const AppKeyboardShortcuts = () => {
 
   useKeyDownShortcut({
     key: 'l',
+    scope: 'tool',
     mod: false,
     shift: true,
     enabled: hasImage,
@@ -916,6 +931,7 @@ export const AppKeyboardShortcuts = () => {
 
   useKeyDownShortcut({
     key: 'w',
+    scope: 'tool',
     mod: false,
     enabled: hasImage,
     onKeyDown: (event) => selectObjectSelectionTool(event.shiftKey),
@@ -923,6 +939,7 @@ export const AppKeyboardShortcuts = () => {
 
   useKeyDownShortcut({
     key: 'w',
+    scope: 'tool',
     mod: false,
     shift: true,
     enabled: hasImage,
@@ -931,6 +948,7 @@ export const AppKeyboardShortcuts = () => {
 
   useKeyDownShortcut({
     key: 'g',
+    scope: 'tool',
     mod: false,
     enabled: hasImage,
     onKeyDown: (event) => selectFillTool(event.shiftKey),
@@ -938,6 +956,7 @@ export const AppKeyboardShortcuts = () => {
 
   useKeyDownShortcut({
     key: 'g',
+    scope: 'tool',
     mod: false,
     shift: true,
     enabled: hasImage,
@@ -946,6 +965,7 @@ export const AppKeyboardShortcuts = () => {
 
   useKeyDownShortcut({
     key: 'o',
+    scope: 'tool',
     mod: false,
     enabled: hasImage,
     onKeyDown: (event) => selectTonalTool(event.shiftKey),
@@ -953,6 +973,7 @@ export const AppKeyboardShortcuts = () => {
 
   useKeyDownShortcut({
     key: 'o',
+    scope: 'tool',
     mod: false,
     shift: true,
     enabled: hasImage,
@@ -970,6 +991,7 @@ export const AppKeyboardShortcuts = () => {
   // tile's key belongs to the tile rather than to one member of it.
   useKeyDownShortcut({
     key: 'e',
+    scope: 'tool',
     mod: false,
     shift: false,
     enabled: hasImage,
@@ -978,6 +1000,7 @@ export const AppKeyboardShortcuts = () => {
 
   useKeyDownShortcut({
     key: 'e',
+    scope: 'tool',
     mod: false,
     shift: true,
     enabled: hasImage,
@@ -986,6 +1009,7 @@ export const AppKeyboardShortcuts = () => {
 
   useKeyDownShortcut({
     key: 's',
+    scope: 'tool',
     mod: false,
     enabled: hasImage,
     onKeyDown: () => goToTool('clone-stamp'),
@@ -993,6 +1017,7 @@ export const AppKeyboardShortcuts = () => {
 
   useKeyDownShortcut({
     key: 'm',
+    scope: 'tool',
     mod: false,
     enabled: hasImage,
     onKeyDown: (event) => selectMarqueeTool(event.shiftKey),
@@ -1000,6 +1025,7 @@ export const AppKeyboardShortcuts = () => {
 
   useKeyDownShortcut({
     key: 'm',
+    scope: 'tool',
     mod: false,
     shift: true,
     enabled: hasImage,
@@ -1008,6 +1034,7 @@ export const AppKeyboardShortcuts = () => {
 
   useKeyDownShortcut({
     key: 'p',
+    scope: 'tool',
     mod: false,
     enabled: hasImage,
     onKeyDown: (event) => selectPenTool(event.shiftKey),
@@ -1015,6 +1042,7 @@ export const AppKeyboardShortcuts = () => {
 
   useKeyDownShortcut({
     key: 'p',
+    scope: 'tool',
     mod: false,
     shift: true,
     enabled: hasImage,

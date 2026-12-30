@@ -1261,6 +1261,10 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
     'session-gated',
     'pastes, merges and conversions in flight, each with its document id: activation, close and add are refused while the live one has any',
   ],
+  'src/hooks/keyboard-ownership.ts heldKeys': [
+    'app-global',
+    'physical key origins on this page, released on keyup, blur and provider teardown',
+  ],
   'src/hooks/keyboard-ownership.ts contexts': [
     'app-global',
     'the original ownership decision keyed weakly by the native event',

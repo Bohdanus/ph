@@ -736,6 +736,8 @@ describe('useKeyboardEvents', () => {
         </KeyboardEventsProvider>
       );
 
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true }));
+      onKeyDown.mockClear();
       const repeatEvent = new KeyboardEvent('keydown', {
         key: 'a',
         repeat: true,

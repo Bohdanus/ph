@@ -116,3 +116,29 @@ test('layer rename retains typing and Escape while a polygon waits for canvas En
   await page.keyboard.press('Enter');
   await expect(rows(page)).toHaveCount(before + 1);
 });
+
+test('a held toolbar Space cannot start Hand after focus moves to the canvas', async ({ page }) => {
+  await page.goto('/');
+  await expect(getWorkspaceCanvas(page)).toBeVisible();
+  await clickToolButton(page, 'draw');
+  const area = workspace(page);
+  await expect(area).toBeFocused();
+  const control = page.getByTestId('toolbar-layout-toggle');
+  const hand = page.getByTestId('hand-tool-area');
+  await control.focus();
+  await expect(control).toBeFocused();
+  const before = await rows(page).count();
+  await page.keyboard.down('Space');
+  await area.focus();
+  // Playwright sets repeat on a second down of the same physical key.
+  await page.keyboard.down('Space');
+  await expect(hand).toHaveCount(0);
+  await page.keyboard.up('Space');
+  await expect(area).toBeFocused();
+  await page.keyboard.down('Space');
+  await expect(hand).toBeVisible();
+  await control.focus();
+  await page.keyboard.up('Space');
+  await expect(hand).toHaveCount(0);
+  await expect(rows(page)).toHaveCount(before);
+});
