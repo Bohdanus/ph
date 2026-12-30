@@ -9,7 +9,13 @@
  * replacement committed forgets the photo it replaced.
  */
 import { act, renderHook } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { withFixtureTopology } from '../../__tests__/fixtures/editorAuthorityProbe.ts';
+vi.mock('../editor-authority.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../editor-authority.ts')>();
+  const { observeEditorAuthorityFactory } = await import('../../__tests__/fixtures/editorAuthorityProbe.ts');
+  return observeEditorAuthorityFactory(actual);
+});
 
 import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
 import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
@@ -50,7 +56,13 @@ function payload(documentId: string): Extract<Action, { type: 'REPLACE_DOCUMENT'
 let counter = 0;
 
 function setup(options: { throwAfterReplace?: boolean } = {}) {
-  const { result } = renderHook(() => useStore(), { wrapper: StoreProvider });
+  const { result } = renderHook(
+    () => {
+      const [store, dispatch] = useStore();
+      return [store, withFixtureTopology(store.getCurrentState, dispatch)] as ReturnType<typeof useStore>;
+    },
+    { wrapper: StoreProvider }
+  );
   const events: string[] = [];
   const liveId = () => result.current[0].getCurrentState().documentId;
   const host: StoreWorkspaceHost = {

@@ -1,6 +1,19 @@
+import { openPhysicalScope, pageView, type HeavyRelease } from './open-physical-scope.ts';
 import { finishDisposals } from './disposal-errors.ts';
-import { announceForegroundRefusal, foregroundAdmits } from './foreground-authority.ts';
-import { spendParkedReleaseReceipt, type ParkedReleaseReceipt } from './parked-release-receipt.ts';
+import { createEditorAuthority, type EditorAuthority } from './editor-authority.ts';
+import { WorkspaceProviderWithAuthority } from './WorkspaceContext.tsx';
+import {
+  announceForegroundRefusal,
+  foregroundAdmits,
+  foregroundRunningResult,
+  holdForegroundMemory,
+} from './foreground-authority.ts';
+import { commitResult, isIssuedReceipt, type ResultReceipt } from './open-decode-lane.ts';
+import {
+  isLiveParkedReleaseReceipt,
+  spendParkedReleaseReceipt,
+  type ParkedReleaseReceipt,
+} from './parked-release-receipt.ts';
 import { spendSaveReceipt, type SaveReceipt } from './save-receipt.ts';
 import React, {
   createContext,
@@ -87,6 +100,7 @@ import {
 } from './history-append.ts';
 import { replayDurableAtCursor, replayDurableDocument, type DurableReplayLayer } from './durable-replay.ts';
 import { composeDurableDocument, DurableCompositionRefusal } from './durable-compositor.ts';
+import { getWorkspaceLedger } from './open-admission-gate.ts';
 import {
   durableLayerPresentationMismatch,
   projectDurableRender,
@@ -440,6 +454,8 @@ type ReplaceDocumentIntentPayload = {
    * when the id changes; the caller captures the outgoing slice with `captureDocumentSlice(getCurrentState())` first.
    */
   retainOutgoing?: boolean;
+  /** An Open's replacement carries the receipt of the file it publishes; the Store accepts it at the commit. */
+  result?: ResultReceipt;
   durableDiagnostics?: readonly MigrationDiagnostic[];
   durableDocument?: never;
   durableStatus?: never;
@@ -533,12 +549,21 @@ type InternalAction =
   | { type: 'ADOPT_LAYER_BITMAPS'; payload: { bitmaps: readonly BitmapSource[]; lease?: BitmapLease } }
   | {
       type: 'SET_DURABLE_PRESENTATION';
-      payload: DurablePresentationPublication & { projection: DurableRenderProjection | null };
+      payload: DurablePresentationPublication & {
+        projection: DurableRenderProjection | null;
+        runtimeLayers?: LayersRecord;
+      };
     };
 
 type StoreAction = Action | InternalAction;
 
 export type PublicAction = Action;
+/** Exact public action identities whose authoritative state was installed; cleanup cannot revoke this receipt. */
+const acceptedEditActions = new WeakSet<object>();
+export function wasDocumentEditAccepted(action: PublicAction): boolean {
+  return acceptedEditActions.has(action);
+}
+
 export type StoreDispatch = Dispatch<PublicAction>;
 type ReplayAnchor = {
   attempt: number;
@@ -715,6 +740,7 @@ export const DEFAULT_FOREGROUND_COLOR = '#000000';
 export const DEFAULT_BACKGROUND_COLOR = '#ffffff';
 
 const StoreContext = createContext<StoreContextValue | undefined>(undefined);
+const AuthorityContext = createContext<EditorAuthority | null>(null);
 
 const initialState: StoreData = {
   canvasRef: { current: null },
@@ -1232,6 +1258,7 @@ function reducer(state: StoreData, action: StoreAction): StoreData {
       };
       return {
         ...state,
+        layers: publication.runtimeLayers ?? state.layers,
         durablePresentation: Object.freeze({ ...publication.record }),
         durableRenderProjection: action.payload.projection,
         renderSelector,
@@ -1622,6 +1649,8 @@ function retireDepartedPresentationBitmaps(
   state: StoreData,
   held?: ReplayAnchor | null
 ): void {
+  // A cleanup callback may have switched/parked the document. Never use another document's reachability.
+  if (state.documentId !== documentId) return;
   // The thunk is the cost control, not a style choice: `state` is the post-transition
   // record, and a document the scope has published nothing for has nothing to
   // retire, so walking the unbounded history to answer a question that cannot change
@@ -1800,6 +1829,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // actions rebase on the logical state. A concurrent render can represent an
   // older lane snapshot; syncing from it in an effect would rewind accepted work.
   const latestStateRef = useRef(storeState);
+  const queuedAppendRef = useRef<{ state: StoreData; document: DurableDocument } | null>(null);
+  const drainQueuedAppendRef = useRef<() => void>(() => undefined);
+  const getCurrentState = useCallback(() => latestStateRef.current, []);
+  const [authority] = useState(createEditorAuthority);
   // Documents that are open but not live (PEWORK-578). Their assets and presentation caches must outlive the id change that
   // would normally release them; only a switch back or an explicit release ends them.
   const parkedDocumentIdsRef = useRef<Set<string>>(new Set());
@@ -1928,9 +1961,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     historyReplayAttemptId?: number
   ): Promise<DurableNavigationPresentationOutcome> => {
     const replay = replayDurableAtCursor(document, durableCursor);
+    let composite: Awaited<ReturnType<typeof composeDurableDocument>> | undefined;
+    let detached: ReturnType<NonNullable<typeof composite>['takeLayers']> | undefined;
     const publishRecord = (
       record: DurablePresentationRecord,
-      projection: DurableRenderProjection | null = null
+      projection: DurableRenderProjection | null = null,
+      runtimeLayers?: LayersRecord,
+      holdings: readonly { bitmap: BitmapSource; release: () => void }[] = []
     ): boolean => {
       const action: Extract<InternalAction, { type: 'SET_DURABLE_PRESENTATION' }> = {
         type: 'SET_DURABLE_PRESENTATION',
@@ -1943,6 +1980,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           allowLegacySelector,
           record,
           projection,
+          runtimeLayers,
         },
       };
       const latest = latestStateRef.current;
@@ -1951,6 +1989,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
       const next = reducer(latest, action);
       if (next === latest) return false;
+      if (runtimeLayers) {
+        if (
+          pageView().hasUnsettledMemory() ||
+          !holdings.every(({ bitmap }) => presentationScope.canTrackPublished(bitmap))
+        )
+          return false;
+        // The reducer has accepted both the projection and runtime caches. Transfer the exact
+        // leases and install the complete state before any presentation cleanup runs.
+        for (const { bitmap, release } of holdings) {
+          presentationScope.trackPublishedLease(state.documentId, bitmap, release);
+        }
+        detached = undefined;
+      }
       latestStateRef.current = next;
       rawDispatch(action);
       return true;
@@ -1984,12 +2035,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
 
     const registry = getAssetRegistry();
-    let composite: Awaited<ReturnType<typeof composeDurableDocument>> | undefined;
-    let detached: ReturnType<NonNullable<typeof composite>['takeLayers']> | undefined;
     let failureReason: DurablePresentationReason = 'materialization-refused';
     const assertFresh = () => {
       const latest = latestStateRef.current;
       if (
+        pageView().hasUnsettledMemory() ||
+        !isStoreMountedRef.current ||
         (historyReplayAttemptId !== undefined && !isHistoryReplayPresentationCurrent(historyReplayAttemptId)) ||
         latest.documentId !== state.documentId ||
         latest.historyIndex !== state.historyIndex ||
@@ -2004,12 +2055,24 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
     };
 
+    // The pending bitmaps of this composition are heavy memory the page cannot see: no Open, drop, Add Photo or Recover starts until
+    // it has settled, and none is told "memory unconfirmed" for longer than the composition runs (PEWORK-1750).
+    // One acquisition: taken only while no file or topology command holds the page, as a file is taken only while no heavy work does.
+    let releaseHeavy: HeavyRelease | null = null;
     try {
+      releaseHeavy = holdForegroundMemory('store: durable composition in flight');
+      if (!releaseHeavy) {
+        failureReason = 'stale';
+        throw new Error('Durable presentation refused: another command holds the page');
+      }
+      assertFresh();
       composite = await composeDurableDocument(replay, {
         documentId: state.documentId,
         baselineAssetGeneration: registry.getDocumentGeneration(state.documentId),
         operationSetRevision: document.durableRevision,
         assetRegistry: registry,
+        memoryLedger: getWorkspaceLedger(),
+        operationOwner: releaseHeavy,
       });
       assertFresh();
       detached = composite.takeLayers();
@@ -2085,33 +2148,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         materializedLayers: detached.layers,
       });
 
-      for (const layerId of visibleLayerIds) {
-        const materialized = detached.layers[layerId];
-        if (!materialized.bitmap || !materialized.lease) continue;
-        presentationScope.trackPublishedLease(state.documentId, materialized.bitmap, materialized.lease.release);
-      }
-      const action: Extract<InternalAction, { type: 'PUBLISH_RUNTIME_PRESENTATION' }> = {
-        type: 'PUBLISH_RUNTIME_PRESENTATION',
-        payload: { layers: nextLayers },
-      };
-      latestStateRef.current = reducer(latest, action);
-      rawDispatch(action);
+      const holdings = Object.values(detached.layers).flatMap(({ bitmap, lease }) =>
+        bitmap && lease ? [{ bitmap, release: lease.release }] : []
+      );
       const published = publishRecord(
-        {
-          status: 'durable',
-          cursor: durableCursor,
-          reason: null,
-        },
-        projection
+        { status: 'durable', cursor: durableCursor, reason: null },
+        projection,
+        nextLayers,
+        holdings
       );
       if (!published) {
-        // The runtime cache may already be visible through the legacy layer
-        // record, but the durable authority gate rejected this publication.
-        // Keep the cache owned by that record and report the refusal so the
-        // caller can preserve or restore the complete legacy presentation.
         failureReason = 'stale';
-        detached = undefined;
-        return { status: 'stale', reason: 'stale', cursor: durableCursor };
+        throw new Error('Durable presentation was refused at publication');
       }
       // Navigation has only published a candidate projection here. Its caller
       // still has to draw that projection onto the visible canvas; a refusal
@@ -2130,14 +2178,34 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       detached = undefined;
       return { status: 'durable', layers: projection.layers, frame: projection.frame, cursor: durableCursor };
     } catch (error) {
-      detached?.release();
+      try {
+        detached?.release();
+      } catch (cleanupError) {
+        try {
+          console.error('Unable to release refused durable presentation layers', cleanupError);
+        } catch {
+          // The primary refusal remains authoritative.
+        }
+      }
       const reason: DurablePresentationReason = error instanceof DurableCompositionRefusal ? error.code : failureReason;
       const detail = error instanceof Error ? error.message : String(error);
       const accepted = publishRecord({ status: 'legacy-fallback', cursor: durableCursor, reason, detail });
       if (!accepted || String(reason) === 'stale') return { status: 'stale', reason: 'stale', cursor: durableCursor };
       return { status: 'legacy-fallback', reason, cursor: durableCursor };
     } finally {
-      composite?.release();
+      try {
+        composite?.release();
+      } catch (cleanupError) {
+        // The compositor retains a failed private-backing retirement. Its
+        // cleanup diagnostic cannot undo an accepted presentation or edit.
+        try {
+          console.error('Unable to retire durable composition backing', cleanupError);
+        } catch {
+          // The accepted outcome or primary refusal stands.
+        }
+      } finally {
+        releaseHeavy?.();
+      }
     }
   };
 
@@ -2154,8 +2222,30 @@ export function StoreProvider({ children }: { children: ReactNode }) {
    * names the same logical state. This keeps pointer previews paintable while the durable
    * cache is in flight; navigation remains the only path that requires a pending selector.
    */
-  const publishDurableAppendPresentation = (state: StoreData, document: DurableDocument) =>
-    publishDurablePresentation(state, document, document.cursor, true);
+  const publishDurableAppendPresentation = (state: StoreData, document: DurableDocument) => {
+    if (pageView().heavyHeld()) {
+      // The newest logical commit is already visible through legacy. Coalesce only its optional
+      // background presentation, never run two producers concurrently.
+      queuedAppendRef.current = { state, document };
+      return;
+    }
+    void publishDurablePresentation(state, document, document.cursor, true);
+  };
+  const drainQueuedAppend = () => {
+    const queued = queuedAppendRef.current;
+    if (!queued || pageView().heavyHeld()) return;
+    queuedAppendRef.current = null;
+    const latest = latestStateRef.current;
+    if (
+      !isStoreMountedRef.current ||
+      latest.documentId !== queued.state.documentId ||
+      latest.documentRevision !== queued.state.documentRevision ||
+      latest.historyIndex !== queued.state.historyIndex ||
+      latest.durableDocument !== queued.document
+    )
+      return;
+    void publishDurablePresentation(latest, queued.document, queued.document.cursor, true);
+  };
 
   /**
    * Disposes the live document that is being replaced or closed. Its memory charge stays held until the effect that
@@ -2195,15 +2285,38 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       announceForegroundRefusal();
       return;
     }
-    // The receipt is spent before the reducer sees it, and not by the reducer, which also runs once more inside React.
-    if (action.type === 'APPLY_SAVE_RECEIPT' && !spendSaveReceipt(action.payload.receipt)) return;
     // A parked photo is retired only against the receipt of the workspace's accepted close of exactly that photo (PEWORK-1751), so
-    // naming a photo, with or without the delegation of an Open, retires nothing. Spent here for the same reason as the Save receipt.
+    // naming a photo, with or without the delegation of an Open, retires nothing. Checked before the authority is asked, so a forged
+    // receipt cannot use up the delegation of the action it came with.
+    if (
+      action.type === 'RELEASE_PARKED_DOCUMENT' &&
+      !isLiveParkedReleaseReceipt(action.payload.receipt, action.payload.documentId)
+    )
+      return;
+    // An Open's publication runs under the receipt of the exact file it decoded, and replaces the document only with that receipt,
+    // still admitting the result: an absent, other, spent or look-alike receipt publishes nothing (PEMSG-8492). Checked before the
+    // authority is asked, so it cannot use up the delegation of the action it came with.
+    if (action.type === 'REPLACE_DOCUMENT') {
+      const given = action.payload.result;
+      const running = foregroundRunningResult();
+      if (given !== undefined || running !== null) {
+        if (given !== running || !isIssuedReceipt(given) || !given.admits()) {
+          announceForegroundRefusal();
+          return;
+        }
+      }
+    }
+    if (!authority.admit(action as Action, latestStateRef.current, FOREGROUND_ACTION_POLICY[action.type] === 'owner'))
+      return;
+    // Spent only once the authority has admitted the action, so a refusal for any other reason does not burn the one receipt the
+    // accepted close made: the photo is not stranded.
     if (
       action.type === 'RELEASE_PARKED_DOCUMENT' &&
       !spendParkedReleaseReceipt(action.payload.receipt, action.payload.documentId)
     )
       return;
+    // The receipt is spent before the reducer sees it, and not by the reducer, which also runs once more inside React.
+    if (action.type === 'APPLY_SAVE_RECEIPT' && !spendSaveReceipt(action.payload.receipt)) return;
     const currentState = latestStateRef.current;
     if (!INTERCEPTED_STORE_ACTIONS.has(action.type)) {
       // The default transition, stated rather than fallen into. Every kind in
@@ -2584,7 +2697,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           console.error('Unable to plan a durable append publication; rebuilding the durable document', error);
         }
         if (published) {
+          if (latestStateRef.current !== currentState) {
+            published.transaction.rollback();
+            return;
+          }
           latestStateRef.current = published.state;
+          acceptedEditActions.add(action);
           rawDispatch(published.action);
           // Past `rawDispatch` the append is published, so a failure here is
           // contained: reported, and never re-entered through the rebuild. The
@@ -2659,7 +2777,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         durableStatus: converted.status,
         durableDiagnostics: converted.diagnostics,
       });
+      if (latestStateRef.current !== currentState) return;
       latestStateRef.current = nextState;
+      acceptedEditActions.add(action);
       rawDispatch(committedAction);
       // Retirement runs after the transition is published, and only against the
       // record that transition actually produced: a delete, a merge, and a
@@ -2757,6 +2877,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const parked = parkedDocumentIdsRef.current;
       // Project first: a projection that throws must leave the parked set and the outgoing document's assets untouched.
       const nextState = projectReplacedDocument(currentState, action.payload, converted);
+      // An Open's file still admitted here, after the projection ran: nothing is disposed for a replacement that cannot be accepted.
+      const openedResult = action.payload.result;
+      if (openedResult !== undefined && !openedResult.admits()) return;
       let disposalFault: { error: unknown } | undefined;
       if (currentState.documentId !== action.payload.documentId) {
         if (action.payload.retainOutgoing && canPark(currentState)) {
@@ -2766,6 +2889,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
       }
       latestStateRef.current = nextState;
+      // The acceptance of an Open's file is the replacement itself: spent where the document is published, so a disposal that threw
+      // earlier published nothing and spent nothing, and before any callback runs.
+      if (openedResult !== undefined) commitResult(openedResult);
       const committedPayload: ReplaceDocumentCommittedPayload = {
         documentId: action.payload.documentId,
         updates: action.payload.updates,
@@ -2893,6 +3019,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
         parked.delete(documentId);
         releasing.delete(documentId);
+        authority.complete(action, latestStateRef.current, true);
       } catch (error) {
         failedReleasesRef.current.add(documentId);
         throw error;
@@ -2916,12 +3043,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     try {
       dispatchAction(action);
     } finally {
+      authority.complete(action, latestStateRef.current);
       // PEWORK-1538: whatever replaced or cleared the clipboard, its hold on the old raster goes with it.
       selectionClipboardCharge.retain(latestStateRef.current.selectionClipboard?.bitmap);
     }
   };
   const publishDurableNavigation = (attemptId?: number): Promise<DurableNavigationPresentationOutcome> => {
     const latest = latestStateRef.current;
+    // Navigation composes and publishes a presentation of the live document, which a foreground Open owns from its reservation.
+    if (!foregroundAdmits() || !authority.idle()) {
+      announceForegroundRefusal();
+      return Promise.resolve({ status: 'stale', reason: 'stale', cursor: latest.historyIndex });
+    }
     if (attemptId !== undefined && !isHistoryReplayPresentationCurrent(attemptId)) {
       return Promise.resolve({ status: 'stale', reason: 'stale', cursor: latest.historyIndex });
     }
@@ -2936,6 +3069,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     );
   };
   const beginHistoryReplayPresentation = (documentId: string, documentRevision: number): number => {
+    // A foreground Open owns the document from its reservation: a replay attempt is a mutation of the presentation, and a number
+    // taken meanwhile would not delegate the owner's. Refused without any effect; 0 names no attempt.
+    // Nor while this Store's own topology command (or another Store's on the page) holds the page: a number taken then would defeat
+    // the command already admitted (PEMSG-8111).
+    if (!foregroundAdmits() || !authority.idle()) return 0;
     historyReplayAttemptRef.current += 1;
     historyReplayAttemptPendingRef.current = true;
     historyReplayAttemptDocumentIdRef.current = documentId;
@@ -3007,16 +3145,21 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     [storeState.documentId, isStillOpen]
   );
   useLayoutEffect(() => {
+    drainQueuedAppendRef.current = drainQueuedAppend;
+  });
+  useLayoutEffect(() => {
     isStoreMountedRef.current = true;
+    authority.mount(getCurrentState);
+    const stopIdle = openPhysicalScope().watchIdle(authority, () => drainQueuedAppendRef.current());
     selectionClipboardCharge.open();
     return () => {
       isStoreMountedRef.current = false;
+      stopIdle();
+      queuedAppendRef.current = null;
+      authority.unmount();
       selectionClipboardCharge.close();
     };
-  }, [selectionClipboardCharge]);
-  // Stable, so a consumer that lists it as a dependency (the unload guard re-registers its listener) is not re-run by every
-  // render of this provider; it only reads a ref.
-  const getCurrentState = useCallback(() => latestStateRef.current, []);
+  }, [selectionClipboardCharge, authority, getCurrentState]);
   const store = {
     ...storeState,
     // Consumers that cross an async boundary can check freshness against the
@@ -3051,7 +3194,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setViewState,
   };
 
-  return <StoreContext.Provider value={[store, dispatch]}>{children}</StoreContext.Provider>;
+  return (
+    <AuthorityContext.Provider value={authority}>
+      <StoreContext.Provider value={[store, dispatch]}>{children}</StoreContext.Provider>
+    </AuthorityContext.Provider>
+  );
 }
 
 export const useStore = (): StoreContextValue => {
@@ -3061,3 +3208,10 @@ export const useStore = (): StoreContextValue => {
 };
 
 export const useOptionalStore = (): StoreContextValue | null => useContext(StoreContext) ?? null;
+
+/** Only this mounted semantic provider receives the actual Store's capability issuer. It is not exposed by useStore. */
+export function WorkspaceProvider({ children }: { children: ReactNode }) {
+  const authority = useContext(AuthorityContext);
+  if (!authority) throw new Error('WorkspaceProvider must be used within StoreProvider');
+  return <WorkspaceProviderWithAuthority authority={authority}>{children}</WorkspaceProviderWithAuthority>;
+}

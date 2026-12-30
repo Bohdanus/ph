@@ -1,3 +1,6 @@
+import { useState } from 'react';
+import { WorkspaceProviderWithAuthority } from '../contexts/WorkspaceContext.tsx';
+import { createEditorAuthority } from '../contexts/editor-authority.ts';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { forwardRef, type ReactNode, type Ref } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -47,6 +50,10 @@ vi.mock('../contexts/useFile.tsx', () => ({
 }));
 vi.mock('../contexts/StoreContext.tsx', () => ({
   StoreProvider: passthrough,
+  WorkspaceProvider: ({ children }: { children: React.ReactNode }) => {
+    const [authority] = useState(createEditorAuthority);
+    return <WorkspaceProviderWithAuthority authority={authority}>{children}</WorkspaceProviderWithAuthority>;
+  },
   useStore: () => [storeState, vi.fn()],
 }));
 vi.mock('../contexts/AutoSaveContext.tsx', () => ({

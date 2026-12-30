@@ -1,3 +1,5 @@
+import { createOpenDecodeLane } from '../../../contexts/open-decode-lane.ts';
+import { openPhysicalScope } from '../../../contexts/open-physical-scope.ts';
 /**
  * PEWORK-1477: a display ratio change makes the overlay backings larger, so it is admitted on the shared ledger first.
  *
@@ -397,4 +399,92 @@ describe('a display ratio change with two photos resident', () => {
     expect(backings()).toEqual(all(5, 1.5));
     expect(free()).toBe(BUDGET);
   });
+});
+
+describe('PEDEC50 independent mounted DPR growth and Open use one physical admission', () => {
+  function testLane() {
+    const started = vi.fn(
+      async () =>
+        ({
+          image: { removeAttribute: vi.fn() },
+        }) as unknown as import('../../../contexts/useFile.tsx').ImageUploadResponse
+    );
+    const reports = { dropped: vi.fn(), busy: vi.fn(), started: vi.fn(), idle: vi.fn(), unconfirmed: vi.fn() };
+    const lane = createOpenDecodeLane(started, reports, openPhysicalScope());
+    lane.mount();
+    return { lane, started, reports };
+  }
+  it.each([
+    [true, 'reserved'],
+    [false, 'reserved'],
+    [true, 'decoding'],
+    [false, 'decoding'],
+  ] as const)('with qualified=%s, an independent %s Open excludes mounted overlay growth', async (qualified, phase) => {
+    mountAB();
+    if (!qualified) setExportMemoryPolicy(null);
+    const { lane } = testLane();
+    const hold = lane.reserve()!;
+    const end = phase === 'decoding' ? lane.begin(hold, 'independent.png') : null;
+    expect(hold).not.toBeNull();
+    if (phase === 'decoding') expect(end).not.toBeNull();
+    const before = snapshot();
+    const beforeLedger = ledger.snapshot();
+    try {
+      notify(1.5);
+      const first = { backings: backings(), bytes: ledger.snapshot().liveBytes };
+      const unchanged = snapshot();
+      // Assert a fresh display ratio event can finish after exact owner settles.
+      if (end) end();
+      else hold.release();
+      notify();
+      const second = { backings: backings(), bytes: ledger.snapshot().liveBytes };
+      expect(first).toEqual({ backings: all(3, 1), bytes: beforeLedger.liveBytes });
+      expect(unchanged).toEqual(before);
+      expect(second).toEqual({ backings: all(5, 1.5), bytes: qualified ? 300 : 0 });
+    } finally {
+      if (end) end();
+      else hold.release();
+      lane.unmount();
+    }
+  });
+
+  it.each([true, false])(
+    'prevents a reentrant decoder start from the first mounted growth setter, qualified=%s',
+    async (qualified) => {
+      mountAB();
+      if (!qualified) setExportMemoryPolicy(null);
+      const { lane, started, reports } = testLane();
+      const canvas = overlays()[0]!;
+      const native = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'width')!;
+      let entering: Promise<void> | undefined;
+      let observed: number[] | undefined;
+      Object.defineProperty(canvas, 'width', {
+        configurable: true,
+        get: () => native.get!.call(canvas),
+        set: (v: number) => {
+          if (v === 5 && !entering) {
+            observed = [canvas.width, canvas.height];
+            entering = (async () => {
+              const claim = await lane.enter(new File(['x'], 'other.png'), () => true);
+              claim?.release('refused');
+            })();
+          }
+          native.set!.call(canvas, v);
+        },
+      });
+      try {
+        notify(1.5);
+        await entering;
+        const first = { starts: started.mock.calls.length, busy: reports.busy.mock.calls.length, backings: backings() };
+        const claim = await lane.enter(new File(['x'], 'fresh.png'), () => true);
+        claim?.release('refused');
+        expect(observed).toEqual([3, 3]);
+        expect(first).toEqual({ starts: 0, busy: 1, backings: all(5, 1.5) });
+        expect(started).toHaveBeenCalledTimes(1);
+      } finally {
+        delete (canvas as { width?: number }).width;
+        lane.unmount();
+      }
+    }
+  );
 });

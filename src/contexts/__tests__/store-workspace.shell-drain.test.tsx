@@ -5,6 +5,12 @@
  */
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { withFixtureTopology } from '../../__tests__/fixtures/editorAuthorityProbe.ts';
+vi.mock('../editor-authority.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../editor-authority.ts')>();
+  const { observeEditorAuthorityFactory } = await import('../../__tests__/fixtures/editorAuthorityProbe.ts');
+  return observeEditorAuthorityFactory(actual);
+});
 
 import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
 import { shellActivationBytes } from '../activation-admission.ts';
@@ -96,7 +102,8 @@ function replacePayload(documentId: string): Extract<Action, { type: 'REPLACE_DO
 }
 
 function useHarness() {
-  const [store, dispatch] = useStore();
+  const [store, rawDispatch] = useStore();
+  const dispatch = withFixtureTopology(store.getCurrentState, rawDispatch);
   return { store, dispatch, layers: useLayers(), history: useHistory() };
 }
 

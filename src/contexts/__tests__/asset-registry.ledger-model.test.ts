@@ -304,14 +304,9 @@ function sequence(seed: number) {
   return { maxBytes, maxEntries, ops };
 }
 
-type Internals = {
-  cacheBytes: number;
-  cache: Map<string, { cacheKey: string; byteSize: number; retainCount: number }>;
-};
-
 function registryState(registry: AssetRegistry, closes: Map<number, number>) {
-  const { cacheBytes, cache } = registry as unknown as Internals;
-  const entries = [...cache.values()].map((entry) => {
+  const { cacheBytes, entries: snapshot } = registry.cacheAccounting();
+  const entries = snapshot.map((entry) => {
     const parsed = JSON.parse(entry.cacheKey) as string[];
     const label = parsed[0] === 'global' ? `g|${parsed[1]}` : `d|${parsed[1]}|${parsed[2]}|${parsed[3]}`;
     return { label, byteSize: entry.byteSize, retainCount: entry.retainCount };

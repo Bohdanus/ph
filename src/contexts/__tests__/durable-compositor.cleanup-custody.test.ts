@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { AssetRegistry } from '../asset-registry.ts';
 import { composeDurableDocument } from '../durable-compositor.ts';
+import { pageView } from '../open-physical-scope.ts';
 import { documentFrameSize, type DocumentFrame } from '../document-frame.ts';
 import type { DurableReplayLayer, DurableReplayResult } from '../durable-replay.ts';
 import type { AssetId, DurableLayerSnapshot } from '../history-model.ts';
@@ -114,13 +115,30 @@ function trackLeaseReleases(registry: AssetRegistry, failure?: Error) {
   return releases;
 }
 
+let allowFixtureDrain = false;
 function bitmapWithClose(close: () => void): ImageBitmap {
-  return { width: frame.width, height: frame.height, close } as unknown as ImageBitmap;
+  const bitmap = {
+    width: frame.width,
+    height: frame.height,
+    close() {
+      if (!allowFixtureDrain) close();
+      bitmap.width = 0;
+      bitmap.height = 0;
+    },
+  };
+  return bitmap as unknown as ImageBitmap;
 }
 
 const twoLayers = () => replay({ a: blankLayer('a', 0), b: blankLayer('b', 1) });
 
 afterEach(() => {
+  // Preserve all exact refusal-count assertions above; lift the injected fault only at teardown.
+  allowFixtureDrain = true;
+  try {
+    expect(pageView().retryUnsettledMemory()).toBe(false);
+  } finally {
+    allowFixtureDrain = false;
+  }
   overrideCanvasFilterSupport(null);
   vi.unstubAllGlobals();
   vi.restoreAllMocks();

@@ -240,10 +240,10 @@ describe('useBarOverflow', () => {
   });
 
   it('counts the help box toward the width, and never moves it', () => {
-    // The help box contributes its stable 80px floor plus four controls and four gaps. The movable controls
-    // must leave room for both that floor and the 72px More slot.
+    // The help box contributes its stable 240px footprint plus four controls and four gaps. The movable controls
+    // must leave room for both that width and the 72px More slot.
     const parts: Part[] = [
-      { id: 'help', w: 320, naturalWidth: 360, minWidth: 80, maxWidth: 320, kind: 'help' },
+      { id: 'help', w: 240, naturalWidth: 300, minWidth: 240, maxWidth: 240, kind: 'help' },
       { id: 's1', w: 120, kind: 'slider' },
       { id: 's2', w: 120, kind: 'slider' },
       { id: 's3', w: 120, kind: 'slider' },
@@ -256,19 +256,19 @@ describe('useBarOverflow', () => {
     const kept = Array.from(row.children).filter((el) => !el.hasAttribute('data-bar-overflow'));
     const total = kept.reduce(
       (sum, el, i) =>
-        sum + (el.getAttribute('data-id') === 'help' ? 80 : Number(el.getAttribute('data-w'))) + (i === 0 ? 0 : 16),
+        sum + (el.getAttribute('data-id') === 'help' ? 240 : Number(el.getAttribute('data-w'))) + (i === 0 ? 0 : 16),
       0
     );
     expect(total).toBeLessThanOrEqual(600 - 72);
   });
 
-  it('keeps membership stable when the flexible help width changes with the More slot', () => {
+  it('keeps membership stable when the help content changes with the More slot', () => {
     const parts: Part[] = [
       { id: 'size', w: 300, kind: 'slider' },
       { id: 'tolerance', w: 250, kind: 'slider' },
       { id: 'copy', w: 300, kind: 'button', text: 'Copy' },
-      // The real help can shrink after More takes space. Its CSS min-width is the stable width needed for admission.
-      { id: 'help', w: 160, whenOverflowing: 80, naturalWidth: 160, minWidth: 80, maxWidth: 320, kind: 'help' },
+      // The rendered hint stays at its fixed compact width when More takes space.
+      { id: 'help', w: 240, whenOverflowing: 240, naturalWidth: 300, minWidth: 240, maxWidth: 240, kind: 'help' },
     ];
     const { container } = render(<Bar width={950} parts={parts} />);
 
@@ -285,7 +285,7 @@ describe('useBarOverflow', () => {
       { id: 'size', w: 300, kind: 'slider' },
       { id: 'tolerance', w: 250, kind: 'slider' },
       { id: 'copy', w: 300, kind: 'button', text: 'Copy' },
-      { id: 'help', w: 160, whenOverflowing: 80, naturalWidth: 160, minWidth: 80, maxWidth: 320, kind: 'help' },
+      { id: 'help', w: 240, whenOverflowing: 240, naturalWidth: 300, minWidth: 240, maxWidth: 240, kind: 'help' },
     ];
     const { container } = render(<Bar width={950} parts={parts} />);
     const help = container.querySelector<HTMLElement>('[data-id="help"]');
@@ -297,27 +297,27 @@ describe('useBarOverflow', () => {
     fireEvent(window, new Event('resize'));
     expect(moved(container)).toEqual(['tolerance']);
 
-    help?.setAttribute('data-scroll-w', '160');
+    help?.setAttribute('data-scroll-w', '300');
     fireEvent.mouseLeave(help!);
     fireEvent(window, new Event('resize'));
     expect(moved(container)).toEqual(['tolerance']);
   });
 
-  it('uses the help floor when computed min-width is authored in rem units', () => {
+  it('uses the fixed help width when computed width is authored in rem units', () => {
     const parts: Part[] = [
       { id: 'size', w: 300, kind: 'slider' },
       { id: 'tolerance', w: 250, kind: 'slider' },
       { id: 'copy', w: 300, kind: 'button', text: 'Copy' },
-      { id: 'help', w: 10, naturalWidth: 10, minWidth: 80, maxWidth: 320, kind: 'help' },
+      { id: 'help', w: 240, naturalWidth: 240, minWidth: 240, maxWidth: 240, kind: 'help' },
     ];
     const { container } = render(<Bar width={950} parts={parts} />);
     const help = container.querySelector<HTMLElement>('[data-id="help"]');
     expect(moved(container)).toEqual(['tolerance']);
     if (!help) throw new Error('help element missing');
 
-    help.style.minWidth = '5rem';
-    help.style.maxWidth = '20rem';
-    help.setAttribute('data-scroll-w', '10');
+    help.style.minWidth = '15rem';
+    help.style.maxWidth = '15rem';
+    help.setAttribute('data-scroll-w', '300');
     fireEvent(window, new Event('resize'));
     expect(moved(container)).toEqual(['tolerance']);
   });
@@ -353,10 +353,10 @@ describe('useBarOverflow', () => {
                 </label>
                 <div
                   data-id="nested-help"
-                  data-w="80"
+                  data-w="240"
                   data-scroll-w={scrollWidth}
                   className="bg-blue-50"
-                  style={{ minWidth: '80px', boxSizing: 'border-box' }}
+                  style={{ minWidth: '240px', maxWidth: '240px', boxSizing: 'border-box' }}
                 >
                   <div>Hint</div>
                 </div>
@@ -376,18 +376,18 @@ describe('useBarOverflow', () => {
       );
     }
 
-    const { container, rerender } = render(<NestedBar width={450} scrollWidth={450} />);
+    const { container, rerender } = render(<NestedBar width={620} scrollWidth={450} />);
     expect(moved(container)).toEqual([]);
 
-    rerender(<NestedBar width={450} scrollWidth={900} />);
+    rerender(<NestedBar width={620} scrollWidth={900} />);
     fireEvent(window, new Event('resize'));
     expect(moved(container)).toEqual([]);
 
-    rerender(<NestedBar width={400} scrollWidth={900} />);
+    rerender(<NestedBar width={460} scrollWidth={900} />);
     fireEvent(window, new Event('resize'));
     expect(moved(container)).toEqual(['tail']);
 
-    rerender(<NestedBar width={400} scrollWidth={100} />);
+    rerender(<NestedBar width={460} scrollWidth={100} />);
     fireEvent(window, new Event('resize'));
     expect(moved(container)).toEqual(['tail']);
   });

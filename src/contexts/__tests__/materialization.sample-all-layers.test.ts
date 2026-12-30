@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
 import { makeMockCtx } from '../../__tests__/canvas-mock.ts';
 import { AssetRegistry } from '../asset-registry.ts';
 import type { DurableReplayLayer, DurableReplayResult } from '../durable-replay.ts';
@@ -105,7 +106,11 @@ describe('durable materialization of Sample All Layers strokes', () => {
     });
 
     const registry = new AssetRegistry();
-    const result = await materializeLayer(layerWith(smudgeOperation(true), { 0: captured }), request(registry));
+    const memoryLedger = new WorkspaceMemoryLedger(1_000_000);
+    const result = await materializeLayer(layerWith(smudgeOperation(true), { 0: captured }), {
+      ...request(registry),
+      memoryLedger,
+    });
 
     expect(composeDurableDocument).toHaveBeenCalledTimes(1);
     const [replayArgument, composeRequest] = composeDurableDocument.mock.calls[0] as [
@@ -116,6 +121,7 @@ describe('durable materialization of Sample All Layers strokes', () => {
     // Composited on the CAPTURED frame, not on the frame of the document being materialized.
     expect(composeRequest.frame).toEqual(capturedFrame);
     expect(composeRequest.pixelGridFrame).toEqual(capturedFrame);
+    expect(composeRequest.memoryLedger).toBe(memoryLedger);
     expect(seen).toHaveLength(1);
     expect(seen[0]?.documentSample).toEqual({ bitmap: compositeBitmap, x: -5, y: 7 });
     // The composite lives only as long as the processor call.

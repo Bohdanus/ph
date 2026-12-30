@@ -87,7 +87,10 @@ describe('FileProvider picker boundary', () => {
 
   describe('while a valid picker waits', () => {
     it.each([
-      ['an arbitrary hold', () => ({ isLive: () => true, release: vi.fn() }) as OpenReservation],
+      [
+        'an arbitrary hold',
+        () => ({ isLive: () => true, release: vi.fn(), runAsOwner: <T,>(fn: () => T) => fn() }) as OpenReservation,
+      ],
       [
         'a stale hold',
         () => {
@@ -201,7 +204,10 @@ describe('FileProvider picker boundary', () => {
 
   describe('a request that is not the live hold asks its command nothing', () => {
     it.each([
-      ['an arbitrary hold', () => ({ isLive: () => true, release: vi.fn() }) as OpenReservation],
+      [
+        'an arbitrary hold',
+        () => ({ isLive: () => true, release: vi.fn(), runAsOwner: <T,>(fn: () => T) => fn() }) as OpenReservation,
+      ],
       [
         'a stale hold',
         () => {

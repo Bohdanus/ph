@@ -32,6 +32,12 @@ async function chooseQuickSelection(page: Page): Promise<void> {
   await expect(page.locator('#quick-selection-tolerance')).toHaveCount(1);
 }
 
+async function chooseMagneticLasso(page: Page): Promise<void> {
+  await openToolFlyout(page, 'freehand-lasso');
+  await selectFromFlyout(page, { toolName: 'feather-magnetic-lasso', label: 'Magnetic Lasso Tool' });
+  await expect(page.locator(BAR + ' [data-bar-row] [data-bar-help]')).toHaveCount(1);
+}
+
 async function assertStableMembership(
   page: Page,
   label: string
@@ -73,6 +79,116 @@ async function assertStableMembership(
   expect(result.changes, `${label}: More membership changed during the 1.1s observation window`).toBe(0);
   expect(result.more, `${label}: More must be present exactly when a control moved`).toBe(result.moved > 0);
   return result;
+}
+
+async function auditMagneticGeometry(page: Page, label: string): Promise<void> {
+  const result = await page.evaluate((selector) => {
+    const toolbar = document.querySelector<HTMLElement>(selector);
+    const row = toolbar?.querySelector<HTMLElement>('[data-bar-row]');
+    if (!toolbar || !row) throw new Error('Magnetic Lasso options row is missing');
+    const visible = (element: HTMLElement) => {
+      const style = getComputedStyle(element);
+      const bounds = element.getBoundingClientRect();
+      return (
+        !element.closest('[data-bar-overflow]') &&
+        element.getClientRects().length > 0 &&
+        style.display !== 'none' &&
+        style.visibility !== 'hidden' &&
+        bounds.width > 0 &&
+        bounds.height > 0
+      );
+    };
+    const directItems = Array.from(row.children).filter(
+      (element): element is HTMLElement => element instanceof HTMLElement && visible(element)
+    );
+    const labelOf = (element: HTMLElement) =>
+      element.getAttribute('aria-label') || element.textContent?.trim().replace(/\s+/g, ' ') || element.tagName;
+    const measuredItems = [...directItems];
+    const overlaps: string[] = [];
+    const more = toolbar.querySelector<HTMLButtonElement>('button[aria-label="More options"]');
+    if (more && visible(more)) measuredItems.push(more);
+    for (let first = 0; first < measuredItems.length; first += 1) {
+      const a = measuredItems[first].getBoundingClientRect();
+      for (let second = first + 1; second < measuredItems.length; second += 1) {
+        const b = measuredItems[second].getBoundingClientRect();
+        const overlapX = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+        const overlapY = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+        if (overlapX > 0.5 && overlapY > 0.5) {
+          overlaps.push(labelOf(measuredItems[first]) + ' overlaps ' + labelOf(measuredItems[second]));
+        }
+      }
+    }
+    const pinnedButtons = Array.from(row.querySelectorAll<HTMLButtonElement>('button')).filter((button) => {
+      const name = labelOf(button);
+      return button.closest('[data-bar-pin]') !== null || /^(Copy|Paste|Deselect)$/.test(name);
+    });
+    const buttonHitFailures = pinnedButtons
+      .filter((button) => visible(button))
+      .map((button) => {
+        const bounds = button.getBoundingClientRect();
+        const hit = document.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2);
+        if (hit === button || hit?.closest('button') === button) return null;
+        return (
+          labelOf(button) +
+          ' at (' +
+          Math.round(bounds.left + bounds.width / 2) +
+          ',' +
+          Math.round(bounds.top + bounds.height / 2) +
+          ') hit ' +
+          (hit
+            ? hit.tagName.toLowerCase() +
+              ' ' +
+              hit.outerHTML.slice(0, 120) +
+              (hit.id ? '#' + hit.id : '') +
+              (hit.className && typeof hit.className === 'string'
+                ? '.' + hit.className.trim().replace(/\\s+/g, '.')
+                : '')
+            : '<nothing>')
+        );
+      })
+      .filter((failure): failure is string => failure !== null);
+    if (more && visible(more)) {
+      const bounds = more.getBoundingClientRect();
+      const hit = document.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2);
+      if (hit !== more && hit?.closest('button') !== more) buttonHitFailures.push('More options');
+    }
+    const help = row.querySelector<HTMLElement>('[data-bar-help]');
+    if (!help || !visible(help)) throw new Error('Magnetic Lasso help is not visible inline');
+    const helpBounds = help.getBoundingClientRect();
+    const helpHit = document.elementFromPoint(
+      helpBounds.left + helpBounds.width / 2,
+      helpBounds.top + helpBounds.height / 2
+    );
+    const documentElement = document.documentElement;
+    return {
+      documentOverflow: documentElement.scrollWidth - documentElement.clientWidth,
+      toolbarOverflow: toolbar.scrollWidth - toolbar.clientWidth,
+      overlaps,
+      buttonHitFailures,
+      helpHitTested: helpHit === help || helpHit?.closest('[data-bar-help]') === help,
+      pinnedButtonNames: pinnedButtons.filter((button) => visible(button)).map(labelOf),
+    };
+  }, BAR);
+
+  expect(result.documentOverflow, label + ': the document must not scroll horizontally').toBeLessThanOrEqual(1);
+  expect(result.toolbarOverflow, label + ': the options bar must not scroll horizontally').toBeLessThanOrEqual(1);
+  expect(result.overlaps, label + ': visible row controls must not overlap').toEqual([]);
+  expect(result.buttonHitFailures, label + ': each pinned action must receive a center hit').toEqual([]);
+  expect(result.helpHitTested, label + ': the blue help must receive a center hit').toBe(true);
+  expect(result.pinnedButtonNames).toEqual(
+    expect.arrayContaining(['Feather Magnetic Lasso settings information', 'Copy', 'Paste', 'Deselect'])
+  );
+}
+
+async function resizeAndSettle(page: Page, width: number): Promise<void> {
+  await page.setViewportSize({ width, height: 1400 });
+  await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(width);
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    await new Promise<void>((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+    });
+  });
 }
 
 async function dispatchResize(page: Page): Promise<void> {
@@ -206,5 +322,86 @@ for (const theme of ['dark', 'light'] as const) {
     await expect(more).toBeFocused();
     await more.click();
     await expect(toleranceAgain).toBeVisible();
+  });
+
+  test('Magnetic Lasso pinned geometry stays stable through resize (' + theme + ')', async ({ page }) => {
+    await openBlankDocument(page, theme, 1024);
+    await chooseMagneticLasso(page);
+
+    const narrow = await assertStableMembership(page, theme + ', Magnetic Lasso at 1024px');
+    expect(narrow.more, theme + ': 1024px Magnetic Lasso has reachable controls in More').toBe(true);
+    expect(narrow.moved).toBeGreaterThan(0);
+    await auditMagneticGeometry(page, theme + ', 1024px More closed');
+
+    const more = page.locator(BAR + ' button[aria-label="More options"]');
+    const firstMovedSlider = page.locator(BAR + ' [data-bar-overflow] input[type="range"]').first();
+    await expect(firstMovedSlider).toHaveCount(1);
+    await more.click();
+    await expect(more).toHaveAttribute('aria-expanded', 'true');
+    await expect(more).toBeFocused();
+    await expect(firstMovedSlider).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(more).toHaveAttribute('aria-expanded', 'false');
+    await expect(more).toBeFocused();
+
+    const help = page.locator(BAR + ' [data-bar-help]');
+    await help.hover();
+    const popoverContent = await help.evaluate((element) => getComputedStyle(element, '::after').content);
+    expect(popoverContent, theme + ': hovering help must retain its tooltip').not.toBe('none');
+    expect(popoverContent).not.toBe('normal');
+    const hovered = await assertStableMembership(page, theme + ', Magnetic Lasso help hover at 1024px');
+    expect(hovered.indices).toEqual(narrow.indices);
+    await auditMagneticGeometry(page, theme + ', 1024px help hovered');
+
+    await page.mouse.move(1, 1399);
+    await resizeAndSettle(page, 1280);
+    const wide = await assertStableMembership(page, theme + ', Magnetic Lasso at 1280px');
+    await auditMagneticGeometry(page, theme + ', 1280px More closed');
+    if (wide.more) await expect(more).toHaveAttribute('aria-expanded', 'false');
+    else await expect(more).toHaveCount(0);
+
+    await resizeAndSettle(page, 1024);
+    const narrowAgain = await assertStableMembership(page, theme + ', Magnetic Lasso returns to 1024px');
+    expect(narrowAgain.indices, theme + ': 1024px slider membership must be direction independent').toEqual(
+      narrow.indices
+    );
+    expect(narrowAgain.more).toBe(narrow.more);
+    await auditMagneticGeometry(page, theme + ', returned 1024px More closed');
+
+    await resizeAndSettle(page, 1280);
+    const wideAgain = await assertStableMembership(page, theme + ', Magnetic Lasso returns to 1280px');
+    expect(wideAgain.indices, theme + ': 1280px slider membership must be direction independent').toEqual(wide.indices);
+    expect(wideAgain.more).toBe(wide.more);
+    await auditMagneticGeometry(page, theme + ', returned 1280px More closed');
+    if (wideAgain.more) await expect(more).toHaveAttribute('aria-expanded', 'false');
+    else await expect(more).toHaveCount(0);
+
+    // The tablet band switches from More to a horizontal options-bar scroller at 1023px.
+    // Keep this boundary explicit: the 1024px desktop case above must not leak its policy below lg.
+    await resizeAndSettle(page, 1023);
+    const tablet = await page.locator(BAR).evaluate((element) => {
+      const toolbar = element as HTMLElement;
+      return {
+        overflowX: getComputedStyle(toolbar).overflowX,
+        clientWidth: toolbar.clientWidth,
+        scrollWidth: toolbar.scrollWidth,
+        documentOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      };
+    });
+    expect(tablet.overflowX, theme + ': 1023px toolbar should use its horizontal scroll policy').toBe('auto');
+    expect(tablet.scrollWidth, theme + ': the tablet toolbar should expose its wide row').toBeGreaterThan(
+      tablet.clientWidth
+    );
+    expect(tablet.documentOverflow, theme + ': toolbar scrolling must not overflow the document').toBeLessThanOrEqual(
+      1
+    );
+    await expect(more, theme + ': tablet scrolling should not create a desktop More panel').toHaveCount(0);
+
+    const deselect = page.getByRole('button', { name: 'Deselect', exact: true });
+    await page.locator(BAR).evaluate((element) => {
+      const toolbar = element as HTMLElement;
+      toolbar.scrollLeft = toolbar.scrollWidth;
+    });
+    await expect(deselect, theme + ': the last pinned action must be reachable by scrolling').toBeInViewport();
   });
 }

@@ -19,6 +19,12 @@
  */
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { withFixtureTopology } from '../../__tests__/fixtures/editorAuthorityProbe.ts';
+vi.mock('../editor-authority.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../editor-authority.ts')>();
+  const { observeEditorAuthorityFactory } = await import('../../__tests__/fixtures/editorAuthorityProbe.ts');
+  return observeEditorAuthorityFactory(actual);
+});
 
 import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
 import { createStoreWorkspace, type StoreWorkspaceHost } from '../store-workspace.ts';
@@ -166,7 +172,8 @@ async function run(ops: readonly Op[], seed: number): Promise<string | null> {
   });
   const { result } = renderHook(
     () => {
-      const [store, dispatch] = useStore();
+      const [store, rawDispatch] = useStore();
+      const dispatch = withFixtureTopology(store.getCurrentState, rawDispatch);
       return { store, dispatch };
     },
     { wrapper: StoreProvider }
@@ -673,7 +680,8 @@ type FakeStage = {
 function world(cancelMode: 'frees' | 'late' | 'throws', budget: number) {
   const { result } = renderHook(
     () => {
-      const [store, dispatch] = useStore();
+      const [store, rawDispatch] = useStore();
+      const dispatch = withFixtureTopology(store.getCurrentState, rawDispatch);
       return { store, dispatch };
     },
     { wrapper: StoreProvider }
@@ -910,7 +918,8 @@ describe('shell round trips', () => {
     });
     const { result } = renderHook(
       () => {
-        const [store, dispatch] = useStore();
+        const [store, rawDispatch] = useStore();
+        const dispatch = withFixtureTopology(store.getCurrentState, rawDispatch);
         return { store, dispatch };
       },
       { wrapper: StoreProvider }

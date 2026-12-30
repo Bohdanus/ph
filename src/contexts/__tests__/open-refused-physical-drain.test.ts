@@ -7,7 +7,7 @@ import {
   markRefusedBeforePublication,
   publishUpload,
 } from '../open-decode-lane.ts';
-import { createOpenPhysicalScope, openPhysicalScope, type OpenPhysicalScope } from '../open-physical-scope.ts';
+import { createOpenPhysicalScope, type OpenPhysicalScope } from '../open-physical-scope.ts';
 import type { ImageUploadResponse } from '../useFile.tsx';
 
 // Decoder-issued stand-ins, not live/borrowed layer surfaces. Setter receipts model faults at the
@@ -268,15 +268,15 @@ describe('PEWORK-1747 refused Open physical drain', () => {
   });
 
   it('keeps Recover discard uncertainty visible to the page scope after delegated work ends', async () => {
-    const physical = openPhysicalScope();
-    const originalQuestions = new Map(physical.unconfirmed);
+    // A scope of its own: what this test leaves unconfirmed on purpose must not stand in the page's scope for the next test.
+    const physical = createOpenPhysicalScope();
     const owner = lane(physical, async () => oneRaster(raster()));
     const source = raster(['width']);
     const reservation = owner.reserve();
     const custody = owner.begin(reservation, 'recover.psd');
     try {
       expect(custody).not.toBeNull();
-      discardUnpublished(oneRaster(source));
+      discardUnpublished(oneRaster(source), physical);
       custody?.();
       expect(source.attempts).toEqual(['width', 'height']);
       expect(await independentAttempts(physical)).toEqual(blocked);
@@ -284,10 +284,6 @@ describe('PEWORK-1747 refused Open physical drain', () => {
       custody?.();
       reservation?.release();
       owner.unmount();
-      // This test alone intentionally creates uncertainty in the module's actual page scope.
-      // Restore existing registrations verbatim; do not remove other tests' application questions.
-      physical.unconfirmed.clear();
-      for (const [key, question] of originalQuestions) physical.unconfirmed.set(key, question);
     }
   });
 

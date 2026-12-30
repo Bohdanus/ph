@@ -5,6 +5,12 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { StrictMode, useLayoutEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
+import { withFixtureTopology } from '../../__tests__/fixtures/editorAuthorityProbe.ts';
+vi.mock('../editor-authority.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../editor-authority.ts')>();
+  const { observeEditorAuthorityFactory } = await import('../../__tests__/fixtures/editorAuthorityProbe.ts');
+  return observeEditorAuthorityFactory(actual);
+});
 import Main from '../../components/Main/Main.tsx';
 import DesktopHeader from '../../components/DesktopHeader/DesktopHeader.tsx';
 import { StoreProvider, useStore } from '../StoreContext.tsx';
@@ -39,7 +45,8 @@ type Probe = {
 };
 const probe = {} as Probe;
 function Probe() {
-  const [store, dispatch] = useStore();
+  const [store, rawDispatch] = useStore();
+  const dispatch = withFixtureTopology(store.getCurrentState, rawDispatch);
   const app = useApp();
   const files = useFile();
   const layers = useLayers();

@@ -801,14 +801,17 @@ describe('materialization raster processor failure handling (P0.3 continuation)'
       ]),
     });
 
-    // The lease the producer takes and gives back. Spying is the only way to SEE it: the
-    // fixture below is not the bitmap the registry owns (`registerBaseline` snapshots a
-    // non-`ImageBitmap` source into its own immutable copy), so the `close` spy can never fire
-    // however the lease is handled — which is why the `not.toHaveBeenCalled()` this replaces
-    // passed whether the lease was released, leaked, or never taken.
-    const resolve = vi.spyOn(registry, 'resolve');
-    const retain = vi.spyOn(registry, 'retain');
-    const release = vi.spyOn(registry, 'release');
+    // Observe the actual resolve and outstanding hold counts rather than
+    // introducing a test-visible unscoped retain/release API.
+    const originalResolve = registry.resolve.bind(registry);
+    const releases: ReturnType<typeof vi.fn>[] = [];
+    const resolve = vi.spyOn(registry, 'resolve').mockImplementation(async (...args) => {
+      const lease = await originalResolve(...args);
+      const release = vi.fn(lease.release);
+      releases.push(release);
+      return { ...lease, release };
+    });
+    const before = registry.censusHoldings().assets.map(({ retainCount }) => retainCount);
 
     try {
       await expect(
@@ -820,14 +823,10 @@ describe('materialization raster processor failure handling (P0.3 continuation)'
         })
       ).rejects.toThrow(/processor crash/);
 
-      // The lease WAS taken — `retain` is the positive observation that makes the release below
-      // a statement about a real obligation rather than about a lease that never existed.
       expect(resolve).toHaveBeenCalledWith(assetId, undefined);
-      expect(retain).toHaveBeenCalledWith(assetId);
-      // ...and it was given back exactly once, in the producer's `finally` (materialization.ts:293),
-      // so a throw mid-processor cannot leave the baseline retained forever.
-      expect(release).toHaveBeenCalledWith(assetId);
-      expect(retain.mock.calls.length).toBe(release.mock.calls.length);
+      expect(releases).toHaveLength(1);
+      expect(releases[0]).toHaveBeenCalledOnce();
+      expect(registry.censusHoldings().assets.map(({ retainCount }) => retainCount)).toEqual(before);
 
       // The bitmap should still be alive — the source lease was released
       // but the baseline document is still alive.
@@ -894,8 +893,7 @@ describe('materialization raster processor failure handling (P0.3 continuation)'
     const registry = new AssetRegistry();
     const { bitmap } = createOwnedBitmap(100, 100);
     const assetId = registry.registerBaseline('document-a', bitmap, { ownership: 'adopt' });
-    registry.release(assetId); // Release the baseline lease
-    registry.shutdown(); // This closes the asset
+    registry.disposeDocument('document-a'); // Retire the baseline and close the unleased asset
 
     const layer: DurableReplayLayer = Object.freeze({
       snapshot: Object.freeze({
@@ -1004,8 +1002,15 @@ describe('materialization raster processor failure handling (P0.3 continuation)'
       },
     });
 
-    const retain1 = vi.spyOn(registry, 'retain');
-    const release1 = vi.spyOn(registry, 'release');
+    const originalResolve = registry.resolve.bind(registry);
+    const releases: ReturnType<typeof vi.fn>[] = [];
+    const resolve = vi.spyOn(registry, 'resolve').mockImplementation(async (...args) => {
+      const lease = await originalResolve(...args);
+      const release = vi.fn(lease.release);
+      releases.push(release);
+      return { ...lease, release };
+    });
+    const before = registry.censusHoldings().assets.map(({ retainCount }) => retainCount);
 
     try {
       // materializeLayer is called per-layer, not composite, but the composite logic
@@ -1027,15 +1032,11 @@ describe('materialization raster processor failure handling (P0.3 continuation)'
         assetRegistry: registry,
       });
 
-      // Layer 1 lease was retained then released
-      expect(retain1).toHaveBeenCalledWith(assetId1);
-      expect(release1).toHaveBeenCalledWith(assetId1);
-      // Layer 2 lease was retained then released
-      expect(retain1).toHaveBeenCalledWith(assetId2);
-      expect(release1).toHaveBeenCalledWith(assetId2);
-
-      // Both leases released exactly once
-      expect(retain1.mock.calls.length).toBe(release1.mock.calls.length);
+      expect(resolve).toHaveBeenCalledWith(assetId1, undefined);
+      expect(resolve).toHaveBeenCalledWith(assetId2, undefined);
+      expect(releases).toHaveLength(2);
+      for (const release of releases) expect(release).toHaveBeenCalledOnce();
+      expect(registry.censusHoldings().assets.map(({ retainCount }) => retainCount)).toEqual(before);
     } finally {
       blurSpy.mockRestore();
     }

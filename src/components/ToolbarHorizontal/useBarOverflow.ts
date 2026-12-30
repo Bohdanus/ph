@@ -86,7 +86,7 @@ export function useBarOverflow(wrapperRef: RefObject<HTMLElement | null>, toolKe
     const children = Array.from(row.children).filter((child): child is HTMLElement => child instanceof HTMLElement);
     const activeElement = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const focusedMore = activeElement === moreButtonRef.current;
-    // Help text is flexible (it shrinks to an ellipsis) and is never moved into More: it must stay visible.
+    // Help hints keep one stable compact footprint and are never moved into More: they must stay visible.
     // Pinned controls are never moved into More: the action buttons that finish or undo what the bar is for
     // (Commit, Cancel, Copy, Paste...), live readouts, and anything a panel marks `data-bar-pin`. A bar that
     // cannot show them is a bar a user cannot finish a task in, and every flow test drives them.
@@ -124,14 +124,14 @@ export function useBarOverflow(wrapperRef: RefObject<HTMLElement | null>, toolKe
     const scrollBand = typeof window.matchMedia === 'function' && window.matchMedia(BAR_TABLET_SCROLL_QUERY).matches;
     const stableParentWidth = parentContentWidth || wrapper.clientWidth;
     const available = scrollBand ? Math.max(wrapper.clientWidth, parentContentWidth) : stableParentWidth;
-    // Help boxes shrink to their CSS min-width before controls move into More. Use that stable floor, not the
-    // live scrollWidth or offsetWidth: both change with wrapper allocation and hover pseudo-content.
+    // Help hints keep their fixed compact CSS width in both overflow states. Use that stable width, not the live
+    // scrollWidth or offsetWidth: both can change with wrapper allocation and hover pseudo-content.
     const shown = children.filter((child) => child.offsetWidth > 0);
     const stableWidthOf = (child: HTMLElement): number => {
       if (child.hasAttribute('data-bar-help')) {
-        // The global toolbar rule sets a 5rem floor. Computed styles normally resolve this to pixels; 80px is
-        // the matching fallback for DOM test environments that return the authored rem value unchanged.
-        return outerMinimumWidth(getComputedStyle(child), 80);
+        // The global toolbar rule fixes help hints at 15rem. Computed styles normally resolve this to pixels;
+        // 240px is the matching fallback for DOM test environments that return the authored rem value unchanged.
+        return outerMinimumWidth(getComputedStyle(child), 240);
       }
       if (!isHelp(child)) return child.offsetWidth;
 

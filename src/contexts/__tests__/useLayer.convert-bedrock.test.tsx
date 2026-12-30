@@ -169,7 +169,8 @@ describe('useLayers convertBedrockLayer', () => {
     const copy = vi.fn();
     vi.stubGlobal('createImageBitmap', copy);
     const held = Symbol('held');
-    openPhysicalScope().decoding.set(held, 'held.png');
+    expect(openPhysicalScope().hold(held)).toBe(true);
+    expect(openPhysicalScope().startDecoding(held, 'held.png')).toBe(true);
 
     try {
       const converted = await act(async () => result.current.layers.convertBedrockLayer());
@@ -178,7 +179,7 @@ describe('useLayers convertBedrockLayer', () => {
       expect(copy).not.toHaveBeenCalled();
       expect(mockDrawLayersToCanvas).not.toHaveBeenCalled();
     } finally {
-      openPhysicalScope().decoding.delete(held);
+      openPhysicalScope().release(held);
     }
   });
 
@@ -200,7 +201,8 @@ describe('useLayers convertBedrockLayer', () => {
       conversion = result.current.layers.convertBedrockLayer();
     });
     const held = Symbol('held');
-    openPhysicalScope().decoding.set(held, 'held.png');
+    expect(openPhysicalScope().hold(held)).toBe(true);
+    expect(openPhysicalScope().startDecoding(held, 'held.png')).toBe(true);
 
     try {
       await act(async () => {
@@ -212,7 +214,7 @@ describe('useLayers convertBedrockLayer', () => {
       expect(copy.close).toHaveBeenCalledTimes(1);
       expect(result.current.store.layers['bedrock-layer']?.isBedrock).toBe(true);
     } finally {
-      openPhysicalScope().decoding.delete(held);
+      openPhysicalScope().release(held);
     }
   });
 

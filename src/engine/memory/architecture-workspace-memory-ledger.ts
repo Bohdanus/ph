@@ -59,7 +59,6 @@ export type LedgerErrorCode =
   | 'not-cancelled'
   | 'size-mismatch'
   | 'unknown-identity'
-  | 'ambiguous-release'
   | 'metadata-limit';
 
 export class LedgerError extends Error {
@@ -173,6 +172,7 @@ type Settler = {
   materialize(ledger: WorkspaceMemoryLedger, reservation: Reservation, identity: AllocationIdentity): HolderCapability;
   release(ledger: WorkspaceMemoryLedger, reservation: Reservation): void;
   cancel(ledger: WorkspaceMemoryLedger, reservation: Reservation): void;
+  hasAllocation(ledger: WorkspaceMemoryLedger, identity: AllocationIdentity): boolean;
 };
 let settle: Settler;
 
@@ -420,29 +420,6 @@ export class WorkspaceMemoryLedger {
     return capability;
   }
 
-  /**
-   * Release by identity, for a direct caller that is the identity's ONLY holder. It retires that holder's capability.
-   * An identity does not say which holder is letting go, so with two or more it is refused with `ambiguous-release` and
-   * nothing changes: each holder must release the capability `adopt` or `Reservation.materialize` gave it.
-   *
-   * UNSUPPORTED: a second raw release by a holder that already let go, after someone else acquired the same identity.
-   * The new holder is then the only one, so the call cannot be told from its own and ends it. Only the capability can
-   * tell them apart; use it wherever an identity can be acquired again.
-   */
-  release(identity: AllocationIdentity): void {
-    const entry = this.#allocations.get(identity);
-    if (!entry) throw new LedgerError('unknown-identity', 'no live allocation has that identity');
-    if (entry.holders.size > 1) {
-      throw new LedgerError(
-        'ambiguous-release',
-        `the identity has ${entry.holders.size} holders; release the capability each acquisition returned`
-      );
-    }
-    const capability = entry.holders.values().next().value as HolderCapability | undefined;
-    if (!capability) throw new Error('ledger: live allocation is missing its holder capability');
-    capability.release();
-  }
-
   /** Release exactly the reference named by a capability; stale and foreign capabilities are harmless no-ops. */
   #releaseHolderCapability(capability: HolderCapability): boolean {
     // `has`, not the value: `undefined` passed as an identity would otherwise stay charged forever.
@@ -475,6 +452,7 @@ export class WorkspaceMemoryLedger {
       materialize: (ledger, reservation, identity) => own(ledger).#materializeReservation(reservation, identity),
       release: (ledger, reservation) => own(ledger).#releaseReservation(reservation),
       cancel: (ledger, reservation) => own(ledger).#markCancelled(reservation),
+      hasAllocation: (ledger, identity) => own(ledger).#allocations.has(identity),
     };
   }
 
@@ -556,4 +534,12 @@ export class WorkspaceMemoryLedger {
       );
     }
   }
+}
+
+/** Read allocation identity without adding an inspection hook to the ledger instance API. */
+export function workspaceMemoryHasAllocation(
+  ledger: WorkspaceMemoryLedger | null | undefined,
+  identity: AllocationIdentity
+): boolean {
+  return ledger ? settle.hasAllocation(ledger, identity) : false;
 }

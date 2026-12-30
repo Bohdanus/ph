@@ -1,3 +1,4 @@
+import { pageView } from '../open-physical-scope.ts';
 /**
  * PEWORK-1797: what a raster export physically holds, and what it gives back, when it settles. Test only.
  *
@@ -195,9 +196,16 @@ type Encode = { canvas: HTMLCanvasElement; succeed: () => void; refuse: (error: 
 
 /** Every reservation a test's export was granted, so that a leaked one cannot block the next test's policy. */
 const granted: Reservation[] = [];
+const restoreRetirements: (() => void)[] = [];
 
 function setUp() {
   const { composite, release, replay, store } = durableFixture();
+  restoreRetirements.push(() =>
+    release.mockImplementation(() => {
+      (composite.bitmap as HTMLCanvasElement).width = 0;
+      (composite.bitmap as HTMLCanvasElement).height = 0;
+    })
+  );
   const ledger = new WorkspaceMemoryLedger(BUDGET);
   const tryReserve = ledger.tryReserve.bind(ledger);
   vi.spyOn(ledger, 'tryReserve').mockImplementation((finalBytes, peakExtraBytes) => {
@@ -282,6 +290,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  for (const restore of restoreRetirements.splice(0)) restore();
+  expect(pageView().retryUnsettledMemory()).toBe(false);
   for (const reservation of granted.splice(0)) {
     if (reservation.state === 'pending') reservation.fail();
   }
@@ -356,14 +366,14 @@ describe('export custody: a release that cannot be confirmed', () => {
 
     pressSave();
 
-    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('0 MiB is available'));
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('unsettled physical memory'));
     expect(ledger.snapshot().openReservations).toBe(1);
     expect(encodes).toHaveLength(1);
   });
 });
 
 describe('export custody: tripwires', () => {
-  it.fails('gives the lease back when a release that did give the pixels back throws', async () => {
+  it('gives the lease back when a release that did give the pixels back throws', async () => {
     const { composite, ledger, release, startEncode } = setUp();
     release.mockImplementation(releaseThenFail(composite));
     const encode = await startEncode();
@@ -374,7 +384,7 @@ describe('export custody: tripwires', () => {
     expect(ledger.snapshot().openReservations).toBe(0);
   });
 
-  it.fails('admits the next export after such a late failure', async () => {
+  it('admits the next export after such a late failure', async () => {
     const { composite, release, encodes, pressSave, startEncode } = setUp();
     release.mockImplementationOnce(releaseThenFail(composite));
     await settle((await startEncode()).succeed);
@@ -382,9 +392,10 @@ describe('export custody: tripwires', () => {
     pressSave();
 
     await waitFor(() => expect(encodes).toHaveLength(2));
+    await settle(encodes[1]!.succeed);
   });
 
-  it.fails('keeps the encoder error when the composite release throws as well', async () => {
+  it('keeps the encoder error when the composite release throws as well', async () => {
     const { release, startEncode } = setUp();
     release.mockImplementation(failingRelease);
     const encode = await startEncode();
@@ -394,7 +405,7 @@ describe('export custody: tripwires', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('encoder refused');
   });
 
-  it.fails.each(['succeeds', 'refuses'])('empties its private canvas once the encoder %s', async (outcome) => {
+  it.each(['succeeds', 'refuses'])('empties its private canvas once the encoder %s', async (outcome) => {
     const { startEncode } = setUp();
     const encode = await startEncode();
 
