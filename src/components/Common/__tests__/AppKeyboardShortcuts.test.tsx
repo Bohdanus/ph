@@ -403,6 +403,24 @@ describe('Move tool layer nudge shortcuts', () => {
     });
   });
 
+  it('never changes a held layer nudge into a selection nudge', () => {
+    enableNudging();
+    const view = renderShortcuts();
+    expect(press('ArrowRight')).toBe(true);
+    clipboardState.hasActiveSelection = true;
+    view.rerender(
+      <KeyboardEventsProvider>
+        <AppKeyboardShortcuts />
+      </KeyboardEventsProvider>
+    );
+    expect(press('ArrowRight', { repeat: true })).toBe(false);
+    expect(nudgeSelection).not.toHaveBeenCalled();
+    expect(nudgeLayerByKeyboard).toHaveBeenCalledOnce();
+    fireEvent.keyUp(document, { key: 'ArrowRight' });
+    expect(press('ArrowRight')).toBe(true);
+    expect(nudgeSelection).toHaveBeenCalledExactlyOnceWith({ x: 1, y: 0 });
+  });
+
   it('uses the latest active layer on a repeated key after a render', () => {
     enableNudging();
     const view = renderShortcuts();

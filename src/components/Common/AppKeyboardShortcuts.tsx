@@ -535,6 +535,7 @@ export const AppKeyboardShortcuts = () => {
     meta: false,
     alt: false,
     repeat: true,
+    repeatTarget: canNudgeSelection ? 'selection' : 'layer',
     enabled: canNudgeActiveLayer || canNudgeSelection,
     onKeyDown: handleLayerNudge(-1, 0),
   });
@@ -545,6 +546,7 @@ export const AppKeyboardShortcuts = () => {
     meta: false,
     alt: false,
     repeat: true,
+    repeatTarget: canNudgeSelection ? 'selection' : 'layer',
     enabled: canNudgeActiveLayer || canNudgeSelection,
     onKeyDown: handleLayerNudge(1, 0),
   });
@@ -555,6 +557,7 @@ export const AppKeyboardShortcuts = () => {
     meta: false,
     alt: false,
     repeat: true,
+    repeatTarget: canNudgeSelection ? 'selection' : 'layer',
     enabled: canNudgeActiveLayer || canNudgeSelection,
     onKeyDown: handleLayerNudge(0, -1),
   });
@@ -565,6 +568,7 @@ export const AppKeyboardShortcuts = () => {
     meta: false,
     alt: false,
     repeat: true,
+    repeatTarget: canNudgeSelection ? 'selection' : 'layer',
     enabled: canNudgeActiveLayer || canNudgeSelection,
     onKeyDown: handleLayerNudge(0, 1),
   });
@@ -1064,6 +1068,7 @@ export const AppKeyboardShortcuts = () => {
     key: '[',
     mod: false,
     repeat: true,
+    repeatTarget: toolName,
     enabled: hasImage && tipSizeTool(toolName) !== null,
     onKeyDown: () => nudgeTipSize(-1),
   });
@@ -1072,6 +1077,7 @@ export const AppKeyboardShortcuts = () => {
     key: ']',
     mod: false,
     repeat: true,
+    repeatTarget: toolName,
     enabled: hasImage && tipSizeTool(toolName) !== null,
     onKeyDown: () => nudgeTipSize(1),
   });

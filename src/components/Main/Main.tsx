@@ -59,7 +59,11 @@ import { absoluteViewZoom, DEFAULT_VIEW_STATE, effectiveViewZoom } from '../../c
 import { useDevicePixelRatio } from '../../hooks/useDevicePixelRatio.ts';
 import { useWorkspaceFitScale } from '../../hooks/useWorkspaceFitScale.ts';
 import { isDocumentGestureOpen, subscribeDocumentGesture } from '../../hooks/document-gesture.ts';
-import { beginTemporaryHandFromSpace, setTemporaryHandActive } from '../../hooks/temporary-hand.ts';
+import {
+  beginTemporaryHandFromSpace,
+  isTemporaryHandActive,
+  setTemporaryHandActive,
+} from '../../hooks/temporary-hand.ts';
 import { useCanvasTouchNavigation } from '../../hooks/useCanvasTouchNavigation.ts';
 import { SELECTION_PRESERVING_TOOL_NAMES } from '../../util/selection-tool-support.ts';
 import { carriesFiles } from '../../util/file-drop-guard.ts';
@@ -162,7 +166,7 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (!canvasKey(event) || !beginTemporaryHandFromSpace(event, hasImage, toolName)) return;
+      if (!canvasKey(event, isTemporaryHandActive()) || !beginTemporaryHandFromSpace(event, hasImage, toolName)) return;
       setSpacePressed(true);
     };
     const handleKeyUp = (event: KeyboardEvent) => {

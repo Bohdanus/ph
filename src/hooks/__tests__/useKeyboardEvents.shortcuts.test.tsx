@@ -360,6 +360,88 @@ describe('useKeyboardEvents auto-repeat', () => {
     expect(onKeyDown).not.toHaveBeenCalled();
   });
 
+  it.each(['disabled', 'removed', 'replaced', 'paused', 'new winner'] as const)(
+    'a %s binding cannot give a held command to another registration',
+    (change) => {
+      const first = vi.fn();
+      const last = vi.fn();
+      const other = vi.fn();
+      const tree = (changed: boolean) => (
+        <KeyboardEventsProvider>
+          <ShortcutProbe shortcut={{ key: 'a', repeat: true, onKeyDown: first }} />
+          {(!changed || change !== 'removed') && (
+            <ShortcutProbe
+              key={changed && change === 'replaced' ? 'replacement' : 'original'}
+              shortcut={{
+                key: 'a',
+                repeat: true,
+                enabled: !changed || (change !== 'disabled' && change !== 'paused'),
+                onKeyDown: last,
+              }}
+            />
+          )}
+          {changed && change === 'new winner' && (
+            <ShortcutProbe shortcut={{ key: 'a', repeat: true, onKeyDown: other }} />
+          )}
+        </KeyboardEventsProvider>
+      );
+      const { rerender } = render(tree(false));
+      fireEvent.keyDown(document, { key: 'a' });
+      rerender(tree(true));
+      if (change !== 'paused') fireEvent.keyDown(document, { key: 'a', repeat: true });
+      rerender(tree(false));
+      fireEvent.keyDown(document, { key: 'a', repeat: true });
+      expect(last).toHaveBeenCalledOnce();
+      expect(first).not.toHaveBeenCalled();
+      expect(other).not.toHaveBeenCalled();
+      fireEvent.keyUp(document, { key: 'a' });
+      fireEvent.keyDown(document, { key: 'a' });
+      expect(last).toHaveBeenCalledTimes(2);
+    }
+  );
+
+  it('never upgrades a one-shot command to repeating during the same press', () => {
+    const onKeyDown = vi.fn();
+    const tree = (repeat: boolean) => (
+      <KeyboardEventsProvider>
+        <ShortcutProbe shortcut={{ key: 'a', repeat, onKeyDown }} />
+      </KeyboardEventsProvider>
+    );
+    const view = render(tree(false));
+    fireEvent.keyDown(document, { key: 'a' });
+    view.rerender(tree(true));
+    fireEvent.keyDown(document, { key: 'a', repeat: true });
+    expect(onKeyDown).toHaveBeenCalledOnce();
+    fireEvent.keyUp(document, { key: 'a' });
+    fireEvent.keyDown(document, { key: 'a' });
+    fireEvent.keyDown(document, { key: 'a', repeat: true });
+    expect(onKeyDown).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not resume when a modifier was pressed and released between repeats', () => {
+    const onKeyDown = vi.fn();
+    renderWithShortcut({ key: 'ArrowRight', repeat: true, onKeyDown });
+    const arrow = { key: 'ArrowRight', code: 'ArrowRight' };
+    fireEvent.keyDown(document, arrow);
+    fireEvent.keyDown(document, { key: 'Shift', code: 'ShiftLeft', shiftKey: true });
+    fireEvent.keyUp(document, { key: 'Shift', code: 'ShiftLeft' });
+    fireEvent.keyDown(document, { ...arrow, repeat: true });
+    expect(onKeyDown).toHaveBeenCalledOnce();
+    fireEvent.keyUp(document, arrow);
+    fireEvent.keyDown(document, arrow);
+    expect(onKeyDown).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['initial', 'repeat'])('a local handler that consumes the %s key ends eligibility until release', (phase) => {
+    const onKeyDown = vi.fn();
+    renderWithShortcut({ key: 'a', repeat: true, onKeyDown });
+    if (phase === 'repeat') fireEvent.keyDown(document.body, { key: 'a' });
+    document.body.addEventListener('keydown', (e) => e.stopPropagation(), { once: true });
+    fireEvent.keyDown(document.body, { key: 'a', repeat: phase === 'repeat' });
+    fireEvent.keyDown(document.body, { key: 'a', repeat: true });
+    expect(onKeyDown).toHaveBeenCalledTimes(phase === 'repeat' ? 1 : 0);
+  });
+
   it('suppresses every default registration that matches a held key', () => {
     const first = vi.fn();
     const second = vi.fn();
@@ -376,7 +458,7 @@ describe('useKeyboardEvents auto-repeat', () => {
     expect(first).not.toHaveBeenCalled();
   });
 
-  it('keeps looking for a lower-priority match after a repeat is suppressed, like the enabled guard', () => {
+  it('never hands a held key from its non-repeating winner to an earlier repeat binding', () => {
     const first = vi.fn();
     const second = vi.fn();
     render(
@@ -391,11 +473,9 @@ describe('useKeyboardEvents auto-repeat', () => {
     expect(second).toHaveBeenCalledTimes(1);
     expect(first).not.toHaveBeenCalled();
 
-    // The repeat gate is a guard, not a `break`: the loop continues, so an earlier
-    // registration that opted into repeat still sees the event.
     fireEvent.keyDown(document, { key: 'a', repeat: true });
     expect(second).toHaveBeenCalledTimes(1);
-    expect(first).toHaveBeenCalledTimes(1);
+    expect(first).not.toHaveBeenCalled();
   });
 });
 

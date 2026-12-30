@@ -1,4 +1,4 @@
-import { keyboardContext, observeKeyboardOrigin } from './keyboard-ownership.ts';
+import { claimShortcut, keyboardContext, observeKeyboardOrigin } from './keyboard-ownership.ts';
 import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { announceForegroundRefusal, foregroundAdmits } from '../contexts/foreground-authority.ts';
 import {
@@ -19,7 +19,11 @@ export type KeyboardShortcut = {
   // Tool selection is explicit on the few surfaces that share it. A
   // view control can select another view tool, never a document tool.
   scope?: 'editor' | 'tool' | 'view';
-  repeat?: boolean; // Default: false. Set to true for shortcuts that should re-fire while held (a zoom stepper, a scrub). The default is the safety property: one press is one intent. A `repeat: true` registration is resolved independently of the last-registered-wins rule used for the initial press, so a key already owned by a later registration will dispatch the earlier one while held.
+  // Auto-repeat belongs exclusively to the binding selected on keydown.
+  repeat?: boolean;
+  // When one registration serves several actions, name the live one.
+  // Changing a value within that action (e.g. tip size) keeps the press.
+  repeatTarget?: string;
   ctrl?: boolean;
   shift?: boolean;
   alt?: boolean;
@@ -27,7 +31,7 @@ export type KeyboardShortcut = {
   mod?: boolean;
 };
 
-type KeyboardShortcutGetter = () => KeyboardShortcut;
+type KeyboardShortcutGetter = () => { shortcut: KeyboardShortcut; binding: symbol };
 
 type KeyboardEventsContextState = {
   registerKeyDownShortcut: (shortcutGetter: KeyboardShortcutGetter) => () => void;
@@ -103,7 +107,7 @@ export const KeyboardEventsProvider = ({ children }: { children: React.ReactNode
       const gestureOpenAtKeyDown = isDocumentGestureOpen();
       const decodeHoldsPage = !foregroundAdmits();
       for (let i = shortcuts.length - 1; i >= 0; i--) {
-        const shortcut = shortcuts[i]();
+        const { shortcut, binding } = shortcuts[i]();
         if (!shortcut || shortcut.enabled === false) continue;
 
         if (!matchesShortcut(event, shortcut)) continue;
@@ -124,20 +128,21 @@ export const KeyboardEventsProvider = ({ children }: { children: React.ReactNode
           continue;
         }
 
-        if (shortcut.preventDefault) {
-          event.preventDefault();
+        // A mismatched winner cannot pass the repeat to an older binding.
+        // Keep reserved browser commands (e.g. Downloads) suppressed.
+        if (!claimShortcut(event, binding)) {
+          if (chord && shortcut.preventDefault) event.preventDefault();
+          return;
         }
 
-        // An enabled editor chord still reserves its browser default (e.g.
-        // Ctrl+J opens Downloads). Without a matching press it cannot run.
-        if (blockedRepeat) return;
+        if (shortcut.preventDefault) event.preventDefault();
 
         if (shortcut.stopPropagation) {
           event.stopPropagation();
         }
 
         // Claim the native default for the lifetime of a held shortcut.
-        if (event.repeat && !shortcut.repeat) continue;
+        if (event.repeat && !shortcut.repeat) return;
 
         shortcut.onKeyDown(event);
         break;
@@ -175,13 +180,30 @@ function useKeyboardEvents() {
 
 export function useKeyDownShortcut(shortcut: KeyboardShortcut) {
   const { registerKeyDownShortcut } = useKeyboardEvents();
-  const shortcutRef = useRef(shortcut);
-
+  // The registration keeps its priority across renders. A callback can
+  // read new values without transferring the press to a new command.
+  const registration = useRef({ shortcut, binding: Symbol() });
   useLayoutEffect(() => {
-    shortcutRef.current = shortcut;
+    registration.current.shortcut = shortcut;
   }, [shortcut]);
 
-  useEffect(() => {
-    return registerKeyDownShortcut(() => shortcutRef.current);
+  useLayoutEffect(() => {
+    registration.current.binding = Symbol(shortcut.key);
+  }, [
+    shortcut.key,
+    shortcut.scope,
+    shortcut.enabled,
+    shortcut.repeat,
+    shortcut.repeatTarget,
+    shortcut.mod,
+    shortcut.ctrl,
+    shortcut.meta,
+    shortcut.alt,
+    shortcut.shift,
+    shortcut.mutatesDocument,
+  ]);
+
+  useLayoutEffect(() => {
+    return registerKeyDownShortcut(() => registration.current);
   }, [registerKeyDownShortcut]);
 }

@@ -537,6 +537,23 @@ describe('useKeyboardEvents', () => {
       });
     });
 
+    it.each(['initial', 'repeat'])('a refused %s cannot start or resume a held command after settlement', (phase) => {
+      const onKeyDown = vi.fn();
+      render(
+        <KeyboardEventsProvider>
+          <ShortcutProbe shortcut={{ key: 'a', repeat: true, onKeyDown }} />
+        </KeyboardEventsProvider>
+      );
+      if (phase === 'repeat') fireEvent.keyDown(document, { key: 'a' });
+      claimDocumentGesture('paint-stroke', 1);
+      fireEvent.keyDown(document, { key: 'a', repeat: phase === 'repeat' });
+      releaseDocumentGesture('paint-stroke', 1);
+      fireEvent.keyDown(document, { key: 'a', repeat: true });
+      expect(onKeyDown).toHaveBeenCalledTimes(phase === 'repeat' ? 1 : 0);
+      fireEvent.keyUp(document, { key: 'a' });
+      fireEvent.keyDown(document, { key: 'a' });
+      expect(onKeyDown).toHaveBeenCalledTimes(phase === 'repeat' ? 2 : 1);
+    });
     it('runs the same shortcut again once the gesture is released', () => {
       const onKeyDown = vi.fn();
 

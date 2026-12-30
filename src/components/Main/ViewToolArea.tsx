@@ -74,7 +74,7 @@ export function ViewToolArea({ className, mode }: { className?: string; mode: Vi
         !gesture ||
         mode !== 'zoom' ||
         gesture.scrubbyZoomEnabled ||
-        !canvasKey(event) ||
+        !canvasKey(event, gesture.marqueeSpacePressed) ||
         event.isComposing ||
         event.altKey ||
         event.ctrlKey ||

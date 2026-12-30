@@ -327,8 +327,17 @@ describe('Main tool-area routing', () => {
     expect(fireEvent.keyDown(canvasSurface, { code: 'Space', repeat: true })).toBe(true);
     expect(isTemporaryHandActive()).toBe(false);
     fireEvent.keyUp(button, { code: 'Space' });
+    // Releasing Control first must not turn a modified press into Hand.
+    fireEvent.keyDown(canvasSurface, { code: 'Space', ctrlKey: true });
+    fireEvent.keyUp(canvasSurface, { key: 'Control', code: 'ControlLeft' });
+    expect(fireEvent.keyDown(canvasSurface, { code: 'Space', repeat: true })).toBe(true);
+    expect(isTemporaryHandActive()).toBe(false);
+    fireEvent.keyUp(canvasSurface, { code: 'Space' });
+
     const canvasEvent = dispatchSpace(canvasSurface);
     expect(canvasEvent.defaultPrevented).toBe(true);
+    expect(isTemporaryHandActive()).toBe(true);
+    expect(fireEvent.keyDown(canvasSurface, { code: 'Space', repeat: true })).toBe(false);
     expect(isTemporaryHandActive()).toBe(true);
 
     const keyUp = new KeyboardEvent('keyup', { bubbles: true, code: 'Space' });

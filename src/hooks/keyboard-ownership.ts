@@ -66,6 +66,8 @@ type KeyboardContext = Readonly<{
   overlay?: HTMLElement;
   composing: boolean;
   blockedRepeat: boolean;
+  eventId: symbol;
+  repeatOwner?: symbol;
   escapeTicket: DocumentOperationTicket | null;
 }>;
 const contexts = new WeakMap<KeyboardEvent, KeyboardContext>();
@@ -73,7 +75,16 @@ const contexts = new WeakMap<KeyboardEvent, KeyboardContext>();
 // The WeakMap answers for one native event. The down/up pair can span
 // many events and several focus changes. A missed initial keydown (including
 // a key held across a window blur) cannot authorize an editor action.
-const heldKeys = new Map<string, Surface>();
+type HeldKey = {
+  key: string;
+  modifiers: number;
+  surface: Surface;
+  eventId: symbol;
+  owner?: symbol;
+};
+const heldKeys = new Map<string, HeldKey>();
+const modifiers = (event: KeyboardEvent) =>
+  Number(event.ctrlKey) | (Number(event.metaKey) << 1) | (Number(event.altKey) << 2) | (Number(event.shiftKey) << 3);
 const physicalKey = (event: KeyboardEvent) => JSON.stringify([event.code || event.key, event.location]);
 
 // A dialog may have no focusable control, and a document may be replaced
@@ -133,11 +144,20 @@ export function keyboardContext(event: KeyboardEvent): KeyboardContext {
       : surfaceOf(path.length ? path : origin ? [origin] : []);
   const overlay = activeOverlay();
   const composing = event.isComposing || event.keyCode === 229;
+  const previous = event.repeat ? heldKeys.get(physicalKey(event)) : undefined;
+  const blockedRepeat =
+    event.repeat &&
+    (!previous ||
+      previous.surface !== surface ||
+      previous.modifiers !== modifiers(event) ||
+      previous.key !== event.key);
   const context = Object.freeze({
     surface,
     overlay,
     composing,
-    blockedRepeat: event.repeat && heldKeys.get(physicalKey(event)) !== surface,
+    blockedRepeat,
+    eventId: Symbol(),
+    repeatOwner: blockedRepeat ? undefined : previous?.owner,
     // Snapshot the exact ticket. Capture and bubble must agree even if an
     // earlier listener completed the edit and started a different one.
     escapeTicket: surface === 'canvas' && event.key === 'Escape' ? heldDocumentOperation() : null,
@@ -146,9 +166,31 @@ export function keyboardContext(event: KeyboardEvent): KeyboardContext {
   return context;
 }
 
-export function canvasKey(event: KeyboardEvent) {
+// The previous dispatch may authorize this one only for its own binding.
+// Capture leaves the next owner empty. If a local handler takes the key,
+// admission fails or the registration disappears, the sequence ends here.
+export function claimShortcut(event: KeyboardEvent, binding: symbol): boolean {
+  const { eventId, repeatOwner } = keyboardContext(event);
+  const press = heldKeys.get(physicalKey(event));
+  if (!press || press.eventId !== eventId || press.owner !== undefined) return false;
+  if (event.repeat && repeatOwner !== binding) return false;
+  press.owner = binding;
+  return true;
+}
+
+// Direct canvas listeners latch on the initial press. An active Hand or
+// zoom marquee may still need to suppress browser scrolling while held.
+export function canvasKey(event: KeyboardEvent, alreadyActive = false) {
   const { surface, overlay, composing, escapeTicket, blockedRepeat } = keyboardContext(event);
-  return surface === 'canvas' && !blockedRepeat && !escapeTicket && !overlay && !composing && !event.defaultPrevented;
+  return (
+    surface === 'canvas' &&
+    (!event.repeat || alreadyActive) &&
+    !blockedRepeat &&
+    !escapeTicket &&
+    !overlay &&
+    !composing &&
+    !event.defaultPrevented
+  );
 }
 
 export function observeKeyboardOrigin() {
@@ -158,7 +200,7 @@ export function observeKeyboardOrigin() {
     const path = event.composedPath();
     const surface = surfaceOf(path);
     for (const [id, origin] of heldKeys) {
-      if (origin !== surface) heldKeys.delete(id);
+      if (origin.surface !== surface) heldKeys.delete(id);
     }
     bodySurface =
       surface === 'canvas'
@@ -183,15 +225,25 @@ export function observeKeyboardOrigin() {
       bodySurface.focus({ preventScroll: true });
     }
   };
+  // A modifier can be released and pressed again between two OS repeats.
+  // Once the chord changes, restoring the old flags cannot revive it.
+  const dropChangedChords = (event: KeyboardEvent) => {
+    const flags = modifiers(event);
+    for (const [id, press] of heldKeys) {
+      if (press.modifiers !== flags) heldKeys.delete(id);
+    }
+  };
   const observe = (event: KeyboardEvent) => {
-    const { surface, overlay, composing, blockedRepeat } = keyboardContext(event);
+    const { surface, overlay, composing, blockedRepeat, eventId } = keyboardContext(event);
+    dropChangedChords(event);
     const id = physicalKey(event);
     if (blockedRepeat || composing || overlay || surface === 'editable' || surface === 'drag' || event.defaultPrevented)
       heldKeys.delete(id);
-    else if (!event.repeat) heldKeys.set(id, surface);
+    else heldKeys.set(id, { key: event.key, modifiers: modifiers(event), surface, eventId });
   };
   const release = (event: KeyboardEvent) => {
     heldKeys.delete(physicalKey(event));
+    dropChangedChords(event);
   };
   const clear = () => {
     invalidateKeyboardPresses();

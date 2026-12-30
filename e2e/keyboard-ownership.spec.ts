@@ -142,3 +142,41 @@ test('a held toolbar Space cannot start Hand after focus moves to the canvas', a
   await expect(hand).toHaveCount(0);
   await expect(rows(page)).toHaveCount(before);
 });
+
+test('releasing Control first cannot turn a layer arrangement into a brush size scrub', async ({ page }) => {
+  await page.goto('/');
+  await expect(getWorkspaceCanvas(page)).toBeVisible();
+  const layers = page.getByTestId('layer-row');
+  // Give the chosen layer two possible forward moves so a second move is observable.
+  for (let i = 0; i < 3; i++) await page.getByTestId('layers-new-layer-button').click();
+  await expect(layers).toHaveCount(4);
+  const order = () => layers.evaluateAll((elements) => elements.map((el) => el.getAttribute('data-layer-id')));
+  const [top, middle, chosen, background] = await order();
+  const name = layers.nth(2).getByTestId('layer-name');
+  await name.click();
+  await expect(name).toHaveAttribute('aria-pressed', 'true');
+  await clickToolButton(page, 'brush');
+  await expect(workspace(page)).toBeFocused();
+  const size = page.getByRole('slider', { name: /^Size/ });
+  const initial = Number(await size.inputValue());
+  const before = await rows(page).count();
+
+  await page.keyboard.down('Control');
+  await page.keyboard.down('BracketRight');
+  await expect.poll(order).toEqual([top, chosen, middle, background]);
+  await page.keyboard.down('BracketRight');
+  await page.keyboard.up('Control');
+  await page.keyboard.down('BracketRight');
+  await page.keyboard.down('BracketRight');
+  await page.keyboard.up('BracketRight');
+  await expect(size).toHaveValue(String(initial));
+  expect(await order()).toEqual([top, chosen, middle, background]);
+  await expect(rows(page)).toHaveCount(before + 1);
+
+  await page.keyboard.down('BracketRight');
+  await expect(size).toHaveValue(String(initial + 1));
+  await page.keyboard.down('BracketRight');
+  await expect(size).toHaveValue(String(initial + 2));
+  await page.keyboard.up('BracketRight');
+  await expect(rows(page)).toHaveCount(before + 1);
+});

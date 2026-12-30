@@ -440,11 +440,35 @@ array is one flyout tile**, which `toolbarMap`'s JSDoc states, and the first ite
 in a group is that tile's default — `SidebarLeft.tsx`'s `renderToolGroup()` states
 the same rule as its own contract, and in `toolbar-mapping.ts` the default is the
 entry carrying the tile's `shortcut`; the two-column rail
-is derived from that same order. Selecting a tile that carries a `figure`
-patches the shape tool's args before switching —
-`SidebarLeft.tsx`'s `selectTool()`. The flyout opens on a
+is derived from that same order. In `SidebarLeft.tsx`, `selectTool()` first asks
+`goToTool()` to switch. Only an accepted choice can patch the incoming shape's
+`figure` and return pointer focus to the workspace. Keyboard activation keeps
+focus on the rail. The flyout opens on a
 250 ms sustained press — `FLYOUT_LONG_PRESS_MS` — and not on hover, deliberately,
 which `renderToolGroup()`'s contract comment states in as many words.
+
+## Keyboard ownership
+
+`src/hooks/keyboard-ownership.ts` answers two different questions.
+
+- **Who owns this event?** Window capture records the original surface, top
+  popup or dialog, composition state and any pending Escape ticket.
+  `keyboardContext()` returns the same answer after a handler removes its
+  control or moves focus. Direct canvas handlers use `canvasKey()`. Keyup
+  cleanup runs in capture even if another surface now owns the keyboard.
+- **May this press repeat?** A physical key and location can continue only
+  with the same modifiers, surface and binding. Each accepted dispatch
+  authorizes the next repeat. A consumed or refused event breaks the chain.
+  Releasing Control while holding the right bracket cannot turn a layer
+  arrangement into a brush size change.
+
+Register commands with `useKeyDownShortcut()` in `src/hooks/useKeyboardEvents.tsx`.
+The default scope is the canvas. Opt into repeat only for continuous actions.
+If one binding can perform distinct actions, set `repeatTarget` to identify
+the action, as Move does for a layer versus a selection. Keep changing values
+such as brush size in the callback. A new render then reads the latest value
+without giving the press to another command. Document admission still applies
+on each dispatch.
 
 ## Options bars
 
