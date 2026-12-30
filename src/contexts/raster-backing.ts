@@ -112,6 +112,13 @@ export function restoreRasterBacking(
   const width = copyX + canvas.width + Math.round((processed.width - offsetX - baseline.width) * scaleX);
   const height = copyY + canvas.height + Math.round((processed.height - offsetY - baseline.height) * scaleY);
   assertBackingBudget(width, height, backing.limit);
+  if (eraserCoverage) {
+    const { width: coverageWidth, height: coverageHeight } = eraserCoverage;
+    assertBackingBudget(coverageWidth, coverageHeight);
+    if (coverageWidth !== processed.width || coverageHeight !== processed.height || offsetX || offsetY) {
+      throw new Error('Invalid eraser coverage placement');
+    }
+  }
   if (width !== canvas.width || height !== canvas.height || offsetX || offsetY) {
     canvas = new OffscreenCanvas(width, height);
   }
@@ -119,10 +126,7 @@ export function restoreRasterBacking(
     if (canvas !== backing.canvas) context(canvas).drawImage(backing.canvas, copyX, copyY);
     const result = readPixels(processed).data;
     const coverage = eraserCoverage ? readPixels(eraserCoverage) : undefined;
-    if (
-      coverage &&
-      (coverage.width !== processed.width || coverage.height !== processed.height || offsetX || offsetY)
-    ) {
+    if (coverage && (coverage.width !== processed.width || coverage.height !== processed.height)) {
       throw new Error('Invalid eraser coverage placement');
     }
     const changedAt = (x: number, y: number) => {
