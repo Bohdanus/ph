@@ -434,9 +434,9 @@ async function run(sequence: Sequence): Promise<Disagreement | null> {
     const { ids, extra } = alive();
     let sum = extra;
     for (const bytes of ids.values()) sum += bytes;
-    return sum;
+    return sum + pastes.reduce((bytes, paste) => bytes + paste.bytes, 0);
   };
-  const expectedPending = () => pastes.reduce((sum, paste) => sum + 2 * paste.bytes, 0);
+  const expectedPending = () => pastes.reduce((sum, paste) => sum + paste.bytes, 0);
   const availableNow = () => sequence.header.budget - expectedLive() - expectedPending();
 
   /** Whether the ledger still holds `canvas` at `bytes`: sharing it costs nothing. */
@@ -511,6 +511,7 @@ async function run(sequence: Sequence): Promise<Disagreement | null> {
   /** What a copy of the active selection must do, from the model alone. */
   const predictCopy = (then: 'keeps' | 'layer') => {
     if (!kind) return { admitted: false, none: true };
+    if (pastes.length) return { admitted: false, none: false };
     const { snapshot, peak } = copyFigures(kind);
     if (!ledgerOn) return { admitted: true, none: false, snapshot };
     const asked = then === 'layer' ? Math.max(peak, 2 * snapshot) : peak;
@@ -617,7 +618,7 @@ async function run(sequence: Sequence): Promise<Disagreement | null> {
           });
           await act(async () => {});
           const pendingAfter = ledger.snapshot().unmaterializedBytes + ledger.snapshot().headroomBytes;
-          const asked = ledgerOn ? 2 * bytes : 0;
+          const asked = ledgerOn ? bytes : 0;
           count(admitted ? 'paste started' : 'paste refused or empty');
           if (!settled) {
             // It went on to wait for its decode, whatever the model said: it is in flight and must be finished at the end.

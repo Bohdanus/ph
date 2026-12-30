@@ -21,17 +21,9 @@ const trace = vi.hoisted(() => ({
   acquire: 'real' as 'real' | 'refuse' | 'throw',
   stubborn: false,
   seen: [] as { width: number; height: number }[],
+  created: [] as object[],
+  reset: new WeakSet<object>(),
 }));
-vi.mock('../../util/release-canvas.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../util/release-canvas.ts')>();
-  return {
-    ...actual,
-    releaseCanvas: (canvas: { width: number; height: number }) => {
-      if (trace.seen.includes(canvas)) trace.events.push('reset');
-      actual.releaseCanvas(canvas);
-    },
-  };
-});
 vi.mock('../selection-copy-admission.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../selection-copy-admission.ts')>();
   return {
@@ -94,6 +86,11 @@ const SNAPSHOT = 2 * 2 * 4;
 
 /** A canvas whose sides cannot be reset: the writes are accepted and change nothing, until `loosen`. */
 const stubbornSides = new WeakMap<object, { loosen: () => void }>();
+function recordReset(canvas: object) {
+  if (!trace.created.includes(canvas) || trace.reset.has(canvas)) return;
+  trace.reset.add(canvas);
+  trace.events.push('reset');
+}
 function stubborn(canvas: { width: number; height: number }) {
   let width = canvas.width;
   let height = canvas.height;
@@ -102,6 +99,7 @@ function stubborn(canvas: { width: number; height: number }) {
     configurable: true,
     get: () => width,
     set: (value: number) => {
+      if (value === 0) recordReset(canvas);
       if (!stuck) width = value;
     },
   });
@@ -109,6 +107,7 @@ function stubborn(canvas: { width: number; height: number }) {
     configurable: true,
     get: () => height,
     set: (value: number) => {
+      if (value === 0) recordReset(canvas);
       if (!stuck) height = value;
     },
   });
@@ -209,11 +208,41 @@ const used = (ledger: WorkspaceMemoryLedger) => {
 
 beforeEach(() => {
   stubPixelOffscreenCanvas();
+  const Real = globalThis.OffscreenCanvas;
+  vi.stubGlobal(
+    'OffscreenCanvas',
+    class extends Real {
+      constructor(width: number, height: number) {
+        super(width, height);
+        trace.created.push(this);
+        let currentWidth = this.width;
+        let currentHeight = this.height;
+        Object.defineProperty(this, 'width', {
+          configurable: true,
+          get: () => currentWidth,
+          set: (value: number) => {
+            if (value === 0) recordReset(this);
+            currentWidth = value;
+          },
+        });
+        Object.defineProperty(this, 'height', {
+          configurable: true,
+          get: () => currentHeight,
+          set: (value: number) => {
+            if (value === 0) recordReset(this);
+            currentHeight = value;
+          },
+        });
+      }
+    }
+  );
   installPixelCanvasElement();
   trace.events.length = 0;
   trace.seen.length = 0;
   trace.acquire = 'real';
   trace.stubborn = false;
+  trace.created.length = 0;
+  trace.reset = new WeakSet<object>();
   resetStalledClipboardRetirementsForTests();
 });
 afterEach(() => {
@@ -308,7 +337,7 @@ describe('a snapshot whose reset cannot be confirmed (PEMSG-7607)', () => {
     // The reset was tried and not confirmed: the reservation is still counted, nothing was credited.
     expect(trace.events).toEqual(['acquire', 'reset']);
     expect(used(ledger).pending).toBeGreaterThan(0);
-    expect(logged).toHaveBeenCalledWith(expect.stringContaining('could not be reset'));
+    expect(logged).toHaveBeenCalledWith('Selection canvas retirement remains unsettled', expect.any(Error));
     expect(snapshot(harness)).toEqual(before);
 
     // The next copy allocates nothing beside it, retries the same canvas, and says why.

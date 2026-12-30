@@ -327,8 +327,12 @@ describe('internal Paste: the ledger answers before anything is allocated (PEWOR
       expect(harness.result.current.status?.refusal ?? null).toBeNull();
       expect(layerCount(harness)).toBe(2);
       expect([...readPixelSource(pastedLayer(harness).bitmap)!.data]).toEqual(clipPixels);
-      // The probe, then the append's own admission: nothing else touched the ledger between them.
-      expect(reserve).toHaveBeenCalledTimes(2);
+      // A bytes-only probe, then the exact clone, then the immutable result beside its held source.
+      expect(reserve.mock.calls).toEqual([
+        [rgba8(width, height), rgba8(width, height)],
+        [rgba8(width, height), 0],
+        [rgba8(width, height), 0],
+      ]);
       // The charge is the layer's raster alone, and the paste's temporary surface was retired exactly once.
       expect(used(ledger)).toEqual({
         live: rgba8(width, height) + (held === 'photo' ? other : 0),
@@ -419,7 +423,7 @@ describe('internal Paste: the ledger answers before anything is allocated (PEWOR
       await vi.waitFor(() => expect(finish).toBeDefined());
     });
     // Admitted and held while the append copies.
-    expect(used(ledger)).toEqual({ live: 0, unmaterialized: rgba8(2, 2), headroom: rgba8(2, 2) });
+    expect(used(ledger)).toEqual({ live: rgba8(2, 2), unmaterialized: rgba8(2, 2), headroom: 0 });
     replaceDocument(harness);
     await act(async () => {
       finish();

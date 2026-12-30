@@ -4,6 +4,7 @@
  * gets an answer, which holds for the allocations that follow only while nothing in between awaits.
  */
 import { LedgerError, rgba8Bytes } from '../engine/memory/architecture-workspace-memory-ledger.ts';
+import type { WorkspaceMemoryLedger } from '../engine/memory/architecture-workspace-memory-ledger.ts';
 import { reserveForHolder, type PendingHolder } from '../engine/memory/workspace-holder-lease.ts';
 import type { RasterCommandRefusal } from '../hooks/raster-command-refusal.ts';
 import { selectionCopyBuildsMask } from '../util/selection.ts';
@@ -51,9 +52,10 @@ export type SelectionCopyReservation =
 export function reserveSelectionCopy(
   selection: Selection,
   size: Size,
-  then: SelectionCopyThen
+  then: SelectionCopyThen,
+  ledgerOverride?: WorkspaceMemoryLedger | null
 ): SelectionCopyReservation | null {
-  const ledger = getWorkspaceLedger();
+  const ledger = ledgerOverride === undefined ? getWorkspaceLedger() : ledgerOverride;
   if (!ledger) return null;
   const made = then === 'appends-a-layer' ? 'Layer not added' : 'Not copied';
   const refused = (reason: string): SelectionCopyReservation => ({

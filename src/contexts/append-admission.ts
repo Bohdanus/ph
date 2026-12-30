@@ -4,6 +4,8 @@ import type { RasterCommandRefusal } from '../hooks/raster-command-refusal.ts';
 import type { Size } from './general-types.ts';
 import type { ImageLayerSource } from './layer-types.ts';
 import { getWorkspaceLedger } from './open-admission-gate.ts';
+import { borrowOwnedScratch } from './owned-raster-scratch.ts';
+import { finishDisposals } from './disposal-errors.ts';
 import { FreshBacking } from './physical-backing-custody.ts';
 import { beginHeavyResource, pageView, type HeavyRelease } from './open-physical-scope.ts';
 
@@ -42,13 +44,21 @@ export function admitAppendCopy(
   const producer = beginHeavyResource(owner);
   if (!producer) return refused('Layer not added: another operation owns the editor.');
   let backing: FreshBacking | undefined;
+  let sourceBorrow: (() => void) | null | undefined;
+  const dropSource = () => {
+    const release = sourceBorrow;
+    sourceBorrow = undefined;
+    release?.();
+  };
   try {
     const ledger = getWorkspaceLedger();
     const size = source ? dimensions(source) : undefined;
+    sourceBorrow = source ? borrowOwnedScratch(source, owner) : undefined;
+    if (sourceBorrow === null) throw new Error('Scratch source has no live same-owner custody');
     if (!producer.current()) throw new Error('Append authority ended before reservation');
     // Without a qualified numerical policy an unmeasured native decoder still
     // receives an exclusive receipt BEFORE submission; size is validated after bind.
-    backing = new FreshBacking(ledger, size?.w, size?.h, size ? rgba8Bytes(size.w, size.h) : 0);
+    backing = new FreshBacking(ledger, size?.w, size?.h, size && !sourceBorrow ? rgba8Bytes(size.w, size.h) : 0);
     if (source && ('getContext' in source || 'close' in source || 'naturalWidth' in source))
       pageView().noteBacking(source);
     const owned = backing;
@@ -76,7 +86,7 @@ export function admitAppendCopy(
           if (kept || abandoned) return;
           abandoned = true;
           spent = true;
-          release();
+          finishDisposals([release, dropSource]);
         },
         keep(copy) {
           if (spent || !started) return undefined;
@@ -86,6 +96,8 @@ export function admitAppendCopy(
           if (!producer.current()) throw new Error('Append authority ended during the native producer');
           owned.confirm();
           if (!producer.current()) throw new Error('Append authority ended during confirmation');
+          dropSource(); // the native result settled; no further source read is required
+          if (!producer.current()) throw new Error('Append authority ended during source settlement');
           kept = true;
           return release;
         },
@@ -97,7 +109,7 @@ export function admitAppendCopy(
     };
   } catch {
     try {
-      backing?.release();
+      finishDisposals([() => backing?.release(), dropSource]);
     } catch {
       // Any unresolved release remains in the exact page retirement map.
     } finally {

@@ -375,7 +375,7 @@ describe('other users of the retained raster', () => {
     expect(used()).toEqual({ live: B, pending: 0 });
   });
 
-  it('a paste in flight keeps the raster it came from counted while the clipboard is replaced', async () => {
+  it('a paste in flight blocks another copy until its raster pin is released', async () => {
     const harness = setup();
     installLedger(A + PASTE + B);
     expect(copy(harness)).toBe(true);
@@ -393,12 +393,11 @@ describe('other users of the retained raster', () => {
     act(() => {
       paste = harness.result.current.clipboard.pasteSelectionClipboard();
     });
-    expect(used()).toEqual({ live: A, pending: PASTE });
+    expect(used()).toEqual({ live: 2 * A, pending: A });
     select(harness, rect('b', 3));
 
-    expect(copy(harness)).toBe(true);
-
-    expect(used()).toEqual({ live: A + B, pending: PASTE });
+    expect(copy(harness)).toBe(false);
+    expect(used()).toEqual({ live: 2 * A, pending: A });
     expect(isHeld(first, A)).toBe(true);
 
     await act(async () => {
@@ -407,8 +406,12 @@ describe('other users of the retained raster', () => {
     });
     const layer = Object.values(live(harness).layers).find((candidate) => candidate.id !== 'background')!;
     expect([...readPixelSource(layer.bitmap)!.data]).toEqual(CLIP);
+    expect(isHeld(first, A)).toBe(true);
+    expect(used()).toEqual({ live: 2 * A, pending: 0 });
+
+    // The same copy is admitted after the paste relinquishes the raster and heavy owner.
+    expect(copy(harness)).toBe(true);
     expect(isHeld(first, A)).toBe(false);
-    // The new clipboard and the pasted layer.
     expect(used()).toEqual({ live: B + A, pending: 0 });
   });
 

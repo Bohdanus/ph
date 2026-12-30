@@ -1094,6 +1094,10 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
     'app-global',
     'a WeakMap keyed by bitmap identity, memoizing whether an immutable creation raster is opaque',
   ],
+  'src/contexts/owned-raster-scratch.ts exactScratch': [
+    'app-global',
+    'a WeakMap from exact private scratch canvas identity to its active native borrower; it retains no unreachable canvas',
+  ],
   'src/contexts/display-backing.ts charges': [
     'app-global',
     'the ledger charges of the one set of overlay canvases, keyed by their surface refs and returned with the canvas',

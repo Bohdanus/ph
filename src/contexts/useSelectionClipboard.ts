@@ -10,14 +10,20 @@ import {
   copySelectionToCanvas,
   getActiveSelection,
   selectionCopySize,
-  type ClipboardCanvas,
-  type StrandedCanvasSink,
+  type SelectionCanvasAllocator,
+  type SelectionCanvasSnapshot,
 } from '../util/selection.ts';
+import {
+  allocateOwnedRasterScratch,
+  createOwnedRasterScratch,
+  OwnedRasterScratchRetirementError,
+  type OwnedRasterScratch,
+} from './owned-raster-scratch.ts';
+import { BackingAdmissionRefusedError, BackingAliasRefusedError } from './physical-backing-custody.ts';
 import { admitAppendCopy, probeAppendCopy, type AppendCharge } from './append-admission.ts';
 import { getExportMemoryPolicy } from './export-memory-gate.ts';
 import { getWorkspaceLedger } from './open-admission-gate.ts';
-import { probeSelectionCopy, reserveSelectionCopy } from './selection-copy-admission.ts';
-import { releaseCanvas } from '../util/release-canvas.ts';
+import { reserveSelectionCopy } from './selection-copy-admission.ts';
 import { admitPngHeader, PNG_HEADER_BYTES } from '../engine/memory/png-open-preflight.ts';
 import { commandStatusScope, reportAppendRefusal, retireAppendRefusal } from '../hooks/command-status-store.ts';
 import type { RasterCommandRefusal } from '../hooks/raster-command-refusal.ts';
@@ -96,33 +102,6 @@ export function resetStalledClipboardRetirementsForTests() {
 }
 
 /**
- * Ends a snapshot the copy made and did not publish (the ledger refused to keep it, or kept nothing and threw): its backing is
- * reset and only a reset that is confirmed gives the reservation back. A reset that is not confirmed leaves the reservation where
- * it is (nothing is credited for backing that may still be held) and keeps the exact cleanup, which is retried before the next
- * copy, paste or Layer via Copy, each refused until it is confirmed (PEWORK-1664, PEMSG-7607, PEMSG-7630).
- */
-function settleUnpublishedSnapshot(
-  canvases: readonly { width: number; height: number }[],
-  pending: { fail: () => void } | undefined
-): void {
-  const confirmedReset = () => {
-    for (const canvas of canvases) releaseCanvas(canvas);
-    return canvases.every((canvas) => canvas.width === 0 && canvas.height === 0);
-  };
-  if (confirmedReset()) {
-    pending?.fail();
-    return;
-  }
-  console.error('An unpublished clipboard snapshot could not be reset');
-  // Without a reservation nothing is counted for it, so there is nothing to keep counted and nothing to refuse for.
-  if (!pending) return;
-  stalledRetirements.push(() => {
-    if (!confirmedReset()) throw new Error('The clipboard snapshot is still not reset');
-    pending.fail();
-  });
-}
-
-/**
  * With a ledger, a command that is about to allocate retries the cleanups that stalled first and is refused, saying so, while one
  * is still owed: nothing is allocated beside memory that may still be held (PEMSG-7607, PEMSG-7630). True when it was refused.
  */
@@ -130,7 +109,7 @@ function refusedWhileRetirementOwed(
   refusal: RasterCommandRefusal,
   scope: ReturnType<typeof commandStatusScope>
 ): boolean {
-  if (!getWorkspaceLedger() || drainStalledRetirements()) return false;
+  if (!pageView().retryUnsettledMemory() && (!getWorkspaceLedger() || drainStalledRetirements())) return false;
   reportAppendRefusal(refusal, scope);
   return true;
 }
@@ -309,6 +288,17 @@ export const useSelectionClipboard = () => {
     );
   };
 
+  const isSelectionCurrent = (selection: Selection, scope: DocumentRequestScope, requireActive = false): boolean => {
+    const state = getCurrentState();
+    const currentSelections = state.selections ?? [];
+    if (
+      !isDocumentRequestCurrent(scope) ||
+      currentSelections.find((candidate) => candidate.id === selection.id) !== selection
+    )
+      return false;
+    return !requireActive || getActiveSelection(currentSelections, state.activeSelectionId) === selection;
+  };
+
   const activeSelection = getActiveSelection(selections, activeSelectionId);
 
   const inCanvasSpace = (selection: Selection): Selection => ({
@@ -328,8 +318,12 @@ export const useSelectionClipboard = () => {
     return paint === null || paint.documentId === renderedDocumentId;
   }
 
-  function copySelectionSnapshot(selection: Selection, stranded?: StrandedCanvasSink) {
-    const sourceCanvas = canvasRef.current;
+  function copySelectionSnapshot(
+    selection: Selection,
+    allocate?: SelectionCanvasAllocator,
+    sourceCanvasOverride?: HTMLCanvasElement | null
+  ) {
+    const sourceCanvas = sourceCanvasOverride === undefined ? canvasRef.current : sourceCanvasOverride;
     if (!canCopyFrom(sourceCanvas)) return null;
     const imageSize = documentFrameSize(documentFrame);
     const backingScale = Number(sourceCanvas?.getAttribute('data-hidpi-ratio'));
@@ -347,7 +341,7 @@ export const useSelectionClipboard = () => {
             ? sourceCanvas.height / imageSize.height
             : 1,
     };
-    return copySelectionToCanvas(sourceCanvas, inCanvasSpace(selection), imageSize, sourceScale, stranded);
+    return copySelectionToCanvas(sourceCanvas, inCanvasSpace(selection), imageSize, sourceScale, undefined, allocate);
   }
 
   /** The size the snapshot of `selection` will have, or null when it would copy nothing. */
@@ -362,65 +356,190 @@ export const useSelectionClipboard = () => {
     return !refusal;
   }
 
-  function copySelection(selection: Selection | null | undefined = activeSelection): boolean {
-    if (!selection || !canCopyFrom(canvasRef.current)) return false;
-    // The toolbar's Copy does not go through the keyboard's gate. Refused here, before anything is allocated: during a
-    // decode the Store takes the new clipboard and drops the mark on the selection, leaving half a copy (PEWORK-1538).
-    // A topology command that holds the page, an Open that reserves, and a decode all refuse it alike (PEMSG-8121), which is what
-    // `refuseWhileDocumentGestureOpen` asks the page for; nothing is allocated, replaced or marked.
-    if (refuseWhileDocumentGestureOpen()) return false;
-    // With a ledger, memory an earlier unpublished snapshot still holds is not credited and nothing is allocated beside it (PEMSG-7607).
-    if (refusedWhileRetirementOwed(STALLED_COPY_REFUSAL, commandStatusScope(getCurrentState()))) return false;
-    // PEWORK-1538: reserved beside whatever the clipboard still holds, so a refused copy keeps the clipboard, the
-    // selection and History as they were.
+  type OwnedSelectionSnapshot = Readonly<{ snapshot: SelectionCanvasSnapshot; scratch: OwnedRasterScratch }>;
+  type SelectionCopyAttempt = Readonly<{
+    create(): OwnedSelectionSnapshot | null;
+    abandon(): void;
+    isSourceCurrent(): boolean;
+  }>;
+
+  /**
+   * Reserves the whole selection-copy peak before the first canvas constructor. The output and every mask canvas then
+   * receive exact physical receipts under the same owner; only the returned destination materializes the final RGBA hold.
+   */
+  function beginOwnedSelectionCopy(
+    selection: Selection,
+    owner: HeavyRelease,
+    then: 'keeps-the-snapshot' | 'appends-a-layer'
+  ): SelectionCopyAttempt | null {
+    const sourceCanvas = canvasRef.current;
+    if (!canCopyFrom(sourceCanvas)) return null;
     const size = snapshotSize(selection);
-    const reservation = size && reserveSelectionCopy(selection, size, 'keeps-the-snapshot');
-    if (!answerCopy(reservation?.refusal)) return false;
-    // Nothing to copy: taking the snapshot would still decode the selection's mask, with no room asked for it.
-    if (!size) return false;
+    if (!size) {
+      answerCopy(undefined);
+      return null;
+    }
+    const ledger = getWorkspaceLedger();
+    const reservation = reserveSelectionCopy(selection, size, then, ledger);
+    if (!answerCopy(reservation?.refusal)) return null;
     const pending = reservation?.pending;
-    // The snapshot this copy made and has not yet published: what it must reset before it gives the reservation back.
-    let unpublished: { width: number; height: number } | null = null;
-    // Canvases the copy made inside and could not confirm reset (a failed draw, no 2D context, a mask's scratch): they never reach
-    // this function, so what is owed for them is only known through here (PEMSG-7632).
-    const stranded: ClipboardCanvas[] = [];
+    if (getWorkspaceLedger() !== ledger) {
+      pending?.fail();
+      return null;
+    }
+    const resources: Array<Readonly<{ release(): void; readonly settled: boolean }>> = [];
+    let primary: OwnedRasterScratch | undefined;
+    let created = false;
+    let abandoned = false;
 
-    try {
-      const snapshot = copySelectionSnapshot(selection, (canvas) => stranded.push(canvas));
-      if (!snapshot) return false;
-      unpublished = snapshot.bitmap;
-      // A scratch that may still be held shares the reservation the snapshot is about to take over: nothing is published, and
-      // the finally below keeps the reservation counted until every one of them is confirmed reset.
-      if (stranded.length > 0) {
-        reportAppendRefusal(STALLED_COPY_REFUSAL, commandStatusScope(getCurrentState()));
-        return false;
+    const abandon = () => {
+      if (abandoned) return;
+      abandoned = true;
+      const receipt = {};
+      const settle = () => {
+        let allSettled = true;
+        for (const resource of resources) {
+          try {
+            resource.release();
+          } catch {
+            // Its own exact page receipt will retry the same backing.
+          }
+          if (!resource.settled) allSettled = false;
+        }
+        if (!allSettled) return false;
+        if (pending?.state === 'pending') pending.fail();
+        return true;
+      };
+      if (!pageView().retire(receipt, settle)) {
+        console.error('Selection copy retirement remains unsettled');
       }
+    };
 
+    return {
+      create() {
+        if (created || abandoned) throw new Error('Selection copy attempt is no longer available');
+        created = true;
+        if (canvasRef.current !== sourceCanvas) {
+          abandon();
+          return null;
+        }
+        const allocate: SelectionCanvasAllocator = (width, height) => {
+          const isPrimary = resources.length === 0;
+          const resource = allocateOwnedRasterScratch(owner, width, height, {
+            reserve: false,
+            borrowed: sourceCanvas ? [sourceCanvas] : [],
+            ledger,
+            onBound: (bound) => resources.push(bound),
+          });
+          if (isPrimary) primary = resource;
+          return {
+            canvas: resource.canvas,
+            confirm: () => resource.confirm(isPrimary ? pending : undefined),
+            release: () => resource.release(),
+          };
+        };
+
+        try {
+          const snapshot = copySelectionSnapshot(selection, allocate, sourceCanvas);
+          if (!snapshot || !primary?.confirmed) {
+            abandon();
+            return null;
+          }
+          abandoned = true;
+          return { snapshot, scratch: primary };
+        } catch (error) {
+          abandon();
+          throw error;
+        }
+      },
+      abandon,
+      isSourceCurrent: () => canvasRef.current === sourceCanvas,
+    };
+  }
+
+  function copySelection(selection?: Selection | null): boolean {
+    const state = getCurrentState();
+    const requested =
+      selection === undefined ? getActiveSelection(state.selections ?? [], state.activeSelectionId) : selection;
+    if (!requested) return false;
+    // Explicit Copy names a selection by ID; use its current geometry even when another selection is active.
+    const target = (state.selections ?? []).find((candidate) => candidate.id === requested.id);
+    if (!target || !canCopyFrom(canvasRef.current)) return false;
+    const scope: DocumentRequestScope = { documentId: state.documentId, documentRevision: state.documentRevision };
+    if (refusedWhileRetirementOwed(STALLED_COPY_REFUSAL, commandStatusScope(state))) return false;
+    const owner = pageView().holdHeavy('selection Copy');
+    if (!owner) return false;
+    let owned: OwnedSelectionSnapshot | null = null;
+    let transferred = false;
+    try {
+      if (!isSelectionCurrent(target, scope)) return false;
+      if (refuseWhileDocumentGestureOpen()) return false;
+      const attempt = beginOwnedSelectionCopy(target, owner, 'keeps-the-snapshot');
+      if (!attempt) return false;
+      try {
+        owned = attempt.create();
+      } catch (error) {
+        if (error instanceof BackingAdmissionRefusedError) {
+          answerCopy({ code: 'over-memory-budget', message: 'Not copied: ' + error.refusal.message });
+          return false;
+        }
+        if (error instanceof BackingAliasRefusedError) {
+          answerCopy({ code: 'over-memory-budget', message: `Not copied: ${error.message}` });
+          return false;
+        }
+        if (error instanceof OwnedRasterScratchRetirementError) {
+          console.error('Unpublished selection copy retirement remains unsettled', error);
+          return false;
+        }
+        throw error;
+      }
+      if (!owned) return false;
+      const { snapshot, scratch } = owned;
+      if (!attempt.isSourceCurrent() || !isSelectionCurrent(target, scope)) return false;
       const clipboard: SelectionClipboard = {
         bitmap: snapshot.bitmap,
         copiedAt: Date.now(),
         name: SELECTION_LAYER_NAME,
         pos: canvasToDocumentPos(snapshot.pos, documentFrame),
-        sourceSelectionId: selection.id,
-        sourceTool: selection.sourceTool,
+        sourceSelectionId: target.id,
+        sourceTool: target.sourceTool,
       };
-      if (pending) {
-        // In one step the snapshot's share becomes a hold on this very canvas and the scratch's share goes back.
-        const held = pending.acquire(snapshot.bitmap);
-        if (!held.ok) return false;
-        selectionClipboardCharge.hold(snapshot.bitmap, held.lease);
+      const transfer = scratch.prepareTransfer();
+      let dispatchError: unknown;
+      try {
+        dispatch({ type: 'SET_SELECTION_CLIPBOARD', payload: clipboard });
+      } catch (error) {
+        dispatchError = error;
       }
-      // From here the clipboard's charge settles the snapshot: it holds it (a store that has closed gives the lease back at once),
-      // or there is no ledger and nothing counted.
-      unpublished = null;
-      dispatch({ type: 'SET_SELECTION_CLIPBOARD', payload: clipboard });
-      dispatch({ type: 'MARK_SELECTION_COPIED', payload: { id: selection.id } });
+      const accepted = getCurrentState().selectionClipboard?.bitmap === snapshot.bitmap;
+      if (!accepted) {
+        if (dispatchError !== undefined) console.error('Clipboard copy was refused by the Store', dispatchError);
+        return false;
+      }
+
+      // Exact Store acceptance is irreversible. The prepared handoff has no mutable authority check after observers run.
+      transferred = true;
+      const lease = transfer();
+      if (lease) selectionClipboardCharge.hold(snapshot.bitmap, lease);
+      if (dispatchError !== undefined) console.error('Clipboard was accepted before an observer failed', dispatchError);
+      if (isSelectionCurrent(target, scope)) {
+        try {
+          dispatch({ type: 'MARK_SELECTION_COPIED', payload: { id: target.id } });
+        } catch (error) {
+          console.error('Clipboard was accepted but the selection mark failed', error);
+        }
+      }
 
       return true;
     } finally {
-      const owed = unpublished ? [...stranded, unpublished] : stranded;
-      if (owed.length > 0) settleUnpublishedSnapshot(owed, pending?.state === 'pending' ? pending : undefined);
-      else if (pending?.state === 'pending') pending.fail();
+      if (owned && !transferred) {
+        try {
+          owned.scratch.release();
+        } catch (error) {
+          console.error('Unpublished selection copy retirement remains unsettled', error);
+        }
+      }
+      owner();
     }
   }
 
@@ -433,11 +552,8 @@ export const useSelectionClipboard = () => {
     const currentState = getCurrentState();
     const currentClipboard = currentState.selectionClipboard;
     if (!currentClipboard) return false;
-    // As for the system paste: no clone beside memory an earlier snapshot or rejected bitmap may still hold (PEMSG-7630).
-    if (refusedWhileRetirementOwed(STALLED_RETIREMENT_REFUSAL, commandStatusScope(currentState))) return false;
-
     // The paste's own surface. The append keeps an immutable copy of it, never the surface itself.
-    let copy: ReturnType<typeof cloneBitmapToCanvas> | undefined;
+    let copy: ReturnType<typeof createOwnedRasterScratch> | undefined;
     // PEWORK-1538: this frame keeps the entry reachable until the paste ends, so its raster stays counted until then.
     let giveBackSource: (() => void) | undefined;
     try {
@@ -461,10 +577,14 @@ export const useSelectionClipboard = () => {
         }
         giveBackSource = pinned;
       }
-      copy = cloneBitmapToCanvas(currentClipboard.bitmap);
+      const source = currentClipboard.bitmap;
+      copy = createOwnedRasterScratch(operationOwner, source.width, source.height, [source], (canvas) => {
+        if (cloneBitmapToCanvas(source, canvas) !== canvas)
+          throw new Error('Clipboard clone returned a foreign canvas');
+      });
       const created = await createLayerFromBitmapRef.current(
         {
-          bitmap: copy,
+          bitmap: copy.canvas,
           name: getNextLayerName(Object.values(currentState.layers ?? {})),
           pos: centredPastePos(currentState, width, height),
         },
@@ -483,10 +603,15 @@ export const useSelectionClipboard = () => {
       console.error('Unable to paste selection clipboard', error);
       return false;
     } finally {
-      // The paste has ended, and its answer stands whatever the clone does now: each side is reset on its own, and a side
-      // that refuses is left to the garbage collector. The hold on the clipboard's raster goes back either way.
-      if (copy) releaseCanvas(copy);
-      giveBackSource?.();
+      // The accepted edit is not rolled back by retirement failure. The exact clone
+      // retains its physical/byte custody and bars the next producer until actual settlement.
+      try {
+        copy?.release();
+      } catch (error) {
+        console.error('Clipboard clone retirement remains unsettled', error);
+      } finally {
+        giveBackSource?.();
+      }
     }
 
     return true;
@@ -494,6 +619,8 @@ export const useSelectionClipboard = () => {
 
   async function pasteSelectionClipboard(): Promise<boolean> {
     const scope = captureDocumentRequestScope();
+    if (isWorkspaceShell() || !isDocumentRequestCurrent(scope)) return false;
+    if (refusedWhileRetirementOwed(STALLED_RETIREMENT_REFUSAL, commandStatusScope(getCurrentState()))) return false;
     const owner = pageView().holdHeavy('selection clipboard Paste');
     if (!owner) {
       reportAppendRefusal(STALLED_RETIREMENT_REFUSAL, commandStatusScope(getCurrentState()));
@@ -681,6 +808,7 @@ export const useSelectionClipboard = () => {
 
   async function layerViaCopy(scope = captureDocumentRequestScope()): Promise<boolean> {
     if (!isDocumentRequestCurrent(scope)) return false;
+    if (refusedWhileRetirementOwed(STALLED_LAYER_REFUSAL, commandStatusScope(getCurrentState()))) return false;
     const owner = pageView().holdHeavy('layer via copy');
     if (!owner) {
       reportAppendRefusal(STALLED_LAYER_REFUSAL, commandStatusScope(getCurrentState()));
@@ -695,23 +823,64 @@ export const useSelectionClipboard = () => {
 
   async function layerViaCopyOwned(scope: DocumentRequestScope, owner: HeavyRelease): Promise<boolean> {
     if (!isDocumentRequestCurrent(scope)) return false;
-    if (!activeSelection || !canCopyFrom(canvasRef.current)) return false;
+    const currentState = getCurrentState();
+    const selection = getActiveSelection(currentState.selections ?? [], currentState.activeSelectionId);
+    if (!selection || !canCopyFrom(canvasRef.current)) return false;
     if (refuseWhileDocumentGestureOpen()) return false;
-    // Before the discard below, which cannot be taken back, and before anything is allocated (PEMSG-7630).
-    if (refusedWhileRetirementOwed(STALLED_LAYER_REFUSAL, commandStatusScope(getCurrentState()))) return false;
 
-    // PEWORK-1443, PEWORK-1538: the discard below cannot be taken back, so a full ledger has to refuse before it, for
-    // the copy's scratch and for the append. Nothing from here to the append's own admission awaits.
-    const size = snapshotSize(activeSelection);
-    if (!answerCopy(size && probeSelectionCopy(activeSelection, size, 'appends-a-layer'))) return false;
-    if (!size) return false;
+    // Reserve the complete copy peak before the irreversible draft discard. The destination and nested mask canvases
+    // are then exact receipts under this same owner; the append takes a same-owner read borrow of the destination.
+    const attempt = beginOwnedSelectionCopy(selection, owner, 'appends-a-layer');
+    if (!attempt) return false;
 
     // The copy is taken from the composited canvas, so a Filter Gallery draft still on it would be
     // copied into the new layer and recorded with it. Discard the draft first, which also redraws
     // its layer's own pixels; only the gallery's Apply commits a draft (PEWORK-261).
-    discardFilterGalleryDraftsBeforeLayerCommand();
-    const snapshot = copySelectionSnapshot(activeSelection);
-    if (!snapshot) return false;
+    try {
+      discardFilterGalleryDraftsBeforeLayerCommand();
+    } catch (error) {
+      attempt.abandon();
+      console.error('Unable to prepare Layer via Copy', error);
+      return false;
+    }
+    if (!attempt.isSourceCurrent() || !isSelectionCurrent(selection, scope, true)) {
+      attempt.abandon();
+      return false;
+    }
+    let owned: OwnedSelectionSnapshot | null;
+    try {
+      owned = attempt.create();
+    } catch (error) {
+      if (error instanceof BackingAdmissionRefusedError) {
+        reportAppendRefusal(
+          { code: 'over-memory-budget', message: `Layer not added: ${error.refusal.message}` },
+          commandStatusScope(getCurrentState())
+        );
+        return false;
+      }
+      if (error instanceof BackingAliasRefusedError) {
+        reportAppendRefusal(
+          { code: 'over-memory-budget', message: `Layer not added: ${error.message}` },
+          commandStatusScope(getCurrentState())
+        );
+        return false;
+      }
+      if (error instanceof OwnedRasterScratchRetirementError) {
+        console.error('Unpublished selection copy retirement remains unsettled', error);
+        return false;
+      }
+      throw error;
+    }
+    if (!owned) return false;
+    const { snapshot, scratch } = owned;
+    if (!attempt.isSourceCurrent() || !isSelectionCurrent(selection, scope, true)) {
+      try {
+        scratch.release();
+      } catch (error) {
+        console.error('Unpublished selection copy retirement remains unsettled', error);
+      }
+      return false;
+    }
 
     // The snapshot is this command's own surface: the append keeps an immutable copy of it, never the surface itself.
     try {
@@ -736,7 +905,12 @@ export const useSelectionClipboard = () => {
       console.error('Unable to create a layer from the active selection', error);
       return false;
     } finally {
-      releaseCanvas(snapshot.bitmap);
+      try {
+        scratch.release();
+      } catch (error) {
+        // The append's acceptance is independent from whether its private source canvas can be retired immediately.
+        console.error('Layer via Copy source retirement remains unsettled', error);
+      }
     }
 
     return true;
