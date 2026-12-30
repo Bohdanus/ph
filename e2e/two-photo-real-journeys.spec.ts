@@ -13,6 +13,7 @@ import {
 } from './export/helpers';
 import { drawLineFromDocument, getWorkspaceCanvas } from './helpers/canvas-helpers';
 import { setForegroundColor } from './helpers/color-helpers';
+import { discardPrompt, expectNoDiscardPrompt } from './helpers/discard-prompt';
 import { getRedoButton, getUndoButton } from './helpers/history-helpers';
 import { clickToolButton } from './helpers/toolbar-helpers';
 
@@ -649,6 +650,138 @@ test.describe('two photos opened through the test-only second-photo profile', ()
     await expectHoldings(page, HARNESS_A, 'closing C gives back its holder');
     await releaseA();
     await expectHoldings(page, NOTHING, 'nothing is left on the ledger');
+  });
+});
+
+test.describe('File commands preserve the existing dirty photo in the two-photo profile', () => {
+  test.describe.configure({ timeout: INTEGRATION_TEST_TIMEOUT_MS });
+
+  test.beforeEach(async ({ page }) => {
+    await page.goto('/');
+    await expect(getWorkspaceCanvas(page)).toBeVisible();
+    await installWorkspaceLedger(page);
+    await installTestOnlyProfile(page);
+  });
+
+  async function prepareDirtyPhoto(page: Page, testInfo: TestInfo) {
+    await openPhotoA(page, await writePhoto(testInfo, 'a', PHOTO_A));
+    const release = await holdLedgerBytes(page, RASTER_BYTES);
+    const edited = await strokePhoto(page, PHOTO_A, STROKE_A);
+    await drawStroke(page, STROKE_B_SECOND, { width: SIZE, height: SIZE });
+    await expect(getRedoButton(page)).toBeDisabled();
+    await expect
+      .poll(() => historyEntries(page).count(), { message: 'A has both committed strokes' })
+      .toBe(3);
+    await getUndoButton(page).click();
+    await expectCanvas(page, edited, 'A is dirty with its second stroke available to redo');
+    await expectHistoryEnds(page, true, true);
+    return { edited, history: await historyEntries(page).allInnerTexts(), release };
+  }
+
+  async function expectDirtyPhotoUnchanged(
+    page: Page,
+    photo: Awaited<ReturnType<typeof prepareDirtyPhoto>>
+  ): Promise<void> {
+    await expectCanvas(page, photo.edited, 'A keeps its accepted raster');
+    await expect(historyEntries(page)).toHaveText(photo.history, { useInnerText: true });
+    await expectHistoryEnds(page, true, true);
+  }
+
+  async function enterNew(page: Page): Promise<void> {
+    await page.getByTestId('header-file-menu-button').click();
+    await page.getByTestId('header-file-new-button').click();
+    await expect(
+      page.getByTestId('new-image-dialog').or(discardPrompt(page)).first(),
+      'File New must show its size dialog or the unexpected discard prompt'
+    ).toBeVisible();
+    await expectNoDiscardPrompt(page);
+    await expect(page.getByTestId('new-image-dialog')).toBeVisible();
+  }
+
+  async function openChooserWithoutDiscard(page: Page) {
+    await page.getByTestId('header-file-menu-button').click();
+    const outcome = Promise.race([
+      page.waitForEvent('filechooser').then((chooser) => ({ kind: 'chooser' as const, chooser })),
+      discardPrompt(page).waitFor({ state: 'visible' }).then(() => ({ kind: 'discard' as const })),
+    ]);
+    // Start the chooser listener before the menu click, and surface a discard prompt before it can stall the test.
+    const [opened] = await Promise.all([outcome, page.getByTestId('header-file-open-button').click()]);
+    if (opened.kind === 'discard') throw new Error('Additive File Open requested discard of the dirty photo');
+    await expectNoDiscardPrompt(page);
+    return opened.chooser;
+  }
+
+  test('cancelled New keeps A, then successful New opens a separate blank tab', async ({ page }, testInfo) => {
+    const photo = await prepareDirtyPhoto(page, testInfo);
+    try {
+      await enterNew(page);
+      await page.getByTestId('new-image-dialog-cancel-button').click();
+      await expect(page.getByTestId('new-image-dialog')).toHaveCount(0);
+      await expect(tabs(page)).toHaveCount(0);
+      await expectDirtyPhotoUnchanged(page, photo);
+
+      await enterNew(page);
+      await page.getByTestId('new-image-width-input').fill('48');
+      await page.getByTestId('new-image-height-input').fill('40');
+      await page.getByTestId('new-image-dialog-submit-button').click();
+      await expect(page.getByTestId('new-image-dialog')).toHaveCount(0);
+      await expectNoDiscardPrompt(page);
+      await expect(tabs(page)).toHaveCount(2);
+      await expect(tabs(page).nth(1)).toHaveAttribute('aria-selected', 'true');
+      await expect.poll(() => canvasSize(page)).toEqual({ width: 48, height: 40 });
+      await expectHistoryEnds(page, false, false);
+
+      await showPhoto(page, 0, photo.edited, 'A remains available after New');
+      await expect(tabs(page).nth(0)).toHaveAccessibleName('photo.png unsaved changes');
+      await expectDirtyPhotoUnchanged(page, photo);
+    } finally {
+      await photo.release();
+    }
+  });
+
+  test('File Open cancels cleanly, refuses under pressure, then adds a same-name photo', async ({
+    page,
+  }, testInfo) => {
+    const photo = await prepareDirtyPhoto(page, testInfo);
+    try {
+      const fileB = await writePhoto(testInfo, 'b', PHOTO_B);
+      const cancelled = await openChooserWithoutDiscard(page);
+      await cancelled.element().dispatchEvent('cancel');
+      await expect(tabs(page)).toHaveCount(0);
+      await expectDirtyPhotoUnchanged(page, photo);
+
+      const releasePressure = await holdLedgerBytes(page, -1);
+      const decodes = await countDecodes(page);
+      try {
+        await (await openChooserWithoutDiscard(page)).setFiles(fileB);
+        await expect(page.getByRole('status')).toContainText(/memory/i);
+        await expectNoDiscardPrompt(page);
+        await expect(tabs(page)).toHaveCount(0);
+        await expectDirtyPhotoUnchanged(page, photo);
+        expect(await decodes()).toEqual({ files: 0, images: 0 });
+      } finally {
+        await releasePressure();
+      }
+
+      await (await openChooserWithoutDiscard(page)).setFiles(fileB);
+      await expect(tabs(page)).toHaveCount(2);
+      await expect(tabs(page).nth(1)).toHaveAttribute('aria-selected', 'true');
+      await expectCanvas(page, photoPixels(PHOTO_B), 'B is the actual same-name PNG from a different folder');
+      await expectHistoryEnds(page, false, false);
+      expect((await decodes()).images).toBeGreaterThan(0);
+
+      await showPhoto(page, 0, photo.edited, 'A remains available after File Open');
+      await expect(tabs(page).nth(0)).toHaveAccessibleName('photo.png (1) unsaved changes');
+      await expect(tabs(page).nth(1)).toHaveAccessibleName('photo.png (2)');
+      await expectDirtyPhotoUnchanged(page, photo);
+      await getRedoButton(page).click();
+      await expect
+        .poll(() => canvasPixels(page).then((pixels) => strokeCoreDistance(pixels, STROKE_B_SECOND)))
+        .toBeLessThanOrEqual(STROKE_CORE_DISTANCE);
+      await expectHistoryEnds(page, true, false);
+    } finally {
+      await photo.release();
+    }
   });
 });
 
