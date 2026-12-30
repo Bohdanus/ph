@@ -1134,7 +1134,7 @@ const REVIEWED = {
   'ph-lock.test.mjs': {
     scope:
       'Lock integration tests spawn temporary Node processes and create temporary lock directories; they exercise keeper crashes, process-group drainage, and release failures. Fixture lock records, markers, and executable shims are created under unique temporary directories and cleaned up in afterEach.',
-    patterns: `filesystem-write:chmodSync=2 filesystem-write:mkdirSync=8 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=20 subprocess:spawn=20 subprocess:spawnSync=6`,
+    patterns: `filesystem-write:chmodSync=2 filesystem-write:mkdirSync=8 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:symlinkSync=1 filesystem-write:writeFileSync=21 subprocess:spawn=20 subprocess:spawnSync=8`,
   },
   'reference-transaction.test.mjs': {
     scope:
