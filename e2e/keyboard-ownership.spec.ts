@@ -223,5 +223,7 @@ test('a held Move arrow stays with the original layer across canvas Auto-Select'
   await page.keyboard.up('ArrowLeft');
   await page.keyboard.up('Shift');
   await expect(rows(page)).toHaveCount(before + 4);
-  await expectLayers(page, { a: RED, b: BLUE }, 'a new press and repeat move B');
+  // B spans x=34..62 before moving. At -20 it covers A's sample at
+  // x=16 and exposes the blue background at its own sample at x=48.
+  await expectLayers(page, { a: YELLOW, b: BLUE }, 'a new press and repeat move B over the first sample');
 });
