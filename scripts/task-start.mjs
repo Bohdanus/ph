@@ -496,8 +496,8 @@ async function confirmLandReleased(repoRoot) {
     const slot = join(lockRoot, 'land-0.lock');
     const keeper = join(import.meta.dirname, 'lib', 'ph-lock', 'keeper.pl');
     for (let attempt = 0; attempt < CONFIRM_RELEASE_ATTEMPTS; attempt += 1) {
-      const probe = run('perl', [keeper, '--probe', slot], { cwd: repoRoot, timeout: 5_000 });
-      if (probe.status === 0 && probe.stdout.trim() === 'STALE') return true;
+      const probe = run('perl', [keeper, '--probe-slot', slot], { cwd: repoRoot, timeout: 5_000 });
+      if (probe.status === 0 && probe.stdout.trim() === 'FREE') return true;
       if (attempt < CONFIRM_RELEASE_ATTEMPTS - 1) {
         await new Promise((resolveWait) => setTimeout(resolveWait, attempt < 2 ? 100 : CONFIRM_RELEASE_PAUSE_MS));
       }
@@ -798,8 +798,9 @@ export async function provisionTask({
     throw primaryFailure;
   } finally {
     try {
-      await lock.release();
-      if (!(await verifyRelease(repoRoot))) throw new Error('land lock release could not be confirmed');
+      const releaseConfirmed = await lock.release();
+      if (releaseConfirmed === false || !(await verifyRelease(repoRoot)))
+        throw new Error('land lock release could not be confirmed');
     } catch (error) {
       const failure =
         primaryFailure ??

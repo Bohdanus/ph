@@ -193,6 +193,13 @@ function pick() {
   fireEvent.change(screen.getByTestId('second-photo-file-input'), { target: { files: [file] } });
 }
 
+const outgoingHold = {
+  bytes: { photo: 0, workspace: 0 },
+  commit: () => true,
+  drain: () => ({ ok: true as const }),
+  rollback: () => true,
+};
+
 beforeEach(() => {
   stubPixelOffscreenCanvas();
   installPixelCanvasElement();
@@ -208,7 +215,13 @@ beforeEach(() => {
     if (!grant.ok) throw new Error('test reservation failed');
     const scratch = grant.scratch!;
     drained.mockImplementation(() => scratch.drained());
-    return { ...grant, scratch: { drained }, isCurrent: () => true, qualifiesDecoded: () => true };
+    return {
+      ...grant,
+      scratch: { drained },
+      outgoing: outgoingHold,
+      isCurrent: () => true,
+      qualifiesDecoded: () => true,
+    };
   });
   vi.mocked(loadDocumentFile).mockResolvedValue({ fileName: 'photo.png', image: document.createElement('img') });
   vi.stubGlobal(

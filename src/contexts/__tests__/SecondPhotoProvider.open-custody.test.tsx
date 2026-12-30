@@ -144,6 +144,7 @@ import { crc32 } from '../../engine/memory/png-open-preflight.ts';
 import { disposeDisplayBacking } from '../display-backing.ts';
 import { setExportMemoryPolicy } from '../export-memory-gate.ts';
 import { loadDocumentFile } from '../image-load-save-utils.ts';
+import { pageView } from '../open-physical-scope.ts';
 import { SecondPhotoProvider } from '../SecondPhotoProvider.tsx';
 import { useSecondPhotoOpen } from '../second-photo-open-context.ts';
 import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
@@ -238,13 +239,36 @@ function admit(drained: () => void = vi.fn()) {
   const reserved = reserveForHolder(ledger, SECOND.width * SECOND.height * 4);
   if (!reserved.ok) throw new Error('test reservation failed');
   granted.push(reserved.pending);
+  let drainSettled = false;
+  const outgoing = {
+    bytes: { photo: 0, workspace: 0 },
+    commit: vi.fn(() => true),
+    drain: vi.fn(() => {
+      if (!drainSettled) {
+        drained();
+        drainSettled = true;
+      }
+      return { ok: true as const };
+    }),
+    rollback: vi.fn(() => drainSettled),
+  };
   return {
     ok: true,
     ...SECOND,
     finalBytes: SECOND.width * SECOND.height * 4,
     peakExtraBytes: 0,
     pending: reserved.pending,
-    scratch: { bytes: 100, held: true, drained },
+    outgoing,
+    scratch: {
+      bytes: 100,
+      get held() {
+        return !drainSettled;
+      },
+      drained: () => {
+        const result = outgoing.drain();
+        if (!result.ok) throw new Error('test display charge failed');
+      },
+    },
     isCurrent: () => admission.current,
     qualifiesDecoded: () => true,
   };
@@ -602,6 +626,68 @@ describe('the custody is physical: it ends when the decode has settled, not when
     expect(await screen.findByText(/over the reviewed envelope/)).toBeInTheDocument();
     expect(loadDocumentFile).not.toHaveBeenCalled();
     expect(isFree()).toBe(true);
+  });
+
+  it.each([
+    [
+      'throws',
+      () => {
+        throw new Error('injected outgoing commit fault');
+      },
+    ],
+    ['returns false', () => false],
+  ])('keeps accepted B adopted and holds memory custody when A accounting commit %s', async (_outcome, commit) => {
+    mount();
+    stubChooser();
+    const drained = vi.fn();
+    const adopt = vi.spyOn(handle.store, 'adoptLayerBitmaps');
+    admissionMock.reserve.mockImplementationOnce(async () => {
+      const grant = admit(drained);
+      return {
+        ...grant,
+        outgoing: {
+          ...grant.outgoing,
+          commit: vi.fn(commit),
+        },
+      };
+    });
+
+    await addUntilPublished();
+
+    expect(await screen.findByRole('status')).toHaveTextContent(/memory accounting could not be committed/);
+    expect(adopt).toHaveBeenCalledOnce();
+    expect(liveDocumentId()).not.toBe('custody-a');
+    expect(drained).not.toHaveBeenCalled();
+    expect(isFree()).toBe(false);
+  });
+
+  it('keeps open custody when outgoing commit and staged-surface settlement are both uncertain', async () => {
+    mount();
+    stubChooser();
+    staging.hold = true;
+    staging.doubt = true;
+    const drained = vi.fn();
+    admissionMock.reserve.mockImplementationOnce(async () => {
+      const grant = admit(drained);
+      return {
+        ...grant,
+        outgoing: { ...grant.outgoing, commit: vi.fn(() => false) },
+      };
+    });
+
+    await addUntilPublished();
+    await waitFor(() => expect(staging.waiting).toHaveLength(1));
+    vi.spyOn(pageView(), 'hasUnsettledMemory').mockReturnValue(true);
+    await settleLayout();
+
+    expect(await screen.findByRole('status')).toHaveTextContent(/memory accounting could not be committed/);
+    expect(screen.getByRole('status')).toHaveTextContent(/could not be confirmed freed/);
+    expect(drained).not.toHaveBeenCalled();
+    expect(liveDocumentId()).not.toBe('custody-a');
+    expect(isFree()).toBe(false);
+    await expect(handle.open.openLoadImageDialog()).resolves.toBeNull();
+    addPhoto();
+    expect(liveInput()).toBeNull();
   });
 });
 

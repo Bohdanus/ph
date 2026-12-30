@@ -25,7 +25,9 @@ import {
   hasSecondPhotoOpenAdmission,
   isSecondPhotoOpenFeatureEnabled,
   reserveSecondPhotoOpen,
+  type OutgoingPhotoHold,
 } from './second-photo-open-admission.ts';
+import type { OutgoingPhoto } from './outgoing-photo-admission.ts';
 import { currentDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
 import { documentImportRevision, overtakeDocumentImports } from '../hooks/useApp.ts';
 import type { ScratchHold } from '../engine/memory/workspace-holder-lease.ts';
@@ -182,6 +184,9 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
       let scratch: ScratchHold | undefined;
       let failedSurfacePreparation: unknown;
       let published = false;
+      let outgoingHold: OutgoingPhotoHold | undefined;
+      // If B is live but the outgoing accounting could not be committed, neither A nor decoder scratch can safely be credited.
+      let outgoingCommitUncertain = false;
       // Published, but the store could not take ownership of it: nothing else will close it.
       let untracked: ImageBitmap | null = null;
       // Set when a cleanup step failed or a staged canvas could not be freed: memory the ledger still charges is not known to be gone.
@@ -228,6 +233,20 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
         const reason = staleReason(admission);
         if (reason) throw new Error(reason);
       };
+      const markPublished = (id: string): string | null => {
+        // The store is already authoritative here. Never roll A back just because accounting failed afterward.
+        published = true;
+        if (outgoingHold) {
+          try {
+            if (outgoingHold.commit(id)) return null;
+          } catch (error) {
+            console.error('The photo opened, but outgoing memory accounting could not be committed', error);
+          }
+          outgoingCommitUncertain = true;
+          return 'The photo opened, but its memory accounting could not be committed. Save your work and reload.';
+        }
+        return null;
+      };
 
       if (
         !initialActiveId ||
@@ -251,9 +270,23 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
       try {
         // From here a producer may be started, so an exit that was not planned must not give the custody back.
         progress.began = true;
-        const admission = await reserveSecondPhotoOpen(file);
+        const registry = getAssetRegistry();
+        const outgoing: OutgoingPhoto = {
+          sources: {
+            store,
+            registry,
+            // Count every parked photo as well as the active one; the current census refuses a workspace with more than one.
+            openDocumentIds: () => owner.workspace.getSnapshot().sessions.map((session) => session.data.documentId),
+          },
+          documentId: initialLive.documentId,
+          generation: registry.getDocumentGeneration(initialLive.documentId),
+          documentRevision: initialLive.documentRevision,
+        };
+        const admission = await reserveSecondPhotoOpen(file, outgoing);
         if (!admission.ok) throw new Error(admission.message);
         scratch = admission.scratch;
+        outgoingHold = admission.outgoing;
+        if (!outgoingHold) throw new Error('The current photo could not be included in the memory reservation.');
         ticket = createOpenTicket(admission.pending, {
           // The document's departure returns the charge. An untracked bitmap is closed first; if it will not close,
           // the throw keeps the charge and the registry records it.
@@ -325,7 +358,6 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
           { freeReplaced: true }
         );
 
-        const registry = getAssetRegistry();
         const adopted = ticket.adopt(
           documentId,
           bitmap,
@@ -361,24 +393,27 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
         } catch (error) {
           // A dispatch may throw after the new document became live. Preserve it and its lease rather than claiming rollback.
           if (store.getCurrentState().documentId === documentId) {
-            published = true;
+            const accountingError = markPublished(documentId);
             overtakeDocumentImports();
             try {
               store.adoptLayerBitmaps([bitmap]);
             } catch {
               untracked = bitmap;
-              finish(operation, 'The photo opened, but its presentation cache could not be registered yet.');
+              finish(
+                operation,
+                accountingError ?? 'The photo opened, but its presentation cache could not be registered yet.'
+              );
               bitmap = null;
               return;
             }
             bitmap = null;
-            finish(operation, 'The photo opened, but workspace cleanup reported an error.');
+            finish(operation, accountingError ?? 'The photo opened, but workspace cleanup reported an error.');
             return;
           }
           throw error;
         }
 
-        published = true;
+        const accountingError = markPublished(documentId);
         // Whatever is still decoding was asked for before the pick; applied now it would replace the photo just added.
         overtakeDocumentImports();
         try {
@@ -386,12 +421,15 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
           store.adoptLayerBitmaps([bitmap]);
         } catch {
           untracked = bitmap;
-          finish(operation, 'The photo opened, but its presentation cache could not be registered yet.');
+          finish(
+            operation,
+            accountingError ?? 'The photo opened, but its presentation cache could not be registered yet.'
+          );
           bitmap = null;
           return;
         }
         bitmap = null;
-        finish(operation);
+        finish(operation, accountingError ?? '');
       } catch (error) {
         // Cleanup is in doubt until every step below has run: if one of them throws out of here, the exit that follows must not
         // take the memory for freed.
@@ -454,13 +492,26 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
         // something stays charged it is NOT given back: a photo that was accepted stays, and the user is told what to do.
         const drain = () => {
           // Memory a cleanup step could not confirm gone is not credited: the scratch stays charged with it.
-          let drained = !cleanupUncertain;
+          let drained = !cleanupUncertain && !outgoingCommitUncertain;
           if (drained) {
             try {
               scratch?.drained();
             } catch (error) {
               drained = false;
               console.error('Decoder scratch stays charged: its release failed', error);
+            }
+          }
+          // A refused B returns A's temporary admission only after B's producer, bitmap, surfaces and scratch have drained.
+          // If any step is unsettled, retain A's charge and the decoder custody for a later safe recovery.
+          if (drained && outgoingHold && !published) {
+            try {
+              if (!outgoingHold.rollback()) {
+                drained = false;
+                console.error('Outgoing photo accounting stayed charged because its rollback was not settled');
+              }
+            } catch (error) {
+              drained = false;
+              console.error('Outgoing photo accounting stayed charged because rollback failed', error);
             }
           }
           // A display concern: it says nothing about whether the memory is gone, so it never decides the custody.
@@ -479,7 +530,7 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
         // The shared receipt retains the exact unsettled surfaces. Let a later producer retry that receipt
         // while the numerical scratch remains held. Other unresolved steps still retain the original custody.
         const reportStagedDebt = () => {
-          if (!cleanupUncertain && pageView().hasUnsettledMemory()) custody?.();
+          if (!cleanupUncertain && !outgoingCommitUncertain && pageView().hasUnsettledMemory()) custody?.();
           reportMemoryUnconfirmed();
         };
         if (stagedSurfaces) {

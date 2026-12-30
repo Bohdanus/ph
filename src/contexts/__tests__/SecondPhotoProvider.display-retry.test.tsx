@@ -39,6 +39,12 @@ import { WorkspaceProvider } from '../WorkspaceContext.tsx';
 const SIZE = { width: 4, height: 3 };
 const SECOND = { width: 3, height: 2 };
 const BUDGET = 1024;
+const outgoingHold = {
+  bytes: { photo: 0, workspace: 0 },
+  commit: () => true,
+  drain: () => ({ ok: true as const }),
+  rollback: () => true,
+};
 
 function payload(documentId: string): Extract<Action, { type: 'REPLACE_DOCUMENT' }>['payload'] {
   const frame = { x: 0, y: 0, ...SIZE };
@@ -129,6 +135,7 @@ describe('a second photo that returns its decoder scratch', () => {
       finalBytes: SECOND.width * SECOND.height * 4,
       peakExtraBytes: 0,
       pending: held.pending,
+      outgoing: outgoingHold,
       scratch: { bytes: 100, held: true, drained },
       isCurrent: () => true,
     });

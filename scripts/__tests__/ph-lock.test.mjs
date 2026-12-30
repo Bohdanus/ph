@@ -9,6 +9,7 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import os from 'node:os';
@@ -172,6 +173,50 @@ function onlyZombieGroupMembersRemain(pgid) {
 }
 
 describe('ph-lock: kernel-owned queue', () => {
+  it.skipIf(process.platform === 'win32')('probes kernel slot occupancy independently of holder JSON', async () => {
+    const fixture = lockFixture();
+    const probe = (mode, file) =>
+      spawnSync('perl', [LOCK_KEEPER, mode, file], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 5000,
+      });
+    const slot = path.join(fixture.env.PH_LOCK_DIR, 'land-0.lock');
+    const lock = await acquire('land', { env: fixture.env, cwd: REPO_ROOT, log: () => {} });
+    try {
+      expect(lock.protected).toBe(true);
+      expect(readFileSync(slot)).toHaveLength(0);
+      expect(probe('--probe-slot', slot)).toMatchObject({ status: 0, stdout: 'LIVE\n' });
+    } finally {
+      await lock.release();
+    }
+    expect(probe('--probe-slot', slot)).toMatchObject({ status: 0, stdout: 'FREE\n' });
+    expect(readFileSync(slot)).toHaveLength(0);
+    const missing = path.join(fixture.env.PH_LOCK_DIR, 'missing.lock');
+    expect(probe('--probe-slot', missing).status).not.toBe(0);
+    expect(existsSync(missing)).toBe(false);
+    expect(probe('--probe-slot', fixture.env.PH_LOCK_DIR).status).not.toBe(0);
+    const alias = path.join(fixture.env.PH_LOCK_DIR, 'alias.lock');
+    symlinkSync(slot, alias);
+    expect(probe('--probe-slot', alias).status).not.toBe(0);
+    const fifo = path.join(fixture.env.PH_LOCK_DIR, 'fifo.lock');
+    expect(spawnSync('mkfifo', [fifo]).status).toBe(0);
+    expect(probe('--probe-slot', fifo)).toMatchObject({ status: 2, stdout: '' });
+    // Holder records retain their separate protocol; slot occupancy must not depend on JSON metadata.
+    expect(probe('--probe', slot).status).not.toBe(0);
+    const holder = path.join(fixture.directory, 'holder.json');
+    for (const [contents, valid] of [
+      ['{"fixture":true}\n', true],
+      ['invalid JSON', false],
+    ]) {
+      writeFileSync(holder, contents);
+      const result = probe('--probe', holder);
+      if (valid) expect(result).toMatchObject({ status: 0, stdout: 'STALE {"fixture":true}\n' });
+      else expect(result.status).not.toBe(0);
+      expect(readFileSync(holder, 'utf8')).toBe(contents);
+    }
+  });
+
   it('abandons all acquired slots in reverse order exactly once', async () => {
     const calls = [];
     const lock = await acquireMany(['suite', 'heavy'], {

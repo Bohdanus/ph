@@ -41,7 +41,14 @@ async function chooseMagneticLasso(page: Page): Promise<void> {
 async function assertStableMembership(
   page: Page,
   label: string
-): Promise<{ more: boolean; moved: number; indices: number[]; identities: string[]; changes: number }> {
+): Promise<{
+  more: boolean;
+  moved: number;
+  indices: number[];
+  identities: string[];
+  nodeIds: number[];
+  changes: number;
+}> {
   const result = await page.evaluate(
     async ({ selector, windowMs }) => {
       await document.fonts.ready;
@@ -103,6 +110,19 @@ async function assertStableMembership(
           (directText ? ':' + directText : '')
         );
       };
+      const identityWindow = window as Window & {
+        __phToolbarOverflowNodeIdentityRegistry?: { ids: WeakMap<Element, number>; nextId: number };
+      };
+      const nodeRegistry =
+        identityWindow.__phToolbarOverflowNodeIdentityRegistry ??
+        (identityWindow.__phToolbarOverflowNodeIdentityRegistry = { ids: new WeakMap(), nextId: 1 });
+      const nodeIdOf = (element: Element): number => {
+        const existing = nodeRegistry.ids.get(element);
+        if (existing !== undefined) return existing;
+        const assigned = nodeRegistry.nextId++;
+        nodeRegistry.ids.set(element, assigned);
+        return assigned;
+      };
       const read = () => {
         const bar = document.querySelector<HTMLElement>(selector);
         if (!bar) throw new Error('options bar is missing');
@@ -120,6 +140,7 @@ async function assertStableMembership(
                 .filter((index) => index >= 0)
             : [],
           identities: movedChildren.map(identityOf),
+          nodeIds: row ? Array.from(row.children, nodeIdOf) : [],
         };
       };
       const initial = read();
@@ -361,11 +382,13 @@ for (const theme of ['dark', 'light'] as const) {
       moved: hovered.moved,
       indices: hovered.indices,
       identities: hovered.identities,
+      nodeIds: hovered.nodeIds,
     }).toEqual({
       more: narrow.more,
       moved: narrow.moved,
       indices: narrow.indices,
       identities: narrow.identities,
+      nodeIds: narrow.nodeIds,
     });
 
     await page.mouse.move(1, 1399);
@@ -376,11 +399,13 @@ for (const theme of ['dark', 'light'] as const) {
       moved: unhovered.moved,
       indices: unhovered.indices,
       identities: unhovered.identities,
+      nodeIds: unhovered.nodeIds,
     }).toEqual({
       more: narrow.more,
       moved: narrow.moved,
       indices: narrow.indices,
       identities: narrow.identities,
+      nodeIds: narrow.nodeIds,
     });
 
     await more.click();
@@ -395,6 +420,7 @@ for (const theme of ['dark', 'light'] as const) {
     const wide = await assertStableMembership(page, theme + ', forced wide desktop allocation');
     expect(wide.more).toBe(false);
     expect(wide.moved).toBe(0);
+    expect(wide.nodeIds, theme + ': resize must preserve Quick Selection row nodes').toEqual(narrow.nodeIds);
     await expect(more).toHaveCount(0);
     await expect(page.locator('#quick-selection-size')).toBeFocused();
 
@@ -403,6 +429,9 @@ for (const theme of ['dark', 'light'] as const) {
     await setToolbarWidth(page, 700);
     const returned = await assertStableMembership(page, theme + ', narrow allocation returns');
     expect(returned.more).toBe(true);
+    expect(returned.nodeIds, theme + ': returning to narrow width must preserve Quick Selection row nodes').toEqual(
+      narrow.nodeIds
+    );
     const toleranceMoved = await toleranceAgain.evaluate((element) => Boolean(element.closest('[data-bar-overflow]')));
     expect(toleranceMoved, theme + ': the re-hidden focused control should move into More').toBe(true);
     await expect(more).toBeFocused();
@@ -438,11 +467,13 @@ for (const theme of ['dark', 'light'] as const) {
     const hovered = await assertStableMembership(page, theme + ', Magnetic Lasso help hover at 1024px');
     expect(hovered.indices).toEqual(narrow.indices);
     expect(hovered.identities).toEqual(narrow.identities);
+    expect(hovered.nodeIds).toEqual(narrow.nodeIds);
     await auditMagneticGeometry(page, theme + ', 1024px help hovered');
 
     await page.mouse.move(1, 1399);
     await resizeAndSettle(page, 1280);
     const wide = await assertStableMembership(page, theme + ', Magnetic Lasso at 1280px');
+    expect(wide.nodeIds, theme + ': 1280px resize must preserve Magnetic Lasso row nodes').toEqual(narrow.nodeIds);
     await auditMagneticGeometry(page, theme + ', 1280px More closed');
     if (wide.more) await expect(more).toHaveAttribute('aria-expanded', 'false');
     else await expect(more).toHaveCount(0);
@@ -455,6 +486,7 @@ for (const theme of ['dark', 'light'] as const) {
     expect(narrowAgain.identities, theme + ': 1024px controls must be direction-independent').toEqual(
       narrow.identities
     );
+    expect(narrowAgain.nodeIds, theme + ': 1024px row nodes must be direction-independent').toEqual(narrow.nodeIds);
     expect(narrowAgain.more).toBe(narrow.more);
     await auditMagneticGeometry(page, theme + ', returned 1024px More closed');
 
@@ -462,9 +494,39 @@ for (const theme of ['dark', 'light'] as const) {
     const wideAgain = await assertStableMembership(page, theme + ', Magnetic Lasso returns to 1280px');
     expect(wideAgain.indices, theme + ': 1280px slider membership must be direction independent').toEqual(wide.indices);
     expect(wideAgain.identities, theme + ': 1280px controls must be direction-independent').toEqual(wide.identities);
+    expect(wideAgain.nodeIds, theme + ': 1280px row nodes must be direction-independent').toEqual(wide.nodeIds);
     expect(wideAgain.more).toBe(wide.more);
     await auditMagneticGeometry(page, theme + ', returned 1280px More closed');
     if (wideAgain.more) await expect(more).toHaveAttribute('aria-expanded', 'false');
+    else await expect(more).toHaveCount(0);
+
+    await resizeAndSettle(page, 1420);
+    const desktop = await assertStableMembership(page, theme + ', Magnetic Lasso at 1420px');
+    expect(desktop.nodeIds, theme + ': 1420px resize must preserve Magnetic Lasso row nodes').toEqual(narrow.nodeIds);
+    await auditMagneticGeometry(page, theme + ', 1420px More closed');
+    if (desktop.more) await expect(more).toHaveAttribute('aria-expanded', 'false');
+    else await expect(more).toHaveCount(0);
+
+    await resizeAndSettle(page, 1600);
+    const extraWide = await assertStableMembership(page, theme + ', Magnetic Lasso at 1600px');
+    expect(extraWide.nodeIds, theme + ': 1600px resize must preserve Magnetic Lasso row nodes').toEqual(narrow.nodeIds);
+    await auditMagneticGeometry(page, theme + ', 1600px More closed');
+    if (extraWide.more) await expect(more).toHaveAttribute('aria-expanded', 'false');
+    else await expect(more).toHaveCount(0);
+
+    await resizeAndSettle(page, 1420);
+    const desktopAgain = await assertStableMembership(page, theme + ', Magnetic Lasso returns to 1420px');
+    expect(desktopAgain.more, theme + ': 1420px More membership must be direction independent').toBe(desktop.more);
+    expect(desktopAgain.moved, theme + ': 1420px moved count must be direction independent').toBe(desktop.moved);
+    expect(desktopAgain.indices, theme + ': 1420px slider membership must be direction independent').toEqual(
+      desktop.indices
+    );
+    expect(desktopAgain.identities, theme + ': 1420px controls must be direction independent').toEqual(
+      desktop.identities
+    );
+    expect(desktopAgain.nodeIds, theme + ': 1420px row nodes must be direction independent').toEqual(desktop.nodeIds);
+    await auditMagneticGeometry(page, theme + ', returned 1420px More closed');
+    if (desktopAgain.more) await expect(more).toHaveAttribute('aria-expanded', 'false');
     else await expect(more).toHaveCount(0);
 
     // The 768-1023px tablet band scrolls even for a fine pointer; 1024px stays on desktop More.

@@ -1,12 +1,34 @@
 #!/usr/bin/env perl
 use strict;
 use warnings;
-use Fcntl qw(:flock);
-use Errno qw(ESRCH);
+use Fcntl qw(:flock O_RDWR O_NOFOLLOW O_NONBLOCK);
+use Errno qw(ESRCH EAGAIN EWOULDBLOCK);
 use IO::Select;
 use IO::Handle;
 use JSON::PP qw(decode_json encode_json);
 use Time::HiRes qw(time sleep);
+
+# Kernel slots and holder records have different formats. Never interpret slot
+# contents as holder JSON, and never create or change a slot during this probe.
+if (($ARGV[0] // '') eq '--probe-slot') {
+  my $path = $ARGV[1];
+  defined($path) or exit 2;
+  my @path_before = lstat($path);
+  @path_before && !-l $path && -f $path or exit 2;
+  sysopen(my $slot_probe, $path, O_RDWR | O_NOFOLLOW | O_NONBLOCK) or exit 2;
+  my @path_after = lstat($path);
+  my @opened = stat($slot_probe);
+  @path_after && !-l $path && -f $slot_probe
+    && @opened && $opened[0] == $path_after[0] && $opened[1] == $path_after[1]
+    or exit 2;
+  if (!flock($slot_probe, LOCK_EX | LOCK_NB)) {
+    if ($! == EAGAIN || $! == EWOULDBLOCK) { print "LIVE\n"; exit 0; }
+    exit 2;
+  }
+  close $slot_probe or exit 2;
+  print "FREE\n";
+  exit 0;
+}
 
 if (($ARGV[0] // '') eq '--probe') {
   my $path = $ARGV[1];
