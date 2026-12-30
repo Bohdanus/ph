@@ -4,6 +4,7 @@ import {
   BLUE,
   B_POINT,
   buildTwoLayers,
+  CYAN,
   expectLayers,
   RED,
   settledHistoryCount,
@@ -15,6 +16,48 @@ import { clickToolButton, openToolFlyout, selectFromFlyout } from './helpers/too
 
 const rows = (page: Page) => page.getByTitle('Click to go back to this state');
 const workspace = (page: Page) => page.getByTestId('workspace-container');
+
+/** Read the real Store's positions for the two fixture layers. */
+async function layerPositions(page: Page, layerA: string, layerB: string) {
+  return page.evaluate(
+    ({ a, b }) => {
+      type Position = { x: number; y: number; width: number; height: number };
+      type State = { layers: Record<string, { pos: Position }> };
+      type Fiber = { child: Fiber | null; sibling: Fiber | null; memoizedProps?: { value?: unknown } | null };
+      const root = document.getElementById('root') as unknown as Record<string, Fiber>;
+      const key = Object.keys(root).find((name) => name.startsWith('__reactContainer'));
+      if (!key) throw new Error('React root was not found');
+      const queue: (Fiber | null)[] = [root[key]!];
+      while (queue.length) {
+        const fiber = queue.pop();
+        if (!fiber) continue;
+        const value = fiber.memoizedProps?.value;
+        if (Array.isArray(value) && typeof value[0]?.getCurrentState === 'function') {
+          const layers = (value[0].getCurrentState() as State).layers;
+          if (layers?.[a] && layers[b]) return { a: layers[a].pos, b: layers[b].pos };
+        }
+        queue.push(fiber.child, fiber.sibling);
+      }
+      throw new Error('fixture layers were not found in the Store');
+    },
+    { a: layerA, b: layerB }
+  );
+}
+
+/** Read document points outside the two layers' overlap from the real canvas backing. */
+async function nonOverlappingPoints(page: Page) {
+  return getWorkspaceCanvas(page).evaluate((element) => {
+    const canvas = element as HTMLCanvasElement;
+    const ratio = window.devicePixelRatio;
+    if (canvas.width !== 64 * ratio || canvas.height !== 64 * ratio)
+      throw new Error('unexpected document backing size');
+    const context = canvas.getContext('2d');
+    if (!context) throw new Error('document canvas has no 2D context');
+    const at = (x: number) =>
+      Array.from(context.getImageData(Math.floor(x * ratio), Math.floor(32 * ratio), 1, 1).data).slice(0, 3);
+    return { originalLayer: at(4), gap: at(12) };
+  });
+}
 
 async function overlay(page: Page) {
   return page.getByTestId('tool-overlay-canvas').evaluate((element) => {
@@ -194,7 +237,7 @@ test('releasing Control first cannot turn a layer arrangement into a brush size 
 
 test('a held Move arrow stays with the original layer across canvas Auto-Select', async ({ page }, testInfo) => {
   test.setTimeout(DEFAULT_TEST_TIMEOUT_MS * 2);
-  await buildTwoLayers(page, testInfo);
+  const { a, b } = await buildTwoLayers(page, testInfo);
   await clickToolButton(page, 'reposition');
   await expect(page.getByRole('checkbox', { name: 'Auto-Select' })).toBeChecked();
   const before = await settledHistoryCount(page);
@@ -206,6 +249,8 @@ test('a held Move arrow stays with the original layer across canvas Auto-Select'
   await page.keyboard.down('ArrowLeft');
   await expect(rows(page)).toHaveCount(before + 2);
   await expectLayers(page, { a: RED, b: YELLOW }, 'the original press and repeat moved only A');
+  const afterFirstPress = await layerPositions(page, a, b);
+  await expect.poll(() => nonOverlappingPoints(page)).toEqual({ originalLayer: [...CYAN], gap: [...RED] });
 
   const box = await getWorkspaceCanvas(page).boundingBox();
   if (!box) throw new Error('the workspace canvas has no box');
@@ -216,6 +261,7 @@ test('a held Move arrow stays with the original layer across canvas Auto-Select'
   await page.keyboard.up('ArrowLeft');
   expect(await settledHistoryCount(page)).toBe(before + 2);
   await expectLayers(page, { a: RED, b: YELLOW }, 'the old press did not follow Auto-Select to B');
+  expect(await layerPositions(page, a, b)).toEqual(afterFirstPress);
 
   await page.keyboard.down('ArrowLeft');
   await expect(rows(page)).toHaveCount(before + 3);
@@ -226,4 +272,11 @@ test('a held Move arrow stays with the original layer across canvas Auto-Select'
   // B spans x=34..62 before moving. At -20 it covers A's sample at
   // x=16 and exposes the blue background at its own sample at x=48.
   await expectLayers(page, { a: YELLOW, b: BLUE }, 'a new press and repeat move B over the first sample');
+  await expect.poll(() => nonOverlappingPoints(page)).toEqual({ originalLayer: [...CYAN], gap: [...RED] });
+  await expect
+    .poll(() => layerPositions(page, a, b))
+    .toEqual({
+      a: afterFirstPress.a,
+      b: { ...afterFirstPress.b, x: afterFirstPress.b.x - 20 },
+    });
 });
