@@ -14,7 +14,7 @@ import { WorkspaceProvider, useEditorWorkspace, type EditorWorkspace } from '../
 import { UnsavedChangesProvider } from '../../../contexts/UnsavedChangesContext.tsx';
 import { FileProvider } from '../../../contexts/useFile.tsx';
 import { documentFrameFromSize } from '../../../contexts/document-frame.ts';
-import { captureDocumentSlice } from '../../../contexts/document-slice.ts';
+import { parkAllThroughSemanticClose } from '../../../__tests__/fixtures/workspaceShell.ts';
 import { createMockLayer } from '../../../__tests__/fixtures/layer.ts';
 import { OPEN_DOCUMENT_ACTION } from '../../../util/constants.ts';
 import { guardStrayFileDrops } from '../../../util/file-drop-guard.ts';
@@ -22,8 +22,8 @@ import { getAssetRegistry } from '../../../contexts/asset-registry.ts';
 import { SecondPhotoOpenContext } from '../../../contexts/second-photo-open-context.ts';
 
 /**
- * PEWORK-1421: the start page, the drop target and File > New/Open while photos are parked and none is active. FIXTURE, NOT THE
- * MOUNTED RUNTIME TRANSITION: nothing in production parks the live photo yet (PEWORK-581 S4), so `parkLive` does it by hand.
+ * PEWORK-1421: the start page, the drop target and File > New/Open while photos are parked and none is active.
+ * The setup uses a sacrificial photo and the real pressure-close command to reach the shell.
  */
 const loadDocumentFile = vi.hoisted(() => vi.fn());
 vi.mock('../../../contexts/image-load-save-utils.ts', async (importOriginal) => ({
@@ -96,13 +96,7 @@ function parkLive() {
   act(() => {
     handle.owner.addPhoto({ label: 'b', payload: payload('b') });
   });
-  act(() => {
-    const { activeId } = handle.owner.workspace.getSnapshot();
-    expect(handle.owner.workspace.parkActive(activeId, captureDocumentSlice(handle.store.getCurrentState()))).toBe(
-      true
-    );
-    handle.dispatch({ type: 'PARK_LIVE_DOCUMENT' });
-  });
+  parkAllThroughSemanticClose(handle.owner, { label: 'shell-fixture', payload: payload('shell-fixture') });
 }
 
 async function closeAll() {

@@ -10,7 +10,6 @@ import {
 import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
 import { crc32 } from '../../engine/memory/png-open-preflight.ts';
 import { useCommandStatus } from '../../hooks/command-status-store.ts';
-import { admitAppendCopy } from '../append-admission.ts';
 import { getAssetRegistry } from '../asset-registry.ts';
 import { documentFrameFromSize } from '../document-frame.ts';
 import { setExportMemoryPolicy } from '../export-memory-gate.ts';
@@ -340,23 +339,21 @@ describe('system clipboard encoding selection under the shared ledger', () => {
       vi.spyOn(console, 'error').mockImplementation(() => undefined);
     });
 
-    /** The next admission hands back a charge whose `keep` fails, as a defect in the ledger would. */
-    async function keepFailsOnce() {
-      const actual = await vi.importActual<typeof import('../append-admission.ts')>('../append-admission.ts');
-      vi.mocked(admitAppendCopy).mockImplementationOnce((source) => {
-        const admission = actual.admitAppendCopy(source);
-        return admission?.ok
-          ? {
-              ok: true,
-              charge: {
-                ...admission.charge,
-                keep: () => {
-                  throw new Error('the ledger failed');
-                },
-              },
-            }
-          : admission;
+    /** Fail accounting after the native result is bound, not the physical binding itself. */
+    function keepFailsOnce(ledger: WorkspaceMemoryLedger) {
+      const reserve = ledger.tryReserve.bind(ledger);
+      vi.spyOn(ledger, 'tryReserve').mockImplementationOnce((bytes, extra) => {
+        const grant = reserve(bytes, extra);
+        if (grant.ok)
+          vi.spyOn(grant.reservation, 'materialize').mockImplementationOnce(() => {
+            throw new Error('the ledger failed');
+          });
+        return grant;
       });
+    }
+
+    function freshBitmap(width = 2, height = 3) {
+      return { width, height, close: vi.fn() } as unknown as ImageBitmap;
     }
 
     it('keeps its charge, fetches nothing else, refuses the next paste outright, and serves a fresh one once the cleanup is confirmed', async () => {
@@ -382,7 +379,7 @@ describe('system clipboard encoding selection under the shared ledger', () => {
       expect(chargeAtDecode).toEqual([24]);
       expect(convert).toHaveBeenCalledOnce();
       expect(decoded.close).toHaveBeenCalledOnce();
-      expect(ledger!.snapshot()).toMatchObject({ liveBytes: 24, openReservations: 0 });
+      expect(ledger!.snapshot()).toMatchObject({ liveBytes: 0, unmaterializedBytes: 24, openReservations: 1 });
       expect(result.current.status?.refusal.code).toBe('over-memory-budget');
       expect(result.current.status?.refusal.message).toMatch(stalled);
       expect(readState().history).toBe(before.history);
@@ -393,17 +390,18 @@ describe('system clipboard encoding selection under the shared ledger', () => {
       expect(decoded.close).toHaveBeenCalledTimes(2);
       expect(fetched()).toEqual([[png]]);
       expect(decodedFormats()).toEqual([png]);
-      expect(ledger!.snapshot()).toMatchObject({ liveBytes: 24, openReservations: 0 });
+      expect(ledger!.snapshot()).toMatchObject({ liveBytes: 0, unmaterializedBytes: 24, openReservations: 1 });
       expect(result.current.status?.refusal.message).toMatch(stalled);
 
       // Once the close is confirmed the charge is credited, and a fresh paste of a good image is served.
       vi.mocked(decoded.close).mockImplementation(() => undefined);
-      Object.assign(decoded, { width: 2, height: 3 });
+      const fresh = freshBitmap();
+      convert.mockResolvedValue(fresh);
       await act(async () => expect(await paste()).toBe(true));
       expect(decoded.close).toHaveBeenCalledTimes(3);
       expect(decodedFormats()).toEqual([png, png]);
       const live = readState();
-      expect(live.layers[live.activeLayerId!]?.bitmap).toBe(decoded);
+      expect(live.layers[live.activeLayerId!]?.bitmap).toBe(fresh);
       expect(ledger!.snapshot()).toMatchObject({ liveBytes: 24, openReservations: 0 });
     });
 
@@ -442,40 +440,27 @@ describe('system clipboard encoding selection under the shared ledger', () => {
       expect(ledger!.snapshot()).toMatchObject({ liveBytes: 16, openReservations: 0 });
 
       vi.mocked(decoded.close).mockImplementation(() => undefined);
-      convert.mockResolvedValue(decoded);
+      convert.mockResolvedValue(freshBitmap(2, 2));
       await act(async () => expect(await paste()).toBe(true));
       expect(ledger!.snapshot()).toMatchObject({ liveBytes: 16, openReservations: 0 });
     });
 
-    it('keeps the reservation when the ledger will not take the bitmap over, until the close is confirmed', async () => {
+    it('refuses a result already owned by another ledger holder without closing or crediting it', async () => {
       installClipboard([[pngHeader(2, 3)]]);
-      const { ledger, decoded, image, paste, result } = setup(80, { width: 3, height: 2 });
+      const { ledger, decoded, image, convert, paste, readState } = setup(80, { width: 3, height: 2 });
       image.width = 2;
       image.height = 3;
-      // The same allocation is already known to the ledger at another size, so it is refused as this paste's bitmap.
       const known = ledger!.adopt(decoded, 8);
-      vi.mocked(decoded.close).mockImplementation(() => {
-        throw new Error('close failed');
-      });
-
+      const before = readState().history;
       await act(async () => expect(await paste()).toBe(false));
-
-      expect(decoded.close).toHaveBeenCalledOnce();
-      expect(ledger!.snapshot()).toMatchObject({ liveBytes: 8, unmaterializedBytes: 24, openReservations: 1 });
-      expect(result.current.status?.refusal.message).toMatch(stalled);
-
-      // Refused again while it still throws; the reservation is still held, once.
-      await act(async () => expect(await paste()).toBe(false));
-      expect(decoded.close).toHaveBeenCalledTimes(2);
-      expect(ledger!.snapshot()).toMatchObject({ liveBytes: 8, unmaterializedBytes: 24, openReservations: 1 });
-
-      // Confirmed: the reservation is given back, exactly once.
-      vi.mocked(decoded.close).mockImplementation(() => undefined);
+      expect(decoded.close).not.toHaveBeenCalled();
+      expect(readState().history).toBe(before);
+      expect(ledger!.snapshot()).toMatchObject({ liveBytes: 8, unmaterializedBytes: 0, openReservations: 0 });
       known.release();
-      Object.assign(decoded, { width: 2, height: 3 });
+      convert.mockResolvedValue(freshBitmap());
       await act(async () => expect(await paste()).toBe(true));
-      expect(decoded.close).toHaveBeenCalledTimes(3);
-      expect(ledger!.snapshot()).toMatchObject({ liveBytes: 24, unmaterializedBytes: 0, openReservations: 0 });
+      expect(decoded.close).not.toHaveBeenCalled();
+      expect(ledger!.snapshot()).toMatchObject({ liveBytes: 24, openReservations: 0 });
       ledger!.assertConsistent();
     });
 
@@ -486,10 +471,10 @@ describe('system clipboard encoding selection under the shared ledger', () => {
       'treats a ledger that fails to take the bitmap over as uncredited until it is closed: the close $closes',
       async ({ closes, stalls }) => {
         installClipboard([[pngHeader(2, 3)]]);
-        const { ledger, decoded, image, paste, result } = setup(48, { width: 3, height: 2 });
+        const { ledger, decoded, image, convert, paste, result } = setup(48, { width: 2, height: 3 });
         image.width = 2;
         image.height = 3;
-        await keepFailsOnce();
+        keepFailsOnce(ledger!);
         if (closes === 'throws') {
           vi.mocked(decoded.close).mockImplementation(() => {
             throw new Error('close failed');
@@ -503,7 +488,7 @@ describe('system clipboard encoding selection under the shared ledger', () => {
           expect(ledger!.snapshot()).toMatchObject({ unmaterializedBytes: 24, openReservations: 1 });
           expect(result.current.status?.refusal.message).toMatch(stalled);
           vi.mocked(decoded.close).mockImplementation(() => undefined);
-          Object.assign(decoded, { width: 2, height: 3 });
+          convert.mockResolvedValue(freshBitmap());
           await act(async () => expect(await paste()).toBe(true));
           expect(decoded.close).toHaveBeenCalledTimes(2);
         } else {
@@ -514,172 +499,73 @@ describe('system clipboard encoding selection under the shared ledger', () => {
       }
     );
 
-    it('starts no decode for a paste that was already waiting on its bytes when another stalled', async () => {
-      const { items } = installClipboard([[pngHeader(2, 3)]]);
-      const { ledger, decoded, image, convert, paste } = setup(200, { width: 3, height: 2 });
-      image.width = 2;
-      image.height = 3;
-      vi.mocked(decoded.close).mockImplementation(() => {
-        throw new Error('close failed');
-      });
-      let release!: () => void;
-      const gate = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      const clipboard = navigator.clipboard as unknown as { read: ReturnType<typeof vi.fn> };
-      // The first paste waits at the permission prompt; the second one goes straight through and stalls.
-      clipboard.read.mockImplementationOnce(async () => {
-        await gate;
-        return items;
-      });
-
-      let waiting!: Promise<boolean>;
-      await act(async () => {
-        waiting = paste();
-      });
-      await act(async () => expect(await paste()).toBe(false));
-      expect(decoded.close).toHaveBeenCalledOnce();
-      const decodes = vi.mocked(loadDocumentFile).mock.calls.length;
-
-      release();
-      await act(async () => expect(await waiting).toBe(false));
-
-      expect(vi.mocked(loadDocumentFile).mock.calls.length).toBe(decodes);
-      expect(convert).toHaveBeenCalledOnce();
-      expect(ledger!.snapshot()).toMatchObject({ liveBytes: 24, openReservations: 0 });
-
-      // The cleanup is confirmed on the next paste, which gives the bytes back (and is itself turned away: the bitmap is wrong).
-      vi.mocked(decoded.close).mockImplementation(() => undefined);
-      await act(async () => expect(await paste()).toBe(false));
-      expect(ledger!.snapshot()).toMatchObject({ liveBytes: 0, unmaterializedBytes: 0, openReservations: 0 });
-    });
-
-    it.each([
-      { held: 'the PNG header', slice: 1, reserved: false },
-      { held: 'the signature read after the reservation', slice: 2, reserved: true },
-    ])(
-      'stops a paste that was waiting on $held when another stalled, before any new reservation or native start, though the budget has room',
-      async ({ slice, reserved }) => {
-        const slow = pngHeader(2, 3);
-        const { clipboard, items } = installClipboard([[slow]]);
-        const { ledger, decoded, image, convert, paste, result } = setup(200, { width: 3, height: 2 });
-        // The decoder returns a transposed bitmap for the stalling paste, and closing it throws.
+    it.each(['permission', 'PNG header', 'native loader'] as const)(
+      'admits only the first paste while it waits at %s, then blocks all new work on its refused result',
+      async (boundary) => {
+        const blob = pngHeader(2, 3);
+        const { clipboard, items } = installClipboard([[blob]]);
+        const { ledger, decoded, image, convert, paste } = setup(200, { width: 3, height: 2 });
         image.width = 2;
         image.height = 3;
-        vi.mocked(decoded.close).mockImplementation(() => {
-          throw new Error('close failed');
-        });
-        // The waiting paste's read of its own bytes is held by hand, at the step the case names.
         let release!: () => void;
         const gate = new Promise<void>((resolve) => {
           release = resolve;
         });
-        const real = slow.slice.bind(slow);
-        let reads = 0;
-        vi.spyOn(slow, 'slice').mockImplementation((...args) => {
-          const piece = real(...args);
-          reads += 1;
-          if (reads !== slice) return piece;
-          return { arrayBuffer: async () => (await gate, piece.arrayBuffer()) } as Blob;
+        let entered = false;
+        if (boundary === 'permission') {
+          clipboard.read.mockImplementationOnce(async () => {
+            entered = true;
+            await gate;
+            return items;
+          });
+        } else if (boundary === 'PNG header') {
+          const slice = blob.slice.bind(blob);
+          vi.spyOn(blob, 'slice').mockImplementationOnce((...args) => {
+            const piece = slice(...args);
+            return {
+              arrayBuffer: async () => {
+                entered = true;
+                await gate;
+                return piece.arrayBuffer();
+              },
+            } as Blob;
+          });
+        } else {
+          vi.mocked(loadDocumentFile).mockImplementationOnce(async () => {
+            entered = true;
+            await gate;
+            return { image, fileName: 'clipboard-image' };
+          });
+        }
+        vi.mocked(decoded.close).mockImplementation(() => {
+          throw new Error('close failed');
         });
-        const stallingItems = [{ types: [png], getType: vi.fn(async () => pngHeader(2, 3)) }];
-        clipboard.read.mockImplementationOnce(async () => items).mockImplementationOnce(async () => stallingItems);
-
         let waiting!: Promise<boolean>;
         await act(async () => {
           waiting = paste();
         });
-        await waitFor(() => expect(reads).toBe(slice));
-        const reservations = vi.mocked(admitAppendCopy).mock.calls.length;
-        const decodes = vi.mocked(loadDocumentFile).mock.calls.length;
-        expect(reservations).toBe(reserved ? 1 : 0);
-        expect(decodes).toBe(0);
-
-        // Another paste meanwhile decodes a bitmap it must reject and cannot close: it keeps its charge and stalls.
+        await waitFor(() => expect(entered).toBe(true));
+        const reads = clipboard.read.mock.calls.length;
+        const conversions = convert.mock.calls.length;
         await act(async () => expect(await paste()).toBe(false));
-        expect(decoded.close).toHaveBeenCalledOnce();
-        const stalledCharge = ledger!.snapshot().liveBytes;
-        expect(stalledCharge).toBe(24);
-        const reservationsAtStall = vi.mocked(admitAppendCopy).mock.calls.length;
-        const decodesAtStall = vi.mocked(loadDocumentFile).mock.calls.length;
-
+        expect(clipboard.read).toHaveBeenCalledTimes(reads);
+        expect(convert).toHaveBeenCalledTimes(conversions);
         release();
         await act(async () => expect(await waiting).toBe(false));
-
-        // Nothing started beside the stalled bitmap, with ample budget: no new reservation, no decode, no second copy.
-        expect(vi.mocked(admitAppendCopy).mock.calls.length).toBe(reservationsAtStall);
-        expect(vi.mocked(loadDocumentFile).mock.calls.length).toBe(decodesAtStall);
-        expect(convert).toHaveBeenCalledOnce();
-        expect(result.current.status?.refusal.message).toMatch(/could not be released/);
-        // What the waiting paste had reserved is given back; what the stalled one holds is neither credited nor changed.
-        expect(ledger!.snapshot()).toMatchObject({
-          liveBytes: stalledCharge,
-          unmaterializedBytes: 0,
-          openReservations: 0,
-        });
-        ledger!.assertConsistent();
-
-        // Once the cleanup is confirmed, a fresh paste is served and the stalled charge is credited.
+        expect(decoded.close).toHaveBeenCalledOnce();
+        expect(ledger!.snapshot()).toMatchObject({ unmaterializedBytes: 24, openReservations: 1 });
+        await act(async () => expect(await paste()).toBe(false));
+        expect(clipboard.read).toHaveBeenCalledTimes(reads);
         vi.mocked(decoded.close).mockImplementation(() => undefined);
-        Object.assign(decoded, { width: 2, height: 3 });
+        convert.mockResolvedValue(freshBitmap());
         await act(async () => expect(await paste()).toBe(true));
-        expect(ledger!.snapshot()).toMatchObject({ liveBytes: 24, openReservations: 0 });
+        // The accepted append can now start its own durable presentation. Wait for its temporary backing to settle.
+        await waitFor(() => expect(ledger!.snapshot()).toMatchObject({ liveBytes: 24, openReservations: 0 }));
+        ledger!.assertConsistent();
       }
     );
 
-    it('ends the whole paste, not only that encoding, when the stall began while its file was loading, and fetches no other item', async () => {
-      const { clipboard, items } = installClipboard([[pngHeader(2, 3)], [pngHeader(2, 3)]]);
-      const { ledger, decoded, image, paste, result } = setup(200, { width: 3, height: 2 });
-      image.width = 2;
-      image.height = 3;
-      vi.mocked(decoded.close).mockImplementation(() => {
-        throw new Error('close failed');
-      });
-      let release!: () => void;
-      const gate = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      // The first decode (the waiting paste's) is held inside the loader, which then refuses with its own plain error once the
-      // request it was given is no longer wanted, as the real loader does.
-      vi.mocked(loadDocumentFile).mockImplementationOnce(async (_file, options) => {
-        await gate;
-        if (options?.isWanted && !options.isWanted())
-          throw new Error('The file load was superseded before it was decoded');
-        return { image, fileName: 'clipboard-image' };
-      });
-      const stallingItems = [{ types: [png], getType: vi.fn(async () => pngHeader(2, 3)) }];
-      clipboard.read.mockImplementationOnce(async () => items).mockImplementationOnce(async () => stallingItems);
-
-      let waiting!: Promise<boolean>;
-      await act(async () => {
-        waiting = paste();
-      });
-      await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledOnce());
-      await act(async () => expect(await paste()).toBe(false));
-      expect(decoded.close).toHaveBeenCalledOnce();
-      const stalledCharge = ledger!.snapshot().liveBytes;
-      expect(stalledCharge).toBe(24);
-
-      release();
-      await act(async () => expect(await waiting).toBe(false));
-
-      // Only the first item was fetched: the stall ended the paste, and it is what is reported.
-      expect(items.flatMap((item) => item.getType.mock.calls)).toEqual([[png]]);
-      expect(result.current.status?.refusal.message).toMatch(/could not be released/);
-      expect(ledger!.snapshot()).toMatchObject({
-        liveBytes: stalledCharge,
-        unmaterializedBytes: 0,
-        openReservations: 0,
-      });
-      ledger!.assertConsistent();
-
-      vi.mocked(decoded.close).mockImplementation(() => undefined);
-      Object.assign(decoded, { width: 2, height: 3 });
-      await act(async () => expect(await paste()).toBe(true));
-      expect(ledger!.snapshot()).toMatchObject({ liveBytes: 24, openReservations: 0 });
-    });
-
-    it('is not a stall without the shared policy: nothing is charged, and a close failure changes nothing', async () => {
+    it('blocks a fresh paste on an unsettled physical result even without a byte policy', async () => {
       installClipboard([[pngHeader()]]);
       const { replace, decoded, convert, paste } = setup(null);
       let finish!: () => void;
@@ -700,8 +586,11 @@ describe('system clipboard encoding selection under the shared ledger', () => {
       finish();
       await pasting;
 
+      const calls = convert.mock.calls.length;
+      await act(async () => expect(await paste()).toBe(false));
+      expect(convert).toHaveBeenCalledTimes(calls);
       vi.mocked(decoded.close).mockImplementation(() => undefined);
-      convert.mockResolvedValue(decoded);
+      convert.mockResolvedValue(freshBitmap(2, 2));
       await act(async () => expect(await paste()).toBe(true));
     });
   });

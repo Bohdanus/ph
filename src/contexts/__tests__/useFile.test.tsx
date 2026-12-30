@@ -1479,7 +1479,10 @@ describe('FileProvider document frame and non-Error failures', () => {
     // cropped document exports at the correct size with its content shoved to the
     // top-left. So the frame is given a non-zero origin AND an extent that disagrees with
     // `size`, and both must survive to the encoded surface.
-    vi.mocked(saveImageToDisk).mockResolvedValue(undefined);
+    let encodedSize: { width: number; height: number } | undefined;
+    vi.mocked(saveImageToDisk).mockImplementationOnce(async (canvas) => {
+      encodedSize = { width: canvas.width, height: canvas.height };
+    });
     render(
       <FileProvider>
         <Consumer />
@@ -1501,11 +1504,12 @@ describe('FileProvider document frame and non-Error failures', () => {
     await waitFor(() => expect(resolved).toHaveBeenCalledWith({ fileName: 'cropped (copy)', format: 'image/png' }));
     // 640x480, not the 10x10 that `size` implies and not the 300x150 canvas default.
     expect(saveImageToDisk).toHaveBeenCalledWith(
-      expect.objectContaining({ width: 640, height: 480 }),
+      expect.any(HTMLCanvasElement),
       'cropped (copy)',
       'image/png',
       undefined
     );
+    expect(encodedSize).toEqual({ width: 640, height: 480 });
   });
 
   it('proposes a bare copy name when the requested file name is empty', async () => {

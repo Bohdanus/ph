@@ -15,6 +15,12 @@
 import type { ReactNode } from 'react';
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { withFixtureTopology } from '../../__tests__/fixtures/editorAuthorityProbe.ts';
+vi.mock('../editor-authority.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../editor-authority.ts')>();
+  const { observeEditorAuthorityFactory } = await import('../../__tests__/fixtures/editorAuthorityProbe.ts');
+  return observeEditorAuthorityFactory(actual);
+});
 
 import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
 import { WorkspaceProvider } from '../WorkspaceContext.tsx';
@@ -242,7 +248,8 @@ const deferred = (): Deferred => {
 
 type Harness = ReturnType<typeof mount>;
 function useEditor() {
-  const [store, dispatch] = useStore();
+  const [store, rawDispatch] = useStore();
+  const dispatch = withFixtureTopology(store.getCurrentState, rawDispatch);
   return { store, dispatch, layers: useLayers(), clipboard: useSelectionClipboard() };
 }
 function documentPayload(documentId: string): Extract<Action, { type: 'REPLACE_DOCUMENT' }>['payload'] {
@@ -427,9 +434,9 @@ async function run(sequence: Sequence): Promise<Disagreement | null> {
     const { ids, extra } = alive();
     let sum = extra;
     for (const bytes of ids.values()) sum += bytes;
-    return sum;
+    return sum + pastes.reduce((bytes, paste) => bytes + paste.bytes, 0);
   };
-  const expectedPending = () => pastes.reduce((sum, paste) => sum + 2 * paste.bytes, 0);
+  const expectedPending = () => pastes.reduce((sum, paste) => sum + paste.bytes, 0);
   const availableNow = () => sequence.header.budget - expectedLive() - expectedPending();
 
   /** Whether the ledger still holds `canvas` at `bytes`: sharing it costs nothing. */
@@ -504,6 +511,7 @@ async function run(sequence: Sequence): Promise<Disagreement | null> {
   /** What a copy of the active selection must do, from the model alone. */
   const predictCopy = (then: 'keeps' | 'layer') => {
     if (!kind) return { admitted: false, none: true };
+    if (pastes.length) return { admitted: false, none: false };
     const { snapshot, peak } = copyFigures(kind);
     if (!ledgerOn) return { admitted: true, none: false, snapshot };
     const asked = then === 'layer' ? Math.max(peak, 2 * snapshot) : peak;
@@ -574,14 +582,14 @@ async function run(sequence: Sequence): Promise<Disagreement | null> {
         case 'layerViaCopy': {
           if (inShell || !kind) break;
           const want = predictCopy('layer');
+          const admitted = pastes.length === 0 && want.admitted;
           let ok = false;
           const revision = live().documentRevision;
           await act(async () => {
             ok = await harness.result.current.clipboard.layerViaCopy();
           });
           count(ok ? 'layer via copy admitted' : 'layer via copy refused');
-          if (ok !== want.admitted)
-            return { step, what: `${label}: Layer via Copy answered ${ok}, the model ${want.admitted}` };
+          if (ok !== admitted) return { step, what: `${label}: Layer via Copy answered ${ok}, the model ${admitted}` };
           if (ok) {
             const error = absorbNewLayers(ledgerOn ? want.snapshot! : 0, true);
             if (error) return { step, what: `${label}: ${error}` };
@@ -595,7 +603,7 @@ async function run(sequence: Sequence): Promise<Disagreement | null> {
           const named = live().selectionClipboard;
           const held = clipHeld && clip ? { canvas: clip.canvas, bytes: clip.bytes } : null;
           const bytes = named ? named.bitmap.width * named.bitmap.height * 4 : 0;
-          const admitted = !!named && (!ledgerOn || 2 * bytes <= availableNow());
+          const admitted = pastes.length === 0 && !!named && (!ledgerOn || 2 * bytes <= availableNow());
           const gate = deferred();
           gateNext = gate;
           const pendingBefore = ledger.snapshot().unmaterializedBytes + ledger.snapshot().headroomBytes;
@@ -610,7 +618,7 @@ async function run(sequence: Sequence): Promise<Disagreement | null> {
           });
           await act(async () => {});
           const pendingAfter = ledger.snapshot().unmaterializedBytes + ledger.snapshot().headroomBytes;
-          const asked = ledgerOn ? 2 * bytes : 0;
+          const asked = ledgerOn ? bytes : 0;
           count(admitted ? 'paste started' : 'paste refused or empty');
           if (!settled) {
             // It went on to wait for its decode, whatever the model said: it is in flight and must be finished at the end.

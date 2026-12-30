@@ -23,7 +23,7 @@ import App from '../App.tsx';
 import { E2E_DEFAULT_DOCUMENT_STORAGE_KEY } from '../testing/e2e-startup.ts';
 import type { Action, StoreData } from '../contexts/StoreContext.tsx';
 import type { LayersRecord } from '../contexts/layer-types.ts';
-import { createStoreWorkspace } from '../contexts/store-workspace.ts';
+import type { EditorWorkspace } from '../contexts/WorkspaceContext.tsx';
 import { downloadBlob, saveImageToDisk } from '../contexts/image-load-save-utils.ts';
 import { renderExportCanvas } from '../contexts/export-canvas.ts';
 import { savePsd } from '../contexts/psd-utils.ts';
@@ -39,10 +39,22 @@ const captured = vi.hoisted(() => ({
   layers: null as unknown,
   history: null as unknown,
   optionalStoreResults: [] as unknown[],
+  workspace: null as EditorWorkspace | null,
   /** When set, `handleImageSave` calls are parked here instead of running, to hold the acknowledgement. */
   heldAcknowledgements: null as null | Array<() => void>,
 }));
 
+vi.mock('../contexts/WorkspaceContext.tsx', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../contexts/WorkspaceContext.tsx')>();
+  return {
+    ...actual,
+    useEditorWorkspace: () => {
+      const owner = actual.useEditorWorkspace();
+      captured.workspace = owner;
+      return owner;
+    },
+  };
+});
 vi.mock('../hooks/useApp.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../hooks/useApp.ts')>();
   return {
@@ -467,10 +479,8 @@ describe('(5) an export already accepted keeps going; a stale acknowledgement do
   }
 
   function workspaceOverLiveStore() {
-    return createStoreWorkspace({
-      getCurrentState: live,
-      dispatch: (action) => (captured.dispatch as (action: Action) => void)(action),
-    });
+    if (!captured.workspace) throw new Error('Workspace not mounted');
+    return captured.workspace;
   }
 
   it('the active photo changes during the encode: the export finishes, the other photo stays dirty and keeps its name', async () => {
@@ -478,7 +488,6 @@ describe('(5) an export already accepted keeps going; a stale acknowledgement do
     const a = live().documentId;
     const binding = workspaceOverLiveStore();
     act(() => {
-      binding.adoptLive('a.png');
       expect(binding.addPhoto({ label: 'b.png', payload: replacementPayload('photo-b', true) }).ok).toBe(true);
     });
     expect(live().documentId).toBe('photo-b');
@@ -498,7 +507,7 @@ describe('(5) an export already accepted keeps going; a stale acknowledgement do
     const binding = workspaceOverLiveStore();
     let a = '';
     act(() => {
-      a = binding.adoptLive('a.png')!;
+      a = binding.workspace.getSnapshot().activeId!;
       expect(binding.addPhoto({ label: 'b.png', payload: replacementPayload('photo-b', true) }).ok).toBe(true);
     });
     await act(async () => {
@@ -537,7 +546,6 @@ describe('(5) an export already accepted keeps going; a stale acknowledgement do
     const deliver = await finishEncodeHoldingAcknowledgement();
     const binding = workspaceOverLiveStore();
     act(() => {
-      binding.adoptLive('a.png');
       expect(binding.addPhoto({ label: 'b.png', payload: replacementPayload('photo-b', true) }).ok).toBe(true);
     });
     await deliver();

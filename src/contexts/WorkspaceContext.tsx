@@ -1,14 +1,9 @@
-import {
-  createContext,
-  useContext,
-  useEffect,
-  useLayoutEffect,
-  useState,
-  useSyncExternalStore,
-  type ReactNode,
-} from 'react';
+import { createContext, useContext, useLayoutEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useStore } from './StoreContext.tsx';
-import { createStoreWorkspace, livePhotoSlot } from './store-workspace.ts';
+import type { EditorAuthority } from './editor-authority.ts';
+export { WorkspaceProvider } from './StoreContext.tsx';
+import { createStoreWorkspace, livePhotoSlot, type ObservedPhotoSlot } from './store-workspace.ts';
+import type { SessionRegistry } from '../engine/workspace/session-registry.ts';
 import { isDocumentGestureOpen } from '../hooks/document-gesture.ts';
 import { hasFilterGalleryDraftOwners } from '../hooks/filter-gallery-draft.ts';
 import { hasLayerWork } from '../hooks/layer-work.ts';
@@ -30,8 +25,98 @@ import {
   viewTransformOf,
 } from './view-state.ts';
 
-export type EditorWorkspace = ReturnType<typeof createStoreWorkspace>;
+type WorkspaceBinding = ReturnType<typeof createStoreWorkspace>;
+type PhotoObservation = Readonly<ObservedPhotoSlot & { live: boolean }>;
+
+/** The mounted editor exposes only semantic operations and value observations. The live binding and its registry writers
+ * remain in the provider closure. No parked slice, History record, canvas or bitmap crosses this read boundary. */
+function createEditorFacade(binding: WorkspaceBinding) {
+  type InternalSnapshot = ReturnType<WorkspaceBinding['workspace']['getSnapshot']>;
+  type Observation = Readonly<Pick<SessionRegistry<PhotoObservation>, 'sessions' | 'activeId' | 'activationEpoch'>>;
+  // A read cache must not become a second persistent holder of a closed or superseded parked slice.
+  const snapshots = new WeakMap<InternalSnapshot, Observation>();
+  const records = new WeakMap<InternalSnapshot['sessions'][number], Observation['sessions'][number]>();
+  const getSnapshot = (): Observation => {
+    const current = binding.workspace.getSnapshot();
+    const cached = snapshots.get(current);
+    if (cached) return cached;
+    const sessions = current.sessions.map((record) => {
+      const { id, label, revision, branchRevision, data } = record;
+      const live = id === current.activeId;
+      const previous = records.get(record);
+      if (previous?.data.live === live) return previous;
+      const observed = Object.freeze({
+        id,
+        label,
+        revision,
+        branchRevision,
+        data: Object.freeze({
+          documentId: data.documentId,
+          hasImage: data.hasImage,
+          hasUnsavedChanges: data.hasUnsavedChanges,
+          live,
+        }),
+      });
+      records.set(record, observed);
+      return observed;
+    });
+    const observed = Object.freeze({
+      activeId: current.activeId,
+      activationEpoch: current.activationEpoch,
+      sessions: Object.freeze(sessions),
+    });
+    snapshots.set(current, observed);
+    return observed;
+  };
+  return {
+    workspace: {
+      getSnapshot,
+      subscribe: binding.workspace.subscribe,
+      switchTo: binding.workspace.switchTo,
+    },
+    addPhoto: binding.addPhoto,
+    closePhoto: binding.closePhoto,
+    closeActiveWithoutNeighbor: binding.closeActiveWithoutNeighbor,
+    closeNeighbor: binding.closeNeighbor,
+    releaseFailed: binding.releaseFailed,
+    activateFromShell: binding.activateFromShell,
+    observeLive: binding.observeLive,
+    captureLivePresentationToken: binding.captureLivePresentationToken,
+    checkLivePresentationToken: binding.checkLivePresentationToken,
+  } as const;
+}
+
+export type EditorWorkspace = ReturnType<typeof createEditorFacade>;
 const WorkspaceContext = createContext<EditorWorkspace | null>(null);
+
+/** A presentation mount can go away while its Store and registry survive. Reads share the canonical snapshot,
+ * but a detached facade cannot start a new semantic command, even if a stale caller retained it. */
+function createConsumerFacade(core: EditorWorkspace) {
+  let attached = false;
+  const busy = Object.freeze({ ok: false as const, reason: 'busy' as const });
+  const facade: EditorWorkspace = Object.freeze({
+    ...core,
+    workspace: Object.freeze({
+      ...core.workspace,
+      switchTo: (id: unknown) => (attached ? core.workspace.switchTo(id) : Promise.resolve(busy)),
+    }),
+    addPhoto: (request: Parameters<EditorWorkspace['addPhoto']>[0]) => (attached ? core.addPhoto(request) : busy),
+    closePhoto: (...args: Parameters<EditorWorkspace['closePhoto']>) =>
+      attached ? core.closePhoto(...args) : Promise.resolve(busy),
+    closeActiveWithoutNeighbor: (id: string) => (attached ? core.closeActiveWithoutNeighbor(id) : busy),
+    activateFromShell: (id: string) => (attached ? core.activateFromShell(id) : Promise.resolve(busy)),
+    captureLivePresentationToken: () => (attached ? core.captureLivePresentationToken() : null),
+  });
+  return {
+    facade,
+    attach: () => {
+      attached = true;
+      return () => {
+        attached = false;
+      };
+    },
+  };
+}
 
 type StoreHost = { store: ReturnType<typeof useStore>[0]; dispatch: ReturnType<typeof useStore>[1] };
 
@@ -104,14 +189,15 @@ function resetPhotoView(): void {
   ]);
 }
 
-function makeOwner(initial: StoreHost) {
+function makeOwner(initial: StoreHost, authority: EditorAuthority) {
   let current = initial;
   let composing = false;
+  let attachments = 0;
   /** The document React last committed. Null once the provider is gone. */
   let committedId: string | null = null;
   /** Photos published since that commit. The next one draws whichever is live by then, so it ends every wait. */
   let awaitingCommit: (() => void)[] = [];
-  return {
+  const controller = {
     /** The canvas area has drawn the document React just committed: this provider's layout effects run after its children's. */
     committed(documentId: string | null) {
       committedId = documentId;
@@ -126,6 +212,7 @@ function makeOwner(initial: StoreHost) {
       current = next;
     },
     workspace: createStoreWorkspace({
+      authority,
       canTransition: () => {
         const live = current.store.getCurrentState();
         return (
@@ -167,12 +254,42 @@ function makeOwner(initial: StoreHost) {
         }).then(nextPaint),
     }),
   };
+  const start = () => controller.setComposing(true);
+  const end = () => controller.setComposing(false);
+  return {
+    ...controller,
+    facade: createEditorFacade(controller.workspace),
+    attach() {
+      if (++attachments === 1) {
+        document.addEventListener('compositionstart', start, true);
+        document.addEventListener('compositionend', end, true);
+      }
+      let detached = false;
+      return () => {
+        if (detached) return;
+        detached = true;
+        if (--attachments !== 0) return;
+        document.removeEventListener('compositionstart', start, true);
+        document.removeEventListener('compositionend', end, true);
+        controller.setComposing(false);
+        controller.workspace.cancelPendingOperations();
+        controller.committed(null);
+      };
+    },
+  };
 }
 
 /** A single workspace binding for the lifetime of the enclosing StoreProvider. */
-export function WorkspaceProvider({ children }: { children: ReactNode }) {
+export function WorkspaceProviderWithAuthority({
+  children,
+  authority,
+}: {
+  children: ReactNode;
+  authority: EditorAuthority;
+}) {
   const [store, dispatch] = useStore();
-  const [owner] = useState(() => makeOwner({ store, dispatch }));
+  const [owner] = useState(() => authority.workspace(() => makeOwner({ store, dispatch }, authority)));
+  const [consumer] = useState(() => createConsumerFacade(owner.facade));
   const { workspace } = owner;
   useLayoutEffect(() => {
     owner.update({ store, dispatch });
@@ -202,20 +319,15 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       workspace.workspace.update(active.id, { label: live.fileName, data: active.data });
     }
   }, [owner, store, dispatch, workspace]);
-  useEffect(() => {
-    const start = () => owner.setComposing(true);
-    const end = () => owner.setComposing(false);
-    document.addEventListener('compositionstart', start, true);
-    document.addEventListener('compositionend', end, true);
+  useLayoutEffect(() => {
+    const detachOwner = owner.attach();
+    const detachConsumer = consumer.attach();
     return () => {
-      document.removeEventListener('compositionstart', start, true);
-      document.removeEventListener('compositionend', end, true);
-      owner.setComposing(false);
-      workspace.cancelPendingOperations();
-      owner.committed(null);
+      detachConsumer();
+      detachOwner();
     };
-  }, [owner, workspace]);
-  return <WorkspaceContext.Provider value={workspace}>{children}</WorkspaceContext.Provider>;
+  }, [owner, consumer]);
+  return <WorkspaceContext.Provider value={consumer.facade}>{children}</WorkspaceContext.Provider>;
 }
 
 /** The workspace, or null outside a WorkspaceProvider, for state that is kept per open photo. */

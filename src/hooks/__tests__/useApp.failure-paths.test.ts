@@ -355,15 +355,20 @@ describe('useApp failure paths', () => {
 
   describe('while a file decodes (PEWORK-1749)', () => {
     const decodeToken = Symbol('held-decode');
-    beforeEach(() => openPhysicalScope().decoding.set(decodeToken, 'held.png'));
-    afterEach(() => openPhysicalScope().decoding.delete(decodeToken));
+    const holdDecode = () => {
+      openPhysicalScope().hold(decodeToken);
+      openPhysicalScope().startDecoding(decodeToken, 'held.png');
+    };
+    const endDecode = () => openPhysicalScope().release(decodeToken);
+    beforeEach(holdDecode);
+    afterEach(endDecode);
 
     it('refuses a switch to another tool before it commits, discards or cancels anything', () => {
       harness.state.toolName = 'draw';
       // A stroke that began before the decode held the page (a decode cannot start over one, so the order is the stroke first).
-      openPhysicalScope().decoding.delete(decodeToken);
+      endDecode();
       expect(claimDocumentGesture('paint-stroke', 1)).toBe(true);
-      openPhysicalScope().decoding.set(decodeToken, 'held.png');
+      holdDecode();
       expect(useApp().goToTool('paint-bucket')).toBe(false);
       // Not even the stroke's pending edit is cancelled: a refused switch leaves the tool and what it holds as they were.
       expect(isDocumentGestureOpen()).toBe(true);
@@ -381,7 +386,7 @@ describe('useApp failure paths', () => {
 
     it('works as before once the decode has ended', () => {
       harness.state.toolName = 'draw';
-      openPhysicalScope().decoding.delete(decodeToken);
+      endDecode();
       expect(useApp().goToTool('paint-bucket')).toBe(true);
       expect(harness.layerMocks.commitDirtyTool).toHaveBeenCalledOnce();
       expect(harness.dispatch).toHaveBeenCalledExactlyOnceWith({ type: 'SET_TOOL_NAME', payload: 'paint-bucket' });

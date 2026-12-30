@@ -1458,7 +1458,8 @@ describe('DesktopHeader menu commands', () => {
     ['image-menu-canvas-size-button', 'Canvas Size'],
   ])('opens no %s dialog while a file is being opened', (testId, dialog) => {
     const held = Symbol('held open');
-    openPhysicalScope().decoding.set(held, 'held.png');
+    expect(openPhysicalScope().hold(held)).toBe(true);
+    expect(openPhysicalScope().startDecoding(held, 'held.png')).toBe(true);
     try {
       renderHeader();
       openMenu('Image');
@@ -1466,7 +1467,7 @@ describe('DesktopHeader menu commands', () => {
       expect(screen.queryByRole('dialog', { name: dialog })).toBeNull();
       expect(screen.queryByTestId('header-image-menu')).toBeNull();
     } finally {
-      openPhysicalScope().decoding.delete(held);
+      openPhysicalScope().release(held);
     }
   });
 

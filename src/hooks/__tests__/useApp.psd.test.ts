@@ -425,6 +425,8 @@ describe('useApp PSD replacement', () => {
       undefined,
       expect.any(Function),
       // The import was given no custody to publish under.
+      undefined,
+      // ...and so no receipt of a decoded result.
       undefined
     );
     expect(mocks.createLayerFromBitmap.mock.calls[0][2]?.()).toBe(true);

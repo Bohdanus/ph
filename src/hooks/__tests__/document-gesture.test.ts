@@ -4,10 +4,12 @@ import {
   documentGestureEnd,
   isDocumentGestureOpen,
   readDocumentGesture,
+  refuseWhileDocumentGestureOpen,
   releaseDocumentGesture,
   resetDocumentGestures,
   subscribeDocumentGesture,
 } from '../document-gesture';
+import { openPhysicalScope } from '../../contexts/open-physical-scope';
 
 describe('document-gesture', () => {
   // The slot is module-level, which is the point of the module and also its one
@@ -16,6 +18,24 @@ describe('document-gesture', () => {
   // itself under test below rather than assumed.
   afterEach(() => {
     resetDocumentGestures();
+  });
+
+  it('refuses a claim while a topology command holds the page, and claims again once it gives it back (PEMSG-8104)', () => {
+    const owner = {};
+    expect(openPhysicalScope().beginTopology(owner)).toBe(true);
+    expect(claimDocumentGesture('rectangular-selection', 1)).toBe(false);
+    expect(isDocumentGestureOpen()).toBe(false);
+    openPhysicalScope().endTopology(owner);
+    expect(claimDocumentGesture('rectangular-selection', 1)).toBe(true);
+  });
+
+  it('the shared command helper refuses while a topology command holds the page, and not once it gives it back (PEMSG-8127)', () => {
+    const owner = {};
+    expect(refuseWhileDocumentGestureOpen()).toBe(false);
+    openPhysicalScope().beginTopology(owner);
+    expect(refuseWhileDocumentGestureOpen()).toBe(true);
+    openPhysicalScope().endTopology(owner);
+    expect(refuseWhileDocumentGestureOpen()).toBe(false);
   });
 
   it('reports no gesture before anything claims one', () => {

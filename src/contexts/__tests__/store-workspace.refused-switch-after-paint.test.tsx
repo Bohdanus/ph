@@ -11,6 +11,12 @@
  */
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { withFixtureTopology } from '../../__tests__/fixtures/editorAuthorityProbe.ts';
+vi.mock('../editor-authority.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../editor-authority.ts')>();
+  const { observeEditorAuthorityFactory } = await import('../../__tests__/fixtures/editorAuthorityProbe.ts');
+  return observeEditorAuthorityFactory(actual);
+});
 
 import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
 import { createStoreWorkspace, type StoreWorkspaceHost } from '../store-workspace.ts';
@@ -67,7 +73,13 @@ afterEach(() => {
 function twoPhotos(holdPaint: boolean) {
   const ledger = new WorkspaceMemoryLedger(1_000_000_000);
   setExportMemoryPolicy({ ledger, canvasCopies: 1, encoderCopies: 0, qualified: true });
-  const { result } = renderHook(() => useStore(), { wrapper: StoreProvider });
+  const { result } = renderHook(
+    () => {
+      const [store, dispatch] = useStore();
+      return [store, withFixtureTopology(store.getCurrentState, dispatch)] as ReturnType<typeof useStore>;
+    },
+    { wrapper: StoreProvider }
+  );
   const paint: { finish: () => void } = { finish: () => undefined };
   const host: StoreWorkspaceHost = {
     getCurrentState: () => result.current[0].getCurrentState(),

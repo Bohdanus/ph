@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { AssetRegistry } from '../asset-registry.ts';
+import { AssetRegistry, getAssetRegistry } from '../asset-registry.ts';
 import {
   deriveReplaceLayerSourceEntry,
   editableSourceReplacementFromEntry,
@@ -327,7 +327,7 @@ describe('deriveReplaceLayerSourceEntry', () => {
     // The append boundary's `translate()` sees no store, so this is what makes a
     // source edit appendable rather than conversion-only. Asserted by calling it
     // with nothing: a signature demanding a registry would not compile here.
-    const registerBaseline = vi.spyOn(AssetRegistry.prototype, 'registerBaseline');
+    const registerBaseline = vi.spyOn(Object.getPrototypeOf(getAssetRegistry()) as AssetRegistry, 'registerBaseline');
     try {
       expect(deriveReplaceLayerSourceEntry(sourceEdit(toolSource(secondText, secondBox)))).not.toBeNull();
       expect(registerBaseline).not.toHaveBeenCalled();

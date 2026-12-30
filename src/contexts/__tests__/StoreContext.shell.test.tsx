@@ -1,6 +1,12 @@
 import { act, renderHook } from '@testing-library/react';
 import { useLayoutEffect, type ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { withFixtureTopology } from '../../__tests__/fixtures/editorAuthorityProbe.ts';
+vi.mock('../editor-authority.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../editor-authority.ts')>();
+  const { observeEditorAuthorityFactory } = await import('../../__tests__/fixtures/editorAuthorityProbe.ts');
+  return observeEditorAuthorityFactory(actual);
+});
 
 import { createWorkspaceStore } from '../../engine/workspace/workspace-store.ts';
 import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
@@ -65,7 +71,8 @@ function replaceAction(documentId: string, tag: string, retainOutgoing: boolean)
 
 type Harness = { current: ReturnType<typeof useHarness> };
 function useHarness() {
-  const [store, dispatch] = useStore();
+  const [store, rawDispatch] = useStore();
+  const dispatch = withFixtureTopology(store.getCurrentState, rawDispatch);
   return { store, dispatch };
 }
 const live = (result: Harness): StoreData => result.current.store.getCurrentState();
@@ -272,7 +279,8 @@ describe('leaving the shell', () => {
     let returnTo: DocumentSlice | null = null;
     // Reacts in the layout phase of the commit that shows the shell, before that commit's passive cleanups.
     function ReactivateAtOnce({ children }: { children: ReactNode }) {
-      const [store, dispatch] = useStore();
+      const [store, rawDispatch] = useStore();
+      const dispatch = withFixtureTopology(store.getCurrentState, rawDispatch);
       useLayoutEffect(() => {
         if (!returnTo || !store.isWorkspaceShell()) return;
         const incoming = returnTo;

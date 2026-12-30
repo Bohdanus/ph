@@ -1,6 +1,12 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { useLayoutEffect, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { withFixtureTopology } from '../../../__tests__/fixtures/editorAuthorityProbe.ts';
+vi.mock('../../../contexts/editor-authority.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../contexts/editor-authority.ts')>();
+  const { observeEditorAuthorityFactory } = await import('../../../__tests__/fixtures/editorAuthorityProbe.ts');
+  return observeEditorAuthorityFactory(actual);
+});
 
 import { SmudgeToolArea } from '../SmudgeToolArea.tsx';
 import { StoreProvider, useStore } from '../../../contexts/StoreContext.tsx';
@@ -127,7 +133,8 @@ type Probe = {
 };
 const probe: { current: Probe | null } = { current: null };
 const ProbeHost = () => {
-  const [store, dispatch] = useStore();
+  const [store, rawDispatch] = useStore();
+  const dispatch = withFixtureTopology(store.getCurrentState, rawDispatch);
   const layers = useLayers();
   const history = useHistory();
   // Every render: the test always drives the latest closures, as a component would.

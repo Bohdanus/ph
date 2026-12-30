@@ -214,7 +214,8 @@ describe('frame backing lifetime during nested Sample All Layers replay', () => 
           vi.unstubAllGlobals();
         }
       }
-      for (const canvas of frameCanvases) expect([canvas.width, canvas.height]).toEqual([1, 1]);
+      // The root's exact compositor receipt now retires both dimensions to zero, not a 1px placeholder.
+      for (const canvas of frameCanvases) expect([canvas.width, canvas.height]).toEqual([0, 0]);
       expect(allBitmaps.length).toBeGreaterThan(0);
       for (const bitmap of allBitmaps) expect(bitmap.close).toHaveBeenCalledTimes(1);
     }

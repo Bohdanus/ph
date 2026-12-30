@@ -1,4 +1,5 @@
-import { act, renderHook } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
+import { pageView } from '../open-physical-scope.ts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { StoreProvider, useStore } from '../StoreContext.tsx';
@@ -7,21 +8,15 @@ import { documentFrameFromSize } from '../document-frame.ts';
 import type { BitmapSource, SelectionClipboard } from '../general-types.ts';
 import type { Layer, LayersRecord } from '../layer-types.ts';
 import { NEW_LAYER_ACTION, OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
-import { readPixelSource, stubPixelOffscreenCanvas } from '../../__tests__/fixtures/pixelCanvas.ts';
+import { ownedBitmapFrom, readPixelSource, stubPixelOffscreenCanvas } from '../../__tests__/fixtures/pixelCanvas.ts';
 
 /**
- * Two in-app pastes into one document, both started before either publishes (PEWORK-618).
- *
- * `pasteSelectionClipboard` picks the "Layer N" source name from the layer list it sees BEFORE it
- * awaits `createLayerFromBitmap`, and `createLayerFromBitmap` awaits the raster materialisation and
- * only then rebases the append against the live layers. So two overlapping pastes hand the factory
- * the SAME source name. What a layer is finally called is decided later, by
- * `deriveLayerNameAndOrder` against the live layer set inside the append, which appends the order
- * and bumps it until the label is unused.
- *
- * The real store, the real `useLayers` and the real clipboard caller run here; only the
- * materialisation (`createImageBitmap`) is a deferred fixture the test resolves explicitly.
- * Nothing uses a timer.
+ * First-wins admission for clipboard producers (PEDEC-50). A held in-app
+ * paste must refuse an independent second paste before materializing pixels;
+ * when the actual accepted paste and its presentation settle, a fresh retry
+ * uses the next source and preserves distinct layers, labels and history.
+ * The real Store/useLayers/clipboard path is used; only native conversion
+ * is controlled by a deferred fixture.
  */
 
 vi.mock('../layer-renderer.ts', async (importOriginal) => {
@@ -135,6 +130,7 @@ const settle = async (index: number, until?: Promise<boolean>) => {
     if (until) await until;
     else await Promise.resolve();
   });
+  if (until) await waitFor(() => expect(pageView().heavyHeld()).toBe(false));
 };
 
 const newLayerRows = (result: Harness) =>
@@ -160,11 +156,14 @@ beforeEach(() => {
       // discriminator depends on that function keeping the name `immutableRaster`; renaming it makes every call resolve
       // at once and the race this file exercises is no longer set up.
       if (!new Error().stack?.includes('immutableRaster')) {
-        return Promise.resolve({
-          width: source.width,
-          height: source.height,
-          close: vi.fn(),
-        } as unknown as ImageBitmap);
+        // Waiting for accepted presentation means the renderer's conversion
+        // must model real pixels too, rather than a dimension-only object.
+        const pixels = readPixelSource(source);
+        return Promise.resolve(
+          pixels
+            ? ownedBitmapFrom({ ...pixels, data: new Uint8ClampedArray(pixels.data) } as ImageData)
+            : ({ width: source.width, height: source.height, close: vi.fn() } as unknown as ImageBitmap)
+        );
       }
       // Snapshot the clone now, so the materialised raster carries the pixels this paste started with.
       const snapshot = source.transferToImageBitmap!();
@@ -185,78 +184,76 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('overlapping in-app pastes into one document (PEWORK-618)', () => {
+describe('first-wins in-app paste and fresh retry (PEDEC-50 / PEWORK-618)', () => {
   const baseIds = ['base'];
   const ordinary = () => ({ base: baseLayer('base', 'Layer 1', 0) });
 
-  it('materialises each paste from its own clipboard pixels, and both are in flight together', async () => {
+  it('first admitted paste keeps its own pixels while an independent overlapping paste is refused', async () => {
     const result = setup(ordinary());
     const a = startPaste(result, RED);
     const b = startPaste(result, BLUE);
-
-    expect(deferreds.map((entry) => entry.startedWith)).toEqual([RED, BLUE]);
+    expect(deferreds.map((entry) => entry.startedWith)).toEqual([RED]);
     expect(addedLayers(result, baseIds)).toEqual([]);
-
-    await settle(0);
-    await settle(1);
-    await expect(Promise.all([a, b])).resolves.toEqual([true, true]);
+    await expect(b).resolves.toBe(false);
+    await settle(0, a);
+    await expect(a).resolves.toBe(true);
+    const retry = startPaste(result, BLUE);
+    expect(deferreds.map((entry) => entry.startedWith)).toEqual([RED, BLUE]);
+    await settle(1, retry);
+    await expect(retry).resolves.toBe(true);
   });
 
   it.each([
-    ['B settles before A', [1, 0]],
-    ['A settles before B (control order)', [0, 1]],
-  ])('%s: both appends are accepted, no append is lost, and the labels stay distinct', async (_label, order) => {
+    ['red first', RED, BLUE],
+    ['blue first', BLUE, RED],
+  ])(
+    '%s: refused overlap and fresh retry preserve both exact accepted layers and history',
+    async (_label, first, second) => {
+      const result = setup(ordinary());
+      const a = startPaste(result, first);
+      const b = startPaste(result, second);
+      expect(deferreds).toHaveLength(1);
+      await expect(b).resolves.toBe(false);
+      await settle(0, a);
+      await expect(a).resolves.toBe(true);
+      const retry = startPaste(result, second);
+      await settle(1, retry);
+      await expect(retry).resolves.toBe(true);
+      const added = addedLayers(result, baseIds);
+      expect(Object.keys(result.current.store.layers)).toHaveLength(3);
+      expect(added).toHaveLength(2);
+      expect(result.current.store.layers.base).toBeDefined();
+      expect(new Set(added.map((layer) => layer.id)).size).toBe(2);
+      expect(new Set(added.map((layer) => layer.name)).size).toBe(2);
+      expect(new Set(added.map((layer) => layer.order)).size).toBe(2);
+      const rows = newLayerRows(result);
+      expect(rows).toHaveLength(2);
+      expect(rows.map((row) => row.layerId)).toEqual(added.map((layer) => layer.id));
+      expect((added[0]!.source as { bitmap: unknown }).bitmap).toBe(deferreds[0]!.bitmap);
+      expect((added[1]!.source as { bitmap: unknown }).bitmap).toBe(deferreds[1]!.bitmap);
+      expect(firstPixel(added[0]!)).toEqual(first);
+      expect(firstPixel(added[1]!)).toEqual(second);
+      expect(deferreds.every((entry) => entry.bitmap.close.mock.calls.length === 0)).toBe(true);
+    }
+  );
+
+  it('fresh retry after refusal preserves generated-label uniqueness', async () => {
     const result = setup(ordinary());
     const a = startPaste(result, RED);
     const b = startPaste(result, BLUE);
-    const deferredRasterRequests = deferreds.length;
-    expect(deferredRasterRequests).toBe(2);
-
-    for (const index of order) await settle(index);
-    await expect(Promise.all([a, b])).resolves.toEqual([true, true]);
-
+    await expect(b).resolves.toBe(false);
+    await settle(0, a);
+    await expect(a).resolves.toBe(true);
+    const retry = startPaste(result, BLUE);
+    await settle(1, retry);
+    await expect(retry).resolves.toBe(true);
     const added = addedLayers(result, baseIds);
-    // No lost append: the base layer plus both pastes remain.
-    expect(Object.keys(result.current.store.layers)).toHaveLength(3);
-    expect(added).toHaveLength(2);
-    expect(result.current.store.layers.base).toBeDefined();
-    // Both accepted layers have distinct identities, labels and orders.
-    expect(new Set(added.map((layer) => layer.id)).size).toBe(2);
-    expect(new Set(added.map((layer) => layer.name)).size).toBe(2);
-    expect(new Set(added.map((layer) => layer.order)).size).toBe(2);
-    // Two history rows, each naming its own layer, in append order.
-    const rows = newLayerRows(result);
-    expect(rows).toHaveLength(2);
-    expect(rows.map((row) => row.layerId)).toEqual(added.map((layer) => layer.id));
-    // Each paste kept its own pixels, whichever settled first.
-    const redLayer = added.find((layer) => layer.bitmap === deferreds[0]!.bitmap)!;
-    const blueLayer = added.find((layer) => layer.bitmap === deferreds[1]!.bitmap)!;
-    expect(firstPixel(redLayer)).toEqual(RED);
-    expect(firstPixel(blueLayer)).toEqual(BLUE);
-    // The layer that settled first is appended first.
-    expect(added[0]!.bitmap).toBe(deferreds[order[0]!]!.bitmap);
-    expect(deferreds.every((entry) => entry.bitmap.close.mock.calls.length === 0)).toBe(true);
-  });
-
-  it('documents: both pastes hand the factory the same source name, but the final labels are made unique at append', async () => {
-    const result = setup(ordinary());
-    const a = startPaste(result, RED);
-    const b = startPaste(result, BLUE);
-    await settle(1);
-    await settle(0);
-    await Promise.all([a, b]);
-
-    const added = addedLayers(result, baseIds);
-    // Observed: the name computed BEFORE the await is identical for A and B ("Layer 2": max + 1 over
-    // the one existing "Layer 1")...
     expect(added.map(sourceName)).toEqual(['Layer 2', 'Layer 2']);
-    // ...but the persisted label is derived from the LIVE layer set at append time, so the later append
-    // sees the earlier one and the labels differ. Label is not identity: the ids are what the history rows hold.
     expect(added.map((layer) => layer.name)).toEqual(['Layer 2 1', 'Layer 2 2']);
     expect(new Set(added.map((layer) => layer.name)).size).toBe(2);
   });
 
-  it('control: sequential pastes produce the same final labels as the overlapping pair', async () => {
+  it('control: sequential pastes produce the same final labels without an overlapping pair', async () => {
     const result = setup(ordinary());
     const a = startPaste(result, RED);
     await settle(0, a);
@@ -273,7 +270,7 @@ describe('overlapping in-app pastes into one document (PEWORK-618)', () => {
     expect(firstPixel(added[1]!)).toEqual(BLUE);
   });
 
-  it('preserves manual duplicate labels and never reuses one for an overlapping paste', async () => {
+  it('preserves manual duplicate labels and never reuses one for a fresh retry', async () => {
     const layers = {
       base: baseLayer('base', 'Layer 1', 0),
       dupe: baseLayer('dupe', 'Layer 1', 1),
@@ -282,9 +279,12 @@ describe('overlapping in-app pastes into one document (PEWORK-618)', () => {
     const result = setup(layers);
     const a = startPaste(result, RED);
     const b = startPaste(result, BLUE);
-    await settle(1);
-    await settle(0);
-    await expect(Promise.all([a, b])).resolves.toEqual([true, true]);
+    await expect(b).resolves.toBe(false);
+    await settle(0, a);
+    await expect(a).resolves.toBe(true);
+    const retry = startPaste(result, BLUE);
+    await settle(1, retry);
+    await expect(retry).resolves.toBe(true);
 
     const live = result.current.store.layers;
     // The two user-made "Layer 1" layers are untouched, as is the pre-existing "Layer 2 3".
@@ -324,15 +324,17 @@ describe('overlapping in-app pastes into one document (PEWORK-618)', () => {
       });
     });
     const b = startPaste(result, BLUE);
-
-    await settle(0);
+    await expect(b).resolves.toBe(false);
+    expect(deferreds).toHaveLength(1);
+    await settle(0, a);
     // Refused, not lost: the stale paste returns false and releases the raster it materialised.
     await expect(a).resolves.toBe(false);
     expect(deferreds[0]!.bitmap.close).toHaveBeenCalledOnce();
     expect(Object.keys(result.current.store.layers)).toEqual(['fresh']);
 
-    await settle(1);
-    await expect(b).resolves.toBe(true);
+    const fresh = startPaste(result, BLUE);
+    await settle(1, fresh);
+    await expect(fresh).resolves.toBe(true);
     const live = result.current.store.layers;
     expect(Object.keys(live)).toHaveLength(2);
     expect(live.fresh).toBeDefined();

@@ -327,8 +327,12 @@ describe('internal Paste: the ledger answers before anything is allocated (PEWOR
       expect(harness.result.current.status?.refusal ?? null).toBeNull();
       expect(layerCount(harness)).toBe(2);
       expect([...readPixelSource(pastedLayer(harness).bitmap)!.data]).toEqual(clipPixels);
-      // The probe, then the append's own admission: nothing else touched the ledger between them.
-      expect(reserve).toHaveBeenCalledTimes(2);
+      // A bytes-only probe, then the exact clone, then the immutable result beside its held source.
+      expect(reserve.mock.calls).toEqual([
+        [rgba8(width, height), rgba8(width, height)],
+        [rgba8(width, height), 0],
+        [rgba8(width, height), 0],
+      ]);
       // The charge is the layer's raster alone, and the paste's temporary surface was retired exactly once.
       expect(used(ledger)).toEqual({
         live: rgba8(width, height) + (held === 'photo' ? other : 0),
@@ -419,7 +423,7 @@ describe('internal Paste: the ledger answers before anything is allocated (PEWOR
       await vi.waitFor(() => expect(finish).toBeDefined());
     });
     // Admitted and held while the append copies.
-    expect(used(ledger)).toEqual({ live: 0, unmaterialized: rgba8(2, 2), headroom: rgba8(2, 2) });
+    expect(used(ledger)).toEqual({ live: rgba8(2, 2), unmaterialized: rgba8(2, 2), headroom: 0 });
     replaceDocument(harness);
     await act(async () => {
       finish();
@@ -768,9 +772,7 @@ describe('system PNG: the header is measured and the ledger answers before the d
       await act(async () => {
         requests.push(harness.result.current.clipboard.pasteSystemClipboardImage());
         requests.push(harness.result.current.clipboard.pasteSystemClipboardImage());
-        await vi.waitFor(() =>
-          expect(releases.length + (harness.result.current.status?.refusal ? 1 : 0)).toBeGreaterThan(0)
-        );
+        await vi.waitFor(() => expect(releases.length).toBe(1));
       });
       return { harness, ledger, releases, requests };
     }
@@ -788,15 +790,18 @@ describe('system PNG: the header is measured and the ledger answers before the d
       expect(used(ledger)).toEqual({ live: rgba8(2, 2), unmaterialized: 0, headroom: 0 });
     });
 
-    it('admits both when the ledger holds two, and charges each its own raster', async () => {
+    it('admits only one even when the ledger holds two; after settlement a new paste is admitted', async () => {
       const { harness, ledger, releases, requests } = await raced(4 * rgba8(2, 2));
-      expect(used(ledger)).toEqual({ live: 0, unmaterialized: 2 * rgba8(2, 2), headroom: 2 * rgba8(2, 2) });
+      expect(used(ledger)).toEqual({ live: 0, unmaterialized: rgba8(2, 2), headroom: rgba8(2, 2) });
       let results: boolean[] = [];
       await act(async () => {
         for (const release of releases) release();
         results = await Promise.all(requests);
       });
-      expect(results).toEqual([true, true]);
+      expect(results).toEqual([true, false]);
+      expect(layerCount(harness)).toBe(2);
+      decode.mockImplementation(copyPixels);
+      expect(await pasteSystem(harness)).toBe(true);
       expect(layerCount(harness)).toBe(3);
       expect(used(ledger)).toEqual({ live: 2 * rgba8(2, 2), unmaterialized: 0, headroom: 0 });
       replaceDocument(harness);

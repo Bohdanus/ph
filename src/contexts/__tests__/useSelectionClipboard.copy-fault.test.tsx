@@ -24,6 +24,9 @@ vi.mock('../../util/release-canvas.ts', async (importOriginal) => {
 });
 
 import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
+import { setExportMemoryPolicy } from '../export-memory-gate.ts';
+import { pageView } from '../open-physical-scope.ts';
+import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
 import { WorkspaceProvider, useEditorWorkspace } from '../WorkspaceContext.tsx';
 import { useSelectionClipboard } from '../useSelectionClipboard.ts';
 import { getAssetRegistry } from '../asset-registry.ts';
@@ -155,6 +158,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  setExportMemoryPolicy(null);
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   for (const id of DOCS) getAssetRegistry().disposeDocument(id);
@@ -220,6 +224,78 @@ const failNextContext = (make: () => never) =>
 const givenBackOnce = (made: { canvas: OffscreenCanvas }) =>
   released.calls.filter((canvas) => canvas === made.canvas).length;
 
+it('keeps the parent reservation until a bound child with a failed reset is physically settled', () => {
+  const harness = setup();
+  commit(harness);
+  const ledger = new WorkspaceMemoryLedger(1024);
+  setExportMemoryPolicy({ ledger, canvasCopies: 1, encoderCopies: 0, qualified: true });
+  expect(copy(harness)).toBe(true);
+  const previous = live(harness).selectionClipboard;
+  act(() => {
+    harness.result.current.dispatch({
+      type: 'COMMIT_SELECTION',
+      payload: createCommittedRectangleSelection({
+        id: 'selection-next',
+        rect: { x1: 0, y1: 0, x2: 3, y2: 2 },
+        imageSize: SIZE,
+      })!,
+    });
+  });
+
+  const realCanvas = globalThis.OffscreenCanvas;
+  vi.stubGlobal('OffscreenCanvas', undefined);
+  let width = 0;
+  let height = 0;
+  let failSizing = true;
+  let failReset = true;
+  const sizingFailure = new Error('partial sizing failed');
+  const scratch = {
+    get width() {
+      return width;
+    },
+    set width(value: number) {
+      if (value > 0 && failSizing) {
+        failSizing = false;
+        width = value;
+        throw sizingFailure;
+      }
+      if (value === 0 && failReset) throw new Error('reset still refused');
+      width = value;
+    },
+    get height() {
+      return height;
+    },
+    set height(value: number) {
+      if (value === 0 && failReset) throw new Error('reset still refused');
+      height = value;
+    },
+    getContext: () => null,
+  } as unknown as HTMLCanvasElement;
+  const createElement = vi.spyOn(document, 'createElement').mockReturnValue(scratch);
+  try {
+    expect(() => copy(harness)).toThrow(sizingFailure);
+    expect(live(harness).selectionClipboard).toBe(previous);
+    expect(ledger.snapshot().liveBytes).toBe(48);
+    expect(ledger.snapshot().openReservations).toBe(1);
+    expect(ledger.snapshot().unmaterializedBytes).toBeGreaterThan(0);
+    expect(pageView().holdHeavy('second producer')).toBeNull();
+    expect(pageView().retryUnsettledMemory()).toBe(true);
+
+    failReset = false;
+    expect(pageView().retryUnsettledMemory()).toBe(false);
+    expect(ledger.snapshot().liveBytes).toBe(48);
+    expect(ledger.snapshot().openReservations).toBe(0);
+    const next = pageView().holdHeavy('producer after confirmed reset');
+    expect(next).not.toBeNull();
+    next?.();
+  } finally {
+    failReset = false;
+    createElement.mockRestore();
+    vi.stubGlobal('OffscreenCanvas', realCanvas);
+    pageView().retryUnsettledMemory();
+  }
+});
+
 describe.each(FAULTS)('the selection copy cannot draw: %s', (fault, make) => {
   it('ordinary Copy gives the surface back once, keeps the clipboard and reports it', () => {
     const harness = setup();
@@ -252,7 +328,7 @@ describe.each(FAULTS)('the selection copy cannot draw: %s', (fault, make) => {
       ['width', 0],
       ['height', 0],
     ]);
-    expect(givenBackOnce(made[0]!)).toBe(1);
+    expect(givenBackOnce(made[0]!)).toBe(0); // exact scoped retirement bypasses the legacy GC helper
     expect(snapshot(harness)).toEqual(before);
     expect(live(harness).selectionClipboard).toBe(kept);
     expect((kept.bitmap as OffscreenCanvas).width).toBeGreaterThan(0);
@@ -280,7 +356,7 @@ describe.each(FAULTS)('the selection copy cannot draw: %s', (fault, make) => {
       ['width', 0],
       ['height', 0],
     ]);
-    expect(givenBackOnce(made[0]!)).toBe(1);
+    expect(givenBackOnce(made[0]!)).toBe(0); // exact scoped retirement bypasses the legacy GC helper
     expect(snapshot(harness)).toEqual(before);
   });
 
@@ -303,7 +379,7 @@ describe.each(FAULTS)('the selection copy cannot draw: %s', (fault, make) => {
       ['width', 0],
       ['height', 0],
     ]);
-    expect(givenBackOnce(made[0]!)).toBe(1);
+    expect(givenBackOnce(made[0]!)).toBe(0); // scoped retirement, not the legacy GC helper
     expect(released.calls.filter((canvas) => canvas === kept.bitmap)).toEqual([]);
     const [message, error] = logged.mock.calls.find(([first]) => first === 'Unable to paste selection clipboard')!;
     expect(message).toBe('Unable to paste selection clipboard');
