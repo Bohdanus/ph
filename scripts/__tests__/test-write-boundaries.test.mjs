@@ -171,8 +171,8 @@ const REVIEWED = {
   },
   'nightly-hardening-drain.test.mjs': {
     scope:
-      'Runs the real scripts/ph-heavy.mjs wrapper and the real heavy-slot lock, isolated in one unique OS temporary lock directory per test (PH_LOCK_DIR, one slot), removed after each test; the guarded commands are node one-liners that print and sleep, started with the repository as cwd, and the lock holder records live only under the temporary directory. macOS and Linux only (skipped on win32).',
-    patterns: `filesystem-write:mkdtemp=1 filesystem-write:rm=1`,
+      'Runs the real heavy wrapper and keeper with one slot in a unique OS temporary directory per test, removed afterward. The extra caller and keeper processes are bounded fixtures; the caller and its guarded descendants use only the temporary marker and lock records. The busy-slot test keeps its own holder while closing the queued keeper pipe. macOS and Linux only (skipped on win32).',
+    patterns: `filesystem-write:mkdtemp=1 filesystem-write:rm=1 subprocess:spawn=2`,
   },
   'nightly-hardening.test.mjs': {
     scope:

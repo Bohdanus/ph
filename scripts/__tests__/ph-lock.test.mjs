@@ -171,6 +171,22 @@ function onlyZombieGroupMembersRemain(pgid) {
 }
 
 describe('ph-lock: kernel-owned queue', () => {
+  it('abandons all acquired slots in reverse order exactly once', async () => {
+    const calls = [];
+    const lock = await acquireMany(['suite', 'heavy'], {
+      acquireLock: async (name) => ({
+        protected: true,
+        arm: () => {},
+        abandon: async () => calls.push(name),
+        release: async () => calls.push('release:' + name),
+      }),
+    });
+    await lock.abandon();
+    await lock.abandon();
+    await lock.release();
+    expect(calls).toEqual(['heavy', 'suite']);
+  });
+
   it('encodes and matches a validated process-group title identity', () => {
     const identity = createProcessGroupIdentity();
     const title = processGroupIdentityTitle(identity);
