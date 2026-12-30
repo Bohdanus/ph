@@ -85,7 +85,12 @@ begin
   -- Use the row returned by the fenced transition. Recheck the cap on that exact row.
   v_scope := case
     when length(r.body) + length(coalesce(r.evidence, '')) <= 6000
-    then jsonb_build_object('body', r.body, 'evidence', r.evidence)
+    then jsonb_build_object(
+      'body', r.body,
+      'evidence', r.evidence,
+      'state', r.state,
+      'dependencies', to_jsonb(r.dependencies)
+    )
     else null
   end;
 
@@ -106,7 +111,7 @@ begin
       case when v_scope is null then
         'Before editing, fetch the exact current owned card by code and verify owner, state and attempt. Stop if unavailable. '
       else
-        'Use scope.body and scope.evidence for the complete claimed card. Refresh it if the claim or scope changes. '
+        'Read the complete scope and check the claim fence. Refresh the owned row if the claim or scope changes. '
       end ||
       'The lease ends at lease_until and King then releases the ticket; for longer work run: select public.renew_lease(''' || r.code || ''', ''' || v_agent || '''::uuid, interval ''2 hours'');'
   );
