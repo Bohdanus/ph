@@ -19,6 +19,7 @@ import { documentFrameFromSize } from '../document-frame.ts';
 import { setExportMemoryPolicy } from '../export-memory-gate.ts';
 import { captureDocumentSlice, type DocumentSlice } from '../document-slice.ts';
 import { DocumentPresentationScope } from '../layer-presentation.ts';
+import { pageView } from '../open-physical-scope.ts';
 import { useSelectionClipboard } from '../useSelectionClipboard.ts';
 import { useFilterGallery } from '../../hooks/useFilterGallery.ts';
 import { commandStatusScope, reportCommandRefusal } from '../../hooks/command-status-store.ts';
@@ -190,45 +191,66 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+// A competing call must settle while the admitted copy is still held by the test.
+async function expectImmediateRefusals(...requests: Promise<boolean>[]) {
+  let results: PromiseSettledResult<boolean>[] | undefined;
+  await act(async () => {
+    void Promise.allSettled(requests).then((settled) => {
+      results = settled;
+    });
+  });
+  expect(results).toEqual(requests.map(() => ({ status: 'fulfilled', value: false })));
+}
+
 describe('layer materialization peak and ownership', () => {
   it.each([
-    ['second', 1, 0],
-    ['first', 0, 1],
-  ] as const)('rebases two valid concurrent appends when the %s settles first', async (order, early, late) => {
+    ['red', 0, 1],
+    ['blue', 1, 0],
+  ] as const)('refuses a concurrent append with %s held, then accepts a fresh retry', async (order, early, late) => {
     const id = 'pe1249-concurrent-appends-' + order;
     const { result, unmount, pending, setHold, create } = setup(id);
     const red = surface('#ff0000');
     const blue = surface('#0000ff');
     const redPixels = pixels(red);
     const bluePixels = pixels(blue);
-    try {
-      setHold((source) => source === red || source === blue);
-      let first!: Promise<boolean>;
-      let second!: Promise<boolean>;
+    const sources = [red, blue];
+    const requests: Promise<boolean>[] = [];
+    const start = (index: number) => {
+      let request!: Promise<boolean>;
       act(() => {
-        first = result.current.layers.createLayerFromBitmap({
-          bitmap: red,
-          name: 'Red',
-          pos: { x: 0, y: 0, width: 2, height: 2 },
-        });
-        second = result.current.layers.createLayerFromBitmap({
-          bitmap: blue,
-          name: 'Blue',
-          pos: { x: 2, y: 2, width: 2, height: 2 },
+        request = result.current.layers.createLayerFromBitmap({
+          bitmap: sources[index]!,
+          name: index === 0 ? 'Red' : 'Blue',
+          pos: { x: index * 2, y: index * 2, width: 2, height: 2 },
         });
       });
-      expect(pending).toHaveLength(2);
-      expect(pending.map((item) => item.source)).toEqual([red, blue]);
-      expect(pending.reduce((sum, item) => sum + item.bitmap.width * item.bitmap.height * 4, 0)).toBe(32);
-      const requests = [first, second];
+      requests.push(request);
+      return request;
+    };
+    try {
+      setHold((source) => source === red || source === blue);
+      const before = result.current.store.getCurrentState();
+      const first = start(early);
+      const refused = start(late);
+      expect(pending).toHaveLength(1);
+      expect(pending[0]!.source).toBe(sources[early]);
+      expect(result.current.store.getCurrentState().history).toBe(before.history);
+      expect(result.current.store.getCurrentState().layers).toBe(before.layers);
+      await expectImmediateRefusals(refused);
+      await act(async () => {
+        pending[0]!.release();
+        expect(await first).toBe(true);
+      });
       const layerIds: string[] = [];
-      for (const index of [early, late]) {
-        await act(async () => {
-          pending[index]!.release();
-          expect(await requests[index]).toBe(true);
-        });
-        layerIds[index] = result.current.store.activeLayerId!;
-      }
+      layerIds[early] = result.current.store.activeLayerId!;
+      const retry = start(late);
+      expect(pending).toHaveLength(2);
+      expect(pending[1]!.source).toBe(sources[late]);
+      await act(async () => {
+        pending[1]!.release();
+        expect(await retry).toBe(true);
+      });
+      layerIds[late] = result.current.store.activeLayerId!;
       const [redId, blueId] = layerIds as [string, string];
       expect(redId).not.toBe(blueId);
       expect(Object.keys(result.current.store.layers)).toHaveLength(3);
@@ -238,8 +260,8 @@ describe('layer materialization peak and ownership', () => {
         layerIds[late],
       ]);
       for (const [layerId, item, expected] of [
-        [redId, pending[0]!, redPixels],
-        [blueId, pending[1]!, bluePixels],
+        [layerIds[early]!, pending[0]!, [redPixels, bluePixels][early]!],
+        [layerIds[late]!, pending[1]!, [redPixels, bluePixels][late]!],
       ] as const) {
         const layer = result.current.store.layers[layerId]!;
         expect(layer.bitmap).toBe(item.bitmap);
@@ -261,6 +283,11 @@ describe('layer materialization peak and ownership', () => {
       expect(pending[0]!.bitmap.close).toHaveBeenCalledOnce();
       expect(pending[1]!.bitmap.close).toHaveBeenCalledOnce();
     } finally {
+      setHold(() => false);
+      await act(async () => {
+        pending.forEach((item) => item.release());
+        await Promise.allSettled(requests);
+      });
       unmount();
       getAssetRegistry().disposeDocument(id);
     }
@@ -504,8 +531,10 @@ describe('layer materialization peak and ownership', () => {
         unmount();
         expect(bitmap.close).toHaveBeenCalledOnce();
       } finally {
+        vi.mocked(orphan.close).mockImplementation(() => undefined);
         unmount();
         getAssetRegistry().disposeDocument(id);
+        expect(pageView().retryUnsettledMemory()).toBe(false);
       }
     }
   );
@@ -695,33 +724,46 @@ describe('layer materialization peak and ownership', () => {
     }
   });
 
-  // With no workspace ledger (the default) an append is not gated, so every outstanding request holds its source and
-  // its copy until it settles.
-  it('allocates and accepts an append without a capacity check, one copy per outstanding request', async () => {
+  // No numerical ledger still requires one common physical owner, not one reservation per request.
+  it('allocates only the first append without a numerical capacity check, then accepts fresh sequential appends', async () => {
     const id = 'pe1249-append-unadmitted';
     const { result, unmount, pending, setHold, create } = setup(id);
     const sources = ['#ff0000', '#00ff00', '#0000ff'].map((color) => surface(color));
+    const requests: Promise<boolean>[] = [];
+    const start = (bitmap: OffscreenCanvas) => {
+      let request!: Promise<boolean>;
+      act(() => {
+        request = result.current.layers.createLayerFromBitmap({ bitmap, pos: { x: 0, y: 0, width: 2, height: 2 } });
+      });
+      requests.push(request);
+      return request;
+    };
     try {
       budget.cap = 1;
       setHold((source) => sources.includes(source as OffscreenCanvas));
       const constructed = countCanvases();
-      let requests!: Promise<boolean>[];
-      act(() => {
-        requests = sources.map((bitmap) =>
-          result.current.layers.createLayerFromBitmap({ bitmap, pos: { x: 0, y: 0, width: 2, height: 2 } })
-        );
-      });
-      expect(create).toHaveBeenCalledTimes(3);
-      expect(pending).toHaveLength(3);
-      expect(constructed).toEqual([]);
-      await act(async () => {
-        pending.forEach((item) => item.release());
-        expect(await Promise.all(requests)).toEqual([true, true, true]);
-      });
+      const first = start(sources[0]!);
+      const refused = sources.slice(1).map(start);
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(pending).toHaveLength(1);
+      await expectImmediateRefusals(...refused);
+      for (let index = 0; index < sources.length; index++) {
+        const request = index === 0 ? first : start(sources[index]!);
+        expect(pending).toHaveLength(index + 1);
+        await act(async () => {
+          pending[index]!.release();
+          expect(await request).toBe(true);
+        });
+      }
       expect(constructed).toEqual([]);
       expect(create).toHaveBeenCalledTimes(3);
       expect(pending.map((item) => item.bitmap.close.mock.calls.length)).toEqual([0, 0, 0]);
     } finally {
+      setHold(() => false);
+      await act(async () => {
+        pending.forEach((item) => item.release());
+        await Promise.allSettled(requests);
+      });
       unmount();
       getAssetRegistry().disposeDocument(id);
     }
@@ -885,51 +927,71 @@ describe('append admission on the shared ledger (PEWORK-1443)', () => {
   });
 
   it.each([
-    ['second', 1, 0],
-    ['first', 0, 1],
-  ] as const)('publishes two held appends once each when the %s settles first', async (order, early, late) => {
-    const id = 'pe1443-order-' + order;
-    const ledger = installLedger(2 * PEAK);
-    const harness = setup(id);
-    const { result, pending, setHold } = harness;
-    const sources = [surface('#ff0000'), surface('#0000ff')];
-    try {
-      setHold((source) => sources.includes(source as OffscreenCanvas));
-      const requests = sources.map((source, index) => append(harness, source, 'Layer ' + index));
-      expect(pending).toHaveLength(2);
-      expect(charged(ledger)).toEqual({ live: 0, pending: 2 * PEAK });
-      await settle(harness, early, requests[early]!);
-      // The settled one gives back its source and keeps its copy; the other still holds both.
-      expect(charged(ledger)).toEqual({ live: COPY, pending: PEAK });
-      await settle(harness, late, requests[late]!);
-      expect(charged(ledger)).toEqual({ live: 2 * COPY, pending: 0 });
-      const names = () =>
-        result.current.store.history.slice(1).map((entry) => result.current.store.layers[entry.layerId]);
-      const published = names();
-      expect(published.map((layer) => layer!.name)).toEqual(
-        [early, late].map((index) => expect.stringContaining('Layer ' + index))
-      );
-      expect(Object.keys(result.current.store.layers)).toHaveLength(3);
-      expect(published.map((layer) => pixels(layer!.bitmap))).toEqual([pixels(sources[early]), pixels(sources[late])]);
-      expect(result.current.store.hasUnsavedChanges).toBe(true);
-      await act(async () => {
-        await result.current.history.undo();
-      });
-      expect(Object.keys(result.current.store.layers)).toHaveLength(2);
-      await act(async () => {
-        await result.current.history.redo();
-      });
-      expect(Object.keys(result.current.store.layers)).toHaveLength(3);
-      expect(pixels(names()[1]!.bitmap)).toEqual(pixels(sources[late]));
-      expect(pending.map((item) => item.bitmap.close.mock.calls.length)).toEqual([0, 0]);
-      expect(charged(ledger)).toEqual({ live: 2 * COPY, pending: 0 });
-      harness.unmount();
-      expect(pending.map((item) => item.bitmap.close.mock.calls.length)).toEqual([1, 1]);
-      expect(charged(ledger)).toEqual(nothing);
-    } finally {
-      done(harness, id);
+    ['blue', 1, 0],
+    ['red', 0, 1],
+  ] as const)(
+    'refuses a second append with %s held even when both fit, then admits fresh retry',
+    async (order, early, late) => {
+      const id = 'pe1443-order-' + order;
+      const ledger = installLedger(2 * PEAK);
+      const harness = setup(id);
+      const { result, pending, setHold } = harness;
+      const sources = [surface('#ff0000'), surface('#0000ff')];
+      const requests: Promise<boolean>[] = [];
+      try {
+        setHold((source) => sources.includes(source as OffscreenCanvas));
+        const first = append(harness, sources[early]!, 'Layer ' + early);
+        const refused = append(harness, sources[late]!, 'Layer ' + late);
+        requests.push(first, refused);
+        expect(pending).toHaveLength(1);
+        expect(pending[0]!.source).toBe(sources[early]);
+        expect(charged(ledger)).toEqual({ live: 0, pending: PEAK });
+        await expectImmediateRefusals(refused);
+        await settle(harness, 0, first);
+        expect(charged(ledger)).toEqual({ live: COPY, pending: 0 });
+        const retry = append(harness, sources[late]!, 'Layer ' + late);
+        requests.push(retry);
+        expect(pending).toHaveLength(2);
+        expect(pending[1]!.source).toBe(sources[late]);
+        expect(charged(ledger)).toEqual({ live: COPY, pending: PEAK });
+        await settle(harness, 1, retry);
+        expect(charged(ledger)).toEqual({ live: 2 * COPY, pending: 0 });
+        const names = () =>
+          result.current.store.history.slice(1).map((entry) => result.current.store.layers[entry.layerId]);
+        const published = names();
+        expect(published.map((layer) => layer!.name)).toEqual(
+          [early, late].map((index) => expect.stringContaining('Layer ' + index))
+        );
+        expect(Object.keys(result.current.store.layers)).toHaveLength(3);
+        expect(published.map((layer) => pixels(layer!.bitmap))).toEqual([
+          pixels(sources[early]),
+          pixels(sources[late]),
+        ]);
+        expect(result.current.store.hasUnsavedChanges).toBe(true);
+        await act(async () => {
+          await result.current.history.undo();
+        });
+        expect(Object.keys(result.current.store.layers)).toHaveLength(2);
+        await act(async () => {
+          await result.current.history.redo();
+        });
+        expect(Object.keys(result.current.store.layers)).toHaveLength(3);
+        expect(pixels(names()[1]!.bitmap)).toEqual(pixels(sources[late]));
+        expect(pending.map((item) => item.bitmap.close.mock.calls.length)).toEqual([0, 0]);
+        expect(charged(ledger)).toEqual({ live: 2 * COPY, pending: 0 });
+        harness.unmount();
+        expect(pending.map((item) => item.bitmap.close.mock.calls.length)).toEqual([1, 1]);
+        expect(charged(ledger)).toEqual(nothing);
+      } finally {
+        setHold(() => false);
+        await act(async () => {
+          pending.forEach((item) => item.release());
+          await Promise.allSettled(requests);
+        });
+        done(harness, id);
+      }
     }
-  });
+  );
 
   it('refuses a second append before it allocates or flushes, and admits it once the first has drained', async () => {
     const id = 'pe1443-refused';
@@ -1083,24 +1145,33 @@ describe('append admission on the shared ledger (PEWORK-1443)', () => {
     }
   });
 
-  it('keeps a refusal over every append it was refused behind, and no longer', async () => {
+  it('keeps a refusal over the admitted append, then clears on the next edit', async () => {
     const id = 'pe1443-behind';
     installLedger(2 * PEAK);
     const harness = setup(id, [], false, withFooter);
     const { pending, setHold } = harness;
     const sources = [surface('#ff0000'), surface('#00ff00')];
+    const requests: Promise<boolean>[] = [];
     try {
       setHold((source) => sources.includes(source as OffscreenCanvas));
-      const requests = sources.map((source) => append(harness, source));
-      expect(pending).toHaveLength(2);
-      await refusedAppend(harness);
-      await settle(harness, 0, requests[0]!);
+      const first = append(harness, sources[0]!);
+      requests.push(first);
+      expect(pending).toHaveLength(1);
+      const refused = append(harness, sources[1]!);
+      requests.push(refused);
+      expect(pending).toHaveLength(1);
+      await expectImmediateRefusals(refused);
       expect(footerCode()).toBe('over-memory-budget');
-      await settle(harness, 1, requests[1]!);
+      await settle(harness, 0, first);
       expect(footerCode()).toBe('over-memory-budget');
       editAgain(harness);
       expect(footerCode()).toBeNull();
     } finally {
+      setHold(() => false);
+      await act(async () => {
+        pending.forEach((item) => item.release());
+        await Promise.allSettled(requests);
+      });
       done(harness, id);
     }
   });
@@ -1336,7 +1407,10 @@ describe('append admission on the shared ledger (PEWORK-1443)', () => {
       });
       expect(harness.create).not.toHaveBeenCalled();
       expect(charged(ledger)).toEqual(nothing);
-      expect(screen.getByTestId('footer-command-status').textContent).toContain('cannot be measured');
+      expect(footerCode()).toBe('over-memory-budget');
+      expect(screen.getByTestId('footer-command-status').textContent).toContain(
+        'image size or available memory cannot be admitted'
+      );
     } finally {
       done(harness, id);
     }
@@ -1379,18 +1453,37 @@ describe('append admission on the shared ledger (PEWORK-1443)', () => {
     const ledger = installLedger(PEAK);
     const harness = setup(id);
     const red = surface('#ff0000');
+    let request: Promise<boolean> | undefined;
     try {
       harness.setHold((source) => source === red);
-      const request = append(harness, red);
+      request = append(harness, red);
       act(() => {
         leave(harness, id);
       });
-      if (name !== 'unmounted') expect(harness.result.current.store.getCurrentState().documentId).not.toBe(id);
       expect(charged(ledger)).toEqual({ live: 0, pending: PEAK });
-      await settle(harness, 0, request, false);
+      if (name !== 'replaced' && name !== 'unmounted') {
+        // Independent topology commands refuse while the append owns the page.
+        expect(harness.result.current.store.getCurrentState().documentId).toBe(id);
+        await settle(harness, 0, request, true);
+        expect(charged(ledger)).toEqual({ live: COPY, pending: 0 });
+        act(() => leave(harness, id));
+        expect(harness.result.current.store.getCurrentState().documentId).not.toBe(id);
+        if (name !== 'closed') {
+          expect(harness.pending[0]!.bitmap.close).not.toHaveBeenCalled();
+          expect(charged(ledger)).toEqual({ live: COPY, pending: 0 });
+          act(() => harness.result.current.dispatch(releaseParked(id)));
+        }
+      } else {
+        if (name !== 'unmounted') expect(harness.result.current.store.getCurrentState().documentId).not.toBe(id);
+        await settle(harness, 0, request, false);
+      }
       expect(harness.pending[0]!.bitmap.close).toHaveBeenCalledOnce();
       expect(charged(ledger)).toEqual(nothing);
     } finally {
+      await act(async () => {
+        harness.pending.forEach((item) => item.release());
+        if (request) await Promise.allSettled([request]);
+      });
       done(harness, id, id + '-new');
     }
   });
@@ -1522,7 +1615,7 @@ describe('append admission on the shared ledger (PEWORK-1443)', () => {
     }
   });
 
-  it('neither strands nor closes a copy whose adoption arrives in the workspace shell', async () => {
+  it('refuses reentrant parking during adoption, then preserves the accepted copy through fresh parking and return', async () => {
     const id = 'pe1443-shell-adopt';
     const ledger = installLedger(PEAK);
     const harness = setup(id);
@@ -1532,7 +1625,10 @@ describe('append admission on the shared ledger (PEWORK-1443)', () => {
       const copy = await appendCopy(harness, () => {
         incoming = captureDocumentSlice(result.current.store.getCurrentState());
         result.current.dispatch({ type: 'PARK_LIVE_DOCUMENT' });
+        expect(result.current.store.getCurrentState().documentId).toBe(id);
       });
+      expect(result.current.store.getCurrentState().documentId).toBe(id);
+      act(() => result.current.dispatch({ type: 'PARK_LIVE_DOCUMENT' }));
       expect(result.current.store.getCurrentState().documentId).not.toBe(id);
       expect(copy.close).not.toHaveBeenCalled();
       expect(charged(ledger)).toEqual({ live: COPY, pending: 0 });
@@ -1602,8 +1698,9 @@ describe('append admission on the shared ledger (PEWORK-1443)', () => {
     const ledger = installLedger(PEAK);
     const harness = setup(id);
     const failure = new Error('injected close failure');
+    let copy: Bitmap | undefined;
     try {
-      const copy = await appendCopy(harness);
+      copy = await appendCopy(harness);
       copy.close.mockImplementation(() => {
         throw failure;
       });
@@ -1614,9 +1711,14 @@ describe('append admission on the shared ledger (PEWORK-1443)', () => {
       expect(reported).toHaveBeenCalledWith(expect.any(String), failure);
       expect(charged(ledger)).toEqual({ live: COPY, pending: 0 });
     } finally {
-      // The bytes are stuck by design, so the policy would refuse to be removed after this test.
-      vi.spyOn(ledger, 'snapshot').mockReturnValue({ ...ledger.snapshot(), liveAllocations: 0, openReservations: 0 });
+      // Settle the precise fixture-injected failure through the real physical receipt before policy removal.
+      if (copy)
+        copy.close.mockImplementation(() => {
+          copy!.pixels.fill(0);
+        });
       done(harness, id, id + '-new');
+      expect(pageView().retryUnsettledMemory()).toBe(false);
+      expect(charged(ledger)).toEqual(nothing);
     }
   });
 
