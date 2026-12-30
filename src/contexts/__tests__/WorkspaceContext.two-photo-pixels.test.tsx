@@ -12,6 +12,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
 import { WorkspaceProvider, useEditorWorkspace } from '../WorkspaceContext.tsx';
+import { inspectWorkspaceRegistry, testPrivatePresentation } from '../../__tests__/fixtures/workspaceRegistryProbe.ts';
+vi.mock('../store-workspace.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../store-workspace.ts')>();
+  const { observeWorkspaceFactory } = await import('../../__tests__/fixtures/workspaceRegistryProbe.ts');
+  return observeWorkspaceFactory(actual);
+});
 import { useLayers } from '../useLayer.ts';
 import { useHistory } from '../useHistory.ts';
 import { getAssetRegistry } from '../asset-registry.ts';
@@ -236,9 +242,7 @@ const facts = (slice: DocumentSlice | ReturnType<typeof live>) => ({
 });
 
 const session = (hook: Hook, documentId: string) => {
-  const found = now(hook)
-    .workspace.workspace.getSnapshot()
-    .sessions.find((s) => s.data.documentId === documentId);
+  const found = inspectWorkspaceRegistry(now(hook).workspace).sessions.find((s) => s.data.documentId === documentId);
   if (!found) throw new Error(`no session for ${documentId}`);
   return found;
 };
@@ -434,7 +438,7 @@ describe('two photos in the real providers', () => {
     const token = now(hook).workspace.captureLivePresentationToken();
     expect(token).not.toBeNull();
     return () =>
-      now(hook).workspace.publishLivePresentation(token, () => {
+      testPrivatePresentation(now(hook).workspace, token, () => {
         const context = stage.getContext('2d')!;
         context.fillStyle = 'rgb(9, 99, 199)';
         context.fillRect(0, 0, 1, 1);

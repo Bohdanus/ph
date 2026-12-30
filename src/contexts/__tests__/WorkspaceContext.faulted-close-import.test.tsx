@@ -64,6 +64,26 @@ vi.mock('../StoreContext.tsx', async (importOriginal) => {
   };
 });
 
+vi.mock('../store-workspace.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../store-workspace.ts')>();
+  return {
+    ...actual,
+    createStoreWorkspace: (host: Parameters<typeof actual.createStoreWorkspace>[0]) =>
+      actual.createStoreWorkspace({
+        ...host,
+        dispatch(action) {
+          const mode = injected.arm?.type === action.type ? injected.arm.mode : null;
+          if (mode) injected.arm = null;
+          if (mode === 'before') throw injected.error;
+          if (mode === 'refuse') return;
+          injected.handed.push(action.type);
+          host.dispatch(action);
+          if (mode === 'after') throw injected.error;
+        },
+      }),
+  };
+});
+
 afterEach(() => {
   injected.arm = null;
   injected.handed.length = 0;
@@ -356,7 +376,7 @@ describe('closing a parked A while an approved PSD import into the live B is dec
     if (mode) injected.arm = { type: 'RELEASE_PARKED_DOCUMENT', mode };
 
     expect(await env.close(A)).toEqual(
-      mode ? { rejected: injected.error } : { resolved: { ok: true, closedId: parkedA, activeId } }
+      mode === 'before' ? { rejected: injected.error } : { resolved: { ok: true, closedId: parkedA, activeId } }
     );
 
     expect(injected.arm).toBeNull();

@@ -1,5 +1,7 @@
 import { NEW_LAYER_ACTION } from '../util/constants.ts';
-import { retireCanvas } from './retire-canvas.ts';
+import { pageView } from './open-physical-scope.ts';
+import { withScopedOffscreenScratch } from './scoped-raster-scratch.ts';
+import { rgba8Bytes } from '../engine/memory/architecture-workspace-memory-ledger.ts';
 import type { BitmapSource } from './general-types.ts';
 import type { HistoryItem } from './history-types.ts';
 import type { Layer } from './layer-types.ts';
@@ -23,30 +25,38 @@ const isOpaqueRaster = (raster: BitmapSource): boolean | undefined => {
   // A closed bitmap has no size: there is nothing to read, so nothing is known.
   if (!(width >= 1 && height >= 1)) return undefined;
   const rows = Math.max(1, Math.min(height, Math.floor(SCAN_PIXELS / width)));
-  let band: OffscreenCanvas | null = null;
-  let opaque = true;
+  const page = pageView();
+  if (page.hasHold() || page.holdsPage() || page.topologyHeld()) return undefined;
+  const owner = page.holdHeavy('Background alpha scan');
+  if (!owner) return undefined;
+  let opaque: boolean | undefined;
   try {
-    band = new OffscreenCanvas(width, rows);
-    const ctx = band.getContext('2d', { willReadFrequently: true });
-    if (!ctx || typeof ctx.getImageData !== 'function') return undefined;
-    for (let top = 0; opaque && top < height; top += rows) {
-      const bandRows = Math.min(rows, height - top);
-      ctx.clearRect(0, 0, width, rows);
-      ctx.drawImage(raster, 0, top, width, bandRows, 0, 0, width, bandRows);
-      const { data } = ctx.getImageData(0, 0, width, bandRows);
-      for (let offset = 3; offset < data.length; offset += 4) {
-        if (data[offset] !== 255) {
-          opaque = false;
-          break;
+    opaque = withScopedOffscreenScratch(owner, width, rows, rgba8Bytes(width, rows), [raster], (band) => {
+      const ctx = band.getContext('2d', { willReadFrequently: true });
+      if (!ctx || typeof ctx.getImageData !== 'function') return undefined;
+      for (let top = 0; top < height; top += rows) {
+        const bandRows = Math.min(rows, height - top);
+        ctx.clearRect(0, 0, width, rows);
+        ctx.drawImage(raster, 0, top, width, bandRows, 0, 0, width, bandRows);
+        const { data } = ctx.getImageData(0, 0, width, bandRows);
+        if (data.length !== width * bandRows * 4) return undefined;
+        for (let offset = 3; offset < data.length; offset += 4) {
+          if (data[offset] !== 255) return false;
         }
       }
-    }
+      return true;
+    });
   } catch (error) {
-    console.error(BACKGROUND_UNREADABLE, 'the layer could not be read to see whether it is a Background', error);
+    try {
+      console.error(BACKGROUND_UNREADABLE, 'the layer could not be read to see whether it is a Background', error);
+    } catch {
+      /* diagnostic does not change refusal */
+    }
     return undefined;
   } finally {
-    if (band) retireCanvas(band);
+    owner();
   }
+  if (opaque === undefined) return undefined;
   opaqueRasters.set(raster, opaque);
 
   return opaque;

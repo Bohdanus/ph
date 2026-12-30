@@ -400,6 +400,7 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
               approval: claim.guard(approval),
               callerIsLive: claim.isLive,
               runAsOwner: claim.runAsOwner,
+              receipt: claim.receipt,
             })
           );
         } catch (error) {

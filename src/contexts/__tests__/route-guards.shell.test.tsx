@@ -1,6 +1,12 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { useLayoutEffect, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { withFixtureTopology } from '../../__tests__/fixtures/editorAuthorityProbe.ts';
+vi.mock('../editor-authority.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../editor-authority.ts')>();
+  const { observeEditorAuthorityFactory } = await import('../../__tests__/fixtures/editorAuthorityProbe.ts');
+  return observeEditorAuthorityFactory(actual);
+});
 
 vi.mock('../image-load-save-utils.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../image-load-save-utils.ts')>();
@@ -92,7 +98,8 @@ function openAction(documentId: string): Action {
 const onComplete = vi.fn();
 
 function useRoutes() {
-  const [store, dispatch] = useStore();
+  const [store, rawDispatch] = useStore();
+  const dispatch = withFixtureTopology(store.getCurrentState, rawDispatch);
   return {
     store,
     dispatch,
@@ -330,19 +337,21 @@ describe.each(['app', 'ancestor'] as const)('the native picker (%s provider orde
     expect(answer).toBeNull();
   });
 
-  it('decodes nothing when the photo was parked while it was open', async () => {
+  it('refuses a park while the file is asked, because the reservation owns the document (PEMSG-7995)', async () => {
     renderEditor(tree);
     openPhoto();
     let answer: unknown = 'pending';
     act(() => {
       void routes.file.openLoadImageDialog().then((value) => (answer = value));
     });
-    park();
+    act(() => routes.dispatch({ type: 'PARK_LIVE_DOCUMENT' }));
+    expect(routes.store.isWorkspaceShell()).toBe(false);
 
     await chooseFile();
 
-    expect(loadDocumentFile).not.toHaveBeenCalled();
-    expect(answer).toBeNull();
+    // The photo was never parked, so nothing was overtaken: the chosen file is decoded on it.
+    expect(loadDocumentFile).toHaveBeenCalledTimes(1);
+    expect(answer).not.toBe('pending');
   });
 });
 

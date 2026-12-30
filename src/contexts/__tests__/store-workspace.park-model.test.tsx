@@ -25,6 +25,12 @@
  */
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { withFixtureTopology } from '../../__tests__/fixtures/editorAuthorityProbe.ts';
+vi.mock('../editor-authority.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../editor-authority.ts')>();
+  const { observeEditorAuthorityFactory } = await import('../../__tests__/fixtures/editorAuthorityProbe.ts');
+  return observeEditorAuthorityFactory(actual);
+});
 
 import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
 import { createStoreWorkspace, type StoreWorkspaceHost } from '../store-workspace.ts';
@@ -43,8 +49,8 @@ vi.mock('../layer-renderer.ts', async (importOriginal) => {
 });
 
 const overtaken = vi.hoisted(() => vi.fn());
-vi.mock('../../hooks/useApp.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../hooks/useApp.ts')>();
+vi.mock('../../hooks/document-import-revision.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../hooks/document-import-revision.ts')>();
   return { ...actual, overtakeDocumentImports: overtaken };
 });
 
@@ -238,7 +244,8 @@ let sequenceCount = 0;
 async function run(ops: readonly Op[], seed: number): Promise<string | null> {
   const { result } = renderHook(
     () => {
-      const [store, dispatch] = useStore();
+      const [store, rawDispatch] = useStore();
+      const dispatch = withFixtureTopology(store.getCurrentState, rawDispatch);
       return { store, dispatch, layers: useLayers() };
     },
     { wrapper: StoreProvider }

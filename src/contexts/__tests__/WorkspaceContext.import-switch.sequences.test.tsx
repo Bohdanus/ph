@@ -277,26 +277,27 @@ describe('imports that are decoding when the user switches photos', () => {
     expect(env.live().fileName).toBe('incoming.psd');
   });
 
-  it('does not overtake an import for a switch that was superseded before it published', async () => {
+  it('retains the first admitted Switch and refuses a superseding selection', async () => {
     const env = mount();
     const decode = holdDecode();
     let opened!: Promise<boolean>;
     act(() => {
       opened = env.api().app.setImageFromUpload(psd());
     });
-    // Choosing the photo that is already active cancels the switch to A that was still preparing.
+    // The admitted Switch to A owns publication; choosing the current B cannot overtake it.
     const ids = env.api().owner.workspace.getSnapshot().sessions;
     const a = ids.find((s) => s.data.documentId === 'a')!.id;
     const b = ids.find((s) => s.data.documentId === 'b')!.id;
     await act(async () => {
       const toA = env.api().owner.workspace.switchTo(a);
       const toB = env.api().owner.workspace.switchTo(b);
-      await Promise.all([toA, toB]);
+      await expect(toB).resolves.toEqual({ ok: false, reason: 'busy' });
+      await expect(toA).resolves.toEqual({ ok: true });
     });
-    expect(env.live().documentId).toBe('b');
+    expect(env.live().documentId).toBe('a');
     await decode.release();
-    expect(await opened).toBe(true);
-    expect(env.live().fileName).toBe('incoming.psd');
+    expect(await opened).toBe(false);
+    expect(env.live().documentId).toBe('a');
   });
 
   it('drops, without decoding, an import whose caller read the revision before the user switched photos', async () => {

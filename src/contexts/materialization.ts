@@ -3,7 +3,7 @@ import { assertBackingBudget, captureRasterBacking } from './raster-backing.ts';
 import type { BitmapSource, Pos, Size } from './general-types.ts';
 import type { DocumentFrame } from './document-frame.ts';
 import type { DurableOperation } from './history-model.ts';
-import { AssetRegistry, type MaterializationLease } from './asset-registry.ts';
+import { type RuntimeAssetRegistry, type MaterializationLease } from './asset-registry.ts';
 import {
   operationAt,
   placedAt,
@@ -34,6 +34,8 @@ import { clipRaster, keptRasterRect } from './delete-cropped.ts';
 // A cycle by design: a Sample All Layers stroke composites the document it was made over, and that
 // composite materializes layers. Only called at run time, never during module evaluation.
 import { composeDurableDocument } from './durable-compositor.ts';
+import type { WorkspaceMemoryLedger } from '../engine/memory/architecture-workspace-memory-ledger.ts';
+import type { HeavyRelease } from './open-physical-scope.ts';
 
 export type MaterializationRequest = Readonly<{
   documentId: string;
@@ -41,7 +43,13 @@ export type MaterializationRequest = Readonly<{
   operationSetRevision: number;
   frame?: DocumentFrame;
   pixelGridFrame?: DocumentFrame;
-  assetRegistry: AssetRegistry;
+  assetRegistry: RuntimeAssetRegistry;
+  /** Nested document samples share the caller's backing policy. Export can cover them in its job reservation. */
+  memoryLedger?: WorkspaceMemoryLedger | null;
+  /** Explicit same-owner delegation from the compositor, never an ambient heavy grant. */
+  operationOwner?: HeavyRelease;
+  /** Internal currentness check supplied by the owning compositor child. */
+  operationCurrent?: () => boolean;
   signal?: AbortSignal;
 }>;
 
@@ -131,6 +139,8 @@ function layerSize(layer: DurableReplayLayer): Size {
 }
 
 function assertDocumentGeneration(request: MaterializationRequest): void {
+  if (request.operationCurrent && !request.operationCurrent())
+    throw new DOMException('Materialization operation revoked', 'AbortError');
   if (request.assetRegistry.getDocumentGeneration(request.documentId) !== request.baselineAssetGeneration) {
     throw new DOMException('Materialization invalidated by document disposal', 'AbortError');
   }
@@ -241,10 +251,12 @@ export async function resolveLayerSourceBitmap(
   layer: DurableReplayLayer,
   request: MaterializationRequest
 ): Promise<ResolvedLayerSourceBitmap> {
+  assertProducerAuthority(request);
   if (layer.resampledFrom) {
     const { layer: before, size, method, frames } = layer.resampledFrom;
     const materialized = await materializeLayer(before, unframedRequest(request));
     try {
+      assertProducerAuthority(request);
       const pos = frames && scaleLayerPos(materialized.bounds, frames.previous, frames.next);
       const target = pos ? { width: pos.width, height: pos.height } : size;
       const bitmap = resampleRaster(materialized.bitmap, target, method);
@@ -257,6 +269,7 @@ export async function resolveLayerSourceBitmap(
     const { layer: before, frame } = layer.clippedFrom;
     const materialized = await materializeLayer(before, unframedRequest(request));
     try {
+      assertProducerAuthority(request);
       const bitmap = clipRaster(materialized.bitmap, keptRasterRect(materialized.bounds, materialized.bitmap, frame));
       // `before`, not `layer`: an edit made after the trim adds a placement to `layer`, whose place is then its own.
       const pos = before.placement ? materialized.bounds : undefined;
@@ -530,13 +543,14 @@ export async function materializeLayer(
   request: MaterializationRequest,
   sharedFrameSurface?: MaterializationCanvas
 ): Promise<MaterializedLayer> {
-  if (request.signal?.aborted) throw new DOMException('Materialization aborted', 'AbortError');
+  assertProducerAuthority(request);
   const key = createMaterializationKey(layer, request);
   const lease = await request.assetRegistry.materialize({
     key,
     documentId: request.documentId,
     expectedDocumentGeneration: request.baselineAssetGeneration,
     producer: async () => {
+      assertProducerAuthority(request);
       // The first processor's presented extent can be computed from the immutable record alone.
       // Check it before sourceBitmap creates a blank/creator raster or resolves a borrowed asset.
       preflightFirstRasterProcessor(layer);
@@ -689,7 +703,7 @@ export async function materializeLayer(
       try {
         let retainedOperations: DurableOperation[] = [];
         for (let operationIndex = 0; operationIndex < layer.operations.length; operationIndex++) {
-          if (request.signal?.aborted) throw new DOMException('Materialization aborted', 'AbortError');
+          assertProducerAuthority(request);
           settle(operationIndex);
           const operation = operationAt(layer, operationIndex, { ...origin, ...size });
 
@@ -973,7 +987,7 @@ export async function materializeDocument(
       frameSurface = createCanvas(request.pixelGridFrame.width, request.pixelGridFrame.height);
     }
     for (const layer of Object.values(replay.layers)) {
-      if (request.signal?.aborted) throw new DOMException('Materialization aborted', 'AbortError');
+      assertProducerAuthority(request);
       if (!layer.snapshot.visible) continue;
       try {
         materialized[layer.snapshot.id] = await materializeLayer(layer, request, frameSurface);

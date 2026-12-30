@@ -10,6 +10,7 @@ import { CurrentToolProvider } from '../useCurrentTool.tsx';
 import { UnsavedChangesProvider } from '../UnsavedChangesContext.tsx';
 import { useSelectionHistory } from '../useSelectionHistory.ts';
 import { captureDocumentSlice } from '../document-slice.ts';
+import { WorkspaceProvider, useEditorWorkspace } from '../WorkspaceContext.tsx';
 import { replayDurableDocument } from '../durable-replay.ts';
 import { legacyHistoryToDurable } from '../history-adapter.ts';
 import { AssetRegistry } from '../asset-registry.ts';
@@ -31,13 +32,23 @@ const DOC = { width: 12, height: 6 };
 function useHarness() {
   const [store, dispatch] = useStore();
   const app = useApp();
-  return { store, dispatch, app, layers: useLayers(), history: useHistory(), selection: useSelectionHistory() };
+  return {
+    store,
+    dispatch,
+    app,
+    owner: useEditorWorkspace(),
+    layers: useLayers(),
+    history: useHistory(),
+    selection: useSelectionHistory(),
+  };
 }
 
 const wrapper = ({ children }: { children: React.ReactNode }) => (
   <StoreProvider>
     <UnsavedChangesProvider>
-      <CurrentToolProvider>{children}</CurrentToolProvider>
+      <CurrentToolProvider>
+        <WorkspaceProvider>{children}</WorkspaceProvider>
+      </CurrentToolProvider>
     </UnsavedChangesProvider>
   </StoreProvider>
 );
@@ -238,32 +249,34 @@ describe('document resolution', () => {
     const result = await setup(300);
     await imageSize(result, DOC, null, 150);
     const first = captureDocumentSlice(result.current.store.getCurrentState());
+    const firstId = result.current.owner.workspace.getSnapshot().activeId!;
     const { layers } = first;
     const layerId = Object.keys(layers)[0]!;
     act(() =>
-      result.current.dispatch({
-        type: 'REPLACE_DOCUMENT',
-        payload: {
-          documentId: 'second',
-          retainOutgoing: true,
-          history: [
-            {
-              id: 'opened',
-              actionName: OPEN_DOCUMENT_ACTION,
-              layerId,
-              documentSource: { layers, size: DOC, frame: first.documentFrame },
-            },
-          ],
-          historyIndex: 0,
-          updates: { layers, totalSize: DOC, documentFrame: first.documentFrame, hasImage: true },
-        },
-      })
+      expect(
+        result.current.owner.addPhoto({
+          label: 'Second',
+          payload: {
+            documentId: 'second',
+            history: [
+              {
+                id: 'opened',
+                actionName: OPEN_DOCUMENT_ACTION,
+                layerId,
+                documentSource: { layers, size: DOC, frame: first.documentFrame },
+              },
+            ],
+            historyIndex: 0,
+            updates: { layers, totalSize: DOC, documentFrame: first.documentFrame, hasImage: true },
+          },
+        })
+      ).toMatchObject({ ok: true })
     );
     expect(ppi(result)).toBeNull();
-    const second = captureDocumentSlice(result.current.store.getCurrentState());
-    act(() => result.current.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming: first } }));
+    const secondId = result.current.owner.workspace.getSnapshot().activeId!;
+    await act(async () => expect(await result.current.owner.workspace.switchTo(firstId)).toMatchObject({ ok: true }));
     expect(ppi(result)).toBe(150);
-    act(() => result.current.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming: second } }));
+    await act(async () => expect(await result.current.owner.workspace.switchTo(secondId)).toMatchObject({ ok: true }));
     expect(ppi(result)).toBeNull();
   });
 

@@ -1,7 +1,7 @@
 import { useKeyboardPopup } from '../../hooks/keyboard-ownership.ts';
 import { noteDocumentRequest } from '../../hooks/document-requests.ts';
 import { applyApprovedReplacement } from '../../hooks/replacement-approval.ts';
-import { publishUpload } from '../../contexts/open-decode-lane.ts';
+import { publishUpload, runAsReservedOwner } from '../../contexts/open-decode-lane.ts';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useTheme } from '../../contexts/ThemeContext.tsx';
 import HistoryControls from '../HistoryControls/HistoryControls';
@@ -559,7 +559,7 @@ const DesktopHeader = () => {
                         await applyApprovedReplacement(
                           approval,
                           startedAtRevision,
-                          () => setBlankImage(data),
+                          () => runAsReservedOwner(reservation!, () => setBlankImage(data)),
                           reservation.isLive
                         );
                     } catch (error) {
@@ -603,12 +603,13 @@ const DesktopHeader = () => {
                         reservation,
                       });
                       if (data)
-                        await publishUpload(data, (guard, isLive, runAsOwner) =>
+                        await publishUpload(data, (guard, isLive, runAsOwner, receipt) =>
                           setImageFromUpload(data, {
                             startedAtRevision,
                             approval: guard(approval),
                             callerIsLive: isLive,
                             runAsOwner,
+                            receipt,
                           })
                         );
                     } catch (error) {

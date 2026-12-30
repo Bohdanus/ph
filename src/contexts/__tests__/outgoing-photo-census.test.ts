@@ -1,3 +1,5 @@
+import { createElement, type ReactNode } from 'react';
+import { WorkspaceProvider, useEditorWorkspace } from '../WorkspaceContext.tsx';
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -56,9 +58,11 @@ type OpenOptions = {
 
 function open({ layers, deletedLayers = {}, redoSource, strokes = [] }: OpenOptions) {
   const documentId = `census-${++sequence}`;
-  const { result } = renderHook(() => useStore(), { wrapper: StoreProvider });
+  const wrapper = ({ children }: { children: ReactNode }) =>
+    createElement(StoreProvider, { children: createElement(WorkspaceProvider, { children }) });
+  const { result } = renderHook(() => ({ store: useStore(), owner: useEditorWorkspace() }), { wrapper });
   act(() => {
-    result.current[1]({
+    result.current.store[1]({
       type: 'REPLACE_DOCUMENT',
       payload: {
         documentId,
@@ -94,12 +98,18 @@ function open({ layers, deletedLayers = {}, redoSource, strokes = [] }: OpenOpti
   });
   const sources: PhotoCensusSources = {
     get store() {
-      return result.current[0];
+      return result.current.store[0];
     },
     registry: getAssetRegistry(),
     openDocumentIds: () => [documentId],
   };
-  return { documentId, sources, dispatch: result.current[1], store: () => result.current[0] };
+  return {
+    documentId,
+    sources,
+    dispatch: result.current.store[1],
+    store: () => result.current.store[0],
+    owner: () => result.current.owner,
+  };
 }
 
 /** One layer over one bitmap. */
@@ -351,20 +361,21 @@ describe('what the census refuses', () => {
   });
 
   it('a bitmap the store still publishes for a parked photo', () => {
-    const { sources, store, dispatch, documentId } = openOne();
+    const { sources, store, owner, documentId } = openOne();
     const next = `${documentId}-next`;
     const after = { ...sources, registry: new AssetRegistry(), openDocumentIds: () => [next] };
     const parkAndOpen = () =>
       act(() =>
-        dispatch({
-          type: 'REPLACE_DOCUMENT',
-          payload: {
-            documentId: next,
-            retainOutgoing: true,
-            history: [],
-            updates: { layers: {}, totalSize: size, documentFrame: frame, hasImage: true },
-          },
-        })
+        expect(
+          owner().addPhoto({
+            label: 'Next',
+            payload: {
+              documentId: next,
+              history: [],
+              updates: { layers: {}, totalSize: size, documentFrame: frame, hasImage: true },
+            },
+          })
+        ).toMatchObject({ ok: true })
       );
     store().adoptLayerBitmaps([bitmap()]);
     parkAndOpen();

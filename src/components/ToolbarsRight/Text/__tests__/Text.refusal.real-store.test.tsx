@@ -14,7 +14,7 @@ import {
 } from '../../../../hooks/document-gesture.ts';
 import { clearCommandStatus, commandStatusScope, useCommandStatus } from '../../../../hooks/command-status-store.ts';
 import { documentFrameFromSize } from '../../../../contexts/document-frame.ts';
-import { clearOpenPhysicalScope, openPhysicalScope } from '../../../../contexts/open-physical-scope.ts';
+import { resetOpenPhysicalScopeForTests, openPhysicalScope } from '../../../../contexts/open-physical-scope.ts';
 import type { ToolArgs } from '../../../../contexts/tool-types.ts';
 import { toolProcessors, type ToolResult } from '../../../../tools/toolProcessors.ts';
 import { NEW_LAYER_ACTION, OPEN_DOCUMENT_ACTION } from '../../../../util/constants.ts';
@@ -99,7 +99,7 @@ beforeEach(() => {
 afterEach(() => {
   resetDocumentGestures();
   clearCommandStatus();
-  clearOpenPhysicalScope();
+  resetOpenPhysicalScopeForTests();
   vi.restoreAllMocks();
 });
 
@@ -301,7 +301,8 @@ describe('Text Commit judges acceptance by the Store, not by what the writer did
   it('keeps the draft and says why when the Store refuses a layer the writer still returned', () => {
     mount();
     const held = Symbol('decode');
-    openPhysicalScope().decoding.set(held, 'photo.png');
+    expect(openPhysicalScope().hold(held)).toBe(true);
+    expect(openPhysicalScope().startDecoding(held, 'photo.png')).toBe(true);
 
     commit();
 
@@ -310,7 +311,7 @@ describe('Text Commit judges acceptance by the Store, not by what the writer did
     expect(draftText()).toBe('Hello');
     expect(live().status?.refusal.message).toBe('The text could not be committed. Nothing was changed.');
 
-    openPhysicalScope().decoding.delete(held);
+    openPhysicalScope().release(held);
     commit();
     expect(layerIds()).toHaveLength(1);
     expect(draftText()).toBe('');
@@ -323,7 +324,8 @@ describe('Text Commit judges acceptance by the Store, not by what the writer did
     act(() => live().tool.setToolArgs({ ...draft(), text: 'Changed', editingLayerId: id } as ToolArgs));
     const historyBefore = live().store.history;
     const held = Symbol('decode');
-    openPhysicalScope().decoding.set(held, 'photo.png');
+    expect(openPhysicalScope().hold(held)).toBe(true);
+    expect(openPhysicalScope().startDecoding(held, 'photo.png')).toBe(true);
 
     commit();
 
@@ -331,7 +333,7 @@ describe('Text Commit judges acceptance by the Store, not by what the writer did
     expect(draftText()).toBe('Changed');
     expect(live().status?.refusal.message).toBe('The text could not be committed. Nothing was changed.');
 
-    openPhysicalScope().decoding.delete(held);
+    openPhysicalScope().release(held);
     commit();
     expect(live().store.history).toHaveLength(historyBefore.length + 1);
     expect(draftText()).toBe('');

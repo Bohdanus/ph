@@ -142,6 +142,30 @@ function pngWithChunks(chunks: number): Uint8Array {
   );
 }
 
+it('does not submit a native PNG decode when an earlier backing becomes unsettled during preflight', async () => {
+  const { openPhysicalScope } = await import('../open-physical-scope.ts');
+  const scope = openPhysicalScope();
+  const receipt = {};
+  let canRetire = false;
+  const submitted = vi.fn();
+  stubNativeDecode(submitted);
+  const { file } = countedFile(pngWithChunks(3), 'photo.png', 'image/png', (read) => {
+    if (read === 2) scope.retire(receipt, () => canRetire);
+  });
+  try {
+    await expect(loadDocumentFile(file, { isWanted: () => true })).rejects.toThrow(
+      'Physical memory retirement is unsettled'
+    );
+    expect(submitted).not.toHaveBeenCalled();
+  } finally {
+    canRetire = true;
+    expect(scope.retryUnsettledMemory()).toBe(false);
+  }
+  const fresh = countedFile(pngWithChunks(3), 'fresh.png', 'image/png').file;
+  await expect(loadDocumentFile(fresh, { isWanted: () => true })).resolves.toMatchObject({ fileName: 'fresh.png' });
+  expect(submitted).toHaveBeenCalledOnce();
+});
+
 function jpegWithSegments(segments: number): Uint8Array {
   const body = new Array<number>(30_000 - 2).fill(0);
   return concat(

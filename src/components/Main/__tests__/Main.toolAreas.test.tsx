@@ -1205,6 +1205,7 @@ describe('Main file drop', () => {
           approval: expect.any(Object),
           callerIsLive: expect.any(Function),
           runAsOwner: expect.any(Function),
+          receipt: expect.any(Object),
         }
       )
     );
@@ -1308,6 +1309,7 @@ describe('Main file drop', () => {
           approval: expect.any(Object),
           callerIsLive: expect.any(Function),
           runAsOwner: expect.any(Function),
+          receipt: expect.any(Object),
         }
       );
     });
@@ -1337,6 +1339,7 @@ describe('Main file drop', () => {
           approval: expect.any(Object),
           callerIsLive: expect.any(Function),
           runAsOwner: expect.any(Function),
+          receipt: expect.any(Object),
         }
       );
     });
@@ -1383,6 +1386,7 @@ describe('Main file drop', () => {
           approval: expect.any(Object),
           callerIsLive: expect.any(Function),
           runAsOwner: expect.any(Function),
+          receipt: expect.any(Object),
         }
       );
     });
@@ -1534,6 +1538,7 @@ describe('Main file drop', () => {
           approval: expect.any(Object),
           callerIsLive: expect.any(Function),
           runAsOwner: expect.any(Function),
+          receipt: expect.any(Object),
         }
       )
     );
@@ -1563,6 +1568,7 @@ describe('Main file drop', () => {
           approval: expect.any(Object),
           callerIsLive: expect.any(Function),
           runAsOwner: expect.any(Function),
+          receipt: expect.any(Object),
         }
       )
     );
