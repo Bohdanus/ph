@@ -56,7 +56,7 @@ export type SwitchRefusal =
 
 export type SwitchOutcome = Readonly<{ ok: true }> | Readonly<{ ok: false; reason: SwitchRefusal; error?: unknown }>;
 
-export type SessionSwitcherDeps<T, P> = Readonly<{
+export type SessionSwitcherDeps<T, P, C = undefined> = Readonly<{
   /** The registry as it is right now. Read fresh at every decision. */
   getRegistry: () => SessionRegistry<T>;
   setRegistry: (next: SessionRegistry<T>) => void;
@@ -64,7 +64,7 @@ export type SessionSwitcherDeps<T, P> = Readonly<{
    * Builds the target's presentation without touching the active photo. May be slow; may reject. `signal` is aborted when a
    * newer switch request supersedes this one.
    */
-  prepare: (target: SessionRecord<T>, signal: AbortSignal) => Promise<P>;
+  prepare: (target: SessionRecord<T>, signal: AbortSignal, context?: C) => Promise<P>;
   /**
    * The synchronous commit of the prepared presentation (canvas, active id, panels). Must not return a promise.
    * OWNERSHIP: if `publish` throws, the switch is rolled back and `prepared` is handed to `discard`. So `publish` must take
@@ -72,6 +72,9 @@ export type SessionSwitcherDeps<T, P> = Readonly<{
    * otherwise a throw after adoption leaves a live resource that `discard` then releases.
    */
   publish: (prepared: P, target: SessionRecord<T>, outgoing: SessionRecord<T>) => void;
+  /** Final synchronous reads of the outgoing accepted photo, before changing the registry. Must not publish,
+   * allocate new backing, or transfer the preparation's resource ownership. */
+  preparePublication?: (prepared: P, target: SessionRecord<T>, outgoing: SessionRecord<T>) => P;
   /**
    * `publish` for a switch that starts with no session active, so there is no outgoing photo to save. Same rules as `publish`.
    * Without it such a switch is refused as `no-active-session`.
@@ -92,7 +95,7 @@ export type SessionSwitcherDeps<T, P> = Readonly<{
 const refused = (reason: SwitchRefusal, error?: unknown): SwitchOutcome =>
   Object.freeze(error === undefined ? { ok: false, reason } : { ok: false, reason, error });
 
-export function createSessionSwitcher<T, P>(deps: SessionSwitcherDeps<T, P>) {
+export function createSessionSwitcher<T, P, C = undefined>(deps: SessionSwitcherDeps<T, P, C>) {
   let latestRequest = 0;
   let inFlight: AbortController | null = null;
 
@@ -116,7 +119,7 @@ export function createSessionSwitcher<T, P>(deps: SessionSwitcherDeps<T, P>) {
     }
   };
 
-  async function switchTo(target: unknown): Promise<SwitchOutcome> {
+  async function switchTo(target: unknown, context?: C): Promise<SwitchOutcome> {
     // Every selection is the newest one, even a refused one: choosing the already-active photo while B prepares must cancel B.
     const request = ++latestRequest;
     inFlight?.abort();
@@ -140,7 +143,7 @@ export function createSessionSwitcher<T, P>(deps: SessionSwitcherDeps<T, P>) {
     inFlight = controller;
     let prepared: P;
     try {
-      prepared = await deps.prepare(record, controller.signal);
+      prepared = await deps.prepare(record, controller.signal, context);
     } catch (error) {
       if (request !== latestRequest) return refused('superseded');
       inFlight = null;
@@ -198,7 +201,12 @@ export function createSessionSwitcher<T, P>(deps: SessionSwitcherDeps<T, P>) {
     let published: ReturnType<typeof publishIfCurrent<void>>;
     try {
       published = publishIfCurrent(outgoingToken, observeSession(now, outgoing.id), () => {
-        activate(() => deps.publish(prepared, current, outgoing));
+        const ready = deps.preparePublication ? deps.preparePublication(prepared, current, outgoing) : prepared;
+        // A synchronous external read can reenter. A published offer is never based on an overtaken registry.
+        if (request !== latestRequest || deps.getRegistry() !== now) {
+          throw new Error('switch publication was overtaken while preparing');
+        }
+        activate(() => deps.publish(ready, current, outgoing));
       });
     } catch (error) {
       release(prepared, record);

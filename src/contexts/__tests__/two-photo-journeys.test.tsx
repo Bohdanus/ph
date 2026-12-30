@@ -32,6 +32,12 @@ import {
   stubPixelOffscreenCanvas,
 } from '../../__tests__/fixtures/pixelCanvas.ts';
 import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
+import { inspectWorkspaceRegistry } from '../../__tests__/fixtures/workspaceRegistryProbe.ts';
+vi.mock('../store-workspace.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../store-workspace.ts')>();
+  const { observeWorkspaceFactory } = await import('../../__tests__/fixtures/workspaceRegistryProbe.ts');
+  return observeWorkspaceFactory(actual);
+});
 import { WorkspaceProvider, useEditorWorkspace } from '../WorkspaceContext.tsx';
 import { CurrentToolProvider, useCurrentTool } from '../useCurrentTool.tsx';
 import { SecondPhotoProvider } from '../SecondPhotoProvider.tsx';
@@ -350,7 +356,10 @@ function run(seed: number, steps: number, strict: boolean) {
   const live = () => editor.current.store.getCurrentState();
   const sessions = () => editor.current.owner.workspace.getSnapshot().sessions;
   const sliceOf = (docId: string) =>
-    live().documentId === docId ? live() : (sessions().find((s) => s.data.documentId === docId)!.data as DocumentSlice);
+    live().documentId === docId
+      ? live()
+      : (inspectWorkspaceRegistry(editor.current.owner).sessions.find((s) => s.data.documentId === docId)!
+          .data as DocumentSlice);
 
   const photoSeeds = new Map<string, number>();
   const bind: Binding = new Map();

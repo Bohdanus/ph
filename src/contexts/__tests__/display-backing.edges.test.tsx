@@ -26,6 +26,7 @@ import { setExportMemoryPolicy } from '../export-memory-gate.ts';
 import {
   MAX_LEDGER_METADATA_UNITS,
   Reservation,
+  type HolderCapability,
   WorkspaceMemoryLedger,
 } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
 import { claimDocumentGesture, resetDocumentGestures } from '../../hooks/document-gesture.ts';
@@ -33,7 +34,7 @@ import { claimDocumentGesture, resetDocumentGestures } from '../../hooks/documen
 const BUDGET = 1_000_000;
 let ledger: WorkspaceMemoryLedger;
 const reservations: { fail: () => void }[] = [];
-const held: Parameters<WorkspaceMemoryLedger['release']>[0][] = [];
+const held: HolderCapability[] = [];
 
 type Ref = { current: HTMLCanvasElement | null };
 const surfaces = (): Ref[] => [0, 1, 2].map(() => ({ current: document.createElement('canvas') }));
@@ -89,8 +90,9 @@ beforeEach(() => {
   });
   const adopt = ledger.adopt.bind(ledger);
   vi.spyOn(ledger, 'adopt').mockImplementation((identity, bytes) => {
-    held.push(identity);
-    return adopt(identity, bytes);
+    const capability = adopt(identity, bytes);
+    held.push(capability);
+    return capability;
   });
   setExportMemoryPolicy({ ledger, canvasCopies: 1, encoderCopies: 0, qualified: true });
 });
@@ -107,13 +109,7 @@ afterEach(() => {
     }
   }
   // A charge a test left held on purpose is given back here, so the next test starts from a free policy.
-  for (const identity of held.splice(0)) {
-    try {
-      ledger.release(identity);
-    } catch {
-      /* already returned */
-    }
-  }
+  for (const capability of held.splice(0)) capability.release();
   setExportMemoryPolicy(null);
 });
 

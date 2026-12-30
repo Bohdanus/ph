@@ -24,6 +24,12 @@ import * as storeModule from '../StoreContext.tsx';
 import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
 import { useHistory } from '../useHistory.ts';
 import type { StorePresentationToken } from '../../engine/workspace/store-session.ts';
+import { testPrivatePresentation } from '../../__tests__/fixtures/workspaceRegistryProbe.ts';
+vi.mock('../store-workspace.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../store-workspace.ts')>();
+  const { observeWorkspaceFactory } = await import('../../__tests__/fixtures/workspaceRegistryProbe.ts');
+  return observeWorkspaceFactory(actual);
+});
 import { WorkspaceProvider, useEditorWorkspace } from '../WorkspaceContext.tsx';
 
 afterEach(() => vi.restoreAllMocks());
@@ -258,13 +264,14 @@ describe('adding a photo while the live one has an unaccepted navigation', () =>
 });
 
 describe('the store fence, without the workspace', () => {
-  it('a retaining replacement is refused before conversion or registration; a same-id reset is not', async () => {
+  it('a retaining replacement without semantic authority is refused, including same-id; ordinary reset is not', async () => {
     const env = mount();
     await env.hold('undo');
     const replace = (id: string, retainOutgoing: boolean) =>
       env.api().dispatch({ type: 'REPLACE_DOCUMENT', payload: { ...payload(id), retainOutgoing } });
     expectUntouched(env, () => act(() => replace('p', true)));
-    act(() => replace('a', true));
+    expectUntouched(env, () => act(() => replace('a', true)));
+    act(() => replace('a', false));
     expect(cursor(env)).toEqual(['a', 3, 0.7]);
   });
 
@@ -297,7 +304,7 @@ it('closing an unrelated parked photo is allowed while the live one has an unacc
 describe('a canvas result while the live photo has an unaccepted navigation (PEWORK-1427)', () => {
   const publish = (env: Env, token: StorePresentationToken | null) => {
     const paint = vi.fn();
-    const outcome = env.api().owner.publishLivePresentation(token, () => void paint());
+    const outcome = testPrivatePresentation(env.api().owner, token, () => void paint());
     expect(paint).toHaveBeenCalledTimes(outcome.ok ? 1 : 0);
     return outcome;
   };

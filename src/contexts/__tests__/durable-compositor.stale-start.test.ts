@@ -262,7 +262,7 @@ it.each([
 
   expect(vi.mocked(materializeDocument)).not.toHaveBeenCalled();
   expect(copy).not.toHaveBeenCalled();
-  expect([pixelCanvases[0]!.width, pixelCanvases[0]!.height]).toEqual([1, 1]);
+  expect([pixelCanvases[0]!.width, pixelCanvases[0]!.height]).toEqual([0, 0]);
 });
 
 it('still resets the other side of the scratch, and keeps the abort, when one side will not reset', async () => {
@@ -283,7 +283,7 @@ it('still resets the other side of the scratch, and keeps the abort, when one si
     name: 'AbortError',
   });
 
-  expect(pixelCanvases[0]!.height).toBe(1);
+  expect(pixelCanvases[0]!.height).toBe(0);
   expect(logged).toHaveBeenCalledWith(
     'Durable composition: cleanup failed after the composition failed',
     expect.objectContaining({ message: 'width refused' })

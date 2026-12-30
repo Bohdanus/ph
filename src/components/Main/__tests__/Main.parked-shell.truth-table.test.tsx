@@ -2,9 +2,8 @@
 //
 // A table of what the shell must show for every combination of "how many photos are open" and "is one of them active",
 // walked through by seeded random sequences of the operations a user can make (open, add, park, close one, open one again).
-// The table is written down here from the card's contract and shares nothing with the code that decides it. FIXTURE, NOT THE
-// MOUNTED RUNTIME TRANSITION: nothing in production parks the live photo yet, so `park` does it by hand, as the card's own
-// test does.
+// The table is written down here from the card's contract and shares nothing with the code that decides it.
+// To park every original photo, the fixture adds one sacrificial photo and closes it through the real pressure-close command.
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { useLayoutEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -23,7 +22,7 @@ import {
 import { UnsavedChangesProvider } from '../../../contexts/UnsavedChangesContext.tsx';
 import { FileProvider } from '../../../contexts/useFile.tsx';
 import { documentFrameFromSize } from '../../../contexts/document-frame.ts';
-import { captureDocumentSlice } from '../../../contexts/document-slice.ts';
+import { parkAllThroughSemanticClose } from '../../../__tests__/fixtures/workspaceShell.ts';
 import { createMockLayer } from '../../../__tests__/fixtures/layer.ts';
 import { OPEN_DOCUMENT_ACTION } from '../../../util/constants.ts';
 
@@ -126,13 +125,8 @@ async function operate(kind: 'open' | 'add' | 'park' | 'close' | 'activate', pic
       handle.owner.addPhoto({ label: freshName(), payload: payload(freshName()) });
     });
   } else if (kind === 'park') {
-    act(() => {
-      const { activeId } = snapshot();
-      expect(handle.owner.workspace.parkActive(activeId, captureDocumentSlice(handle.store.getCurrentState()))).toBe(
-        true
-      );
-      handle.dispatch({ type: 'PARK_LIVE_DOCUMENT' });
-    });
+    const sacrificial = freshName();
+    parkAllThroughSemanticClose(handle.owner, { label: sacrificial, payload: payload(sacrificial) });
   } else if (kind === 'close') {
     const { sessions } = snapshot();
     await act(async () => {

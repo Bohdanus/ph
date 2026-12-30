@@ -25,7 +25,8 @@ import App from '../App.tsx';
 import { E2E_DEFAULT_DOCUMENT_STORAGE_KEY } from '../testing/e2e-startup.ts';
 import type { Action, StoreData } from '../contexts/StoreContext.tsx';
 import type { LayersRecord } from '../contexts/layer-types.ts';
-import { createStoreWorkspace } from '../contexts/store-workspace.ts';
+import type { EditorWorkspace } from '../contexts/WorkspaceContext.tsx';
+import { inspectWorkspaceRegistry } from './fixtures/workspaceRegistryProbe.ts';
 import { saveImageToDisk } from '../contexts/image-load-save-utils.ts';
 import { savePsd } from '../contexts/psd-utils.ts';
 import { layersDifferOnlyByPresentation } from '../contexts/layer-presentation.ts';
@@ -45,6 +46,7 @@ type HistoryApi = {
 
 const captured = vi.hoisted(() => ({
   store: null as unknown,
+  workspace: null as EditorWorkspace | null,
   dispatch: null as unknown,
   layers: null as unknown,
   history: null as unknown,
@@ -52,6 +54,22 @@ const captured = vi.hoisted(() => ({
   ackSeen: [] as Array<{ fileName: string; documentSinceSave: string | undefined }>,
 }));
 
+vi.mock('../contexts/store-workspace.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../contexts/store-workspace.ts')>();
+  const { observeWorkspaceFactory } = await import('./fixtures/workspaceRegistryProbe.ts');
+  return observeWorkspaceFactory(actual);
+});
+vi.mock('../contexts/WorkspaceContext.tsx', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../contexts/WorkspaceContext.tsx')>();
+  return {
+    ...actual,
+    useEditorWorkspace: () => {
+      const owner = actual.useEditorWorkspace();
+      captured.workspace = owner;
+      return owner;
+    },
+  };
+});
 vi.mock('../hooks/useApp.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../hooks/useApp.ts')>();
   return {
@@ -323,7 +341,7 @@ type World = {
   docs: Map<string, MDoc>;
   liveId: string | null;
   sessions: Map<string, string>; // docId -> session id
-  binding: ReturnType<typeof createStoreWorkspace> | null;
+  binding: EditorWorkspace | null;
   dlg: Dialog | null;
   dlgCounter: number;
   writes: Write[]; // index == order of seam promises (held[])
@@ -347,7 +365,7 @@ function bump(w: World, key: string, n = 1) {
 function parkedSlice(w: World, docId: string) {
   const sessionId = w.sessions.get(docId);
   if (!w.binding || !sessionId) return null;
-  const record = w.binding.workspace.getSnapshot().sessions.find((s) => s.id === sessionId);
+  const record = inspectWorkspaceRegistry(w.binding).sessions.find((s) => s.id === sessionId);
   if (!record) return null;
   const data = record.data as unknown as {
     live?: true;
@@ -816,14 +834,8 @@ async function runOp(w: World, op: Op): Promise<void> {
     case 'addPhoto': {
       if (!cur) return;
       if (!w.binding) {
-        w.binding = createStoreWorkspace({
-          getCurrentState: live,
-          dispatch: (action) => (captured.dispatch as (action: Action) => void)(action),
-        });
-        let sid: string | null = null;
-        act(() => {
-          sid = w.binding!.adoptLive('a.png');
-        });
+        w.binding = captured.workspace;
+        const sid = w.binding?.workspace.getSnapshot().activeId ?? null;
         if (!sid) {
           w.binding = null;
           return;
@@ -879,8 +891,8 @@ async function runOp(w: World, op: Op): Promise<void> {
       if (others.length === 0) return;
       const target = others[op.pick % others.length]!;
       let ok = false;
-      act(() => {
-        ok = w.binding!.close(w.sessions.get(target)!);
+      await act(async () => {
+        ok = (await w.binding!.closePhoto(w.sessions.get(target)!, async () => 'discard')).ok;
       });
       if (ok) {
         w.docs.delete(target);

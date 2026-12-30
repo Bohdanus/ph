@@ -19,6 +19,17 @@ export function issueParkedReleaseReceipt(documentId: string): ParkedReleaseRece
   return made;
 }
 
+/** Whether `candidate` is a receipt `issueParkedReleaseReceipt` made for `documentId` that has not been spent. Spends nothing. */
+export function isLiveParkedReleaseReceipt(candidate: unknown, documentId: string): candidate is ParkedReleaseReceipt {
+  return (
+    typeof candidate === 'object' &&
+    candidate !== null &&
+    issued.has(candidate) &&
+    !spent.has(candidate) &&
+    (candidate as ParkedReleaseReceipt).documentId === documentId
+  );
+}
+
 /**
  * True exactly once for each receipt `issueParkedReleaseReceipt` made, and only for the photo it names; false for everything else.
  * A receipt presented for another photo is not spent, so it can still be used for its own.

@@ -734,7 +734,8 @@ describe('the Magic Eraser on the Background', () => {
 
   it('does nothing while a file is being opened, and erases on the next click', () => {
     const held = Symbol('held');
-    openPhysicalScope().decoding.set(held, 'held.png');
+    expect(openPhysicalScope().hold(held)).toBe(true);
+    expect(openPhysicalScope().startDecoding(held, 'held.png')).toBe(true);
     const toolArea = renderArea();
     try {
       click(toolArea, 1, 2);
@@ -743,7 +744,7 @@ describe('the Magic Eraser on the Background', () => {
       expect(conversions).toHaveLength(0);
       expect(committed).toHaveLength(0);
     } finally {
-      openPhysicalScope().decoding.delete(held);
+      openPhysicalScope().release(held);
     }
 
     click(toolArea, 1, 2);
@@ -755,7 +756,8 @@ describe('the Magic Eraser on the Background', () => {
     render(<NoticeProbe />);
     act(() => reportCommandRefusal({ code: 'locked', message: 'An earlier notice' }, 'earlier-scope'));
     const held = Symbol('held');
-    openPhysicalScope().decoding.set(held, 'held.png');
+    expect(openPhysicalScope().hold(held)).toBe(true);
+    expect(openPhysicalScope().startDecoding(held, 'held.png')).toBe(true);
     const toolArea = renderArea();
     try {
       click(toolArea, 1, 2);
@@ -763,7 +765,7 @@ describe('the Magic Eraser on the Background', () => {
       // A refused press did nothing, so it has no new answer to give in place of the notice.
       expect(screen.getByTestId('notice')).toHaveTextContent('An earlier notice');
     } finally {
-      openPhysicalScope().decoding.delete(held);
+      openPhysicalScope().release(held);
     }
 
     click(toolArea, 1, 2);

@@ -110,9 +110,12 @@ describe('two holders share one identity', () => {
   });
 
   it('NEGATIVE CONTROL: a lease that releases by identity undercounts once the identity is re-acquired, so the capability is what the tests depend on', () => {
+    // Deliberately reconstruct the obsolete identity-only API in this test
+    // using the latest capability. The authoritative ledger cannot do this now.
+    const current = new Map<string, HolderCapability>();
     const naiveLease = (ledger: WorkspaceMemoryLedger, identity: string) => {
-      ledger.adopt(identity, 100);
-      return { release: () => ledger.release(identity) };
+      current.set(identity, ledger.adopt(identity, 100));
+      return { release: () => current.get(identity)?.release() };
     };
     const ledger = new WorkspaceMemoryLedger(1000);
     const a = naiveLease(ledger, 'shared');
@@ -642,19 +645,22 @@ describe('release semantics', () => {
     expect([ref.held.state, ref.held.released]).toEqual(['released', true]);
   });
 
-  it('a raw release retires the exact capability, so its stale lease is a harmless no-op', () => {
+  it('the sole lease cannot be spent through an allocation identity', () => {
     const ledger = new WorkspaceMemoryLedger(1000);
     const a = lease(acquireHolder(ledger, 'x', 10));
-    ledger.release('x'); // someone bypassed the lease
+    expect(Reflect.get(ledger, 'release')).toBeUndefined();
+    expect(counts(ledger).live).toBe(10);
+    expect(a.released).toBe(false);
     expect(() => a.release()).not.toThrow();
     expect(a.released).toBe(true);
     expect(() => a.release()).not.toThrow();
+    expect(counts(ledger)).toEqual(ZERO);
   });
 
-  it('a stale lease cannot free a later holder after raw release and same-identity reacquisition', () => {
+  it('a stale lease cannot free a later holder after exact release and same-identity reacquisition', () => {
     const ledger = new WorkspaceMemoryLedger(1000);
     const stale = lease(acquireHolder(ledger, 'x', 100));
-    ledger.release('x'); // bypasses the leases
+    stale.release();
     const fresh = lease(acquireHolder(ledger, 'x', 100));
     stale.release();
     expect(counts(ledger).live).toBe(100);

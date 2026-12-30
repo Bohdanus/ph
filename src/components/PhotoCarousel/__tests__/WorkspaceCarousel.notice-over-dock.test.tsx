@@ -10,6 +10,25 @@ import { useLayoutEffect } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import SidebarRight from '../../SidebarRight/SidebarRight.tsx';
 import WorkspaceCarousel from '../WorkspaceCarousel.tsx';
+
+// A test-only, per-consumer forwarding port for error injection and call accounting.
+// The actual provider and its frozen authority remain untouched.
+vi.mock('../../../contexts/WorkspaceContext.tsx', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../contexts/WorkspaceContext.tsx')>();
+  const ports = new WeakMap<EditorWorkspace, EditorWorkspace>();
+  return {
+    ...actual,
+    useEditorWorkspace: () => {
+      const current = actual.useEditorWorkspace();
+      const existing = ports.get(current);
+      if (existing) return existing;
+      const port = { ...current, workspace: { ...current.workspace } };
+      ports.set(current, port);
+      return port;
+    },
+  };
+});
+
 import { StoreProvider, useStore, type Action } from '../../../contexts/StoreContext.tsx';
 import { WorkspaceProvider, useEditorWorkspace, type EditorWorkspace } from '../../../contexts/WorkspaceContext.tsx';
 import { PanelLayoutProvider } from '../../../contexts/PanelLayout.tsx';

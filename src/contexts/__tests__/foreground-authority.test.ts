@@ -2,16 +2,14 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { foregroundAdmits, foregroundHolds, StaleOwnerError } from '../foreground-authority.ts';
 import {
-  foregroundAdmits,
-  foregroundHolds,
-  runAsForegroundOwner,
-  type OwnerPermission,
-} from '../foreground-authority.ts';
-
-/** The permission a command that holds `token` is granted, held until the test says otherwise. */
-const grant = (token: symbol, permitted: () => boolean = () => true): OwnerPermission => ({ token, permitted });
-import { createOpenDecodeLane, type OpenClaim, type OpenDecodeLane } from '../open-decode-lane.ts';
+  commitResult,
+  createOpenDecodeLane,
+  isIssuedReceipt,
+  type OpenClaim,
+  type OpenDecodeLane,
+} from '../open-decode-lane.ts';
 import { createOpenPhysicalScope, type OpenPhysicalScope } from '../open-physical-scope.ts';
 import type { ImageUploadResponse } from '../useFile.tsx';
 
@@ -27,6 +25,14 @@ const flush = async () => {
 const file = (name: string) => new File(['x'], name, { lastModified: 1 });
 const data = (name: string) => ({ fileName: name, image: document.createElement('img') }) as ImageUploadResponse;
 
+/** A custody the test took itself, as a lane does: the hold, then the decode. Returns the token only the test knows. */
+function decoding(scope: OpenPhysicalScope, name: string): symbol {
+  const token = Symbol(name);
+  expect(scope.hold(token)).toBe(true);
+  expect(scope.startDecoding(token, name)).toBe(true);
+  return token;
+}
+
 describe('the decision', () => {
   it('admits everything while nothing decodes', () => {
     const scope = createOpenPhysicalScope();
@@ -36,27 +42,34 @@ describe('the decision', () => {
 
   it('refuses while a custody decodes and nothing is delegated', () => {
     const scope = createOpenPhysicalScope();
-    scope.decoding.set(Symbol('a'), 'a.png');
+    decoding(scope, 'a.png');
     expect(foregroundHolds(scope)).toBe(true);
     expect(foregroundAdmits(scope)).toBe(false);
   });
 
-  it('is not held by a hold that has not begun to decode', () => {
+  it('is a foreground owner from the reservation: no decode yet, but no independent write is admitted (PEMSG-7995)', () => {
     const scope = createOpenPhysicalScope();
-    scope.reserved.add(Symbol('asking'));
+    const token = Symbol('asking');
+    expect(scope.hold(token)).toBe(true);
+    // The page is not decoding, so nothing is said to be opening a file; but the first admitted owner already owns the document.
     expect(foregroundHolds(scope)).toBe(false);
+    expect(foregroundAdmits(scope)).toBe(false);
+    scope.release(token);
     expect(foregroundAdmits(scope)).toBe(true);
   });
 
   it('admits inside the publication of the custody that decodes, and only while that function runs', () => {
     const scope = createOpenPhysicalScope();
-    const token = Symbol('a');
-    scope.decoding.set(token, 'a.png');
+    const token = decoding(scope, 'a.png');
     let inside: boolean | undefined;
-    const returned = runAsForegroundOwner(grant(token), () => {
-      inside = foregroundAdmits(scope);
-      return 'done';
-    });
+    const returned = scope.delegate(
+      token,
+      () => true,
+      () => {
+        inside = foregroundAdmits(scope);
+        return 'done';
+      }
+    );
     expect(returned).toBe('done');
     expect(inside).toBe(true);
     expect(foregroundAdmits(scope)).toBe(false);
@@ -64,68 +77,132 @@ describe('the decision', () => {
 
   it('ends the delegation when the function throws', () => {
     const scope = createOpenPhysicalScope();
-    const token = Symbol('a');
-    scope.decoding.set(token, 'a.png');
+    const token = decoding(scope, 'a.png');
     expect(() =>
-      runAsForegroundOwner(grant(token), () => {
-        throw new Error('the publication failed');
-      })
+      scope.delegate(
+        token,
+        () => true,
+        () => {
+          throw new Error('the publication failed');
+        }
+      )
     ).toThrow('the publication failed');
     expect(foregroundAdmits(scope)).toBe(false);
   });
 
   it('admits nothing for a token that never was a decoding custody (forged)', () => {
     const scope = createOpenPhysicalScope();
-    scope.decoding.set(Symbol('a'), 'a.png');
-    const forged = Symbol('a');
-    expect(runAsForegroundOwner(grant(forged), () => foregroundAdmits(scope))).toBe(false);
+    decoding(scope, 'a.png');
+    expect(
+      scope.delegate(
+        Symbol('a'),
+        () => true,
+        () => foregroundAdmits(scope)
+      )
+    ).toBe(false);
   });
 
   it('admits nothing for a token whose custody has ended (stale)', () => {
     const scope = createOpenPhysicalScope();
-    const ended = Symbol('ended');
-    const current = Symbol('current');
-    scope.decoding.set(current, 'b.png');
-    expect(runAsForegroundOwner(grant(ended), () => foregroundAdmits(scope))).toBe(false);
+    const ended = decoding(scope, 'a.png');
+    scope.release(ended);
+    decoding(scope, 'b.png');
+    expect(
+      scope.delegate(
+        ended,
+        () => true,
+        () => foregroundAdmits(scope)
+      )
+    ).toBe(false);
   });
 
   it('stops admitting at the moment the custody ends in the middle of the section', () => {
     const scope = createOpenPhysicalScope();
-    const token = Symbol('a');
-    const other = Symbol('b');
-    scope.decoding.set(token, 'a.png');
-    scope.decoding.set(other, 'b.png');
+    const token = decoding(scope, 'a.png');
     const seen: boolean[] = [];
-    runAsForegroundOwner(grant(token), () => {
-      seen.push(foregroundAdmits(scope));
-      scope.decoding.delete(token);
-      seen.push(foregroundAdmits(scope));
-    });
+    scope.delegate(
+      token,
+      () => true,
+      () => {
+        seen.push(foregroundAdmits(scope));
+        // The custody ends and another command's begins: the first no longer holds the page.
+        scope.release(token);
+        decoding(scope, 'b.png');
+        seen.push(foregroundAdmits(scope));
+      }
+    );
     expect(seen).toEqual([true, false]);
   });
 
-  it('admits for a nested section of the same custody, and when only the outer one is live', () => {
+  it('takes a hold only while nothing else holds, and ends only the custody its own token names', () => {
     const scope = createOpenPhysicalScope();
-    const token = Symbol('a');
-    scope.decoding.set(token, 'a.png');
+    const first = decoding(scope, 'a.png');
+    expect(scope.hold(Symbol('second'))).toBe(false);
+    scope.release(Symbol('not the holder'));
+    expect(scope.observe()).toMatchObject({ decoding: ['a.png'], reserved: 0 });
+    scope.release(first);
+    expect(scope.observe()).toMatchObject({ decoding: [], reserved: 0 });
+    // A token that holds nothing cannot start a decode.
+    expect(scope.startDecoding(first, 'again.png')).toBe(false);
+    expect(scope.startDecoding(Symbol('never held'), 'x.png')).toBe(false);
+    expect(scope.observe().decoding).toEqual([]);
+  });
+
+  it('admits for a nested section of the same custody, and refuses one that names another or a revoked grant (PEMSG-7900)', () => {
+    const scope = createOpenPhysicalScope();
+    const token = decoding(scope, 'a.png');
     const seen: boolean[] = [];
-    runAsForegroundOwner(grant(token), () => {
-      runAsForegroundOwner(grant(token), () => seen.push(foregroundAdmits(scope)));
-      runAsForegroundOwner(grant(Symbol('forged')), () => seen.push(foregroundAdmits(scope)));
-      seen.push(foregroundAdmits(scope));
-    });
-    expect(seen).toEqual([true, true, true]);
+    scope.delegate(
+      token,
+      () => true,
+      () => {
+        scope.delegate(
+          token,
+          () => true,
+          () => seen.push(foregroundAdmits(scope))
+        );
+        scope.delegate(
+          Symbol('forged'),
+          () => true,
+          () => seen.push(foregroundAdmits(scope))
+        );
+        scope.delegate(
+          token,
+          () => false,
+          () => seen.push(foregroundAdmits(scope))
+        );
+        seen.push(foregroundAdmits(scope));
+      }
+    );
+    expect(seen).toEqual([true, false, false, true]);
     expect(foregroundAdmits(scope)).toBe(false);
+  });
+
+  it('refuses writes after the custody ends inside its own section: nothing decoding is not a pass', () => {
+    const scope = createOpenPhysicalScope();
+    const token = decoding(scope, 'a.png');
+    const seen: boolean[] = [];
+    scope.delegate(
+      token,
+      () => true,
+      () => {
+        seen.push(foregroundAdmits(scope));
+        scope.release(token);
+        seen.push(foregroundAdmits(scope));
+      }
+    );
+    expect(seen).toEqual([true, false]);
+    expect(foregroundAdmits(scope)).toBe(true);
   });
 
   it('admits nothing once the permission is revoked, though the custody still decodes: the logical and the physical end apart', () => {
     const scope = createOpenPhysicalScope();
-    const token = Symbol('a');
-    scope.decoding.set(token, 'a.png');
+    const token = decoding(scope, 'a.png');
     let permitted = true;
     const seen: boolean[] = [];
-    runAsForegroundOwner(
-      grant(token, () => permitted),
+    scope.delegate(
+      token,
+      () => permitted,
       () => {
         seen.push(foregroundAdmits(scope));
         permitted = false;
@@ -139,24 +216,32 @@ describe('the decision', () => {
 
   it('treats a permission whose question fails as one that does not hold', () => {
     const scope = createOpenPhysicalScope();
-    const token = Symbol('a');
-    scope.decoding.set(token, 'a.png');
-    const failing = grant(token, () => {
-      throw new Error('the question failed');
-    });
-    expect(runAsForegroundOwner(failing, () => foregroundAdmits(scope))).toBe(false);
+    const token = decoding(scope, 'a.png');
+    expect(
+      scope.delegate(
+        token,
+        () => {
+          throw new Error('the question failed');
+        },
+        () => foregroundAdmits(scope)
+      )
+    ).toBe(false);
   });
 
   it('lets another live permission admit when an outer one is revoked, and admits nothing when none holds', () => {
     const scope = createOpenPhysicalScope();
-    const token = Symbol('a');
-    scope.decoding.set(token, 'a.png');
+    const token = decoding(scope, 'a.png');
     const seen: boolean[] = [];
-    runAsForegroundOwner(
-      grant(token, () => false),
+    scope.delegate(
+      token,
+      () => false,
       () => {
         seen.push(foregroundAdmits(scope));
-        runAsForegroundOwner(grant(token), () => seen.push(foregroundAdmits(scope)));
+        scope.delegate(
+          token,
+          () => true,
+          () => seen.push(foregroundAdmits(scope))
+        );
       }
     );
     expect(seen).toEqual([false, true]);
@@ -164,14 +249,17 @@ describe('the decision', () => {
 
   it('does not carry across an await: only the synchronous part of the function is delegated', async () => {
     const scope = createOpenPhysicalScope();
-    const token = Symbol('a');
-    scope.decoding.set(token, 'a.png');
+    const token = decoding(scope, 'a.png');
     const seen: boolean[] = [];
-    await runAsForegroundOwner(grant(token), async () => {
-      seen.push(foregroundAdmits(scope));
-      await Promise.resolve();
-      seen.push(foregroundAdmits(scope));
-    });
+    await scope.delegate(
+      token,
+      () => true,
+      async () => {
+        seen.push(foregroundAdmits(scope));
+        await Promise.resolve();
+        seen.push(foregroundAdmits(scope));
+      }
+    );
     expect(seen).toEqual([true, false]);
   });
 });
@@ -181,21 +269,73 @@ describe('who can reach the delegation', () => {
   function productionModules(directory = 'src'): string[] {
     return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
       const path = join(directory, entry.name);
-      if (entry.isDirectory()) return entry.name === '__tests__' ? [] : productionModules(path);
+      if (entry.isDirectory())
+        return entry.name === '__tests__' || entry.name === 'test' ? [] : productionModules(path);
       return /\.(?:ts|tsx)$/.test(entry.name) && !/\.(?:test|spec)\.tsx?$/.test(entry.name) ? [path] : [];
     });
   }
 
   it('is entered by no production module but the lane that hands out the claim and the custody', () => {
-    // A token is an unforgeable capability only as long as nothing else can pair one with this function: the page scope's
-    // `decoding` map lists the live ones, so the one import of `runAsForegroundOwner` is the whole of the guarantee.
+    // A token is an unforgeable capability only as long as nothing shows one and nothing else pairs one with this function: the page
+    // scope lists no key and the lane keeps its tokens to itself, so the one call of `delegate` is the whole of the guarantee.
+    // Only a module that holds the page scope can call it (another module's own `delegate` is not this one).
     const users = productionModules()
-      .filter((path) => readFileSync(path, 'utf8').includes('runAsForegroundOwner'))
+      .filter((path) => !path.endsWith('open-physical-scope.ts'))
+      .filter((path) => {
+        const source = readFileSync(path, 'utf8');
+        return source.includes('open-physical-scope') && /\.delegate\(/.test(source);
+      })
       .sort();
-    expect(users).toEqual([
-      join('src', 'contexts', 'foreground-authority.ts'),
-      join('src', 'contexts', 'open-decode-lane.ts'),
-    ]);
+    expect(users).toEqual([join('src', 'contexts', 'open-decode-lane.ts')]);
+  });
+
+  it('is imported only by the modules that are allowed to hold the page scope, under any name', () => {
+    // Nothing is aliased or re-exported to reach it: the importers are listed, so a new one is a decision, not an accident.
+    const importers = productionModules()
+      .filter((path) => !path.endsWith('open-physical-scope.ts'))
+      .filter((path) => /from\s+['"][^'"]*open-physical-scope(?:\.ts)?['"]/.test(readFileSync(path, 'utf8')))
+      .sort();
+    expect(importers).toEqual(
+      [
+        join('src', 'contexts', 'editor-authority.ts'),
+        join('src', 'contexts', 'foreground-authority.ts'),
+        join('src', 'contexts', 'open-decode-lane.ts'),
+        join('src', 'contexts', 'useFile.tsx'),
+        join('src', 'hooks', 'useApp.ts'),
+      ].sort()
+    );
+  });
+
+  it('hands the whole page scope, with its custody and topology mutators, only to the lane and the authority that take it', () => {
+    // Everyone else asks the page through its read-only view, so a hook or a component cannot take or give back the page.
+    const users = productionModules()
+      .filter((path) => !path.endsWith('open-physical-scope.ts'))
+      .filter((path) => /\bopenPhysicalScope\b/.test(readFileSync(path, 'utf8')))
+      .sort();
+    expect(users).toEqual(
+      [
+        join('src', 'contexts', 'editor-authority.ts'),
+        join('src', 'contexts', 'open-decode-lane.ts'),
+        join('src', 'contexts', 'useFile.tsx'),
+      ].sort()
+    );
+  });
+
+  it('spends a result receipt only in the Store, at the commit that publishes the file', () => {
+    // The import asks a receipt and carries it; nothing but the Store's replacement can accept a result.
+    const spenders = productionModules()
+      .filter((path) => !path.endsWith('open-decode-lane.ts'))
+      .filter((path) => /import\s*\{[^}]*\bcommitResult\b[^}]*\}/.test(readFileSync(path, 'utf8')))
+      .sort();
+    expect(spenders).toEqual([join('src', 'contexts', 'StoreContext.tsx')]);
+  });
+
+  it('is never made by a helper that exists for tests, outside the tests', () => {
+    const users = productionModules()
+      .filter((path) => /ForTests\b/.test(readFileSync(path, 'utf8')) && !path.endsWith('open-physical-scope.ts'))
+      .filter((path) => readFileSync(path, 'utf8').includes('open-physical-scope'))
+      .sort();
+    expect(users).toEqual([]);
   });
 });
 
@@ -231,6 +371,78 @@ describe('what a claim and a custody can enter', () => {
     return claim as unknown as OpenClaim;
   }
 
+  it("a result receipt is its claim's alone, admits while that claim lives, and is spent only by the Store's commit", async () => {
+    const scope = createOpenPhysicalScope();
+    const claim = await claimFirst(scope);
+    const { receipt } = claim;
+    expect(isIssuedReceipt(receipt)).toBe(true);
+    expect(receipt.data).toBe(claim.data);
+    expect(Object.keys(receipt).sort()).toEqual(['accepted', 'admits', 'bound', 'data']);
+    // The delegation of the claim runs under its receipt, and nothing else's.
+    expect(claim.runAsOwner(() => scope.runningResult())).toBe(receipt);
+    expect(scope.runningResult()).toBeNull();
+    // Asking spends nothing; a look-alike has no spender.
+    expect(receipt.admits()).toBe(true);
+    expect(receipt.admits()).toBe(true);
+    expect(isIssuedReceipt({ ...receipt })).toBe(false);
+    expect(commitResult({ ...receipt })).toBe(false);
+    expect(commitResult(undefined)).toBe(false);
+    expect(receipt.accepted()).toBe(false);
+    // The Store's commit: once.
+    expect(commitResult(receipt)).toBe(true);
+    expect(receipt.accepted()).toBe(true);
+    expect(receipt.admits()).toBe(false);
+    expect(commitResult(receipt)).toBe(false);
+    expect(receipt.bound()).toBe(true);
+    claim.release('accepted');
+    expect(receipt.bound()).toBe(false);
+  });
+
+  it('a result accepted by the Store is never freed by a release that says it was refused, and an unaccepted one is freed once', async () => {
+    const scope = createOpenPhysicalScope();
+    const accepted = await claimFirst(scope);
+    const kept = vi.fn();
+    (accepted.data as { image: unknown }).image = { removeAttribute: kept, width: 1, height: 1 };
+    expect(commitResult(accepted.receipt)).toBe(true);
+    accepted.release('refused');
+    expect(kept).not.toHaveBeenCalled();
+    expect(scope.observe().decoding).toEqual([]);
+
+    const refused = await claimFirst(scope);
+    const freed = vi.fn();
+    (refused.data as { image: unknown }).image = { removeAttribute: freed, width: 1, height: 1 };
+    refused.release('refused');
+    refused.release('refused');
+    expect(freed).toHaveBeenCalledTimes(1);
+  });
+
+  it('a receipt of a claim that ended before the commit admits nothing and is not spent by it', async () => {
+    const scope = createOpenPhysicalScope();
+    const claim = await claimFirst(scope);
+    const { receipt } = claim;
+    claim.release('refused');
+    expect(receipt.admits()).toBe(false);
+    expect(receipt.bound()).toBe(false);
+    expect(commitResult(receipt)).toBe(false);
+    expect(receipt.accepted()).toBe(false);
+  });
+
+  it('a reservation writes as its own owner while it holds, nobody else does, and a given-back hold runs nothing (a New decodes nothing)', () => {
+    const scope = createOpenPhysicalScope();
+    const { lane: made } = rig(scope);
+    const reservation = made.reserve()!;
+    expect(foregroundAdmits(scope)).toBe(false);
+    let inside: boolean | undefined;
+    expect(reservation.runAsOwner(() => (inside = foregroundAdmits(scope)))).toBe(true);
+    expect(inside).toBe(true);
+    expect(foregroundAdmits(scope)).toBe(false);
+    reservation.release();
+    const run = vi.fn();
+    expect(() => reservation.runAsOwner(run)).toThrow(StaleOwnerError);
+    expect(run).not.toHaveBeenCalled();
+    expect(foregroundAdmits(scope)).toBe(true);
+  });
+
   it("a live claim's owner scope admits, and its custody is still decoding outside the scope", async () => {
     const scope = createOpenPhysicalScope();
     const claim = await claimFirst(scope);
@@ -240,11 +452,11 @@ describe('what a claim and a custody can enter', () => {
     claim.release('refused');
   });
 
-  it('a claim that is no longer live runs its function as anyone would, so a decode that holds the page refuses it', async () => {
+  it('a claim that is no longer live runs nothing, whether a decode holds the page or the editor is idle', async () => {
     const scope = createOpenPhysicalScope();
     const first = await claimFirst(scope);
     first.release('refused');
-    expect(scope.decoding.size).toBe(0);
+    expect(scope.observe().decoding.length).toBe(0);
     // Another command takes the custody and decodes.
     const results: Array<(value: ImageUploadResponse) => void> = [];
     const second = createOpenDecodeLane(
@@ -257,10 +469,15 @@ describe('what a claim and a custody can enter', () => {
     );
     void second.enter(file('b.png'), () => true);
     await flush();
-    expect([...scope.decoding.values()]).toEqual(['b.png']);
+    expect(scope.observe().decoding).toEqual(['b.png']);
 
-    expect(first.runAsOwner(() => foregroundAdmits(scope))).toBe(false);
+    const ran = vi.fn(() => foregroundAdmits(scope));
+    expect(() => first.runAsOwner(ran)).toThrow(StaleOwnerError);
+    expect(ran).not.toHaveBeenCalled();
+    // Idle, a stale claim is not admitted as anyone would be: its publication is not made at all (PEMSG-7819).
     second.unmount();
+    expect(() => first.runAsOwner(ran)).toThrow(StaleOwnerError);
+    expect(ran).not.toHaveBeenCalled();
   });
 
   it('a claim of a lane that was torn down no longer admits', async () => {
@@ -268,9 +485,11 @@ describe('what a claim and a custody can enter', () => {
     const claim = await claimFirst(scope);
     lane!.unmount();
     // The decode is still physically running, and the claim is not live.
-    expect(scope.decoding.size).toBe(1);
+    expect(scope.observe().decoding.length).toBe(1);
     expect(claim.isLive()).toBe(false);
-    expect(claim.runAsOwner(() => foregroundAdmits(scope))).toBe(false);
+    const ran = vi.fn(() => foregroundAdmits(scope));
+    expect(() => claim.runAsOwner(ran)).toThrow(StaleOwnerError);
+    expect(ran).not.toHaveBeenCalled();
   });
 
   it('a custody taken by `begin` admits its own publication, and a stale one does not', async () => {
@@ -282,10 +501,12 @@ describe('what a claim and a custody can enter', () => {
     expect(foregroundAdmits(scope)).toBe(false);
 
     custody();
-    expect(scope.decoding.size).toBe(0);
+    expect(scope.observe().decoding.length).toBe(0);
     const next = made.reserve()!;
     const nextCustody = made.begin(next, 'other.png')!;
-    expect(custody.runAsOwner(() => foregroundAdmits(scope))).toBe(false);
+    const ran = vi.fn(() => foregroundAdmits(scope));
+    expect(() => custody.runAsOwner(ran)).toThrow(StaleOwnerError);
+    expect(ran).not.toHaveBeenCalled();
     expect(nextCustody.runAsOwner(() => foregroundAdmits(scope))).toBe(true);
     nextCustody();
   });

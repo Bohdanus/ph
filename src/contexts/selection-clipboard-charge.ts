@@ -23,7 +23,7 @@ export class SelectionClipboardCharge {
 
   /** Takes `lease` over. A store that has gone retains nothing, and a raster already held keeps the hold it has. */
   hold(raster: object, lease: HolderLease): void {
-    if (this.closed || this.holds.has(raster)) lease.release();
+    if (this.closed || this.holds.has(raster)) giveBack(lease);
     else this.holds.set(raster, lease);
   }
 

@@ -15,6 +15,24 @@ import { createMockLayer } from '../../../__tests__/fixtures/layer.ts';
 import { OPEN_DOCUMENT_ACTION } from '../../../util/constants.ts';
 import WorkspaceCarousel from '../WorkspaceCarousel.tsx';
 
+// A test-only, per-consumer forwarding port for error injection and call accounting.
+// The actual provider and its frozen authority remain untouched.
+vi.mock('../../../contexts/WorkspaceContext.tsx', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../contexts/WorkspaceContext.tsx')>();
+  const ports = new WeakMap<EditorWorkspace, EditorWorkspace>();
+  return {
+    ...actual,
+    useEditorWorkspace: () => {
+      const current = actual.useEditorWorkspace();
+      const existing = ports.get(current);
+      if (existing) return existing;
+      const port = { ...current, workspace: { ...current.workspace } };
+      ports.set(current, port);
+      return port;
+    },
+  };
+});
+
 /**
  * PEWORK-581: the carousel's side of the memory limit: coming back from the shell, the offer to close without a neighbour and a
  * photo whose release failed. Through the real store, registry and workspace operations, with a test ledger.
@@ -801,6 +819,16 @@ describe('an ordinary switch at the memory limit (PEWORK-1449)', () => {
     expect(handle.store.getCurrentState()).toMatchObject({ documentId: 'b', hasUnsavedChanges: true });
     expect(snapshot().sessions.find((session) => session.label === 'a')!.data).toMatchObject({
       hasUnsavedChanges: true,
+      live: false,
+    });
+    // The public parked observation cannot expose history or its backing. Reactivate A through the
+    // real carousel, and verify the exact earlier accepted history and dirty flag.
+    await settle();
+    await press(tab('a'));
+    await waitFor(() => expect(activeLabel()).toBe('a'));
+    expect(handle.store.getCurrentState()).toMatchObject({
+      documentId: 'a',
+      hasUnsavedChanges: true,
       history: live.history,
     });
   });
@@ -857,7 +885,7 @@ describe('an ordinary switch at the memory limit (PEWORK-1449)', () => {
     return neighborActivationBytes(slice, slice, 1);
   };
 
-  it('gives a second choice made at once the memory of the first, which never publishes', async () => {
+  it('keeps the first accepted choice and allows a later fresh choice', async () => {
     openPhotos('b', 'c', 'a');
     installLedger(needed());
 
@@ -867,44 +895,54 @@ describe('an ordinary switch at the memory limit (PEWORK-1449)', () => {
     });
     await settle();
 
+    expect(activeLabel()).toBe('b');
+    expect(open()).toBe(0);
+    await press(tab('c'));
+    await settle();
     expect(activeLabel()).toBe('c');
     expect(screen.queryByRole('alert')).toBeNull();
     expect(open()).toBe(0);
   });
 
-  it('keeps an unpainted photo’s memory through a later choice, close and Open', async () => {
+  it('keeps an unpainted photo’s memory through a later refused choice, close and Open', async () => {
     openPhotos('b', 'c', 'a');
     installLedger(needed());
     const frames: FrameRequestCallback[] = [];
     vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => frames.push(callback));
 
-    await press(tab('b'));
-    await settle();
-    // The choice back waits for the paint: nothing is refused, and nothing is taken back.
-    await press(tab('a'));
-    expect(screen.queryByRole('alert')).toBeNull();
-    expect(activeLabel()).toBe('b');
-    expect(open()).toBe(1);
+    const flushFrames = async () => {
+      await act(async () => {
+        for (const frame of frames.splice(0)) frame(0);
+      });
+      await settle();
+    };
+    try {
+      await press(tab('b'));
+      await settle();
+      const before = snapshot();
+      const accepted = handle.store.getCurrentState();
+      await press(tab('a'));
+      expect(screen.getByRole('alert')).toHaveTextContent(denial('a'));
+      expect(snapshot()).toBe(before);
+      expect(handle.store.getCurrentState()).toBe(accepted);
+      expect(activeLabel()).toBe('b');
+      expect(open()).toBe(1);
 
-    // Each of these is newer than the waiting choice, which is then dropped.
-    await press(closeButton('c'));
-    act(() => {
-      handle.owner.addPhoto({ label: 'd', payload: payload('d') });
-    });
-    await settle();
-    expect(labels()).toEqual(['b', 'a', 'd']);
-    expect(open()).toBe(1);
+      await press(closeButton('c'));
+      act(() => expect(handle.owner.addPhoto({ label: 'd', payload: payload('d') })).toMatchObject({ ok: true }));
+      await settle();
+      expect(labels()).toEqual(['b', 'a', 'd']);
+      expect(open()).toBe(1);
 
-    await act(async () => {
-      for (const frame of frames.splice(0)) frame(0);
-    });
-    await settle();
-    expect(open()).toBe(0);
-    await press(tab('a'));
-    expect(activeLabel()).toBe('a');
-    await act(async () => {
-      for (const frame of frames.splice(0)) frame(0);
-    });
+      await flushFrames();
+      expect(open()).toBe(0);
+      await press(tab('a'));
+      expect(activeLabel()).toBe('a');
+      await flushFrames();
+      expect(open()).toBe(0);
+    } finally {
+      await flushFrames();
+    }
   });
 
   it('returns the memory when the editor goes away before the photo is painted', async () => {

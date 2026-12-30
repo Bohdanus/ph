@@ -37,12 +37,13 @@ function group() {
 
 /** A canvas that keeps its backing store whatever is asked of it: setting the width to zero throws. */
 function refuseRelease(canvas: HTMLCanvasElement) {
-  const width = canvas.width;
+  const width = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'width')!;
   Object.defineProperty(canvas, 'width', {
     configurable: true,
-    get: () => width,
+    get: () => width.get!.call(canvas),
     set: (value: number) => {
       if (value === 0) throw new Error('release refused');
+      width.set!.call(canvas, value);
     },
   });
   return canvas;

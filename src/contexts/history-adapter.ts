@@ -3,7 +3,7 @@ import { isEqual } from 'lodash-es';
 
 import type { DocumentFrame } from './document-frame.ts';
 import { documentFrameFromSize, isValidDocumentFrame } from './document-frame.ts';
-import { AssetRegistry, getAssetRegistry } from './asset-registry.ts';
+import { type RuntimeAssetRegistry, getAssetRegistry } from './asset-registry.ts';
 import {
   DURABLE_SCHEMA_VERSION,
   type DurableBaseline,
@@ -162,7 +162,7 @@ export type LegacyConversionOptions = Readonly<{
   initialResolution?: DocumentResolution;
   /** Asset owner used for diagnostic-only conversions; defaults to documentId. */
   assetOwnerId?: string;
-  registry?: AssetRegistry;
+  registry?: RuntimeAssetRegistry;
 }>;
 
 /**
@@ -489,7 +489,7 @@ function malformedLayerSourceMessageForItem(item: HistoryItem): string | null {
     : null;
 }
 
-function registerRaster(registry: AssetRegistry, assetOwnerId: string, bitmap: BitmapSource): AssetId {
+function registerRaster(registry: RuntimeAssetRegistry, assetOwnerId: string, bitmap: BitmapSource): AssetId {
   // Legacy history/runtime layers retain ownership until the durable model is
   // authoritative. The diagnostic sidecar must never close their bitmaps.
   return registry.registerBaseline(assetOwnerId, bitmap, { ownership: 'borrow' });
@@ -558,7 +558,7 @@ function convertSource(
   source: LayerSource,
   layer: Layer,
   assetOwnerId: string,
-  registry: AssetRegistry
+  registry: RuntimeAssetRegistry
 ): DurableLayerSource {
   const size = sourceSize(source);
   const isBedrock = !!source.isBedrock;
@@ -579,7 +579,7 @@ function convertSource(
   }
 }
 
-export function convertLayer(layer: Layer, assetOwnerId: string, registry: AssetRegistry): DurableLayerSnapshot {
+export function convertLayer(layer: Layer, assetOwnerId: string, registry: RuntimeAssetRegistry): DurableLayerSnapshot {
   if (!layer.source) {
     if (!layer.bitmap)
       throw new UnsupportedHistoryFeatureError(`Layer ${layer.id} has no durable source or raster materialization`);
@@ -617,7 +617,11 @@ export function convertLayer(layer: Layer, assetOwnerId: string, registry: Asset
   );
 }
 
-function snapshotLayers(layers: LayersRecord, assetOwnerId: string, registry: AssetRegistry): DurableLayerSnapshot[] {
+function snapshotLayers(
+  layers: LayersRecord,
+  assetOwnerId: string,
+  registry: RuntimeAssetRegistry
+): DurableLayerSnapshot[] {
   return Object.values(layers)
     .sort((left, right) => left.order - right.order)
     .map((layer) => convertLayer(layer, assetOwnerId, registry));
@@ -1207,7 +1211,7 @@ export function operationForTool(
   throw new UnsupportedHistoryFeatureError(`Tool ${args.toolName} cannot be replayed durably`, item.id);
 }
 
-function snapshotFromDocumentSource(item: HistoryItem, assetOwnerId: string, registry: AssetRegistry) {
+function snapshotFromDocumentSource(item: HistoryItem, assetOwnerId: string, registry: RuntimeAssetRegistry) {
   const documentSourceProperty = readOwnDataProperty(item, 'documentSource');
   if (
     !documentSourceProperty.found ||
@@ -1741,7 +1745,7 @@ export function legacyHistoryToDurable(
 function buildSafePrefixProjection(
   history: readonly HistoryItem[],
   options: LegacyConversionOptions,
-  registry: AssetRegistry,
+  registry: RuntimeAssetRegistry,
   documentId: string,
   firstErrorIndex: number
 ): DurableSafePrefixProjection | undefined {
