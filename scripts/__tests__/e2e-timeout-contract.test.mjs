@@ -355,7 +355,7 @@ describe('E2E timeout contract', () => {
       'scripts/__tests__/main-landing-refreeze-landed.open-defect.test.mjs': 2,
       'scripts/__tests__/merge-takeover-guard.test.mjs': 11,
       'scripts/__tests__/path-identity.test.mjs': 3,
-      'scripts/__tests__/ph-lock.test.mjs': 11,
+      'scripts/__tests__/ph-lock.test.mjs': 17,
       'scripts/__tests__/pinned-git-transport.test.mjs': 1,
       'scripts/__tests__/pinned-git-transport.review.test.mjs': 3,
       'scripts/__tests__/process-candidates.test.mjs': 1,

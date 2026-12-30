@@ -422,3 +422,79 @@ for (const theme of ['dark', 'light'] as const) {
     }
   });
 }
+
+test.describe('coarse-pointer options bar scrolling', () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 1200, height: 900 } });
+
+  for (const width of [1024, 1200]) {
+    test(`scrolls overflow without a More panel at ${width}px`, async ({ page }) => {
+      await openBlankDocument(page, 'light', width);
+      await chooseQuickSelection(page);
+
+      const pointer = await page.evaluate(() => ({
+        coarse: window.matchMedia('(pointer: coarse)').matches,
+        fineHover: window.matchMedia('(pointer: fine) and (hover: hover)').matches,
+      }));
+      expect(pointer.coarse, 'the emulated primary pointer is actually coarse').toBe(true);
+      expect(pointer.fineHover, 'the app desktop-More query is not active').toBe(false);
+
+      const bar = page.locator(BAR);
+      // Keep the viewport above the 768-1023px tablet band; constrain only this bar to create deterministic overflow.
+      await bar.evaluate((element) => {
+        const toolbar = element as HTMLElement;
+        toolbar.style.width = '320px';
+        toolbar.style.maxWidth = '320px';
+        toolbar.style.minWidth = '0';
+        toolbar.style.flex = '0 0 320px';
+      });
+      await expect.poll(async () => bar.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true);
+
+      const metrics = await bar.evaluate((element) => {
+        const toolbar = element as HTMLElement;
+        return {
+          overflowX: getComputedStyle(toolbar).overflowX,
+          clientWidth: toolbar.clientWidth,
+          scrollWidth: toolbar.scrollWidth,
+          scrollLeft: toolbar.scrollLeft,
+        };
+      });
+      expect(metrics.overflowX).toBe('auto');
+      expect(metrics.scrollWidth).toBeGreaterThan(metrics.clientWidth);
+      await expect(page.getByRole('button', { name: 'More options' })).toHaveCount(0);
+      await expect(bar.locator('[data-bar-overflow]')).toHaveCount(0);
+
+      const modeControl = page.locator('#quick-selection-mode');
+      await expect(modeControl).toBeEnabled();
+      const geometry = () =>
+        modeControl.evaluate((element) => {
+          const toolbar = element.closest<HTMLElement>('[data-chrome="options"]');
+          if (!toolbar) return { belongsToBar: false, inside: false, clippedRight: false, width: 0 };
+          const controlBounds = element.getBoundingClientRect();
+          const toolbarBounds = toolbar.getBoundingClientRect();
+          const left = toolbarBounds.left + toolbar.clientLeft;
+          const right = left + toolbar.clientWidth;
+          return {
+            belongsToBar: true,
+            inside: controlBounds.left >= left - 1 && controlBounds.right <= right + 1,
+            clippedRight: controlBounds.right > right + 1,
+            width: controlBounds.width,
+          };
+        });
+      const initial = await geometry();
+      expect(initial.belongsToBar).toBe(true);
+      expect(initial.inside, 'the enabled mode control starts outside the visible scrollport').toBe(false);
+      expect(initial.clippedRight, 'the enabled mode control is clipped on the scrollport right edge').toBe(true);
+      expect(initial.width).toBeLessThanOrEqual(metrics.clientWidth);
+
+      await modeControl.evaluate((element) => {
+        const toolbar = element.closest<HTMLElement>('[data-chrome="options"]');
+        if (!toolbar) throw new Error('Quick Selection mode control left the options bar');
+        const controlRight = element.getBoundingClientRect().right;
+        const scrollportRight = toolbar.getBoundingClientRect().left + toolbar.clientLeft + toolbar.clientWidth;
+        toolbar.scrollLeft += Math.max(0, controlRight - scrollportRight) + 1;
+      });
+      await expect.poll(async () => bar.evaluate((element) => element.scrollLeft)).toBeGreaterThan(metrics.scrollLeft);
+      await expect.poll(async () => (await geometry()).inside).toBe(true);
+    });
+  }
+});
