@@ -473,7 +473,7 @@ describe('applyImageSize', () => {
 // allocates anything, and must not report that it was done.
 describe('Image Size and Canvas Size while a file is being opened', () => {
   const held = Symbol('held open');
-  afterEach(() => openPhysicalScope().decoding.delete(held));
+  afterEach(() => openPhysicalScope().release(held));
 
   it('refuses both before any canvas is made, records nothing, and works once the decode has ended', async () => {
     const result = await setup();
@@ -489,7 +489,8 @@ describe('Image Size and Canvas Size while a file is being opened', () => {
         }
       }
     );
-    openPhysicalScope().decoding.set(held, 'held.png');
+    expect(openPhysicalScope().hold(held)).toBe(true);
+    expect(openPhysicalScope().startDecoding(held, 'held.png')).toBe(true);
 
     expect(await resize(result, 14, 10)).toMatch(/could not be resized now/);
     let canvasSize = true;
@@ -501,7 +502,7 @@ describe('Image Size and Canvas Size while a file is being opened', () => {
     expect(result.current.store.history).toHaveLength(entries);
     expect(result.current.store.totalSize).toEqual(DOC);
 
-    openPhysicalScope().decoding.delete(held);
+    openPhysicalScope().release(held);
     expect(await resize(result, 14, 10)).toBeNull();
     expect(result.current.store.totalSize).toEqual({ width: 14, height: 10 });
     expect(result.current.store.history).toHaveLength(entries + 1);

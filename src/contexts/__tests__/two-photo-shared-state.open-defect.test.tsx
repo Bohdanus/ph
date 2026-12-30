@@ -44,6 +44,12 @@ import type { DocumentSlice } from '../document-slice.ts';
 import { loadDocumentFile } from '../image-load-save-utils.ts';
 import { useSecondPhotoOpen } from '../second-photo-open-context.ts';
 import { SecondPhotoProvider } from '../SecondPhotoProvider.tsx';
+import { inspectWorkspaceRegistry } from '../../__tests__/fixtures/workspaceRegistryProbe.ts';
+vi.mock('../store-workspace.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../store-workspace.ts')>();
+  const { observeWorkspaceFactory } = await import('../../__tests__/fixtures/workspaceRegistryProbe.ts');
+  return observeWorkspaceFactory(actual);
+});
 import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
 import { CurrentToolProvider } from '../useCurrentTool.tsx';
 import { useLayers } from '../useLayer.ts';
@@ -181,7 +187,9 @@ function mount(tool: Tool = 'none') {
     return outcome;
   };
   const layersOf = (documentId: string) => {
-    const parked = sessions().find((session) => session.data.documentId === documentId)!.data as DocumentSlice;
+    const parked = inspectWorkspaceRegistry(editor.current.owner).sessions.find(
+      (session) => session.data.documentId === documentId
+    )!.data as DocumentSlice;
     return Object.keys((live().documentId === documentId ? live() : parked).layers).length;
   };
   return {

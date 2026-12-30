@@ -37,6 +37,7 @@ import { getAssetRegistry } from '../asset-registry.ts';
 import { documentFrameFromSize } from '../document-frame.ts';
 import { createLayerSource } from '../layer-utils.ts';
 import { setExportMemoryPolicy } from '../export-memory-gate.ts';
+import { openPhysicalScope } from '../open-physical-scope.ts';
 import { useCommandStatus } from '../../hooks/command-status-store.ts';
 import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
 import { crc32 } from '../../engine/memory/png-open-preflight.ts';
@@ -449,33 +450,42 @@ describe('system PNG paste is admitted before the full decode (PEWORK-1487)', ()
     if (ledger) expect(used(ledger)).toEqual({ live: 0, pending: 0 });
   });
 
-  it('holds the charge through the decode, and closes a result for a replaced document once', async () => {
-    const harness = setup();
-    systemClipboard();
-    const ledger = installLedger(PEAK);
-    let finish!: () => void;
-    decode.mockImplementationOnce(async (source) => {
-      const bitmap = await copyPixels(source);
-      await new Promise<void>((resolve) => {
-        finish = resolve;
+  it.each([true, false])(
+    'pins the decoder, refuses independent Paste/Open, and retires a stale result (qualified=%s)',
+    async (gated) => {
+      const harness = setup();
+      const clipboard = systemClipboard();
+      const ledger = gated ? installLedger(PEAK) : null;
+      let finish!: () => void;
+      decode.mockImplementationOnce(async (source) => {
+        const bitmap = await copyPixels(source);
+        await new Promise<void>((resolve) => {
+          finish = resolve;
+        });
+        return bitmap;
       });
-      return bitmap;
-    });
-    let request!: Promise<boolean>;
-    await act(async () => {
-      request = harness.result.current.clipboard.pasteSystemClipboardImage();
-      await vi.waitFor(() => expect(finish).toBeDefined());
-    });
-    expect(used(ledger)).toEqual({ live: 0, pending: PEAK });
-    replaceDocument(harness);
-    await act(async () => {
-      finish();
-      expect(await request).toBe(false);
-    });
-    expect(bitmaps[0]!.close).toHaveBeenCalledTimes(1);
-    expect(names(harness)).toHaveLength(1);
-    expect(used(ledger)).toEqual({ live: 0, pending: 0 });
-  });
+      let request!: Promise<boolean>;
+      await act(async () => {
+        request = harness.result.current.clipboard.pasteSystemClipboardImage();
+        await vi.waitFor(() => expect(finish).toBeDefined());
+      });
+      if (ledger) expect(used(ledger)).toEqual({ live: 0, pending: PEAK });
+      expect(openPhysicalScope().hold(Symbol('independent Open'))).toBe(false);
+      await act(async () => {
+        expect(await harness.result.current.clipboard.pasteSystemClipboardImage()).toBe(false);
+      });
+      expect(clipboard.read).toHaveBeenCalledTimes(1);
+      expect(decode).toHaveBeenCalledTimes(1);
+      replaceDocument(harness);
+      await act(async () => {
+        finish();
+        expect(await request).toBe(false);
+      });
+      expect(bitmaps[0]!.close).toHaveBeenCalledTimes(1);
+      expect(names(harness)).toHaveLength(1);
+      if (ledger) expect(used(ledger)).toEqual({ live: 0, pending: 0 });
+    }
+  );
 
   it.each(['element decode', 'bitmap decode', 'append'])('leaves nothing behind when the %s throws', async (step) => {
     const harness = setup();

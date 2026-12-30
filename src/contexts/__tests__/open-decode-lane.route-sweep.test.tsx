@@ -29,7 +29,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { useLayoutEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Main from '../../components/Main/Main.tsx';
-import { clearOpenPhysicalScope } from '../open-physical-scope.ts';
+import { resetOpenPhysicalScopeForTests } from '../open-physical-scope.ts';
 import DesktopHeader from '../../components/DesktopHeader/DesktopHeader.tsx';
 import { StoreProvider, useStore } from '../StoreContext.tsx';
 import { UnsavedChangesProvider } from '../UnsavedChangesContext.tsx';
@@ -470,7 +470,7 @@ async function execute(steps: readonly Step[], dirty: boolean): Promise<{ failur
     chooser.mockRestore();
     cleanup();
     // Each sequence is its own page: the decode its last check left running is not the next sequence's custody (PEMSG-7517).
-    clearOpenPhysicalScope();
+    resetOpenPhysicalScopeForTests();
     vi.useRealTimers();
     vi.unstubAllGlobals();
   }

@@ -5,14 +5,32 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { StoreProvider, useStore, type Action } from '../../../contexts/StoreContext.tsx';
 import { WorkspaceProvider, useEditorWorkspace, type EditorWorkspace } from '../../../contexts/WorkspaceContext.tsx';
 import { documentFrameFromSize } from '../../../contexts/document-frame.ts';
-import { captureDocumentSlice } from '../../../contexts/document-slice.ts';
+import { parkAllThroughSemanticClose } from '../../../__tests__/fixtures/workspaceShell.ts';
 import { createMockLayer } from '../../../__tests__/fixtures/layer.ts';
 import { OPEN_DOCUMENT_ACTION } from '../../../util/constants.ts';
 import WorkspaceCarousel from '../WorkspaceCarousel.tsx';
 
+// A test-only, per-consumer forwarding port for error injection and call accounting.
+// The actual provider and its frozen authority remain untouched.
+vi.mock('../../../contexts/WorkspaceContext.tsx', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../contexts/WorkspaceContext.tsx')>();
+  const ports = new WeakMap<EditorWorkspace, EditorWorkspace>();
+  return {
+    ...actual,
+    useEditorWorkspace: () => {
+      const current = actual.useEditorWorkspace();
+      const existing = ports.get(current);
+      if (existing) return existing;
+      const port = { ...current, workspace: { ...current.workspace } };
+      ports.set(current, port);
+      return port;
+    },
+  };
+});
+
 /**
- * PEWORK-1421: parked photos with nothing active must stay reachable. FIXTURE, NOT THE MOUNTED RUNTIME TRANSITION: nothing in
- * production parks the live photo yet (PEWORK-581 S4), so `parkLive` below drives the real registry and the real store by hand.
+ * PEWORK-1421: parked photos with nothing active must stay reachable. The setup closes a sacrificial photo through
+ * the real pressure-close command, leaving the intended survivors parked.
  */
 const size = { width: 4, height: 4 };
 const frame = documentFrameFromSize(size);
@@ -68,11 +86,7 @@ function openPhotos(...names: string[]) {
 }
 
 function parkLive() {
-  act(() => {
-    const id = handle.owner.workspace.getSnapshot().activeId;
-    expect(handle.owner.workspace.parkActive(id, captureDocumentSlice(handle.store.getCurrentState()))).toBe(true);
-    handle.dispatch({ type: 'PARK_LIVE_DOCUMENT' });
-  });
+  parkAllThroughSemanticClose(handle.owner, { label: 'shell-fixture', payload: payload('shell-fixture') });
   expect(handle.store.isWorkspaceShell()).toBe(true);
 }
 

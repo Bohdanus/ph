@@ -65,3 +65,19 @@ when body exceeds 4,096 bytes or evidence exceeds 2,048 bytes. It omits card
 text, orders codes lexicographically, accepts at most 1,000 cards, 16 MiB of serialized input, and 8 MiB of
 combined card text, and exits 2 for invalid
 input. It does not connect to King or change cards.
+
+The independent byte recommendations are not the deployed pickup size criterion.
+`pickupSize` reports the combined PostgreSQL UTF-8 character count, whether it
+is at most `limitChars` (6,000), and remaining characters (negative when over);
+`sizeBlockedCount` counts cards failing that size criterion only. A 4,000-byte
+ASCII body plus 2,001-byte ASCII evidence passes both byte recommendations but
+fails the combined cap. A 4,097-byte ASCII body plus 100-byte evidence exceeds
+the body recommendation but passes the combined cap. Unicode code points are
+counted, not UTF-16 code units, UTF-8 bytes or visual graphemes; malformed text
+(NUL or lone surrogates) is rejected.
+
+Before hardening a card, run this report on its complete proposed body and
+evidence. If over the cap, preserve details in a linked existing King document
+or parent record and retain an executable compact card. Verify the saved card
+and normal pickup selector afterward. A passing size criterion says nothing
+about ownership, dependencies, other exclusions or overall eligibility.

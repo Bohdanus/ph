@@ -29,9 +29,8 @@
  * `LedgerError` is a defect and is rethrown.
  *
  * WHAT IT DOES NOT DO (adapter limits, stated so nobody reads more into it):
- *  - It does not stop a direct `ledger.release(identity)` from ending the ONLY holder of an identity, a lease included
- *    (with several holders the ledger refuses it as `ambiguous-release`). The lease stays safe when that happens: its
- *    capability is retired, and cannot release a later acquisition of the same identity.
+ *  - The authoritative ledger exposes no identity-only release; its exact returned capability is the only
+ *    way to settle an acquisition, whether the identity has one holder or several.
  *  - A lease cannot be transferred or split; ownership moves by acquiring a new lease and releasing the old one.
  *  - If the ledger no longer knows the capability, it returns false and the lease becomes released. If the capability
  *    throws, WHAT IT DID IS UNKNOWN: it may have given the

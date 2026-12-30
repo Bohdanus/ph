@@ -6,6 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { StoreProvider, useStore } from '../../contexts/StoreContext.tsx';
 import { useHistory } from '../../contexts/useHistory.ts';
 import { useApp } from '../useApp.ts';
+import { commitResult, createOpenDecodeLane, type OpenClaim } from '../../contexts/open-decode-lane.ts';
+import { openPhysicalScope, resetOpenPhysicalScopeForTests } from '../../contexts/open-physical-scope.ts';
+import type { ImageUploadResponse } from '../../contexts/useFile.tsx';
 import { createHistoryItem } from '../../contexts/history-utils.ts';
 import { documentFrameFromSize } from '../../contexts/document-frame.ts';
 import { NEW_LAYER_ACTION, OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
@@ -676,6 +679,155 @@ describe('opening an image kills the outgoing document history and layers', () =
     expect(Object.keys(result.current.store.layers)).toHaveLength(1);
     expect(result.current.store.totalSize).toEqual({ width: 64, height: 48 });
     expect(result.current.store.fileName).toBe('photo.png');
+  });
+
+  /** The claim the page's lane would hand an Open for `data`: a real decode custody on the page scope, settled by hand. */
+  async function claimOf(data: ImageUploadResponse) {
+    const lane = createOpenDecodeLane(
+      () => Promise.resolve(data),
+      { dropped: vi.fn(), busy: vi.fn(), started: vi.fn(), idle: vi.fn() },
+      openPhysicalScope()
+    );
+    lane.mount();
+    const claim = await lane.enter(new File(['x'], data.fileName), () => true);
+    if (!claim) throw new Error('the lane granted no claim');
+    return { claim, lane };
+  }
+  const withClaim = (claim: OpenClaim) => ({
+    receipt: claim.receipt,
+    runAsOwner: claim.runAsOwner,
+    callerIsLive: claim.isLive,
+  });
+
+  afterEach(() => {
+    resetOpenPhysicalScopeForTests();
+  });
+
+  it('opens a raster through its claim: the Store accepts the receipt at the commit, once', async () => {
+    const result = setup();
+    await seedOutgoingDocument(result);
+    const data = { fileName: 'photo.png', image: createImage(64, 48) };
+    const { claim, lane } = await claimOf(data);
+    expect(claim.receipt.accepted()).toBe(false);
+
+    await act(async () => {
+      expect(await result.current.app.setImageFromUpload(claim.data, withClaim(claim))).toBe(true);
+    });
+
+    expect(claim.receipt.accepted()).toBe(true);
+    expect(commitResult(claim.receipt)).toBe(false);
+    expect(result.current.store.fileName).toBe('photo.png');
+    claim.release('accepted');
+    lane.unmount();
+  });
+
+  it('opens a layered file through its claim: accepted at the commit', async () => {
+    const result = setup();
+    await seedOutgoingDocument(result);
+    const { claim, lane } = await claimOf({ fileName: 'design.psd', document: createPsdDocument() });
+
+    await act(async () => {
+      expect(await result.current.app.setImageFromUpload(claim.data, withClaim(claim))).toBe(true);
+    });
+
+    expect(claim.receipt.accepted()).toBe(true);
+    expect(result.current.store.fileName).toBe('design.psd');
+    claim.release('accepted');
+    lane.unmount();
+  });
+
+  it("opens nothing for a receipt that is spent, ended, another result's or a look-alike, and releases the unaccepted result once", async () => {
+    const result = setup();
+    await seedOutgoingDocument(result);
+    const before = result.current.store.fileName;
+    const data = { fileName: 'photo.png', image: createImage(64, 48) };
+    const { claim, lane } = await claimOf(data);
+    const lookAlike = { data, admits: () => true, bound: () => true, accepted: () => false };
+    const elsewhere = { fileName: 'other.png', image: createImage(8, 8) };
+
+    await act(async () => {
+      expect(await result.current.app.setImageFromUpload(claim.data, { ...withClaim(claim), receipt: lookAlike })).toBe(
+        false
+      );
+      expect(await result.current.app.setImageFromUpload(elsewhere, withClaim(claim))).toBe(false);
+    });
+    expect(result.current.store.fileName).toBe(before);
+
+    claim.release('refused');
+    await act(async () => {
+      expect(await result.current.app.setImageFromUpload(claim.data, withClaim(claim))).toBe(false);
+    });
+    expect(result.current.store.fileName).toBe(before);
+    lane.unmount();
+  });
+
+  it("refuses a replacement under an Open's delegation that carries no receipt, another one or a look-alike; the exact one commits", async () => {
+    const result = setup();
+    await seedOutgoingDocument(result);
+    const data = { fileName: 'photo.png', image: createImage(64, 48) };
+    const { claim, lane } = await claimOf(data);
+    const before = result.current.store.documentId;
+    const replacement = (extra: object) => ({
+      type: 'REPLACE_DOCUMENT' as const,
+      payload: {
+        documentId: `replacement-${Math.random()}`,
+        history: [],
+        updates: { layers: {}, activeLayerId: null, hasImage: false },
+        ...extra,
+      },
+    });
+
+    act(() => {
+      claim.runAsOwner(() => {
+        result.current.dispatch(replacement({}) as never);
+        result.current.dispatch(replacement({ result: { ...claim.receipt } }) as never);
+      });
+    });
+    expect(result.current.store.documentId).toBe(before);
+    expect(claim.receipt.accepted()).toBe(false);
+
+    act(() => {
+      claim.runAsOwner(() => result.current.dispatch(replacement({ result: claim.receipt }) as never));
+    });
+    expect(result.current.store.documentId).not.toBe(before);
+    expect(claim.receipt.accepted()).toBe(true);
+    claim.release('accepted');
+    lane.unmount();
+  });
+
+  it('spends the receipt only where the document is published: a disposal that throws first publishes nothing and spends nothing', async () => {
+    const result = setup();
+    await seedOutgoingDocument(result);
+    const before = result.current.store.documentId;
+    const { claim, lane } = await claimOf({ fileName: 'photo.png', image: createImage(64, 48) });
+    const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument').mockImplementation(() => {
+      throw new Error('the outgoing document could not be disposed');
+    });
+    try {
+      act(() => {
+        try {
+          claim.runAsOwner(() =>
+            result.current.dispatch({
+              type: 'REPLACE_DOCUMENT',
+              payload: {
+                documentId: 'opened',
+                history: [],
+                updates: { layers: {}, activeLayerId: null, hasImage: false },
+                result: claim.receipt,
+              },
+            } as never)
+          );
+        } catch {
+          // The disposal failure is the caller's to see.
+        }
+      });
+    } finally {
+      dispose.mockRestore();
+    }
+    expect(result.current.store.documentId).toBe(before);
+    expect(claim.receipt.accepted()).toBe(false);
+    claim.release('refused');
+    lane.unmount();
   });
 
   it('leaves only the imported layers after opening a layered document', async () => {

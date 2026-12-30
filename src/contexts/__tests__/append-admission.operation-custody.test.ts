@@ -1,0 +1,104 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { admitAppendCopy } from '../append-admission.ts';
+import { openPhysicalScope, pageView, createOpenPhysicalScope, type HeavyRelease } from '../open-physical-scope.ts';
+import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
+import { setExportMemoryPolicy } from '../export-memory-gate.ts';
+
+function setup(qualified: boolean) {
+  const ledger = new WorkspaceMemoryLedger(1000);
+  setExportMemoryPolicy(qualified ? { ledger, canvasCopies: 1, encoderCopies: 0, qualified: true } : null);
+  return { ledger, scope: openPhysicalScope() };
+}
+const raster = () =>
+  ({ width: 4, height: 3, close: vi.fn() }) as unknown as ImageBitmap & { close: ReturnType<typeof vi.fn> };
+afterEach(() => {
+  expect(pageView().retryUnsettledMemory()).toBe(false);
+  setExportMemoryPolicy(null);
+});
+describe.each([true, false])('append lower capability, qualified=%s', (qualified) => {
+  it('refuses forged/cross-scope/expired before reservation', () => {
+    const f = setup(qualified);
+    const owner = f.scope.holdHeavy('append')!;
+    owner();
+    const wrong = createOpenPhysicalScope().holdHeavy('elsewhere')!;
+    const open = Symbol('Open');
+    expect(f.scope.hold(open)).toBe(true);
+    try {
+      for (const perm of [undefined, () => {}, wrong, owner]) {
+        expect(admitAppendCopy({ width: 4, height: 3 }, perm as HeavyRelease).ok).toBe(false);
+      }
+      expect(f.ledger.snapshot().openReservations).toBe(0);
+    } finally {
+      f.scope.release(open);
+      wrong();
+    }
+  });
+  it('pins issued native work during cancellation and closes its exact late result', () => {
+    const f = setup(qualified);
+    const owner = f.scope.holdHeavy('Paste')!;
+    const a = admitAppendCopy(qualified ? { width: 4, height: 3 } : undefined, owner);
+    if (!a.ok) throw Error('control not admitted');
+    const bitmap = raster();
+    const open = Symbol('Open');
+    try {
+      a.charge.start();
+      owner();
+      expect(f.scope.hold(open)).toBe(false);
+      expect(() => a.charge.keep(bitmap)).toThrow('authority ended');
+      expect(bitmap.close).not.toHaveBeenCalled();
+      a.charge.abandon();
+      expect(bitmap.close).toHaveBeenCalledOnce();
+      expect(f.ledger.snapshot().openReservations).toBe(0);
+      expect(f.scope.hold(open)).toBe(true);
+    } finally {
+      a.charge.abandon();
+      owner();
+      f.scope.release(open);
+    }
+  });
+  it('transfer retains exact live output independently of producer and permits another Open', () => {
+    const f = setup(qualified);
+    const owner = f.scope.holdHeavy('append')!;
+    const a = admitAppendCopy({ width: 4, height: 3 }, owner);
+    if (!a.ok) throw Error('control not admitted');
+    const bitmap = raster();
+    let release: (() => void) | undefined;
+    const open = Symbol('Open');
+    try {
+      a.charge.start();
+      release = a.charge.keep(bitmap);
+      expect(release).toBeDefined();
+      a.charge.transfer();
+      owner();
+      expect(f.scope.hold(open)).toBe(true);
+      expect(bitmap.close).not.toHaveBeenCalled();
+      expect(f.ledger.snapshot().liveBytes).toBe(qualified ? 48 : 0);
+      release?.();
+      expect(bitmap.close).toHaveBeenCalledOnce();
+      expect(f.ledger.snapshot().liveBytes).toBe(0);
+    } finally {
+      a.charge.abandon();
+      release?.();
+      owner();
+      f.scope.release(open);
+    }
+  });
+  it('does not close a known foreign native result, including unmeasured Paste', () => {
+    const f = setup(qualified);
+    const owner = f.scope.holdHeavy('Paste')!;
+    const a = admitAppendCopy(qualified ? { width: 4, height: 3 } : undefined, owner);
+    if (!a.ok) throw Error('control not admitted');
+    const bitmap = raster();
+    pageView().noteBacking(bitmap);
+    try {
+      a.charge.start();
+      expect(() => a.charge.keep(bitmap)).toThrow('aliases');
+      a.charge.abandon();
+      expect(bitmap.close).not.toHaveBeenCalled();
+      expect(f.ledger.snapshot().openReservations).toBe(0);
+    } finally {
+      a.charge.abandon();
+      owner();
+    }
+  });
+});

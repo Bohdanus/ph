@@ -39,6 +39,7 @@ import { beginHold, endHold, type HoldSeam } from './held-codec-import.seam.ts';
 import type { ImageLayerSource, Layer, LayersRecord } from '../layer-types.ts';
 import type { ToolArgs } from '../tool-types.ts';
 import { installPixelCanvasElement, readPixelSource } from '../../__tests__/fixtures/pixelCanvas.ts';
+import { withFixtureTopology } from '../../__tests__/fixtures/editorAuthorityProbe.ts';
 import { installTrackedCanvas, type TrackedCanvas } from '../../__tests__/fixtures/trackedCanvas.ts';
 
 export const SIZE = { width: 4, height: 3 };
@@ -163,7 +164,9 @@ export function mountEditor() {
     unsaved: ReturnType<typeof useUnsavedChanges>;
   };
   const Probe = () => {
-    const [store, dispatch] = useStore();
+    const [store, rawDispatch] = useStore();
+    // White-box: this suite is about autosave, so the topology a bare close would need is issued by the fixture, not asked of a menu.
+    const dispatch = withFixtureTopology(store.getCurrentState, rawDispatch);
     const autoSave = useAutoSave();
     const app = useApp();
     const layers = useLayers();

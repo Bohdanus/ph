@@ -156,19 +156,14 @@ describe('registry cleanup continuation', () => {
 });
 
 describe('eviction failure and lease delivery (PEWORK-1220)', () => {
-  /** Reads the registry's private maps directly, so the checks do not rely on its own bookkeeping helpers. */
+  /** Compare the independently recorded cache total against the scalar entry observations. */
   function snapshot(registry: AssetRegistry) {
-    const internals = registry as unknown as {
-      cache: Map<string, { key: string; retainCount: number; byteSize: number }>;
-      cacheBytes: number;
-      pendingMaterializations: Map<string, unknown>;
-    };
-    const entries = [...internals.cache.values()];
-    expect(internals.cacheBytes).toBe(entries.reduce((sum, entry) => sum + entry.byteSize, 0));
+    const { cacheBytes, entries, pending } = registry.cacheAccounting();
+    expect(cacheBytes).toBe(entries.reduce((sum, entry) => sum + entry.byteSize, 0));
     return {
       retained: Object.fromEntries(entries.map((entry) => [entry.key, entry.retainCount])),
-      bytes: internals.cacheBytes,
-      pending: internals.pendingMaterializations.size,
+      bytes: cacheBytes,
+      pending,
     };
   }
 

@@ -110,6 +110,31 @@ trusting a figure stored here.
   is the only way back; `WorkspaceCarousel` calls both. `dispatchAction()` then refuses every kind that `SHELL_ACTION_POLICY` does
   not allow, `REPLACE_DOCUMENT` included, so no route can publish a document that
   no session owns.
+- **Workspace observation.** The mounted `WorkspaceProvider` exposes semantic commands and a stable, frozen
+  value-only snapshot of session identity, labels, revisions and photo flags. The actual registry and bootstrap/cleanup
+  writers stay in the provider closure; no parked document slice or raster handle crosses the context or a close decision.
+  The observation cache weakly keys internal records so it does not retain retired backing. Active content is read from the
+  Store, not the slot flags.
+- **Editor-lifetime topology authority (PEWORK-1672, partial PEDEC-50 cutover).** The Store's lifetime-local logical authority
+  accepts a retaining Add, Switch, Park, last Close or parked release only from the specific privately issued action object
+  for the expected outgoing Store state and target. Ambient foreground admission alone cannot delegate any of these
+  mutations. The Switch owner acquires before preparation and display admission, then delegates the exact parked slice through the switcher; it spans registry/Store acceptance and synchronous view/listener delivery;
+  Park and last Close reset the outgoing view before registry notification; parked Close acquires before consent and holds the same owner through receipt-authorized retirement and listeners. An active Close's planned Switch/Park and exact retirement are ordered steps of one owner, with the next grant enabled only by the Store's actual acceptance. A spent parked-release action is not logical acceptance: the Store returns
+  a private exact-action completion fact after removing its parked identity. A swallowed dispatch restores the registry;
+  a fault after that completion cannot resurrect retired backing. Refusal before acceptance retains the earlier pair. Once accepted,
+  view faults are reported without rolling back that pair. The separately committed pressure park and its physical release
+  preserve the shell on release failure. The actual Workspace controller is owned once by the Store authority, not by a presentation provider mount. Standalone Store topology calls are refused without an exact grant too. This does not yet cover initial or
+  non-retaining Open/New/Recover, History replay, direct asset-registry writers, or heavy-allocation/drain custody.
+  White-box Store-only reducer fixtures acquire the real grant using a test-only factory probe; they are not mounted topology qualification.
+- **Registry custody primitives (partial PEDEC-50 cutover).** Baseline membership and outstanding reader leases are
+  separately counted. Only the exact idempotent release closure issued by `resolve` spends its reader obligation; the
+  registry retires a raster only when both kinds of holders are gone. Raw asset-ID retain/release are not operations.
+  The registry's backing maps and internal retirement routines are runtime private. Cache accounting exposes frozen
+  scalar observations, not the underlying cache. Only a separately constructed registry receives its own teardown
+  closure; the shared editor registry has no whole-registry shutdown operation. The authoritative memory ledger also
+  has no identity-only release operation: its adoption or materialization returns the exact holder capability. The Store's per-document retirement
+  and durable History reconciliation still need the exact accepted-document lifetime and physical-drain contract;
+  public document-ID mutation methods and raster-bearing census observations are not yet eliminated.
 
 `StoreData` has **48** top-level fields. These comprise nine refs, eleven
 function-valued handles, five file/image fields, one tool field, three layer fields,

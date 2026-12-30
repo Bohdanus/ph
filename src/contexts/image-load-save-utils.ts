@@ -7,6 +7,7 @@ import { MAX_CREATABLE_DOCUMENT_PIXELS } from './raster-utils.ts';
 import { checkPngHeader } from './png-header-check.ts';
 import type { DocumentResolution } from './document-resolution.ts';
 import { readRasterResolution, withRasterResolution } from './raster-density.ts';
+import { pageView } from './open-physical-scope.ts';
 import { MAX_SVG_SOURCE_BYTES } from './svg-utils.ts';
 
 const TIFF_MIME_TYPES = new Set(['image/tif', 'image/tiff', 'image/x-tiff']);
@@ -2282,26 +2283,31 @@ export async function loadDocumentFile(file: File, options: LoadDocumentOptions 
     validatePsdHeader(signatureBuffer);
     const buffer = await file.arrayBuffer();
     stillWanted();
+    if (pageView().retryUnsettledMemory()) throw new Error('Physical memory retirement is unsettled');
     return { fileName: file.name, document: await (isWanted ? loadPsd(buffer, { isWanted }) : loadPsd(buffer)) };
   }
   if (isTiffFile(file, signature)) {
     const { loadTiffFile } = await import('./tiff-utils.ts');
     stillWanted();
+    if (pageView().retryUnsettledMemory()) throw new Error('Physical memory retirement is unsettled');
     return { fileName: file.name, image: takeIfWanted(await loadTiffFile(file)) };
   }
   if (isBmpFile(file, signature)) {
     const { loadBmpFile } = await import('./bmp-utils.ts');
     stillWanted();
+    if (pageView().retryUnsettledMemory()) throw new Error('Physical memory retirement is unsettled');
     return { fileName: file.name, image: takeIfWanted(await loadBmpFile(file)) };
   }
   if (isAvifFile(file, signature)) {
     const { loadAvifFile } = await import('./avif-utils.ts');
     stillWanted();
+    if (pageView().retryUnsettledMemory()) throw new Error('Physical memory retirement is unsettled');
     return { fileName: file.name, image: takeIfWanted(await loadAvifFile(file)) };
   }
   if (isIcoFile(file, signature)) {
     const { loadIcoFile } = await import('./ico-utils.ts');
     stillWanted();
+    if (pageView().retryUnsettledMemory()) throw new Error('Physical memory retirement is unsettled');
     return { fileName: file.name, image: takeIfWanted(await loadIcoFile(file)) };
   }
   if (isGifFile(file, signature)) {
@@ -2468,6 +2474,9 @@ export const loadImageFile = async (
         const img = new Image();
         img.onload = () => resolve(img);
         img.onerror = () => reject(new Error('Failed to load image'));
+        if (pageView().retryUnsettledMemory()) throw new Error('Physical memory retirement is unsettled');
+        checkImageRequest(isWanted);
+        if (pageView().hasUnsettledMemory()) throw new Error('Physical memory retirement is unsettled');
         img.src = url;
       });
     const url = URL.createObjectURL(source);
@@ -2496,7 +2505,14 @@ export const loadImageFile = async (
       img.onerror = () => {
         reject(new Error('Failed to load image'));
       };
-      img.src = e.target?.result as string;
+      try {
+        if (pageView().retryUnsettledMemory()) throw new Error('Physical memory retirement is unsettled');
+        checkImageRequest(isWanted);
+        if (pageView().hasUnsettledMemory()) throw new Error('Physical memory retirement is unsettled');
+        img.src = e.target?.result as string;
+      } catch (error) {
+        reject(error);
+      }
     };
     reader.onerror = () => {
       reject(new Error('Failed to read file'));

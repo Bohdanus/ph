@@ -181,6 +181,8 @@ describe('useApp setImageFromUpload', () => {
       undefined,
       expect.any(Function),
       // The import was given no custody to publish under.
+      undefined,
+      // ...and so no receipt of a decoded result.
       undefined
     );
     expect(harness.dispatch).toHaveBeenCalledExactlyOnceWith({ type: 'SET_FILE_NAME', payload: 'photo.png' });
@@ -206,6 +208,8 @@ describe('useApp setImageFromUpload', () => {
       300,
       expect.any(Function),
       // The import was given no custody to publish under.
+      undefined,
+      // ...and so no receipt of a decoded result.
       undefined
     );
   });

@@ -595,8 +595,8 @@ const REVIEWED = {
   },
   'king-card-size.test.mjs': {
     scope:
-      'Runs the king-context CLI in a child process against small JSON fixtures written to unique temp directories under os.tmpdir() and removed afterwards; no repository writes, network or database access.',
-    patterns: `subprocess:spawnSync=2 filesystem-write:mkdtempSync=1 filesystem-write:writeFileSync=5 filesystem-write:rmSync=1`,
+      'Runs the king-context CLI in child processes with JSON passed via stdin and small fixtures written to unique temp directories under os.tmpdir() and removed afterwards; no repository writes, network or database access.',
+    patterns: `subprocess:spawnSync=3 filesystem-write:mkdtempSync=1 filesystem-write:writeFileSync=5 filesystem-write:rmSync=1`,
   },
   'king-doc-section.test.mjs': {
     scope:

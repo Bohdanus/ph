@@ -77,20 +77,69 @@ describe('the question a refused result leaves behind', () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
   });
 
+  it.each(['intent', 'gesture'] as const)(
+    'refuses late debt registered by the %s callback at decode promotion',
+    async (boundary) => {
+      const scope = createOpenPhysicalScope();
+      const holds = { width: true, height: true };
+      const previous = layered(canvas(holds).bitmap);
+      const decode = vi.fn(async () => layered());
+      const unconfirmed = vi.fn();
+      let arm = false;
+      const owner = createOpenDecodeLane(
+        decode,
+        { dropped: vi.fn(), busy: vi.fn(), started: vi.fn(), idle: vi.fn(), unconfirmed },
+        scope,
+        () => {
+          if (arm && boundary === 'gesture') discardUnpublished(previous, scope);
+          return false;
+        }
+      );
+      owner.mount();
+      try {
+        const reservation = owner.reserve()!;
+        expect(reservation).not.toBeNull();
+        arm = true;
+        if (boundary === 'intent') {
+          expect(
+            await owner.enter(
+              file(),
+              () => {
+                discardUnpublished(previous, scope);
+                return true;
+              },
+              reservation
+            )
+          ).toBeNull();
+        } else {
+          expect(owner.begin(reservation, 'next.psd')).toBeNull();
+        }
+        expect(decode).not.toHaveBeenCalled();
+        expect(unconfirmed).toHaveBeenCalledOnce();
+        expect(scope.observe()).toMatchObject({ decoding: [], reserved: 0, questions: 1 });
+        arm = false;
+        holds.width = holds.height = false;
+        expect(await opens(scope)).toBe(true);
+      } finally {
+        owner.unmount();
+      }
+    }
+  );
+
   it('is one question for one refused result, however often it is asked, and removes itself once a retry confirms', async () => {
     const scope = createOpenPhysicalScope();
     const holds = { width: true, height: false };
     const stuck = canvas(holds);
     await refuse(scope, layered(stuck.bitmap));
-    expect(scope.unconfirmed.size).toBe(1);
+    expect(scope.observe().questions).toBe(1);
 
     expect(await opens(scope)).toBe(false);
     expect(await opens(scope)).toBe(false);
-    expect(scope.unconfirmed.size).toBe(1);
+    expect(scope.observe().questions).toBe(1);
 
     holds.width = false;
     expect(await opens(scope)).toBe(true);
-    expect(scope.unconfirmed.size).toBe(0);
+    expect(scope.observe().questions).toBe(0);
     expect([stuck.bitmap.width, stuck.bitmap.height]).toEqual([0, 0]);
   });
 
@@ -115,20 +164,20 @@ describe('the question a refused result leaves behind', () => {
     // A Recover discard does not go through `enter`, which is what lets a second unconfirmed result exist beside the first.
     discardUnpublished(layered(canvas(first).bitmap), scope);
     discardUnpublished(layered(canvas(second).bitmap), scope);
-    expect(scope.unconfirmed.size).toBe(2);
+    expect(scope.observe().questions).toBe(2);
 
     first.width = false;
     expect(await opens(scope)).toBe(false);
-    expect(scope.unconfirmed.size).toBe(1);
+    expect(scope.observe().questions).toBe(1);
     second.height = false;
     expect(await opens(scope)).toBe(true);
-    expect(scope.unconfirmed.size).toBe(0);
+    expect(scope.observe().questions).toBe(0);
   });
 
   it('registers nothing for a result that freed cleanly, or that a document accepted', async () => {
     const scope = createOpenPhysicalScope();
     await refuse(scope, layered(canvas({ width: false, height: false }).bitmap));
-    expect(scope.unconfirmed.size).toBe(0);
+    expect(scope.observe().questions).toBe(0);
 
     const accepted = canvas({ width: true, height: true });
     const owner = lane(scope, async () => layered(accepted.bitmap));
@@ -138,7 +187,7 @@ describe('the question a refused result leaves behind', () => {
       owner.unmount();
     }
     expect(accepted.attempts).toEqual([]);
-    expect(scope.unconfirmed.size).toBe(0);
+    expect(scope.observe().questions).toBe(0);
     expect(await opens(scope)).toBe(true);
   });
 
@@ -179,7 +228,7 @@ describe('the question a refused result leaves behind', () => {
     expect(await opens(scope)).toBe(false);
     clears = true;
     expect(await opens(scope)).toBe(true);
-    expect(scope.unconfirmed.size).toBe(0);
+    expect(scope.observe().questions).toBe(0);
   });
 
   it('keeps one question for a result that is discarded twice, and asks again for one that confirmed and failed later', () => {
@@ -188,29 +237,28 @@ describe('the question a refused result leaves behind', () => {
     const data = layered(canvas(holds).bitmap);
     discardUnpublished(data, scope);
     discardUnpublished(data, scope);
-    expect(scope.unconfirmed.size).toBe(1);
-    const [key] = [...scope.unconfirmed.keys()];
+    expect(scope.observe().questions).toBe(1);
 
-    // The same result in a second scope has a question there as well, under the same key.
+    // The same result in a second scope has a question there as well.
     const other = createOpenPhysicalScope();
     discardUnpublished(data, other);
-    expect([...other.unconfirmed.keys()]).toEqual([key]);
+    expect(other.observe().questions).toBe(1);
 
     holds.width = false;
-    expect([...scope.unconfirmed.values()][0]()).toBe(false);
-    expect(scope.unconfirmed.size).toBe(0);
+    expect(scope.memoryUnconfirmed()).toBe(false);
+    expect(scope.observe().questions).toBe(0);
     // Confirmed once; if the same result fails to retire again, it is a new question.
     holds.width = true;
     const again = layered(canvas({ width: true, height: false }).bitmap);
     discardUnpublished(again, scope);
-    expect(scope.unconfirmed.size).toBe(1);
+    expect(scope.observe().questions).toBe(1);
   });
 
   it('registers a Recover discard with the scope it is given, and with no other', () => {
     const own = createOpenPhysicalScope();
     const other = createOpenPhysicalScope();
     discardUnpublished(layered(canvas({ width: true, height: false }).bitmap), own);
-    expect(own.unconfirmed.size).toBe(1);
-    expect(other.unconfirmed.size).toBe(0);
+    expect(own.observe().questions).toBe(1);
+    expect(other.observe().questions).toBe(0);
   });
 });

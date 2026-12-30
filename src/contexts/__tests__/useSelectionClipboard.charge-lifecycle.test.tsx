@@ -283,14 +283,12 @@ describe('at the edges', () => {
       },
     });
 
-    let thrown: unknown;
-    try {
-      copy(harness);
-    } catch (error) {
-      thrown = error;
-    }
-
-    expect(thrown).toMatchObject({ message: 'the selection record is gone' });
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    expect(copy(harness)).toBe(true);
+    expect(logged).toHaveBeenCalledWith(
+      'Clipboard was accepted but the selection mark failed',
+      expect.objectContaining({ message: 'the selection record is gone' })
+    );
     // The clipboard was published before the throw, so it names a canvas, and that canvas is charged.
     expect(isHeld(retained(harness), A)).toBe(true);
     expect(used()).toEqual({ live: A, pending: 0, allocations: 1, open: 0 });
@@ -331,7 +329,7 @@ describe('at the edges', () => {
     expect(used()).toEqual({ live: 0, pending: 0, allocations: 0, open: 0 });
   });
 
-  it('a ledger that turns the snapshot down at the last step refuses the copy, keeps the old clipboard and returns the reservation', () => {
+  it('a ledger-known canvas alias is refused without disturbing the old clipboard or alias', () => {
     const harness = setup();
     installLedger();
     expect(copy(harness)).toBe(true);
@@ -339,11 +337,13 @@ describe('at the edges', () => {
     select(harness, rect('b', 3));
     // The new canvas is already known to the ledger at another size when the copy tries to take it over.
     const Real = globalThis.OffscreenCanvas;
+    let alias: OffscreenCanvas | undefined;
     vi.stubGlobal(
       'OffscreenCanvas',
       class extends Real {
         constructor(width: number, height: number) {
           super(width, height);
+          alias = this;
           const capability = ledger.adopt(this, 1);
           mine.push(() => capability.release());
         }
@@ -353,6 +353,7 @@ describe('at the edges', () => {
     expect(copy(harness)).toBe(false);
 
     expect(live(harness).selectionClipboard).toBe(previous);
+    expect([alias?.width, alias?.height]).toEqual([3, 3]);
     expect(used()).toEqual({ live: A + 1, pending: 0, allocations: 2, open: 0 });
     expect(isHeld(retained(harness), A)).toBe(true);
   });
@@ -375,11 +376,11 @@ describe('at the edges', () => {
     act(() => {
       paste = harness.result.current.clipboard.pasteSelectionClipboard();
     });
-    expect(used()).toEqual({ live: A, pending: 2 * A, allocations: 1, open: 1 });
+    expect(used()).toEqual({ live: 2 * A, pending: A, allocations: 2, open: 1 });
 
     harness.unmount();
     // The store's own hold went with it; the paste still holds the raster it started from, and its reservation.
-    expect(used()).toEqual({ live: A, pending: 2 * A, allocations: 1, open: 1 });
+    expect(used()).toEqual({ live: 2 * A, pending: A, allocations: 2, open: 1 });
     expect(isHeld(source, A)).toBe(true);
 
     await act(async () => {

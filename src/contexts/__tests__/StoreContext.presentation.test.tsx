@@ -2008,6 +2008,7 @@ describe('renderSelector contract', () => {
     });
     expect(store().renderSelector.source).toBe('legacy');
 
+    const before = store().layers;
     let outcome: DurableNavigationPresentationOutcome | undefined;
     await act(async () => {
       outcome = await store().publishDurableNavigationPresentation();
@@ -2015,6 +2016,7 @@ describe('renderSelector contract', () => {
     });
 
     expect(outcome?.status).toBe('stale');
+    expect(store().layers).toBe(before);
     expect(store().renderSelector.source).toBe('legacy');
     expect(store().durablePresentation.status).toBe('unpublished');
     expect(store().durableRenderProjection).toBeNull();
