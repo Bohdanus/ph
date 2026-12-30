@@ -41,23 +41,85 @@ async function chooseMagneticLasso(page: Page): Promise<void> {
 async function assertStableMembership(
   page: Page,
   label: string
-): Promise<{ more: boolean; moved: number; indices: number[]; changes: number }> {
+): Promise<{ more: boolean; moved: number; indices: number[]; identities: string[]; changes: number }> {
   const result = await page.evaluate(
     async ({ selector, windowMs }) => {
       await document.fonts.ready;
+      const identityOf = (element: Element) => {
+        const controls = [
+          ...(element.matches('button, input, select, textarea, [role]') ? [element] : []),
+          ...Array.from(element.querySelectorAll<HTMLElement>('button, input, select, textarea, [role]')),
+        ];
+        if (controls.length > 0) {
+          const identityOfControl = (control: Element) => {
+            const label =
+              control.closest<HTMLLabelElement>('label') ??
+              (control.id
+                ? Array.from(document.querySelectorAll<HTMLLabelElement>('label[for]')).find(
+                    (candidate) => candidate.htmlFor === control.id
+                  )
+                : null);
+            const labelText = label
+              ? Array.from(label.childNodes)
+                  .filter((node) => node.nodeType === Node.TEXT_NODE)
+                  .map((node) => node.textContent ?? '')
+                  .join(' ')
+                  .trim()
+                  .replace(/\s+/g, ' ')
+              : '';
+            const buttonText =
+              control.tagName === 'BUTTON' || control.getAttribute('role') === 'button'
+                ? (control.textContent ?? '').trim().replace(/\s+/g, ' ')
+                : '';
+            return [
+              control.tagName.toLowerCase(),
+              control.id,
+              control.getAttribute('data-testid'),
+              control.getAttribute('name'),
+              control.getAttribute('role'),
+              control.getAttribute('type'),
+              control.getAttribute('aria-labelledby'),
+              control.getAttribute('title'),
+              labelText || control.getAttribute('aria-label') || buttonText,
+            ]
+              .filter(Boolean)
+              .join(':');
+          };
+          return controls.map(identityOfControl).join('>');
+        }
+
+        const directText = Array.from(element.childNodes)
+          .filter((node) => node.nodeType === Node.TEXT_NODE)
+          .map((node) => node.textContent ?? '')
+          .join(' ')
+          .trim()
+          .replace(/\s+/g, ' ');
+        return (
+          element.tagName.toLowerCase() +
+          (element.id ? ':id=' + element.id : '') +
+          (element.getAttribute('data-testid') ? ':testid=' + element.getAttribute('data-testid') : '') +
+          (element.getAttribute('aria-label') ? ':aria=' + element.getAttribute('aria-label') : '') +
+          (element.getAttribute('title') ? ':title=' + element.getAttribute('title') : '') +
+          (directText ? ':' + directText : '')
+        );
+      };
       const read = () => {
         const bar = document.querySelector<HTMLElement>(selector);
         if (!bar) throw new Error('options bar is missing');
         const row = bar.querySelector<HTMLElement>('[data-bar-row]');
         const more = bar.querySelector<HTMLButtonElement>('button[aria-label="More options"]');
+        const movedChildren = row
+          ? Array.from(row.children).filter((child) => child.hasAttribute('data-bar-overflow'))
+          : [];
         return {
           more: !!more && more.getClientRects().length > 0,
-          moved: row?.querySelectorAll('[data-bar-overflow]').length ?? 0,
+          moved: movedChildren.length,
           indices: row
             ? Array.from(row.children)
                 .map((child, index) => (child.hasAttribute('data-bar-overflow') ? index : -1))
                 .filter((index) => index >= 0)
             : [],
+          identities: movedChildren.map(identityOf),
         };
       };
       const initial = read();
@@ -78,6 +140,9 @@ async function assertStableMembership(
 
   expect(result.changes, `${label}: More membership changed during the 1.1s observation window`).toBe(0);
   expect(result.more, `${label}: More must be present exactly when a control moved`).toBe(result.moved > 0);
+  expect(new Set(result.identities).size, `${label}: every moved control must have a unique stable identity`).toBe(
+    result.identities.length
+  );
   return result;
 }
 
@@ -86,6 +151,7 @@ async function assertNoMoreAtDesktop(page: Page, label: string): Promise<void> {
   expect(state.more, label + ': controls fit without a More panel on the desktop bar').toBe(false);
   expect(state.moved, label + ': no controls move into More on the desktop bar').toBe(0);
   expect(state.indices, label + ': the desktop overflow membership is empty').toEqual([]);
+  expect(state.identities, label + ': the desktop overflow identity list is empty').toEqual([]);
   await expect(page.getByRole('button', { name: 'More options' })).toHaveCount(0);
 }
 
@@ -290,19 +356,31 @@ for (const theme of ['dark', 'light'] as const) {
     await help.hover();
     await dispatchResize(page);
     const hovered = await assertStableMembership(page, theme + ', help hover at narrow width');
-    expect({ more: hovered.more, moved: hovered.moved, indices: hovered.indices }).toEqual({
+    expect({
+      more: hovered.more,
+      moved: hovered.moved,
+      indices: hovered.indices,
+      identities: hovered.identities,
+    }).toEqual({
       more: narrow.more,
       moved: narrow.moved,
       indices: narrow.indices,
+      identities: narrow.identities,
     });
 
     await page.mouse.move(1, 1399);
     await dispatchResize(page);
     const unhovered = await assertStableMembership(page, theme + ', help unhover at narrow width');
-    expect({ more: unhovered.more, moved: unhovered.moved, indices: unhovered.indices }).toEqual({
+    expect({
+      more: unhovered.more,
+      moved: unhovered.moved,
+      indices: unhovered.indices,
+      identities: unhovered.identities,
+    }).toEqual({
       more: narrow.more,
       moved: narrow.moved,
       indices: narrow.indices,
+      identities: narrow.identities,
     });
 
     await more.click();
@@ -359,6 +437,7 @@ for (const theme of ['dark', 'light'] as const) {
     expect(popoverContent).not.toBe('normal');
     const hovered = await assertStableMembership(page, theme + ', Magnetic Lasso help hover at 1024px');
     expect(hovered.indices).toEqual(narrow.indices);
+    expect(hovered.identities).toEqual(narrow.identities);
     await auditMagneticGeometry(page, theme + ', 1024px help hovered');
 
     await page.mouse.move(1, 1399);
@@ -373,12 +452,16 @@ for (const theme of ['dark', 'light'] as const) {
     expect(narrowAgain.indices, theme + ': 1024px slider membership must be direction independent').toEqual(
       narrow.indices
     );
+    expect(narrowAgain.identities, theme + ': 1024px controls must be direction-independent').toEqual(
+      narrow.identities
+    );
     expect(narrowAgain.more).toBe(narrow.more);
     await auditMagneticGeometry(page, theme + ', returned 1024px More closed');
 
     await resizeAndSettle(page, 1280);
     const wideAgain = await assertStableMembership(page, theme + ', Magnetic Lasso returns to 1280px');
     expect(wideAgain.indices, theme + ': 1280px slider membership must be direction independent').toEqual(wide.indices);
+    expect(wideAgain.identities, theme + ': 1280px controls must be direction-independent').toEqual(wide.identities);
     expect(wideAgain.more).toBe(wide.more);
     await auditMagneticGeometry(page, theme + ', returned 1280px More closed');
     if (wideAgain.more) await expect(more).toHaveAttribute('aria-expanded', 'false');
