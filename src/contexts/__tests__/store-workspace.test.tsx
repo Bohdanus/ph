@@ -1,4 +1,5 @@
-import { act, renderHook } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
+import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { withFixtureTopology } from '../../__tests__/fixtures/editorAuthorityProbe.ts';
 vi.mock('../editor-authority.ts', async (importOriginal) => {
@@ -10,7 +11,8 @@ vi.mock('../editor-authority.ts', async (importOriginal) => {
 import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
 import { getAssetRegistry } from '../asset-registry.ts';
 import { createStoreWorkspace, type StoreWorkspaceHost } from '../store-workspace.ts';
-import type { DocumentSlice } from '../document-slice.ts';
+import { WorkspaceProvider, useEditorWorkspace } from '../WorkspaceContext.tsx';
+import { pageView } from '../open-physical-scope.ts';
 import type { Layer, LayersRecord } from '../layer-types.ts';
 import { documentFrameFromSize } from '../document-frame.ts';
 import { useLayers } from '../useLayer.ts';
@@ -97,6 +99,82 @@ function twoPhotos() {
   return { ...env, a, b };
 }
 
+// Normal public transactions must use the mounted authority. Keep the detached controller above
+// only for the historical host-fault and registry-internal characterizations that intentionally inject
+// failures into its ports; those tests are not proof that raw mutation is permitted in the real editor.
+function setupMounted() {
+  const view = renderHook(
+    () => {
+      const [store, dispatch] = useStore();
+      return { store, dispatch, layers: useLayers(), history: useHistory(), owner: useEditorWorkspace() };
+    },
+    {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <StoreProvider>
+          <WorkspaceProvider>{children}</WorkspaceProvider>
+        </StoreProvider>
+      ),
+    }
+  );
+  const { result } = view;
+  act(() => result.current.dispatch({ type: 'REPLACE_DOCUMENT', payload: replacePayload('photo-a', 'A') }));
+  const binding = result.current.owner;
+  const snapshot = binding.workspace.getSnapshot();
+  expect(snapshot.sessions).toHaveLength(1);
+  expect(snapshot.sessions[0]?.data.documentId).toBe('photo-a');
+  return { result, binding, a: snapshot.activeId! };
+}
+type Mounted = ReturnType<typeof setupMounted>;
+function addMounted(env: Mounted, id: string, payload: ReturnType<typeof replacePayload>) {
+  let session = '';
+  act(() => {
+    const outcome = env.binding.addPhoto({ label: 'photo.jpg', payload });
+    expect(outcome).toMatchObject({ ok: true });
+    if (outcome.ok) session = outcome.sessionId;
+  });
+  expect(session).not.toBe('');
+  expect(live(env.result).documentId).toBe(id);
+  expect(env.binding.workspace.getSnapshot().activeId).toBe(session);
+  return session;
+}
+function twoMounted() {
+  const env = setupMounted();
+  return { ...env, b: addMounted(env, 'photo-b', replacePayload('photo-b', 'B')) };
+}
+function threeMounted() {
+  const env = twoMounted();
+  return { ...env, c: addMounted(env, 'photo-c', replacePayload('photo-c', 'C')) };
+}
+async function settlePage() {
+  await waitFor(() => {
+    expect(pageView().heavyHeld()).toBe(false);
+    expect(pageView().hasUnsettledMemory()).toBe(false);
+  });
+}
+async function removeMounted(result: Mounted['result']) {
+  const prior = live(result).historyIndex;
+  await act(async () => {
+    result.current.layers.removeLayer('target');
+  });
+  expect(live(result).historyIndex).toBe(prior + 1);
+  expect(live(result).layers.target).toBeUndefined();
+  await settlePage();
+}
+async function switchMounted(env: Mounted, id: string) {
+  await act(async () => {
+    expect(await env.binding.workspace.switchTo(id)).toEqual({ ok: true });
+  });
+  const snapshot = env.binding.workspace.getSnapshot();
+  expect(snapshot.activeId).toBe(id);
+  expect(snapshot.sessions.find((session) => session.id === id)?.data.documentId).toBe(live(env.result).documentId);
+}
+async function undoMounted(result: Mounted['result']) {
+  await act(async () => {
+    await result.current.history.undo();
+  });
+  await settlePage();
+}
+
 afterEach(() => vi.restoreAllMocks());
 
 describe('store workspace: the registry and the live photo move together', () => {
@@ -112,10 +190,8 @@ describe('store workspace: the registry and the live photo move together', () =>
   });
 
   it('switching reinstates A as the same document, B is parked with the edit it had, and Undo works on each', async () => {
-    const { result, binding, a, b } = twoPhotos();
-    act(() => {
-      result.current.layers.removeLayer('target');
-    });
+    const { result, binding, a, b } = twoMounted();
+    await removeMounted(result);
     expect(live(result).layers.target).toBeUndefined();
 
     await act(async () => {
@@ -131,9 +207,7 @@ describe('store workspace: the registry and the live photo move together', () =>
     expect(live(result).documentId).toBe('photo-b');
     expect(live(result).layers.target).toBeUndefined();
 
-    act(() => {
-      result.current.history.undo();
-    });
+    await undoMounted(result);
     expect(live(result).layers.target?.name).toBe('B-target');
     expect(live(result).documentId).toBe('photo-b');
   });
@@ -605,15 +679,13 @@ describe('closing one photo (PEWORK-579)', () => {
 
   it('closing the ACTIVE photo makes its neighbour live with its own edits and history, then releases it; Undo works', async () => {
     const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument');
-    const { result, binding, a, b } = twoPhotos();
+    const { result, binding, a, b } = twoMounted();
     await act(async () => {
-      await binding.workspace.switchTo(a);
+      expect(await binding.workspace.switchTo(a)).toEqual({ ok: true });
     });
-    act(() => {
-      result.current.layers.removeLayer('target');
-    });
+    await removeMounted(result);
     await act(async () => {
-      await binding.workspace.switchTo(b);
+      expect(await binding.workspace.switchTo(b)).toEqual({ ok: true });
     });
 
     let outcome: unknown;
@@ -628,13 +700,11 @@ describe('closing one photo (PEWORK-579)', () => {
     expect(dispose).toHaveBeenCalledWith('photo-b');
     expect(binding.workspace.getSnapshot().sessions.map((s) => s.id)).toEqual([a]);
 
-    act(() => {
-      result.current.history.undo();
-    });
+    await undoMounted(result);
     expect(live(result).layers.target?.name).toBe('A-target');
   });
 
-  it('an edit of the ACTIVE photo while its neighbour prepares keeps it open and parked, with the edit', async () => {
+  it('historical host fault: an injected edit during neighbour preparation keeps the edited photo open', async () => {
     let release: (() => void) | null = null;
     let holding = false;
     const env = setup((host) => ({
@@ -669,6 +739,10 @@ describe('closing one photo (PEWORK-579)', () => {
     act(() => {
       env.result.current.layers.removeLayer('target');
     });
+    // This detached host fixture injects an edit during preparation, unlike ordinary mounted policy.
+    // Wait for that edit's independent physical work to settle before resuming the faulted host.
+    expect(live(env.result).layers.target).toBeUndefined();
+    await settlePage();
     let outcome: unknown;
     await act(async () => {
       release!();
@@ -681,8 +755,13 @@ describe('closing one photo (PEWORK-579)', () => {
     const snapshot = env.binding.workspace.getSnapshot();
     expect(snapshot.activeId).toBe(a);
     expect(snapshot.sessions.map((s) => s.id)).toEqual([a, b]);
-    expect((snapshot.sessions.find((s) => s.id === b)!.data as DocumentSlice).layers.target).toBeUndefined();
+    expect(snapshot.sessions.find((s) => s.id === b)?.data.hasUnsavedChanges).toBe(true);
     expect(dispose).not.toHaveBeenCalledWith('photo-b');
+    holding = false;
+    await act(async () => {
+      expect(await env.binding.workspace.switchTo(b)).toEqual({ ok: true });
+    });
+    expect(live(env.result).layers.target).toBeUndefined();
   });
 
   it('cancels a close while the neighboring photo is preparing', async () => {
@@ -900,15 +979,13 @@ describe('closing one photo (PEWORK-579)', () => {
   });
 
   it('Cancel on the ACTIVE photo changes nothing, and a DIRTY parked photo is untouched by closing another', async () => {
-    const { result, binding, a, b, c } = threePhotos();
-    act(() => {
-      result.current.layers.removeLayer('target');
-    });
+    const { result, binding, a, b, c } = threeMounted();
+    await removeMounted(result);
     await act(async () => {
       await binding.workspace.switchTo(a);
     });
     const dirtyC = binding.workspace.getSnapshot().sessions.find((s) => s.id === c)!;
-    expect((dirtyC.data as DocumentSlice).layers.target).toBeUndefined();
+    expect(dirtyC.data.hasUnsavedChanges).toBe(true);
     const liveBefore = live(result);
 
     await act(async () => {
@@ -921,6 +998,11 @@ describe('closing one photo (PEWORK-579)', () => {
     });
     expect(binding.workspace.getSnapshot().sessions.find((s) => s.id === c)).toBe(dirtyC);
     expect(live(result)).toBe(liveBefore);
+    await act(async () => {
+      expect(await binding.workspace.switchTo(c)).toEqual({ ok: true });
+    });
+    expect(live(result).layers.target).toBeUndefined();
+    expect(live(result).hasUnsavedChanges).toBe(true);
   });
 
   it('unknown, malformed and already closed targets are refused without asking', async () => {
@@ -965,30 +1047,18 @@ describe('addPhoto and the new photo dirty flag (PEWORK-1044)', () => {
     void _drop;
     return { ...payload, updates: flag === 'omit' ? rest : { ...rest, hasUnsavedChanges: flag } };
   }
-  function dirtyA() {
-    const env = setup();
-    act(() => {
-      env.result.current.dispatch({ type: 'REPLACE_DOCUMENT', payload: replacePayload('photo-a', 'A') });
-    });
-    const a = env.binding.adoptLive('photo.jpg')!;
-    act(() => {
-      env.result.current.layers.removeLayer('target');
-    });
+  async function dirtyA() {
+    const env = setupMounted();
+    await removeMounted(env.result);
     expect(live(env.result).hasUnsavedChanges).toBe(true);
-    return { ...env, a };
+    return env;
   }
-  function add(env: ReturnType<typeof dirtyA>, flag: boolean | 'omit') {
-    let b = '';
-    act(() => {
-      const outcome = env.binding.addPhoto({ label: 'photo.jpg', payload: withFlag('photo-b', flag) });
-      if (outcome.ok) b = outcome.sessionId;
-    });
-    expect(b).not.toBe('');
-    return b;
+  function add(env: Mounted, flag: boolean | 'omit') {
+    return addMounted(env, 'photo-b', withFlag('photo-b', flag));
   }
 
-  it('a payload without the flag opens clean over a dirty photo, in the live store and in its own session', () => {
-    const env = dirtyA();
+  it('a payload without the flag opens clean over a dirty photo, in the live store and in its own session', async () => {
+    const env = await dirtyA();
     const b = add(env, 'omit');
     expect(live(env.result).documentId).toBe('photo-b');
     expect(live(env.result).hasUnsavedChanges).toBe(false);
@@ -996,70 +1066,61 @@ describe('addPhoto and the new photo dirty flag (PEWORK-1044)', () => {
     expect(session.data.hasUnsavedChanges).toBe(false);
   });
 
-  it('an explicit dirty payload is honoured, over a clean photo as well as a dirty one', () => {
-    const env = dirtyA();
+  it('an explicit dirty payload is honoured, over a clean photo as well as a dirty one', async () => {
+    const env = await dirtyA();
     add(env, true);
     expect(live(env.result).hasUnsavedChanges).toBe(true);
 
-    const clean = setup();
-    act(() => {
-      clean.result.current.dispatch({ type: 'REPLACE_DOCUMENT', payload: replacePayload('photo-a', 'A') });
-    });
-    clean.binding.adoptLive('photo.jpg');
+    const clean = setupMounted();
     expect(live(clean.result).hasUnsavedChanges).toBe(false);
-    act(() => void clean.binding.addPhoto({ label: 'photo.jpg', payload: withFlag('photo-b', true) }));
+    add(clean, true);
     expect(live(clean.result).hasUnsavedChanges).toBe(true);
   });
 
-  it('an explicit clean payload stays clean over a dirty photo', () => {
-    const env = dirtyA();
+  it('an explicit clean payload stays clean over a dirty photo', async () => {
+    const env = await dirtyA();
     add(env, false);
     expect(live(env.result).hasUnsavedChanges).toBe(false);
   });
 
   it('the parked outgoing photo keeps its own dirty flag, and it is live again, still dirty, after a switch back', async () => {
-    const env = dirtyA();
+    const env = await dirtyA();
     const b = add(env, 'omit');
     const parked = env.binding.workspace.getSnapshot().sessions.find((s) => s.id === env.a)!;
     expect(parked.data.hasUnsavedChanges).toBe(true);
 
-    await act(async () => void (await env.binding.workspace.switchTo(env.a)));
+    await switchMounted(env, env.a);
     expect(live(env.result).documentId).toBe('photo-a');
     expect(live(env.result).hasUnsavedChanges).toBe(true);
-    await act(async () => void (await env.binding.workspace.switchTo(b)));
+    await switchMounted(env, b);
     expect(live(env.result).hasUnsavedChanges).toBe(false);
   });
 
   it('a clean outgoing photo parks clean, so a dirty payload does not leak back into it', () => {
-    const env = setup();
-    act(() => {
-      env.result.current.dispatch({ type: 'REPLACE_DOCUMENT', payload: replacePayload('photo-a', 'A') });
-    });
-    const a = env.binding.adoptLive('photo.jpg')!;
-    act(() => void env.binding.addPhoto({ label: 'photo.jpg', payload: withFlag('photo-b', true) }));
+    const env = setupMounted();
+    const a = env.a;
+    add(env, true);
     const parked = env.binding.workspace.getSnapshot().sessions.find((s) => s.id === a)!;
     expect(parked.data.hasUnsavedChanges).toBe(false);
   });
 
-  it('the flag default is not a history event: B starts with exactly its one baseline entry, A keeps its entries, Undo and an edit still work', () => {
-    const env = dirtyA();
+  it('the flag default is not a history event: B starts with exactly its one baseline entry, A keeps its entries, Undo and an edit still work', async () => {
+    const env = await dirtyA();
     const aHistory = live(env.result).history;
-    add(env, 'omit');
+    const b = add(env, 'omit');
     const state = live(env.result);
     expect(state.history).toHaveLength(1);
     expect(state.history[0]!.actionName).toBe(OPEN_DOCUMENT_ACTION);
     expect(state.historyIndex).toBe(0);
-    const parked = env.binding.workspace.getSnapshot().sessions.find((s) => s.data.documentId === 'photo-a')!;
-    expect((parked.data as DocumentSlice).history).toEqual(aHistory);
-
-    act(() => {
-      env.result.current.layers.removeLayer('target');
-    });
+    // Public snapshots intentionally do not expose parked History/layers. Check the actual A round trip.
+    await switchMounted(env, env.a);
+    expect(live(env.result).history).toEqual(aHistory);
+    await switchMounted(env, b);
+    expect(live(env.result).history).toEqual(state.history);
+    await removeMounted(env.result);
     expect(live(env.result).history).toHaveLength(2);
     expect(live(env.result).hasUnsavedChanges).toBe(true);
-    act(() => {
-      env.result.current.history.undo();
-    });
+    await undoMounted(env.result);
     expect(live(env.result).layers.target?.name).toBe('B-target');
     expect(live(env.result).history).toHaveLength(2);
     expect(live(env.result).historyIndex).toBe(0);
