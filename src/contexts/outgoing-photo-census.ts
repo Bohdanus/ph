@@ -1,5 +1,5 @@
 /**
- * PEWORK-577: a read-only memory census of the open photo. No production caller reaches it yet.
+ * PEWORK-577/628: a read-only memory census of the open photo, used by the gated Add Photo admission path.
  *
  * It walks what the page can reach synchronously and counts each backing object once, by identity. Byte counts are nominal
  * (RGBA8 for surfaces, buffer length for CPU memory, blob size for encoded data, 8 bytes for each number in a list of points,

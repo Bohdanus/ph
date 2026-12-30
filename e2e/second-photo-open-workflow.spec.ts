@@ -24,8 +24,9 @@ type TestWindow = Window & {
 
 /**
  * This test supplies an in-memory ledger and replaces the production admission module, bypassing its feature flag and
- * reviewed-decoder qualification. Photo A enters through ordinary File > Open and is not charged to this injected
- * ledger. The test uses the real editor, PNG header admission, static-file loader, browser decoder, workspace,
+ * reviewed-decoder qualification. Its zero-byte outgoing hold satisfies the provider's ownership handshake but does
+ * not charge photo A, which enters through ordinary File > Open. The test uses the real editor, PNG header admission,
+ * static-file loader, browser decoder, workspace,
  * StoreProvider, carousel, bitmap registry and close path. The test ledger charges B's final RGBA8 bitmap only, so
  * this is integration evidence, not proof of total A+B residency, a safe decoder peak or a production qualification.
  * The production route remains default-off until that qualification exists.
@@ -43,7 +44,7 @@ export function isSecondPhotoOpenFeatureEnabled() {
   return new URL(window.location.href).searchParams.get('secondPhotoTest') === 'enabled';
 }
 
-export async function reserveSecondPhotoOpen(file) {
+export async function reserveSecondPhotoOpen(file, outgoingPhoto) {
   if (!isSecondPhotoOpenFeatureEnabled()) {
     return { ok: false, reason: 'unqualified', message: 'The test feature flag is disabled.' };
   }
@@ -51,9 +52,29 @@ export async function reserveSecondPhotoOpen(file) {
   if (!ledger) return { ok: false, reason: 'unqualified', message: 'The test workspace ledger is unavailable.' };
   const header = new Uint8Array(await file.slice(0, PNG_HEADER_BYTES).arrayBuffer());
   const result = admitPngOpen(header, ledger, { peakExtraBytes: 0 });
-  return result.ok
-    ? { ...result, isCurrent: () => getWorkspaceLedger() === ledger }
-    : { ...result, message: openRefusalMessage(result, file.name) };
+  if (!result.ok) return { ...result, message: openRefusalMessage(result, file.name) };
+  let outgoingState = 'open';
+  const outgoing = {
+    bytes: { photo: 0, workspace: 0 },
+    commit(secondDocumentId) {
+      if (
+        outgoingState !== 'open' ||
+        result.pending.state !== 'materialized' ||
+        secondDocumentId === outgoingPhoto?.documentId
+      ) return false;
+      outgoingState = 'committed';
+      return true;
+    },
+    drain() {
+      return { ok: true };
+    },
+    rollback() {
+      if (outgoingState !== 'open' || result.pending.state === 'pending') return false;
+      outgoingState = 'rolled-back';
+      return true;
+    },
+  };
+  return { ...result, outgoing, isCurrent: () => getWorkspaceLedger() === ledger };
 }
 `;
 

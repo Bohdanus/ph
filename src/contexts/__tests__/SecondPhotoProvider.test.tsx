@@ -86,6 +86,12 @@ import WorkspaceCarousel from '../../components/PhotoCarousel/WorkspaceCarousel.
 
 const FIRST_SIZE = { width: 4, height: 3 };
 const SECOND_SIZE = { width: 3, height: 2 };
+const outgoingHold = {
+  bytes: { photo: 0, workspace: 0 },
+  commit: () => true,
+  drain: () => ({ ok: true as const }),
+  rollback: () => true,
+};
 
 function payload(documentId: string, fileName: string, size: typeof FIRST_SIZE) {
   const frame = { x: 0, y: 0, ...size };
@@ -194,6 +200,7 @@ describe('second-photo picker integration', () => {
       finalBytes: SECOND_SIZE.width * SECOND_SIZE.height * 4,
       peakExtraBytes: 0,
       pending: reservation.pending,
+      outgoing: outgoingHold,
       isCurrent: () => true,
     });
     vi.mocked(loadDocumentFile).mockResolvedValue({
@@ -650,6 +657,7 @@ describe('second-photo picker integration', () => {
       finalBytes: CHARGE,
       peakExtraBytes: 0,
       pending: wrap(next.pending),
+      outgoing: outgoingHold,
       isCurrent: () => true,
     });
   }
