@@ -541,6 +541,66 @@ describe('contract: an accepted state is stored with no further input', () => {
     expect(slotState()).toEqual(['B', 2]);
   });
 
+  it('coalesces multiple dirty ticks during an immutable write without recapturing or encoding', async () => {
+    const write = gate();
+    world.writeGates.push(write);
+    const p = await mountDirty('A');
+    await advance(1000);
+    expect(layersMock).toHaveBeenCalledTimes(1);
+    expect(savePsdMock).toHaveBeenCalledTimes(1);
+    expect(saveAutosaveMock).toHaveBeenCalledTimes(1);
+    expect(world.writes).toEqual([]);
+
+    await p.show('B');
+    await advance(1000);
+    await p.show('C');
+    await advance(1000);
+    expect(layersMock).toHaveBeenCalledTimes(1);
+    expect(savePsdMock).toHaveBeenCalledTimes(1);
+    expect(saveAutosaveMock).toHaveBeenCalledTimes(1);
+    expect(world.writes).toEqual([]);
+
+    write.release();
+    await flush();
+    await advance(11_000);
+    expect(layersMock).toHaveBeenCalledTimes(2);
+    expect(savePsdMock).toHaveBeenCalledTimes(2);
+    expect(world.writes).toEqual(['A', 'C']);
+    expect(slotState()).toEqual(['C', 3]);
+    await advance(30_000);
+    expect(layersMock).toHaveBeenCalledTimes(2);
+    expect(saveAutosaveMock).toHaveBeenCalledTimes(2);
+  });
+
+  it.fails(
+    'does not start a coalesced snapshot or encoder on an unmounted provider after a held encode drains',
+    async () => {
+      const encode = gate();
+      world.encodeGates.push(encode);
+      const p = await mountDirty('A');
+      await advance(1000);
+      expect(layersMock).toHaveBeenCalledTimes(1);
+      expect(savePsdMock).toHaveBeenCalledTimes(1);
+      expect(saveAutosaveMock).not.toHaveBeenCalled();
+
+      await p.show('B');
+      await advance(1000);
+      expect(layersMock).toHaveBeenCalledTimes(1);
+      expect(savePsdMock).toHaveBeenCalledTimes(1);
+      p.unmount();
+      encode.release();
+      await flush();
+      await advance(30_000);
+
+      expect({
+        captures: layersMock.mock.calls.length,
+        encodes: savePsdMock.mock.calls.length,
+        writes: saveAutosaveMock.mock.calls.length,
+        slot: slotState(),
+      }).toEqual({ captures: 1, encodes: 1, writes: 0, slot: [null, null] });
+    }
+  );
+
   it('B accepted while the write of A is in flight, and A then FAILS: B is still stored without another edit', async () => {
     const write = gate();
     world.writeGates.push(write);
