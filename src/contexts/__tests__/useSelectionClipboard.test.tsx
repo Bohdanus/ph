@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMockCanvas, createMockImageBitmap } from '@/__tests__/fixtures/canvas.ts';
 import { stubPixelOffscreenCanvas } from '@/__tests__/fixtures/pixelCanvas.ts';
 import type { Selection, SelectionClipboard } from '../general-types.ts';
+import type { Action } from '../StoreContext.tsx';
 import type { DocumentFrame } from '../document-frame.ts';
 import { useSelectionClipboard } from '../useSelectionClipboard.ts';
 import { openPhysicalScope } from '../open-physical-scope.ts';
@@ -198,8 +199,40 @@ const paste = () => {
   return lastPaste;
 };
 
+// These dispatch-only tests have no mounted reducer. Opt in to the two Copy writes, preserving
+// exact accepted clipboard identity; merely recording a dispatch is not Store acceptance.
+const acceptedCopyCanvases = new Set<OffscreenCanvas>();
+function acceptCopyWrites() {
+  dispatchMock.mockImplementation((action: Action) => {
+    if (action.type === 'SET_SELECTION_CLIPBOARD' && action.payload) {
+      storeState.selectionClipboard = action.payload;
+      if (action.payload.bitmap instanceof OffscreenCanvas) acceptedCopyCanvases.add(action.payload.bitmap);
+    } else if (action.type === 'MARK_SELECTION_COPIED') {
+      storeState.selections = storeState.selections.map((selection) =>
+        selection.id === action.payload.id
+          ? {
+              ...selection,
+              metadata: { ...selection.metadata, copiedAtVersion: (selection.metadata?.copiedAtVersion ?? 0) + 1 },
+            }
+          : selection
+      );
+    }
+  });
+}
+
+function resetAcceptedFixtureCopies() {
+  // The fake Store (not the Copy producer) owns only accepted fixture canvases.
+  // The pixel stub resets dimensions to zero; this does not prove native/GPU backing release.
+  for (const canvas of acceptedCopyCanvases) {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+  acceptedCopyCanvases.clear();
+  storeState.selectionClipboard = null;
+}
+
 const resetStoreState = () => {
-  dispatchMock.mockClear();
+  dispatchMock.mockReset();
   createLayerFromBitmapMock.mockReset();
   createLayerFromBitmapMock.mockResolvedValue(true);
   readImageFromClipboardMock.mockReset();
@@ -222,12 +255,14 @@ describe('useSelectionClipboard', () => {
   });
 
   afterEach(() => {
+    resetAcceptedFixtureCopies();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
   it('copies the active lasso selection from the merged visible canvas into the in-app clipboard', () => {
     stubPixelOffscreenCanvas();
+    acceptCopyWrites();
     render(<ClipboardProbe />);
 
     fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
@@ -241,7 +276,27 @@ describe('useSelectionClipboard', () => {
         sourceTool: 'freehand-lasso',
       }),
     });
-    expect(dispatchMock).toHaveBeenCalledWith({ type: 'MARK_SELECTION_COPIED', payload: { id: 'selection-1' } });
+    expect(dispatchMock).toHaveBeenNthCalledWith(2, { type: 'MARK_SELECTION_COPIED', payload: { id: 'selection-1' } });
+    expect(dispatchMock).toHaveBeenCalledTimes(2);
+    expect(storeState.selectionClipboard).toBe(dispatchMock.mock.calls[0]![0].payload);
+    expect(storeState.selectionClipboard!.bitmap).toMatchObject({ width: 32, height: 42 });
+    expect(storeState.selections[0]?.metadata?.copiedAtVersion).toBe(1);
+  });
+
+  it('retires the private snapshot and does not mark Copy if the Store did not accept the write', () => {
+    stubPixelOffscreenCanvas();
+    const previous = createClipboard();
+    storeState.selectionClipboard = previous;
+    const { result } = renderHook(() => useSelectionClipboard());
+    // Default recording-only dispatch deliberately refuses to publish a new clipboard.
+    expect(result.current.copyActiveSelection()).toBe(false);
+    expect(dispatchMock).toHaveBeenCalledTimes(1);
+    const action = dispatchMock.mock.calls[0]![0];
+    expect(action.type).toBe('SET_SELECTION_CLIPBOARD');
+    expect(action.payload.bitmap).not.toBe(previous.bitmap);
+    expect(action.payload.bitmap).toMatchObject({ width: 0, height: 0 });
+    expect(storeState.selectionClipboard).toBe(previous);
+    expect(storeState.selections[0]?.metadata?.copiedAtVersion).toBeUndefined();
   });
 
   it('rejects an oversized clipboard image before cloning or creating a layer', async () => {
@@ -1135,6 +1190,7 @@ describe('copying while a file is decoding (PEWORK-1538)', () => {
   });
   afterEach(() => {
     openPhysicalScope().release(held);
+    resetAcceptedFixtureCopies();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -1152,7 +1208,9 @@ describe('copying while a file is decoding (PEWORK-1538)', () => {
         }
       }
     );
-    storeState.selectionClipboard = createClipboard();
+    const previous = createClipboard();
+    storeState.selectionClipboard = previous;
+    acceptCopyWrites();
     const { result } = renderHook(() => useSelectionClipboard());
     const commands = async () => {
       let outcomes: boolean[] = [];
@@ -1169,11 +1227,18 @@ describe('copying while a file is decoding (PEWORK-1538)', () => {
     expect(allocations).not.toHaveBeenCalled();
     expect(dispatchMock).not.toHaveBeenCalled();
     expect(createLayerFromBitmapMock).not.toHaveBeenCalled();
+    expect(storeState.selectionClipboard).toBe(previous);
+    expect(storeState.selections[0]?.metadata?.copiedAtVersion).toBeUndefined();
 
     openPhysicalScope().release(held);
 
     expect(await commands()).toEqual([true, true]);
-    expect(dispatchMock).toHaveBeenCalledWith({ type: 'MARK_SELECTION_COPIED', payload: { id: 'selection-1' } });
+    expect(dispatchMock).toHaveBeenCalledTimes(2);
+    expect(dispatchMock).toHaveBeenNthCalledWith(2, { type: 'MARK_SELECTION_COPIED', payload: { id: 'selection-1' } });
+    expect(storeState.selectionClipboard).not.toBe(previous);
+    expect(storeState.selectionClipboard).toBe(dispatchMock.mock.calls[0]![0].payload);
+    expect(storeState.selectionClipboard!.bitmap).toMatchObject({ width: 32, height: 42 });
+    expect(storeState.selections[0]?.metadata?.copiedAtVersion).toBe(1);
     expect(createLayerFromBitmapMock).toHaveBeenCalledOnce();
   });
 });
