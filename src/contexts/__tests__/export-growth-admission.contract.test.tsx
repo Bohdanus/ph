@@ -32,7 +32,7 @@ import { type FileContextType, FileProvider, useFile } from '../useFile.tsx';
 import { saveImageToDisk } from '../image-load-save-utils.ts';
 import { composeDurableDocument, type DurableComposite } from '../durable-compositor.ts';
 import { replayDurableAtCursor, type DurableReplayResult } from '../durable-replay.ts';
-import { renderExportCanvas } from '../export-canvas.ts';
+import { exportCanvasSize, renderExportCanvas } from '../export-canvas.ts';
 import type { DocumentFrame } from '../document-frame.ts';
 import type { Size } from '../general-types.ts';
 import type { DurableDocument } from '../history-model.ts';
@@ -69,8 +69,9 @@ vi.mock('../export-canvas.ts', async (importOriginal) => {
     ...actual,
     renderExportCanvas: vi.fn((_: LayersRecord, size: Size, frame?: DocumentFrame) => {
       const canvas = document.createElement('canvas');
-      canvas.width = frame?.width ?? size.width;
-      canvas.height = frame?.height ?? size.height;
+      const resolved = actual.exportCanvasSize(size, frame);
+      canvas.width = resolved.width;
+      canvas.height = resolved.height;
       return canvas;
     }),
   };
@@ -261,6 +262,10 @@ const held = (ledger: WorkspaceMemoryLedger, budget: number) => budget - ledger.
 async function expectDrained(ledger: WorkspaceMemoryLedger, budget: number) {
   await waitFor(() => expect(ledger.snapshot().openReservations).toBe(0));
   expect(ledger.snapshot().availableBytes).toBe(budget);
+  // Encoder arguments alias the actual canvas. Read its final dimensions only after real retirement.
+  for (const [canvas] of vi.mocked(saveImageToDisk).mock.calls) {
+    expect(canvas).toMatchObject({ width: 0, height: 0 });
+  }
 }
 
 /** Whatever the durable composition borrowed was handed back, whenever the refusal came. */
@@ -293,12 +298,15 @@ describe('the lease follows the size the durable export actually has', () => {
     vi.mocked(renderExportCanvas).mockImplementationOnce((_layers, size, frame) => {
       seen.atRender = held(ledger, budget);
       const canvas = document.createElement('canvas');
-      canvas.width = frame?.width ?? size.width;
-      canvas.height = frame?.height ?? size.height;
+      const resolved = exportCanvasSize(size, frame);
+      canvas.width = resolved.width;
+      canvas.height = resolved.height;
       return canvas;
     });
-    vi.mocked(saveImageToDisk).mockImplementation(async () => {
+    vi.mocked(saveImageToDisk).mockImplementation(async (canvas) => {
       seen.atEncode = held(ledger, budget);
+      seen.encodeWidth = canvas.width;
+      seen.encodeHeight = canvas.height;
     });
     mount(fixture);
     vi.mocked(composeDurableDocument).mockImplementation(async () => {
@@ -318,7 +326,7 @@ describe('the lease follows the size the durable export actually has', () => {
       { width: 200, height: 160 },
       GROWN_FRAME
     );
-    expect(vi.mocked(saveImageToDisk).mock.calls[0]![0]).toMatchObject({ width: 200, height: 160 });
+    expect(seen).toMatchObject({ encodeWidth: 200, encodeHeight: 160 });
     expect(vi.mocked(saveImageToDisk).mock.calls[0]![2]).toBe('image/png');
     expect(fixture.release).toHaveBeenCalledTimes(1);
     await expectDrained(ledger, budget);
@@ -388,8 +396,10 @@ describe('the lease follows the size the durable export actually has', () => {
       compositorCopies: 2,
     });
     const seen: Record<string, number> = {};
-    vi.mocked(saveImageToDisk).mockImplementation(async () => {
+    vi.mocked(saveImageToDisk).mockImplementation(async (canvas) => {
       seen.atEncode = held(ledger, budget);
+      seen.encodeWidth = canvas.width;
+      seen.encodeHeight = canvas.height;
     });
     mount(fixture);
     vi.mocked(composeDurableDocument).mockImplementation(async () => {
@@ -402,6 +412,7 @@ describe('the lease follows the size the durable export actually has', () => {
     await waitFor(() => expect(saveImageToDisk).toHaveBeenCalledTimes(1));
     expect(seen.atCompose).toBe(4 * COPY);
     expect(seen.atEncode).toBe(4 * GROWN_COPY);
+    expect(seen).toMatchObject({ encodeWidth: 200, encodeHeight: 160 });
     await expectDrained(ledger, budget);
   });
 
@@ -414,8 +425,10 @@ describe('the lease follows the size the durable export actually has', () => {
       compositorCopies: 2,
     });
     const seen: Record<string, number> = {};
-    vi.mocked(saveImageToDisk).mockImplementation(async () => {
+    vi.mocked(saveImageToDisk).mockImplementation(async (canvas) => {
       seen.atEncode = held(ledger, budget);
+      seen.encodeWidth = canvas.width;
+      seen.encodeHeight = canvas.height;
     });
     mount(fixture);
     vi.mocked(composeDurableDocument).mockImplementation(async () => {
@@ -428,6 +441,7 @@ describe('the lease follows the size the durable export actually has', () => {
     await waitFor(() => expect(saveImageToDisk).toHaveBeenCalledTimes(1));
     expect(seen.atCompose).toBe(2 * COPY);
     expect(seen.atEncode).toBe(2 * GROWN_COPY);
+    expect(seen).toMatchObject({ encodeWidth: 200, encodeHeight: 160 });
     expect(vi.mocked(saveImageToDisk).mock.calls[0]![2]).toBe('image/jpeg');
     await expectDrained(ledger, budget);
   });
@@ -462,8 +476,10 @@ describe('the first admission sizes a fractional frame by its ceiling', () => {
     const fixture = durableFixture(FRACTIONAL_FRAME);
     const ledger = policyFor(budget);
     const seen: Record<string, number> = {};
-    vi.mocked(saveImageToDisk).mockImplementation(async () => {
+    vi.mocked(saveImageToDisk).mockImplementation(async (canvas) => {
       seen.atEncode = held(ledger, budget);
+      seen.encodeWidth = canvas.width;
+      seen.encodeHeight = canvas.height;
     });
     mount(fixture);
 
@@ -471,6 +487,7 @@ describe('the first admission sizes a fractional frame by its ceiling', () => {
 
     await waitFor(() => expect(saveImageToDisk).toHaveBeenCalledTimes(1));
     expect(seen.atEncode).toBe(3 * FRACTIONAL_COPY);
+    expect(seen).toMatchObject({ encodeWidth: 101, encodeHeight: 81 });
     await expectDrained(ledger, budget);
   });
 
@@ -559,32 +576,39 @@ describe('the lease is held through the encode and returned on every exit', () =
     const fixture = durableFixture(GROWN_FRAME);
     const ledger = policyFor(budget);
     let finishFirst!: () => void;
-    vi.mocked(saveImageToDisk).mockImplementationOnce(
-      () =>
-        new Promise<void>((resolve) => {
-          finishFirst = () => resolve();
-        })
-    );
+    const firstEncode = new Promise<void>((resolve) => {
+      finishFirst = resolve;
+    });
+    vi.mocked(saveImageToDisk).mockImplementationOnce(() => firstEncode);
     vi.mocked(saveImageToDisk).mockResolvedValue(undefined);
     mount(fixture);
 
     save(fixture, 'image/png', 'first.png');
-    await waitFor(() => expect(saveImageToDisk).toHaveBeenCalledTimes(1));
-    expect(held(ledger, budget)).toBe(3 * GROWN_COPY);
+    try {
+      await waitFor(() => expect(saveImageToDisk).toHaveBeenCalledTimes(1));
+      expect(held(ledger, budget)).toBe(3 * GROWN_COPY);
+      const firstCanvas = vi.mocked(saveImageToDisk).mock.calls[0]![0];
+      const firstReservations = ledger.snapshot().openReservations;
+      expect(firstCanvas).toMatchObject({ width: 200, height: 160 });
 
-    // The second request goes through the real dialog and the real handleImageSave.
-    save(fixture, 'image/png', 'second.png');
-    expect(await screen.findByText(/too large to export on this device/i)).toBeInTheDocument();
-    expect(saveImageToDisk).toHaveBeenCalledTimes(1);
-    expect(renderExportCanvas).toHaveBeenCalledTimes(1);
-    // The second request was refused at its FIRST reservation: it never composed, so it has nothing to give back,
-    // and it took nothing from the first, which still holds its composite and its whole peak.
-    expect(composeDurableDocument).toHaveBeenCalledTimes(1);
-    expect(held(ledger, budget)).toBe(3 * GROWN_COPY);
-    expect(fixture.release).not.toHaveBeenCalled();
-
-    await act(async () => finishFirst());
-    await expectDrained(ledger, budget);
+      // The second request goes through the real dialog and is refused before a reservation or composition.
+      save(fixture, 'image/png', 'second.png');
+      expect(
+        await screen.findByText(/Save refused: another operation or unsettled physical memory holds the editor/i)
+      ).toBeInTheDocument();
+      expect(saveImageToDisk).toHaveBeenCalledTimes(1);
+      expect(renderExportCanvas).toHaveBeenCalledTimes(1);
+      expect(composeDurableDocument).toHaveBeenCalledTimes(1);
+      expect(ledger.snapshot().openReservations).toBe(firstReservations);
+      expect(held(ledger, budget)).toBe(3 * GROWN_COPY);
+      expect(fixture.release).not.toHaveBeenCalled();
+      expect(firstCanvas).toMatchObject({ width: 200, height: 160 });
+      expect((screen.getByTestId('save-dialog-format-select') as HTMLSelectElement).value).toBe('image/png');
+    } finally {
+      // A diagnostic or assertion must never strand the first native encode or its policy.
+      await act(async () => finishFirst());
+      await expectDrained(ledger, budget);
+    }
     expect(fixture.release).toHaveBeenCalledTimes(1);
 
     // The retry in the dialog that stayed open now fits.
@@ -638,8 +662,10 @@ describe('no growth is charged when the export stays at the admitted size', () =
     const fixture = durableFixture(GROWN_FRAME);
     const ledger = policyFor(budget);
     const seen: Record<string, number> = {};
-    vi.mocked(saveImageToDisk).mockImplementation(async () => {
+    vi.mocked(saveImageToDisk).mockImplementation(async (canvas) => {
       seen.atEncode = held(ledger, budget);
+      seen.encodeWidth = canvas.width;
+      seen.encodeHeight = canvas.height;
     });
     mount(fixture);
     vi.mocked(composeDurableDocument).mockRejectedValue(new Error('compose failed'));
@@ -648,6 +674,7 @@ describe('no growth is charged when the export stays at the admitted size', () =
 
     await waitFor(() => expect(saveImageToDisk).toHaveBeenCalledTimes(1));
     expect(seen.atEncode).toBe(3 * COPY);
+    expect(seen).toMatchObject({ encodeWidth: 100, encodeHeight: 80 });
     expect(renderExportCanvas).toHaveBeenCalledExactlyOnceWith(expect.any(Object), UI_SIZE, GROWN_FRAME);
     await expectDrained(ledger, budget);
   });
@@ -657,8 +684,10 @@ describe('no growth is charged when the export stays at the admitted size', () =
     const fixture = durableFixture({ x: 0, y: 0, width: UI_SIZE.width, height: UI_SIZE.height });
     const ledger = policyFor(budget, { compositorCopies: 2 });
     const seen: Record<string, number> = {};
-    vi.mocked(saveImageToDisk).mockImplementation(async () => {
+    vi.mocked(saveImageToDisk).mockImplementation(async (canvas) => {
       seen.atEncode = held(ledger, budget);
+      seen.encodeWidth = canvas.width;
+      seen.encodeHeight = canvas.height;
     });
     mountLegacy();
 
@@ -666,6 +695,7 @@ describe('no growth is charged when the export stays at the admitted size', () =
 
     await waitFor(() => expect(saveImageToDisk).toHaveBeenCalledTimes(1));
     expect(seen.atEncode).toBe(3 * COPY);
+    expect(seen).toMatchObject({ encodeWidth: 100, encodeHeight: 80 });
     expect(composeDurableDocument).not.toHaveBeenCalled();
     await expectDrained(ledger, budget);
   });
