@@ -177,6 +177,9 @@ only lint, typecheck, and build. This is the correct local gate.
 
 ## Test traps
 
+Use the [editor authority fixture guide](AUTHORITY-TEST-FIXTURES.md) when a test holds a command, injects a
+Store refusal, or verifies backing retirement.
+
 - One setup file: **`src/test/setup.ts`** (jsdom, `OffscreenCanvas`,
   `createImageBitmap` polyfills). `src/__tests__/` holds `canvas-mock.ts` and
   shared `fixtures/`. Do not add a second setup file, or global mocks to a path
