@@ -55,7 +55,7 @@ begin
       substring(scope_header.header from '^\s*(P[0-3])(?=[[:space:]|·:;]|$)') as declared,
       substring(
         scope_header.header
-        from '^\s*P[0-3](?=[[:space:]|·:;]|$)[^\r\n]*\r?\n\s*(P[0-3])[ \t]*[|·:;]'
+        from '^\s*P[0-3](?=[[:space:]|·:;]|$)[^\r\n]*\r?\n\s*(P[0-3])(?=[[:space:]|·:;]|$)'
       ) as adjacent
   ) as scope_priority
   where w.state = 'Proposed'
