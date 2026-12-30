@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installPixelCanvasElement, ownedBitmapFrom, readPixelSource } from '../../__tests__/fixtures/pixelCanvas.ts';
 import { installTrackedCanvas, TrackedCanvas } from '../../__tests__/fixtures/trackedCanvas.ts';
 import Footer from '../../components/Footer/Footer.tsx';
+import { RasterCommandNotice } from '../../components/ToolbarsRight/RasterCommandNotice.tsx';
 import { StoreProvider, useStore } from '../../contexts/StoreContext.tsx';
 import type { ToolArgs } from '../../contexts/tool-types.ts';
 import { useLayers } from '../../contexts/useLayer.ts';
@@ -29,7 +30,11 @@ import { useApplyCurves } from '../useApplyCurves.ts';
 import { useInvertLayer } from '../useInvertLayer.ts';
 
 /** How the commit was called: how many times, and with the store answering `false` instead of committing. */
-const commit = vi.hoisted(() => ({ calls: 0, answer: null as boolean | null }));
+const commit = vi.hoisted(() => ({
+  calls: 0,
+  answer: null as boolean | null,
+  holdResult: null as Promise<void> | null,
+}));
 
 vi.mock('../../contexts/useLayer.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../contexts/useLayer.ts')>();
@@ -41,7 +46,15 @@ vi.mock('../../contexts/useLayer.ts', async (importOriginal) => {
         ...api,
         updateLayerByTool: (params: Parameters<typeof api.updateLayerByTool>[0]) => {
           commit.calls += 1;
-          return commit.answer === null ? api.updateLayerByTool(params) : Promise.resolve(commit.answer);
+          const holdResult = commit.holdResult;
+          commit.holdResult = null;
+          const result = commit.answer === null ? api.updateLayerByTool(params) : Promise.resolve(commit.answer);
+          return holdResult
+            ? result.then(async (accepted) => {
+                await holdResult;
+                return accepted;
+              })
+            : result;
         },
       };
     },
@@ -74,6 +87,16 @@ function useHarness() {
     curves: useApplyCurves(),
   };
 }
+function CurvesHarness() {
+  const { applyCurves, status } = useApplyCurves();
+  return (
+    <>
+      <button onClick={() => void applyCurves(lift)}>Apply lift</button>
+      <button onClick={() => void applyCurves(IDENTITY_CURVES)}>Apply identity</button>
+      <RasterCommandNotice id="curves-status" refusal={status} />
+    </>
+  );
+}
 type Harness = { current: ReturnType<typeof useHarness> };
 const Providers = ({ children }: { children: ReactNode }) => (
   <StoreProvider>
@@ -95,8 +118,19 @@ const pattern = () => {
 const rotated = { ...defaultSettings.transform, toolName: 'transform', rotate: 90 } as ToolArgs;
 
 /** A selected layer; `prepare` puts it in a state whose staging needs a surface of its own, or leaves its bitmap to serve. */
-async function build(options: { prepare?: ToolArgs; box?: Partial<typeof LAYER> } = {}): Promise<Harness> {
-  const { result } = renderHook(useHarness, { wrapper: Providers });
+async function build(
+  options: { prepare?: ToolArgs; box?: Partial<typeof LAYER>; showCurves?: boolean } = {}
+): Promise<Harness> {
+  const { result } = renderHook(useHarness, {
+    wrapper: options.showCurves
+      ? ({ children }) => (
+          <Providers>
+            <CurvesHarness />
+            {children}
+          </Providers>
+        )
+      : Providers,
+  });
   act(() => {
     result.current.store.canvasRef.current = document.createElement('canvas');
     result.current.store.toolOverlayRef.current = document.createElement('canvas');
@@ -147,6 +181,7 @@ beforeEach(() => {
   clearCommandStatus();
   commit.calls = 0;
   commit.answer = null;
+  commit.holdResult = null;
   made = installTrackedCanvas();
   vi.stubGlobal('OffscreenCanvas', MaskReadingCanvas);
   installPixelCanvasElement();
@@ -164,6 +199,65 @@ afterEach(() => {
 
 const COMMANDS = ['Invert', 'Curves'] as const;
 type Command = (typeof COMMANDS)[number];
+
+describe('status after an accepted edit publishes History', () => {
+  const holdResult = () => {
+    let release!: () => void;
+    commit.holdResult = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return release;
+  };
+
+  it('keeps the newer footer refusal when the first Invert finally returns success', async () => {
+    const hook = await build();
+    const originalHistory = hook.current.store.history;
+    const release = holdResult();
+    let first!: Promise<RasterCommandResult>;
+    await act(async () => {
+      first = hook.current.invert.invertActiveLayer();
+    });
+    const committed = hook.current.store.history;
+
+    try {
+      expect(committed).toHaveLength(originalHistory.length + 1);
+      commit.answer = false;
+      await act(async () => {
+        await expect(hook.current.invert.invertActiveLayer()).resolves.toMatchObject({ ok: false });
+      });
+      expect(screen.getByTestId('footer-command-status')).toHaveAttribute('data-code', 'commit-refused');
+    } finally {
+      await act(async () => {
+        release();
+        await expect(first).resolves.toEqual({ ok: true });
+      });
+    }
+    expect(hook.current.store.history).toBe(committed);
+    expect(screen.getByTestId('footer-command-status')).toHaveAttribute('data-code', 'commit-refused');
+  });
+
+  it('keeps the newer Curves notice when the first Apply finally returns success', async () => {
+    const hook = await build({ showCurves: true });
+    const originalHistory = hook.current.store.history;
+    const release = holdResult();
+    await act(async () => {
+      screen.getByRole('button', { name: 'Apply lift' }).click();
+    });
+    const committed = hook.current.store.history;
+
+    try {
+      expect(committed).toHaveLength(originalHistory.length + 1);
+      await act(async () => {
+        screen.getByRole('button', { name: 'Apply identity' }).click();
+      });
+      expect(screen.getByRole('status')).toHaveTextContent('Curves has nothing to apply yet.');
+    } finally {
+      await act(async () => release());
+    }
+    expect(hook.current.store.history).toBe(committed);
+    expect(screen.getByRole('status')).toHaveTextContent('Curves has nothing to apply yet.');
+  });
+});
 
 /** The sentence the user reads: the footer for Invert, the panel's `status` for Curves. */
 const shown = (hook: Harness, command: Command) =>
