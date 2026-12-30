@@ -1,0 +1,208 @@
+import type { Action, StoreData } from './StoreContext.tsx';
+import type { DocumentSlice } from './document-slice.ts';
+import { UNINITIALIZED_DOCUMENT_ID } from '../engine/workspace/store-session.ts';
+import { openPhysicalScope, type OpenPhysicalScope } from './open-physical-scope.ts';
+
+type AddIntent = Readonly<{ kind: 'add'; outgoing: StoreData; incomingId: string }>;
+type SwitchIntent = Readonly<{ kind: 'switch'; outgoing: StoreData; incoming: DocumentSlice }>;
+type CloseIntent = Readonly<{
+  kind: 'close';
+  outgoing: StoreData;
+  targetId: string;
+  transition: 'parked' | 'last' | 'park' | Readonly<{ incoming: DocumentSlice }>;
+}>;
+type Intent = AddIntent | SwitchIntent | CloseIntent;
+type Step =
+  | { kind: 'add'; incomingId: string }
+  | { kind: 'switch'; incoming: DocumentSlice; incomingId: string }
+  | { kind: 'park' | 'last' }
+  | { kind: 'retire'; targetId: string };
+type ActiveOwner = {
+  steps: readonly Step[];
+  index: number;
+  expected: StoreData;
+  delegated?: Action;
+  spent: boolean;
+  completed?: Action;
+};
+
+function realId(id: string): boolean {
+  return typeof id === 'string' && !!id.trim() && id !== UNINITIALIZED_DOCUMENT_ID;
+}
+
+/** A command's ordered semantic steps are fixed before it acquires the editor. No generic action grant. */
+function plan(intent: Intent): readonly Step[] | null {
+  const { outgoing } = intent;
+  if (intent.kind === 'add')
+    return realId(intent.incomingId) && intent.incomingId !== outgoing.documentId
+      ? [{ kind: 'add', incomingId: intent.incomingId }]
+      : null;
+  if (intent.kind === 'switch')
+    return realId(intent.incoming.documentId) && intent.incoming.documentId !== outgoing.documentId
+      ? [{ kind: 'switch', incoming: intent.incoming, incomingId: intent.incoming.documentId }]
+      : null;
+  if (!realId(intent.targetId)) return null;
+  const retire: Step = { kind: 'retire', targetId: intent.targetId };
+  if (intent.transition === 'parked') return intent.targetId !== outgoing.documentId ? [retire] : null;
+  if (intent.targetId !== outgoing.documentId) return null;
+  if (intent.transition === 'last') return [{ kind: 'last' }];
+  if (intent.transition === 'park') return [{ kind: 'park' }, retire];
+  const { incoming } = intent.transition;
+  return realId(incoming.documentId) && incoming.documentId !== outgoing.documentId
+    ? [{ kind: 'switch', incoming, incomingId: incoming.documentId }, retire]
+    : null;
+}
+
+function matches(step: Step | undefined, action: Action): boolean {
+  if (!step) return false;
+  switch (step.kind) {
+    case 'add':
+      return (
+        action.type === 'REPLACE_DOCUMENT' &&
+        action.payload.retainOutgoing === true &&
+        action.payload.documentId === step.incomingId
+      );
+    case 'switch':
+      return (
+        action.type === 'SWITCH_DOCUMENT' &&
+        action.payload.incoming === step.incoming &&
+        action.payload.incoming.documentId === step.incomingId
+      );
+    case 'park':
+      return action.type === 'PARK_LIVE_DOCUMENT';
+    case 'last':
+      return action.type === 'CLOSE_LIVE_DOCUMENT';
+    case 'retire':
+      return action.type === 'RELEASE_PARKED_DOCUMENT' && action.payload.documentId === step.targetId;
+  }
+}
+
+function protectedTopology(action: Action): boolean {
+  return (
+    (action.type === 'REPLACE_DOCUMENT' && action.payload.retainOutgoing === true) ||
+    action.type === 'SWITCH_DOCUMENT' ||
+    action.type === 'PARK_LIVE_DOCUMENT' ||
+    action.type === 'CLOSE_LIVE_DOCUMENT' ||
+    action.type === 'RELEASE_PARKED_DOCUMENT'
+  );
+}
+
+/** One scope per Store lifetime. Grants are exact action objects, never ambient authority.
+ * Logical ownership covers preparation, acceptance and external delivery. Only the Store's
+ * actual accepted result can advance a multi-step command. Physical custody has a separate
+ * terminal settlement (still migrated from the existing Open lane). */
+export function createEditorAuthority(readState?: () => StoreData, page: () => OpenPhysicalScope = openPhysicalScope) {
+  let live = true;
+  let active: ActiveOwner | null = null;
+  let workspaceOwner: unknown;
+  const spentActions = new WeakMap<Action, ActiveOwner>();
+
+  function acquire(intent: Intent) {
+    if (!live || active || (readState && readState() !== intent.outgoing)) return null;
+    const steps = plan(intent);
+    if (!steps) return null;
+    const owner: ActiveOwner = { steps, index: 0, expected: intent.outgoing, spent: false };
+    // The page is one: a topology command and an Open exclude each other in the page's own state, whichever Store they belong to.
+    const scope = page();
+    const allocates = steps.some((step) => step.kind === 'add' || step.kind === 'switch');
+    if (!scope.beginTopology(owner, allocates ? 'allocating' : 'release-only')) return null;
+    // Retirement retry can invoke a callback that changes the Store before this grant is issued.
+    if (!live || active || (readState && readState() !== intent.outgoing)) {
+      scope.endTopology(owner);
+      return null;
+    }
+    active = owner;
+    const current = () => live && active === owner;
+    return Object.freeze({
+      current,
+      completed: (action: Action) => owner.completed === action,
+      delegate(action: Action, state: StoreData): boolean {
+        if (
+          !current() ||
+          owner.spent ||
+          owner.delegated ||
+          state !== owner.expected ||
+          !matches(owner.steps[owner.index], action)
+        )
+          return false;
+        owner.delegated = action;
+        return true;
+      },
+      release() {
+        if (active === owner) active = null;
+        scope.endTopology(owner);
+      },
+    });
+  }
+
+  return {
+    acquire,
+    /** The actual Workspace controller is owned by this Store lifetime, not a nested provider mount. */
+    workspace<T>(create: () => T): T {
+      if (workspaceOwner === undefined) workspaceOwner = create();
+      return workspaceOwner as T;
+    },
+    idle: () => live && active === null && !page().topologyHeld(),
+    /** Store mutation boundary, before any accepted state, allocations or retirement. A copied, stale or already-spent action
+     * is not a delegation. Legacy idle non-topology actions remain until their command families are migrated. */
+    admit(action: Action, state: StoreData, ownerWrite: boolean): boolean {
+      const protects = protectedTopology(action);
+      if (!live) return !ownerWrite && !protects;
+      // No local owner: another Store's topology command may hold the page, and an independent write of this one must not land
+      // beside it (PEMSG-8103). The holder's own writes are the exact delegated actions, checked below.
+      if (!active) return !protects && (!ownerWrite || !page().topologyHeld());
+      if (
+        protects &&
+        active.delegated === action &&
+        !active.spent &&
+        active.expected === state &&
+        matches(active.steps[active.index], action)
+      ) {
+        const step = active.steps[active.index];
+        if ((step?.kind === 'add' || step?.kind === 'switch') && page().hasUnsettledMemory()) return false;
+        active.spent = true;
+        spentActions.set(action, active);
+        return true;
+      }
+      return !ownerWrite && !protects;
+    },
+    /** Called only by the Store in its dispatch finally, including accepted transitions whose cleanup threw.
+     * A refused first step cannot authorize its planned retirement. */
+    complete(action: Action, state: StoreData, retired = false): void {
+      const owner = spentActions.get(action);
+      if (!owner || !owner.spent || owner.delegated !== action) return;
+      const step = owner.steps[owner.index];
+      if (!step) return;
+      const accepted =
+        step.kind === 'switch'
+          ? state !== owner.expected && state.documentId === step.incomingId
+          : step.kind === 'add'
+            ? state !== owner.expected && state.documentId === step.incomingId
+            : step.kind === 'park' || step.kind === 'last'
+              ? state !== owner.expected && state.documentId === UNINITIALIZED_DOCUMENT_ID
+              : retired;
+      if (!accepted) return;
+      spentActions.delete(action);
+      owner.completed = action;
+      // A completion fact survives revocation; it does not resurrect authority to delegate another step.
+      if (active !== owner || !live) return;
+      owner.expected = state;
+      owner.index++;
+      owner.spent = false;
+      owner.delegated = undefined;
+    },
+    mount(read?: () => StoreData) {
+      if (read) readState = read;
+      live = true;
+    },
+    unmount() {
+      live = false;
+      if (active) page().endTopology(active);
+      active = null;
+    },
+  };
+}
+
+export type EditorAuthority = ReturnType<typeof createEditorAuthority>;
+export type EditorOwner = NonNullable<ReturnType<EditorAuthority['acquire']>>;
+export type EditorIntent = Intent;

@@ -22,7 +22,7 @@ describe('AssetRegistry disposal ordering and progress (PEWORK-1055 review)', ()
     const registry = new AssetRegistry();
     const id = registry.registerBaseline('doc', bitmap(throwing()));
     expect(() => registry.disposeDocument('doc')).toThrow(BOOM);
-    expect((registry as unknown as { assets: Map<string, unknown> }).assets.has(id)).toBe(false);
+    expect(registry.getRecord(id)).toBeUndefined();
   });
 
   // Mutant: the disposal steps run in reverse (document release callbacks before the assets are closed).

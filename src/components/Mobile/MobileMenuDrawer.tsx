@@ -1,6 +1,6 @@
 import { noteDocumentRequest } from '../../hooks/document-requests.ts';
 import { applyApprovedReplacement } from '../../hooks/replacement-approval.ts';
-import { publishUpload } from '../../contexts/open-decode-lane.ts';
+import { publishUpload, runAsReservedOwner } from '../../contexts/open-decode-lane.ts';
 import React, { useRef } from 'react';
 import { flushSync } from 'react-dom';
 
@@ -71,7 +71,12 @@ export const MobileMenuDrawer: React.FC<MobileMenuDrawerProps> = ({ isOpen, onCl
       if (!approval || !reservation.isLive()) return;
       const data = await openNewImageDialog();
       if (data)
-        await applyApprovedReplacement(approval, startedAtRevision, () => setBlankImage(data), reservation.isLive);
+        await applyApprovedReplacement(
+          approval,
+          startedAtRevision,
+          () => runAsReservedOwner(reservation!, () => setBlankImage(data)),
+          reservation.isLive
+        );
     } catch (error) {
       console.error('Failed to create document:', error);
     } finally {
@@ -96,8 +101,14 @@ export const MobileMenuDrawer: React.FC<MobileMenuDrawerProps> = ({ isOpen, onCl
         reservation,
       });
       if (data)
-        await publishUpload(data, (guard, isLive, runAsOwner) =>
-          setImageFromUpload(data, { startedAtRevision, approval: guard(approval), callerIsLive: isLive, runAsOwner })
+        await publishUpload(data, (guard, isLive, runAsOwner, receipt) =>
+          setImageFromUpload(data, {
+            startedAtRevision,
+            approval: guard(approval),
+            callerIsLive: isLive,
+            runAsOwner,
+            receipt,
+          })
         );
     } catch (error) {
       console.error('Failed to open file:', error);

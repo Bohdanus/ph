@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { AssetRegistry } from '../asset-registry.ts';
 import { composeDurableDocument } from '../durable-compositor.ts';
+import { pageView } from '../open-physical-scope.ts';
 import { documentFrameSize, type DocumentFrame } from '../document-frame.ts';
 import type { DurableReplayLayer, DurableReplayResult } from '../durable-replay.ts';
 import type { DurableLayerSource } from '../history-model.ts';
@@ -47,7 +48,14 @@ function requestOn(registry: AssetRegistry, signal?: AbortSignal) {
   };
 }
 
+let allowFixtureDrain = false;
 afterEach(() => {
+  allowFixtureDrain = true;
+  try {
+    expect(pageView().retryUnsettledMemory()).toBe(false);
+  } finally {
+    allowFixtureDrain = false;
+  }
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   overrideCanvasFilterSupport(null);
@@ -62,7 +70,7 @@ describe('durable composition cleanup custody: owned canvases and a throwing con
     const composite = await composeDurableDocument(oneLayer(), requestOn(registry));
     expect(composite.bitmap).toBe(canvases[0]);
     composite.release();
-    expect([canvases[0]?.width, canvases[0]?.height]).toEqual([1, 1]);
+    expect([canvases[0]?.width, canvases[0]?.height]).toEqual([0, 0]);
     registry.shutdown();
   });
 
@@ -73,13 +81,16 @@ describe('durable composition cleanup custody: owned canvases and a throwing con
     const controller = new AbortController();
     vi.stubGlobal('createImageBitmap', async () => {
       controller.abort();
-      return {
+      const bitmap = {
         width: frame.width,
         height: frame.height,
-        close: () => {
-          throw new Error('composite close failed');
+        close() {
+          if (!allowFixtureDrain) throw new Error('composite close failed');
+          bitmap.width = 0;
+          bitmap.height = 0;
         },
       };
+      return bitmap;
     });
     vi.spyOn(console, 'error').mockImplementation(() => {
       throw new Error('console.error failed');

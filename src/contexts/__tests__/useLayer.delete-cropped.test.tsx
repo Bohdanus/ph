@@ -9,7 +9,7 @@ import { replayDurableDocument } from '../durable-replay.ts';
 import { legacyHistoryToDurable } from '../history-adapter.ts';
 import { materializeLayer } from '../materialization.ts';
 import { AssetRegistry } from '../asset-registry.ts';
-import { captureDocumentSlice } from '../document-slice.ts';
+import { WorkspaceProvider, useEditorWorkspace } from '../WorkspaceContext.tsx';
 import { claimDocumentGesture, resetDocumentGestures } from '../../hooks/document-gesture.ts';
 import { defaultSettings } from '../../tools/settings.ts';
 import {
@@ -40,7 +40,14 @@ function pattern(width: number, height: number, seed: number) {
 
 function useHarness() {
   const [store, dispatch] = useStore();
-  return { store, dispatch, layers: useLayers(), history: useHistory(), selection: useSelectionHistory() };
+  return {
+    store,
+    dispatch,
+    owner: useEditorWorkspace(),
+    layers: useLayers(),
+    history: useHistory(),
+    selection: useSelectionHistory(),
+  };
 }
 
 /** Name, place and raster size. `double` holds two raster pixels per document pixel; `fraction` sits between them. */
@@ -54,8 +61,14 @@ const PLACED: readonly [string, Pos, { width: number; height: number }?][] = [
   ['outside', { x: 20, y: 20, width: 3, height: 3 }],
 ];
 
+const wrapper = ({ children }: { children: React.ReactNode }) => (
+  <StoreProvider>
+    <WorkspaceProvider>{children}</WorkspaceProvider>
+  </StoreProvider>
+);
+
 async function setup() {
-  const { result } = renderHook(useHarness, { wrapper: StoreProvider });
+  const { result } = renderHook(useHarness, { wrapper });
   act(() => {
     result.current.store.canvasRef.current = document.createElement('canvas');
     result.current.store.toolOverlayRef.current = document.createElement('canvas');
@@ -456,32 +469,31 @@ describe('crop with Delete Cropped Pixels on', () => {
     const before = visibleState(result.current.store.layers);
     await crop(result);
     const after = visibleState(result.current.store.layers);
-    const first = captureDocumentSlice(result.current.store.getCurrentState());
+    const first = result.current.owner.workspace.getSnapshot().activeId!;
 
     const size = { width: 3, height: 3 };
     act(() => {
-      result.current.dispatch({
-        type: 'REPLACE_DOCUMENT',
-        payload: {
-          documentId: 'delete-cropped-second-document',
-          retainOutgoing: true,
-          history: [
-            {
-              id: 'second-baseline',
-              actionName: OPEN_DOCUMENT_ACTION,
-              layerId: 'none',
-              documentSource: { layers: {}, size, frame: { x: 0, y: 0, ...size } },
-            },
-          ],
-          historyIndex: 0,
-          updates: { layers: {}, totalSize: size, documentFrame: { x: 0, y: 0, ...size }, hasImage: true },
-        },
-      });
+      expect(
+        result.current.owner.addPhoto({
+          label: 'Second',
+          payload: {
+            documentId: 'delete-cropped-second-document',
+            history: [
+              {
+                id: 'second-baseline',
+                actionName: OPEN_DOCUMENT_ACTION,
+                layerId: 'none',
+                documentSource: { layers: {}, size, frame: { x: 0, y: 0, ...size } },
+              },
+            ],
+            historyIndex: 0,
+            updates: { layers: {}, totalSize: size, documentFrame: { x: 0, y: 0, ...size }, hasImage: true },
+          },
+        })
+      ).toMatchObject({ ok: true });
     });
     expect(result.current.store.layers).toEqual({});
-    act(() => {
-      result.current.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming: first } });
-    });
+    await act(async () => expect(await result.current.owner.workspace.switchTo(first)).toMatchObject({ ok: true }));
     expect(visibleState(result.current.store.layers)).toEqual(after);
 
     await undo(result);

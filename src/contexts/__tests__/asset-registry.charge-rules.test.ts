@@ -18,8 +18,7 @@ function ownedBitmap(width: unknown, height: unknown) {
   return { bitmap: bitmap as unknown as ImageBitmap, close };
 }
 
-type Internals = { cacheBytes: number; cache: Map<string, unknown> };
-const internals = (registry: AssetRegistry) => registry as unknown as Internals;
+const accounting = (registry: AssetRegistry) => registry.cacheAccounting();
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -34,7 +33,7 @@ describe('asset registry charge: the pixel floor and the override', () => {
     const { bitmap } = ownedBitmap(width, height);
     const lease = await registry.materialize({ key: 'k', producer: () => bitmap });
     expect(lease.byteSize).toBe(expected);
-    expect(internals(registry).cacheBytes).toBe(expected);
+    expect(accounting(registry).cacheBytes).toBe(expected);
     lease.release();
     registry.shutdown();
   });
@@ -57,7 +56,7 @@ describe('asset registry charge: the pixel floor and the override', () => {
         ...(override === undefined ? {} : { byteSize: override }),
       });
       expect(lease.byteSize).toBe(expected);
-      expect(internals(registry).cacheBytes).toBe(expected);
+      expect(accounting(registry).cacheBytes).toBe(expected);
       lease.release();
       registry.shutdown();
     }
@@ -67,14 +66,14 @@ describe('asset registry charge: the pixel floor and the override', () => {
     const registry = new AssetRegistry({ maxCacheBytes: 1_000_000 });
     const first = await registry.materialize({ key: 'a', producer: () => ownedBitmap(2, 2).bitmap }); // 16
     const second = await registry.materialize({ key: 'b', producer: () => ownedBitmap(3, 3).bitmap, byteSize: 200 }); // 200
-    expect(internals(registry).cacheBytes).toBe(216);
+    expect(accounting(registry).cacheBytes).toBe(216);
     first.release();
     registry.clearMaterializations();
-    expect(internals(registry).cacheBytes).toBe(200);
+    expect(accounting(registry).cacheBytes).toBe(200);
     second.release();
     registry.clearMaterializations();
-    expect(internals(registry).cacheBytes).toBe(0);
-    expect(internals(registry).cache.size).toBe(0);
+    expect(accounting(registry).cacheBytes).toBe(0);
+    expect(accounting(registry).entries.length).toBe(0);
   });
 
   it('evicts every released entry under a zero byte budget, even one that came with a zero override', async () => {
@@ -84,19 +83,19 @@ describe('asset registry charge: the pixel floor and the override', () => {
     expect(kept.close).not.toHaveBeenCalled();
     lease.release();
     expect(kept.close).toHaveBeenCalledOnce();
-    expect(internals(registry).cacheBytes).toBe(0);
-    expect(internals(registry).cache.size).toBe(0);
+    expect(accounting(registry).cacheBytes).toBe(0);
+    expect(accounting(registry).entries.length).toBe(0);
   });
 
   it('keeps a held entry over the byte budget and closes it once it is released', async () => {
     const registry = new AssetRegistry({ maxCacheBytes: 10 });
     const big = ownedBitmap(4, 4);
     const lease = await registry.materialize({ key: 'k', producer: () => big.bitmap });
-    expect(internals(registry).cacheBytes).toBe(64);
+    expect(accounting(registry).cacheBytes).toBe(64);
     expect(big.close).not.toHaveBeenCalled();
     lease.release();
     expect(big.close).toHaveBeenCalledOnce();
-    expect(internals(registry).cacheBytes).toBe(0);
+    expect(accounting(registry).cacheBytes).toBe(0);
   });
 
   it('drops the least recently used released entry first, and only as many as the budget needs', async () => {
@@ -104,12 +103,12 @@ describe('asset registry charge: the pixel floor and the override', () => {
     const [a, b, c] = [ownedBitmap(4, 4), ownedBitmap(4, 4), ownedBitmap(4, 4)]; // 64 bytes each
     (await registry.materialize({ key: 'a', producer: () => a.bitmap })).release();
     (await registry.materialize({ key: 'b', producer: () => b.bitmap })).release();
-    expect(internals(registry).cacheBytes).toBe(128);
+    expect(accounting(registry).cacheBytes).toBe(128);
     (await registry.materialize({ key: 'c', producer: () => c.bitmap })).release();
     expect(a.close).toHaveBeenCalledOnce();
     expect(b.close).not.toHaveBeenCalled();
     expect(c.close).not.toHaveBeenCalled();
-    expect(internals(registry).cacheBytes).toBe(128);
+    expect(accounting(registry).cacheBytes).toBe(128);
   });
 });
 
@@ -139,8 +138,8 @@ describe('asset registry charge: geometry the cache refuses', () => {
       const bad = ownedBitmap(width, height);
       await expect(registry.materialize({ key: 'k', producer: () => bad.bitmap })).rejects.toBeInstanceOf(RangeError);
       expect(bad.close).toHaveBeenCalledOnce();
-      expect(internals(registry).cacheBytes).toBe(0);
-      expect(internals(registry).cache.size).toBe(0);
+      expect(accounting(registry).cacheBytes).toBe(0);
+      expect(accounting(registry).entries.length).toBe(0);
       registry.clearMaterializations();
       registry.shutdown();
       expect(bad.close).toHaveBeenCalledOnce();
@@ -164,7 +163,7 @@ describe('asset registry charge: geometry the cache refuses', () => {
     const good = ownedBitmap(2, 2);
     const lease = await registry.materialize({ key: 'k', producer: () => good.bitmap });
     expect(lease.byteSize).toBe(16);
-    expect(internals(registry).cacheBytes).toBe(16);
+    expect(accounting(registry).cacheBytes).toBe(16);
     lease.release();
     expect(good.close).not.toHaveBeenCalled();
     expect(bad.close).toHaveBeenCalledOnce();
@@ -190,14 +189,14 @@ describe('asset registry charge: geometry the cache refuses', () => {
       producer: () => ownedBitmap(1, 1).bitmap,
       byteSize: Number.MAX_SAFE_INTEGER - 4,
     });
-    expect(internals(registry).cacheBytes).toBe(Number.MAX_SAFE_INTEGER - 4);
+    expect(accounting(registry).cacheBytes).toBe(Number.MAX_SAFE_INTEGER - 4);
     const fits = ownedBitmap(1, 1); // 4 more: exactly the largest safe integer
     const fitsLease = await registry.materialize({ key: 'b', producer: () => fits.bitmap });
-    expect(internals(registry).cacheBytes).toBe(Number.MAX_SAFE_INTEGER);
+    expect(accounting(registry).cacheBytes).toBe(Number.MAX_SAFE_INTEGER);
     const over = ownedBitmap(1, 1);
     await expect(registry.materialize({ key: 'c', producer: () => over.bitmap })).rejects.toBeInstanceOf(RangeError);
     expect(over.close).toHaveBeenCalledOnce();
-    expect(internals(registry).cacheBytes).toBe(Number.MAX_SAFE_INTEGER);
+    expect(accounting(registry).cacheBytes).toBe(Number.MAX_SAFE_INTEGER);
     first.release();
     fitsLease.release();
   });
@@ -226,7 +225,7 @@ describe('asset registry charge: the override is validated before anything runs'
       const producer = vi.fn(() => ownedBitmap(1, 1).bitmap);
       await expect(registry.materialize({ key: 'k', producer, byteSize: override })).rejects.toBeInstanceOf(RangeError);
       expect(producer).not.toHaveBeenCalled();
-      expect(internals(registry).cacheBytes).toBe(0);
+      expect(accounting(registry).cacheBytes).toBe(0);
     }
   );
 

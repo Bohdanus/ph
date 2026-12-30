@@ -1,78 +1,137 @@
-/**
- * PEWORK-1443: admission for the mutable copy an append makes of its source, on the same ledger as an open. Reserved
- * before the copy: the copy itself, plus the source that stands beside it until the append settles. The source's share is
- * returned then. The copy stays charged until it is closed, which the presentation scope does once no document names it.
- */
-import { LedgerError, rgba8Bytes } from '../engine/memory/architecture-workspace-memory-ledger.ts';
-import { reserveForHolder, type PendingHolder } from '../engine/memory/workspace-holder-lease.ts';
+/** Reserve the mutable append copy before allocation; bind exclusive physical custody before publication. */
+import { rgba8Bytes } from '../engine/memory/architecture-workspace-memory-ledger.ts';
 import type { RasterCommandRefusal } from '../hooks/raster-command-refusal.ts';
 import type { Size } from './general-types.ts';
 import type { ImageLayerSource } from './layer-types.ts';
 import { getWorkspaceLedger } from './open-admission-gate.ts';
+import { borrowOwnedScratch } from './owned-raster-scratch.ts';
+import { finishDisposals } from './disposal-errors.ts';
+import { FreshBacking } from './physical-backing-custody.ts';
+import { beginHeavyResource, pageView, type HeavyRelease } from './open-physical-scope.ts';
 
 export type AppendCharge = Readonly<{
-  /** Gives back everything still reserved; nothing once the copy is kept. */
+  /** Last check before this producer submits its native work. */
+  start(): void;
+  current(): boolean;
+  /** Gives back an untransferred grant, including a private result that failed confirmation. */
   abandon(): void;
-  /** Charges the published copy alone. The result closes it and only then returns the charge. */
+  /** Bind and confirm exactly once BEFORE publication. The release owns only the exact fresh copy. */
   keep(copy: ImageBitmap): (() => void) | undefined;
+  /** Called after the exact Store edit was accepted and its retained result handed to the document. */
+  transfer(): void;
 }>;
 
 export type AppendAdmission =
   Readonly<{ ok: true; charge: AppendCharge }> | Readonly<{ ok: false; refusal: RasterCommandRefusal }>;
 
-const refused = (message: string): AppendAdmission => ({
-  ok: false,
-  refusal: { code: 'over-memory-budget', message },
-});
-
-const appendCharge = (pending: PendingHolder): AppendCharge => ({
-  abandon: () => {
-    if (pending.state === 'pending') pending.fail();
-  },
-  keep: (copy) => {
-    const acquired = pending.acquire(copy);
-    if (!acquired.ok) return undefined;
-    return () => {
-      // In this order, so that a close that throws leaves the bytes charged.
-      copy.close();
-      acquired.lease.release();
-    };
-  },
-});
-
-/** `null` when there is no ledger: the append is then not gated. Ask only for a source that will be copied. */
-export function admitAppendCopy(source: ImageLayerSource['bitmap'] | Size): AppendAdmission | null {
-  const ledger = getWorkspaceLedger();
-  if (!ledger) return null;
-  // An image element's `width` is its layout width; the copy is made at the natural size.
+const refused = (message: string): AppendAdmission => ({ ok: false, refusal: { code: 'over-memory-budget', message } });
+const refusalMessage = 'Layer not added: the image size or available memory cannot be admitted.';
+function dimensions(source: ImageLayerSource['bitmap'] | Size) {
   const { naturalWidth, naturalHeight, width, height } = source as {
     naturalWidth?: number;
     naturalHeight?: number;
-    width?: number;
-    height?: number;
+    width: number;
+    height: number;
   };
-  let bytes: number;
-  try {
-    bytes = rgba8Bytes(naturalWidth ?? (width as number), naturalHeight ?? (height as number));
-  } catch (error) {
-    if (!(error instanceof LedgerError)) throw error;
-    return refused('Layer not added: the size of the image cannot be measured.');
-  }
-  const reserved = reserveForHolder(ledger, bytes, bytes);
-  if (!reserved.ok) {
-    return refused('Layer not added: not enough memory. Try again when other work finishes, or close a photo.');
-  }
-  return { ok: true, charge: appendCharge(reserved.pending) };
+  return { w: naturalWidth ?? width, h: naturalHeight ?? height };
 }
 
-/**
- * The same question for a caller that must refuse before doing something it cannot take back. Holds nothing, so it
- * answers for the append's own admission only when nothing in between awaits.
- */
-export function probeAppendCopy(size: Size): RasterCommandRefusal | null {
-  const admission = admitAppendCopy(size);
-  if (!admission) return null;
-  if (!admission.ok) return admission.refusal;
-  admission.charge.abandon();
-  return null;
+/** A real independent or explicitly delegated heavy owner is required even with no ledger. */
+export function admitAppendCopy(
+  source: ImageLayerSource['bitmap'] | Size | undefined,
+  owner: HeavyRelease
+): AppendAdmission {
+  const producer = beginHeavyResource(owner);
+  if (!producer) return refused('Layer not added: another operation owns the editor.');
+  let backing: FreshBacking | undefined;
+  let sourceBorrow: (() => void) | null | undefined;
+  const dropSource = () => {
+    const release = sourceBorrow;
+    sourceBorrow = undefined;
+    release?.();
+  };
+  try {
+    const ledger = getWorkspaceLedger();
+    const size = source ? dimensions(source) : undefined;
+    sourceBorrow = source ? borrowOwnedScratch(source, owner) : undefined;
+    if (sourceBorrow === null) throw new Error('Scratch source has no live same-owner custody');
+    if (!producer.current()) throw new Error('Append authority ended before reservation');
+    // Without a qualified numerical policy an unmeasured native decoder still
+    // receives an exclusive receipt BEFORE submission; size is validated after bind.
+    backing = new FreshBacking(ledger, size?.w, size?.h, size && !sourceBorrow ? rgba8Bytes(size.w, size.h) : 0);
+    if (source && ('getContext' in source || 'close' in source || 'naturalWidth' in source))
+      pageView().noteBacking(source);
+    const owned = backing;
+    let started = false;
+    let spent = false;
+    let kept = false;
+    let abandoned = false;
+    const release = () => {
+      try {
+        owned.release();
+      } finally {
+        // An unsettled exact retirement receipt outlives this child and blocks new allocation admission.
+        if (owned.settled || owned.retirementTracked) producer.finish();
+      }
+    };
+    return {
+      ok: true,
+      charge: {
+        start() {
+          producer.start();
+          started = true;
+        },
+        current: producer.current,
+        abandon() {
+          if (kept || abandoned) return;
+          abandoned = true;
+          spent = true;
+          finishDisposals([release, dropSource]);
+        },
+        keep(copy) {
+          if (spent || !started) return undefined;
+          spent = true;
+          // Even a logically revoked producer must take custody of its genuine late result.
+          owned.bind(copy);
+          if (!producer.current()) throw new Error('Append authority ended during the native producer');
+          owned.confirm();
+          if (!producer.current()) throw new Error('Append authority ended during confirmation');
+          dropSource(); // the native result settled; no further source read is required
+          if (!producer.current()) throw new Error('Append authority ended during source settlement');
+          kept = true;
+          return release;
+        },
+        transfer() {
+          if (!kept) throw new Error('No private append result to transfer');
+          producer.finish();
+        },
+      },
+    };
+  } catch {
+    try {
+      finishDisposals([() => backing?.release(), dropSource]);
+    } catch {
+      // Any unresolved release remains in the exact page retirement map.
+    } finally {
+      if (!backing || backing.settled || backing.retirementTracked) producer.finish();
+    }
+    return refused(refusalMessage);
+  }
+}
+
+/** A probe is bytes-only: reserve and immediately fail, with no producer receipt or native allocation. */
+export function probeAppendCopy(source: ImageLayerSource['bitmap'] | Size): RasterCommandRefusal | null {
+  try {
+    const { w, h } = dimensions(source);
+    const bytes = rgba8Bytes(w, h);
+    const ledger = getWorkspaceLedger();
+    if (ledger) {
+      const grant = ledger.tryReserve(bytes, bytes);
+      if (!grant.ok) return { code: 'over-memory-budget', message: refusalMessage };
+      grant.reservation.fail();
+    }
+    return null;
+  } catch {
+    return { code: 'over-memory-budget', message: refusalMessage };
+  }
 }

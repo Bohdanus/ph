@@ -25,7 +25,7 @@ const codeOf = (run: () => unknown): LedgerErrorCode | 'no-error' => {
   }
 };
 
-const SETTLEMENT_NAMES = ['materializeReservation', 'releaseReservation', 'markCancelled'] as const;
+const SETTLEMENT_NAMES = ['materializeReservation', 'releaseReservation', 'markCancelled', 'release'] as const;
 
 describe('there is no direct settlement entry point', () => {
   it('the ledger and its prototype expose none of the old method names, nor any other settlement hook', () => {
@@ -35,7 +35,7 @@ describe('there is no direct settlement entry point', () => {
       expect(Object.getOwnPropertyNames(WorkspaceMemoryLedger.prototype)).not.toContain(name);
     }
     expect(Object.getOwnPropertyNames(WorkspaceMemoryLedger.prototype).sort()).toEqual(
-      ['adopt', 'assertConsistent', 'budgetBytes', 'constructor', 'release', 'reserve', 'snapshot', 'tryReserve'].sort()
+      ['adopt', 'assertConsistent', 'budgetBytes', 'constructor', 'reserve', 'snapshot', 'tryReserve'].sort()
     );
     expect(Object.getOwnPropertySymbols(ledger)).toEqual([]);
     expect(Object.getOwnPropertySymbols(WorkspaceMemoryLedger.prototype)).toEqual([]);
@@ -51,6 +51,8 @@ describe('there is no direct settlement entry point', () => {
       ledger.releaseReservation(reservation);
       // @ts-expect-error likewise for cancel
       ledger.markCancelled(reservation);
+      // @ts-expect-error raw identity release removed; use exact capability
+      ledger.release('x');
     };
     expect(typeof never).toBe('function');
   });
@@ -116,7 +118,7 @@ describe('patching the ledger cannot capture or replay a settlement', () => {
     const targets: object[] = [ledger, WorkspaceMemoryLedger.prototype];
     const restores: Array<() => void> = [];
     for (const target of targets) {
-      for (const name of [...SETTLEMENT_NAMES, 'reserve', 'adopt', 'release', 'snapshot']) {
+      for (const name of [...SETTLEMENT_NAMES, 'reserve', 'adopt', 'snapshot']) {
         const had = Object.getOwnPropertyDescriptor(target, name);
         Object.defineProperty(target, name, {
           configurable: true,

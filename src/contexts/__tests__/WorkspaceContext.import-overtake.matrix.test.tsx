@@ -31,25 +31,21 @@ const wrapper = vi.hoisted(() => ({
   error: new Error('injected dispatch fault'),
 }));
 
-vi.mock('../StoreContext.tsx', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../StoreContext.tsx')>();
-  const { useCallback } = await import('react');
+vi.mock('../store-workspace.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../store-workspace.ts')>();
   return {
     ...actual,
-    useStore: () => {
-      const [store, dispatch] = actual.useStore();
-      const wrapped = useCallback(
-        (action: Parameters<typeof dispatch>[0]) => {
+    createStoreWorkspace: (host: Parameters<typeof actual.createStoreWorkspace>[0]) =>
+      actual.createStoreWorkspace({
+        ...host,
+        dispatch(action) {
           const armed = wrapper.arm?.type === action.type ? wrapper.arm : null;
           if (armed) wrapper.arm = null;
           if (armed?.mode === 'swallow') return;
-          dispatch(action);
+          host.dispatch(action);
           if (armed?.mode === 'after') throw wrapper.error;
         },
-        [dispatch]
-      );
-      return [store, wrapped] as const;
-    },
+      }),
   };
 });
 

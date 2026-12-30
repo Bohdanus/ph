@@ -685,7 +685,8 @@ describe('the Background', () => {
     const layerSource = { kind: 'image' as const, bitmap: { ...size } as ImageBitmap, isBedrock: true as const, size };
     storeState.history = [{ id: 'opened', layerId: 'base', actionName: 'new layer', layerSource }];
     const held = Symbol('held');
-    openPhysicalScope().decoding.set(held, 'held.png');
+    expect(openPhysicalScope().hold(held)).toBe(true);
+    expect(openPhysicalScope().startDecoding(held, 'held.png')).toBe(true);
 
     try {
       stroke(renderArea().toolArea, [20, 20]);
@@ -694,7 +695,7 @@ describe('the Background', () => {
       expect(updateLayerByToolMock).not.toHaveBeenCalled();
       expect(isDocumentGestureOpen()).toBe(false);
     } finally {
-      openPhysicalScope().decoding.delete(held);
+      openPhysicalScope().release(held);
       vi.unstubAllGlobals();
     }
   });

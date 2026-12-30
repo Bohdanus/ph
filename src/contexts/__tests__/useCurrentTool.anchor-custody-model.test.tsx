@@ -252,7 +252,7 @@ async function walk(seed: number, length: number, run: Walk): Promise<void> {
       const target = pick(parkedIds);
       let ok = false;
       await act(async () => {
-        ok = handle().owner.close(sessionOf(target));
+        ok = (await handle().owner.closePhoto(sessionOf(target), async () => 'discard')).ok;
       });
       log.push(`closeParked(${target})=${ok}`);
       if (ok) photos.delete(target);

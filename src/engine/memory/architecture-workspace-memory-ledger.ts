@@ -59,7 +59,6 @@ export type LedgerErrorCode =
   | 'not-cancelled'
   | 'size-mismatch'
   | 'unknown-identity'
-  | 'ambiguous-release'
   | 'metadata-limit';
 
 export class LedgerError extends Error {
@@ -286,6 +285,11 @@ export class WorkspaceMemoryLedger {
     return this.#budgetBytes;
   }
 
+  /** A shared holder is not permission to destructively retire an already-owned allocation. */
+  hasAllocation(identity: AllocationIdentity): boolean {
+    return this.#allocations.has(identity);
+  }
+
   snapshot(): LedgerSnapshot {
     const committed = this.#live + this.#unmaterialized + this.#headroom;
     return Object.freeze({
@@ -418,29 +422,6 @@ export class WorkspaceMemoryLedger {
     this.#holderCount += 1;
     this.#live += bytes;
     return capability;
-  }
-
-  /**
-   * Release by identity, for a direct caller that is the identity's ONLY holder. It retires that holder's capability.
-   * An identity does not say which holder is letting go, so with two or more it is refused with `ambiguous-release` and
-   * nothing changes: each holder must release the capability `adopt` or `Reservation.materialize` gave it.
-   *
-   * UNSUPPORTED: a second raw release by a holder that already let go, after someone else acquired the same identity.
-   * The new holder is then the only one, so the call cannot be told from its own and ends it. Only the capability can
-   * tell them apart; use it wherever an identity can be acquired again.
-   */
-  release(identity: AllocationIdentity): void {
-    const entry = this.#allocations.get(identity);
-    if (!entry) throw new LedgerError('unknown-identity', 'no live allocation has that identity');
-    if (entry.holders.size > 1) {
-      throw new LedgerError(
-        'ambiguous-release',
-        `the identity has ${entry.holders.size} holders; release the capability each acquisition returned`
-      );
-    }
-    const capability = entry.holders.values().next().value as HolderCapability | undefined;
-    if (!capability) throw new Error('ledger: live allocation is missing its holder capability');
-    capability.release();
   }
 
   /** Release exactly the reference named by a capability; stale and foreign capabilities are harmless no-ops. */

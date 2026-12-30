@@ -435,7 +435,7 @@ describe('Layer via Copy hands its snapshot to the append and gives it back once
       unregister();
 
       const snapshotCanvas = seen.made[0]!.canvas;
-      expect(released.calls.filter((canvas) => canvas === snapshotCanvas)).toHaveLength(1);
+      expect(released.calls.filter((canvas) => canvas === snapshotCanvas)).toHaveLength(0); // scoped retirement, not the legacy GC helper
       expect([snapshotCanvas.width, snapshotCanvas.height]).toEqual([0, 0]);
       expect(draft.discard).toHaveBeenCalled();
       const layer = pasted(harness).layer;
@@ -461,7 +461,7 @@ describe('Layer via Copy hands its snapshot to the append and gives it back once
     expect(await layerViaCopy(harness)).toBe(false);
     logged.mockRestore();
 
-    expect(released.calls.filter((canvas) => canvas === seen.made[0]!.canvas)).toHaveLength(1);
+    expect(released.calls.filter((canvas) => canvas === seen.made[0]!.canvas)).toHaveLength(0); // scoped retirement, not the legacy GC helper
     expect(live(harness).selectionClipboard).toBe(clipboard);
     expect([clipboardCanvas.width, clipboardCanvas.height]).toEqual([w, h]);
     expect(names(harness)).toHaveLength(1);
@@ -470,6 +470,34 @@ describe('Layer via Copy hands its snapshot to the append and gives it back once
 });
 
 describe('ordinary Copy keeps the snapshot it makes', () => {
+  it('retires a private canvas and refuses publication when the ledger changes in its constructor', () => {
+    const harness = setup();
+    commit(harness, rect(0, 0, 2, 2));
+    const ledger = new WorkspaceMemoryLedger(1 << 20);
+    const Real = globalThis.OffscreenCanvas;
+    const made: OffscreenCanvas[] = [];
+    vi.stubGlobal(
+      'OffscreenCanvas',
+      class extends Real {
+        constructor(width: number, height: number) {
+          super(width, height);
+          made.push(this);
+          setExportMemoryPolicy({ ledger, canvasCopies: 1, encoderCopies: 0, qualified: true });
+        }
+      }
+    );
+
+    expect(() => copy(harness)).toThrow('Scratch workspace ledger changed during production');
+
+    expect(made).toHaveLength(1);
+    expect([made[0]!.width, made[0]!.height]).toEqual([0, 0]);
+    expect(live(harness).selectionClipboard).toBeNull();
+    expect(
+      live(harness).selections.find((selection) => selection.id === 'selection')?.metadata?.copiedAtVersion
+    ).toBeUndefined();
+    expect(used(ledger)).toEqual({ live: 0, pending: 0 });
+  });
+
   it('does not release the clipboard snapshot, and a later refused copy keeps it', () => {
     const harness = setup();
     commit(harness, rect(0, 0, 2, 2));

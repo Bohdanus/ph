@@ -83,6 +83,51 @@ describe('AssetRegistry ownership', () => {
     }
   });
 
+  it('cannot spend a lease by calling an unscoped asset-id release', async () => {
+    const registry = new AssetRegistry();
+    const { bitmap, close } = createOwnedBitmap(10, 10);
+    const assetId = registry.registerBaseline('document-a', bitmap, { ownership: 'adopt' });
+    const first = await registry.resolve(assetId);
+    const second = await registry.resolve(assetId);
+    const rawRelease = Reflect.get(registry, 'release');
+    try {
+      if (typeof rawRelease === 'function') {
+        Reflect.apply(rawRelease, registry, [assetId]);
+        Reflect.apply(rawRelease, registry, [assetId]);
+      }
+      registry.disposeDocument('document-a');
+      expect(close).not.toHaveBeenCalled();
+      expect(registry.getRecord(assetId)).toBeDefined();
+      first.release();
+      first.release();
+      expect(close).not.toHaveBeenCalled();
+      second.release();
+      expect(close).toHaveBeenCalledOnce();
+      expect(registry.getRecord(assetId)).toBeUndefined();
+      expect(rawRelease).toBeUndefined();
+    } finally {
+      first.release();
+      second.release();
+      registry.shutdown();
+    }
+  });
+
+  it('cannot mint an ownerless retained obligation by asset id', () => {
+    const registry = new AssetRegistry();
+    const { bitmap, close } = createOwnedBitmap(10, 10);
+    const assetId = registry.registerBaseline('document-a', bitmap, { ownership: 'adopt' });
+    const rawRetain = Reflect.get(registry, 'retain');
+    try {
+      if (typeof rawRetain === 'function') Reflect.apply(rawRetain, registry, [assetId]);
+      registry.disposeDocument('document-a');
+      expect(close).toHaveBeenCalledOnce();
+      expect(registry.getRecord(assetId)).toBeUndefined();
+      expect(rawRetain).toBeUndefined();
+    } finally {
+      registry.shutdown();
+    }
+  });
+
   it('does not double-close an adopted ImageBitmap registered by multiple documents', () => {
     const registry = new AssetRegistry();
     const { bitmap, close } = createOwnedBitmap(10, 10);
@@ -371,16 +416,6 @@ describe('AssetRegistry raster source handling', () => {
     expect(close).toHaveBeenCalledTimes(1);
 
     await expect(registry.resolve(assetId)).rejects.toThrow(/Unknown or disposed asset/);
-  });
-
-  it('throws when retaining an unknown asset', () => {
-    const registry = new AssetRegistry();
-    expect(() => registry.retain('nonexistent' as never)).toThrow(/Unknown or disposed asset/);
-  });
-
-  it('is a no-op for releasing an unknown asset (does not throw)', () => {
-    const registry = new AssetRegistry();
-    expect(() => registry.release('nonexistent' as never)).not.toThrow();
   });
 
   it('aborted resolve releases its retain exactly once even if lease.release is called again', async () => {
@@ -1261,14 +1296,14 @@ describe('AssetRegistry document disposal tombstone', () => {
   });
 
   it('does not deliver a lease if shutdown invalidates the cache before the caller resumes', async () => {
-    const registry = new AssetRegistry();
+    const registry = new AssetRegistry({ maxCacheEntries: 1 });
     const materialized = createOwnedBitmap();
-    const registryInternals = registry as unknown as { evictCache: () => void };
-    const evictCache = registryInternals.evictCache.bind(registry);
-    vi.spyOn(registryInternals, 'evictCache').mockImplementation(() => {
-      evictCache();
-      registry.shutdown();
-    });
+    const previous = createOwnedBitmap();
+    // The real eviction close callback can synchronously tear down the isolated
+    // registry after the new producer installed its entry, before either waiter resumes.
+    previous.close.mockImplementationOnce(() => registry.shutdown());
+    const prior = await registry.materialize({ key: 'older', producer: () => previous.bitmap });
+    prior.release();
 
     const owner = registry.materialize({ key: 'shutdown-race', producer: () => materialized.bitmap, byteSize: 4 });
     const waiterProducer = vi.fn(() => createOwnedBitmap().bitmap);
@@ -1281,6 +1316,7 @@ describe('AssetRegistry document disposal tombstone', () => {
     for (const result of results) {
       if (result.status === 'rejected') expect(result.reason).toMatchObject({ name: 'AbortError' });
     }
+    expect(previous.close).toHaveBeenCalledOnce();
     expect(materialized.close).toHaveBeenCalledOnce();
   });
 });
