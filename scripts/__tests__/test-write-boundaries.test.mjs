@@ -171,8 +171,8 @@ const REVIEWED = {
   },
   'nightly-hardening-drain.test.mjs': {
     scope:
-      'Runs the real scripts/ph-heavy.mjs wrapper and the real heavy-slot lock, isolated in one unique OS temporary lock directory per test (PH_LOCK_DIR, one slot), removed after each test; the guarded commands are node one-liners that print and sleep, started with the repository as cwd, and the lock holder records live only under the temporary directory. macOS and Linux only (skipped on win32).',
-    patterns: `filesystem-write:mkdtemp=1 filesystem-write:rm=1`,
+      'Runs the real heavy wrapper and keeper with one slot in a unique OS temporary directory per test, removed afterward. The extra caller and keeper processes are bounded fixtures; the caller and its guarded descendants use only the temporary marker and lock records. The busy-slot test keeps its own holder while closing the queued keeper pipe. macOS and Linux only (skipped on win32).',
+    patterns: `filesystem-write:mkdtemp=1 filesystem-write:rm=1 subprocess:spawn=3`,
   },
   'nightly-hardening.test.mjs': {
     scope:
@@ -797,11 +797,6 @@ const REVIEWED = {
       'The Drive client is always an injected fake, so nothing touches the network or a subprocess. Most tests use an in-memory file map as the destination; the main tests copy into a unique OS temporary directory, where one also writes an unrelated file, and remove it after each test.',
     patterns: 'filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=1',
   },
-  'ph-lock.test.mjs': {
-    scope:
-      'Lock keeper, detached owner-group crash, process-group, and queue fixtures use a unique temporary directory and are removed after each test.',
-    patterns: `filesystem-write:chmodSync=1 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:mkdirSync=3 filesystem-write:writeFileSync=6 subprocess:spawn=7`,
-  },
   'platform.test.mjs': {
     scope: 'Pure platform, version, and mount parsing predicates; no filesystem writes or subprocesses.',
     patterns: '',
@@ -1138,8 +1133,8 @@ const REVIEWED = {
   },
   'ph-lock.test.mjs': {
     scope:
-      'Lock integration tests spawn temporary Node processes and create temporary lock directories; cleaned up in afterEach.',
-    patterns: `filesystem-write:chmodSync=1 filesystem-write:mkdirSync=6 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=13 subprocess:spawn=16 subprocess:spawnSync=6`,
+      'Lock integration tests spawn temporary Node processes and create temporary lock directories; they exercise keeper crashes, process-group drainage, and release failures. Fixture lock records, markers, and executable shims are created under unique temporary directories and cleaned up in afterEach.',
+    patterns: `filesystem-write:chmodSync=2 filesystem-write:mkdirSync=8 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=20 subprocess:spawn=20 subprocess:spawnSync=6`,
   },
   'reference-transaction.test.mjs': {
     scope:
