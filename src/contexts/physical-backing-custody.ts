@@ -1,4 +1,8 @@
-import { rgba8Bytes, type WorkspaceMemoryLedger } from '../engine/memory/architecture-workspace-memory-ledger.ts';
+import {
+  rgba8Bytes,
+  workspaceMemoryHasAllocation,
+  type WorkspaceMemoryLedger,
+} from '../engine/memory/architecture-workspace-memory-ledger.ts';
 import {
   reserveForHolder,
   type HolderLease,
@@ -74,7 +78,7 @@ export class FreshBacking {
   /** Claim identity before any mutation or inspection of a potentially hostile result. */
   bind(raster: BitmapSource): void {
     if (this.#state !== 'reserved') throw new Error('Backing receipt was already bound or settled');
-    if (this.#ledger?.hasAllocation(raster)) {
+    if (workspaceMemoryHasAllocation(this.#ledger, raster)) {
       pageView().noteBacking(raster);
       throw new BackingAliasRefusedError('Native result aliases a ledger allocation; destructive custody refused');
     }

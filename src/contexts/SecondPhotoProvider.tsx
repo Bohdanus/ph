@@ -1,3 +1,4 @@
+import { workspaceMemoryHasAllocation } from '../engine/memory/architecture-workspace-memory-ledger.ts';
 import { pageView } from './open-physical-scope.ts';
 import { getWorkspaceLedger } from './open-admission-gate.ts';
 import { documentRequestCount } from '../hooks/document-requests.ts';
@@ -291,7 +292,7 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
         pageView().noteBacking(image);
         const result = await globalThis.createImageBitmap(image);
         // Do not assign a foreign result to this command's destructive cleanup slot.
-        if (getWorkspaceLedger()?.hasAllocation(result)) {
+        if (workspaceMemoryHasAllocation(getWorkspaceLedger(), result)) {
           pageView().noteBacking(result);
           throw new Error('The photo decoder returned an already-owned bitmap.');
         }

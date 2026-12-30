@@ -12,6 +12,7 @@ import {
   checkedMul,
   LedgerError,
   type WorkspaceMemoryLedger,
+  workspaceMemoryHasAllocation,
 } from '../engine/memory/architecture-workspace-memory-ledger.ts';
 import {
   acquireHolder,
@@ -115,7 +116,7 @@ function retireCharge(held: Charge, resetBacking: boolean): void {
     // Read back this exclusively owned numeric identity if its release had an unknown effect.
     // Retry never sends the same capability a second time.
     if (lease.state === 'uncertain') {
-      if (ledger.hasAllocation(identity)) return false;
+      if (workspaceMemoryHasAllocation(ledger, identity)) return false;
     } else {
       try {
         lease.release();

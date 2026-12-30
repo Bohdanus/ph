@@ -4,6 +4,7 @@ import {
   LedgerError,
   Reservation,
   WorkspaceMemoryLedger,
+  workspaceMemoryHasAllocation,
   type LedgerErrorCode,
 } from '../architecture-workspace-memory-ledger.ts';
 
@@ -70,6 +71,29 @@ describe('there is no direct settlement entry point', () => {
     r.materialize('z');
     ledger.assertConsistent();
     expect(ledger.snapshot()).toMatchObject({ liveBytes: 400, unmaterializedBytes: 0, headroomBytes: 0 });
+  });
+});
+
+describe('allocation inspection stays outside the ledger instance API', () => {
+  it('reads allocation ownership without changing ledger accounting or its public prototype', () => {
+    const ledger = new WorkspaceMemoryLedger(100);
+    const identity = {};
+    const before = ledger.snapshot();
+
+    expect(workspaceMemoryHasAllocation(undefined, identity)).toBe(false);
+    expect(workspaceMemoryHasAllocation(null, identity)).toBe(false);
+    expect(workspaceMemoryHasAllocation(ledger, identity)).toBe(false);
+    expect(ledger.snapshot()).toEqual(before);
+
+    const holder = ledger.adopt(identity, 20);
+    const adopted = ledger.snapshot();
+    expect(workspaceMemoryHasAllocation(ledger, identity)).toBe(true);
+    expect(ledger.snapshot()).toEqual(adopted);
+    expect(Object.getOwnPropertyNames(WorkspaceMemoryLedger.prototype)).not.toContain('hasAllocation');
+
+    holder.release();
+    expect(workspaceMemoryHasAllocation(ledger, identity)).toBe(false);
+    ledger.assertConsistent();
   });
 });
 
