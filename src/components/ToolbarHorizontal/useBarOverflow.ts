@@ -2,16 +2,16 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObje
 
 /**
  * Mouse-and-desktop overflow policy for the options bar (UI-POLISH epic): when a tool's controls do not fit
- * one row, the trailing controls move into a "More" panel instead of scrolling. Touch and the tablet band
- * keep the horizontal scroll, which is the right gesture there. Touch is decided by the PRIMARY pointer
- * (`pointer: coarse`), never by width or by `any-pointer`: a small laptop and a touch laptop both have a
- * fine primary pointer and get More; an iPad Pro of any size is coarse and scrolls.
+ * one row, the trailing controls move into a "More" panel instead of scrolling. Touch uses the PRIMARY
+ * pointer (`pointer: coarse`), while the 768-1023px tablet band scrolls to match ToolbarHorizontal's layout.
+ * Outside that band, a fine primary pointer uses More even when another device input is touch; an iPad Pro
+ * of any size is coarse and scrolls.
  *
  * The tool panels own their DOM, so nothing is moved or removed: overflowing children are tagged with a
  * `data-bar-overflow` attribute (hidden by CSS until the panel is open) and the row with `data-bar-row`.
  */
 export const BAR_FINE_POINTER_QUERY = '(pointer: fine) and (hover: hover)';
-const BAR_TABLET_SCROLL_QUERY = '(max-width: 1023px)';
+const BAR_TABLET_SCROLL_QUERY = '(min-width: 768px) and (max-width: 1023px)';
 
 /** Width reserved for the More button, and the gap between it and the controls. */
 const MORE_BUTTON_RESERVE = 72;
@@ -113,7 +113,7 @@ export function useBarOverflow(wrapperRef: RefObject<HTMLElement | null>, toolKe
     // The More button is a sibling of the wrapper. Once shown it takes width from the wrapper, so using only
     // wrapper.clientWidth would reserve the button twice on the next measurement and make membership depend on
     // which direction the viewport reached this width. Desktop More uses the stable parent content width. The
-    // <=1023px tablet band is intentionally horizontally scrollable and uses its wider intrinsic wrapper instead.
+    // 768-1023px tablet band is intentionally horizontally scrollable and uses its wider intrinsic wrapper instead.
     const parent = wrapper.parentElement;
     const parentStyle = parent ? getComputedStyle(parent) : null;
     const parentContentWidth = parent

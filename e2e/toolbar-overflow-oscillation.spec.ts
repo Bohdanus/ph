@@ -376,32 +376,41 @@ for (const theme of ['dark', 'light'] as const) {
     if (wideAgain.more) await expect(more).toHaveAttribute('aria-expanded', 'false');
     else await expect(more).toHaveCount(0);
 
-    // The tablet band switches from More to a horizontal options-bar scroller at 1023px.
-    // Keep this boundary explicit: the 1024px desktop case above must not leak its policy below lg.
-    await resizeAndSettle(page, 1023);
-    const tablet = await page.locator(BAR).evaluate((element) => {
-      const toolbar = element as HTMLElement;
-      return {
-        overflowX: getComputedStyle(toolbar).overflowX,
-        clientWidth: toolbar.clientWidth,
-        scrollWidth: toolbar.scrollWidth,
-        documentOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
-      };
-    });
-    expect(tablet.overflowX, theme + ': 1023px toolbar should use its horizontal scroll policy').toBe('auto');
-    expect(tablet.scrollWidth, theme + ': the tablet toolbar should expose its wide row').toBeGreaterThan(
-      tablet.clientWidth
-    );
-    expect(tablet.documentOverflow, theme + ': toolbar scrolling must not overflow the document').toBeLessThanOrEqual(
-      1
-    );
-    await expect(more, theme + ': tablet scrolling should not create a desktop More panel').toHaveCount(0);
-
+    // The 768-1023px tablet band scrolls even for a fine pointer; 1024px stays on desktop More.
+    // Cover both edges and an interior width so the tablet policy cannot leak into desktop viewports.
     const deselect = page.getByRole('button', { name: 'Deselect', exact: true });
-    await page.locator(BAR).evaluate((element) => {
-      const toolbar = element as HTMLElement;
-      toolbar.scrollLeft = toolbar.scrollWidth;
-    });
-    await expect(deselect, theme + ': the last pinned action must be reachable by scrolling').toBeInViewport();
+    for (const width of [1023, 800, 768]) {
+      await resizeAndSettle(page, width);
+      const tablet = await page.locator(BAR).evaluate((element) => {
+        const toolbar = element as HTMLElement;
+        return {
+          overflowX: getComputedStyle(toolbar).overflowX,
+          clientWidth: toolbar.clientWidth,
+          scrollWidth: toolbar.scrollWidth,
+          documentOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        };
+      });
+      expect(tablet.overflowX, theme + ': ' + width + 'px toolbar should use its horizontal scroll policy').toBe(
+        'auto'
+      );
+      expect(
+        tablet.scrollWidth,
+        theme + ': the ' + width + 'px tablet toolbar should expose its wide row'
+      ).toBeGreaterThan(tablet.clientWidth);
+      expect(
+        tablet.documentOverflow,
+        theme + ': ' + width + 'px toolbar scrolling must not overflow the document'
+      ).toBeLessThanOrEqual(1);
+      await expect(more, theme + ': tablet scrolling should not create a desktop More panel').toHaveCount(0);
+
+      await page.locator(BAR).evaluate((element) => {
+        const toolbar = element as HTMLElement;
+        toolbar.scrollLeft = toolbar.scrollWidth;
+      });
+      await expect(
+        deselect,
+        theme + ': the last pinned action must be reachable by scrolling at ' + width + 'px'
+      ).toBeInViewport();
+    }
   });
 }

@@ -501,9 +501,9 @@ body {
   }
 }
 
-// The fine-pointer desktop rules above provide the More-panel layout, but the 768-1023px band
-// still needs the toolbar's own scroller. Reassert the tablet policy after those desktop overrides.
-@media (pointer: fine) and (hover: hover) and (max-width: 1023px) {
+// The fine-pointer desktop rules above provide the More-panel layout, but the 768-1023px tablet band
+// still needs the toolbar's own scroller. Reassert that band after those desktop overrides.
+@media (pointer: fine) and (hover: hover) and (min-width: 768px) and (max-width: 1023px) {
   .toolbar-horizontal {
     overflow-x: auto;
 

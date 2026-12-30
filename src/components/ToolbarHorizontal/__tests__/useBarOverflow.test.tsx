@@ -214,11 +214,13 @@ describe('useBarOverflow', () => {
     expect(moved(container)).toEqual(['slider']);
   });
 
-  it('keeps an intrinsically wider scroll row at its natural width', () => {
+  it('keeps an intrinsically wider row at its natural width inside the tablet band', () => {
     vi.stubGlobal(
       'matchMedia',
       vi.fn((query: string) => ({
-        matches: query.includes('pointer: fine') || query.includes('max-width: 1023px'),
+        matches:
+          query.includes('pointer: fine') ||
+          (query.includes('min-width: 768px') && query.includes('max-width: 1023px')),
         media: query,
         addEventListener() {},
         removeEventListener() {},
@@ -226,17 +228,42 @@ describe('useBarOverflow', () => {
     );
     const { container } = render(
       <Bar
-        width={650}
-        intrinsicWidth={800}
+        width={800}
+        intrinsicWidth={900}
         parts={[
-          { id: 'select', w: 650, kind: 'select' },
-          { id: 'slider', w: 100, kind: 'slider' },
+          { id: 'select', w: 660, kind: 'select' },
+          { id: 'slider', w: 120, kind: 'slider' },
         ]}
       />
     );
 
     expect(moved(container)).toEqual([]);
     expect(container.querySelector('[data-testid=wrapper]')?.getAttribute('data-overflowing')).toBe('false');
+  });
+
+  it('uses More just below the tablet scroll band for a fine pointer', () => {
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn((query: string) => ({
+        matches: query.includes('pointer: fine'),
+        media: query,
+        addEventListener() {},
+        removeEventListener() {},
+      }))
+    );
+    const { container } = render(
+      <Bar
+        width={767}
+        intrinsicWidth={800}
+        parts={[
+          { id: 'select', w: 660, kind: 'select' },
+          { id: 'slider', w: 120, kind: 'slider' },
+        ]}
+      />
+    );
+
+    expect(moved(container)).toEqual(['slider']);
+    expect(container.querySelector('[data-testid=wrapper]')?.getAttribute('data-overflowing')).toBe('true');
   });
 
   it('counts the help box toward the width, and never moves it', () => {
