@@ -230,7 +230,7 @@ describe('unload guard against the real workspace binding and reducer (PEWORK-94
         expect(await env.binding.closePhoto(env.a, decide)).toEqual({ ok: false, reason: 'busy' });
       });
       expect(decide).not.toHaveBeenCalled();
-      expect(env.liveState()).toBe(before);
+      expect(env.liveState()).toEqual(before);
       expect(env.binding.workspace.getSnapshot()).toEqual(roster);
       expect(roster.activeId).toBe(b);
       expect(beforeUnload()).toBe(true);
@@ -275,10 +275,12 @@ describe('unload guard against the real workspace binding and reducer (PEWORK-94
     await env.edit();
     const b = env.addB();
     expect(beforeUnload()).toBe(true);
+    const decide = vi.fn(discard);
     let outcome: unknown;
     await act(async () => {
-      outcome = await env.binding.closePhoto(env.a, discard);
+      outcome = await env.binding.closePhoto(env.a, decide);
     });
+    expect(decide).toHaveBeenCalledTimes(1);
     expect(outcome).toEqual({ ok: true, closedId: env.a, activeId: b });
     expect(env.liveState().documentId).toBe('photo-b');
     expect(beforeUnload()).toBe(false);
@@ -289,9 +291,11 @@ describe('unload guard against the real workspace binding and reducer (PEWORK-94
     const b = env.addB();
     await env.edit();
     expect(beforeUnload()).toBe(true);
+    const decide = vi.fn(discard);
     await act(async () => {
-      expect(await env.binding.closePhoto(b, discard)).toEqual({ ok: true, closedId: b, activeId: env.a });
+      expect(await env.binding.closePhoto(b, decide)).toEqual({ ok: true, closedId: b, activeId: env.a });
     });
+    expect(decide).toHaveBeenCalledTimes(1);
     expect(env.liveState().documentId).toBe('photo-a');
     expect(beforeUnload()).toBe(false);
   });
@@ -314,10 +318,12 @@ describe('unload guard against the real workspace binding and reducer (PEWORK-94
     const env = mount();
     await env.edit();
     env.addB();
+    const roster = env.binding.workspace.getSnapshot();
     // Closing the live document would strand the parked photo, so the store refuses; the guard keeps seeing A.
     act(() => env.h().dispatch({ type: 'CLOSE_LIVE_DOCUMENT' }));
     expect(env.liveState().hasImage).toBe(true);
     expect(env.liveState().documentId).toBe('photo-b');
+    expect(env.binding.workspace.getSnapshot()).toEqual(roster);
     expect(beforeUnload()).toBe(true);
   });
 
