@@ -349,8 +349,10 @@ describe('a layered import whose rasters are made, then asked about again, then 
       expect(settled).toEqual({ error: failures.check });
       expect(owned.map((raster) => raster.close.mock.calls.length)).toEqual([1, 1]);
       expect(pageView().hasUnsettledMemory()).toBe(true);
+      expect(pageView().observe().questions).toBe(2);
       expect(pageView().retryUnsettledMemory()).toBe(true);
       expect(owned.map((raster) => raster.close.mock.calls.length)).toEqual([2, 2]);
+      expect(pageView().observe().questions).toBe(1);
       expect(
         vi
           .mocked(console.error)
@@ -359,6 +361,7 @@ describe('a layered import whose rasters are made, then asked about again, then 
       sticky.clear();
       expect(pageView().retryUnsettledMemory()).toBe(false);
       expect(owned.map((raster) => raster.close.mock.calls.length)).toEqual([2, 3]);
+      expect(pageView().observe().questions).toBe(0);
       expect(settled).toEqual({ error: failures.check });
     } finally {
       sticky.clear();
@@ -418,8 +421,11 @@ describe('a layered import whose rasters are made, then asked about again, then 
         // Initial retirement failures remain as debt until the actual page ledger retries each receipt.
         const reported = (text: string) =>
           vi.mocked(console.error).mock.calls.filter(([first]) => String(first).includes(text)).length;
-        const expectedDebt = !published && owned.some((raster) => raster.closeFails);
-        if (pageView().hasUnsettledMemory() !== expectedDebt) problems.push('unexpected retirement debt after import');
+        const expectedDebt = published ? 0 : owned.filter((raster) => raster.closeFails).length;
+        if (pageView().hasUnsettledMemory() !== expectedDebt > 0)
+          problems.push('unexpected retirement debt after import');
+        if (pageView().observe().questions !== expectedDebt)
+          problems.push('incorrect number of retirement obligations');
         const beforeRetry = owned.map((raster) => raster.close.mock.calls.length);
         if (pageView().retryUnsettledMemory()) problems.push('retirement debt remained after retry');
         owned.forEach((raster, index) => {
