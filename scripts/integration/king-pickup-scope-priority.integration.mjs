@@ -161,6 +161,34 @@ test('rehearses the exact pickup replacement on a disposable Unix-socket cluster
     assert.deepEqual(await metadata(), originalMetadata);
     await seed();
     assert.equal((await pickup(db, 'fixture-restored')).code, 'PEWORK-20');
+
+    // The strict migration changes claim semantics without replacing pickup. A function
+    // fingerprint alone cannot guard rollout compatibility.
+    await db.query('truncate work_item_events, work_items, agents, messages restart identity');
+    await db.query(`
+      insert into agents(id,active) values ('11111111-1111-4111-8111-111111111111',true);
+      insert into work_items(code,body,state,owner_agent_id)
+      values ('PEWORK-70','review prerequisite','Review','11111111-1111-4111-8111-111111111111'),
+             ('PEWORK-71','done prerequisite','Done','11111111-1111-4111-8111-111111111111');
+      insert into work_items(code,body,dependencies)
+      values ('PEWORK-72','P0 | blocked by review under strict dispatch','{PEWORK-70}'),
+             ('PEWORK-73','P2 | ready under both contracts','{PEWORK-71}');
+    `);
+    await db.query(read('../../supabase/migrations/20261215101455_enforce_dispatch_admission.sql'));
+    assert.equal(await fingerprint(), originalFingerprint);
+    await assert.rejects(db.query(candidate), /dispatch admission profile changed/);
+    await db.query('rollback');
+    assert.equal(await fingerprint(), originalFingerprint);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await assert.rejects(pickup(db, 'fixture-strict'), /dependency PEWORK-70 is missing, ambiguous or not Done/);
+    }
+    for (const code of ['PEWORK-72', 'PEWORK-73']) {
+      const row = await item(code);
+      assert.equal(row.state, 'Proposed');
+      assert.equal(row.attempt, 0);
+    }
+    assert.equal((await db.query('select count(*)::int as n from dispatch_claim_admissions')).rows[0].n, 0);
+
   } finally {
     try {
       await Promise.allSettled(clients.map((client) => client.end()));
