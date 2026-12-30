@@ -81,6 +81,14 @@ async function assertStableMembership(
   return result;
 }
 
+async function assertNoMoreAtDesktop(page: Page, label: string): Promise<void> {
+  const state = await assertStableMembership(page, label);
+  expect(state.more, label + ': controls fit without a More panel on the desktop bar').toBe(false);
+  expect(state.moved, label + ': no controls move into More on the desktop bar').toBe(0);
+  expect(state.indices, label + ': the desktop overflow membership is empty').toEqual([]);
+  await expect(page.getByRole('button', { name: 'More options' })).toHaveCount(0);
+}
+
 async function auditMagneticGeometry(page: Page, label: string): Promise<void> {
   const result = await page.evaluate((selector) => {
     const toolbar = document.querySelector<HTMLElement>(selector);
@@ -253,20 +261,20 @@ for (const theme of ['dark', 'light'] as const) {
   test(`Quick Selection More membership stays stable at 1024px (${theme})`, async ({ page }) => {
     await openBlankDocument(page, theme);
     await chooseQuickSelection(page);
-    await assertStableMembership(page, `${theme}, fresh Quick Selection`);
+    await assertNoMoreAtDesktop(page, `${theme}, fresh Quick Selection`);
     await auditAndExerciseControls(page);
 
     await openToolFlyout(page, 'quick-selection');
     await selectFromFlyout(page, { toolName: 'magic-wand', label: 'Magic Wand Tool' });
     await expect(page.locator('#magic-wand-tolerance')).toBeVisible();
     await chooseQuickSelection(page);
-    await assertStableMembership(page, `${theme}, Magic Wand to Quick Selection`);
+    await assertNoMoreAtDesktop(page, `${theme}, Magic Wand to Quick Selection`);
     await auditAndExerciseControls(page);
 
     await page.setViewportSize({ width: 1280, height: 1400 });
-    await assertStableMembership(page, theme + ', resize wider');
+    await assertNoMoreAtDesktop(page, theme + ', resize wider');
     await page.setViewportSize({ width: 1024, height: 1400 });
-    await assertStableMembership(page, theme + ', resize narrower');
+    await assertNoMoreAtDesktop(page, theme + ', resize narrower');
 
     await setToolbarWidth(page, 700);
     const narrow = await assertStableMembership(page, theme + ', forced narrow desktop allocation');
