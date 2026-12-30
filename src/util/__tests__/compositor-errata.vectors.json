@@ -1,0 +1,92 @@
+{
+  "sources": {
+    "standard": "W3C Compositing and Blending Level 1, sections 6, 9.1.4 and 10",
+    "proposal": "text 13.txt, sections 2, 3.1, 3.2 and 9 (December 8, 2026)",
+    "native": "Pending named Photoshop build and exported reference pixels"
+  },
+  "standardChannels": [
+    { "mode": "color-dodge", "b": 0, "s": 1, "expected": 0 },
+    { "mode": "color-dodge", "b": 0.25, "s": 1, "expected": 1 },
+    { "mode": "color-dodge", "b": 0.25, "s": 0.5, "expected": 0.5 },
+    { "mode": "color-dodge", "b": 0.000001, "s": 0.999995, "expected": 0.2 },
+    { "mode": "color-burn", "b": 1, "s": 0, "expected": 1 },
+    { "mode": "color-burn", "b": 0.75, "s": 0, "expected": 0 },
+    { "mode": "color-burn", "b": 0.75, "s": 0.5, "expected": 0.5 },
+    { "mode": "color-burn", "b": 0.999999, "s": 0.000005, "expected": 0.8 },
+    { "mode": "overlay", "b": 0.75, "s": 0.25, "expected": 0.625 },
+    { "mode": "hard-light", "b": 0.25, "s": 0.75, "expected": 0.625 },
+    { "mode": "soft-light", "b": 0.125, "s": 0.75, "expected": 0.234375 },
+    { "mode": "soft-light", "b": 0.25, "s": 0.25, "expected": 0.15625 },
+    { "mode": "soft-light", "b": 0.5625, "s": 1, "expected": 0.75 }
+  ],
+  "standardRgb": [
+    { "mode": "hue", "b": [0.3, 0.4, 0.6], "s": [0.65, 0.45, 0.25], "expected": [0.5135, 0.3635, 0.2135] },
+    {
+      "mode": "saturation",
+      "b": [0.3, 0.4, 0.6],
+      "s": [0.65, 0.45, 0.25],
+      "expected": [0.2693333333333333, 0.4026666666666667, 0.6693333333333333]
+    },
+    { "mode": "color", "b": [0.3, 0.4, 0.6], "s": [0.65, 0.45, 0.25], "expected": [0.554, 0.354, 0.154] },
+    { "mode": "luminosity", "b": [0.3, 0.4, 0.6], "s": [0.65, 0.45, 0.25], "expected": [0.396, 0.496, 0.696] }
+  ],
+  "proposalDodgeBurn": [
+    { "mode": "color-dodge", "b": 0, "s": 1, "f": 1, "formula": 1, "standardAtFullFill": 0 },
+    { "mode": "color-dodge", "b": 0.000001, "s": 0.999995, "f": 1, "formula": 1, "standardAtFullFill": 0.2 },
+    { "mode": "color-burn", "b": 1, "s": 0, "f": 1, "formula": 0, "standardAtFullFill": 1 },
+    { "mode": "color-burn", "b": 0.999999, "s": 0.000005, "f": 1, "formula": 0, "standardAtFullFill": 0.8 },
+    { "mode": "color-burn", "b": 2, "s": 0.5, "f": 0, "formula": 1, "claimedIdentity": 2 }
+  ],
+  "proposalHardMix": {
+    "fills": [0, 0.25, 0.5, 1],
+    "rows": [
+      { "b": 0.2, "s": 0.7, "formula": [0, 0, 0.3, 1], "claimedFullFill": 0 },
+      { "b": 0.5, "s": 0.7, "formula": [0, 0.3, 0.9, 1], "claimedFullFill": 1 },
+      { "b": 0.8, "s": 0.7, "formula": [0.3, 0.7, 1, 1], "claimedFullFill": 1 },
+      { "b": 0.5, "s": 0.3, "formula": [0, 0.0333333333333333, 0.1, 1], "claimedFullFill": 0 },
+      { "b": 0.3, "s": 0.5, "formula": [0, 0, 0.1, 1], "claimedFullFill": 0 },
+      { "b": 0.6, "s": 0.45, "formula": [0.1, 0.2666666666666667, 0.6, 1], "claimedFullFill": 1 },
+      { "b": 0.5, "s": 0.25, "formula": [0, 0, 0, 0], "claimedFullFill": 0 },
+      { "b": 0.50005, "s": 0.25, "formula": [0.00005, 0.0000666666666667, 0.0001, 0.5], "claimedFullFill": 0 }
+    ]
+  },
+  "proposalZeroFill": [
+    { "b": 0.4, "s": 0.8, "ab": 1, "as": 0.5, "mixed": 0.4, "expectedPremul": 0.4, "expectedAlpha": 1 },
+    { "b": 0.4, "s": 0.8, "ab": 0.5, "as": 0.5, "mixed": 0.4, "expectedPremul": 0.4, "expectedAlpha": 0.75 },
+    { "b": 0, "s": 0.8, "ab": 0, "as": 0.5, "mixed": 0, "expectedPremul": 0.4, "expectedAlpha": 0.5 }
+  ],
+  "standardSourceOver": {
+    "mode": "multiply",
+    "b": 0.2,
+    "s": 0.8,
+    "ab": 0.5,
+    "as": 0.75,
+    "fill": 0.4,
+    "expectedPremul": 0.214,
+    "expectedAlpha": 0.65
+  },
+  "differenceTsl": { "b": 0.6, "s": 0.8, "f": 0.4, "standardComposite": 0.44, "proposalTslOffMixed": 0.28 },
+  "transfer": {
+    "toe": 0.0031308,
+    "linearValue": 0.040449936,
+    "powerValue": 0.04044990748269014,
+    "linearSlope": 12.92,
+    "powerSlope": 12.703077419335063,
+    "unitSlope": 0.4395833333333333
+  },
+  "modeCount": { "layer": 27, "groupOnly": "pass-through", "proposalNumericGroupId": 0 },
+  "nativeCapture": {
+    "status": "pending",
+    "fillPercents": [0, 25, 40, 50, 75, 100],
+    "hardMixGray8BitPairs": [
+      [51, 179],
+      [128, 179],
+      [204, 179],
+      [128, 77],
+      [77, 128],
+      [153, 115],
+      [128, 64]
+    ],
+    "observations": null
+  }
+}
