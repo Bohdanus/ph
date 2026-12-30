@@ -23,8 +23,16 @@ import { clickToolButton, expectToolSelected } from './helpers/toolbar-helpers';
 
 const INJECTED_FAULT = 'Injected fault: history replay draw';
 
-type Parked = { kind: 'compose' | 'promotion'; go: () => Promise<void> };
-type Hooks = { holding: boolean; parked: Parked[]; failDraws: number; failed: number };
+type BitmapRequest = { id: number; kind: 'compose' | 'promotion'; started: boolean; finished: boolean };
+type Parked = { id: number; kind: BitmapRequest['kind']; go: () => Promise<void> };
+type Hooks = {
+  holding: boolean;
+  parked: Parked[];
+  requests: BitmapRequest[];
+  nextId: number;
+  failDraws: number;
+  failed: number;
+};
 type HookedWindow = Window & { __historyProof: Hooks };
 
 type StoreLayer = { bitmap: { width: number } | null; tmpCanvas: { width: number } | null };
@@ -35,6 +43,7 @@ type StoreState = {
   activeLayerId: string | null;
   documentId: string;
   documentRevision: number;
+  branchRevision: number;
   totalSize: { width: number; height: number };
   documentFrame: unknown;
   hasUnsavedChanges: boolean;
@@ -50,15 +59,23 @@ const historyRows = (page: Page) => page.getByRole('listitem', { name: 'Click to
 
 async function installHooks(page: Page): Promise<void> {
   await page.addInitScript((fault) => {
-    const hooks: Hooks = { holding: false, parked: [], failDraws: 0, failed: 0 };
+    const hooks: Hooks = { holding: false, parked: [], requests: [], nextId: 0, failDraws: 0, failed: 0 };
     (window as unknown as HookedWindow).__historyProof = hooks;
 
     const createBitmap = window.createImageBitmap.bind(window) as (...args: unknown[]) => Promise<ImageBitmap>;
     window.createImageBitmap = ((...args: unknown[]) => {
-      if (!hooks.holding) return createBitmap(...args);
       const kind = new Error().stack?.includes('materializePresentationBitmap') ? 'promotion' : 'compose';
+      const request: BitmapRequest = { id: ++hooks.nextId, kind, started: false, finished: false };
+      hooks.requests.push(request);
+      const start = () => {
+        request.started = true;
+        return createBitmap(...args).finally(() => {
+          request.finished = true;
+        });
+      };
+      if (!hooks.holding) return start();
       return new Promise<ImageBitmap>((resolve, reject) => {
-        hooks.parked.push({ kind, go: () => createBitmap(...args).then(resolve, reject) });
+        hooks.parked.push({ id: request.id, kind, go: () => start().then(resolve, reject) });
       });
     }) as typeof window.createImageBitmap;
 
@@ -205,6 +222,67 @@ const hold = (page: Page, holding: boolean) =>
 const parked = (page: Page) =>
   page.evaluate(() => (window as unknown as HookedWindow).__historyProof.parked.map(({ kind }) => kind));
 
+/** Values only: the exact provisional target and all requested/started bitmap work. */
+const replayWitness = (page: Page) =>
+  page.evaluate(() => {
+    const [store] = (window as unknown as StoreWindow).__historyStore;
+    const state = store.getCurrentState();
+    const hooks = (window as unknown as HookedWindow).__historyProof;
+    return {
+      documentId: state.documentId,
+      documentRevision: state.documentRevision,
+      branchRevision: state.branchRevision,
+      cursor: state.historyIndex,
+      historyIds: state.history.map((entry) => (entry as { id: string }).id),
+      dirty: state.hasUnsavedChanges,
+      pending: store.hasPendingHistoryReplayPresentation(state.documentId, state.documentRevision),
+      requests: hooks.requests.map(({ id, kind, started, finished }) => ({ id, kind, started, finished })),
+      parkedIds: hooks.parked.map(({ id }) => id),
+    };
+  });
+
+/** Give input and its resulting UI tasks time to settle; this is not proof of physical debt settlement. */
+const settleInput = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+      })
+  );
+
+const expectPageIdle = (page: Page) =>
+  expect
+    .poll(() =>
+      page.evaluate(async () => {
+        const moduleUrl = '/src/contexts/open-physical-scope.ts';
+        const { pageView } = (await import(
+          /* @vite-ignore */ moduleUrl
+        )) as typeof import('../src/contexts/open-physical-scope.ts');
+        const pageScope = pageView();
+        return {
+          heavy: pageScope.heavyHeld(),
+          debt: pageScope.hasUnsettledMemory(),
+          reserved: pageScope.observe().reserved,
+          decoding: pageScope.observe().decoding.length,
+        };
+      })
+    )
+    .toEqual({ heavy: false, debt: false, reserved: 0, decoding: 0 });
+
+/** Never leave the test's own native bitmap requests parked after an assertion failure. */
+const drainTestRequests = (page: Page) =>
+  page.evaluate(async () => {
+    const hooks = (window as unknown as HookedWindow).__historyProof;
+    hooks.holding = false;
+    while (hooks.parked.length) {
+      const batch = hooks.parked.splice(0);
+      for (const request of batch) await request.go();
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 0);
+      });
+    }
+  });
+
 /** Releases parked `createImageBitmap` requests of one kind, the oldest or the newest of them, or all. */
 const release = (page: Page, kind: Parked['kind'], which: 'oldest' | 'newest' | 'all') =>
   page.evaluate(
@@ -281,30 +359,28 @@ test.describe('history navigation overlap and rollback, shipped UI', () => {
     expect(errors).toEqual([REFUSED_LOG]);
   });
 
-  test('a second Undo that overtakes the first lands two states back', async ({ page }) => {
+  test('a second Undo in the same task cannot replace the first', async ({ page }) => {
     const errors = consoleErrors(page);
     await threeFills(page);
 
     expect(await undoTwiceInOneTask(page)).toEqual([
       { cursor: 3, pending: true },
-      { cursor: 2, pending: true },
+      { cursor: 3, pending: true },
     ]);
-    await expectAccepted(page, 2, 5, RED, 'two Undos in one task');
+    await expectAccepted(page, 3, 5, GREEN, 'the first Undo in one task');
     await page.keyboard.press('ControlOrMeta+Shift+z');
-    await expectAccepted(page, 3, 5, GREEN, 'Redo afterwards');
+    await expectAccepted(page, 4, 5, BLUE, 'Redo afterwards');
     expect(errors).toEqual([]);
   });
 
-  test('when the overtaking Undo is refused, the state that was on screen comes back, not the skipped one', async ({
-    page,
-  }) => {
+  test('when the first Undo is refused, the state that was on screen comes back', async ({ page }) => {
     const errors = consoleErrors(page);
     await threeFills(page);
 
     await failNextDraw(page);
     expect(await undoTwiceInOneTask(page)).toEqual([
       { cursor: 3, pending: true },
-      { cursor: 2, pending: true },
+      { cursor: 3, pending: true },
     ]);
     // State 3 (green) was never accepted: rolling back to it is the defect.
     await expectAccepted(page, 4, 5, BLUE, 'both Undos rolled back to the accepted state');
@@ -426,42 +502,57 @@ test.describe('history navigation held in the compositor, seeded opening state',
     expect(errors).toEqual([REFUSED_LOG]);
   });
 
-  test('a newer Undo refused while an older one is held restores the accepted state, and the late one is dropped', async ({
+  for (const failFirst of [true, false]) {
+    test(`a held first Undo ${failFirst ? 'rolls back' : 'wins'} without accepting competing navigation`, async ({
+      page,
+    }) => {
+      const errors = consoleErrors(page);
+      await threeSeededFills(page);
+      try {
+        await hold(page, true);
+        await page.keyboard.press('ControlOrMeta+z');
+        await expect.poll(() => parked(page)).toEqual(['compose']);
+        const first = await replayWitness(page);
+        expect(first).toMatchObject({ cursor: 2, pending: true, dirty: true });
+        expect(first.parkedIds).toHaveLength(1);
+        expect(await canvasColour(page)).toBe(BLUE);
+
+        // Check the whole target and the physical request ledger, immediately and after input tasks.
+        for (const action of ['undo', 'redo', 'row'] as const) {
+          if (action === 'undo') await page.keyboard.press('ControlOrMeta+z');
+          if (action === 'redo') await page.keyboard.press('ControlOrMeta+Shift+z');
+          if (action === 'row') await historyRows(page).first().click();
+          expect(await replayWitness(page), `${action} must not replace the first attempt`).toEqual(first);
+          expect(await canvasColour(page)).toBe(BLUE);
+          await settleInput(page);
+          expect(await replayWitness(page), `${action} after input settles`).toEqual(first);
+        }
+
+        if (failFirst) await failNextDraw(page);
+        await hold(page, false);
+        await release(page, 'compose', 'all');
+        if (failFirst) {
+          await expectAccepted(page, 3, 4, BLUE, 'first Undo rolled back');
+          expect(await failedDraws(page)).toBe(1);
+        } else {
+          await expectAccepted(page, 2, 4, GREEN, 'first Undo accepted');
+        }
+        await expectPageIdle(page);
+        await page.keyboard.press('ControlOrMeta+z');
+        await expectAccepted(page, failFirst ? 2 : 1, 4, failFirst ? GREEN : RED, 'fresh Undo');
+        await page.keyboard.press('ControlOrMeta+Shift+z');
+        await expectAccepted(page, failFirst ? 3 : 2, 4, failFirst ? BLUE : GREEN, 'fresh Redo');
+        if (failFirst) await expectLayersDrawable(page, 3, 5, BLUE);
+        expect(errors).toEqual(failFirst ? [REFUSED_LOG] : []);
+      } finally {
+        await drainTestRequests(page);
+      }
+    });
+  }
+
+  test('a background presentation blocks Undo until it settles, and a refused Redo restores drawable pixels', async ({
     page,
   }) => {
-    const errors = consoleErrors(page);
-    await threeSeededFills(page);
-    await holdUndoAndSwitchTool(page);
-
-    await page.keyboard.press('ControlOrMeta+z');
-    await expect.poll(() => parked(page)).toEqual(['compose', 'compose']);
-    expect(await readState(page)).toMatchObject({ cursor: 1, pending: true });
-    await failNextDraw(page);
-    await hold(page, false);
-    await release(page, 'compose', 'newest');
-    await expectAccepted(page, 3, 4, BLUE, 'the newer Undo rolled back to the accepted state');
-    expect(await failedDraws(page)).toBe(1);
-
-    await release(page, 'compose', 'all');
-    await expectAccepted(page, 3, 4, BLUE, 'the older Undo completed late and changed nothing');
-    await expectLayersDrawable(page, 3, 5, BLUE);
-    expect(errors).toEqual([REFUSED_LOG]);
-  });
-
-  test('a newer Undo accepted while an older one is held is not repainted by the late one', async ({ page }) => {
-    const errors = consoleErrors(page);
-    await threeSeededFills(page);
-    await holdUndoAndSwitchTool(page);
-
-    await hold(page, false);
-    await page.keyboard.press('ControlOrMeta+z');
-    await expectAccepted(page, 1, 4, RED, 'the newer Undo');
-    await release(page, 'compose', 'all');
-    await expectAccepted(page, 1, 4, RED, 'after the older Undo completed late');
-    expect(errors).toEqual([]);
-  });
-
-  test('a background presentation landing during a held Redo keeps the rollback pixels drawable', async ({ page }) => {
     const errors = consoleErrors(page);
     // States: 0 opened with a red top layer, 1 that layer hidden (white).
     await seedDocument(page, '#ff0000');
@@ -470,36 +561,42 @@ test.describe('history navigation held in the compositor, seeded opening state',
     await settled(page);
 
     // The hide's own presentation is composed in the background; hold it.
-    await hold(page, true);
-    await page.getByTitle('Drag to reorder').first().getByRole('button', { name: 'Hide layer' }).click();
-    await expect.poll(() => parked(page)).toEqual(['compose']);
-    await hold(page, false);
-    await expect.poll(() => canvasColour(page)).toBe(WHITE);
+    try {
+      await hold(page, true);
+      await page.getByTitle('Drag to reorder').first().getByRole('button', { name: 'Hide layer' }).click();
+      await expect.poll(() => parked(page)).toEqual(['compose']);
+      await expect.poll(() => canvasColour(page)).toBe(WHITE);
+      const background = await replayWitness(page);
+      expect(background).toMatchObject({ cursor: 1, pending: false, dirty: true });
+      expect(background.parkedIds).toHaveLength(1);
+      for (let i = 0; i < 2; i++) {
+        await page.keyboard.press('ControlOrMeta+z');
+        expect(await replayWitness(page)).toEqual(background);
+        expect(await canvasColour(page)).toBe(WHITE);
+        await settleInput(page);
+        expect(await replayWitness(page)).toEqual(background);
+      }
 
-    // A refused Undo first: without it the held presentation is stale by its durable revision and retires nothing.
-    await failNextDraw(page);
-    await page.keyboard.press('ControlOrMeta+z');
-    await expectAccepted(page, 1, 2, WHITE, 'the refused Undo');
-    await page.keyboard.press('ControlOrMeta+z');
-    await expectAccepted(page, 0, 2, RED, 'the accepted Undo');
-    await page.keyboard.press('z');
-    await settled(page);
-
-    await hold(page, true);
-    await page.keyboard.press('ControlOrMeta+Shift+z');
-    await expect.poll(() => parked(page)).toEqual(['compose', 'compose']);
-    await hold(page, false);
-    await release(page, 'compose', 'oldest');
-    // The late presentation was accepted while the Redo is still held, which is when bitmaps get retired.
-    await expect.poll(() => presentationStatus(page)).toBe('durable');
-    expect(await readState(page)).toMatchObject({ cursor: 1, pending: true, closedRasters: 0 });
-    await failNextDraw(page);
-    await release(page, 'compose', 'all');
-    await expectAccepted(page, 0, 2, RED, 'the held Redo rolled back');
-    expect(await failedDraws(page)).toBe(2);
-
-    // Editing at state 0 drops the redo state, so the hide takes its place.
-    await expectLayersDrawable(page, 0, 2, RED);
-    expect(errors).toEqual([REFUSED_LOG, REFUSED_LOG]);
+      await hold(page, false);
+      await release(page, 'compose', 'all');
+      await expect.poll(() => presentationStatus(page)).toBe('durable');
+      await expectPageIdle(page);
+      await page.keyboard.press('ControlOrMeta+z');
+      await expectAccepted(page, 0, 2, RED, 'fresh Undo after background settles');
+      await expectPageIdle(page);
+      await hold(page, true);
+      await page.keyboard.press('ControlOrMeta+Shift+z');
+      await expect.poll(() => parked(page)).toEqual(['compose']);
+      await failNextDraw(page);
+      await hold(page, false);
+      await release(page, 'compose', 'all');
+      await expectAccepted(page, 0, 2, RED, 'the held Redo rolled back');
+      expect(await failedDraws(page)).toBe(1);
+      await expectPageIdle(page);
+      await expectLayersDrawable(page, 0, 2, RED);
+      expect(errors).toEqual([REFUSED_LOG]);
+    } finally {
+      await drainTestRequests(page);
+    }
   });
 });
