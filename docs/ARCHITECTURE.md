@@ -150,6 +150,65 @@ outside the reducer because options bars change at pointer rate. The
 `StoreContext.boundary-gates.test.ts` test pins the public and internal action
 sets.
 
+### Completing the shared authority cutover
+
+PEDEC-50 is the accepted policy. The inventory below describes public main
+`fe245da4c156bccfd69b76f36738a18304c0e290`. PEWORK-1672 owns the runtime
+integration. Landed work from PR #232 and later private checkpoints are different
+baselines. Before integrating a checkpoint, verify its parent, tree, and
+overlapping changes against the current main. Preserve useful fixtures and their
+intent while reconciling obsolete overlap assumptions.
+
+The client has three decisions to keep separate: whether a command may start,
+whether its exact state transition was accepted, and whether its backing can be
+released. A Save dialog, layer panel, or toolbar should obtain success from the
+accepted operation. A renderer or decoder should obtain allocation rights from
+the current producer's scope. Neither success nor cancellation releases backing
+that native work still owns.
+
+The PEWORK-628 Add Photo path now rechecks and charges outgoing photo custody
+under admission. Use that result in the two-photo journey. The outgoing charge
+and test-only profile do not establish production activation or native memory
+qualification.
+
+| Boundary                             | Current route and remaining gap                                                                                                                                                                                                                                     | Migration and evidence                                                                                                                                                                                                                                                                                                                                                                             |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Open, New, Recover, Switch and Close | `store-workspace.ts` uses exact topology grants for retaining Add, Switch, Park and Close. `StoreContext.tsx` validates an Open receipt when one is present or running. Some replacement paths can still submit a raw `REPLACE_DOCUMENT` without either.            | Migrate initial and replacement routes through exact semantic commands. Treat additive New/Open as distinct from destructive replacement. Prove an unrelated caller cannot replace A during a held operation, then prove a fresh intended operation can activate B. Preserve A's accepted History, dirty state and backing through refusal. PEWORK-1644, PEWORK-1647, PEWORK-1774 and PEWORK-1987. |
+| Text, Filter, frame and layer edits  | The Store records acceptance for the exact `COMMIT_DOCUMENT_EDIT` action. Several `useLayer.ts` and selection writers still call a void dispatch, then draw, clear a draft, or return without reading that result.                                                  | Prepare the planned or fallback payload before one submission. Use exact acceptance for draft clearing, success and backing transfer. Keep accepted state through diagnostic or cleanup errors. Extend the existing History writer census as each family migrates. PEWORK-1879, PEWORK-1892, PEWORK-1923, PEWORK-1928, PEWORK-1978 and PEWORK-1984.                                                |
+| History, Save and autosave           | `useHistory.ts` can apply a provisional timeline before presentation finishes. It retains an accepted anchor for compensation, including failures of the rollback dispatch.                                                                                         | Keep one immutable accepted capture for consumers and one recovery path for uncertain rollback. Refuse edits, branch pruning, export and Switch against the provisional state. Verify the last accepted pixels, cursor, branch, dirty flag and redo suffix after recovery. Keep an already captured immutable autosave eligible to finish. PEWORK-1927, PEWORK-1955, PEWORK-2015 and PEWORK-1643.  |
+| Allocators and retirement            | `open-physical-scope.ts` already exposes an owned heavy resource and tracks outstanding retirement. An allocation inside a helper can fail before the caller receives its backing. An aggregate reservation or a borrowed handle cannot supply destructive custody. | Bind each fresh backing at creation to the existing owner, before growth or native work. Transfer only on exact acceptance. Settle leaves by their own effect, and let an aggregate wait for its exact children. Cover failed renders, late results and partial cleanup with and without a numerical memory policy. PEWORK-1664, PEWORK-1946, PEWORK-1952, PEWORK-1985 and PEWORK-2021.            |
+| Observations and consent             | The Workspace context already exposes a value snapshot. Store observations, asset census and approval still have callers that rely on live identities or mutable references.                                                                                        | Keep small immutable facts for UI and policy. Bind destructive consent to the same lifetime, accepted revision and meaningful draft, with renewal only after real progress. Keep backing and mutation capabilities in the issuing owner. PEWORK-1930 and PEWORK-1983.                                                                                                                              |
+
+Use the existing editor authority and physical scope. Per command, acquire
+before the first asynchronous or allocating step. Prepare privately, revalidate
+the target and approval immediately before acceptance, and publish accepted
+state before notifying listeners. On refusal, preserve the accepted state and
+retire only the command's own provisional backing. During uncertain cleanup,
+retain the exact obligation for retry. A leaf must not wait on a page-wide list
+that includes its parent. A recovery-required document state and a live native
+allocation are separate reasons to refuse an operation and can settle at
+different times.
+
+Finish in this order:
+
+1. Reconcile the single PEWORK-1672 checkpoint with main and finish the
+   Open/Switch/History/parked Close journey. Exercise active and parked identity,
+   expected frame, and the last accepted History through failed Open, replay
+   rollback, and retirement. Keep the existing pressure-close semantics.
+2. Collapse client edits by call family using the one acceptance contract.
+   Start with the existing Crop pilot and Text, then Filter and selection, then
+   append/clipboard and merge. Remove raw paths for a migrated family once its
+   real consumers use the semantic command. Keep logical metadata and view-only
+   interactions responsive when they do not conflict with the owner.
+3. Use current mounted tests for exact admission, state and retirement. Assert
+   allocation starts before waiting for a competing result, and settle the
+   specific owned backing before submitting a fresh command. Run the existing
+   two-photo native journey for real Open, independent edits, Switch,
+   Undo/Redo, export, Close and recovery, with the established 12/25 MP
+   qualification. Keep Add Photo activation behind its existing acceptance
+   decision. A parser model, mocked renderer or expected failure is not native
+   or publication evidence.
+
 ## The pipeline, one gesture
 
 Traced through Smudge, a `usePaintStroke` consumer:
