@@ -1,5 +1,5 @@
 -- DRAFT ONLY. The King schema owner promotes this after disposable-schema and client rehearsal.
--- PEWORK-1933. Extend the claimed-card envelope while preserving preview fields and pickup policy.
+-- PEWORK-1933 and PEWORK-1896. Extend the claimed-card envelope while preserving preview fields and pickup policy.
 -- Catalog preimage observed on 2026-12-30. Apply on a coordinated schema rollout only.
 
 begin;
@@ -47,6 +47,17 @@ begin
 
   select w.code into v_code
   from public.work_items w
+  cross join lateral (
+    select regexp_replace(w.body, '^\s*Dot-Finding-Key:[ \t]*\S[^\r\n]*\r?\n\s*', '') as header
+  ) as scope_header
+  cross join lateral (
+    select
+      substring(scope_header.header from '^\s*(P[0-3])(?=[[:space:]|·:;]|$)') as declared,
+      substring(
+        scope_header.header
+        from '^\s*P[0-3](?=[[:space:]|·:;]|$)[^\r\n]*\r?\n\s*(P[0-3])[ \t]*[|·:;]'
+      ) as adjacent
+  ) as scope_priority
   where w.state = 'Proposed'
     and w.owner_agent_id is null
     and w.attempt = 0
@@ -64,7 +75,14 @@ begin
       select 1 from public.messages as message
       where message.work_item_code = w.code
         and (message.kind in ('HANDOFF', 'BLOCKER') or message.subject ~* 'candidate|already|landed|closure|ready for|released|claimed|hold'))
-  order by coalesce(cardinality(w.dependencies), 0) > 0, substring(w.body from '^\s*(P[0-3])') nulls last, length(w.body) + length(coalesce(w.evidence, '')), w.code
+  order by
+    coalesce(cardinality(w.dependencies), 0) > 0,
+    case
+      when scope_priority.adjacent is null or scope_priority.adjacent = scope_priority.declared
+      then scope_priority.declared
+    end nulls last,
+    length(w.body) + length(coalesce(w.evidence, '')),
+    w.code
   limit 1
   for update of w skip locked;
 
