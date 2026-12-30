@@ -383,6 +383,8 @@ async function run(scenario: Scenario, oracle: Oracle) {
   const firstLateOutcomes: boolean[] = [];
   const observedDebt: boolean[] = [];
   let finished = false;
+  let failed = false;
+  let originalError: unknown;
 
   const upload = (imp: number): ImageUploadResponse => {
     const plan = scenario.imports[imp]!;
@@ -398,9 +400,9 @@ async function run(scenario: Scenario, oracle: Oracle) {
     return { fileName: `import-${imp}.psd`, document };
   };
 
-  try {
+  const execute = async () => {
     for (const [index, step] of scenario.ops.entries()) {
-      try {
+      const executeStep = async () => {
         if (step.op === 'start') {
           const { result } = providers[scenario.imports[step.imp]!.prov]!;
           const outcome = outcomes[step.imp]!;
@@ -418,7 +420,7 @@ async function run(scenario: Scenario, oracle: Oracle) {
           });
           await drain();
         } else if (step.op === 'settle') {
-          if (!oracle.applies[index]) continue;
+          if (!oracle.applies[index]) return;
           const source = sources[step.imp]![step.layer]!;
           const failure = decodeFailures[step.imp]![step.layer];
           await act(async () => {
@@ -427,12 +429,12 @@ async function run(scenario: Scenario, oracle: Oracle) {
           });
           await drain();
         } else if (step.op === 'unmount') {
-          if (!live[step.prov]) continue;
+          if (!live[step.prov]) return;
           live[step.prov] = false;
           documentAtTeardown[step.prov] = providers[step.prov]!.result.current.store.getCurrentState().documentId;
           providers[step.prov]!.unmount();
         } else if (step.op === 'new') {
-          if (!live[step.prov]) continue;
+          if (!live[step.prov]) return;
           await act(async () => {
             providers[step.prov]!.result.current.app.setBlankImage({
               size,
@@ -443,7 +445,7 @@ async function run(scenario: Scenario, oracle: Oracle) {
           });
           await drain();
         } else {
-          if (live[step.prov]) continue;
+          if (live[step.prov]) return;
           const lateSource = { ...size } as unknown as HTMLCanvasElement;
           lateSources.add(lateSource);
           const late: ImageUploadResponse =
@@ -461,16 +463,16 @@ async function run(scenario: Scenario, oracle: Oracle) {
           firstLateOutcomes.push(await providers[step.prov]!.result.current.app.setImageFromUpload(late));
           expect(lateDecodes).toBe(decodesBefore);
         }
-      } finally {
-        await drain();
-        observedDebt.push(pageView().hasUnsettledMemory());
-        expect(pageView().observe().questions, `event ${index}: outstanding obligations`).toBe(
-          oracle.pending[index]!.length
-        );
-        for (const { imp, layer } of oracle.pending[index]!) {
-          const raster = rasters[imp]![layer]!;
-          expect(raster.close, `event ${index}: failed close ${imp}.${layer}`).toHaveBeenCalledTimes(1);
-        }
+      };
+      await executeStep();
+      await drain();
+      observedDebt.push(pageView().hasUnsettledMemory());
+      expect(pageView().observe().questions, `event ${index}: outstanding obligations`).toBe(
+        oracle.pending[index]!.length
+      );
+      for (const { imp, layer } of oracle.pending[index]!) {
+        const raster = rasters[imp]![layer]!;
+        expect(raster.close, `event ${index}: failed close ${imp}.${layer}`).toHaveBeenCalledTimes(1);
       }
     }
 
@@ -503,27 +505,47 @@ async function run(scenario: Scenario, oracle: Oracle) {
       providers,
       live,
     };
-  } finally {
-    for (const [prov, provider] of providers.entries()) {
-      if (live[prov]) provider.unmount();
-    }
-    // Retry only the obligations created by this scenario. Every injected close refuses at most once.
+  };
+  let output: Awaited<ReturnType<typeof execute>> | undefined;
+  try {
+    output = await execute();
+  } catch (error) {
+    failed = true;
+    originalError = error;
+  }
+  const cleanupErrors: unknown[] = [];
+  for (const [prov, provider] of providers.entries()) {
     try {
-      const before = rasters.map(closeCounts);
-      expect(pageView().retryUnsettledMemory(), 'fixture cleanup must settle the page ledger').toBe(false);
-      if (finished) {
-        const pending = oracle.pending.at(-1) ?? [];
-        for (const [imp, row] of rasters.entries()) {
-          for (const [layer, raster] of row.entries()) {
-            const increment = pending.some((entry) => entry.imp === imp && entry.layer === layer) ? 1 : 0;
-            expect(raster.close.mock.calls.length, `cleanup ${imp}.${layer}`).toBe(before[imp]![layer]! + increment);
-          }
-        }
-      }
-    } finally {
-      errors.mockRestore();
+      if (live[prov]) provider.unmount();
+    } catch (error) {
+      cleanupErrors.push(error);
     }
   }
+  try {
+    // Retry only the obligations created by this scenario. Every injected close refuses at most once.
+    const before = rasters.map(closeCounts);
+    expect(pageView().retryUnsettledMemory(), 'fixture cleanup must settle the page ledger').toBe(false);
+    if (finished) {
+      const pending = oracle.pending.at(-1) ?? [];
+      for (const [imp, row] of rasters.entries()) {
+        for (const [layer, raster] of row.entries()) {
+          const increment = pending.some((entry) => entry.imp === imp && entry.layer === layer) ? 1 : 0;
+          expect(raster.close.mock.calls.length, `cleanup ${imp}.${layer}`).toBe(before[imp]![layer]! + increment);
+        }
+      }
+    }
+  } catch (error) {
+    cleanupErrors.push(error);
+  } finally {
+    errors.mockRestore();
+  }
+  if (failed && cleanupErrors.length)
+    throw new AggregateError([originalError, ...cleanupErrors], 'scenario and cleanup both failed', {
+      cause: originalError,
+    });
+  if (failed) throw originalError;
+  if (cleanupErrors.length) throw new AggregateError(cleanupErrors, 'scenario cleanup failed');
+  return output!;
 }
 
 function closeCounts(list: Raster[]) {

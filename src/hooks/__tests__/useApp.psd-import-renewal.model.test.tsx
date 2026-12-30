@@ -288,23 +288,72 @@ async function perform(scenario: Scenario, seed: number, stickyCloses = new Set<
 }
 
 async function withSeedCleanup(seed: number, run: () => Promise<void>) {
+  let failed = false;
+  let originalError: unknown;
   try {
     await run();
-  } finally {
-    try {
-      expect(pageView().retryUnsettledMemory(), `seed ${seed} cleanup`).toBe(false);
-    } finally {
-      vi.unstubAllGlobals();
-      vi.mocked(console.error).mockClear();
-      harness.state.documentId = 'previous-document';
-      harness.mounted = true;
-      harness.cancel.mockReset();
-      harness.dispatch.mockReset();
-    }
+  } catch (error) {
+    failed = true;
+    originalError = error;
   }
+  let cleanupFailed = false;
+  let cleanupError: unknown;
+  try {
+    expect(pageView().retryUnsettledMemory(), `seed ${seed} cleanup`).toBe(false);
+  } catch (error) {
+    cleanupFailed = true;
+    cleanupError = error;
+  } finally {
+    vi.unstubAllGlobals();
+    vi.mocked(console.error).mockClear();
+    harness.state.documentId = 'previous-document';
+    harness.mounted = true;
+    harness.cancel.mockReset();
+    harness.dispatch.mockReset();
+  }
+  if (failed && cleanupFailed)
+    throw new AggregateError([originalError, cleanupError], `seed ${seed} and cleanup both failed`, {
+      cause: originalError,
+    });
+  if (failed) throw originalError;
+  if (cleanupFailed) throw cleanupError;
 }
 
 describe('a layered import whose rasters are made, then asked about again, then published or refused', () => {
+  it('retains the original failure when cleanup also fails', async () => {
+    const original = new Error('original assertion');
+    const retry = vi.spyOn(pageView(), 'retryUnsettledMemory').mockReturnValueOnce(true);
+    harness.mounted = false;
+    harness.cancel();
+    try {
+      let received: unknown;
+      try {
+        await withSeedCleanup(904, async () => {
+          throw original;
+        });
+      } catch (error) {
+        received = error;
+      }
+      expect(received).toBeInstanceOf(AggregateError);
+      expect((received as AggregateError).errors[0]).toBe(original);
+      expect((received as AggregateError).errors[1]).toBeInstanceOf(Error);
+      expect((received as AggregateError).cause).toBe(original);
+      expect(harness.mounted).toBe(true);
+      expect(harness.cancel).not.toHaveBeenCalled();
+    } finally {
+      retry.mockRestore();
+    }
+  });
+
+  it('reports a cleanup failure when the seed itself succeeds', async () => {
+    const retry = vi.spyOn(pageView(), 'retryUnsettledMemory').mockReturnValueOnce(true);
+    try {
+      await expect(withSeedCleanup(905, async () => {})).rejects.toThrow('seed 905 cleanup');
+    } finally {
+      retry.mockRestore();
+    }
+  });
+
   it('settles an interrupted seed before the next seed runs', async () => {
     const scenario: Scenario = {
       sources: [{ kind: 'mutable', refused: false, delay: 0, closeFails: true }],
