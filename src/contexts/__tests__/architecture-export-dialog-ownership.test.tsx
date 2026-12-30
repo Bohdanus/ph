@@ -20,7 +20,7 @@
  * contract, unchanged) and open a new one while the old encode runs. Replacement without a close is also reachable.
  *
  * GROUPS: CONTROL (serial, cancellation, completion order, no-reopen), the stale-completion contract (success and
- * failure, a second export from the new dialog, a replaced request), the SAME-FILE-NAME cases (the dialog `key` used to
+ * failure, refusal of a second encode while custody remains held, a fresh export after drain, a replaced request), the SAME-FILE-NAME cases (the dialog `key` used to
  * be the file name alone, so a replacement under one name kept the old dialog mounted with its `saving` and error), and
  * the memory-lease drain.
  *
@@ -223,31 +223,54 @@ describe('a stale completion leaves the new request alone, and an independent ex
     expect(first.settled).toHaveBeenCalledWith(null);
   });
 
-  it('CONTROL (order): when the NEW export completes first, its caller gets its own result and the old completion afterwards settles nobody twice', async () => {
+  it('refuses a second encode while the abandoned first encode still owns physical custody, then accepts a fresh request', async () => {
     mount();
     const first = await startExport('old.psd');
-    await pressEscape();
-    const reopened = vi.fn();
-    act(() => {
-      void filesRef.current!.openSaveImageDialog(inputFor('new.psd')).then(reopened);
-    });
-    fireEvent.change(screen.getByLabelText('Format'), { target: { value: 'psd' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-    await waitFor(() => expect(gates.length).toBe(2));
-    await act(async () => {
-      gates[1]!.resolve(new ArrayBuffer(8));
-    });
-    await flush();
-    expect(reopened).toHaveBeenCalledTimes(1);
-    expect(reopened).toHaveBeenCalledWith({ fileName: 'new (copy)', format: 'psd' });
+    try {
+      await pressEscape();
+      const reopened = vi.fn();
+      act(() => {
+        void filesRef.current!.openSaveImageDialog(inputFor('new.psd')).then(reopened);
+      });
+      fireEvent.change(screen.getByLabelText('Format'), { target: { value: 'psd' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        'Save refused: another operation or unsettled physical memory holds the editor'
+      );
+      expect(gates).toHaveLength(1);
+      expect(savePsd).toHaveBeenCalledTimes(1);
+      expect(downloadBlob).not.toHaveBeenCalled();
+      expect(reopened).toHaveBeenCalledExactlyOnceWith(null);
+      expect(first.settled).toHaveBeenCalledExactlyOnceWith(null);
+      expect(dialogIsOpen()).toBe(true);
+      expect((screen.getByLabelText('Format') as HTMLSelectElement).value).toBe('psd');
 
-    await act(async () => {
-      first.gate.resolve(new ArrayBuffer(8));
-    });
-    await flush();
-    expect(reopened).toHaveBeenCalledTimes(1);
-    expect(first.settled).toHaveBeenCalledTimes(1);
-    expect(downloadBlob).toHaveBeenCalledTimes(2);
+      await act(async () => {
+        first.gate.resolve(new ArrayBuffer(8));
+      });
+      await flush();
+      expect(downloadBlob).toHaveBeenCalledTimes(1);
+      expect(dialogIsOpen()).toBe(true);
+      expect(reopened).toHaveBeenCalledExactlyOnceWith(null);
+
+      await pressEscape();
+      const fresh = await startExport('new.psd');
+      expect(gates).toHaveLength(2);
+      await act(async () => {
+        fresh.gate.resolve(new ArrayBuffer(8));
+      });
+      await flush();
+      expect(fresh.settled).toHaveBeenCalledExactlyOnceWith({ fileName: 'new (copy)', format: 'psd' });
+      expect(reopened).toHaveBeenCalledExactlyOnceWith(null);
+      expect(first.settled).toHaveBeenCalledExactlyOnceWith(null);
+      expect(downloadBlob).toHaveBeenCalledTimes(2);
+      expect(dialogIsOpen()).toBe(false);
+    } finally {
+      // Drain any encoder actually started, even when a refusal assertion catches a regression.
+      await act(async () => {
+        for (const gate of gates) gate.resolve(new ArrayBuffer(8));
+      });
+    }
   });
 
   it('a REPLACED request whose old encode later SUCCEEDS: the old caller stays settled once (null), the new dialog and caller are untouched', async () => {
