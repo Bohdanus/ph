@@ -754,7 +754,7 @@ describe('PEWORK-288 review remediation (PEMSG-1291, PEMSG-1298)', () => {
       const f = fake({ closeOn: 'SIGTERM' });
       const result = await runThroughHeavySlot('x', ['y'], f.options);
       expect(result).toMatchObject({ timedOut: true, drained: true });
-      expect(f.log.filter((e) => typeof e === 'string')).toEqual(['group:4242:SIGTERM', 'wrapper-exit']);
+      expect(f.log.filter((e) => typeof e === 'string')).toEqual(['child.kill:SIGTERM', 'wrapper-exit']);
       expect(f.state.closed).toBe(true); // resolved after, not at, the SIGTERM
     });
 
@@ -762,9 +762,9 @@ describe('PEWORK-288 review remediation (PEMSG-1291, PEMSG-1298)', () => {
       const f = fake({ closeOn: 'SIGKILL' });
       const result = await runThroughHeavySlot('x', ['y'], f.options);
       expect(result).toMatchObject({ timedOut: true, drained: true });
-      expect(f.log.filter((e) => typeof e === 'string' && e.startsWith('group:4242'))).toEqual([
-        'group:4242:SIGTERM',
-        'group:4242:SIGKILL',
+      expect(f.log.filter((e) => typeof e === 'string' && e.startsWith('child.kill:'))).toEqual([
+        'child.kill:SIGTERM',
+        'child.kill:SIGKILL',
       ]);
     });
 
@@ -773,17 +773,14 @@ describe('PEWORK-288 review remediation (PEMSG-1291, PEMSG-1298)', () => {
       const result = await runThroughHeavySlot('x', ['y'], f.options);
       expect(result).toMatchObject({ timedOut: true, drained: false });
       expect(result.drainReason).toMatch(/process group\(s\) still alive: 777/);
-      expect(f.log).toContain('group:777:SIGKILL'); // it tried to finish the job before giving up
+      expect(f.log).not.toContain('group:777:SIGKILL'); // a numeric ID alone cannot authorize a signal
     });
 
-    it('a poll delayed past the drain deadline still sends the SIGKILL before reporting the group alive', async () => {
-      // A loaded runner can delay the next poll beyond the whole grace. The kill must not depend on a poll landing
-      // inside the second half of the window: pollMs here is longer than drainGraceMs, so exactly one poll happens
-      // before the deadline and the next one is already late.
+    it('a delayed poll never signals an unverified surviving group', async () => {
       const f = fake({ closeOn: 'SIGTERM', groupSurvives: 777, options: { drainGraceMs: 40, pollMs: 120 } });
       const result = await runThroughHeavySlot('x', ['y'], f.options);
       expect(result).toMatchObject({ timedOut: true, drained: false });
-      expect(f.log).toContain('group:777:SIGKILL');
+      expect(f.log).not.toContain('group:777:SIGKILL');
     });
 
     it('a heavy-slot record that outlives the wrapper means protection was not released', async () => {
@@ -905,6 +902,53 @@ describe('PEWORK-288 review remediation (PEMSG-1291, PEMSG-1298)', () => {
         expect((await executePlan(planNight({ sha: SHA2, now: NOW }), deps())).outcome).toBe('complete');
       });
     }
+
+    it('a deferred wrapper with unproven drainage still quarantines the night', async () => {
+      const receipt = await executePlan(
+        planNight({ sha: SHA, now: NOW }),
+        deps({
+          runCommand: async () => ({
+            exitCode: DEFERRED_EXIT_CODE,
+            tail: DEFERRED_TAIL,
+            drained: false,
+            drainReason: 'unreadable holder',
+          }),
+        })
+      );
+      expect(receipt.outcome).toBe('unavailable');
+      expect(receipt.reason).toMatch(/quarantined/);
+      expect(JSON.parse(await readFile(path.join(root, QUARANTINE_FILE), 'utf8'))).toMatchObject({
+        reason: 'unreadable holder',
+      });
+    });
+
+    it('never records PASS for an unproven drain even when the command exits zero', async () => {
+      const receipt = await executePlan(
+        planNight({ sha: SHA, now: NOW }),
+        deps({ runCommand: async () => ({ exitCode: 0, drained: false, drainReason: 'unreadable holder' }) })
+      );
+      expect(receipt.outcome).toBe('unavailable');
+      expect(receipt.results[0]).toMatchObject({ status: 'FAIL', drained: false });
+    });
+
+    it('an abnormal wrapper exit with unproven drainage quarantines the night', async () => {
+      let calls = 0;
+      const receipt = await executePlan(
+        planNight({ sha: SHA, now: NOW }),
+        deps({
+          runCommand: async () => {
+            calls++;
+            return { exitCode: 1, drained: false, drainReason: 'unreadable holder' };
+          },
+        })
+      );
+      expect(calls).toBe(1);
+      expect(receipt.outcome).toBe('unavailable');
+      expect(receipt.results[0]).toMatchObject({ status: 'FAIL', drained: false, drainReason: 'unreadable holder' });
+      expect(JSON.parse(await readFile(path.join(root, QUARANTINE_FILE), 'utf8'))).toMatchObject({
+        reason: 'unreadable holder',
+      });
+    });
 
     it('a timeout whose drain IS proven is an ordinary TIMEOUT: the rest of the night still runs and nothing is quarantined', async () => {
       let calls = 0;
