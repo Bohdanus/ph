@@ -1,8 +1,8 @@
-import { type ChangeEvent } from 'react';
+import type React from 'react';
+import { type ChangeEvent, type ReactNode } from 'react';
 import { TOOLBAR_NUMERIC_READOUT_BOLD_CLASS } from '../numeric-readout.ts';
 import { useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
 import { FILL_TOLERANCE_MAX, type FillToolArgs, type FillToolName } from '../../../tools/fill.ts';
-import type { ToolbarRightComponent } from '../types.ts';
 
 const FIELD_CLASS = 'flex min-w-28 flex-col text-[10px] font-medium text-gray-700 dark:text-gray-300';
 const VALUE_CLASS = TOOLBAR_NUMERIC_READOUT_BOLD_CLASS;
@@ -23,8 +23,8 @@ const CHECKBOX_CLASS = 'h-3.5 w-3.5 cursor-pointer accent-blue-600 disabled:curs
  * assertion can prove it is not offered as though it worked.
  */
 export const createFillToolbar =
-  (toolName: FillToolName): ToolbarRightComponent =>
-  () => {
+  (toolName: FillToolName): React.FC<{ leading?: ReactNode }> =>
+  ({ leading }) => {
     const { getToolArgs, patchToolArgs } = useCurrentTool();
 
     const args = getToolArgs(toolName);
@@ -52,6 +52,7 @@ export const createFillToolbar =
 
     return (
       <div className="flex h-full flex-row items-center gap-5">
+        {leading}
         <label htmlFor={`${toolName}-tolerance`} className={FIELD_CLASS}>
           Tolerance <span className={VALUE_CLASS}>{tolerance}</span>
           {/* `max` is FILL_TOLERANCE_MAX (255), Adobe's scale for both of these tools, and NOT the
@@ -59,6 +60,7 @@ export const createFillToolbar =
               scale, which is why it is the shared constant rather than a literal here. */}
           <input
             id={`${toolName}-tolerance`}
+            data-bar-pin
             className={SLIDER_CLASS}
             max={FILL_TOLERANCE_MAX}
             min="0"

@@ -365,6 +365,34 @@ describe('AutoSaveProvider: when a save can be waiting for the database open', (
     await expect(loading).resolves.not.toBeNull();
   });
 
+  it('a later close replaces the retries of an earlier one instead of adding to them', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await openEditor();
+    await release();
+    const { loadAutosave } = await import('../autosave-storage.ts');
+    const open = idb.factory.open;
+    const refuse = () => {
+      idb.opens += 1;
+      throw new Error('Connection to Indexed Database server lost');
+    };
+
+    // The first close: its attempt at once is refused, so a later one is waiting when a load reconnects.
+    idb.factory.open = refuse;
+    await act(async () => idb.connection.onclose?.());
+    await advance(0);
+    idb.factory.open = open;
+    const loading = loadAutosave();
+    await release();
+    await loading;
+    expect(idb.opens, 'the first open, one refused attempt and the load’s own').toBe(3);
+
+    idb.factory.open = refuse;
+    await act(async () => idb.connection.onclose?.());
+    await advance(60_000);
+
+    expect(idb.opens, 'three attempts for the later close, none left over from the earlier').toBe(6);
+  });
+
   it('once the scheduled attempts have failed, the next save asks again', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const open = idb.factory.open;
