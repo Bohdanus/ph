@@ -339,6 +339,11 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
           blankSource.bind(canvas);
           const layer = drawBlankLayer(incoming.params, canvas);
           const moved = canvas.transferToImageBitmap();
+          // As for a decoded file: a result something else already holds is not this command's to close.
+          if (workspaceMemoryHasAllocation(getWorkspaceLedger(), moved)) {
+            pageView().noteBacking(moved);
+            throw new Error('The new image returned an already-owned bitmap.');
+          }
           if (!pageView().claimFreshBacking(moved)) throw new Error('The new image returned a known backing.');
           bitmap = moved;
           // Before any canvas is staged for the document, so the two are never held at once.
