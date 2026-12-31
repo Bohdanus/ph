@@ -204,6 +204,8 @@ class RuntimeAssetRegistry {
   /** Per document, the transactions still open, oldest first. A registration belongs to the newest. */
   readonly #openTransactions = new Map<string, OpenAssetTransaction[]>();
   readonly #documentReleases = new Map<string, ReleaseGroup>();
+  /** Groups of disposed incarnations that a caller held back and has not settled. A reopened id does not join them. */
+  readonly #awaitingSettlement = new Map<string, ReleaseGroup[]>();
   /** Exact ownership of what may still be alive. Unlike `#failedReleases` it is never trimmed. */
   readonly #failedRetirements = new Set<FailedRetirement>();
   /** Documents whose releases `disposeDocument` must leave attached until they are settled. */
@@ -450,6 +452,8 @@ class RuntimeAssetRegistry {
   retryFailedRetirements(): number {
     for (const failed of [...this.#failedRetirements]) {
       if (failed.retrying || !this.#failedRetirements.has(failed)) continue;
+      // Registered again since the failure: it is that holder's to close now, and closing it here would blank it.
+      if (!reportsClosed(failed.bitmap) && this.#isHeld(failed.bitmap)) continue;
       failed.retrying = true;
       try {
         if (!reportsClosed(failed.bitmap)) disposeOwnedBitmap(failed.bitmap);
@@ -466,6 +470,10 @@ class RuntimeAssetRegistry {
       }
     }
     return this.#failedRetirements.size;
+  }
+
+  #isHeld(bitmap: BitmapSource): boolean {
+    return [...this.#assets.values(), ...this.#cache.values()].some((entry) => entry.bitmap === bitmap);
   }
 
   /** Returns a retained lease. The caller must release it exactly once. */
@@ -728,13 +736,18 @@ class RuntimeAssetRegistry {
     if (!group) return;
     // Removed BEFORE any call, so a re-entrant dispose cannot run the same release twice.
     this.#documentReleases.delete(documentId);
+    this.#runOrDefer(group);
+  }
+
+  #runOrDefer(group: ReleaseGroup): void {
     if (group.owed > 0) group.due = true;
     else this.#runGroup(group);
   }
 
   #runGroup(group: ReleaseGroup): void {
     group.ran = true;
-    for (const release of group.releases) this.#runRelease(group.documentId, release);
+    // Emptied as they run: an asset another document still holds keeps a reference to this group.
+    for (const release of group.releases.splice(0)) this.#runRelease(group.documentId, release);
   }
 
   /**
@@ -748,8 +761,25 @@ class RuntimeAssetRegistry {
 
   /** Runs the releases held for a document, once. Call when everything they pay for is gone. */
   settleDocumentReleases(documentId: string): void {
-    this.#heldReleases.delete(documentId);
-    this.#runDocumentReleases(documentId);
+    const waiting = this.#awaitingSettlement.get(documentId);
+    if (!waiting) {
+      this.#heldReleases.delete(documentId);
+      this.#runDocumentReleases(documentId);
+      return;
+    }
+    // What was disposed is settled; a hold or a release of the reopened id stays where it is.
+    this.#awaitingSettlement.delete(documentId);
+    for (const group of waiting) this.#runOrDefer(group);
+  }
+
+  /** Sets the disposed incarnation's releases aside until its caller settles them. */
+  #sealReleases(documentId: string): void {
+    const group = this.#documentReleases.get(documentId);
+    if (!group) return;
+    this.#documentReleases.delete(documentId);
+    const waiting = this.#awaitingSettlement.get(documentId);
+    if (waiting) waiting.push(group);
+    else this.#awaitingSettlement.set(documentId, [group]);
   }
 
   disposeDocument(documentId: string): void {
@@ -775,7 +805,8 @@ class RuntimeAssetRegistry {
       entry.invalidated = true;
       if (entry.retainCount === 0) steps.push(() => this.#removeCacheEntry(key, entry));
     }
-    if (!this.#heldReleases.has(documentId)) steps.push(() => this.#runDocumentReleases(documentId));
+    if (this.#heldReleases.delete(documentId)) this.#sealReleases(documentId);
+    else steps.push(() => this.#runDocumentReleases(documentId));
     finishDisposals(steps);
   }
 
@@ -811,6 +842,9 @@ class RuntimeAssetRegistry {
     steps.push(() => this.clearMaterializations());
     for (const documentId of [...this.#documentReleases.keys()])
       steps.push(() => this.#runDocumentReleases(documentId));
+    steps.push(() => {
+      for (const documentId of [...this.#awaitingSettlement.keys()]) this.settleDocumentReleases(documentId);
+    });
     finishDisposals(steps);
   }
 

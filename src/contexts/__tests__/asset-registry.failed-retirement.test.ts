@@ -6,6 +6,7 @@ import { acquireHolder } from '../../engine/memory/workspace-holder-lease.ts';
 /**
  * A charge must not be returned while the bitmap it pays for may still be alive (PEWORK-1664). The close fault is
  * injected: a browser's ImageBitmap.close is not known to throw. The registry and the ledger are the real ones.
+ * Not covered: a reader still outstanding at disposal. Its charge goes back at disposal, close fault or not.
  */
 const BYTES = 24;
 type Fault = 'none' | 'before-effect' | 'after-effect';
@@ -15,9 +16,11 @@ const ROUTES: Route[] = ['reconcile', 'rollback', 'reader'];
 function fakeBitmap(initial: Fault) {
   const bitmap = {
     fault: initial,
+    onClose: () => {},
     width: 3,
     height: 2,
     close: vi.fn(() => {
+      bitmap.onClose();
       if (bitmap.fault !== 'before-effect') bitmap.width = bitmap.height = 0;
       if (bitmap.fault !== 'none') throw new Error('injected close failure');
     }),
@@ -191,6 +194,100 @@ describe('a baseline close that fails', () => {
     expect(fixture.registry.retryFailedRetirements()).toBe(0);
     expect(fixture.charged()).toBe(0);
     expect(bitmap.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves a bitmap registered again to its new holder', () => {
+    const fixture = setup();
+    const bitmap = fakeBitmap('before-effect');
+    fixture.open('A', bitmap);
+    expect(() => fixture.registry.disposeDocument('A')).toThrow('injected close failure');
+    fixture.registry.registerBaseline('C', bitmap as unknown as ImageBitmap);
+    bitmap.fault = 'none';
+
+    expect(fixture.registry.retryFailedRetirements()).toBe(1);
+    expect(bitmap.close).toHaveBeenCalledTimes(1);
+    expect(fixture.charged()).toBe(BYTES);
+
+    fixture.registry.disposeDocument('C');
+    expect(fixture.registry.retryFailedRetirements()).toBe(0);
+    expect(fixture.charged()).toBe(0);
+    expect(bitmap.close).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a held charge of the old incarnation apart from the reopened one', () => {
+    const fixture = setup();
+    const old = fakeBitmap('before-effect');
+    fixture.open('A', old);
+    fixture.registry.holdDocumentReleases('A');
+    expect(() => fixture.registry.disposeDocument('A')).toThrow('injected close failure');
+    fixture.open('A', fakeBitmap('none'));
+
+    fixture.registry.settleDocumentReleases('A');
+    expect(fixture.charged()).toBe(2 * BYTES);
+    old.fault = 'none';
+    expect(fixture.registry.retryFailedRetirements()).toBe(0);
+    expect(fixture.charged()).toBe(BYTES);
+
+    fixture.registry.disposeDocument('A');
+    expect(fixture.charged()).toBe(0);
+  });
+
+  it('settles a held charge without touching the reopened one', () => {
+    const fixture = setup();
+    fixture.open('A', fakeBitmap('none'));
+    fixture.registry.holdDocumentReleases('A');
+    fixture.registry.disposeDocument('A');
+    expect(fixture.charged()).toBe(BYTES);
+    fixture.open('A', fakeBitmap('none'));
+    fixture.registry.holdDocumentReleases('A');
+
+    fixture.registry.settleDocumentReleases('A');
+    expect(fixture.charged()).toBe(BYTES);
+
+    fixture.registry.disposeDocument('A');
+    expect(fixture.charged()).toBe(BYTES);
+    fixture.registry.settleDocumentReleases('A');
+    expect(fixture.charged()).toBe(0);
+  });
+
+  it('runs a held charge that was never settled at shutdown', () => {
+    const fixture = setup();
+    fixture.open('A', fakeBitmap('none'));
+    fixture.registry.holdDocumentReleases('A');
+    fixture.registry.disposeDocument('A');
+
+    fixture.registry.shutdown();
+
+    expect(fixture.charged()).toBe(0);
+  });
+
+  it('waits for every bitmap a charge pays for', () => {
+    const fixture = setup();
+    const first = fakeBitmap('before-effect');
+    const second = fakeBitmap('before-effect');
+    fixture.open('A', first);
+    fixture.registry.registerBaseline('A', second as unknown as ImageBitmap);
+    expect(() => fixture.registry.disposeDocument('A')).toThrow('Multiple resource disposals failed');
+
+    first.fault = 'none';
+    expect(fixture.registry.retryFailedRetirements()).toBe(1);
+    expect(fixture.charged()).toBe(BYTES);
+    second.fault = 'none';
+    expect(fixture.registry.retryFailedRetirements()).toBe(0);
+    expect(fixture.charged()).toBe(0);
+  });
+
+  it('closes once when a retry is re-entered from the close', () => {
+    const fixture = setup();
+    const bitmap = fakeBitmap('before-effect');
+    fixture.open('A', bitmap);
+    expect(() => fixture.registry.disposeDocument('A')).toThrow('injected close failure');
+    bitmap.fault = 'none';
+    bitmap.onClose = () => void fixture.registry.retryFailedRetirements();
+
+    expect(fixture.registry.retryFailedRetirements()).toBe(0);
+    expect(bitmap.close).toHaveBeenCalledTimes(2);
+    expect(fixture.charged()).toBe(0);
   });
 
   it('still lets a caller take a withheld release back', () => {
