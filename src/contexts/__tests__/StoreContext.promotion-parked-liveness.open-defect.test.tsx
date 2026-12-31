@@ -126,12 +126,16 @@ describe('promotion retirement after a semantic photo change', () => {
     expect(editor.snapshot()).toContainEqual({ bitmap: editor.accepted, documentIds: ['photo-a'], leases: 0 });
   });
 
-  it('retires the outgoing bitmap when stale cleanup destructively replaces its photo', async () => {
+  it('refuses a destructive replacement during stale cleanup, and retires the outgoing bitmap once it is made after', async () => {
     const editor = mount();
     editor.stale.close.mockImplementation(() => {
       editor.api().dispatch({ type: 'REPLACE_DOCUMENT', payload: editor.incomingPhoto });
     });
     await editor.promote();
+    expect(editor.live().documentId).toBe('photo-a');
+    expect(editor.live().layers[layerId]?.bitmap).toBe(editor.accepted);
+    expect(editor.accepted.close).not.toHaveBeenCalled();
+    act(() => editor.api().dispatch({ type: 'REPLACE_DOCUMENT', payload: editor.incomingPhoto }));
     expect(editor.live().documentId).toBe('photo-b');
     expect(editor.accepted.close).toHaveBeenCalledOnce();
     expect(editor.incoming.close).not.toHaveBeenCalled();

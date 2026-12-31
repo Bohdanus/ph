@@ -1,7 +1,8 @@
 import { act, renderHook } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { StoreProvider, useStore } from '../../contexts/StoreContext.tsx';
+import { pageView } from '../../contexts/open-physical-scope.ts';
 import { createHistoryItem } from '../../contexts/history-utils.ts';
 import { documentFrameFromSize } from '../../contexts/document-frame.ts';
 import type { Layer } from '../../contexts/layer-types.ts';
@@ -26,7 +27,22 @@ vi.mock('../../contexts/layer-renderer.ts', async (importOriginal) => {
   return { ...actual, drawLayersToCanvas };
 });
 
-afterEach(() => vi.unstubAllGlobals());
+// The physical retirement queue outlives each provider. Recover only deliberately faulted
+// test-owned bitmaps; never reset the real page scope or optimistic-ledger state.
+const faulted = new Set<Raster>();
+beforeEach(() => {
+  expect(pageView().hasUnsettledMemory()).toBe(false);
+});
+afterEach(() => {
+  try {
+    for (const owned of faulted) owned.close.mockImplementation(() => undefined);
+    if (faulted.size > 0) expect(pageView().retryUnsettledMemory()).toBe(false);
+  } finally {
+    faulted.clear();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
 
 const size = { width: 20, height: 10 };
 
@@ -430,17 +446,23 @@ describe('a raster that will not close does not strand the others', () => {
     return vi.spyOn(console, 'error').mockImplementation(() => undefined);
   }
 
-  /** Refuses its first close and closes at the next: the retry before the next import admits (PEWORK-1672) must be able to end it. */
+  /** Fails until the test explicitly restores its own mock close. */
   function failingRaster(failure: Error): Raster {
-    let refused = false;
-    return {
+    const owned = {
       ...size,
       close: vi.fn(() => {
-        if (refused) return;
-        refused = true;
         throw failure;
       }),
     };
+    faulted.add(owned);
+    return owned;
+  }
+
+  function recoverRetirement(owned: Raster[]) {
+    for (const item of owned) item.close.mockImplementation(() => undefined);
+    expect(pageView().retryUnsettledMemory()).toBe(false);
+    expect(pageView().hasUnsettledMemory()).toBe(false);
+    expect(pageView().heavyHeld()).toBe(false);
   }
 
   it('(G) a cancelled import still closes the rest, resolves false and reports the failure', async () => {
@@ -456,6 +478,7 @@ describe('a raster that will not close does not strand the others', () => {
     });
     // The document is replaced while the second conversion is in flight: it is awaited, then everything made is closed.
     await commitNewDocument(result);
+    const replacement = snapshot(result);
     await act(async () => {
       pending(sources.second).resolve(owned[1]!);
       await expect(promise).resolves.toBe(false);
@@ -463,16 +486,29 @@ describe('a raster that will not close does not strand the others', () => {
 
     for (const bitmap of owned) expect(bitmap.close).toHaveBeenCalledTimes(1);
     expect(borrowed.close).not.toHaveBeenCalled();
-    expect(errors).toHaveBeenCalledWith(expect.stringContaining('abandoned PSD import'), closeFailure);
+    // First attempt records custody silently. A retry while the fault persists reports the exact error.
+    expect(errors).not.toHaveBeenCalledWith('Physical custody: retirement remains unsettled', expect.any(Error));
+    expect(pageView().hasUnsettledMemory()).toBe(true);
+    errors.mockClear();
+    expect(pageView().retryUnsettledMemory()).toBe(true);
+    expect(errors).toHaveBeenCalledExactlyOnceWith('Physical custody: retirement remains unsettled', closeFailure);
+    expect(owned[0]!.close).toHaveBeenCalledTimes(2);
+    expect(owned[1]!.close).toHaveBeenCalledTimes(1);
+    recoverRetirement([owned[0]!]);
+    expect(owned[0]!.close).toHaveBeenCalledTimes(3);
+    expect(owned[1]!.close).toHaveBeenCalledTimes(1);
+    expect(borrowed.close).not.toHaveBeenCalled();
+    expectUnchanged(result, replacement);
     errors.mockRestore();
   });
 
   it('(H) a refused decode keeps its own error when a close fails, and reports both close failures', async () => {
     const errors = reported();
     const result = setup();
+    const before = snapshot(result);
     const borrowed = raster();
     const sources = { first: mutableSource(), second: mutableSource(), refused: mutableSource() };
-    const { pending } = stubCreateImageBitmap(Object.values(sources));
+    const { pending, stub } = stubCreateImageBitmap(Object.values(sources));
     const { promise } = await startImport(
       result,
       document2([
@@ -495,10 +531,33 @@ describe('a raster that will not close does not strand the others', () => {
 
     for (const bitmap of owned) expect(bitmap.close).toHaveBeenCalledTimes(1);
     expect(borrowed.close).not.toHaveBeenCalled();
-    expect(errors).toHaveBeenCalledWith(
-      expect.stringContaining('abandoned PSD import'),
-      expect.objectContaining({ errors: closeFailures })
-    );
+    expect(errors).not.toHaveBeenCalledWith('Physical custody: retirement remains unsettled', expect.any(Error));
+    expect(pageView().hasUnsettledMemory()).toBe(true);
+    errors.mockClear();
+    const revision = documentImportRevision();
+    const nativeCalls = stub.mock.calls.length;
+    await act(async () => {
+      await expect(
+        result.current.app.setImageFromUpload({
+          fileName: 'refused.psd',
+          document: document2([imageLayer('refused', 0, mutableSource())]),
+        })
+      ).resolves.toBe(false);
+    });
+    expect(stub).toHaveBeenCalledTimes(nativeCalls);
+    expect(documentImportRevision()).toBe(revision);
+    expectUnchanged(result, before);
+    expect(pageView().hasUnsettledMemory()).toBe(true);
+    expect(errors.mock.calls).toHaveLength(2);
+    for (const [index, failure] of closeFailures.entries()) {
+      expect(errors.mock.calls[index]?.[0]).toBe('Physical custody: retirement remains unsettled');
+      expect(errors.mock.calls[index]?.[1]).toBe(failure);
+    }
+    for (const bitmap of owned) expect(bitmap.close).toHaveBeenCalledTimes(2);
+    recoverRetirement(owned);
+    for (const bitmap of owned) expect(bitmap.close).toHaveBeenCalledTimes(3);
+    expect(borrowed.close).not.toHaveBeenCalled();
+    expectUnchanged(result, before);
     errors.mockRestore();
   });
 });
@@ -736,7 +795,8 @@ describe('layered PSD conversion admissions (PEWORK-1690)', () => {
       if (source === sources[1]) throw conversionError;
       return convert(source);
     });
-    owned[0]!.close.mockImplementationOnce(() => {
+    faulted.add(owned[0]!);
+    owned[0]!.close.mockImplementation(() => {
       throw closeError;
     });
 
@@ -752,10 +812,19 @@ describe('layered PSD conversion admissions (PEWORK-1690)', () => {
       expect(owned[0]!.close).toHaveBeenCalledTimes(1);
       expect(owned[2]!.close).not.toHaveBeenCalled();
       expect(borrowed.close).not.toHaveBeenCalled();
-      expect(report).toHaveBeenCalledWith(
-        'Unable to release every raster of an abandoned PSD import',
-        expect.any(Error)
-      );
+      expect(report).not.toHaveBeenCalledWith('Physical custody: retirement remains unsettled', expect.any(Error));
+      expect(pageView().hasUnsettledMemory()).toBe(true);
+      report.mockClear();
+      expect(pageView().retryUnsettledMemory()).toBe(true);
+      expect(report).toHaveBeenCalledExactlyOnceWith('Physical custody: retirement remains unsettled', closeError);
+      expect(owned[0]!.close).toHaveBeenCalledTimes(2);
+      owned[0]!.close.mockImplementation(() => undefined);
+      expect(pageView().retryUnsettledMemory()).toBe(false);
+      expect(pageView().hasUnsettledMemory()).toBe(false);
+      expect(pageView().heavyHeld()).toBe(false);
+      expect(owned[0]!.close).toHaveBeenCalledTimes(3);
+      expect(owned[2]!.close).not.toHaveBeenCalled();
+      expect(borrowed.close).not.toHaveBeenCalled();
       expectUnchanged(result, before);
     } finally {
       report.mockRestore();

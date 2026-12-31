@@ -1773,13 +1773,14 @@ describe('text processor', () => {
     expect(result).toBe(canvas as unknown as OffscreenCanvas);
   });
 
-  it('returns a blank canvas when the platform provides no 2D context', () => {
+  it('returns a transparent source for empty text when the platform provides no 2D context', () => {
     const getContext = vi.spyOn(RecordingOffscreenCanvas.prototype, 'getContext').mockReturnValue(null as never);
     try {
-      const [result] = text({ size: { width: 300, height: 150 } })(baseArgs);
+      const [result] = text({ size: { width: 300, height: 150 } })({ ...baseArgs, text: '' });
 
       const canvas = RecordingOffscreenCanvas.instances.at(-1)!;
       expect(result).toBe(canvas as unknown as OffscreenCanvas);
+      expect([canvas.width, canvas.height]).toEqual([300, 150]);
       expect(canvas.ctx.fillText).not.toHaveBeenCalled();
     } finally {
       getContext.mockRestore();
@@ -2317,13 +2318,13 @@ describe('textRasterCache LRU eviction', () => {
     expect(render(args)[0]).toBe(retry);
   });
 
-  it('returns a live uncached raster when the context is unavailable', () => {
+  it('retries a nonempty raster after the context was unavailable without caching the failed raster', () => {
     vi.spyOn(RecordingOffscreenCanvas.prototype, 'getContext').mockReturnValueOnce(null);
     const render = text({ size: baseSize });
-    const [uncached] = render(lruBaseArgs);
-    expect([uncached!.width, uncached!.height]).toEqual([100, 50]);
+    expect(() => render(lruBaseArgs)).toThrow('Unable to initialize text raster canvas');
+    const failed = RecordingOffscreenCanvas.instances.at(-1);
     const [cached] = render(lruBaseArgs);
-    expect(cached).not.toBe(uncached);
+    expect(cached).not.toBe(failed);
     expect(render(lruBaseArgs)[0]).toBe(cached);
   });
 

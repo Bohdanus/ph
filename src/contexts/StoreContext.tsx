@@ -585,6 +585,11 @@ type StoreContextState = StoreData & {
   getCurrentState: () => StoreData;
   isStoreMounted: () => boolean;
   /**
+   * True while the releases of an accepted transition run: the Store then refuses every other document edit. A writer asks it
+   * before it drops a preview or a draft for an edit that would be refused.
+   */
+  isReleasingBackings?: () => boolean;
+  /**
    * True while no document is live but others are parked, read from the dispatcher's own state. The store then refuses every
    * action that `SHELL_ACTION_POLICY` does not allow.
    */
@@ -1667,7 +1672,8 @@ function retireDepartedPresentationBitmaps(
   state: StoreData,
   held?: ReplayAnchor | null
 ): void {
-  // A cleanup callback may have switched/parked the document. Never use another document's reachability.
+  // The release block refuses a document change from a cleanup callback, so this is a second line of defence: a sweep must never
+  // use another document's reachability.
   if (state.documentId !== documentId) return;
   // The thunk is the cost control, not a style choice: `state` is the post-transition
   // record, and a document the scope has published nothing for has nothing to
@@ -1862,6 +1868,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // Documents the dispatcher disposed whose memory charge waits for their bitmaps to close.
   const departedDocumentsRef = useRef<Set<string>>(new Set());
   const liveDisposalRef = useRef(false);
+  // PEWORK-1664: held from the publication of a transition until its last release has returned or thrown. A release callback is
+  // synchronous, so an edit made from one would be accepted in the middle of the older transition's cleanup.
+  const releasingBackingsRef = useRef(false);
+  const isReleasingBackings = useCallback(() => releasingBackingsRef.current, []);
+  /** Runs releases that belong to an accepted transition outside `dispatchAction`, which holds the same block for its own. */
+  const whileReleasing = useCallback((release: () => void) => {
+    const outer = releasingBackingsRef.current;
+    releasingBackingsRef.current = true;
+    try {
+      release();
+    } finally {
+      releasingBackingsRef.current = outer;
+    }
+  }, []);
   const isStoreMountedRef = useRef(true);
   const replayAnchor = useRef<ReplayAnchor | null>(null);
   const historyReplayAttemptRef = useRef(0);
@@ -1927,15 +1947,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     (documentId: string) => {
       // The replacement is already committed; a cleanup that threw would take the tree down with it.
       try {
-        presentationScope.releaseDocument(documentId);
+        whileReleasing(() => presentationScope.releaseDocument(documentId));
       } catch (error) {
         console.error('Unable to release the replaced document presentation', error);
       }
       if (departedDocumentsRef.current.delete(documentId)) {
-        presentationScope.whenClosed(documentId, () => getAssetRegistry().settleDocumentReleases(documentId));
+        whileReleasing(() =>
+          presentationScope.whenClosed(documentId, () => getAssetRegistry().settleDocumentReleases(documentId))
+        );
       }
     },
-    [presentationScope]
+    [presentationScope, whileReleasing]
   );
   useEffect(() => {
     const renderedDocumentId = storeState.documentId;
@@ -2190,11 +2212,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       // remains safe to retire here because its legacy frame is already visible.
       if (allowLegacySelector) {
         // A late append can be accepted while a navigation back to its cursor is held.
-        retireDepartedPresentationBitmaps(
-          presentationScope,
-          state.documentId,
-          latestStateRef.current,
-          replayAnchor.current
+        whileReleasing(() =>
+          retireDepartedPresentationBitmaps(
+            presentationScope,
+            state.documentId,
+            latestStateRef.current,
+            replayAnchor.current
+          )
         );
       }
       detached = undefined;
@@ -2226,7 +2250,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       return { status: 'legacy-fallback', reason, cursor: durableCursor };
     } finally {
       try {
-        composite?.release();
+        whileReleasing(() => composite?.release());
       } catch (cleanupError) {
         // The compositor retains a failed private-backing retirement. Its
         // cleanup diagnostic cannot undo an accepted presentation or edit.
@@ -2304,6 +2328,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   };
 
   const dispatchAction = (action: StoreAction) => {
+    const outer = releasingBackingsRef.current;
+    try {
+      runAction(action);
+    } finally {
+      // Whatever a branch below took is given back here, also when a release threw: a failed close never locks the editor.
+      releasingBackingsRef.current = outer;
+    }
+  };
+  const runAction = (action: StoreAction) => {
     // Legacy writers still submit HistoryItem; conversion and registry ownership
     // happen here so the reducer remains a pure atomic state transition.
     // A leased adoption is never refused: dropping it would strand what its release holds.
@@ -2315,6 +2348,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     if (FOREGROUND_ACTION_POLICY[action.type] === 'owner' && !foregroundAdmits()) {
       // Refused, and said: a write that vanishes without a word is how a stroke or a menu command looks lost.
       announceForegroundRefusal();
+      return;
+    }
+    // An edit made from a release of an accepted transition is refused, not queued, before any grant or receipt is spent. What
+    // only gives a raster, a draft or a status back is admitted, as it is while a file decodes.
+    if (FOREGROUND_ACTION_POLICY[action.type] === 'owner' && releasingBackingsRef.current) {
+      console.warn(`Refused ${action.type}: the releases of the previous transition have not finished`);
       return;
     }
     // A parked photo is retired only against the receipt of the workspace's accepted close of exactly that photo (PEWORK-1751), so
@@ -2406,18 +2445,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           ? action
           : { type: 'PROMOTE_LAYER_PRESENTATIONS', payload: { promotions } };
       const nextState = reducer(currentState, accepted);
+      releasingBackingsRef.current = true;
       latestStateRef.current = nextState;
       try {
         rawDispatch(accepted);
       } finally {
         // Publication is the point of no return. Cleanup callbacks may re-enter
-        // dispatch, so they run only after the synchronous authority and React
-        // reducer have received the accepted promotion. No captured pre-cleanup
-        // state is written after this point.
+        // dispatch, where an edit is refused, so they run only after the
+        // synchronous authority and React reducer have received the accepted
+        // promotion. No captured pre-cleanup state is written after this point.
         closeStaleBitmaps();
       }
-      // Retirement can also invoke external close callbacks. Re-entrant actions
-      // from stale cleanup have already been accepted, so retire against the
+      // Retirement can also invoke external close callbacks. An action that is not
+      // an edit may have been accepted from stale cleanup, so retire against the
       // latest synchronous state rather than the pre-cleanup promotion snapshot.
       retireDepartedPresentationBitmaps(
         presentationScope,
@@ -2499,6 +2539,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       return;
     }
     if (action.type === 'REORDER_LAYERS') {
+      // Held from here: a conversion below releases assets, and the state published after it is projected from before it.
+      releasingBackingsRef.current = true;
       const intent = { ...action.payload };
       // Reordering is a domain mutation, so the store must enforce the live
       // lock state even when a caller retained an older layer-map callback or
@@ -2582,7 +2624,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       });
       latestStateRef.current = nextState;
       rawDispatch(committedAction);
-      retireDepartedPresentationBitmaps(presentationScope, currentState.documentId, nextState);
+      retireDepartedPresentationBitmaps(presentationScope, currentState.documentId, latestStateRef.current);
       if (converted.status === 'current' && converted.document) {
         void publishDurableAppendPresentation(nextState, converted.document);
       }
@@ -2736,6 +2778,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             published.transaction.rollback();
             return;
           }
+          releasingBackingsRef.current = true;
           latestStateRef.current = published.state;
           acceptedEditActions.add(action);
           rawDispatch(published.action);
@@ -2758,8 +2801,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             }
             durableAppendReady = true;
             // Retirement runs after the transition is published, and only against
-            // the record that transition actually produced.
-            retireDepartedPresentationBitmaps(presentationScope, currentState.documentId, published.state);
+            // the latest record: a release above may have published a presentation.
+            retireDepartedPresentationBitmaps(presentationScope, currentState.documentId, latestStateRef.current);
           } catch (error) {
             console.error('Unable to finalize a published durable append; the append itself is committed', error);
           }
@@ -2813,20 +2856,23 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         durableDiagnostics: converted.diagnostics,
       });
       if (latestStateRef.current !== currentState) return;
+      releasingBackingsRef.current = true;
       latestStateRef.current = nextState;
       acceptedEditActions.add(action);
       rawDispatch(committedAction);
       // Retirement runs after the transition is published, and only against the
-      // record that transition actually produced: a delete, a merge, and a
-      // commit that swaps a layer's cache all leave a published bitmap behind
-      // with no remaining reference.
-      retireDepartedPresentationBitmaps(presentationScope, currentState.documentId, nextState);
+      // latest record of this document: a delete, a merge, and a commit that
+      // swaps a layer's cache all leave a published bitmap behind with no
+      // remaining reference.
+      retireDepartedPresentationBitmaps(presentationScope, currentState.documentId, latestStateRef.current);
       if (allowBackgroundPresentation && converted.status === 'current' && converted.document) {
         void publishDurableAppendPresentation(nextState, converted.document);
       }
       return;
     }
     if (action.type === 'APPLY_HISTORY_REPLAY') {
+      // A navigation and its rollback both come here. Held from here for the same reason as a reorder.
+      releasingBackingsRef.current = true;
       // The action type requires `updates`; defaulting it here keeps a malformed
       // navigation a no-op instead of a dispatch that throws mid-reducer.
       const replayUpdates = action.payload.updates ?? {};
@@ -2892,6 +2938,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         hasPendingHistoryReplayPresentation(currentState.documentId, currentState.documentRevision)
       )
         return;
+      releasingBackingsRef.current = true;
       const nextFrame = replacementFrame(currentState, action.payload);
       const converted = appendBoundaryDiagnostics(
         buildDurableDocument(
@@ -2950,7 +2997,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         // the departing document. A same-id reset does not trigger that cleanup, so
         // retire assets against the replacement record explicitly.
         if (currentState.documentId === nextState.documentId) {
-          retireDepartedPresentationBitmaps(presentationScope, nextState.documentId, nextState);
+          retireDepartedPresentationBitmaps(presentationScope, nextState.documentId, latestStateRef.current);
         }
         // Clear unbounded text raster cache on document replacement (ADR-0003: bounded cache)
         clearTextRasterCache();
@@ -2999,6 +3046,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       // Compute first: a reducer that throws must leave the live document's assets undisposed.
       const next = reducer(currentState, action);
       if (liveDisposalRef.current) return;
+      releasingBackingsRef.current = true;
       const disposalFault = disposeDepartingDocument(currentState.documentId);
       latestStateRef.current = next;
       previewLayersRef.current = {};
@@ -3032,6 +3080,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const releasing = releasingDocumentIdsRef.current;
       const activeReleases = activeReleasesRef.current;
       if (activeReleases.has(documentId)) throw new Error('Document release is already in progress');
+      releasingBackingsRef.current = true;
       releasing.add(documentId);
       activeReleases.add(documentId);
       const registry = getAssetRegistry();
@@ -3117,7 +3166,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     // taken meanwhile would not delegate the owner's. Refused without any effect; 0 names no attempt.
     // Nor while this Store's own topology command (or another Store's on the page) holds the page: a number taken then would defeat
     // the command already admitted (PEMSG-8111).
-    if (!foregroundAdmits() || !authority.idle()) return 0;
+    // Nor from a release of an accepted transition, whose replay the Store has just refused.
+    if (!foregroundAdmits() || !authority.idle() || releasingBackingsRef.current) return 0;
     historyReplayAttemptRef.current += 1;
     historyReplayAttemptPendingRef.current = true;
     historyReplayAttemptDocumentIdRef.current = documentId;
@@ -3141,7 +3191,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     historyReplayAttemptPendingRef.current = false;
     historyReplayAttemptDocumentIdRef.current = null;
     historyReplayAttemptDocumentRevisionRef.current = null;
-    retireDepartedPresentationBitmaps(presentationScope, latest.documentId, latest);
+    whileReleasing(() => retireDepartedPresentationBitmaps(presentationScope, latest.documentId, latest));
     return true;
   };
   const publishRuntimePresentation = (layers: LayersRecord) =>
@@ -3184,9 +3234,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       // The registry tombstones disposed document IDs, so this cleanup safely
       // backs up synchronous dispatch disposal and React development probes.
       if (isStillOpen(storeState.documentId)) return;
-      getAssetRegistry().disposeDocument(storeState.documentId);
+      whileReleasing(() => getAssetRegistry().disposeDocument(storeState.documentId));
     },
-    [storeState.documentId, isStillOpen]
+    [storeState.documentId, isStillOpen, whileReleasing]
   );
   useLayoutEffect(() => {
     drainQueuedAppendRef.current = drainQueuedAppend;
@@ -3213,6 +3263,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     selectionClipboardCharge,
     getCurrentState,
     isStoreMounted: () => isStoreMountedRef.current,
+    isReleasingBackings,
     isWorkspaceShell,
     canvasRef,
     toolOverlayRef,

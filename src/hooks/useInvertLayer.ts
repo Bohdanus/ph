@@ -12,7 +12,7 @@ import {
   type RasterCommandRefusal,
   type RasterCommandResult,
 } from './raster-command-refusal.ts';
-import { clearCommandStatus, commandStatusScope, reportCommandRefusal } from './command-status-store.ts';
+import { beginCommandStatus, commandStatusScope } from './command-status-store.ts';
 
 /**
  * `Image ▸ Adjustments ▸ Invert`, shared by the `mod+I` shortcut and the menu item so the two
@@ -94,7 +94,9 @@ export const useInvertLayer = () => {
   const invertActiveLayer = useCallback(async (): Promise<RasterCommandResult> => {
     // The reason is scoped to the state the call ran against, so the footer drops it as soon as
     // the document, its history position or the active layer moves on.
-    const scope = commandStatusScope({ documentId, documentRevision, branchRevision, historyIndex, activeLayerId });
+    const completeStatus = beginCommandStatus(
+      commandStatusScope({ documentId, documentRevision, branchRevision, historyIndex, activeLayerId })
+    );
     let result: RasterCommandResult;
     try {
       result = await run();
@@ -103,8 +105,7 @@ export const useInvertLayer = () => {
       console.error('Invert could not be applied to the active layer', error);
       result = { ok: false, refusal: rasterCommandFailure('invert', 'commit-refused') };
     }
-    if (result.ok) clearCommandStatus();
-    else reportCommandRefusal(result.refusal, scope);
+    completeStatus(result);
     return result;
   }, [activeLayerId, branchRevision, documentId, documentRevision, historyIndex, run]);
 
