@@ -4,7 +4,8 @@
  * for exact source-boundary and analyzer artifacts after a conservative delivery grace period.
  */
 
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -16,6 +17,7 @@ import {
   parseReceiptReport,
   planReceiptSelection,
   RECEIPTS_SCHEMA_VERSION,
+  RECONCILE_WINDOW_LIMITS,
 } from './lib/ci-reconcile-window-coverage.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -25,6 +27,14 @@ const ACTIVE_STATUSES = new Set(['queued', 'in_progress', 'waiting', 'pending', 
 const SHA_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
 const REPOSITORY_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const ROLLOUT_MARKER = 'ci-push-boundary-rollout:v1';
+/** The manual job and step of ci-failure-analysis.yml that run this script; they show whether a pass really ran. */
+export const RECONCILE_JOB_NAME = 'reconcile-evidence';
+export const RECONCILE_STEP_NAME = 'Reconcile recent main push evidence';
+/**
+ * Slack allowed between a report's `checkedAt` and its attempt's start and end. GitHub gives those times in whole
+ * seconds, so this covers that truncation only; a runner clock further off leaves the report unused.
+ */
+export const REPORT_CLOCK_TOLERANCE_MS = 1000;
 
 export const RECONCILE_LIMITS = Object.freeze({
   lookbackDays: 28,
@@ -175,12 +185,6 @@ function artifactState(artifact, workflowRunId, headSha) {
   }
   if (artifact.expired) return 'expired';
   return artifact.size_in_bytes > 0 ? 'present' : 'missing';
-}
-
-function exactArtifact(artifacts, name, workflowRunId, headSha) {
-  return artifacts.find(
-    (artifact) => artifact?.name === name && artifactState(artifact, workflowRunId, headSha) === 'present'
-  );
 }
 
 /**
@@ -350,9 +354,92 @@ function observerIncompleteDetail(reason, observerId) {
 }
 
 /**
+ * Whether the reconciliation step of one exact run attempt started: `null` when GitHub cannot show it either way.
+ */
+function reconciliationStepRan({ repo, runId, attempt, getJson }) {
+  let result;
+  try {
+    result = getJson(`/repos/${repo}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100`);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(result?.jobs) || result.total_count !== result.jobs.length) return null;
+  if (result.jobs.length === 0) return false;
+  const job = result.jobs.find((entry) => entry?.name === RECONCILE_JOB_NAME);
+  if (!job || !Array.isArray(job.steps)) return null;
+  if (job.steps.length === 0) return job.conclusion === 'cancelled' || job.conclusion === 'skipped' ? false : null;
+  const step = job.steps.find((entry) => entry?.name === RECONCILE_STEP_NAME);
+  if (step?.conclusion === 'success' || step?.conclusion === 'failure') return true;
+  if (step?.conclusion === 'skipped') return false;
+  if (step?.conclusion === 'cancelled') return Number.isFinite(Date.parse(step.started_at ?? ''));
+  return null;
+}
+
+/**
+ * Judge one earlier attempt of a manual run. `{ report }` is a verified report; `{ skip }` has nothing to report yet or
+ * never ran; `{ reason }` is unknown; `{ reason, lostAt }` is a pass that ended without a usable report.
+ */
+function judgePriorAttempt({ repo, workflowId, run, attempt, headSha, nowMs, getJson, readPriorReport }) {
+  const runId = String(run.id);
+  // The list row describes the latest attempt only; an earlier one has its own status and times.
+  const meta =
+    attempt === Number(run.run_attempt) ? run : getJson(`/repos/${repo}/actions/runs/${runId}/attempts/${attempt}`);
+  if (
+    String(meta?.workflow_id) !== workflowId ||
+    !runIdentityMatches(meta, repo, { runId, attempt, headSha, event: 'workflow_dispatch' })
+  ) {
+    return { reason: 'report-attempt-metadata-unverified' };
+  }
+  if (ACTIVE_STATUSES.has(meta.status)) return { skip: true };
+  if (meta.status !== 'completed') return { reason: 'report-attempt-status-unknown' };
+
+  const lost = (reason) => ({ reason, lostAt: meta.updated_at });
+  const artifactName = `ci-evidence-reconciliation-${runId}-attempt-${attempt}`;
+  const inventory = readNamedArtifacts({
+    repo,
+    runId,
+    name: artifactName,
+    getJson,
+    subject: `reconciliation run ${runId}`,
+  });
+  if (inventory.state !== 'complete') return { reason: 'report-artifact-unusable' };
+  const [artifact] = inventory.exact;
+  if (!artifact) {
+    const ran = reconciliationStepRan({ repo, runId, attempt, getJson });
+    if (ran === null) return { reason: 'report-execution-unverified' };
+    return ran ? lost('report-artifact-unusable') : { skip: true };
+  }
+  const state = artifactState(artifact, runId, headSha);
+  if (state === 'expired' || state === 'missing') return lost('report-artifact-unusable');
+  if (state !== 'present') return { reason: 'report-artifact-unusable' };
+  if (artifact.size_in_bytes > RECONCILE_WINDOW_LIMITS.reportBytes) return lost('report-byte-limit');
+
+  const parsed = parseReceiptReport(readPriorReport({ runId, attempt, artifactId: artifact.id, artifactName }), {
+    repository: repo,
+    workflowId,
+    runId,
+    attempt,
+    headSha,
+    nowMs,
+  });
+  if (!parsed.ok) return lost(parsed.reason);
+  const startedAt = Date.parse(meta.run_started_at ?? '');
+  const endedAt = Date.parse(meta.updated_at ?? '');
+  if (!Number.isFinite(startedAt) || !Number.isFinite(endedAt) || endedAt < startedAt) {
+    return { reason: 'report-attempt-timing-unverified' };
+  }
+  const checkedAt = Date.parse(parsed.report.checkedAt);
+  if (checkedAt < startedAt - REPORT_CLOCK_TOLERANCE_MS || checkedAt > endedAt + REPORT_CLOCK_TOLERANCE_MS) {
+    return lost('report-time-outside-attempt');
+  }
+  return { report: parsed.report };
+}
+
+/**
  * Read earlier manual reconciliation reports whose run and artifact identities GitHub itself confirms.
  * `readPriorReport({ runId, attempt, artifactId, artifactName })` returns the report JSON text. Anything that
  * cannot be verified is listed in `rejected` and leaves the history incomplete; it never earns coverage.
+ * Only `unusable` entries, passes known to have ended without a usable report, move the next batch on.
  */
 function collectPriorReceiptReports({ repo, workflowId, since, nowMs, getJson, readPriorReport, reconciler, limits }) {
   const maxReports = limits.priorReports ?? RECONCILE_LIMITS.priorReports;
@@ -391,35 +478,16 @@ function collectPriorReceiptReports({ repo, workflowId, since, nowMs, getJson, r
         break;
       }
       lookups += 1;
-      const artifactName = `ci-evidence-reconciliation-${runId}-attempt-${attempt}`;
       let result;
       try {
-        const inventory = readNamedArtifacts({
-          repo,
-          runId,
-          name: artifactName,
-          getJson,
-          subject: `reconciliation run ${runId}`,
-        });
-        const usable =
-          inventory.state === 'complete' ? exactArtifact(inventory.exact, artifactName, runId, headSha) : undefined;
-        result = usable
-          ? parseReceiptReport(readPriorReport({ runId, attempt, artifactId: usable.id, artifactName }), {
-              repository: repo,
-              workflowId,
-              runId,
-              attempt,
-              headSha,
-              nowMs,
-            })
-          : { ok: false, reason: 'report-artifact-unusable' };
+        result = judgePriorAttempt({ repo, workflowId, run, attempt, headSha, nowMs, getJson, readPriorReport });
       } catch {
-        result = { ok: false, reason: 'report-read-failed' };
+        result = { reason: 'report-read-failed' };
       }
-      if (result.ok) reports.push(result.report);
-      else {
+      if (result.report) reports.push(result.report);
+      else if (result.reason) {
         rejected.push({ runId, attempt, reason: result.reason });
-        unusable.push({ runId, attempt, updatedAt: run.updated_at });
+        if (result.lostAt !== undefined) unusable.push({ runId, attempt, updatedAt: result.lostAt });
       }
     }
   }
@@ -490,7 +558,8 @@ function finalizeReport(report) {
 /**
  * Reconcile exact source and observer artifacts for recent post-rollout main push attempts.
  * `getJson`, `isAncestor`, and the clock are injectable so all policy is fixture-testable.
- * `reconciler` is this workflow run's own identity, written into the receipts. `readPriorReport` enables selection
+ * `reconciler` is this workflow run's own identity and `executedSha` the commit actually checked out; both are written
+ * into the receipts, and a later pass credits them only when the two commits agree. `readPriorReport` enables selection
  * from earlier verified receipts; without it a backlog larger than one pass falls back to clock rotation.
  */
 export function reconcileCiEvidence({
@@ -503,6 +572,7 @@ export function reconcileCiEvidence({
   ancestorCheck = (ancestor, descendant) => isAncestor(ancestor, descendant, { cwd, run }),
   limits = RECONCILE_LIMITS,
   reconciler = null,
+  executedSha = null,
   readPriorReport = null,
 } = {}) {
   if (typeof repo !== 'string' || !REPOSITORY_PATTERN.test(repo))
@@ -538,6 +608,7 @@ export function reconcileCiEvidence({
       repository: repo,
       workflowId: null,
       reconciler,
+      executedSha,
       selected: [],
       inspected: [],
     },
@@ -905,17 +976,63 @@ export function reconcilerFromEnvironment(runId, env = process.env) {
   return { runId, attempt, headSha: env.GITHUB_SHA.toLowerCase() };
 }
 
-function main(argv = process.argv.slice(2)) {
+/** The commit this process actually runs from, or null when git cannot say. */
+function readExecutedSha(run) {
+  try {
+    const result = run('git', ['rev-parse', '--verify', 'HEAD'], { cwd: REPO_ROOT, timeout: 60_000 });
+    return result.status === 0 && SHA_PATTERN.test(result.stdout) ? result.stdout.toLowerCase() : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Reader for one uploaded reconciliation report. The bytes are data: they are downloaded into a fresh temporary
+ * directory, only the one expected regular file is read, within the report limit, and the directory is removed.
+ */
+function priorReportReader({ repo, run }) {
+  return ({ runId, artifactName }) => {
+    const directory = mkdtempSync(join(tmpdir(), 'ci-reconcile-report-'));
+    try {
+      const result = run('gh', ['run', 'download', runId, '--repo', repo, '--name', artifactName, '--dir', directory], {
+        cwd: REPO_ROOT,
+        timeout: 120_000,
+      });
+      if (result.status !== 0) throw new Error(`Could not download ${artifactName}.`);
+      const path = join(directory, `ci-reconciliation-${runId}.json`);
+      const file = lstatSync(path);
+      if (!file.isFile() || file.size > RECONCILE_WINDOW_LIMITS.reportBytes) {
+        throw new Error(`${artifactName} does not hold a bounded report file.`);
+      }
+      return readFileSync(path, 'utf8');
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  };
+}
+
+/** The command-line entry. Everything after `log` overrides a `reconcileCiEvidence` input in tests. */
+export function runReconciliationCli(
+  argv = process.argv.slice(2),
+  { env = process.env, run = runCommand, reportDir, log = console, ...overrides } = {}
+) {
   let args;
   try {
     args = parseArgs(argv);
   } catch (error) {
-    console.error(error.message);
+    log.error(error.message);
     return 2;
   }
   let report;
   try {
-    report = reconcileCiEvidence({ repo: args.repo, reconciler: reconcilerFromEnvironment(args.runId) });
+    report = reconcileCiEvidence({
+      repo: args.repo,
+      run,
+      reconciler: reconcilerFromEnvironment(args.runId, env),
+      executedSha: readExecutedSha(run),
+      readPriorReport: priorReportReader({ repo: args.repo, run }),
+      ...overrides,
+    });
   } catch (error) {
     report = finalizeReport({
       schemaVersion: 1,
@@ -934,12 +1051,12 @@ function main(argv = process.argv.slice(2)) {
       error: redactEvidence(error instanceof Error ? error.message : String(error)).slice(0, 1000),
     });
   }
-  const paths = writeReconciliationReport(report, { runId: args.runId });
-  console.log(
+  const paths = writeReconciliationReport(report, { runId: args.runId, reportDir });
+  log.log(
     `CI evidence reconciliation: ${report.status} (${report.issues.length} finding(s)); report: ${paths.markdownPath}`
   );
-  if (report.error) console.error(report.error);
+  if (report.error) log.error(report.error);
   return report.status === 'pass' ? 0 : 1;
 }
 
-if (isEntryPoint(import.meta.url)) process.exitCode = main();
+if (isEntryPoint(import.meta.url)) process.exitCode = runReconciliationCli();

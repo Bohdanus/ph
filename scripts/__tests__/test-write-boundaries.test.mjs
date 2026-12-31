@@ -339,6 +339,11 @@ const REVIEWED = {
       'Pure window-coverage reducer tripwire that temporarily replaces String.prototype.localeCompare and restores it in finally; no filesystem, network or subprocess operations.',
     patterns: ``,
   },
+  'ci-reconcile-receipt-adapter.test.mjs': {
+    scope:
+      'Drives the reconciliation CLI against an in-memory GitHub with injected git and gh runners. Reports, the fake downloads and one symlink are written only inside unique OS temporary directories removed afterwards, plus one read of the committed workflow file; no subprocess, network or database access.',
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:writeFileSync=3 filesystem-write:symlinkSync=1 filesystem-write:rmSync=1`,
+  },
   'ci-reconcile.test.mjs': {
     scope:
       'Pure reconciliation and Markdown rendering fixtures with injected API and ancestry functions; no filesystem, network or subprocess operations.',
