@@ -132,7 +132,7 @@ describe('review gaps: the discard and throw paths put the scrolled window back'
     });
 
     await expect(waitForCanvasRelativePixels(harness.page, lowTarget, accept, { timeoutMs: 0 })).rejects.toThrow(
-      'no measurable bounding box after capture (poll 1)'
+      'after 1 poll (1 poll found no measurable canvas box)'
     );
     expect(harness.scroll.scrollRequests().length).toBeGreaterThanOrEqual(2);
     expect(harness.scroll.scrollY()).toBe(37);
@@ -164,8 +164,8 @@ describe('review gaps: the discard and throw paths put the scrolled window back'
   });
 });
 
-describe('review gaps: a box that vanishes on a LATER poll names that poll', () => {
-  it('reports the poll number of a missing box before capture', async () => {
+describe('review gaps: a box that vanishes on a LATER poll is counted from that poll', () => {
+  it('counts every poll, and only the polls that found no box', async () => {
     const harness = createHarness({
       box: { x: 20, y: 40, width: 240, height: 180 },
       on: (event, count, state) => {
@@ -179,11 +179,11 @@ describe('review gaps: a box that vanishes on a LATER poll names that poll', () 
         (box) => viewportClip({ x: box.x, y: box.y, width: 40, height: 30 }),
         async () => false,
         {
-          timeoutMs: 10_000,
+          timeoutMs: 250,
           pollIntervalMs: 100,
         }
       )
-    ).rejects.toThrow('no measurable bounding box before capture (poll 3)');
+    ).rejects.toThrow('after 4 polls (2 polls found no measurable canvas box)');
   });
 });
 

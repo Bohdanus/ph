@@ -101,6 +101,7 @@ export function runCommand(cmd, args, options = {}) {
     cwd: options.cwd || REPO_ROOT,
     encoding: 'utf8',
     timeout: options.timeout || 300000,
+    killSignal: options.killSignal,
     maxBuffer: options.maxBuffer ?? 1024 * 1024,
     stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, ...options.env },
@@ -224,8 +225,8 @@ exit "$code_bad"
 `;
 }
 
-function resolveCommit(ref, cwd) {
-  const result = runCommand('git', ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], { cwd });
+function resolveCommit(ref, cwd, run = runCommand) {
+  const result = run('git', ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], { cwd });
   if (result.status !== 0 || !result.stdout) return null;
   return result.stdout;
 }
@@ -235,14 +236,14 @@ function resolveCommit(ref, cwd) {
  * of `bad`, so the range is not empty. Returns the resolved shas and the number of commits in
  * `good..bad`. Throws a message that says which check failed rather than leaving git to fail later.
  */
-export function assertBisectRange(good, bad, { cwd = REPO_ROOT } = {}) {
-  const goodSha = resolveCommit(good, cwd);
+export function assertBisectRange(good, bad, { cwd = REPO_ROOT, run = runCommand } = {}) {
+  const goodSha = resolveCommit(good, cwd, run);
   if (!goodSha) throw new Error(`Invalid good commit: ${good}`);
-  const badSha = resolveCommit(bad, cwd);
+  const badSha = resolveCommit(bad, cwd, run);
   if (!badSha) throw new Error(`Invalid bad commit: ${bad}`);
   if (goodSha === badSha) throw new Error(`Good and bad are the same commit (${goodSha}); there is nothing to bisect`);
 
-  const ancestor = runCommand('git', ['merge-base', '--is-ancestor', goodSha, badSha], { cwd });
+  const ancestor = run('git', ['merge-base', '--is-ancestor', goodSha, badSha], { cwd });
   if (ancestor.status === 1) {
     throw new Error(`Good commit ${goodSha} is not an ancestor of bad commit ${badSha}`);
   }
@@ -250,7 +251,7 @@ export function assertBisectRange(good, bad, { cwd = REPO_ROOT } = {}) {
     throw new Error(`git merge-base --is-ancestor failed (exit ${ancestor.status}): ${ancestor.stderr}`);
   }
 
-  const count = runCommand('git', ['rev-list', '--count', `${goodSha}..${badSha}`], { cwd });
+  const count = run('git', ['rev-list', '--count', `${goodSha}..${badSha}`], { cwd });
   if (count.status !== 0) throw new Error(`git rev-list failed (exit ${count.status}): ${count.stderr}`);
   const commits = Number(count.stdout);
   if (!Number.isInteger(commits) || commits < 1) {
