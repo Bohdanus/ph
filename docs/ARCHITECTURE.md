@@ -426,6 +426,19 @@ operation is refused, and releasing a pending one removes only itself, never the
 waited for. The page says it is idle only when no heavy entry remains. A Store's authority
 owns its operation and ends it on unmount. No production code takes one yet (PEWORK-1672).
 
+**While an operation holds the page only its own write changes the document.** The Store asks
+the page (`operationHeld`, true from the moment an operation is taken, waiting or not, in any
+Store) before every action, and `OPERATION_ACTION_POLICY` decides each kind: every owner write
+and the generic state changes among the settlements (the durable status, the selection
+clipboard, the cancel of a draft) are refused unless the action is the exact object the
+command permitted for itself, once (`EditorAuthority.permit`, refused while the operation
+waits and dead with the operation; `takePermit` is spent by the Store's gate alone). What only
+settles an earlier owner (the presentation kinds, the save and parked-release receipts, a
+leased adoption) and what is no document's state (the colours) stays admitted, so an earlier
+optional holder finishes and a colour change neither waits nor supersedes the command. The
+record is exhaustive and a census pins that no owner write is ever open. Refusals are logged
+for now; the visible reason is the History command's own.
+
 A departing document's memory charge is held by `AssetRegistry.holdDocumentReleases()`
 and settled through `DocumentPresentationScope.whenClosed()`, which waits until every
 bitmap that document published has actually closed; after a close that throws it
