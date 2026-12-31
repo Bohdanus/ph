@@ -452,6 +452,47 @@ describe('PEWORK-1966 accepted recovery capture', () => {
     expect(retry).toMatchObject({ status: 'recovered' });
   });
 
+  it('lets an opening start again when its creation failed', async () => {
+    const { idb, issuer, expectRow } = await setup();
+    const owner = createOpening('C', 31);
+    const writer = issuer.open(owner);
+    idb.state.nextPlan = { commitError: new DOMException('Injected commit failure', 'QuotaExceededError') };
+    expect(await idb.settled(writer.begin())).toMatchObject({ status: 'storage-error', quota: true });
+    await idb.settled(writer.retain());
+
+    const retried = issuer.open(owner);
+    expect(await idb.settled(retried.begin())).toMatchObject({ status: 'ok' });
+    expect(await idb.settled(retried.submit(await capture(retried)))).toEqual({ status: 'ok', value: 1 });
+    await expectRow(retried, 'C', 1, 31);
+  });
+
+  it('binds the generation it read, not one written while the owner was loading', async () => {
+    const { idb, storage, encode, issuer, expectRow, a } = await setup();
+    await idb.settled(a.writer.retain());
+    const loading = deferred();
+    const slowOwner = createOpening('A', 51);
+    slowOwner.accept(2, 51);
+    const slow = issuer.recover(a.writer.address, async () => {
+      await loading.promise;
+      return slowOwner;
+    });
+    expect(await idb.settled(slow)).toBe('hang');
+
+    const otherTab = createRecoveryWriterIssuer(storage, encode);
+    const fastOwner = createOpening('A', 21);
+    fastOwner.accept(2, 21);
+    const fast = await idb.settled(otherTab.recover(a.writer.address, () => fastOwner));
+    if (fast === 'hang' || fast.status !== 'recovered') throw new Error('Expected a recovered writer');
+    expect(await idb.settled(fast.writer.submit(await capture(fast.writer)))).toEqual({ status: 'ok', value: 2 });
+
+    loading.resolve();
+    const recovery = await idb.settled(slow);
+    if (recovery === 'hang' || recovery.status !== 'recovered') throw new Error('Expected a recovered writer');
+    const late = recovery.writer.submit(await capture(recovery.writer));
+    expect(await idb.settled(late)).toMatchObject({ status: 'refused', reason: 'stale-generation' });
+    await expectRow(fast.writer, 'A', 2, 21);
+  });
+
   it('has one writer per row, and keeps the address it was offered', async () => {
     const { idb, issuer, expectRow, a, b } = await setup();
     await idb.settled(a.writer.retain());

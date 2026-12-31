@@ -163,6 +163,8 @@ export function createRecoveryWriterIssuer<Source>(storage: Storage, encode: (so
         .then(async (removed) => {
           await encoder;
           boundKeys.delete(address.key);
+          // No row was ever created, so the opening may start again with a new address.
+          if (!begun) usedLifetimes.delete(lifetime);
           return removed;
         });
       ending = { removesRow: removeRow, done };

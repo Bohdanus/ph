@@ -557,7 +557,7 @@ test('keyed recovery: the accepted-capture writer keeps the accepted pixels acro
     const b = await open('B', 90);
     await b.writer.submit(await capture(b.writer));
 
-    // A's encoder is held while A is edited in place and B's receipt is offered to A's writer.
+    // A's encoder is held while A is edited in place.
     const bReceipt = await capture(b.writer);
     let release!: () => void;
     gate.open = new Promise<void>((resolve) => {
@@ -565,9 +565,11 @@ test('keyed recovery: the accepted-capture writer keeps the accepted pixels acro
     });
     const capturing = capture(a.writer);
     a.owner.paint(200);
-    const crossed = await a.writer.submit(bReceipt);
     release();
-    const written = await a.writer.submit(await capturing);
+    const aReceipt = await capturing;
+    // Offered while A's writer holds a receipt of its own, so only the receipt's identity can refuse it.
+    const crossed = await a.writer.submit(bReceipt);
+    const written = await a.writer.submit(aReceipt);
 
     const next = await capture(a.writer);
     fault.abortNextPut = true;
