@@ -458,7 +458,7 @@ body {
       content: attr(data-help);
       position: absolute;
       top: calc(100% + 4px);
-      left: 0;
+      left: var(--bar-help-left, 0);
       width: max-content;
       max-width: 22rem;
       white-space: pre-line;
