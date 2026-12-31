@@ -21,6 +21,22 @@ state, autosave or another session's preview. Apply may reuse only the exact sti
 shared acceptance transaction; otherwise refuse or use an explicitly admitted fresh operation. Do not silently
 recompute an expensive CPU fallback for a GPU filter.
 
+Context recovery belongs to the same authority. `useGpuRetryWhileRefused` currently calls
+`getWebGL2FilterRunner()` from a timer; that call can create a native context. A busy refusal alone is insufficient:
+when the retry is due and the lifecycle does not change, the hook can re-arm at the 50 ms margin. The integrated
+path must retain only an optional, session-bound health intent and wait for actual authority-idle notification and
+the lifecycle backoff before attempting an admitted probe. Busy is not a GPU creation failure and must not consume
+the failure budget. Cancel the intent when its owning session or target becomes stale; a health probe must never
+apply a filter. Do not introduce a GPU-specific scheduler or lock.
+
+Bind context creation, callbacks, rebuild and retirement to the exact context incarnation under that same authority.
+A late callback or cleanup for an old context must not change its successor's lifecycle or release its resources.
+Register exact per-resource settlement obligations before callback-capable detach or deletion. A throwing or ambiguous
+cleanup retains its own debt until its actual effect is confirmed; an aggregate failed-delete count cannot establish
+which native object was released and must not authorize blind replay of all deletions. Preserve the primary run result
+or refusal separately from cleanup diagnostics. These are integration requirements based on controlled schedules,
+not a claim that those schedules have occurred on a native GPU.
+
 Keep at most one running preview and one replaceable latest parameter intent, not a queue of raster outputs. A stale
 result is retired before a subsequent independent allocation. Cancellation fences future publication immediately,
 but it does not return numeric credit or release exclusion while native work, readers or physical retirement remain
@@ -36,6 +52,10 @@ History during a held filter; verify refusal before allocation and a fresh succe
 reentrant GL callbacks, delayed completion, cancel, document/layer replacement and same-name reopen, context loss and
 restore, stale and foreign results, throwing and after-effect cleanup, and policy-present and policy-absent physical
 debt. Verify exact pixels, selection, History and dirty state, and that unrelated documents and resources stay intact.
+Specifically hold the authority busy through a due retry and verify no native probe, failure-count increase or
+50 ms retry loop; then release it and verify one backoff-respecting probe for the still-current session. Exercise
+cold creation and detach reentry, stale old-context callbacks, before- and after-effect retirement faults, and mixed
+per-object cleanup outcomes. Verify a successor remains usable and only its exact resources can be retired.
 These controlled tests do not establish native GPU behavior. Run pinned real-hardware parity, context-loss, memory and
 race qualification on supported browsers before enabling or claiming the production contract.
 
@@ -62,9 +82,10 @@ resource lifetime and stale-result handling against the actual filter path; the 
 driver qualification. Prefer adapting these existing components over introducing a second tile or read-set model.
 
 Wires the pure admission modules of PEWORK-1028 (`docs/briefs/filter-budget-admission.md`) into the product, on top
-of the GPU-only rule of PEWORK-1027 (`docs/briefs/flt-gpu-only.md`). A live filter run that is too large for this
-device is refused with a typed reason **before anything is allocated or staged**; replay (undo, redo, history
-clicks) is never refused by admission. Programme decisions: ADR 0011.
+of the GPU-only rule of PEWORK-1027 (`docs/briefs/flt-gpu-only.md`). The original budget contract refuses an
+over-budget live run before filter staging; it does not prove that earlier capability probes allocate nothing.
+Replay is exempt from this live numeric budget, but still requires physical custody and fail-closed History behavior.
+Programme decisions: ADR 0011; the integration boundary above records the later shared-authority requirement.
 
 ## Contract
 
