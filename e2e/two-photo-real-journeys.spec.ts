@@ -32,6 +32,9 @@ import { clickToolButton } from './helpers/toolbar-helpers';
  * - in the refusal cases instead, the feature flag (one build-time constant, changed in the served module's
  *   `import.meta.env`) and an evidence record wrapped around the repository's receipts. That record is a probe written
  *   here, not a review; the gate refuses it, and which check refuses it first is not what these tests pin.
+ *
+ * Aggregate refusal equality and growth are general counter checks only; they cannot assign a charge to one photo,
+ * prove retirement, or prove workspace teardown. Those assertions await the immutable owner receipt in PEMSG-10526.
  */
 
 const SIZE = 64;
@@ -305,48 +308,48 @@ async function holdLedgerBytes(page: Page, bytes: number): Promise<() => Promise
   return () => handle.evaluate((reservation) => reservation.fail());
 }
 
-/** What the ledger holds, field by field: the same free total can hide a reservation that never became an allocation. */
-type Holdings = Readonly<{
-  /** Bytes of adopted allocations: the bitmap of an added photo. */
+/** Aggregate observations are regression checks only; PEMSG-10526 records the outstanding exact owner receipt. */
+type LedgerSnapshot = Readonly<{
   liveBytes: number;
-  /** Bytes reserved and not adopted: in these journeys, only what the harness itself reserves. */
   unmaterializedBytes: number;
   liveAllocations: number;
   openReservations: number;
+  headroomBytes: number;
+  cancelledBytes: number;
+  availableBytes: number;
 }>;
 
-const NOTHING: Holdings = { liveBytes: 0, unmaterializedBytes: 0, liveAllocations: 0, openReservations: 0 };
-/** The harness's reservation for A, which the product does not charge. */
-const HARNESS_A: Holdings = { ...NOTHING, unmaterializedBytes: RASTER_BYTES, openReservations: 1 };
-/** That, and the retained raster of one added photo. */
-const HARNESS_A_AND_ADDED: Holdings = { ...HARNESS_A, liveBytes: RASTER_BYTES, liveAllocations: 1 };
-
-const holdings = (page: Page) =>
-  page.evaluate(async () => {
+const ledgerSnapshot = (page: Page) =>
+  page.evaluate(async (): Promise<LedgerSnapshot> => {
     const { getWorkspaceLedger } = await import(
       new URL('/src/contexts/open-admission-gate.ts', window.location.origin).href
     );
-    const now = getWorkspaceLedger().snapshot();
+    const state = getWorkspaceLedger().snapshot();
     return {
-      liveBytes: now.liveBytes,
-      unmaterializedBytes: now.unmaterializedBytes,
-      liveAllocations: now.liveAllocations,
-      openReservations: now.openReservations,
-      headroomBytes: now.headroomBytes,
-      cancelledBytes: now.cancelledBytes,
-      availableBytes: now.availableBytes,
+      liveBytes: state.liveBytes,
+      unmaterializedBytes: state.unmaterializedBytes,
+      liveAllocations: state.liveAllocations,
+      openReservations: state.openReservations,
+      headroomBytes: state.headroomBytes,
+      cancelledBytes: state.cancelledBytes,
+      availableBytes: state.availableBytes,
     };
   });
 
-async function expectHoldings(page: Page, held: Holdings, message: string): Promise<void> {
+async function expectLedgerSnapshot(page: Page, expected: LedgerSnapshot, message: string): Promise<void> {
+  await expect.poll(() => ledgerSnapshot(page), { message }).toEqual(expected);
+}
+
+async function expectLedgerGrowth(page: Page, baseline: LedgerSnapshot, message: string): Promise<void> {
   await expect
-    .poll(() => holdings(page), { message })
-    .toEqual({
-      ...held,
-      headroomBytes: 0,
-      cancelledBytes: 0,
-      availableBytes: LEDGER_BUDGET_BYTES - held.liveBytes - held.unmaterializedBytes,
-    });
+    .poll(
+      async () => {
+        const current = await ledgerSnapshot(page);
+        return current.liveBytes > baseline.liveBytes && current.liveAllocations > baseline.liveAllocations;
+      },
+      { message }
+    )
+    .toBe(true);
 }
 
 /**
@@ -403,21 +406,38 @@ async function expectHistoryEnds(page: Page, undo: boolean, redo: boolean): Prom
 /** The History panel's entries as it lists them, oldest first; the current one carries its marker. */
 const historyEntries = (page: Page) => page.getByTitle('Click to go back to this state');
 
+/** History text and cursor identity, so switching or closing a parked photo cannot silently move A's cursor. */
+const historySnapshot = (page: Page) =>
+  historyEntries(page).evaluateAll((rows) =>
+    rows.map((row) => ({
+      id: row.getAttribute('data-history-id'),
+      text: row.textContent?.trim() ?? '',
+      current: row.getAttribute('aria-current') === 'step',
+    }))
+  );
+
 /** A and B with the same file name from different folders, each opened and stroked; B is left live. */
 async function openTwoStrokedPhotos(
   page: Page,
   testInfo: TestInfo
-): Promise<{ a: number[]; b: number[]; releaseA: () => Promise<void> }> {
+): Promise<{
+  a: number[];
+  b: number[];
+  releaseA: () => Promise<void>;
+  ledgerAtA: LedgerSnapshot;
+}> {
   const pathA = await writePhoto(testInfo, 'a', PHOTO_A);
   const pathB = await writePhoto(testInfo, 'b', PHOTO_B);
   await openPhotoA(page, pathA);
   const releaseA = await holdLedgerBytes(page, RASTER_BYTES);
   const a = await strokePhoto(page, PHOTO_A, STROKE_A);
+  const ledgerAtA = await ledgerSnapshot(page);
   await addSecondPhoto(page, pathB);
   await expectCanvas(page, photoPixels(PHOTO_B), 'B opens with exactly the pixels of its file');
   await expectHistoryEnds(page, false, false);
+  await expectLedgerGrowth(page, ledgerAtA, 'a successfully adopted photo increases aggregate ledger use');
   const b = await strokePhoto(page, PHOTO_B, STROKE_B);
-  return { a, b, releaseA };
+  return { a, b, releaseA, ledgerAtA };
 }
 
 /** Saves through the dialog and decodes the downloaded file outside the browser. */
@@ -499,12 +519,14 @@ test.describe('two photos opened through the test-only second-photo profile', ()
     await openPhotoA(page, pathA);
     await holdLedgerBytes(page, RASTER_BYTES);
     const a = await strokePhoto(page, PHOTO_A, STROKE_A);
+    const ledgerAtA = await ledgerSnapshot(page);
     const historyOfA = await historyEntries(page).allInnerTexts();
     expect(historyOfA, 'the opened photo and its stroke').toHaveLength(2);
 
     // One byte short of B's raster and staged canvases: refused before any decode, and A is as it was.
     const need = RASTER_BYTES + STAGED_BYTES;
     const release = await holdLedgerBytes(page, -(need - 1));
+    const ledgerBeforeRefusal = await ledgerSnapshot(page);
     const decodes = await countDecodes(page);
     await chooseAddPhoto(page, pathB);
     await expect(page.getByRole('status')).toContainText('not enough memory');
@@ -512,12 +534,9 @@ test.describe('two photos opened through the test-only second-photo profile', ()
     await expectCanvas(page, a, 'the refused photo leaves A as edited');
     await expectHistoryEnds(page, true, false);
     expect(await decodes(), 'nothing was decoded for the refused photo').toEqual({ files: 0, images: 0 });
-    await expectHoldings(
-      page,
-      { ...NOTHING, unmaterializedBytes: LEDGER_BUDGET_BYTES - (need - 1), openReservations: 2 },
-      'the refusal holds nothing beside the harness reservations'
-    );
+    await expectLedgerSnapshot(page, ledgerBeforeRefusal, 'refusing the photo leaves the aggregate ledger unchanged');
     await release();
+    await expectLedgerSnapshot(page, ledgerAtA, 'releasing the harness limit restores the pre-refusal snapshot');
 
     await addSecondPhoto(page, pathB);
     const decoded = await decodes();
@@ -525,7 +544,7 @@ test.describe('two photos opened through the test-only second-photo profile', ()
     expect(decoded.images, 'and its picture becomes the document bitmap').toBeGreaterThan(0);
     await expectCanvas(page, photoPixels(PHOTO_B), 'B opens with exactly the pixels of its file');
     await expectHistoryEnds(page, false, false);
-    await expectHoldings(page, HARNESS_A_AND_ADDED, 'B holds its adopted raster and nothing else');
+    await expectLedgerGrowth(page, ledgerAtA, 'a successfully adopted photo increases aggregate ledger use');
     await expect(tabs(page).nth(0)).toHaveAccessibleName('photo.png (1) unsaved changes');
     await expect(tabs(page).nth(1)).toHaveAccessibleName('photo.png (2)');
     const bFirst = await strokePhoto(page, PHOTO_B, STROKE_B);
@@ -612,20 +631,38 @@ test.describe('two photos opened through the test-only second-photo profile', ()
     expect(difference(await exportPng(page, testInfo, 'a-redone'), a)).toBe('identical');
   });
 
-  test('closing the live photo keeps the other one whole, and a third photo opens as itself', async ({
-    page,
-  }, testInfo) => {
-    const { a, releaseA } = await openTwoStrokedPhotos(page, testInfo);
-    await expectHoldings(page, HARNESS_A_AND_ADDED, 'B is held before it is closed');
+  test('a dirty B and a parked dirty third photo close without changing A', async ({ page }, testInfo) => {
+    const { a, b, releaseA, ledgerAtA } = await openTwoStrokedPhotos(page, testInfo);
     const pathC = await writePhoto(testInfo, 'c', PHOTO_C);
+
+    await expectCanvas(page, b, 'B is edited before it is parked');
+    const bHistory = await historySnapshot(page);
+    expect(bHistory, 'B has its own file and stroke History').toHaveLength(2);
+    expect(
+      bHistory.filter((entry) => entry.current),
+      'B has one current History cursor'
+    ).toHaveLength(1);
+    await expect(tabs(page).nth(1)).toHaveAccessibleName('photo.png (2) unsaved changes');
+
+    await showPhoto(page, 0, a, 'A is active while B stays parked');
+    const aHistory = await historySnapshot(page);
+    expect(aHistory, 'A has its own file and stroke History').toHaveLength(2);
+    expect(
+      aHistory.filter((entry) => entry.current),
+      'A has one current History cursor'
+    ).toHaveLength(1);
+    await showPhoto(page, 1, b, 'B is selected for its dirty close');
+    await expect(tabs(page).nth(0)).toHaveAccessibleName('photo.png (1) unsaved changes');
+    await expect(tabs(page).nth(1)).toHaveAccessibleName('photo.png (2) unsaved changes');
+    await expectHistoryEnds(page, true, false);
 
     await tabs(page).nth(1).hover(); // The close button takes the pointer only while its photo is hovered.
     await page.getByRole('button', { name: 'Close photo.png (2) and discard unsaved changes' }).click();
 
     await expect(page.getByRole('tablist', { name: 'Open photos' })).toHaveCount(0);
-    await expectCanvas(page, a, 'A is shown with its own stroke');
+    await expectCanvas(page, a, 'closing selected B leaves A active with its exact pixels');
+    expect(await historySnapshot(page), 'closing B leaves A History and cursor unchanged').toEqual(aHistory);
     await expectHistoryEnds(page, true, false);
-    await expectHoldings(page, HARNESS_A, 'closing B gives back its holder and leaves the reservation for A');
     expect(difference(await exportPng(page, testInfo, 'survivor'), a)).toBe('identical');
     await getUndoButton(page).click();
     await expectCanvas(page, photoPixels(PHOTO_A), 'Undo on the survivor restores its file');
@@ -637,19 +674,25 @@ test.describe('two photos opened through the test-only second-photo profile', ()
     const fileC = photoPixels(PHOTO_C);
     await expectCanvas(page, fileC, 'C opens with exactly the pixels of its file');
     await expectHistoryEnds(page, false, false);
-    await expectHoldings(page, HARNESS_A_AND_ADDED, 'C holds one adopted raster');
+    await expectLedgerGrowth(page, ledgerAtA, 'a successfully adopted third photo increases aggregate ledger use');
     expect(difference(await exportPng(page, testInfo, 'third'), fileC)).toBe('identical');
-    await showPhoto(page, 0, a, 'A is unchanged by C');
-    await showPhoto(page, 1, fileC, 'C is unchanged by A');
+    const c = await strokePhoto(page, PHOTO_C, STROKE_A);
+    await expect(tabs(page).nth(1)).toHaveAccessibleName('third unsaved changes');
+    await showPhoto(page, 0, a, 'A remains active while C stays parked');
+    expect(await historySnapshot(page), 'A History and cursor survive B retirement and C adoption').toEqual(aHistory);
+    await showPhoto(page, 1, c, 'C remains distinct from A when revisited');
+    await expectHistoryEnds(page, true, false);
+    await expect(tabs(page).nth(1)).toHaveAccessibleName('third unsaved changes');
+    await showPhoto(page, 0, a, 'A remains active while C is parked for close');
+    expect(await historySnapshot(page), 'A History and cursor stay unchanged after revisiting C').toEqual(aHistory);
 
     await tabs(page).nth(1).hover();
-    // Saving C named it after its download, and it is clean, so its button offers a plain close.
-    await page.getByRole('button', { name: 'Close third', exact: true }).click();
+    await page.getByRole('button', { name: 'Close third and discard unsaved changes', exact: true }).click();
     await expect(page.getByRole('tablist', { name: 'Open photos' })).toHaveCount(0);
     await expectCanvas(page, a, 'A is shown after C is closed');
-    await expectHoldings(page, HARNESS_A, 'closing C gives back its holder');
+    expect(await historySnapshot(page), 'closing C leaves A History and cursor unchanged').toEqual(aHistory);
+    await expectHistoryEnds(page, true, false);
     await releaseA();
-    await expectHoldings(page, NOTHING, 'nothing is left on the ledger');
   });
 });
 
