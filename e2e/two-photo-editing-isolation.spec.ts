@@ -27,6 +27,11 @@ import { admitPngOpen } from '/src/engine/memory/open-admission.ts';
 import { getWorkspaceLedger } from '/src/contexts/open-admission-gate.ts';
 export const hasSecondPhotoOpenAdmission = () => getWorkspaceLedger() !== null;
 export const isSecondPhotoOpenFeatureEnabled = () => true;
+// This spec drives Add Photo only; File > New beside a photo has its own journeys in two-photo-real-journeys.
+export function reserveBlankPhoto() {
+  return { ok: false, reason: 'unqualified', message: 'This stand-in admits no new blank image.' };
+}
+
 export async function reserveSecondPhotoOpen(file) {
   await globalThis.heldAdd;
   const header = new Uint8Array(await file.slice(0, 33).arrayBuffer());

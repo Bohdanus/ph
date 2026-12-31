@@ -125,6 +125,7 @@ import type {
   NewHistoryItem,
 } from './history-types.ts';
 import { createHistoryItem } from './history-utils.ts';
+import { newDocumentUpdates } from './new-document.ts';
 import { planHistoryAppend } from './history-append.ts';
 import { derivedLayerPropertyPatch, isSetLayerPropertiesAction, layerPropertyKeyFor } from './history-adapter.ts';
 import type { BitmapLease, LayerPresentationRequest } from './layer-presentation.ts';
@@ -615,22 +616,7 @@ export const useLayers = () => {
           documentId: replacementId,
           result: newDocument.result,
           history: [entry],
-          updates: {
-            layers: { [layer.id]: layer },
-            activeLayerId: layer.id,
-            deletedLayers: {},
-            totalSize: { ...newDocument.size },
-            documentFrame: documentFrameFromSize(newDocument.size),
-            documentResolution: newDocument.resolution ?? null,
-            fileName: newDocument.fileName,
-            hasImage: true,
-            hasUnsavedChanges: newDocument.hasUnsavedChanges,
-            selections: [],
-            activeSelectionId: null,
-            selectionDraft: { status: 'idle' },
-            selectionCleared: null,
-            selectionClipboard: null,
-          },
+          updates: { ...newDocumentUpdates(layer, newDocument), selectionClipboard: null },
         },
       });
       // A replacement the store refused leaves the live document as it was: its previews stay and its layer is not drawn over it.

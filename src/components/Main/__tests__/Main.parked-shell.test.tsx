@@ -319,7 +319,14 @@ describe('parked photos with nothing active', () => {
   });
 
   it('says why Add Photo is unavailable, in both menus', () => {
-    const secondPhoto = { enabled: true, available: true, busy: false, unavailableReason: '', openPicker: vi.fn() };
+    const secondPhoto = {
+      enabled: true,
+      available: true,
+      busy: false,
+      unavailableReason: '',
+      openPicker: vi.fn(),
+      newPhoto: vi.fn(),
+    };
     render(
       <SecondPhotoOpenContext.Provider value={secondPhoto}>
         <FileProvider>

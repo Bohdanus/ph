@@ -14,6 +14,7 @@ import {
 } from './export/helpers';
 import { drawLineFromDocument, getWorkspaceCanvas } from './helpers/canvas-helpers';
 import { setForegroundColor } from './helpers/color-helpers';
+import { discardPrompt, expectNoDiscardPrompt } from './helpers/discard-prompt';
 import { getRedoButton, getUndoButton } from './helpers/history-helpers';
 import { clickToolButton } from './helpers/toolbar-helpers';
 
@@ -693,6 +694,117 @@ test.describe('two photos opened through the test-only second-photo profile', ()
     expect(await historySnapshot(page), 'closing C leaves A History and cursor unchanged').toEqual(aHistory);
     await expectHistoryEnds(page, true, false);
     await releaseA();
+  });
+});
+
+test.describe('File > New and File > Open beside an unsaved photo, in the two-photo profile', () => {
+  test.describe.configure({ timeout: INTEGRATION_TEST_TIMEOUT_MS });
+
+  test.beforeEach(async ({ page }) => {
+    await page.goto('/');
+    await expect(getWorkspaceCanvas(page)).toBeVisible();
+    await installWorkspaceLedger(page);
+    await installTestOnlyProfile(page);
+  });
+
+  /** A, unsaved, with one stroke in place and a second one undone, so that its Redo branch can be checked too. */
+  async function prepareDirtyPhoto(page: Page, testInfo: TestInfo) {
+    await openPhotoA(page, await writePhoto(testInfo, 'a', PHOTO_A));
+    const edited = await strokePhoto(page, PHOTO_A, STROKE_A);
+    await drawStroke(page, STROKE_B_SECOND, { width: SIZE, height: SIZE });
+    await expect(historyEntries(page), 'A has both committed strokes').toHaveCount(3);
+    await expect
+      .poll(() => canvasPixels(page).then((pixels) => strokeCoreDistance(pixels, STROKE_B_SECOND)))
+      .toBeLessThanOrEqual(STROKE_CORE_DISTANCE);
+    const future = await canvasPixels(page);
+    await getUndoButton(page).click();
+    await expectCanvas(page, edited, 'A is unsaved, with its second stroke there to redo');
+    await expectHistoryEnds(page, true, true);
+    return { edited, future, history: await historyEntries(page).allInnerTexts() };
+  }
+
+  async function expectAUnchanged(page: Page, a: Awaited<ReturnType<typeof prepareDirtyPhoto>>): Promise<void> {
+    await expectCanvas(page, a.edited, 'A keeps its accepted raster');
+    await expect(historyEntries(page)).toHaveText(a.history, { useInnerText: true });
+    await expectHistoryEnds(page, true, true);
+  }
+
+  async function redoA(page: Page, a: Awaited<ReturnType<typeof prepareDirtyPhoto>>): Promise<void> {
+    await getRedoButton(page).click();
+    await expectCanvas(page, a.future, 'Redo brings back exactly the stroke that was undone');
+    await expectHistoryEnds(page, true, false);
+  }
+
+  async function chooseNew(page: Page): Promise<void> {
+    await page.getByTestId('header-file-menu-button').click();
+    await page.getByTestId('header-file-new-button').click();
+    await expect(page.getByTestId('new-image-dialog').or(discardPrompt(page)).first()).toBeVisible();
+    await expectNoDiscardPrompt(page);
+  }
+
+  async function chooseOpen(page: Page) {
+    await page.getByTestId('header-file-menu-button').click();
+    const chooser = page.waitForEvent('filechooser');
+    await page.getByTestId('header-file-open-button').click();
+    await expectNoDiscardPrompt(page);
+    return chooser;
+  }
+
+  test('a cancelled New changes nothing, and New then opens a blank tab beside A', async ({ page }, testInfo) => {
+    const a = await prepareDirtyPhoto(page, testInfo);
+    await chooseNew(page);
+    await page.getByTestId('new-image-dialog-cancel-button').click();
+    await expect(page.getByTestId('new-image-dialog')).toHaveCount(0);
+    await expect(tabs(page)).toHaveCount(0);
+    await expectAUnchanged(page, a);
+
+    await chooseNew(page);
+    await page.getByTestId('new-image-width-input').fill('48');
+    await page.getByTestId('new-image-height-input').fill('40');
+    await page.getByTestId('new-image-dialog-submit-button').click();
+    await expect(tabs(page)).toHaveCount(2);
+    await expect(tabs(page).nth(1)).toHaveAttribute('aria-selected', 'true');
+    await expectNoDiscardPrompt(page);
+    const blank = new Array<number>(48 * 40 * 4).fill(255);
+    await expectCanvas(page, blank, 'the new image is the white 48 by 40 that was asked for');
+    await expect(tabs(page).nth(1)).toHaveAccessibleName('Untitled unsaved changes');
+    await expect(historyEntries(page)).toHaveCount(1);
+    await expectHistoryEnds(page, false, false);
+
+    await showPhoto(page, 0, a.edited, 'A is still open after New');
+    await expect(tabs(page).nth(0)).toHaveAccessibleName('photo.png unsaved changes');
+    await expectAUnchanged(page, a);
+    await redoA(page, a);
+    await showPhoto(page, 1, blank, 'the new image is as it was made');
+  });
+
+  test('a cancelled or refused Open changes nothing, and Open then adds a tab beside A', async ({ page }, testInfo) => {
+    const a = await prepareDirtyPhoto(page, testInfo);
+    const fileB = await writePhoto(testInfo, 'b', PHOTO_B);
+    const cancelled = await chooseOpen(page);
+    await cancelled.element().dispatchEvent('cancel');
+    await expect(tabs(page)).toHaveCount(0);
+    await expectAUnchanged(page, a);
+
+    const releasePressure = await holdLedgerBytes(page, -1);
+    const decodes = await countDecodes(page);
+    await (await chooseOpen(page)).setFiles(fileB);
+    await expect(page.getByRole('status').filter({ hasText: /memory/i })).toBeVisible();
+    await expect(tabs(page)).toHaveCount(0);
+    await expectAUnchanged(page, a);
+    expect(await decodes()).toEqual({ files: 0, images: 0 });
+    await releasePressure();
+
+    await (await chooseOpen(page)).setFiles(fileB);
+    await expect(tabs(page)).toHaveCount(2);
+    await expect(tabs(page).nth(1)).toHaveAttribute('aria-selected', 'true');
+    await expectCanvas(page, photoPixels(PHOTO_B), 'B is the file that was picked');
+    await expectHistoryEnds(page, false, false);
+    expect(await decodes(), 'B is decoded once').toEqual({ files: 1, images: 1 });
+
+    await showPhoto(page, 0, a.edited, 'A is still open after Open');
+    await expectAUnchanged(page, a);
+    await redoA(page, a);
   });
 });
 

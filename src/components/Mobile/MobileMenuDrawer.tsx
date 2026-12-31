@@ -12,6 +12,7 @@ import { useLayers } from '../../contexts/useLayer.ts';
 import { useUnsavedChanges } from '../../contexts/UnsavedChangesContext.tsx';
 import { useModalA11y } from './useModalA11y.ts';
 import { useSecondPhotoOpen } from '../../contexts/second-photo-open-context.ts';
+import { isUntouchedCanvas } from '../../contexts/new-document.ts';
 import { useParkedShell } from '../../contexts/WorkspaceContext.tsx';
 import { PARKED_SHELL_NEW_OPEN_REASON } from '../Common/parked-shell-reason.ts';
 
@@ -24,11 +25,14 @@ const ITEM_CLASS =
   'flex min-h-11 w-full items-center gap-3 rounded-lg px-3 text-left text-sm font-medium text-gray-800 hover:bg-gray-100 dark:text-gray-200 dark:hover:bg-gray-800 disabled:opacity-40 disabled:pointer-events-none';
 
 export const MobileMenuDrawer: React.FC<MobileMenuDrawerProps> = ({ isOpen, onClose }) => {
-  const [{ fileName, totalSize, hasImage, documentFrame }] = useStore();
+  const [{ fileName, totalSize, hasImage, documentFrame, history }] = useStore();
   const { setBlankImage, setImageFromUpload, handleImageSave } = useApp();
   const { openNewImageDialog, openLoadImageDialog, openSaveImageDialog, reserveOpen } = useFile();
   const { commitDirtyTool } = useLayers();
-  const { requestReplacement } = useUnsavedChanges();
+  const { requestReplacement, isDocumentDirty } = useUnsavedChanges();
+  /** Whether New and Open have an image to keep beside what they open, in the multi-photo editor (PEWORK-1774). */
+  const keepsCurrent = () =>
+    hasImage && !isUntouchedCanvas({ fileName, hasUnsavedChanges: isDocumentDirty(), history });
   const { theme, toggleTheme } = useTheme();
   const secondPhoto = useSecondPhotoOpen();
   const parkedShell = useParkedShell();
@@ -59,6 +63,12 @@ export const MobileMenuDrawer: React.FC<MobileMenuDrawerProps> = ({ isOpen, onCl
     let reservation: ReturnType<typeof reserveOpen> = null;
     try {
       onClose();
+      // The multi-photo editor (PEWORK-1774) adds a tab. Nothing is replaced, so nothing is asked about, and there is
+      // no falling back to replacing: a route that cannot admit another photo says so and changes nothing.
+      if (secondPhoto.enabled && keepsCurrent()) {
+        secondPhoto.newPhoto();
+        return;
+      }
       // The one open custody, taken before anything else changes (see `DesktopHeader`).
       reservation = reserveOpen();
       if (!reservation) return;
@@ -88,6 +98,12 @@ export const MobileMenuDrawer: React.FC<MobileMenuDrawerProps> = ({ isOpen, onCl
     let reservation: ReturnType<typeof reserveOpen> = null;
     try {
       onClose();
+      // The multi-photo editor (PEWORK-1774) adds a tab. Nothing is replaced, so nothing is asked about, and there is
+      // no falling back to replacing: a route that cannot admit another photo says so and changes nothing.
+      if (secondPhoto.enabled && keepsCurrent()) {
+        secondPhoto.openPicker();
+        return;
+      }
       // The one open custody, taken before anything else changes (see `DesktopHeader`).
       reservation = reserveOpen();
       if (!reservation) return;

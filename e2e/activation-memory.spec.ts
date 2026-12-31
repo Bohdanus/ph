@@ -370,6 +370,11 @@ import { getWorkspaceLedger, openRefusalMessage } from '/src/contexts/open-admis
 import { PNG_HEADER_BYTES } from '/src/engine/memory/png-open-preflight.ts';
 export const hasSecondPhotoOpenAdmission = () => getWorkspaceLedger() !== null;
 export const isSecondPhotoOpenFeatureEnabled = () => true;
+// This spec drives Add Photo only; File > New beside a photo has its own journeys in two-photo-real-journeys.
+export function reserveBlankPhoto() {
+  return { ok: false, reason: 'unqualified', message: 'This stand-in admits no new blank image.' };
+}
+
 export async function reserveSecondPhotoOpen(file, outgoingPhoto) {
   const ledger = getWorkspaceLedger();
   if (!ledger) return { ok: false, reason: 'unqualified', message: 'The test workspace ledger is unavailable.' };

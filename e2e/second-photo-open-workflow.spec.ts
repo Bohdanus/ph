@@ -44,6 +44,11 @@ export function isSecondPhotoOpenFeatureEnabled() {
   return new URL(window.location.href).searchParams.get('secondPhotoTest') === 'enabled';
 }
 
+// This spec drives Add Photo only; File > New beside a photo has its own journeys in two-photo-real-journeys.
+export function reserveBlankPhoto() {
+  return { ok: false, reason: 'unqualified', message: 'This stand-in admits no new blank image.' };
+}
+
 export async function reserveSecondPhotoOpen(file, outgoingPhoto) {
   if (!isSecondPhotoOpenFeatureEnabled()) {
     return { ok: false, reason: 'unqualified', message: 'The test feature flag is disabled.' };
