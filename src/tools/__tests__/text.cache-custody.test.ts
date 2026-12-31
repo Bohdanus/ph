@@ -10,7 +10,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { installTrackedCanvas, TrackedCanvas } from '../../__tests__/fixtures/trackedCanvas.ts';
+import { installTrackedCanvas, TrackedCanvas, zeroings } from '../../__tests__/fixtures/trackedCanvas.ts';
 import { releaseCanvas } from '../../util/release-canvas.ts';
 import { clearTextRasterCache, text, textRasterCacheHoldings, type TextToolArgs } from '../text.ts';
 
@@ -65,9 +65,16 @@ describe('text raster cache and the release helper', () => {
     expect([kept.width, kept.height]).toEqual([6, 4]);
   });
 
-  it("marks only what it caches: a canvas without a 2d context is the caller's to give back", () => {
+  it('retires a private nonempty raster if its 2D context is unavailable', () => {
     made = installTrackedCanvas({ nullContextAt: 0 });
-    const bare = render('no context');
+    expect(() => render('no context')).toThrow('Unable to initialize text raster canvas');
+    expect(zeroings(made[0]!)).toBe('1w/1h');
+    expect(textRasterCacheHoldings()).toEqual([]);
+  });
+
+  it('still returns a releasable transparent raster for an intentionally empty edit', () => {
+    made = installTrackedCanvas({ nullContextAt: 0 });
+    const bare = render('');
     expect(textRasterCacheHoldings()).toEqual([]);
     releaseCanvas(bare);
     expect([bare.width, bare.height]).toEqual([0, 0]);

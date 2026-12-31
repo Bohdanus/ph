@@ -1440,7 +1440,10 @@ export const text =
     const canvas = new OffscreenCanvas(Math.ceil(size.width * backingScale), Math.ceil(size.height * backingScale));
     try {
       const ctx = canvas.getContext('2d');
-      if (!ctx) return [canvas];
+      if (!ctx) {
+        if (!args.text) return [canvas]; // An empty edit intentionally produces a transparent source.
+        throw new Error('Unable to initialize text raster canvas');
+      }
       ctx.setTransform(backingScale, 0, 0, backingScale, 0, 0);
 
       renderText(ctx, args);
