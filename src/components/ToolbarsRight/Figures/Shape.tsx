@@ -18,7 +18,7 @@ import {
   type ShapeToolMode,
 } from '../../../tools/shape.ts';
 import { isLightColor } from '../../../util/color.ts';
-import { drawToolPreview } from '../tool-preview.ts';
+import { drawToolPreview, previewLineDash } from '../tool-preview.ts';
 import { useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
 import { useStore } from '../../../contexts/StoreContext.tsx';
 
@@ -249,6 +249,7 @@ const Shape: React.FC = () => {
     if (!previewRef.current) return;
 
     // The geometry below is in DOCUMENT units, because that is what the stroke widths, dashes and the margin mean.
+    // Each length is multiplied by `dpr`, like the surface they are drawn on.
     // Always the unconstrained base shape: Circle and Square are Shift-drag outcomes, not separate tools, so the
     // preview must not imply otherwise.
     drawToolPreview(
@@ -259,11 +260,19 @@ const Shape: React.FC = () => {
             const margin = ((2.5 + Math.sqrt(lineWidth)) * dpr) / brushScale;
             const start = { x: margin, y: margin };
             const end = { x: params.size.width - margin, y: params.size.height - margin };
-            return shape(params)({ ...args, color, start, end, lineWidth: lineWidth * dpr })[0];
+            return shape(params)({
+              ...args,
+              color,
+              start,
+              end,
+              lineWidth: lineWidth * dpr,
+              lineDash: previewLineDash(args.lineDash, dpr),
+              cornerRadius: cornerRadius * dpr,
+            })[0];
           }
         : null
     );
-  }, [args, brushScale, color, figure, lineWidth, dpr]);
+  }, [args, brushScale, color, cornerRadius, figure, lineWidth, dpr]);
 
   return (
     <div className="flex flex-row items-center gap-4 h-full">
