@@ -238,10 +238,16 @@ describe('the page and the raster a Red Eye press holds', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
 
     press();
-    expect(updates).toHaveBeenCalledTimes(1);
+    // The correction would start a second full pass beside the raster still owed.
+    expect(updates).not.toHaveBeenCalled();
+    expect(
+      screen.getByText(/changed nothing: memory from reading the picture could not be released/)
+    ).toBeInTheDocument();
     expect(pageView().holdHeavy('other work')).toBeNull();
     stuck = false;
+    press();
 
+    expect(updates).toHaveBeenCalledTimes(1);
     expect(pageView().holdHeavy('other work')).not.toBeNull();
   });
 });

@@ -15,6 +15,7 @@ import { fieldOf, stubPixelOffscreenCanvas } from '../../../__tests__/fixtures/p
 const SIZE = 8;
 const BUSY = /could not start while other work is using memory/;
 const OWED = /could not be released\. Save your work and reload the page/;
+const UNREAD = /changed nothing: memory from reading the picture could not be released/;
 const FIELD = [200, 200, 10] as const;
 const MARK = { r: 10, g: 20, b: 30, a: 255 };
 
@@ -233,10 +234,15 @@ describe.each(['sample', 'replace'] as const)('a %s while the page is taken', (g
     vi.spyOn(console, 'error').mockImplementation(() => {});
 
     press();
-    expect(acted()).toHaveBeenCalledTimes(1);
+    // A sample is only a setting. A replacement would start a second full pass beside the raster still owed.
+    expect(acted()).toHaveBeenCalledTimes(gesture === 'sample' ? 1 : 0);
+    if (gesture === 'replace') expect(screen.getByText(UNREAD)).toBeInTheDocument();
     expect(pageView().holdHeavy('other work')).toBeNull();
     stuck = false;
+    acted().mockClear();
+    press();
 
+    expect(acted()).toHaveBeenCalledTimes(1);
     expect(pageView().holdHeavy('other work')).not.toBeNull();
   });
 });
