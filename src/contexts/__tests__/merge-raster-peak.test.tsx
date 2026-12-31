@@ -336,6 +336,56 @@ describe('merge raster ownership and overlap qualification', () => {
     }
   });
 
+  // PEWORK-1841, open: wanted behaviour. A second merge arriving while the first copy is pending should not copy the
+  // canvas too. Today both do, as the stale-result test above records.
+  it.fails('copies the canvas once when a second merge arrives while the first copy is pending', async () => {
+    const id = 'pe1841-second-capture';
+    const { result, unmount, held, setHold } = setup(id);
+    try {
+      setHold(true);
+      let first!: Promise<Layer | null>;
+      let second!: Promise<Layer | null>;
+      act(() => {
+        first = result.current.layers.mergeAllLayers();
+        second = result.current.layers.mergeAllLayers();
+      });
+      const copies = held.length;
+      // Settle whatever started before judging, so nothing stays pending.
+      await act(async () => {
+        held.forEach((request) => request.release());
+        await Promise.allSettled([first, second]);
+      });
+      expect(copies).toBe(1);
+    } finally {
+      unmount();
+      getAssetRegistry().disposeDocument(id);
+    }
+  });
+
+  // PEWORK-1841: whatever comes to refuse an overlapping merge must let go when the copy fails.
+  it('merges again after a copy of the canvas has failed', async () => {
+    const id = 'pe1841-after-rejection';
+    const { result, unmount } = setup(id);
+    try {
+      const error = new Error('injected bitmap allocation failure');
+      vi.mocked(globalThis.createImageBitmap).mockRejectedValueOnce(error);
+      await act(async () => {
+        await expect(result.current.layers.mergeAllLayers()).rejects.toBe(error);
+      });
+      let merged: Layer | null = null;
+      await act(async () => {
+        merged = await result.current.layers.mergeAllLayers();
+      });
+      const layer = merged as Layer | null;
+      if (!layer) throw new Error('Merge refused after a failed copy');
+      expect(pixels(layer.bitmap)).toEqual(composite);
+      expect(Object.keys(result.current.store.layers)).toEqual([layer.id]);
+    } finally {
+      unmount();
+      getAssetRegistry().disposeDocument(id);
+    }
+  });
+
   it('leaves the timeline unchanged when native bitmap creation rejects', async () => {
     const id = 'pe1248-merge-rejected';
     const { result, unmount } = setup(id);
