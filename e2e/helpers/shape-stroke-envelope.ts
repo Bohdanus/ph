@@ -42,7 +42,17 @@ export function probeShapeStrokeEnvelope() {
           end: { x: geometry.end.x - bounds.x, y: geometry.end.y - bounds.y },
         });
         if (!(bitmap instanceof OffscreenCanvas)) throw new Error('shape processor must return a canvas');
+        // The processor's canvas size with the original coordinates, so only one of the two can differ from each side.
+        const translated = new OffscreenCanvas(bitmap.width, bitmap.height);
         try {
+          const translatedCtx = translated.getContext('2d')!;
+          translatedCtx.setTransform(scale, 0, 0, scale, -bounds.x * scale, -bounds.y * scale);
+          setShapeCtx(translatedCtx, args);
+          drawShape(translatedCtx, args);
+          const moved = translatedCtx.getImageData(0, 0, translated.width, translated.height).data;
+          // localDrift: rebasing the coordinates. cropDrift: the smaller canvas.
+          let localDrift = 0;
+          let cropDrift = 0;
           const refData = refCtx.getImageData(0, 0, ref.width, ref.height).data;
           const actual = bitmap.getContext('2d')!.getImageData(0, 0, bitmap.width, bitmap.height).data;
           const left = (bounds.x - origin) * scale;
@@ -74,6 +84,9 @@ export function probeShapeStrokeEnvelope() {
                 const delta = Math.abs(actual[actualIndex + channel] - refData[refIndex + channel]);
                 if (delta) mismatchedBytes++;
                 maxChannelDelta = Math.max(maxChannelDelta, delta);
+                const movedByte = moved[actualIndex + channel];
+                if (actual[actualIndex + channel] !== movedByte) localDrift++;
+                if (refData[refIndex + channel] !== movedByte) cropDrift++;
               }
             }
           }
@@ -87,11 +100,14 @@ export function probeShapeStrokeEnvelope() {
             supportLost,
             supportGained,
             maxChannelDelta,
+            localDrift,
+            cropDrift,
             fitsReference:
               left >= 0 && top >= 0 && left + bitmap.width <= ref.width && top + bitmap.height <= ref.height,
             correctSize: bitmap.width === bounds.width * scale && bitmap.height === bounds.height * scale,
           });
         } finally {
+          translated.width = translated.height = 0;
           bitmap.width = bitmap.height = 0;
         }
       } finally {
