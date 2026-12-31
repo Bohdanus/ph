@@ -9,14 +9,24 @@ import type {
  * Nothing is inferred from which document is active, or from pixels: the owner states what happened.
  */
 export type LifetimeEvent<Source> =
-  /** A document was created, opened or imported, and is the active one. It has nothing unsaved yet. */
+  /**
+   * A document was created, opened, imported or recovered, and is the active one. One that is already unsaved, as
+   * File > New and a recovery are, gets `changed` right after.
+   */
   | { kind: 'born'; document: RecoveryOpening<Source> }
   /** Another open document, or none, is on screen. The one left is parked: nothing of it is deleted. */
   | { kind: 'activated'; lifetime: object | null }
-  /** A state that is not on disk was accepted for this document. */
+  /**
+   * A state that is not on disk was accepted for this document. Also to be announced when a state can be pinned
+   * again after `pinAccepted` answered null: nothing else brings the capture back.
+   */
   | { kind: 'changed'; lifetime: object }
-  /** A manual Save wrote exactly the current accepted state. A Save of an older state is not announced. */
-  | { kind: 'saved'; lifetime: object }
+  /**
+   * Nothing of this document is unsaved any more: a manual Save wrote exactly the current accepted state, or a
+   * cancelled draft restored the saved one. A Save of an older state is not announced. The announcer decides this,
+   * where `APPLY_SAVE_RECEIPT` marks a document saved, and in order with `changed`.
+   */
+  | { kind: 'clean'; lifetime: object }
   /** The document is gone, closed or discarded, whether or not it was the active one. A cancelled close is nothing. */
   | { kind: 'closed'; lifetime: object }
   /** A destructive Open or New put another document in this one's place. */
@@ -29,7 +39,7 @@ export type RecoveryProblem = {
 };
 
 type Issuer<Source> = ReturnType<typeof createRecoveryWriterIssuer<Source>>;
-/** One recovery row. A manual Save ends it, and the next change starts another. */
+/** One recovery row. A document turning clean ends it, and the next change starts another. */
 type Row<Source> = { writer: ReturnType<Issuer<Source>['open']>; begun: boolean; writing: boolean };
 type OpenDocument<Source> = {
   opening: RecoveryOpening<Source>;
@@ -41,9 +51,12 @@ type OpenDocument<Source> = {
 
 /**
  * Test-only qualification of the owner that has to stand between accepted document events and the per-document
- * recovery writers. It adds two rules to those writers: only `closed`, `replaced` and `saved` remove a copy, and one
+ * recovery writers. It adds two rules to those writers: only `closed`, `replaced` and `clean` remove a copy, and one
  * editor has one capture running at a time, for the active document. A parked document is not captured in the
  * background, and at most one later capture is owed, taken from whatever is accepted when its turn comes.
+ *
+ * Left to the integration: a removal that fails is reported and not retried, so its copy stays; and binding a
+ * recovered document to the row it was offered from is the writer's `recover`, which no event here reaches.
  */
 export function createRecoveryLifetimes<Source>(issuer: Issuer<Source>, report: (problem: RecoveryProblem) => void) {
   const documents = new Map<object, OpenDocument<Source>>();
@@ -63,14 +76,33 @@ export function createRecoveryLifetimes<Source>(issuer: Issuer<Source>, report: 
   function startRow(document: OpenDocument<Source>) {
     const token = {};
     const { lifetime, pinAccepted } = document.opening;
-    const writer = issuer.open({
+    const opening: RecoveryOpening<Source> = {
       lifetime: token,
       pinAccepted: () => {
         const pinned = pinAccepted();
         // A foreign pin keeps its own lifetime, so the writer refuses it and releases it.
-        return pinned?.lifetime === lifetime ? { ...pinned, lifetime: token } : pinned;
+        if (pinned?.lifetime !== lifetime) return pinned;
+        // Read through and released on the owner's object, which may be more than a plain record.
+        return {
+          lifetime: token,
+          get metadata() {
+            return pinned.metadata;
+          },
+          get source() {
+            return pinned.source;
+          },
+          release: () => pinned.release(),
+        };
       },
-    });
+    };
+    let writer: Row<Source>['writer'];
+    try {
+      writer = issuer.open(opening);
+    } catch (cause) {
+      document.failed = document.due;
+      complain(document, 'begin', cause);
+      return;
+    }
     const row: Row<Source> = { writer, begun: false, writing: false };
     document.row = row;
     // Queued: an accepted commit never waits for storage, and a close accepted meanwhile creates no row at all.
@@ -84,7 +116,8 @@ export function createRecoveryLifetimes<Source>(issuer: Issuer<Source>, report: 
       }
       // The address is spent. The next accepted change takes a new one.
       document.row = null;
-      document.failed = true;
+      // Only an unsaved document owes another try: a clean one must not get a copy by being returned to.
+      document.failed = document.due;
       void writer.retain();
       complain(document, 'begin', created);
     });
@@ -106,6 +139,7 @@ export function createRecoveryLifetimes<Source>(issuer: Issuer<Source>, report: 
     const row = document?.row;
     if (!document?.due || !row?.begun || row.writing) return;
     document.due = false;
+    document.failed = false;
     capturing = true;
     void row.writer.capture().then((result) => {
       capturing = false;

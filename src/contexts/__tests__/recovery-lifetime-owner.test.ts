@@ -56,8 +56,14 @@ function setup() {
   const idb = createFakeIdb();
   const storage = createKeyedRecoveryStorage(idb.db);
   const writeGates: Promise<void>[] = [];
+  let refuseAddress = false;
   const gatedStorage: typeof storage = {
     ...storage,
+    issue: () => {
+      if (!refuseAddress) return storage.issue();
+      refuseAddress = false;
+      throw new Error('no random source');
+    },
     write: (...args) => {
       const gate = writeGates.shift();
       return gate ? gate.then(() => storage.write(...args)) : storage.write(...args);
@@ -143,6 +149,9 @@ function setup() {
     holdWrite,
     release,
     faultNext,
+    refuseNextAddress: () => {
+      refuseAddress = true;
+    },
   };
 }
 
@@ -335,13 +344,13 @@ describe('PEWORK-1965 recovery copies follow accepted document events', () => {
     expect(b.release).toHaveBeenCalledTimes(1);
   });
 
-  it('removes the copy at a manual Save, also one still being written, and starts another at the next change', async () => {
+  it('removes the copy when the document turns clean, also one still being written, and starts another at the next change', async () => {
     const { a, b, rowA, rowB, stored, activate, change, tell, addressOf, holdWrite, release, problems } =
       await twoPhotos();
     await activate(a);
     const gate = holdWrite();
     await change(a, 12);
-    await tell({ kind: 'saved', lifetime: a.lifetime });
+    await tell({ kind: 'clean', lifetime: a.lifetime });
     await release(gate);
 
     expect(await stored(rowA)).toBe('missing');
@@ -356,12 +365,12 @@ describe('PEWORK-1965 recovery copies follow accepted document events', () => {
     expect(problems).toEqual([]);
   });
 
-  it('drops a capture that a Save overtook, and writes the next change to a new row', async () => {
+  it('drops a capture that turning clean overtook, and writes the next change to a new row', async () => {
     const { a, rowA, stored, activate, change, tell, addressOf, holdEncoder, release, problems } = await twoPhotos();
     await activate(a);
     const gate = holdEncoder();
     await change(a, 12);
-    await tell({ kind: 'saved', lifetime: a.lifetime });
+    await tell({ kind: 'clean', lifetime: a.lifetime });
     await change(a, 13);
     await release(gate);
 
@@ -390,6 +399,84 @@ describe('PEWORK-1965 recovery copies follow accepted document events', () => {
     await activate(a);
 
     expect(await stored(rowA)).toEqual(copyA(12, 2));
+  });
+
+  it('gives a clean document no copy because its row could not be created', async () => {
+    const { born, activate, encode, lifetimes, faultNext, idb } = setup();
+    const a = createDocument('A', 10);
+    faultNext({ abortAfter: 'add' });
+    await born(a);
+    await activate(null);
+    await activate(a);
+
+    expect(encode).not.toHaveBeenCalled();
+    expect(lifetimes.addressOf(a.lifetime)).toBeNull();
+    expect(idb.state.data.size).toBe(0);
+  });
+
+  it('does not write an unchanged copy again after an earlier failure was made good', async () => {
+    const { a, b, rowA, stored, activate, change, encode, holdWrite, release, faultNext, problems } = await twoPhotos();
+    await activate(a);
+    const gate = holdWrite();
+    await change(a, 12);
+    await change(a, 13);
+    faultNext({ abortAfter: 'put' });
+    await release(gate);
+    expect(problems).toEqual([expect.objectContaining({ step: 'write' })]);
+    expect(await stored(rowA)).toEqual(copyA(13, 2));
+    encode.mockClear();
+    await activate(b);
+    await activate(a);
+
+    expect(encode).not.toHaveBeenCalled();
+    expect(await stored(rowA)).toEqual(copyA(13, 2));
+  });
+
+  it('keeps the copy and reports it when its removal is aborted', async () => {
+    const { a, b, rowA, rowB, stored, close, faultNext, problems } = await twoPhotos();
+    faultNext({ abortAfter: 'delete' });
+    await close(a);
+
+    expect(await stored(rowA)).toEqual(copyA(11, 1));
+    expect(await stored(rowB)).toEqual(copyB(91, 1));
+    expect(problems).toEqual([expect.objectContaining({ step: 'discard', lifetime: a.lifetime })]);
+    expect(b.release).toHaveBeenCalledTimes(1);
+  });
+
+  it('pins through and releases on an owner object that is not a plain record', async () => {
+    const { tell, change, stored, addressOf, problems } = setup();
+    const a = createDocument('A', 10);
+    let released = 0;
+    class Pin {
+      lifetime = a.lifetime;
+      #values = a.opening.pinAccepted();
+      get metadata() {
+        return this.#values.metadata;
+      }
+      get source() {
+        return this.#values.source;
+      }
+      release() {
+        if (this.#values.lifetime === a.lifetime) released += 1;
+      }
+    }
+    await tell({ kind: 'born', document: { lifetime: a.lifetime, pinAccepted: () => new Pin() } });
+    await change(a, 11);
+
+    expect(await stored(addressOf(a))).toEqual(copyA(11, 1));
+    expect(released).toBe(1);
+    expect(problems).toEqual([]);
+  });
+
+  it('does not throw into the commit when no row can be started', async () => {
+    const { born, change, stored, addressOf, refuseNextAddress, problems } = setup();
+    const a = createDocument('A', 10);
+    refuseNextAddress();
+    await born(a);
+    expect(problems).toEqual([expect.objectContaining({ step: 'begin', lifetime: a.lifetime })]);
+    await change(a, 11);
+
+    expect(await stored(addressOf(a))).toEqual(copyA(11, 1));
   });
 
   it('takes a new address when the row could not be created, and survives an observer that throws', async () => {

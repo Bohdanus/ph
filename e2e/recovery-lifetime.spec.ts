@@ -88,11 +88,21 @@ test('recovery lifetime: two same-named photos keep exact copies through switch,
         );
         return release;
       };
+      // Storage and encoder work that is running now. A held gate is waiting, not working.
+      let working = 0;
+      const track = <T>(work: Promise<T>) => {
+        working += 1;
+        return work.finally(() => {
+          working -= 1;
+        });
+      };
       const gatedStorage: typeof storage = {
         ...storage,
+        begin: (...args) => track(storage.begin(...args)),
+        discard: (...args) => track(storage.discard(...args)),
         write: (...args) => {
           const gate = gates.write.shift();
-          return gate ? gate.then(() => storage.write(...args)) : storage.write(...args);
+          return gate ? gate.then(() => track(storage.write(...args))) : track(storage.write(...args));
         },
       };
       const canvasOf = (width: number, height: number) => {
@@ -101,12 +111,15 @@ test('recovery lifetime: two same-named photos keep exact copies through switch,
         return context;
       };
       let encodes = 0;
-      const issuer = createRecoveryWriterIssuer(gatedStorage, async (source: ImageData) => {
-        encodes += 1;
-        await gates.encoder.shift();
+      const encode = async (source: ImageData) => {
         const context = canvasOf(source.width, source.height);
         context.putImageData(source, 0, 0);
         return (await context.canvas.convertToBlob({ type: 'image/png' })).arrayBuffer();
+      };
+      const issuer = createRecoveryWriterIssuer(gatedStorage, async (source: ImageData) => {
+        encodes += 1;
+        await gates.encoder.shift();
+        return track(encode(source));
       });
       const problems: string[] = [];
       const lifetimes = createRecoveryLifetimes(issuer, ({ step }) => problems.push(step));
@@ -170,11 +183,14 @@ test('recovery lifetime: two same-named photos keep exact copies through switch,
             reject(request.error ?? new Error('count failed'));
           };
         });
-      // Long enough for a 1x1 encode and its transactions; a held gate stays held.
-      const quiet = () =>
-        new Promise<void>((resolve) => {
-          setTimeout(resolve, 150);
-        });
+      // Until nothing has been working for a few task turns in a row.
+      const quiet = async () => {
+        for (let idle = 0; idle < 3; idle = working === 0 ? idle + 1 : 0) {
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, 0);
+          });
+        }
+      };
 
       Object.assign(window, {
         lifetimeProbe: {
