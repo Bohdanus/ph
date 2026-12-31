@@ -20,7 +20,7 @@ import { loadDocumentFile } from '../image-load-save-utils.ts';
 import type { HistoryItem } from '../history-types.ts';
 import type { Layer, LayersRecord } from '../layer-types.ts';
 import { discardUnpublished, type OpenReservation } from '../open-decode-lane.ts';
-import { openPhysicalScope } from '../open-physical-scope.ts';
+import { openPhysicalScope, pageView } from '../open-physical-scope.ts';
 import { SaveDialogLiveStoreBridge } from '../save-dialog-live-store.tsx';
 import { StoreProvider, useStore, type StoreData } from '../StoreContext.tsx';
 import { FileProvider, useFile, type ImageUploadResponse } from '../useFile.tsx';
@@ -369,6 +369,66 @@ describe('durable Store presentation and foreground ownership (PEWORK-1750)', ()
       logicUnchanged: logicalState(before),
       refused: true,
     });
+  });
+
+  it('a navigation whose heavy hold is refused says stale and still resolves its pending selector to the legacy one', async () => {
+    const editor = mountEditor();
+    editor.stageNavigation();
+    const compose = vi.spyOn(compositor, 'composeDurableDocument');
+    // Another heavy operation holds the page, with no file reserved: navigation is admitted and reaches its own heavy hold, which is
+    // refused. (With a reservation it would be refused earlier, at the foreground gate, and never reach it.)
+    const other = pageView().holdHeavy('another heavy operation');
+    expect(other).not.toBeNull();
+    let refused: string | undefined;
+    try {
+      await act(async () => {
+        refused = (await navigate(editor)).status;
+      });
+    } finally {
+      other?.();
+    }
+    const during = editor.live();
+    expect({
+      refused,
+      compositionStarts: compose.mock.calls.length,
+      // The pending selector is what holds Merge Layers and the lasso off; only a record resolves it.
+      selector: during.renderSelector.source,
+      record: during.durablePresentation.status,
+    }).toEqual({ refused: 'stale', compositionStarts: 0, selector: 'legacy', record: 'legacy-fallback' });
+  });
+
+  it('an accepted append whose heavy hold is refused publishes no fallback record over its own presentation', async () => {
+    const editor = mountEditor();
+    const scope = openPhysicalScope();
+    // Physical debt the page has not settled makes every heavy hold refuse, while an edit is still admitted.
+    let mayDetach = false;
+    discardUnpublished(
+      {
+        fileName: 'left-behind.png',
+        image: {
+          removeAttribute: () => {
+            if (!mayDetach) throw new Error('injected detach refusal');
+          },
+        },
+      } as unknown as ImageUploadResponse,
+      scope
+    );
+    expect(scope.hasUnsettledMemory()).toBe(true);
+    const compose = vi.spyOn(compositor, 'composeDurableDocument');
+    try {
+      editor.append();
+      await act(async () => {
+        for (let i = 0; i < 12; i++) await Promise.resolve();
+      });
+      const after = editor.live();
+      expect(Object.keys(after.layers)).toContain('c');
+      expect(compose).not.toHaveBeenCalled();
+      // A fallback would replace what the accepted edit itself published with an older, legacy record.
+      expect(after.durablePresentation.status).not.toBe('legacy-fallback');
+    } finally {
+      mayDetach = true;
+      expect(scope.retryUnsettledMemory()).toBe(false);
+    }
   });
 
   it('refuses an ordinary Store write during the same mounted decode and accepts it after release', async () => {

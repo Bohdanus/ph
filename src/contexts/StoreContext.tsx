@@ -1,4 +1,4 @@
-import { openPhysicalScope, pageView, type HeavyRelease } from './open-physical-scope.ts';
+import { pageView, type HeavyRelease } from './open-physical-scope.ts';
 import { finishDisposals } from './disposal-errors.ts';
 import { createEditorAuthority, type EditorAuthority } from './editor-authority.ts';
 import { WorkspaceProviderWithAuthority } from './WorkspaceContext.tsx';
@@ -8,7 +8,7 @@ import {
   foregroundRunningResult,
   holdForegroundMemory,
 } from './foreground-authority.ts';
-import { commitResult, isIssuedReceipt, type ResultReceipt } from './open-decode-lane.ts';
+import { beginAcceptance, isIssuedReceipt, type ResultReceipt } from './open-decode-lane.ts';
 import {
   isLiveParkedReleaseReceipt,
   spendParkedReleaseReceipt,
@@ -971,6 +971,24 @@ function projectPublishedTimeline(
       ? (updates.hasUnsavedChanges ?? state.hasUnsavedChanges)
       : true,
   };
+}
+
+/**
+ * Whether a replacement has the shape of the Open of this file: it holds an image, a layer and a History entry, and carries the name
+ * of the file. A receipt authorizes the publication of the file it names, not any document a caller builds with it in hand. This is a
+ * structural check, refused before anything changes; it does not prove that the layer's pixels are the decoded ones.
+ */
+function isOpenOf(
+  data: ResultReceipt['data'],
+  payload: Pick<ReplaceDocumentIntentPayload, 'updates' | 'history'>
+): boolean {
+  const { updates, history } = payload;
+  return (
+    updates.hasImage === true &&
+    Object.keys(updates.layers ?? {}).length > 0 &&
+    history.length > 0 &&
+    updates.fileName === data.fileName
+  );
 }
 
 function replacementFrame(
@@ -2061,9 +2079,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     let releaseHeavy: HeavyRelease | null = null;
     try {
       releaseHeavy = holdForegroundMemory('store: durable composition in flight');
+      // Refused: another command holds the page, and nothing of this presentation has been touched. A background append has already
+      // painted through the legacy records and publishes nothing, since a fallback record would replace the accepted edit's own
+      // presentation with an older one. A navigation armed a pending selector that only a record resolves, so it publishes the
+      // legacy fallback it always did.
       if (!releaseHeavy) {
-        failureReason = 'stale';
-        throw new Error('Durable presentation refused: another command holds the page');
+        if (!allowLegacySelector) publishRecord({ status: 'legacy-fallback', cursor: durableCursor, reason: 'stale' });
+        return { status: 'stale', reason: 'stale', cursor: durableCursor };
       }
       assertFresh();
       composite = await composeDurableDocument(replay, {
@@ -2304,6 +2326,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           announceForegroundRefusal();
           return;
         }
+        // The receipt is the right one but the document is not that file's: refused without a notice about another file being
+        // opened, which is not what happened. The import that built it throws its own error.
+        if (!isOpenOf(given.data, action.payload)) return;
       }
     }
     if (!authority.admit(action as Action, latestStateRef.current, FOREGROUND_ACTION_POLICY[action.type] === 'owner'))
@@ -2877,45 +2902,54 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const parked = parkedDocumentIdsRef.current;
       // Project first: a projection that throws must leave the parked set and the outgoing document's assets untouched.
       const nextState = projectReplacedDocument(currentState, action.payload, converted);
-      // An Open's file still admitted here, after the projection ran: nothing is disposed for a replacement that cannot be accepted.
+      // An Open's file is taken for publication after the projection ran and before anything is disposed: nothing is disposed for a
+      // replacement that cannot be accepted, and the claim holds through every callback the disposal runs (a release asked there
+      // waits), so what the new document holds is not freed as a refused result.
       const openedResult = action.payload.result;
-      if (openedResult !== undefined && !openedResult.admits()) return;
-      let disposalFault: { error: unknown } | undefined;
-      if (currentState.documentId !== action.payload.documentId) {
-        if (action.payload.retainOutgoing && canPark(currentState)) {
-          parked.add(currentState.documentId);
-        } else {
-          disposalFault = disposeDepartingDocument(currentState.documentId);
+      const acceptance = openedResult === undefined ? null : beginAcceptance(openedResult);
+      if (openedResult !== undefined && !acceptance) return;
+      try {
+        let disposalFault: { error: unknown } | undefined;
+        if (currentState.documentId !== action.payload.documentId) {
+          if (action.payload.retainOutgoing && canPark(currentState)) {
+            parked.add(currentState.documentId);
+          } else {
+            disposalFault = disposeDepartingDocument(currentState.documentId);
+          }
         }
+        latestStateRef.current = nextState;
+        // The acceptance of an Open's file is the replacement itself: taken where the document is published, so a disposal that threw
+        // earlier published nothing and accepted nothing. Until then the section holds the claim against anything the disposal's
+        // callbacks ask of it.
+        acceptance?.commit();
+        const committedPayload: ReplaceDocumentCommittedPayload = {
+          documentId: action.payload.documentId,
+          updates: action.payload.updates,
+          history: action.payload.history,
+          historyIndex: action.payload.historyIndex,
+          durableDocument: converted.document,
+          durableStatus: converted.status,
+          durableDiagnostics: converted.diagnostics,
+        };
+        viewStateRef.current = resetViewTransformPreservingPreferences(viewStateRef.current);
+        rawDispatch({
+          type: 'REPLACE_DOCUMENT',
+          payload: committedPayload,
+        });
+        // A replacement normally changes document id, whose effect cleanup releases
+        // the departing document. A same-id reset does not trigger that cleanup, so
+        // retire assets against the replacement record explicitly.
+        if (currentState.documentId === nextState.documentId) {
+          retireDepartedPresentationBitmaps(presentationScope, nextState.documentId, nextState);
+        }
+        // Clear unbounded text raster cache on document replacement (ADR-0003: bounded cache)
+        clearTextRasterCache();
+        if (disposalFault) throw disposalFault.error;
+        return;
+      } finally {
+        // A release that waited for the publication is made now, after the document is installed.
+        acceptance?.close();
       }
-      latestStateRef.current = nextState;
-      // The acceptance of an Open's file is the replacement itself: spent where the document is published, so a disposal that threw
-      // earlier published nothing and spent nothing, and before any callback runs.
-      if (openedResult !== undefined) commitResult(openedResult);
-      const committedPayload: ReplaceDocumentCommittedPayload = {
-        documentId: action.payload.documentId,
-        updates: action.payload.updates,
-        history: action.payload.history,
-        historyIndex: action.payload.historyIndex,
-        durableDocument: converted.document,
-        durableStatus: converted.status,
-        durableDiagnostics: converted.diagnostics,
-      };
-      viewStateRef.current = resetViewTransformPreservingPreferences(viewStateRef.current);
-      rawDispatch({
-        type: 'REPLACE_DOCUMENT',
-        payload: committedPayload,
-      });
-      // A replacement normally changes document id, whose effect cleanup releases
-      // the departing document. A same-id reset does not trigger that cleanup, so
-      // retire assets against the replacement record explicitly.
-      if (currentState.documentId === nextState.documentId) {
-        retireDepartedPresentationBitmaps(presentationScope, nextState.documentId, nextState);
-      }
-      // Clear unbounded text raster cache on document replacement (ADR-0003: bounded cache)
-      clearTextRasterCache();
-      if (disposalFault) throw disposalFault.error;
-      return;
     }
     if (action.type === 'SWITCH_DOCUMENT') {
       const { incoming } = action.payload;
@@ -3150,7 +3184,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   useLayoutEffect(() => {
     isStoreMountedRef.current = true;
     authority.mount(getCurrentState);
-    const stopIdle = openPhysicalScope().watchIdle(authority, () => drainQueuedAppendRef.current());
+    const stopIdle = pageView().watchIdle(authority, () => drainQueuedAppendRef.current());
     selectionClipboardCharge.open();
     return () => {
       isStoreMountedRef.current = false;
