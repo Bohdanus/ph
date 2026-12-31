@@ -235,6 +235,8 @@ function report({ git, caller, root, number, ticketText, remotes, localRefs, wor
   let found = 0;
   // Named by the ticket and already on main: often only the commit it was written against.
   let namedOnMain = 0;
+  // Bare numbers taken for counts or run ids: some commit ids are all digits, so say which were passed over.
+  const passedOver = [];
 
   const states = (remotes ?? []).map((remote, i) => readRemote(git, remote, i));
   if (!remotes) gaps.push('remotes could not be listed');
@@ -391,7 +393,10 @@ function report({ git, caller, root, number, ticketText, remotes, localRefs, wor
       if (type !== 'commit' && looksLikeDate(id)) continue;
       // At the less usual lengths a bare number or word that names nothing is taken for what it looks like.
       const usualLength = (id.length >= 8 && id.length <= 12) || id.length === 40;
-      if (type === 'missing' && !usualLength && /^([0-9]+|[a-f]+)$/i.test(id)) continue;
+      if (type === 'missing' && !usualLength && /^([0-9]+|[a-f]+)$/i.test(id)) {
+        if (/^[0-9]+$/.test(id)) passedOver.push(id);
+        continue;
+      }
       listed += 1;
       if (type === 'ambiguous') {
         out.push(`  ${id}: ambiguous short id; write more digits`);
@@ -401,6 +406,8 @@ function report({ git, caller, root, number, ticketText, remotes, localRefs, wor
         gaps.push('explicit ticket commit not visible');
       } else if (type !== 'commit') {
         out.push(`  ${id}: not a commit object (${type})`);
+        // A blob or tree cannot be a commit; a tag can stand for one that was not followed.
+        if (type === 'tag') gaps.push('ticket names a tag whose commit was not placed');
       } else {
         const oid = match[1];
         const placed = placement(git, caller, base, oid, states);
@@ -415,6 +422,9 @@ function report({ git, caller, root, number, ticketText, remotes, localRefs, wor
 
   const incomplete = gaps.length ? ` INCOMPLETE (${[...new Set(gaps)].join('; ')}): absence is not proof.` : '';
   const unread = !ticketText.error && ticketText.value === null ? ' Ticket text not checked (no --ticket-file).' : '';
+  const skippedNumbers = passedOver.length
+    ? ` Not resolved as commits, and not counted: ${passedOver.join(', ')}.`
+    : '';
   out.push(
     '',
     (found
@@ -425,7 +435,8 @@ function report({ git, caller, root, number, ticketText, remotes, localRefs, wor
           ? `RESULT: no unlanded work seen for ${code}; the ticket names ${namedOnMain} commit(s) already on main, so check that none of them is this work.`
           : `RESULT: no prior work seen for ${code}.`) +
       incomplete +
-      unread
+      unread +
+      skippedNumbers
   );
   return out.join('\n');
 }
@@ -611,9 +622,9 @@ export function inspect({ cwd, number, ticketFile, environment = process.env, sp
     const reportLines = result.split('\n');
     const resultLine = reportLines.at(-1);
     if (/^RESULT: no (prior|unlanded) work seen /.test(resultLine)) {
-      const unread = resultLine.match(/ Ticket text not checked.*$/)?.[0] ?? '';
+      const notes = resultLine.match(/ (Ticket text not checked|Not resolved as commits).*$/)?.[0] ?? '';
       reportLines[reportLines.length - 1] =
-        `RESULT: prior-work status unknown for PEWORK-${number}. INCOMPLETE (temporary repository cleanup failed): absence is not proof.${unread}`;
+        `RESULT: prior-work status unknown for PEWORK-${number}. INCOMPLETE (temporary repository cleanup failed): absence is not proof.${notes}`;
       result = reportLines.join('\n');
     }
     const cleanupPath = existsSync(temp)

@@ -427,6 +427,7 @@ describe('ticket-prior-work', () => {
     expect(section(text, 4)).toContain(`${ids.open.slice(0, 20)}: reachable`);
     expect(section(text, 4)).not.toContain('acceded');
     expect(section(text, 4)).not.toContain('1234567:');
+    expect(text).toContain('Not resolved as commits, and not counted: 1234567.');
 
     writeTicketText(file, Buffer.from(`\ufeffcandidate ${ids.otherName}\r\n`, 'utf16le'));
     expect(section(run(['PEWORK-99', '--ticket-file', file]), 4)).toContain(`${ids.otherName}: reachable`);
@@ -444,6 +445,40 @@ describe('ticket-prior-work', () => {
     expect(text).toMatch(
       /RESULT: no unlanded work seen for PEWORK-99; the ticket names 1 commit\(s\) already on main, so check that none of them is this work\.\n$/
     );
+  });
+
+  it('stays unknown for a tag listed by the ticket, whose commit it does not follow', () => {
+    git(caller, 'tag', '-a', 'candidate-tag', '-m', 'an earlier attempt', ids.unpushed);
+    const tag = git(caller, 'rev-parse', 'candidate-tag');
+    git(caller, 'tag', '-d', 'candidate-tag');
+    const file = join(root, 'tag-ticket.txt');
+    writeTicketText(file, `${tag}\n`);
+    const text = run(['PEWORK-99', '--ticket-file', file]);
+    expect(section(text, 4)).toContain(`${tag}: not a commit object (tag)`);
+    expect(text).toContain('RESULT: prior-work status unknown for PEWORK-99.');
+  });
+
+  it('turns an on-main-only result into unknown when cleanup fails', () => {
+    const file = join(root, 'base-cleanup-ticket.txt');
+    writeTicketText(file, `${ids.named} 7654321\n`);
+    let leftover;
+    try {
+      const text = inspect({
+        cwd: caller,
+        number: '99',
+        ticketFile: file,
+        environment: env,
+        cleanup(path) {
+          leftover = path;
+          throw new Error('injected cleanup failure');
+        },
+      });
+      expect(text).toContain('RESULT: prior-work status unknown for PEWORK-99.');
+      expect(text).not.toContain('no unlanded work seen');
+      expect(text).toContain('Not resolved as commits, and not counted: 7654321.');
+    } finally {
+      if (leftover) cleanupFixture(leftover);
+    }
   });
 
   it('keeps partial branch-holder failure unknown instead of saying no branch', () => {
