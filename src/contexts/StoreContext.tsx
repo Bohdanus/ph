@@ -85,6 +85,7 @@ import {
 } from './history-model.ts';
 import {
   convertLegacyHistorySafely,
+  type DeferredAssetSettlement,
   deriveReplaceLayerSourceEntry,
   durableSourceKindForTool,
   type DurableConversionStatus,
@@ -174,6 +175,8 @@ type DurableProjection = {
   status: DurableDocumentStatus;
   diagnostics: readonly MigrationDiagnostic[];
   legacyCursorToDurableCursor?: readonly number[];
+  /** Set by a conversion that deferred its asset settlement to the caller, which kept or refused what it converted. */
+  settlement?: DeferredAssetSettlement;
 };
 
 export type DurablePresentationStatus = 'unpublished' | 'durable' | 'legacy-fallback';
@@ -819,6 +822,35 @@ function normalizeDurableProjection(projection: DurableProjection): DurableProje
   // their document out of StoreData prevents navigation, export, reorder, and
   // tool hydration from treating an inexact shadow as authoritative.
   return projection.status === 'current' ? projection : { ...projection, document: null };
+}
+
+/**
+ * The settler of a deferred conversion's assets, for one edit: it settles them against what the edit published (a document: they
+ * are kept, and the document's other assets reconciled) or against nothing (`null`: only the conversion's own registrations are
+ * released). It runs at most once, however many exits of the edit reach for it. A failure to settle is reported and never replaces
+ * what was going to happen (an error already leaving, or a publication that has been made): it records that the settlement was
+ * attempted, and nothing more. It does not say that anything was physically retired: a copy whose close throws is forgotten by the
+ * registry when its baseline is detached, and what survives of that failure is this report. A projection that did not defer has
+ * nothing left to settle.
+ */
+function conversionSettler(projection: DurableProjection): (published: DurableDocument | null) => void {
+  const settlement = projection.settlement;
+  let settled = false;
+  return (published) => {
+    if (!settlement || settled) return;
+    // Marked before it runs: a settlement that throws part-way is reported, never run again.
+    settled = true;
+    try {
+      if (published) settlement.commit(published);
+      else settlement.rollback();
+    } catch (error) {
+      try {
+        console.error('Unable to settle the assets of a durable conversion', error);
+      } catch {
+        // A report that cannot be made must not replace the error that was already leaving.
+      }
+    }
+  };
 }
 
 function appendBoundaryDiagnostics(
@@ -1516,10 +1548,14 @@ function buildDurableDocument(
   state: StoreData,
   history: readonly HistoryItem[],
   historyCursor: number,
-  branchRevision: number
+  branchRevision: number,
+  // A caller that can still refuse what it converts settles the conversion's assets itself, against what it published.
+  deferAssetSettlement = false
 ) {
+  let deferred: DeferredAssetSettlement | undefined;
   try {
     const converted = convertLegacyHistorySafely(history, {
+      deferAssetSettlement,
       documentId: state.documentId,
       documentRevision: state.documentRevision,
       branchRevision,
@@ -1528,6 +1564,8 @@ function buildDurableDocument(
       initialFrame: state.documentFrame,
       initialResolution: state.documentResolution,
     });
+    // From here a throw would orphan a deferred settlement that nobody was handed, so it is kept to be rolled back below.
+    deferred = converted.settlement;
     // A partial conversion may expose an exact prefix for diagnostics, but the
     // store has no partial authority. Release that independent asset owner
     // before returning the diagnostic-only projection.
@@ -1545,8 +1583,14 @@ function buildDurableDocument(
       document: converted.document ? refreezeDurableDocument(converted.document, { cursor }) : null,
       diagnostics: converted.diagnostics,
       legacyCursorToDurableCursor: converted.legacyCursorToDurableCursor,
+      ...(converted.settlement ? { settlement: converted.settlement } : {}),
     };
   } catch (error) {
+    try {
+      deferred?.rollback();
+    } catch (settleError) {
+      console.error('Unable to release the assets of a durable conversion that failed', settleError);
+    }
     return {
       status: 'unavailable' as const,
       document: null,
@@ -2642,6 +2686,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const updates = action.payload.updates ?? {};
       const nextFrame = updates.documentFrame;
       const boundaryDiagnostics = action.payload.durableDiagnostics ?? [];
+      // Read before any asset transaction is opened: a malformed payload throws here, with nothing to settle.
+      const boundaryHasError = boundaryDiagnostics.some((diagnostic) => diagnostic.severity === 'error');
       // Navigation and later appends still use the gate over the complete active
       // prefix. A newly appended raster or blank create may compose in the
       // background only when the prefix before this commit already passes it;
@@ -2698,7 +2744,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         preLayers: sourceContext?.preLayers,
         liveLayers: sourceContext?.liveLayers,
       });
-      const boundaryHasError = boundaryDiagnostics.some((diagnostic) => diagnostic.severity === 'error');
       const publishPlanned = planned.outcome === 'published' && !boundaryHasError;
 
       if (!publishPlanned) {
@@ -2781,7 +2826,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           releasingBackingsRef.current = true;
           latestStateRef.current = published.state;
           acceptedEditActions.add(action);
-          rawDispatch(published.action);
+          try {
+            rawDispatch(published.action);
+          } catch (error) {
+            // The state was taken for publication above, so what the plan registered stays; only its place on the stack is given up.
+            try {
+              published.transaction.commit();
+            } catch (settleError) {
+              console.error('Unable to settle the assets of a durable append whose dispatch failed', settleError);
+            }
+            throw error;
+          }
           // Past `rawDispatch` the append is published, so a failure here is
           // contained: reported, and never re-entered through the rebuild. The
           // rollback is dropped with the fall-through — `rollback()` on a settled
@@ -2823,52 +2878,76 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       // in either case, so the whole-timeline conversion is both the correct and
       // the only remaining route to an append — which is what makes this the sole
       // fallback, rather than one of several.
-      let converted: DurableProjection = appendBoundaryDiagnostics(
-        buildDurableDocument(
-          nextFrame
-            ? {
-                ...currentState,
-                documentFrame: cloneDocumentFrame(nextFrame),
-                totalSize: documentFrameSize(nextFrame),
-              }
-            : currentState,
-          [...timeline.entries],
-          timeline.cursor,
-          timeline.branchRevision
-        ),
-        boundaryDiagnostics
+      const built = buildDurableDocument(
+        nextFrame
+          ? {
+              ...currentState,
+              documentFrame: cloneDocumentFrame(nextFrame),
+              totalSize: documentFrameSize(nextFrame),
+            }
+          : currentState,
+        [...timeline.entries],
+        timeline.cursor,
+        timeline.branchRevision,
+        true
       );
-      if (planned.outcome === 'mismatch') {
-        converted = {
-          ...converted,
-          diagnostics: [...converted.diagnostics, durableAppendDiagnostic(action.payload.historyItem, planned.reason)],
+      // The conversion was built from the state read above and registered its assets without keeping them. Another edit may be
+      // accepted before this one publishes (from a callback that runs while this one is being prepared), and then this timeline is
+      // stale: its assets are released, and the document's assets are never reconciled against it. Every exit from here settles them.
+      const settle = conversionSettler(built);
+      let converted: DurableProjection;
+      try {
+        converted = appendBoundaryDiagnostics(built, boundaryDiagnostics);
+        if (planned.outcome === 'mismatch') {
+          converted = {
+            ...converted,
+            diagnostics: [
+              ...converted.diagnostics,
+              durableAppendDiagnostic(action.payload.historyItem, planned.reason),
+            ],
+          };
+        }
+      } catch (error) {
+        settle(null);
+        throw error;
+      }
+      let published = false;
+      try {
+        const committedAction: { type: 'COMMIT_DOCUMENT_EDIT'; payload: CommitDocumentEditCommittedPayload } = {
+          type: 'COMMIT_DOCUMENT_EDIT',
+          payload: commitPayload(converted),
         };
+        const nextState = projectPublishedTimeline(currentState, {
+          updates: committedAction.payload.updates,
+          timeline,
+          durableDocument: converted.document,
+          durableStatus: converted.status,
+          durableDiagnostics: converted.diagnostics,
+        });
+        if (latestStateRef.current !== currentState) return;
+        // Held from the publication until the last release has returned: the settlement below closes registry copies.
+        releasingBackingsRef.current = true;
+        latestStateRef.current = nextState;
+        published = true;
+        acceptedEditActions.add(action);
+        rawDispatch(committedAction);
+        // Past `rawDispatch` the append is published, so a failure to settle is reported and never re-entered.
+        settle(converted.document);
+        // Retirement runs after the transition is published, and only against the
+        // record that transition actually produced: a delete, a merge, and a
+        // commit that swaps a layer's cache all leave a published bitmap behind
+        // with no remaining reference.
+        // Against the newest state: the settlement above closed registry copies, and a callback of those closes may have accepted
+        // an edit whose bitmaps the record this edit produced does not name.
+        retireDepartedPresentationBitmaps(presentationScope, currentState.documentId, latestStateRef.current);
+        if (allowBackgroundPresentation && converted.status === 'current' && converted.document) {
+          void publishDurableAppendPresentation(nextState, converted.document);
+        }
+        return;
+      } finally {
+        // Whatever way out was taken, and whether or not it was published. A settlement that already ran is not run again.
+        settle(published ? converted.document : null);
       }
-      const committedAction: { type: 'COMMIT_DOCUMENT_EDIT'; payload: CommitDocumentEditCommittedPayload } = {
-        type: 'COMMIT_DOCUMENT_EDIT',
-        payload: commitPayload(converted),
-      };
-      const nextState = projectPublishedTimeline(currentState, {
-        updates: committedAction.payload.updates,
-        timeline,
-        durableDocument: converted.document,
-        durableStatus: converted.status,
-        durableDiagnostics: converted.diagnostics,
-      });
-      if (latestStateRef.current !== currentState) return;
-      releasingBackingsRef.current = true;
-      latestStateRef.current = nextState;
-      acceptedEditActions.add(action);
-      rawDispatch(committedAction);
-      // Retirement runs after the transition is published, and only against the
-      // latest record of this document: a delete, a merge, and a commit that
-      // swaps a layer's cache all leave a published bitmap behind with no
-      // remaining reference.
-      retireDepartedPresentationBitmaps(presentationScope, currentState.documentId, latestStateRef.current);
-      if (allowBackgroundPresentation && converted.status === 'current' && converted.document) {
-        void publishDurableAppendPresentation(nextState, converted.document);
-      }
-      return;
     }
     if (action.type === 'APPLY_HISTORY_REPLAY') {
       // A navigation and its rollback both come here. Held from here for the same reason as a reorder.
@@ -2940,31 +3019,54 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         return;
       releasingBackingsRef.current = true;
       const nextFrame = replacementFrame(currentState, action.payload);
-      const converted = appendBoundaryDiagnostics(
-        buildDurableDocument(
-          {
-            ...currentState,
-            documentId: action.payload.documentId,
-            documentRevision: currentState.documentRevision + 1,
-            documentFrame: nextFrame,
-            totalSize: documentFrameSize(nextFrame),
-            documentResolution: toDocumentResolution(action.payload.updates.documentResolution),
-          },
-          action.payload.history,
-          action.payload.historyIndex ?? action.payload.history.length - 1,
-          0
-        ),
-        action.payload.durableDiagnostics ?? []
+      const built = buildDurableDocument(
+        {
+          ...currentState,
+          documentId: action.payload.documentId,
+          documentRevision: currentState.documentRevision + 1,
+          documentFrame: nextFrame,
+          totalSize: documentFrameSize(nextFrame),
+          documentResolution: toDocumentResolution(action.payload.updates.documentResolution),
+        },
+        action.payload.history,
+        action.payload.historyIndex ?? action.payload.history.length - 1,
+        0,
+        true
       );
+      const settle = conversionSettler(built);
+      let converted: DurableProjection;
+      try {
+        converted = appendBoundaryDiagnostics(built, action.payload.durableDiagnostics ?? []);
+      } catch (error) {
+        settle(null);
+        throw error;
+      }
       const parked = parkedDocumentIdsRef.current;
-      // Project first: a projection that throws must leave the parked set and the outgoing document's assets untouched.
-      const nextState = projectReplacedDocument(currentState, action.payload, converted);
+      // Project first: a projection that throws must leave the parked set and the outgoing document's assets untouched, and the
+      // baselines the conversion registered for a document that was never published are released.
+      let nextState: StoreData;
+      try {
+        nextState = projectReplacedDocument(currentState, action.payload, converted);
+      } catch (error) {
+        settle(null);
+        throw error;
+      }
       // An Open's file is taken for publication after the projection ran and before anything is disposed: nothing is disposed for a
       // replacement that cannot be accepted, and the claim holds through every callback the disposal runs (a release asked there
       // waits), so what the new document holds is not freed as a refused result.
       const openedResult = action.payload.result;
-      const acceptance = openedResult === undefined ? null : beginAcceptance(openedResult);
-      if (openedResult !== undefined && !acceptance) return;
+      let acceptance: ReturnType<typeof beginAcceptance> = null;
+      try {
+        acceptance = openedResult === undefined ? null : beginAcceptance(openedResult);
+      } catch (error) {
+        settle(null);
+        throw error;
+      }
+      if (openedResult !== undefined && !acceptance) {
+        settle(null);
+        return;
+      }
+      let published = false;
       try {
         let disposalFault: { error: unknown } | undefined;
         if (currentState.documentId !== action.payload.documentId) {
@@ -2975,6 +3077,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           }
         }
         latestStateRef.current = nextState;
+        published = true;
         // The acceptance of an Open's file is the replacement itself: taken where the document is published, so a disposal that threw
         // earlier published nothing and accepted nothing. Until then the section holds the claim against anything the disposal's
         // callbacks ask of it.
@@ -2993,6 +3096,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           type: 'REPLACE_DOCUMENT',
           payload: committedPayload,
         });
+        // The replacement is installed: the baselines its conversion registered are kept, and the document's other assets are
+        // reconciled against the document that was published. A failure to settle is reported, never re-entered.
+        settle(converted.document);
         // A replacement normally changes document id, whose effect cleanup releases
         // the departing document. A same-id reset does not trigger that cleanup, so
         // retire assets against the replacement record explicitly.
@@ -3004,8 +3110,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         if (disposalFault) throw disposalFault.error;
         return;
       } finally {
-        // A release that waited for the publication is made now, after the document is installed.
-        acceptance?.close();
+        try {
+          // Whatever way out was taken: a document that was never published (the outgoing document's disposal threw first) has its
+          // conversion's registrations released, and one that was published but whose settlement was not reached (a throw between
+          // the publication and it) is settled here. A settlement that already ran is not run again.
+          settle(published ? converted.document : null);
+        } finally {
+          // A release that waited for the publication is made now, after the document is installed.
+          acceptance?.close();
+        }
       }
     }
     if (action.type === 'SWITCH_DOCUMENT') {

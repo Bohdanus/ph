@@ -144,6 +144,18 @@ export type DurableSafePrefixProjection = Readonly<{
   release: () => void;
 }>;
 
+/**
+ * What a conversion that was asked to defer its asset settlement leaves to its caller. The conversion has registered the
+ * baselines its document names, but has neither kept them nor released the ones the document no longer names: that waits for
+ * the caller to know what was actually published.
+ */
+export type DeferredAssetSettlement = Readonly<{
+  /** The document was published: keep what it names and release what the document's owner held that it no longer names. */
+  commit: (published: DurableDocument) => void;
+  /** Nothing was published: release exactly what this conversion registered, and nothing another transaction registered. */
+  rollback: () => void;
+}>;
+
 export type DurableConversionAttempt = Readonly<{
   status: DurableConversionStatus;
   document: DurableDocument | null;
@@ -151,6 +163,8 @@ export type DurableConversionAttempt = Readonly<{
   legacyCursorToDurableCursor: readonly number[];
   /** Diagnostic-only exact prefix; never a current StoreData projection. */
   safePrefix?: DurableSafePrefixProjection;
+  /** Present only for a current conversion that was asked to defer its settlement. */
+  settlement?: DeferredAssetSettlement;
 }>;
 
 export type LegacyConversionOptions = Readonly<{
@@ -165,6 +179,13 @@ export type LegacyConversionOptions = Readonly<{
   /** Asset owner used for diagnostic-only conversions; defaults to documentId. */
   assetOwnerId?: string;
   registry?: RuntimeAssetRegistry;
+  /**
+   * Leave the transaction open and the document's assets unreconciled, and hand the caller a
+   * {@link DeferredAssetSettlement}. For a caller that may still refuse what it converted: the conversion is built from the state
+   * its caller read, and by the time the caller publishes (or refuses to) another edit may have been accepted in between, so
+   * reconciling against this timeline would release an asset the accepted document names.
+   */
+  deferAssetSettlement?: boolean;
 }>;
 
 /**
@@ -1830,6 +1851,27 @@ export function convertLegacyHistorySafely(
         // pair legacy cursors with a durable timeline that is not available.
         legacyCursorToDurableCursor: [],
         ...(safePrefix ? { safePrefix } : {}),
+      };
+    }
+    if (options.deferAssetSettlement && transaction && assetOwnerId !== undefined) {
+      let settled = false;
+      const ownerId = assetOwnerId;
+      return {
+        status: 'current',
+        ...converted,
+        settlement: {
+          commit: (published) => {
+            if (settled) return;
+            settled = true;
+            transaction.commit();
+            registry.reconcileDocumentAssets(ownerId, collectDurableAssetIds(published));
+          },
+          rollback: () => {
+            if (settled) return;
+            settled = true;
+            transaction.rollback();
+          },
+        },
       };
     }
     transaction?.commit();
