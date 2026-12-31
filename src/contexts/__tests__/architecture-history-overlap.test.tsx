@@ -294,8 +294,15 @@ describe('which presentation path this file is on', () => {
     });
     expect(statuses).toEqual(['durable']);
     statuses.length = 0;
-    await overlappingUndos(p, 'ok'); // Undo #1 is superseded before it paints, #2 paints
-    expect([...statuses].sort()).toEqual(['durable', 'stale']);
+    // One composition holds the page at a time: #2 is refused one while #1 composes, and #1 is superseded. Neither
+    // publishes, and #2 paints the Store's own layers.
+    await overlappingUndos(p, 'ok');
+    expect(statuses).toEqual(['stale', 'stale']);
+    statuses.length = 0;
+    await act(async () => {
+      await p().a.redo(); // the page was given back
+    });
+    expect(statuses).toEqual(['durable']);
   });
 });
 

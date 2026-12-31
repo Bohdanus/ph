@@ -2209,6 +2209,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           // The primary refusal remains authoritative.
         }
       }
+      // The compositor gives its work up with an AbortError as soon as the page can no longer take it (physical debt, for one),
+      // before the checks above run again. Run them here, so that giving up reads as stale and not as a failure to materialize.
+      // A composition that failed for its own reason keeps that reason, whatever debt it left behind.
+      if (error instanceof DOMException && error.name === 'AbortError') {
+        try {
+          assertFresh();
+        } catch {
+          // failureReason is now 'stale'.
+        }
+      }
       const reason: DurablePresentationReason = error instanceof DurableCompositionRefusal ? error.code : failureReason;
       const detail = error instanceof Error ? error.message : String(error);
       const accepted = publishRecord({ status: 'legacy-fallback', cursor: durableCursor, reason, detail });

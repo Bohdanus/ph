@@ -624,12 +624,15 @@ describe('Draw toolbar', () => {
     it('scales the preview drawing surface by the pointer zoom level', () => {
       render(<Draw />);
 
-      expect(lastPreviewSize()).toEqual({ size: { width: PREVIEW_WIDTH, height: PREVIEW_HEIGHT } });
+      expect(lastPreviewSize()).toEqual({ size: { width: PREVIEW_WIDTH, height: PREVIEW_HEIGHT }, backingScale: 1 });
 
       pointerScale.value = 2;
       changeSize('6');
 
-      expect(lastPreviewSize()).toEqual({ size: { width: PREVIEW_WIDTH / 2, height: PREVIEW_HEIGHT / 2 } });
+      expect(lastPreviewSize()).toEqual({
+        size: { width: PREVIEW_WIDTH / 2, height: PREVIEW_HEIGHT / 2 },
+        backingScale: 2,
+      });
     });
 
     it('feeds the draw processor the store colour and a three point arc scaled by the zoom', () => {
@@ -906,6 +909,7 @@ describe('Draw additional coverage', () => {
         expect(canvas.height).toBe(PREVIEW_HEIGHT * 2);
         expect(lastPreviewSize()).toEqual({
           size: { width: PREVIEW_WIDTH * 2, height: PREVIEW_HEIGHT * 2 },
+          backingScale: 1,
         });
         expect(blitted.at(-1)).toEqual([PREVIEW_WIDTH * 2, PREVIEW_HEIGHT * 2]);
         expect(ctx.drawImage).toHaveBeenCalledWith(expect.anything(), 0, 0, PREVIEW_WIDTH * 2, PREVIEW_HEIGHT * 2);

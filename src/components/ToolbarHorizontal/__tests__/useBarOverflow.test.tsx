@@ -290,11 +290,11 @@ describe('useBarOverflow', () => {
     );
     const { container } = render(
       <Bar
-        width={800}
-        intrinsicWidth={900}
+        width={650}
+        intrinsicWidth={800}
         parts={[
-          { id: 'select', w: 660, kind: 'select' },
-          { id: 'slider', w: 120, kind: 'slider' },
+          { id: 'select', w: 650, kind: 'select' },
+          { id: 'slider', w: 100, kind: 'slider' },
         ]}
       />
     );
@@ -563,6 +563,62 @@ describe('useBarOverflow', () => {
     });
     expect(moved(view.container)).toEqual(['hidden']);
     expect(view.getByRole('button', { name: 'More' })).toBeTruthy();
+
+    view.unmount();
+    expect(subscribedQuery.listeners.size).toBe(0);
+  });
+
+  it('closes open More and restores row focus when the primary pointer turns coarse without resize', () => {
+    const tracked = trackFinePointerQueries();
+    const parts: Part[] = [
+      { id: 'visible', w: 120, kind: 'select' },
+      { id: 'hidden', w: 240, kind: 'slider' },
+    ];
+    const view = render(<Bar width={300} parts={parts} />);
+    const subscribedQuery = tracked.activeFinePointerQueries()[0];
+    const more = view.getByRole('button', { name: 'More' });
+
+    more.focus();
+    fireEvent.click(more);
+    expect(more.getAttribute('aria-expanded')).toBe('true');
+    expect(document.activeElement).toBe(more);
+
+    act(() => {
+      tracked.setFinePointerMatches(false);
+      subscribedQuery.dispatchChange();
+    });
+    expect(view.queryByRole('button', { name: 'More' })).toBeNull();
+    expect(moved(view.container)).toEqual([]);
+    expect(document.activeElement).toBe(view.container.querySelector('select'));
+
+    view.unmount();
+    expect(subscribedQuery.listeners.size).toBe(0);
+  });
+
+  it('keeps a focused overflow control visible when the primary pointer turns coarse without resize', () => {
+    const tracked = trackFinePointerQueries();
+    const parts: Part[] = [
+      { id: 'visible', w: 120, kind: 'select' },
+      { id: 'hidden', w: 240, kind: 'slider' },
+    ];
+    const view = render(<Bar width={300} parts={parts} />);
+    const subscribedQuery = tracked.activeFinePointerQueries()[0];
+    const more = view.getByRole('button', { name: 'More' });
+    const slider = view.container.querySelector<HTMLInputElement>('input[type="range"]');
+
+    fireEvent.click(more);
+    slider?.focus();
+    expect(document.activeElement).toBe(slider);
+    expect(slider?.closest('[data-bar-overflow]')).not.toBeNull();
+
+    act(() => {
+      tracked.setFinePointerMatches(false);
+      subscribedQuery.dispatchChange();
+    });
+    expect(view.queryByRole('button', { name: 'More' })).toBeNull();
+    expect(moved(view.container)).toEqual([]);
+    expect(slider?.closest('[data-bar-overflow]')).toBeNull();
+    expect(document.activeElement).toBe(slider);
 
     view.unmount();
     expect(subscribedQuery.listeners.size).toBe(0);

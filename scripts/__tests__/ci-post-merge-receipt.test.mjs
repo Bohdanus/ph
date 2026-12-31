@@ -25,7 +25,8 @@ function jobs({ override = () => undefined, drop = () => false, extra = [] } = {
     'Capture main push boundary',
     'CI checks',
     'e2e-unit',
-    'Windows platform tests',
+    'Windows platform tests (long)',
+    'Windows platform tests (rest)',
     'audit',
   ].map((name) => ({ name, conclusion: 'success', status: 'completed', labels: [] }));
   for (const [p, os] of PLATFORMS) {

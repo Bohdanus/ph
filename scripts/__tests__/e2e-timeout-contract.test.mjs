@@ -290,7 +290,6 @@ describe('E2E timeout contract', () => {
 
   it('runs Windows-compatible script and E2E helper tests from the source SHA and requires them for CI', () => {
     const job = readJobBlock(ciWorkflow, 'windows-platform-tests');
-    const runCommands = [...job.matchAll(/^[ \t]+run:[ \t]+([^\r\n]*)$/gm)].map((match) => match[1]);
     const processTreeCleanupTestTitle = 'signals the whole process tree so a dev server cannot outlive the runner';
     const windowsFileIdTestTitle = 'compares Windows file IDs without rounding unsafe JavaScript numbers';
     const windowsHookDispatcherTestTitle =
@@ -299,19 +298,69 @@ describe('E2E timeout contract', () => {
     expect(job).toMatch(/^    needs: validate-dispatch$/m);
     expect(job).toContain('ref: ${{ needs.validate-dispatch.outputs.source_sha }}');
     expect(job).toContain('persist-credentials: false');
-    expect(runCommands).toEqual([
-      'npm ci',
-      "npm run test -- scripts/__tests__ --exclude '**/e2e-run.test.mjs' --exclude '**/landing-cas.test.mjs' --exclude '**/main-landing-alert.test.mjs' --exclude '**/main-worktree-guard.test.mjs' --exclude '**/merge-takeover-guard.test.mjs' --exclude '**/ownership-orchestration.test.mjs' --exclude '**/ph-lock-fairness.test.mjs' --exclude '**/ph-lock-fairness-faults.test.mjs' --exclude '**/ph-lock-fairness-gaps.test.mjs' --exclude '**/ph-lock-fairness-machine.test.mjs' --exclude '**/ph-lock-machine-scope.test.mjs' --exclude '**/ph-lock.test.mjs' --exclude '**/task-start.test.mjs'",
-      `npm run test -- scripts/__tests__/e2e-run.test.mjs -t "${processTreeCleanupTestTitle}"`,
-      `npm run test -- scripts/__tests__/main-landing-alert.test.mjs -t "${windowsFileIdTestTitle}"`,
-      `npm run test -- scripts/__tests__/main-worktree-guard.test.mjs -t "${windowsHookDispatcherTestTitle}"`,
-      'npm run test:e2e:unit',
+    // Not run as whole suites on Windows. The focused steps below run one named test from three of them.
+    const notRunWholeOnWindows = [
+      'e2e-run',
+      'landing-cas',
+      'main-landing-alert',
+      'main-worktree-guard',
+      'merge-takeover-guard',
+      'ownership-orchestration',
+      'ph-lock-fairness',
+      'ph-lock-fairness-faults',
+      'ph-lock-fairness-gaps',
+      'ph-lock-fairness-machine',
+      'ph-lock-machine-scope',
+      'ph-lock',
+      'task-start',
+    ];
+    // One runner could not finish every suite inside its limit, so these run on a leg of their own. The other leg
+    // excludes exactly these on top of the list above, which is what makes the legs disjoint and their union whole.
+    const longSuites = [
+      'agent-commit-profile',
+      'ci-bisect-hardening',
+      'main-landing-blocked-recovery',
+      'merge-release',
+      'publication-guard',
+      'recover-stale-auto-merge',
+    ];
+    const scriptTestFiles = readdirSync(testDirectory, { recursive: true }).map((file) => String(file));
+    for (const suite of longSuites) {
+      expect(notRunWholeOnWindows).not.toContain(suite);
+      // The exclude glob drops a file of this name at any depth, so only the one the long leg names may exist.
+      expect(scriptTestFiles.filter((file) => file.split(sep).at(-1) === `${suite}.test.mjs`)).toEqual([
+        `${suite}.test.mjs`,
+      ]);
+    }
+    const excludes = [...notRunWholeOnWindows, ...longSuites]
+      .map((suite) => `--exclude '**/${suite}.test.mjs'`)
+      .join(' ');
+    const { name, strategy, steps } = parseYaml(`jobs:\n${job}`).jobs['windows-platform-tests'];
+    expect(name).toBe('Windows platform tests (${{ matrix.group }})');
+    expect(strategy).toEqual({ 'fail-fast': false, matrix: { group: ['long', 'rest'] } });
+    const longLeg = "matrix.group == 'long'";
+    const restLeg = "matrix.group == 'rest'";
+    // Every step with a command, and the leg that runs it: a changed condition would silently drop a check.
+    expect(steps.filter((step) => step.run).map((step) => [step.if ?? 'every leg', step.run])).toEqual([
+      ['every leg', 'npm ci'],
+      [longLeg, `npm run test -- ${longSuites.map((suite) => `scripts/__tests__/${suite}.test.mjs`).join(' ')}`],
+      [restLeg, `npm run test -- scripts/__tests__ ${excludes}`],
+      [longLeg, `npm run test -- scripts/__tests__/e2e-run.test.mjs -t "${processTreeCleanupTestTitle}"`],
+      [longLeg, `npm run test -- scripts/__tests__/main-landing-alert.test.mjs -t "${windowsFileIdTestTitle}"`],
+      [
+        longLeg,
+        `npm run test -- scripts/__tests__/main-worktree-guard.test.mjs -t "${windowsHookDispatcherTestTitle}"`,
+      ],
+      [longLeg, 'npm run test:e2e:unit'],
     ]);
     expect(e2eRunTests).toContain(`it('${processTreeCleanupTestTitle}'`);
     expect(mainLandingAlertTests).toContain(`it('${windowsFileIdTestTitle}'`);
     expect(mainWorktreeGuardTests).toContain(`it('${windowsHookDispatcherTestTitle}'`);
     expect(job).toMatch(
-      /- name: Run script unit tests on Windows\s+env:\s+PH_ALLOW_WIN32: '1'\s+run: npm run test -- scripts\/__tests__ --exclude /
+      /- name: Run script unit tests on Windows\s+if: matrix\.group == 'rest'\s+env:\s+PH_ALLOW_WIN32: '1'\s+run: npm run test -- scripts\/__tests__ --exclude /
+    );
+    expect(job).toMatch(
+      /- name: Run the longest script suites on Windows\s+if: matrix\.group == 'long'\s+env:\s+PH_ALLOW_WIN32: '1'\s+run: /
     );
     expect(job).toContain('focused Windows contracts run below');
     expect(readFixedJobTimeoutMinutes(job, 'Windows platform tests')).toBe(30);

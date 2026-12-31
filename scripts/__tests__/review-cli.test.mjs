@@ -60,6 +60,40 @@ describe('flags and routes', () => {
   });
 });
 
+// Open defect: outside a ticket-review slot the packet digest covers the key, material and acceptance only, so
+// corrected facts leave the earlier verdict standing (PEWORK-1238 owns the repair). A case marked `.fails` states the
+// wanted behaviour; remove the mark when it holds.
+describe('re-enqueue of a reviewed packet with corrected facts', () => {
+  const facts = { authors: ['claude-sonnet-5-5'], contributors: ['chat:implementer-1'] };
+  const reviewThenReenqueue = async (corrected) => {
+    const dir = tmp();
+    await runCli(['enqueue', '--dir', dir, '--spec', writeSpec(dir, 1, facts)], capture());
+    const journal = new ReviewJournal({ dir, host: 'h', pidAlive: () => true }).open();
+    const claim = journal.claimNext();
+    journal.recordVerdict(claim.id, claim.gen, { verdict: 'PASS' });
+    journal.close();
+    const again = capture();
+    await runCli(['enqueue', '--dir', dir, '--spec', writeSpec(dir, 1, { ...facts, ...corrected })], again);
+    return { status: again.json().status, packet: readJournalState(dir).packets.get(claim.id) };
+  };
+
+  it('an unchanged retry is a duplicate and keeps its PASS', async () => {
+    const { status, packet } = await reviewThenReenqueue({});
+    expect(status).toBe('duplicate');
+    expect(packet).toMatchObject({ status: 'ACCEPTED', verdict: { verdict: 'PASS' } });
+  });
+
+  it.fails.each([
+    ['author', { authors: ['upstage/solar'] }],
+    ['contributor list', { contributors: ['chat:implementer-1', 'chat:found-later'] }],
+    ['truncation flag', { bounded: true }],
+  ])('a corrected %s voids the PASS', async (_name, corrected) => {
+    const { status, packet } = await reviewThenReenqueue(corrected);
+    expect(status).toBe('digest-changed');
+    expect(packet).toMatchObject({ status: 'QUEUED', verdict: null });
+  });
+});
+
 describe('enqueue, status, dry run, publish, record-published', () => {
   it('enqueue writes the packet and the journal; the same spec twice is a duplicate', async () => {
     const dir = tmp();
