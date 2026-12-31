@@ -2290,7 +2290,8 @@ export async function loadDocumentFile(file: File, options: LoadDocumentOptions 
     const { loadTiffFile } = await import('./tiff-utils.ts');
     stillWanted();
     if (pageView().retryUnsettledMemory()) throw new Error('Physical memory retirement is unsettled');
-    return { fileName: file.name, image: takeIfWanted(await loadTiffFile(file)) };
+    const image = await (isWanted ? loadTiffFile(file, stillWanted) : loadTiffFile(file));
+    return { fileName: file.name, image: takeIfWanted(image) };
   }
   if (isBmpFile(file, signature)) {
     const { loadBmpFile } = await import('./bmp-utils.ts');
