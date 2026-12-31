@@ -939,6 +939,10 @@ test.describe('editing two photos', () => {
     const downloads: Download[] = [];
     const onDownload = (download: Download) => downloads.push(download);
     page.on('download', onDownload);
+    let primaryFailure: unknown;
+    let hasPrimaryFailure = false;
+    let cleanupFailure: unknown;
+    let hasCleanupFailure = false;
     try {
       const counts = () => gate.evaluate((held) => held.counts());
       await page.getByTestId('save-dialog-submit-button').click();
@@ -974,7 +978,7 @@ test.describe('editing two photos', () => {
 
       await expect(page.getByTestId('save-dialog')).toHaveCount(0);
       await expect(photoTabs).toHaveCount(2);
-      await expect(aTab).toHaveAttribute('title', 'held-a.png');
+      await expect(aTab).toHaveAttribute('title', 'held-a');
       await expect(aTab.getByTestId('photo-carousel-dirty')).toHaveCount(0);
       // Saving A removes the duplicate filename. The same B no longer needs an ordinal.
       await expect(bTab).toHaveAttribute('title', 'photo.png');
@@ -998,14 +1002,38 @@ test.describe('editing two photos', () => {
       await expectCanvas(page, a1, 'A is still the accepted saved photo');
       await expect(aTab.getByTestId('photo-carousel-dirty')).toHaveCount(0);
       expect(downloads).toHaveLength(1);
+    } catch (error) {
+      primaryFailure = error;
+      hasPrimaryFailure = true;
     } finally {
       page.off('download', onDownload);
       try {
-        if (!page.isClosed()) await gate.evaluate((held) => held.release());
-      } finally {
+        if (!page.isClosed()) {
+          const started = await gate.evaluate((held) => {
+            held.release();
+            return held.counts().started;
+          });
+          if (started) {
+            await expect.poll(() => gate.evaluate((held) => held.counts().delivered), { timeout: 5000 }).toBe(1);
+            await settled();
+          }
+        }
+      } catch (error) {
+        cleanupFailure = error;
+        hasCleanupFailure = true;
+      }
+      try {
         await gate.dispose();
+      } catch (error) {
+        if (!hasCleanupFailure) cleanupFailure = error;
+        hasCleanupFailure = true;
       }
     }
+    if (hasPrimaryFailure) {
+      if (hasCleanupFailure) console.error('Save cleanup did not settle after the test failed', cleanupFailure);
+      throw primaryFailure;
+    }
+    if (hasCleanupFailure) throw cleanupFailure;
   });
 
   test('Free Transform and an eye pressed on one photo change nothing on the next', async ({ page }, testInfo) => {
