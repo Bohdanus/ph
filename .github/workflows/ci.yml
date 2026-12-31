@@ -425,10 +425,18 @@ jobs:
   # pass excludes mixed host-specific integration suites; focused steps below retain
   # selected Windows file-ID, hook-dispatch, and process-tree contracts.
   windows-platform-tests:
-    name: Windows platform tests
+    name: Windows platform tests (${{ matrix.group }})
     needs: validate-dispatch
     runs-on: windows-latest
     timeout-minutes: 30
+    # Two legs, because one runner often needed 28 or more of these 30 minutes and was cancelled at 30
+    # (PEWORK-1921). The `long` leg runs the six suites that hold about half of the test-file time, plus the focused
+    # steps; the `rest` leg runs everything else, so a new suite lands there by itself.
+    # e2e-timeout-contract.test.mjs pins that the two legs together select exactly what a single run selected.
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [long, rest]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -445,29 +453,40 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Run the longest script suites on Windows
+        if: matrix.group == 'long'
+        env:
+          PH_ALLOW_WIN32: '1'
+        run: npm run test -- scripts/__tests__/agent-commit-profile.test.mjs scripts/__tests__/ci-bisect-hardening.test.mjs scripts/__tests__/main-landing-blocked-recovery.test.mjs scripts/__tests__/merge-release.test.mjs scripts/__tests__/publication-guard.test.mjs scripts/__tests__/recover-stale-auto-merge.test.mjs
+
       # The excluded suites mix POSIX locks/process groups with Windows-specific
       # and platform-independent assertions; focused Windows contracts run below.
       - name: Run script unit tests on Windows
+        if: matrix.group == 'rest'
         env:
           PH_ALLOW_WIN32: '1'
-        run: npm run test -- scripts/__tests__ --exclude '**/e2e-run.test.mjs' --exclude '**/landing-cas.test.mjs' --exclude '**/main-landing-alert.test.mjs' --exclude '**/main-worktree-guard.test.mjs' --exclude '**/merge-takeover-guard.test.mjs' --exclude '**/ownership-orchestration.test.mjs' --exclude '**/ph-lock-fairness.test.mjs' --exclude '**/ph-lock-fairness-faults.test.mjs' --exclude '**/ph-lock-fairness-gaps.test.mjs' --exclude '**/ph-lock-fairness-machine.test.mjs' --exclude '**/ph-lock-machine-scope.test.mjs' --exclude '**/ph-lock.test.mjs' --exclude '**/task-start.test.mjs'
+        run: npm run test -- scripts/__tests__ --exclude '**/e2e-run.test.mjs' --exclude '**/landing-cas.test.mjs' --exclude '**/main-landing-alert.test.mjs' --exclude '**/main-worktree-guard.test.mjs' --exclude '**/merge-takeover-guard.test.mjs' --exclude '**/ownership-orchestration.test.mjs' --exclude '**/ph-lock-fairness.test.mjs' --exclude '**/ph-lock-fairness-faults.test.mjs' --exclude '**/ph-lock-fairness-gaps.test.mjs' --exclude '**/ph-lock-fairness-machine.test.mjs' --exclude '**/ph-lock-machine-scope.test.mjs' --exclude '**/ph-lock.test.mjs' --exclude '**/task-start.test.mjs' --exclude '**/agent-commit-profile.test.mjs' --exclude '**/ci-bisect-hardening.test.mjs' --exclude '**/main-landing-blocked-recovery.test.mjs' --exclude '**/merge-release.test.mjs' --exclude '**/publication-guard.test.mjs' --exclude '**/recover-stale-auto-merge.test.mjs'
 
       - name: Keep Windows process-tree cleanup covered
+        if: matrix.group == 'long'
         env:
           PH_ALLOW_WIN32: '1'
         run: npm run test -- scripts/__tests__/e2e-run.test.mjs -t "signals the whole process tree so a dev server cannot outlive the runner"
 
       - name: Keep Windows file-ID contract covered
+        if: matrix.group == 'long'
         env:
           PH_ALLOW_WIN32: '1'
         run: npm run test -- scripts/__tests__/main-landing-alert.test.mjs -t "compares Windows file IDs without rounding unsafe JavaScript numbers"
 
       - name: Keep Windows Git hook dispatch covered
+        if: matrix.group == 'long'
         env:
           PH_ALLOW_WIN32: '1'
         run: npm run test -- scripts/__tests__/main-worktree-guard.test.mjs -t "installs a working commit-msg dispatcher and tolerates older linked worktrees"
 
       - name: Run E2E helper unit tests on Windows
+        if: matrix.group == 'long'
         run: npm run test:e2e:unit
 
   # Dependency licence terms are not checked by CI. The `npm audit` job below
