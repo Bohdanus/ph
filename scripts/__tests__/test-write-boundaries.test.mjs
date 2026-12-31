@@ -39,8 +39,8 @@ const REVIEWED = {
   },
   'protection-profile.test.mjs': {
     scope:
-      'Disposable repositories and a local bare remote in unique OS temporary directories. Tests copy scripts and hooks, provision profiles, and write fixture changes, custom hooks and symlinks. No production repository or network is accessed.',
-    patterns: `filesystem-write:chmodSync=2 filesystem-write:rmSync=5 filesystem-write:mkdtempSync=1 subprocess:spawnSync=1 filesystem-write:cpSync=3 filesystem-write:writeFileSync=42 filesystem-write:symlinkSync=1`,
+      'Disposable repositories and a local bare remote in unique OS temporary directories. Tests copy scripts and hooks, provision profiles, and write fixture changes, custom hooks and symlinks, and two preload scripts that make a hook write fail or stop the setup process inside the fixture. No production repository or network is accessed.',
+    patterns: `filesystem-write:chmodSync=2 filesystem-write:rmSync=5 filesystem-write:mkdtempSync=1 subprocess:spawnSync=1 filesystem-write:cpSync=3 filesystem-write:writeFileSync=44 filesystem-write:symlinkSync=1`,
   },
   'assert-worktree.test.mjs': {
     scope:
