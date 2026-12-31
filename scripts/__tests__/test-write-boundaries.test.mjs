@@ -145,6 +145,11 @@ const REVIEWED = {
       'Reads the documented SQL from one repository file and runs it in an isolated in-memory PostgreSQL WASM database; no filesystem writes, network, subprocess or live King access.',
     patterns: ``,
   },
+  'king-pickup-unknown-outcome.test.mjs': {
+    scope:
+      'Reads a checked-in function snapshot and runs it against an isolated in-memory PostgreSQL WASM database; no filesystem writes, network, subprocess or live King access.',
+    patterns: ``,
+  },
   'king-retrieval-postgres.test.mjs': {
     scope:
       'Creates an isolated in-memory PostgreSQL WASM database for scoped retrieval tests; no filesystem, network, subprocess or live King access.',
