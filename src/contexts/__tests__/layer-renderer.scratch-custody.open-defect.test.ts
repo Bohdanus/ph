@@ -122,7 +122,7 @@ describe('temporary canvases of a draw', () => {
   );
 });
 
-/** A snapshot surface that gives no context and will not empty, which sends the renderer to its DOM fallback. */
+/** A snapshot surface that gives no context, and empties only once the fault is lifted, so the DOM fallback is taken. */
 function stubDeadSnapshotSurface() {
   const surfaces: { width: number; height: number }[] = [];
   class Dead {
@@ -137,13 +137,13 @@ function stubDeadSnapshotSurface() {
       return this.#width;
     }
     set width(value: number) {
-      if (value) this.#width = value;
+      if (value || fault.on === null) this.#width = value;
     }
     get height() {
       return this.#height;
     }
     set height(value: number) {
-      if (value) this.#height = value;
+      if (value || fault.on === null) this.#height = value;
     }
     getContext() {
       return null;
@@ -156,6 +156,7 @@ function stubDeadSnapshotSurface() {
 describe('the DOM fallback of a snapshot surface that will not empty', () => {
   /** Two DOM canvases: the staging one and the fallback. */
   function fallBack() {
+    fault.on = 'are ignored';
     const surfaces = stubDeadSnapshotSurface();
     const published = draw();
     expect(surfaces.map(({ width, height }) => [width, height])).toEqual([[4, 3]]);
