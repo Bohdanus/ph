@@ -52,7 +52,12 @@ import {
 } from '../engine/memory/architecture-workspace-memory-ledger.ts';
 import { reserveForHolderWithScratch, type ScratchHold } from '../engine/memory/workspace-holder-lease.ts';
 import { DISPLAY_CANVAS_COUNT } from './display-canvases.ts';
-import { PREVIEW_MAX_AXIS, PREVIEW_MAX_ENCODED_BYTES, isMultiPhotoPreview } from './multi-photo-preview.ts';
+import {
+  PREVIEW_MAX_ENCODED_BYTES,
+  PREVIEW_SIZE_LIMIT,
+  isMultiPhotoPreview,
+  isPreviewSize,
+} from './multi-photo-preview.ts';
 import { getWorkspaceLedger, openRefusalMessage } from './open-admission-gate.ts';
 import {
   observeOutgoingPhoto,
@@ -237,7 +242,15 @@ function outgoingRefusal({ reason, detail }: OutgoingRefusal, attempted: string)
     'over-budget': 'there is not enough memory to keep the current photo open beside it',
     'size-mismatch': 'the memory used by the current photo is already recorded at another size',
   }[reason];
-  return { ok: false, reason, message: `Cannot ${attempted}: ${cause}.` };
+  const remedy = reason === 'outgoing-unknown' ? uncountedRemedy(detail) : '';
+  return { ok: false, reason, message: `Cannot ${attempted}: ${cause}.${remedy}` };
+}
+
+/** What the person can do about a state of the current photo that the count does not take, for those they can leave. */
+function uncountedRemedy(detail: string): string {
+  if (detail.startsWith('unsupported-tool:')) return ' Select the Move tool and try again.';
+  if (detail.startsWith('selection:')) return ' Clear the selection and try again.';
+  return '';
 }
 
 /**
@@ -446,17 +459,16 @@ function previewSource(): AdmissionSource {
     observe: observeDisplay,
     isInstalled: isMultiPhotoPreview,
     judge({ devicePixelRatio }, header, encodedBytes) {
-      const covers = (width: number, height: number) => width <= PREVIEW_MAX_AXIS && height <= PREVIEW_MAX_AXIS;
-      if (!covers(header.width, header.height) || encodedBytes > PREVIEW_MAX_ENCODED_BYTES) {
+      if (!isPreviewSize(header.width, header.height) || encodedBytes > PREVIEW_MAX_ENCODED_BYTES) {
         return unqualified(
-          `The multi-photo preview opens PNG files up to ${PREVIEW_MAX_AXIS} pixels a side and ${PREVIEW_MAX_ENCODED_BYTES / (1024 * 1024)} MB beside another photo.`
+          `The multi-photo preview opens PNG files up to ${PREVIEW_SIZE_LIMIT}, and ${PREVIEW_MAX_ENCODED_BYTES / (1024 * 1024)} MB, beside another photo.`
         );
       }
       // Held beside the retained bitmap: the staged canvases, and what the decoder may not have let go of by then,
       // the decoded image's raster and the file's own bytes.
       const raster = checkedMul(checkedMul(header.width, header.height), 4);
       const staged = stagedCanvasBytes(header, devicePixelRatio);
-      return { ok: true, scratchBytes: checkedAdd(checkedAdd(staged, raster), encodedBytes), covers };
+      return { ok: true, scratchBytes: checkedAdd(checkedAdd(staged, raster), encodedBytes), covers: isPreviewSize };
     },
   };
 }
@@ -574,6 +586,10 @@ export function reserveBlankPhoto(
     return unqualified(
       'A new image cannot open beside this one until the shared memory ledger and the multi-photo route are active.'
     );
+  }
+
+  if (isMultiPhotoPreview() && !isPreviewSize(width, height)) {
+    return unqualified(`The multi-photo preview creates images up to ${PREVIEW_SIZE_LIMIT} beside another photo.`);
   }
 
   const counted = observeOutgoingPhoto(outgoing);
