@@ -901,7 +901,7 @@ const REVIEWED = {
   'tsc-guard.test.mjs': {
     scope:
       'Fixtures are temporary; shared node_modules is read for resolution and writes are gated by physical checkout ownership. The borrowed-bin cases link only between installer copies under one temporary directory.',
-    patterns: `subprocess:spawnSync=9 filesystem-write:mkdtempSync=6 filesystem-write:writeFileSync=13 filesystem-write:rmSync=12 filesystem-write:mkdirSync=6 filesystem-write:symlinkSync=6 filesystem-write:cpSync=2 filesystem-write:appendFileSync=1`,
+    patterns: `subprocess:spawnSync=10 filesystem-write:mkdtempSync=6 filesystem-write:writeFileSync=14 filesystem-write:rmSync=12 filesystem-write:mkdirSync=6 filesystem-write:symlinkSync=6 filesystem-write:cpSync=2 filesystem-write:appendFileSync=1`,
   },
   'workflow-action-pins.test.mjs': {
     scope: 'Reads the workflow files under .github/workflows; no writes, subprocesses or environment changes.',

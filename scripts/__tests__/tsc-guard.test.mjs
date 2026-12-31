@@ -218,6 +218,19 @@ describe('the tsc guard: which invocations it refuses', () => {
     }
   });
 
+  it('refuses a response file, whose options the guard cannot see (PEWORK-1825)', async () => {
+    const { decide } = await import(GUARD);
+    // TypeScript reads more arguments from `@file` wherever it appears, so one can carry `--noCheck`.
+    for (const argv of [
+      ['-b', '@args.txt'],
+      ['@args.txt', '-b'],
+      ['--build', 'tsconfig.app.json', '@args.txt'],
+      ['--version', '@args.txt'],
+    ]) {
+      expect(decide(argv).action, `tsc ${argv.join(' ')} can hide any flag`).toBe('reject');
+    }
+  });
+
   it('refuses --all, which reads like "show options" and type-checks nothing', async () => {
     const { decide } = await import(GUARD);
     // Added because a review found this whitelisted on the strength of its name:
@@ -347,6 +360,14 @@ describe('the tsc guard: it is actually installed', () => {
         expect(guarded.status, `so the guard refuses ${flag}`).not.toBe(0);
         expect(guarded.stderr).toMatch(/refusing to run without build mode/);
       }
+
+      const response = `@${join(dir, 'args.txt')}`;
+      writeFileSync(join(dir, 'args.txt'), '--noCheck\n');
+      const hidden = spawnSync(process.execPath, [REAL_COMPILER, '-b', response, dir], { encoding: 'utf8' });
+      expect(hidden.status, 'the real compiler takes --noCheck from a response file').toBe(0);
+      const refused = runBin(['-b', response, dir]);
+      expect(refused.status, 'so the guard refuses the response file').not.toBe(0);
+      expect(refused.stderr).toMatch(/response file/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

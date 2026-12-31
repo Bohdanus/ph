@@ -107,10 +107,12 @@ export function isBuildMode(argv) {
  *
  * Order matters and is not alphabetical: a build-mode invocation is checked for
  * `--noCheck` FIRST, because build mode is the arm that would otherwise wave a
- * no-checking build through.
+ * no-checking build through. An `@file` argument is refused for the same reason:
+ * the compiler reads more arguments from that file, `--noCheck` included, and
+ * nothing in this repository passes one.
  */
 export function decide(argv) {
-  if (argv.some((arg) => NO_CHECK_FLAGS.has(arg.toLowerCase()))) {
+  if (argv.some((arg) => arg.startsWith('@') || NO_CHECK_FLAGS.has(arg.toLowerCase()))) {
     return { action: 'reject' };
   }
   if (isBuildMode(argv)) {
@@ -137,6 +139,7 @@ is not a typecheck, it is the absence of one.
   one project     npx tsc -b tsconfig.app.json
 
 Build mode takes a project as its argument, so the narrow check is never lost.
+--noCheck and @file response files are refused even with -b.
 `;
 
 /**
