@@ -35,6 +35,7 @@ import {
   createLayerOperation,
   createAffineLayerOperation,
   createLayerSource,
+  issuedLayerNames,
   deriveLayerNameAndOrder,
   nameAfterSourceReplacement,
   getSortedLayersArray,
@@ -656,6 +657,12 @@ export const useLayers = () => {
     return true;
   };
 
+  /** Read at the moment of creation: a flushed draft may just have added a row. A new document has no History. */
+  const namesInHistory = () => {
+    const current = getCurrentState();
+    return issuedLayerNames(current.history, current.historyIndex);
+  };
+
   const hasPendingDirtyToolState = () =>
     Object.keys(previewLayersRef.current).length > 0 ||
     (isTextToolArgs(currentArgsRef.current) && Boolean(currentArgsRef.current.rect));
@@ -741,7 +748,12 @@ export const useLayers = () => {
       const liveActiveLayerId = currentState?.activeLayerId;
       layerInsertionAnchor = liveActiveLayerId && currentLayers[liveActiveLayerId] ? liveActiveLayerId : undefined;
     }
-    const newLayer = createLayerSource({ layers: currentLayers, source, insertAfterLayerId: layerInsertionAnchor });
+    const newLayer = createLayerSource({
+      layers: currentLayers,
+      source,
+      insertAfterLayerId: layerInsertionAnchor,
+      issuedNames: replaceDocument ? [] : namesInHistory(),
+    });
 
     _addLayer(
       newLayer,
@@ -924,7 +936,11 @@ export const useLayers = () => {
           ...(resolvePos ? { pos: resolvePos(latestState) } : {}),
           bitmap,
         };
-        const newLayer = createLayerSource({ layers: currentLayers, source });
+        const newLayer = createLayerSource({
+          layers: currentLayers,
+          source,
+          issuedNames: replaceDocument ? [] : namesInHistory(),
+        });
         publication = {
           layerId: newLayer.id,
           history: latestState.history,
@@ -1035,7 +1051,7 @@ export const useLayers = () => {
       } as ToolLayerSource; // clone args anyway
     }
 
-    const newLayer = createLayerSource({ layers: currentLayers, source, backingScale });
+    const newLayer = createLayerSource({ layers: currentLayers, source, backingScale, issuedNames: namesInHistory() });
     return { newLayer, source };
   };
 
@@ -1093,7 +1109,8 @@ export const useLayers = () => {
     // Render the replacement before returning it so export uses the same source and raster.
     let rebuilt: Layer;
     try {
-      rebuilt = createLayerSource({ layerId: id, layers: currentLayers, source: nextSource });
+      const issuedNames = namesInHistory();
+      rebuilt = createLayerSource({ layerId: id, layers: currentLayers, source: nextSource, issuedNames });
     } catch (error) {
       console.error('Unable to render a replacement layer source', error);
       return null;
@@ -3152,6 +3169,7 @@ export const useLayers = () => {
       const layer = createLayerSource({
         layers: latestState.layers,
         source,
+        issuedNames: namesInHistory(),
       });
 
       const newLayers = { [layer.id]: layer } as LayersRecord;
@@ -3402,7 +3420,12 @@ export const useLayers = () => {
         fromBackground: true,
       };
 
-      const converted = createLayerSource({ layerId: bedrockId, layers: latestState.layers, source });
+      const converted = createLayerSource({
+        layerId: bedrockId,
+        layers: latestState.layers,
+        source,
+        issuedNames: namesInHistory(),
+      });
 
       publicationHistory = latestState.history;
       _addLayer(

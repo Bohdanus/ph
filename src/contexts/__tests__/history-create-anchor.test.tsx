@@ -188,6 +188,44 @@ describe('generated names when an independent creation is disabled', () => {
   });
 });
 
+describe('a new layer added while a creation is switched off', () => {
+  const names = () => getSortedLayersArray(state().layers).map((layer) => layer.name);
+
+  it.each([
+    ['without an anchor', () => newLayer()],
+    ['above the Background', () => newLayer(base)],
+  ])('takes a name that creation never had, %s', async (_label, add) => {
+    a = add();
+    b = add();
+    const issued = state().layers[b]!.name;
+    await toggle(createRow(b));
+
+    const c = add();
+    const name = state().layers[c]!.name;
+    expect(name).not.toBe(issued);
+    expect(state().durableStatus).toBe('current');
+    expect(state().durableDiagnostics.map((item) => item.code)).not.toContain('durable-append-mismatch');
+
+    await toggle(createRow(b));
+
+    expect(state().layers[b]!.name).toBe(issued);
+    expect(state().layers[c]!.name).toBe(name);
+    expect(new Set(names()).size).toBe(names().length);
+  });
+
+  it('may take the name of a creation that was undone, which History can no longer bring back', async () => {
+    a = newLayer();
+    const issued = state().layers[a]!.name;
+    await act(async () => {
+      await probeRef.current!.undo();
+    });
+
+    const next = newLayer();
+
+    expect(state().layers[next]!.name).toBe(issued);
+  });
+});
+
 describe('generated names from every creating command', () => {
   const raster = () => ({ ...SIZE, close: vi.fn() }) as unknown as ImageBitmap;
   const commands = () => probeRef.current!.layers;
@@ -203,6 +241,32 @@ describe('generated names from every creating command', () => {
     args: { toolName: 'shape', figure: 'rectangle', alpha: 1, color, backgroundColor: null, lineWidth: 2 } as ToolArgs,
     pos: { x: 0, y: 0, ...SIZE },
   });
+
+  const pasteRaster = async () => {
+    await act(async () => {
+      await commands().createLayerFromBitmap({ bitmap: raster(), name: 'Pasted.png', pos: { x: 0, y: 0, ...SIZE } });
+    });
+    return activeId();
+  };
+  const drawShape = async () => {
+    act(() => {
+      commands().createLayerFromTool(shapeSource('#000000'));
+    });
+    return activeId();
+  };
+  const fromBackground = async () => {
+    await act(async () => {
+      await commands().convertBedrockLayer(base);
+    });
+    return base;
+  };
+  const merge = async () => {
+    probeRef.current!.canvasRef.current = document.createElement('canvas');
+    await act(async () => {
+      await commands().mergeAllLayers();
+    });
+    return activeId();
+  };
 
   beforeEach(() => {
     vi.stubGlobal(
@@ -220,47 +284,10 @@ describe('generated names from every creating command', () => {
   });
 
   it.each([
-    [
-      'a pasted raster',
-      async () => {
-        await act(async () => {
-          await commands().createLayerFromBitmap({
-            bitmap: raster(),
-            name: 'Pasted.png',
-            pos: { x: 0, y: 0, ...SIZE },
-          });
-        });
-        return activeId();
-      },
-    ],
-    [
-      'a shape',
-      async () => {
-        act(() => {
-          commands().createLayerFromTool(shapeSource('#000000'));
-        });
-        return activeId();
-      },
-    ],
-    [
-      'Layer from Background',
-      async () => {
-        await act(async () => {
-          await commands().convertBedrockLayer(base);
-        });
-        return base;
-      },
-    ],
-    [
-      'Merge',
-      async () => {
-        probeRef.current!.canvasRef.current = document.createElement('canvas');
-        await act(async () => {
-          await commands().mergeAllLayers();
-        });
-        return activeId();
-      },
-    ],
+    ['a pasted raster', pasteRaster],
+    ['a shape', drawShape],
+    ['Layer from Background', fromBackground],
+    ['Merge', merge],
   ])('keeps the name of %s when an earlier creation is switched off', async (_label, make) => {
     const rows = state().history.length;
     const id = await make();
@@ -271,6 +298,45 @@ describe('generated names from every creating command', () => {
 
     expect(state().layers[id]!.name).toBe(name);
     expect(durableName(id)).toBe(name);
+  });
+
+  const lastRow = () => state().history.at(-1)!.id;
+  const durableAppendName = () => {
+    const operation = state().durableDocument!.history.at(-1)!.operation;
+    if (operation.kind === 'create-layer') return operation.layer.name;
+    return operation.kind === 'merge-document' ? operation.result.name : undefined;
+  };
+
+  it.each([
+    ['a pasted raster', pasteRaster],
+    ['a shape', drawShape],
+    ['Layer from Background', fromBackground],
+    ['Merge', merge],
+  ])('never gives %s the name of a switched-off creation', async (_label, make) => {
+    const first = await make();
+    const issued = state().layers[first]!.name;
+    await toggle(lastRow());
+
+    const second = await make();
+
+    const name = state().layers[second]!.name;
+    expect(name).not.toBe(issued);
+    expect(durableAppendName()).toBe(name);
+    expect(state().durableStatus).toBe('current');
+    expect(state().durableDiagnostics.map((item) => item.code)).not.toContain('durable-append-mismatch');
+  });
+
+  it('never renames an edited shape to the name of a switched-off creation', async () => {
+    const id = await drawShape();
+    const other = await drawShape();
+    const issued = state().layers[other]!.name;
+    await toggle(lastRow());
+
+    act(() => {
+      commands().replaceLayerSource(id, { kind: 'tool', ...shapeSource('#ff0000') });
+    });
+
+    expect(state().layers[id]!.name).not.toBe(issued);
   });
 
   // The durable model's source edit carries no name, so only the store's replay is compared here.

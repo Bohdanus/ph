@@ -320,7 +320,8 @@ export function deriveLayerNameAndOrder(
   layers: LayerOrderRecord,
   source: LayerSource,
   insertAfterLayerId?: LayerId,
-  layerId?: LayerId
+  layerId?: LayerId,
+  issuedNames: readonly string[] = []
 ) {
   const maxOrder = maxLayerOrder(layers);
   // A create naming a layer that is already there replaces it where it sits (Layer from Background).
@@ -331,11 +332,14 @@ export function deriveLayerNameAndOrder(
     insertAfterLayerId !== undefined
       ? orderImmediatelyAfter(layers, insertAfterLayerId)
       : (replaced?.order ?? (underneath ? minLayerOrder(layers) - 1 : maxOrder + 1));
-  const existingNames = new Set(Object.values(layers).flatMap((layer) => (layer.name ? [layer.name] : [])));
+  const takenNames = new Set([
+    ...Object.values(layers).flatMap((layer) => (layer.name ? [layer.name] : [])),
+    ...issuedNames,
+  ]);
   const baseName = getNameFromSource(source);
   let nameOrder = Math.max(1, Math.ceil(maxOrder + 1));
   let name = `${baseName} ${nameOrder}`;
-  while (existingNames.has(name)) {
+  while (takenNames.has(name)) {
     nameOrder += 1;
     name = `${baseName} ${nameOrder}`;
   }
@@ -345,6 +349,14 @@ export function deriveLayerNameAndOrder(
 /** A replayed layer takes the name its History item recorded; without one the derived name stands. */
 export const withRecordedName = <T extends { name: string }>(layer: T, { layerName }: { layerName?: string }): T =>
   layerName === undefined ? layer : { ...layer, name: layerName };
+
+/**
+ * The names History holds up to the cursor, switched-off rows included. A new layer takes none of them again,
+ * because switching a row back on brings its name back. Undone rows are past the cursor and are dropped by the
+ * next edit.
+ */
+export const issuedLayerNames = (history: ReadonlyArray<{ layerName?: string }>, historyIndex: number): string[] =>
+  history.slice(0, historyIndex + 1).flatMap(({ layerName }) => (layerName === undefined ? [] : [layerName]));
 
 /**
  * The name a layer has once its source is replaced by `replacement`. A type layer keeps its own:
@@ -359,11 +371,12 @@ export function createLayerSource({
   source,
   insertAfterLayerId,
   backingScale: requestedBackingScale,
-}: LayerSourceParams & { backingScale?: number }): Layer {
+  issuedNames,
+}: LayerSourceParams & { backingScale?: number; issuedNames?: readonly string[] }): Layer {
   const { kind, isBedrock } = source;
   const backingScale = requestedBackingScale ?? (source.kind === 'tool' ? (source.backingScale ?? 1) : 1);
   const id = idFromHistory ?? uuidv4(); // when layer is re-created from history it should get the saved id
-  const { name, order } = deriveLayerNameAndOrder(layers, source, insertAfterLayerId, idFromHistory);
+  const { name, order } = deriveLayerNameAndOrder(layers, source, insertAfterLayerId, idFromHistory, issuedNames);
 
   let pos: Pos;
   if (isBedrock) {
