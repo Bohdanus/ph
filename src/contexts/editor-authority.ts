@@ -142,6 +142,9 @@ export function createEditorAuthority(readState?: () => StoreData, page: () => O
       if (workspaceOwner === undefined) workspaceOwner = create();
       return workspaceOwner as T;
     },
+    // Whether this Store holds no topology command and none holds the page. A release callback does not make it busy: whether a
+    // release-only settlement made from one may begin is the page's answer to `beginTopology` (it may, except inside the attempt of an
+    // exact retirement receipt), and an owner write is refused by `admit` and the Store, not by this.
     idle: () => live && active === null && !page().topologyHeld(),
     /** Store mutation boundary, before any accepted state, allocations or retirement. A copied, stale or already-spent action
      * is not a delegation. Legacy idle non-topology actions remain until their command families are migrated. */
@@ -149,8 +152,9 @@ export function createEditorAuthority(readState?: () => StoreData, page: () => O
       const protects = protectedTopology(action);
       if (!live) return !ownerWrite && !protects;
       // No local owner: another Store's topology command may hold the page, and an independent write of this one must not land
-      // beside it (PEMSG-8103). The holder's own writes are the exact delegated actions, checked below.
-      if (!active) return !protects && (!ownerWrite || !page().topologyHeld());
+      // beside it (PEMSG-8103), nor while a release callback of any Store executes: the page says so, not a flag of one provider.
+      // The holder's own writes are the exact delegated actions, checked below.
+      if (!active) return !protects && (!ownerWrite || (!page().topologyHeld() && !page().releaseExecuting()));
       if (
         protects &&
         active.delegated === action &&

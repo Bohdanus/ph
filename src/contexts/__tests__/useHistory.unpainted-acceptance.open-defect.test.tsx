@@ -1,7 +1,9 @@
 /**
- * PEWORK-1927: OPEN DEFECT. A History step that an Open interrupts while the Store converts it is left moved and unpainted,
- * with no pending mark, so autosave and Save take it for accepted work. The `it.fails` cases pass only while that is so;
- * drop `.fails` as the repair lands.
+ * PEWORK-1927: a History step that an Open interrupted while the Store converted it was left moved and unpainted, with no pending
+ * mark, so autosave and Save took it for accepted work. REPAIRED by the page's release phase (PEWORK-1672): the Store converts the
+ * step inside a release phase of the page, in which no lane can take custody, so the injected Open is refused the page and the step
+ * is painted and accepted as it is without one. The cases below were `it.fails` while the defect stood and are ordinary now; the
+ * control pins that the Open really is refused, so they cannot pass because the Open never ran.
  *
  * WHAT IS REAL: the Store, the History and layer hooks, the asset registry, the Open lane, the autosave provider, the file
  * provider and its Save dialog. MOCKED: the renderer (counted: a step that reaches it counts as painted), the autosave
@@ -147,15 +149,18 @@ function interruptNextConversion() {
   const registry = getAssetRegistry();
   const begin = registry.beginDocumentAssetTransaction.bind(registry);
   let attempted = false;
+  let reserved = false;
   let finish: (() => void) | null = null;
   vi.spyOn(registry, 'beginDocumentAssetTransaction').mockImplementation((...args) => {
     if (!attempted) {
       attempted = true;
-      finish = lane.begin(lane.reserve(), 'held.png');
+      const reservation = lane.reserve();
+      reserved = reservation !== null;
+      finish = lane.begin(reservation, 'held.png');
     }
     return begin(...args);
   });
-  return { attempted: () => attempted, release: () => finish?.() };
+  return { attempted: () => attempted, tookThePage: () => reserved, release: () => finish?.() };
 }
 
 /**
@@ -186,7 +191,13 @@ async function takeStep(command: 'undo' | 'redo', interrupted: boolean) {
   // Read once the Open has let go, so a step that waits for that before painting still counts as painted.
   await pass();
   const drawn = vi.mocked(drawLayersToCanvas).mock.calls.length > 0;
-  return { from, to: from + (command === 'undo' ? -1 : 1), drawn, attempted: open?.attempted() ?? false };
+  return {
+    from,
+    to: from + (command === 'undo' ? -1 : 1),
+    drawn,
+    attempted: open?.attempted() ?? false,
+    tookThePage: open?.tookThePage() ?? false,
+  };
 }
 
 /** File > Save as PNG, applying the result as the header's menu item does. */
@@ -237,11 +248,13 @@ describe.each(['undo', 'redo'] as const)('an uninterrupted %s', (command) => {
 });
 
 describe.each(['undo', 'redo'] as const)('an Open that arrives while %s is being converted', (command) => {
-  it('control: does arrive during the step', async () => {
-    expect((await takeStep(command, true)).attempted).toBe(true);
+  it('control: arrives during the step, and is refused the page', async () => {
+    const { attempted, tookThePage } = await takeStep(command, true);
+    expect(attempted).toBe(true);
+    expect(tookThePage).toBe(false);
   });
 
-  it.fails('does not leave the step moved, unpainted and unmarked', async () => {
+  it('does not leave the step moved, unpainted and unmarked', async () => {
     const { from, drawn } = await takeStep(command, true);
     const { documentId, documentRevision, historyIndex } = live();
 
@@ -249,7 +262,7 @@ describe.each(['undo', 'redo'] as const)('an Open that arrives while %s is being
     expect(drawn || pending || historyIndex === from).toBe(true);
   });
 
-  it.fails('does not autosave a step it never painted', async () => {
+  it('does not autosave a step it never painted', async () => {
     const { from, drawn } = await takeStep(command, true);
 
     await pass(AUTOSAVE_DUE);
@@ -258,7 +271,7 @@ describe.each(['undo', 'redo'] as const)('an Open that arrives while %s is being
   });
 
   // A step that did not move leaves the accepted work live, and Save is right to write that.
-  it.fails('does not let Save write and mark saved a step it never painted', async () => {
+  it('does not let Save write and mark saved a step it never painted', async () => {
     const { from, drawn } = await takeStep(command, true);
 
     await saveAsPng();

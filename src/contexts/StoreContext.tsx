@@ -1915,13 +1915,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // PEWORK-1664: held from the publication of a transition until its last release has returned or thrown. A release callback is
   // synchronous, so an edit made from one would be accepted in the middle of the older transition's cleanup.
   const releasingBackingsRef = useRef(false);
-  const isReleasingBackings = useCallback(() => releasingBackingsRef.current, []);
+  // The page is the authority: a release callback that executes in ANY Store of it, or one retried later by another provider, refuses
+  // an owner edit here too. The ref stays as the transitional safety for the synchronous sites of this provider.
+  const isReleasingBackings = useCallback(() => releasingBackingsRef.current || pageView().releaseExecuting(), []);
   /** Runs releases that belong to an accepted transition outside `dispatchAction`, which holds the same block for its own. */
   const whileReleasing = useCallback((release: () => void) => {
     const outer = releasingBackingsRef.current;
     releasingBackingsRef.current = true;
     try {
-      release();
+      pageView().runRelease(release);
     } finally {
       releasingBackingsRef.current = outer;
     }
@@ -2371,16 +2373,28 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return undefined;
   };
 
+  /** The release phase one dispatch has opened on the page, if any: the first `enterRelease` opens it, `dispatchAction` closes it. */
+  type DispatchReleasePhase = { end?: () => void };
+  /** From the publication of an accepted transition until its last release has returned: the ref for this provider, a phase for the page. */
+  const enterRelease = (phase: DispatchReleasePhase) => {
+    releasingBackingsRef.current = true;
+    phase.end ??= pageView().beginRelease();
+  };
   const dispatchAction = (action: StoreAction) => {
     const outer = releasingBackingsRef.current;
+    const phase: DispatchReleasePhase = {};
     try {
-      runAction(action);
+      runAction(action, phase);
     } finally {
       // Whatever a branch below took is given back here, also when a release threw: a failed close never locks the editor.
-      releasingBackingsRef.current = outer;
+      try {
+        phase.end?.();
+      } finally {
+        releasingBackingsRef.current = outer;
+      }
     }
   };
-  const runAction = (action: StoreAction) => {
+  const runAction = (action: StoreAction, phase: DispatchReleasePhase) => {
     // Legacy writers still submit HistoryItem; conversion and registry ownership
     // happen here so the reducer remains a pure atomic state transition.
     // A leased adoption is never refused: dropping it would strand what its release holds.
@@ -2388,16 +2402,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     if (liveDisposalRef.current && action.type !== 'RELEASE_PARKED_DOCUMENT' && !isLeasedAdoption) return;
     // Before anything else, so no route can edit, or publish a document, while no photo is active.
     if (isWorkspaceShell() && SHELL_ACTION_POLICY[action.type] !== 'allowed') return;
+    // An edit made from a release callback is refused, not queued, before any grant or receipt is spent, and said as what it is: the
+    // page knows whether a release executes in ANY Store of it (this provider's ref covers only its own synchronous sites). It is asked
+    // before the foreground gate, which would refuse it too but announce that a file is being opened. What only gives a raster, a
+    // draft or a status back is admitted, as it is while a file decodes.
+    if (FOREGROUND_ACTION_POLICY[action.type] === 'owner' && isReleasingBackings()) {
+      console.warn(`Refused ${action.type}: the releases of the previous transition have not finished`);
+      return;
+    }
     // While a foreground decode holds the page only its own publication edits the document (PEWORK-1749). Inert when nothing decodes.
     if (FOREGROUND_ACTION_POLICY[action.type] === 'owner' && !foregroundAdmits()) {
       // Refused, and said: a write that vanishes without a word is how a stroke or a menu command looks lost.
       announceForegroundRefusal();
-      return;
-    }
-    // An edit made from a release of an accepted transition is refused, not queued, before any grant or receipt is spent. What
-    // only gives a raster, a draft or a status back is admitted, as it is while a file decodes.
-    if (FOREGROUND_ACTION_POLICY[action.type] === 'owner' && releasingBackingsRef.current) {
-      console.warn(`Refused ${action.type}: the releases of the previous transition have not finished`);
       return;
     }
     // A parked photo is retired only against the receipt of the workspace's accepted close of exactly that photo (PEWORK-1751), so
@@ -2489,7 +2505,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           ? action
           : { type: 'PROMOTE_LAYER_PRESENTATIONS', payload: { promotions } };
       const nextState = reducer(currentState, accepted);
-      releasingBackingsRef.current = true;
+      enterRelease(phase);
       latestStateRef.current = nextState;
       try {
         rawDispatch(accepted);
@@ -2584,7 +2600,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
     if (action.type === 'REORDER_LAYERS') {
       // Held from here: a conversion below releases assets, and the state published after it is projected from before it.
-      releasingBackingsRef.current = true;
+      enterRelease(phase);
       const intent = { ...action.payload };
       // Reordering is a domain mutation, so the store must enforce the live
       // lock state even when a caller retained an older layer-map callback or
@@ -2823,7 +2839,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             published.transaction.rollback();
             return;
           }
-          releasingBackingsRef.current = true;
+          enterRelease(phase);
           latestStateRef.current = published.state;
           acceptedEditActions.add(action);
           try {
@@ -2926,7 +2942,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         });
         if (latestStateRef.current !== currentState) return;
         // Held from the publication until the last release has returned: the settlement below closes registry copies.
-        releasingBackingsRef.current = true;
+        enterRelease(phase);
         latestStateRef.current = nextState;
         published = true;
         acceptedEditActions.add(action);
@@ -2951,7 +2967,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
     if (action.type === 'APPLY_HISTORY_REPLAY') {
       // A navigation and its rollback both come here. Held from here for the same reason as a reorder.
-      releasingBackingsRef.current = true;
+      enterRelease(phase);
       // The action type requires `updates`; defaulting it here keeps a malformed
       // navigation a no-op instead of a dispatch that throws mid-reducer.
       const replayUpdates = action.payload.updates ?? {};
@@ -3017,7 +3033,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         hasPendingHistoryReplayPresentation(currentState.documentId, currentState.documentRevision)
       )
         return;
-      releasingBackingsRef.current = true;
+      enterRelease(phase);
       const nextFrame = replacementFrame(currentState, action.payload);
       const built = buildDurableDocument(
         {
@@ -3159,7 +3175,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       // Compute first: a reducer that throws must leave the live document's assets undisposed.
       const next = reducer(currentState, action);
       if (liveDisposalRef.current) return;
-      releasingBackingsRef.current = true;
+      enterRelease(phase);
       const disposalFault = disposeDepartingDocument(currentState.documentId);
       latestStateRef.current = next;
       previewLayersRef.current = {};
@@ -3193,7 +3209,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const releasing = releasingDocumentIdsRef.current;
       const activeReleases = activeReleasesRef.current;
       if (activeReleases.has(documentId)) throw new Error('Document release is already in progress');
-      releasingBackingsRef.current = true;
+      enterRelease(phase);
       releasing.add(documentId);
       activeReleases.add(documentId);
       const registry = getAssetRegistry();
@@ -3280,7 +3296,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     // Nor while this Store's own topology command (or another Store's on the page) holds the page: a number taken then would defeat
     // the command already admitted (PEMSG-8111).
     // Nor from a release of an accepted transition, whose replay the Store has just refused.
-    if (!foregroundAdmits() || !authority.idle() || releasingBackingsRef.current) return 0;
+    if (!foregroundAdmits() || !authority.idle() || isReleasingBackings()) return 0;
     historyReplayAttemptRef.current += 1;
     historyReplayAttemptPendingRef.current = true;
     historyReplayAttemptDocumentIdRef.current = documentId;
