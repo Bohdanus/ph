@@ -464,6 +464,9 @@ describe('PEWORK-1966 accepted recovery capture', () => {
     expect(await idb.settled(retried.begin())).toMatchObject({ status: 'ok' });
     expect(await idb.settled(retried.submit(await capture(retried)))).toEqual({ status: 'ok', value: 1 });
     await expectRow(retried, 'C', 1, 31);
+    // With a row to recover, the opening is used up.
+    await idb.settled(retried.retain());
+    expect(() => issuer.open(owner)).toThrow('one writer');
   });
 
   it('binds the generation it read, not one written while the owner was loading', async () => {
