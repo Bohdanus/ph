@@ -128,7 +128,7 @@ export const MagicWandToolArea = ({ className, overlayCtxRef }: MagicWandToolAre
     // Routed through the single-writer hook so the drawn selection becomes one
     // undoable document edit instead of living only on a later clear entry.
     try {
-      commitSelection(selection, 'create');
+      if (commitSelection(selection, 'create') === false) dispatch({ type: 'CANCEL_SELECTION_DRAFT' });
     } catch (error) {
       dispatch({ type: 'CANCEL_SELECTION_DRAFT' });
       redrawOverlay();

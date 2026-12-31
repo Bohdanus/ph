@@ -226,6 +226,31 @@ describe('an edit made from a release of the fast durable append', () => {
     expectEditable(editor);
   });
 
+  it('cannot change the document either, so the sweep that is running stays with its own', () => {
+    const editor = open();
+    const incoming = createMockImageBitmap(100, 80);
+    const next = openPayload('doc-next', { a: { ...blankLayer('a', 0), bitmap: incoming } });
+    const live: string[] = [];
+    let added: { ok: boolean } | undefined;
+    const raster = unreachablePresentation(editor, () => {
+      editor.api().dispatch({ type: 'REPLACE_DOCUMENT', payload: next });
+      live.push(editor.live().documentId);
+      added = editor.api().owner.addPhoto({ label: 'next.png', payload: next });
+      live.push(editor.live().documentId);
+    });
+    crop(editor);
+    expect(closeOf(raster)).toHaveBeenCalledOnce();
+    expect(live).toEqual([documentId, documentId]);
+    expect(added).toMatchObject({ ok: false });
+    expect(closeOf(incoming)).not.toHaveBeenCalled();
+    act(() => {
+      expect(editor.api().owner.addPhoto({ label: 'next.png', payload: next })).toMatchObject({ ok: true });
+    });
+    expect(editor.live().documentId).toBe('doc-next');
+    expect(closeOf(incoming)).not.toHaveBeenCalled();
+    expectEditable(editor);
+  });
+
   it('sweeps against the latest state when a release publishes a presentation, which is not an edit', () => {
     const staged = createMockOffscreenCanvas(400, 300) as unknown as BitmapSource;
     const editor = open(staged);

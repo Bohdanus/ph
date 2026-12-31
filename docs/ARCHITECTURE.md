@@ -318,7 +318,10 @@ of a transition until its last synchronous release has returned or thrown, the S
 refuses every other document edit: `dispatchAction()` drops each kind that
 `FOREGROUND_ACTION_POLICY` calls `owner`, with a `console.warn`, and
 `wasDocumentEditAccepted()` stays false. The edit is not queued. A writer that would
-drop a preview or a draft first asks `isReleasingBackings()`. Reorder, replay and
+drop a preview or a draft, resize a canvas or overtake an import first asks
+`isReleasingBackings()`. `commitSelection()` and `clearSelections()` answer `false` for
+a refusal: a path built click by click is kept, a drag whose pointer is gone ends as an
+abort, and the footer says why. Reorder, replay and
 replacement hold the block from before their conversion, which releases assets too.
 The block is lifted in a `finally`, so a failed close, whose debt the page scope
 keeps, counts as finished and cannot lock the editor. Kinds that only settle

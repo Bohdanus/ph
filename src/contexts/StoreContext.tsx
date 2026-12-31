@@ -1672,7 +1672,8 @@ function retireDepartedPresentationBitmaps(
   state: StoreData,
   held?: ReplayAnchor | null
 ): void {
-  // A cleanup callback may have switched/parked the document. Never use another document's reachability.
+  // The release block refuses a document change from a cleanup callback, so this is a second line of defence: a sweep must never
+  // use another document's reachability.
   if (state.documentId !== documentId) return;
   // The thunk is the cost control, not a style choice: `state` is the post-transition
   // record, and a document the scope has published nothing for has nothing to
