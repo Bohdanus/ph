@@ -1,6 +1,6 @@
 # PEWORK-1628 current-main allocation and custody census
 
-**Source pin:** designated local `main` is clean, frozen, and idle at `5ac60c7c1d23ba02641ca15385afedb694bff3d3`; `origin/main` and `mirror/main` both remain at `08d0cd95f911e82d35b8781bd71ea2ed1ca733cb`. The only local-main delta from the paired published tip is PEWORK-1432's E2E update to `e2e/two-photo-real-journeys.spec.ts`; all listed runtime source blobs below are identical at both pins. This report branch is currently based on `08d0cd9` and must be refreshed onto the exact local-main tip before landing. This is the first-delivery slice requested by PEWORK-1628: Open/PSD import, workspace switch/presentation, History, and parked Close. Other producer families remain deferred until after the PEDEC-50 pilot. No runtime files were changed; this audit ran no tests, memory benchmark, or peak benchmark.
+**Source pin:** designated local `main` is clean, frozen, and idle at `5ac60c7c1d23ba02641ca15385afedb694bff3d3`; `origin/main` and `mirror/main` both remain at `08d0cd95f911e82d35b8781bd71ea2ed1ca733cb`. The only local-main delta from the paired published tip is PEWORK-1432's E2E update to `e2e/two-photo-real-journeys.spec.ts`; all listed runtime source blobs below are identical at both pins. This report branch has been refreshed onto the exact local-main tip and changes documentation only. This is the first-delivery slice requested by PEWORK-1628: Open/PSD import, workspace switch/presentation, History, and parked Close. Other producer families remain deferred until after the PEDEC-50 pilot. No runtime files were changed; this audit ran no tests, memory benchmark, or peak benchmark.
 
 ## Decision vocabulary
 
@@ -25,7 +25,7 @@ The owner-routed deterministic qualification is a real mounted editor path with 
 
 ## First-delivery rows
 
-Each source pin is the Git blob ID at the exact source commit above, not a line-number citation.
+Each source pin is the Git blob ID at the exact local-main source commit above, not a line-number citation.
 
 ### Open / PSD source pins
 
@@ -107,7 +107,7 @@ Existing owner lane: PEWORK-1672 / PEDEC-51 integration.
 
 ## Code paths checked
 
-The named runtime paths and functions below were checked at both `08d0cd95f911e82d35b8781bd71ea2ed1ca733cb` and `5ac60c7c1d23ba02641ca15385afedb694bff3d3`; the only intervening file change is the separately pinned PEWORK-1432 E2E spec. Exact source blob IDs are in the first-delivery source-pin groups. They are not benchmark receipts.
+The named runtime paths and functions below were checked at the current local-main tree `5ac60c7c1d23ba02641ca15385afedb694bff3d3`; exact source blob IDs are in the first-delivery source-pin groups. The separately pinned PEWORK-1432 E2E spec is also part of this source review. These are not benchmark receipts.
 
 - Open/PSD and custom-loader cancellation: `src/contexts/open-decode-lane.ts`; `src/contexts/image-load-save-utils.ts`; `src/hooks/useApp.ts`; TIFF/BMP/AVIF/ICO helpers.
 - Workspace switch/presentation: `src/contexts/store-workspace.ts`; `src/contexts/activation-admission.ts`; `src/contexts/StoreContext.tsx`; `src/contexts/layer-presentation.ts`; `src/contexts/useLayer.ts` producer entry.
