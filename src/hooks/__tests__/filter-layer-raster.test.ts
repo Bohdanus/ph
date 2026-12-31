@@ -354,6 +354,32 @@ describe('the canvases a filter readback makes', () => {
     expectAllGivenBack();
   });
 
+  it.each([
+    ['whole', async () => readLayerFilterRaster(ownLayer)],
+    ['banded', () => readLayerFilterRasterInBands(ownLayer, yields, WIDTH * 4)],
+  ])('returns nothing from a %s read whose own canvas it could not give back', async (_, read) => {
+    let stuck = true;
+    const native = FakeContext.prototype.getImageData;
+    vi.spyOn(FakeContext.prototype, 'getImageData').mockImplementation(function (this: FakeContext, x, y, w, h) {
+      let width = WIDTH;
+      Object.defineProperty(made.at(-1)!, 'width', {
+        configurable: true,
+        get: () => width,
+        set: (value: number) => {
+          if (stuck) throw new Error('refused');
+          width = value;
+        },
+      });
+      return native.call(this, x, y, w, h);
+    });
+
+    await expect(read()).rejects.toThrow('could not be freed');
+    expect(pageView().hasUnsettledMemory()).toBe(true);
+
+    stuck = false;
+    expect(pageView().retryUnsettledMemory()).toBe(false);
+  });
+
   it('reads nothing beside a surface it could not give back, and reads again once it can', async () => {
     let stuck = true;
     let width = WIDTH;
