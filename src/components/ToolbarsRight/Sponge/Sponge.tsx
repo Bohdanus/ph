@@ -179,6 +179,7 @@ const Sponge: React.FC<{}> = () => {
         </div>
         <input
           id="sponge-flow"
+          data-bar-pin
           className={SLIDER_CLASS}
           max={SPONGE_FLOW_MAX}
           min={SPONGE_FLOW_MIN}
@@ -233,6 +234,7 @@ const Sponge: React.FC<{}> = () => {
         </div>
         <input
           id="sponge-size"
+          data-bar-pin
           className={SLIDER_CLASS}
           max={BRUSH_SIZE_MAX}
           min={BRUSH_SIZE_MIN}

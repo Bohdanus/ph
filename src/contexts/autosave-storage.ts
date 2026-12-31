@@ -37,8 +37,8 @@ type DbState =
   | { status: 'unavailable' }
   | { status: 'opening'; ready: Promise<IDBDatabase>; reopening: boolean }
   | { status: 'ready'; db: IDBDatabase }
-  /** The browser closed the connection under the page and it is not open again. The next use tries. */
-  | { status: 'closed' }
+  /** The browser closed the connection under the page and it is not open again. `lost` tells one close from the next. */
+  | { status: 'closed'; lost: symbol }
   | { status: 'error'; error: Error };
 
 let dbState: DbState = { status: 'unavailable' };
@@ -66,10 +66,12 @@ const reopenFailures = new WeakSet<Error>();
  * the page has already had a working database, and giving up would stop autosave until a reload.
  */
 function openDatabase(factory: IDBFactory, reopening: boolean): Promise<IDBDatabase> | undefined {
+  // A failed attempt leaves the same close still to be recovered from.
+  const lost = dbState.status === 'closed' ? dbState.lost : Symbol('lost connection');
   const failed = (error: Error): DbState => {
     if (!reopening) return { status: 'error', error };
     reopenFailures.add(error);
-    return { status: 'closed' };
+    return { status: 'closed', lost };
   };
   let request: IDBOpenDBRequest | undefined;
   let refused = new Error('IndexedDB open failed without a request');
@@ -94,8 +96,9 @@ function openDatabase(factory: IDBFactory, reopening: boolean): Promise<IDBDatab
       const db = opening.result;
       // Clearing site data, or a storage backend that drops the connection, leaves this handle unusable for good.
       db.onclose = () => {
-        dbState = { status: 'closed' };
-        reopenAfterClose(factory, REOPEN_AFTER_CLOSE_MS);
+        const closed = Symbol('lost connection');
+        dbState = { status: 'closed', lost: closed };
+        reopenAfterClose(factory, REOPEN_AFTER_CLOSE_MS, closed);
       };
       dbState = { status: 'ready', db };
       resolve(db);
@@ -118,16 +121,16 @@ function openDatabase(factory: IDBFactory, reopening: boolean): Promise<IDBDatab
  * inside the close event: Chrome aborts an open issued there while site data is being cleared. The later delays cover a
  * backend that is not back yet; after them, the next use tries again and reports the failure.
  */
-function reopenAfterClose(factory: IDBFactory, delays: readonly number[]): void {
+function reopenAfterClose(factory: IDBFactory, delays: readonly number[], lost: symbol): void {
   const [delay, ...later] = delays;
   if (delay === undefined) return;
   setTimeout(() => {
-    // A use may have started an attempt of its own.
-    if (dbState.status !== 'closed') return;
+    // A later close has attempts of its own, and a use may have started one.
+    if (dbState.status !== 'closed' || dbState.lost !== lost) return;
     try {
-      void openDatabase(factory, true)?.catch(() => reopenAfterClose(factory, later));
+      void openDatabase(factory, true)?.catch(() => reopenAfterClose(factory, later, lost));
     } catch {
-      reopenAfterClose(factory, later);
+      reopenAfterClose(factory, later, lost);
     }
   }, delay);
 }

@@ -120,6 +120,7 @@ const Crop: React.FC<{}> = () => {
         </label>
         <select
           id="aspect-ratio"
+          data-bar-pin
           value={useOriginalAspectRatio ? 'original' : (aspectRatio ?? '')}
           onChange={(e) => {
             const val = e.target.value;
