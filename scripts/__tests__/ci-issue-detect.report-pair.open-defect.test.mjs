@@ -89,33 +89,51 @@ describe('what the check keeps, and should go on keeping', () => {
   });
 });
 
-describe('pairs that are not a detailed diagnosis', () => {
-  it.fails('is not one when the JSON says the diagnosis is unavailable', () => {
-    const [, detailed] = report('unit (1)');
-    rmSync(jsonPath());
-    rmSync(markdownPath());
-    check(); // writes the real fallback receipt
-    writeFileSync(markdownPath(), detailed);
-    expect(check()).not.toBe('detailed-report-verified');
+/** Pairs on disk that are not a detailed diagnosis. */
+const DAMAGED = [
+  [
+    'the JSON says the diagnosis is unavailable',
+    () => {
+      const [, detailed] = report('unit (1)');
+      rmSync(jsonPath());
+      rmSync(markdownPath());
+      expect(check()).toBe('fallback-receipt-verified'); // the real fallback receipt
+      writeFileSync(markdownPath(), detailed);
+    },
+  ],
+  [
+    'the two files come from different generations of one attempt',
+    () => {
+      const [, earlier] = report('unit (1)');
+      vi.setSystemTime(new Date('2026-01-01T00:05:00.000Z'));
+      report('e2e (2)');
+      writeFileSync(markdownPath(), earlier);
+    },
+  ],
+  [
+    'the Markdown was cut off after its header',
+    () => {
+      const [, markdown] = report('unit (1)');
+      writeFileSync(markdownPath(), markdown.slice(0, markdown.indexOf('- **Event**')));
+    },
+  ],
+  [
+    'the JSON holds only the identity and the Markdown only three lines',
+    () => {
+      writeFileSync(jsonPath(), JSON.stringify({ analysis: { run: RUN } }));
+      writeFileSync(markdownPath(), `- **Run ID**: 123\n- **Run attempt**: 2\n- **Head SHA**: ${RUN.head_sha}\n`);
+    },
+  ],
+];
+
+describe.each(DAMAGED)('a pair where %s', (_, damage) => {
+  it('is answered with a status', () => {
+    damage();
+    expect(['detailed-report-verified', 'fallback-receipt-verified']).toContain(check());
   });
 
-  it.fails('is not one when the two files come from different generations of the same attempt', () => {
-    const [, earlier] = report('unit (1)');
-    vi.setSystemTime(new Date('2026-01-01T00:05:00.000Z'));
-    report('e2e (2)');
-    writeFileSync(markdownPath(), earlier);
-    expect(check()).not.toBe('detailed-report-verified');
-  });
-
-  it.fails('is not one when the Markdown was cut off after its header', () => {
-    const [, markdown] = report('unit (1)');
-    writeFileSync(markdownPath(), markdown.slice(0, markdown.indexOf('- **Event**')));
-    expect(check()).not.toBe('detailed-report-verified');
-  });
-
-  it.fails('is not one when the JSON holds only the identity and the Markdown only three lines', () => {
-    writeFileSync(jsonPath(), JSON.stringify({ analysis: { run: RUN } }));
-    writeFileSync(markdownPath(), `- **Run ID**: 123\n- **Run attempt**: 2\n- **Head SHA**: ${RUN.head_sha}\n`);
-    expect(check()).not.toBe('detailed-report-verified');
+  it.fails('is replaced by a fallback receipt', () => {
+    damage();
+    expect(check()).toBe('fallback-receipt-verified');
   });
 });
