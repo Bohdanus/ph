@@ -35,6 +35,10 @@
  * promotion: `presentations`), `deferDispatch` (no row is planned; `publication: 'none'`), and the no-edit branch
  * (`publication: 'runtime-presentation'`).
  *
+ * LEFT TO THE CALLER. The text-tool branch of `commitDirtyTool` is not mirrored. The mounted and refusing-edits guard stays
+ * with the caller, and so does logging what `excluded` reports. The live loop also deletes the previews before it
+ * publishes; INTEGRATION below proposes deleting them only after the last dispatch.
+ *
  * ONE DELIBERATE DIFFERENCE. When `planHistoryAppend` throws, the existing loop logs and records a legacy item with no
  * durable entry, and carries on. Here the default (`planFailure: 'refuse'`) refuses the whole batch with
  * `plan-failed`; `'legacy-fallback'` reproduces today's behaviour so the two can be compared. Which one production wants

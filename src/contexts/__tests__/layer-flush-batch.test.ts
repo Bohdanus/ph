@@ -535,7 +535,13 @@ describe('PEWORK-2043 a held selection move and the staged raster frame', () => 
   const rasterFrame = { x: 6, y: 1, width: 40, height: 20, baseWidth: 34, baseHeight: 19 };
   const move = {
     toolName: 'reposition',
-    selectionMove: { selectionId: 's', delta: { x: 1, y: 0 }, layerBounds: a.pos, outlineOrigin: { x: 1, y: 0 } },
+    selectionMove: {
+      selectionId: 's',
+      selection: { points: [], featherRadius: 0, antiAlias: false },
+      delta: { x: 1, y: 0 },
+      layerBounds: a.pos,
+      outlineOrigin: { x: 1, y: 0 },
+    },
   } as unknown as ToolArgs;
 
   it.each(['planned', 'legacy fallback'] as const)('a %s row keeps the frame its preview was staged with', (how) => {
@@ -548,8 +554,9 @@ describe('PEWORK-2043 a held selection move and the staged raster frame', () => 
     const staged = stage(a, brush(4), { rasterFrame });
     const out = prepared(prepareLayerFlushBatch(input({ a }, [staged], { plan, planFailure: 'legacy-fallback' })));
     expect(seen).toEqual([rasterFrame]);
+    // The planner gets a copy, never the preview record's own frame.
+    expect(seen[0]).not.toBe(rasterFrame);
     expect(out.rows[0].historyItem.rasterFrame).toEqual(rasterFrame);
-    expect(out.rows[0].historyItem.rasterFrame).not.toBe(rasterFrame);
     expect(Boolean(out.rows[0].durableEntry)).toBe(how === 'planned');
   });
 
@@ -577,15 +584,20 @@ describe('PEWORK-2043 a held selection move and the staged raster frame', () => 
   });
 
   it('a preserving flush publishes the other previews, consumes nothing and still keeps the held move', () => {
+    // Dirty, so a flush that did not preserve would ask for its promotion.
+    const dirty = layer('b', 1, { tmpCanvas: {} as Layer['tmpCanvas'] });
     const out = prepared(
       prepareLayerFlushBatch(
-        input({ a, b }, [stage(a, move), stage(b, brush(6))], { preservePreviewState: true, deferDispatch: true })
+        input({ a, b: dirty }, [stage(a, move), stage(dirty, brush(6))], {
+          preservePreviewState: true,
+          deferDispatch: true,
+        })
       )
     );
     expect([out.rows, out.consumes, out.presentations]).toEqual([[], [], []]);
     expect(out.kept).toEqual(['a']);
     expect(out.layers.a).toBe(a);
-    expect(out.layers.b.bitmap).not.toBe(b.bitmap);
+    expect(out.layers.b.bitmap).not.toBe(dirty.bitmap);
   });
 
   it('the adapters receive what the live flush gives them: the tool args, and the live layer', () => {
