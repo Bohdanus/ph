@@ -572,6 +572,7 @@ export const useSelectionClipboard = () => {
     let copy: ReturnType<typeof createOwnedRasterScratch> | undefined;
     // PEWORK-1538: this frame keeps the entry reachable until the paste ends, so its raster stays counted until then.
     let giveBackSource: (() => void) | undefined;
+    let accepted = false;
     try {
       const width = currentClipboard.pos.width || currentClipboard.bitmap.width;
       const height = currentClipboard.pos.height || currentClipboard.bitmap.height;
@@ -609,7 +610,9 @@ export const useSelectionClipboard = () => {
         (latest) => centredPastePos(latest, width, height),
         undefined,
         undefined,
-        undefined,
+        () => {
+          accepted = true;
+        },
         undefined,
         undefined,
         operationOwner
@@ -617,7 +620,8 @@ export const useSelectionClipboard = () => {
       if (!created) return false;
     } catch (error) {
       console.error('Unable to paste selection clipboard', error);
-      return false;
+      // A step after acceptance failed: the layer is in the document, so the command happened.
+      if (!accepted) return false;
     } finally {
       // The accepted edit is not rolled back by retirement failure. The exact clone
       // retains its physical/byte custody and bars the next producer until actual settlement.
@@ -906,6 +910,7 @@ export const useSelectionClipboard = () => {
     }
 
     // The snapshot is this command's own surface: the append keeps an immutable copy of it, never the surface itself.
+    let accepted = false;
     try {
       const created = await createLayerFromBitmap(
         {
@@ -918,7 +923,9 @@ export const useSelectionClipboard = () => {
         undefined,
         undefined,
         undefined,
-        undefined,
+        () => {
+          accepted = true;
+        },
         undefined,
         undefined,
         owner
@@ -926,7 +933,7 @@ export const useSelectionClipboard = () => {
       if (!created) return false;
     } catch (error) {
       console.error('Unable to create a layer from the active selection', error);
-      return false;
+      if (!accepted) return false;
     } finally {
       try {
         scratch.release();

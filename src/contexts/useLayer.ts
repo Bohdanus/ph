@@ -9,7 +9,7 @@ import { useStore, wasDocumentEditAccepted, type StoreData } from './StoreContex
 import type { ReplacementApproval } from './UnsavedChangesContext.tsx';
 import type { BitmapSource, Ctx2D, Pos, RectXY, Size } from './general-types.ts';
 import { useSetToolArgs } from './set-tool-args.ts';
-import { StaleOwnerError } from './foreground-authority.ts';
+import { StaleOwnerError, refuseWhilePageOperationHeld } from './foreground-authority.ts';
 import type { ResultReceipt } from './open-decode-lane.ts';
 import { beginHeavyResource, pageView, type HeavyRelease } from './open-physical-scope.ts';
 import { admitAppendCopy, claimAppendBacking, type AppendCharge } from './append-admission.ts';
@@ -2213,7 +2213,8 @@ export const useLayers = () => {
   const setActiveLayer = (id?: LayerId | null): boolean => {
     // A pending asynchronous edit (PH-03) is aimed at the layer that is active: choosing another is refused, and said, rather than
     // retargeting what the user already asked for (PEWORK-1633). A pointer gesture does not gate this, as a tool selects layers in its own.
-    if (refuseWhileOperationHeld() || refusesEdits()) return false;
+    // Nor while a semantic command (a History command) holds the page: refused, and said, as the Store would refuse it unsaid.
+    if (refuseWhileOperationHeld() || refusesEdits() || refuseWhilePageOperationHeld()) return false;
     dispatch({ type: 'SET_ACTIVE_LAYER', payload: id ?? null });
     return true;
   };

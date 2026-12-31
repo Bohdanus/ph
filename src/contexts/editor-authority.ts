@@ -17,9 +17,16 @@ type CloseIntent = Readonly<{
   transition: 'parked' | 'last' | 'park' | Readonly<{ incoming: DocumentSlice }>;
 }>;
 type Intent = AddIntent | SwitchIntent | CloseIntent;
+/**
+ * The page held for one semantic command of this Store. `permit` is bound to this exact operation, not to whichever one holds the
+ * page now: it lets the command make one write that it would otherwise be refused (the exact action object, once), only while this
+ * operation is the Store's current one and it was judged ready. A command that has ended, or a retained continuation of it, can
+ * issue nothing under a successor.
+ */
+export type EditorOperation = HeldOperation & Readonly<{ permit(action: Action): boolean }>;
 /** The page held for one semantic command of this Store, or why it could not be. */
 export type EditorOperationResult =
-  Readonly<{ held: HeldOperation }> | Readonly<{ refused: OperationRefusal | 'unmounted' }>;
+  Readonly<{ held: EditorOperation }> | Readonly<{ refused: OperationRefusal | 'unmounted' }>;
 type Step =
   | { kind: 'add'; incomingId: string }
   | { kind: 'switch'; incoming: DocumentSlice; incomingId: string }
@@ -108,9 +115,8 @@ export function createEditorAuthority(readState?: () => StoreData, page: () => O
   const spentActions = new WeakMap<Action, ActiveOwner>();
   // The one operation of this Store lifetime. A hook is instantiated in several places and a closed drawer is not an unmount, so the
   // Store's authority owns it, and `unmount` ends it.
-  let operation: HeldOperation | null = null;
-  // The writes the operation has permitted for itself, by the exact action object, each once. A new operation starts with none.
-  let permits = new WeakSet<Action>();
+  // With the writes it has permitted for itself, by the exact action object, each once: they live and die with it.
+  let operation: { readonly held: HeldOperation; readonly permits: WeakSet<Action> } | null = null;
 
   function acquire(intent: Intent) {
     if (!live || active || (readState && readState() !== intent.outgoing)) return null;
@@ -166,36 +172,34 @@ export function createEditorAuthority(readState?: () => StoreData, page: () => O
       result.held.release();
       return { refused: 'unmounted' };
     }
-    operation = result.held;
-    permits = new WeakSet();
-    return result;
-  }
-
-  /**
-   * Lets the command that holds this Store's operation make one write that it would otherwise be refused: the exact action object, once.
-   * Refused while the operation waits (it has not been granted the page yet), after it ended, and for a Store that holds none. It is
-   * for the Store's own command object and is not reachable from a component.
-   */
-  function permit(action: Action): boolean {
-    if (!live || !operation?.isHeld() || operation.pending()) return false;
-    permits.add(action);
-    return true;
+    const mine = { held: result.held, permits: new WeakSet<Action>() };
+    operation = mine;
+    const bound: EditorOperation = Object.freeze({
+      ...result.held,
+      permit(action: Action): boolean {
+        // This exact operation, still the Store's current one, ready: an ended command, or a retained continuation of it, is none.
+        if (!live || operation !== mine || !mine.held.ready()) return false;
+        mine.permits.add(action);
+        return true;
+      },
+    });
+    return { held: bound };
   }
 
   /**
    * The Store's gate: whether this exact action is the one write that the command which holds the page now permitted for itself.
-   * Spent by being asked. (A permit is only ever given to an operation that was active, and one never becomes pending again.)
+   * Spent by being asked. (A permit is only ever given to an operation that was ready, and a judgement is never revised.)
    */
   function takePermit(action: Action): boolean {
-    if (!live || !operation?.isHeld() || !permits.has(action)) return false;
-    permits.delete(action);
+    const mine = operation;
+    if (!live || !mine?.held.ready() || !mine.permits.has(action)) return false;
+    mine.permits.delete(action);
     return true;
   }
 
   return {
     acquire,
     holdOperation,
-    permit,
     takePermit,
     /** The actual Workspace controller is owned by this Store lifetime, not a nested provider mount. */
     workspace<T>(create: () => T): T {
@@ -265,7 +269,7 @@ export function createEditorAuthority(readState?: () => StoreData, page: () => O
       if (active) page().endTopology(active);
       active = null;
       // A waiting command is ended, and told so; the earlier holder it waited for is not touched.
-      operation?.release();
+      operation?.held.release();
       operation = null;
     },
   };

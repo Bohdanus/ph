@@ -34,6 +34,8 @@ vi.mock('../../../hooks/useKeyboardEvents.tsx', async (importOriginal) => ({
 }));
 /** Every action a component sends, by type, so that a refused click can be seen to send none. */
 const dispatched = vi.hoisted((): string[] => []);
+/** An action type the Store's dispatch throws on, while one is named. */
+const failing = vi.hoisted(() => ({ type: '' }));
 vi.mock('../../../contexts/StoreContext.tsx', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../contexts/StoreContext.tsx')>();
   type Dispatch = ReturnType<typeof actual.useStore>[1];
@@ -45,6 +47,7 @@ vi.mock('../../../contexts/StoreContext.tsx', async (importOriginal) => {
       let recorded = recording.get(dispatch);
       if (!recorded) {
         recorded = (action) => {
+          if (action.type === failing.type) throw new Error('the Store refused to take it');
           dispatched.push(action.type);
           dispatch(action);
         };
@@ -272,6 +275,7 @@ beforeEach(() => {
   clearCommandStatus();
   shortcuts.clear();
   dispatched.length = 0;
+  failing.type = '';
   getImageData.mockClear();
   createImageData.mockClear();
   getContext.mockClear();
@@ -435,5 +439,40 @@ describe('the memory a draft is charged', () => {
     expect(live().selectionDraft.status).toBe('idle');
     expect(charged(ledger)).toBe(0);
     expect(openPhysicalScope().holdHeavy('other work')).not.toBeNull();
+  });
+
+  it('is given back when the draft is cancelled the moment the page is let go', () => {
+    mount();
+    const ledger = installLedger(whole());
+    let told = 0;
+    drains.push(
+      openPhysicalScope().watchIdle({}, () => {
+        if (told++ === 0) shortcuts.get('Escape')!();
+      })
+    );
+
+    click();
+
+    expect(told).toBeGreaterThan(0);
+    expect(live().selectionDraft.status).toBe('idle');
+    expect(charged(ledger)).toBe(0);
+  });
+
+  it('leaves no half-made path behind when the Store throws on the first press', () => {
+    mount();
+    const ledger = installLedger(whole());
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const listener = (event: ErrorEvent) => event.preventDefault();
+    window.addEventListener('error', listener);
+    failing.type = 'START_SELECTION_DRAFT';
+
+    click();
+    failing.type = '';
+    window.removeEventListener('error', listener);
+    expect(charged(ledger)).toBe(0);
+    click();
+
+    expect(getImageData).toHaveBeenCalledTimes(2);
+    expect(live().selectionDraft.status).toBe('draft');
   });
 });

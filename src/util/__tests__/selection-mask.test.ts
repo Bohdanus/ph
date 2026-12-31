@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Pos } from '../../contexts/general-types.ts';
 import {
   countSelectionBoundaryEdges,
@@ -9,7 +9,9 @@ import {
   isRasterSelectionPixelSelectedAt,
   isRasterSelectionPixelSelected,
   MAX_RASTER_SELECTION_PIXELS,
+  readRasterSelectionMask,
 } from '../selection-mask.ts';
+import { createSelectionAlphaMask, createSelectionRegionMask } from '../selection.ts';
 
 describe('packed raster selection masks', () => {
   it('round-trips a cropped, row-major one-bit mask', () => {
@@ -281,5 +283,94 @@ describe('packed raster selection masks', () => {
       // All four bits of the `==` tail (4 * 10 + 0..3) and both of the `=` tail (2 * 10 + 0..1).
       expect([...seen].sort((a, b) => a - b)).toEqual([20, 21, 40, 41, 42, 43]);
     });
+  });
+});
+
+describe('reading a packed mask where it lies (PEWORK-2062)', () => {
+  const SIZE = { width: 40, height: 24 };
+  /** A different irregular pattern for each `step`. */
+  const patterned = (step: number) => {
+    const source = Uint8Array.from({ length: SIZE.width * SIZE.height }, (_, i) => (i % step === 0 ? 1 : 0));
+    source[0] = 1;
+    source[source.length - 1] = 1;
+    return encodeRasterSelectionMask(source, SIZE.width, SIZE.height, { x: 0, y: 0, ...SIZE })!;
+  };
+
+  it('answers every pixel, inside and outside, as the copied bytes do', () => {
+    const mask = patterned(3);
+    const read = readRasterSelectionMask(mask)!;
+    const packed = decodeRasterSelectionMask(mask)!;
+
+    for (let y = -1; y <= SIZE.height; y += 1) {
+      for (let x = -1; x <= SIZE.width; x += 1) {
+        expect(read(x, y), `${x},${y}`).toBe(isRasterSelectionPixelSelected(mask, packed, x, y));
+      }
+    }
+    expect(read(0.5, 0)).toBe(false);
+  });
+
+  it('keeps answering for the mask it resolved, after the description changes and the cache moves on', () => {
+    const mask = { ...patterned(3) };
+    const read = readRasterSelectionMask(mask)!;
+    const before = [read(3, 0), read(4, 0)];
+
+    mask.width = 1;
+    for (const step of [5, 7, 11]) decodeRasterSelectionMask(patterned(step));
+
+    expect([read(3, 0), read(4, 0)]).toEqual(before);
+  });
+
+  it('refuses what the decoder refuses', () => {
+    const mask = patterned(3);
+    for (const malformed of [
+      { ...mask, data: mask.data.slice(4) },
+      { ...mask, width: 0 },
+      { ...mask, data: '!'.repeat(mask.data.length) },
+    ]) {
+      expect(decodeRasterSelectionMask(malformed)).toBeNull();
+      expect(readRasterSelectionMask(malformed)).toBeNull();
+    }
+  });
+
+  it.each([
+    ['on the pixel grid', 0, 0],
+    ['between pixels', 0.25, 0.5],
+  ])('rasterizes a mask %s without copying its bytes', (_name, dx, dy) => {
+    const rasterMask = { ...patterned(3), x: 5 + dx, y: 4 + dy };
+    const selection = { points: [], rasterMask, featherRadius: 0, antiAlias: true };
+    const size = { width: 64, height: 48 };
+    const slice = vi.spyOn(Uint8Array.prototype, 'slice');
+
+    const whole = createSelectionAlphaMask(selection, size, selection);
+    const region = createSelectionRegionMask(selection, size)!;
+
+    const copies = slice.mock.contexts.filter((bytes) => (bytes as Uint8Array).length === (40 * 24) / 8);
+    slice.mockRestore();
+    expect(copies).toEqual([]);
+    const read = readRasterSelectionMask({ width: 40, height: 24, data: rasterMask.data })!;
+    /** The share of a destination pixel that selected source pixels cover. */
+    const expected = (x: number, y: number) => {
+      let coverage = 0;
+      for (let sy = Math.floor(y - rasterMask.y); sy < y - rasterMask.y + 1; sy += 1) {
+        for (let sx = Math.floor(x - rasterMask.x); sx < x - rasterMask.x + 1; sx += 1) {
+          if (!read(sx, sy)) continue;
+          coverage +=
+            (Math.min(x + 1, rasterMask.x + sx + 1) - Math.max(x, rasterMask.x + sx)) *
+            (Math.min(y + 1, rasterMask.y + sy + 1) - Math.max(y, rasterMask.y + sy));
+        }
+      }
+      return Math.round(coverage * 255);
+    };
+    for (let y = 0; y < size.height; y += 1) {
+      for (let x = 0; x < size.width; x += 1) {
+        expect(whole[y * size.width + x], `${x},${y}`).toBe(expected(x, y));
+      }
+    }
+    const { bounds, alpha } = region;
+    for (let y = 0; y < bounds.height; y += 1) {
+      for (let x = 0; x < bounds.width; x += 1) {
+        expect(alpha[y * bounds.width + x]).toBe(whole[(bounds.y + y) * size.width + bounds.x + x]);
+      }
+    }
   });
 });

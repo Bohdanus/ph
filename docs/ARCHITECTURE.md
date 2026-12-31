@@ -421,6 +421,12 @@ every observer is told that same answer, so a debt that was owed is not turned i
 a later observer, and an operation released between the notice being queued and delivered is
 told `ended`, never a stale `ready`. The authority rechecks, after the page answers, that the
 Store was not unmounted (or remounted) meanwhile, and ends the operation it just took if so.
+The one predicate that a child's start and a command's write ask is `ready()`: the promotion
+was judged healthy. It is false while the operation waits, while it is promoted and not yet
+judged (the judgement runs once the page is out of any release callback), and for good once
+the judgement was `debt`: a failed intent stays failed after the debt settles, nothing may
+begin on it, and the command releases it and a fresh one is issued. An operation taken with
+nothing earlier is judged at its acquisition.
 It is not a queue: a second
 operation is refused, and releasing a pending one removes only itself, never the holder it
 waited for. The page says it is idle only when no heavy entry remains. A Store's authority
@@ -431,13 +437,28 @@ the page (`operationHeld`, true from the moment an operation is taken, waiting o
 Store) before every action, and `OPERATION_ACTION_POLICY` decides each kind: every owner write
 and the generic state changes among the settlements (the durable status, the selection
 clipboard, the cancel of a draft) are refused unless the action is the exact object the
-command permitted for itself, once (`EditorAuthority.permit`, refused while the operation
-waits and dead with the operation; `takePermit` is spent by the Store's gate alone). What only
+command permitted for itself, once (the `permit` of the exact operation that `holdOperation`
+returned: it is refused unless that operation is still the Store's current one and ready, so
+an ended command, or a retained continuation of it, issues nothing under its successor, and
+the permit dies with the operation; `takePermit` is spent by the Store's gate alone). What only
 settles an earlier owner (the presentation kinds, the save and parked-release receipts, a
 leased adoption) and what is no document's state (the colours) stays admitted, so an earlier
 optional holder finishes and a colour change neither waits nor supersedes the command. The
 record is exhaustive and a census pins that no owner write is ever open. Refusals are logged
 for now; the visible reason is the History command's own.
+
+**The input routes refuse first, and say so.** The Store's gate refuses a write it did not
+permit, but a route that commits a draft or discards a preview before it dispatches would
+lose them to a refusal it ignores. So while a semantic command holds the page, waiting or not,
+the routes ask the page and refuse before they touch anything: a stroke or drag at its claim
+(`claimDocumentGesture`), every command that asks `refuseWhileDocumentGestureOpen` (the
+History buttons, the clipboard, the layer commands), a mutating shortcut at its keydown, a
+tool switch (before the commit of a draft on the way out) and a layer selection. Each says
+what holds the page through the page's refusal notice, and the page is the one that is asked,
+in any Store; a Save, an autosave or a photo census asks `hasPendingHistoryReplayPresentation`,
+which is true for as long as a command holds the page, so none certifies a document a command
+is about to replace. (The gesture module's "held operation" is another thing: a pending
+asynchronous edit.)
 
 A departing document's memory charge is held by `AssetRegistry.holdDocumentReleases()`
 and settled through `DocumentPresentationScope.whenClosed()`, which waits until every

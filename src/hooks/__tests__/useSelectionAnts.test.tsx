@@ -7,9 +7,12 @@ import {
   ANT_GAP_COLOR,
   ANT_STROKE_COLOR,
   createSelectionRasterOutlineCanvas,
+  selectionOutlineCacheHoldings,
+  withTransientSelectionOutline,
   type SelectionMarchingAntsProps,
   useSelectionMarchingAnts,
 } from '../useSelectionAnts.ts';
+import { pageView } from '../../contexts/open-physical-scope.ts';
 import {
   clearSelectionDragPreview,
   publishSelectionDragPreview,
@@ -1011,5 +1014,136 @@ describe('useSelectionMarchingAnts', () => {
     expect(() => frame()).not.toThrow();
     expect(rafMocks.frames.size).toBe(0);
     unmount();
+  });
+
+  describe('a transient outline (PEWORK-2068)', () => {
+    let created: HTMLCanvasElement[];
+    let contextFor: (element: HTMLCanvasElement) => CanvasRenderingContext2D | null;
+
+    beforeEach(() => {
+      created = [];
+      contextFor = createPixelCanvasContext;
+      const createElement = document.createElement.bind(document);
+      vi.spyOn(document, 'createElement').mockImplementation(((tag: string) => {
+        if (tag !== 'canvas') return createElement('div');
+        const element = createElement('canvas');
+        const context = contextFor(element);
+        element.getContext = vi.fn(() => context) as unknown as HTMLCanvasElement['getContext'];
+        created.push(element);
+        return element;
+      }) as typeof document.createElement);
+    });
+
+    // A different mask for each number, so no test meets another's cache entry.
+    const maskOf = (bits: number) =>
+      encodeRasterSelectionMask(
+        Uint8Array.from({ length: 16 }, (_, bit) => (bits >> bit) & 1),
+        4,
+        4,
+        { x: 0, y: 0, width: 4, height: 4 }
+      )!;
+
+    it('is reset once drawn and never enters the committed cache', () => {
+      const before = selectionOutlineCacheHoldings().length;
+      const committed = createSelectionRasterOutlineCanvas(maskOf(0x9001))!;
+      const held = selectionOutlineCacheHoldings().length;
+
+      for (let index = 1; index <= 24; index += 1) {
+        let shown = 0;
+        withTransientSelectionOutline(maskOf(0x9100 + index), (outline) => {
+          shown = outline?.canvas.width ?? 0;
+        });
+        expect(shown).toBe(6);
+        expect(created.at(-1)!.width).toBe(0);
+      }
+
+      expect(held).toBeGreaterThan(before);
+      expect(selectionOutlineCacheHoldings()).toHaveLength(held);
+      expect(committed.canvas.width).toBe(6);
+      expect(createSelectionRasterOutlineCanvas(maskOf(0x9001))).toBe(committed);
+    });
+
+    it('does not borrow the committed outline of the same mask, so it cannot reset it', () => {
+      const committed = createSelectionRasterOutlineCanvas(maskOf(0x9002))!;
+
+      withTransientSelectionOutline(maskOf(0x9002), (outline) => expect(outline?.canvas).not.toBe(committed.canvas));
+
+      expect(committed.canvas.width).toBe(6);
+    });
+
+    it('paints the same pixels as the committed outline', () => {
+      const alpha: number[][] = [];
+      contextFor = (element) => {
+        const context = createPixelCanvasContext(element);
+        vi.mocked(context.putImageData).mockImplementation((data: ImageData) => {
+          alpha.push(Array.from(data.data));
+        });
+        return context;
+      };
+
+      withTransientSelectionOutline(maskOf(0x9003), () => undefined);
+      createSelectionRasterOutlineCanvas(maskOf(0x9003));
+
+      expect(alpha).toHaveLength(2);
+      expect(alpha[0]).toEqual(alpha[1]);
+    });
+
+    it('is reset when drawing it throws, and the failure is kept', () => {
+      expect(() =>
+        withTransientSelectionOutline(maskOf(0x9004), () => {
+          throw new Error('draw failed');
+        })
+      ).toThrow('draw failed');
+
+      expect(created).toHaveLength(1);
+      expect(created[0]!.width).toBe(0);
+    });
+
+    it('allocates nothing more while a refused reset is owed, and recovers once it is confirmed', () => {
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      let refuse = true;
+      const shown: boolean[] = [];
+      withTransientSelectionOutline(maskOf(0x9005), (outline) => {
+        const canvas = outline!.canvas;
+        Object.defineProperty(canvas, 'width', {
+          configurable: true,
+          get: () => (refuse ? 6 : 0),
+          set: () => {
+            if (refuse) throw new Error('reset refused');
+          },
+        });
+      });
+      expect(pageView().hasUnsettledMemory()).toBe(true);
+
+      withTransientSelectionOutline(maskOf(0x9006), (outline) => shown.push(outline !== null));
+      expect(shown).toEqual([false]);
+      expect(created).toHaveLength(1);
+
+      refuse = false;
+      expect(pageView().retryUnsettledMemory()).toBe(false);
+      withTransientSelectionOutline(maskOf(0x9007), (outline) => shown.push(outline !== null));
+      expect(shown).toEqual([false, true]);
+    });
+
+    it('stops at an attempt whose canvas it cannot reset', () => {
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      let refuse = true;
+      contextFor = (element) => {
+        Object.defineProperty(element, 'width', {
+          configurable: true,
+          get: () => (refuse ? 6 : 0),
+          set: (value: number) => {
+            if (value === 0 && refuse) throw new Error('reset refused');
+          },
+        });
+        return null;
+      };
+
+      withTransientSelectionOutline(maskOf(0x9008), (outline) => expect(outline).toBeNull());
+
+      expect(created).toHaveLength(1);
+      refuse = false;
+      expect(pageView().retryUnsettledMemory()).toBe(false);
+    });
   });
 });
