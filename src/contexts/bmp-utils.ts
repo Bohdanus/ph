@@ -18,9 +18,11 @@ const MAX_BMP_PREFIX_BYTES = MAX_CREATABLE_DOCUMENT_PIXELS * 4 + MAX_BMP_PIXEL_O
 
 export async function preflightBmpFile(
   file: Blob,
-  { allowNativeCompression = false }: { allowNativeCompression?: boolean } = {}
+  { allowNativeCompression = false, checkWanted }: { allowNativeCompression?: boolean; checkWanted?: () => void } = {}
 ): Promise<Blob> {
+  checkWanted?.();
   const header = await file.slice(0, 54).arrayBuffer();
+  checkWanted?.();
   const view = new DataView(header);
   ensureRange(view, 0, 54);
   if (view.getUint16(0, true) !== BMP_SIGNATURE) throw new Error('Invalid BMP signature');
@@ -88,7 +90,9 @@ export async function preflightBmpFile(
     throw new Error('Invalid BMP pixel data offset');
   }
   if (compression === BI_ALPHABITFIELDS) {
+    checkWanted?.();
     const masksBuffer = await file.slice(54, 70).arrayBuffer();
+    checkWanted?.();
     const masksView = new DataView(masksBuffer);
     ensureRange(masksView, 0, 16);
     const masks = Array.from({ length: 4 }, (_, index) => masksView.getUint32(index * 4, true));
@@ -289,9 +293,12 @@ export function decodeBmp(buffer: ArrayBuffer): RgbaImageData {
   return { data: output, width, height };
 }
 
-export async function loadBmpFile(file: Blob): Promise<HTMLImageElement> {
-  const boundedFile = await preflightBmpFile(file);
-  return imageDataToImage(decodeBmp(await boundedFile.arrayBuffer()), 'Failed to decode BMP image');
+export async function loadBmpFile(file: Blob, checkWanted?: () => void): Promise<HTMLImageElement> {
+  const boundedFile = await preflightBmpFile(file, { checkWanted });
+  checkWanted?.();
+  const bytes = await boundedFile.arrayBuffer();
+  checkWanted?.();
+  return imageDataToImage(decodeBmp(bytes), 'Failed to decode BMP image');
 }
 
 export async function encodeBmp(canvas: HTMLCanvasElement): Promise<Blob> {
