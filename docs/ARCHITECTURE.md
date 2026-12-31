@@ -437,8 +437,10 @@ the page (`operationHeld`, true from the moment an operation is taken, waiting o
 Store) before every action, and `OPERATION_ACTION_POLICY` decides each kind: every owner write
 and the generic state changes among the settlements (the durable status, the selection
 clipboard, the cancel of a draft) are refused unless the action is the exact object the
-command permitted for itself, once (`EditorAuthority.permit`, refused while the operation
-waits and dead with the operation; `takePermit` is spent by the Store's gate alone). What only
+command permitted for itself, once (the `permit` of the exact operation that `holdOperation`
+returned: it is refused unless that operation is still the Store's current one and ready, so
+an ended command, or a retained continuation of it, issues nothing under its successor, and
+the permit dies with the operation; `takePermit` is spent by the Store's gate alone). What only
 settles an earlier owner (the presentation kinds, the save and parked-release receipts, a
 leased adoption) and what is no document's state (the colours) stays admitted, so an earlier
 optional holder finishes and a colour change neither waits nor supersedes the command. The
