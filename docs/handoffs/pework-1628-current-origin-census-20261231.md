@@ -1,6 +1,6 @@
 # PEWORK-1628 current-main allocation and custody census
 
-**Source pin:** published `origin/main` and `mirror/main` at `813ddcb35a8a43b30892e339b03b4439b2b044ec`. The report worktree is based on that exact source pin and changes documentation only. The designated local `main` is separate, has unpublished changes, and is dirty; it was not used as the source for this refresh. This is a read-only source audit. No runtime files were changed and this audit did not run a memory or peak benchmark.
+**Source pin:** designated local `main` at `08d0cd95f911e82d35b8781bd71ea2ed1ca733cb`, clean and frozen when checked. `origin/main` and `mirror/main` were both `813ddcb35a8a43b30892e339b03b4439b2b044ec`, so this source snapshot includes unpublished local commits. The report worktree is based on the exact local-main pin and changes documentation only. Since published `813ddcb`, `StoreContext.tsx` now rechecks freshness after an abort, and `useHistory.ts` preserves the accepted durable status when a frame comparison is refused before replay dispatch. I rechecked these changes; they alter failure classification/state preservation, not the allocation call chains described here. This is a read-only source audit. No runtime files were changed and this audit did not run a memory or peak benchmark.
 
 ## Decision vocabulary
 
@@ -12,6 +12,14 @@
 ## Owner direction
 
 PEDEC-51 (PEMSG-13185) clarifies the PEDEC-50 execution priority: prioritize serialization of actual human editing paths through one shared authority and a reactive busy UI. Do not treat synthetic fault injection or a syntactic allocation-site count as individual production defects. This census therefore records traced producer/reader/retirement boundaries and existing owner lanes; the source-level seams below are leads for those owners, not permission to add a parallel runtime gate.
+
+## Common integration contract
+
+The existing page-scoped `OpenPhysicalScope` is the arbitration point; `WorkspaceMemoryLedger` is the separate numerical accounting authority. Neither a ledger reservation by itself nor the local `beginLayerWork` marker is a common editor-operation owner. The PEWORK-1672 integration should require one live top-level owner before an independent command flushes a draft or starts a pixel-sized producer. Where dimensions are known, reserve modeled peak before allocation; where a decoder hides dimensions until it returns, hold exclusivity before the read/decode and reserve any subsequent app-owned backing before creating it. A modeled estimate remains distinct from measured browser/GPU peak.
+
+Nested work must carry the exact still-live parent owner and a child receipt through its own allocation and until it can no longer publish. It cannot acquire as an unrelated sibling or borrow an ambient grant. If a parent is revoked while a child is finishing, exclusion must remain either through that exact owner/child hold or through the child's exact registered retirement debt until settlement; it must not return capacity early. Failed cleanup preserves the exact resource receipt and its debt for retry; an attempted close/reset is not settlement until the defined observable effect is confirmed.
+
+The minimum deterministic qualification is a real mounted editor path with a controlled native completion: hold producer A, attempt independent B, and verify B is refused before its factory, dirty flush, or Store mutation; verify A's accepted pixels/history remain unchanged; settle A through the real custody path; then verify a fresh B succeeds. Add exact same-owner child success, parent-revoked child settlement, idempotent/foreign release, cleanup failure and retry cases. Existing sealed-scope and backing-custody tests provide low-level controls; they do not replace the mounted user-path proof. Keep these tests separate from 12/25 MP hardware qualification, which this source audit did not perform.
 
 ## Open and PSD import
 
@@ -31,7 +39,7 @@ One separate materialization path is not accounted by the switch estimate: `prom
 
 ## History replay
 
-`resetHistoryTo` in `src/contexts/useHistory.ts` first checks foreground admission before committing a draft or beginning replay. Replay then creates layers and may stage processor inputs, samples, and outputs; its `finally` path releases step-owned scratch. Durable publication has its own heavy page hold, parent/child ownership and composition backing reservations; that path is distinct from the foreground replay refusal check. A foreground check is not a numerical replay reservation, and none of these source paths alone proves decoder/GPU peak qualification. Keep any follow-up within the existing PEWORK-1672/1664 and history owner scopes.
+`resetHistoryTo` in `src/contexts/useHistory.ts` first checks foreground admission before committing a draft or beginning replay. Replay then creates layers and may stage processor inputs, samples, and outputs; its `finally` path releases step-owned scratch. The current local-main delta also avoids marking the accepted durable document unavailable when a frame comparison is refused before replay dispatch; this preserves prior durable status and does not add a reservation. Durable publication has its own heavy page hold, parent/child ownership and composition backing reservations; that path is distinct from the foreground replay refusal check. A foreground check is not a numerical replay reservation, and none of these source paths alone proves decoder/GPU peak qualification. Keep any follow-up within the existing PEWORK-1672/1664 and history owner scopes.
 
 ## Parked close and settlement
 
@@ -70,7 +78,7 @@ This leaves a PEDEC-51 source-level UX seam: some operations acquire common phys
 
 ## Code paths checked
 
-The named paths and functions below were checked at the pinned `813ddcb35a8a43b30892e339b03b4439b2b044ec` tree. They are not benchmark receipts.
+The named paths and functions below were checked at the pinned `08d0cd95f911e82d35b8781bd71ea2ed1ca733cb` tree. They are not benchmark receipts.
 
 - Open, import and custom-loader cancellation: `src/contexts/open-decode-lane.ts` (`reserve`, `run`, `enter`, `claimOn`, `discard`); `src/hooks/useApp.ts` (`setImageFromUpload`, `importUpload`, `immutableRaster`); `src/contexts/image-load-save-utils.ts` (`LoadDocumentOptions`, `loadDocumentFile`, `takeIfWanted`); TIFF/BMP/AVIF/ICO helpers in their matching `src/contexts/*-utils.ts` files.
 - Workspace switch admission and release after paint/staged-surface settlement: `src/contexts/store-workspace.ts` (`switchTo`, `switchAdmitted`, `releaseAfterPaint`); modeled activation bytes and ledger reservation in `src/contexts/activation-admission.ts` (`admitNeighborActivation`).
