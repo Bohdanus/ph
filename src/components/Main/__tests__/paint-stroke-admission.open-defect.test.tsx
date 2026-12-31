@@ -7,17 +7,18 @@
 // Passing: an idle stroke, one refused while a file decodes or a release runs, and a page left free afterwards.
 // `it.fails`: the refusal wanted beside other heavy work or owed memory, and the page held for the whole stroke. The
 // "today" cases pin what happens now; a fix removes them and the `.fails`.
-import { act, cleanup, fireEvent, render } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { useLayoutEffect, type RefObject } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { DodgeToolArea } from '../DodgeToolArea.tsx';
 import { SpotHealingToolArea } from '../SpotHealingToolArea.tsx';
+import HistoryControls from '../../HistoryControls/HistoryControls.tsx';
 import { StoreProvider, useStore } from '../../../contexts/StoreContext.tsx';
 import { useLayers } from '../../../contexts/useLayer.ts';
 import { useHistory } from '../../../contexts/useHistory.ts';
 import { clearCommandStatus, useCommandStatus } from '../../../hooks/command-status-store.ts';
-import { resetDocumentGestures } from '../../../hooks/document-gesture.ts';
+import { isDocumentGestureOpen, resetDocumentGestures } from '../../../hooks/document-gesture.ts';
 import { createOpenDecodeLane } from '../../../contexts/open-decode-lane.ts';
 import { openPhysicalScope, pageView, resetOpenPhysicalScopeForTests } from '../../../contexts/open-physical-scope.ts';
 import { toolProcessors } from '../../../tools/toolProcessors.ts';
@@ -107,6 +108,14 @@ const run = (action: () => unknown) =>
 
 const NO_OVERLAY = { current: null } as RefObject<CanvasRenderingContext2D | null>;
 
+const openLane = () =>
+  createOpenDecodeLane(
+    vi.fn(),
+    { dropped: vi.fn(), busy: vi.fn(), started: vi.fn(), idle: vi.fn() },
+    openPhysicalScope(),
+    isDocumentGestureOpen
+  );
+
 /** Whether another producer could take the page now; it is handed straight back. */
 const pageIsFree = () => {
   const release = pageView().holdHeavy('other work');
@@ -150,6 +159,7 @@ describe.each(TOOLS)('a $name stroke and the page', ({ tool, Area, args }) => {
     const view = render(
       <StoreProvider>
         <ProbeHost />
+        <HistoryControls />
         <Area className="paint-area" overlayCtxRef={NO_OVERLAY} />
       </StoreProvider>
     );
@@ -254,13 +264,35 @@ describe.each(TOOLS)('a $name stroke and the page', ({ tool, Area, args }) => {
     expect(free).toBe(false);
   });
 
+  // These two go through the guards of the real routes: the Undo button, and the open lane as `useFile` builds it.
+  it('refuses the Undo button while the stroke is down', async () => {
+    const page = await open();
+    const at = now().store.historyIndex;
+
+    await page.press();
+    await run(() => fireEvent.click(screen.getByRole('button', { name: 'Undo' })));
+
+    expect(now().store.historyIndex).toBe(at);
+    await page.release();
+    page.expectPainted();
+  });
+
+  it('refuses a file while the stroke is down', async () => {
+    const page = await open();
+    const lane = openLane();
+
+    await page.press();
+    const finish = lane.begin(lane.reserve(), 'late.png');
+    finish?.();
+    await page.release();
+
+    expect(finish).toBeNull();
+    page.expectPainted();
+  });
+
   it('starts nothing while a file decodes, and paints once it has', async () => {
     const page = await open();
-    const lane = createOpenDecodeLane(
-      vi.fn(),
-      { dropped: vi.fn(), busy: vi.fn(), started: vi.fn(), idle: vi.fn() },
-      openPhysicalScope()
-    );
+    const lane = openLane();
     const finish = lane.begin(lane.reserve(), 'held.png')!;
 
     await page.stroke();
@@ -311,7 +343,10 @@ describe.each(TOOLS)('a $name stroke and the page', ({ tool, Area, args }) => {
     it('today runs the processor and records the edit anyway', async () => {
       const page = await open();
 
-      await taken(page.stroke);
+      await taken(async () => {
+        await page.stroke();
+        expect(pageIsFree(), 'the other holder keeps the page').toBe(false);
+      });
 
       page.expectPainted();
     });
@@ -322,7 +357,10 @@ describe.each(TOOLS)('a $name stroke and the page', ({ tool, Area, args }) => {
       const unwatch = openPhysicalScope().watchRefusals({}, told);
 
       try {
-        await taken(page.stroke);
+        await taken(async () => {
+          await page.stroke();
+          expect(pageIsFree(), 'the refused stroke released nothing of the holder').toBe(false);
+        });
 
         page.expectUntouched();
         // Whichever channel the fix uses: the footer status, a notice of the tool area's own, or the page's refusal.
