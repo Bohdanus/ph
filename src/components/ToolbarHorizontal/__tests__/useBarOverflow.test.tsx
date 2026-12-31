@@ -9,7 +9,7 @@ import { useBarOverflow } from '../useBarOverflow.ts';
  * mounts, while the wrapper mock shrinks by its 72px slot; the tests cover decisions, not browser box behavior.
  */
 
-type Part = { id: string; w: number; kind?: 'slider' | 'help' | 'button' | 'select'; text?: string };
+type Part = { id: string; w: number; kind?: 'slider' | 'help' | 'button' | 'select'; text?: string; min?: number };
 
 function Bar({
   width,
@@ -41,7 +41,13 @@ function Bar({
             {parts.map((part) => {
               if (part.kind === 'help') {
                 return (
-                  <div key={part.id} data-id={part.id} data-w={part.w} className="bg-blue-50">
+                  <div
+                    key={part.id}
+                    data-id={part.id}
+                    data-w={part.w}
+                    className="bg-blue-50"
+                    style={part.min ? { minWidth: part.min } : undefined}
+                  >
                     <div>{part.text ?? 'Click to start'}</div>
                   </div>
                 );
@@ -212,6 +218,19 @@ describe('useBarOverflow', () => {
     const kept = Array.from(row.children).filter((el) => !el.hasAttribute('data-bar-overflow'));
     const total = kept.reduce((sum, el, i) => sum + Number(el.getAttribute('data-w')) + (i === 0 ? 0 : 16), 0);
     expect(total).toBeLessThanOrEqual(600 - 72);
+  });
+
+  // PEWORK-1981: a hint can shrink to its floor, so its drawn width must not push controls into More.
+  it('counts a hint at its minimum width, not at the width it has grown to', () => {
+    const parts: Part[] = [
+      { id: 'help', w: 320, min: 80, kind: 'help' },
+      { id: 's1', w: 120, kind: 'slider' },
+      { id: 's2', w: 120, kind: 'slider' },
+      { id: 's3', w: 120, kind: 'slider' },
+      { id: 'sel', w: 120, kind: 'select' },
+    ];
+    const { container } = render(<Bar width={600} parts={parts} />);
+    expect(moved(container)).toEqual(['s3']);
   });
 
   it('never moves a pinned action button, and moves only what can move when the row cannot fit', () => {

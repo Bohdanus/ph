@@ -143,6 +143,7 @@ const CloneStamp: React.FC<{}> = () => {
         </div>
         <input
           id="clone-stamp-size"
+          data-bar-pin
           className={SLIDER_CLASS}
           max={BRUSH_SIZE_MAX}
           min={BRUSH_SIZE_MIN}

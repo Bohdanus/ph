@@ -112,6 +112,7 @@ const QuickSelection: React.FC<{}> = () => {
         </div>
         <input
           id="quick-selection-size"
+          data-bar-pin
           className={SLIDER_CLASS}
           max={QUICK_SELECTION_SIZE_MAX}
           min={QUICK_SELECTION_SIZE_MIN}
@@ -165,7 +166,9 @@ const QuickSelection: React.FC<{}> = () => {
         </button>
       </div>
 
-      <div className={HINT_CLASS}>{hint}</div>
+      <div className={HINT_CLASS}>
+        <div>{hint}</div>
+      </div>
       <SelectionPixelBudgetNotice />
     </div>
   );
