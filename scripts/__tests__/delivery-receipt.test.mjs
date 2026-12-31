@@ -820,9 +820,15 @@ describe('scripts/delivery-receipt.mjs', () => {
       conclusion: 'success',
       ...extra,
     });
-    const jobsPayload = (names, extra = {}) => ({
+    const jobsPayload = (names, extra = {}, runId = 1) => ({
       total_count: names.length,
-      jobs: names.map((name) => ({ name, status: 'completed', conclusion: 'success' })),
+      jobs: names.map((name, index) => ({
+        id: index + 1,
+        run_id: runId,
+        name,
+        status: 'completed',
+        conclusion: 'success',
+      })),
       ...extra,
     });
 
@@ -831,7 +837,8 @@ describe('scripts/delivery-receipt.mjs', () => {
       const getJson = (endpoint) => {
         calls.push(endpoint);
         if (endpoint.includes('?head_sha=')) return { total_count: 2, workflow_runs: [{ id: 11 }, { id: 22 }] };
-        if (endpoint.endsWith('/jobs?per_page=100&filter=latest')) return jobsPayload(['CI checks', 'audit']);
+        if (endpoint.includes('/jobs?'))
+          return jobsPayload(['CI checks', 'audit'], {}, Number(/runs\/(\d+)/.exec(endpoint)[1]));
         const id = Number(/runs\/(\d+)$/.exec(endpoint)[1]);
         return runPayload(id);
       };
@@ -855,14 +862,14 @@ describe('scripts/delivery-receipt.mjs', () => {
       const moreRuns = (endpoint) =>
         endpoint.includes('?head_sha=')
           ? { total_count: 150, workflow_runs: [{ id: 1 }] }
-          : endpoint.endsWith('latest')
+          : endpoint.includes('/jobs?')
             ? jobsPayload(['x'])
             : runPayload(1);
       expect(collectRuns({ github: 'a/b', runIds: [], candidate: C, getJson: moreRuns }).truncated).toBe(true);
       const moreJobs = (endpoint) =>
         endpoint.includes('?head_sha=')
           ? { total_count: 1, workflow_runs: [{ id: 1 }] }
-          : endpoint.endsWith('latest')
+          : endpoint.includes('/jobs?')
             ? jobsPayload(['x'], { total_count: 140 })
             : runPayload(1);
       expect(collectRuns({ github: 'a/b', runIds: [], candidate: C, getJson: moreJobs }).truncated).toBe(true);
@@ -919,12 +926,16 @@ describe('scripts/delivery-receipt.mjs', () => {
       const getJson = (endpoint) => {
         endpoints.push(endpoint);
         if (endpoint.includes('?head_sha=')) return { total_count: 1, workflow_runs: [{ id: 7 }] };
-        if (endpoint.endsWith('latest'))
-          return { total_count: 1, jobs: [{ name: 'CI checks', status: 'completed', conclusion: 'success' }] };
+        if (endpoint.includes('/jobs?'))
+          return {
+            total_count: 1,
+            jobs: [{ id: 11, run_id: 7, name: 'CI checks', status: 'completed', conclusion: 'success' }],
+          };
         return {
           id: 7,
           run_attempt: 1,
           name: 'CI',
+          path: '.github/workflows/ci.yml',
           event: 'push',
           head_sha: C,
           status: 'completed',
@@ -1060,8 +1071,11 @@ describe('scripts/delivery-receipt.mjs', () => {
           : { status: 0, stdout: C, stderr: '' };
       const getJson = (endpoint) => {
         if (endpoint.includes('?head_sha=')) return { total_count: 1, workflow_runs: [{ id: 7 }] };
-        if (endpoint.endsWith('latest'))
-          return { total_count: 1, jobs: [{ name: 'CI checks', status: 'completed', conclusion: 'success' }] };
+        if (endpoint.includes('/jobs?'))
+          return {
+            total_count: 1,
+            jobs: [{ id: 11, run_id: 7, name: 'CI checks', status: 'completed', conclusion: 'success' }],
+          };
         return {
           id: 7,
           run_attempt: 1,

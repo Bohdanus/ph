@@ -10,9 +10,13 @@ import { releaseCanvas } from '../util/release-canvas.ts';
 import type { RepositionToolArgs } from '../tools/reposition.ts';
 import { toolProcessors } from '../tools/toolProcessors.ts';
 import { getActiveSelection, getSelectionProcessorSnapshot, isPointInSelection } from '../util/selection.ts';
-import { clearCommandStatus, commandStatusScope, reportCommandRefusal } from './command-status-store.ts';
+import { beginCommandStatus, commandStatusScope, reportCommandRefusal } from './command-status-store.ts';
 import { claimDocumentGesture, isDocumentGestureOpen, releaseDocumentGesture } from './document-gesture.ts';
-import type { RasterCommandRefusal, RasterCommandRefusalCode } from './raster-command-refusal.ts';
+import {
+  RASTER_COMMAND_OK,
+  type RasterCommandRefusal,
+  type RasterCommandRefusalCode,
+} from './raster-command-refusal.ts';
 import { clearSelectionDragPreview, publishSelectionDragPreview } from './selection-drag-preview.ts';
 
 const refusal = (code: RasterCommandRefusalCode, message: string): RasterCommandRefusal => ({ code, message });
@@ -108,11 +112,8 @@ function useSelectionMove() {
   const selection = getActiveSelection(store.selections ?? [], store.activeSelectionId ?? null);
   const activeLayer = activeLayerId ? layers[activeLayerId] : undefined;
 
-  const report = (reason: RasterCommandRefusal) =>
-    reportCommandRefusal(
-      reason,
-      commandStatusScope({ documentId, documentRevision, branchRevision, historyIndex, activeLayerId })
-    );
+  const statusScope = commandStatusScope({ documentId, documentRevision, branchRevision, historyIndex, activeLayerId });
+  const report = (reason: RasterCommandRefusal) => reportCommandRefusal(reason, statusScope);
 
   /** Why a move cannot start on the active layer, or `null`. */
   const startRefusal = (): RasterCommandRefusal | null => {
@@ -127,14 +128,21 @@ function useSelectionMove() {
 
   /** Record the move as one history entry, or say why not. `settle` runs in between, whatever happens. */
   const commit = async (layerId: string, toolArgs: RepositionToolArgs, settle?: (committed: boolean) => void) => {
+    const completeStatus = beginCommandStatus(statusScope);
     let committed = false;
     try {
       committed = await layerWriter.updateLayerByTool({ id: layerId, toolArgs });
     } finally {
       settle?.(committed);
     }
-    if (committed) clearCommandStatus();
-    else report(refusal('commit-refused', 'The selected pixels could not be moved there. Nothing was changed.'));
+    completeStatus(
+      committed
+        ? RASTER_COMMAND_OK
+        : {
+            ok: false,
+            refusal: refusal('commit-refused', 'The selected pixels could not be moved there. Nothing was changed.'),
+          }
+    );
   };
 
   return { store, layerWriter, selection, activeLayer, report, startRefusal, commit };

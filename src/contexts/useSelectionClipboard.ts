@@ -253,6 +253,7 @@ export const useSelectionClipboard = () => {
       canvasRef,
       getCurrentState,
       isStoreMounted,
+      isReleasingBackings,
       isWorkspaceShell,
       documentId: renderedDocumentId,
       documentRevision: renderedDocumentRevision,
@@ -826,7 +827,7 @@ export const useSelectionClipboard = () => {
     const currentState = getCurrentState();
     const selection = getActiveSelection(currentState.selections ?? [], currentState.activeSelectionId);
     if (!selection || !canCopyFrom(canvasRef.current)) return false;
-    if (refuseWhileDocumentGestureOpen()) return false;
+    if (isReleasingBackings?.() || refuseWhileDocumentGestureOpen()) return false;
 
     // Reserve the complete copy peak before the irreversible draft discard. The destination and nested mask canvases
     // are then exact receipts under this same owner; the append takes a same-owner read borrow of the destination.

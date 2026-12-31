@@ -1,16 +1,13 @@
 /**
- * PEWORK-1445: which workspace operations overtake an import that is still decoding, and which leave it alone.
- *
- * REAL: StoreProvider, WorkspaceProvider and useApp. REPLACED: the raster decode, which the test releases, canvas surface staging,
- * and a dispatch wrapper that can make the store refuse a close or throw after it took one.
- *
- * Fails if: the last photo's close, on any of its exits (normal, a store fault after it took effect), lets a late decode publish
- * into the empty workspace; if a refused close, or the close of a parked photo, overtakes an import (the import must still open);
- * if an overtaken import leaves its decoded rasters open; if the counter moves more than once for one operation; or if an import
- * asked for after the operation does not open.
+ * PEWORK-1445 / PEDEC-50: an admitted import owns the editor until physical settlement.
+ * REAL StoreProvider, WorkspaceProvider, useApp; controlled native conversion, surface staging,
+ * and a dispatch port that can refuse or throw after an accepted close.
+ * Competing topology and another import refuse with no revision/native/roster change. After cancellation,
+ * success or failure, a fresh command owns exactly its intended photo. The historical close fault modes
+ * must still execute at their real dispatch boundary, not during the refused busy entry.
  */
 import { useLayoutEffect } from 'react';
-import { act, render } from '@testing-library/react';
+import { act, render, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { documentImportRevision, useApp } from '../../hooks/useApp.ts';
@@ -18,6 +15,7 @@ import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
 import type { Layer } from '../layer-types.ts';
 import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
 import { WorkspaceProvider, useEditorWorkspace } from '../WorkspaceContext.tsx';
+import { pageView } from '../open-physical-scope.ts';
 import { setExportMemoryPolicy } from '../export-memory-gate.ts';
 import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
 
@@ -107,13 +105,15 @@ const psd = (fileName = 'incoming.psd') => ({
   fileName,
   document: {
     size,
-    layers: { L: layer({ kind: 'image', bitmap: document.createElement('canvas'), size, isBedrock: true }) },
+    layers: {
+      L: layer({ kind: 'image', bitmap: Object.assign(document.createElement('canvas'), size), size, isBedrock: true }),
+    },
     warnings: [] as string[],
   },
 });
 
 /** A decoded single image whose raster still has to be copied. */
-const single = (fileName = 'single.png') => ({ fileName, image: document.createElement('img') });
+const single = (fileName = 'single.png') => ({ fileName, image: Object.assign(document.createElement('img'), size) });
 
 /** Photos `a` (edited) and, with two, `b` (live). */
 function mount(photos: 1 | 2) {
@@ -149,10 +149,10 @@ function mount(photos: 1 | 2) {
     api: () => api,
     live: () => api.store.getCurrentState(),
     sessions: () => api.owner.workspace.getSnapshot().sessions.length,
-    close: async (documentId: string) => {
+    close: async (documentId: string, decide = discard) => {
       let outcome: unknown;
       await act(async () => {
-        outcome = await api.owner.closePhoto(idOf(documentId), discard);
+        outcome = await api.owner.closePhoto(idOf(documentId), decide);
       });
       return outcome;
     },
@@ -194,10 +194,10 @@ function holdDecode() {
 }
 
 /** Starts an import whose decode is held, and returns what it will settle with. */
-function startImport(env: Env, data: ReturnType<typeof psd> | ReturnType<typeof single>) {
+function startImport(env: Env, data: ReturnType<typeof psd> | ReturnType<typeof single>, callerIsLive?: () => boolean) {
   let opened!: Promise<boolean>;
   act(() => {
-    opened = env.api().app.setImageFromUpload(data as never);
+    opened = env.api().app.setImageFromUpload(data as never, { callerIsLive });
   });
   return () => opened;
 }
@@ -210,62 +210,133 @@ const settle = async (opened: () => Promise<boolean>) => {
   return value;
 };
 
-describe('the last photo closes while an import is decoding', () => {
-  it('drops a PSD import and a single-image import, frees both rasters, and moves the counter once', async () => {
+async function settlePage() {
+  await waitFor(() => {
+    expect(pageView().heavyHeld()).toBe(false);
+    expect(pageView().hasUnsettledMemory()).toBe(false);
+  });
+}
+
+function assertUnchanged(
+  env: Env,
+  state: ReturnType<Env['live']>,
+  roster: ReturnType<ReturnType<Env['api']>['owner']['workspace']['getSnapshot']>,
+  revision: number
+) {
+  expect(env.live().documentId).toBe(state.documentId);
+  expect(env.live().history).toBe(state.history);
+  expect(env.api().owner.workspace.getSnapshot()).toBe(roster);
+  expect(documentImportRevision()).toBe(revision);
+}
+
+async function heldClose(env: Env, id: string, closeAside = false) {
+  const state = env.live();
+  const roster = env.api().owner.workspace.getSnapshot();
+  const revision = documentImportRevision();
+  const decide = vi.fn(async () => 'discard' as const);
+  expect(closeAside ? env.closeAside(id) : await env.close(id, decide)).toMatchObject({ ok: false, reason: 'busy' });
+  expect(decide).not.toHaveBeenCalled();
+  assertUnchanged(env, state, roster, revision);
+}
+
+async function releaseImport(decode: ReturnType<typeof holdDecode>, opened: () => Promise<boolean>, expected: boolean) {
+  await decode.release();
+  expect(await settle(opened)).toBe(expected);
+  await settlePage();
+}
+
+describe('imports exclude closing the last photo', () => {
+  it('refuses another import before native start and leaves the first in custody until it settles', async () => {
     const env = mount(1);
     const decode = holdDecode();
     const first = startImport(env, psd());
-    const second = startImport(env, single());
     const before = documentImportRevision();
-    expect(await env.close('a')).toMatchObject({ ok: true, activeId: null });
-    expect(documentImportRevision()).toBe(before + 1);
-    await decode.release();
-    expect(await settle(first)).toBe(false);
-    expect(await settle(second)).toBe(false);
+    try {
+      expect(decode.made).toHaveLength(1);
+      expect(pageView().heavyHeld()).toBe(true);
+      const state = env.live();
+      const roster = env.api().owner.workspace.getSnapshot();
+      const second = startImport(env, single());
+      expect(await settle(second)).toBe(false);
+      expect(decode.made).toHaveLength(1);
+      assertUnchanged(env, state, roster, before);
+      await heldClose(env, 'a');
+      expect(decode.made[0]!.close).not.toHaveBeenCalled();
+    } finally {
+      await releaseImport(decode, first, true);
+    }
+    expect(env.live().fileName).toBe('incoming.psd');
+    expect(env.sessions()).toBe(1);
+    const accepted = env.live().documentId;
+    const beforeClose = documentImportRevision();
+    expect(await env.close(accepted)).toMatchObject({ ok: true, activeId: null });
+    expect(documentImportRevision()).toBe(beforeClose + 1);
     expect(env.live().hasImage).toBe(false);
     expect(env.sessions()).toBe(0);
-    expect(decode.made.length).toBeGreaterThan(0);
-    for (const raster of decode.made) expect(raster.close).toHaveBeenCalledTimes(1);
+    expect(decode.made[0]!.close).toHaveBeenCalledTimes(1);
+    const beforeFresh = decode.made.length;
+    expect(await settle(startImport(env, single()))).toBe(true);
+    await settlePage();
+    expect(decode.made.length).toBeGreaterThan(beforeFresh);
+    expect(env.live().fileName).toBe('single.png');
+    expect(env.live().history).toHaveLength(1);
+    expect(env.sessions()).toBe(1);
   });
 
-  it('still drops it when the store took the close and then threw', async () => {
+  it('does not execute an armed close fault until cancellation and physical settlement; accepted post-effect close counts once', async () => {
     const env = mount(1);
     const decode = holdDecode();
-    const opened = startImport(env, psd());
+    let wanted = true;
+    const opened = startImport(env, psd(), () => wanted);
     const before = documentImportRevision();
     wrapper.arm = { type: 'CLOSE_LIVE_DOCUMENT', mode: 'after' };
-    const only = env.api().owner.workspace.getSnapshot().sessions[0]!.id;
+    try {
+      expect(decode.made).toHaveLength(1);
+      await heldClose(env, 'a');
+      expect(wrapper.arm).not.toBeNull();
+    } finally {
+      wanted = false;
+      await releaseImport(decode, opened, false);
+    }
+    expect(env.live().documentId).toBe('a');
+    expect(documentImportRevision()).toBe(before);
+    for (const raster of decode.made) expect(raster.close).toHaveBeenCalledTimes(1);
     const reported = vi.spyOn(console, 'error').mockImplementation(() => {});
-    await act(async () => {
-      await expect(env.api().owner.closePhoto(only, () => Promise.resolve('discard'))).resolves.toMatchObject({
-        ok: true,
-        activeId: null,
-      });
-    });
-    expect(reported).toHaveBeenCalledWith(expect.any(String), wrapper.error);
-    reported.mockRestore();
+    try {
+      expect(await env.close('a')).toMatchObject({ ok: true, activeId: null });
+      expect(wrapper.arm).toBeNull();
+      expect(reported).toHaveBeenCalledWith(expect.any(String), wrapper.error);
+    } finally {
+      reported.mockRestore();
+    }
     expect(documentImportRevision()).toBe(before + 1);
-    await decode.release();
-    expect(await settle(opened)).toBe(false);
     expect(env.live().hasImage).toBe(false);
     expect(env.sessions()).toBe(0);
-    for (const raster of decode.made) expect(raster.close).toHaveBeenCalledTimes(1);
   });
 
-  it('does not drop it when the store refuses the close: the photo is still open, so the import still opens', async () => {
+  it('a busy close cannot consume a refusal fault; a fresh store-refused close leaves the accepted import intact', async () => {
     const env = mount(1);
     const decode = holdDecode();
     const opened = startImport(env, psd());
-    const before = documentImportRevision();
     wrapper.arm = { type: 'CLOSE_LIVE_DOCUMENT', mode: 'swallow' };
-    expect(await env.close('a')).toMatchObject({ ok: false, reason: 'store-refused' });
-    expect(documentImportRevision()).toBe(before);
-    await decode.release();
-    expect(await settle(opened)).toBe(true);
+    try {
+      expect(decode.made).toHaveLength(1);
+      await heldClose(env, 'a');
+      expect(wrapper.arm).not.toBeNull();
+    } finally {
+      await releaseImport(decode, opened, true);
+    }
     expect(env.live().fileName).toBe('incoming.psd');
+    const state = env.live();
+    const roster = env.api().owner.workspace.getSnapshot();
+    const revision = documentImportRevision();
+    expect(await env.close(state.documentId)).toMatchObject({ ok: false, reason: 'store-refused' });
+    expect(wrapper.arm).toBeNull();
+    assertUnchanged(env, state, roster, revision);
+    expect(await env.close(state.documentId)).toMatchObject({ ok: true });
   });
 
-  it('opens an import asked for after the close, also after the workspace was opened again', async () => {
+  it('opens an import asked for after an accepted last-photo close', async () => {
     const env = mount(1);
     expect(await env.close('a')).toMatchObject({ ok: true });
     const decode = holdDecode();
@@ -275,54 +346,78 @@ describe('the last photo closes while an import is decoding', () => {
     });
     expect(env.live().fileName).toBe('later.psd');
     expect(env.sessions()).toBe(1);
+    await settlePage();
   });
 
-  it('reports a decode that fails after the close instead of dropping it silently, and publishes nothing', async () => {
+  it('reports the exact decode failure, preserves the photo while busy, and admits a fresh close after settlement', async () => {
     const env = mount(1);
     const decode = holdDecode();
     const opened = startImport(env, psd());
-    expect(await env.close('a')).toMatchObject({ ok: true });
     const failure = new Error('decode failed');
     const settled = opened().then(
       () => 'resolved',
       (error: unknown) => error
     );
-    await decode.reject(failure);
-    expect(await settled).toBe(failure);
+    try {
+      expect(decode.made).toHaveLength(1);
+      await heldClose(env, 'a');
+    } finally {
+      await decode.reject(failure);
+      expect(await settled).toBe(failure);
+      await settlePage();
+    }
+    expect(env.live().documentId).toBe('a');
+    expect(env.sessions()).toBe(1);
+    expect(await env.close('a')).toMatchObject({ ok: true, activeId: null });
     expect(env.live().hasImage).toBe(false);
     expect(env.sessions()).toBe(0);
   });
 });
 
-describe('closes that leave the photo they were asked on in place of another', () => {
-  it('the active photo with a neighbour: the switch to the neighbour overtakes it, once', async () => {
+describe('imports exclude independent multi-photo topology', () => {
+  it('the active photo with a neighbour: refusal preserves both until a cancelled import drains; the fresh close restores dirty A', async () => {
     const env = mount(2);
     const decode = holdDecode();
-    const opened = startImport(env, psd());
+    let wanted = true;
+    const opened = startImport(env, psd(), () => wanted);
     const before = documentImportRevision();
+    try {
+      expect(decode.made).toHaveLength(1);
+      await heldClose(env, 'b');
+    } finally {
+      wanted = false;
+      await releaseImport(decode, opened, false);
+    }
+    expect(env.live().documentId).toBe('b');
+    for (const raster of decode.made) expect(raster.close).toHaveBeenCalledTimes(1);
     expect(await env.close('b')).toMatchObject({ ok: true });
     expect(documentImportRevision()).toBe(before + 1);
-    await decode.release();
-    expect(await settle(opened)).toBe(false);
     expect(env.live().documentId).toBe('a');
     expect(env.live().hasUnsavedChanges).toBe(true);
-    for (const raster of decode.made) expect(raster.close).toHaveBeenCalledTimes(1);
+    expect(env.sessions()).toBe(1);
   });
 
-  it('a parked photo: nothing moves on screen, so the import is not overtaken and opens', async () => {
+  it('a parked photo close is refused during import, then closes without changing the new live photo or import revision', async () => {
     const env = mount(2);
     const decode = holdDecode();
     const opened = startImport(env, psd());
-    const before = documentImportRevision();
-    expect(await env.close('a')).toMatchObject({ ok: true });
-    expect(documentImportRevision()).toBe(before);
-    await decode.release();
-    expect(await settle(opened)).toBe(true);
+    try {
+      expect(decode.made).toHaveLength(1);
+      await heldClose(env, 'a');
+    } finally {
+      await releaseImport(decode, opened, true);
+    }
     expect(env.live().fileName).toBe('incoming.psd');
+    const live = env.live();
+    const revision = documentImportRevision();
+    expect(await env.close('a')).toMatchObject({ ok: true });
+    expect(env.live().documentId).toBe(live.documentId);
+    expect(env.live().history).toBe(live.history);
+    expect(documentImportRevision()).toBe(revision);
+    expect(env.sessions()).toBe(1);
   });
 
-  it('closing the active photo without a neighbour parks the others: the import may not publish into the shell', async () => {
-    // Leaving a photo without a neighbour needs the memory ledger, because it is the way back that is admitted.
+  it('pressure close into the shell refuses during a held import; after cancellation it parks A and the shell refuses another upload', async () => {
     setExportMemoryPolicy({
       ledger: new WorkspaceMemoryLedger(1_000_000_000),
       canvasCopies: 1,
@@ -331,14 +426,25 @@ describe('closes that leave the photo they were asked on in place of another', (
     });
     const env = mount(2);
     const decode = holdDecode();
-    const opened = startImport(env, psd());
+    let wanted = true;
+    const opened = startImport(env, psd(), () => wanted);
     const before = documentImportRevision();
+    try {
+      expect(decode.made).toHaveLength(1);
+      await heldClose(env, 'b', true);
+    } finally {
+      wanted = false;
+      await releaseImport(decode, opened, false);
+    }
+    for (const raster of decode.made) expect(raster.close).toHaveBeenCalledTimes(1);
     expect(env.closeAside('b')).toMatchObject({ ok: true });
     expect(documentImportRevision()).toBe(before + 1);
-    await decode.release();
-    expect(await settle(opened)).toBe(false);
     expect(env.live().hasImage).toBe(false);
     expect(env.sessions()).toBe(1);
-    for (const raster of decode.made) expect(raster.close).toHaveBeenCalledTimes(1);
+    const allocated = decode.made.length;
+    expect(await settle(startImport(env, psd('refused.psd')))).toBe(false);
+    expect(decode.made).toHaveLength(allocated);
+    expect(env.live().hasImage).toBe(false);
+    expect(env.sessions()).toBe(1);
   });
 });

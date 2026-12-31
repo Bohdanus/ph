@@ -163,7 +163,10 @@ export const RectangularSelectionToolArea = ({ className }: rectangularSelection
       // nothing — the store was untouched until this line. That is what makes one
       // call per completed gesture the whole story for a rectangle drag, and the
       // load-bearing reason this cannot be moved up into the move handler.
-      commitSelection(selection, existingSelection ? 'move' : 'create');
+      const committed = commitSelection(selection, existingSelection ? 'move' : 'create') !== false;
+      // Refused, and said by the writer: `false` puts the hook's rectangle back, and the ended drag leaves no draft open.
+      if (!committed) dispatch({ type: 'CANCEL_SELECTION_DRAFT' });
+      return committed;
     },
     onCancel: () => {
       if (ownsDocumentClaim()) cancelOwnedDraft();

@@ -68,25 +68,27 @@ describe('decoded PSD layer canvas charge', () => {
   });
 
   it('charges decoded growth cumulatively before allocating the next canvas', async () => {
-    const first = layer(1, 1);
-    const second = layer(1, 1);
-    decoder.readPsd.mockReturnValue({ children: [first, second] });
-    decoder.getLayerImageData.mockReturnValueOnce(image(8192, 4095)).mockReturnValueOnce(image(8192, 4097));
+    // Use a large declared charge with no raster to approach the real limit without allocating its pixel buffer.
+    decoder.readPsd.mockReturnValue({ children: [layer(8192, 8191), layer(1, 1), layer(1, 1)] });
+    decoder.getLayerImageData
+      .mockReturnValueOnce(undefined)
+      .mockReturnValueOnce(image(8190, 1, new Uint8ClampedArray(8190 * 4)))
+      .mockReturnValueOnce(image(2, 1, new Uint8ClampedArray(8)));
     const width = vi.spyOn(HTMLCanvasElement.prototype, 'width', 'set');
     const height = vi.spyOn(HTMLCanvasElement.prototype, 'height', 'set');
-    expect(8192 * (4095 + 4097)).toBe(MAX_PSD_PIXELS);
+    expect(1 + 8192 * 8191 + 8190 + 2).toBe(MAX_PSD_PIXELS + 1);
 
     await expect(loadPsd(header())).rejects.toThrow('budget');
-    // Only the first canvas was ever sized (the second layer is refused first); the failed import then gives it back.
-    expect(width.mock.calls).toEqual([[8192], [0]]);
-    expect(height.mock.calls).toEqual([[4095], [0]]);
+    // The failed import retires the placeholder and first raster. It never sizes a second decoded canvas.
+    expect(width.mock.calls).toEqual([[1], [8190], [0], [0]]);
+    expect(height.mock.calls).toEqual([[1], [1], [0], [0]]);
     expect(createImageData).toHaveBeenCalledTimes(1);
     expect(putImageData).toHaveBeenCalledTimes(1);
   });
 
   it('accepts the exact cumulative boundary and retains larger declared charges', async () => {
     decoder.readPsd.mockReturnValue({ children: [layer(8192, 8191), layer(8191, 1)] });
-    decoder.getLayerImageData.mockReturnValueOnce(image(8192, 8191)).mockReturnValueOnce(image(8191, 1));
+    decoder.getLayerImageData.mockReturnValueOnce(image(1, 1)).mockReturnValueOnce(image(1, 1));
     expect(1 + 8192 * 8191 + 8191).toBe(MAX_PSD_PIXELS);
     await expect(loadPsd(header())).resolves.toMatchObject({ size: { width: 1, height: 1 } });
 

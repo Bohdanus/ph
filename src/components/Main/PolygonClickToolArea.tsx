@@ -346,7 +346,11 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
     // the geometry of an existing one. An anchor or geometry drag reuses an
     // existing selection's `id` instead, and reaches the writer through the other
     // commit point.
-    commitSelection(selection, 'create');
+    if (commitSelection(selection, 'create') === false) {
+      // Refused, and said by the writer: the path stays, so finishing it again commits it.
+      redrawOverlay();
+      return;
+    }
 
     resetInteractionState();
   };
@@ -792,7 +796,8 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
         // `'move'`, not `'create'`: the dragged selection carries the id of the
         // already-committed selection the drag began on, so this replaces its
         // geometry instead of appending a second selection.
-        commitSelection(runningDrag.selection, 'move');
+        // A refused move is dropped, as its pointer is gone; the overlay goes back to the store's geometry.
+        if (commitSelection(runningDrag.selection, 'move') === false) redrawOverlay();
       }
       return;
     }

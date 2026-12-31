@@ -24,7 +24,7 @@ const admission = vi.hoisted(() => ({ reserve: vi.fn() }));
 vi.mock('../second-photo-open-admission.ts', () => ({
   isSecondPhotoOpenFeatureEnabled: () => true,
   hasSecondPhotoOpenAdmission: () => true,
-  reserveSecondPhotoOpen: () => admission.reserve(),
+  reserveSecondPhotoOpen: (...args: unknown[]) => admission.reserve(...args),
 }));
 vi.mock('../image-load-save-utils.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../image-load-save-utils.ts')>()),
@@ -49,6 +49,7 @@ import { replayDurableDocument } from '../durable-replay.ts';
 import type { Pos } from '../general-types.ts';
 import { loadDocumentFile } from '../image-load-save-utils.ts';
 import { useSecondPhotoOpen } from '../second-photo-open-context.ts';
+import type { OutgoingPhoto } from '../outgoing-photo-admission.ts';
 import { SecondPhotoProvider } from '../SecondPhotoProvider.tsx';
 import { StoreProvider, useStore } from '../StoreContext.tsx';
 import { CurrentToolProvider } from '../useCurrentTool.tsx';
@@ -232,10 +233,25 @@ beforeEach(async () => {
     return ownedBitmapFrom({ data, width, height, colorSpace: 'srgb' } as unknown as ImageData);
   });
   const ledger = new WorkspaceMemoryLedger(1 << 20);
-  admission.reserve.mockImplementation(async () => {
+  // This fixture accounts only for the incoming bitmap. It exercises the
+  // provider handshake, not the production outgoing-photo memory census.
+  admission.reserve.mockImplementation(async (_file: File, outgoing?: OutgoingPhoto) => {
+    if (!outgoing || outgoing.sources.store.getCurrentState().documentId !== outgoing.documentId) {
+      return { ok: false, reason: 'outgoing-unknown', message: 'Missing the current outgoing photo' };
+    }
     const bytes = SIZE.width * SIZE.height * 4;
     const reservation = reserveForHolder(ledger, bytes);
     if (!reservation.ok) throw new Error('the test ledger is full');
+    let result: 'open' | 'committed' | 'rolled-back' = 'open';
+    let acceptedId: string | undefined;
+    let drained = false;
+    const drain = () => {
+      if (reservation.pending.state === 'pending' || reservation.pending.state === 'cancelled') {
+        return { ok: false as const, reason: 'unsettled', detail: 'The incoming bitmap has not settled' };
+      }
+      drained = true;
+      return { ok: true as const };
+    };
     return {
       ok: true,
       ...SIZE,
@@ -243,6 +259,50 @@ beforeEach(async () => {
       peakExtraBytes: 0,
       pending: reservation.pending,
       isCurrent: () => true,
+      qualifiesDecoded: (width: number, height: number) => width === SIZE.width && height === SIZE.height,
+      scratch: {
+        bytes: 0,
+        get held() {
+          return !drained;
+        },
+        drained() {
+          if (!drain().ok) throw new Error('The incoming bitmap has not settled');
+        },
+      },
+      outgoing: {
+        bytes: { photo: 0, workspace: 0 },
+        commit: (documentId: string) => {
+          if (result === 'committed') return documentId === acceptedId;
+          const workspace = probe.current.owner.workspace.getSnapshot();
+          const active = workspace.sessions.find((session) => session.id === workspace.activeId);
+          if (
+            result !== 'open' ||
+            reservation.pending.state !== 'materialized' ||
+            documentId === outgoing.documentId ||
+            outgoing.sources.store.getCurrentState().documentId !== documentId ||
+            active?.data.documentId !== documentId
+          )
+            return false;
+          result = 'committed';
+          acceptedId = documentId;
+          return true;
+        },
+        drain,
+        rollback: () => {
+          if (result === 'rolled-back') return true;
+          const workspace = probe.current.owner.workspace.getSnapshot();
+          const active = workspace.sessions.find((session) => session.id === workspace.activeId);
+          if (
+            result !== 'open' ||
+            !drained ||
+            outgoing.sources.store.getCurrentState().documentId !== outgoing.documentId ||
+            active?.data.documentId !== outgoing.documentId
+          )
+            return false;
+          result = 'rolled-back';
+          return true;
+        },
+      },
     };
   });
   vi.mocked(loadDocumentFile).mockImplementation(async () => ({
@@ -279,6 +339,61 @@ async function openB() {
 }
 
 describe('useLayers: the composite a sampling stroke reads', () => {
+  it('refuses a second open with no outgoing receipt before decoding', async () => {
+    const { a } = await openA();
+    const reserve = admission.reserve.getMockImplementation()!;
+    admission.reserve.mockImplementationOnce((file: File) => reserve(file, undefined));
+    vi.mocked(loadDocumentFile).mockClear();
+    act(() => probe.current.addPhoto.openPicker());
+    fireEvent.change(screen.getByTestId('second-photo-file-input'), {
+      target: { files: [new File(['png'], 'photo.png', { type: 'image/png' })] },
+    });
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('Missing the current outgoing photo'));
+    expect(loadDocumentFile).not.toHaveBeenCalled();
+    expect(live().documentId).toBe(a.documentId);
+    expect(sessions()).toHaveLength(1);
+  });
+
+  it('binds its committed outgoing receipt to the accepted second document', async () => {
+    const { a } = await openA();
+    const b = await openB();
+    const grant = await admission.reserve.mock.results.at(-1)!.value;
+    expect(grant.ok).toBe(true);
+    expect(grant.outgoing.commit(b.documentId)).toBe(true);
+    expect(grant.outgoing.commit(a.documentId)).toBe(false);
+    expect(grant.outgoing.commit('unrelated-document')).toBe(false);
+    expect(grant.outgoing.rollback()).toBe(false);
+  });
+
+  it('does not commit or roll back while the incoming decode is unsettled', async () => {
+    const { a } = await openA();
+    let finishDecode!: () => void;
+    const decoding = new Promise<void>((resolve) => {
+      finishDecode = resolve;
+    });
+    vi.mocked(loadDocumentFile).mockImplementationOnce(async () => {
+      await decoding;
+      return { fileName: 'photo.png', image: Object.assign(document.createElement('img'), SIZE) };
+    });
+    admission.reserve.mockClear();
+    act(() => probe.current.addPhoto.openPicker());
+    fireEvent.change(screen.getByTestId('second-photo-file-input'), {
+      target: { files: [new File(['png'], 'photo.png', { type: 'image/png' })] },
+    });
+    try {
+      await waitFor(() => expect(admission.reserve).toHaveBeenCalledOnce());
+      const grant = await admission.reserve.mock.results[0]!.value;
+      expect(grant.outgoing.commit('unrelated-document')).toBe(false);
+      expect(grant.outgoing.drain().ok).toBe(false);
+      expect(grant.outgoing.rollback()).toBe(false);
+      expect(live().documentId).toBe(a.documentId);
+    } finally {
+      finishDecode();
+    }
+    await waitFor(() => expect(sessions()).toHaveLength(2));
+    documents.push(live().documentId);
+  });
+
   it.each(['commit', 'cancel'] as const)(
     'is released when the gesture ends by %s, and stays released through a switch and a close',
     async (ending) => {

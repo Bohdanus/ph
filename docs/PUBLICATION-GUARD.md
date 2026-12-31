@@ -5,8 +5,8 @@ PEDEC-43 supersedes PEDEC-21: one paid model, regardless of provider, may act as
 One decision, reached by every supported way of publishing `main`, **before** any expensive check or ref write.
 A new push must not destroy the CI evidence of the previous publication. The publisher skips its pre-push hosted-CI
 registration wait only when the candidate contains the exact reviewed workflow directory tree
-`f4a47d1d961b77705de2b0142f10fec4be185571`, including `ci.yml` Git blob
-`5276ec7f6357e9e453c6ee63e44add055ee20447` at regular-file path `.github/workflows/ci.yml`. This pins every
+`df60e6a817c76a36ced854d0caf740264ff25645`, including `ci.yml` Git blob
+`ffd2185bd4098f0ae47864558fffd3015196a761` at regular-file path `.github/workflows/ci.yml`. This pins every
 workflow file because GitHub concurrency groups can be shared across workflows. It writes a versioned local precondition
 receipt bound to both object IDs; the pre-push hook checks those candidate tree entries and receipt again for each leg. This is a local publication precondition, not a CI registration or success
 claim. Every other, missing, unreadable or changed workflow keeps the full hosted-CI registration and idle wait. The
@@ -250,7 +250,7 @@ connection is not left idle for the length of the suite.
 
 "Delivered" is none of: landed on local main, an uploaded patch, a mirror-only sighting, or a CI job on another SHA.
 `node scripts/delivery-receipt.mjs --ticket PEWORK-n --candidate <full sha> [--attempt n] [--github OWNER/REPO --run ID
---require "<job name or workflow file>" --workflow ci.yml --event push]` prints, for one candidate, what each endpoint (local main, origin, mirror) was
+--require "<job name or workflow file>" --workflow ci.yml --event push --branch main]` prints, for one candidate, what each endpoint (local main, origin, mirror) was
 observed to hold and when, and for each required name the strongest result with its run, attempt and tested revision.
 
 - Endpoint states: `at-candidate`, `contains-candidate` (a different tip that contains it: a superseding fast-forward,
@@ -274,19 +274,20 @@ observed to hold and when, and for each required name the strongest result with 
   `unavailable` and `ci.unavailableReason` holds one short sanitized line (control characters removed, token-shaped text
   redacted, at most 200 characters). Runs read before the failure are dropped on purpose: a list that stopped half way
   would read as "no run carries this result".
-- `--workflow` (the workflow file, `ci.yml` or `.github/workflows/ci.yml`; the run title is never used) and `--event`
-  name the run that counts: a pass in a run of another workflow or event is `wrong-workflow` or `wrong-event`, with the
-  run shown, and is never a pass.
+- `--workflow` (the workflow file, `ci.yml` or `.github/workflows/ci.yml`; the run title is never used), `--event` and
+  `--branch` name the run that counts. A pass in a different workflow, event or branch is reported as such, never as a
+  pass. With a branch expectation, truncated run or job inventories are unverified even when a returned row passed.
+  Malformed inventories and mismatched run identities are unavailable; repeated job names cannot be chosen arbitrarily.
+  Job reads use the attempt named by the run detail, not whichever attempt becomes latest during collection.
 - It never fetches, so a remote tip whose objects this clone does not have cannot be related to the candidate and is
   reported `unverified`, not guessed; fetch first when that matters.
 - The completion analyzer records failed, cancelled and timed-out CI runs, but no automatic watcher identifies an
   exact-SHA run that never starts or remains queued. The reconciliation workflow is manual-dispatch only. After
   publication, use the separate `pre-push mirror/main` SHA printed by `publish-main` or `mirror-ff` with the
   successful result and the published candidate SHA as two `delivery-receipt` invocations with `--github Bohdanus/ph
---require ci.yml --workflow ci.yml --event push`. Confirm `ci.access` is `direct`, `truncated` is false, each
+--require ci.yml --workflow ci.yml --event push --branch main`. Confirm `ci.access` is `direct`, `truncated` is false, each
   `testedSha` matches its requested SHA,
-  and the required result is `passed`; inspect run metadata to confirm `head_branch` is `main` (the receipt does not
-  check the branch). Malformed/incomplete listings and rate limits never count as a pass. Missing, pending, failed or
+  and the required result is `passed`. Malformed/incomplete listings and rate limits never count as a pass. Missing, pending, failed or
   unavailable CI is an observation to hand off separately and never changes the publisher's already-reported delivery
   outcome.
 - `proof` is `delivered-and-proven`, `incomplete` (with every missing obligation and who acts next) or

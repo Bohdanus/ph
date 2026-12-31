@@ -30,7 +30,13 @@ const env = {
   GIT_COMMITTER_EMAIL: 'landed@example.invalid',
 };
 
-const git = (cwd, ...args) => execFileSync('git', args, { cwd, env, encoding: 'utf8', stdio: 'pipe' }).trim();
+const git = (cwd, ...args) =>
+  execFileSync('git', args, {
+    cwd,
+    env,
+    encoding: 'utf8',
+    stdio: 'pipe',
+  }).trim();
 
 function commit(cwd, ...paragraphs) {
   git(cwd, 'commit', '--allow-empty', ...paragraphs.flatMap((text) => ['-m', text]));
@@ -53,7 +59,11 @@ function clone(name) {
 }
 
 function run(args, cwd = caller) {
-  const result = spawnSync(process.execPath, [SCRIPT, ...args], { cwd, env, encoding: 'utf8' });
+  const result = spawnSync(process.execPath, [SCRIPT, ...args], {
+    cwd,
+    env,
+    encoding: 'utf8',
+  });
   expect(result.stdout).not.toContain('pickup_skip');
   return result;
 }
@@ -74,7 +84,13 @@ function statuses(number, cwd) {
   return { ...found, stdout };
 }
 
-const all = (word) => ({ result: word, canonical: word, mirror: word, local: word, others: word });
+const all = (word) => ({
+  result: word,
+  canonical: word,
+  mirror: word,
+  local: word,
+  others: word,
+});
 
 beforeAll(() => {
   git(root, 'init', '--bare', '-b', 'main', origin);
@@ -85,6 +101,8 @@ beforeAll(() => {
   commit(caller, 'initial');
   commit(caller, 'tidy', 'Ticket: PEWORK-50x\nTicket: see PEWORK-50\nTicket PEWORK-50');
   commit(caller, 'tidy more', 'Ticket: PEWORK-60, PEWORK-61');
+  commit(caller, 'fix: bind the recovery receipt to its input', 'PEWORK-1925: bind exact note bytes.');
+  commit(caller, 'docs: unrelated to PEWORK-1926');
   writeFileSync(join(caller, 'undone.txt'), 'undone\n');
   git(caller, 'add', 'undone.txt');
   commit(caller, 'feat: undone later (PEWORK-70)');
@@ -95,6 +113,7 @@ beforeAll(() => {
   git(caller, 'fetch', '--all');
 
   branch('side', 'wip', 'Ticket: PEWORK-80');
+  branch('side-evidence', 'one candidate', 'Earlier PEWORK-1927 attempt retained this.');
   branch('pushed', 'feat: on a server branch (PEWORK-81)');
   git(caller, 'push', 'origin', 'pushed:task/elsewhere');
   git(caller, 'branch', '-D', 'pushed');
@@ -126,12 +145,56 @@ describe('king:landed', () => {
 
   it('counts a comma-separated Ticket trailer and no malformed one', () => {
     expect(statuses(50)).toMatchObject(all('none'));
-    expect(statuses(60)).toMatchObject({ result: 'contained', canonical: 'contained' });
-    expect(statuses(61)).toMatchObject({ result: 'contained', canonical: 'contained' });
+    expect(statuses(60)).toMatchObject({
+      result: 'contained',
+      canonical: 'contained',
+    });
+    expect(statuses(61)).toMatchObject({
+      result: 'contained',
+      canonical: 'contained',
+    });
+  });
+
+  it('shows a body-only commit on the actual mains without treating the mention as delivery', () => {
+    const ref = git(caller, 'log', '--grep=bind the recovery receipt', '-1', '--format=%H', 'main');
+    const { stdout, ...result } = statuses(1925);
+    expect(result).toEqual(all('none'));
+    expect(stdout).toContain('Ambiguous mentions (check King evidence for attribution)');
+    expect(stdout).toContain(`${ref} [origin/main, mirror/main, main] fix: bind the recovery receipt to its input`);
+    expect(stdout).toContain('check the full PEWORK-1925 card for exact candidate or delivery receipts');
+    expect(stdout).not.toContain('nothing here names it');
+    expect(stdout).not.toMatch(/^Stop:/m);
+  });
+
+  it('shows negated or malformed mentions and keeps absent hits distinct', () => {
+    for (const number of [50, 1926]) {
+      const { stdout, ...result } = statuses(number);
+      expect(result).toEqual(all('none'));
+      expect(stdout).toContain('Ambiguous mentions');
+    }
+    expect(statuses(99999).stdout).not.toContain('Ambiguous mentions');
+  });
+
+  it('keeps ambiguous work from other refs and caps terminal output', () => {
+    const side = statuses(1927);
+    expect(side).toMatchObject(all('none'));
+    expect(side.stdout).toContain('[other refs] one candidate');
+    const added = clone('many-mentions');
+    for (let n = 0; n < 7; n++) commit(added, `case ${n}`, 'Consider PEWORK-1928 next.');
+    const { stdout, ...result } = statuses(1928, added);
+    expect(result).toEqual(all('none'));
+    expect(stdout.match(/\[main\] case /g)).toHaveLength(5);
+    expect(stdout).toContain('More search matches may exist.');
   });
 
   it('calls a candidate that is only on a branch or worktree possible, not contained', () => {
-    const mains = { result: 'possible', canonical: 'none', mirror: 'none', local: 'none', others: 'possible' };
+    const mains = {
+      result: 'possible',
+      canonical: 'none',
+      mirror: 'none',
+      local: 'none',
+      others: 'possible',
+    };
     for (const number of [80, 81, 82, 90]) expect(statuses(number), `PEWORK-${number}`).toMatchObject(mains);
     expect(statuses(90).stdout).toContain('branch task/pework-90-untagged');
     expect(statuses(91)).toMatchObject(all('none'));
@@ -151,7 +214,11 @@ describe('king:landed', () => {
 
   it('does not call a reverted commit contained', () => {
     const reverted = statuses(70);
-    expect(reverted).toMatchObject({ result: 'possible', canonical: 'possible', mirror: 'possible' });
+    expect(reverted).toMatchObject({
+      result: 'possible',
+      canonical: 'possible',
+      mirror: 'possible',
+    });
     expect(reverted.stdout).toContain(', reverted by ');
     expect(reverted.stdout).not.toMatch(/^Stop:/m);
   });
@@ -165,11 +232,18 @@ describe('king:landed', () => {
       mirror: 'unknown',
       local: 'none',
     });
-    expect(statuses(410, bare)).toMatchObject({ result: 'contained', mirror: 'unknown' });
+    expect(statuses(410, bare)).toMatchObject({
+      result: 'contained',
+      mirror: 'unknown',
+    });
 
     const untracked = clone('no-origin-main');
     git(untracked, 'update-ref', '-d', 'refs/remotes/origin/main');
-    expect(statuses(999, untracked)).toMatchObject({ result: 'unknown', canonical: 'unknown', mirror: 'none' });
+    expect(statuses(999, untracked)).toMatchObject({
+      result: 'unknown',
+      canonical: 'unknown',
+      mirror: 'none',
+    });
   });
 
   it('says unknown for everything in a shallow clone', () => {
@@ -183,7 +257,10 @@ describe('king:landed', () => {
   it('refuses anything but one PEWORK code', () => {
     for (const args of [[], ['PEWORK-0'], ['PEWORK-12a'], ['PEDEC-12'], ['--all'], ['PEWORK-1', 'PEWORK-2']]) {
       const { status, stdout, stderr } = run(args);
-      expect({ status, stdout }, args.join(' ')).toEqual({ status: 2, stdout: '' });
+      expect({ status, stdout }, args.join(' ')).toEqual({
+        status: 2,
+        stdout: '',
+      });
       expect(stderr).toContain('usage: npm run king:landed -- PEWORK-<n>');
     }
     expect(run(['pework-410']).stdout).toMatch(/^PEWORK-410: contained\n/);
@@ -214,12 +291,18 @@ describe('king:landed', () => {
       mirror: 'mirror',
     });
     // A clone of the mirror calls it origin; that must not make it canonical.
-    expect(mainRemotes(listing(['origin', secondary]))).toEqual({ canonical: null, mirror: 'origin' });
+    expect(mainRemotes(listing(['origin', secondary]))).toEqual({
+      canonical: null,
+      mirror: 'origin',
+    });
     expect(mainRemotes(`lightshop\t${canonical} (fetch) [blob:none]`)).toEqual({
       canonical: 'lightshop',
       mirror: null,
     });
-    expect(mainRemotes(listing(['origin', '/tmp/origin.git']))).toEqual({ canonical: 'origin', mirror: null });
+    expect(mainRemotes(listing(['origin', '/tmp/origin.git']))).toEqual({
+      canonical: 'origin',
+      mirror: null,
+    });
   });
 });
 
@@ -271,7 +354,11 @@ describe('king:landed when work was undone', () => {
     w.revert(inner);
     w.publish();
 
-    expect(statuses(900, w.path)).toMatchObject({ result: 'possible', canonical: 'possible', local: 'possible' });
+    expect(statuses(900, w.path)).toMatchObject({
+      result: 'possible',
+      canonical: 'possible',
+      local: 'possible',
+    });
   });
 
   it('does not count a commit whose merge was reverted', () => {
@@ -280,7 +367,10 @@ describe('king:landed when work was undone', () => {
     w.revert('-m', '1', merge);
     w.publish();
 
-    expect(statuses(901, w.path)).toMatchObject({ result: 'possible', canonical: 'possible' });
+    expect(statuses(901, w.path)).toMatchObject({
+      result: 'possible',
+      canonical: 'possible',
+    });
   });
 
   it('is not held up by a merge of main into the ticket branch', () => {
@@ -296,7 +386,10 @@ describe('king:landed when work was undone', () => {
     w.revert(fix);
     w.publish();
 
-    expect(statuses(907, w.path)).toMatchObject({ result: 'possible', canonical: 'possible' });
+    expect(statuses(907, w.path)).toMatchObject({
+      result: 'possible',
+      canonical: 'possible',
+    });
   });
 
   it('counts a ticket merge as undone when the fix it brought, naming no ticket, was reverted', () => {
@@ -306,7 +399,10 @@ describe('king:landed when work was undone', () => {
     w.revert(inner);
     w.publish();
 
-    expect(statuses(908, w.path)).toMatchObject({ result: 'possible', canonical: 'possible' });
+    expect(statuses(908, w.path)).toMatchObject({
+      result: 'possible',
+      canonical: 'possible',
+    });
   });
 
   it('does not read a feature merge about a main menu as a sync of main', () => {
@@ -315,7 +411,10 @@ describe('king:landed when work was undone', () => {
     w.revert(inner);
     w.publish();
 
-    expect(statuses(910, w.path)).toMatchObject({ result: 'possible', canonical: 'possible' });
+    expect(statuses(910, w.path)).toMatchObject({
+      result: 'possible',
+      canonical: 'possible',
+    });
   });
 
   it('counts a branch that reverted a first attempt and then did the work again', () => {
@@ -354,7 +453,11 @@ describe('king:landed when work was undone', () => {
     expect(statuses(902, w.path).result).toBe('unknown');
     // The reconcile report keeps reading such work as possibly landed, not as reverted.
     const run = (args) => {
-      const done = spawnSync('git', args, { cwd: w.path, env, encoding: 'utf8' });
+      const done = spawnSync('git', args, {
+        cwd: w.path,
+        env,
+        encoding: 'utf8',
+      });
       return { status: done.status, stdout: done.stdout };
     };
     const [seen] = cardCommitsOf('PEWORK-902', run, 'refs/heads/main').commits;
@@ -374,7 +477,11 @@ describe('king:landed when work was undone', () => {
     git(w.path, 'reset', '--hard', fix);
 
     const found = statuses(903, w.path);
-    expect(found).toMatchObject({ result: 'possible', canonical: 'possible', local: 'contained' });
+    expect(found).toMatchObject({
+      result: 'possible',
+      canonical: 'possible',
+      local: 'contained',
+    });
     expect(found.stdout).toMatch(/local main @\w+: contained \[behind another main: not counted\]/);
   });
 
@@ -386,7 +493,11 @@ describe('king:landed when work was undone', () => {
     w.publish();
     git(w.path, 'reset', '--hard', undone);
 
-    expect(statuses(906, w.path)).toMatchObject({ result: 'contained', canonical: 'contained', local: 'possible' });
+    expect(statuses(906, w.path)).toMatchObject({
+      result: 'contained',
+      canonical: 'contained',
+      local: 'possible',
+    });
   });
 
   it('takes an unpublished revert over remotes that are behind it', () => {
@@ -395,7 +506,11 @@ describe('king:landed when work was undone', () => {
     w.publish();
     w.revert(fix);
 
-    expect(statuses(904, w.path)).toMatchObject({ result: 'possible', canonical: 'contained', local: 'possible' });
+    expect(statuses(904, w.path)).toMatchObject({
+      result: 'possible',
+      canonical: 'contained',
+      local: 'possible',
+    });
   });
 
   it('does not call it delivered while diverged mains disagree', () => {
@@ -406,6 +521,10 @@ describe('king:landed when work was undone', () => {
     git(w.path, 'reset', '--hard', fix);
     commit(w.path, 'local work');
 
-    expect(statuses(905, w.path)).toMatchObject({ result: 'possible', canonical: 'possible', local: 'contained' });
+    expect(statuses(905, w.path)).toMatchObject({
+      result: 'possible',
+      canonical: 'possible',
+      local: 'contained',
+    });
   });
 });
