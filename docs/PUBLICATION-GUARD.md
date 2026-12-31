@@ -5,8 +5,8 @@ PEDEC-43 supersedes PEDEC-21: one paid model, regardless of provider, may act as
 One decision, reached by every supported way of publishing `main`, **before** any expensive check or ref write.
 A new push must not destroy the CI evidence of the previous publication. The publisher skips its pre-push hosted-CI
 registration wait only when the candidate contains the exact reviewed workflow directory tree
-`482061015894c37f681723ec5b38fe501be18afe`, including `ci.yml` Git blob
-`5276ec7f6357e9e453c6ee63e44add055ee20447` at regular-file path `.github/workflows/ci.yml`. This pins every
+`df60e6a817c76a36ced854d0caf740264ff25645`, including `ci.yml` Git blob
+`ffd2185bd4098f0ae47864558fffd3015196a761` at regular-file path `.github/workflows/ci.yml`. This pins every
 workflow file because GitHub concurrency groups can be shared across workflows. It writes a versioned local precondition
 receipt bound to both object IDs; the pre-push hook checks those candidate tree entries and receipt again for each leg. This is a local publication precondition, not a CI registration or success
 claim. Every other, missing, unreadable or changed workflow keeps the full hosted-CI registration and idle wait. The
