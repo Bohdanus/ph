@@ -8,6 +8,10 @@
  * schedule has an ordinary test of the accepted state and an `it.fails` for the custody that does not hold yet. Both
  * run the same scenario, so a scenario that stops working fails the ordinary one and cannot hide behind the pin. When a
  * pin starts passing, make it `it`.
+ *
+ * No pinned scenario wraps a processor. Whether an output belongs to the step is told today by the processor's
+ * identity (the built-in Eraser), and a wrapped one reads as borrowed, so faults and comparison runs are watched at
+ * allocation. The last test is the other side of that rule: a canvas a wrapped processor keeps is not to be released.
  */
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -18,6 +22,7 @@ import { toolProcessors } from '../../tools/toolProcessors.ts';
 import { RasterFrameMismatchError } from '../raster-frame.ts';
 import type { ToolArgs } from '../tool-types.ts';
 import {
+  bytesOf,
   DOC,
   docSnap,
   installCanvasGlobals,
@@ -26,23 +31,33 @@ import {
   releaseAll,
   run,
   sameDoc,
+  shownRaster,
   SoftCanvas,
   toggle,
   undo,
   type Hook,
 } from './pixel-history.harness.ts';
 
+const drawLayersToCanvas = vi.hoisted(() => vi.fn(() => true));
 vi.mock('../layer-renderer.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../layer-renderer.ts')>()),
-  drawLayersToCanvas: vi.fn(() => true),
+  drawLayersToCanvas,
 }));
 
 const madeByReplay: SoftCanvas[] = [];
+/** Allocations made while the comparison replay of a switch was running. */
+let madeByComparison = 0;
+/** The replay allocation, counted from 1, that is refused; 0 for none. */
+let refusedAllocation = 0;
 // A proxy rather than a subclass: the harness's own rasters have to stay instances of `OffscreenCanvas`.
 const RecordingCanvas = new Proxy(SoftCanvas, {
   construct(target, args: [number, number]) {
+    const stack = new Error().stack ?? '';
+    const inReplay = stack.includes('replayHistory');
+    if (inReplay && refusedAllocation > 0 && --refusedAllocation === 0) throw new Error('allocation refused');
     const canvas = new target(...args);
-    if (new Error().stack?.includes('replayHistory')) madeByReplay.push(canvas);
+    if (inReplay) madeByReplay.push(canvas);
+    if (stack.includes('lostWork')) madeByComparison += 1;
     return canvas;
   },
 });
@@ -54,6 +69,8 @@ beforeEach(() => {
   installCanvasGlobals();
   vi.stubGlobal('OffscreenCanvas', RecordingCanvas);
   madeByReplay.length = 0;
+  madeByComparison = 0;
+  refusedAllocation = 0;
 });
 afterEach(() => {
   Error.stackTraceLimit = stackTraceLimit;
@@ -157,19 +174,24 @@ async function refusedSecondStep(id: string): Promise<Outcome> {
   await invert(hook);
   await undo(hook);
   const accepted = docSnap(hook);
-  const real = toolProcessors.invert.imageProcessor;
-  let calls = 0;
-  vi.spyOn(toolProcessors.invert, 'imageProcessor').mockImplementation((params) => {
-    const step = real(params);
-    return (args) => {
-      calls += 1;
-      if (calls === 2) throw new Error('second step refused');
-      return step(args);
-    };
-  });
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  // The first step's output is made; the second step's is refused.
+  refusedAllocation = 2;
   const outcome = await watch(hook, () => redo(hook));
-  expect(calls).toBe(2);
+  expect(refusedAllocation).toBe(0);
+  return { ...outcome, accepted: same(hook, accepted) };
+}
+
+/** The paint of the replayed document fails, so the navigation is rolled back and what it made is dropped. */
+async function failedPaint(id: string): Promise<Outcome> {
+  const hook = mount(id);
+  await invert(hook);
+  await invert(hook);
+  await undo(hook);
+  const accepted = docSnap(hook);
+  vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  drawLayersToCanvas.mockReturnValueOnce(false);
+  const outcome = await watch(hook, () => redo(hook));
   return { ...outcome, accepted: same(hook, accepted) };
 }
 
@@ -229,18 +251,6 @@ async function fillAt(hook: Hook, toolName: 'magic-eraser' | 'paint-bucket', x: 
   });
 }
 
-/** Counts the runs of a tool that the comparison replay, and only it, makes. */
-function comparisonRuns(toolName: 'magic-eraser' | 'paint-bucket') {
-  const processor = toolProcessors[toolName] as typeof toolProcessors.invert;
-  const real = processor.imageProcessor;
-  const runs = vi.fn();
-  vi.spyOn(processor, 'imageProcessor').mockImplementation((params) => {
-    if (new Error().stack?.includes('lostWork')) runs();
-    return real(params);
-  });
-  return runs;
-}
-
 /** Switching the growth off would leave a fill of the added pixels outside the layer: the switch is refused. */
 async function refusedSwitch(id: string): Promise<Outcome> {
   const hook = mount(id, BASE);
@@ -248,9 +258,8 @@ async function refusedSwitch(id: string): Promise<Outcome> {
   await fillAt(hook, 'paint-bucket', 0, 0);
   const accepted = docSnap(hook);
   const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-  const compared = comparisonRuns('paint-bucket');
   const outcome = await watch(hook, () => toggle(hook, grow));
-  expect(compared).toHaveBeenCalledTimes(1);
+  expect(madeByComparison).toBeGreaterThan(0);
   expect(logged.mock.calls.flat().some((value) => value instanceof RasterFrameMismatchError)).toBe(true);
   return { ...outcome, accepted: same(hook, accepted) };
 }
@@ -258,16 +267,17 @@ async function refusedSwitch(id: string): Promise<Outcome> {
 /** The later step erased transparent pixels, so it loses nothing: the comparison runs and the switch goes through. */
 async function comparedSwitch(id: string): Promise<Outcome> {
   const hook = mount(id, BASE);
+  const base = [...bytesOf(shownRaster(hook.result.current.store.layers.raster!))];
   const grow = await growLeft(hook);
   await fillAt(hook, 'magic-eraser', 1, 1);
-  const compared = comparisonRuns('magic-eraser');
   const outcome = await watch(hook, () => toggle(hook, grow));
-  expect(compared).toHaveBeenCalledTimes(1);
+  expect(madeByComparison).toBeGreaterThan(0);
   return {
     ...outcome,
     accepted: () => {
       expect(hook.result.current.store.history.find(({ id: entry }) => entry === grow)!.disabled).toBe(true);
       expect(posOf(hook)).toEqual({ x: 20, y: 10, width: 30, height: 20 });
+      expect([...bytesOf(shownRaster(hook.result.current.store.layers.raster!))]).toEqual(base);
     },
   };
 }
@@ -277,6 +287,7 @@ const schedules = [
   ['a layer that the replay deletes again', removedLayer],
   ['layers that the replay merges away', mergedLayers],
   ['a replay refused at its second step', refusedSecondStep],
+  ['a replay rolled back because its paint failed', failedPaint],
   ['a switch refused after its comparison', refusedSwitch],
   ['a switch accepted after its comparison', comparedSwitch],
 ] as const;
@@ -306,4 +317,27 @@ it('PEWORK-1911 control: a replay of one step leaves no canvas behind', async ()
   expect(outcome.created).toBeGreaterThan(0);
   expect(outcome.leftBehind).toBe(0);
   expect(outcome.heldButReleased).toBe(0);
+});
+
+it('PEWORK-1911 control: a canvas a processor keeps is not released when a later step replaces it', async () => {
+  const hook = mount('custody-kept');
+  await invert(hook);
+  await invert(hook);
+  await undo(hook);
+  const real = toolProcessors.invert.imageProcessor;
+  const kept = new OffscreenCanvas(6, 5) as unknown as SoftCanvas;
+  let replayed = 0;
+  vi.spyOn(toolProcessors.invert, 'imageProcessor').mockImplementation((params) => {
+    const step = real(params);
+    return (args) => {
+      if (!new Error().stack?.includes('replayHistory')) return step(args);
+      replayed += 1;
+      return replayed === 1 ? ([kept] as unknown as ReturnType<typeof step>) : step(args);
+    };
+  });
+  await redo(hook);
+
+  // Both steps ran, so the kept canvas was the second one's input and was replaced by its output.
+  expect(replayed).toBe(2);
+  expect([kept.width, kept.height]).toEqual([6, 5]);
 });
