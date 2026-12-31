@@ -300,6 +300,8 @@ export const useSelectionHistory = () => {
       // `points`, `pos` and `metadata`, so an identity check would never fire.
       if (next.activeSelectionId === activeSelectionId && isEqual(next.selections, existing)) return true;
       const admitted = admitsEdit();
+      // Before the dispatch: a release that it runs may be refused, and that reason must stay.
+      if (admitted) clearCommandStatus();
 
       // Captured before any dispatch, so the durable `before` baseline is the
       // state the user actually had, never a value read back after the store
@@ -363,7 +365,6 @@ export const useSelectionHistory = () => {
         console.error('Unable to plan durable history for a selection commit', error);
         dispatch({ type: 'COMMIT_DOCUMENT_EDIT', payload: { updates, historyItem: createHistoryItem(item, id) } });
       }
-      if (admitted) clearCommandStatus();
       return admitted;
     },
     [admitsEdit, dispatch, getCurrentState]

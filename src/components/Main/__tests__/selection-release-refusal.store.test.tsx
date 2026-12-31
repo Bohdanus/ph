@@ -141,6 +141,13 @@ function editOpacity() {
   });
 }
 
+/** A transition that appends nothing to History. */
+const promote = () =>
+  api.dispatch({
+    type: 'PROMOTE_LAYER_PRESENTATIONS',
+    payload: { promotions: [{ layerId: 'a', canvas: staged, bitmap: createMockImageBitmap(80, 60) }] },
+  });
+
 /** Runs `work` from the synchronous release of an accepted transition, whose sweep closes a raster nothing names. */
 function duringRelease(work: () => void, transition: () => void = editOpacity) {
   const raster = createMockImageBitmap(3, 3);
@@ -152,10 +159,10 @@ function duringRelease(work: () => void, transition: () => void = editOpacity) {
   expect(close).toHaveBeenCalledOnce();
 }
 
-const pointer = (element: HTMLElement, type: string, x: number, y: number) =>
+const pointer = (element: HTMLElement, type: string, x: number, y: number, init: PointerEventInit = {}) =>
   fireEvent(
     element,
-    new PointerEvent(type, { bubbles: true, button: 0, pointerId: 1, isPrimary: true, clientX: x, clientY: y })
+    new PointerEvent(type, { bubbles: true, button: 0, pointerId: 1, isPrimary: true, clientX: x, clientY: y, ...init })
   );
 
 const enter = () => fireEvent.keyDown(document, { key: 'Enter' });
@@ -266,20 +273,55 @@ describe('a one-press selection', () => {
     pointer(element, 'pointerdown', 10, 10);
     pointer(element, 'pointermove', 50, 40);
     expect(live().selectionDraft.status).toBe('draft');
-    duringRelease(
-      () => void pointer(element, 'pointerup', 50, 40),
-      () =>
-        api.dispatch({
-          type: 'PROMOTE_LAYER_PRESENTATIONS',
-          payload: { promotions: [{ layerId: 'a', canvas: staged, bitmap: createMockImageBitmap(80, 60) }] },
-        })
-    );
+    duringRelease(() => void pointer(element, 'pointerup', 50, 40), promote);
     expect(api.status?.refusal.code).toBe('commit-refused');
     expect(live().selections).toHaveLength(0);
     expect(live().selectionDraft.status).toBe('idle');
     pointer(element, 'pointerdown', 10, 10);
     pointer(element, 'pointerup', 10, 10);
     expect(live().selections).toHaveLength(1);
+  });
+
+  it('keeps the selection and leaves no draft open when a quick selection that empties it is refused', () => {
+    const element = mount(QuickSelectionToolArea as Area, quickArgs);
+    pointer(element, 'pointerdown', 10, 10);
+    pointer(element, 'pointerup', 10, 10);
+    const selected = live().selections;
+    expect(selected).toHaveLength(1);
+
+    const erase = () => {
+      pointer(element, 'pointerdown', 10, 10, { altKey: true });
+      expect(live().selectionDraft.status).toBe('draft');
+    };
+    erase();
+    duringRelease(() => void pointer(element, 'pointerup', 10, 10, { altKey: true }), promote);
+    expect(api.status?.refusal.code).toBe('commit-refused');
+    expect(live().selections).toBe(selected);
+    expect(live().selectionDraft.status).toBe('idle');
+
+    erase();
+    pointer(element, 'pointerup', 10, 10, { altKey: true });
+    expect(live().selections).toHaveLength(0);
+  });
+
+  it('puts a moved single row back, and the next drag starts from there', () => {
+    const element = mount(SingleRowColumnMarqueeToolArea as Area, { toolName: 'single-row-marquee' });
+    pointer(element, 'pointerdown', 10, 20);
+    pointer(element, 'pointerup', 10, 20);
+    const before = live().selections[0]!.pos;
+
+    pointer(element, 'pointerdown', 10, 20);
+    pointer(element, 'pointermove', 10, 30);
+    duringRelease(() => void pointer(element, 'pointerup', 10, 30));
+    expectRefused();
+    expect(live().selections.map(({ pos }) => pos)).toEqual([before]);
+    expect(readSelectionDragPreview()).toBeNull();
+    expect(isDocumentGestureOpen()).toBe(false);
+
+    pointer(element, 'pointerdown', 10, 20);
+    pointer(element, 'pointermove', 10, 30);
+    pointer(element, 'pointerup', 10, 30);
+    expect(live().selections.map(({ pos }) => pos.y)).toEqual([before.y + 10]);
   });
 
   it('leaves the document alone when a magic wand click is refused', () => {
@@ -331,4 +373,25 @@ it('answers whether a clear was accepted', () => {
   expect(live().selections).toHaveLength(1);
   act(() => expect(api.selection.clearSelections()).toBe(true));
   expect(live().selections).toHaveLength(0);
+});
+
+it('keeps the reason of a refusal that its own release raised', () => {
+  mount(PolygonClickToolArea as Area, { toolName: 'polygonal-lasso' });
+  let nested: boolean | undefined;
+  duringRelease(
+    () => {
+      nested = api.selection.clearSelections();
+    },
+    () => api.selection.selectAll()
+  );
+  expect(nested).toBe(false);
+  expect(live().selections).toHaveLength(1);
+  expect(api.status).toMatchObject({ refusal: { code: 'commit-refused' }, scope: commandStatusScope(live()) });
+
+  // The next accepted selection answers it.
+  act(() => {
+    const [selection] = live().selections;
+    api.selection.commitSelection({ ...selection!, id: 'next' }, 'create');
+  });
+  expect(api.status).toBeNull();
 });
