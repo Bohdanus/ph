@@ -1,3 +1,4 @@
+import { argsInFrame, grownFrameAfter, rasterFrameOf, type RasterFrame } from './raster-frame.ts';
 import { restoreToolRasterBacking } from './raster-processor-backing.ts';
 import { assertBackingBudget, captureRasterBacking } from './raster-backing.ts';
 import type { BitmapSource, Pos, Size } from './general-types.ts';
@@ -62,6 +63,8 @@ export type ResolvedLayerSourceBitmap = Readonly<{
   borrowed: boolean;
   /** Where the source arrives, when only its pixels could say (`DurablePlacement.start` is `null`). */
   pos?: Pos;
+  /** What an earlier growth left on the source's pixels (`raster-frame.ts`). */
+  grownFrame?: RasterFrame;
 }>;
 
 export type MaterializedLayer = Readonly<{
@@ -71,8 +74,11 @@ export type MaterializedLayer = Readonly<{
   visible: boolean;
   opacity: number;
   blendMode: GlobalCompositeOperation;
-  lease: MaterializationLease<Pos>;
+  lease: MaterializationLease<PlacedRaster>;
 }>;
+
+/** Where a materialized raster stands, and what growth left on it (`raster-frame.ts`). */
+type PlacedRaster = Pos & { grownFrame?: RasterFrame };
 
 export type MaterializedDocument = Readonly<{
   replay: DurableReplayResult;
@@ -260,7 +266,15 @@ export async function resolveLayerSourceBitmap(
       const pos = frames && scaleLayerPos(materialized.bounds, frames.previous, frames.next);
       const target = pos ? { width: pos.width, height: pos.height } : size;
       const bitmap = resampleRaster(materialized.bitmap, target, method);
-      return { bitmap, release: () => undefined, size: target, borrowed: false, ...(pos ? { pos } : {}) };
+      const { grownFrame } = materialized.lease.metadata;
+      return {
+        bitmap,
+        release: () => undefined,
+        size: target,
+        borrowed: false,
+        ...(pos ? { pos } : {}),
+        ...(grownFrame ? { grownFrame } : {}),
+      };
     } finally {
       materialized.lease.release();
     }
@@ -274,7 +288,15 @@ export async function resolveLayerSourceBitmap(
       // `before`, not `layer`: an edit made after the trim adds a placement to `layer`, whose place is then its own.
       const pos = before.placement ? materialized.bounds : undefined;
       const size = pos ? { width: pos.width, height: pos.height } : layerSize(layer);
-      return { bitmap, release: () => undefined, size, borrowed: false, ...(pos ? { pos } : {}) };
+      const { grownFrame } = materialized.lease.metadata;
+      return {
+        bitmap,
+        release: () => undefined,
+        size,
+        borrowed: false,
+        ...(pos ? { pos } : {}),
+        ...(grownFrame ? { grownFrame } : {}),
+      };
     } finally {
       materialized.lease.release();
     }
@@ -545,7 +567,7 @@ export async function materializeLayer(
 ): Promise<MaterializedLayer> {
   assertProducerAuthority(request);
   const key = createMaterializationKey(layer, request);
-  const lease = await request.assetRegistry.materialize({
+  const lease = await request.assetRegistry.materialize<PlacedRaster>({
     key,
     documentId: request.documentId,
     expectedDocumentGeneration: request.baselineAssetGeneration,
@@ -562,6 +584,7 @@ export async function materializeLayer(
       const start = source.pos ?? startPos(layer);
       let size: Size = { width: start.width, height: start.height };
       let origin = { x: start.x, y: start.y };
+      let { grownFrame } = source;
       const settle = (index: number) => {
         const move = layer.placement?.moves[index];
         if (!move) return;
@@ -699,7 +722,7 @@ export async function materializeLayer(
           }
         },
       ];
-      let result: { bitmap: BitmapSource; metadata: Pos };
+      let result: { bitmap: BitmapSource; metadata: PlacedRaster };
       try {
         let retainedOperations: DurableOperation[] = [];
         for (let operationIndex = 0; operationIndex < layer.operations.length; operationIndex++) {
@@ -757,8 +780,10 @@ export async function materializeLayer(
               // A matching owned raster can be reused without allocation, but every
               // processor still gets its own staging-budget check below.
             }
+            const transformed = retainedOperations.some(({ kind }) => kind === 'apply-affine-transform');
             retainedOperations = [];
             const rasterSize = { width: bitmap.width, height: bitmap.height };
+            const rasterFrame = rasterFrameOf(grownFrame, size, rasterSize, transformed);
             const backing = physicalBacking
               ? captureRasterBacking(physicalBacking, bitmap, rasterSize, processor.maxStagingPixelCount, true)
               : undefined;
@@ -795,7 +820,7 @@ export async function materializeLayer(
                   : {}),
                 layerOrigin: { x: origin.x, y: origin.y },
                 layerExtent: { width: size.width, height: size.height },
-              })(operation.args as ToolArgs);
+              })(argsInFrame(operation.args as ToolArgs, operation.rasterFrame, rasterFrame, Boolean(backing)));
             } catch (error) {
               disposeAfterFailure([() => composite?.release()]);
               throw error;
@@ -835,6 +860,7 @@ export async function materializeLayer(
                 if (restored !== output && output !== input) closeOwnedBitmap(output);
               },
             ]);
+            grownFrame = grownFrameAfter(rasterFrame, { ...origin, ...size }, patch, operation.processorId);
             origin = {
               x: patch?.x ?? origin.x,
               y: patch?.y ?? origin.y,
@@ -885,7 +911,10 @@ export async function materializeLayer(
         if (!request.frame) {
           // Handed to the cache, so the cleanup below must leave it alone.
           ownsBitmap = false;
-          result = { bitmap: presentation, metadata: bounds };
+          result = {
+            bitmap: presentation,
+            metadata: grownFrame && !hasRetainedAffine ? { ...bounds, grownFrame } : bounds,
+          };
         } else {
           const documentFrame = request.frame;
           const paint = (frameContext: ReturnType<typeof context2d>) => {
@@ -949,10 +978,11 @@ export async function materializeLayer(
     lease.release();
     throw error;
   }
+  const { x, y, width, height } = lease.metadata;
   return {
     layerId: layer.snapshot.id,
     bitmap: lease.bitmap,
-    bounds: lease.metadata,
+    bounds: lease.metadata.grownFrame ? { x, y, width, height } : lease.metadata,
     visible: layer.snapshot.visible,
     opacity: layer.snapshot.opacity,
     blendMode: layer.snapshot.blendMode,
