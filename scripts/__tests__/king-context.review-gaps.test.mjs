@@ -23,7 +23,8 @@ const page = (rows) => ({
   lanes: {
     recentDirect: lane(rows.slice(0, 10)),
     oldestDirect: lane(rows.slice(10, 15)),
-    oldestBroadcast: lane(rows.slice(15, 20)),
+    // The broadcast query returns broadcast rows only.
+    oldestBroadcast: lane(rows.slice(15, 20).map((row) => ({ ...row, to_kind: 'broadcast' }))),
   },
 });
 

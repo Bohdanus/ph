@@ -319,6 +319,11 @@ const REVIEWED = {
       'Report, source-dependency, failed-link and shadow workflow fixtures are confined to unique temporary directories cleaned by afterEach or test finally. Bash runs the bisect predicate (with commands that only print, exit or signal their own shell) and the extracted shadow step with a temporary Node stub. Other Node children check quiet import and fixed --help output.',
     patterns: `filesystem-write:mkdirSync=5 filesystem-write:writeFileSync=5 filesystem-write:symlinkSync=1 subprocess:spawnSync=6`,
   },
+  'ci-issue-detect.report-pair.open-defect.test.mjs': {
+    scope:
+      'Writes and removes report files only inside one unique temporary directory per case (fixtures/ci-temp-repo.mjs makeTempDir), removed in afterEach; no subprocess, network or repository writes.',
+    patterns: `filesystem-write:rmSync=2 filesystem-write:writeFileSync=6`,
+  },
   'ci-issue-detect.commit-metadata.review1053.test.mjs': {
     scope:
       'Writes only through the shared fixtures/ci-temp-repo.mjs helper, which builds one throwaway five-commit repository in a unique OS temporary directory and removes it; the bounded-metadata cases inject a stub for the one rev-list call and the history cases are pure stubs. No direct filesystem write, hook, network or database access in this file.',
@@ -338,6 +343,11 @@ const REVIEWED = {
     scope:
       'Pure window-coverage reducer tripwire that temporarily replaces String.prototype.localeCompare and restores it in finally; no filesystem, network or subprocess operations.',
     patterns: ``,
+  },
+  'ci-reconcile-receipt-adapter.test.mjs': {
+    scope:
+      'Drives the reconciliation CLI against an in-memory GitHub with injected git and gh runners. Reports, the fake downloads and one symlink are written only inside unique OS temporary directories removed afterwards, plus one read of the committed workflow file; no subprocess, network or database access.',
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:writeFileSync=3 filesystem-write:symlinkSync=1 filesystem-write:rmSync=1`,
   },
   'ci-reconcile.test.mjs': {
     scope:
@@ -1060,6 +1070,11 @@ const REVIEWED = {
   'king-obligation-reconciliation.test.mjs': {
     scope:
       'Pure in-memory reconciliation tests over synthetic obligation and inbox snapshots; no filesystem, subprocess, network or database access.',
+    patterns: '',
+  },
+  'king-context-projection-identity.test.mjs': {
+    scope:
+      'Pure in-memory tests of compact-projection row identity over invented inbox and work item header rows; no filesystem, subprocess, environment, network or database access, and no King call is made.',
     patterns: '',
   },
   'king-context-legacy-links.test.mjs': {
