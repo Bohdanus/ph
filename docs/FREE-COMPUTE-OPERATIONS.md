@@ -6,8 +6,8 @@ Current operating instructions for the free-model runner. Historical measurement
 ## Model policy
 
 The required policy is model-first: order routes by maintained model-strength rank across providers.
-Try exact Upstage: Solar Mini 4.5 (`upstage/solar-mini-4-5-free`) through every eligible,
-verified-free provider before trying a weaker model. Xing 4.0 is the next explicitly ranked fallback;
+Try Nemotron 3 Ultra first, then exact Upstage: Solar Mini 4.5 (`upstage/solar-mini-4-5-free`)
+through every eligible, verified-free provider before trying a weaker model. Xing 4.0 is the next explicitly ranked fallback;
 unranked models share the final tier and are interleaved by provider. A quarantine or failure excludes
 only its provider/model pair. Never bypass pricing, authentication, quota, quarantine, or safety
 controls.
@@ -24,8 +24,8 @@ For Solar Mini 4.5, request high reasoning where supported, a minimum 4,096-toke
 30-minute inference timeout. The runner defaults to 4,096 tokens; callers may request up to 65,536
 subject to the provider's live endpoint ceiling. Kilo has no provider-side token-limit flag and
 receives a response-length instruction instead. Verify the resolved route, non-empty text, finish
-reason, and cost. The runner ranks Solar Mini 4.5 first across eligible providers, then Xing 4.0, and
-interleaves unranked fallback routes. See [`MODELS.md`](../MODELS.md).
+reason, and cost. The runner ranks Nemotron 3 Ultra first across eligible providers, then Solar Mini 4.5,
+then Xing 4.0, and interleaves unranked fallback routes. See [`MODELS.md`](../MODELS.md).
 
 If Solar Mini 4.5 returns `finish_reason: "length"`, the pool retries once with a 1.5x larger token budget,
 capped at 65,536. At the maximum budget, no larger retry is possible. Kilo receives the increased
@@ -116,7 +116,7 @@ keeping it out of process arguments and avoiding Kilo's file-attachment and
 external-directory permission checks. Do not add `--auto`: it would broaden permissions beyond the
 tool-free profile. The runner verifies a clean JSON completion, rejects tool events, serialized XML
 or Kilo function-call text, and reported non-zero cost. Solar Mini 4.5
-inference has a 30-minute timeout; other inference routes use five minutes. Catalog and quota checks
+inference has a 30-minute timeout and Nemotron 3 Ultra 15 minutes; other inference routes use five minutes. Catalog and quota checks
 use a separate 15-second timeout. It
 uses the public Kilo catalog only for model and exact-zero price discovery; it does not send
 inference requests anonymously to the public Gateway endpoint. The child environment is limited to
@@ -244,7 +244,7 @@ and [API rate-limit reference](https://openrouter.ai/docs/api_reference/limits).
 change when other tools use the account.
 
 OpenRouter can return HTTP 200 with no visible text when a reasoning model spends its output budget
-on reasoning. Routes default to 1,200 completion tokens unless `--max-tokens` is set. The runner
+on reasoning. Routes without their own profile default to 1,200 completion tokens unless `--max-tokens` is set. The runner
 accepts only non-empty completed text; inspect the returned model and finish reason. Truncation alone
 does not update provider failure or quarantine state. OpenRouter's
 [error guide](https://github.com/OpenRouterTeam/docs/blob/main/api_reference/errors-and-debugging.mdx)
@@ -400,8 +400,8 @@ node scripts/free-model-pool.mjs --openrouter-quota
 node scripts/free-research.mjs --prompt-file ./prompt.txt --url-list ./urls.txt --output-file ./summary.md --max-tokens 1500
 ```
 
-The inference order follows maintained model-strength ranks across eligible providers: Solar Mini 4.5
-first, Xing 4.0 next, then the unranked fallback tier interleaved by provider. Catalog checks
+The inference order follows maintained model-strength ranks across eligible providers: Nemotron 3 Ultra
+first, then Solar Mini 4.5, Xing 4.0 next, then the unranked fallback tier interleaved by provider. Catalog checks
 can run in parallel; inference is sequential and capped at three attempts per source. It never falls
 back to paid models. Kilo 401/402 stops Kilo for the run; a 429 records a
 one-hour source cooldown. Groq retires a supplied key on 401/402/429 and stops when all supplied keys
@@ -451,13 +451,14 @@ npm run free:chat-search -- --prompt-file ./query.txt --since 2026-10-21 --local
 Solar Mini 4.5's required profile is high reasoning where supported, at least 4,096 response tokens, and a
 30-minute inference timeout. The runner defaults this route to 4,096 tokens; callers may explicitly
 request up to 65,536 subject to the endpoint ceiling. Kilo receives a response-length instruction
-because its CLI has no provider-side output limit. Other routes default to 1,200 tokens and five
+because its CLI has no provider-side output limit. Nemotron 3 Ultra routes follow the
+[profile in MODELS.md](../MODELS.md#current-defaults). Other routes default to 1,200 tokens and five
 minutes; GPT-OSS on Groq retains its 1,024-token floor for hidden reasoning tokens. Catalog and quota
 calls use 15 seconds.
 
 ### Catalog ordering
 
-Rank by model strength before provider. Put the exact Upstage: Solar Mini 4.5 ID first across every
+Rank by model strength before provider. Put Nemotron 3 Ultra first, then the exact Upstage: Solar Mini 4.5 ID across every
 eligible provider, Xing 4.0 next, and interleave unranked models within the final tier; route-specific
 quarantine removes only that pair. Refresh catalogs for each run rather than assuming a named model or
 route remains available. Update the explicit ranking only with evidence-backed model comparisons.
@@ -478,8 +479,9 @@ npm run free:sweep
 
 ## Nemotron: first choice, then a cooldown (2026-12-18)
 
-Nemotron 3 Ultra is the strongest free route when it is up, but it is often overloaded. The pool therefore no longer
-disables Nemotron outright: Nemotron 3 Ultra is ranked ahead of every other route, and any Nemotron route that fails in
-a run is quarantined as `provider_outage` for 3 hours (`NEMOTRON_COOLDOWN_HOURS`), so later runs skip it and then try it
-again when the hold expires. Solar Mini routes other than the exact Solar Mini 4.5 id stay disabled. An explicit
+Nemotron 3 Ultra is the strongest free route when it is up, but it is often overloaded. It is ranked ahead of every
+other route. When a provider reports that a Nemotron route is out, the pool quarantines that provider/model pair as
+`provider_outage` for 3 hours (`NEMOTRON_COOLDOWN_HOURS`), so later runs skip it and then try it again when the hold
+expires. Cutoffs, incomplete answers and timeouts create no such hold; [MODELS.md](../MODELS.md#current-defaults) lists
+what counts and the route profile. Solar Mini routes other than the exact Solar Mini 4.5 id stay disabled. An explicit
 `--model` request is not quarantined by this rule.

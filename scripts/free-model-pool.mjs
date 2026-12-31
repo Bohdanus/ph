@@ -1399,7 +1399,7 @@ export async function runOpenCodeCompletion({
   ) {
     return { error: 'Invalid OpenCode timeout' };
   }
-  const profile = freeModelProfile(model, maxTokens);
+  const profile = freeModelProfile(model, maxTokens, 'opencode');
   const effectiveTimeoutMs = timeoutMs ?? profile.timeoutMs;
   if (!Number.isSafeInteger(profile.maxTokens) || profile.maxTokens < 1 || profile.maxTokens > MAX_COMPLETION_TOKENS) {
     return { error: 'Invalid token limit' };
@@ -1700,10 +1700,24 @@ export async function runOpenCodeCompletion({
   }
 }
 
+const ROUTE_DOWN_STATUSES = new Set([404, 502, 503]);
+const ROUTE_DOWN_ERROR_TYPES = ['provider_overloaded', 'provider_unavailable'];
+const TIMEOUT_STATUSES = new Set([408, 504]);
+
 /**
- * Nemotron is preferred but often overloaded: a route that failed in this run is quarantined for
+ * True when the provider says it cannot serve the model. A length cutoff, an empty or unfinished answer, a timeout
+ * and a failure with no status or provider attribution say nothing about the route being down.
+ */
+function isRouteOutage({ status, modelAttributable = false, errorTypes = [] }) {
+  if (TIMEOUT_STATUSES.has(status) || errorTypes.includes('timeout')) return false;
+  if (ROUTE_DOWN_STATUSES.has(status) || errorTypes.some((type) => ROUTE_DOWN_ERROR_TYPES.includes(type))) return true;
+  return modelAttributable && (status === 429 || status >= 500 || errorTypes.includes('rate_limit_exceeded'));
+}
+
+/**
+ * Nemotron is preferred but often overloaded: a route that was out in this run is quarantined for
  * NEMOTRON_COOLDOWN_HOURS so later runs skip it, then it is tried again once the hold expires. `errors` holds
- * `source/model: reason` lines. An operator-managed or already-held route is left alone.
+ * `source/model: reason` lines for outages only. An operator-managed or already-held route is left alone.
  */
 export async function quarantineFailedNemotronRoutes(
   errors,
@@ -1729,13 +1743,18 @@ export async function quarantineFailedNemotronRoutes(
 }
 
 export async function completeWithFreeModel(prompt, options = {}) {
-  const errors = [];
+  const outages = new Set();
   try {
-    return await completeWithFreeModelRun(prompt, options, errors);
+    const result = await completeWithFreeModelRun(prompt, options, outages);
+    outages.delete(`${result.source}/${result.model}`); // It answered on a retry, so it is not out.
+    return result;
   } finally {
     if (options.model === undefined) {
       try {
-        await quarantineFailedNemotronRoutes(errors, options.quarantineFile ?? DEFAULT_QUARANTINE_FILE);
+        await quarantineFailedNemotronRoutes(
+          [...outages].map((route) => `${route}: outage`),
+          options.quarantineFile ?? DEFAULT_QUARANTINE_FILE
+        );
       } catch {
         // Recording the cooldown must never mask the completion or its error.
       }
@@ -1743,7 +1762,11 @@ export async function completeWithFreeModel(prompt, options = {}) {
   }
 }
 
-async function completeWithFreeModelRun(prompt, options, errors) {
+async function completeWithFreeModelRun(prompt, options, outages) {
+  const errors = [];
+  const noteOutage = (candidate, failure) => {
+    if (isRouteOutage(failure ?? {})) outages.add(`${candidate.source}/${candidate.model}`);
+  };
   const {
     fetchImpl = fetch,
     provider,
@@ -2077,6 +2100,11 @@ async function completeWithFreeModelRun(prompt, options, errors) {
         return { retry: false };
       }
       const attributed = isModelAttributableOpenRouterFailure(response, payload);
+      noteOutage(candidate, {
+        status,
+        modelAttributable: attributed,
+        errorTypes: normalizedOpenRouterErrorTypes(payload),
+      });
       let failureResult = null;
       if (attributed) {
         try {
@@ -2151,7 +2179,7 @@ async function completeWithFreeModelRun(prompt, options, errors) {
       if (candidate.source === 'groq' && (!groqKeys.length || !groqFreePlan)) continue;
       if (candidate.source === 'opencode' && !opencodeCommand) continue;
       attempts.set(candidate.source, sourceAttempts + 1);
-      const routeProfile = freeModelProfile(candidate.model, maxTokens);
+      const routeProfile = freeModelProfile(candidate.model, maxTokens, candidate.source);
       const routeMaxTokens = routeProfile.maxTokens;
       const routeTimeoutMs = routeProfile.timeoutMs;
       if (candidate.source === 'kilo') {
@@ -2217,6 +2245,7 @@ async function completeWithFreeModelRun(prompt, options, errors) {
               requestCounts: requestCounts(),
             };
           }
+          noteOutage(candidate, result);
           await recordAttributableFailure(candidate, result);
           errors.push(`kilo/${candidate.model}: ${result?.error ?? 'incomplete completion'}`);
           if (result?.exhaustSource) exhausted.add(candidate.source);
@@ -2237,6 +2266,7 @@ async function completeWithFreeModelRun(prompt, options, errors) {
             errors.push(`kilo/${candidate.model}: ${sanitizeErrorMessage(error.message)}`);
             continue;
           }
+          noteOutage(candidate, error);
           await recordAttributableFailure(candidate, error);
           errors.push(`kilo/${candidate.model}: ${sanitizeErrorMessage(error.message)}`);
           if (error.exhaustSource || error.code === 'ENOENT' || error.code === 'KILO_SPAWN') {
@@ -2411,6 +2441,7 @@ async function completeWithFreeModelRun(prompt, options, errors) {
           }
           errors.push(`opencode/${candidate.model}: ${result?.error ?? 'incomplete completion'}`);
           const metadata = openCodeErrorMetadata(result);
+          if (!metadata.accountQuota) noteOutage(candidate, metadata);
           if (metadata.accountQuota) {
             exhausted.add('opencode');
             stderr.write(
@@ -2441,6 +2472,7 @@ async function completeWithFreeModelRun(prompt, options, errors) {
           if (isContentPolicyError(error)) stopForContentPolicy(candidate);
           errors.push(`opencode/${candidate.model}: ${sanitizeErrorMessage(error.message)}`);
           const metadata = openCodeErrorMetadata(error);
+          if (!metadata.accountQuota) noteOutage(candidate, metadata);
           if (error.code === 'ENOENT') exhausted.add(candidate.source);
           if (metadata.accountQuota) exhausted.add('opencode');
           if (metadata.modelAttributable && metadata.status !== null && !metadata.accountQuota) {
@@ -2674,10 +2706,10 @@ function usage() {
     '       node scripts/free-research.mjs --prompt-file PATH --url-list PATH --output-file PATH [--max-tokens N]\n' +
     '--list fetches public model catalogs; configured=null means local CLI credentials were not checked.\n' +
     'configured=false means provider credentials/opt-in are missing, not that a model is invalid.\n' +
-    'Strength determines routing priority: exact Upstage: Solar Mini 4.5 routes are attempted across eligible providers before weaker models. Solar Mini 4.5 requests use high reasoning where supported, at least 4,096 output tokens, and a 30-minute timeout. Other routes default to 1,200 tokens; Groq keeps its 1,024-token reasoning floor.\n' +
+    'Strength determines routing priority: Nemotron 3 Ultra routes are attempted first, then exact Upstage: Solar Mini 4.5 routes, then weaker models. Nemotron 3 Ultra gets 15 minutes; its OpenRouter :free route requests high reasoning and 65,536 output tokens. Solar Mini 4.5 requests use high reasoning where supported, at least 4,096 output tokens, and a 30-minute timeout. Other routes default to 1,200 tokens; Groq keeps its 1,024-token reasoning floor.\n' +
     'Kilo completions use the authenticated Kilo CLI; set KILO_CLI only when its automatic discovery fails.\n' +
     'When both --provider and --model are set, only that exact pair is eligible; either flag alone limits only that dimension.\n' +
-    'Solar Mini 4.5 inference uses 30 minutes; other inference uses five minutes. Catalog and quota checks use 15 seconds.\n' +
+    'Solar Mini 4.5 inference uses 30 minutes and Nemotron 3 Ultra 15; other inference uses five minutes. Catalog and quota checks use 15 seconds.\n' +
     'Groq routing requires GROQ_API_KEY and GROQ_FREE_PLAN=1 because its catalog does not expose free pricing.\n' +
     'OpenCode free models run through the opencode CLI with tool permissions denied.\n' +
     '--openrouter-quota reports the server-side daily free-model request count without sending an inference request.\n' +
