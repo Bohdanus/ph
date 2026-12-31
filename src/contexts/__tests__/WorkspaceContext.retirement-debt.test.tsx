@@ -88,9 +88,13 @@ function setup() {
   return { a, owner, facts, switchToA, addC };
 }
 
+/** Every obligation a case made. The scope's test reset keeps them, so a case that fails must not hand one to the next. */
+const debts: { settles: boolean }[] = [];
+
 /** A retirement that fails until `settles` is set. */
 function unsettled() {
   const held = { settles: false, attempts: 0 };
+  debts.push(held);
   expect(
     openPhysicalScope().retire({}, () => {
       held.attempts++;
@@ -112,6 +116,8 @@ afterEach(async () => {
   if (ledger) await vi.waitFor(() => expect(ledger!.snapshot().openReservations).toBe(0));
   ledger = null;
   cleanup();
+  for (const held of debts.splice(0)) held.settles = true;
+  openPhysicalScope().retryUnsettledMemory();
   resetOpenPhysicalScopeForTests();
   setExportMemoryPolicy(null);
   vi.unstubAllGlobals();
@@ -136,14 +142,17 @@ describe.each([
     const before = env.facts();
     const charged = ledger?.snapshot();
 
+    // Each command asks the obligation to settle before it is turned away.
+    let asked = held.attempts;
     await act(async () => {
       expect(await env.switchToA()).toEqual({ ok: false, reason: 'busy' });
     });
-    act(() => expect(env.addC()).toMatchObject({ ok: false }));
+    expect(held.attempts).toBeGreaterThan(asked);
+    asked = held.attempts;
+    act(() => expect(env.addC()).toEqual({ ok: false, reason: 'busy' }));
+    expect(held.attempts).toBeGreaterThan(asked);
     expect(env.facts()).toEqual(before);
-    expect(ledger?.snapshot()).toEqual(charged);
-    // Each command asked the obligation to settle before it was turned away.
-    expect(held.attempts).toBeGreaterThanOrEqual(3);
+    if (ledger) expect(ledger.snapshot()).toEqual(charged);
 
     held.settles = true;
     await act(async () => {
@@ -173,7 +182,7 @@ describe.each([
     await act(async () => {
       expect(await switched).toEqual({ ok: false, reason: 'busy' });
     });
-    expect(added).toMatchObject({ ok: false });
+    expect(added).toEqual({ ok: false, reason: 'busy' });
     expect(env.facts()).toEqual(before);
 
     await act(async () => {
