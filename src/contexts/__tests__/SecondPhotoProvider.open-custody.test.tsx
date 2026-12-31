@@ -136,7 +136,11 @@ vi.mock('../../util/document-surfaces.ts', async (importOriginal) => {
 });
 
 import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
-import { reserveForHolder } from '../../engine/memory/workspace-holder-lease.ts';
+import {
+  acquireHolder,
+  reserveForHolder,
+  reserveForHolderWithScratch,
+} from '../../engine/memory/workspace-holder-lease.ts';
 import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
 import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
 import { noteDocumentRequest } from '../../hooks/document-requests.ts';
@@ -151,7 +155,7 @@ import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
 import { FileProvider, useFile } from '../useFile.tsx';
 import { getAssetRegistry } from '../asset-registry.ts';
 import { stubChooser } from './second-photo-chooser.ts';
-import { WorkspaceProvider } from '../WorkspaceContext.tsx';
+import { useEditorWorkspace, WorkspaceProvider } from '../WorkspaceContext.tsx';
 import type { OpenReservation } from '../open-decode-lane.ts';
 
 const SIZE = { width: 4, height: 3 };
@@ -191,6 +195,7 @@ type Handle = {
   add: ReturnType<typeof useSecondPhotoOpen>;
   store: ReturnType<typeof useStore>[0];
   dispatch: ReturnType<typeof useStore>[1];
+  owner: ReturnType<typeof useEditorWorkspace>;
   hide: () => void;
 };
 const handle = {} as Handle;
@@ -205,7 +210,8 @@ function Harness() {
   const [store, dispatch] = useStore();
   const open = useFile();
   const add = useSecondPhotoOpen();
-  Object.assign(handle, { open, add, store, dispatch });
+  const owner = useEditorWorkspace();
+  Object.assign(handle, { open, add, store, dispatch, owner });
   return (
     <>
       <button onClick={() => dispatch({ type: 'REPLACE_DOCUMENT', payload: payload('custody-a') })}>Seed A</button>
@@ -1556,5 +1562,148 @@ describe('a photo is added only while its custody and its session are as they we
 
     await addUntilPublished();
     expect(liveDocumentId()).not.toBe('custody-a');
+  });
+});
+
+describe('a successful reservation whose grant lacks the outgoing receipt is still settled (PEWORK-2035)', () => {
+  const BYTES = SECOND.width * SECOND.height * 4;
+  const SIBLING = 16;
+
+  /** A grant with real ledger reservations and no `outgoing`, which `reserveSecondPhotoOpen` never leaves out when asked. */
+  function admitWithoutOutgoing(withScratch: boolean, failure?: Error) {
+    const reserved = withScratch
+      ? reserveForHolderWithScratch(ledger, BYTES, 100)
+      : { ...reserveForHolder(ledger, BYTES), scratch: undefined };
+    if (!('pending' in reserved)) throw new Error('test reservation failed');
+    const { pending, scratch } = reserved;
+    granted.push(pending);
+    if (scratch) teardown.push(() => scratch.drained());
+    const fail = vi.fn(() => {
+      if (failure) throw failure;
+      pending.fail();
+    });
+    const grant = {
+      ok: true,
+      ...SECOND,
+      finalBytes: BYTES,
+      peakExtraBytes: 0,
+      pending: {
+        get state() {
+          return pending.state;
+        },
+        finalBytes: BYTES,
+        peakExtraBytes: 0,
+        acquire: pending.acquire,
+        fail,
+        cancel: pending.cancel,
+        drain: pending.drain,
+      },
+      scratch,
+      isCurrent: () => true,
+      qualifiesDecoded: () => true,
+    };
+    admissionMock.reserve.mockResolvedValueOnce(grant);
+    return { pending, scratch, fail };
+  }
+
+  /** An unrelated holder on the same ledger, which no settlement of the refused photo may give back. */
+  function holdSibling() {
+    const sibling = acquireHolder(ledger, {}, SIBLING);
+    if (!sibling.ok) throw new Error('test sibling failed');
+    teardown.push(sibling.lease.release);
+    return sibling.lease;
+  }
+  const teardown: Array<() => void> = [];
+  // Runs before the file's own teardown, which refuses to reset a ledger that still holds anything.
+  afterEach(() => {
+    for (const release of teardown.splice(0)) release();
+  });
+
+  it.each([
+    ['with', true],
+    ['without', false],
+  ])('returns the reservation before any decode, %s scratch, and serves a fresh Add', async (_name, withScratch) => {
+    mount();
+    stubChooser();
+    const sibling = holdSibling();
+    const before = handle.store.getCurrentState();
+    const roster = handle.owner.workspace.getSnapshot().sessions;
+    const staged = vi.fn();
+    staging.afterStaged = staged;
+    const { pending, scratch, fail } = admitWithoutOutgoing(withScratch);
+
+    addPhoto();
+    choose();
+
+    const status = await screen.findByRole('status');
+    expect(status).toHaveTextContent(/could not be included in the memory reservation/);
+    expect(status).not.toHaveTextContent(/could not be confirmed freed/);
+    expect(pending.state).toBe('failed');
+    expect(fail).toHaveBeenCalledOnce();
+    expect(scratch?.held ?? false).toBe(false);
+    expect(ledger.snapshot()).toMatchObject({
+      liveBytes: SIBLING,
+      unmaterializedBytes: 0,
+      headroomBytes: 0,
+      openReservations: 0,
+    });
+    expect(sibling.released).toBe(false);
+    expect(loadDocumentFile).not.toHaveBeenCalled();
+    expect(globalThis.createImageBitmap).not.toHaveBeenCalled();
+    expect(staged).not.toHaveBeenCalled();
+    expect(liveDocumentId()).toBe('custody-a');
+    expect(handle.store.getCurrentState().history).toBe(before.history);
+    expect(handle.store.getCurrentState().layers).toBe(before.layers);
+    expect(handle.owner.workspace.getSnapshot().sessions).toEqual(roster);
+    expect(isFree()).toBe(true);
+
+    await addUntilPublished('c.png');
+
+    expect(staged).toHaveBeenCalledOnce();
+    expect(ledger.snapshot()).toMatchObject({ openReservations: 0, unmaterializedBytes: 0 });
+    expect(isFree()).toBe(true);
+    expect(sibling.released).toBe(false);
+  });
+
+  it('keeps the exact charge, the scratch and the custody when the reservation cannot be returned', async () => {
+    mount();
+    const click = stubChooser();
+    const fault = new Error('injected reservation release fault');
+    const { pending, scratch, fail } = admitWithoutOutgoing(true, fault);
+
+    addPhoto();
+    choose();
+
+    const status = await screen.findByRole('status');
+    // The refusal stays first; the memory notice is added after it.
+    expect(status).toHaveTextContent(/could not be included in the memory reservation.*could not be confirmed freed/);
+    expect(console.error).toHaveBeenCalledWith(expect.stringMatching(/cleanup failed/), fault);
+    expect(fail).toHaveBeenCalledOnce();
+    expect(pending.state).toBe('pending');
+    expect(scratch?.held).toBe(true);
+    expect(ledger.snapshot()).toMatchObject({ unmaterializedBytes: BYTES, headroomBytes: 100, openReservations: 2 });
+    expect(isFree()).toBe(false);
+
+    addPhoto();
+    expect(click).toHaveBeenCalledOnce();
+    expect(admissionMock.reserve).toHaveBeenCalledOnce();
+    expect(fail).toHaveBeenCalledOnce();
+  });
+
+  it('leaves the ledger alone when the admission refuses with nothing reserved', async () => {
+    mount();
+    stubChooser();
+    const sibling = holdSibling();
+    admissionMock.reserve.mockResolvedValueOnce({ ok: false, message: 'over the reviewed envelope' });
+
+    addPhoto();
+    choose();
+
+    const status = await screen.findByRole('status');
+    expect(status).toHaveTextContent(/over the reviewed envelope/);
+    expect(status).not.toHaveTextContent(/could not be confirmed freed/);
+    expect(ledger.snapshot()).toMatchObject({ liveBytes: SIBLING, unmaterializedBytes: 0, openReservations: 0 });
+    expect(sibling.released).toBe(false);
+    expect(isFree()).toBe(true);
   });
 });

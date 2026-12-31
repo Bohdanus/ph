@@ -284,9 +284,8 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
         };
         const admission = await reserveSecondPhotoOpen(file, outgoing);
         if (!admission.ok) throw new Error(admission.message);
-        scratch = admission.scratch;
-        outgoingHold = admission.outgoing;
-        if (!outgoingHold) throw new Error('The current photo could not be included in the memory reservation.');
+        // The reservation is owned from here: the ticket is what the refusal path returns it through, so it is made before
+        // anything else in the grant is read or refused.
         ticket = createOpenTicket(admission.pending, {
           // The document's departure returns the charge. An untracked bitmap is closed first; if it will not close,
           // the throw keeps the charge and the registry records it.
@@ -300,6 +299,9 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
               generation
             ),
         });
+        scratch = admission.scratch;
+        outgoingHold = admission.outgoing;
+        if (!outgoingHold) throw new Error('The current photo could not be included in the memory reservation.');
 
         refuseIfStale(admission);
 
