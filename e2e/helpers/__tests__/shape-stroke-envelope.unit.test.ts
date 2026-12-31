@@ -15,6 +15,8 @@ const ports = vi.hoisted(() => ({
   reference: [] as { x: number; y: number }[],
   /** Added to the first byte of the processor's copy of the ink. */
   drift: 0,
+  /** Added to the ink when the reference renderer draws on a canvas smaller than the oversized one. */
+  cropShade: 0,
   extraWidth: 0,
   returnsCanvas: true,
   canvases: [] as { width: number; height: number }[],
@@ -32,6 +34,7 @@ class FakeCanvas {
   }
 
   paint(x: number, y: number, value: number) {
+    if (x < 0 || y < 0 || x >= this.width || y >= this.height) return;
     this.pixels.set((y * this.width + x) * 4, value);
   }
 
@@ -39,8 +42,10 @@ class FakeCanvas {
     return {
       canvas: this,
       scale: 1,
-      setTransform(scale: number) {
-        this.scale = scale;
+      left: 0,
+      top: 0,
+      setTransform(scale: number, _b: number, _c: number, _d: number, left: number, top: number) {
+        Object.assign(this, { scale, left, top });
       },
       getImageData: () => {
         const data = new Uint8ClampedArray(this.width * this.height * 4);
@@ -54,9 +59,10 @@ class FakeCanvas {
 vi.mock('../../../src/tools/shape.ts', () => ({
   shapeGeometryBounds: () => BOUNDS,
   setShapeCtx: () => {},
-  drawShape: (ctx: { canvas: FakeCanvas; scale: number }) => {
+  drawShape: (ctx: { canvas: FakeCanvas; scale: number; left: number; top: number }) => {
+    const shade = ctx.canvas.width < 240 * ctx.scale ? ports.cropShade : 0;
     for (const { x, y } of ports.reference) {
-      ctx.canvas.paint((x - ORIGIN) * ctx.scale, (y - ORIGIN) * ctx.scale, 200);
+      ctx.canvas.paint(x * ctx.scale + ctx.left, y * ctx.scale + ctx.top, 200 + shade);
     }
   },
   shape:
@@ -70,7 +76,7 @@ vi.mock('../../../src/tools/shape.ts', () => ({
 }));
 
 beforeEach(() => {
-  Object.assign(ports, { reference: [INK], drift: 0, extraWidth: 0, returnsCanvas: true, canvases: [] });
+  Object.assign(ports, { reference: [INK], drift: 0, cropShade: 0, extraWidth: 0, returnsCanvas: true, canvases: [] });
   vi.stubGlobal('OffscreenCanvas', FakeCanvas);
 });
 
@@ -88,9 +94,8 @@ describe('shape stroke envelope probe', () => {
         outsideInk: 0,
         edgeInk: 0,
         mismatchedBytes: 0,
-        supportLost: 0,
-        supportGained: 0,
-        maxChannelDelta: 0,
+        maxAlphaDelta: 0,
+        localDrift: 0,
         fitsReference: true,
         correctSize: true,
       });
@@ -111,19 +116,28 @@ describe('shape stroke envelope probe', () => {
     for (const result of probeShapeStrokeEnvelope()) expect(result).toMatchObject({ outsideInk: 1, edgeInk: 1 });
   });
 
-  it('counts every byte that differs inside the bounds', () => {
+  it('counts every byte that differs inside the bounds, and how far opacity moved', () => {
     ports.drift = 1;
 
     for (const result of probeShapeStrokeEnvelope()) {
-      expect(result).toMatchObject({ mismatchedBytes: 4, maxChannelDelta: 1, supportLost: 0, supportGained: 0 });
+      expect(result).toMatchObject({ mismatchedBytes: 4, maxAlphaDelta: 1, localDrift: 4 });
     }
   });
 
-  it('tells vanished and new coverage apart from a shade change', () => {
+  it('reports the full opacity of a stroke that moved', () => {
     ports.reference = [{ x: INK.x + 1, y: INK.y }];
 
     for (const result of probeShapeStrokeEnvelope()) {
-      expect(result).toMatchObject({ supportLost: 1, supportGained: 1, maxChannelDelta: 200 });
+      expect(result).toMatchObject({ mismatchedBytes: 8, maxAlphaDelta: 200, outsideInk: 0 });
+    }
+  });
+
+  it('does not blame the coordinates for a difference the smaller canvas causes', () => {
+    ports.drift = 1;
+    ports.cropShade = 1;
+
+    for (const result of probeShapeStrokeEnvelope()) {
+      expect(result).toMatchObject({ mismatchedBytes: 4, localDrift: 0 });
     }
   });
 
@@ -135,7 +149,7 @@ describe('shape stroke envelope probe', () => {
 
   it('releases every canvas, including when the processor output is not a canvas', () => {
     probeShapeStrokeEnvelope();
-    expect(ports.canvases).toHaveLength(32);
+    expect(ports.canvases).toHaveLength(48);
     expect(ports.canvases.every(({ width, height }) => width === 0 && height === 0)).toBe(true);
 
     ports.canvases = [];

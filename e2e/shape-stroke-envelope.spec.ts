@@ -12,16 +12,19 @@ test('current shape stroke envelope retains all reference ink on rebasing (PEWOR
     return probeShapeStrokeEnvelope();
   });
   expect(results).toHaveLength(16);
-  for (const { name, scale, referenceInk, supportLost, supportGained, maxChannelDelta, ...diagnostics } of results) {
-    const label = `${name} at ${scale}x (pixels lost ${supportLost}, gained ${supportGained}, max channel delta ${maxChannelDelta})`;
+  for (const { name, scale, referenceInk, mismatchedBytes, maxAlphaDelta, ...exact } of results) {
+    const label = `${name} at ${scale}x (${mismatchedBytes} bytes differ from the oversized canvas, alpha by up to ${maxAlphaDelta})`;
     expect(referenceInk, label).toBeGreaterThan(0);
-    // Soft, so one run reports every case that differs.
-    expect.soft(diagnostics, label).toEqual({
+    // Soft, so one run reports every case that differs. localDrift is against the same canvas size: exact.
+    expect.soft(exact, label).toEqual({
       outsideInk: 0,
       edgeInk: 0,
-      mismatchedBytes: 0,
+      localDrift: 0,
       fitsReference: true,
       correctSize: true,
     });
+    // Chrome shades a few edge pixels differently on a smaller canvas, by up to 18 of 255 on hosted Linux. A one
+    // pixel shift measured 52 or more; ink cut off by the bounds is what outsideInk catches.
+    expect.soft(maxAlphaDelta, label).toBeLessThanOrEqual(32);
   }
 });
