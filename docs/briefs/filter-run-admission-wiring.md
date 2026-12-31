@@ -1,5 +1,44 @@
 # Filter run admission wiring (PEWORK-1033, FLT-WIRE1)
 
+> **Integration boundary, 31 Dec 2026:** This brief records the original budget wiring; it does not establish
+> editor-wide exclusion or physical resource custody. PEWORK-1648 records a mounted fake-GL counterexample in which
+> a cold filter preview starts GPU work while an independent Open owns the page. Numeric budget admission and GPU
+> availability are not authorization to allocate. The contract below is an integration target for the PEWORK-1672
+> owner, not a claim that the current filter path already enforces it.
+
+## GPU producer integration target
+
+Reuse the editor-lifetime authority and its exact physical receipts; do not add a filter-specific lock or a second
+resource registry. One accepted command owns each independent producer. A preview, Apply, replay or export must
+acquire the existing authority before native context creation or rebuild, input staging, texture creation, readback,
+and submission. Nested work is allowed only as an explicit delegation of that same owner. Capability observation
+must be nonallocating: a getter that lazily creates a context is a producer, not a read-only availability check.
+
+Bind the operation to the exact document lifetime, layer, accepted revision, selection, parameters and session.
+Revalidate after every asynchronous boundary and immediately before publication or transfer. A changed target,
+closed session, context loss or revoked owner refuses publication without changing History, accepted pixels, dirty
+state, autosave or another session's preview. Apply may reuse only the exact still-current owned result through the
+shared acceptance transaction; otherwise refuse or use an explicitly admitted fresh operation. Do not silently
+recompute an expensive CPU fallback for a GPU filter.
+
+Keep at most one running preview and one replaceable latest parameter intent, not a queue of raster outputs. A stale
+result is retired before a subsequent independent allocation. Cancellation fences future publication immediately,
+but it does not return numeric credit or release exclusion while native work, readers or physical retirement remain
+unsettled, unless the common authority permits safe progress with an exactly detached, quarantined resource and its
+accounted debt retained. Register the exact obligation before invoking callback-capable cleanup; retain it across unmount, target
+switch and reference replacement. Release each owned resource and credit once after physical settlement. A failure
+after accepted publication is diagnostic and must not undo the accepted transaction; uncertain cleanup remains debt.
+
+Qualification belongs on the integrated owner branch. With real Store and filter entry points plus controlled GL and
+backing ports, hold Open while attempting a cold and warm preview and Apply: assert no context, texture, readback,
+native submission or publication starts before admission. Reverse the order and attempt Open, switch, close and
+History during a held filter; verify refusal before allocation and a fresh successful retry after settlement. Exercise
+reentrant GL callbacks, delayed completion, cancel, document/layer replacement and same-name reopen, context loss and
+restore, stale and foreign results, throwing and after-effect cleanup, and policy-present and policy-absent physical
+debt. Verify exact pixels, selection, History and dirty state, and that unrelated documents and resources stay intact.
+These controlled tests do not establish native GPU behavior. Run pinned real-hardware parity, context-loss, memory and
+race qualification on supported browsers before enabling or claiming the production contract.
+
 Wires the pure admission modules of PEWORK-1028 (`docs/briefs/filter-budget-admission.md`) into the product, on top
 of the GPU-only rule of PEWORK-1027 (`docs/briefs/flt-gpu-only.md`). A live filter run that is too large for this
 device is refused with a typed reason **before anything is allocated or staged**; replay (undo, redo, history
