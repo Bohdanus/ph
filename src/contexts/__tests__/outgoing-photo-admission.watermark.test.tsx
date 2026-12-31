@@ -25,6 +25,8 @@ import type { QualificationRuntime } from '../../engine/memory/decode-profile-qu
 import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
 import { NEW_LAYER_ACTION, OPEN_DOCUMENT_ACTION, type ActionType } from '../../util/constants.ts';
 import { getAssetRegistry } from '../asset-registry.ts';
+import { admitNeighborActivation, neighborActivationBytes } from '../activation-admission.ts';
+import { applyDisplayBacking, chargedDisplayBytes, disposeDisplayBacking } from '../display-backing.ts';
 import { documentFrameFromSize } from '../document-frame.ts';
 import { captureDocumentSlice, type DocumentSlice } from '../document-slice.ts';
 import { setExportMemoryPolicy } from '../export-memory-gate.ts';
@@ -38,7 +40,7 @@ import {
   type SecondPhotoDecodeEvidence,
 } from '../second-photo-open-admission.ts';
 import { StoreProvider, useStore } from '../StoreContext.tsx';
-import { rechargeWorkspaceDisplay, releaseWorkspaceCharge } from '../workspace-memory-charge.ts';
+import { rechargeWorkspaceDisplay, releaseWorkspaceCharge, WorkspaceCharge } from '../workspace-memory-charge.ts';
 
 /**
  * Directed checks of the workspace's display entry and the cleanup around it, on the real store, asset registry, census
@@ -719,5 +721,92 @@ describe('a hundred second photos that are admitted and given back', () => {
     registry.disposeDocument(a.documentId);
     expect(ledger.snapshot()).toMatchObject(empty());
     ledger.assertConsistent();
+  });
+});
+
+describe('Switch after outgoing display accounting (PEWORK-1962)', () => {
+  const backingBytes = 4 * 4 * 4;
+  const fourDisplays = 4 * backingBytes;
+  const threeOverlays = 3 * backingBytes;
+  const undiscountedPeak = 6 * backingBytes;
+  const newSnapshotAndStage = 2 * backingBytes;
+  const peakWithoutChargedOverlays = undiscountedPeak - threeOverlays;
+
+  it.each([
+    ['uncharged display at exact fit', false, 0, undiscountedPeak, undiscountedPeak, true],
+    ['aggregate current display charge only', false, fourDisplays, newSnapshotAndStage, undiscountedPeak, false],
+    ['aggregate high-water mark above live geometry', false, 400, newSnapshotAndStage, undiscountedPeak, false],
+    [
+      'overlapping aggregate and overlay entries',
+      true,
+      fourDisplays,
+      newSnapshotAndStage,
+      peakWithoutChargedOverlays,
+      false,
+    ],
+    ['exact overlay receipts at exact fit', true, 0, peakWithoutChargedOverlays, peakWithoutChargedOverlays, true],
+    [
+      'exact overlay receipts one byte short',
+      true,
+      0,
+      peakWithoutChargedOverlays - 1,
+      peakWithoutChargedOverlays,
+      false,
+    ],
+  ] as const)('reserves conservatively with %s', (_label, overlays, workspaceBytes, available, needed, ok) => {
+    // At 2x, both documents use a 4x4 backing. Two more are required for
+    // the snapshot and staging. No layer rematerializes in this fixture.
+    vi.stubGlobal('devicePixelRatio', 2);
+    const logicalSize = { width: 2, height: 2 };
+    const photo = { totalSize: logicalSize, documentFrame: documentFrameFromSize(logicalSize), layers: {} };
+    const unrelatedBytes = 64;
+    const overlayBytes = overlays ? threeOverlays : 0;
+    const displayLedger = install(unrelatedBytes + overlayBytes + workspaceBytes + available);
+    const unrelated = displayLedger.adopt({}, unrelatedBytes);
+    const workspace = new WorkspaceCharge(displayLedger);
+    const canvases = [0, 1, 2, 3].map(() => Object.assign(document.createElement('canvas'), { width: 4, height: 4 }));
+    const overlayRefs = canvases.slice(1).map((current) => ({ current }));
+    let admission: ReturnType<typeof admitNeighborActivation> | undefined;
+    try {
+      if (overlays) {
+        applyDisplayBacking(overlayRefs, 2, 2, 1);
+        applyDisplayBacking(overlayRefs, 2, 2, 2);
+      }
+      if (workspaceBytes) {
+        const measured = canvases.reduce((bytes, canvas) => bytes + canvas.width * canvas.height * 4, 0);
+        expect(measured).toBe(fourDisplays);
+        workspace.track('parked-image', workspaceBytes);
+        expect(workspace.setDisplay(workspace.sizeFor(measured))).toBeNull();
+      }
+      expect(chargedDisplayBytes()).toBe(overlayBytes);
+      expect(neighborActivationBytes(photo, photo, 2)).toBe(undiscountedPeak);
+      const before = displayLedger.snapshot();
+      expect(before).toMatchObject({
+        liveBytes: unrelatedBytes + overlayBytes + workspaceBytes,
+        availableBytes: available,
+      });
+      const reserveHeadroom = vi.spyOn(displayLedger, 'tryReserve');
+      admission = admitNeighborActivation(photo, photo);
+      expect(reserveHeadroom).toHaveBeenCalledExactlyOnceWith(0, needed);
+      expect(admission.ok).toBe(ok);
+      if (admission.ok) {
+        expect(displayLedger.snapshot()).toMatchObject({
+          liveBytes: before.liveBytes,
+          headroomBytes: needed,
+          openReservations: 1,
+        });
+        admission.release();
+        admission.release();
+      }
+      expect(displayLedger.snapshot()).toEqual(before);
+      expect(canvases.map(({ width, height }) => [width, height])).toEqual(Array.from({ length: 4 }, () => [4, 4]));
+      displayLedger.assertConsistent();
+    } finally {
+      if (admission?.ok) admission.release();
+      disposeDisplayBacking();
+      workspace.close();
+      unrelated.release();
+    }
+    expect(displayLedger.snapshot()).toMatchObject(empty());
   });
 });
