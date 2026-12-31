@@ -530,3 +530,71 @@ describe('PEWORK-304 prepared flush batch', () => {
     expect(timeline.entries).toEqual([]);
   });
 });
+
+describe('PEWORK-2043 a held selection move and the staged raster frame', () => {
+  const rasterFrame = { x: 6, y: 1, width: 40, height: 20, baseWidth: 34, baseHeight: 19 };
+  const move = {
+    toolName: 'reposition',
+    selectionMove: { selectionId: 's', delta: { x: 1, y: 0 }, layerBounds: a.pos, outlineOrigin: { x: 1, y: 0 } },
+  } as unknown as ToolArgs;
+
+  it.each(['planned', 'legacy fallback'] as const)('a %s row keeps the frame its preview was staged with', (how) => {
+    const seen: unknown[] = [];
+    const plan = (i: AppendBoundaryInput) => {
+      seen.push(i.item.rasterFrame);
+      if (how === 'legacy fallback') throw new Error('planner failure');
+      return planHistoryAppend(i);
+    };
+    const staged = stage(a, brush(4), { rasterFrame });
+    const out = prepared(prepareLayerFlushBatch(input({ a }, [staged], { plan, planFailure: 'legacy-fallback' })));
+    expect(seen).toEqual([rasterFrame]);
+    expect(out.rows[0].historyItem.rasterFrame).toEqual(rasterFrame);
+    expect(out.rows[0].historyItem.rasterFrame).not.toBe(rasterFrame);
+    expect(Boolean(out.rows[0].durableEntry)).toBe(how === 'planned');
+  });
+
+  it('a preview staged without a frame records none', () => {
+    const out = prepared(prepareLayerFlushBatch(input({ a }, [stage(a, brush(4))])));
+    expect(out.rows[0].historyItem).not.toHaveProperty('rasterFrame');
+  });
+
+  it('an unscoped flush keeps a held selection move: not flushed, not consumed, not published', () => {
+    const out = prepared(prepareLayerFlushBatch(input({ a, b }, [stage(a, move), stage(b, brush(6))])));
+    expect(out.rows.map((r) => r.layerId)).toEqual(['b']);
+    expect(out.kept).toEqual(['a']);
+    expect(out.consumes).toEqual(['b']);
+    expect(out.excluded).toEqual([{ layerId: 'a', reason: 'selection-move-draft' }]);
+    expect(out.layers.a).toBe(a);
+  });
+
+  it('a flush scoped to the moved layer records the move', () => {
+    const out = prepared(
+      prepareLayerFlushBatch(input({ a, b }, [stage(a, move), stage(b, brush(6))], { ownedLayerId: 'a' }))
+    );
+    expect(out.rows.map((r) => [r.layerId, (r.historyItem.args as ToolArgs).toolName])).toEqual([['a', 'reposition']]);
+    expect(out.consumes).toEqual(['a']);
+    expect(out.kept).toEqual([]);
+  });
+
+  it('a preserving flush publishes the other previews, consumes nothing and still keeps the held move', () => {
+    const out = prepared(
+      prepareLayerFlushBatch(
+        input({ a, b }, [stage(a, move), stage(b, brush(6))], { preservePreviewState: true, deferDispatch: true })
+      )
+    );
+    expect([out.rows, out.consumes, out.presentations]).toEqual([[], [], []]);
+    expect(out.kept).toEqual(['a']);
+    expect(out.layers.a).toBe(a);
+    expect(out.layers.b.bitmap).not.toBe(b.bitmap);
+  });
+
+  it('the adapters receive what the live flush gives them: the tool args, and the live layer', () => {
+    const refusal = vi.fn(() => null);
+    const normalizeArgs = vi.fn<FlushBatchInput['normalizeArgs']>((_layer, args) => args);
+    const staged = stage(a, brush(4));
+    prepared(prepareLayerFlushBatch(input({ a }, [staged], { filterRefusal: refusal, normalizeArgs })));
+    expect(refusal).toHaveBeenCalledWith('brush', staged.preview.toolArgs);
+    expect(normalizeArgs.mock.calls[0]).toHaveLength(3);
+    expect(normalizeArgs.mock.calls[0][2]).toBe(a);
+  });
+});
