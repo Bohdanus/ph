@@ -18,6 +18,7 @@ export const SelectionShortcuts = () => {
 
   useKeyDownShortcut({
     key: 'a',
+    scope: 'editor',
     mod: true,
     shift: false,
     alt: false,
@@ -28,6 +29,7 @@ export const SelectionShortcuts = () => {
 
   useKeyDownShortcut({
     key: 'd',
+    scope: 'editor',
     mod: true,
     shift: false,
     alt: false,

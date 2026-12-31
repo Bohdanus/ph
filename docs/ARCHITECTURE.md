@@ -465,11 +465,42 @@ array is one flyout tile**, which `toolbarMap`'s JSDoc states, and the first ite
 in a group is that tile's default — `SidebarLeft.tsx`'s `renderToolGroup()` states
 the same rule as its own contract, and in `toolbar-mapping.ts` the default is the
 entry carrying the tile's `shortcut`; the two-column rail
-is derived from that same order. Selecting a tile that carries a `figure`
-patches the shape tool's args before switching —
-`SidebarLeft.tsx`'s `selectTool()`. The flyout opens on a
+is derived from that same order. In `SidebarLeft.tsx`, `selectTool()` first asks
+`goToTool()` to switch. Only an accepted choice can patch the incoming shape's
+`figure` and return pointer focus to the workspace. Keyboard activation keeps
+focus on the rail. The flyout opens on a
 250 ms sustained press — `FLYOUT_LONG_PRESS_MS` — and not on hover, deliberately,
 which `renderToolGroup()`'s contract comment states in as many words.
+
+## Keyboard ownership
+
+`src/hooks/keyboard-ownership.ts` answers two different questions.
+
+- **Who owns this event?** Window capture records the original surface, top
+  popup or dialog, composition state and any pending Escape ticket.
+  `keyboardContext()` returns the same answer after a handler removes its
+  control or moves focus. Direct canvas handlers use `canvasKey()`. Keyup
+  cleanup runs in capture even if another surface now owns the keyboard.
+- **May this press repeat?** A physical key and location can continue only
+  with the same modifiers, surface and binding. Each accepted dispatch
+  authorizes the next repeat. A consumed or refused event breaks the chain.
+  Releasing Control while holding the right bracket cannot turn a layer
+  arrangement into a brush size change.
+
+Register commands with `useKeyDownShortcut()` in `src/hooks/useKeyboardEvents.tsx`.
+The default scope is the canvas. Opt into repeat only for continuous actions.
+Set `repeatTarget` to the stable identity of the action and its destination.
+Move uses the document ID and replacement revision, layer ID and resolved
+selection ID. The writer also checks the live target before touching pixels,
+since a repeat can arrive before React renders the new selection. Position,
+History index and brush size can change during an uninterrupted press.
+Document admission still applies on each dispatch.
+
+A control that permits tool selection can opt in with `data-keyboard-tools`.
+For example, the Gallery buttons allow switching tools while their activation
+keys remain native. Keep that permission on the individual control. The
+workspace can receive programmatic focus when a document opens. Tab toggles
+panels there, while a keyboard user can Tab through the focusable view tools.
 
 ## Options bars
 

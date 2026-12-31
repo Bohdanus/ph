@@ -117,11 +117,14 @@ describe('Escape in the open Crop settings popover', () => {
     expect({ picture: picture(), draft: draft() }).toEqual(before);
   });
 
-  it('cancels the crop on the next Escape, once the popover is gone', async () => {
+  it('cancels the crop on the next canvas Escape, once the popover is gone', async () => {
     const user = await openWithFocusOn(trigger);
     const { historyIndex } = picture();
 
     await user.keyboard('{Escape}{Escape}');
+    expect(draft()).toMatchObject({ rect: RECT });
+    screen.getByTestId('workspace-container').focus();
+    await user.keyboard('{Escape}');
     await flush();
 
     expect(draft()).toMatchObject({ rect: null });
@@ -147,13 +150,18 @@ describe('Escape in the open Crop settings popover', () => {
     expect(popover()).not.toBeInTheDocument();
   });
 
-  it('leaves Escape from outside the popover cancelling the crop', async () => {
+  it('dismisses only the popover when focus drops to body', async () => {
     const user = await openWithFocusOn(trigger);
     act(() => trigger().blur());
 
     await user.keyboard('{Escape}');
     await flush();
 
+    expect(popover()).not.toBeInTheDocument();
+    expect(draft()).toMatchObject({ rect: RECT });
+    screen.getByTestId('workspace-container').focus();
+    await user.keyboard('{Escape}');
+    await flush();
     expect(draft()).toMatchObject({ rect: null });
   });
 });

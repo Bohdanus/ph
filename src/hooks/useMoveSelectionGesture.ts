@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, type PointerEvent } from 'react';
-import { useStore } from '../contexts/StoreContext.tsx';
+import { type StoreData, useStore } from '../contexts/StoreContext.tsx';
 import { useLayers } from '../contexts/useLayer.ts';
 import type { Point, Selection } from '../contexts/general-types.ts';
 import { isRetainedPaintToolSource, type Layer } from '../contexts/layer-types.ts';
@@ -83,21 +83,21 @@ function pixelRefusal(layer: Layer, base: MoveBase): RasterCommandRefusal | null
   }
 }
 
-type Drag = {
-  pointerId: number;
-  target: HTMLElement;
+type MoveTarget = Pick<StoreData, 'documentId' | 'documentRevision' | 'historyIndex' | 'toolName'> & {
+  branchRevision: number;
   layer: Layer;
   selection: Selection;
+};
+
+type Drag = MoveTarget & {
+  pointerId: number;
+  target: HTMLElement;
   start: Point;
   /** Frozen at press. */
   base: MoveBase;
   delta: Point;
   /** Set once the first real movement has proved there are pixels to move. */
   checked: boolean;
-  documentId: string;
-  documentRevision: number;
-  branchRevision: number;
-  historyIndex: number;
 };
 
 /** What a drag and a key nudge share: the target, the reasons to refuse it, and the one commit. */
@@ -107,6 +107,32 @@ function useSelectionMove() {
   const layerWriter = useLayers();
   const selection = getActiveSelection(store.selections ?? [], store.activeSelectionId ?? null);
   const activeLayer = activeLayerId ? layers[activeLayerId] : undefined;
+
+  const captureTarget = (layer: Layer, selected: Selection): MoveTarget => ({
+    layer,
+    selection: selected,
+    documentId,
+    documentRevision,
+    branchRevision: branchRevision ?? 0,
+    historyIndex,
+    toolName: store.toolName,
+  });
+
+  // A repeat may beat React's next render. A drag can outlive it. Merely
+  // finding the old selection in the list does not mean it is still active.
+  const isCurrent = (target: MoveTarget) => {
+    const current = store.getCurrentState();
+    return (
+      current.documentId === target.documentId &&
+      current.documentRevision === target.documentRevision &&
+      (current.branchRevision ?? 0) === target.branchRevision &&
+      current.historyIndex === target.historyIndex &&
+      current.toolName === target.toolName &&
+      current.activeLayerId === target.layer.id &&
+      getActiveSelection(current.selections, current.activeSelectionId) === target.selection &&
+      sameLayerExceptPresentation(target.layer, current.layers[target.layer.id])
+    );
+  };
 
   const report = (reason: RasterCommandRefusal) =>
     reportCommandRefusal(
@@ -126,10 +152,11 @@ function useSelectionMove() {
   };
 
   /** Record the move as one history entry, or say why not. `settle` runs in between, whatever happens. */
-  const commit = async (layerId: string, toolArgs: RepositionToolArgs, settle?: (committed: boolean) => void) => {
+  const commit = async (target: MoveTarget, toolArgs: RepositionToolArgs, settle?: (committed: boolean) => void) => {
     let committed = false;
     try {
-      committed = await layerWriter.updateLayerByTool({ id: layerId, toolArgs });
+      if (!isCurrent(target)) return;
+      committed = await layerWriter.updateLayerByTool({ id: target.layer.id, toolArgs });
     } finally {
       settle?.(committed);
     }
@@ -137,12 +164,12 @@ function useSelectionMove() {
     else report(refusal('commit-refused', 'The selected pixels could not be moved there. Nothing was changed.'));
   };
 
-  return { store, layerWriter, selection, activeLayer, report, startRefusal, commit };
+  return { store, layerWriter, selection, activeLayer, report, startRefusal, captureTarget, isCurrent, commit };
 }
 
 /** Arrow keys with the Move tool and an active selection: the drag's edit at a fixed distance, one entry per press. */
 export function useMoveSelectionNudge(): (delta: Point) => void {
-  const { store, selection, activeLayer, report, startRefusal, commit } = useSelectionMove();
+  const { selection, activeLayer, report, startRefusal, captureTarget, isCurrent, commit } = useSelectionMove();
 
   return (delta) => {
     if (!selection) return;
@@ -151,13 +178,12 @@ export function useMoveSelectionNudge(): (delta: Point) => void {
       if (reason) report(reason);
       return;
     }
-    // A repeat that beats React's render would move the pixels from where they no longer are.
-    const current = store.getCurrentState();
-    if (current.historyIndex !== store.historyIndex || !current.selections.includes(selection)) return;
+    const target = captureTarget(activeLayer, selection);
+    if (!isCurrent(target)) return;
     const base = moveBase(activeLayer, selection);
     const empty = pixelRefusal(activeLayer, base);
     if (empty) report(empty);
-    else void commit(activeLayer.id, moveArgs(base, selection, delta));
+    else void commit(target, moveArgs(base, selection, delta));
   };
 }
 
@@ -169,8 +195,9 @@ export function useMoveSelectionNudge(): (delta: Point) => void {
  * reaches the store until release, which records one history entry.
  */
 export function useMoveSelectionGesture() {
-  const { store, layerWriter, selection, activeLayer, report, startRefusal, commit } = useSelectionMove();
-  const { documentId, documentRevision, branchRevision, historyIndex } = store;
+  const { store, layerWriter, selection, activeLayer, report, startRefusal, captureTarget, isCurrent, commit } =
+    useSelectionMove();
+  const { documentId, documentRevision } = store;
   const { cancelLayerPreview, tempUpdateLayer } = layerWriter;
   const dragRef = useRef<Drag | null>(null);
 
@@ -201,18 +228,6 @@ export function useMoveSelectionGesture() {
     },
     [documentId, documentRevision]
   );
-
-  const isCurrent = (drag: Drag) => {
-    const current = store.getCurrentState();
-    return (
-      current.documentId === drag.documentId &&
-      current.documentRevision === drag.documentRevision &&
-      (current.branchRevision ?? 0) === drag.branchRevision &&
-      current.historyIndex === drag.historyIndex &&
-      current.selections.includes(drag.selection) &&
-      sameLayerExceptPresentation(drag.layer, current.layers[drag.layer.id])
-    );
-  };
 
   /** Bring the drag to `point`. `false` when it was ended instead. */
   const dragTo = (drag: Drag, point: Point): boolean => {
@@ -269,16 +284,11 @@ export function useMoveSelectionGesture() {
       const drag: Drag = {
         pointerId: event.pointerId,
         target: event.currentTarget,
-        layer: activeLayer,
-        selection,
+        ...captureTarget(activeLayer, selection),
         start: point,
         base: moveBase(activeLayer, selection),
         delta: { x: 0, y: 0 },
         checked: false,
-        documentId,
-        documentRevision,
-        branchRevision: branchRevision ?? 0,
-        historyIndex,
       };
       dragRef.current = drag;
       if (!isCurrent(drag)) {
@@ -308,9 +318,7 @@ export function useMoveSelectionGesture() {
         return;
       }
       dragRef.current = null;
-      await commit(drag.layer.id, moveArgs(drag.base, drag.selection, drag.delta), (committed) =>
-        settle(drag, committed)
-      );
+      await commit(drag, moveArgs(drag.base, drag.selection, drag.delta), (committed) => settle(drag, committed));
     },
 
     cancel: (event: PointerEvent<HTMLElement>) => {

@@ -78,6 +78,7 @@ function Harness() {
   return (
     <>
       <WorkspaceCarousel />
+      <main data-keyboard-canvas="" tabIndex={-1} />
       <ToolArgsHandle />
     </>
   );
@@ -190,6 +191,24 @@ async function press(element: HTMLElement) {
     fireEvent.click(element);
   });
 }
+
+it('returns a refused switch to the active selection draft without stealing a later focus choice', async () => {
+  openPhotos('a', 'b');
+  act(() => handle.dispatch({ type: 'START_SELECTION_DRAFT', payload: { sourceTool: 'polygonal-lasso' } }));
+  const target = tab('a');
+  act(() => target.focus());
+  await press(target);
+  expect(alertText()).toContain('Finish the current edit');
+  expect(activeLabel()).toBe('b');
+  expect(screen.getByRole('main')).toHaveFocus();
+  await act(async () => {
+    target.focus();
+    fireEvent.click(target);
+    tab('b').focus();
+  });
+  expect(tab('b')).toHaveFocus();
+  expect(activeLabel()).toBe('b');
+});
 
 /** Leaves the shell with `names` parked, by closing the extra photo X under memory pressure. */
 async function intoShell(...names: string[]) {

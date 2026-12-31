@@ -1,3 +1,4 @@
+import { focusWorkspace } from '../../hooks/keyboard-ownership.ts';
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { useEditorWorkspace } from '../../contexts/WorkspaceContext.tsx';
 import { useStore } from '../../contexts/StoreContext.tsx';
@@ -149,6 +150,16 @@ export default function WorkspaceCarousel() {
           if (outcome.ok || outcome.reason === 'already-active' || outcome.reason === 'superseded') return;
           if (outcome.reason === 'memory-denied') return say(noMemory(name, false));
           say(outcome.reason === 'no-active-session' ? OPEN_UNCHANGED : SWITCH_BUSY);
+          // Let the user finish the draft which refused this switch. A
+          // later request or a focus move has already chosen another owner.
+          const active = store.getCurrentState();
+          if (
+            current() &&
+            active.documentId === live.documentId &&
+            active.selectionDraft.status === 'draft' &&
+            document.activeElement?.getAttribute('data-photo-id') === id
+          )
+            focusWorkspace();
         })
         .catch(() => say(SWITCH_BUSY));
       return;

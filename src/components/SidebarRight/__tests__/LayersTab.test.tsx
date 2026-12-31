@@ -1358,6 +1358,19 @@ describe('LayersTab inline rename', () => {
     blurSpy.mockRestore();
   });
 
+  it('lets the IME handle Enter and Escape without finishing a rename', () => {
+    render(<LayersTab />);
+    const span = getNameSpan('Top Layer');
+    fireEvent.doubleClick(span);
+    span.textContent = 'Composing';
+    for (const key of ['Enter', 'Escape']) {
+      expect(fireEvent.keyDown(span, { key, isComposing: true })).toBe(true);
+      expect(span).toHaveAttribute('contenteditable', 'true');
+      expect(span.textContent).toBe('Composing');
+    }
+    expect(layerMocks.updateLayer).not.toHaveBeenCalled();
+  });
+
   it('restores the original name and dispatches nothing when Escape is pressed', () => {
     render(<LayersTab />);
     const span = getNameSpan('Top Layer');

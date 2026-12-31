@@ -775,7 +775,7 @@ describe('FeatherMagneticLassoToolArea', () => {
       // appending a deselect the user never asked for.
       expect(h.dispatch).not.toHaveBeenCalled();
       // Both registrations are gated on a draft as well, so the key is not even
-      // consumed — no `preventDefault` and no `allowInInput`, which is what keeps
+      // consumed. The provider also protects editable controls, keeping
       // a Backspace inside a text field deleting the character it was aimed at.
       expect(h.rawShortcuts.get('Backspace')?.enabled).toBe(false);
       expect(h.rawShortcuts.get('Delete')?.enabled).toBe(false);

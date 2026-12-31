@@ -34,13 +34,13 @@ for (const way of ['pointer', 'keyboard'] as const) {
     await expect(menu).toHaveCount(0);
     await expect(button).toBeFocused();
     // The draft survived, so there is still something for Enter to apply.
-    await button.blur();
+    await page.getByTestId('workspace-container').focus();
     await page.keyboard.press('Enter');
     await expect(historyRows).toHaveCount(before + 1);
   });
 }
 
-test('a second Escape, with the menu closed, cancels the crop', async ({ page }) => {
+test('a fresh canvas Escape, with the menu closed, cancels the crop', async ({ page }) => {
   const { historyRows, button, menu } = await drawPendingCrop(page);
   const before = await historyRows.count();
   await button.click();
@@ -48,8 +48,9 @@ test('a second Escape, with the menu closed, cancels the crop', async ({ page })
   await page.keyboard.press('Escape');
   await expect(menu).toHaveCount(0);
   await page.keyboard.press('Escape');
-
-  await button.blur();
+  await expect(page.getByRole('button', { name: 'Apply', exact: true })).toBeEnabled();
+  await page.getByTestId('workspace-container').focus();
+  await page.keyboard.press('Escape');
   await page.keyboard.press('Enter');
   await expect(historyRows, 'nothing left to apply').toHaveCount(before);
 });

@@ -185,9 +185,61 @@ describe("Photoshop's bracket tip-size keys", () => {
     expect(arrangeLayer).toHaveBeenNthCalledWith(2, 'send-backward');
   });
 
+  it.each([
+    ['Control', 'ControlLeft', { ctrlKey: true }],
+    ['Meta', 'MetaLeft', { metaKey: true }],
+  ] as const)('cannot change a layer arrangement into a tip scrub by releasing %s first', (key, code, modifier) => {
+    selectTool('brush', { lineWidth: 40 });
+    renderShortcuts();
+    const bracket = { code: 'BracketRight' };
+    fireEvent.keyDown(document, { key, code, ...modifier });
+    expect(press(']', { ...bracket, ...modifier })).toBe(true);
+    expect(press(']', { ...bracket, ...modifier, repeat: true })).toBe(true);
+    fireEvent.keyUp(document, { key, code });
+    for (let i = 0; i < 2; i++) press(']', { ...bracket, repeat: true });
+    expect(arrangeLayer).toHaveBeenCalledExactlyOnceWith('bring-forward');
+    expect(patchToolArgs).not.toHaveBeenCalled();
+
+    fireEvent.keyUp(document, { key: ']', ...bracket });
+    press(']', bracket);
+    expect(onlyPatch()).toEqual(['brush', { lineWidth: 41 }]);
+    press(']', { ...bracket, repeat: true });
+    expect(patchToolArgs).toHaveBeenCalledTimes(2);
+  });
+
+  it('ends a tip scrub on a tool change without retaining stale sizes or reviving on return', () => {
+    const { rerender } = renderShortcuts();
+    const choose = (tool: ToolName, width: number) => {
+      selectTool(tool, { lineWidth: width });
+      rerender(
+        <KeyboardEventsProvider>
+          <AppKeyboardShortcuts />
+        </KeyboardEventsProvider>
+      );
+    };
+    press(']');
+    choose('eraser', 41);
+    press(']', { repeat: true });
+    expect(patchToolArgs.mock.calls).toEqual([
+      ['eraser', { lineWidth: 41 }],
+      ['eraser', { lineWidth: 42 }],
+    ]);
+    choose('brush', 12);
+    press(']', { repeat: true });
+    choose('eraser', 42);
+    press(']', { repeat: true });
+    expect(patchToolArgs).toHaveBeenCalledTimes(2);
+    fireEvent.keyUp(document, { key: ']' });
+    press(']');
+    expect(patchToolArgs).toHaveBeenLastCalledWith('eraser', { lineWidth: 43 });
+  });
+
   it('steps while the key is held, which is what makes a large tip reachable', () => {
     renderShortcuts();
 
+    expect(press(']')).toBe(false);
+    expect(onlyPatch()).toEqual(['eraser', { lineWidth: 41 }]);
+    patchToolArgs.mockClear();
     // Auto-repeat is suppressed unless the registration opted in, so a repeat event firing at all
     // IS the assertion — and `]` does not claim the key from the browser, so `press` reports no
     // `preventDefault`.

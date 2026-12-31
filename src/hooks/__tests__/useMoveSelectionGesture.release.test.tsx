@@ -67,6 +67,7 @@ function openStore(painted: boolean) {
     layers: { layer },
     documentId: 'document',
     documentRevision: 0,
+    toolName: 'reposition',
     branchRevision: 0,
     historyIndex: 0,
     selections: [selection],
@@ -75,7 +76,7 @@ function openStore(painted: boolean) {
     getCurrentState: () => store,
   };
   world.store = store;
-  return raster;
+  return { raster, store };
 }
 
 const nudge = async () => {
@@ -86,11 +87,39 @@ const nudge = async () => {
 };
 
 describe('the look for pixels before a selected area is moved', () => {
+  it('keeps a nudge on the same resolved selection when the explicit ID goes stale', async () => {
+    const { store } = openStore(true);
+    store.selections[0]!.isActive = true;
+    store.getCurrentState = () => ({ ...store, activeSelectionId: 'stale' });
+    await nudge();
+    expect(world.write).toHaveBeenCalledOnce();
+  });
+
+  it.each(['layer', 'selection', 'document', 'same-ID replacement', 'branch', 'tool', 'locked layer'])(
+    'does no pixel work when the live %s changes before the next render',
+    async (change) => {
+      const { store } = openStore(true);
+      const other = { ...store.selections[0]!, id: 'other', isActive: false };
+      store.selections.push(other);
+      const current = { ...store };
+      store.getCurrentState = () => current;
+      if (change === 'layer') current.activeLayerId = 'other';
+      if (change === 'selection') current.activeSelectionId = other.id;
+      if (change === 'document') current.documentId = 'other';
+      if (change === 'same-ID replacement') current.documentRevision++;
+      if (change === 'branch') current.branchRevision++;
+      if (change === 'tool') current.toolName = 'brush';
+      if (change === 'locked layer') current.layers = { layer: { ...store.layers.layer, locked: true } };
+      expect(await nudge()).toHaveLength(0);
+      expect(world.write).not.toHaveBeenCalled();
+    }
+  );
+
   it.each([
     ['there are pixels and the move is recorded', true, 1],
     ['the selected area is empty', false, 0],
   ])('keeps nothing it made when %s', async (_name, painted, writes) => {
-    const raster = openStore(painted);
+    const { raster } = openStore(painted);
 
     const looked = await nudge();
 

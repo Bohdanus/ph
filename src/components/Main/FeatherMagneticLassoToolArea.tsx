@@ -575,7 +575,6 @@ export const FeatherMagneticLassoToolArea = ({ className, overlayCtxRef }: Feath
     key: 'Escape',
     preventDefault: true,
     enabled: hasDraftAnchors,
-    allowInInput: true,
     mutatesDocument: false,
     onKeyDown: cancelSelectionDraft,
   });
@@ -583,10 +582,8 @@ export const FeatherMagneticLassoToolArea = ({ className, overlayCtxRef }: Feath
   useKeyDownShortcut({
     key: 'Enter',
     preventDefault: true,
-    allowInInput: true,
     // Only a draft claims Enter, and a focused button keeps it even then.
     enabled: hasDraftAnchors,
-    yieldToFocusedControl: true,
     mutatesDocument: false,
     onKeyDown: finishSelection,
   });
@@ -594,7 +591,7 @@ export const FeatherMagneticLassoToolArea = ({ className, overlayCtxRef }: Feath
   // `enabled` gates the registration on the draft itself: there is an anchor to
   // pop or there is not, and the mirror above is the draft's own count, so no
   // reducer or sidebar action that clears `selectionDraft` can close the key
-  // while the anchors are still on the overlay. `allowInInput` stays off:
+  // while the anchors are still on the overlay. Text fields keep their keys:
   // removing an anchor is text editing from the field's point of view, and
   // `preventDefault` would cancel the character the field was asked to delete.
   useKeyDownShortcut({

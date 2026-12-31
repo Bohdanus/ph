@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { KeyboardEventsProvider, useKeyDownShortcut } from '../../../hooks/useKeyboardEvents.tsx';
 import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createOpenDecodeLane, markRefusedBeforePublication } from '../../../contexts/open-decode-lane.ts';
@@ -292,14 +293,16 @@ afterEach(() => {
 describe('Main tool-area routing', () => {
   it('keeps Space native for focused text and controls while allowing canvas Hand', () => {
     storeState.toolName = 'brush';
-    const { unmount } = render(<GuardedMain />);
+    const { unmount } = render(
+      <KeyboardEventsProvider>
+        <GuardedMain />
+      </KeyboardEventsProvider>
+    );
     const editable = document.createElement('span');
     editable.setAttribute('contenteditable', 'true');
     const button = document.createElement('button');
-    const canvasSurface = document.createElement('div');
-    canvasSurface.setAttribute('role', 'application');
-    canvasSurface.tabIndex = 0;
-    document.body.append(editable, button, canvasSurface);
+    const canvasSurface = screen.getByTestId('workspace-container');
+    document.body.append(editable, button);
 
     const dispatchSpace = (target: HTMLElement) => {
       const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, code: 'Space' });
@@ -321,8 +324,20 @@ describe('Main tool-area routing', () => {
 
     canvasSurface.focus();
     expect(document.activeElement).toBe(canvasSurface);
+    expect(fireEvent.keyDown(canvasSurface, { code: 'Space', repeat: true })).toBe(true);
+    expect(isTemporaryHandActive()).toBe(false);
+    fireEvent.keyUp(button, { code: 'Space' });
+    // Releasing Control first must not turn a modified press into Hand.
+    fireEvent.keyDown(canvasSurface, { code: 'Space', ctrlKey: true });
+    fireEvent.keyUp(canvasSurface, { key: 'Control', code: 'ControlLeft' });
+    expect(fireEvent.keyDown(canvasSurface, { code: 'Space', repeat: true })).toBe(true);
+    expect(isTemporaryHandActive()).toBe(false);
+    fireEvent.keyUp(canvasSurface, { code: 'Space' });
+
     const canvasEvent = dispatchSpace(canvasSurface);
     expect(canvasEvent.defaultPrevented).toBe(true);
+    expect(isTemporaryHandActive()).toBe(true);
+    expect(fireEvent.keyDown(canvasSurface, { code: 'Space', repeat: true })).toBe(false);
     expect(isTemporaryHandActive()).toBe(true);
 
     const keyUp = new KeyboardEvent('keyup', { bubbles: true, code: 'Space' });
@@ -340,7 +355,55 @@ describe('Main tool-area routing', () => {
     expect(isTemporaryHandActive()).toBe(false);
     editable.remove();
     button.remove();
-    canvasSurface.remove();
+  });
+
+  it('ends a held command on same-ID replacement even when the workspace retains focus', () => {
+    const onKeyDown = vi.fn();
+    function Repeat() {
+      useKeyDownShortcut({ key: ']', repeat: true, onKeyDown });
+      return null;
+    }
+    const view = () => (
+      <KeyboardEventsProvider>
+        <GuardedMain />
+        <Repeat />
+      </KeyboardEventsProvider>
+    );
+    const { rerender } = render(view());
+    const workspace = screen.getByTestId('workspace-container');
+    workspace.focus();
+    fireEvent.keyDown(workspace, { key: ']' });
+    fireEvent.keyDown(workspace, { key: ']', repeat: true });
+    expect(onKeyDown).toHaveBeenCalledTimes(2);
+    storeState.documentRevision = 1;
+    rerender(view());
+    expect(workspace).toHaveFocus();
+    fireEvent.keyDown(workspace, { key: ']', repeat: true });
+    expect(onKeyDown).toHaveBeenCalledTimes(2);
+    fireEvent.keyUp(workspace, { key: ']' });
+    fireEvent.keyDown(workspace, { key: ']' });
+    expect(onKeyDown).toHaveBeenCalledTimes(3);
+  });
+
+  it('returns a vacated page to a newly opened image and preserves explicit focus', () => {
+    const view = () => (
+      <>
+        <GuardedMain />
+        <button>Other control</button>
+      </>
+    );
+    const { rerender } = render(view());
+    const control = screen.getByText('Other control');
+    control.focus();
+    storeState.documentId = 'document-2';
+    rerender(view());
+    expect(control).toHaveFocus();
+    control.blur();
+    rerender(view());
+    expect(document.body).toHaveFocus();
+    storeState.documentId = 'document-3';
+    rerender(view());
+    expect(screen.getByTestId('workspace-container')).toHaveFocus();
   });
 
   it('keeps touch-action suppression on the active tool surface, outside the editable text overlay', () => {

@@ -1,3 +1,4 @@
+import { canvasKey } from '../../hooks/keyboard-ownership.ts';
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useLayers } from '../../contexts/useLayer.ts';
 import { useStore } from '../../contexts/StoreContext.tsx';
@@ -163,6 +164,7 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
   );
 
   const lastHoverRef = useRef<HoverPoint | null>(null);
+  const hoverInverted = useRef(false);
   const selectedLayerIdRef = useRef<LayerId | null>(null);
   const interactionLayerIdRef = useRef<LayerId | null>(null);
   const interactionStartPosRef = useRef<Pos | null>(null);
@@ -475,6 +477,7 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
   }
 
   function updateHover(hover: HoverPoint, isInverted: boolean) {
+    hoverInverted.current = isInverted;
     // `useRect` reads only the pointer position and the targets of a hover.
     const event = hover as React.PointerEvent<HTMLDivElement>;
     const point = documentPointOf(event);
@@ -510,23 +513,35 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
   }
 
   // Cmd/Ctrl changes what a press would select without moving the pointer, so the hover follows the key.
-  const refreshHoverRef = useRef<(event: KeyboardEvent) => void>(() => {});
+  const refreshHoverRef = useRef<(inverted: boolean) => void>(() => {});
   useLayoutEffect(() => {
-    refreshHoverRef.current = (event) => {
+    refreshHoverRef.current = (inverted) => {
       const hover = lastHoverRef.current;
       if (!hover || isMouseDown.current || moveSelection.isDragging()) return;
-      updateHover(hover, invertsAutoSelect(event));
+      updateHover(hover, inverted);
     };
   });
   useEffect(() => {
-    const handleKey = (event: KeyboardEvent) => {
-      if (event.key === 'Meta' || event.key === 'Control') refreshHoverRef.current(event);
+    const reset = () => {
+      if (hoverInverted.current) refreshHoverRef.current(false);
+      hoverInverted.current = false;
     };
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Meta' && event.key !== 'Control') return;
+      if (event.type === 'keyup') {
+        if (!invertsAutoSelect(event)) reset();
+        return;
+      }
+      if (!canvasKey(event)) return;
+      refreshHoverRef.current(invertsAutoSelect(event));
+    };
+    window.addEventListener('blur', reset);
     window.addEventListener('keydown', handleKey);
-    window.addEventListener('keyup', handleKey);
+    window.addEventListener('keyup', handleKey, true);
     return () => {
+      window.removeEventListener('blur', reset);
       window.removeEventListener('keydown', handleKey);
-      window.removeEventListener('keyup', handleKey);
+      window.removeEventListener('keyup', handleKey, true);
     };
   }, []);
 

@@ -64,6 +64,39 @@ function flushFrames(frames: FrameRequestCallback[], maxFrames = 5) {
 describe('SidebarLeft keyboard activation', () => {
   useSidebarLeftHarness();
 
+  it('hands only accepted pointer choices to the workspace and keeps keyboard activation on the tile', () => {
+    render(
+      <>
+        <SidebarLeft />
+        <main data-keyboard-canvas="" tabIndex={-1} />
+      </>
+    );
+    const tile = toolbarButtonByName('draw');
+    tile.focus();
+    fireEvent.click(tile, { detail: 0 });
+    expect(tile).toHaveFocus();
+    goToTool.mockReturnValueOnce(false);
+    fireEvent.click(tile, { detail: 1 });
+    expect(tile).toHaveFocus();
+    goToTool.mockReturnValueOnce(true);
+    fireEvent.click(tile, { detail: 1 });
+    expect(goToTool).toHaveBeenCalledTimes(3);
+    expect(screen.getByRole('main')).toHaveFocus();
+  });
+
+  it('does not open a tile or choose a flyout item with a repeated Enter', () => {
+    render(<SidebarLeft />);
+    const tile = toolbarButtonByName('brush');
+    fireEvent.keyDown(tile, { key: 'Enter', repeat: true });
+    expect(screen.queryByRole('menu')).toBeNull();
+    fireEvent.keyDown(tile, { key: 'Enter' });
+    const item = brushRow(0);
+    item.focus();
+    fireEvent.keyDown(item, { key: 'Enter', repeat: true });
+    expect(item).toHaveFocus();
+    expect(goToTool).not.toHaveBeenCalled();
+  });
+
   beforeEach(() => {
     // Fake timers for the whole file, because the tile's open handler schedules bounded animation
     // frame retries and `requestAnimationFrame` is polyfilled as a 16ms
@@ -207,8 +240,10 @@ describe('SidebarLeft keyboard activation', () => {
     act(() => frames.shift()?.(0));
     expect(frames).toHaveLength(1);
 
+    // The flyout has finished positioning but the focus retry has not run.
+    keyboardMenu.style.visibility = 'visible';
     act(() => fireEvent.keyDown(window, { key: 'Escape' }));
-    expect(screen.queryByRole('menu')).toBeNull();
+    expect(keyboardMenu).not.toBeInTheDocument();
 
     longPress(brushButton);
     const pointerMenu = screen.getByRole('menu');

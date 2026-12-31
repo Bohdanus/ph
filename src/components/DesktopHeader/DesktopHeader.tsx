@@ -1,3 +1,4 @@
+import { useKeyboardPopup } from '../../hooks/keyboard-ownership.ts';
 import { noteDocumentRequest } from '../../hooks/document-requests.ts';
 import { applyApprovedReplacement } from '../../hooks/replacement-approval.ts';
 import { publishUpload, runAsReservedOwner } from '../../contexts/open-decode-lane.ts';
@@ -282,6 +283,10 @@ const DesktopHeader = () => {
   const [canvasSizeFor, setCanvasSizeFor] = useState<string | null>(null);
   const [imageSizeFor, setImageSizeFor] = useState<string | null>(null);
   const isMobile = useIsMobileViewport();
+  if (isMobile && openMenu !== null) {
+    setOpenMenu(null);
+    setOpenSubmenu(null);
+  }
   if (isMobile && filterDialog !== null) setFilterDialog(null);
   if (canvasSizeFor !== null && (isMobile || canvasSizeFor !== canvasSize.documentId)) setCanvasSizeFor(null);
   if (imageSizeFor !== null && (isMobile || imageSizeFor !== imageSize.documentId)) setImageSizeFor(null);
@@ -481,34 +486,11 @@ const DesktopHeader = () => {
     };
   }, [handleClickOutside]);
 
-  // Escape closes whatever is open, and the listener exists only while something is. With
-  // no menu open the key belongs to whoever else handles it — the Transform panel cancels a
-  // pending transform on Escape in `Transform` — so this must not consume
-  // it. It does consume it while a menu IS open, because `stopPropagation` on `document`
-  // stops the event reaching a `window` listener: the menu is the topmost thing open, so it
-  // takes the first press and the panel takes the second. The dropdowns had no keyboard
-  // dismissal at all before this, while the rail's flyout closes the same way
-  // (`SidebarLeft`).
-  useEffect(() => {
-    if (openMenu === null) return;
-    const handleEscape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      closeMenus();
-      event.stopPropagation();
-    };
-    document.addEventListener('keydown', handleEscape);
-    return () => document.removeEventListener('keydown', handleEscape);
-  });
+  useKeyboardPopup(openMenu ? menuHostRefs[openMenu] : undefined, openMenu !== null, closeMenus);
 
   return (
-    // Every button in here keeps its Enter (PEWORK-1884, PEWORK-1887): the crop tool listens at window capture, ahead
-    // of a button's own activation. A button focused by a click therefore takes the next Enter, as with any other tool.
     <header
       data-chrome="header"
-      data-own-enter
-      // An open menu takes Escape wherever focus is: a clicked menu button does not get focus in every browser, and Tab
-      // leaves a menu open (PEWORK-1904). The crop tool listens at window capture, so this is how it knows to wait.
-      data-escape-first={openMenu !== null || undefined}
       className="flex h-[50px] items-center bg-[#212529] px-3 max-md:hidden [grid-area:header] dark:bg-gray-950"
     >
       {/* The document's top-level heading, so a screen-reader user has something to

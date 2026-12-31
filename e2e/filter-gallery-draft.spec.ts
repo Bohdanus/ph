@@ -75,6 +75,7 @@ test.describe('Filter Gallery: the draft belongs to its layer', () => {
     const { before } = await twoLayers(page, testInfo);
     await previewInvertOnA(page);
 
+    await expect(page.getByTestId('filter-gallery-add-adjustment.invert')).toBeFocused();
     await page.keyboard.press('v');
     await expect(page.getByTestId('filter-gallery-panel')).toHaveCount(0);
     await expectLayers(page, { a: CYAN, b: YELLOW }, 'A shows its own pixels again');

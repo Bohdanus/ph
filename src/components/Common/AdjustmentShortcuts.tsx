@@ -20,6 +20,7 @@ export const AdjustmentShortcuts = () => {
 
   useKeyDownShortcut({
     key: 'i',
+    scope: 'editor',
     mod: true,
     shift: false,
     alt: false,

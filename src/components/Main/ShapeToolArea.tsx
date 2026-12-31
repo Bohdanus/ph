@@ -1,3 +1,4 @@
+import { canvasKey } from '../../hooks/keyboard-ownership.ts';
 import { type PointerEvent, type RefObject, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { usePointerPosition } from '../../hooks/usePointerPosition.ts';
@@ -67,16 +68,22 @@ export const ShapeToolArea = ({ className, overlayCtxRef }: ShapeHandlerProps) =
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.code === 'Space') spacePressedRef.current = true;
+      if (event.code === 'Space' && canvasKey(event)) spacePressedRef.current = true;
     };
     const onKeyUp = (event: KeyboardEvent) => {
       if (event.code === 'Space') spacePressedRef.current = false;
     };
+    const reset = () => {
+      spacePressedRef.current = false;
+    };
+    window.addEventListener('blur', reset);
     window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('keyup', onKeyUp, true);
     return () => {
+      reset();
+      window.removeEventListener('blur', reset);
       window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('keyup', onKeyUp, true);
     };
   }, []);
 

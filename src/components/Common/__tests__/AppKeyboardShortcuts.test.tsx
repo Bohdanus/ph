@@ -102,7 +102,7 @@ const toolState = vi.hoisted(() => ({ toolArgs: { toolName: 'brush' } as ToolArg
  * Default `true` — a document with a selection is the ordinary state for every other test here,
  * and it is what keeps `layerViaCopy` reachable for the press the clipboard describe block makes.
  */
-const clipboardState = vi.hoisted(() => ({ hasActiveSelection: true }));
+const clipboardState = vi.hoisted(() => ({ hasActiveSelection: true, selectionId: 'selection-1' }));
 
 const dispatch = vi.hoisted(() => vi.fn());
 
@@ -137,6 +137,7 @@ vi.mock('../../../contexts/useSelectionClipboard.ts', () => ({
   useSelectionClipboard: () => ({
     copyActiveSelection,
     hasActiveSelection: clipboardState.hasActiveSelection,
+    activeSelection: clipboardState.hasActiveSelection ? { id: clipboardState.selectionId } : null,
     pasteSelectionClipboard,
     pasteSystemClipboardImage,
     layerViaCopy,
@@ -190,6 +191,7 @@ beforeEach(() => {
   // refused layer in every test that presses the key.
   layerViaCopy.mockResolvedValue(true);
   clipboardState.hasActiveSelection = true;
+  clipboardState.selectionId = 'selection-1';
   openSaveImageDialog.mockResolvedValue({ fileName: 'saved.png', format: 'image/png' });
   handleImageSave.mockReset();
   commitDirtyTool.mockReturnValue({ committed: 'layer' });
@@ -216,6 +218,32 @@ beforeEach(() => {
   toolState.toolArgs = { toolName: 'brush' } as ToolArgs;
 });
 
+it('shares only tool selection on navigation controls and only view tools on a view slider', () => {
+  storeState.toolName = 'reposition';
+  const { getByTestId } = render(
+    <KeyboardEventsProvider>
+      <AppKeyboardShortcuts />
+      <button data-testid="navigation" data-keyboard-tools="all" />
+      <input data-testid="view" type="range" data-keyboard-tools="view" />
+      <input data-testid="other" type="range" />
+    </KeyboardEventsProvider>
+  );
+  for (const id of ['other', 'view', 'navigation']) {
+    const target = getByTestId(id);
+    target.focus();
+    for (const key of ['Enter', 'Escape', 'ArrowRight', ' ']) expect(press(key, {}, target)).toBe(false);
+    expect(nudgeLayerByKeyboard).not.toHaveBeenCalled();
+    press('j', {}, target);
+    if (id === 'navigation') expect(goToTool).toHaveBeenCalledExactlyOnceWith('healing-brush');
+    else expect(goToTool).not.toHaveBeenCalled();
+    goToTool.mockClear();
+    press('r', {}, target);
+    if (id === 'other') expect(goToTool).not.toHaveBeenCalled();
+    else expect(goToTool).toHaveBeenCalledExactlyOnceWith('rotate-view');
+    goToTool.mockClear();
+  }
+});
+
 describe('Move tool selection nudge shortcuts', () => {
   beforeEach(() => {
     nudgeSelection.mockClear();
@@ -240,6 +268,28 @@ describe('Move tool selection nudge shortcuts', () => {
     renderShortcuts();
     expect(press('ArrowLeft')).toBe(true);
     expect(nudgeSelection).toHaveBeenCalledOnce();
+  });
+
+  it.each(['selection', 'document', 'same-ID replacement'])('ends the press on a different %s', (change) => {
+    const view = renderShortcuts();
+    const refresh = () =>
+      view.rerender(
+        <KeyboardEventsProvider>
+          <AppKeyboardShortcuts />
+        </KeyboardEventsProvider>
+      );
+    expect(press('ArrowRight')).toBe(true);
+    refresh();
+    expect(press('ArrowRight', { repeat: true })).toBe(true);
+    if (change === 'selection') clipboardState.selectionId = 'selection-2';
+    if (change === 'document') storeState.documentId = 'document-2';
+    if (change === 'same-ID replacement') storeState.documentRevision++;
+    refresh();
+    expect(press('ArrowRight', { repeat: true })).toBe(false);
+    expect(nudgeSelection).toHaveBeenCalledTimes(2);
+    fireEvent.keyUp(document, { key: 'ArrowRight' });
+    expect(press('ArrowRight')).toBe(true);
+    expect(nudgeSelection).toHaveBeenCalledTimes(3);
   });
 
   it('leaves the arrow keys to other tools', () => {
@@ -290,6 +340,8 @@ describe('Move tool layer nudge shortcuts', () => {
   it('continues nudging while the arrow key repeats', () => {
     enableNudging();
     renderShortcuts();
+    expect(press('ArrowRight')).toBe(true);
+    nudgeLayerByKeyboard.mockClear();
 
     expect(press('ArrowRight', { repeat: true })).toBe(true);
     expect(nudgeLayerByKeyboard).toHaveBeenCalledExactlyOnceWith({
@@ -303,6 +355,8 @@ describe('Move tool layer nudge shortcuts', () => {
   it('keeps the ten-pixel step for a repeated Shift+Arrow event', () => {
     enableNudging();
     renderShortcuts();
+    expect(press('ArrowLeft', { shiftKey: true })).toBe(true);
+    nudgeLayerByKeyboard.mockClear();
 
     expect(press('ArrowLeft', { shiftKey: true, repeat: true })).toBe(true);
     expect(nudgeLayerByKeyboard).toHaveBeenCalledExactlyOnceWith({
@@ -316,6 +370,8 @@ describe('Move tool layer nudge shortcuts', () => {
   it('routes both repeated arrow events to the live writer before React renders', () => {
     enableNudging();
     renderShortcuts();
+    expect(press('ArrowRight')).toBe(true);
+    nudgeLayerByKeyboard.mockClear();
 
     expect(press('ArrowRight', { repeat: true })).toBe(true);
     expect(press('ArrowRight', { repeat: true })).toBe(true);
@@ -337,6 +393,8 @@ describe('Move tool layer nudge shortcuts', () => {
   it('routes both repeated Shift+Arrow events as ten-pixel live steps', () => {
     enableNudging();
     renderShortcuts();
+    expect(press('ArrowRight', { shiftKey: true })).toBe(true);
+    nudgeLayerByKeyboard.mockClear();
 
     expect(press('ArrowRight', { repeat: true, shiftKey: true })).toBe(true);
     expect(press('ArrowRight', { repeat: true, shiftKey: true })).toBe(true);
@@ -369,11 +427,29 @@ describe('Move tool layer nudge shortcuts', () => {
     });
   });
 
-  it('uses the latest active layer on a repeated key after a render', () => {
+  it('never changes a held layer nudge into a selection nudge', () => {
+    enableNudging();
+    const view = renderShortcuts();
+    expect(press('ArrowRight')).toBe(true);
+    clipboardState.hasActiveSelection = true;
+    view.rerender(
+      <KeyboardEventsProvider>
+        <AppKeyboardShortcuts />
+      </KeyboardEventsProvider>
+    );
+    expect(press('ArrowRight', { repeat: true })).toBe(false);
+    expect(nudgeSelection).not.toHaveBeenCalled();
+    expect(nudgeLayerByKeyboard).toHaveBeenCalledOnce();
+    fireEvent.keyUp(document, { key: 'ArrowRight' });
+    expect(press('ArrowRight')).toBe(true);
+    expect(nudgeSelection).toHaveBeenCalledExactlyOnceWith({ x: 1, y: 0 });
+  });
+
+  it('requires a new press before moving another layer on the same canvas', () => {
     enableNudging();
     const view = renderShortcuts();
 
-    expect(press('ArrowRight')).toBe(true);
+    expect(press('ArrowLeft')).toBe(true);
     nudgeLayerByKeyboard.mockClear();
     storeState.layers['layer-2'] = {
       id: 'layer-2',
@@ -388,7 +464,11 @@ describe('Move tool layer nudge shortcuts', () => {
       </KeyboardEventsProvider>
     );
 
-    expect(press('ArrowLeft', { repeat: true })).toBe(true);
+    expect(press('ArrowLeft', { repeat: true })).toBe(false);
+    expect(press('ArrowLeft', { repeat: true })).toBe(false);
+    expect(nudgeLayerByKeyboard).not.toHaveBeenCalled();
+    fireEvent.keyUp(document, { key: 'ArrowLeft' });
+    expect(press('ArrowLeft')).toBe(true);
     expect(nudgeLayerByKeyboard).toHaveBeenCalledExactlyOnceWith({
       id: 'layer-2',
       deltaX: -1,
@@ -401,7 +481,7 @@ describe('Move tool layer nudge shortcuts', () => {
     enableNudging();
     const view = renderShortcuts();
 
-    press('ArrowRight');
+    press('ArrowLeft');
     nudgeLayerByKeyboard.mockClear();
     storeState.layers['layer-1']!.pos = { x: 50, y: 70 };
     view.rerender(
@@ -461,7 +541,7 @@ describe('Move tool layer nudge shortcuts', () => {
     }
   );
 
-  it('still nudges from a focused control that has no use for arrows', () => {
+  it('leaves checkbox arrows local and still nudges on the canvas', () => {
     enableNudging();
     renderShortcuts();
     const checkbox = document.createElement('input');
@@ -469,7 +549,9 @@ describe('Move tool layer nudge shortcuts', () => {
     document.body.append(checkbox);
 
     try {
-      expect(press('ArrowRight', {}, checkbox)).toBe(true);
+      expect(press('ArrowRight', {}, checkbox)).toBe(false);
+      expect(nudgeLayerByKeyboard).not.toHaveBeenCalled();
+      expect(press('ArrowRight')).toBe(true);
       expect(nudgeLayerByKeyboard).toHaveBeenCalledTimes(1);
     } finally {
       checkbox.remove();
@@ -674,13 +756,15 @@ describe('AppKeyboardShortcuts guards', () => {
     expect(goToTool).not.toHaveBeenCalled();
   });
 
-  it('still runs shortcuts from a non text-like input control', () => {
+  it('keeps bare tools off checkbox keys and runs them on the canvas', () => {
     renderShortcuts();
     const checkbox = document.createElement('input');
     checkbox.type = 'checkbox';
     document.body.appendChild(checkbox);
 
     press('t', {}, checkbox);
+    expect(goToTool).not.toHaveBeenCalled();
+    press('t');
 
     expect(goToTool).toHaveBeenCalledExactlyOnceWith('text');
   });
@@ -1350,7 +1434,7 @@ describe('AppKeyboardShortcuts save', () => {
     if (tag === 'input') (field as HTMLInputElement).type = 'text';
     document.body.appendChild(field);
 
-    // `allowInInput` defaults to false and `useKeyboardEvents` tests the editable target BEFORE
+    // `useKeyboardEvents` checks editable ownership BEFORE
     // `preventDefault`, so a focused text field neither runs the save flow nor has its browser
     // Save Page cancelled. That is the file's uniform rule and it is what stops a Ctrl+S aimed at
     // the SaveDialog's own file-name field from re-entering the save flow underneath the dialog.
@@ -1409,17 +1493,18 @@ describe('AppKeyboardShortcuts save', () => {
   it('does not re-open the dialog on auto-repeat, because one press is one save', async () => {
     renderShortcuts();
 
-    // The registration does NOT set `repeat`, and `useKeyboardEvents` drops `event.repeat`
-    // BEFORE `onKeyDown` runs, so a held key never reaches the dialog — while still cancelling
-    // the browser default on every repeat, which is the property the provider's own comment pins.
+    // An orphan repeat reserves the browser default without starting a save.
     expect(press('s', { ctrlKey: true, repeat: true })).toBe(true);
     await flushAsync();
-
     expect(openSaveImageDialog).not.toHaveBeenCalled();
 
-    press('s', { ctrlKey: true });
+    expect(press('s', { ctrlKey: true })).toBe(true);
     await flushAsync();
+    expect(openSaveImageDialog).toHaveBeenCalledTimes(1);
 
+    // Keep cancelling the browser default for a real held shortcut.
+    expect(press('s', { ctrlKey: true, repeat: true })).toBe(true);
+    await flushAsync();
     expect(openSaveImageDialog).toHaveBeenCalledTimes(1);
   });
 

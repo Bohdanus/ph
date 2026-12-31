@@ -1,3 +1,4 @@
+import { canvasKey } from '../../hooks/keyboard-ownership.ts';
 import { type PointerEvent, type RefObject, useCallback, useEffect, useRef, useState } from 'react';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useLayers } from '../../contexts/useLayer.ts';
@@ -258,7 +259,7 @@ export const CloneStampToolArea = ({ className, overlayCtxRef }: cloneStampToolA
     // is written as the negation of the `keydown` arm so an unrelated key press cannot
     // clear a held Alt.
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Alt' || event.altKey) setIsAltDown(true);
+      if ((event.key === 'Alt' || event.altKey) && canvasKey(event)) setIsAltDown(true);
     };
     const onKeyUp = (event: KeyboardEvent) => {
       if (event.key === 'Alt' || !event.altKey) setIsAltDown(false);
@@ -266,11 +267,11 @@ export const CloneStampToolArea = ({ className, overlayCtxRef }: cloneStampToolA
     const onBlur = () => setIsAltDown(false);
 
     window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('keyup', onKeyUp, true);
     window.addEventListener('blur', onBlur);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('keyup', onKeyUp, true);
       window.removeEventListener('blur', onBlur);
     };
   }, []);

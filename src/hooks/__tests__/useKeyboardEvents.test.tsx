@@ -57,7 +57,7 @@ describe('useKeyboardEvents', () => {
     expect(onKeyDown).not.toHaveBeenCalled();
   });
 
-  it('triggers shortcuts in range inputs even without allowInInput', () => {
+  it('keeps shortcuts out of range inputs', () => {
     const onKeyDown = vi.fn();
 
     render(
@@ -69,12 +69,12 @@ describe('useKeyboardEvents', () => {
 
     const slider = screen.getByTestId('slider');
     slider.focus();
-    fireEvent.keyDown(slider, { key: 'Escape' });
+    expect(fireEvent.keyDown(slider, { key: 'Escape' })).toBe(true);
 
-    expect(onKeyDown).toHaveBeenCalledTimes(1);
+    expect(onKeyDown).not.toHaveBeenCalled();
   });
 
-  it('triggers shortcuts in checkbox inputs even without allowInInput', () => {
+  it('keeps shortcuts out of checkbox inputs', () => {
     const onKeyDown = vi.fn();
 
     render(
@@ -86,26 +86,26 @@ describe('useKeyboardEvents', () => {
 
     const checkbox = screen.getByTestId('checkbox');
     checkbox.focus();
-    fireEvent.keyDown(checkbox, { key: 'Enter' });
+    expect(fireEvent.keyDown(checkbox, { key: 'Enter' })).toBe(true);
 
-    expect(onKeyDown).toHaveBeenCalledTimes(1);
+    expect(onKeyDown).not.toHaveBeenCalled();
   });
 
-  it('can trigger shortcuts in text inputs when explicitly enabled', () => {
+  it('keeps editor chords out of text inputs', () => {
     const onKeyDown = vi.fn();
 
     render(
       <KeyboardEventsProvider>
         <input type="text" data-testid="input" />
-        <ShortcutProbe shortcut={{ key: 'Escape', allowInInput: true, onKeyDown }} />
+        <ShortcutProbe shortcut={{ key: 's', mod: true, scope: 'editor', onKeyDown }} />
       </KeyboardEventsProvider>
     );
 
     const input = screen.getByTestId('input');
     input.focus();
-    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(fireEvent.keyDown(input, { key: 's', ctrlKey: true })).toBe(true);
 
-    expect(onKeyDown).toHaveBeenCalledTimes(1);
+    expect(onKeyDown).not.toHaveBeenCalled();
   });
 
   it('respects explicit no-modifier shortcuts', () => {
@@ -180,7 +180,7 @@ describe('useKeyboardEvents', () => {
       expect(onKeyDown).not.toHaveBeenCalled();
     });
 
-    it('allows shortcuts in range inputs', () => {
+    it('blocks canvas shortcuts in range inputs', () => {
       const onKeyDown = vi.fn();
 
       render(
@@ -192,12 +192,12 @@ describe('useKeyboardEvents', () => {
 
       const range = screen.getByTestId('range');
       range.focus();
-      fireEvent.keyDown(range, { key: 'a' });
+      expect(fireEvent.keyDown(range, { key: 'a' })).toBe(true);
 
-      expect(onKeyDown).toHaveBeenCalledTimes(1);
+      expect(onKeyDown).not.toHaveBeenCalled();
     });
 
-    it('allows shortcuts in radio inputs', () => {
+    it('blocks canvas shortcuts in radio inputs', () => {
       const onKeyDown = vi.fn();
 
       render(
@@ -209,12 +209,12 @@ describe('useKeyboardEvents', () => {
 
       const radio = screen.getByTestId('radio');
       radio.focus();
-      fireEvent.keyDown(radio, { key: 'a' });
+      expect(fireEvent.keyDown(radio, { key: 'a' })).toBe(true);
 
-      expect(onKeyDown).toHaveBeenCalledTimes(1);
+      expect(onKeyDown).not.toHaveBeenCalled();
     });
 
-    it('allows shortcuts in checkbox inputs', () => {
+    it('blocks canvas shortcuts in checkbox inputs', () => {
       const onKeyDown = vi.fn();
 
       render(
@@ -226,12 +226,12 @@ describe('useKeyboardEvents', () => {
 
       const checkbox = screen.getByTestId('checkbox');
       checkbox.focus();
-      fireEvent.keyDown(checkbox, { key: 'a' });
+      expect(fireEvent.keyDown(checkbox, { key: 'a' })).toBe(true);
 
-      expect(onKeyDown).toHaveBeenCalledTimes(1);
+      expect(onKeyDown).not.toHaveBeenCalled();
     });
 
-    it('allows shortcuts in color inputs', () => {
+    it('blocks canvas shortcuts in color inputs', () => {
       const onKeyDown = vi.fn();
 
       render(
@@ -243,9 +243,9 @@ describe('useKeyboardEvents', () => {
 
       const color = screen.getByTestId('color');
       color.focus();
-      fireEvent.keyDown(color, { key: 'a' });
+      expect(fireEvent.keyDown(color, { key: 'a' })).toBe(true);
 
-      expect(onKeyDown).toHaveBeenCalledTimes(1);
+      expect(onKeyDown).not.toHaveBeenCalled();
     });
 
     it('blocks shortcuts in textarea', () => {
@@ -286,72 +286,72 @@ describe('useKeyboardEvents', () => {
   });
 
   describe('lasso tool shortcuts', () => {
-    it('fires Escape shortcut in range input with allowInInput', () => {
+    it('leaves Escape with the range input', () => {
       const onKeyDown = vi.fn();
 
       render(
         <KeyboardEventsProvider>
           <input type="range" data-testid="slider" />
-          <ShortcutProbe shortcut={{ key: 'Escape', allowInInput: true, onKeyDown }} />
+          <ShortcutProbe shortcut={{ key: 'Escape', mutatesDocument: false, preventDefault: true, onKeyDown }} />
         </KeyboardEventsProvider>
       );
 
       const slider = screen.getByTestId('slider');
       slider.focus();
-      fireEvent.keyDown(slider, { key: 'Escape' });
+      expect(fireEvent.keyDown(slider, { key: 'Escape' })).toBe(true);
 
-      expect(onKeyDown).toHaveBeenCalledTimes(1);
+      expect(onKeyDown).not.toHaveBeenCalled();
     });
 
-    it('fires Backspace shortcut in range input with allowInInput', () => {
+    it('leaves Backspace with the range input', () => {
       const onKeyDown = vi.fn();
 
       render(
         <KeyboardEventsProvider>
           <input type="range" data-testid="slider" />
-          <ShortcutProbe shortcut={{ key: 'Backspace', allowInInput: true, onKeyDown }} />
+          <ShortcutProbe shortcut={{ key: 'Backspace', mutatesDocument: false, preventDefault: true, onKeyDown }} />
         </KeyboardEventsProvider>
       );
 
       const slider = screen.getByTestId('slider');
       slider.focus();
-      fireEvent.keyDown(slider, { key: 'Backspace' });
+      expect(fireEvent.keyDown(slider, { key: 'Backspace' })).toBe(true);
 
-      expect(onKeyDown).toHaveBeenCalledTimes(1);
+      expect(onKeyDown).not.toHaveBeenCalled();
     });
 
-    it('fires Enter shortcut in range input with allowInInput', () => {
+    it('leaves Enter with the range input', () => {
       const onKeyDown = vi.fn();
 
       render(
         <KeyboardEventsProvider>
           <input type="range" data-testid="slider" />
-          <ShortcutProbe shortcut={{ key: 'Enter', allowInInput: true, onKeyDown }} />
+          <ShortcutProbe shortcut={{ key: 'Enter', mutatesDocument: false, preventDefault: true, onKeyDown }} />
         </KeyboardEventsProvider>
       );
 
       const slider = screen.getByTestId('slider');
       slider.focus();
-      fireEvent.keyDown(slider, { key: 'Enter' });
+      expect(fireEvent.keyDown(slider, { key: 'Enter' })).toBe(true);
 
-      expect(onKeyDown).toHaveBeenCalledTimes(1);
+      expect(onKeyDown).not.toHaveBeenCalled();
     });
 
-    it('fires Delete shortcut in range input with allowInInput', () => {
+    it('leaves Delete with the range input', () => {
       const onKeyDown = vi.fn();
 
       render(
         <KeyboardEventsProvider>
           <input type="range" data-testid="slider" />
-          <ShortcutProbe shortcut={{ key: 'Delete', allowInInput: true, onKeyDown }} />
+          <ShortcutProbe shortcut={{ key: 'Delete', mutatesDocument: false, preventDefault: true, onKeyDown }} />
         </KeyboardEventsProvider>
       );
 
       const slider = screen.getByTestId('slider');
       slider.focus();
-      fireEvent.keyDown(slider, { key: 'Delete' });
+      expect(fireEvent.keyDown(slider, { key: 'Delete' })).toBe(true);
 
-      expect(onKeyDown).toHaveBeenCalledTimes(1);
+      expect(onKeyDown).not.toHaveBeenCalled();
     });
   });
 
@@ -537,6 +537,23 @@ describe('useKeyboardEvents', () => {
       });
     });
 
+    it.each(['initial', 'repeat'])('a refused %s cannot start or resume a held command after settlement', (phase) => {
+      const onKeyDown = vi.fn();
+      render(
+        <KeyboardEventsProvider>
+          <ShortcutProbe shortcut={{ key: 'a', repeat: true, onKeyDown }} />
+        </KeyboardEventsProvider>
+      );
+      if (phase === 'repeat') fireEvent.keyDown(document, { key: 'a' });
+      claimDocumentGesture('paint-stroke', 1);
+      fireEvent.keyDown(document, { key: 'a', repeat: phase === 'repeat' });
+      releaseDocumentGesture('paint-stroke', 1);
+      fireEvent.keyDown(document, { key: 'a', repeat: true });
+      expect(onKeyDown).toHaveBeenCalledTimes(phase === 'repeat' ? 1 : 0);
+      fireEvent.keyUp(document, { key: 'a' });
+      fireEvent.keyDown(document, { key: 'a' });
+      expect(onKeyDown).toHaveBeenCalledTimes(phase === 'repeat' ? 2 : 1);
+    });
     it('runs the same shortcut again once the gesture is released', () => {
       const onKeyDown = vi.fn();
 
@@ -576,7 +593,7 @@ describe('useKeyboardEvents', () => {
 
       render(
         <KeyboardEventsProvider>
-          <ShortcutProbe shortcut={{ key: 'Escape', allowInInput: true, mutatesDocument: false, onKeyDown }} />
+          <ShortcutProbe shortcut={{ key: 'Escape', mutatesDocument: false, onKeyDown }} />
         </KeyboardEventsProvider>
       );
 
@@ -736,6 +753,8 @@ describe('useKeyboardEvents', () => {
         </KeyboardEventsProvider>
       );
 
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true }));
+      onKeyDown.mockClear();
       const repeatEvent = new KeyboardEvent('keydown', {
         key: 'a',
         repeat: true,

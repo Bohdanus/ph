@@ -1,3 +1,4 @@
+import { canvasKey } from '../../../hooks/keyboard-ownership.ts';
 import React, { useEffect, useId, useRef } from 'react';
 import { TOOLBAR_NUMERIC_READOUT_BOLD_CLASS, TOOLBAR_NUMERIC_READOUT_CLASS } from '../numeric-readout.ts';
 import type { TransformToolArgs } from '../../../tools/transform.ts';
@@ -49,7 +50,7 @@ const Transform: React.FC<{}> = () => {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if (event.key !== 'Escape' || event.repeat || !canvasKey(event)) return;
       event.preventDefault();
       cancel();
     };

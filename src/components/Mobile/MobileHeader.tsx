@@ -100,6 +100,7 @@ export const MobileHeader: React.FC<MobileHeaderProps> = ({
           aria-haspopup="dialog"
           aria-expanded={isMenuOpen}
           aria-controls="mobile-menu-panel"
+          data-keyboard-tools="all"
           data-testid="mobile-menu-button"
           className="flex min-h-11 min-w-11 items-center justify-center rounded-lg text-gray-300 hover:text-white hover:bg-gray-800 transition-colors"
         >

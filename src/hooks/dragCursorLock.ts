@@ -17,6 +17,8 @@ let liveLocks: { count: number; previousUserSelect: { value: string; priority: s
   previousUserSelect: null,
 };
 
+export const isDraggingChrome = () => liveLocks.count > 0;
+
 export const lockDragCursor = () => {
   if (liveLocks.count > 0) {
     liveLocks = { ...liveLocks, count: liveLocks.count + 1 };

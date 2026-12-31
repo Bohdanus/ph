@@ -1,3 +1,10 @@
+import { KeyboardEventsProvider } from '../../../hooks/useKeyboardEvents.tsx';
+import {
+  claimDocumentGesture,
+  transferDocumentGestureToOperation,
+  releaseDocumentOperation,
+  isDocumentOperationHeld,
+} from '../../../hooks/document-gesture.ts';
 import { fireEvent, render } from '@testing-library/react';
 import { useRef } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -132,6 +139,39 @@ describe('useBarOverflow', () => {
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(more.getAttribute('aria-expanded')).toBe('false');
     expect(document.activeElement).toBe(select);
+  });
+
+  it('leaves a pending edit running when More closes from a range or from body focus', () => {
+    const { getByRole } = render(
+      <KeyboardEventsProvider>
+        <Bar
+          width={300}
+          parts={[
+            { id: 'visible', w: 120, kind: 'select' },
+            { id: 'hidden', w: 240, kind: 'slider' },
+          ]}
+        />
+        <main data-keyboard-canvas="" tabIndex={-1} />
+      </KeyboardEventsProvider>
+    );
+    claimDocumentGesture('paint-stroke', 1);
+    const abort = vi.fn(() => releaseDocumentOperation(ticket!));
+    const ticket = transferDocumentGestureToOperation('paint-stroke', 1, { abort });
+    const more = getByRole('button', { name: 'More' });
+    const slider = getByRole('slider');
+    for (const loseFocus of [false, true]) {
+      fireEvent.click(more);
+      slider.focus();
+      if (loseFocus) slider.blur();
+      fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
+      expect(more).toHaveAttribute('aria-expanded', 'false');
+      expect(abort).not.toHaveBeenCalled();
+      expect(isDocumentOperationHeld()).toBe(true);
+    }
+    getByRole('main').focus();
+    fireEvent.keyDown(getByRole('main'), { key: 'Escape' });
+    expect(abort).toHaveBeenCalledOnce();
+    expect(isDocumentOperationHeld()).toBe(false);
   });
 
   it('moves nothing when the row fits', () => {

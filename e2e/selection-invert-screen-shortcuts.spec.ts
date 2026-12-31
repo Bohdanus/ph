@@ -69,13 +69,25 @@ test.describe('Selection, Invert and screen-mode shortcuts', () => {
 
   test('Tab hides and restores the toolbar, options bar and panels, keeping the menu and status bar', async ({
     page,
-  }) => {
+  }, testInfo) => {
     const toolbar = page.getByTestId('left-sidebar');
     const options = page.locator('[data-chrome="options"]');
     const panels = page.locator('#right-panel');
     const header = page.locator('[data-chrome="header"]');
     const footer = page.locator('footer[data-chrome="footer"]');
 
+    // Observe the browser's startup focus without transferring it.
+    const focus = await page.evaluate(() => {
+      const target = document.activeElement;
+      return {
+        tag: target?.tagName,
+        testId: target?.getAttribute('data-testid'),
+        tabIndex: target?.getAttribute('tabindex'),
+        canvas: target?.hasAttribute('data-keyboard-canvas'),
+        role: target?.getAttribute('role'),
+      };
+    });
+    await testInfo.attach('startup-focus.json', { body: JSON.stringify(focus), contentType: 'application/json' });
     await page.keyboard.press('Tab');
     await expect(toolbar).toBeHidden();
     await expect(options).toBeHidden();
@@ -131,6 +143,7 @@ test.describe('Selection, Invert and screen-mode shortcuts', () => {
     await selectFromFlyout(page, { toolName: 'polygonal-lasso', label: 'Polygonal Lasso Tool' });
     await verifyPrimaryTool(page, 'polygonal-lasso', 'Polygonal Lasso Tool');
 
+    await page.getByTestId('workspace-container').focus();
     await page.keyboard.press('f');
     await page.keyboard.press('f');
 

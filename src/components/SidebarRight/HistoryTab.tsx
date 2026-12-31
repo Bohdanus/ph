@@ -1,3 +1,4 @@
+import { keyboardContext } from '../../hooks/keyboard-ownership.ts';
 import { useEffect, useLayoutEffect, useRef } from 'react';
 import type { KeyboardEvent, MouseEvent } from 'react';
 import { useStore } from '../../contexts/StoreContext.tsx';
@@ -130,7 +131,9 @@ export default function HistoryTab() {
   // from the document shortcuts, which would finish a polygon or take Space for the hand.
   const handleRowKeyDown = (event: KeyboardEvent<HTMLLIElement>, historyId: string) => {
     if (event.target !== event.currentTarget || (event.key !== 'Enter' && event.key !== ' ')) return;
-    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (event.ctrlKey || event.metaKey || event.altKey || event.defaultPrevented) return;
+    const { overlay, composing } = keyboardContext(event.nativeEvent);
+    if (composing || (overlay && !overlay.contains(event.currentTarget))) return;
     event.preventDefault();
     event.stopPropagation();
     if (!event.repeat) handleRewind(historyId);

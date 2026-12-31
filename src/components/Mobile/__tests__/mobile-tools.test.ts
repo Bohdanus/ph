@@ -180,6 +180,17 @@ describe('makeSelectTool', () => {
     }
   });
 
+  it('hands off focus only after a successful selection', () => {
+    const activate = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+    const focus = vi.fn();
+    const select = makeSelectTool(activate, vi.fn());
+    const tool: ToolbarTool = { label: 'Move Tool', name: 'reposition' };
+    select(tool, focus);
+    expect(focus).not.toHaveBeenCalled();
+    select(tool, focus);
+    expect(focus).toHaveBeenCalledOnce();
+  });
+
   it('returns void from the selector function', () => {
     const goToTool = vi.fn();
     const patchToolArgs = vi.fn();

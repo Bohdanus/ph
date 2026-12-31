@@ -297,6 +297,9 @@ describe('RulerToolArea', () => {
     pointer(380, 260);
     fireEvent.pointerMove(area, { pointerId: 1 });
     expect(lineAt(el)?.end).toEqual({ x: 380, y: 260 });
+    const slider = render(<input type="range" />);
+    expect(fireEvent.keyDown(slider.getByRole('slider'), { key: 'Escape' })).toBe(true);
+    expect(lineAt(el)?.end).toEqual({ x: 380, y: 260 });
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(lineAt(el)).toEqual({ start: { x: 100, y: 100 }, end: { x: 300, y: 100 } });
 

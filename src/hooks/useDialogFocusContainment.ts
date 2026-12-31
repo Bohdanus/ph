@@ -1,21 +1,13 @@
+import {
+  invalidateKeyboardPresses,
+  keyboardContext,
+  openPanels,
+  topDialog,
+  withinPanel,
+} from './keyboard-ownership.ts';
 import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, RefObject } from 'react';
 
-/**
- * Focus ownership for a modal dialog panel: the app's whole shortcut layer is one
- * document-level keydown listener whose only suppression test is `isEditableTarget`, which
- * is true for textarea, contenteditable, text-like inputs and select. A button is not
- * text-like, and `<body>` is not either, so a dialog has to own its keyboard — focus must
- * start on a text-like control, no keydown from inside it may reach document, and focus
- * must never end up outside the panel, because a keydown from outside is invisible to the
- * overlay's own React handler and so both Tab and Cmd+Z would escape while the dialog is
- * still up.
- *
- * This module is the single implementation of that. `SaveDialog` and `NewImageDialog`
- * both take their behaviour from it, and it takes SaveDialog's, which is the corrected
- * one: a `<body>`-targeted Escape is dispatched to `onEscape` rather than swallowed, and
- * the Tab wrap only ever lands on a control that accepts focus.
- */
 const TEXT_LIKE_FOCUSABLE = 'select, textarea, input[type="number"], input[type="text"], input:not([type])';
 const ANY_FOCUSABLE = 'select, input, textarea, button, [tabindex]:not([tabindex="-1"])';
 
@@ -50,18 +42,7 @@ const pullFocusIntoPanel = (panel: HTMLElement, lastFocused: HTMLElement | null)
   }
 };
 
-/**
- * The dialogs open now. Two can be open at once (the recovery prompt arrives while New is up), and two that both pull
- * focus back chase each other until the stack runs out, each swallowing the other's keys. Only the one on top owns focus
- * and keys (PEWORK-1496). Every dialog that can share the screen is drawn in document order, so that is the last one: a
- * dialog drawn under a later one by a higher z-index would need this to compare that too.
- */
-const openPanels = new Map<HTMLElement, { opener: HTMLElement | null; takeFocus: () => void }>();
-const isTopPanel = (panel: HTMLElement) =>
-  [...openPanels.keys()].every(
-    (other) => other === panel || (other.compareDocumentPosition(panel) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
-  );
-const topPanel = () => [...openPanels].find(([panel]) => isTopPanel(panel))?.[1];
+const isTopPanel = (panel: HTMLElement) => topDialog() === panel;
 
 export interface DialogFocusContainment {
   /** Attach to the `role="dialog"` element; every containment check is scoped to it. */
@@ -104,6 +85,7 @@ export function useDialogFocusContainment({
       opener: document.activeElement as HTMLElement | null,
       takeFocus: () => pullFocusIntoPanel(panel, lastFocusedRef.current),
     };
+    invalidateKeyboardPresses();
     openPanels.set(panel, entry);
 
     // Containment, leg 1: a click on the panel's own non-interactive text (a title, a
@@ -112,7 +94,7 @@ export function useDialogFocusContainment({
     // arm, not leg 2, that has to catch it.
     const onFocusOut = (event: FocusEvent) => {
       const next = event.relatedTarget;
-      if (next instanceof Node && panel.contains(next)) return;
+      if (next instanceof Node && withinPanel(panel, next)) return;
       if (isTopPanel(panel)) pullFocusIntoPanel(panel, lastFocusedRef.current);
     };
     // Containment, leg 2: anything that focuses an element outside the panel, whether a
@@ -121,7 +103,7 @@ export function useDialogFocusContainment({
     // where they were instead of on the first focusable.
     const onFocusIn = (event: FocusEvent) => {
       const target = event.target;
-      if (target instanceof Node && panel.contains(target)) {
+      if (target instanceof Node && withinPanel(panel, target)) {
         if (target instanceof HTMLElement) lastFocusedRef.current = target;
         return;
       }
@@ -134,7 +116,9 @@ export function useDialogFocusContainment({
     // their keydowns have to die for the same reason they die inside the panel.
     const onDocumentKeyDown = (event: KeyboardEvent) => {
       const target = event.target;
-      if (!isTopPanel(panel) || (target instanceof Node && panel.contains(target))) return;
+      const context = keyboardContext(event);
+      if (context.overlay !== panel || (target instanceof Node && panel.contains(target))) return;
+      if (context.composing || event.defaultPrevented) return;
       // Every key from outside the panel is still suppressed against the app's own
       // listeners — that is the point of the capture phase — but Escape has to be
       // dispatched from here too, because a keydown whose target is <body> never reaches
@@ -147,7 +131,7 @@ export function useDialogFocusContainment({
       }
       event.stopPropagation();
       event.preventDefault();
-      if (event.key === 'Escape') onEscapeRef.current();
+      if (event.key === 'Escape' && !event.repeat) onEscapeRef.current();
     };
 
     document.addEventListener('focusin', onFocusIn);
@@ -183,8 +167,8 @@ export function useDialogFocusContainment({
           : returnFocusTarget;
       if (target?.isConnected && !target.matches(':disabled')) target.focus();
       // A dialog still open takes the focus back if it did not return to it.
-      const next = topPanel();
-      next?.takeFocus();
+      const next = topDialog();
+      if (next) openPanels.get(next)?.takeFocus();
       if (previouslyFocused && target === previouslyFocused && returnFocusTarget) {
         const opener = previouslyFocused;
         const fallback = returnFocusTarget;
@@ -202,16 +186,12 @@ export function useDialogFocusContainment({
   }, [returnFocusRef]);
 
   const handleKeyDown = useCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
-    // Safe here because every app-level keydown listener (document in
-    // useKeyboardEvents, window in SidebarLeft, ShapeToolArea and Transform) is an
-    // ancestor in the bubble phase, and the dialog is their descendant. Stopping here is
-    // what makes the buttons inside the dialog safe too, since a button is not a text-like
-    // control and would otherwise re-open the shortcut hole. The only other place a
-    // keydown is stopped is the document capture arm above, for a target that never
-    // reaches this handler.
+    const context = keyboardContext(event.nativeEvent);
+    if (context.overlay !== panelRef.current || context.composing) return;
     event.stopPropagation();
+    if (event.defaultPrevented) return;
     if (event.key === 'Escape') {
-      onEscapeRef.current();
+      if (!event.repeat) onEscapeRef.current();
       return;
     }
     if (event.key !== 'Tab') return;

@@ -19,8 +19,12 @@ export function isPanelToggleTarget(target: EventTarget | null, focusedByPointer
   if (target === null || target === document.body || target === document.documentElement) return true;
   if (!(target instanceof Element)) return false;
   if (target.matches(INTERACTIVE_CONTROL)) return false;
-  if (target.closest('[data-testid="workspace-container"]') === null) return false;
+  const workspace = target.closest('main[data-keyboard-canvas]');
+  if (!workspace) return false;
 
+  // Opening a document can focus the workspace itself. It is outside
+  // sequential navigation, unlike the tabbable Hand and Zoom surfaces.
+  if (target === workspace && target.getAttribute('tabindex') === '-1') return true;
   return !target.hasAttribute('tabindex') || focusedByPointer;
 }
 

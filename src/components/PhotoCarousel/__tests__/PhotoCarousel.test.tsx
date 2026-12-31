@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { KeyboardEventsProvider, useKeyDownShortcut } from '../../../hooks/useKeyboardEvents.tsx';
 import PhotoCarousel, { type PhotoCarouselPhoto } from '../PhotoCarousel.tsx';
 import { DWELL_MS, SCALE_BY_DISTANCE, scaleAt, SIDE_ROOM_PX, THUMB_SIZE } from '../magnification.ts';
 import { stripWheelDelta, WHEEL_LINE_PX, wheelDeltaPx } from '../wheelScroll.ts';
@@ -282,6 +283,32 @@ describe('PhotoCarousel keyboard', () => {
     await user.keyboard(key);
     expect(onActivate.mock.calls).toEqual([['b']]);
     expect(onRequestClose).not.toHaveBeenCalled();
+  });
+
+  it('keeps tab activation and arrows local with a canvas draft pending', async () => {
+    const user = userEvent.setup();
+    const draft = vi.fn();
+    function Draft() {
+      useKeyDownShortcut({ key: 'Enter', preventDefault: true, mutatesDocument: false, onKeyDown: draft });
+      useKeyDownShortcut({ key: 'ArrowRight', preventDefault: true, onKeyDown: draft });
+      useKeyDownShortcut({ key: ' ', preventDefault: true, onKeyDown: draft });
+      return null;
+    }
+    render(
+      <KeyboardEventsProvider>
+        <Draft />
+        <main data-keyboard-canvas="" tabIndex={-1} />
+        <PhotoCarousel photos={[A, B, C]} activeId="a" onActivate={onActivate} onRequestClose={onRequestClose} />
+      </KeyboardEventsProvider>
+    );
+    act(() => tabs()[0].focus());
+    await user.keyboard('{ArrowRight}{Enter}{ArrowRight} ');
+    expect(onActivate.mock.calls).toEqual([['b'], ['c']]);
+    expect(onRequestClose).not.toHaveBeenCalled();
+    expect(draft).not.toHaveBeenCalled();
+    screen.getByRole('main').focus();
+    await user.keyboard('{Enter}');
+    expect(draft).toHaveBeenCalledOnce();
   });
 
   it('plain focus changes never activate or close', () => {

@@ -26,7 +26,7 @@ const SPACE_NATIVE_CONTROL_SELECTOR = [
   '[role="treeitem"]',
 ].join(',');
 
-function isContentEditableTarget(target: Element): boolean {
+export function isContentEditableTarget(target: Element): boolean {
   let ancestor: Element | null = target;
   while (ancestor) {
     if (ancestor.hasAttribute('contenteditable')) {

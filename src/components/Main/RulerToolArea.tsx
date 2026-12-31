@@ -1,3 +1,4 @@
+import { canvasKey } from '../../hooks/keyboard-ownership.ts';
 import { useEffect, useRef, type PointerEvent, type RefObject } from 'react';
 
 import { usePointerPosition, type PointerLossOutcome } from '../../hooks/usePointerPosition.ts';
@@ -398,7 +399,10 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && draftRef.current) cancelGesture();
+      if (event.key === 'Escape' && !event.repeat && draftRef.current && canvasKey(event)) {
+        event.preventDefault();
+        cancelGesture();
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {

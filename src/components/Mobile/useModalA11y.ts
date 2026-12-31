@@ -1,3 +1,4 @@
+import { invalidateKeyboardPresses, keyboardContext } from '../../hooks/keyboard-ownership.ts';
 import { useEffect, useRef, type RefObject } from 'react';
 
 const FOCUSABLE_SELECTOR = [
@@ -64,16 +65,20 @@ export function useModalA11y(
 
   useEffect(() => {
     if (!isOpen) return;
-
+    invalidateKeyboardPresses();
     const panel = panelRef.current;
     const activeElement = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     restoreFocusRef.current = activeElement;
     if (!activeElement || !panel?.contains(activeElement)) panel?.focus();
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      const context = keyboardContext(event);
+      if (event.defaultPrevented) return;
+      if (context.overlay && panel && !context.overlay.contains(panel)) return;
       const dialog = event.target instanceof Element ? event.target.closest('[aria-modal="true"]') : null;
       if (dialog && !dialog.contains(panel)) return;
       if (ownsKeyboard) event.stopPropagation();
+      if (context.composing) return;
 
       const underPrompt = () =>
         [...document.querySelectorAll('[role="alertdialog"][aria-modal="true"]')].some(
@@ -82,7 +87,7 @@ export function useModalA11y(
 
       if (event.key === 'Escape') {
         event.preventDefault();
-        if (!underPrompt()) onCloseRef.current();
+        if (!event.repeat && !underPrompt()) onCloseRef.current();
         return;
       }
 

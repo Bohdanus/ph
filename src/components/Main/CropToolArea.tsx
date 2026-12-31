@@ -1,3 +1,4 @@
+import { canvasKey } from '../../hooks/keyboard-ownership.ts';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { isEqual } from 'lodash-es';
 import { ROTATE_HANDLE_OFFSET, useRect } from '../../hooks/useRect.ts';
@@ -397,27 +398,7 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      // The Delete Cropped Pixels box keeps focus after a click, and Enter must still apply the crop.
-      if (
-        (event.target instanceof HTMLInputElement && event.target.id !== 'crop-delete-pixels') ||
-        event.target instanceof HTMLTextAreaElement ||
-        event.target instanceof HTMLSelectElement ||
-        // A layer name being renamed: its letters, Enter and Escape are text editing.
-        (event.target instanceof Element && event.target.closest('[contenteditable="true"]') !== null) ||
-        // A focused History row's Enter goes back to that state (PEWORK-1861).
-        (event.key === 'Enter' && event.target instanceof Element && event.target.closest('[data-enter-activates]'))
-      )
-        return;
-      // A dialog or the mobile menu owns the keyboard while it is open. This listener is at window capture, ahead
-      // of the modal's own handlers, so it would otherwise commit or cancel a crop behind it and swallow the key.
-      if (document.querySelector('[aria-modal="true"]')) return;
-      // The autosave notice's buttons keep their Enter (PEWORK-1870). Opt-in, not every button: after one of the crop
-      // options, which can keep focus, Enter still applies the crop.
-      if (event.key === 'Enter' && event.target instanceof Element && event.target.closest('[data-own-enter]')) return;
-      // An open popover dismisses itself on Escape and keeps the draft (PEWORK-1895).
-      if (event.key === 'Escape' && event.target instanceof Element && event.target.closest('[data-own-escape]'))
-        return;
-      if (event.key === 'Escape' && document.querySelector('[data-escape-first]')) return;
+      if (!canvasKey(event) || event.repeat) return;
       // A modified O is the browser's (Open), not the overlay cycle.
       if (event.key.toLowerCase() === 'o' && !event.ctrlKey && !event.metaKey && !event.altKey) {
         event.preventDefault();
@@ -452,7 +433,7 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
         cropKeysRef.current.commit();
       } else if (event.key === 'Escape') {
         // A key still held after it dismissed something must not go on to cancel the crop.
-        if (event.repeat || !cropKeysRef.current.hasDraft) return;
+        if (!cropKeysRef.current.hasDraft) return;
         event.preventDefault();
         event.stopPropagation();
         cropKeysRef.current.cancel();

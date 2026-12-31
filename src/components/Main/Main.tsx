@@ -1,3 +1,4 @@
+import { canvasKey, focusWorkspace, invalidateKeyboardPresses } from '../../hooks/keyboard-ownership.ts';
 import { noteDocumentRequest } from '../../hooks/document-requests.ts';
 import { DocumentSurface } from './DocumentSurface.tsx';
 import { publishDocumentSurfaces } from '../../util/document-surfaces.ts';
@@ -58,7 +59,11 @@ import { absoluteViewZoom, DEFAULT_VIEW_STATE, effectiveViewZoom } from '../../c
 import { useDevicePixelRatio } from '../../hooks/useDevicePixelRatio.ts';
 import { useWorkspaceFitScale } from '../../hooks/useWorkspaceFitScale.ts';
 import { isDocumentGestureOpen, subscribeDocumentGesture } from '../../hooks/document-gesture.ts';
-import { beginTemporaryHandFromSpace, setTemporaryHandActive } from '../../hooks/temporary-hand.ts';
+import {
+  beginTemporaryHandFromSpace,
+  isTemporaryHandActive,
+  setTemporaryHandActive,
+} from '../../hooks/temporary-hand.ts';
 import { useCanvasTouchNavigation } from '../../hooks/useCanvasTouchNavigation.ts';
 import { SELECTION_PRESERVING_TOOL_NAMES } from '../../util/selection-tool-support.ts';
 import { carriesFiles } from '../../util/file-drop-guard.ts';
@@ -124,6 +129,16 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
   const shellHeadingRef = useRef<HTMLHeadingElement>(null);
   const startHeadingRef = useRef<HTMLHeadingElement>(null);
   const wasShellShown = useRef(false);
+  const previousDocument = useRef({ documentId, documentRevision });
+  useLayoutEffect(() => {
+    const previous = previousDocument.current;
+    if (previous.documentId === documentId && previous.documentRevision === documentRevision) return;
+    invalidateKeyboardPresses();
+    previousDocument.current = { documentId, documentRevision };
+    // A completed File > Open replaces the document after the menu and
+    // chooser are gone. Only reclaim a vacant page, never a focused control.
+    if (hasImage && document.activeElement === document.body) focusWorkspace();
+  }, [documentId, documentRevision, hasImage]);
   const shellShown = !hasImage && !isCheckingAutosave && parkedShell;
   // The shell replaces the canvas and, once its last photo closes, the start page replaces it: lost focus follows.
   useEffect(() => {
@@ -152,7 +167,7 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (!beginTemporaryHandFromSpace(event, hasImage, toolName)) return;
+      if (!canvasKey(event, isTemporaryHandActive()) || !beginTemporaryHandFromSpace(event, hasImage, toolName)) return;
       setSpacePressed(true);
     };
     const handleKeyUp = (event: KeyboardEvent) => {
@@ -166,12 +181,12 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
       setSpacePressed(false);
     };
     window.addEventListener('keydown', handleKeyDown);
-    window.addEventListener('keyup', handleKeyUp);
+    window.addEventListener('keyup', handleKeyUp, true);
     window.addEventListener('blur', handleBlur);
     return () => {
       setTemporaryHandActive(false);
       window.removeEventListener('keydown', handleKeyDown);
-      window.removeEventListener('keyup', handleKeyUp);
+      window.removeEventListener('keyup', handleKeyUp, true);
       window.removeEventListener('blur', handleBlur);
     };
   }, [hasImage, toolName]);
@@ -654,6 +669,8 @@ const Main = ({ chooserFocusRef }: MainProps = {}) => {
       // lets the e2e suite name that element instead of selecting a bare `main` tag and
       // trusting that it is the one the fit was computed from.
       data-testid="workspace-container"
+      data-keyboard-canvas={hasImage ? '' : undefined}
+      tabIndex={hasImage ? -1 : undefined}
       data-file-drop-target=""
       data-view-pan-x={String((viewState ?? DEFAULT_VIEW_STATE).panX)}
       data-view-pan-y={String((viewState ?? DEFAULT_VIEW_STATE).panY)}

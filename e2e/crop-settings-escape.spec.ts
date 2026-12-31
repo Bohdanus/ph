@@ -29,12 +29,12 @@ test('Escape in the Crop settings popover closes it and keeps the pending crop',
   await expect(popover).toHaveCount(0);
   await expect(settings).toBeFocused();
   // The draft survived, so there is still something for Enter to apply.
-  await settings.blur();
+  await page.getByTestId('workspace-container').focus();
   await page.keyboard.press('Enter');
   await expect(historyRows).toHaveCount(before + 1);
 });
 
-test('a second Escape, with the popover closed, cancels the crop', async ({ page }) => {
+test('a fresh canvas Escape, with the popover closed, cancels the crop', async ({ page }) => {
   const { historyRows, settings, popover } = await drawPendingCrop(page);
   const before = await historyRows.count();
   await settings.focus();
@@ -44,8 +44,9 @@ test('a second Escape, with the popover closed, cancels the crop', async ({ page
   await page.keyboard.press('Escape');
   await expect(popover).toHaveCount(0);
   await page.keyboard.press('Escape');
-
-  await settings.blur();
+  await expect(page.getByRole('button', { name: 'Apply', exact: true })).toBeEnabled();
+  await page.getByTestId('workspace-container').focus();
+  await page.keyboard.press('Escape');
   await page.keyboard.press('Enter');
   await expect(historyRows, 'nothing left to apply').toHaveCount(before);
 });

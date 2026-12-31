@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { StrictMode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { KeyboardEventsProvider, useKeyDownShortcut } from '../../../../hooks/useKeyboardEvents.tsx';
 import FilterGallery from '../FilterGallery.tsx';
 import type { FilterStack } from '../../../../filters/filter-stack.ts';
 import {
@@ -81,6 +82,36 @@ describe('FilterGallery', () => {
     hooks.toolArgs = { toolName: 'filter', stack: stackOf('f1') };
     hooks.refusal = null;
     hooks.status = null;
+  });
+
+  it('allows tool selection on Gallery buttons while preserving local keys, controls and composition', () => {
+    const switchTool = vi.fn();
+    const canvasCommand = vi.fn();
+    function Bindings() {
+      useKeyDownShortcut({ key: 'v', scope: 'tool', mod: false, onKeyDown: switchTool });
+      useKeyDownShortcut({ key: 'Enter', onKeyDown: canvasCommand });
+      useKeyDownShortcut({ key: 'Escape', onKeyDown: canvasCommand });
+      useKeyDownShortcut({ key: ' ', onKeyDown: canvasCommand });
+      return null;
+    }
+    render(
+      <KeyboardEventsProvider>
+        <Bindings />
+        <FilterGallery />
+      </KeyboardEventsProvider>
+    );
+    const add = screen.getByRole('button', { name: 'Add Invert' });
+    add.focus();
+    fireEvent.keyDown(add, { key: 'v', isComposing: true });
+    expect(switchTool).not.toHaveBeenCalled();
+    for (const key of ['Enter', 'Escape', ' ']) expect(fireEvent.keyDown(add, { key })).toBe(true);
+    expect(canvasCommand).not.toHaveBeenCalled();
+    fireEvent.keyDown(add, { key: 'v' });
+    expect(switchTool).toHaveBeenCalledOnce();
+    const checkbox = screen.getByRole('checkbox', { name: 'Show Invert' });
+    checkbox.focus();
+    fireEvent.keyDown(checkbox, { key: 'v' });
+    expect(switchTool).toHaveBeenCalledOnce();
   });
 
   it('empties its stack when the hook discards the draft, so Apply is disabled until a filter is added', () => {
