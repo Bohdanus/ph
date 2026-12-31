@@ -14,7 +14,7 @@ import type { Selection, Size } from './general-types.ts';
 import { getWorkspaceLedger } from './open-admission-gate.ts';
 
 /** The visited byte and the Int32 queue entry of the flood-fill workspace. */
-const FLOOD_BYTES_PER_PIXEL = 5;
+export const FLOOD_BYTES_PER_PIXEL = 5;
 /** The preview mask byte and its Uint32 count, both absent while the preview mask is the mask itself. */
 const PREVIEW_BYTES_PER_PIXEL = 5;
 /** An edge-map entry, its loop vertex and the copies of that vertex made on the way to a selection. */
@@ -22,7 +22,7 @@ const TRACE_BYTES_PER_EDGE = 256;
 /** The bounded seed caches and fill signatures. */
 const SEED_CACHE_BYTES = 512 * 1024;
 /** Packed bytes, binary text and base64 text of a mask too complex to trace, in multiples of its packed size. */
-const ENCODE_COPIES = 5;
+export const ENCODE_COPIES = 5;
 /** Binary text, cached bytes and the reader's copy of a packed mask. */
 const DECODE_COPIES = 3;
 /** The absolute and the frame-local copy of one point of a vector selection. */
@@ -31,8 +31,8 @@ const BASE_BYTES_PER_POINT = 128;
 const OUTLINE_STRIP_ROWS = 64;
 
 const sum = (...bytes: number[]): number => bytes.reduce(checkedAdd, 0);
-const packedBytes = (pixels: number): number => Math.ceil(pixels / 8);
-const edgeMapBytes = (pixels: number): number =>
+export const packedBytes = (pixels: number): number => Math.ceil(pixels / 8);
+export const edgeMapBytes = (pixels: number): number =>
   checkedMul(Math.min(MAX_VECTOR_SELECTION_BOUNDARY_EDGES, checkedMul(pixels, 4)), TRACE_BYTES_PER_EDGE);
 
 /** What turning the active selection into the stroke's starting mask holds, the mask included. */

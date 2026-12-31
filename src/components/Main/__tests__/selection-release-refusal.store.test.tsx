@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMockImageBitmap, createMockOffscreenCanvas } from '../../../__tests__/fixtures/canvas.ts';
 import { createMockLayer } from '../../../__tests__/fixtures/layer.ts';
 import { installPixelCanvasElement } from '../../../__tests__/fixtures/pixelCanvas.ts';
+import { pageView } from '../../../contexts/open-physical-scope.ts';
 import { StoreProvider, useStore } from '../../../contexts/StoreContext.tsx';
 import { useSelectionHistory } from '../../../contexts/useSelectionHistory.ts';
 import {
@@ -324,11 +325,13 @@ describe('a one-press selection', () => {
     expect(live().selections.map(({ pos }) => pos.y)).toEqual([before.y + 10]);
   });
 
-  it('leaves the document alone when a magic wand click is refused', () => {
+  it('leaves the document alone when a magic wand click is refused', async () => {
     const element = mount(MagicWandToolArea as Area, wandArgs);
     duringRelease(() => void pointer(element, 'pointerdown', 10, 10));
     expectRefused();
     expect(live().selectionDraft.status).toBe('idle');
+    // The accepted edit is composed in the background and holds the page, which the wand waits for (PEWORK-2051).
+    await act(() => vi.waitFor(() => expect(pageView().heavyHeld()).toBe(false)));
     pointer(element, 'pointerdown', 10, 10);
     expect(live().selections).toHaveLength(1);
   });
