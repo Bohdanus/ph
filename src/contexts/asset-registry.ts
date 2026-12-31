@@ -759,12 +759,14 @@ class RuntimeAssetRegistry {
     this.#heldReleases.add(documentId);
   }
 
-  /** Runs the releases held for a document, once. Call when everything they pay for is gone. */
+  /**
+   * Runs the releases held for a document, once. Call when everything they pay for is gone. A call with no hold
+   * outstanding does nothing. Holds are not told apart: a late call made while a reopened id is held takes that hold.
+   */
   settleDocumentReleases(documentId: string): void {
     const waiting = this.#awaitingSettlement.get(documentId);
     if (!waiting) {
-      this.#heldReleases.delete(documentId);
-      this.#runDocumentReleases(documentId);
+      if (this.#heldReleases.delete(documentId)) this.#runDocumentReleases(documentId);
       return;
     }
     // What was disposed is settled; a hold or a release of the reopened id stays where it is.
@@ -772,16 +774,6 @@ class RuntimeAssetRegistry {
     // A second hold taken before any reopen was for what is being settled now.
     if (this.#disposedDocuments.has(documentId)) this.#heldReleases.delete(documentId);
     for (const group of waiting) this.#runOrDefer(group);
-  }
-
-  /** Sets the disposed incarnation's releases aside until its caller settles them. */
-  #sealReleases(documentId: string): void {
-    const group = this.#documentReleases.get(documentId);
-    if (!group) return;
-    this.#documentReleases.delete(documentId);
-    const waiting = this.#awaitingSettlement.get(documentId);
-    if (waiting) waiting.push(group);
-    else this.#awaitingSettlement.set(documentId, [group]);
   }
 
   disposeDocument(documentId: string): void {
@@ -796,7 +788,19 @@ class RuntimeAssetRegistry {
       open.shared.clear();
     }
     this.#openTransactions.delete(documentId);
-    // Detach every obligation before invoking user-provided close callbacks.
+    // Detach every obligation before invoking user-provided close callbacks. The release group goes with them, so
+    // nothing a callback registers under this id can join it, and it stays owed until every close here was tried.
+    const group = this.#documentReleases.get(documentId);
+    this.#documentReleases.delete(documentId);
+    const held = this.#heldReleases.delete(documentId);
+    if (group) {
+      group.owed += 1;
+      if (held) {
+        const waiting = this.#awaitingSettlement.get(documentId);
+        if (waiting) waiting.push(group);
+        else this.#awaitingSettlement.set(documentId, [group]);
+      }
+    }
     const steps: Array<() => void> = [];
     for (const entry of this.#assets.values()) {
       if (!entry.baselineDocuments.delete(documentId)) continue;
@@ -807,8 +811,12 @@ class RuntimeAssetRegistry {
       entry.invalidated = true;
       if (entry.retainCount === 0) steps.push(() => this.#removeCacheEntry(key, entry));
     }
-    if (this.#heldReleases.delete(documentId)) this.#sealReleases(documentId);
-    else steps.push(() => this.#runDocumentReleases(documentId));
+    if (group)
+      steps.push(() => {
+        group.owed -= 1;
+        // A held group runs here only if it was settled from inside one of the closes above.
+        if (!held || group.due) this.#runOrDefer(group);
+      });
     finishDisposals(steps);
   }
 

@@ -104,7 +104,7 @@ describe('raw AssetRegistry generation boundary', () => {
     });
 
     // Raw API witness. A semantic owner may instead refuse the reentrant reopen before allocation.
-    it.fails('cannot credit the reopened generation while its adopted bitmap remains live', () => {
+    it('cannot credit the reopened generation while its adopted bitmap remains live', () => {
       expectLive(reopened);
       expectRetainedCharge(reopened);
     });
@@ -154,7 +154,7 @@ describe('raw AssetRegistry generation boundary', () => {
       expect(ledger.snapshot().liveBytes).toBe(0);
     });
 
-    it.fails('cannot let repeated old settlement credit the reopened holder', () => {
+    it('cannot let repeated old settlement credit the reopened holder', () => {
       expectLive(reopened);
       expectRetainedCharge(reopened);
     });
