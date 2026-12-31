@@ -7,8 +7,8 @@
  * provider and its Save dialog. MOCKED: the renderer (counted: a step that reaches it counts as painted), the autosave
  * slot, the PSD encoder and the file writer. No pixels on screen, IndexedDB record or saved file is claimed here.
  *
- * INJECTED: the Open is reserved from inside the Store's synchronous conversion of the step. No product code is known to
- * reserve from there; this pins what the Store does if anything does.
+ * INJECTED: an Open takes the page from inside the Store's synchronous conversion of the step. No product code is known to
+ * start one from there; this pins what the Store does if anything does.
  */
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { useLayoutEffect } from 'react';
@@ -137,7 +137,7 @@ async function mountWithAnInvert() {
   await pass(AUTOSAVE_DUE);
 }
 
-/** Reserves an Open from inside the next conversion the Store makes; `release` gives the reservation up. */
+/** Starts an Open, decoding, from inside the next conversion the Store makes; `release` ends it. */
 function interruptNextConversion() {
   const lane = createOpenDecodeLane(
     vi.fn(),
@@ -160,7 +160,7 @@ function interruptNextConversion() {
 
 /**
  * Undo, or undo then redo. The step under test is the last one; with `interrupted`, an Open arrives during it and gives the
- * page back afterwards. Says whether that step reached the renderer.
+ * page back afterwards. Says whether the step had reached the renderer by then.
  */
 async function takeStep(command: 'undo' | 'redo', interrupted: boolean) {
   await mountWithAnInvert();
@@ -175,12 +175,17 @@ async function takeStep(command: 'undo' | 'redo', interrupted: boolean) {
   expect(autosavedIndex()).toBe(from);
   const open = interrupted ? interruptNextConversion() : null;
   vi.mocked(drawLayersToCanvas).mockClear();
-  await act(async () => {
-    await probe.history[command]();
-  });
+  try {
+    await act(async () => {
+      await probe.history[command]();
+    });
+    await pass();
+  } finally {
+    open?.release();
+  }
+  // Read once the Open has let go, so a step that waits for that before painting still counts as painted.
   await pass();
   const drawn = vi.mocked(drawLayersToCanvas).mock.calls.length > 0;
-  open?.release();
   return { from, to: from + (command === 'undo' ? -1 : 1), drawn, attempted: open?.attempted() ?? false };
 }
 
