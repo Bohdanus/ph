@@ -22,6 +22,7 @@ import { StoreProvider, useStore } from '../StoreContext.tsx';
 import type { ToolArgs } from '../tool-types.ts';
 import { useHistory } from '../useHistory.ts';
 import { useLayers } from '../useLayer.ts';
+import { pageView } from '../open-physical-scope.ts';
 
 const size = { width: 3, height: 2 };
 const frame = documentFrameFromSize(size);
@@ -382,11 +383,10 @@ describe('a newer Undo that fails after its first replayed stroke painted, over 
 });
 
 /**
- * B is the opened photo with a promoted bitmap, C a rename whose background presentation is still composing. Then
- * Undo to B is accepted, Redo to C is held, and C's own presentation finishes. `refusedFirst` puts a refused Undo before
- * that: it leaves the durable status unavailable, which restarts `durableRevision`.
+ * B is the opened photo with a promoted bitmap, C a rename whose background presentation is still composing and so holds
+ * the page. Then Undo to B is accepted. `refusedFirst` puts a refused Undo before that.
  */
-async function appendWhileHeld(photo: Photo, refusedFirst: boolean) {
+async function undoneWhileAppending(photo: Photo, refusedFirst: boolean) {
   act(() => void photo.api().app.goToTool('hand'));
   await settle();
   factory.holding = true;
@@ -412,50 +412,47 @@ async function appendWhileHeld(photo: Photo, refusedFirst: boolean) {
   const accepted = photo.state();
   const rollbackCaches = cachesOf(photo.layer());
   expect(rollbackCaches.length).toBeGreaterThan(0);
-
-  factory.holding = true;
-  let navigation!: Promise<void>;
-  await act(async () => {
-    navigation = photo.api().history.redo();
-  });
-  await vi.waitFor(() => expect(factory.parked.length).toBeGreaterThan(0));
-  const held = factory.parked.splice(0);
-  factory.holding = false;
-  await act(async () => {
-    for (const { go } of append) go();
-  });
-  await settle();
-  expect(photo.pending()).toBe(true);
+  expect(pageView().heavyHeld()).toBe(true); // the append composition has not let go
   return {
     accepted,
     rollbackCaches,
-    resume: async () => {
+    finishAppend: async () => {
       await act(async () => {
-        for (const { go } of held) go();
-        await navigation;
+        for (const { go } of append) go();
       });
       await settle();
     },
   };
 }
 
-describe('a background append presentation that finishes while a Redo is held', () => {
+describe('a background append presentation still composing when a Redo is asked for', () => {
   it.each([false, true])(
-    'after a refused Undo: %s, a refused draw rolls back to B with usable pixels',
+    'after a refused Undo: %s, a refused draw rolls back to B with usable pixels, before and after it finishes',
     async (refused) => {
       vi.spyOn(console, 'error').mockImplementation(() => undefined);
       const photo = await openComposed(`held-append-${refused}`);
-      const { accepted, rollbackCaches, resume } = await appendWhileHeld(photo, refused);
-      // Without the refusal the append's older `durableRevision` fences it; after it the numbers meet again.
-      expect(photo.state().durablePresentation.status).toBe(refused ? 'durable' : 'unpublished');
-      expect(closesOf(rollbackCaches)).toEqual(rollbackCaches.map(() => 0));
+      const { accepted, rollbackCaches, finishAppend } = await undoneWhileAppending(photo, refused);
 
+      factory.holding = true; // a composition asked for by the Redo would park here
       drawAccepted = false;
-      await resume();
-      expect(photo.pending()).toBe(false);
-      expect(photo.state().historyIndex).toBe(accepted.historyIndex);
-      expect(photo.state().layers).toEqual(accepted.layers);
-      expect(bytesOf(photo.layer().tmpCanvas ?? photo.layer().bitmap)).toEqual(paint(255));
+      await act(async () => {
+        await photo.api().history.redo();
+      });
+      await settle();
+      const expectB = () => {
+        expect(photo.pending()).toBe(false);
+        expect(photo.state().historyIndex).toBe(accepted.historyIndex);
+        expect(photo.state().layers).toEqual(accepted.layers);
+        expect(bytesOf(photo.layer().tmpCanvas ?? photo.layer().bitmap)).toEqual(paint(255));
+        expect(closesOf(rollbackCaches)).toEqual(rollbackCaches.map(() => 0));
+        expect(photo.state().durablePresentation.status).toBe('unpublished'); // the late append published nothing
+      };
+      // The Redo asks for no composition while the append holds the page, so there is nothing to hold it on.
+      expect(factory.parked).toEqual([]);
+      expectB();
+      factory.holding = false;
+      await finishAppend();
+      expectB();
       photo.unmount();
       expect(factory.minted.map(({ closes }) => closes)).toEqual(factory.minted.map(() => 1));
     }
@@ -482,13 +479,13 @@ describe('a document made by the New command', () => {
 });
 
 /**
- * Added after an independent review of PEWORK-297. Real compositor and real (soft) bitmaps with TWO navigations parked at
- * once, which the tests above do not do (they park one Undo and fail a newer one before it reaches the compositor), plus the
- * unmount leak check that the test "newer Undo fails after its first replayed stroke painted" lacks. A publish that goes stale
- * while a promotion landed must draw the store's layers, not the replay's. A rejected createImageBitmap, which the card lists as
- * not covered, settles through the legacy fallback: accepted, nothing pending, every minted bitmap closed once.
+ * Added after an independent review of PEWORK-297. Real compositor and real (soft) bitmaps with a second navigation asked
+ * for while one is composing: it asks for no composition and paints at once. Also the unmount leak check that the test
+ * "newer Undo fails after its first replayed stroke painted" lacks. A publish that goes stale while a promotion landed
+ * must draw the store's layers, not the replay's. A rejected createImageBitmap, which the card lists as not covered,
+ * settles through the legacy fallback: accepted, nothing pending, every minted bitmap closed once.
  */
-describe('PEWORK-297 review additions: two navigations parked in the real compositor', () => {
+describe('PEWORK-297 review additions: a second navigation while one is composing', () => {
   /** Undo from the accepted state, held in the compositor; returns the parked requests and the navigation. */
   async function parkUndo(photo: Photo) {
     let navigation!: Promise<void>;
@@ -514,13 +511,15 @@ describe('PEWORK-297 review additions: two navigations parked in the real compos
     factory.holding = true;
     const b = await parkUndo(photo);
     expect(b.requests.length).toBeGreaterThan(0);
-    const a = await parkUndo(photo);
-    expect(photo.state().historyIndex).toBe(0);
-    expect(a.requests.length).toBeGreaterThan(0);
-    factory.holding = false;
+    // One composition at a time: the newer Undo asks for none and paints as it is asked, so the refusal is armed first.
     drawAccepted = false;
     visible = null;
-    await releaseAll(a.requests, a.navigation);
+    const a = await parkUndo(photo);
+    expect(a.requests).toEqual([]);
+    factory.holding = false;
+    await act(async () => {
+      await a.navigation;
+    });
     await settle();
     expect(photo.state().historyIndex).toBe(accepted.historyIndex);
     expect(photo.state().layers).toEqual(accepted.layers);
@@ -676,7 +675,7 @@ describe('PEWORK-297 review additions: two navigations parked in the real compos
     expect(factory.minted.map(({ closes }) => closes)).toEqual(factory.minted.map(() => 1));
   });
 
-  it("B parked, the newer Undo's bitmap request is rejected, then B completes late: the newer one is accepted and B changes nothing", async () => {
+  it("B parked, a newer Undo accepted, then B's bitmap request is rejected late: B changes nothing", async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const photo = await openComposed('pe297-review-rejected-bitmap-newer');
     await photo.stroke(10);
@@ -694,10 +693,10 @@ describe('PEWORK-297 review additions: two navigations parked in the real compos
       a = photo.api().history.undo();
     });
     await settle();
-    const aRequests = requests.splice(0);
+    expect(requests).toEqual([]); // the newer Undo asked for no bitmap: B holds the page
+    expect(bRequests.length).toBeGreaterThan(0);
     factory.holding = false;
     await act(async () => {
-      for (const request of aRequests) request.fail(new Error('createImageBitmap rejected'));
       await a;
     });
     await settle();
@@ -705,7 +704,7 @@ describe('PEWORK-297 review additions: two navigations parked in the real compos
     expect(photo.pending()).toBe(false);
     expect(visible).toEqual(paint(255));
     await act(async () => {
-      for (const request of bRequests) request.ok();
+      for (const request of bRequests) request.fail(new Error('createImageBitmap rejected'));
       await b;
     });
     await settle();
