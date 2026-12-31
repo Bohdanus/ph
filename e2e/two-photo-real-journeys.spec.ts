@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { crc32 } from 'node:zlib';
 import sharp from 'sharp';
 import { expect, test, type Page, type TestInfo } from './fixtures/extended-test';
 import {
@@ -883,4 +884,82 @@ test.describe('two photographs opened through the test-only second-photo profile
     );
     await testInfo.attach('receipt', { path: receiptPath, contentType: 'application/json' });
   });
+});
+
+/**
+ * Header axes against decoded axes, on the browser's own PNG decoder (PEWORK-1838). Both admitted paths take a 7x5
+ * header: File > Open shows the importer's `<img>`, and Add Photo makes a bitmap from it. The raster is two red columns
+ * on blue with one green pixel top right, so a quarter turn clockwise is told apart from the other ways to reach 5x7.
+ */
+const HEADER = { width: 7, height: 5 } as const;
+const TURNED = { width: 5, height: 7 } as const;
+const stored = (x: number, y: number): Rgba =>
+  x === HEADER.width - 1 && y === 0 ? [0, 255, 0, 255] : x < 2 ? [255, 0, 0, 255] : [0, 0, 255, 255];
+
+const raster = (size: { width: number; height: number }, at: (x: number, y: number) => Rgba): number[] =>
+  Array.from({ length: size.width * size.height }, (_, i) => at(i % size.width, Math.floor(i / size.width))).flat();
+const AS_STORED = raster(HEADER, stored);
+const QUARTER_TURNED = raster(TURNED, (x, y) => stored(y, HEADER.height - 1 - x));
+
+/** A big-endian eXIf chunk holding the Orientation tag alone. */
+function orientationChunk(orientation: number): Buffer {
+  const body = Buffer.from([
+    ...Buffer.from('eXIfMM'),
+    ...[0, 42, 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, orientation, 0, 0, 0, 0, 0, 0],
+  ]);
+  const chunk = Buffer.alloc(body.length + 8);
+  chunk.writeUInt32BE(body.length - 4, 0);
+  body.copy(chunk, 4);
+  chunk.writeUInt32BE(crc32(body), body.length + 4);
+  return chunk;
+}
+
+async function writeOrientedPhoto(testInfo: TestInfo, orientation: number | null): Promise<string> {
+  const plain = await sharp(Buffer.from(AS_STORED), { raw: { ...HEADER, channels: 4 } })
+    .png()
+    .toBuffer();
+  // The signature and IHDR are the first 33 bytes; eXIf goes right after them, ahead of the image data.
+  const bytes =
+    orientation === null
+      ? plain
+      : Buffer.concat([plain.subarray(0, 33), orientationChunk(orientation), plain.subarray(33)]);
+  const filePath = testInfo.outputPath('oriented.png');
+  await writeFile(filePath, bytes);
+  return filePath;
+}
+
+test.describe('a PNG with a non-square header through both admitted paths', () => {
+  test.describe.configure({ timeout: INTEGRATION_TEST_TIMEOUT_MS });
+
+  test.beforeEach(async ({ page }) => {
+    await page.goto('/');
+    await expect(getWorkspaceCanvas(page)).toBeVisible();
+    await installWorkspaceLedger(page);
+    await installTestOnlyProfile(page);
+  });
+
+  for (const { orientation, name, size, pixels } of [
+    { orientation: null, name: 'no orientation', size: HEADER, pixels: AS_STORED },
+    { orientation: 1, name: 'eXIf orientation 1', size: HEADER, pixels: AS_STORED },
+    { orientation: 6, name: 'eXIf orientation 6', size: TURNED, pixels: QUARTER_TURNED },
+  ]) {
+    test(`with ${name}, File > Open and Add Photo both show ${size.width}x${size.height}`, async ({
+      page,
+    }, testInfo) => {
+      const filePath = await writeOrientedPhoto(testInfo, orientation);
+
+      // Not the default Brush: its options preview cannot size a surface for a document this small and throws.
+      await clickToolButton(page, 'reposition');
+      await openFile(page, filePath);
+      await expect.poll(() => canvasSize(page), { message: 'the size of the opened photo' }).toEqual(size);
+      await expectCanvas(page, pixels, 'the opened photo');
+
+      // Harness's stand-in for A's charge, which the product does not make.
+      await holdLedgerBytes(page, pixels.length);
+      await addSecondPhoto(page, filePath);
+      await expect.poll(() => canvasSize(page), { message: 'the size of the added photo' }).toEqual(size);
+      await expectCanvas(page, pixels, 'the added photo');
+      await showPhoto(page, 0, pixels, 'A after Add Photo');
+    });
+  }
 });

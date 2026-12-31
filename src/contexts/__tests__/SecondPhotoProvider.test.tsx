@@ -546,6 +546,33 @@ describe('second-photo picker integration', () => {
     expect(bitmapClose).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ['is empty', 0, 0],
+    ['has no numbers', Number.NaN, Number.NaN],
+    ['is turned and one pixel short', SECOND_SIZE.height, SECOND_SIZE.width - 1],
+  ])('refuses a raster that %s before staging it, and closes it once', async (_why, width, height) => {
+    vi.mocked(globalThis.createImageBitmap).mockResolvedValueOnce(bitmapOf(width, height));
+    seedAndPick();
+    await expectRefused('did not match its PNG header');
+    expect(screen.getByTestId('live-file')).toHaveTextContent('a.png');
+    expect(screen.getByTestId('live-dirty')).toHaveTextContent('true');
+    expect(surfaces.cancel).not.toHaveBeenCalled();
+    expect(bitmapClose).toHaveBeenCalledTimes(1);
+  });
+
+  // Open defect (PEWORK-1205 owns the repair): swapped axes are accepted whether or not the file carries an
+  // orientation. The case states the wanted refusal; remove `.fails` when it holds.
+  it.fails('refuses a quarter turn that no orientation in the file accounts for', async () => {
+    // The profile covers the turned size, so only the axes are left to refuse it.
+    admissionMock.reserve.mockResolvedValue({ ...(await admissionMock.reserve()), qualifiesDecoded: () => true });
+    vi.mocked(globalThis.createImageBitmap).mockResolvedValueOnce(bitmapOf(SECOND_SIZE.height, SECOND_SIZE.width));
+    seedAndPick();
+    const tab = () => screen.queryByRole('tab', { name: 'b.png' });
+    // Either outcome ends the wait: the photo gets its tab, or its bitmap is closed.
+    await waitFor(() => expect(tab() !== null || bitmapClose.mock.calls.length > 0).toBe(true));
+    expect(tab()).toBeNull();
+  });
+
   it('does not publish when the reservation was cancelled before adoption', async () => {
     vi.mocked(globalThis.createImageBitmap).mockImplementationOnce(async () => {
       pending!.cancel();
