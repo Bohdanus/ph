@@ -758,11 +758,17 @@ and the pixels stay as they were, and only the raster the call itself built, whi
 private until published, is given back. Both refuse before they build anything while a file
 opens, a release runs, or a semantic command that is not the flush holds the page (they
 ask `refusesEdits`, which says so for every layer writer). The command's own Text flush
-passes `owned` through `commitDirtyTool` to the two leaves: a submit that spends the
-command's one-shot permit on the exact action immediately before it is dispatched (no
-permit, no dispatch). It is the Text draft's commit alone, never another tool's, and nothing
-is permitted for a stretch of code: an independent write made meanwhile, from inside the
-build, is refused.
+passes `owned` through `commitDirtyTool` to the two leaves: the operation the Store's
+authority issued, which spends the command's one-shot permit on the exact action immediately
+before it is dispatched (no permit, no dispatch). A write is believed to be the command's own
+only if `isAdmittedOperation` says so at the entry, before anything is built, closed or
+discarded: the operation is one the authority issued and is still the Store's current, ready
+one (`admits()`, which decides and spends nothing). A callback, an object shaped like an
+operation, a command that ended and one that still waits are none, and the write is refused
+even when no command holds the page; so are the branches that close a Text draft with no
+Store write, and the dry run that keeps previews when it is asked for a Text draft. It is
+the Text draft's commit alone, never another tool's, and nothing is permitted for a stretch
+of code: an independent write made meanwhile, from inside the build, is refused.
 
 **A Text draft is frozen while a command holds the page.** The command reads the draft once,
 through its own flush, so what is typed, pasted, composed or styled after it was asked for

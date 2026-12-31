@@ -2,8 +2,9 @@
  * The two writers of a Text draft, `createLayerFromTool` and `replaceLayerSource`, answer a layer only when the Store accepted it
  * (PEWORK-1672, PEMSG-11263, PEMSG-11295; the failure is PEWORK-1881's). A write the Store refuses leaves the draft, the overlay,
  * the preview, the timeline and the pixels as they were, and gives back only the private raster that it had built. A semantic
- * command that holds the page flushes its own Text through `owned`, a submit that spends its one permit on the exact action: an
- * independent write made meanwhile, from inside the build, is refused. Mounted Store, real page scope and editor authority.
+ * command that holds the page flushes its own Text through `owned`, the operation the Store's authority issued: believed only while
+ * it is the current, ready one, and then spending its one permit on the exact action. An independent write made meanwhile, from inside
+ * the build, is refused. Mounted Store, real page scope and editor authority.
  */
 import { act, renderHook } from '@testing-library/react';
 import type { PropsWithChildren } from 'react';
@@ -218,18 +219,19 @@ describe('a new Text layer', () => {
     const test = setup();
     const before = test.live();
     const command = takeOwn(test.authority);
-    const owned = vi.fn<OwnedSubmit>((action) => command.permit(action));
+    const taken = vi.spyOn(test.authority, 'takePermit');
     test.build.during = () => {
       // A write that is not the flush's: it comes from inside the build, with the command's own permit still unspent.
       test.result.current.dispatch({ type: 'SET_FILE_NAME', payload: 'renamed-during-build.png' });
     };
 
-    const committed = flush(test, owned);
+    const committed = flush(test, command);
 
     expect(committed).not.toBeNull();
     expect(Object.keys(committed ?? {})).toHaveLength(1);
-    expect(owned).toHaveBeenCalledTimes(1);
-    expect(owned.mock.calls[0]?.[0].type).toBe('COMMIT_DOCUMENT_EDIT');
+    const spent = taken.mock.calls.filter(([action], index) => taken.mock.results[index]?.value === true && action);
+    expect(spent, 'one permit was spent').toHaveLength(1);
+    expect(spent[0]?.[0].type).toBe('COMMIT_DOCUMENT_EDIT');
     expect(test.live().history).toHaveLength(before.history.length + 1);
     expect(test.live().history.at(-1)?.actionName).toBe(NEW_LAYER_ACTION);
     expect(test.live().fileName, 'the independent write was refused').toBe(before.fileName);
@@ -239,17 +241,16 @@ describe('a new Text layer', () => {
     ).toBeNull();
   });
 
-  it('is refused before the dispatch when the command\u2019s permit is not given, and keeps everything', () => {
+  it('is refused before the dispatch when the command ends while the draft is built (no permit is given), and keeps everything', () => {
     const test = setup();
     const draft = test.result.current.tool.getToolArgs('text');
     const before = test.live();
     const command = takeOwn(test.authority);
-    const owned = vi.fn<OwnedSubmit>(() => false);
+    test.build.during = () => command.release();
 
-    const committed = flush(test, owned);
+    const committed = flush(test, command);
 
     expect(committed).toBeNull();
-    expect(owned).toHaveBeenCalledTimes(1);
     expect(test.live().history).toBe(before.history);
     expect(test.live().layers).toBe(before.layers);
     expect(test.result.current.tool.getToolArgs('text')).toBe(draft);
@@ -279,10 +280,10 @@ describe('a new Text layer', () => {
     act(() => test.result.current.dispatch({ type: 'SET_TOOL_NAME', payload: 'draw' }));
     const afterSwitch = test.live();
     const command = takeOwn(test.authority);
-    const owned = vi.fn<OwnedSubmit>((action) => command.permit(action));
+    const taken = vi.spyOn(test.authority, 'takePermit');
 
-    expect(flush(test, owned)).toBeNull();
-    expect(owned).not.toHaveBeenCalled();
+    expect(flush(test, command)).toBeNull();
+    expect(taken).not.toHaveBeenCalled();
     expect(test.live().history).toBe(afterSwitch.history);
     expect(afterSwitch.history).toBe(before.history);
     expect(afterSwitch.toolName).toBe('draw');
@@ -348,39 +349,40 @@ describe('a replaced Text source', () => {
     const { layer } = editingAnAcceptedLayer(test);
     const before = test.live();
     const command = takeOwn(test.authority);
-    const owned = vi.fn<OwnedSubmit>((action) => command.permit(action));
+    const taken = vi.spyOn(test.authority, 'takePermit');
     test.build.during = () => {
       test.result.current.dispatch({ type: 'SET_FILE_NAME', payload: 'renamed-during-replace.png' });
     };
 
-    const committed = flush(test, owned);
+    const committed = flush(test, command);
 
     expect(committed).not.toBeNull();
-    expect(owned).toHaveBeenCalledTimes(1);
+    expect(taken.mock.results.filter((result) => result.value === true)).toHaveLength(1);
     expect(test.live().history).toHaveLength(before.history.length + 1);
     expect(test.live().history.at(-1)?.actionName).toBe(REPLACE_LAYER_SOURCE_ACTION);
     expect(test.live().layers[layer.id]?.source).not.toBe(before.layers[layer.id]?.source);
     expect(test.live().fileName).toBe(before.fileName);
   });
 
-  it('is a no-op when the source is the same: the preview it names is dropped, the permit is not spent and no History entry is made', () => {
+  it('is a no-op when the source is the same: the preview it names is dropped, no permit is asked and no History entry is made', () => {
     const test = setup();
     const { layer } = editingAnAcceptedLayer(test);
     const preview = { layer } as never;
     test.result.current.store.previewLayers.current[layer.id] = preview;
     const before = test.live();
-    const owned = vi.fn<OwnedSubmit>(() => true);
+    const command = takeOwn(test.authority);
+    const taken = vi.spyOn(test.authority, 'takePermit');
 
     let answered: Layer | null | undefined;
     act(() => {
       answered = test.result.current.layers.replaceLayerSource(
         layer.id,
         { ...(layer.source as object), kind: 'tool' } as never,
-        owned
+        command
       );
     });
     expect(answered).toBe(test.live().layers[layer.id]);
-    expect(owned).not.toHaveBeenCalled();
+    expect(taken).not.toHaveBeenCalled();
     expect(test.live().history).toBe(before.history);
     expect(test.result.current.store.previewLayers.current[layer.id]).toBeUndefined();
   });
@@ -430,12 +432,131 @@ describe('a Text draft that writes nothing', () => {
       const test = setup();
       const draft = open(test, patch);
       const command = takeOwn(test.authority);
-      const owned = vi.fn<OwnedSubmit>((action) => command.permit(action));
+      const taken = vi.spyOn(test.authority, 'takePermit');
 
-      expect(flush(test, owned), 'the command\u2019s own flush is not refused').not.toBeNull();
-      expect(owned, 'nothing was written, so no permit was spent').not.toHaveBeenCalled();
+      expect(flush(test, command), 'the command\u2019s own flush is not refused').not.toBeNull();
+      expect(taken, 'nothing was written, so no permit was spent').not.toHaveBeenCalled();
       expect(test.result.current.tool.getToolArgs('text')).not.toBe(draft);
       expect(test.overlayContext).toHaveBeenCalled();
+    }
+  );
+});
+
+/**
+ * The write that claims to be a command's own is believed only if it names the operation the Store's authority issued, and that one is
+ * the current, ready one (PEMSG-11349). Anything else, a callback, an object shaped like an operation, a command that ended or that is
+ * still waiting, is an ordinary write: refused while a command holds the page, before anything is built, closed or discarded.
+ */
+describe('a write that claims to be the command\u2019s own', () => {
+  const impostors: Array<[string, () => unknown]> = [
+    ['a callback', () => () => true],
+    ['an object shaped like an operation', () => ({ admits: () => true, permit: () => true, isHeld: () => true })],
+  ];
+
+  it.each(impostors)(
+    'is refused at the entry when it is %s, while another command holds the page, and builds nothing',
+    (_name, make) => {
+      const test = setup();
+      const draft = test.result.current.tool.getToolArgs('text');
+      const before = test.live();
+      const command = takePage('undo');
+      test.processor.mockClear();
+
+      expect(flush(test, make() as OwnedSubmit)).toBeNull();
+
+      expect(test.processor, 'nothing was built').not.toHaveBeenCalled();
+      expect(test.result.current.tool.getToolArgs('text')).toBe(draft);
+      expect(test.overlayContext).not.toHaveBeenCalled();
+      expect(test.live().history).toBe(before.history);
+      command.release();
+    }
+  );
+
+  it.each(impostors)(
+    'is refused when it is %s even when no command holds the page: it is no command',
+    (_name, make) => {
+      const test = setup();
+      const draft = test.result.current.tool.getToolArgs('text');
+      test.processor.mockClear();
+
+      expect(flush(test, make() as OwnedSubmit)).toBeNull();
+
+      expect(test.processor).not.toHaveBeenCalled();
+      expect(test.result.current.tool.getToolArgs('text')).toBe(draft);
+    }
+  );
+
+  it('is refused by each of the two writers of a Text draft on their own, before they build anything', () => {
+    const test = setup();
+    const { layer } = editingAnAcceptedLayer(test);
+    const draft = test.result.current.tool.getToolArgs('text')!;
+    const command = takePage('undo');
+    const lookalike = { admits: () => true, permit: () => true } as unknown as OwnedSubmit;
+    test.processor.mockClear();
+
+    let made: Layer | null | undefined;
+    let replaced: Layer | null | undefined;
+    act(() => {
+      made = test.result.current.layers.createLayerFromTool({ args: draft }, lookalike);
+      replaced = test.result.current.layers.replaceLayerSource(
+        layer.id,
+        {
+          ...(layer.source as object),
+          kind: 'tool',
+          args: { ...(layer.source as { args: object }).args, text: 'other' },
+        } as never,
+        lookalike
+      );
+    });
+
+    expect(made).toBeNull();
+    expect(replaced).toBeNull();
+    expect(test.processor, 'nothing was built').not.toHaveBeenCalled();
+    expect(test.result.current.tool.getToolArgs('text')).toBe(draft);
+    command.release();
+  });
+
+  it('is refused for a command that has ended, and for one that still waits for an earlier holder', () => {
+    const test = setup();
+    const draft = test.result.current.tool.getToolArgs('text');
+    test.processor.mockClear();
+
+    const ended = takeOwn(test.authority);
+    ended.release();
+    expect(flush(test, ended), 'ended').toBeNull();
+
+    const earlier = openPhysicalScope().holdHeavy('background presentation', { optional: true });
+    const waiting = takeOwn(test.authority);
+    expect(waiting.pending()).toBe(true);
+    expect(flush(test, waiting), 'waiting').toBeNull();
+
+    expect(test.processor).not.toHaveBeenCalled();
+    expect(test.result.current.tool.getToolArgs('text')).toBe(draft);
+    waiting.release();
+    earlier?.();
+  });
+
+  it.each(draftsThatWriteNothing)(
+    'cannot close a draft that writes nothing when it is not the command\u2019s own, and neither can the dry run that keeps previews: %s',
+    (_name, patch) => {
+      const test = setup();
+      const draft = test.publishDraft({ rect: { x1: 4, y1: 3, x2: 54, y2: 28 }, ...patch });
+      const command = takePage('undo');
+      test.overlayContext.mockClear();
+      let committed: unknown = 'not asked';
+
+      for (const request of [
+        (): unknown => flush(test, (() => true) as unknown as OwnedSubmit),
+        (): unknown => test.result.current.layers.commitDirtyTool(false, undefined, { preservePreviewState: true }),
+      ]) {
+        act(() => {
+          committed = request();
+        });
+        expect(committed).toBeNull();
+        expect(test.result.current.tool.getToolArgs('text')).toBe(draft);
+        expect(test.overlayContext).not.toHaveBeenCalled();
+      }
+      command.release();
     }
   );
 });

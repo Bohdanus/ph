@@ -5,7 +5,8 @@ import { captureDataToken, checkDataToken } from '../engine/workspace/session-id
 import { useCallback, useEffect, useRef } from 'react';
 import { v4 as uuidv4 } from 'uuid';
 import { isEqual } from 'lodash-es';
-import { useStore, wasDocumentEditAccepted, type PublicAction, type StoreData } from './StoreContext.tsx';
+import { useStore, wasDocumentEditAccepted, type StoreData } from './StoreContext.tsx';
+import { isAdmittedOperation, submitOwnWrite, type EditorOperation } from './editor-authority.ts';
 import type { ReplacementApproval } from './UnsavedChangesContext.tsx';
 import type { BitmapSource, Ctx2D, Pos, RectXY, Size } from './general-types.ts';
 import { useSetToolArgs } from './set-tool-args.ts';
@@ -167,11 +168,13 @@ import {
 type LayerDrawResult = 'rendered' | 'deferred' | 'failed';
 
 /**
- * A semantic command's own submit for one write (PEWORK-1672): called with the EXACT action object right before it is dispatched,
- * it spends the command's one-shot permit on that object, and answers whether it did. False refuses the write, and nothing is
- * dispatched. It is not a general permission: the Text flush alone takes one, and only down to the two leaves that write.
+ * The command that holds the page, named by a write that is its own (PEWORK-1672): the operation the Store's authority issued. Asked
+ * at the entry of the write, before anything is built or discarded: only an operation that is the Store's current one and ready is
+ * believed (a callback, an object shaped like one, an ended or waiting command is none, and the write is refused). Then, with the
+ * EXACT action object right before it is dispatched, it spends the command's one-shot permit on that object; false refuses the write
+ * and nothing is dispatched. It is not a general permission: the Text flush alone takes one, and only down to the two leaves that write.
  */
-export type OwnedSubmit = (action: PublicAction) => boolean;
+export type OwnedSubmit = EditorOperation;
 type SmallCapsDraftPreviewResult = LayerDrawResult | 'unavailable' | 'overlay-deferred';
 type SmallCapsEditLayerMode = 'preserve' | 'show-committed' | 'hide-committed';
 
@@ -461,6 +464,8 @@ export const useLayers = () => {
    * semantic command (a History command) holds the page unless the write is that command's own (`owned`): the draft, the preview
    * and the overlay it was about to consume are then left as they are.
    */
+  /** A write that claims to be a command's own, and is not: refused before anything is built, discarded or closed. */
+  const deniesOwner = (owned: OwnedSubmit | undefined) => owned !== undefined && !isAdmittedOperation(owned);
   const refusesEdits = (owned = false) => (isReleasingBackings?.() ?? false) || (!owned && pageView().operationHeld());
 
   const setToolArgs = useSetToolArgs();
@@ -661,7 +666,7 @@ export const useLayers = () => {
       },
     };
     // A command's own write spends its permit on this exact object, once, right before it is dispatched; no permit, no dispatch.
-    if (owned && !owned(action)) return false;
+    if (owned && !submitOwnWrite(owned, action)) return false;
     dispatch(action);
     if (!wasDocumentEditAccepted(action)) return false;
     requestPresentation(layer);
@@ -1092,6 +1097,7 @@ export const useLayers = () => {
     const current = getCurrentState();
     if (
       !isStoreMounted() ||
+      deniesOwner(owned) ||
       refusesEdits(owned !== undefined) ||
       isDocumentGestureOpen() ||
       current.documentId !== documentId ||
@@ -1175,6 +1181,7 @@ export const useLayers = () => {
     const current = getCurrentState();
     if (
       !isStoreMounted() ||
+      deniesOwner(owned) ||
       refusesEdits(owned !== undefined) ||
       isDocumentGestureOpen() ||
       current.documentId !== documentId ||
@@ -1232,7 +1239,7 @@ export const useLayers = () => {
         retireCanvas(nextLayer.tmpCanvas);
       return null;
     };
-    if (owned && !owned(action)) return refuse();
+    if (owned && !submitOwnWrite(owned, action)) return refuse();
     dispatch(action);
     if (!wasDocumentEditAccepted(action)) return refuse();
     // The preview that this replacement consumed goes only now that it is accepted.
@@ -1639,7 +1646,14 @@ export const useLayers = () => {
       requestState.documentId === documentId && requestState.documentRevision === documentRevision;
     // A command's own flush is the Text draft and nothing else: any other tool's commit goes through no permit.
     if (owned && toolName !== 'text') return null;
-    if (!isStoreMounted() || !requestIsCurrentDocument || (!preservePreviewState && refusesEdits(owned !== undefined)))
+    // Before any of the branches below, which close a Text draft with no Store write to refuse. The dry run that keeps previews is
+    // never Text's; a Text draft asked that way is refused like any other flush while a command holds the page.
+    if (deniesOwner(owned)) return null;
+    if (
+      !isStoreMounted() ||
+      !requestIsCurrentDocument ||
+      ((!preservePreviewState || toolName === 'text') && refusesEdits(owned !== undefined))
+    )
       return null;
     const baseLayers = requestIsCurrentDocument ? requestState.layers : requestedBaseLayers;
     // can be run safely if no dirty layer
