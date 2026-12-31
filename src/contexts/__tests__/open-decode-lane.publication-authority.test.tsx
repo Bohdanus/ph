@@ -10,12 +10,14 @@ import { useLayoutEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
+import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
+import { documentFrameFromSize } from '../document-frame.ts';
 import { documentImportRevision, useApp } from '../../hooks/useApp.ts';
 import { foregroundAdmits } from '../foreground-authority.ts';
 import type { Layer, LayersRecord } from '../layer-types.ts';
 import { openPhysicalScope } from '../open-physical-scope.ts';
 import { SaveDialogLiveStoreBridge } from '../save-dialog-live-store.tsx';
-import { StoreProvider, useStore } from '../StoreContext.tsx';
+import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
 import { UnsavedChangesProvider } from '../UnsavedChangesContext.tsx';
 import { CurrentToolProvider } from '../useCurrentTool.tsx';
 import { FileProvider, useFile, type ImageUploadResponse } from '../useFile.tsx';
@@ -29,16 +31,17 @@ vi.mock('@jsquash/avif/encode', () => ({ init: vi.fn().mockResolvedValue(undefin
 
 type Probe = {
   store: ReturnType<typeof useStore>[0];
+  dispatch: ReturnType<typeof useStore>[1];
   app: ReturnType<typeof useApp>;
   files: ReturnType<typeof useFile>;
 };
 const probe = {} as Probe;
 function Probe() {
-  const [store] = useStore();
+  const [store, dispatch] = useStore();
   const app = useApp();
   const files = useFile();
   useLayoutEffect(() => {
-    Object.assign(probe, { store, app, files });
+    Object.assign(probe, { store, dispatch, app, files });
   });
   return null;
 }
@@ -59,11 +62,13 @@ const tree = (
 const live = () => probe.store.getCurrentState();
 const psdSize = { width: 16, height: 12 };
 
-function psd(name: string): ImageUploadResponse {
+function psd(name: string, bitmap?: HTMLCanvasElement): ImageUploadResponse {
   const frame = { x: 0, y: 0, ...psdSize };
   const layer: Layer = {
     ...createMockLayer({ id: 'psd-base', order: 0, pos: frame, name: 'base', isBedrock: false }),
-    source: { kind: 'blank', color: '#336699', opacity: 1, isBedrock: false, pos: frame },
+    source: bitmap
+      ? { kind: 'image', bitmap, pos: frame }
+      : { kind: 'blank', color: '#336699', opacity: 1, isBedrock: false, pos: frame },
   };
   const layers: LayersRecord = { 'psd-base': layer };
   return { fileName: name, document: { size: psdSize, layers, warnings: [], resolution: 144 } } as ImageUploadResponse;
@@ -143,44 +148,125 @@ describe('a PSD document published while its own decode holds the page', () => {
     act(() => claim.release('accepted'));
   });
 
-  it('is refused before it reaches the Store when the import was given no delegation, and changes nothing', async () => {
+  it('refuses an independent PSD before import work and rejects raw replacement without the exact receipt', async () => {
     render(tree);
     const before = live();
+    const revision = documentImportRevision();
     const claim = await decoded('doc.psd', psd('doc.psd'));
-    let opened: boolean | undefined;
-    let thrown: unknown;
+    const onPublished = vi.fn();
+    const independentPublished = vi.fn();
+    const makeBitmap = vi.mocked(globalThis.createImageBitmap);
+    const nativeCalls = makeBitmap.mock.calls.length;
+    const frame = documentFrameFromSize(psdSize);
+    // Unlike the decoded blank PSD, this input needs a native copy before it can publish.
+    const mutablePsdCanvas = Object.assign(document.createElement('canvas'), psdSize);
+    const independent = psd('independent.psd', mutablePsdCanvas);
+    if (!('document' in independent)) throw new Error('test expected a PSD');
+    const layers = independent.document.layers;
+    const attempted: Action = {
+      type: 'REPLACE_DOCUMENT',
+      payload: {
+        documentId: 'independent-document',
+        history: [
+          {
+            id: 'independent-baseline',
+            actionName: OPEN_DOCUMENT_ACTION,
+            layerId: 'psd-base',
+            documentSource: { layers, size: psdSize, frame },
+          },
+        ],
+        updates: { layers, totalSize: psdSize, documentFrame: frame, fileName: 'independent.psd', hasImage: true },
+      },
+    };
+    const unchanged = () => {
+      expect(live()).toBe(before);
+      expect(documentImportRevision()).toBe(revision);
+      expect(makeBitmap).toHaveBeenCalledTimes(nativeCalls);
+      expect(onPublished).not.toHaveBeenCalled();
+      expect(independentPublished).not.toHaveBeenCalled();
+      expect(claim.receipt.accepted()).toBe(false);
+      expect(claim.receipt.admits()).toBe(true);
+      expect(openPhysicalScope().observe().decoding).toEqual(['doc.psd']);
+    };
+    let accepted = false;
+    try {
+      await act(async () => {
+        await expect(probe.app.setImageFromUpload(independent, { onPublished: independentPublished })).resolves.toBe(
+          false
+        );
+      });
+      unchanged();
+
+      // Bypass the public command intentionally: the actual Store must enforce the same authority.
+      act(() => probe.dispatch(attempted));
+      unchanged();
+      // Even the legitimate decoding scope must not authorize an arbitrary replacement without its exact receipt.
+      act(() => claim.runAsOwner(() => probe.dispatch(attempted)));
+      unchanged();
+
+      await act(async () => {
+        accepted = await probe.app.setImageFromUpload(claim.data, {
+          runAsOwner: claim.runAsOwner,
+          receipt: claim.receipt,
+          onPublished,
+        });
+      });
+      expect(accepted).toBe(true);
+      expect(claim.receipt.accepted()).toBe(true);
+      expect(live().documentId).not.toBe(before.documentId);
+      expect(live().fileName).toBe('doc.psd');
+      expect(onPublished).toHaveBeenCalledExactlyOnceWith({ documentId: live().documentId });
+      expect(documentImportRevision()).toBe(revision + 1);
+    } finally {
+      act(() => claim.release(accepted ? 'accepted' : 'refused'));
+    }
+    expect(openPhysicalScope().observe().decoding).toEqual([]);
+    expect(makeBitmap).toHaveBeenCalledTimes(nativeCalls);
+
+    // The identical mutable source succeeds once the first command no longer owns the page.
+    const bitmap = { ...psdSize, close: vi.fn() } as unknown as ImageBitmap;
+    makeBitmap.mockResolvedValueOnce(bitmap);
     await act(async () => {
-      try {
-        opened = await probe.app.setImageFromUpload(psd('doc.psd'), {});
-      } catch (error) {
-        thrown = error;
-      }
+      await expect(probe.app.setImageFromUpload(independent, { onPublished: independentPublished })).resolves.toBe(
+        true
+      );
     });
-    // The first admitted import wins: the page is the decoding command's, so a second one takes no heavy hold and says no.
-    expect({ opened, thrown }).toEqual({ opened: false, thrown: undefined });
-    expect(live().documentId).toBe(before.documentId);
-    expect(live().fileName).toBe(before.fileName);
-    act(() => claim.release('refused'));
+    expect(makeBitmap).toHaveBeenCalledTimes(nativeCalls + 1);
+    expect(makeBitmap.mock.calls.at(-1)?.[0]).toBe(mutablePsdCanvas);
+    expect(independentPublished).toHaveBeenCalledExactlyOnceWith({ documentId: live().documentId });
+    expect(documentImportRevision()).toBe(revision + 2);
+    expect(live().fileName).toBe('independent.psd');
+    const layer = live().layers['psd-base'];
+    expect(layer?.bitmap).toBe(bitmap);
+    expect(layer?.source).toMatchObject({ kind: 'image', bitmap });
+    expect(live().history).toHaveLength(1);
+    expect(bitmap.close).not.toHaveBeenCalled();
+    cleanup();
+    expect(bitmap.close).toHaveBeenCalledOnce();
   });
 });
 
 describe('a New started while a decode holds the page', () => {
-  it('is refused before it overtakes an import or changes the document, and is admitted as the decoding command’s own write', async () => {
+  it('is refused through the ordinary route and through an unrelated decode delegation', async () => {
     render(tree);
     const before = live();
     const revision = documentImportRevision();
     const claim = await decoded('photo.png', photo('photo.png'));
     const blank = { color: '#ff0000', opacity: 1, size: { width: 20, height: 10 }, isBedrock: true as const };
 
-    act(() => probe.app.setBlankImage(blank, { hasUnsavedChanges: false }));
-    expect(documentImportRevision()).toBe(revision);
-    expect(live().documentId).toBe(before.documentId);
+    try {
+      act(() => probe.app.setBlankImage(blank, { hasUnsavedChanges: false }));
+      expect(documentImportRevision()).toBe(revision);
+      expect(live()).toBe(before);
 
-    // An Open's delegation publishes its own file and nothing else: a blank document under it carries no receipt, so the Store
-    // refuses it (a New is the reservation's own publication, not a decoded file's).
-    act(() => claim.runAsOwner(() => probe.app.setBlankImage(blank, { hasUnsavedChanges: false })));
-    expect(live().documentId).toBe(before.documentId);
-    act(() => claim.release('refused'));
+      // The decoded result's delegation cannot authorize an unrelated New.
+      act(() => claim.runAsOwner(() => probe.app.setBlankImage(blank, { hasUnsavedChanges: false })));
+      expect(live()).toBe(before);
+      expect(claim.receipt.admits()).toBe(true);
+      expect(claim.receipt.accepted()).toBe(false);
+    } finally {
+      act(() => claim.release('refused'));
+    }
   });
 });
 
@@ -257,16 +343,38 @@ describe('a single image published while its own decode holds the page', () => {
     act(() => claim.release('accepted'));
   });
 
-  it('is refused without a delegation: no layer, no name', async () => {
+  it('is refused without a delegation before conversion, then the exact claim can publish', async () => {
     render(tree);
     const before = live();
+    const revision = documentImportRevision();
     const claim = await decoded('photo.png', photo('photo.png'));
-    await act(async () => {
-      await probe.app.setImageFromUpload(photo('photo.png'), {}).catch(() => undefined);
-    });
-    expect(live().documentId).toBe(before.documentId);
-    expect(live().fileName).toBe(before.fileName);
-    expect(Object.keys(live().layers)).toEqual(Object.keys(before.layers));
-    act(() => claim.release('refused'));
+    const makeBitmap = vi.mocked(globalThis.createImageBitmap);
+    const calls = makeBitmap.mock.calls.length;
+    let accepted = false;
+    try {
+      await act(async () => {
+        await expect(probe.app.setImageFromUpload(photo('independent.png'), {})).resolves.toBe(false);
+      });
+      expect(makeBitmap).toHaveBeenCalledTimes(calls);
+      expect(live()).toBe(before);
+      expect(documentImportRevision()).toBe(revision);
+      expect(claim.receipt.admits()).toBe(true);
+      await act(async () => {
+        accepted = await probe.app.setImageFromUpload(claim.data, {
+          runAsOwner: claim.runAsOwner,
+          receipt: claim.receipt,
+        });
+      });
+      expect(accepted).toBe(true);
+      expect(claim.receipt.accepted()).toBe(true);
+      expect(live().documentId).not.toBe(before.documentId);
+      expect(live().fileName).toBe('photo.png');
+      expect(Object.keys(live().layers)).toHaveLength(1);
+      expect(
+        makeBitmap.mock.calls.filter(([source]) => source === ('image' in claim.data ? claim.data.image : null))
+      ).toHaveLength(1);
+    } finally {
+      act(() => claim.release(accepted ? 'accepted' : 'refused'));
+    }
   });
 });
