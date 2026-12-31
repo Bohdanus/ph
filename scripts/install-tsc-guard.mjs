@@ -125,6 +125,9 @@ function windowsLaunchers(target) {
   };
 }
 
+/** How a checkout with a borrowed bin directory gets one, and so a guard, of its own. */
+const BORROWED_REMEDY = 'remove the node_modules (or node_modules/.bin) link itself and run npm ci in this worktree';
+
 /**
  * Whether `node_modules/.bin` is this checkout's own directory.
  *
@@ -224,7 +227,9 @@ export function install() {
     if (borrowedLauncherRunsThisGuard()) return { installed: true, changed: false };
     return {
       installed: false,
-      reason: `node_modules/.bin belongs to another checkout (${realpathSync(BIN_DIR)}) and was left untouched`,
+      reason:
+        `node_modules/.bin belongs to another checkout (${realpathSync(BIN_DIR)}) and was left untouched; ` +
+        BORROWED_REMEDY,
     };
   }
   if (alreadyGuarded() && resolvesToAFile()) {
@@ -295,7 +300,9 @@ function main() {
     if (checkout.status === 0 && isIndependentHumanProfile(readProfile(REPO_ROOT))) {
       if (alreadyGuarded()) {
         if (!ownsBinDir()) {
-          process.stdout.write('tsc-guard: node_modules/.bin belongs to another checkout and was left untouched\n');
+          process.stdout.write(
+            `tsc-guard: node_modules/.bin belongs to another checkout and was left untouched; ${BORROWED_REMEDY}\n`
+          );
           return;
         }
         restoreNpmLink();

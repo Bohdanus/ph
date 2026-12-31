@@ -579,6 +579,7 @@ describe('the tsc guard installer', () => {
  */
 describe('the tsc guard installer in a checkout that borrows its bin directory (PEWORK-1825)', () => {
   const NPM_LINK = '../typescript/bin/tsc';
+  const REMEDY = 'remove the node_modules (or node_modules/.bin) link itself and run npm ci in this worktree';
 
   function copyInstaller(root, name) {
     const dir = join(root, name);
@@ -647,11 +648,13 @@ describe('the tsc guard installer in a checkout that borrows its bin directory (
         const prepare = runInstaller(borrower);
         expect(prepare.status, prepare.stderr).toBe(0);
         expect(prepare.stdout).toMatch(/not installed .*belongs to another checkout/);
+        expect(prepare.stdout, 'and it says how to get a guard here').toContain(REMEDY);
         expect(snapshot(bin)).toEqual(before);
 
         const strict = runInstaller(borrower, '--restore-strict');
         expect(strict.status, 'strict mode must not be reported as restored').toBe(1);
         expect(strict.stderr).toMatch(/belongs to another checkout/);
+        expect(strict.stderr).toContain(REMEDY);
         expect(snapshot(bin)).toEqual(before);
       } finally {
         rmSync(root, { recursive: true, force: true });
@@ -689,6 +692,7 @@ describe('the tsc guard installer in a checkout that borrows its bin directory (
         const prepare = runInstaller(borrower);
         expect(prepare.status, prepare.stderr).toBe(0);
         expect(prepare.stdout).toMatch(/belongs to another checkout/);
+        expect(prepare.stdout).toContain(REMEDY);
         expect(snapshot(bin)).toEqual(before);
       } finally {
         rmSync(root, { recursive: true, force: true });
