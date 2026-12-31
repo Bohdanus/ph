@@ -769,6 +769,8 @@ class RuntimeAssetRegistry {
     }
     // What was disposed is settled; a hold or a release of the reopened id stays where it is.
     this.#awaitingSettlement.delete(documentId);
+    // A second hold taken before any reopen was for what is being settled now.
+    if (this.#disposedDocuments.has(documentId)) this.#heldReleases.delete(documentId);
     for (const group of waiting) this.#runOrDefer(group);
   }
 

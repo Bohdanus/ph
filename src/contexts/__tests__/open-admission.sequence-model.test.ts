@@ -148,6 +148,7 @@ class World {
   /** Charges of a document disposed with a failed close: held until the close is confirmed. */
   readonly withheld: OLease[] = [];
   faultsLifted = false;
+  expectedCloseFailures = 0;
   readonly gen = new Map<string, number>();
   readonly bitmapPool: Array<{ bitmap: ImageBitmap; bytes: number }> = [];
   shut = false;
@@ -427,6 +428,7 @@ class World {
   }
 
   private releaseCharges(doc: string): void {
+    this.expectedCloseFailures += this.throwingAssets.get(doc) ?? 0;
     const failed = this.throwingAssets.delete(doc);
     for (const lease of this.leases.get(doc) ?? []) {
       if (lease.released) continue;
@@ -519,6 +521,7 @@ class World {
     this.ledger.assertConsistent();
     const unexpected = this.releaseErrors.filter((error) => (error as Error).message !== 'close boom');
     expect(unexpected, `${this.tag} no release callback threw`).toEqual([]);
+    expect(this.releaseErrors, `${this.tag} one record per failed close`).toHaveLength(this.expectedCloseFailures);
     expect(this.registry.releaseFailures.filter(({ error }) => (error as Error).message !== 'close boom')).toEqual([]);
   }
 }

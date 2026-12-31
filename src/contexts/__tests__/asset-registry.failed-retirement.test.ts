@@ -6,7 +6,8 @@ import { acquireHolder } from '../../engine/memory/workspace-holder-lease.ts';
 /**
  * A charge must not be returned while the bitmap it pays for may still be alive (PEWORK-1664). The close fault is
  * injected: a browser's ImageBitmap.close is not known to throw. The registry and the ledger are the real ones.
- * Not covered: a reader still outstanding at disposal. Its charge goes back at disposal, close fault or not.
+ * Not covered, both as before PEWORK-1664: a reader still outstanding at disposal, and an editor unmount that settles
+ * before the document is disposed. Either returns the charge ahead of the close, close fault or not.
  */
 const BYTES = 24;
 type Fault = 'none' | 'before-effect' | 'after-effect';
@@ -247,6 +248,20 @@ describe('a baseline close that fails', () => {
     fixture.registry.disposeDocument('A');
     expect(fixture.charged()).toBe(BYTES);
     fixture.registry.settleDocumentReleases('A');
+    expect(fixture.charged()).toBe(0);
+  });
+
+  it('leaves no hold behind on a disposed id once it is settled', () => {
+    const fixture = setup();
+    fixture.open('A', fakeBitmap('none'));
+    fixture.registry.holdDocumentReleases('A');
+    fixture.registry.disposeDocument('A');
+    fixture.registry.holdDocumentReleases('A');
+    fixture.registry.settleDocumentReleases('A');
+
+    fixture.open('A', fakeBitmap('none'));
+    fixture.registry.disposeDocument('A');
+
     expect(fixture.charged()).toBe(0);
   });
 
