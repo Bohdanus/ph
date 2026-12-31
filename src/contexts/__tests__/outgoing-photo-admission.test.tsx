@@ -452,6 +452,20 @@ describe('admission that charges the outgoing photo', () => {
   });
 
   it.each([
+    ['Select the Move tool and try again.', { type: 'SET_TOOL_NAME', payload: 'brush' }],
+    ['Clear the selection and try again.', { type: 'START_SELECTION_DRAFT', payload: { sourceTool: 'select' } }],
+  ])('tells the person to "%s" when that is why the photo cannot be counted', async (remedy, action) => {
+    const a = openA();
+    install(1_000_000);
+    act(() => a.dispatch(action as never));
+
+    const result = await reserve(fileB().file, a.picked());
+
+    expect(result).toMatchObject({ ok: false, reason: 'outgoing-unknown', message: expect.stringContaining(remedy) });
+    expect(ledger.snapshot()).toMatchObject(empty());
+  });
+
+  it.each([
     ['revision', (photo: OutgoingPhoto) => ({ ...photo, documentRevision: photo.documentRevision + 1 })],
     ['generation', (photo: OutgoingPhoto) => ({ ...photo, generation: photo.generation + 1 })],
     ['document', (photo: OutgoingPhoto) => ({ ...photo, documentId: 'another' })],

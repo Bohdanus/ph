@@ -688,9 +688,10 @@ const REVIEWED = {
   },
   'install-hook.test.mjs': {
     scope: 'Hook files live in a unique temporary directory that is removed afterwards; the spawned reader only reads.',
-    scopeExtension: 'The fixture also contains a decoy victim and a planted symlink.',
-    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 subprocess:spawn=1`,
-    patternExtension: `filesystem-write:symlinkSync=1 filesystem-write:writeFileSync=1`,
+    scopeExtension:
+      'The fixture also contains decoy victims, planted symbolic and hard links, and throwaway repositories with their own installer copy and no inherited Git environment.',
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 subprocess:spawn=1 subprocess:spawnSync=1`,
+    patternExtension: `filesystem-write:symlinkSync=6 filesystem-write:writeFileSync=5 filesystem-write:mkdirSync=5 filesystem-write:chmodSync=2 filesystem-write:linkSync=1 filesystem-write:cpSync=1`,
   },
   'orphan-branches.test.mjs': {
     scope:
@@ -899,8 +900,8 @@ const REVIEWED = {
   },
   'tsc-guard.test.mjs': {
     scope:
-      'Fixtures are temporary; shared node_modules is read for resolution and writes are gated by physical checkout ownership.',
-    patterns: `subprocess:spawnSync=6 filesystem-write:mkdtempSync=5 filesystem-write:writeFileSync=10 filesystem-write:rmSync=9 filesystem-write:mkdirSync=2 filesystem-write:symlinkSync=3`,
+      'Fixtures are temporary; shared node_modules is read for resolution and writes are gated by physical checkout ownership. The borrowed-bin cases link only between installer copies under one temporary directory.',
+    patterns: `subprocess:spawnSync=10 filesystem-write:mkdtempSync=6 filesystem-write:writeFileSync=14 filesystem-write:rmSync=12 filesystem-write:mkdirSync=6 filesystem-write:symlinkSync=6 filesystem-write:cpSync=2 filesystem-write:appendFileSync=1`,
   },
   'workflow-action-pins.test.mjs': {
     scope: 'Reads the workflow files under .github/workflows; no writes, subprocesses or environment changes.',
