@@ -378,9 +378,11 @@ describe('what counts as the size budget', () => {
     click(container);
 
     expect(3000 * 3000).toBeGreaterThan(COLOR_REPLACEMENT_MAX_STAGING_PIXELS);
-    // The presentation surface and the read-back canvas are both the presented 1500 x 1500, never the 3000 x 3000 source.
-    expect(allocations.length).toBeGreaterThan(0);
-    expect(allocations.every(({ width, height }) => width === 1500 && height === 1500)).toBe(true);
+    // The presentation surface is the presented 1500 x 1500, never the 3000 x 3000 source; a sample reads back one pixel.
+    expect(allocations).toEqual([
+      { width: 1500, height: 1500 },
+      { width: 1, height: 1 },
+    ]);
     expect(queryByRole('status')).toBeNull();
   });
 
