@@ -1,4 +1,4 @@
-import { act, renderHook } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { StoreProvider, useStore } from '../StoreContext.tsx';
@@ -326,7 +326,9 @@ describe('useLayers createLayerFromBitmap raster import', () => {
 
   it('snapshots a mutable canvas source into an owned bitmap', async () => {
     const copied = immutableBitmap();
-    const createImageBitmapSpy = vi.spyOn(globalThis, 'createImageBitmap').mockResolvedValue(copied);
+    // Only the import may return this exact backing. Background and later promotions must
+    // receive independent bitmaps; a persistent mock reuses the already-retired import.
+    const createImageBitmapSpy = vi.spyOn(globalThis, 'createImageBitmap').mockResolvedValueOnce(copied);
     const mutable = new OffscreenCanvas(12, 8);
     const { result } = setup();
 
@@ -703,9 +705,17 @@ describe('useLayers updateLayerByTool', () => {
     expect(preview.source).toBeUndefined();
 
     await act(async () => {
-      await result.current.layers.updateLayerByTool({ id: 'edited', toolArgs: stroke });
+      expect(await result.current.layers.updateLayerByTool({ id: 'edited', toolArgs: stroke })).toBe(true);
     });
 
+    // The logical commit publishes its staged raster before asynchronous cache promotion.
+    // Wait for that exact result, rather than assuming it completed in React's current render.
+    await waitFor(() => {
+      const current = result.current.store.layers.edited!;
+      expect(current.tmpCanvas).toBeNull();
+      expect(current.bitmap).not.toBe(originalBitmap);
+      expect(current.bitmap).not.toBeNull();
+    });
     const store = result.current.store;
     expect(store.layers.edited!.operations).toEqual([]);
     // The stroke's pixels were promoted into the layer's own raster, and the layer no longer has a
