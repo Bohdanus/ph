@@ -34,7 +34,8 @@ import { NEW_LAYER_ACTION } from '../../util/constants.ts';
 import { getAssetRegistry } from '../asset-registry.ts';
 import { setExportMemoryPolicy } from '../export-memory-gate.ts';
 import { disposeDisplayBacking } from '../display-backing.ts';
-import { createBlankDocument } from '../new-document.ts';
+import { blankDocument, drawBlankLayer } from '../new-document.ts';
+import { pageView } from '../open-physical-scope.ts';
 import { installTestOnlySecondPhotoProfile } from '../second-photo-open-admission.ts';
 import { useSecondPhotoOpen } from '../second-photo-open-context.ts';
 import { SecondPhotoProvider } from '../SecondPhotoProvider.tsx';
@@ -65,7 +66,9 @@ function Harness() {
     <>
       <button
         onClick={() => {
-          const first = createBlankDocument({ color: '#ff0000', opacity: 1, size: FIRST, isBedrock: true });
+          const params = { color: '#ff0000', opacity: 1, size: FIRST, isBedrock: true as const };
+          const drawn = drawBlankLayer(params, new OffscreenCanvas(FIRST.width, FIRST.height));
+          const first = blankDocument(drawn, new Bitmap(FIRST.width, FIRST.height) as unknown as ImageBitmap, params);
           dispatch({
             type: 'REPLACE_DOCUMENT',
             payload: {
@@ -240,6 +243,7 @@ describe('File > New beside the open photo', () => {
     await answerNewDialog(64, 64);
 
     expect(await screen.findByText(/Cannot create a new image: .*not enough memory/)).toBeInTheDocument();
+    expect(OffscreenCanvas.prototype.transferToImageBitmap).not.toHaveBeenCalled();
     expect(live()).toEqual(before);
     await waitFor(() => expect(nothingCharged()).toEqual(charged));
     click('Probe custody');
@@ -260,6 +264,65 @@ describe('File > New beside the open photo', () => {
     await waitFor(() => expect(nothingCharged()).toEqual(charged));
     click('Probe custody');
     expect(screen.getByTestId('custody').textContent).toBe('free');
+  });
+
+  it('resets the canvas and gives back every byte when its pixels cannot be moved to a bitmap', async () => {
+    await renderEditor();
+    const before = live();
+    const charged = nothingCharged();
+    const drawnOn: OffscreenCanvas[] = [];
+    vi.mocked(OffscreenCanvas.prototype.transferToImageBitmap).mockImplementation(function (this: OffscreenCanvas) {
+      drawnOn.push(this);
+      throw new Error('no bitmap');
+    });
+
+    click('New');
+    await answerNewDialog(7, 5);
+
+    expect(await screen.findByText(/no bitmap/)).toBeInTheDocument();
+    expect(drawnOn.map((canvas) => [canvas.width, canvas.height])).toEqual([[0, 0]]);
+    expect(live()).toEqual(before);
+    await waitFor(() => expect(nothingCharged()).toEqual(charged));
+    click('Probe custody');
+    expect(screen.getByTestId('custody').textContent).toBe('free');
+  });
+
+  it('keeps the memory charged and the custody taken while that canvas cannot be reset', async () => {
+    await renderEditor();
+    const before = live();
+    const charged = nothingCharged();
+    let stuck = true;
+    vi.mocked(OffscreenCanvas.prototype.transferToImageBitmap).mockImplementation(function (this: OffscreenCanvas) {
+      let width = this.width;
+      Object.defineProperty(this, 'width', {
+        get: () => width,
+        set: (next: number) => {
+          if (stuck) throw new Error('the canvas would not reset');
+          width = next;
+        },
+      });
+      throw new Error('no bitmap');
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    click('New');
+    await answerNewDialog(7, 5);
+
+    expect(await screen.findByText(/no bitmap/)).toBeInTheDocument();
+    expect(live()).toEqual(before);
+    expect(ledger.snapshot().availableBytes).toBeLessThan(charged.availableBytes);
+    click('Probe custody');
+    expect(screen.getByTestId('custody').textContent).toBe('taken');
+
+    // The page retries the same receipt, and once the reset works the canvas is gone. The reservation stays until a reload,
+    // as it does for a bitmap that will not close.
+    stuck = false;
+    act(() => {
+      pageView().retryUnsettledMemory();
+    });
+    expect(pageView().hasUnsettledMemory()).toBe(false);
+    // This ledger is left holding that reservation on purpose; let the next test install its own.
+    vi.spyOn(ledger, 'snapshot').mockReturnValue({ ...ledger.snapshot(), liveAllocations: 0, openReservations: 0 });
   });
 
   it('refuses a third image and keeps both, while the memory of only one other can be counted', async () => {

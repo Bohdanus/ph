@@ -12,7 +12,7 @@ import { useLayers } from '../../contexts/useLayer.ts';
 import { useUnsavedChanges } from '../../contexts/UnsavedChangesContext.tsx';
 import { useModalA11y } from './useModalA11y.ts';
 import { useSecondPhotoOpen } from '../../contexts/second-photo-open-context.ts';
-import { isUntouchedCanvas } from '../../contexts/new-document.ts';
+import { isStartupPlaceholder } from '../../contexts/new-document.ts';
 import { useParkedShell } from '../../contexts/WorkspaceContext.tsx';
 import { PARKED_SHELL_NEW_OPEN_REASON } from '../Common/parked-shell-reason.ts';
 
@@ -32,7 +32,7 @@ export const MobileMenuDrawer: React.FC<MobileMenuDrawerProps> = ({ isOpen, onCl
   const { requestReplacement, isDocumentDirty } = useUnsavedChanges();
   /** Whether New and Open have an image to keep beside what they open, in the multi-photo editor (PEWORK-1774). */
   const keepsCurrent = () =>
-    hasImage && !isUntouchedCanvas({ fileName, hasUnsavedChanges: isDocumentDirty(), history });
+    hasImage && !isStartupPlaceholder({ fileName, hasUnsavedChanges: isDocumentDirty(), history });
   const { theme, toggleTheme } = useTheme();
   const secondPhoto = useSecondPhotoOpen();
   const parkedShell = useParkedShell();

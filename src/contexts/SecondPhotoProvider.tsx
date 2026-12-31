@@ -11,7 +11,8 @@ import {
   whenFailedDocumentSurfacesSettled,
 } from '../util/document-surfaces.ts';
 import { assertWithinDocumentPixelBudget } from './raster-utils.ts';
-import { createBlankDocument } from './new-document.ts';
+import { blankDocument, drawBlankLayer } from './new-document.ts';
+import { FreshBacking } from './physical-backing-custody.ts';
 import type { NewDocumentBlankParams } from './tool-types.ts';
 import { createHistoryItem } from './history-utils.ts';
 import { documentFrameFromSize } from './document-frame.ts';
@@ -195,6 +196,8 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
       let ticketAttached = false;
       let scratch: ScratchHold | undefined;
       let failedSurfacePreparation: unknown;
+      /** The canvas a New image is drawn on, until its pixels have moved to the bitmap and it has been reset. */
+      let blankSource: FreshBacking | undefined;
       let published = false;
       let outgoingHold: OutgoingPhotoHold | undefined;
       // If B is live but the outgoing accounting could not be committed, neither A nor decoder scratch can safely be credited.
@@ -327,10 +330,20 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
         if (incoming.kind === 'blank') {
           if (pageView().retryUnsettledMemory())
             throw new Error('New image refused: physical memory remains unsettled');
-          // Nothing to read or decode: the bitmap of its one layer is the whole raster, and it was reserved above.
-          const blank = createBlankDocument(incoming.params);
-          if (!pageView().claimFreshBacking(blank.bitmap)) throw new Error('The new image returned a known backing.');
-          bitmap = blank.bitmap;
+          // Nothing to read or decode: the pixels of its one layer are the whole raster, and they were reserved above. The
+          // canvas is held before anything is done to it and the bitmap the moment it exists, so a failure from here on
+          // either frees what was made or keeps it charged.
+          const { width, height } = incoming.params.size;
+          blankSource = new FreshBacking(getWorkspaceLedger(), width, height, 0, { reserve: false });
+          const canvas = new OffscreenCanvas(width, height);
+          blankSource.bind(canvas);
+          const layer = drawBlankLayer(incoming.params, canvas);
+          const moved = canvas.transferToImageBitmap();
+          if (!pageView().claimFreshBacking(moved)) throw new Error('The new image returned a known backing.');
+          bitmap = moved;
+          // Before any canvas is staged for the document, so the two are never held at once.
+          blankSource.release();
+          const blank = blankDocument(layer, moved, incoming.params);
           size = blank.size;
           documentPayload = (id) => ({
             documentId: id,
@@ -496,9 +509,11 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
           const closed = attempt(() => {
             bitmap?.close();
           });
-          if (chargedId && disposed && cancelled && closed) attempt(() => registry.settleDocumentReleases(chargedId));
-          // Likewise a reservation not yet adopted stays charged if its bitmap would not close.
-          if (closed) {
+          const reset = attempt(() => blankSource?.release());
+          if (chargedId && disposed && cancelled && closed && reset)
+            attempt(() => registry.settleDocumentReleases(chargedId));
+          // Likewise a reservation not yet adopted stays charged if its bitmap would not close or its canvas would not reset.
+          if (closed && reset) {
             attempt(() => {
               if (ticket?.state === 'pending') ticket.fail();
               if (ticket?.state === 'cancelled') ticket.decodeSettled();

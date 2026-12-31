@@ -32,45 +32,39 @@ export function newDocumentUpdates(
   };
 }
 
+/** The one layer of File > New, drawn on a canvas its caller already holds, so no failure here can lose a raster. */
+export function drawBlankLayer({ color, opacity, size, isBedrock }: NewDocumentBlankParams, canvas: OffscreenCanvas) {
+  const source: BlankLayerSource = { kind: 'blank', color, opacity, size, isBedrock };
+  return createLayerSource({ layers: {}, source, issuedNames: [], blankCanvas: canvas });
+}
+
 /**
- * What File > New asks for, as a document: its one blank layer and first History entry. The layer already holds its raster
- * as the bitmap a drawn layer ends up with, so there is one raster, under the one identity the memory ledger charges.
+ * What File > New asks for, as a document: that layer, holding its raster as the bitmap a drawn layer ends up with, and its
+ * first History entry.
  */
-export function createBlankDocument({ resolution, ...params }: NewDocumentBlankParams) {
-  const source: BlankLayerSource = { kind: 'blank', ...params };
-  const drawn = createLayerSource({ layers: {}, source, issuedNames: [] });
-  const canvas = drawn.tmpCanvas as OffscreenCanvas;
-  let bitmap: ImageBitmap;
-  try {
-    bitmap = canvas.transferToImageBitmap();
-  } finally {
-    canvas.width = 0;
-    canvas.height = 0;
-  }
+export function blankDocument(drawn: Layer, bitmap: ImageBitmap, { size, resolution }: NewDocumentBlankParams) {
   const layer: Layer = { ...drawn, bitmap, tmpCanvas: null };
   const entry = createHistoryItem({
     layerId: layer.id,
     layerName: layer.name,
     actionName: NEW_LAYER_ACTION,
-    layerSource: source,
+    layerSource: layer.source,
   });
-  const size = { ...params.size };
   return {
-    bitmap,
-    size,
+    size: { ...size },
     history: [entry],
     updates: newDocumentUpdates(layer, { size, hasUnsavedChanges: true, fileName: '', resolution }),
   };
 }
 
 /**
- * An untitled canvas nothing has been done to, such as the blank one a session can start on. It holds nothing to keep, so
- * New and Open replace it rather than leave an empty tab beside what they open.
+ * The blank canvas a development session starts on: untitled, saved and with nothing done to it. New and Open replace it
+ * rather than leave an empty tab beside what they open. Production starts with no document, so nothing there is replaced.
  */
-export function isUntouchedCanvas({
+export function isStartupPlaceholder({
   fileName,
   hasUnsavedChanges,
   history,
 }: Readonly<{ fileName: string; hasUnsavedChanges: boolean; history: readonly unknown[] }>) {
-  return !fileName && !hasUnsavedChanges && history.length <= 1;
+  return import.meta.env.DEV && !fileName && !hasUnsavedChanges && history.length <= 1;
 }

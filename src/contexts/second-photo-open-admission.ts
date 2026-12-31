@@ -562,7 +562,10 @@ export function reserveBlankPhoto(
 
   let reserved: ReturnType<typeof reserveForHolderWithScratch>;
   try {
-    reserved = reserveForHolderWithScratch(ledger, rasterBytes, checkedMul(canvasBytes, DISPLAY_CANVAS_COUNT));
+    // Moving the drawn pixels to a bitmap can leave the canvas a new backing of one raster until it is reset, which is
+    // before the display canvases are staged: the room held beside the raster covers whichever is larger.
+    const scratchBytes = Math.max(rasterBytes, checkedMul(canvasBytes, DISPLAY_CANVAS_COUNT));
+    reserved = reserveForHolderWithScratch(ledger, rasterBytes, scratchBytes);
   } catch (error) {
     void charge.abort();
     throw error;

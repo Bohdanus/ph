@@ -52,8 +52,8 @@ that skips the call can replace, and so destroy, the photo just added.
 In multi-photo mode (PEWORK-1774) the desktop and mobile menus add a tab instead of replacing. Open goes to
 `openPicker` and New to `newPhoto` in `SecondPhotoProvider`, which share Add Photo's custody, outgoing-photo count,
 ledger charge and `addPhoto`, so nothing is asked about. A New or Open that cannot be admitted is refused and changes
-nothing; it never falls back to replacing. An untitled canvas with no unsaved changes and at most one History entry
-(`isUntouchedCanvas` in `contexts/new-document.ts`) has nothing to keep and is replaced as before. Open beside a photo
+nothing; it never falls back to replacing. The one exception is the blank canvas a development session starts on
+(`isStartupPlaceholder` in `contexts/new-document.ts`), which has nothing to keep and is replaced. Open beside a photo
 takes what Add Photo takes, static PNG only. The mode is off by default, and then both commands are as the table says.
 Drop and autosave recovery replace in either mode.
 
