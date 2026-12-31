@@ -46,6 +46,7 @@
   "include": [
     "e2e/**/*.ts",
     "e2e/**/*.tsx",
+    "src/types/*.d.ts",
     "playwright.config.ts",
     "playwright.gpu.config.ts",
     "playwright.filters-gpu.config.ts",
