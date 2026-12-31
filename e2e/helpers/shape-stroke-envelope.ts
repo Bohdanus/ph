@@ -65,6 +65,8 @@ export function probeShapeStrokeEnvelope() {
           let supportLost = 0;
           let supportGained = 0;
           let maxChannelDelta = 0;
+          // Colour values are unreliable where a pixel is nearly transparent; opacity says how visible a change is.
+          let maxAlphaDelta = 0;
           for (let y = 0; y < ref.height; y++) {
             for (let x = 0; x < ref.width; x++) {
               const refIndex = (y * ref.width + x) * 4;
@@ -80,6 +82,7 @@ export function probeShapeStrokeEnvelope() {
               const actualIndex = ((y - top) * bitmap.width + x - left) * 4;
               if (ink && actual[actualIndex + 3] === 0) supportLost++;
               if (!ink && actual[actualIndex + 3] !== 0) supportGained++;
+              maxAlphaDelta = Math.max(maxAlphaDelta, Math.abs(actual[actualIndex + 3] - refData[refIndex + 3]));
               for (let channel = 0; channel < 4; channel++) {
                 const delta = Math.abs(actual[actualIndex + channel] - refData[refIndex + channel]);
                 if (delta) mismatchedBytes++;
@@ -100,6 +103,7 @@ export function probeShapeStrokeEnvelope() {
             supportLost,
             supportGained,
             maxChannelDelta,
+            maxAlphaDelta,
             localDrift,
             cropDrift,
             fitsReference:

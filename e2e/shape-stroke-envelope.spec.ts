@@ -19,11 +19,12 @@ test('current shape stroke envelope retains all reference ink on rebasing (PEWOR
     supportLost,
     supportGained,
     maxChannelDelta,
+    maxAlphaDelta,
     localDrift,
     cropDrift,
     ...diagnostics
   } of results) {
-    const label = `${name} at ${scale}x (pixels lost ${supportLost}, gained ${supportGained}, max channel delta ${maxChannelDelta}, bytes from rebasing ${localDrift}, from canvas size ${cropDrift})`;
+    const label = `${name} at ${scale}x (pixels lost ${supportLost}, gained ${supportGained}, max channel delta ${maxChannelDelta}, max alpha delta ${maxAlphaDelta}, bytes from rebasing ${localDrift}, from canvas size ${cropDrift})`;
     expect(referenceInk, label).toBeGreaterThan(0);
     // Soft, so one run reports every case that differs.
     expect.soft(diagnostics, label).toEqual({

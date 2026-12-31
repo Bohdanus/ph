@@ -97,6 +97,7 @@ describe('shape stroke envelope probe', () => {
         supportLost: 0,
         supportGained: 0,
         maxChannelDelta: 0,
+        maxAlphaDelta: 0,
         localDrift: 0,
         cropDrift: 0,
         fitsReference: true,
@@ -123,7 +124,13 @@ describe('shape stroke envelope probe', () => {
     ports.drift = 1;
 
     for (const result of probeShapeStrokeEnvelope()) {
-      expect(result).toMatchObject({ mismatchedBytes: 4, maxChannelDelta: 1, supportLost: 0, supportGained: 0 });
+      expect(result).toMatchObject({
+        mismatchedBytes: 4,
+        maxChannelDelta: 1,
+        maxAlphaDelta: 1,
+        supportLost: 0,
+        supportGained: 0,
+      });
     }
   });
 
@@ -131,7 +138,7 @@ describe('shape stroke envelope probe', () => {
     ports.reference = [{ x: INK.x + 1, y: INK.y }];
 
     for (const result of probeShapeStrokeEnvelope()) {
-      expect(result).toMatchObject({ supportLost: 1, supportGained: 1, maxChannelDelta: 200 });
+      expect(result).toMatchObject({ supportLost: 1, supportGained: 1, maxChannelDelta: 200, maxAlphaDelta: 200 });
     }
   });
 
