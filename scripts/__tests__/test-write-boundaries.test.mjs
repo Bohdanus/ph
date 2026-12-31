@@ -27,6 +27,10 @@ const REVIEWED = {
     patterns:
       'subprocess:execFileSync=2 filesystem-write:mkdtempSync=1 filesystem-write:writeFileSync=23 filesystem-write:rmSync=2 filesystem-write:mkdirSync=2 filesystem-write:utimesSync=4 filesystem-write:chmodSync=1 filesystem-write:symlinkSync=2',
   },
+  'selection-modify-fixtures.test.mjs': {
+    scope: 'Creates synthetic alpha masks and encodes and decodes PNG buffers in memory without invoking the exporter.',
+    patterns: '',
+  },
   'named-unit-proof.test.mjs': {
     scope:
       'Uses synthetic in-memory flatted Vitest reports and provenance; no filesystem, subprocess, network or database access.',
