@@ -399,14 +399,6 @@ body {
     > * {
       margin-top: 0;
     }
-
-    // A hint that is bare text has no line element to carry the above.
-    &:not(:has(> *)) {
-      display: block;
-      line-height: 26px;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
   }
 
   // One look for every dropdown and text field.

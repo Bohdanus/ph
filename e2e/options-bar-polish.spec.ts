@@ -411,6 +411,16 @@ const measureHint = (box: HTMLElement) => {
   return { tooLong, issues };
 };
 
+/** The popover that shows the whole hint on hover: whether it is up, and whether its lines are spaced like text. */
+const measurePopover = (box: HTMLElement) => {
+  const style = getComputedStyle(box, '::after');
+  const lineHeight = style.lineHeight === 'normal' ? 0 : parseFloat(style.lineHeight);
+  const issues: string[] = [];
+  if (style.content === 'none') issues.push('shows no popover');
+  else if (lineHeight > parseFloat(style.fontSize) * 1.6) issues.push(`popover lines are ${style.lineHeight} apart`);
+  return issues;
+};
+
 // PEWORK-1981: the hint shrinks before a control moves, so its one visible line has to be cut and placed properly.
 test.describe('the blue hint shows one centred line that ends in an ellipsis', () => {
   test.describe.configure({ timeout: OPTIONS_BAR_AUDIT_TEST_TIMEOUT_MS });
@@ -430,7 +440,16 @@ test.describe('the blue hint shows one centred line that ends in an ellipsis', (
           for (const hint of await hints.all()) {
             const found = await hint.evaluate(measureHint);
             if (tool.name === ALWAYS_TRUNCATED) expect(found.tooLong, `${tool.label} hint at ${width}px`).toBe(true);
-            issues.push(...found.issues.map((issue) => `${tool.label} (${width}px): the hint ${issue}`));
+            await hint.hover();
+            // Hovering lets the box overflow for the popover, so the line has to hold itself in.
+            const hovered = await hint.evaluate(measureHint);
+            const all = [
+              ...found.issues,
+              ...hovered.issues.map((issue) => `on hover ${issue}`),
+              ...(await hint.evaluate(measurePopover)),
+            ];
+            issues.push(...all.map((issue) => `${tool.label} (${width}px): the hint ${issue}`));
+            await page.mouse.move(0, 0);
           }
         }
       }
