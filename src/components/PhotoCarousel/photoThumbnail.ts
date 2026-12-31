@@ -119,6 +119,11 @@ export type ThumbnailRequest = Readonly<{
   width: number;
   height: number;
   version: number | string;
+  /**
+   * For a source that its maker frees: called before the source is read, and the returned function after the last read.
+   * `null` when the source is already freed; a newer request for the photo is then on its way.
+   */
+  borrow?: () => (() => void) | null;
 }>;
 
 type Entry = {
@@ -253,6 +258,11 @@ export class ThumbnailCache {
       entry.failedVersion = request.version;
       return this.pump();
     }
+    const giveBack = request.borrow ? request.borrow() : () => {};
+    if (!giveBack) {
+      entry.ready = false;
+      return this.pump();
+    }
     const generation = this.generation;
     const version = request.version;
     entry.ready = false;
@@ -273,6 +283,7 @@ export class ThumbnailCache {
     } catch {
       if (generation === this.generation && this.entries.get(id) === entry) entry.failedVersion = version;
     } finally {
+      giveBack();
       this.inFlight -= 1;
       // To the back of the line, behind whatever started waiting while this one was encoding.
       entry.turn = ++this.turns;
