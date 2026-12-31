@@ -5,7 +5,7 @@
  * It is the page that knows, not a provider: a phase opened by one caller is seen by every other, and a retirement the scope itself
  * retries later is a phase too. Nothing here mounts a Store; the Store-level cases are in StoreContext.release-phase.test.tsx.
  */
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { finishDisposals } from '../disposal-errors.ts';
 import { createEditorAuthority } from '../editor-authority.ts';
@@ -73,8 +73,9 @@ describe('a release phase', () => {
   });
 
   it('does not refuse the heavy custody that the publication of an accepted edit takes while the edit is releasing', () => {
-    // The Store composes the presentation of an edit it accepted while that edit's release is still running, and an Open's own
-    // publication does the same: heavy custody is physical memory, not a Store write, so the phase must not take it away.
+    // The Store takes the page for the presentation of an edit it accepted while that edit's release is still running (so that no
+    // Open, Add or drop begins in between), and an Open's own publication does the same: heavy custody is physical memory, not a
+    // Store write, so the phase must not take it away. The Store then starts no native work until the release has ended.
     const { scope, token } = scopeWithDecode();
     let heavy: unknown = null;
     scope.delegate(
@@ -144,6 +145,97 @@ describe('a release phase', () => {
     expect(scope.releaseExecuting()).toBe(true);
     fresh();
     expect(scope.releaseExecuting()).toBe(false);
+  });
+});
+
+describe('the notice that the page runs no release callback any more', () => {
+  const flush = () =>
+    new Promise<void>((resolve) => {
+      queueMicrotask(resolve);
+    });
+
+  it('is given once the outermost phase has closed, from a microtask and not from inside the close', async () => {
+    const scope = createOpenPhysicalScope();
+    const told = vi.fn();
+    scope.watchReleaseEnd(told);
+    const outer = scope.beginRelease();
+    const inner = scope.beginRelease();
+    inner();
+    await flush();
+    expect(told, 'an outer phase is still open').not.toHaveBeenCalled();
+    outer();
+    expect(told, 'not while the caller of the close is still unwinding').not.toHaveBeenCalled();
+    await flush();
+    expect(told).toHaveBeenCalledTimes(1);
+    expect(scope.releaseExecuting()).toBe(false);
+  });
+
+  it('is not given for a closer that has already closed, and not if a phase opened again before the microtask ran', async () => {
+    const scope = createOpenPhysicalScope();
+    const told = vi.fn();
+    scope.watchReleaseEnd(told);
+    const end = scope.beginRelease();
+    end();
+    end();
+    const reopened = scope.beginRelease();
+    await flush();
+    expect(told, 'the page is busy again').not.toHaveBeenCalled();
+    reopened();
+    await flush();
+    expect(told, 'told for the close that really ended it').toHaveBeenCalledTimes(1);
+  });
+
+  it('is given once for a closer that is closed twice', async () => {
+    const scope = createOpenPhysicalScope();
+    const told = vi.fn();
+    scope.watchReleaseEnd(told);
+    const end = scope.beginRelease();
+    end();
+    end();
+    await flush();
+    expect(told).toHaveBeenCalledTimes(1);
+  });
+
+  it('is given when a release ends, also one that threw, and a watcher that throws does not keep the others from being told', async () => {
+    const scope = createOpenPhysicalScope();
+    const first = vi.fn(() => {
+      throw BOOM;
+    });
+    const second = vi.fn();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    scope.watchReleaseEnd(first);
+    scope.watchReleaseEnd(second);
+    scope.runRelease(() => undefined);
+    await flush();
+    expect([first.mock.calls.length, second.mock.calls.length]).toEqual([1, 1]);
+    expect(() =>
+      scope.runRelease(() => {
+        throw BOOM;
+      })
+    ).toThrow(BOOM);
+    await flush();
+    expect(
+      [first.mock.calls.length, second.mock.calls.length],
+      'a throwing release ends its phase and is announced'
+    ).toEqual([2, 2]);
+  });
+
+  it('is not given to a watcher that stopped watching, or after the page was reset', async () => {
+    const scope = createOpenPhysicalScope();
+    const stopped = vi.fn();
+    const forgotten = vi.fn();
+    scope.watchReleaseEnd(stopped)();
+    scope.watchReleaseEnd(forgotten);
+    scope.runRelease(() => undefined);
+    resetOpenPhysicalScopeForTests();
+    await flush();
+    expect(stopped).not.toHaveBeenCalled();
+    const page = vi.fn();
+    pageView().watchReleaseEnd(page);
+    pageView().runRelease(() => undefined);
+    resetOpenPhysicalScopeForTests();
+    await flush();
+    expect(page, 'the reset forgot the watcher before the notice was due').not.toHaveBeenCalled();
   });
 });
 
