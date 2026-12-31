@@ -500,3 +500,87 @@ describe('queue read failures: review additions (PEWORK-1054)', () => {
     expect(lastJson(result)).toEqual({ outcome: 'max-wait', lines: [] });
   });
 });
+
+describe('owned ticket removal retries (PEWORK-1716)', () => {
+  it.each([
+    ['read', 'recovered', 'removed', 2, 1, false],
+    ['unlink', 'recovered', 'removed', 2, 2, false],
+    ['read', 'persistent', 'unresolved', 2, 0, true],
+    ['unlink', 'persistent', 'unresolved', 2, 2, true],
+    ['unlink', 'replaced', 'replaced', 2, 1, true],
+    ['read', 'foreign', 'unresolved', 1, 0, true],
+  ])('%s fault with %s ticket gives %s', (port, mode, state, expectedReads, expectedUnlinks, remains) => {
+    const root = lockRoot();
+    const result = child(
+      root,
+      `const realRead = fs.readFileSync;
+         const realUnlink = fs.unlinkSync;
+         let ticketPath, reads = 0, unlinks = 0;
+         function fault() { throw Object.assign(new Error('descriptor limit'), { code: 'EMFILE' }); }
+         fs.readFileSync = (file, ...rest) => {
+           if (String(file) === ticketPath) {
+             reads++;
+             if (${JSON.stringify(port)} === 'read' && (reads === 1 || ${mode === 'persistent'})) fault();
+           }
+           return realRead(file, ...rest);
+         };
+         fs.unlinkSync = (file, ...rest) => {
+           if (String(file) === ticketPath) {
+             unlinks++;
+             if (unlinks === 1 && ${mode === 'replaced'}) {
+               fs.writeFileSync(file, JSON.stringify({ id: 'replacement' }));
+             }
+             if (${JSON.stringify(port)} === 'unlink' && (unlinks === 1 || ${mode === 'persistent'})) fault();
+           }
+           return realUnlink(file, ...rest);
+         };`,
+      `const { removeTicket } = await import(${JSON.stringify(QUEUE_MODULE)});
+         const mine = createTicket(ROOT, CLASS, { cmd: 'me' });
+         ticketPath = mine.path;
+         const outcome = removeTicket(mine, { owner: ${mode !== 'foreign'} });
+         const left = fs.existsSync(ticketPath);
+         const remainingId = left ? JSON.parse(realRead(ticketPath, 'utf8')).id : null;
+         console.log(JSON.stringify({ state: outcome.state, reads, unlinks, left, remainingId }));`
+    );
+    const observed = lastJson(result);
+    expect(observed).toMatchObject({ state, reads: expectedReads, unlinks: expectedUnlinks, left: remains });
+    if (mode === 'replaced') expect(observed.remainingId).toBe('replacement');
+  });
+});
+
+it('reports one unresolved ticket when acquisition cleanup exhausts its retry', () => {
+  const root = lockRoot();
+  const lockModule = new URL('./index.mjs', QUEUE_MODULE).href;
+  const result = child(
+    root,
+    `const realUnlink = fs.unlinkSync;
+     let attempts = 0;
+     fs.unlinkSync = (file, ...rest) => {
+       if (path.dirname(String(file)) === DIR && String(file).endsWith('.ticket')) {
+         attempts++;
+         throw Object.assign(new Error('descriptor limit'), { code: 'EMFILE' });
+       }
+       return realUnlink(file, ...rest);
+     };`,
+    `const { acquire } = await import(${JSON.stringify(lockModule)});
+     const logs = [];
+     const lock = await acquire(CLASS, {
+       env: { ...process.env, PH_LOCK_DIR: ROOT, PH_LOCK_MAX_WAIT: '5s' },
+       command: 'retirement test',
+       log: (line) => logs.push(line),
+     });
+     const protectedSlot = lock.protected;
+     await lock.release();
+     const [left] = fs.readdirSync(DIR).filter((name) => name.endsWith('.ticket'));
+     const id = left ? JSON.parse(fs.readFileSync(path.join(DIR, left), 'utf8')).id : null;
+     console.log(JSON.stringify({ protectedSlot, attempts, id, diagnostics: logs.filter((line) => line.includes('could not confirm removal')) }));`
+  );
+  const observed = lastJson(result);
+  expect(observed.protectedSlot).toBe(true);
+  expect(observed.attempts).toBe(2);
+  expect(observed.id).toEqual(expect.any(String));
+  expect(observed.diagnostics).toHaveLength(1);
+  expect(observed.diagnostics[0]).toContain(JSON.stringify(observed.id));
+  expect(observed.diagnostics[0]).toContain(JSON.stringify(root));
+  expect(observed.diagnostics[0]).toContain('EMFILE');
+});

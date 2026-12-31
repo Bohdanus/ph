@@ -185,14 +185,16 @@ describe.each([
   ['AVIF', loadAvifFile, 'avif', 'photo.avif', bytes('xxxxftypavifavifmif1')],
   ['ICO', loadIcoFile, 'ico', 'photo.ico', header(0, 0, 1, 0, 1, 0)],
 ] as const)('a %s file', (_label, loader, moduleKey, name, signature) => {
-  it('is handed to its loader, with the file alone, when it stays wanted', async () => {
+  it('passes the file to its loader when it stays wanted', async () => {
     const held = heldFile(name);
     const image = { width: 1, height: 1 } as HTMLImageElement;
     loader.mockResolvedValue(image);
     held.sniff.resolve(signature);
 
     await expect(loadDocumentFile(held.file, { isWanted: () => true })).resolves.toEqual({ fileName: name, image });
-    expect(loader).toHaveBeenCalledExactlyOnceWith(held.file);
+    // Only the ICO loader takes no lifetime check.
+    if (moduleKey === 'ico') expect(loader).toHaveBeenCalledExactlyOnceWith(held.file);
+    else expect(loader).toHaveBeenCalledExactlyOnceWith(held.file, expect.any(Function));
   });
 
   it('reaches no loader when it is torn down during the sniff', async () => {
@@ -369,6 +371,39 @@ describe('a raster file', () => {
     expect(loaded.fileName).toBe('photo.custom');
     expect('image' in loaded && loaded.image).toBeTruthy();
     expect(removeAttribute).not.toHaveBeenCalled();
+  });
+});
+
+describe.each([
+  ['TIFF', loadTiffFile, 'photo.tif', header(0x49, 0x49, 0x2a, 0x00)],
+  ['BMP', loadBmpFile, 'photo.bmp', bytes('BM        ')],
+  ['AVIF', loadAvifFile, 'photo.avif', bytes('xxxxftypavifavifmif1')],
+] as const)('the lifetime check a %s loader is handed', (_label, loader, name, signature) => {
+  it('passes while the load is wanted and ends it as superseded once it is not', async () => {
+    const held = heldFile(name);
+    let wanted = true;
+    let check: (() => void) | undefined;
+    loader.mockImplementation(async (_file: File, given: () => void) => {
+      check = given;
+      return { width: 1, height: 1, removeAttribute: vi.fn() } as unknown as HTMLImageElement;
+    });
+    held.sniff.resolve(signature);
+
+    await loadDocumentFile(held.file, { isWanted: () => wanted });
+
+    expect(() => check!()).not.toThrow();
+    wanted = false;
+    expect(() => check!()).toThrow(SUPERSEDED);
+  });
+
+  it('is not handed over by a load with no predicate: the loader gets the file alone', async () => {
+    const held = heldFile(name);
+    const image = { width: 1, height: 1 } as HTMLImageElement;
+    loader.mockResolvedValue(image);
+    held.sniff.resolve(signature);
+
+    await expect(loadDocumentFile(held.file)).resolves.toEqual({ fileName: name, image });
+    expect(loader).toHaveBeenCalledExactlyOnceWith(held.file);
   });
 });
 
