@@ -1085,7 +1085,7 @@ describe('what the runner must not follow or believe (PEWORK-1174)', () => {
  * c1 adds check.sh, which passes; c3 makes it read settings.txt, which holds "ok" in every commit; c5 adds the real
  * bug (`broken`). With settings.txt edited behind an index flag, c1 still passes, c5 still fails and c3 is blamed.
  */
-function makeReadingRepo() {
+function makeReadingRepo({ retired = false } = {}) {
   const dir = track(makeTempDir('ph-ci-hidden-'));
   git(dir, ['init', '-q', '-b', 'main']);
   git(dir, ['config', 'core.autocrlf', 'false']); // a CR in check.sh or settings.txt would fail every commit
@@ -1094,6 +1094,12 @@ function makeReadingRepo() {
   const shas = [];
   for (let n = 1; n <= 6; n++) {
     writeFileSync(join(dir, 'step.txt'), `${n}\n`);
+    // With `retired`, only c1 to c4 hold docs/old.md: a sparse checkout of the last commit has nothing to leave out.
+    if (retired && n === 1) {
+      mkdirSync(join(dir, 'docs'));
+      writeFileSync(join(dir, 'docs', 'old.md'), 'old\n');
+    }
+    if (retired && n === 5) rmSync(join(dir, 'docs'), { recursive: true });
     if (n === 3) writeFileSync(join(dir, 'check.sh'), 'grep -qx ok settings.txt\n');
     if (n === 5) writeFileSync(join(dir, 'broken'), 'x\n');
     git(dir, ['add', '-A']);
@@ -1251,33 +1257,85 @@ describe('index entries git status cannot see (PEWORK-1174)', () => {
     });
   });
 
-  it('refuses a sparse checkout that leaves files out, and says to use a full clone', () => {
-    const repo = makeReadingRepo();
-    mkdirSync(join(repo.dir, 'docs'));
-    writeFileSync(join(repo.dir, 'docs', 'note.md'), 'note\n');
-    git(repo.dir, ['add', '-A']);
-    git(repo.dir, ['commit', '-q', '-m', 'docs']);
-    mkdirSync(join(repo.dir, 'src'));
-    git(repo.dir, ['sparse-checkout', 'set', 'src']);
-    expect(existsSync(join(repo.dir, 'docs', 'note.md'))).toBe(false);
-    const ctx = makeContext(repo.dir);
+  it.each([false, true])(
+    'refuses a sparse checkout up front, even when only older commits hold what it would leave out (verify=%s)',
+    (verify) => {
+      const repo = makeReadingRepo({ retired: true });
+      git(repo.dir, ['sparse-checkout', 'set', 'src']);
+      expect(git(repo.dir, ['ls-files', '-v']).stdout).not.toMatch(/^S /m); // the premise: nothing is flagged yet
+      const ctx = makeContext(repo.dir);
+      const runs = newCounter();
 
-    expect(() => bisectStart({ good: repo.good, bad: repo.bad, testScript: 'true' }, ctx)).toThrow(
-      /"docs\/note\.md" is marked skip-worktree by sparse checkout.*separate full clone/
-    );
+      expect(() =>
+        bisectStart(
+          {
+            good: repo.good,
+            bad: repo.bad,
+            testScript: `echo x >> '${runs}'; ${READING_TEST}`,
+            verifyEndpoints: verify,
+          },
+          ctx
+        )
+      ).toThrow(/sparse checkout.*separate full clone/);
 
-    expect(isBisecting(repo.dir)).toBe(false);
-    expect(existsSync(join(repo.dir, 'docs', 'note.md'))).toBe(false);
+      expect(existsSync(runs)).toBe(false);
+      expect(existsSync(ctx.stateDir)).toBe(false);
+      expect(isBisecting(repo.dir)).toBe(false);
+      expect(branch(repo.dir)).toBe('main');
+      expect(head(repo.dir)).toBe(repo.bad);
+    }
+  );
+
+  it.each(['continue', 'run', 'replay'])(
+    'refuses "%s" once the checkout turns sparse mid-session, and "reset" still restores it',
+    (command) => {
+      const repo = makeReadingRepo({ retired: true });
+      const ctx = makeContext(repo.dir);
+      bisectStart({ good: repo.good, bad: repo.bad, testScript: READING_TEST }, ctx);
+      git(repo.dir, ['sparse-checkout', 'set', 'src']);
+      expect(git(repo.dir, ['ls-files', '-v']).stdout).toMatch(/^S docs\/old\.md$/m); // git's own doing
+      const before = head(repo.dir);
+      const commands = {
+        continue: () => bisectContinue('good', ctx),
+        run: () => bisectRun(ctx),
+        replay: () => bisectReplay(ctx),
+      };
+
+      expect(commands[command]).toThrow(/sparse checkout.*separate full clone/);
+      expect(head(repo.dir)).toBe(before);
+      bisectReset(ctx);
+
+      expect(branch(repo.dir)).toBe('main');
+      expect(head(repo.dir)).toBe(repo.bad);
+      expect(isBisecting(repo.dir)).toBe(false);
+    }
+  );
+
+  it.each([
+    ['turns the checkout sparse', 'git sparse-checkout set src', /skip-worktree|sparse checkout/],
+    ['sets core.ignorestat', 'git config core.ignorestat true', /core\.ignorestat/],
+  ])('restores the original checkout when the endpoint test %s', (_what, change, says) => {
+    const repo = makeReadingRepo({ retired: true });
+
+    expect(() =>
+      verifyEndpoints({ good: repo.good, bad: repo.bad, testScript: change }, makeContext(repo.dir))
+    ).toThrow(says);
+
+    expect(branch(repo.dir)).toBe('main');
+    expect(head(repo.dir)).toBe(repo.bad);
   });
 
-  it('accepts a sparse checkout that leaves nothing out', () => {
+  it('keeps a present skip-worktree file in place on "reset": its bytes could be hidden edits', () => {
     const repo = makeReadingRepo();
-    git(repo.dir, ['sparse-checkout', 'set', 'src']); // only root files are tracked, and cone mode keeps all of them
     const ctx = makeContext(repo.dir);
     bisectStart({ good: repo.good, bad: repo.bad, testScript: READING_TEST }, ctx);
-    bisectRun(ctx);
-    expect(readConfig(ctx).firstBadCommit).toBe(repo.culprit);
-    bisectReset(ctx);
+    hide(repo.dir, ['--skip-worktree']);
+    const before = head(repo.dir);
+
+    expect(() => bisectReset(ctx)).toThrow(/"settings\.txt" is marked skip-worktree/);
+
+    expect(head(repo.dir)).toBe(before);
+    expect(settingsIn(repo.dir)).toBe(EDITED);
   });
 
   it('refuses core.ignorestat, under which git sets assume-unchanged itself at each checkout', () => {

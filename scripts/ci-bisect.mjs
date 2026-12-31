@@ -498,7 +498,7 @@ export function verifyEndpoints({ good, bad, testScript, repeat = 1 }, ctx = DEF
     // Never discard changes made by the test. A failed restore leaves the checkout for inspection.
     try {
       assertCleanTree(ctx);
-      assertBisectCheckoutSafe(ctx.root, range);
+      assertBisectCheckoutSafe(ctx.root, range, { restoring: true });
       restoreCheckout(originalCommit, originalBranch, ctx);
     } catch (restoreError) {
       if (!failure) throw restoreError;
@@ -933,7 +933,7 @@ export function bisectReset(ctx = DEFAULT_CONTEXT) {
     console.log('Git was not bisecting; generated state files removed.');
     return;
   }
-  assertBisectCheckoutSafe(ctx.root, config);
+  assertBisectCheckoutSafe(ctx.root, config, { restoring: true });
   if (
     config.originalBranch !== 'detached' &&
     resolveCommit(`refs/heads/${config.originalBranch}`, ctx.root) !== config.originalCommit
@@ -1058,9 +1058,9 @@ Options for start:
                         124/126/127, gives no verdict and aborts. Edits to a file that was already untracked or
                         ignored are not seen.
 
-A checkout with an index entry marked assume-unchanged or skip-worktree (a sparse checkout that leaves files out
-included), or with core.ignorestat set, is refused, before and after every trial: git status cannot see changes there.
-No flag is ever cleared for you; bisect in a separate clean clone.
+A sparse checkout, core.ignorestat, or an index entry marked assume-unchanged or skip-worktree is refused: git status
+cannot see changes there. No flag or setting is ever changed for you; bisect in a separate full, clean clone.
+"reset" still restores a checkout that turned sparse mid-session. Flags inside submodules are not checked.
 
 Test script exit codes: 0 = good, 125 = skip this commit, 124 (timeout), 126 and 127 (could not run), a signal or
 128 or more = no verdict, the bisect aborts, anything else = bad. A range of more than 2000 commits is refused.
