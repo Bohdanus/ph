@@ -434,6 +434,11 @@ const REVIEWED = {
       'Fake Playwright and wrapper scripts live in a unique temporary directory; the spawned runner is always killed in cleanup.',
     patterns: `filesystem-write:mkdtempSync=1 filesystem-write:writeFileSync=2 subprocess:spawn=1 filesystem-write:rmSync=1`,
   },
+  'e2e-run-receipt.test.mjs': {
+    scope:
+      'The run record is written into a unique OS temporary directory that is removed after each test; the runner, lock and port are injected, so no process, browser or queue is started.',
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1`,
+  },
   'e2e-run.test.mjs': {
     scope:
       'Board, run-record, and filesystem fixtures are temporary; the live run record and sentinel are read-only tripwires.',
