@@ -1,7 +1,12 @@
 import type { Action, StoreData } from './StoreContext.tsx';
 import type { DocumentSlice } from './document-slice.ts';
 import { UNINITIALIZED_DOCUMENT_ID } from '../engine/workspace/store-session.ts';
-import { openPhysicalScope, type OpenPhysicalScope } from './open-physical-scope.ts';
+import {
+  openPhysicalScope,
+  type HeldOperation,
+  type OpenPhysicalScope,
+  type OperationRefusal,
+} from './open-physical-scope.ts';
 
 type AddIntent = Readonly<{ kind: 'add'; outgoing: StoreData; incomingId: string }>;
 type SwitchIntent = Readonly<{ kind: 'switch'; outgoing: StoreData; incoming: DocumentSlice }>;
@@ -12,6 +17,9 @@ type CloseIntent = Readonly<{
   transition: 'parked' | 'last' | 'park' | Readonly<{ incoming: DocumentSlice }>;
 }>;
 type Intent = AddIntent | SwitchIntent | CloseIntent;
+/** The page held for one semantic command of this Store, or why it could not be. */
+export type EditorOperationResult =
+  Readonly<{ held: HeldOperation }> | Readonly<{ refused: OperationRefusal | 'unmounted' }>;
 type Step =
   | { kind: 'add'; incomingId: string }
   | { kind: 'switch'; incoming: DocumentSlice; incomingId: string }
@@ -96,6 +104,9 @@ export function createEditorAuthority(readState?: () => StoreData, page: () => O
   let active: ActiveOwner | null = null;
   let workspaceOwner: unknown;
   const spentActions = new WeakMap<Action, ActiveOwner>();
+  // The one operation of this Store lifetime. A hook is instantiated in several places and a closed drawer is not an unmount, so the
+  // Store's authority owns it, and `unmount` ends it.
+  let operation: HeldOperation | null = null;
 
   function acquire(intent: Intent) {
     if (!live || active || (readState && readState() !== intent.outgoing)) return null;
@@ -135,8 +146,22 @@ export function createEditorAuthority(readState?: () => StoreData, page: () => O
     });
   }
 
+  /**
+   * Takes the page for one semantic command (a History command), with the page's own answers: see `holdOperation` on the scope.
+   * The Store's authority owns it, so that `unmount` ends it; ending it never releases the earlier holder it may be waiting for.
+   */
+  function holdOperation(label: string): EditorOperationResult {
+    if (!live) return { refused: 'unmounted' };
+    // The page holds one operation at a time, in any Store, so a second one is refused there.
+    const result = page().holdOperation(label);
+    if ('refused' in result) return result;
+    operation = result.held;
+    return result;
+  }
+
   return {
     acquire,
+    holdOperation,
     /** The actual Workspace controller is owned by this Store lifetime, not a nested provider mount. */
     workspace<T>(create: () => T): T {
       if (workspaceOwner === undefined) workspaceOwner = create();
@@ -203,6 +228,9 @@ export function createEditorAuthority(readState?: () => StoreData, page: () => O
       live = false;
       if (active) page().endTopology(active);
       active = null;
+      // A waiting command is ended, and told so; the earlier holder it waited for is not touched.
+      operation?.release();
+      operation = null;
     },
   };
 }

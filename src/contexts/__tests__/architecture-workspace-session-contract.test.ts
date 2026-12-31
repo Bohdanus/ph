@@ -1020,6 +1020,14 @@ const MODULE_STATE: Readonly<Record<string, readonly [ModuleStateVerdict, string
     'one 1x1 scratch surface, cleared before every read and holding no document state between reads',
   ],
   'src/contexts/materialization.ts nextNestedKeyId': ['app-global', 'a monotonic key counter'],
+  'src/contexts/multi-photo-preview.ts installed': [
+    'app-global',
+    "the development preview's own memory policy, installed once at startup and shared by every photo",
+  ],
+  'src/contexts/multi-photo-preview.ts notice': [
+    'app-global',
+    'what the preview says at startup: its risk, or why it stayed off',
+  ],
   'src/contexts/painted-document.ts paints': ['app-global', 'a monotonic count of marked canvas paints'],
   'src/contexts/render-telemetry.ts lastNotificationAt': ['app-global', 'telemetry'],
   'src/contexts/autosave-activity.ts running': [
@@ -1118,6 +1126,10 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
   'src/contexts/history-model.ts ownDeepFrozenCopies': [
     'app-global',
     'a WeakSet keyed by object identity: the proof that a document was frozen by this module, not session data',
+  ],
+  'src/contexts/autosave-storage.ts reopenFailures': [
+    'app-global',
+    'a WeakSet of the errors failed database reopens threw, keyed by object identity; not session data, retains nothing once an error is dropped (PEWORK-1955)',
   ],
   'src/contexts/layer-renderer.ts rasterPreviewCanvases': [
     'app-global',
@@ -1514,7 +1526,7 @@ describe('census: the store actions, fields and module state, classified', () =>
     const lets = moduleLevelLets();
     expect(lets.filter((l) => !Object.hasOwn(MODULE_STATE, l))).toEqual([]);
     expect(Object.keys(MODULE_STATE).filter((l) => !lets.includes(l))).toEqual([]);
-    expect(lets.length).toBe(38);
+    expect(lets.length).toBe(40);
     expect(read('src/contexts/useFile.tsx')).not.toMatch(/lastExportMarker|getLastExportMarker|exportMarkerSeq/);
   });
 
