@@ -519,8 +519,8 @@ export const CloneStampToolArea = ({ className, overlayCtxRef }: cloneStampToolA
   const handlePointerLeave = (event: PointerEvent<HTMLDivElement>) => {
     altHoverCanvasRef.current = null;
     if (isAltDown) requestMarkerRedraw();
+    // The hook ends the stroke, or refuses to; `onCancel` drops the selection snapshot only when it does.
     onPointerLeave(event);
-    selectionSnapshotRef.current = undefined;
   };
 
   return (
