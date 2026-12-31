@@ -1,3 +1,4 @@
+import { isRasterFrame, type RasterFrame } from './raster-frame.ts';
 import { v4 as uuidv4 } from 'uuid';
 import { isEqual } from 'lodash-es';
 
@@ -1111,6 +1112,17 @@ export function resolveItemProcessor(item: HistoryItem, toolName: string) {
   }
 }
 
+/** The item's recorded raster (`raster-frame.ts`), read like its other fields: an own data property only. */
+function recordedRasterFrame(item: HistoryItem): { rasterFrame?: RasterFrame } {
+  const property = readOwnDataProperty(item, 'rasterFrame');
+  if (!property.found || (!property.accessor && property.value === undefined)) return {};
+  if (property.accessor || !isRasterFrame(property.value)) {
+    throw new UnsupportedHistoryFeatureError('The recorded raster of a tool action is malformed', item.id);
+  }
+  const { x, y, width, height, baseWidth, baseHeight } = property.value;
+  return { rasterFrame: Object.freeze({ x, y, width, height, baseWidth, baseHeight }) };
+}
+
 export function operationForTool(
   item: HistoryItem,
   layer: DurableLayerSnapshot,
@@ -1206,6 +1218,7 @@ export function operationForTool(
       processorId: args.toolName,
       version: processorVersion,
       args: plainObject(args, `history:${item.id}.args`, compaction),
+      ...recordedRasterFrame(item),
     });
   }
   if (commit === 'document-operation' || commit === 'selection') return null;

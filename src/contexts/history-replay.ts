@@ -34,6 +34,7 @@ import { requireCanvasFilter } from '../util/canvas-filter.ts';
 import type { RepositionToolArgs } from '../tools/reposition.ts';
 import { imageSizeRefusal, isResampleMethod, resizeLayers, resizeOrigin, type SkippedResize } from './image-size.ts';
 import { clipLayersToFrame } from './delete-cropped.ts';
+import type { RasterFrame } from './raster-frame.ts';
 import {
   isResolutionChange,
   recordedResolutionChange,
@@ -155,6 +156,9 @@ export type RasterReplayContext = Readonly<{
   layers: LayersRecord;
   documentFrame: DocumentFrame;
   processor?: ToolProcessorDefinition;
+  historyId?: string;
+  /** The raster the item's args were recorded in (`raster-frame.ts`). */
+  rasterFrame?: RasterFrame;
 }>;
 
 function hasUsableBitmap(bitmap: Layer['bitmap']): boolean {
@@ -517,6 +521,8 @@ export function replayHistory(
           // rely on a different reconstruction path.
           tmpCanvas: replacement.tmpCanvas,
           presentationBounds: null,
+          // A new source is a new raster: no earlier growth applies to it (PEWORK-2027).
+          grownFrame: undefined,
           operations: [...layer.operations],
           lastHistoryId: item.id,
         },
@@ -655,7 +661,13 @@ export function replayHistory(
     if (commit === 'document-operation') continue;
     let replayed: Layer;
     try {
-      replayed = dependencies.applyRasterTool(layer, toolArgs, { layers, documentFrame, processor });
+      replayed = dependencies.applyRasterTool(layer, toolArgs, {
+        layers,
+        documentFrame,
+        processor,
+        historyId: item.id,
+        rasterFrame: item.rasterFrame,
+      });
     } catch (error) {
       throw new HistoryReplayEntryError(item.id, actionName, error);
     }
