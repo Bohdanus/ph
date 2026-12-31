@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, wr
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { inspect } from '../ticket-prior-work.mjs';
 
 const SCRIPT = resolve('scripts/ticket-prior-work.mjs');
 vi.setConfig({ testTimeout: 60_000 });
@@ -35,6 +36,9 @@ const env = {
   GIT_COMMITTER_EMAIL: 'prior@example.invalid',
 };
 const ids = {};
+const spawnChild = (...args) => spawnSync(...args);
+const writeTicketText = (path, text) => writeFileSync(path, text);
+const cleanupFixture = (path) => rmSync(path, { recursive: true, force: true });
 
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, env, encoding: 'utf8' }).trim();
 
@@ -46,7 +50,7 @@ function commit(cwd, file, message) {
 }
 
 function run(args, { cwd = caller, extra = {} } = {}) {
-  const r = spawnSync(process.execPath, [SCRIPT, ...args], { cwd, env: { ...env, ...extra }, encoding: 'utf8' });
+  const r = spawnChild(process.execPath, [SCRIPT, ...args], { cwd, env: { ...env, ...extra }, encoding: 'utf8' });
   expect(r.stderr).toBe('');
   expect(r.status).toBe(0);
   return r.stdout;
@@ -143,7 +147,7 @@ beforeAll(() => {
   git(origin, 'update-ref', '-d', 'refs/heads/case/two');
 });
 
-afterAll(() => rmSync(root, { recursive: true, force: true }));
+afterAll(() => cleanupFixture(root));
 
 describe('ticket-prior-work', () => {
   it('reports remote branches with their patch status against main', () => {
@@ -152,9 +156,11 @@ describe('ticket-prior-work', () => {
     expect(remote).toMatch(
       new RegExp(`task/pework-12-open\\n +tip ${ids.open.slice(0, 9)} +\\d{4}-\\d\\d-\\d\\d +prior author`)
     );
-    expect(remote).toMatch(/task\/pework-12-open\n.*\n +NOT on main: 1 of 1 commit\(s\) missing/);
-    expect(remote).toMatch(/task\/pework-12-landed\n.*\n +on main by patch identity: all 1 commit\(s\), 0 missing/);
-    expect(text).toMatch(/RESULT: prior work found for PEWORK-12\. Read it before starting\.\n$/);
+    expect(remote).toMatch(/task\/pework-12-open\n.*\n +no matching patch identity on main: 1 of 1 commit\(s\)/);
+    expect(remote).toMatch(/task\/pework-12-landed\n.*\n +on main by patch identity: all 1 commit\(s\)/);
+    expect(text).toMatch(
+      /RESULT: prior work found for PEWORK-12\. Read it before starting\. Ticket text not checked \(no --ticket-file\)\.\n$/
+    );
   });
 
   it('does not confuse a code with a longer one that starts the same way', () => {
@@ -169,7 +175,9 @@ describe('ticket-prior-work', () => {
 
   it('lists unpushed branches, batch commits and worktrees of this clone', () => {
     const local = section(run(['PEWORK-12']), 3);
-    expect(local).toMatch(/branch task\/pework-12-unpushed\n.*never pushed\n +NOT on main: 1 of 1/);
+    expect(local).toMatch(
+      /branch task\/pework-12-unpushed\n.*never pushed\n +no matching patch identity on main: 1 of 1/
+    );
     expect(local).toMatch(/batched change for PEWORK-12\n +on task\/batch-a\n/);
     expect(local).toMatch(/worktree .*pework-12-detached \(detached\)/);
   });
@@ -185,7 +193,7 @@ describe('ticket-prior-work', () => {
     const tip = commit(fresh, 'fresh.txt', 'landed here only');
     git(caller, 'merge', '--ff-only', tip);
     try {
-      expect(section(run(['PEWORK-77']), 3)).toContain('all are on the local main here, not yet published');
+      expect(section(run(['PEWORK-77']), 3)).toContain('on local main, not published yet');
     } finally {
       git(caller, 'reset', '--hard', before);
       git(caller, 'worktree', 'remove', fresh);
@@ -197,7 +205,78 @@ describe('ticket-prior-work', () => {
     const text = run(['PEWORK-99']);
     expect(section(text, 1)).toContain('origin: no matching branch');
     expect(section(text, 2)).toContain('none');
+    expect(text).toMatch(
+      /RESULT: no prior work seen for PEWORK-99\. Ticket text not checked \(no --ticket-file\)\.\n$/
+    );
+  });
+
+  it('mentions unchecked ticket text only when no ticket file was given', () => {
+    const file = join(root, 'no-candidate-ticket.txt');
+    writeTicketText(file, 'no commit id here\n');
+    const text = run(['PEWORK-99', '--ticket-file', file]);
     expect(text).toMatch(/RESULT: no prior work seen for PEWORK-99\.\n$/);
+  });
+
+  it('finds the short and hyphenated spellings of a code, and not look-alikes', () => {
+    for (const branch of ['task/pe-work-93-a', 'codex/pe93-b', 'task/rope93-c', 'task/pe930-d']) {
+      publish(branch, 'no code in this message');
+    }
+    publish('task/unrelated-name-93', 'qualify the thing (PE93)');
+
+    const text = run(['PEWORK-93']);
+    const remote = section(text, 1);
+    expect(remote).toContain('task/pe-work-93-a');
+    expect(remote).toContain('codex/pe93-b');
+    expect(remote).not.toContain('rope93');
+    expect(remote).not.toContain('pe930');
+    expect(text).toContain('qualify the thing (PE93)');
+    expect(text).toContain('RESULT: prior work found for PEWORK-93.');
+  });
+
+  it('does not call a branch with uncompared merge commits landed', () => {
+    git(author, 'checkout', '-b', 'task/pework-91-merged', 'main');
+    const first = commit(author, 'first91.txt', 'first half');
+    git(author, 'checkout', '-b', 'side-91', 'main');
+    const second = commit(author, 'second91.txt', 'second half');
+    git(author, 'checkout', 'task/pework-91-merged');
+    git(author, 'merge', '--no-ff', '--no-edit', 'side-91');
+    git(author, 'checkout', 'main');
+    git(author, 'cherry-pick', '-x', first, second);
+    git(author, 'push', 'origin', 'main', 'task/pework-91-merged');
+
+    const remote = section(run(['PEWORK-91']), 1);
+    expect(remote).toContain('not checked: 1 merge commit(s) were not compared; the other 2 match main');
+    expect(remote).not.toContain('on main by patch identity');
+  });
+
+  it('lists again when a branch is deleted between the listing and the fetch', () => {
+    publish('doomed/one', 'soon deleted');
+    let fetches = 0;
+    const deleteBeforeFetch = (command, args, options) => {
+      if (command === 'git' && args.includes('fetch') && args.includes(origin)) {
+        if (fetches++ === 0) git(origin, 'update-ref', '-d', 'refs/heads/doomed/one');
+      }
+      return spawnChild(command, args, options);
+    };
+    const text = inspect({ cwd: caller, number: '12', environment: env, spawn: deleteBeforeFetch });
+    expect(fetches).toBe(2);
+    expect(section(text, 1)).toMatch(/task\/pework-12-open\n.*\n +no matching patch identity on main/);
+    expect(text).not.toContain('commits not fetched');
+  });
+
+  it('does not repeat a fetch that failed while the branches stayed the same', () => {
+    let fetches = 0;
+    const failFetch = (command, args, options) => {
+      if (command === 'git' && args.includes('fetch') && args.includes(origin)) {
+        fetches += 1;
+        return { status: 128, stdout: '', stderr: 'fatal: injected fetch failure' };
+      }
+      return spawnChild(command, args, options);
+    };
+    const text = inspect({ cwd: caller, number: '99', environment: env, spawn: failFetch });
+    expect(fetches).toBe(1);
+    expect(text).toContain('commits not fetched');
+    expect(text).not.toContain('RESULT: no prior work seen for PEWORK-99.');
   });
 
   it('reports an unreachable remote as not visible rather than empty', () => {
@@ -207,7 +286,12 @@ describe('ticket-prior-work', () => {
       expect(section(text, 1)).toMatch(/origin: not visible \(.+\)\. Its branches are UNKNOWN\./);
       expect(text).not.toContain('no matching branch');
       expect(text).toContain('MAY BE STALE');
-      expect(text).toMatch(/RESULT: .*INCOMPLETE \(.*origin not visible.*absence is not proof\.\n$/);
+      expect(section(text, 3)).toContain('none among those visible');
+      expect(text).toMatch(
+        /RESULT: .*INCOMPLETE \(.*origin not visible.*absence is not proof\. Ticket text not checked \(no --ticket-file\)\.\n$/
+      );
+      expect(text).toContain('RESULT: prior-work status unknown for PEWORK-99.');
+      expect(text).not.toContain('RESULT: no prior work seen for PEWORK-99.');
     } finally {
       git(caller, 'remote', 'set-url', 'origin', origin);
     }
@@ -215,23 +299,229 @@ describe('ticket-prior-work', () => {
 
   it('marks commit ids from a ticket text as reachable or not', () => {
     const file = join(root, 'ticket.txt');
-    writeFileSync(
+    writeTicketText(
       file,
       `Earlier candidate ${UNKNOWN} and 179c99e5. Landed ${ids.named.slice(0, 8)}, open ${ids.open},\n` +
         `local ${ids.unpushed.slice(0, 9)}, branch task/x-20261222, chat e7bbf65e-0584-4491-976f-5ff155fff1a2.\n`
     );
     const part = section(run(['PEWORK-12', '--ticket-file', file]), 4);
-    expect(part).toContain(`${UNKNOWN}: NOT reachable from this host`);
-    expect(part).toContain('179c99e5: NOT reachable from this host');
+    expect(part).toContain(`${UNKNOWN}: not present in the scanned clone or fetched branches`);
+    expect(part).toMatch(/179c99e5: (not present in the scanned clone or fetched branches|ambiguous short id)/);
     expect(part).toContain(`${ids.named.slice(0, 8)}: reachable, on main`);
-    expect(part).toContain(`${ids.open}: reachable, not on main, only on a remote`);
-    expect(part).toContain(`${ids.unpushed.slice(0, 9)}: reachable, not on main, on task/pework-12-unpushed`);
+    expect(part).toContain(`${ids.open}: reachable, no matching patch identity on main`);
+    expect(part).toContain(`only on a remote`);
+    expect(part).toContain('origin/task/pework-12-open');
+    expect(part).toContain(`${ids.unpushed.slice(0, 9)}: reachable, no matching patch identity on main`);
+    expect(part).toContain('task/pework-12-unpushed');
     expect(part).not.toContain('20261222');
     expect(part).not.toContain('e7bbf65e');
     expect(part).not.toContain('5ff155fff1a2');
+    expect(part).not.toContain('not checked');
     // Every server branch is fetched, so a run for another ticket finds it too.
     const other = section(run(['PEWORK-99', '--ticket-file', file]), 4);
-    expect(other).toContain(`${ids.open}: reachable, not on main, only on a remote: origin/task/pework-12-open`);
+    expect(other).toContain(`${ids.open}: reachable, no matching patch identity on main`);
+    expect(other).toContain('equivalent squashed or rebased change is not ruled out');
+    expect(other).toContain('origin/task/pework-12-open');
+    expect(other).not.toContain('not checked');
+  });
+
+  it('treats a reachable ticket-listed candidate as prior work even under an unrelated branch name', () => {
+    const file = join(root, 'unrelated-branch-ticket.txt');
+    writeTicketText(file, `Earlier candidate ${ids.otherName}\n`);
+    const text = run(['PEWORK-99', '--ticket-file', file]);
+    expect(section(text, 4)).toContain(`${ids.otherName}: reachable, no matching patch identity on main`);
+    expect(section(text, 4)).toContain('equivalent squashed or rebased change is not ruled out');
+    expect(section(text, 4)).toContain('task/pework-batch-a');
+    expect(text).toContain('RESULT: prior work found for PEWORK-99.');
+    expect(text).not.toContain('RESULT: no prior work seen for PEWORK-99.');
+    expect(text).not.toContain('INCOMPLETE');
+  });
+
+  it('does not call an absent ticket-listed candidate no prior work', () => {
+    const file = join(root, 'missing-ticket-candidate.txt');
+    writeTicketText(file, `${UNKNOWN}\n`);
+    const text = run(['PEWORK-99', '--ticket-file', file]);
+    expect(text).toContain(`${UNKNOWN}: not present in the scanned clone or fetched branches`);
+    expect(text).toContain('RESULT: prior-work status unknown for PEWORK-99.');
+    expect(text).toContain('explicit ticket commit not visible');
+    expect(text).not.toContain('RESULT: no prior work seen for PEWORK-99.');
+  });
+
+  it('reports cat-file command failure and malformed output as incomplete, never as absence', () => {
+    const file = join(root, 'cat-file-ticket-candidate.txt');
+    writeTicketText(file, `${ids.open}\n`);
+    const fault = (mode) => (command, args, options) => {
+      if (command === 'git' && args.includes('cat-file') && args.includes('--batch-check')) {
+        return mode === 'failure'
+          ? { status: 128, stdout: '', stderr: 'fatal: injected object lookup failure' }
+          : { status: 0, stdout: 'malformed-response\n', stderr: '' };
+      }
+      return spawnChild(command, args, options);
+    };
+    for (const [mode, expected] of [
+      ['failure', 'cat-file failed'],
+      ['malformed', 'malformed cat-file response'],
+    ]) {
+      const text = inspect({ cwd: caller, number: '99', ticketFile: file, environment: env, spawn: fault(mode) });
+      expect(text).toContain(expected);
+      expect(text).toContain('RESULT: prior-work status unknown for PEWORK-99.');
+      expect(text).not.toContain('RESULT: no prior work seen for PEWORK-99.');
+    }
+  });
+
+  it('distinguishes checked ancestry from merge-base and cherry failures', () => {
+    const fail = (subcommand) => (command, args, options) => {
+      if (command === 'git' && args.includes(subcommand)) {
+        return { status: 128, stdout: '', stderr: `fatal: injected ${subcommand} failure` };
+      }
+      return spawnChild(command, args, options);
+    };
+    const ancestry = inspect({ cwd: caller, number: '12', environment: env, spawn: fail('merge-base') });
+    expect(ancestry).toContain('not checked: published-main ancestry');
+    expect(ancestry).toContain('RESULT: prior work found for PEWORK-12.');
+    expect(ancestry).toContain('INCOMPLETE');
+    expect(ancestry).not.toContain('no matching patch identity');
+
+    const spawnFailure = (command, args, options) => {
+      if (command === 'git' && args.includes('merge-base')) {
+        return { status: 1, stdout: '', stderr: '', error: new Error('injected process spawn failure') };
+      }
+      return spawnChild(command, args, options);
+    };
+    const unavailable = inspect({ cwd: caller, number: '12', environment: env, spawn: spawnFailure });
+    expect(unavailable).toContain('not checked: published-main ancestry');
+    expect(unavailable).toContain('injected process spawn failure');
+    expect(unavailable).toContain('INCOMPLETE');
+
+    const patch = inspect({ cwd: caller, number: '12', environment: env, spawn: fail('cherry') });
+    expect(patch).toContain('not checked: fatal: injected cherry failure');
+    expect(patch).toContain('RESULT: prior work found for PEWORK-12.');
+    expect(patch).toContain('INCOMPLETE');
+  });
+
+  it('does not call a listed merge commit landed by the patches beside it', () => {
+    git(author, 'checkout', '-b', 'task/merge-candidate', 'main');
+    git(author, 'checkout', '-b', 'side-merge', 'main');
+    const side = commit(author, 'side-merge.txt', 'the side half');
+    git(author, 'checkout', 'task/merge-candidate');
+    git(author, 'merge', '--no-ff', '--no-commit', 'side-merge');
+    const merged = commit(author, 'only-in-merge.txt', 'a merge with its own file');
+    git(author, 'checkout', 'main');
+    git(author, 'cherry-pick', '-x', side);
+    git(author, 'push', 'origin', 'main', 'task/merge-candidate');
+    const file = join(root, 'merge-ticket-candidate.txt');
+    writeTicketText(file, `${merged}\n`);
+
+    const text = inspect({ cwd: caller, number: '99', ticketFile: file, environment: env });
+    expect(section(text, 4)).toContain('a merge commit, whose own changes are not compared');
+    expect(section(text, 4)).not.toContain('on main by patch identity');
+    expect(text).toContain('ticket merge commit not compared');
+  });
+
+  it('reads short and long ids, passes over words and numbers, and reads a UTF-16 ticket file', () => {
+    const file = join(root, 'lengths-ticket-candidate.txt');
+    const words = 'acceded to run 1234567';
+    writeTicketText(file, `${words}: ${ids.otherName.slice(0, 7)} and ${ids.open.slice(0, 20)}\n`);
+    const text = inspect({ cwd: caller, number: '99', ticketFile: file, environment: env });
+    expect(section(text, 4)).toContain(`${ids.otherName.slice(0, 7)}: reachable`);
+    expect(section(text, 4)).toContain(`${ids.open.slice(0, 20)}: reachable`);
+    expect(section(text, 4)).not.toContain('acceded');
+    expect(section(text, 4)).not.toContain('1234567:');
+    expect(text).toContain('Not resolved as commits, and not counted: 1234567.');
+
+    writeTicketText(file, Buffer.from(`\ufeffcandidate ${ids.otherName}\r\n`, 'utf16le'));
+    expect(section(run(['PEWORK-99', '--ticket-file', file]), 4)).toContain(`${ids.otherName}: reachable`);
+    writeTicketText(file, Buffer.from(`candidate ${ids.otherName}\n`, 'utf16le'));
+    const unreadable = run(['PEWORK-99', '--ticket-file', file]);
+    expect(unreadable).toContain('not checked: the ticket file is not readable text');
+    expect(unreadable).not.toContain('RESULT: no prior work seen for PEWORK-99.');
+  });
+
+  it('neither claims nor denies prior work for a ticket that only names commits already on main', () => {
+    const file = join(root, 'base-only-ticket.txt');
+    writeTicketText(file, `Reviewed on ${ids.named}\n`);
+    const text = run(['PEWORK-99', '--ticket-file', file]);
+    expect(section(text, 4)).toContain(`${ids.named}: reachable, on main`);
+    expect(text).toMatch(
+      /RESULT: no unlanded work seen for PEWORK-99; the ticket names 1 commit\(s\) already on main, so check that none of them is this work\.\n$/
+    );
+  });
+
+  it('stays unknown for a tag listed by the ticket, whose commit it does not follow', () => {
+    git(caller, 'tag', '-a', 'candidate-tag', '-m', 'an earlier attempt', ids.unpushed);
+    const tag = git(caller, 'rev-parse', 'candidate-tag');
+    git(caller, 'tag', '-d', 'candidate-tag');
+    const file = join(root, 'tag-ticket.txt');
+    writeTicketText(file, `${tag}\n`);
+    const text = run(['PEWORK-99', '--ticket-file', file]);
+    expect(section(text, 4)).toContain(`${tag}: not a commit object (tag)`);
+    expect(text).toContain('RESULT: prior-work status unknown for PEWORK-99.');
+  });
+
+  it('turns an on-main-only result into unknown when cleanup fails', () => {
+    const file = join(root, 'base-cleanup-ticket.txt');
+    writeTicketText(file, `${ids.named} 7654321\n`);
+    let leftover;
+    try {
+      const text = inspect({
+        cwd: caller,
+        number: '99',
+        ticketFile: file,
+        environment: env,
+        cleanup(path) {
+          leftover = path;
+          throw new Error('injected cleanup failure');
+        },
+      });
+      expect(text).toContain('RESULT: prior-work status unknown for PEWORK-99.');
+      expect(text).not.toContain('no unlanded work seen');
+      expect(text).toContain('Not resolved as commits, and not counted: 7654321.');
+    } finally {
+      if (leftover) cleanupFixture(leftover);
+    }
+  });
+
+  it('keeps partial branch-holder failure unknown instead of saying no branch', () => {
+    const file = join(root, 'holder-ticket-candidate.txt');
+    writeTicketText(file, `${ids.otherName}\n`);
+    const spawn = (command, args, options) => {
+      if (command === 'git' && args.includes('for-each-ref') && args.at(-1) === 'refs/prior') {
+        return { status: 128, stdout: '', stderr: 'fatal: injected remote-holder lookup failure' };
+      }
+      return spawnChild(command, args, options);
+    };
+    // Only on the server, so this clone's own branches cannot be asked about it: that is not a failure.
+    const whole = inspect({ cwd: caller, number: '99', ticketFile: file, environment: env });
+    expect(section(whole, 4)).toContain('only on a remote; on origin/task/pework-batch-a');
+    expect(whole).not.toContain('INCOMPLETE');
+
+    const text = inspect({ cwd: caller, number: '99', ticketFile: file, environment: env, spawn });
+    expect(text).toContain('branch-holder probes incomplete');
+    expect(text).toContain('branch holders not fully checked');
+    expect(text).not.toContain('on no checked local or fetched branch');
+    expect(text).toContain('RESULT: prior work found for PEWORK-99.');
+  });
+
+  it('preserves the completed report when temporary cleanup fails', () => {
+    let leftover;
+    try {
+      const text = inspect({
+        cwd: caller,
+        number: '999',
+        environment: env,
+        cleanup(path) {
+          leftover = path;
+          throw new Error('injected cleanup failure');
+        },
+      });
+      expect(text).toContain('RESULT: prior-work status unknown for PEWORK-999.');
+      expect(text).toContain('INCOMPLETE (temporary repository cleanup failed)');
+      expect(text).toContain('Temporary repository cleanup failed; the report above is preserved.');
+      expect(text).toContain(`Isolated path may remain and needs cleanup: ${leftover}`);
+      expect(statSync(leftover).isDirectory()).toBe(true);
+    } finally {
+      if (leftover) cleanupFixture(leftover);
+    }
   });
 
   it('finds unlanded work on a server branch under another name', () => {
@@ -239,6 +529,7 @@ describe('ticket-prior-work', () => {
     for (const branch of ['task/salvage-pework-55-x', 'recovery/pework-55-x', 'task/pework_55-x', 'task/pework-55b']) {
       expect(section(text, 1)).toContain(`origin: ${branch}\n`);
     }
+    expect(section(text, 3)).toContain('batched: PEWORK-55');
     expect(section(text, 3)).toMatch(/batched: PEWORK-55\n +on origin\/task\/pework-batch-a\n/);
     expect(text).toContain('RESULT: prior work found');
   });
@@ -263,7 +554,7 @@ describe('ticket-prior-work', () => {
   it('compares branches whose names differ only by case separately', () => {
     const remote = section(run(['PEWORK-44']), 1);
     expect(remote).toMatch(/task\/pework-44-A\n.*landed twin\n +on main by patch identity/);
-    expect(remote).toMatch(/task\/pework-44-a\n.*open twin\n +NOT on main: 1 of 1/);
+    expect(remote).toMatch(/task\/pework-44-a\n.*open twin\n +no matching patch identity on main: 1 of 1/);
   });
 
   it('marks the result incomplete when history cannot be walked', () => {
@@ -317,7 +608,9 @@ describe('ticket-prior-work', () => {
   it('says so when the ticket file cannot be read', () => {
     const text = run(['PEWORK-99', '--ticket-file', join(root, 'absent.txt')]);
     expect(section(text, 4)).toContain('not checked: could not read the ticket file');
+    expect(text).toContain('RESULT: prior-work status unknown for PEWORK-99.');
     expect(text).toContain('INCOMPLETE');
+    expect(text).not.toContain('RESULT: no prior work seen for PEWORK-99.');
   });
 
   it('leaves the caller, its object store and the remote untouched and removes its temporary repository', () => {
