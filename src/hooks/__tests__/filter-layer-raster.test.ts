@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Layer } from '../../contexts/layer-types.ts';
+import { pageView, resetOpenPhysicalScopeForTests } from '../../contexts/open-physical-scope.ts';
 import { READ_BAND_PIXELS, readLayerFilterRaster, readLayerFilterRasterInBands } from '../filter-layer-raster.ts';
 
 const WIDTH = 7;
@@ -226,5 +227,140 @@ describe('readLayerFilterRasterInBands', () => {
     const empty = { id: 'b' } as unknown as Layer;
     await expect(readLayerFilterRasterInBands(empty, yieldBetween)).rejects.toThrow(/no pixels to filter/);
     expect(yieldBetween).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * PEWORK-2058: the readers gave back neither the surface staging made for them nor the canvas they read from, on success
+ * or on any failure.
+ */
+describe('the canvases a filter readback makes', () => {
+  const made: FakeOffscreenCanvas[] = [];
+  const surface = () => ({ width: WIDTH, height: HEIGHT });
+  const own = surface();
+  const ownLayer = { id: 'a', bitmap: own } as unknown as Layer;
+  let privateStage = surface();
+
+  const size = ({ width, height }: { width: number; height: number }) => [width, height];
+  const staging = (mode: 'borrowed' | 'private') =>
+    stage.mockImplementation(() => ({
+      bitmap: mode === 'borrowed' ? own : privateStage,
+      rasterSize: { width: WIDTH, height: HEIGHT },
+    }));
+
+  beforeEach(() => {
+    resetOpenPhysicalScopeForTests();
+    made.length = 0;
+    privateStage = surface();
+    staging('private');
+    vi.stubGlobal(
+      'OffscreenCanvas',
+      class extends FakeOffscreenCanvas {
+        constructor(width: number, height: number) {
+          super(width, height);
+          made.push(this);
+        }
+      }
+    );
+  });
+  afterEach(() => {
+    stage.mockImplementation(() => ({ bitmap: {}, rasterSize: { width: 7, height: 11 } }));
+    vi.restoreAllMocks();
+  });
+
+  const expectAllGivenBack = () => {
+    expect(made).toHaveLength(1);
+    expect(size(made[0]!)).toEqual([0, 0]);
+    expect(size(privateStage)).toEqual([0, 0]);
+    expect(size(own)).toEqual([WIDTH, HEIGHT]);
+  };
+  const yields = () => Promise.resolve();
+
+  it('gives back both after a whole read', () => {
+    expect(readLayerFilterRaster(ownLayer).data).toEqual(SOURCE);
+    expectAllGivenBack();
+  });
+
+  it('gives back the staged surface before the first yield, and the read canvas after the last band', async () => {
+    const seen: number[][][] = [];
+    const banded = await readLayerFilterRasterInBands(
+      ownLayer,
+      () => {
+        seen.push([size(privateStage), size(made[0]!)]);
+        return Promise.resolve();
+      },
+      WIDTH * 6
+    );
+
+    expect(seen).toEqual([
+      [
+        [0, 0],
+        [WIDTH, HEIGHT],
+      ],
+    ]);
+    expect(banded.data).toEqual(SOURCE);
+    expectAllGivenBack();
+  });
+
+  it('gives back nothing of the layer’s own when staging made nothing', async () => {
+    staging('borrowed');
+
+    await readLayerFilterRasterInBands(ownLayer, yields, WIDTH * 4);
+
+    expect(size(made[0]!)).toEqual([0, 0]);
+    expect(size(own)).toEqual([WIDTH, HEIGHT]);
+  });
+
+  it.each([
+    ['the run is cancelled between bands', 'abort'],
+    ['the scheduler rejects', 'reject'],
+  ] as const)('gives back both when %s', async (_name, how) => {
+    const controller = new AbortController();
+    const fail = () => {
+      if (how === 'abort') controller.abort();
+      return how === 'reject' ? Promise.reject(new Error('scheduler')) : Promise.resolve();
+    };
+
+    await expect(readLayerFilterRasterInBands(ownLayer, fail, WIDTH * 4, controller.signal)).rejects.toThrow();
+
+    expectAllGivenBack();
+  });
+
+  it.each([
+    ['a read throws', 'getImageData'],
+    ['the draw throws', 'drawImage'],
+  ] as const)('gives back both, and keeps the first error, when %s', async (_name, call) => {
+    vi.spyOn(FakeContext.prototype, call).mockImplementation(() => {
+      throw new Error('native');
+    });
+
+    await expect(readLayerFilterRasterInBands(ownLayer, yields)).rejects.toThrow('native');
+    expectAllGivenBack();
+  });
+
+  it('gives back both when there is no context to draw into', () => {
+    vi.spyOn(FakeOffscreenCanvas.prototype, 'getContext').mockReturnValue(null as unknown as FakeContext);
+
+    expect(() => readLayerFilterRaster(ownLayer)).toThrow('2D canvas context');
+    expectAllGivenBack();
+  });
+
+  it('keeps a canvas it could not give back owed to the page until it can', () => {
+    let stuck = true;
+    let width = WIDTH;
+    Object.defineProperty(privateStage, 'width', {
+      get: () => width,
+      set: (value: number) => {
+        if (stuck) throw new Error('refused');
+        width = value;
+      },
+    });
+
+    expect(readLayerFilterRaster(ownLayer).data).toEqual(SOURCE);
+    expect(pageView().holdHeavy('other work')).toBeNull();
+    stuck = false;
+
+    expect(pageView().holdHeavy('other work')).not.toBeNull();
+    expect(size(privateStage)).toEqual([0, 0]);
   });
 });
