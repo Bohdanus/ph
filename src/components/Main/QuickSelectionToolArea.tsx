@@ -5,6 +5,7 @@ import { isPaintedForOtherDocument } from '../../contexts/painted-document.ts';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useSelectionHistory } from '../../contexts/useSelectionHistory.ts';
 import { usePointerPosition } from '../../hooks/usePointerPosition.ts';
+import { pageView, type HeavyRelease } from '../../contexts/open-physical-scope.ts';
 import { claimDocumentGesture, isDocumentGestureOpen, releaseDocumentGesture } from '../../hooks/document-gesture.ts';
 import { clearCommandStatus, commandStatusScope, reportCommandRefusal } from '../../hooks/command-status-store.ts';
 import { admitQuickSelectionStroke } from '../../contexts/quick-selection-admission.ts';
@@ -141,6 +142,8 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
   const selectionDraftStartedRef = useRef(false);
   /** Gives back the stroke's working-set charge; null when nothing is held or no ledger is installed. */
   const releaseWorkspaceRef = useRef<(() => void) | null>(null);
+  /** The page, held from before the readback until the stroke's buffers are gone. */
+  const releasePageRef = useRef<HeavyRelease | null>(null);
   /** A handler that may still hold the stroke's buffers is on the stack. */
   const holdingBuffersRef = useRef(false);
   const strokeDocumentContextRef = useRef<{
@@ -297,6 +300,8 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
     if (holdingBuffersRef.current || claimedGestureRef.current) return;
     releaseWorkspaceRef.current?.();
     releaseWorkspaceRef.current = null;
+    releasePageRef.current?.();
+    releasePageRef.current = null;
   }, []);
 
   /** Runs a handler and returns the charge only once it has returned, if it left no stroke behind. */
@@ -418,6 +423,19 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
       // base makes a `subtract` stroke select nothing — the same no-op Photoshop gives a
       // subtract brush with no selection to subtract from.
       const activeSelection = getActiveSelection(selections, activeSelectionId);
+      // The page first: a file being opened, other heavy work, a release callback or unfreed memory owns it, and then
+      // nothing is read. The numeric budget below says the stroke fits, not that it may run beside another producer.
+      const page = pageView();
+      const owner = page.releaseExecuting() ? null : page.holdHeavy('Quick Selection stroke');
+      if (!owner) {
+        releasePointer();
+        reportCommandRefusal(
+          { code: 'commit-refused', message: 'Wait for the current operation to finish, then try again.' },
+          commandStatusScope({ documentId, documentRevision, branchRevision, historyIndex, activeLayerId })
+        );
+        return;
+      }
+      releasePageRef.current = owner;
       // Asked before the readback: a refused stroke allocates nothing and leaves nothing behind.
       const admission = admitQuickSelectionStroke(canvasRef.current, totalSize, activeSelection ?? null);
       if (admission && !admission.ok) {
