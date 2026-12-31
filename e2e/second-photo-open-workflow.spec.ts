@@ -189,6 +189,11 @@ async function openFirstPhoto(page: Page, filePath: string): Promise<void> {
   await page.getByTestId('header-file-menu-button').click();
   await page.getByTestId('header-file-open-button').click();
   await (await chooser).setFiles(filePath);
+  // Undo is disabled before the file arrives as well, so wait for the canvas to take the photo's size: a stroke drawn while
+  // the photo is still being opened is refused.
+  await expect
+    .poll(() => getWorkspaceCanvas(page).evaluate((element) => (element as HTMLCanvasElement).width))
+    .toBe(64);
   await expect(getUndoButton(page)).toBeDisabled();
 }
 
