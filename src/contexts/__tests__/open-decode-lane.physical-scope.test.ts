@@ -11,7 +11,8 @@
  * a retired hold that never decoded keeps anything physical; or the old lane's late end touches a newer custody.
  */
 import { describe, expect, it, vi } from 'vitest';
-import { createOpenDecodeLane, type OpenClaim } from '../open-decode-lane.ts';
+import { StaleOwnerError } from '../foreground-authority.ts';
+import { createOpenDecodeLane, discardUnpublished, type OpenClaim } from '../open-decode-lane.ts';
 import {
   createOpenPhysicalScope,
   resetOpenPhysicalScopeForTests,
@@ -750,5 +751,109 @@ describe('a reserve refused by heavy work says so', () => {
     expect(a.reports.busy).toHaveBeenLastCalledWith(null, false, 'heavy');
     release?.();
     expect(isFree(a.lane)).toBe(true);
+  });
+});
+
+describe('a reservation that was promoted publishes nothing more (PEWORK-1917)', () => {
+  it.each(['enter', 'begin'] as const)(
+    'refuses a retained reservation runner once the hold became a decode through %s, and only the decode publishes',
+    async (promotion) => {
+      const scope = createOpenPhysicalScope();
+      const a = lane(scope);
+      const hold = a.lane.reserve();
+      if (!hold) throw new Error('the lane granted no hold');
+      const ran = vi.fn(() => 'ran');
+      // While it only reserves, the hold's own command (a New) publishes as the owner.
+      expect(hold.runAsOwner(ran)).toBe('ran');
+      ran.mockClear();
+
+      let entered: Promise<OpenClaim | null> | undefined;
+      let custody: ReturnType<typeof a.lane.begin> = null;
+      if (promotion === 'enter') {
+        entered = a.lane.enter(file('a.png'), () => true, hold);
+        await flush();
+      } else {
+        custody = a.lane.begin(hold, 'b.png');
+        expect(custody).not.toBeNull();
+      }
+      // Promoted, and the decode has not settled: the old runner is nobody's, and the hold's lifetime is the decode's.
+      expect(() => hold.runAsOwner(ran)).toThrow(StaleOwnerError);
+      expect(ran).not.toHaveBeenCalled();
+      expect(hold.isLive()).toBe(true);
+
+      if (entered) {
+        a.results.get('a.png')?.resolve(image().data);
+        const claim = await entered;
+        if (!claim) throw new Error('the decode granted no claim');
+        expect(() => hold.runAsOwner(ran)).toThrow(StaleOwnerError);
+        expect(claim.runAsOwner(ran)).toBe('ran');
+        claim.release('refused');
+      } else {
+        expect(custody?.runAsOwner(ran)).toBe('ran');
+        custody?.();
+      }
+      expect(ran).toHaveBeenCalledTimes(1);
+      expect(() => hold.runAsOwner(ran)).toThrow(StaleOwnerError);
+      expect(isFree(a.lane)).toBe(true);
+    }
+  );
+});
+
+describe('debt that appears while a command is asked is refused where the hold becomes a decode (PEWORK-1918)', () => {
+  /** A raster that will not detach: left unpublished, it is physical debt on the page until a retry succeeds. */
+  function leaveDebt(scope: OpenPhysicalScope) {
+    let mayDetach = false;
+    discardUnpublished(
+      {
+        fileName: 'left-behind.png',
+        image: {
+          removeAttribute: () => {
+            if (!mayDetach) throw new Error('detach refused');
+          },
+        },
+      } as unknown as ImageUploadResponse,
+      scope
+    );
+    return () => {
+      mayDetach = true;
+      expect(scope.retryUnsettledMemory()).toBe(false);
+    };
+  }
+
+  it('enter: a question that leaves debt behind starts no decode, and the page is free once the debt is settled', async () => {
+    const scope = createOpenPhysicalScope();
+    const a = lane(scope);
+    let settle = () => {};
+    const claim = await a.lane.enter(file('a.png'), () => {
+      settle = leaveDebt(scope);
+      return true;
+    });
+    expect(claim).toBeNull();
+    expect(a.started).toEqual([]);
+    expect(scope.hasUnsettledMemory()).toBe(true);
+    settle();
+    expect(isFree(a.lane)).toBe(true);
+  });
+
+  it('begin: a gesture probe that leaves debt behind starts no custody', () => {
+    const scope = createOpenPhysicalScope();
+    let settle = () => {};
+    const made = createOpenDecodeLane(
+      () => new Promise<ImageUploadResponse>(() => {}),
+      { dropped: vi.fn(), busy: vi.fn(), started: vi.fn(), idle: vi.fn() },
+      scope,
+      () => {
+        settle = leaveDebt(scope);
+        return false;
+      }
+    );
+    made.mount();
+    const hold = made.reserve();
+    if (!hold) throw new Error('the lane granted no hold');
+    expect(made.begin(hold, 'b.png')).toBeNull();
+    expect(scope.decoding()).toBeNull();
+    expect(scope.hasUnsettledMemory()).toBe(true);
+    settle();
+    expect(isFree(made)).toBe(true);
   });
 });

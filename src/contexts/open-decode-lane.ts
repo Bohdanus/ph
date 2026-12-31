@@ -40,7 +40,7 @@ export type OpenOutcome = 'accepted' | 'refused';
 /**
  * What an Open's import is given with a decoded file: bound to that exact result and to the live claim that decoded it. It can say
  * whether the result is still admitted and whether it was accepted, and nothing else: it cannot be spent by the import, only by the
- * Store at the commit that publishes the file (`commitResult`). So a result is accepted when, and only when, a document was
+ * Store at the commit that publishes the file (`beginAcceptance`). So a result is accepted when, and only when, a document was
  * published from it, and the claim settles its decoded backing by that record, not by what a caller says became of it.
  */
 export interface ResultReceipt {
@@ -54,25 +54,48 @@ export interface ResultReceipt {
   accepted: () => boolean;
 }
 
-/** The receipts a claim issued, each with the one way to spend it: a look-alike has neither, so it authorizes nothing. */
-const receiptSpenders = new WeakMap<object, () => boolean>();
+/**
+ * The Store's publication of one result. While it is open the claim cannot be taken out from under it: a `release` that arrives
+ * meanwhile (a retirement callback of the outgoing document asks one) waits until the publication ends, so the data the new
+ * document holds is never freed by a refusal made in the middle of taking it.
+ */
+interface PublicationSection {
+  open: boolean;
+  deferred: (() => void) | null;
+}
+
+/** What the Store holds while it publishes a result: accept it once the document that holds it is published, and close. */
+export interface ResultAcceptance {
+  /** The result is in a published document. True once; a closed acceptance never accepts. */
+  commit: () => boolean;
+  /** Ends the publication; a release that waited is made now. Safe after `commit`, and safe twice. */
+  close: () => void;
+}
+
+/** The receipts a claim issued, each with the one way to open its publication: a look-alike has none, so it authorizes nothing. */
+const receiptSpenders = new WeakMap<object, () => ResultAcceptance | null>();
 
 export function isIssuedReceipt(receipt: unknown): receipt is ResultReceipt {
   return typeof receipt === 'object' && receipt !== null && receiptSpenders.has(receipt);
 }
 
 /**
- * The logical acceptance, for the Store's commit of a replacement: true once, for a receipt a claim issued while that claim is
- * still live; false for anything else and ever after. Only the Store takes this (a scan test pins the importers), at the point
- * where the document is published, before any callback runs.
+ * Opens the publication of the result a receipt names, for the Store's commit of a replacement: null for anything but a receipt a
+ * claim issued, while that claim is live, the result not yet accepted and no other publication of it open. Only the Store takes
+ * this (a scan test pins the importers). It is opened before the outgoing document is disposed, so the claim holds through every
+ * callback that disposal runs, and the acceptance is taken where the document is published.
  */
-export function commitResult(receipt: unknown): boolean {
-  if (typeof receipt !== 'object' || receipt === null) return false;
-  return receiptSpenders.get(receipt)?.() ?? false;
+export function beginAcceptance(receipt: unknown): ResultAcceptance | null {
+  if (typeof receipt !== 'object' || receipt === null) return null;
+  return receiptSpenders.get(receipt)?.() ?? null;
 }
 
 /** Issues the receipt of `data` for a claim whose lifetime is `held`. Private to the lane: only a claim makes one. */
-function issueResultReceipt(data: ImageUploadResponse, held: () => boolean): ResultReceipt {
+function issueResultReceipt(
+  data: ImageUploadResponse,
+  held: () => boolean,
+  section: PublicationSection
+): ResultReceipt {
   let accepted = false;
   const receipt: ResultReceipt = Object.freeze({
     data,
@@ -81,9 +104,26 @@ function issueResultReceipt(data: ImageUploadResponse, held: () => boolean): Res
     accepted: () => accepted,
   });
   receiptSpenders.set(receipt, () => {
-    if (accepted || !held()) return false;
-    accepted = true;
-    return true;
+    if (accepted || section.open || !held()) return null;
+    section.open = true;
+    let closed = false;
+    return {
+      // Past the opening check the claim cannot have been released (that waits), so what the document holds is accepted even if the
+      // lane was torn down meanwhile: the result is in a document now, and must not be freed as a refused one.
+      commit: () => {
+        if (closed || accepted) return false;
+        accepted = true;
+        return true;
+      },
+      close: () => {
+        if (closed) return;
+        closed = true;
+        section.open = false;
+        const waiting = section.deferred;
+        section.deferred = null;
+        waiting?.();
+      },
+    };
   });
   return receipt;
 }
@@ -102,7 +142,10 @@ export interface OpenClaim {
    * only at the point of replacement) is not.
    */
   isLive: () => boolean;
-  /** Ends the custody, so the next command may take it, and frees the data if the outcome says nobody holds it. Safe to call twice. */
+  /**
+   * Ends the custody, so the next command may take it, and frees the data if the outcome says nobody holds it. Safe to call twice.
+   * Asked while the Store publishes this claim's result, it waits until that publication ends, and the first one asked is the one made.
+   */
   release: (outcome?: OpenOutcome) => void;
   /**
    * Runs `fn`, the publication of this claim's file, as the owner of the custody: the Store's foreground gate admits the writes `fn`
@@ -115,7 +158,7 @@ export interface OpenClaim {
 /** A command's hold on the lane before it has a file: taken synchronously, before any question or chooser. */
 /**
  * Runs `fn` as the publication of the command that holds `reservation`, when it is a real hold; a stand-in without the method (a test
- * double that only answers `isLive`) runs `fn` as it is. A hold that is no longer live throws `StaleOwnerError` and runs nothing.
+ * double that only answers `isLive`) runs `fn` as it is. A hold that is no longer live, or has been promoted to a decode (which publishes under its claim's receipt, not this runner), throws `StaleOwnerError` and runs nothing.
  */
 export function runAsReservedOwner<T>(reservation: OpenReservation, fn: () => T): T {
   return typeof reservation.runAsOwner === 'function' ? reservation.runAsOwner(fn) : fn();
@@ -136,7 +179,9 @@ export interface OpenReservation {
   release: () => void;
   /**
    * Runs `fn` as the publication of this command while it holds (a New writes its blank document as the owner of the document it
-   * reserved). Throws `StaleOwnerError`, running nothing, once the hold is not live; the Store admits only what is written inside.
+   * reserved). Throws `StaleOwnerError`, running nothing, once the hold is not live or has been promoted to a decode: the decode
+   * publishes under its claim's receipt, so a copy of this runner kept across the promotion is nobody's. The Store admits only what is
+   * written inside.
    */
   runAsOwner: <T>(fn: () => T) => T;
 }
@@ -473,7 +518,10 @@ export function createOpenDecodeLane(
       release: () => {
         if (reservedBy(handle)) end(token);
       },
-      runAsOwner: ownerRunner(token, () => alive(born) && custody?.token === token),
+      // A reservation publishes only its own command (a New writes its blank document as the owner). Once it is promoted, the
+      // decode it became publishes under its claim's receipt, and this runner, which carries none, is no longer anyone's: a
+      // retained copy of it would otherwise replace the document with a result nothing decoded.
+      runAsOwner: ownerRunner(token, () => alive(born) && custody?.token === token && custody.phase === 'reserved'),
     });
     custody = { token, phase: 'reserved', handle, born };
     // Recorded in the scope before any report, so a report that reserves in another lane finds this hold.
@@ -505,7 +553,26 @@ export function createOpenDecodeLane(
       refused = true;
       return false;
     };
-    const receipt = issueResultReceipt(data, held);
+    const section: PublicationSection = { open: false, deferred: null };
+    const receipt = issueResultReceipt(data, held, section);
+    function release(outcome?: OpenOutcome) {
+      if (released) return;
+      // The Store is publishing this result at this moment: the release is made when it has finished, so a refusal asked from a
+      // callback in the middle cannot free the data the new document is taking, and the first one asked is the one that counts.
+      if (section.open) {
+        section.deferred ??= () => release(outcome);
+        return;
+      }
+      released = true;
+      // The custody is handed on even when freeing the refused file throws. A document that holds the data is never freed.
+      try {
+        // A result the receipt says was accepted is never freed, whatever the caller's outcome says (it may be inconsistent).
+        if (!receipt.accepted() && (outcome === 'refused' || (outcome === undefined && refused)))
+          discard(data, physical);
+      } finally {
+        end(token);
+      }
+    }
     return {
       data,
       receipt,
@@ -515,18 +582,7 @@ export function createOpenDecodeLane(
         renew: async () => stillHeld() && (approval ? await approval.renew() : true) && stillHeld(),
       }),
       runAsOwner: ownerRunner(token, held, receipt),
-      release: (outcome) => {
-        if (released) return;
-        released = true;
-        // The custody is handed on even when freeing the refused file throws. A document that holds the data is never freed.
-        try {
-          // A result the receipt says was accepted is never freed, whatever the caller's outcome says (it may be inconsistent).
-          if (!receipt.accepted() && (outcome === 'refused' || (outcome === undefined && refused)))
-            discard(data, physical);
-        } finally {
-          end(token);
-        }
-      },
+      release,
     };
   }
 
