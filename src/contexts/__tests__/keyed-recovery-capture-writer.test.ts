@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AutosaveRecord } from '../autosave-storage.ts';
 import { createKeyedRecoveryStorage } from '../keyed-recovery-storage.ts';
-import { createRecoveryCaptureWriter, type CaptureReceipt } from './keyed-recovery-capture-writer.prototype.ts';
+import {
+  createRecoveryWriterIssuer,
+  type CaptureReceipt,
+  type PinnedSnapshot,
+} from './keyed-recovery-capture-writer.prototype.ts';
 import { createFakeIdb } from './keyed-recovery-fake-idb.harness.ts';
 
 const metadata = (documentId: string, documentRevision: number): AutosaveRecord['metadata'] => ({
@@ -19,72 +23,109 @@ const metadata = (documentId: string, documentRevision: number): AutosaveRecord[
 });
 const bytes = (tag: number) => Uint8Array.of(tag, 17, 211, 255).buffer;
 
-function deferredBuffer() {
-  let resolve!: (buffer: ArrayBuffer) => void;
-  const promise = new Promise<ArrayBuffer>((done) => {
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
     resolve = done;
   });
   return { promise, resolve };
 }
 
+/** The editor owner's side of one opening: live state it goes on editing, and pins of what it has accepted. */
+function createOpening(documentId: string, tag: number) {
+  const lifetime = {};
+  const accepted = { metadata: metadata(documentId, 1), source: bytes(tag) };
+  const release = vi.fn();
+  // The copied source stands for the immutable snapshot the real owner has to pin. Metadata is handed over live.
+  const pinAccepted = vi.fn((): PinnedSnapshot<ArrayBuffer> => ({
+    lifetime,
+    metadata: accepted.metadata,
+    source: accepted.source.slice(0),
+    release,
+  }));
+  const accept = (documentRevision: number, nextTag: number) => {
+    accepted.metadata = metadata(documentId, documentRevision);
+    accepted.source = bytes(nextTag);
+  };
+  return { lifetime, accepted, accept, release, pinAccepted };
+}
+
 async function setup() {
   const idb = createFakeIdb();
   const storage = createKeyedRecoveryStorage(idb.db);
-
-  async function open(id: string, tag: number) {
-    const lifetime = {};
-    const address = storage.issue();
-    const current = metadata(id, 1);
-    expect(await idb.settled(storage.begin(address))).toMatchObject({ status: 'ok' });
-    expect(await idb.settled(storage.write(address, 0, 1, { metadata: current, buffer: bytes(tag) }))).toEqual({
-      status: 'ok',
-      value: 1,
+  const encodeResults: ArrayBuffer[] = [];
+  const encode = vi.fn(async (source: ArrayBuffer) => {
+    const result = source.slice(0);
+    encodeResults.push(result);
+    return result;
+  });
+  const issuer = createRecoveryWriterIssuer(storage, encode);
+  /** The next encode reads its source only once the returned gate is opened, as a slow encoder does. */
+  const holdEncoder = () => {
+    const gate = deferred();
+    encode.mockImplementationOnce(async (source) => {
+      await gate.promise;
+      const result = source.slice(0);
+      encodeResults.push(result);
+      return result;
     });
-    const accepted = { lifetime, metadata: metadata(id, 2), source: bytes(tag + 1) };
-    const readAccepted = vi.fn(() => accepted);
-    const encode = vi.fn(async (source: ArrayBuffer) => source.slice(0));
-    const writer = createRecoveryCaptureWriter(storage, { lifetime, address, generation: 1, readAccepted, encode });
-    const expectRow = async (generation: number, tag: number) => {
-      const result = await idb.settled(storage.read(address));
-      if (result === 'hang' || result.status !== 'ok' || result.value.kind !== 'committed') {
-        throw new Error('Expected a committed recovery row');
-      }
-      expect(result.value.generation).toBe(generation);
-      expect(result.value.record.metadata).toEqual(metadata(id, generation));
-      expect(new Uint8Array(result.value.record.buffer)).toEqual(new Uint8Array(bytes(tag)));
-    };
-    return { accepted, address, writer, readAccepted, encode, expectRow };
+    return gate;
+  };
+  const expectRow = async (writer: Writer, documentId: string, generation: number, tag: number) => {
+    const result = await idb.settled(storage.read(writer.address));
+    if (result === 'hang' || result.status !== 'ok' || result.value.kind !== 'committed') {
+      throw new Error('Expected a committed recovery row');
+    }
+    expect(result.value.generation).toBe(generation);
+    expect(result.value.record.metadata).toEqual(metadata(documentId, generation));
+    expect(new Uint8Array(result.value.record.buffer)).toEqual(new Uint8Array(bytes(tag)));
+  };
+  const expectMissing = async (writer: Writer) => {
+    expect(await idb.settled(storage.read(writer.address))).toMatchObject({ status: 'refused', reason: 'missing' });
+  };
+
+  /** A new opening with revision 1 stored and revision 2, one tag higher, accepted but not stored yet. */
+  async function openSaved(documentId: string, tag: number) {
+    const owner = createOpening(documentId, tag);
+    const writer = issuer.open(owner);
+    expect(await idb.settled(writer.begin())).toMatchObject({ status: 'ok' });
+    expect(await idb.settled(writer.submit(await capture(writer)))).toEqual({ status: 'ok', value: 1 });
+    owner.accept(2, tag + 1);
+    return { owner, writer };
   }
 
-  const a = await open('A', 11);
-  const b = await open('B', 71);
-  return { idb, storage, open, a, b };
+  const a = await openSaved('A', 11);
+  const b = await openSaved('B', 71);
+  encode.mockClear();
+  return { idb, storage, issuer, encode, encodeResults, holdEncoder, expectRow, expectMissing, openSaved, a, b };
 }
 
-type Writer = ReturnType<typeof createRecoveryCaptureWriter<ArrayBuffer>>;
+type Writer = ReturnType<ReturnType<typeof createRecoveryWriterIssuer<ArrayBuffer>>['open']>;
 async function capture(writer: Writer): Promise<CaptureReceipt> {
   const result = await writer.capture();
   if (result.status !== 'captured') throw new Error(`Expected capture, got ${result.status}`);
   return result.receipt;
 }
 
-const unverified = { status: 'capture-refused', reason: 'unverified-capture' };
-const closed = { status: 'capture-refused', reason: 'closed' };
+const refusal = (reason: string) => ({ status: 'capture-refused', reason });
 
 describe('PEWORK-1966 accepted recovery capture', () => {
   it('demonstrates the lower store accepts the wrong bytes at the right address with matching metadata', async () => {
-    const { idb, storage, a, b } = await setup();
+    const { idb, storage, expectRow, a, b } = await setup();
     const before = idb.state.transactions.length;
-    const write = storage.write(a.address, 1, 2, { metadata: a.accepted.metadata, buffer: b.accepted.source });
+    const write = storage.write(a.writer.address, 1, 2, {
+      metadata: a.owner.accepted.metadata,
+      buffer: b.owner.accepted.source,
+    });
     expect(idb.state.transactions).toHaveLength(before + 1);
     expect(await idb.settled(write)).toEqual({ status: 'ok', value: 2 });
-    await a.expectRow(2, 72);
-    await b.expectRow(1, 71);
+    await expectRow(a.writer, 'A', 2, 72);
+    await expectRow(b.writer, 'B', 1, 71);
   });
 
   it('rejects a foreign capture and a lookalike receipt before opening a transaction', async () => {
-    const { idb, a, b } = await setup();
-    Object.assign(b.accepted.metadata, a.accepted.metadata);
+    const { idb, expectRow, a, b } = await setup();
+    b.owner.accepted.metadata = a.owner.accepted.metadata;
     const bReceipt = await capture(b.writer);
     const aReceipt = await capture(a.writer);
     const before = idb.state.transactions.length;
@@ -92,127 +133,256 @@ describe('PEWORK-1966 accepted recovery capture', () => {
     const foreign = a.writer.submit(bReceipt);
     const lookalike = a.writer.submit({ ...aReceipt } as CaptureReceipt);
     expect(idb.state.transactions).toHaveLength(before);
-    expect(await idb.settled(foreign)).toEqual(unverified);
-    expect(await idb.settled(lookalike)).toEqual(unverified);
-    await a.expectRow(1, 11);
-    await b.expectRow(1, 71);
+    expect(await idb.settled(foreign)).toEqual(refusal('unverified-capture'));
+    expect(await idb.settled(lookalike)).toEqual(refusal('unverified-capture'));
+    await expectRow(a.writer, 'A', 1, 11);
+    await expectRow(b.writer, 'B', 1, 71);
     expect(await idb.settled(a.writer.submit(aReceipt))).toEqual({ status: 'ok', value: 2 });
-    await a.expectRow(2, 12);
-    await b.expectRow(1, 71);
+    await expectRow(a.writer, 'A', 2, 12);
+    await expectRow(b.writer, 'B', 1, 71);
   });
 
-  it('refuses a routed snapshot from another opening before starting the encoder', async () => {
-    const { idb, a, b } = await setup();
-    a.readAccepted.mockReturnValueOnce({ ...b.accepted, metadata: a.accepted.metadata });
+  it('refuses a snapshot of another opening before starting the encoder, and releases it', async () => {
+    const { idb, encode, expectRow, a, b } = await setup();
+    a.owner.pinAccepted.mockImplementationOnce(() => b.owner.pinAccepted());
     const before = idb.state.transactions.length;
-    expect(await a.writer.capture()).toEqual({ status: 'capture-refused', reason: 'foreign-snapshot' });
-    expect(a.encode).not.toHaveBeenCalled();
+    expect(await a.writer.capture()).toEqual(refusal('foreign-snapshot'));
+    expect(encode).not.toHaveBeenCalled();
+    expect(b.owner.release).toHaveBeenCalledTimes(2);
     expect(idb.state.transactions).toHaveLength(before);
-    await a.expectRow(1, 11);
-    await b.expectRow(1, 71);
+    await expectRow(a.writer, 'A', 1, 11);
   });
 
-  it('pins metadata and takes ownership of the exact result across an active-photo switch', async () => {
-    const { idb, a, b } = await setup();
-    const encodeResult = deferredBuffer();
-    const acceptedFrame = { ...a.accepted.metadata.documentFrame };
-    a.accepted.metadata.documentFrame = acceptedFrame;
-    let active = a;
-    a.readAccepted.mockImplementation(() => active.accepted);
-    a.encode.mockReturnValueOnce(encodeResult.promise);
-    const pending = capture(a.writer);
-    expect(a.encode).toHaveBeenCalledExactlyOnceWith(a.accepted.source);
-    active = b;
-    acceptedFrame.x = 9;
-    a.accepted.metadata.documentRevision = 3;
-    const encoderBuffer = bytes(12);
-    encodeResult.resolve(encoderBuffer);
-    const receipt = await pending;
-    expect(encoderBuffer.byteLength).toBe(0);
+  it('writes what was accepted at capture when the live state changes while the encoder is still reading', async () => {
+    const { idb, encodeResults, holdEncoder, expectRow, a, b } = await setup();
+    a.owner.release.mockClear();
+    const frame = { ...a.owner.accepted.metadata.documentFrame };
+    a.owner.accepted.metadata.documentFrame = frame;
+    const gate = holdEncoder();
+    const capturing = capture(a.writer);
+    // Edited in place while the encoder is held, then the other photo is worked on.
+    new Uint8Array(a.owner.accepted.source)[0] = 99;
+    a.owner.accepted.metadata.documentRevision = 3;
+    frame.x = 9;
+    b.owner.accept(3, 73);
+    expect(a.owner.release).not.toHaveBeenCalled();
+    gate.resolve();
+    const receipt = await capturing;
+    expect(a.owner.release).toHaveBeenCalledOnce();
+    // The writer took the result over, so the encoder can no longer change it.
+    expect(encodeResults.at(-1)?.byteLength).toBe(0);
     expect(await idb.settled(a.writer.submit(receipt))).toEqual({ status: 'ok', value: 2 });
-    await a.expectRow(2, 12);
-    await b.expectRow(1, 71);
+    await expectRow(a.writer, 'A', 2, 12);
+    await expectRow(b.writer, 'B', 1, 71);
   });
 
-  it('drops a pending encode after close and protects a reopened photo with the same visible identity', async () => {
-    const { idb, a, open } = await setup();
-    const pendingResult = deferredBuffer();
-    a.encode.mockReturnValueOnce(pendingResult.promise);
-    const pending = a.writer.capture();
-    expect(a.encode).toHaveBeenCalledOnce();
-    a.writer.close();
-    const reopened = await open('A', 81);
+  it.each(['pinning', 'reading the metadata', 'reading the source'])(
+    'starts no encoder when the opening closes while %s',
+    async (moment) => {
+      const { idb, encode, expectRow, a } = await setup();
+      a.owner.release.mockClear();
+      const pin = a.owner.pinAccepted.getMockImplementation()!;
+      a.owner.pinAccepted.mockImplementationOnce(() => {
+        const pinned = pin();
+        if (moment === 'pinning') void a.writer.retain();
+        const readingCloses = <T extends object>(target: T, key: keyof T) => {
+          const value = target[key];
+          Object.defineProperty(target, key, {
+            enumerable: true,
+            get: () => {
+              void a.writer.retain();
+              return value;
+            },
+          });
+        };
+        if (moment === 'reading the metadata') {
+          pinned.metadata = { ...pinned.metadata };
+          readingCloses(pinned.metadata, 'toolName');
+        }
+        if (moment === 'reading the source') readingCloses(pinned, 'source');
+        return pinned;
+      });
+      const before = idb.state.transactions.length;
+      expect(await a.writer.capture()).toEqual(refusal('closed'));
+      expect(encode).not.toHaveBeenCalled();
+      expect(a.owner.release).toHaveBeenCalledOnce();
+      expect(idb.state.transactions).toHaveLength(before);
+      await expectRow(a.writer, 'A', 1, 11);
+    }
+  );
+
+  it('keeps a held encoder in custody after close, admits no successor, then retires its late result', async () => {
+    const { idb, issuer, encodeResults, holdEncoder, expectRow, a } = await setup();
+    a.owner.release.mockClear();
+    const gate = holdEncoder();
+    const capturing = a.writer.capture();
+    const retained = a.writer.retain();
+    expect(await idb.settled(retained)).toBe('hang');
+    expect(a.owner.release).not.toHaveBeenCalled();
+    expect(await idb.settled(issuer.recover(createOpening('A', 81), a.writer.address))).toEqual(refusal('busy'));
     const before = idb.state.transactions.length;
-    pendingResult.resolve(bytes(12));
-    expect(await pending).toEqual(closed);
-    expect(await a.writer.capture()).toEqual(closed);
+
+    gate.resolve();
+    expect(await capturing).toEqual(refusal('closed'));
+    expect(await retained).toBeNull();
+    expect(a.owner.release).toHaveBeenCalledOnce();
+    expect(encodeResults.at(-1)?.byteLength).toBe(0);
+    expect(await a.writer.capture()).toEqual(refusal('closed'));
     expect(idb.state.transactions).toHaveLength(before);
-    await a.expectRow(1, 11);
-    await reopened.expectRow(1, 81);
+    await expectRow(a.writer, 'A', 1, 11);
   });
 
-  it('revokes an unsubmitted receipt when the original opening closes', async () => {
-    const { idb, a, open } = await setup();
+  it('revokes an unsubmitted receipt when its opening ends', async () => {
+    const { idb, expectRow, openSaved, a } = await setup();
     const oldReceipt = await capture(a.writer);
-    a.writer.close();
-    const reopened = await open('A', 81);
+    void a.writer.retain();
+    const reopened = await openSaved('A', 81);
     const newReceipt = await capture(reopened.writer);
     const before = idb.state.transactions.length;
-    expect(await a.writer.submit(oldReceipt)).toEqual(closed);
-    expect(await reopened.writer.submit(oldReceipt)).toEqual(unverified);
+    expect(await a.writer.submit(oldReceipt)).toEqual(refusal('closed'));
+    expect(await reopened.writer.submit(oldReceipt)).toEqual(refusal('unverified-capture'));
     expect(idb.state.transactions).toHaveLength(before);
     expect(await idb.settled(reopened.writer.submit(newReceipt))).toEqual({ status: 'ok', value: 2 });
-    await a.expectRow(1, 11);
-    await reopened.expectRow(2, 82);
+    await expectRow(a.writer, 'A', 1, 11);
+    await expectRow(reopened.writer, 'A', 2, 82);
   });
 
   it('allows a new capture after an encoder error without starting storage', async () => {
-    const { idb, a } = await setup();
+    const { idb, encode, expectRow, a } = await setup();
+    a.owner.release.mockClear();
     const cause = new Error('Injected encoder failure');
-    a.encode.mockRejectedValueOnce(cause);
+    encode.mockRejectedValueOnce(cause);
     const before = idb.state.transactions.length;
     expect(await a.writer.capture()).toEqual({ status: 'capture-error', cause });
+    expect(a.owner.release).toHaveBeenCalledOnce();
     expect(idb.state.transactions).toHaveLength(before);
-    await a.expectRow(1, 11);
+    await expectRow(a.writer, 'A', 1, 11);
     expect(await idb.settled(a.writer.submit(await capture(a.writer)))).toEqual({ status: 'ok', value: 2 });
-    await a.expectRow(2, 12);
+    await expectRow(a.writer, 'A', 2, 12);
   });
 
-  it('consumes a receipt at admission and keeps its generation fenced through a failed commit', async () => {
-    const { idb, a, b } = await setup();
+  it('consumes a receipt at admission and keeps the earlier bytes and generation through a failed commit', async () => {
+    const { idb, expectRow, a, b } = await setup();
     const receipt = await capture(a.writer);
     idb.state.nextPlan = { commitError: new DOMException('Injected commit failure', 'QuotaExceededError') };
     const before = idb.state.transactions.length;
     const writing = a.writer.submit(receipt);
-    expect(await a.writer.submit(receipt)).toEqual(unverified);
-    expect(await a.writer.capture()).toEqual({ status: 'capture-refused', reason: 'busy' });
+    expect(await a.writer.submit(receipt)).toEqual(refusal('unverified-capture'));
+    expect(await a.writer.capture()).toEqual(refusal('busy'));
     expect(idb.state.transactions).toHaveLength(before + 1);
     expect(await idb.settled(writing)).toMatchObject({ status: 'storage-error', quota: true });
     expect(idb.state.transactions[before]?.outcome).toBe('abort');
-    await a.expectRow(1, 11);
-    await b.expectRow(1, 71);
+    await expectRow(a.writer, 'A', 1, 11);
+    await expectRow(b.writer, 'B', 1, 71);
     expect(await idb.settled(a.writer.submit(await capture(a.writer)))).toEqual({ status: 'ok', value: 2 });
-    await a.expectRow(2, 12);
+    await expectRow(a.writer, 'A', 2, 12);
   });
 
-  it('lets the exact admitted write settle before the owner can discard its committed generation', async () => {
-    const { idb, storage, a, b } = await setup();
+  it('lets an admitted write settle before closing removes the row it committed', async () => {
+    const { idb, expectRow, expectMissing, a, b } = await setup();
     const receipt = await capture(a.writer);
     const before = idb.state.transactions.length;
     const writing = a.writer.submit(receipt);
     expect(idb.state.transactions).toHaveLength(before + 1);
-    a.writer.close();
-    expect(await a.writer.submit(receipt)).toEqual(closed);
-    expect(await a.writer.capture()).toEqual(closed);
+    const closing = a.writer.close();
+    expect(await a.writer.submit(receipt)).toEqual(refusal('closed'));
+    expect(await a.writer.capture()).toEqual(refusal('closed'));
     expect(idb.state.transactions).toHaveLength(before + 1);
     expect(await idb.settled(writing)).toEqual({ status: 'ok', value: 2 });
-    await a.expectRow(2, 12);
-    expect(await idb.settled(storage.discard(a.address, 1))).toMatchObject({
+    expect(await idb.settled(closing)).toEqual({ status: 'ok', value: 2 });
+    await expectMissing(a.writer);
+    await expectRow(b.writer, 'B', 1, 71);
+  });
+
+  it('refuses to capture before creation has succeeded', async () => {
+    const { idb, issuer, encode } = await setup();
+    const writer = issuer.open(createOpening('C', 31));
+    expect(await writer.capture()).toEqual(refusal('not-begun'));
+    const creating = writer.begin();
+    expect(await writer.capture()).toEqual(refusal('not-begun'));
+    expect(encode).not.toHaveBeenCalled();
+    expect(await idb.settled(creating)).toMatchObject({ status: 'ok' });
+    await capture(writer);
+  });
+
+  it('creates no row when an opening closes before its creation started', async () => {
+    const { idb, issuer, expectMissing } = await setup();
+    const writer = issuer.open(createOpening('C', 31));
+    const before = idb.state.transactions.length;
+    expect(await idb.settled(writer.close())).toBeNull();
+    expect(await writer.begin()).toEqual(refusal('closed'));
+    expect(idb.state.transactions).toHaveLength(before);
+    await expectMissing(writer);
+  });
+
+  it('removes the reserved row when an opening closes after its creation started', async () => {
+    const { idb, issuer, expectRow, expectMissing, a } = await setup();
+    const writer = issuer.open(createOpening('C', 31));
+    const creating = writer.begin();
+    const closing = writer.close();
+    expect(await idb.settled(creating)).toMatchObject({ status: 'ok' });
+    expect(await idb.settled(closing)).toEqual({ status: 'ok', value: 0 });
+    await expectMissing(writer);
+    await expectRow(a.writer, 'A', 1, 11);
+  });
+
+  it('binds a recovered row to the new opening alone', async () => {
+    const { idb, issuer, expectRow, a, b } = await setup();
+    await idb.settled(a.writer.retain());
+    const next = createOpening('A-recovered', 12);
+    next.accept(2, 13);
+    const recovery = await idb.settled(issuer.recover(next, a.writer.address));
+    if (recovery === 'hang' || recovery.status !== 'recovered') throw new Error('Expected a recovered writer');
+
+    expect(await a.writer.capture()).toEqual(refusal('closed'));
+    next.pinAccepted.mockImplementationOnce(() => a.owner.pinAccepted());
+    expect(await recovery.writer.capture()).toEqual(refusal('foreign-snapshot'));
+    const receipt = await capture(recovery.writer);
+    expect(await idb.settled(recovery.writer.submit(receipt))).toEqual({ status: 'ok', value: 2 });
+    await expectRow(recovery.writer, 'A-recovered', 2, 13);
+    await expectRow(b.writer, 'B', 1, 71);
+  });
+
+  it('refuses offers that are bound, foreign, discarded or hold nothing', async () => {
+    const { idb, issuer, expectRow, a, b } = await setup();
+    const recover = (offer: Writer['address']) => idb.settled(issuer.recover(createOpening('D', 41), offer));
+    expect(await recover(a.writer.address)).toEqual(refusal('busy'));
+    await idb.settled(a.writer.retain());
+    expect(await recover({ key: a.writer.address.key, lifecycle: b.writer.address.lifecycle })).toMatchObject({
+      status: 'refused',
+      reason: 'foreign',
+    });
+    await expectRow(a.writer, 'A', 1, 11);
+
+    await idb.settled(b.writer.close());
+    expect(await recover(b.writer.address)).toMatchObject({ status: 'refused', reason: 'missing' });
+
+    const empty = issuer.open(createOpening('C', 31));
+    await idb.settled(empty.begin());
+    await idb.settled(empty.retain());
+    expect(await recover(empty.address)).toEqual(refusal('nothing-to-recover'));
+  });
+
+  it('refuses the later write when two tabs recovered one row', async () => {
+    const { idb, storage, encode, issuer, expectRow, a } = await setup();
+    await idb.settled(a.writer.retain());
+    const otherTab = createRecoveryWriterIssuer(storage, encode);
+    const open = async (source: typeof issuer, tag: number) => {
+      const owner = createOpening('A', tag);
+      owner.accept(2, tag);
+      const recovery = await idb.settled(source.recover(owner, a.writer.address));
+      if (recovery === 'hang' || recovery.status !== 'recovered') throw new Error('Expected a recovered writer');
+      return recovery.writer;
+    };
+    const first = await open(issuer, 21);
+    const second = await open(otherTab, 51);
+    const firstReceipt = await capture(first);
+    const secondReceipt = await capture(second);
+    expect(await idb.settled(first.submit(firstReceipt))).toEqual({ status: 'ok', value: 2 });
+    expect(await idb.settled(second.submit(secondReceipt))).toMatchObject({
       status: 'refused',
       reason: 'stale-generation',
     });
-    expect(await idb.settled(storage.discard(a.address, 2))).toEqual({ status: 'ok', value: 2 });
-    expect(await idb.settled(storage.read(a.address))).toMatchObject({ status: 'refused', reason: 'missing' });
-    await b.expectRow(1, 71);
+    await expectRow(first, 'A', 2, 21);
   });
 });
