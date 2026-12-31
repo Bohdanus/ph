@@ -408,7 +408,8 @@ const MAX_ROWS_PER_REPORT = 100;
 
 /**
  * Validate one downloaded reconciliation report against the run identity the caller verified independently.
- * A report without versioned per-attempt receipts (counts only) proves nothing about which attempts it checked.
+ * A report without versioned per-attempt receipts (counts only) proves nothing about which attempts it checked, and
+ * one whose executed commit is not the run's commit was not written by the code the run is credited with.
  */
 export function parseReceiptReport(text, { repository, workflowId, runId, attempt, headSha, nowMs }) {
   const refuse = (reason) => ({ ok: false, reason });
@@ -433,6 +434,9 @@ export function parseReceiptReport(text, { repository, workflowId, runId, attemp
     receipts.workflowId !== workflowId
   ) {
     return refuse('report-identity-mismatch');
+  }
+  if (typeof receipts.executedSha !== 'string' || receipts.executedSha.toLowerCase() !== trusted.headSha) {
+    return refuse('report-code-unverified');
   }
   const checkedAt = normalizedCompletedAt(value.checkedAt, RECONCILE_WINDOW_LIMITS.completedAtChars);
   if (checkedAt === null || Date.parse(checkedAt) > nowMs) return refuse('report-time-invalid');
