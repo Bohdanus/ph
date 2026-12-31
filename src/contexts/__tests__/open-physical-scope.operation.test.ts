@@ -53,6 +53,7 @@ describe('an operation that holds the page', () => {
 
     expect(operation.isHeld()).toBe(true);
     expect(operation.pending()).toBe(false);
+    expect(operation.ready(), 'judged at its acquisition: nothing was earlier').toBe(true);
     expect(scope.heavyHeld()).toBe(true);
     expect(scope.holdHeavy('another producer')).toBeNull();
     expect(scope.hold(Symbol('open'))).toBe(false);
@@ -229,6 +230,77 @@ describe('an operation that waits for an optional holder', () => {
     await settle();
     expect(told).toEqual(['ready']);
     operation.release();
+  });
+
+  it('is not ready while it waits, admits no child, and is ready only once the promotion was judged', async () => {
+    const { operation, told, optional } = pending();
+    expect(operation.ready()).toBe(false);
+    expect(beginHeavyResource(operation.owner), 'no child while it waits').toBeNull();
+    optional();
+    // Promoted, and not yet judged: the debt is judged from a microtask.
+    expect(operation.pending()).toBe(false);
+    expect(operation.ready(), 'promoted is not judged').toBe(false);
+    expect(beginHeavyResource(operation.owner), 'no child between the holder letting go and the judgement').toBeNull();
+    await settle();
+
+    expect(told).toEqual(['ready']);
+    expect(operation.ready()).toBe(true);
+    const child = beginHeavyResource(operation.owner);
+    expect(child, 'a child once it was judged healthy').not.toBeNull();
+    child?.finish();
+    operation.release();
+    expect(operation.ready()).toBe(false);
+  });
+
+  it('is never ready after a promotion that failed on a debt, not even once the debt has settled; a fresh command is', async () => {
+    const { scope, operation, told, optional } = pending();
+    let settles = false;
+    scope.retire({}, () => settles);
+    optional();
+    await settle();
+    expect(told).toEqual(['debt']);
+    expect(operation.ready()).toBe(false);
+    expect(beginHeavyResource(operation.owner), 'no child on a failed intent').toBeNull();
+
+    settles = true;
+    expect(scope.retryUnsettledMemory(), 'the debt has settled since').toBe(false);
+    expect(operation.ready(), 'the intent that failed stays failed').toBe(false);
+    expect(beginHeavyResource(operation.owner), 'a physical drain does not revive it').toBeNull();
+    expect(operation.isHeld(), 'it holds the page until its command releases it').toBe(true);
+
+    operation.release();
+    const fresh = held(scope.holdOperation('undo again'));
+    expect(fresh.ready()).toBe(true);
+    const child = beginHeavyResource(fresh.owner);
+    expect(child, 'a fresh command is explicit and may begin').not.toBeNull();
+    child?.finish();
+    fresh.release();
+  });
+
+  it('admits no child while a release callback runs after the promotion, and admits one when it is judged after it', async () => {
+    const { scope, operation, optional } = pending();
+    const end = scope.beginRelease();
+    optional();
+    await settle();
+    expect(operation.ready(), 'not judged while a release runs').toBe(false);
+    expect(beginHeavyResource(operation.owner)).toBeNull();
+
+    end();
+    await settle();
+    expect(operation.ready()).toBe(true);
+    beginHeavyResource(operation.owner)?.finish();
+    operation.release();
+  });
+
+  it('does not keep a child that was admitted when the page was reset: the resource says it is no longer current', async () => {
+    const { scope, operation, optional } = pending();
+    optional();
+    await settle();
+    const child = beginHeavyResource(operation.owner);
+    expect(child?.current()).toBe(true);
+    resetOpenPhysicalScopeForTests(scope);
+    expect(child?.current()).toBe(false);
+    expect(operation.ready()).toBe(false);
   });
 
   it('refuses a second operation while the first one waits: there is one waiter, not a queue', () => {
