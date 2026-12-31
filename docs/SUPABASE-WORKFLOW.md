@@ -270,6 +270,24 @@ This section is guidance on cost. It is not a limit on access.
 
 ## Picking eligible work
 
+### Automatic pickup with an unknown outcome
+
+The legacy `pickup(handle, name, lease)` has no per-request identifier. If a call commits and its response is lost,
+calling it again with the same arguments can claim a different card. Two intentionally separate calls by the same handle
+may also legitimately claim two cards, so the handle and timing alone cannot tell a retry from a new assignment.
+
+After a timeout, dropped response, or other unknown outcome, do not automatically repeat the call. Read the registered
+agent's current claims and their attempt, state, lease, full card and attributable events on the authoritative primary;
+compare them with any pre-call snapshot and record the uncertainty. Zero rows do not prove rollback, a single plausible
+row is not by itself a request receipt, and several plausible rows are ambiguous. A missing or unavailable read also
+leaves the outcome unknown. Resume a specific item only when the available evidence actually establishes the intended
+claim and authority; otherwise stop for coordination. Never release or alter an ambiguous claim merely to retry pickup.
+An explicit new assignment is a separate operation; this guidance does not prohibit deliberate multi-item work.
+
+The offline PGlite characterization in `scripts/__tests__/king-pickup-unknown-outcome.test.mjs` runs a dated snapshot
+of the deployed functions against a minimal local fixture. It demonstrates the lost-response scenario and intentional
+two-request control; it is not proof of deployed permissions, live triggers, concurrency or an idempotent replacement.
+
 The `state` column alone does not say whether a card may be picked. An unowned `Proposed` card can carry a HOLD, "not eligible" or "withdrawn" note in its body or evidence, and the auto-generated prescreen cards (lanes starting `Kilo prescreen`) are triage candidates, not implementation tickets. Use one shared predicate so nobody hand-writes a different filter:
 
 ```sql
