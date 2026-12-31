@@ -608,7 +608,8 @@ test.describe('tablet blank-layer source-backed history', () => {
 
     await page.getByTestId('mobile-tab-layers').tap();
     await page.getByTestId('mobile-add-layer-button').tap();
-    await expect(page.getByRole('button', { name: 'Hide Blank 1' })).toBeVisible();
+    // The switched-off opening row still holds the name Blank 1, so the new layer may not take it.
+    await expect(page.getByRole('button', { name: 'Hide Blank 2' })).toBeVisible();
     await expect(canvas).toHaveAttribute('data-presentation-paint-source', 'durable');
     await expect(canvas).toHaveAttribute('data-presentation-paint-cursor', '1');
 
@@ -650,7 +651,7 @@ test.describe('tablet blank-layer source-backed history', () => {
     const expectedDocumentPixels = Buffer.alloc(800 * 600 * 4);
     expect(Buffer.from(psd.imageData.data).equals(expectedDocumentPixels)).toBe(true);
     const blankLayer = psd.children![0];
-    expect(blankLayer.name).toBe('Blank 1');
+    expect(blankLayer.name).toBe('Blank 2');
     expect({ left: blankLayer.left, top: blankLayer.top }).toEqual({ left: 0, top: 0 });
     expect(blankLayer.imageData).toMatchObject({ width: 800, height: 600 });
     if (!blankLayer.imageData) throw new Error('Missing PSD blank-layer pixels');
