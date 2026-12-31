@@ -2,7 +2,7 @@ import { beforeAll, afterAll, describe, expect, it } from 'vitest';
 
 import { replayDurableDocument } from '../durable-replay.ts';
 import { rotationAffineAroundPoint } from '../affine-transform.ts';
-import { durableSourceKindForTool, legacyHistoryToDurable } from '../history-adapter.ts';
+import { durableSourceKindForTool, legacyHistoryToDurable, toggleDurableEntry } from '../history-adapter.ts';
 import type { DurableOperation } from '../history-model.ts';
 import { replayHistory, type HistoryReplayDependencies, type HistoryReplayResult } from '../history-replay.ts';
 import type { HistoryItem } from '../history-types.ts';
@@ -547,5 +547,159 @@ describe('legacy/durable logical replay parity', () => {
     expect(Object.keys(nanLegacy.layers)).toHaveLength(0);
     expect(Object.keys(nanDurable.layers)).toHaveLength(1);
     expect(nanDurable.cursor).toBe(-1);
+  });
+});
+
+describe('toggling an already-converted journal (PEWORK-1909)', () => {
+  beforeAll(() => overrideCanvasFilterSupport(true));
+  afterAll(() => overrideCanvasFilterSupport(null));
+
+  const layerSource = blankSource({ x: 8, y: 7, width: 10, height: 9 });
+  const create = (id: string, layerId: string, insertAfterLayerId: string): HistoryItem => ({
+    id,
+    actionName: NEW_LAYER_ACTION,
+    layerId,
+    layerSource,
+    insertAfterLayerId,
+  });
+  const disable = (history: readonly HistoryItem[], ...ids: string[]) =>
+    history.map((entry) => (ids.includes(entry.id) ? { ...entry, disabled: true } : entry));
+  const legacyAtTip = (history: readonly HistoryItem[]) =>
+    replayHistory(history, history.length - 1, size, replayDependencies(), frame);
+  const stack = (layers: readonly Pick<Layer, 'id' | 'order'>[]) =>
+    [...layers].sort((a, b) => a.order - b.order).map(({ id, order }) => ({ id, order }));
+  const durableStack = (result: DurableReplayResult) =>
+    stack(Object.values(result.layers).map(({ snapshot }) => snapshot));
+  const stackIds = (layers: ReturnType<typeof stack>) => layers.map(({ id }) => id);
+
+  it('keeps independent layers through a disabled anchor chain and restores the original order when re-enabled', () => {
+    const history = [
+      baseline(),
+      create('create-b', layerB, layerA),
+      create('create-c', layerC, layerB),
+      create('create-d', 'layer-d', layerC),
+    ];
+    const original = convert(history, 'direct-anchor-chain');
+    expect(original.diagnostics).toEqual([]);
+    const allOn = durableStack(replayDurableDocument(original.document));
+    expect(allOn).toEqual(stack(Object.values(legacyAtTip(history).layers)));
+    expect(stackIds(allOn)).toEqual([layerA, layerB, layerC, 'layer-d']);
+    const toggled = toggleDurableEntry(toggleDurableEntry(original.document, 'create-b'), 'create-c');
+    const disabled = disable(history, 'create-b', 'create-c');
+    const reconverted = convert(disabled, 'direct-anchor-chain-disabled');
+    expect(reconverted.diagnostics).toEqual([]);
+    expect(stackIds(durableStack(replayDurableDocument(toggled)))).toEqual([layerA, 'layer-d']);
+    expect(stackIds(durableStack(replayDurableDocument(reconverted.document)))).toEqual([layerA, 'layer-d']);
+    expect(stackIds(stack(Object.values(legacyAtTip(disabled).layers)))).toEqual([layerA, 'layer-d']);
+    expect(original.document.history.map(({ enabled }) => enabled)).toEqual([true, true, true]);
+    expect(toggled.history[2]?.operation).toMatchObject({ kind: 'create-layer', insertAfterLayerId: layerC });
+    expect(history[3]?.insertAfterLayerId).toBe(layerC);
+    const restored = toggleDurableEntry(toggleDurableEntry(toggled, 'create-c'), 'create-b');
+    expect(durableStack(replayDurableDocument(restored))).toEqual(allOn);
+    expect(restored.cursor).toBe(original.document.cursor);
+  });
+
+  it('refuses a disabled anchor whose underlying layer was deleted', () => {
+    const history = [
+      baseline(),
+      create('create-b', layerB, layerA),
+      item('remove-a', REMOVE_ACTION, layerA),
+      create('create-c', layerC, layerB),
+    ];
+    const original = convert(history, 'direct-deleted-underneath');
+    expect(original.diagnostics).toEqual([]);
+    expect(stackIds(durableStack(replayDurableDocument(original.document)))).toEqual([layerB, layerC]);
+    expect(() => legacyAtTip(disable(history, 'create-b'))).toThrow('missing layer "layer-b"');
+    expect(() => replayDurableDocument(toggleDurableEntry(original.document, 'create-b'))).toThrow(
+      'missing layer "layer-b"'
+    );
+  });
+
+  it('refuses when a named reorder disturbed the switched-off anchor', () => {
+    const history = [
+      baseline(),
+      create('create-b', layerB, layerA),
+      create('create-c', layerC, layerB),
+      item('move-c', REORDER_ACTION, layerC, { layerToMoveId: layerC, afterWhichLayerId: layerA }),
+      create('create-d', 'layer-d', layerC),
+    ];
+    const original = convert(history, 'direct-disturbed-anchor');
+    expect(original.diagnostics).toEqual([]);
+    expect(durableStack(replayDurableDocument(original.document))).toEqual(
+      stack(Object.values(legacyAtTip(history).layers))
+    );
+
+    const disabled = disable(history, 'create-c');
+    expect(() => legacyAtTip(disabled)).toThrow('missing layer "layer-c"');
+    expect(convert(disabled, 'direct-disturbed-anchor-disabled').diagnostics).toEqual(
+      expect.arrayContaining([expect.objectContaining({ severity: 'error', historyId: 'create-d' })])
+    );
+    const toggled = toggleDurableEntry(original.document, 'create-c');
+    expect(original.document.history.find(({ id }) => id === 'create-c')?.enabled).toBe(true);
+    expect(() => replayDurableDocument(toggled)).toThrow('missing layer "layer-c"');
+  });
+
+  it('recomputes the actual insertion order after a previously applied reorder is switched off', () => {
+    const history = [
+      baseline({
+        [layerA]: runtimeLayer(layerA, 0),
+        [layerB]: runtimeLayer(layerB, 1),
+        [layerC]: runtimeLayer(layerC, 2),
+      }),
+      item('move-a', REORDER_ACTION, layerA, { layerToMoveId: layerA, afterWhichLayerId: layerC }),
+      create('create-d', 'layer-d', layerA),
+    ];
+    const original = convert(history, 'direct-reordered-anchor');
+    expect(original.diagnostics).toEqual([]);
+    const allOn = durableStack(replayDurableDocument(original.document));
+    expect(allOn).toEqual(stack(Object.values(legacyAtTip(history).layers)));
+    expect(stackIds(allOn)).toEqual([layerB, layerC, layerA, 'layer-d']);
+
+    const disabled = disable(history, 'move-a');
+    const legacyStack = stack(Object.values(legacyAtTip(disabled).layers));
+    const reconverted = convert(disabled, 'direct-reordered-anchor-disabled');
+    expect(reconverted.diagnostics).toEqual([]);
+    expect(legacyStack).toEqual([
+      { id: layerA, order: 0 },
+      { id: 'layer-d', order: 0.5 },
+      { id: layerB, order: 1 },
+      { id: layerC, order: 2 },
+    ]);
+    expect(durableStack(replayDurableDocument(reconverted.document))).toEqual(legacyStack);
+
+    const toggled = toggleDurableEntry(original.document, 'move-a');
+    const restored = toggleDurableEntry(toggled, 'move-a');
+    expect(durableStack(replayDurableDocument(restored))).toEqual(allOn);
+    expect(durableStack(replayDurableDocument(toggled))).toEqual(legacyStack);
+  });
+
+  it('does not make a disabled Layer from Background into an insertion anchor', () => {
+    const canvas = Object.assign(document.createElement('canvas'), size);
+    const opening = baseline({ background: runtimeLayer('background', 0) });
+    const history: HistoryItem[] = [
+      { ...opening, disabled: true },
+      { id: 'create-top', actionName: NEW_LAYER_ACTION, layerId: 'top', layerSource },
+      {
+        id: 'from-background',
+        actionName: NEW_LAYER_ACTION,
+        layerId: 'background',
+        layerSource: { kind: 'image', bitmap: canvas, pos: frame, fromBackground: true },
+      },
+      create('create-later', 'later', 'background'),
+    ];
+    const original = convert(history, 'direct-background-replacement');
+    expect(original.diagnostics.filter(({ severity }) => severity === 'error')).toEqual([]);
+    const allOn = durableStack(replayDurableDocument(original.document));
+    expect(allOn).toEqual(stack(Object.values(legacyAtTip(history).layers)));
+    expect(stackIds(allOn)).toEqual(['background', 'later', 'top']);
+
+    const disabled = disable(history, 'from-background');
+    expect(() => legacyAtTip(disabled)).toThrow('missing layer "background"');
+    expect(convert(disabled, 'direct-background-replacement-disabled').diagnostics).toEqual(
+      expect.arrayContaining([expect.objectContaining({ severity: 'error', historyId: 'create-later' })])
+    );
+    expect(() => replayDurableDocument(toggleDurableEntry(original.document, 'from-background'))).toThrow(
+      'missing layer "background"'
+    );
   });
 });
