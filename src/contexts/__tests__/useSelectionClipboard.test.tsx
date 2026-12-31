@@ -375,7 +375,9 @@ describe('useSelectionClipboard', () => {
       expect.any(Function),
       undefined,
       undefined,
-      expect.any(Function)
+      expect.any(Function),
+      // The charge of the operation that decoded it, which the append must find still confirming exactly this bitmap.
+      expect.objectContaining({ keep: expect.any(Function), transfer: expect.any(Function) })
     );
     expect(bitmap.close).not.toHaveBeenCalled();
   });
@@ -414,7 +416,9 @@ describe('useSelectionClipboard', () => {
       expect.any(Function),
       undefined,
       undefined,
-      expect.any(Function)
+      expect.any(Function),
+      // This reader hands over a bitmap without running the decode callback, so no operation charged it: nothing to carry.
+      undefined
     );
   });
 
@@ -498,7 +502,9 @@ describe('useSelectionClipboard', () => {
       expect.any(Function),
       undefined,
       undefined,
-      expect.any(Function)
+      expect.any(Function),
+      // The charge of the operation that decoded it, which the append must find still confirming exactly this bitmap.
+      expect.objectContaining({ keep: expect.any(Function), transfer: expect.any(Function) })
     );
   });
 
@@ -1110,7 +1116,8 @@ describe('pasteSelectionClipboard', () => {
         expect.any(Function),
         undefined,
         undefined,
-        expect.any(Function)
+        expect.any(Function),
+        expect.objectContaining({ keep: expect.any(Function), transfer: expect.any(Function) })
       );
     });
 
