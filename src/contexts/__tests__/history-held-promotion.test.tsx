@@ -384,8 +384,7 @@ describe('a newer Undo that fails after its first replayed stroke painted, over 
 
 /**
  * B is the opened photo with a promoted bitmap, C a rename whose background presentation is still composing and so holds
- * the page. Then Undo to B is accepted. `refusedFirst` puts a refused Undo before that: it leaves the durable status
- * unavailable, which restarts `durableRevision`.
+ * the page. Then Undo to B is accepted. `refusedFirst` puts a refused Undo before that.
  */
 async function undoneWhileAppending(photo: Photo, refusedFirst: boolean) {
   act(() => void photo.api().app.goToTool('hand'));
@@ -446,6 +445,7 @@ describe('a background append presentation still composing when a Redo is asked 
         expect(photo.state().layers).toEqual(accepted.layers);
         expect(bytesOf(photo.layer().tmpCanvas ?? photo.layer().bitmap)).toEqual(paint(255));
         expect(closesOf(rollbackCaches)).toEqual(rollbackCaches.map(() => 0));
+        expect(photo.state().durablePresentation.status).toBe('unpublished'); // the late append published nothing
       };
       // The Redo asks for no composition while the append holds the page, so there is nothing to hold it on.
       expect(factory.parked).toEqual([]);
@@ -479,13 +479,13 @@ describe('a document made by the New command', () => {
 });
 
 /**
- * Added after an independent review of PEWORK-297. Real compositor and real (soft) bitmaps with TWO navigations parked at
- * once, which the tests above do not do (they park one Undo and fail a newer one before it reaches the compositor), plus the
- * unmount leak check that the test "newer Undo fails after its first replayed stroke painted" lacks. A publish that goes stale
- * while a promotion landed must draw the store's layers, not the replay's. A rejected createImageBitmap, which the card lists as
- * not covered, settles through the legacy fallback: accepted, nothing pending, every minted bitmap closed once.
+ * Added after an independent review of PEWORK-297. Real compositor and real (soft) bitmaps with a second navigation asked
+ * for while one is composing: it asks for no composition and paints at once. Also the unmount leak check that the test
+ * "newer Undo fails after its first replayed stroke painted" lacks. A publish that goes stale while a promotion landed
+ * must draw the store's layers, not the replay's. A rejected createImageBitmap, which the card lists as not covered,
+ * settles through the legacy fallback: accepted, nothing pending, every minted bitmap closed once.
  */
-describe('PEWORK-297 review additions: two navigations parked in the real compositor', () => {
+describe('PEWORK-297 review additions: a second navigation while one is composing', () => {
   /** Undo from the accepted state, held in the compositor; returns the parked requests and the navigation. */
   async function parkUndo(photo: Photo) {
     let navigation!: Promise<void>;
@@ -675,7 +675,7 @@ describe('PEWORK-297 review additions: two navigations parked in the real compos
     expect(factory.minted.map(({ closes }) => closes)).toEqual(factory.minted.map(() => 1));
   });
 
-  it("B parked, the newer Undo's bitmap request is rejected, then B completes late: the newer one is accepted and B changes nothing", async () => {
+  it("B parked, a newer Undo accepted, then B's bitmap request is rejected late: B changes nothing", async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const photo = await openComposed('pe297-review-rejected-bitmap-newer');
     await photo.stroke(10);
@@ -693,10 +693,10 @@ describe('PEWORK-297 review additions: two navigations parked in the real compos
       a = photo.api().history.undo();
     });
     await settle();
-    const aRequests = requests.splice(0);
+    expect(requests).toEqual([]); // the newer Undo asked for no bitmap: B holds the page
+    expect(bRequests.length).toBeGreaterThan(0);
     factory.holding = false;
     await act(async () => {
-      for (const request of aRequests) request.fail(new Error('createImageBitmap rejected'));
       await a;
     });
     await settle();
@@ -704,7 +704,7 @@ describe('PEWORK-297 review additions: two navigations parked in the real compos
     expect(photo.pending()).toBe(false);
     expect(visible).toEqual(paint(255));
     await act(async () => {
-      for (const request of bRequests) request.ok();
+      for (const request of bRequests) request.fail(new Error('createImageBitmap rejected'));
       await b;
     });
     await settle();
