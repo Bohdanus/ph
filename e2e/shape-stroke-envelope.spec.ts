@@ -23,8 +23,8 @@ test('current shape stroke envelope retains all reference ink on rebasing (PEWOR
       fitsReference: true,
       correctSize: true,
     });
-    // Chrome shades a few edge pixels differently on a smaller canvas, by up to 18 of 255 on hosted Linux. A moved
-    // or cut stroke at this alpha differs by far more.
+    // Chrome shades a few edge pixels differently on a smaller canvas, by up to 18 of 255 on hosted Linux. A one
+    // pixel shift measured 52 or more; ink cut off by the bounds is what outsideInk catches.
     expect.soft(maxAlphaDelta, label).toBeLessThanOrEqual(32);
   }
 });
