@@ -173,18 +173,19 @@ export function createEditorAuthority(readState?: () => StoreData, page: () => O
 
   /**
    * Lets the command that holds this Store's operation make one write that it would otherwise be refused: the exact action object, once.
-   * Refused while the operation waits (it has not been granted the page yet), after it ended, and for a Store that holds none. It is
+   * Refused unless the operation was judged ready (not while it waits, while its promotion is being judged, or after the judgement
+   * was a debt, even once the debt has settled), after it ended, and for a Store that holds none. It is
    * for the Store's own command object and is not reachable from a component.
    */
   function permit(action: Action): boolean {
-    if (!live || !operation?.isHeld() || operation.pending()) return false;
+    if (!live || !operation?.ready()) return false;
     permits.add(action);
     return true;
   }
 
   /**
    * The Store's gate: whether this exact action is the one write that the command which holds the page now permitted for itself.
-   * Spent by being asked. (A permit is only ever given to an operation that was active, and one never becomes pending again.)
+   * Spent by being asked. (A permit is only ever given to an operation that was ready, and a judgement is never revised.)
    */
   function takePermit(action: Action): boolean {
     if (!live || !operation?.isHeld() || !permits.has(action)) return false;

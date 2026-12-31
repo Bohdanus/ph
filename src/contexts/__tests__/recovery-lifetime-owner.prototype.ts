@@ -200,7 +200,11 @@ export function createRecoveryLifetimes<Source>(issuer: Issuer<Source>, report: 
       end(event.lifetime);
       return birth(event.by);
     }
-    if (event.kind === 'activated') active = event.lifetime;
+    if (event.kind === 'activated') {
+      // Late work of a closed document must not leave the live one uncaptured, so nothing is taken from it.
+      if (event.lifetime && !documents.has(event.lifetime)) return;
+      active = event.lifetime;
+    }
     const document = event.lifetime ? documents.get(event.lifetime) : undefined;
     // An event for a document that is gone does nothing, so late work cannot bring its copy back.
     if (!document) return;

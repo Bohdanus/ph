@@ -346,7 +346,7 @@ describe('useSelectionClipboard', () => {
       expect.any(Function),
       undefined,
       undefined,
-      undefined,
+      expect.any(Function),
       undefined,
       undefined,
       expect.any(Function)
@@ -716,7 +716,7 @@ describe('pasteSelectionClipboard', () => {
       expect.any(Function),
       undefined,
       undefined,
-      undefined,
+      expect.any(Function),
       undefined,
       undefined,
       expect.any(Function)
@@ -743,7 +743,7 @@ describe('pasteSelectionClipboard', () => {
       expect.any(Function),
       undefined,
       undefined,
-      undefined,
+      expect.any(Function),
       undefined,
       undefined,
       expect.any(Function)
@@ -771,7 +771,7 @@ describe('pasteSelectionClipboard', () => {
       expect.any(Function),
       undefined,
       undefined,
-      undefined,
+      expect.any(Function),
       undefined,
       undefined,
       expect.any(Function)
@@ -816,7 +816,7 @@ describe('pasteSelectionClipboard', () => {
       expect.any(Function),
       undefined,
       undefined,
-      undefined,
+      expect.any(Function),
       undefined,
       undefined,
       expect.any(Function)
@@ -841,7 +841,7 @@ describe('pasteSelectionClipboard', () => {
       expect.any(Function),
       undefined,
       undefined,
-      undefined,
+      expect.any(Function),
       undefined,
       undefined,
       expect.any(Function)
@@ -866,7 +866,7 @@ describe('pasteSelectionClipboard', () => {
       expect.any(Function),
       undefined,
       undefined,
-      undefined,
+      expect.any(Function),
       undefined,
       undefined,
       expect.any(Function)
@@ -963,7 +963,7 @@ describe('pasteSelectionClipboard', () => {
       expect.any(Function),
       undefined,
       undefined,
-      undefined,
+      expect.any(Function),
       undefined,
       undefined,
       expect.any(Function)
@@ -987,7 +987,7 @@ describe('pasteSelectionClipboard', () => {
       expect.any(Function),
       undefined,
       undefined,
-      undefined,
+      expect.any(Function),
       undefined,
       undefined,
       expect.any(Function)
@@ -1012,7 +1012,7 @@ describe('pasteSelectionClipboard', () => {
       expect.any(Function),
       undefined,
       undefined,
-      undefined,
+      expect.any(Function),
       undefined,
       undefined,
       expect.any(Function)

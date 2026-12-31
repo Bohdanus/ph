@@ -254,6 +254,46 @@ describe('PEWORK-1965 recovery copies follow accepted document events', () => {
     expect(problems).toEqual([]);
   });
 
+  describe.each([
+    ['the closed photo', (closed: TestDocument) => closed.lifetime],
+    ['a photo that was never opened', () => ({})],
+  ])('a late activation of %s', (_name, late) => {
+    it('leaves the live photo the one that is captured', async () => {
+      const { a, b, rowA, rowB, stored, change, close, tell, problems } = await twoPhotos();
+      await close(a);
+
+      await tell({ kind: 'activated', lifetime: late(a) });
+      await change(b, 92);
+
+      expect(await stored(rowB)).toEqual(copyB(92, 2));
+      expect(await stored(rowA)).toBe('missing');
+      expect(problems).toEqual([]);
+    });
+
+    it('does not drop the state owed behind a held encoder', async () => {
+      const { a, b, rowB, stored, change, close, tell, holdEncoder, release } = await twoPhotos();
+      await close(a);
+      const gate = holdEncoder();
+      await change(b, 92);
+
+      await tell({ kind: 'activated', lifetime: late(a) });
+      await change(b, 93);
+      await release(gate);
+
+      expect(await stored(rowB)).toEqual(copyB(93, 3));
+    });
+  });
+
+  it('captures nothing while no photo is on screen, and takes the change on return', async () => {
+    const { b, rowB, stored, activate, change } = await twoPhotos();
+    await activate(null);
+    await change(b, 92);
+
+    expect(await stored(rowB)).toEqual(copyB(91, 1));
+    await activate(b);
+    expect(await stored(rowB)).toEqual(copyB(92, 2));
+  });
+
   it('captures the latest state once a pending write of the same copy has settled', async () => {
     const { a, rowA, stored, activate, change, encode, holdWrite, release } = await twoPhotos();
     await activate(a);
