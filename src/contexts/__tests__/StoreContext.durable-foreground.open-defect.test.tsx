@@ -20,7 +20,7 @@ import { loadDocumentFile } from '../image-load-save-utils.ts';
 import type { HistoryItem } from '../history-types.ts';
 import type { Layer, LayersRecord } from '../layer-types.ts';
 import { discardUnpublished, type OpenReservation } from '../open-decode-lane.ts';
-import { openPhysicalScope } from '../open-physical-scope.ts';
+import { openPhysicalScope, pageView } from '../open-physical-scope.ts';
 import { SaveDialogLiveStoreBridge } from '../save-dialog-live-store.tsx';
 import { StoreProvider, useStore, type StoreData } from '../StoreContext.tsx';
 import { FileProvider, useFile, type ImageUploadResponse } from '../useFile.tsx';
@@ -369,6 +369,41 @@ describe('durable Store presentation and foreground ownership (PEWORK-1750)', ()
       logicUnchanged: logicalState(before),
       refused: true,
     });
+  });
+
+  it('says stale and publishes no presentation record when the heavy hold is refused, then composes once the page is free', async () => {
+    const editor = mountEditor();
+    editor.stageNavigation();
+    const before = editor.live();
+    const compose = vi.spyOn(compositor, 'composeDurableDocument');
+    // Another heavy operation holds the page, with no file reserved: navigation is admitted and reaches its own heavy hold, which is
+    // refused. (With a reservation it would be refused earlier, at the foreground gate, and never reach it.)
+    const other = pageView().holdHeavy('another heavy operation');
+    expect(other).not.toBeNull();
+    let refused: string | undefined;
+    try {
+      await act(async () => {
+        refused = (await navigate(editor)).status;
+      });
+    } finally {
+      other?.();
+    }
+    const during = editor.live();
+
+    expect({
+      refused,
+      compositionStarts: compose.mock.calls.length,
+      // A fallback record would replace the presentation the accepted edit already published with an older, legacy one.
+      recordUnchanged: during.durablePresentation === before.durablePresentation,
+      selectorUnchanged: during.renderSelector === before.renderSelector,
+    }).toEqual({ refused: 'stale', compositionStarts: 0, recordUnchanged: true, selectorUnchanged: true });
+
+    let retried: string | undefined;
+    await act(async () => {
+      retried = (await navigate(editor)).status;
+    });
+    expect(retried).toBe('durable');
+    expect(compose).toHaveBeenCalledTimes(1);
   });
 
   it('refuses an ordinary Store write during the same mounted decode and accepts it after release', async () => {

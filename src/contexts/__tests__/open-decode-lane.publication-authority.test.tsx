@@ -143,19 +143,21 @@ describe('a PSD document published while its own decode holds the page', () => {
     act(() => claim.release('accepted'));
   });
 
-  it('is refused by the Store when the import was given no delegation, and changes nothing', async () => {
+  it('is refused before it reaches the Store when the import was given no delegation, and changes nothing', async () => {
     render(tree);
     const before = live();
     const claim = await decoded('doc.psd', psd('doc.psd'));
+    let opened: boolean | undefined;
     let thrown: unknown;
     await act(async () => {
       try {
-        await probe.app.setImageFromUpload(psd('doc.psd'), {});
+        opened = await probe.app.setImageFromUpload(psd('doc.psd'), {});
       } catch (error) {
         thrown = error;
       }
     });
-    expect(thrown).toBeInstanceOf(Error);
+    // The first admitted import wins: the page is the decoding command's, so a second one takes no heavy hold and says no.
+    expect({ opened, thrown }).toEqual({ opened: false, thrown: undefined });
     expect(live().documentId).toBe(before.documentId);
     expect(live().fileName).toBe(before.fileName);
     act(() => claim.release('refused'));

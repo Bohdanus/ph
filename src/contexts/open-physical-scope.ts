@@ -582,6 +582,7 @@ export const openPhysicalScope = (): OpenPhysicalScope => appScope;
 export type PageView = Pick<
   OpenPhysicalScope,
   | 'holdsPage'
+  | 'watchIdle'
   | 'runningResult'
   | 'holdHeavy'
   | 'heavyHeld'
