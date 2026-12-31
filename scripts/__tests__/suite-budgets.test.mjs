@@ -101,6 +101,7 @@ const BUDGETED = [
   'ci-pinned-citation-range.test.mjs',
   'ci-push-guard.test.mjs',
   'ci-issue-detect.test.mjs',
+  'ci-issue-detect.session-budget.test.mjs',
   'ci-prompts.test.mjs',
   'ci-regression-boundary.test.mjs',
   'docs-index.test.mjs',
