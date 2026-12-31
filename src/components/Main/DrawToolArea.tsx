@@ -55,12 +55,22 @@ type TileSpan = Readonly<{ start: number; length: number; texel: number | null }
  * Split one axis of a tile into whole device pixels. A pixel belongs to the tile that holds its center, so
  * neighboring tiles never share one: two antialiased clips of a shared pixel leave part of the stroke behind
  * even where the selection is empty (PEWORK-2064).
+ *
+ * `backingEnd` is the canvas width or height, given for a tile that reaches the document edge. The canvas was
+ * sized with the ratio as a double and the transform reports it in single precision, so the tile's own edge can
+ * round to one pixel short of the canvas.
  */
-function tileDeviceSpans(origin: number, size: number, scale: number, offset: number): TileSpan[] {
+function tileDeviceSpans(
+  origin: number,
+  size: number,
+  scale: number,
+  offset: number,
+  backingEnd: number | null
+): TileSpan[] {
   const low = origin * scale + offset;
   const high = (origin + size) * scale + offset;
   const start = Math.round(low);
-  const end = Math.round(high);
+  const end = backingEnd === null ? Math.round(high) : Math.min(backingEnd, Math.round(high) + 1);
   const wholeStart = Math.min(Math.max(Math.ceil(low), start), end);
   const wholeEnd = Math.max(Math.min(Math.floor(high), end), wholeStart);
   const edgePixel = (pixel: number): TileSpan => {
@@ -104,6 +114,18 @@ function paintInSavedContext(ctx: CanvasRenderingContext2D, paint: () => void) {
     throw error;
   }
   ctx.restore();
+}
+
+/**
+ * The logical range of the tiles that own a backing pixel which `from`..`to` touches. Below a scale of 1 a
+ * pixel reaching into the range can belong to the tile next to it, so the logical bounds alone miss it.
+ */
+function tileRange(from: number, to: number, scale: number, offset: number, limit: number) {
+  const firstTouched = (Math.floor(from * scale + offset) - offset) / scale;
+  return {
+    first: Math.floor(firstTouched / SELECTION_MASK_TILE_SIZE) * SELECTION_MASK_TILE_SIZE,
+    end: Math.min(limit, (Math.ceil(to * scale + offset) - offset) / scale),
+  };
 }
 
 /** Keep the preview pixels of one device run of a tile only as far as the tile's mask covers them. */
@@ -336,13 +358,15 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
 
     const support = strokeSupportRef.current;
     const scale = ctx.getTransform();
-    const firstTileX = Math.floor(left / SELECTION_MASK_TILE_SIZE) * SELECTION_MASK_TILE_SIZE;
-    const firstTileY = Math.floor(top / SELECTION_MASK_TILE_SIZE) * SELECTION_MASK_TILE_SIZE;
-    for (let tileY = firstTileY; tileY < bottom; tileY += SELECTION_MASK_TILE_SIZE) {
-      for (let tileX = firstTileX; tileX < right; tileX += SELECTION_MASK_TILE_SIZE) {
+    const across = tileRange(left, right, scale.a, scale.e, totalSize.width);
+    const down = tileRange(top, bottom, scale.d, scale.f, totalSize.height);
+    for (let tileY = down.first; tileY < down.end; tileY += SELECTION_MASK_TILE_SIZE) {
+      for (let tileX = across.first; tileX < across.end; tileX += SELECTION_MASK_TILE_SIZE) {
         const size = selectionMaskTileSize(tileX, tileY);
-        const columns = tileDeviceSpans(tileX, size.width, scale.a, scale.e);
-        const rows = tileDeviceSpans(tileY, size.height, scale.d, scale.f);
+        const lastColumn = tileX + size.width === totalSize.width ? ctx.canvas.width : null;
+        const lastRow = tileY + size.height === totalSize.height ? ctx.canvas.height : null;
+        const columns = tileDeviceSpans(tileX, size.width, scale.a, scale.e, lastColumn);
+        const rows = tileDeviceSpans(tileY, size.height, scale.d, scale.f, lastRow);
         const origin = canvasToDocumentPoint({ x: tileX, y: tileY }, documentFrame);
         if (support && isTileOutsideSupport(support, origin, size)) {
           // No coverage can reach this tile, so its stroke pixels are erased without building a mask.

@@ -210,6 +210,54 @@ for (const { toolName, ratio, frame } of scenarios) {
   });
 }
 
+// Strokes that miss the selection entirely, so the preview must be blank, where a backing pixel is easy to miss.
+const misses = [
+  // 765 x 0.9 is 688.5: the backing has 689 columns, one more than the single-precision transform reaches.
+  { name: 'the last backing column', ratio: 0.9, width: 765, x: 764.5 },
+  // The tile seam at x 256 is backing x 171.52, so the left tile owns pixel 171 of a stroke to its right. The
+  // hundredth past 257 keeps the stroke's bounds in the right tile when the pointer position rounds down.
+  { name: 'a pixel across a tile seam', ratio: 0.67, width: 800, x: 257.01 },
+] as const;
+
+for (const { name, ratio, width, x } of misses) {
+  test.describe(`at a ${ratio}x backing store`, () => {
+    test.use({ deviceScaleFactor: ratio });
+
+    test(`a stroke outside the selection leaves nothing in ${name}`, async ({ page }) => {
+      test.setTimeout(PAINT_TOOLS_TEST_TIMEOUT_MS);
+      // Emulation reports a single-precision ratio; a zoomed browser can report the double the app then sizes with.
+      await page.addInitScript(
+        (value) => Object.defineProperty(window, 'devicePixelRatio', { get: () => value }),
+        ratio
+      );
+      await page.goto('/');
+      await expect(getWorkspaceCanvas(page)).toBeVisible();
+      const origin = { x: 0, y: 0 };
+
+      if (width !== 800) {
+        await clickToolButton(page, 'crop');
+        await drag(page, origin, { x: width, y: 590 }, origin);
+        await page.keyboard.press('Enter');
+        await expect(page.getByTestId('workspace-container')).toHaveAttribute('data-fit-document-width', `${width}`);
+      }
+
+      await clickToolButton(page, 'rectangular-selection');
+      await drag(page, { x: 60, y: 60 }, { x: 110, y: 110 }, origin);
+      await waitForCommittedAnts(page, 'the selection the stroke misses');
+      await clickToolButton(page, 'brush');
+      // Down to the one-pixel tip, so the stroke stays next to the column under test.
+      for (let step = 0; step < 40; step += 1) await page.keyboard.press('[');
+
+      await drag(page, { x, y: 150 }, { x, y: 450 }, origin, false);
+      const preview = await readSurface(page, 'tool-overlay-canvas');
+      await page.mouse.up();
+
+      // Nothing is inside the empty rectangle given to the reader, so every painted pixel counts as leaked.
+      expect(preview.leaked).toBe(0);
+    });
+  });
+}
+
 test('the native rasterizer puts no coverage in a tile the support calls outside', async ({ page }) => {
   test.setTimeout(PAINT_TOOLS_TEST_TIMEOUT_MS);
   await page.goto('/');
