@@ -27,7 +27,7 @@ import {
 import { canvasToDocumentPoint, documentFrameEquals, documentFrameFromSize } from '../../contexts/document-frame.ts';
 import { RasterCommandNotice } from '../ToolbarsRight/RasterCommandNotice.tsx';
 import { retireScratch } from '../../contexts/retire-scratch.ts';
-import { admitToolRead, toolWorkingSetBytes } from './tool-read-admission.ts';
+import { admitToolRead, owedReadRefusal, toolWorkingSetBytes } from './tool-read-admission.ts';
 import type { RasterCommandRefusal } from '../../hooks/raster-command-refusal.ts';
 
 type ColorReplacementToolAreaProps = {
@@ -467,7 +467,10 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
     const owner = admitRead(gesture.layerId, toolWorkingSetBytes(stagedSizeOf(layer, bitmap), 4, PLAN_BYTES_PER_PIXEL));
     if (!owner) return;
     try {
-      if (hasReplacementPlan()) updateLayerByTool({ id: gesture.layerId, toolArgs: commitArgs });
+      if (!hasReplacementPlan()) return;
+      const owed = owedReadRefusal('Color Replacement');
+      if (owed) setNotice({ scope: noticeScope(gesture.layerId), refusal: owed });
+      else updateLayerByTool({ id: gesture.layerId, toolArgs: commitArgs });
     } finally {
       owner();
     }
