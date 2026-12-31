@@ -303,6 +303,31 @@ describe('useBarOverflow', () => {
     expect(container.querySelector('[data-testid=wrapper]')?.getAttribute('data-overflowing')).toBe('false');
   });
 
+  it('keeps an intrinsically wider scroll row at its natural width for a coarse pointer', () => {
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn((query: string) => ({
+        matches: false,
+        media: query,
+        addEventListener() {},
+        removeEventListener() {},
+      }))
+    );
+    const { container } = render(
+      <Bar
+        width={650}
+        intrinsicWidth={800}
+        parts={[
+          { id: 'select', w: 650, kind: 'select' },
+          { id: 'slider', w: 100, kind: 'slider' },
+        ]}
+      />
+    );
+
+    expect(moved(container)).toEqual([]);
+    expect(container.querySelector('[data-testid=wrapper]')?.getAttribute('data-overflowing')).toBe('false');
+  });
+
   it('uses More just below the tablet scroll band for a fine pointer', () => {
     vi.stubGlobal(
       'matchMedia',
