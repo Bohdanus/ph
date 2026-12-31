@@ -250,6 +250,50 @@ describe('the page and the raster a Red Eye press holds', () => {
     expect(updates).toHaveBeenCalledTimes(1);
     expect(pageView().holdHeavy('other work')).not.toBeNull();
   });
+
+  it('keeps the bytes reserved for as long as a raster it could not give back is owed', () => {
+    storeState.layers = { a: layer({ bitmapSide: SIZE * 2 }) };
+    const press = mount();
+    const ledger = installLedger(1 << 20);
+    let stuck = true;
+    let installed = false;
+    const refuseReset = () => {
+      installed = true;
+      const made = staged.results[0]!.bitmap as unknown as { width: number };
+      let width = made.width;
+      Object.defineProperty(made, 'width', {
+        configurable: true,
+        get: () => width,
+        set: (value: number) => {
+          if (stuck) throw new Error('refused');
+          width = value;
+        },
+      });
+    };
+    const context = OffscreenCanvas.prototype.getContext;
+    vi.spyOn(OffscreenCanvas.prototype, 'getContext').mockImplementation(function (this: OffscreenCanvas, ...args) {
+      if (staged.results[0] && !installed) refuseReset();
+      return context.apply(this, args);
+    } as typeof context);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    press();
+    // The correction would start a second full pass beside the raster still owed.
+    expect(updates).not.toHaveBeenCalled();
+    expect(
+      screen.getByText(/changed nothing: memory from reading the picture could not be released/)
+    ).toBeInTheDocument();
+    expect(pageView().holdHeavy('other work')).toBeNull();
+    expect(ledger.snapshot().openReservations).toBe(1);
+    stuck = false;
+    press();
+
+    expect(updates).toHaveBeenCalledTimes(1);
+    expect(pageView().holdHeavy('other work')).not.toBeNull();
+    expect(ledger.snapshot().openReservations).toBe(0);
+    ledger.assertConsistent();
+    setExportMemoryPolicy(null);
+  });
 });
 
 const installLedger = (capacity: number) => {
