@@ -1414,6 +1414,7 @@ describe('irregular manual runs make progress from verified receipts (PEWORK-138
                 id: runId,
                 event: 'workflow_dispatch',
                 head_sha: RECONCILER_SHA,
+                run_started_at: new Date(at - 1000).toISOString(),
                 updated_at: new Date(at).toISOString(),
                 ...state.dispatchRun(runId),
               })
@@ -1425,6 +1426,11 @@ describe('irregular manual runs make progress from verified receipts (PEWORK-138
             observerRun({ id: id + 50_000, head_sha, display_title: `CI Failure Analysis source ${id} attempt 1` })
           )
         );
+      }
+      // Every manual pass here ran its reconcile step, whether or not its report upload survived.
+      if (url.pathname.endsWith('/jobs')) {
+        const step = { name: 'Reconcile recent main push evidence', conclusion: 'success' };
+        return { total_count: 1, jobs: [{ name: 'reconcile-evidence', steps: [step] }] };
       }
       const runId = Number(url.pathname.match(/\/actions\/runs\/(\d+)\/artifacts$/)?.[1]);
       const name = url.searchParams.get('name');
@@ -1446,6 +1452,7 @@ describe('irregular manual runs make progress from verified receipts (PEWORK-138
         getJson,
         ancestorCheck: () => true,
         reconciler: { runId: String(runId), attempt: 1, headSha: RECONCILER_SHA },
+        executedSha: RECONCILER_SHA,
         readPriorReport:
           readPriorReport ??
           (({ runId: prior }) => state.edit(state.reports.find((entry) => entry.runId === Number(prior)).text, prior)),

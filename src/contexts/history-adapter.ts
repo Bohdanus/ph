@@ -1,3 +1,4 @@
+import { isRasterFrame, type RasterFrame } from './raster-frame.ts';
 import { v4 as uuidv4 } from 'uuid';
 import { isEqual } from 'lodash-es';
 
@@ -81,6 +82,7 @@ import {
 import {
   createInsertionAnchors,
   deriveLayerNameAndOrder,
+  withRecordedName,
   reorderLayerOrderValues,
   type LayerOrderRecord,
   toolLayerBlendMode,
@@ -1110,6 +1112,17 @@ export function resolveItemProcessor(item: HistoryItem, toolName: string) {
   }
 }
 
+/** The item's recorded raster (`raster-frame.ts`), read like its other fields: an own data property only. */
+function recordedRasterFrame(item: HistoryItem): { rasterFrame?: RasterFrame } {
+  const property = readOwnDataProperty(item, 'rasterFrame');
+  if (!property.found || (!property.accessor && property.value === undefined)) return {};
+  if (property.accessor || !isRasterFrame(property.value)) {
+    throw new UnsupportedHistoryFeatureError('The recorded raster of a tool action is malformed', item.id);
+  }
+  const { x, y, width, height, baseWidth, baseHeight } = property.value;
+  return { rasterFrame: Object.freeze({ x, y, width, height, baseWidth, baseHeight }) };
+}
+
 export function operationForTool(
   item: HistoryItem,
   layer: DurableLayerSnapshot,
@@ -1205,6 +1218,7 @@ export function operationForTool(
       processorId: args.toolName,
       version: processorVersion,
       args: plainObject(args, `history:${item.id}.args`, compaction),
+      ...recordedRasterFrame(item),
     });
   }
   if (commit === 'document-operation' || commit === 'selection') return null;
@@ -1445,11 +1459,9 @@ export function legacyHistoryToDurable(
         }
         // A switched-off create is recorded even when its own place cannot be told: only what hangs off it is refused.
         const placeable = enabled || (insertAfterLayerId !== undefined && currentLayers.has(insertAfterLayerId));
-        const runtimeLayer = sourceToRuntimeLayer(
-          item.layerId,
-          source,
-          currentLayers,
-          placeable ? insertAfterLayerId : undefined
+        const runtimeLayer = withRecordedName(
+          sourceToRuntimeLayer(item.layerId, source, currentLayers, placeable ? insertAfterLayerId : undefined),
+          item
         );
         const layer = convertLayer(runtimeLayer, assetOwnerId, registry);
         if (enabled) {
@@ -1597,7 +1609,7 @@ export function legacyHistoryToDurable(
           if (enabled) currentSelections = operation.after;
         }
       } else if (item.actionName === MERGE_ACTION && source) {
-        const runtimeLayer = sourceToRuntimeLayer(item.layerId, source, currentLayers);
+        const runtimeLayer = withRecordedName(sourceToRuntimeLayer(item.layerId, source, currentLayers), item);
         const layer = convertLayer(runtimeLayer, assetOwnerId, registry);
         const removedLayerIds = [...currentLayers.keys()].filter((id) => id !== layer.id);
         if (enabled) currentLayers = new Map([[layer.id, layer]]);

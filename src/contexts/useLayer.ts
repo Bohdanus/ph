@@ -35,11 +35,12 @@ import {
   createLayerOperation,
   createAffineLayerOperation,
   createLayerSource,
+  issuedLayerNames,
   deriveLayerNameAndOrder,
-  nameAfterSourceReplacement,
   getSortedLayersArray,
   insertLayerRecordAfter,
 } from './layer-utils.ts';
+import { grownFrameAfter, rasterFrameOf, type RasterFrame } from './raster-frame.ts';
 import { composeDocumentSample, drawLayerSource, drawLayersToCanvas } from './layer-renderer.ts';
 import { markPaintedDocument, paintedDocument } from './painted-document.ts';
 import { createSmudgePreviewSession, type SmudgePreviewSession } from '../tools/smudge-preview-session.ts';
@@ -130,6 +131,7 @@ import type { BitmapLease, LayerPresentationRequest } from './layer-presentation
 import {
   drawEvaluatedPresentation,
   evaluatePresentation,
+  hasEnabledAffine,
   operationsRetainedAfterBake,
   retainedPresentationOperations,
   stageProcessorInputForTool,
@@ -656,6 +658,12 @@ export const useLayers = () => {
     return true;
   };
 
+  /** Read at the moment of creation: a flushed draft may just have added a row. A new document has no History. */
+  const namesInHistory = () => {
+    const current = getCurrentState();
+    return issuedLayerNames(current.history, current.historyIndex);
+  };
+
   const hasPendingDirtyToolState = () =>
     Object.keys(previewLayersRef.current).length > 0 ||
     (isTextToolArgs(currentArgsRef.current) && Boolean(currentArgsRef.current.rect));
@@ -741,12 +749,18 @@ export const useLayers = () => {
       const liveActiveLayerId = currentState?.activeLayerId;
       layerInsertionAnchor = liveActiveLayerId && currentLayers[liveActiveLayerId] ? liveActiveLayerId : undefined;
     }
-    const newLayer = createLayerSource({ layers: currentLayers, source, insertAfterLayerId: layerInsertionAnchor });
+    const newLayer = createLayerSource({
+      layers: currentLayers,
+      source,
+      insertAfterLayerId: layerInsertionAnchor,
+      issuedNames: replaceDocument ? [] : namesInHistory(),
+    });
 
     _addLayer(
       newLayer,
       {
         layerId: newLayer.id,
+        layerName: newLayer.name,
         actionName: NEW_LAYER_ACTION,
         layerSource: source,
         ...(layerInsertionAnchor !== undefined ? { insertAfterLayerId: layerInsertionAnchor } : {}),
@@ -923,7 +937,11 @@ export const useLayers = () => {
           ...(resolvePos ? { pos: resolvePos(latestState) } : {}),
           bitmap,
         };
-        const newLayer = createLayerSource({ layers: currentLayers, source });
+        const newLayer = createLayerSource({
+          layers: currentLayers,
+          source,
+          issuedNames: replaceDocument ? [] : namesInHistory(),
+        });
         publication = {
           layerId: newLayer.id,
           history: latestState.history,
@@ -932,7 +950,7 @@ export const useLayers = () => {
         const publish = () =>
           _addLayer(
             newLayer,
-            { layerId: newLayer.id, actionName: NEW_LAYER_ACTION, layerSource: source },
+            { layerId: newLayer.id, layerName: newLayer.name, actionName: NEW_LAYER_ACTION, layerSource: source },
             replaceDocument
               ? {
                   size: params.isBedrock ? params.size : { width: params.pos.width, height: params.pos.height },
@@ -1034,7 +1052,7 @@ export const useLayers = () => {
       } as ToolLayerSource; // clone args anyway
     }
 
-    const newLayer = createLayerSource({ layers: currentLayers, source, backingScale });
+    const newLayer = createLayerSource({ layers: currentLayers, source, backingScale, issuedNames: namesInHistory() });
     return { newLayer, source };
   };
 
@@ -1057,6 +1075,7 @@ export const useLayers = () => {
       newLayer,
       {
         layerId: newLayer.id,
+        layerName: newLayer.name,
         actionName: NEW_LAYER_ACTION,
         layerSource: source,
       },
@@ -1098,12 +1117,13 @@ export const useLayers = () => {
     }
     return {
       ...layer,
-      name: nameAfterSourceReplacement(layer, rebuilt),
       source: rebuilt.source,
       pos: { ...rebuilt.pos },
       bitmap: rebuilt.bitmap,
       tmpCanvas: rebuilt.tmpCanvas,
       presentationBounds: null,
+      // A new source is a new raster: no earlier growth applies to it (PEWORK-2027).
+      grownFrame: undefined,
     };
   };
 
@@ -1284,6 +1304,8 @@ export const useLayers = () => {
     // window. The synchronous store may still contain a presentation-only publication from a prior
     // event; `renderSnapshotIsCurrent` admits that case, and the owned commit is rebased onto the
     // latest layer record below so caches on unrelated layers are preserved.
+    // Read before the flush consumes the preview.
+    const rasterFrame = previewLayersRef.current[id]?.rasterFrame;
     const committedLayers = commitDirtyTool(true, id, { baseLayers: initialState.layers });
     if (committedLayers === null) return refuse();
     const latestState = getCurrentState();
@@ -1313,7 +1335,12 @@ export const useLayers = () => {
     const outgoingLayers = { ...latestState.layers, [id]: committedLayerWithCurrentCache };
     const committedArgs = normalizeCommittedToolArgs(committedLayerWithCurrentCache, toolArgs, latestLayer);
     if (!committedArgs) return refuse();
-    const item = { layerId: id, actionName: TOOL_ACTION, args: committedArgs } as const;
+    const item = {
+      layerId: id,
+      actionName: TOOL_ACTION,
+      args: committedArgs,
+      ...(rasterFrame ? { rasterFrame } : {}),
+    } as const;
     let planned: ReturnType<typeof planHistoryAppend> | undefined;
     try {
       planned = planHistoryAppend({
@@ -1702,7 +1729,7 @@ export const useLayers = () => {
     // asks for a cache promotion.
     const pendingPresentations = new Map<LayerId, Layer>();
 
-    const pendingToolEdits: Array<{ layerId: LayerId; args: ToolArgs | object }> = [];
+    const pendingToolEdits: Array<{ layerId: LayerId; args: ToolArgs | object; rasterFrame?: RasterFrame }> = [];
     // A Filter Gallery draft is not a pending edit: only its Apply commits it (PEWORK-240). An
     // unscoped flush that did not discard it first (export, the autosave snapshot) leaves the
     // exact record an open gallery's draft installed out of the layers it returns and the history
@@ -1774,7 +1801,8 @@ export const useLayers = () => {
       hasPreviewLayers = true;
       if (preview.toolArgs) {
         const committedArgs = normalizeCommittedToolArgs(layer, preview.toolArgs, liveLayer);
-        if (committedArgs) pendingToolEdits.push({ layerId: id, args: committedArgs });
+        if (committedArgs)
+          pendingToolEdits.push({ layerId: id, args: committedArgs, rasterFrame: preview.rasterFrame });
       }
       if (layer.tmpCanvas) pendingPresentations.set(id, layer);
     }
@@ -1808,6 +1836,7 @@ export const useLayers = () => {
             layerId: pendingEdit.layerId,
             actionName: TOOL_ACTION,
             args: pendingEdit.args,
+            ...(pendingEdit.rasterFrame ? { rasterFrame: pendingEdit.rasterFrame } : {}),
           } as const;
           let planned: ReturnType<typeof planHistoryAppend> | undefined;
           try {
@@ -2392,15 +2421,27 @@ export const useLayers = () => {
     const rasterBoundary = commit === 'raster' || (isTransformArgs(toolArgs) && toolArgs.trapezoid !== 0);
     const bakedPresentation = rasterBoundary && input !== null && input.presentationIsBaked;
     const publishedPosition = bakedPresentation && input ? input.bounds : layer.pos;
+    const rasterFrame =
+      rasterBoundary && input
+        ? rasterFrameOf(layer.grownFrame, input.bounds, input.rasterSize, hasEnabledAffine(layer))
+        : undefined;
     const previewLayer = {
       ...layer,
+      ...(rasterFrame && input
+        ? { grownFrame: grownFrameAfter(rasterFrame, input.bounds, positionPatch, toolArgsToolName) }
+        : {}),
       pos: positionPatch ? { ...publishedPosition, ...positionPatch } : { ...publishedPosition },
       ...(bakedPresentation ? { operations: operationsRetainedAfterBake(layer) } : {}),
       ...(commit === 'raster' || (isTransformArgs(toolArgs) && toolArgs.trapezoid !== 0) ? { source: undefined } : {}),
       tmpCanvas: canvas,
       presentationBounds: null,
     };
-    installPreview(id, { layer: previewLayer, baseLayer: previewBaseLayer, toolArgs });
+    installPreview(id, {
+      layer: previewLayer,
+      baseLayer: previewBaseLayer,
+      toolArgs,
+      ...(rasterFrame && commit === 'raster' ? { rasterFrame } : {}),
+    });
     releaseWorkingSurfaces(canvas);
 
     drawAllLayers();
@@ -3149,6 +3190,7 @@ export const useLayers = () => {
       const layer = createLayerSource({
         layers: latestState.layers,
         source,
+        issuedNames: namesInHistory(),
       });
 
       const newLayers = { [layer.id]: layer } as LayersRecord;
@@ -3158,6 +3200,7 @@ export const useLayers = () => {
           updates: { layers: newLayers, activeLayerId: layer.id },
           historyItem: createHistoryItem({
             layerId: layer.id,
+            layerName: layer.name,
             actionName: MERGE_ACTION,
             args: source,
           }),
@@ -3398,13 +3441,19 @@ export const useLayers = () => {
         fromBackground: true,
       };
 
-      const converted = createLayerSource({ layerId: bedrockId, layers: latestState.layers, source });
+      const converted = createLayerSource({
+        layerId: bedrockId,
+        layers: latestState.layers,
+        source,
+        issuedNames: namesInHistory(),
+      });
 
       publicationHistory = latestState.history;
       _addLayer(
         converted,
         {
           layerId: bedrockId,
+          layerName: converted.name,
           actionName: NEW_LAYER_ACTION,
           layerSource: source,
           ...(editArgs ? { args: editArgs } : {}),

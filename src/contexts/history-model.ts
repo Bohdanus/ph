@@ -1,3 +1,4 @@
+import type { RasterFrame } from './raster-frame.ts';
 import type { DocumentFrame } from './document-frame.ts';
 import type { Selection, Size } from './general-types.ts';
 import type { AffineTransform } from './affine-transform.ts';
@@ -149,6 +150,8 @@ export type DurableOperation =
       processorId: string;
       version: number;
       args: PlainObject;
+      /** The raster the args were recorded in (`raster-frame.ts`). */
+      rasterFrame?: RasterFrame;
     }>
   | Readonly<{
       kind: 'set-document-frame';
@@ -429,7 +432,11 @@ function cloneOperation(operation: DurableOperation): DurableOperation {
         filter: Object.freeze({ ...operation.filter, args: clonePlainValue(operation.filter.args) as PlainObject }),
       });
     case 'apply-raster-processor':
-      return Object.freeze({ ...operation, args: clonePlainValue(operation.args) as PlainObject });
+      return Object.freeze({
+        ...operation,
+        args: clonePlainValue(operation.args) as PlainObject,
+        ...(operation.rasterFrame ? { rasterFrame: Object.freeze({ ...operation.rasterFrame }) } : {}),
+      });
     case 'set-layer-properties':
       return Object.freeze({
         ...operation,
