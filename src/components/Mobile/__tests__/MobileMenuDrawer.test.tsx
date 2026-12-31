@@ -659,6 +659,7 @@ describe('MobileMenuDrawer', () => {
             busy: false,
             unavailableReason: SECOND_PHOTO_UNAVAILABLE_REASON,
             openPicker: vi.fn(),
+            newPhoto: vi.fn(),
           }}
         >
           <UnsavedChangesProvider>
@@ -686,6 +687,7 @@ describe('MobileMenuDrawer', () => {
               busy,
               unavailableReason: SECOND_PHOTO_UNAVAILABLE_REASON,
               openPicker: vi.fn(),
+              newPhoto: vi.fn(),
             }}
           >
             <UnsavedChangesProvider>
@@ -713,6 +715,7 @@ describe('MobileMenuDrawer', () => {
             busy: false,
             unavailableReason: SECOND_PHOTO_UNAVAILABLE_REASON,
             openPicker,
+            newPhoto: vi.fn(),
           }}
         >
           <UnsavedChangesProvider>
@@ -727,6 +730,39 @@ describe('MobileMenuDrawer', () => {
 
       expect(calls).toEqual(['close', 'open-picker']);
       expect(openPicker).toHaveBeenCalledOnce();
+    });
+  });
+
+  describe('New and Open in the multi-photo editor (PEWORK-1774)', () => {
+    it.each([
+      ['New', 'mobile-menu-new-button', 'newPhoto'],
+      ['Open', 'mobile-menu-open-button', 'openPicker'],
+    ] as const)('%s adds a tab beside an unsaved photo, asking nothing', async (_name, testId, command) => {
+      const user = userEvent.setup();
+      storeStateMock.hasUnsavedChanges = true;
+      const secondPhoto = {
+        enabled: true,
+        available: true,
+        busy: false,
+        unavailableReason: SECOND_PHOTO_UNAVAILABLE_REASON,
+        openPicker: vi.fn(),
+        newPhoto: vi.fn(),
+      };
+      render(
+        <SecondPhotoOpenContext.Provider value={secondPhoto}>
+          <UnsavedChangesProvider>
+            <MobileMenuDrawer isOpen onClose={vi.fn()} />
+          </UnsavedChangesProvider>
+        </SecondPhotoOpenContext.Provider>
+      );
+
+      await user.click(screen.getByTestId(testId));
+
+      expect(secondPhoto[command]).toHaveBeenCalledOnce();
+      expect(screen.queryByRole('dialog', { name: /unsaved|discard/i })).not.toBeInTheDocument();
+      expect(screen.queryByText(/Discard unsaved changes/)).not.toBeInTheDocument();
+      expect(openNewImageDialogMock).not.toHaveBeenCalled();
+      expect(openLoadImageDialogMock).not.toHaveBeenCalled();
     });
   });
 

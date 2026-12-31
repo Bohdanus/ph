@@ -35,6 +35,7 @@ import { rasterCommandRefusal } from '../../hooks/raster-command-refusal.ts';
 import { filterMenuGpuRefusal } from '../../hooks/filter-gpu-refusal.ts';
 import { useGpuState } from '../../hooks/useGpuState.ts';
 import { useSecondPhotoOpen } from '../../contexts/second-photo-open-context.ts';
+import { isStartupPlaceholder } from '../../contexts/new-document.ts';
 import { useParkedShell } from '../../contexts/WorkspaceContext.tsx';
 import { PARKED_SHELL_NEW_OPEN_REASON } from '../Common/parked-shell-reason.ts';
 import { getActiveSelection } from '../../util/selection.ts';
@@ -255,6 +256,7 @@ const DesktopHeader = () => {
       layers,
       activeLayerId,
       previewLayers,
+      history,
     },
   ] = useStore();
   const { commitDirtyTool } = useLayers();
@@ -262,7 +264,10 @@ const DesktopHeader = () => {
   const { patchToolArgs } = useCurrentTool();
   const { openNewImageDialog, openLoadImageDialog, openSaveImageDialog, reserveOpen } = useFile();
   const { clearSelections } = useSelectionHistory();
-  const { requestReplacement } = useUnsavedChanges();
+  const { requestReplacement, isDocumentDirty } = useUnsavedChanges();
+  /** Whether New and Open have an image to keep beside what they open, in the multi-photo editor (PEWORK-1774). */
+  const keepsCurrent = () =>
+    hasImage && !isStartupPlaceholder({ fileName, hasUnsavedChanges: isDocumentDirty(), history });
   const { invertActiveLayer, refusal: invertRefusal } = useInvertLayer();
   const canvasSize = useCanvasSize();
   const imageSize = useImageSize();
@@ -560,6 +565,12 @@ const DesktopHeader = () => {
                       // the mousedown that opened this state already fired inside
                       // `fileMenuRef`, so `!contains(target)` is false and it does not close.
                       setOpenMenu(null);
+                      // The multi-photo editor (PEWORK-1774) adds a tab. Nothing is replaced, so nothing is asked about, and there is
+                      // no falling back to replacing: a route that cannot admit another photo says so and changes nothing.
+                      if (secondPhoto.enabled && keepsCurrent()) {
+                        secondPhoto.newPhoto();
+                        return;
+                      }
                       // The one open custody, taken before anything else changes (PEWORK-1672): a New is a command that replaces
                       // the document like an Open, a drop and a Recover, so the first of them to be admitted wins and a New that
                       // finds it taken is refused, and counts as no request, asks nothing and opens no dialog.
@@ -604,6 +615,12 @@ const DesktopHeader = () => {
                       // Same ordering rule as New above, and for the same reason: the decline
                       // path returns before the close used to run.
                       setOpenMenu(null);
+                      // The multi-photo editor (PEWORK-1774) adds a tab. Nothing is replaced, so nothing is asked about, and there is
+                      // no falling back to replacing: a route that cannot admit another photo says so and changes nothing.
+                      if (secondPhoto.enabled && keepsCurrent()) {
+                        secondPhoto.openPicker();
+                        return;
+                      }
                       // The one open custody, taken before anything else changes: a second Open or a drop while this one
                       // is asked about, in the picker or decoding is refused, and counts as no request (PEWORK-1642).
                       reservation = reserveOpen();

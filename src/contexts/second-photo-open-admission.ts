@@ -50,7 +50,7 @@ import {
   checkedMul,
   type WorkspaceMemoryLedger,
 } from '../engine/memory/architecture-workspace-memory-ledger.ts';
-import type { ScratchHold } from '../engine/memory/workspace-holder-lease.ts';
+import { reserveForHolderWithScratch, type ScratchHold } from '../engine/memory/workspace-holder-lease.ts';
 import { DISPLAY_CANVAS_COUNT } from './display-canvases.ts';
 import { getWorkspaceLedger, openRefusalMessage } from './open-admission-gate.ts';
 import {
@@ -228,14 +228,14 @@ function unqualified(message: string): SecondPhotoAdmissionRefusal {
   return { ok: false, reason: 'unqualified', message };
 }
 
-function outgoingRefusal({ reason, detail }: OutgoingRefusal, fileName: string): SecondPhotoAdmissionRefusal {
+function outgoingRefusal({ reason, detail }: OutgoingRefusal, attempted: string): SecondPhotoAdmissionRefusal {
   const cause = {
     'outgoing-unknown': `the memory used by the current photo cannot be counted (${detail})`,
     'outgoing-changed': 'the current photo changed while the new one was being checked; try again',
     'over-budget': 'there is not enough memory to keep the current photo open beside it',
     'size-mismatch': 'the memory used by the current photo is already recorded at another size',
   }[reason];
-  return { ok: false, reason, message: `Cannot open "${fileName}": ${cause}.` };
+  return { ok: false, reason, message: `Cannot ${attempted}: ${cause}.` };
 }
 
 /**
@@ -458,7 +458,7 @@ export async function reserveSecondPhotoOpen(file: File, outgoing?: OutgoingPhot
   }
 
   const counted = outgoing && observeOutgoingPhoto(outgoing);
-  if (counted && !counted.ok) return outgoingRefusal(counted, file.name);
+  if (counted && !counted.ok) return outgoingRefusal(counted, `open "${file.name}"`);
 
   const observed = source.observe();
   let header: Uint8Array;
@@ -491,7 +491,7 @@ export async function reserveSecondPhotoOpen(file: File, outgoing?: OutgoingPhot
 
   // Nothing below yields, so no other open can take the room between the charge and the reservation.
   const charge = counted?.charge(ledger);
-  if (charge && !charge.ok) return outgoingRefusal(charge, file.name);
+  if (charge && !charge.ok) return outgoingRefusal(charge, `open "${file.name}"`);
   const giveBack = () => void charge?.abort();
 
   // Scratch, not peak headroom: adopting the bitmap does not show that the decoder has let go of its buffers.
@@ -525,4 +525,81 @@ export async function reserveSecondPhotoOpen(file: File, outgoing?: OutgoingPhot
   }
   giveBack();
   return { ...result, message: openRefusalMessage(result, file.name) };
+}
+
+const NEW_IMAGE = 'create a new image';
+
+/**
+ * File > New beside the open photo (PEWORK-1774). Nothing is read or decoded, so no decode profile has a say: the raster
+ * is exactly the document's, and it is reserved, with the canvases staged for it, in the same synchronous block that
+ * charges the outgoing photo. It needs the same route and ledger as adding a file. Any refusal leaves the ledger as it was.
+ */
+export function reserveBlankPhoto(
+  { width, height }: Readonly<{ width: number; height: number }>,
+  outgoing: OutgoingPhoto
+): SecondPhotoAdmission {
+  const ledger: WorkspaceMemoryLedger | null = getWorkspaceLedger();
+  const observed = observeDisplay();
+  if (!hasSecondPhotoOpenAdmission() || !ledger || !observed) {
+    return unqualified(
+      'A new image cannot open beside this one until the shared memory ledger and the multi-photo route are active.'
+    );
+  }
+
+  const counted = observeOutgoingPhoto(outgoing);
+  if (!counted.ok) return outgoingRefusal(counted, NEW_IMAGE);
+
+  const { devicePixelRatio } = observed;
+  const rasterBytes = checkedMul(checkedMul(width, height), 4);
+  const canvasBytes = checkedMul(
+    checkedMul(Math.round(width * devicePixelRatio), Math.round(height * devicePixelRatio)),
+    4
+  );
+
+  // Nothing below yields, so no other open can take the room between the charge and the reservation.
+  const charge = counted.charge(ledger);
+  if (!charge.ok) return outgoingRefusal(charge, NEW_IMAGE);
+
+  let reserved: ReturnType<typeof reserveForHolderWithScratch>;
+  try {
+    // Moving the drawn pixels to a bitmap can leave the canvas a new backing of one raster until it is reset, which is
+    // before the display canvases are staged: the room held beside the raster covers whichever is larger.
+    const scratchBytes = Math.max(rasterBytes, checkedMul(canvasBytes, DISPLAY_CANVAS_COUNT));
+    reserved = reserveForHolderWithScratch(ledger, rasterBytes, scratchBytes);
+  } catch (error) {
+    void charge.abort();
+    throw error;
+  }
+  if (!reserved.ok) {
+    void charge.abort();
+    return {
+      ok: false,
+      reason: 'over-budget',
+      message: `Cannot ${NEW_IMAGE}: there is not enough memory to keep the current photo open beside it.`,
+    };
+  }
+
+  const { pending, scratch } = reserved;
+  const grant: OpenGrant = {
+    ok: true,
+    width,
+    height,
+    finalBytes: pending.finalBytes,
+    peakExtraBytes: pending.peakExtraBytes,
+    pending,
+    scratch,
+  };
+  let granted: ReturnType<typeof withOutgoing>;
+  try {
+    granted = withOutgoing(grant, charge, outgoing, ledger);
+  } catch (error) {
+    abandonQuietly([() => pending.fail(), () => scratch.drained(), () => void charge.abort()]);
+    throw error;
+  }
+  return {
+    ...granted,
+    isCurrent: () =>
+      hasSecondPhotoOpenAdmission() && ledger === getWorkspaceLedger() && sameObservation(observed, observeDisplay()),
+    qualifiesDecoded: () => false,
+  };
 }

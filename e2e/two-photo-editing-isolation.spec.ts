@@ -31,6 +31,11 @@ import { getWorkspaceLedger, openRefusalMessage } from '/src/contexts/open-admis
 import { PNG_HEADER_BYTES } from '/src/engine/memory/png-open-preflight.ts';
 export const hasSecondPhotoOpenAdmission = () => getWorkspaceLedger() !== null;
 export const isSecondPhotoOpenFeatureEnabled = () => true;
+// This spec drives Add Photo only; File > New beside a photo has its own journeys in two-photo-real-journeys.
+export function reserveBlankPhoto() {
+  return { ok: false, reason: 'unqualified', message: 'This stand-in admits no new blank image.' };
+}
+
 export async function reserveSecondPhotoOpen(file, outgoingPhoto) {
   await globalThis.heldAdd;
   const ledger = getWorkspaceLedger();
@@ -169,6 +174,17 @@ async function chooseFile(page: Page, item: string, filePath: string): Promise<v
   await page.getByTestId('header-file-menu-button').click();
   await page.getByTestId(item).click();
   await (await chooser).setFiles(filePath);
+}
+
+/** Drops a PNG on the workspace, the route that still replaces the photo on screen. */
+async function dropFile(page: Page, filePath: string): Promise<void> {
+  const file = { bytes: Array.from(await readFile(filePath)), name: path.basename(filePath) };
+  const dataTransfer = await page.evaluateHandle(({ bytes, name }) => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([new Uint8Array(bytes)], name, { type: 'image/png' }));
+    return transfer;
+  }, file);
+  await getWorkspaceCanvas(page).dispatchEvent('drop', { dataTransfer });
 }
 
 async function openA(page: Page, testInfo: TestInfo): Promise<void> {
@@ -704,13 +720,30 @@ test.describe('editing two photos', () => {
     await expect(getUndoButton(page)).toBeDisabled();
   });
 
-  test('File > Open replaces only the photo on screen and asks about that one', async ({ page }, testInfo) => {
+  // This spec's stand-in admits any number of photos; the real memory count refuses a third (PEWORK-1774).
+  test('File > Open adds a tab, asks nothing and leaves both open photos as they were', async ({ page }, testInfo) => {
+    await openA(page, testInfo);
+    const a1 = await stroke(page, '#ff0000', 8, PIXELS_A);
+    await addB(page, testInfo);
+    const third = inverse(PIXELS_B);
+    await chooseFile(page, 'header-file-open-button', await writePhoto(testInfo, 'c', third));
+    await expectCanvas(page, third, 'the opened photo');
+    await expect(page.getByRole('tab')).toHaveCount(3);
+    await expect(getUndoButton(page)).toBeDisabled();
+    await show(page, 0, a1, 'A');
+    await getUndoButton(page).click();
+    await expectCanvas(page, PIXELS_A, 'A undone');
+    await show(page, 1, PIXELS_B, 'B is still open');
+    await show(page, 2, third, 'the opened photo again');
+  });
+
+  test('a dropped file replaces only the photo on screen and asks about that one', async ({ page }, testInfo) => {
     await openA(page, testInfo);
     const a1 = await stroke(page, '#ff0000', 8, PIXELS_A);
     await addB(page, testInfo);
     const third = inverse(PIXELS_B);
     // B is untouched, so nothing is asked although the hidden A has changes.
-    await chooseFile(page, 'header-file-open-button', await writePhoto(testInfo, 'c', third));
+    await dropFile(page, await writePhoto(testInfo, 'c', third));
     await expectCanvas(page, third, 'the opened photo');
     await expect(page.getByRole('tab')).toHaveCount(2);
     await expect(getUndoButton(page)).toBeDisabled();

@@ -26,6 +26,7 @@ const storeState = vi.hoisted(() => ({
   previewLayers: { current: {} as Record<string, unknown> },
   isWorkspaceShell: () => false,
   fileName: 'test.png',
+  history: [] as unknown[],
   hasUnsavedChanges: false,
   totalSize: { width: 800, height: 600 },
   documentFrame: { x: 0, y: 0, width: 800, height: 600 },
@@ -217,6 +218,7 @@ function renderHeader(
     busy: false,
     unavailableReason: SECOND_PHOTO_UNAVAILABLE_REASON,
     openPicker: vi.fn(),
+    newPhoto: vi.fn(),
   }
 ) {
   return render(
@@ -245,6 +247,7 @@ describe('Add Photo', () => {
         busy,
         unavailableReason: SECOND_PHOTO_UNAVAILABLE_REASON,
         openPicker: vi.fn(),
+        newPhoto: vi.fn(),
       });
       openMenu('File');
       expect(screen.getByTestId('header-file-add-photo-button')).toBeDisabled();
@@ -267,12 +270,113 @@ describe('Add Photo', () => {
       busy: false,
       unavailableReason: SECOND_PHOTO_UNAVAILABLE_REASON,
       openPicker: vi.fn(),
+      newPhoto: vi.fn(),
     });
     openMenu('File');
 
     const addPhoto = screen.getByTestId('header-file-add-photo-button');
     expect(addPhoto).toBeDisabled();
     expect(addPhoto).toHaveAttribute('title', SECOND_PHOTO_UNAVAILABLE_REASON);
+  });
+});
+
+describe('File > New and Open in the multi-photo editor (PEWORK-1774)', () => {
+  const multiPhoto = () => ({
+    enabled: true,
+    available: true,
+    busy: false,
+    unavailableReason: SECOND_PHOTO_UNAVAILABLE_REASON,
+    openPicker: vi.fn(),
+    newPhoto: vi.fn(),
+  });
+
+  it.each([
+    ['New', 'header-file-new-button', 'newPhoto', NEW_CONFIRM_MESSAGE],
+    ['Open', 'header-file-open-button', 'openPicker', OPEN_CONFIRM_MESSAGE],
+  ] as const)('%s adds a tab beside an unsaved photo, asking nothing', async (_name, testId, command, question) => {
+    storeState.hasUnsavedChanges = true;
+    const secondPhoto = multiPhoto();
+    renderHeader(secondPhoto);
+    openMenu('File');
+    await act(async () => {
+      fireEvent.click(screen.getByTestId(testId));
+    });
+
+    expect(secondPhoto[command]).toHaveBeenCalledOnce();
+    expect(screen.queryByText(question)).not.toBeInTheDocument();
+    expect(file.openNewImageDialog).not.toHaveBeenCalled();
+    expect(file.openLoadImageDialog).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['New', 'header-file-new-button'],
+    ['Open', 'header-file-open-button'],
+  ] as const)('%s leaves no empty tab behind an untitled canvas nothing was done to', async (_name, testId) => {
+    const { fileName } = storeState;
+    storeState.fileName = '';
+    storeState.hasUnsavedChanges = false;
+    try {
+      const secondPhoto = multiPhoto();
+      renderHeader(secondPhoto);
+      openMenu('File');
+      await act(async () => {
+        fireEvent.click(screen.getByTestId(testId));
+      });
+
+      expect(secondPhoto.newPhoto).not.toHaveBeenCalled();
+      expect(secondPhoto.openPicker).not.toHaveBeenCalled();
+    } finally {
+      storeState.fileName = fileName;
+    }
+  });
+
+  it('New keeps a named photo that has no unsaved change', async () => {
+    storeState.hasUnsavedChanges = false;
+    const secondPhoto = multiPhoto();
+    renderHeader(secondPhoto);
+    openMenu('File');
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('header-file-new-button'));
+    });
+
+    expect(secondPhoto.newPhoto).toHaveBeenCalledTimes(1);
+  });
+
+  it('New keeps an untitled, saved canvas that has an edit not yet committed', async () => {
+    const { fileName } = storeState;
+    storeState.fileName = '';
+    storeState.hasUnsavedChanges = false;
+    storeState.previewLayers.current = { preview: {} };
+    try {
+      const secondPhoto = multiPhoto();
+      renderHeader(secondPhoto);
+      openMenu('File');
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('header-file-new-button'));
+      });
+
+      expect(secondPhoto.newPhoto).toHaveBeenCalledTimes(1);
+    } finally {
+      storeState.fileName = fileName;
+      storeState.previewLayers.current = {};
+    }
+  });
+
+  it.each([
+    ['New', 'header-file-new-button', NEW_CONFIRM_MESSAGE],
+    ['Open', 'header-file-open-button', OPEN_CONFIRM_MESSAGE],
+  ] as const)('%s still asks before replacing when tabs are not switched on', async (_name, testId, question) => {
+    storeState.hasUnsavedChanges = true;
+    const secondPhoto = { ...multiPhoto(), enabled: false, available: false };
+    renderHeader(secondPhoto);
+    openMenu('File');
+    await act(async () => {
+      fireEvent.click(screen.getByTestId(testId));
+    });
+
+    expect(screen.getByText(question)).toBeInTheDocument();
+    expect(secondPhoto.newPhoto).not.toHaveBeenCalled();
+    expect(secondPhoto.openPicker).not.toHaveBeenCalled();
   });
 });
 
@@ -2359,6 +2463,7 @@ describe('the menu bar with no image open (PEWORK-1769)', () => {
             busy: false,
             unavailableReason: SECOND_PHOTO_UNAVAILABLE_REASON,
             openPicker: vi.fn(),
+            newPhoto: vi.fn(),
           }}
         >
           <UnsavedChangesProvider>

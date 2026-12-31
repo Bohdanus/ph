@@ -49,6 +49,14 @@ notice says to reload). Every route that replaces the document calls `noteDocume
 the custody). File > Add Photo gives way to a request made while its photo is loading; a route
 that skips the call can replace, and so destroy, the photo just added.
 
+In multi-photo mode (PEWORK-1774) the desktop and mobile menus add a tab instead of replacing. Open goes to
+`openPicker` and New to `newPhoto` in `SecondPhotoProvider`, which share Add Photo's custody, outgoing-photo count,
+ledger charge and `addPhoto`, so nothing is asked about. A New or Open that cannot be admitted is refused and changes
+nothing; it never falls back to replacing. The one exception is the blank canvas a development session starts on
+(`isStartupPlaceholder` in `contexts/new-document.ts`), which has nothing to keep and is replaced. Open beside a photo
+takes what Add Photo takes, static PNG only. The mode is off by default, and then both commands are as the table says.
+Drop and autosave recovery replace in either mode.
+
 File > Add Photo shares that same custody across the provider boundary (PEWORK-1672): `SecondPhotoProvider`, below the store,
 reads `reserveOpen` from the `FileProvider` above it and takes the custody in `openPicker`, synchronously, before the chooser,
 the busy flag or any notice but its own refusal. While Open or a drop holds it, Add Photo is refused with nothing else changed;
@@ -118,8 +126,8 @@ The first whole-file read is the decode entry; the `ImageBitmap` is always alloc
 > current: the input-change handler captures the waiting resolver before decode, so a decode already in progress cannot
 > be delivered to a later Open. The handler does not bind a delayed native input-change or cancel event to the Open call
 > that caused it; see finding 1. `App` mounts `WorkspaceProvider`, `WorkspaceCarousel` and `SecondPhotoProvider`. The
-> one production caller of `addPhoto` is the separate static-PNG `Add Photo` route in `SecondPhotoProvider`; File >
-> Open and New still replace the document. That route needs the `VITE_ENABLE_SECOND_PHOTO_OPEN=true` build flag, a
+> one production caller of `addPhoto` is `SecondPhotoProvider`, for Add Photo and, in multi-photo mode, File > New and
+> File > Open (PEWORK-1774). That mode needs the `VITE_ENABLE_SECOND_PHOTO_OPEN=true` build flag, a
 > reviewed decoder qualification and the active shared memory ledger. Application startup installs neither of the last
 > two, so the route is unavailable by default. Unit coverage is not a measured memory bound and does not make the route
 > safe to enable.
@@ -184,9 +192,10 @@ ledger is still required, and nothing charges the photo already open, so the spe
    has already started is not stopped and stays charged until it ends. The tests are `open-decode-lane.*` in `src/contexts/__tests__` and
    `e2e/open-one-decode.spec.ts`. Residual: a native picker that never reports `cancel` keeps the hold until the page is
    reloaded; the browsers this app supports report it.
-4. **Routes still needing multi-photo wiring:** File > Open (desktop, mobile, empty state), drop, New and autosave
-   recovery keep single-document replacement semantics. PEWORK-628 covers only the separate static-PNG `Add Photo`
-   path: it does not reuse the Open resolver, accept other formats or change one-photo replacement. Paste adds a layer
+4. **Routes still needing multi-photo wiring:** drop and autosave recovery keep single-document replacement
+   semantics, as do the start page's Open and New, which run only with no document. The multi-photo add path, which
+   File > New and File > Open now share with Add Photo, does not reuse the Open resolver or accept formats other than
+   static PNG. Paste adds a layer
    and is not a replace route. Autosave still uses one `current` IndexedDB key, so per-photo recovery is not
    implemented (PEWORK-582), and switching photos retires the parked photo's copy (PEWORK-1422). Admission and
    per-document recovery acceptance are tracked under PEWORK-577 and PEWORK-582.

@@ -372,7 +372,13 @@ export function createLayerSource({
   insertAfterLayerId,
   backingScale: requestedBackingScale,
   issuedNames,
-}: LayerSourceParams & { backingScale?: number; issuedNames?: readonly string[] }): Layer {
+  blankCanvas,
+}: LayerSourceParams & {
+  backingScale?: number;
+  issuedNames?: readonly string[];
+  /** The canvas to draw a blank layer on, already the source's size, for a caller that must hold it before it is used. */
+  blankCanvas?: OffscreenCanvas;
+}): Layer {
   const { kind, isBedrock } = source;
   const backingScale = requestedBackingScale ?? (source.kind === 'tool' ? (source.backingScale ?? 1) : 1);
   const id = idFromHistory ?? uuidv4(); // when layer is re-created from history it should get the saved id
@@ -413,7 +419,7 @@ export function createLayerSource({
   if (kind === 'image') {
     layer.bitmap = source.bitmap;
   } else if (kind === 'blank') {
-    const canvas = new OffscreenCanvas(width, height);
+    const canvas = blankCanvas ?? new OffscreenCanvas(width, height);
     // Initialize even a transparent source so the browser can materialize its presentation bitmap.
     const ctx = canvas.getContext('2d');
 
