@@ -389,8 +389,13 @@ now. While a phase is open `admitsWrites()` is false whatever delegation is on t
 stack, `hold`, `startDecoding` and an allocating topology command are refused, and a
 release-only topology command (the retirement of a parked photo) may begin unless the
 phase is the attempt of an exact retirement receipt. Heavy custody is not refused: the
-Store composes the presentation of an edit it accepted while that edit's release still
-runs. A writer that would drop a preview or a draft, resize a canvas, overtake an
+Store's optional background presentation of an accepted edit takes the page at once, so no
+Open, Add or drop begins between the edit and its presentation, and an Open's own
+publication may take it too. That presentation starts no native work while a release
+runs: it waits for the page's notice, given from a microtask after the outermost phase
+has closed (`watchReleaseEnd`), and judges the state again, so an intent that a newer
+edit or a replaced document has overtaken allocates nothing and lets the queued newest
+one start. A writer that would drop a preview or a draft, resize a canvas, overtake an
 import, copy or paste first asks `isReleasingBackings()`, which answers from the page. `commitSelection()` and `clearSelections()` answer `false` for
 a refusal: a path built click by click is kept, a drag whose pointer is gone ends as an
 abort, and the footer says why. Reorder, replay and

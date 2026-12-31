@@ -117,6 +117,8 @@ export class OpenPhysicalScope {
    * one that only releases, while in any other phase a release-only topology command (the retirement of a parked photo) may.
    */
   readonly #phases = new Set<{ readonly retirement: boolean }>();
+  /** Who is told, after the outermost release phase has closed, that the page no longer runs a release callback. */
+  readonly #releaseEndWatchers = new Set<() => void>();
   #admittingProducer = false;
   /**
    * The one topology command (Add, Switch, Close, Park, retire) that holds the page right now, whichever Store it belongs to. It is
@@ -145,6 +147,7 @@ export class OpenPhysicalScope {
       scope.#topology = null;
       scope.#heavy.clear();
       scope.#phases.clear();
+      scope.#releaseEndWatchers.clear();
     };
     delegateAsDecoder = (scope, fn) => {
       const [token] = scope.#decoding.keys();
@@ -308,8 +311,9 @@ export class OpenPhysicalScope {
   /**
    * The delegation rule, without the release phase: outside a delegation, only while nothing decodes; inside one, only while
    * the innermost delegation holds a custody that still decodes and its permission still holds. A permission that throws does not hold.
-   * Acquiring heavy custody and a publication's own topology step ask this, not `admitsWrites`: they are not Store writes, and the
-   * Store takes heavy custody for the presentation of an edit it accepted while the release of that edit is still running.
+   * Acquiring heavy custody and a publication's own topology step ask this, not `admitsWrites`: they are not Store writes. The Store
+   * takes the page for the presentation of an edit it accepted while that edit's release is still running, so that nothing begins
+   * in between; it starts no native work until `watchReleaseEnd` says the release is over. An Open's own publication may take it too.
    */
   #delegationAdmits(): boolean {
     // Inside a delegation only the innermost one speaks, and there is no idle fallback: a publication whose custody ended in the
@@ -498,7 +502,42 @@ export class OpenPhysicalScope {
     const phase = { retirement };
     this.#phases.add(phase);
     return () => {
-      this.#phases.delete(phase);
+      if (this.#phases.delete(phase) && this.#phases.size === 0) this.#announceReleaseEnd();
+    };
+  }
+
+  /**
+   * Tells the watchers that no release callback runs, from a microtask: never while the callback that just ended is still
+   * unwinding (its caller may be inside the very dispatch that opened the phase), and only if the page is still free by then.
+   * A watcher is told once per outermost close and must ask again what it needs; one that throws does not stop the others.
+   */
+  #announceReleaseEnd(): void {
+    if (this.#releaseEndWatchers.size === 0) return;
+    queueMicrotask(() => {
+      if (this.releaseExecuting()) return;
+      for (const notify of [...this.#releaseEndWatchers]) {
+        try {
+          notify();
+        } catch (error) {
+          try {
+            console.error('Open: the notice that a release ended failed', error);
+          } catch {
+            // The sink failed; the others are still told.
+          }
+        }
+      }
+    });
+  }
+
+  /**
+   * Asks to be told, once the outermost release phase has closed, that the page runs no release callback. The notice is a hint to
+   * ask again (an optional presentation that was put off, say), never a grant, and it is not given while another phase is open.
+   * Returns the function that stops it. A reset of the page forgets every watcher.
+   */
+  watchReleaseEnd(notify: () => void): () => void {
+    this.#releaseEndWatchers.add(notify);
+    return () => {
+      this.#releaseEndWatchers.delete(notify);
     };
   }
 
@@ -665,6 +704,7 @@ export type PageView = Pick<
   | 'heavyHeld'
   | 'admitsWrites'
   | 'releaseExecuting'
+  | 'watchReleaseEnd'
   | 'beginRelease'
   | 'runRelease'
   | 'topologyHeld'
