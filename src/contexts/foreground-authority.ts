@@ -65,6 +65,25 @@ export function foregroundTopologyHeld(scope: PageView = pageView()): boolean {
 }
 
 /**
+ * Whether a semantic command (the page's operation: a History command) holds the page, waiting for an earlier holder or not, in any
+ * Store of it. Not the gesture module's "held operation" (a pending asynchronous document edit, PH-03), which is another thing.
+ */
+export function foregroundPageOperationHeld(scope: PageView = pageView()): boolean {
+  return scope.operationHeld();
+}
+
+/**
+ * The question an input route asks before it commits or discards anything for a write: refused, and said, while a semantic command
+ * holds the page. The Store would refuse the write anyway; asked here, the draft, the preview and the tool the route was about to
+ * touch are left as they are, and the user is told.
+ */
+export function refuseWhilePageOperationHeld(scope: PageView = pageView()): boolean {
+  if (!scope.operationHeld()) return false;
+  scope.announceRefusal();
+  return true;
+}
+
+/**
  * Keeps the page's producers out while heavy work of the Store owns memory the page cannot see yet (a durable composition's pending
  * bitmap): until the returned release is called, every producer the lanes admit asks and is refused, as for memory an earlier
  * command left unconfirmed. Releasing twice, or after the page was reset, is harmless.

@@ -447,6 +447,19 @@ optional holder finishes and a colour change neither waits nor supersedes the co
 record is exhaustive and a census pins that no owner write is ever open. Refusals are logged
 for now; the visible reason is the History command's own.
 
+**The input routes refuse first, and say so.** The Store's gate refuses a write it did not
+permit, but a route that commits a draft or discards a preview before it dispatches would
+lose them to a refusal it ignores. So while a semantic command holds the page, waiting or not,
+the routes ask the page and refuse before they touch anything: a stroke or drag at its claim
+(`claimDocumentGesture`), every command that asks `refuseWhileDocumentGestureOpen` (the
+History buttons, the clipboard, the layer commands), a mutating shortcut at its keydown, a
+tool switch (before the commit of a draft on the way out) and a layer selection. Each says
+what holds the page through the page's refusal notice, and the page is the one that is asked,
+in any Store; a Save, an autosave or a photo census asks `hasPendingHistoryReplayPresentation`,
+which is true for as long as a command holds the page, so none certifies a document a command
+is about to replace. (The gesture module's "held operation" is another thing: a pending
+asynchronous edit.)
+
 A departing document's memory charge is held by `AssetRegistry.holdDocumentReleases()`
 and settled through `DocumentPresentationScope.whenClosed()`, which waits until every
 bitmap that document published has actually closed; after a close that throws it
