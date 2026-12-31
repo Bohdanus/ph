@@ -13,7 +13,7 @@ import { useDevicePixelRatio } from '../../../hooks/useDevicePixelRatio.ts';
 import { isLightColor } from '../../../util/color.ts';
 import { useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
 import { useStore } from '../../../contexts/StoreContext.tsx';
-import { releaseCanvas } from '../../../util/release-canvas.ts';
+import { drawToolPreview } from '../tool-preview.ts';
 import type { Point } from '../../../contexts/general-types.ts';
 import {
   AIRBRUSH_INTERVAL_MS,
@@ -164,20 +164,7 @@ const Draw: React.FC<{}> = () => {
   useEffect(() => {
     if (!previewRef.current || !brushScale) return;
 
-    const canvas = previewRef.current;
-    const ctx = canvas.getContext('2d')!;
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'low'; // For better performance and sharpness
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-    // `brushScale` is the workspace contain fit (CSS px per document px), so the thumbnail is a
-    // miniature of the stroke at the size it will actually have on the canvas. `dpr` multiplies
-    // every length below: the raster is rendered at DEVICE resolution and then drawn 1:1 into a
-    // dpr-sized backing store. Drawing it scaled instead would put back exactly the softness this
-    // removes, because the source would be a low-resolution bitmap blown up.
-    const scaledWidth = (PREVIEW_WIDTH * dpr) / brushScale;
-    const scaledHeight = (PREVIEW_HEIGHT * dpr) / brushScale;
-
+    // Every length below is in document units times `dpr`; `drawToolPreview` scales them by the contain fit.
     const arcPoints: Point[] = [];
     const radius = (PREVIEW_HEIGHT / 2.2 / brushScale) * dpr; // Adjust radius based on brush scale
     const centerX = (PREVIEW_WIDTH / 2.1 / brushScale) * dpr;
@@ -198,16 +185,11 @@ const Draw: React.FC<{}> = () => {
       ...(penType === 'spray' ? { pointTimes: arcPoints.map((_, index) => index * AIRBRUSH_INTERVAL_MS) } : {}),
     };
 
-    // Draw the toolCanvas into previewCanvas with scaling and centering
-    const [toolCanvas] = draw({ size: { width: scaledWidth, height: scaledHeight } })(previewArgs);
-
-    // 1:1, because `scaledWidth`/`scaledHeight` were already multiplied by `dpr` above.
-    try {
-      ctx.drawImage(toolCanvas, 0, 0, PREVIEW_WIDTH * dpr, PREVIEW_HEIGHT * dpr);
-    } finally {
-      // The tool made this surface for this one drawing, and nothing else holds it.
-      releaseCanvas(toolCanvas);
-    }
+    drawToolPreview(
+      previewRef.current,
+      { width: PREVIEW_WIDTH, height: PREVIEW_HEIGHT, dpr, brushScale },
+      (params) => draw(params)(previewArgs)[0]
+    );
   }, [args, brushScale, color, dpr, penType]);
 
   return (
