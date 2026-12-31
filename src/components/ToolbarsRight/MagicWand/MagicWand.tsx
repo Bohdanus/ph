@@ -65,6 +65,7 @@ const MagicWand: React.FC<{}> = () => {
         Tolerance <span className={TOOLBAR_NUMERIC_READOUT_BOLD_CLASS}>{args.tolerance}%</span>
         <input
           id="magic-wand-tolerance"
+          data-bar-pin
           className={SLIDER_CLASS}
           max="100"
           min="0"

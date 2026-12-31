@@ -4,12 +4,15 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 
 import { RedEyeToolArea } from '../RedEyeToolArea.tsx';
 import type { Layer, LayersRecord } from '../../../contexts/layer-types.ts';
+import { setExportMemoryPolicy } from '../../../contexts/export-memory-gate.ts';
+import { WorkspaceMemoryLedger } from '../../../engine/memory/architecture-workspace-memory-ledger.ts';
 import type { ProcessorStaging } from '../../../contexts/presentation-evaluator.ts';
 import { pageView, resetOpenPhysicalScopeForTests } from '../../../contexts/open-physical-scope.ts';
 import { fieldOf, stubPixelOffscreenCanvas } from '../../../__tests__/fixtures/pixelCanvas.ts';
 
 const SIZE = 8;
 const BUSY = /could not start while other work is using memory/;
+const OWED = /could not be released\. Save your work and reload the page/;
 const SKIN = [200, 200, 200] as const;
 
 const staged = vi.hoisted((): { results: ProcessorStaging[] } => ({ results: [] }));
@@ -115,11 +118,11 @@ const mount = () => {
   return (x = 4, y = 4) => fireEvent.pointerDown(area, { button: 0, clientX: x, clientY: y });
 };
 
-const expectRefused = () => {
+const expectRefused = (notice = BUSY) => {
   expect(staged.results).toHaveLength(0);
   expect(reads).toBe(0);
   expect(updates).not.toHaveBeenCalled();
-  expect(screen.getByText(BUSY)).toBeInTheDocument();
+  expect(screen.getByText(notice)).toBeInTheDocument();
 };
 
 describe('a Red Eye press while the page is taken', () => {
@@ -143,7 +146,7 @@ describe('a Red Eye press while the page is taken', () => {
     pageView().retire({}, () => !owed);
 
     press();
-    expectRefused();
+    expectRefused(OWED);
     owed = false;
     press();
 
@@ -235,10 +238,99 @@ describe('the page and the raster a Red Eye press holds', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
 
     press();
-    expect(updates).toHaveBeenCalledTimes(1);
+    // The correction would start a second full pass beside the raster still owed.
+    expect(updates).not.toHaveBeenCalled();
+    expect(
+      screen.getByText(/changed nothing: memory from reading the picture could not be released/)
+    ).toBeInTheDocument();
     expect(pageView().holdHeavy('other work')).toBeNull();
     stuck = false;
+    press();
 
+    expect(updates).toHaveBeenCalledTimes(1);
     expect(pageView().holdHeavy('other work')).not.toBeNull();
+  });
+
+  it('keeps the bytes reserved for as long as a raster it could not give back is owed', () => {
+    storeState.layers = { a: layer({ bitmapSide: SIZE * 2 }) };
+    const press = mount();
+    const ledger = installLedger(1 << 20);
+    let stuck = true;
+    let installed = false;
+    const refuseReset = () => {
+      installed = true;
+      const made = staged.results[0]!.bitmap as unknown as { width: number };
+      let width = made.width;
+      Object.defineProperty(made, 'width', {
+        configurable: true,
+        get: () => width,
+        set: (value: number) => {
+          if (stuck) throw new Error('refused');
+          width = value;
+        },
+      });
+    };
+    const context = OffscreenCanvas.prototype.getContext;
+    vi.spyOn(OffscreenCanvas.prototype, 'getContext').mockImplementation(function (this: OffscreenCanvas, ...args) {
+      if (staged.results[0] && !installed) refuseReset();
+      return context.apply(this, args);
+    } as typeof context);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    press();
+    // The correction would start a second full pass beside the raster still owed.
+    expect(updates).not.toHaveBeenCalled();
+    expect(
+      screen.getByText(/changed nothing: memory from reading the picture could not be released/)
+    ).toBeInTheDocument();
+    expect(pageView().holdHeavy('other work')).toBeNull();
+    expect(ledger.snapshot().openReservations).toBe(1);
+    stuck = false;
+    press();
+
+    expect(updates).toHaveBeenCalledTimes(1);
+    expect(pageView().holdHeavy('other work')).not.toBeNull();
+    expect(ledger.snapshot().openReservations).toBe(0);
+    ledger.assertConsistent();
+    setExportMemoryPolicy(null);
+  });
+});
+
+const installLedger = (capacity: number) => {
+  const ledger = new WorkspaceMemoryLedger(capacity);
+  setExportMemoryPolicy({ ledger, canvasCopies: 1, encoderCopies: 0, qualified: true });
+  return ledger;
+};
+
+describe('a Red Eye press under a workspace ledger', () => {
+  afterEach(() => {
+    cleanup();
+    setExportMemoryPolicy(null);
+  });
+
+  it('is refused without room, before anything is staged or read, and gives the page back', () => {
+    installLedger(100);
+
+    mount()();
+
+    expect(staged.results).toHaveLength(0);
+    expect(reads).toBe(0);
+    expect(updates).not.toHaveBeenCalled();
+    expect(screen.getByText(/not enough memory/)).toBeInTheDocument();
+    expect(pageView().holdHeavy('other work')).not.toBeNull();
+  });
+
+  it('holds one reservation while it corrects, and gives it back', () => {
+    const ledger = installLedger(1 << 20);
+    let during = 0;
+    updates.mockImplementation(() => {
+      during = ledger.snapshot().openReservations;
+    });
+
+    mount()();
+
+    expect(during).toBe(1);
+    expect(ledger.snapshot().openReservations).toBe(0);
+    ledger.assertConsistent();
   });
 });

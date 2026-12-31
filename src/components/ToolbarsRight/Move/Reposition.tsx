@@ -48,6 +48,7 @@ const Reposition: React.FC<{}> = () => {
       >
         <input
           checked={isAutoSelectOn(toolArgs)}
+          data-bar-pin
           type="checkbox"
           onChange={(event) => patchToolArgs('reposition', { autoSelect: event.target.checked })}
         />
@@ -62,7 +63,7 @@ const Reposition: React.FC<{}> = () => {
         className="text-[10px] text-blue-800 dark:text-blue-300 bg-blue-50 dark:bg-blue-900/20 px-2 py-1 rounded border border-blue-200 dark:border-blue-800"
         data-testid="reposition-hint-text"
       >
-        Drag or resize on canvas
+        <div>Drag or resize on canvas</div>
       </div>
     </div>
   );

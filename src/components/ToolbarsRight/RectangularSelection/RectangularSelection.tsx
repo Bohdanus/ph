@@ -136,7 +136,9 @@ const RectangularSelection: React.FC<{}> = () => {
           Deselect
         </button>
       </div>
-      <div className={HINT_CLASS}>{hint}</div>
+      <div className={HINT_CLASS}>
+        <div>{hint}</div>
+      </div>
     </div>
   );
 };

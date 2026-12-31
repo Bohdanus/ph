@@ -66,7 +66,8 @@ describe('describeProcessorStaging', () => {
     const staged = stageProcessorInput(target, source);
 
     expect(surfaces).toBe(made);
-    expect(described).toEqual({ bounds: staged.bounds, rasterSize: staged.rasterSize });
+    const makesSurface = staged.bitmap !== source;
+    expect(described).toEqual({ bounds: staged.bounds, rasterSize: staged.rasterSize, makesSurface });
   });
 
   it.each(CASES)('for %s, refuses over the pixel cap as staging does, allocating nothing', (_label, target, source) => {
