@@ -2255,7 +2255,7 @@ describe('DesktopHeader View menu edge cases', () => {
 // PEWORK-1769: the audit of the whole menu bar, kept as a test. With no image open, only the commands that need no document
 // stay enabled. A new menu command is therefore disabled without one, or is added to this list deliberately.
 describe('the menu bar with no image open (PEWORK-1769)', () => {
-  const HOSTS = ['File', 'Tools', 'Image', 'Select', 'Filter', 'Edit', 'View', 'Window', 'Help'] as const;
+  const HOSTS = ['File', 'Tools', 'Image', 'Select', 'Filter', 'Edit', 'View', 'Window'] as const;
   const NEEDS_NO_DOCUMENT = ['header-file-new-button', 'header-file-open-button', 'window-menu-reset-workspace-button'];
 
   beforeEach(() => {
@@ -2306,6 +2306,7 @@ describe('the menu bar with no image open (PEWORK-1769)', () => {
     storeState.hasImage = false;
     renderHeader();
 
+    expect(screen.queryByRole('button', { name: 'Help', expanded: false })).not.toBeInTheDocument();
     const commands = collectCommands();
 
     expect(enabledOf(commands).sort()).toEqual([...NEEDS_NO_DOCUMENT].sort());

@@ -293,7 +293,6 @@ const DesktopHeader = () => {
   const windowMenuRef = useRef<HTMLLIElement>(null);
   const selectMenuRef = useRef<HTMLLIElement>(null);
   const filterMenuRef = useRef<HTMLLIElement>(null);
-  const helpMenuRef = useRef<HTMLLIElement>(null);
 
   // One toggle for both hosts, so the click that opens a menu is also the click that
   // collapses whatever submenu it had expanded.
@@ -315,7 +314,6 @@ const DesktopHeader = () => {
     window: windowMenuRef,
     select: selectMenuRef,
     filter: filterMenuRef,
-    help: helpMenuRef,
   };
 
   // The item that was activated unmounts with its dropdown, and nothing else holds focus,
@@ -457,9 +455,6 @@ const DesktopHeader = () => {
         setOpenMenu(null);
       }
       if (openMenu === 'filter' && filterMenuRef.current && !filterMenuRef.current.contains(event.target as Node)) {
-        setOpenMenu(null);
-      }
-      if (openMenu === 'help' && helpMenuRef.current && !helpMenuRef.current.contains(event.target as Node)) {
         setOpenMenu(null);
       }
     },
@@ -1183,50 +1178,6 @@ const DesktopHeader = () => {
                 >
                   Reset Workspace
                 </button>
-              </li>
-            </ul>
-          )}
-        </li>
-        <li className="relative" ref={helpMenuRef}>
-          <button
-            className="bg-transparent px-2 py-1 text-white opacity-75 hover:opacity-100"
-            type="button"
-            onClick={() => toggleMenu('help')}
-            aria-haspopup="true"
-            aria-expanded={openMenu === 'help'}
-            data-testid="header-help-menu-button"
-          >
-            Help
-          </button>
-          {openMenu === 'help' && (
-            <ul
-              className="absolute right-0 top-full z-10 m-0 min-w-[200px] list-none rounded bg-white py-2 shadow-lg dark:bg-gray-800"
-              data-testid="header-help-menu"
-            >
-              <li>
-                <a className={`${MENU_ITEM_BUTTON} block`} href="/about.html" target="_blank" rel="noopener noreferrer">
-                  About
-                </a>
-              </li>
-              <li>
-                <a
-                  className={`${MENU_ITEM_BUTTON} block`}
-                  href="/ourTeam.html"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  Our team
-                </a>
-              </li>
-              <li>
-                <a
-                  className={`${MENU_ITEM_BUTTON} block`}
-                  href="/termsAndConditions.html"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  Terms and conditions
-                </a>
               </li>
             </ul>
           )}
