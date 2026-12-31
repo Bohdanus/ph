@@ -339,20 +339,22 @@ export const useHistory = () => {
     return !canvas || drawLayersToCanvas(canvas, getSortedLayersArray(replayLayers), frame, undefined, dpr, true);
   }
 
-  async function resetHistoryTo(
+  /**
+   * The commands of this hook name a row and nothing else: a caller cannot hand the replay a timeline or a branch of its own. A
+   * numeric target is a position in the accepted timeline now. Only `toggleDisabled`, which derives its timeline from the accepted
+   * one itself, passes a plan, and it is not reachable from outside the hook.
+   */
+  async function replayToRow(
     requestedTarget: number | { historyId: string; documentId: string; documentRevision: number },
-    requestedHistory?: HistoryItem[],
-    requestedBranchRevision?: number
+    plan?: Readonly<{ entries: HistoryItem[]; branchRevision: number }>
   ) {
     // PEWORK-1629: while a foreground decode holds the page the Store refuses the replay's publication (PEWORK-1749), so it is
     // refused here, before it commits a Text draft, stages a copy or starts a raster processor for a timeline it cannot apply.
     if (!foregroundAdmits() || isReleasingBackings?.()) return Promise.resolve();
     let current = getCurrentState();
     const stableTarget = typeof requestedTarget === 'number' ? null : requestedTarget;
-    let replayEntries = stableTarget ? current.history : (requestedHistory ?? current.history);
-    let replayBranchRevision = stableTarget
-      ? current.branchRevision
-      : (requestedBranchRevision ?? current.branchRevision);
+    let replayEntries = stableTarget ? current.history : (plan?.entries ?? current.history);
+    let replayBranchRevision = stableTarget ? current.branchRevision : (plan?.branchRevision ?? current.branchRevision);
     let targetIndex =
       typeof requestedTarget === 'number'
         ? requestedTarget
@@ -593,7 +595,7 @@ export const useHistory = () => {
       let uncompared = false;
       const replay = replayTimeline(
         replayEntries,
-        requestedHistory &&
+        plan &&
           ((step) => {
             // Caught here so that a failed comparison reads as a refusal, not as a broken replay.
             try {
@@ -903,7 +905,17 @@ export const useHistory = () => {
     }
 
     // recalculate current state
-    return resetHistoryTo(current.historyIndex, [...timeline.entries], timeline.branchRevision);
+    return replayToRow(current.historyIndex, {
+      entries: [...timeline.entries],
+      branchRevision: timeline.branchRevision,
+    });
+  }
+
+  /** Replays the accepted timeline to a row: by its stable identity, or (compatibility) by its position in the accepted timeline now. */
+  function resetHistoryTo(
+    requestedTarget: number | { historyId: string; documentId: string; documentRevision: number }
+  ): Promise<void> {
+    return replayToRow(requestedTarget);
   }
 
   return {
