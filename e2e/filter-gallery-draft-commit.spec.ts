@@ -204,6 +204,38 @@ test.describe('Plain Copy with a Filter Gallery draft on the canvas', () => {
     await expectLayers(page, { a: RED, b: YELLOW }, 'a Copy after Apply holds the applied pixels');
   });
 
+  for (const locked of ['before', 'after'] as const) {
+    test(`a layer locked ${locked} Invert is added: Copy works again once the filter is deleted`, async ({
+      page,
+    }, testInfo) => {
+      const { a } = await twoLayers(page, testInfo);
+      await page.keyboard.press(`${MOD}+a`);
+      // The lock toggle belongs to the active layer, which is A.
+      await expect(layerRow(page, a)).toBeVisible();
+      const lock = () => page.getByTitle('Lock all layer properties').click();
+      if (locked === 'before') await lock();
+      await addInvert(page);
+      await expect(entries(page)).toHaveCount(1);
+      if (locked === 'after') await lock();
+      await expect(page.getByTitle('Unlock layer', { exact: true }), 'the layer is locked').toBeVisible();
+      await expect(apply(page)).toBeDisabled();
+      await page.keyboard.press(`${MOD}+c`);
+      await expect(copyRefusal(page)).toHaveText(REFUSAL);
+
+      await entries(page).getByRole('button', { name: 'Delete Invert' }).click();
+
+      await expectEmptyGallery(page);
+      await expect(cancel(page)).toBeDisabled();
+      await expect(copyRefusal(page), 'nothing is left to Apply or Cancel').toHaveCount(0);
+      await page.keyboard.press(`${MOD}+c`);
+      await expect(copyRefusal(page)).toHaveCount(0);
+      const before = await settledHistoryCount(page);
+      await page.keyboard.press(`${MOD}+v`);
+      await expect(layerRows(page)).toHaveCount(4);
+      await expect(historyRows(page), 'the Copy reached the clipboard').toHaveCount(before + 1);
+    });
+  }
+
   test('a selection tool’s Copy button takes the accepted pixels: choosing the tool discards the draft', async ({
     page,
   }, testInfo) => {

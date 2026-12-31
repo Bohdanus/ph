@@ -25,6 +25,7 @@ import { useFilterGallery } from '../../hooks/useFilterGallery.ts';
 import { hasPendingGalleryDraft, registerFilterGalleryDraftOwner } from '../../hooks/filter-gallery-draft.ts';
 import { clearCommandStatus, reportAppendRefusal, useCommandStatus } from '../../hooks/command-status-store.ts';
 import { toolProcessors } from '../../tools/toolProcessors.ts';
+import { LOCK_LAYER_ACTION } from '../../util/constants.ts';
 import { createCommittedRectangleSelection } from '../../util/selection.ts';
 import type { FilterStack } from '../../filters/filter-stack.ts';
 import { installPixelCanvasElement, stubPixelOffscreenCanvas } from '../../__tests__/fixtures/pixelCanvas.ts';
@@ -102,6 +103,22 @@ const preview = (harness: Harness, stack: FilterStack = invertStack) =>
   act(() => {
     expect(harness.result.current.gallery.previewStack(stack).ok).toBe(true);
   });
+
+/** A second, ordinary layer above the Background, which is made active: only such a layer can be locked. */
+function addLayer(harness: Harness) {
+  const before = new Set(Object.keys(live(harness).layers));
+  act(() => {
+    harness.result.current.layers.createBlankLayer(
+      { color: '#000000', opacity: 1, pos: { x: 0, y: 0, ...SIZE } },
+      false
+    );
+  });
+  const layerId = Object.keys(live(harness).layers).find((id) => !before.has(id))!;
+  act(() => {
+    harness.result.current.layers.setActiveLayer(layerId);
+  });
+  return layerId;
+}
 
 /** Copy as the shortcut asks (no argument) or as a tool bar's button does (its own selection). */
 function copy(harness: Harness, caller: 'shortcut' | 'button' = 'shortcut') {
@@ -208,6 +225,35 @@ describe('Copy while the Filter Gallery owns a draft', () => {
     expect(harness.result.current.status).toBeNull();
     expect(copy(harness)).toBe(true);
   });
+
+  it.each(['before', 'after'] as const)(
+    'copies again once the last filter is deleted on a layer locked %s it was added',
+    (locked) => {
+      const harness = setup();
+      const layerId = addLayer(harness);
+      const lock = () =>
+        act(() => {
+          harness.result.current.layers.updateLayer(layerId, { locked: true }, LOCK_LAYER_ACTION);
+        });
+      const show = (stack: FilterStack) => {
+        act(() => {
+          harness.result.current.gallery.previewStack(stack);
+        });
+      };
+      if (locked === 'before') lock();
+      show(invertStack);
+      if (locked === 'after') lock();
+      expect(live(harness).layers[layerId]!.locked).toBe(true);
+      expect(copy(harness)).toBe(false);
+      expect(harness.result.current.status?.refusal.message).toBe(MESSAGE);
+
+      // The locked layer refuses the emptied stack too, so the panel is left with nothing to Apply or Cancel.
+      show(emptyStack);
+
+      expect(harness.result.current.status).toBeNull();
+      expect(copy(harness)).toBe(true);
+    }
+  );
 
   it('takes down only its own reason: another command’s stays on screen when the gallery renders', () => {
     const harness = setup();

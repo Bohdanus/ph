@@ -80,6 +80,13 @@ export type FilterGalleryOptions = Readonly<{
 }>;
 
 /**
+ * PEWORK-2046: whether `draft` has anything for Apply or Cancel to settle. A refused stack stays bound to its layer even
+ * once its last filter is deleted, and then both buttons are disabled.
+ */
+const awaitsSettling = (draft: FilterGalleryDraft | null): draft is FilterGalleryDraft =>
+  draft !== null && draft.stack.filters.length > 0;
+
+/**
  * `Filter ▸ Filter Gallery`: live preview, Apply and Cancel for a filter stack on the active layer.
  *
  * - **Preview** goes through `tempUpdateLayer`, the path Brightness/Contrast previews through, so
@@ -194,8 +201,9 @@ export const useFilterGallery = ({
   // so it runs before `CurrentToolProvider` rehydrates the tool args from the remembered stack.
   useLayoutEffect(() => {
     discardStaleDraft();
-    // PEWORK-2046: with no draft left, a refused Copy's reason is no longer true. Cancel changes no scope that would hide it.
-    if (!draftRef.current) retireCommandRefusal('filter-draft-pending');
+    // PEWORK-2046: with nothing left to settle, a refused Copy's reason is no longer true. Cancel changes no scope that
+    // would hide it.
+    if (!awaitsSettling(draftRef.current)) retireCommandRefusal('filter-draft-pending');
   });
 
   // The tool switch discards the draft before it commits (`goToTool`), and an unmount for any other
@@ -206,7 +214,7 @@ export const useFilterGallery = ({
     const unregister = registerFilterGalleryDraftOwner({
       discard: (emptyPanel) => discardDraft(emptyPanel),
       holdsDraft: () => draftRef.current !== null,
-      holdsGalleryDraft: (current) => draftRef.current !== null && sameDraftDocument(draftRef.current, current),
+      holdsGalleryDraft: (current) => awaitsSettling(draftRef.current) && sameDraftDocument(draftRef.current, current),
       preview: () => {
         const draft = draftRef.current;
         if (!draft) return null;
