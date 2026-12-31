@@ -88,6 +88,9 @@ describe('shape stroke envelope probe', () => {
         outsideInk: 0,
         edgeInk: 0,
         mismatchedBytes: 0,
+        supportLost: 0,
+        supportGained: 0,
+        maxChannelDelta: 0,
         fitsReference: true,
         correctSize: true,
       });
@@ -111,7 +114,17 @@ describe('shape stroke envelope probe', () => {
   it('counts every byte that differs inside the bounds', () => {
     ports.drift = 1;
 
-    for (const result of probeShapeStrokeEnvelope()) expect(result).toMatchObject({ mismatchedBytes: 4 });
+    for (const result of probeShapeStrokeEnvelope()) {
+      expect(result).toMatchObject({ mismatchedBytes: 4, maxChannelDelta: 1, supportLost: 0, supportGained: 0 });
+    }
+  });
+
+  it('tells vanished and new coverage apart from a shade change', () => {
+    ports.reference = [{ x: INK.x + 1, y: INK.y }];
+
+    for (const result of probeShapeStrokeEnvelope()) {
+      expect(result).toMatchObject({ supportLost: 1, supportGained: 1, maxChannelDelta: 200 });
+    }
   });
 
   it('notices a processor canvas of the wrong size', () => {
