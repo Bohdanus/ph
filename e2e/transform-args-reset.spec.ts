@@ -18,13 +18,6 @@ import {
  */
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
 
-/** Presses a control of the bar, opening "More" first where the bar has put it there. */
-async function press(page: Page, name: string) {
-  const target = button(page, name);
-  if (!(await target.isVisible())) await page.getByRole('button', { name: 'More options' }).click();
-  await target.click();
-}
-
 async function openWithTransform(page: Page, testInfo: Parameters<typeof openSplitImage>[1]) {
   await openSplitImage(page, testInfo);
   await page.getByTestId('header-edit-menu-button').click();
@@ -35,18 +28,16 @@ async function openWithTransform(page: Page, testInfo: Parameters<typeof openSpl
 
 test.describe('Free Transform values after a commit', () => {
   test.describe.configure({ timeout: DEFAULT_TEST_TIMEOUT_MS * 2 });
-  // From 1280px up the Free Transform bar flickers between layouts (PEWORK-2047); at this width it holds still.
-  test.use({ viewport: { width: 1152, height: 900 } });
 
   test('a second Mirror Horizontal press mirrors the picture back', async ({ page }, testInfo) => {
     const opened = await openWithTransform(page, testInfo);
 
-    await press(page, 'Mirror Horizontal');
+    await button(page, 'Mirror Horizontal').click();
     await expectLayers(page, { a: BLUE, b: RED }, 'mirrored once');
     await expect(historyRows(page)).toHaveCount(opened + 1);
     await expect(button(page, 'Mirror Horizontal'), 'the value is spent').toHaveAttribute('aria-pressed', 'false');
 
-    await press(page, 'Mirror Horizontal');
+    await button(page, 'Mirror Horizontal').click();
     await expectLayers(page, { a: RED, b: BLUE }, 'mirrored back');
     await expect(historyRows(page)).toHaveCount(opened + 2);
   });
@@ -55,7 +46,6 @@ test.describe('Free Transform values after a commit', () => {
     page,
   }, testInfo) => {
     const opened = await openWithTransform(page, testInfo);
-    await page.getByRole('button', { name: 'More options' }).click();
     const slider = page.locator('#rotate-slider');
     const box = (await slider.boundingBox())!;
 
@@ -78,9 +68,9 @@ test.describe('Free Transform values after a commit', () => {
   test('two quarter turns make a half turn', async ({ page }, testInfo) => {
     const opened = await openWithTransform(page, testInfo);
 
-    await press(page, 'Rotate 90° Right');
+    await button(page, 'Rotate 90° Right').click();
     await expect(historyRows(page)).toHaveCount(opened + 1);
-    await press(page, 'Rotate 90° Right');
+    await button(page, 'Rotate 90° Right').click();
 
     await expect(historyRows(page)).toHaveCount(opened + 2);
     await expectLayers(page, { a: BLUE, b: RED }, 'the halves have changed sides');

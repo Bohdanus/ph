@@ -1044,13 +1044,7 @@ test.describe('editing two photos', () => {
   });
 
   test('a Mirror used on one photo is not carried to the next one', async ({ page }, testInfo) => {
-    // From 1280px up the Free Transform bar flickers between layouts (PEWORK-2047); here its controls sit under More.
-    await page.setViewportSize({ width: 1152, height: 900 });
-    const mirror = async () => {
-      const button = page.getByRole('button', { name: 'Mirror Horizontal', exact: true });
-      if (!(await button.isVisible())) await page.getByRole('button', { name: 'More options' }).click();
-      await button.click();
-    };
+    const mirror = () => page.getByRole('button', { name: 'Mirror Horizontal', exact: true }).click();
     await openA(page, testInfo);
     await addB(page, testInfo);
     await show(page, 0, PIXELS_A, 'A');
