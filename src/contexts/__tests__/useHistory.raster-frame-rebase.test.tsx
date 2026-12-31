@@ -300,6 +300,26 @@ async function expectRefused(hook: Hook, entry: string) {
   expect(logged.mock.calls.flat().some((value) => value instanceof RasterFrameMismatchError)).toBe(true);
 }
 
+/** Fails the pixel comparison that `caller` asks for, and no other canvas work. */
+function failComparison(caller: string, fault: 'no 2D context' | 'a failed readback') {
+  const failed = vi.fn();
+  const real = OffscreenCanvas.prototype.getContext as (this: OffscreenCanvas, ...args: unknown[]) => unknown;
+  vi.spyOn(OffscreenCanvas.prototype, 'getContext').mockImplementation(function (
+    this: OffscreenCanvas,
+    ...args: unknown[]
+  ) {
+    const stack = new Error().stack ?? '';
+    if (!stack.includes('changesWithin') || !stack.includes(caller)) return real.apply(this, args) as never;
+    failed();
+    if (fault === 'no 2D context') return null;
+    const readback = () => {
+      throw new RangeError('Out of memory at ImageData creation');
+    };
+    return { clearRect: () => undefined, drawImage: () => undefined, getImageData: readback } as never;
+  } as never);
+  return failed;
+}
+
 describe('a switch that leaves the whole of a later edit outside the layer is refused (PEWORK-2027)', () => {
   it('refuses when the later edit is in the pixels the growth added', async () => {
     const hook = mount('rebase-refuse-grown', BASE);
@@ -314,6 +334,19 @@ describe('a switch that leaves the whole of a later edit outside the layer is re
     expect(posOf(hook)).toEqual({ x: 20, y: 10, width: 36, height: 20 });
     await commit(hook, fill('paint-bucket', 35, 0));
     await expectRefused(hook, grow);
+  });
+
+  it.each(
+    (['isIdleOnSmallerRaster', 'worksOnlyOutside'] as const).flatMap((caller) =>
+      (['no 2D context', 'a failed readback'] as const).map((fault) => ({ caller, fault }))
+    )
+  )('refuses when $caller meets $fault', async ({ caller, fault }) => {
+    const hook = mount(`rebase-unchecked-${caller}-${fault}`, BASE);
+    const grow = await selectionMove(hook, { x: 20, y: 10 }, { x: -6, y: 0 });
+    await commit(hook, fill('paint-bucket', 0, 0));
+    const failed = failComparison(caller, fault);
+    await expectRefused(hook, grow);
+    expect(failed).toHaveBeenCalled();
   });
 
   it('accepts the same switch under an edit inside the old bounds', async () => {

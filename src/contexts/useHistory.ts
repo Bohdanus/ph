@@ -61,12 +61,13 @@ function holdRaster(layer: Layer): Layer {
 
 /**
  * Whether a step that a switch leaves with nothing to do had its whole work outside the raster it now gets. The
- * timeline before the switch says so: a step that did nothing there either loses nothing.
+ * timeline before the switch says so: a step that did nothing there either loses nothing. A comparison that cannot be
+ * made answers 'unchecked', so the switch is refused rather than assumed safe.
  */
-function losesWork(
+function lostWork(
   idle: ReadonlyMap<string, RasterFrame>,
   replayBefore: (observe: (step: ReplayedRasterStep) => void) => unknown
-): boolean {
+): 'lost' | 'unchecked' | null {
   let lost = false;
   try {
     replayBefore((step) => {
@@ -74,11 +75,10 @@ function losesWork(
       if (present && !lost) lost = worksOnlyOutside(step, present);
     });
   } catch (error) {
-    // A timeline that no longer replays cannot hold the switch back.
     console.error('History replay: checking a switch against the timeline before it failed', error);
-    return false;
+    return lost ? 'lost' : 'unchecked';
   }
-  return lost;
+  return lost ? 'lost' : null;
 }
 
 /** Undo/redo timing for Phase 0 replay budget measurement (ADR-0003). */
@@ -589,16 +589,23 @@ export const useHistory = () => {
         );
       // Only a switch is checked: undo, redo and a jump always go where they are asked.
       const idle = new Map<string, RasterFrame>();
+      let uncompared = false;
       const replay = replayTimeline(
         replayEntries,
         requestedHistory &&
           ((step) => {
-            if (isIdleOnSmallerRaster(step)) idle.set(step.historyId, step.present);
+            // Caught here so that a failed comparison reads as a refusal, not as a broken replay.
+            try {
+              if (isIdleOnSmallerRaster(step)) idle.set(step.historyId, step.present);
+            } catch (error) {
+              console.error('History replay: comparing a step of the switch failed', error);
+              uncompared = true;
+            }
           })
       );
-      if (idle.size > 0 && losesWork(idle, (observe) => replayTimeline(current.history, observe))) {
-        throw new RasterFrameMismatchError();
-      }
+      if (uncompared) throw new RasterFrameMismatchError(true);
+      const loss = idle.size > 0 ? lostWork(idle, (observe) => replayTimeline(current.history, observe)) : null;
+      if (loss) throw new RasterFrameMismatchError(loss === 'unchecked');
       const sortedLayers = getSortedLayersArray(replay.layers);
       const nextActiveLayerId =
         current.activeLayerId && replay.layers[current.activeLayerId]
@@ -825,7 +832,9 @@ export const useHistory = () => {
         reportCommandRefusal(
           {
             code: 'history-raster-changed',
-            message: "History was not changed: a later edit would lie outside the layer's pixels.",
+            message: error.unchecked
+              ? 'History was not changed: it could not be checked that a later edit would be kept.'
+              : "History was not changed: a later edit would lie outside the layer's pixels.",
           },
           commandStatusScope(getCurrentState())
         );
