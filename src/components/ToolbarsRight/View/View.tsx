@@ -33,6 +33,7 @@ function ViewButtons({
     <div className="flex items-center gap-1">
       <button
         data-testid={testIdPrefix ? `${testIdPrefix}-fit-on-screen` : undefined}
+        data-bar-pin
         type="button"
         onClick={() => setViewState(resetViewTransformPreservingPreferences(viewState ?? DEFAULT_VIEW_STATE))}
         className={SECONDARY_BUTTON}
@@ -52,6 +53,7 @@ function ViewButtons({
           })
         }
         className={SECONDARY_BUTTON}
+        data-bar-pin
       >
         100%
       </button>
@@ -84,10 +86,22 @@ export function Hand() {
       <span data-testid="hand-zoom-level" className="font-mono font-bold text-gray-900 dark:text-gray-200">
         {formatViewZoomPercent(magnification)}
       </span>
-      <button data-testid="hand-zoom-out" type="button" onClick={() => step(0.8)} className={SECONDARY_BUTTON}>
+      <button
+        data-bar-pin
+        data-testid="hand-zoom-out"
+        type="button"
+        onClick={() => step(0.8)}
+        className={SECONDARY_BUTTON}
+      >
         −
       </button>
-      <button data-testid="hand-zoom-in" type="button" onClick={() => step(1.25)} className={SECONDARY_BUTTON}>
+      <button
+        data-bar-pin
+        data-testid="hand-zoom-in"
+        type="button"
+        onClick={() => step(1.25)}
+        className={SECONDARY_BUTTON}
+      >
         +
       </button>
       <ViewButtons devicePixelRatio={devicePixelRatio} fitScale={fitScale} testIdPrefix="hand" />
@@ -164,12 +178,14 @@ function PhotoZoom() {
       <label
         className="w-24 shrink-0 whitespace-nowrap text-right tabular-nums text-gray-700 dark:text-gray-200"
         htmlFor="view-zoom-slider"
+        data-bar-pin
       >
         Zoom {formatViewZoomPercent(zoom)}
       </label>
       <input
         className="w-80 shrink-0"
         id="view-zoom-slider"
+        data-bar-pin
         type="range"
         min={0}
         max={VIEW_ZOOM_SLIDER_STEPS}
@@ -262,6 +278,7 @@ export function RotateView() {
       </label>
       <input
         data-testid="rotate-view-angle"
+        data-bar-pin
         id="view-rotation-slider"
         type="number"
         min={-180}
@@ -272,6 +289,7 @@ export function RotateView() {
       />
       <button
         data-testid="rotate-view-reset"
+        data-bar-pin
         type="button"
         onClick={() => setViewState({ rotation: 0 })}
         className={SECONDARY_BUTTON}

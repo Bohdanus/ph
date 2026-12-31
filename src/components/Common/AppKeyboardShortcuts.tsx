@@ -24,6 +24,7 @@ import {
 import { useDevicePixelRatio } from '../../hooks/useDevicePixelRatio.ts';
 import { useWorkspaceFitScale } from '../../hooks/useWorkspaceFitScale.ts';
 import { usePanelLayout } from '../../contexts/PanelLayout.tsx';
+import { hasPendingGalleryDraft } from '../../hooks/filter-gallery-draft.ts';
 
 /**
  * Flyout groups, each cycled by Shift+<key>, exactly as `toolbar-mapping.ts` groups the
@@ -138,6 +139,8 @@ export const AppKeyboardShortcuts = () => {
     {
       fileName,
       totalSize,
+      documentId,
+      documentRevision,
       documentFrame,
       getCurrentState,
       hasImage,
@@ -579,7 +582,9 @@ export const AppKeyboardShortcuts = () => {
         console.error(message, error);
         return;
       }
-      if (!copied) console.error(message);
+      // A refusal over a pending filter draft is expected, and the footer already says why (PEWORK-2046).
+      // The render's document, not `getCurrentState()`: this runs outside the `try`, and a failing store must still log.
+      if (!copied && !hasPendingGalleryDraft({ documentId, documentRevision })) console.error(message);
     },
   });
 

@@ -67,6 +67,10 @@ type OperationState = {
   pending: boolean;
   /** Ended for good: released, or the page was reset. */
   ended: boolean;
+  /** Promoted from pending: the owed memory is retried once more when it is told that it may proceed. */
+  promoted: boolean;
+  /** What it was told that it may proceed with, once: a later observer hears the same answer, never a better one. */
+  settled?: 'ready' | 'debt';
   readonly waiters: Set<(outcome: OperationOutcome) => void>;
 };
 type HeavyEntry = {
@@ -505,7 +509,12 @@ export class OpenPhysicalScope {
       const second = refusal(false);
       if (second) return { refused: second };
       if (this.#retirements.size > 0) return { refused: 'debt' };
-      const operation: OperationState = { pending: this.#heavy.size > 0, ended: false, waiters: new Set() };
+      const operation: OperationState = {
+        pending: this.#heavy.size > 0,
+        ended: false,
+        promoted: false,
+        waiters: new Set(),
+      };
       const entry: HeavyEntry = { label, accepting: true, children: new Set(), operation };
       this.#heavy.add(entry);
       const owner = (() => {
@@ -523,11 +532,11 @@ export class OpenPhysicalScope {
           pending: () => operation.pending && !operation.ended,
           whenReady: (notify: (outcome: OperationOutcome) => void) => {
             if (operation.ended) {
-              this.#tell(notify, 'ended');
+              this.#tell(notify, 'ended', operation);
               return;
             }
             operation.waiters.add(notify);
-            if (!operation.pending) this.#scheduleReady(entry, false);
+            if (!operation.pending) this.#scheduleReady(entry);
           },
           release: owner,
         }),
@@ -543,11 +552,12 @@ export class OpenPhysicalScope {
     const [entry] = this.#heavy;
     if (!entry?.operation?.pending || entry.operation.ended) return;
     entry.operation.pending = false;
-    this.#scheduleReady(entry, true);
+    entry.operation.promoted = true;
+    this.#scheduleReady(entry);
   }
 
   /** Never from inside the release that freed the page: its caller may be in a dispatch or a release phase of its own. */
-  #scheduleReady(entry: HeavyEntry, retryDebt: boolean): void {
+  #scheduleReady(entry: HeavyEntry): void {
     queueMicrotask(() => {
       const operation = entry.operation;
       if (!operation || operation.ended || operation.pending || !this.#heavy.has(entry)) return;
@@ -555,26 +565,34 @@ export class OpenPhysicalScope {
         // A release callback runs: ask again when the page says it is over.
         const stop = this.watchReleaseEnd(() => {
           stop();
-          this.#scheduleReady(entry, retryDebt);
+          this.#scheduleReady(entry);
         });
         return;
       }
-      const owed = retryDebt && (this.retryUnsettledMemory() || this.#retirements.size > 0);
-      this.#settleWaiters(entry, owed ? 'debt' : 'ready');
+      // Decided once. Whoever asks next, and whenever, is told what the first was told: a debt that was owed when the promotion was
+      // judged is not forgotten by the next observer, and it is retried here and never in a loop.
+      if (!operation.settled) {
+        const owed = operation.promoted && (this.retryUnsettledMemory() || this.#retirements.size > 0);
+        operation.settled = owed ? 'debt' : 'ready';
+      }
+      this.#settleWaiters(entry, operation.settled);
     });
   }
 
   #settleWaiters(entry: HeavyEntry, outcome: OperationOutcome): void {
     const waiters = entry.operation ? [...entry.operation.waiters] : [];
     entry.operation?.waiters.clear();
-    for (const notify of waiters) this.#tell(notify, outcome);
+    for (const notify of waiters) this.#tell(notify, outcome, entry.operation);
   }
 
-  /** From a microtask, and a notice that throws does not keep the others from being told. */
-  #tell(notify: (outcome: OperationOutcome) => void, outcome: OperationOutcome): void {
+  /**
+   * From a microtask, and a notice that throws does not keep the others from being told. An operation released or reset between the
+   * moment the notice was queued and the moment it is delivered is told that it ended: a stale `ready` is not a grant.
+   */
+  #tell(notify: (outcome: OperationOutcome) => void, outcome: OperationOutcome, operation?: OperationState): void {
     queueMicrotask(() => {
       try {
-        notify(outcome);
+        notify(operation?.ended ? 'ended' : outcome);
       } catch (error) {
         try {
           console.error('Open: the notice that an operation can proceed failed', error);
@@ -644,6 +662,15 @@ export class OpenPhysicalScope {
   /** Whether heavy work holds the page. */
   heavyHeld(): boolean {
     return this.#heavy.size > 0;
+  }
+
+  /**
+   * Whether a semantic command (an operation) holds the page, waiting or not, in any Store. A Store refuses the writes that are not
+   * the command's own while it does: the page is one, so this is asked of the page and not of one provider's flag.
+   */
+  operationHeld(): boolean {
+    for (const entry of this.#heavy) if (entry.operation && !entry.operation.ended) return true;
+    return false;
   }
 
   // ---- Release phases.
@@ -863,6 +890,7 @@ export type PageView = Pick<
   | 'runningResult'
   | 'holdHeavy'
   | 'heavyHeld'
+  | 'operationHeld'
   | 'admitsWrites'
   | 'releaseExecuting'
   | 'watchReleaseEnd'

@@ -101,12 +101,16 @@ function protectedTopology(action: Action): boolean {
  * terminal settlement (still migrated from the existing Open lane). */
 export function createEditorAuthority(readState?: () => StoreData, page: () => OpenPhysicalScope = openPhysicalScope) {
   let live = true;
+  // Counts the unmounts: a command that began in one lifetime of the Store is not granted in the next.
+  let lifetime = 0;
   let active: ActiveOwner | null = null;
   let workspaceOwner: unknown;
   const spentActions = new WeakMap<Action, ActiveOwner>();
   // The one operation of this Store lifetime. A hook is instantiated in several places and a closed drawer is not an unmount, so the
   // Store's authority owns it, and `unmount` ends it.
   let operation: HeldOperation | null = null;
+  // The writes the operation has permitted for itself, by the exact action object, each once. A new operation starts with none.
+  let permits = new WeakSet<Action>();
 
   function acquire(intent: Intent) {
     if (!live || active || (readState && readState() !== intent.outgoing)) return null;
@@ -152,16 +156,47 @@ export function createEditorAuthority(readState?: () => StoreData, page: () => O
    */
   function holdOperation(label: string): EditorOperationResult {
     if (!live) return { refused: 'unmounted' };
+    const began = lifetime;
     // The page holds one operation at a time, in any Store, so a second one is refused there.
     const result = page().holdOperation(label);
     if ('refused' in result) return result;
+    // Retrying owed memory can invoke a callback that unmounts this Store (and mounts it again) before the page returns. Nothing
+    // owns the operation yet, so `unmount` could not end it: end the one just taken, and nothing else, and refuse.
+    if (!live || lifetime !== began) {
+      result.held.release();
+      return { refused: 'unmounted' };
+    }
     operation = result.held;
+    permits = new WeakSet();
     return result;
+  }
+
+  /**
+   * Lets the command that holds this Store's operation make one write that it would otherwise be refused: the exact action object, once.
+   * Refused while the operation waits (it has not been granted the page yet), after it ended, and for a Store that holds none. It is
+   * for the Store's own command object and is not reachable from a component.
+   */
+  function permit(action: Action): boolean {
+    if (!live || !operation?.isHeld() || operation.pending()) return false;
+    permits.add(action);
+    return true;
+  }
+
+  /**
+   * The Store's gate: whether this exact action is the one write that the command which holds the page now permitted for itself.
+   * Spent by being asked. (A permit is only ever given to an operation that was active, and one never becomes pending again.)
+   */
+  function takePermit(action: Action): boolean {
+    if (!live || !operation?.isHeld() || !permits.has(action)) return false;
+    permits.delete(action);
+    return true;
   }
 
   return {
     acquire,
     holdOperation,
+    permit,
+    takePermit,
     /** The actual Workspace controller is owned by this Store lifetime, not a nested provider mount. */
     workspace<T>(create: () => T): T {
       if (workspaceOwner === undefined) workspaceOwner = create();
@@ -226,6 +261,7 @@ export function createEditorAuthority(readState?: () => StoreData, page: () => O
     },
     unmount() {
       live = false;
+      lifetime++;
       if (active) page().endTopology(active);
       active = null;
       // A waiting command is ended, and told so; the earlier holder it waited for is not touched.

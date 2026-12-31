@@ -2,6 +2,8 @@ import { type PointerEvent, type RefObject, useCallback, useEffect, useLayoutEff
 import { v4 as uuidv4 } from 'uuid';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
 import { isPaintedForOtherDocument } from '../../contexts/painted-document.ts';
+import { admitMagneticLassoDraft } from '../../contexts/magnetic-lasso-admission.ts';
+import { clearCommandStatus, commandStatusScope, reportAppendRefusal } from '../../hooks/command-status-store.ts';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useSelectionHistory } from '../../contexts/useSelectionHistory.ts';
 import type { Point, Selection } from '../../contexts/general-types.ts';
@@ -149,7 +151,17 @@ function drawFeatherMagneticOverlay({
 
 export const FeatherMagneticLassoToolArea = ({ className, overlayCtxRef }: FeatherMagneticLassoToolAreaProps) => {
   const [
-    { canvasRef, containerRef, selections, totalSize, documentId, documentFrame: currentFrame, renderSelector },
+    {
+      canvasRef,
+      containerRef,
+      selections,
+      totalSize,
+      documentId,
+      documentFrame: currentFrame,
+      renderSelector,
+      getCurrentState,
+      isReleasingBackings,
+    },
     dispatch,
   ] = useStore();
   // `clearSelections` is gone with `removeLastAnchor`'s empty-list arm: a
@@ -166,6 +178,8 @@ export const FeatherMagneticLassoToolArea = ({ className, overlayCtxRef }: Feath
   const pointsRef = useRef<Point[]>([]);
   const previewRef = useRef<MagneticSegmentResult | null>(null);
   const edgeMapRef = useRef<EdgeMap | null>(null);
+  /** Gives back what the draft's edge map is charged for. */
+  const releaseDraftMemoryRef = useRef<(() => void) | null>(null);
   const lastClickRef = useRef<LastClickState | null>(null);
   const lastAutoAnchorTimeRef = useRef(0);
   const pendingPointerMoveRef = useRef<PendingPointerMove | null>(null);
@@ -253,9 +267,15 @@ export const FeatherMagneticLassoToolArea = ({ className, overlayCtxRef }: Feath
     pointsRef.current = [];
     previewRef.current = null;
     edgeMapRef.current = null;
+    releaseDraftMemory();
     lastClickRef.current = null;
     lastAutoAnchorTimeRef.current = 0;
     clearOverlay();
+  }
+
+  function releaseDraftMemory() {
+    releaseDraftMemoryRef.current?.();
+    releaseDraftMemoryRef.current = null;
   }
 
   function cancelPendingPointerMoveFrame() {
@@ -473,26 +493,58 @@ export const FeatherMagneticLassoToolArea = ({ className, overlayCtxRef }: Feath
     lastClickRef.current = { point: coords, time: Date.now() };
   }
 
-  function startDraft(coords: Point, event: PointerEvent<HTMLDivElement>) {
-    edgeMapRef.current = createEdgeMapFromCanvas(canvasRef.current, totalSize);
+  /** Reads the picture and opens the draft, or says why not and leaves everything as it was. */
+  function startDraft(coords: Point, event: PointerEvent<HTMLDivElement>): boolean {
+    releaseDraftMemory();
+    // Asked before the readback: a refused click allocates nothing and changes nothing.
+    const admission = admitMagneticLassoDraft(canvasRef.current, totalSize, isReleasingBackings?.() ?? false);
+    if (!admission.ok) {
+      // Reported for the live state: the footer may not have rendered the edit whose releases are running.
+      reportAppendRefusal(admission.refusal, commandStatusScope(getCurrentState()));
+      return false;
+    }
+    clearCommandStatus();
 
-    const segment = createMagneticSegment({
-      cursor: coords,
-      edgeMap: edgeMapRef.current,
-      from: coords,
-      magneticEnabled: !event.altKey,
-      options: getMagneticPathOptions(),
-    });
-    const startPoint = segment.snappedPoint;
+    let opened = false;
+    try {
+      edgeMapRef.current = createEdgeMapFromCanvas(canvasRef.current, totalSize);
 
-    anchorsRef.current = [startPoint];
-    syncDraftAnchorGate();
-    segmentsRef.current = [];
-    pointsRef.current = [startPoint];
-    previewRef.current = null;
-    lastAutoAnchorTimeRef.current = Date.now();
-    dispatch({ type: 'START_SELECTION_DRAFT', payload: { sourceTool: 'feather-magnetic-lasso' } });
+      const segment = createMagneticSegment({
+        cursor: coords,
+        edgeMap: edgeMapRef.current,
+        from: coords,
+        magneticEnabled: !event.altKey,
+        options: getMagneticPathOptions(),
+      });
+      const startPoint = segment.snappedPoint;
+
+      anchorsRef.current = [startPoint];
+      syncDraftAnchorGate();
+      segmentsRef.current = [];
+      pointsRef.current = [startPoint];
+      previewRef.current = null;
+      lastAutoAnchorTimeRef.current = Date.now();
+      dispatch({ type: 'START_SELECTION_DRAFT', payload: { sourceTool: 'feather-magnetic-lasso' } });
+      opened = true;
+    } finally {
+      // Without an edge map the draft keeps nothing, and without a draft nothing is kept for it.
+      if (opened && edgeMapRef.current) {
+        // Kept before the page is let go: letting go tells waiting work at once, and a reset that arrives there has to
+        // find what it gives back.
+        releaseDraftMemoryRef.current = admission.release;
+        admission.finishReading();
+      } else {
+        edgeMapRef.current = null;
+        admission.release();
+        if (!opened) {
+          anchorsRef.current = [];
+          syncDraftAnchorGate();
+          pointsRef.current = [];
+        }
+      }
+    }
     redrawOverlay();
+    return true;
   }
 
   function maybeCommitAutoAnchor(segment: MagneticSegmentResult) {
@@ -519,8 +571,7 @@ export const FeatherMagneticLassoToolArea = ({ className, overlayCtxRef }: Feath
 
     const coords = clampToImage(getLocalCoords(event));
     if (anchorsRef.current.length === 0) {
-      startDraft(coords, event);
-      recordClick(coords);
+      if (startDraft(coords, event)) recordClick(coords);
       return;
     }
 
@@ -645,6 +696,8 @@ export const FeatherMagneticLassoToolArea = ({ className, overlayCtxRef }: Feath
       pointsRef.current = [];
       previewRef.current = null;
       edgeMapRef.current = null;
+      releaseDraftMemoryRef.current?.();
+      releaseDraftMemoryRef.current = null;
       lastClickRef.current = null;
       lastAutoAnchorTimeRef.current = 0;
 

@@ -68,6 +68,29 @@ describe('an operation that holds the page', () => {
     expect(operation.isHeld()).toBe(false);
   });
 
+  it('says that an operation holds the page while it does, waiting or not, and not for other heavy work or after it ended', () => {
+    const scope = createOpenPhysicalScope();
+    expect(scope.operationHeld()).toBe(false);
+    const earlier = scope.holdHeavy('background presentation', { optional: true });
+    expect(scope.operationHeld(), 'heavy work is not an operation').toBe(false);
+    const operation = held(scope.holdOperation('undo'));
+    expect(operation.pending()).toBe(true);
+    expect(scope.operationHeld(), 'a waiting operation holds the page').toBe(true);
+    earlier?.();
+    expect(operation.pending()).toBe(false);
+    expect(scope.operationHeld()).toBe(true);
+    operation.release();
+    expect(scope.operationHeld()).toBe(false);
+  });
+
+  it('says it no more after a reset of the page', () => {
+    const scope = createOpenPhysicalScope();
+    held(scope.holdOperation('undo'));
+    expect(scope.operationHeld()).toBe(true);
+    resetOpenPhysicalScopeForTests(scope);
+    expect(scope.operationHeld()).toBe(false);
+  });
+
   it('attaches the children of a composer to its owner while it is active', () => {
     const scope = openPhysicalScope();
     const operation = held(scope.holdOperation('undo'));
@@ -242,6 +265,38 @@ describe('an operation that waits for an optional holder', () => {
     operation.release();
   });
 
+  it('tells a waiter that the operation ended when it was released after the notice was queued, not that it may proceed', async () => {
+    const { operation, told, optional } = pending();
+    optional();
+    // Queued behind the promotion, ahead of the notice that the promotion sends.
+    queueMicrotask(() => operation.release());
+    await settle();
+
+    expect(operation.isHeld()).toBe(false);
+    expect(told, 'a stale ready is not a grant').toEqual(['ended']);
+  });
+
+  it('tells a waiter that came after the debt was reported the same debt: a failed promotion does not become ready', async () => {
+    const { scope, operation, told, optional } = pending();
+    let settles = false;
+    scope.retire({}, () => settles);
+    optional();
+    await settle();
+    expect(told).toEqual(['debt']);
+
+    const stillOwed = waiter(operation);
+    await settle();
+    expect(stillOwed, 'the debt is still owed').toEqual(['debt']);
+
+    settles = true;
+    expect(scope.retryUnsettledMemory(), 'the debt has settled since').toBe(false);
+    const afterwards = waiter(operation);
+    await settle();
+    expect(afterwards, 'the promotion was judged once and is not judged again by a later observer').toEqual(['debt']);
+    expect(told, 'and the first one is not told again').toEqual(['debt']);
+    operation.release();
+  });
+
   it('is not an optional holder: only a holder that said so is waited for', () => {
     const scope = createOpenPhysicalScope();
     scope.holdHeavy('background presentation');
@@ -285,5 +340,37 @@ describe('the editor authority and the operation of its Store', () => {
     const { scope, authority } = authorityOver();
     scope.holdHeavy('export');
     expect(refusal(authority.holdOperation('undo'))).toBe('heavy');
+  });
+
+  it('refuses, and keeps nothing held, when retrying owed memory unmounts the Store before the page answers', () => {
+    const { scope, authority } = authorityOver();
+    let tries = 0;
+    scope.retire({}, () => {
+      if (++tries === 1) return false;
+      authority.unmount();
+      return true;
+    });
+
+    expect(refusal(authority.holdOperation('undo'))).toBe('unmounted');
+    expect(tries, 'the retry ran inside the acquisition').toBe(2);
+    expect(scope.heavyHeld(), 'the operation that was just taken is not left holding the page').toBe(false);
+    const another = scope.holdHeavy('another producer');
+    expect(another, 'and another producer is admitted').not.toBeNull();
+    another?.();
+  });
+
+  it('refuses when the Store was unmounted and mounted again meanwhile: the command belongs to the lifetime it began in', () => {
+    const { scope, authority } = authorityOver();
+    let tries = 0;
+    scope.retire({}, () => {
+      if (++tries === 1) return false;
+      authority.unmount();
+      authority.mount();
+      return true;
+    });
+
+    expect(refusal(authority.holdOperation('undo'))).toBe('unmounted');
+    expect(scope.heavyHeld()).toBe(false);
+    expect(held(authority.holdOperation('undo')).isHeld(), 'a command of the new lifetime is granted').toBe(true);
   });
 });
