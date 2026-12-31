@@ -290,6 +290,49 @@ describe('the one write that the command permits for itself', () => {
     elsewhere.release();
   });
 
+  it('is refused while the promotion is being judged and after it failed on a debt, even once the debt has settled', async () => {
+    const editor = mountEditor('permit-judged');
+    const earlier = openPhysicalScope().holdHeavy('background presentation', { optional: true });
+    const operation = held(editor);
+    earlier?.();
+    expect(operation.pending(), 'promoted').toBe(false);
+
+    const judging: PublicAction = { type: 'SET_FILE_NAME', payload: 'judging.png' };
+    expect(editor.authority.permit(judging as never), 'promoted and not yet judged is not ready').toBe(false);
+    editor.dispatch(judging);
+    expect(editor.live().fileName).toBe('permit-judged.png');
+    await act(async () => {
+      for (let turn = 0; turn < 8; turn++) await Promise.resolve();
+    });
+    expect(operation.ready()).toBe(true);
+    const ready: PublicAction = { type: 'SET_FILE_NAME', payload: 'ready.png' };
+    expect(editor.authority.permit(ready as never)).toBe(true);
+    editor.dispatch(ready);
+    expect(editor.live().fileName).toBe('ready.png');
+    operation.release();
+
+    // A promotion that fails on a debt: the permit is refused, and stays refused after the debt settled.
+    let settles = false;
+    const behind = openPhysicalScope().holdHeavy('background presentation', { optional: true });
+    const failing = held(editor);
+    expect(failing.pending()).toBe(true);
+    // The debt arises while it waits, so that the promotion finds it.
+    pageView().retire({}, () => settles);
+    behind?.();
+    await act(async () => {
+      for (let turn = 0; turn < 8; turn++) await Promise.resolve();
+    });
+    expect(failing.ready(), 'the promotion failed on a debt').toBe(false);
+    const refused: PublicAction = { type: 'SET_FILE_NAME', payload: 'refused.png' };
+    expect(editor.authority.permit(refused as never)).toBe(false);
+    settles = true;
+    pageView().retryUnsettledMemory();
+    expect(editor.authority.permit(refused as never), 'a failed intent stays failed').toBe(false);
+    editor.dispatch(refused);
+    expect(editor.live().fileName).toBe('ready.png');
+    failing.release();
+  });
+
   it('is refused while the command waits, and for a Store that holds no command', () => {
     const editor = mountEditor('permit-waiting');
     const other = mountEditor('permit-other');

@@ -450,7 +450,7 @@ describe('useSelectionClipboard copy guards', () => {
       undefined,
       undefined,
       undefined,
-      undefined,
+      expect.any(Function),
       undefined,
       undefined,
       expect.any(Function)
@@ -498,7 +498,7 @@ describe('useSelectionClipboard copy guards', () => {
       undefined,
       undefined,
       undefined,
-      undefined,
+      expect.any(Function),
       undefined,
       undefined,
       expect.any(Function)
@@ -558,7 +558,7 @@ describe('useSelectionClipboard layerViaCopy', () => {
       undefined,
       undefined,
       undefined,
-      undefined,
+      expect.any(Function),
       undefined,
       undefined,
       expect.any(Function)
@@ -579,7 +579,7 @@ describe('useSelectionClipboard layerViaCopy', () => {
       undefined,
       undefined,
       undefined,
-      undefined,
+      expect.any(Function),
       undefined,
       undefined,
       expect.any(Function)
@@ -604,7 +604,7 @@ describe('useSelectionClipboard layerViaCopy', () => {
       undefined,
       undefined,
       undefined,
-      undefined,
+      expect.any(Function),
       undefined,
       undefined,
       expect.any(Function)

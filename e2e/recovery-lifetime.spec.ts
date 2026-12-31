@@ -270,12 +270,14 @@ test('recovery lifetime: two same-named photos keep exact copies through switch,
     const afterClose = { a: await stored(rowA), b: await stored(rowB) };
     tell({ kind: 'changed', lifetime: a.lifetime });
     await activate(a);
+    // Both came late, after the close. B stays the captured photo without being activated again.
+    await change(b, 84);
+    const afterLate = await stored(rowB);
 
     probe.abortNextPut();
-    await activate(b);
-    await change(b, 84);
-    const aborted = await stored(rowB);
     await change(b, 85);
+    const aborted = await stored(rowB);
+    await change(b, 86);
     const retried = await stored(rowB);
 
     const again = probe.photo('untitled');
@@ -289,6 +291,7 @@ test('recovery lifetime: two same-named photos keep exact copies through switch,
       afterEncoder,
       whileHeld,
       afterClose,
+      afterLate,
       aborted,
       retried,
       reopened: { sameKey: rowAgain.key === rowA.key, a: await stored(rowA), again: await stored(rowAgain) },
@@ -304,8 +307,9 @@ test('recovery lifetime: two same-named photos keep exact copies through switch,
   expect(seen.afterEncoder).toEqual({ a: copy(4, 14), b: copy(2, 82) });
   expect(seen.whileHeld).toEqual({ a: copy(4, 14), b: copy(3, 83) });
   expect(seen.afterClose).toEqual({ a: 'missing', b: copy(3, 83) });
-  expect(seen.aborted).toEqual(copy(3, 83));
-  expect(seen.retried).toEqual(copy(4, 85));
+  expect(seen.afterLate).toEqual(copy(4, 84));
+  expect(seen.aborted).toEqual(copy(4, 84));
+  expect(seen.retried).toEqual(copy(5, 86));
   expect(seen.reopened).toEqual({ sameKey: false, a: 'missing', again: copy(1, 21) });
   expect(seen.rows).toBe(2);
   expect(seen.problems).toEqual(['write']);
@@ -319,5 +323,5 @@ test('recovery lifetime: two same-named photos keep exact copies through switch,
     },
     { ...seen.offers }
   );
-  expect(reloaded).toEqual({ a: 'missing', b: copy(4, 85), again: copy(1, 21), rows: 2 });
+  expect(reloaded).toEqual({ a: 'missing', b: copy(5, 86), again: copy(1, 21), rows: 2 });
 });

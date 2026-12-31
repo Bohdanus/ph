@@ -7,6 +7,8 @@ import type { ToolArgs } from '../tool-types.ts';
 import { captureRasterBacking, restoreRasterBacking } from '../raster-backing.ts';
 
 class PixelCanvas {
+  static made = 0;
+  reads = 0;
   readonly data: Uint8ClampedArray;
   readonly width: number;
   readonly height: number;
@@ -14,6 +16,7 @@ class PixelCanvas {
     this.width = width;
     this.height = height;
     this.data = new Uint8ClampedArray(width * height * 4);
+    PixelCanvas.made += 1;
   }
   getContext() {
     const canvas = this;
@@ -28,6 +31,7 @@ class PixelCanvas {
         }
       },
       getImageData(x: number, y: number, width: number, height: number) {
+        canvas.reads += 1;
         const data = new Uint8ClampedArray(width * height * 4);
         for (let row = 0; row < height; row++) {
           const start = ((row + y) * canvas.width + x) * 4;
@@ -243,5 +247,55 @@ describe('a Background stroke on a finer backing', () => {
     const { result } = eraserPaintCase(128);
 
     expect(red(result)).toEqual([20, 40, 120, 160]);
+  });
+});
+
+/** PEWORK-2066: an eraser restore never used a byte of the processed raster it read in full. */
+describe('what a restore reads', () => {
+  const size = { width: 2, height: 1 };
+  const setup = () => {
+    const original = new PixelCanvas(4, 2);
+    for (let y = 0; y < 2; y++) for (let x = 0; x < 4; x++) original.pixel(x, y, 10 + y * 4 + x);
+    const logical = new PixelCanvas(2, 1).pixel(0, 0, 12).pixel(1, 0, 14);
+    const backing = captureRasterBacking(bitmap(original), bitmap(logical), size);
+    const coverage = new PixelCanvas(2, 1).pixel(0, 0, 255).pixel(1, 0, 255);
+    coverage.data[3] = 100;
+    return { original, backing, coverage };
+  };
+  const bounds = { x: 0, y: 0, ...size };
+  const paint = [1, 2, 3] as const;
+
+  it.each([
+    ['erasing', undefined],
+    ['painting a Background', paint],
+  ])('reads the coverage once and the processed canvas not at all when %s', (_name, eraserPaint) => {
+    const { backing, coverage } = setup();
+    const processed = new PixelCanvas(2, 1).pixel(0, 0, 99).pixel(1, 0, 14);
+    PixelCanvas.made = 0;
+
+    restoreRasterBacking(backing, bitmap(processed), bounds, undefined, bitmap(coverage), eraserPaint);
+
+    expect([processed.reads, coverage.reads]).toEqual([0, 1]);
+    expect(PixelCanvas.made).toBe(0);
+  });
+
+  it('makes no surface to read a processed bitmap an eraser restore does not look at', () => {
+    const { backing, coverage } = setup();
+    PixelCanvas.made = 0;
+
+    restoreRasterBacking(backing, { ...size } as unknown as BitmapSource, bounds, undefined, bitmap(coverage));
+
+    expect(coverage.reads).toBe(1);
+    expect(PixelCanvas.made).toBe(0);
+  });
+
+  it('still reads the processed pixels where there is no coverage', () => {
+    const { backing } = setup();
+    const processed = new PixelCanvas(2, 1).pixel(0, 0, 99).pixel(1, 0, 14);
+
+    const result = restoreRasterBacking(backing, bitmap(processed), bounds) as unknown as PixelCanvas;
+
+    expect(processed.reads).toBe(1);
+    expect(red(result)).toEqual([99, 99, 12, 13, 99, 99, 16, 17]);
   });
 });
