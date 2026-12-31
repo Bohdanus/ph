@@ -284,6 +284,16 @@ describe('PEWORK-1965 recovery copies follow accepted document events', () => {
     });
   });
 
+  it('captures nothing while no photo is on screen, and takes the change on return', async () => {
+    const { b, rowB, stored, activate, change } = await twoPhotos();
+    await activate(null);
+    await change(b, 92);
+
+    expect(await stored(rowB)).toEqual(copyB(91, 1));
+    await activate(b);
+    expect(await stored(rowB)).toEqual(copyB(92, 2));
+  });
+
   it('captures the latest state once a pending write of the same copy has settled', async () => {
     const { a, rowA, stored, activate, change, encode, holdWrite, release } = await twoPhotos();
     await activate(a);
