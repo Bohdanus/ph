@@ -627,6 +627,20 @@ describe('admission of the selected-pixel move', () => {
     release();
   });
 
+  it('shows the dragged position as soon as the page is free again, without the pointer having to move on', async () => {
+    await mount();
+    await pointer('pointerDown', 13, 13);
+    await pointer('pointerMove', 15, 13);
+    const release = pageView().holdHeavy('other work')!;
+    await pointer('pointerMove', 19, 15);
+    release();
+    await pointer('pointerMove', 19, 15);
+
+    expect(at(18, 14, previewed())).toEqual(RED);
+    expect(readSelectionDragPreview()).toMatchObject({ selection: { pos: { x: 18, y: 14 } } });
+    await pointer('pointerCancel', 19, 15);
+  });
+
   it('never moves the ants without the pixels when a distance cannot be shown, and a nearer one still works', async () => {
     await mount();
     const { history } = live().store;

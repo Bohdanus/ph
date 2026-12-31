@@ -137,6 +137,8 @@ type Drag = {
   /** Frozen at press. */
   base: MoveBase;
   delta: Point;
+  /** Whether `delta` is what the screen shows. While it is not, the same position is tried again. */
+  shown: boolean;
   /** Set once the first real movement has proved there are pixels to move. */
   checked: boolean;
   documentId: string;
@@ -271,7 +273,7 @@ export function useMoveSelectionGesture() {
     }
     const delta = { x: Math.round(point.x - drag.start.x), y: Math.round(point.y - drag.start.y) };
     if (!Number.isSafeInteger(delta.x) || !Number.isSafeInteger(delta.y)) return true;
-    if (delta.x === drag.delta.x && delta.y === drag.delta.y) return true;
+    if (delta.x === drag.delta.x && delta.y === drag.delta.y && drag.shown) return true;
     if (!drag.checked) {
       const reason = pixelRefusal(drag.layer, drag.base);
       if (reason) {
@@ -289,6 +291,7 @@ export function useMoveSelectionGesture() {
       tempUpdateLayer({ id: drag.layer.id, toolArgs: moveArgs(drag.base, drag.selection, delta) }) !== false;
     // What cannot be shown moves neither the pixels nor the ants: both show the untouched layer, never an older position.
     if (!previewed) cancelLayerPreview(drag.layer.id);
+    drag.shown = previewed || (delta.x === 0 && delta.y === 0);
     const shown = previewed ? delta : { x: 0, y: 0 };
     publishSelectionDragPreview({
       kind: 'follow',
@@ -324,6 +327,7 @@ export function useMoveSelectionGesture() {
         start: point,
         base: moveBase(activeLayer, selection),
         delta: { x: 0, y: 0 },
+        shown: true,
         checked: false,
         documentId,
         documentRevision,
