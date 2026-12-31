@@ -51,6 +51,10 @@ export function probeShapeStrokeEnvelope() {
           let outsideInk = 0;
           let edgeInk = 0;
           let mismatchedBytes = 0;
+          // What kind of difference the bytes are: coverage appearing or vanishing, against a shade of the same edge.
+          let supportLost = 0;
+          let supportGained = 0;
+          let maxChannelDelta = 0;
           for (let y = 0; y < ref.height; y++) {
             for (let x = 0; x < ref.width; x++) {
               const refIndex = (y * ref.width + x) * 4;
@@ -64,8 +68,12 @@ export function probeShapeStrokeEnvelope() {
                 continue;
               }
               const actualIndex = ((y - top) * bitmap.width + x - left) * 4;
+              if (ink && actual[actualIndex + 3] === 0) supportLost++;
+              if (!ink && actual[actualIndex + 3] !== 0) supportGained++;
               for (let channel = 0; channel < 4; channel++) {
-                if (actual[actualIndex + channel] !== refData[refIndex + channel]) mismatchedBytes++;
+                const delta = Math.abs(actual[actualIndex + channel] - refData[refIndex + channel]);
+                if (delta) mismatchedBytes++;
+                maxChannelDelta = Math.max(maxChannelDelta, delta);
               }
             }
           }
@@ -76,6 +84,9 @@ export function probeShapeStrokeEnvelope() {
             outsideInk,
             edgeInk,
             mismatchedBytes,
+            supportLost,
+            supportGained,
+            maxChannelDelta,
             fitsReference:
               left >= 0 && top >= 0 && left + bitmap.width <= ref.width && top + bitmap.height <= ref.height,
             correctSize: bitmap.width === bounds.width * scale && bitmap.height === bounds.height * scale,

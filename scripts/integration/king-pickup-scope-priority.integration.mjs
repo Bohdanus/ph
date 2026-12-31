@@ -61,8 +61,11 @@ test('rehearses the exact pickup replacement on a disposable Unix-socket cluster
     await db.query(`revoke execute on function ${signature} from public;
       grant execute on function ${signature} to service_role`);
     const metadata = async () =>
-      (await db.query('select proowner, proacl::text, prosecdef, proconfig from pg_proc where oid=$1::regprocedure',
-        [signature])).rows[0];
+      (
+        await db.query('select proowner, proacl::text, prosecdef, proconfig from pg_proc where oid=$1::regprocedure', [
+          signature,
+        ])
+      ).rows[0];
     const fingerprint = async () =>
       (await db.query('select md5(pg_get_functiondef($1::regprocedure)) as hash', [signature])).rows[0].hash;
     const originalMetadata = await metadata();
@@ -71,14 +74,20 @@ test('rehearses the exact pickup replacement on a disposable Unix-socket cluster
 
     const seed = async () => {
       await db.query('truncate work_item_events, work_items, agents, messages restart identity');
-      await db.query('insert into work_items(code,body,evidence) values ($1,$2,$3),($4,$5,null),($6,$7,null)',
-        ['PEWORK-10', urgentBody, longEvidence, 'PEWORK-20', 'P2 | lower', 'PEWORK-30', 'P0 | on hold']);
+      await db.query('insert into work_items(code,body,evidence) values ($1,$2,$3),($4,$5,null),($6,$7,null)', [
+        'PEWORK-10',
+        urgentBody,
+        longEvidence,
+        'PEWORK-20',
+        'P2 | lower',
+        'PEWORK-30',
+        'P0 | on hold',
+      ]);
       await db.query("insert into messages values ('PEWORK-30','BLOCKER','fixture exclusion')");
     };
     const pickup = async (client, handle) =>
-      (await client.query('select public.pickup($1,null,interval \'1 hour\') as receipt', [handle])).rows[0].receipt;
-    const item = async (code) =>
-      (await db.query('select * from work_items where code=$1', [code])).rows[0];
+      (await client.query("select public.pickup($1,null,interval '1 hour') as receipt", [handle])).rows[0].receipt;
+    const item = async (code) => (await db.query('select * from work_items where code=$1', [code])).rows[0];
 
     await seed();
     const old = await pickup(db, 'fixture-baseline');
@@ -116,7 +125,10 @@ test('rehearses the exact pickup replacement on a disposable Unix-socket cluster
     assert.equal(claimed.body_truncated, true);
     assert.equal(claimed.evidence_tail, longEvidence.slice(-800));
     assert.deepEqual(claimed.scope, {
-      body: urgentBody, evidence: longEvidence, state: 'In progress', dependencies: [],
+      body: urgentBody,
+      evidence: longEvidence,
+      state: 'In progress',
+      dependencies: [],
     });
     assert.match(claimed.next, /check the claim fence/i);
     assert.equal((await item('PEWORK-10')).owner_agent_id, claimed.agent_id);
@@ -125,9 +137,11 @@ test('rehearses the exact pickup replacement on a disposable Unix-socket cluster
     assert.equal((await pickup(other, 'fixture-other')).status, 'empty');
     assert.equal((await db.query('select count(*)::int as n from work_item_events')).rows[0].n, 4);
     await assert.rejects(
-      other.query("select public.transition_work_item_fenced($1,$2,'Proposed',2,interval '1 hour')",
-        [claimed.code, claimed.agent_id]),
-      { code: '42501' },
+      other.query("select public.transition_work_item_fenced($1,$2,'Proposed',2,interval '1 hour')", [
+        claimed.code,
+        claimed.agent_id,
+      ]),
+      { code: '42501' }
     );
     await other.query("select public.renew_lease($1,$2,interval '2 hours')", [claimed.code, claimed.agent_id]);
     await other.query("select public.pickup_skip('fixture-other',$1,'fixture release')", [claimed.code]);
@@ -188,7 +202,6 @@ test('rehearses the exact pickup replacement on a disposable Unix-socket cluster
       assert.equal(row.attempt, 0);
     }
     assert.equal((await db.query('select count(*)::int as n from dispatch_claim_admissions')).rows[0].n, 0);
-
   } finally {
     try {
       await Promise.allSettled(clients.map((client) => client.end()));

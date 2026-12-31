@@ -12,10 +12,11 @@ test('current shape stroke envelope retains all reference ink on rebasing (PEWOR
     return probeShapeStrokeEnvelope();
   });
   expect(results).toHaveLength(16);
-  for (const { name, scale, referenceInk, ...diagnostics } of results) {
-    const label = `${name} at ${scale}x`;
+  for (const { name, scale, referenceInk, supportLost, supportGained, maxChannelDelta, ...diagnostics } of results) {
+    const label = `${name} at ${scale}x (pixels lost ${supportLost}, gained ${supportGained}, max channel delta ${maxChannelDelta})`;
     expect(referenceInk, label).toBeGreaterThan(0);
-    expect(diagnostics, label).toEqual({
+    // Soft, so one run reports every case that differs.
+    expect.soft(diagnostics, label).toEqual({
       outsideInk: 0,
       edgeInk: 0,
       mismatchedBytes: 0,
