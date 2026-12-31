@@ -3,6 +3,7 @@ import { renderHook } from '@testing-library/react';
 
 import { AssetRegistry } from '../asset-registry.ts';
 import { composeDurableDocument, type DurableComposite } from '../durable-compositor.ts';
+import { pageView } from '../open-physical-scope.ts';
 import { replayDurableAtCursor, type DurableReplayResult } from '../durable-replay.ts';
 import { durableExportRecords, renderExportCanvas } from '../export-canvas.ts';
 import { legacyHistoryToDurable } from '../history-adapter.ts';
@@ -305,50 +306,60 @@ const renderPair = async (rawScenario: ReplayParityScenario, cursor: number): Pr
 
   const documentId = `pixel-parity-${scenario.name}`;
   const assetRegistry = new AssetRegistry();
-  const converted = legacyHistoryToDurable(scenario.history, {
-    documentId,
-    registry: assetRegistry,
-    initialSize: paritySize,
-    initialFrame: parityFrame,
-  });
-  if (converted.diagnostics.length > 0) {
-    throw new Error(`${label} did not convert cleanly: ${JSON.stringify(converted.diagnostics)}`);
+  let composite: DurableComposite | undefined;
+  try {
+    const converted = legacyHistoryToDurable(scenario.history, {
+      documentId,
+      registry: assetRegistry,
+      initialSize: paritySize,
+      initialFrame: parityFrame,
+    });
+    if (converted.diagnostics.length > 0) {
+      throw new Error(`${label} did not convert cleanly: ${JSON.stringify(converted.diagnostics)}`);
+    }
+    const durableCursor = converted.legacyCursorToDurableCursor[cursor];
+    if (typeof durableCursor !== 'number') throw new Error(`${label} legacy cursor ${cursor} did not map`);
+
+    const replay = replayDurableAtCursor(converted.document, durableCursor);
+    composite = await composeDurableDocument(replay, {
+      documentId,
+      baselineAssetGeneration: assetRegistry.getDocumentGeneration(documentId),
+      operationSetRevision: converted.document.durableRevision,
+      assetRegistry,
+    });
+
+    const durableRuntime = readBitmap(composite.bitmap, `durable composition for ${label}`);
+    const mounted = mountDurablePresentation(updates.layers, replay, composite);
+    const durableRecords = durableExportRecords(replay, composite);
+    const durableExportCanvas = renderExportCanvas(durableRecords.layers, durableRecords.size, durableRecords.frame);
+    const durableExport = readElement(durableExportCanvas, `durable export for ${label}`);
+
+    // Every filter assignment the fixture saw, across EVERY canvas it created — not just the three
+    // surfaces this file reads back. `drawLayersToCanvas()` composites into an internal staging canvas
+    // and blits the result, so the target surfaces never receive a filter assignment themselves; a
+    // collection that read only them was empty and made the pin below fail on its FIRST assertion.
+    const filters = [...new Set(filterAssignments())].filter((filter) => filter !== 'none');
+
+    return {
+      label,
+      legacyRuntime,
+      legacyExport,
+      durableRuntime,
+      durableExport,
+      accepted: mounted.accepted,
+      declined: mounted.declined,
+      filters,
+    };
+  } finally {
+    // All four readbacks are independent byte snapshots. Release the actual composition before the next cursor owns the page.
+    try {
+      composite?.release();
+    } finally {
+      assetRegistry.shutdown();
+    }
+    expect(pageView().heavyHeld(), label + ': composition owner released').toBe(false);
+    expect(pageView().hasUnsettledMemory(), label + ': physical composition settled').toBe(false);
   }
-  const durableCursor = converted.legacyCursorToDurableCursor[cursor];
-  if (typeof durableCursor !== 'number') throw new Error(`${label} legacy cursor ${cursor} did not map`);
-
-  const replay = replayDurableAtCursor(converted.document, durableCursor);
-  const composite = await composeDurableDocument(replay, {
-    documentId,
-    baselineAssetGeneration: assetRegistry.getDocumentGeneration(documentId),
-    operationSetRevision: converted.document.durableRevision,
-    assetRegistry,
-  });
-
-  const durableRuntime = readBitmap(composite.bitmap, `durable composition for ${label}`);
-  const mounted = mountDurablePresentation(updates.layers, replay, composite);
-  const durableRecords = durableExportRecords(replay, composite);
-  const durableExportCanvas = renderExportCanvas(durableRecords.layers, durableRecords.size, durableRecords.frame);
-  const durableExport = readElement(durableExportCanvas, `durable export for ${label}`);
-
-  // Every filter assignment the fixture saw, across EVERY canvas it created — not just the three
-  // surfaces this file reads back. `drawLayersToCanvas()` composites into an internal staging canvas
-  // and blits the result, so the target surfaces never receive a filter assignment themselves; a
-  // collection that read only them was empty and made the pin below fail on its FIRST assertion.
-  const filters = [...new Set(filterAssignments())].filter((filter) => filter !== 'none');
-
-  assetRegistry.shutdown();
-
-  return {
-    label,
-    legacyRuntime,
-    legacyExport,
-    durableRuntime,
-    durableExport,
-    accepted: mounted.accepted,
-    declined: mounted.declined,
-    filters,
-  };
 };
 
 const allScenarios: readonly ReplayParityScenario[] = [...replayParityScenarios, ...rasterProcessorScenarios];
