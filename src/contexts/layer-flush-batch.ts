@@ -22,7 +22,9 @@
  * integration owner's decision (see INTEGRATION). Nothing here is wired into `useLayer.ts`.
  *
  * SEMANTICS PRESERVED from `commitDirtyTool` (each is a test): the ownership scope (a scoped flush looks at its own layer
- * only); Filter Gallery drafts are neither flushed nor consumed on an unscoped flush; a preview whose layer was removed,
+ * only); Filter Gallery drafts and a selection move still being dragged are neither flushed nor consumed on an unscoped
+ * flush (the drag's release commits its pixels and outline together); each row carries the raster frame its preview was
+ * staged with; a preview whose layer was removed,
  * whose inputs changed, that has no base layer, or whose layer is locked is excluded (and consumed, unless previews are
  * preserved); a preview whose tool is refused by `filterRefusal` is excluded; independent live layer properties win over
  * the preview's; the history row is recorded only for a preview with tool args that normalize to a non-null record, one per
@@ -32,6 +34,10 @@
  * ALSO MIRRORED: the dirty-layer pass (a layer still holding `tmpCanvas` is saved as a detached copy and asks for a cache
  * promotion: `presentations`), `deferDispatch` (no row is planned; `publication: 'none'`), and the no-edit branch
  * (`publication: 'runtime-presentation'`).
+ *
+ * LEFT TO THE CALLER. The text-tool branch of `commitDirtyTool` is not mirrored. The mounted and refusing-edits guard stays
+ * with the caller, and so does logging what `excluded` reports. The live loop also deletes the previews before it
+ * publishes; INTEGRATION below proposes deleting them only after the last dispatch.
  *
  * ONE DELIBERATE DIFFERENCE. When `planHistoryAppend` throws, the existing loop logs and records a legacy item with no
  * durable entry, and carries on. Here the default (`planFailure: 'refuse'`) refuses the whole batch with
@@ -50,8 +56,9 @@
  * collect-and-dispatch loop with `const batch = prepareLayerFlushBatch({...})`; on `refused` return null WITHOUT touching
  * `previewLayersRef`; on `prepared` follow `batch.publication`: `rows` dispatches `batch.rows` in order (row 0 carries
  * `{ updates: { layers: batch.layers } }`), `runtime-presentation` publishes `batch.layers`, `none` neither; only after that
- * delete `batch.consumes` from `previewLayersRef` (or set it to `batch.kept`), request `batch.presentations`, and
- * return `batch.layers`.
+ * delete the previews of `batch.consumes` from `previewLayersRef`, request `batch.presentations`, and return
+ * `batch.layers`. `consumes` and `kept` name layers, not preview records: remove only the records that were passed in, so
+ * a preview staged in the meantime survives.
  */
 
 import type { DocumentFrame } from './document-frame.ts';
@@ -61,7 +68,9 @@ import { createHistoryItem } from './history-utils.ts';
 import type { HistoryItem } from './history-types.ts';
 import { sameLayerMaterializationInputs } from './layer-presentation.ts';
 import type { Layer, LayerId, LayerPreviewRecord, LayersRecord } from './layer-types.ts';
+import type { RasterFrame } from './raster-frame.ts';
 import type { ToolArgs, ToolName } from './tool-types.ts';
+import { readSelectionMove } from '../tools/moveSelection.ts';
 import { TOOL_ACTION } from '../util/constants.ts';
 
 export type PreviewCandidate = Readonly<{ layerId: LayerId; preview: LayerPreviewRecord }>;
@@ -69,7 +78,13 @@ export type PreviewCandidate = Readonly<{ layerId: LayerId; preview: LayerPrevie
 export type RevisionStamp = Readonly<{ documentId: string; documentRevision: number }>;
 
 export type ExclusionReason =
-  'gallery-draft' | 'filter-refused' | 'removed-layer' | 'no-base-layer' | 'inputs-changed' | 'locked-layer';
+  | 'gallery-draft'
+  | 'selection-move-draft'
+  | 'filter-refused'
+  | 'removed-layer'
+  | 'no-base-layer'
+  | 'inputs-changed'
+  | 'locked-layer';
 
 export type FlushBatchInput = Readonly<{
   /** The staged previews, in the order the preview store iterates them (which is the order rows are produced in). */
@@ -86,10 +101,13 @@ export type FlushBatchInput = Readonly<{
   /** The document this flush was requested for, and the one the store holds now. */
   expected: RevisionStamp;
   live: RevisionStamp;
-  /** The record to keep for a preview's tool args, or null when nothing is recorded (an identity transform). */
-  normalizeArgs: (layer: Layer, args: ToolArgs) => ToolArgs | object | null;
+  /**
+   * The record to keep for a preview's tool args, or null when nothing is recorded (an identity transform). `live` is the
+   * layer as it stands before the preview is rebased onto it.
+   */
+  normalizeArgs: (layer: Layer, args: ToolArgs, live: Layer) => ToolArgs | object | null;
   /** A refusal for a tool that cannot run here (a missing canvas filter), or null. */
-  filterRefusal?: (toolName: ToolName) => Error | null;
+  filterRefusal?: (toolName: ToolName, args?: ToolArgs) => Error | null;
   /** Whether the committed layer keeps the live layer's bitmap (layer-operation and geometry processors). */
   retainsSourceRaster?: (preview: LayerPreviewRecord) => boolean;
   /** Leave the preview store alone (autosave snapshots): `consumes` is then empty. */
@@ -129,7 +147,7 @@ export type PreparedFlushBatch = Readonly<{
   presentations: readonly LayerId[];
   /** Layer ids whose previews the caller deletes after the LAST dispatch (empty when previews are preserved). */
   consumes: readonly LayerId[];
-  /** Previews that stay in the store (Filter Gallery drafts on an unscoped flush). */
+  /** Previews that stay in the store (Filter Gallery drafts and a held selection move, on an unscoped flush). */
   kept: readonly LayerId[];
   excluded: readonly Readonly<{ layerId: LayerId; reason: ExclusionReason }>[];
   finalTimeline: HistoryTimeline;
@@ -232,7 +250,7 @@ function prepare(input: FlushBatchInput): FlushBatchOutcome {
 
   const plan = input.plan ?? planHistoryAppend;
   const committed: LayersRecord = { ...input.liveLayers };
-  const edits: Array<{ layerId: LayerId; args: ToolArgs | object }> = [];
+  const edits: Array<{ layerId: LayerId; args: ToolArgs | object; rasterFrame?: RasterFrame }> = [];
   const excluded: Array<{ layerId: LayerId; reason: ExclusionReason }> = [];
   const kept: LayerId[] = [];
   const consumes: LayerId[] = [];
@@ -248,9 +266,15 @@ function prepare(input: FlushBatchInput): FlushBatchOutcome {
       excluded.push({ layerId, reason: 'gallery-draft' });
       continue;
     }
+    // Publishing a held selection move's pixels alone would leave its outline behind.
+    if (!input.ownedLayerId && readSelectionMove(preview.toolArgs)) {
+      kept.push(layerId);
+      excluded.push({ layerId, reason: 'selection-move-draft' });
+      continue;
+    }
     consumes.push(layerId);
     const toolName = (preview.toolArgs as ToolArgs | undefined)?.toolName;
-    if (toolName && input.filterRefusal?.(toolName)) {
+    if (toolName && input.filterRefusal?.(toolName, preview.toolArgs as ToolArgs)) {
       excluded.push({ layerId, reason: 'filter-refused' });
       continue;
     }
@@ -277,8 +301,9 @@ function prepare(input: FlushBatchInput): FlushBatchOutcome {
     committed[layerId] = layer;
     hasPreviewLayers = true;
     if (preview.toolArgs) {
-      const args = input.normalizeArgs(layer, preview.toolArgs);
-      if (args) edits.push({ layerId, args });
+      const args = input.normalizeArgs(layer, preview.toolArgs, live);
+      const rasterFrame = preview.rasterFrame ? { ...preview.rasterFrame } : undefined;
+      if (args) edits.push({ layerId, args, ...(rasterFrame ? { rasterFrame } : {}) });
     }
   }
 
@@ -297,7 +322,12 @@ function prepare(input: FlushBatchInput): FlushBatchOutcome {
   const rows: PreparedRow[] = [];
   let timeline = input.timeline;
   for (const [index, edit] of (input.deferDispatch ? [] : edits).entries()) {
-    const item = { layerId: edit.layerId, actionName: TOOL_ACTION, args: edit.args } as const;
+    const item = {
+      layerId: edit.layerId,
+      actionName: TOOL_ACTION,
+      args: edit.args,
+      ...(edit.rasterFrame ? { rasterFrame: edit.rasterFrame } : {}),
+    } as const;
     let planned: AppendBoundaryResult | undefined;
     try {
       planned = plan({
