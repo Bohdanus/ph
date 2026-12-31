@@ -52,6 +52,7 @@ import {
 } from '../engine/memory/architecture-workspace-memory-ledger.ts';
 import { reserveForHolderWithScratch, type ScratchHold } from '../engine/memory/workspace-holder-lease.ts';
 import { DISPLAY_CANVAS_COUNT } from './display-canvases.ts';
+import { PREVIEW_MAX_AXIS, PREVIEW_MAX_ENCODED_BYTES, isMultiPhotoPreview } from './multi-photo-preview.ts';
 import { getWorkspaceLedger, openRefusalMessage } from './open-admission-gate.ts';
 import {
   observeOutgoingPhoto,
@@ -216,11 +217,12 @@ function sameObservation(a: Observation | null, b: Observation | null): boolean 
 
 /** Whether the operator explicitly enabled the pilot, independent of runtime qualification. */
 export function isSecondPhotoOpenFeatureEnabled(): boolean {
-  return secondPhotoOpenEnabled() || testProfile() !== null;
+  return secondPhotoOpenEnabled() || isMultiPhotoPreview() || testProfile() !== null;
 }
 
 export function hasSecondPhotoOpenAdmission(): boolean {
-  const installed = (secondPhotoOpenEnabled() && installedEvidence !== null) || testProfile() !== null;
+  const installed =
+    (secondPhotoOpenEnabled() && installedEvidence !== null) || isMultiPhotoPreview() || testProfile() !== null;
   return installed && getWorkspaceLedger() !== null;
 }
 
@@ -427,12 +429,34 @@ function testOnlySource(profile: TestOnlySecondPhotoProfile): AdmissionSource {
       if (!covers(header.width, header.height) || encodedBytes > profile.maxEncodedBytes) {
         return unqualified('Second-photo opening is disabled: the test-only profile does not cover this file.');
       }
-      // The four canvases staged for the photo, their axes rounded one by one as `coversStagedSurfaces` counts them.
-      const canvas = checkedMul(
-        checkedMul(Math.round(header.width * devicePixelRatio), Math.round(header.height * devicePixelRatio)),
-        4
-      );
-      return { ok: true, scratchBytes: checkedMul(canvas, DISPLAY_CANVAS_COUNT), covers };
+      return { ok: true, scratchBytes: stagedCanvasBytes(header, devicePixelRatio), covers };
+    },
+  };
+}
+
+/** The four canvases staged for a photo, their axes rounded one by one as `coversStagedSurfaces` counts them. */
+function stagedCanvasBytes({ width, height }: Readonly<{ width: number; height: number }>, ratio: number): number {
+  const canvas = checkedMul(checkedMul(Math.round(width * ratio), Math.round(height * ratio)), 4);
+  return checkedMul(canvas, DISPLAY_CANVAS_COUNT);
+}
+
+/** The opt-in preview (PEWORK-2045). Like the test-only source it measures nothing; unlike it, it takes real photos. */
+function previewSource(): AdmissionSource {
+  return {
+    observe: observeDisplay,
+    isInstalled: isMultiPhotoPreview,
+    judge({ devicePixelRatio }, header, encodedBytes) {
+      const covers = (width: number, height: number) => width <= PREVIEW_MAX_AXIS && height <= PREVIEW_MAX_AXIS;
+      if (!covers(header.width, header.height) || encodedBytes > PREVIEW_MAX_ENCODED_BYTES) {
+        return unqualified(
+          `The multi-photo preview opens PNG files up to ${PREVIEW_MAX_AXIS} pixels a side and ${PREVIEW_MAX_ENCODED_BYTES / (1024 * 1024)} MB beside another photo.`
+        );
+      }
+      // Held beside the retained bitmap: the staged canvases, and what the decoder may not have let go of by then,
+      // the decoded image's raster and the file's own bytes.
+      const raster = checkedMul(checkedMul(header.width, header.height), 4);
+      const staged = stagedCanvasBytes(header, devicePixelRatio);
+      return { ok: true, scratchBytes: checkedAdd(checkedAdd(staged, raster), encodedBytes), covers };
     },
   };
 }
@@ -449,7 +473,13 @@ export async function reserveSecondPhotoOpen(file: File, outgoing?: OutgoingPhot
   const evidence = secondPhotoOpenEnabled() ? installedEvidence : null;
   const harness = testProfile();
   // The build constant again, here: it lets a production build drop the test-only source rather than just never reach it.
-  const source = evidence ? reviewedSource(evidence) : import.meta.env.DEV && harness ? testOnlySource(harness) : null;
+  const source = evidence
+    ? reviewedSource(evidence)
+    : isMultiPhotoPreview()
+      ? previewSource()
+      : import.meta.env.DEV && harness
+        ? testOnlySource(harness)
+        : null;
   const ledger: WorkspaceMemoryLedger | null = getWorkspaceLedger();
   if (!source || !ledger) {
     return unqualified(
