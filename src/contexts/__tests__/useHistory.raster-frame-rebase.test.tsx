@@ -25,6 +25,7 @@ import {
   releaseAll,
   run,
   sameDoc,
+  seedTimeline,
   setDensity,
   shownRaster,
   toggle,
@@ -655,7 +656,8 @@ it.each(unmapped)('replays a later step on its recorded coordinates: $name (PEWO
   // Without the recorded rasters there is nothing to follow: the same history replays the args as they are.
   const { history, historyIndex } = hook.result.current.store;
   const plain = history.map(({ rasterFrame: _, ...item }) => item);
-  await run(() => hook.result.current.history.resetHistoryTo(historyIndex, plain));
+  seedTimeline(hook, plain, historyIndex);
+  await run(() => hook.result.current.history.resetHistoryTo(historyIndex));
   expect(hook.result.current.store.history.some((item) => item.rasterFrame)).toBe(false);
   expect(sameDoc(got, docSnap(hook))).toBeNull();
 });
