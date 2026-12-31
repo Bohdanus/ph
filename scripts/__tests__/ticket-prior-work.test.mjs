@@ -286,6 +286,7 @@ describe('ticket-prior-work', () => {
       expect(section(text, 1)).toMatch(/origin: not visible \(.+\)\. Its branches are UNKNOWN\./);
       expect(text).not.toContain('no matching branch');
       expect(text).toContain('MAY BE STALE');
+      expect(section(text, 3)).toContain('none among those visible');
       expect(text).toMatch(
         /RESULT: .*INCOMPLETE \(.*origin not visible.*absence is not proof\. Ticket text not checked \(no --ticket-file\)\.\n$/
       );
