@@ -1,8 +1,8 @@
 /**
  * PEWORK-1964: OPEN DEFECT. An open ticket whose charge release throws still reads as settled: `released` while the release
- * is running, and `adopted` with an `ok` result once it has failed, so a caller would publish the photo. The `it.fails`
- * cases pass only while that is so; drop `.fails` as the repair lands. From the draft PR 272, split so that each defect
- * is pinned alone.
+ * is running, and `adopted` with an `ok` result once it has failed, which is what Add takes for ready to publish. The
+ * `it.fails` cases are expected to fail while that is so; drop `.fails` as the repair lands. From the draft PR 272, split
+ * so that each defect is pinned alone.
  *
  * The ledger, registry and ticket are the real ones. The fault is injected into the one capability the ticket is given.
  * Nothing here says a browser or the shipped ledger can throw from a release.

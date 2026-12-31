@@ -1745,19 +1745,27 @@ async function refusedAfterTheCharge(fault: 'none' | 'before' | 'after') {
 }
 
 describe('a refused Add whose charge release fails (PEWORK-1964)', () => {
-  it.each(['none', 'after'] as const)(
-    'gives the page back when the charge is gone (fault: %s), and keeps the open photo',
-    async (fault) => {
-      const { stillHeld, cleanUp } = await refusedAfterTheCharge(fault);
-      try {
-        expect(stillHeld).toBe(0);
-        expect(liveDocumentId()).toBe('custody-a');
-        expect(isFree()).toBe(true);
-      } finally {
-        cleanUp();
-      }
+  it('gives the page back after a release that works, and keeps the open photo', async () => {
+    const { stillHeld, cleanUp } = await refusedAfterTheCharge('none');
+    try {
+      expect(stillHeld).toBe(0);
+      expect(liveDocumentId()).toBe('custody-a');
+      expect(isFree()).toBe(true);
+    } finally {
+      cleanUp();
     }
-  );
+  });
+
+  // Whether a repair may give the page back here depends on it being able to tell this from the fault below.
+  it('keeps the open photo when the release throws after giving the charge back', async () => {
+    const { stillHeld, cleanUp } = await refusedAfterTheCharge('after');
+    try {
+      expect(stillHeld).toBe(0);
+      expect(liveDocumentId()).toBe('custody-a');
+    } finally {
+      cleanUp();
+    }
+  });
 
   // OPEN DEFECT: drop `.fails` as the repair lands.
   it.fails('does not give the page back while the refused photo is still charged', async () => {
