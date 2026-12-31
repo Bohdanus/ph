@@ -695,6 +695,7 @@ describe('analyzeRun', () => {
       display_title: 'CI',
       conclusion: 'failure',
       head_sha: 'd'.repeat(40),
+      head_branch: 'main',
     };
     const job = {
       id: 456,
@@ -708,11 +709,12 @@ describe('analyzeRun', () => {
       size_in_bytes: 4096,
       expired: false,
     };
+    const workflow_run = { id: 123, head_sha: 'd'.repeat(40), head_branch: 'main' };
     const { run, calls } = scripted(
       ok(workflowRun),
       jobsPage([job]),
       { status: 0, stdout: 'cleanup completed without a recognized failure marker', stderr: '' },
-      ok({ total_count: 1, artifacts: [artifact] })
+      ok({ total_count: 1, artifacts: [{ ...artifact, workflow_run }] })
     );
 
     const result = analyzeRun('123', 'o/r', { run });
@@ -724,6 +726,88 @@ describe('analyzeRun', () => {
       { ...artifact, url: 'https://github.com/o/r/actions/runs/123/artifacts/789' },
     ]);
     expect(calls[3].args[1]).toContain('/actions/runs/123/artifacts?per_page=100&page=1');
+  });
+
+  const reportName = 'playwright-report-linux-shard-2-123-attempt-2';
+  const sha = 'b'.repeat(40);
+  const report = (overrides = {}) => ({
+    id: 789,
+    name: reportName,
+    size_in_bytes: 4096,
+    expired: false,
+    workflow_run: { id: 123, head_sha: sha, head_branch: 'main' },
+    ...overrides,
+  });
+  const recordedFor = (overrides) => ({ workflow_run: { id: 123, head_sha: sha, head_branch: 'main', ...overrides } });
+
+  /** Run the analysis of one tail-fallback E2E job against an artifact listing. */
+  function lookup(artifacts, runOverrides = {}) {
+    const workflowRun = { id: 123, run_attempt: 2, conclusion: 'failure', head_sha: sha, head_branch: 'main' };
+    const job = { id: 456, name: 'e2e (linux, ubuntu-latest, 2, 2, 35, install)', conclusion: 'failure', steps: [] };
+    const { run } = scripted(
+      ok({ ...workflowRun, ...runOverrides }),
+      jobsPage([job]),
+      { status: 0, stdout: 'no recognized markers', stderr: '' },
+      ok({ total_count: artifacts.length, artifacts })
+    );
+    return analyzeRun('123', 'o/r', { run }).nonSuccessJobs[0].failureEvidence;
+  }
+
+  it('matches the one report recorded for this run, commit and branch', () => {
+    const other = report({ id: 1, name: 'coverage' });
+    const evidence = lookup([other, report(recordedFor({ head_sha: sha.toUpperCase() }))]);
+
+    expect(evidence.artifactLookup).toBe('matched');
+    expect(evidence.relatedArtifacts).toEqual([
+      {
+        id: 789,
+        name: reportName,
+        size_in_bytes: 4096,
+        expired: false,
+        url: 'https://github.com/o/r/actions/runs/123/artifacts/789',
+      },
+    ]);
+  });
+
+  it.each([
+    ['has expired', [report({ expired: true })], /expired/],
+    ['is empty', [report({ size_in_bytes: 0 })], /empty/],
+    ['has no expiry flag', [report({ expired: undefined })], /expiry and size/],
+    ['has no size', [report({ size_in_bytes: undefined })], /expiry and size/],
+    ['has no usable ID', [report({ id: '789/../../x' })], /valid ID/],
+    ['has a zero ID', [report({ id: 0 })], /valid ID/],
+    ['names no source run', [report({ workflow_run: undefined })], /not recorded/],
+    ['belongs to another run', [report(recordedFor({ id: 124 }))], /not recorded/],
+    ['was built from another commit', [report(recordedFor({ head_sha: 'c'.repeat(40) }))], /not recorded/],
+    ['was built from another branch', [report(recordedFor({ head_branch: 'topic' }))], /not recorded/],
+    ['shares its name with a second one', [report(), report({ id: 790 })], /2 artifacts/],
+    ['shares its name with an expired one listed first', [report({ id: 788, expired: true }), report()], /2 artifacts/],
+  ])('reports a report that %s as unavailable and links nothing', (_label, artifacts, reason) => {
+    const evidence = lookup(artifacts);
+
+    expect(evidence.artifactLookup).toBe('unavailable');
+    expect(evidence.artifactLookupReason).toMatch(reason);
+    expect(evidence.relatedArtifacts).toBeUndefined();
+  });
+
+  it.each([
+    ['commit', { head_sha: '' }],
+    ['branch', { head_branch: '' }],
+  ])('matches nothing when the run reports no %s', (_label, runOverrides) => {
+    const evidence = lookup([report()], runOverrides);
+
+    expect(evidence.artifactLookup).toBe('unavailable');
+    expect(evidence.artifactLookupReason).toMatch(/no commit and branch/);
+  });
+
+  it.each([
+    ['there is no artifact at all', []],
+    ['only another attempt uploaded one', [report({ name: 'playwright-report-linux-shard-2-123-attempt-1' })]],
+  ])('reports no match when %s', (_label, artifacts) => {
+    const evidence = lookup(artifacts);
+
+    expect(evidence.artifactLookup).toBe('no-match');
+    expect(evidence.artifactLookupReason).toBeUndefined();
   });
 
   it('records artifact lookup failure without discarding the run analysis', () => {

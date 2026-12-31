@@ -418,18 +418,50 @@ function getRunArtifacts(runId, repo, options = {}) {
   throw new Error(`GitHub Actions returned ${MAX_JOB_PAGES * 100} or more artifacts; pagination cap reached`);
 }
 
-function relatedPlaywrightArtifact(job, runId, runAttempt, repo, artifacts) {
+/**
+ * Look for this job's Playwright report among the run's artifacts. A match is the only artifact with the exact name,
+ * recorded by GitHub for this run, commit and branch, neither expired nor empty. The attempt is told apart by the
+ * name alone, because an artifact does not record it. A candidate that fails a check is `unavailable`, with the
+ * reason; `no-match` means no artifact has the name.
+ */
+function relatedPlaywrightArtifact(job, runDetails, repo, artifacts) {
   const match = /^e2e\s*\(\s*(linux|windows|macos)\s*,[^,]+,\s*(\d+)/i.exec(job.name);
-  if (!match || !runAttempt) return null;
-  const expectedName = `playwright-report-${match[1].toLowerCase()}-shard-${match[2]}-${runId}-attempt-${runAttempt}`;
-  const artifact = artifacts.find((candidate) => candidate.name === expectedName);
-  if (!artifact) return null;
+  if (!match) return { lookup: 'no-match' };
+  const runId = runDetails.id;
+  const expectedName = `playwright-report-${match[1].toLowerCase()}-shard-${match[2]}-${runId}-attempt-${runDetails.run_attempt}`;
+  const named = artifacts.filter((candidate) => candidate?.name === expectedName);
+  if (named.length === 0) return { lookup: 'no-match' };
+
+  const refuse = (problem) => ({ lookup: 'unavailable', reason: `${expectedName}: ${problem}` });
+  if (named.length > 1) return refuse(`${named.length} artifacts have this name, so none was chosen`);
+  const [artifact] = named;
+  if (!Number.isSafeInteger(artifact.id) || artifact.id < 1) return refuse('the artifact has no valid ID');
+  const headSha = runDetails.head_sha.toLowerCase();
+  if (!/^[a-f0-9]{40}$/.test(headSha) || !runDetails.head_branch) {
+    return refuse('the run reports no commit and branch to check it against');
+  }
+  const source = artifact.workflow_run;
+  if (
+    String(source?.id) !== runId ||
+    String(source.head_sha).toLowerCase() !== headSha ||
+    source.head_branch !== runDetails.head_branch
+  ) {
+    return refuse('the artifact is not recorded for this run, commit and branch');
+  }
+  if (typeof artifact.expired !== 'boolean' || !Number.isSafeInteger(artifact.size_in_bytes)) {
+    return refuse('the artifact has no readable expiry and size');
+  }
+  if (artifact.expired) return refuse('the artifact has expired');
+  if (artifact.size_in_bytes <= 0) return refuse('the artifact is empty');
   return {
-    id: artifact.id,
-    name: artifact.name,
-    size_in_bytes: artifact.size_in_bytes,
-    expired: artifact.expired,
-    url: `https://github.com/${repo}/actions/runs/${runId}/artifacts/${artifact.id}`,
+    lookup: 'matched',
+    artifact: {
+      id: artifact.id,
+      name: artifact.name,
+      size_in_bytes: artifact.size_in_bytes,
+      expired: artifact.expired,
+      url: `https://github.com/${repo}/actions/runs/${runId}/artifacts/${artifact.id}`,
+    },
   };
 }
 
@@ -598,8 +630,9 @@ export function analyzeRun(
     try {
       const artifacts = getRunArtifacts(runId, repo, { run, sleep });
       for (const job of tailFallbackE2EJobs) {
-        const artifact = relatedPlaywrightArtifact(job, runId, Number(runAttempt), repo, artifacts);
-        job.failureEvidence.artifactLookup = artifact ? 'matched' : 'no-match';
+        const { lookup, reason, artifact } = relatedPlaywrightArtifact(job, runDetails, repo, artifacts);
+        job.failureEvidence.artifactLookup = lookup;
+        if (reason) job.failureEvidence.artifactLookupReason = reason;
         if (artifact) job.failureEvidence.relatedArtifacts = [artifact];
       }
     } catch (error) {
