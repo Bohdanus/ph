@@ -8,6 +8,10 @@
  * canvas, so a render that is queued behind a switch still draws the photo it was asked for. The key carries the session
  * and document ids, so a closed or replaced photo's thumbnail cannot pass to another.
  *
+ * WHO FREES THE COPY. This module makes each copy, so it frees it: once the copy is replaced, its photo is closed or the
+ * carousel goes, and the last encode reading it has given it back (`ThumbnailRequest.borrow`). The document canvas and
+ * any other source are never touched.
+ *
  * A COPY THAT FAILS IS NOT AN ERROR OF THE EDITOR. It is taken in an effect of a component that no ErrorBoundary covers,
  * so nothing may escape: the tile keeps its last thumbnail, and that paint is not tried again, only the next one.
  */
@@ -22,9 +26,37 @@ type Session = Readonly<{ id: string; data: Readonly<{ documentId: string }> }>;
 
 export const thumbnailKey = (session: Session): string => `${session.id}/${session.data.documentId}`;
 
+/** A copy's request, and how this module takes the copy back. */
+type Copy = ThumbnailRequest & Readonly<{ retire: () => void }>;
+
+/** Lends `canvas` to its readers, and frees it once it is retired and every reader has given it back. */
+function lend(canvas: HTMLCanvasElement): Pick<Copy, 'borrow' | 'retire'> {
+  let readers = 0;
+  let retired = false;
+  return {
+    borrow: () => {
+      if (retired) return null;
+      readers += 1;
+      let held = true;
+      return () => {
+        if (!held) return;
+        held = false;
+        readers -= 1;
+        if (retired && readers === 0) releaseCanvas(canvas);
+      };
+    },
+    retire: () => {
+      if (retired) return;
+      retired = true;
+      if (readers === 0) releaseCanvas(canvas);
+    },
+  };
+}
+
 /** The small copies, one per open photo that has been on screen. Exported for tests. */
 export class Derivatives {
-  private copies: ReadonlyMap<string, ThumbnailRequest> = new Map();
+  private copies: ReadonlyMap<string, Copy> = new Map();
+  private holders = 0;
   /** By photo, the paint that could not be copied: trying it on every commit would allocate again each time. */
   private failedPaints = new Map<string, number>();
   private listeners = new Set<() => void>();
@@ -35,6 +67,30 @@ export class Derivatives {
   };
 
   getSnapshot = (): ReadonlyMap<string, ThumbnailRequest> => this.copies;
+
+  /**
+   * Held by the component that shows the copies. When the last holder lets go and none takes them up again at once, as a
+   * development double mount does, they are freed.
+   */
+  hold = (): (() => void) => {
+    this.holders += 1;
+    return () => {
+      this.holders -= 1;
+      queueMicrotask(() => {
+        if (this.holders > 0) return;
+        this.failedPaints.clear();
+        this.replace(new Map());
+      });
+    };
+  };
+
+  /** Installs `next`, then retires every copy it leaves out. */
+  private replace(next: ReadonlyMap<string, Copy>): void {
+    const dropped = [...this.copies].filter(([key, copy]) => next.get(key) !== copy);
+    this.copies = next;
+    for (const listener of this.listeners) listener();
+    for (const [, copy] of dropped) copy.retire();
+  }
 
   /** Drops the copies of photos that are gone, and takes a new one of `active` if `canvas` shows a paint not yet seen. */
   update(
@@ -60,13 +116,12 @@ export class Derivatives {
           width: copy.width,
           height: copy.height,
           version: painted.paint,
+          ...lend(copy),
         });
         changed = true;
       }
     }
-    if (!changed) return;
-    this.copies = next;
-    for (const listener of this.listeners) listener();
+    if (changed) this.replace(next);
   }
 }
 
@@ -104,14 +159,16 @@ export function useWorkspaceThumbnails(sessions: readonly Session[], paused: boo
   const [store] = useStore();
   const [derivatives] = useState(() => new Derivatives());
   const enabled = isSecondPhotoOpenFeatureEnabled() || sessions.length > 1;
+  useEffect(() => derivatives.hold(), [derivatives]);
   // After every commit: the canvas area paints in a layout effect, which has run by now, and the store, which this reads,
   // re-renders the caller for every change that repaints.
   useEffect(() => {
-    if (!enabled) return;
+    // Off, nothing is copied; a copy still held, of a photo since closed, is still dropped.
+    if (!enabled && derivatives.getSnapshot().size === 0) return;
     const { sessions: open, activeId } = owner.workspace.getSnapshot();
     derivatives.update(
       open,
-      paused ? undefined : open.find((session) => session.id === activeId),
+      paused || !enabled ? undefined : open.find((session) => session.id === activeId),
       store.canvasRef.current,
       store.getCurrentState().documentId
     );
