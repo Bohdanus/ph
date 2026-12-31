@@ -84,7 +84,13 @@ vi.mock('../../../hooks/useSelectionAnts.ts', async () => {
   const actual = await vi.importActual<typeof import('../../../hooks/useSelectionAnts.ts')>(
     '../../../hooks/useSelectionAnts.ts'
   );
-  return { ...actual, createSelectionRasterOutlineCanvas: createSelectionRasterOutlineMock };
+  // A test that presets an outline has it drawn; otherwise the real transient path runs.
+  const withTransientSelectionOutline: typeof actual.withTransientSelectionOutline = (mask, draw) => {
+    const preset = createSelectionRasterOutlineMock(mask);
+    if (preset) draw(preset);
+    else actual.withTransientSelectionOutline(mask, draw);
+  };
+  return { ...actual, withTransientSelectionOutline };
 });
 
 vi.mock('../../../contexts/StoreContext.tsx', () => ({

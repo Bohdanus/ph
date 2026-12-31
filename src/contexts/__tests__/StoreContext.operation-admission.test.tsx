@@ -246,20 +246,20 @@ describe('the one write that the command permits for itself', () => {
 
     const own: PublicAction = { type: 'SET_FILE_NAME', payload: 'own.png' };
     const next: PublicAction = { type: 'SET_FILE_NAME', payload: 'next.png' };
-    expect(editor.authority.permit(own as never)).toBe(true);
+    expect(operation.permit(own as never)).toBe(true);
     editor.dispatch({ type: 'SET_FILE_NAME', payload: 'look-alike.png' });
     expect(editor.live().fileName, 'a look-alike is not the permitted action').toBe('permit-exact.png');
     editor.dispatch(own);
     expect(editor.live().fileName, 'the exact action is admitted').toBe('own.png');
 
-    expect(editor.authority.permit(next as never)).toBe(true);
+    expect(operation.permit(next as never)).toBe(true);
     editor.dispatch(next);
     expect(editor.live().fileName).toBe('next.png');
     editor.dispatch(own);
     expect(editor.live().fileName, 'the first one is spent: the same object is not admitted again').toBe('next.png');
 
     const late: PublicAction = { type: 'SET_FILE_NAME', payload: 'late.png' };
-    expect(editor.authority.permit(late as never)).toBe(true);
+    expect(operation.permit(late as never)).toBe(true);
     operation.release();
     editor.dispatch(late);
     expect(editor.live().fileName, 'after the command ended it is an ordinary write, admitted as one').toBe('late.png');
@@ -272,7 +272,7 @@ describe('the one write that the command permits for itself', () => {
     // The same Store, a second command: the permit of the first one was never spent.
     const unspent: PublicAction = { type: 'SET_FILE_NAME', payload: 'unspent.png' };
     const firstCommand = held(first);
-    expect(first.authority.permit(unspent as never)).toBe(true);
+    expect(firstCommand.permit(unspent as never)).toBe(true);
     firstCommand.release();
     const secondCommand = held(first);
     first.dispatch(unspent);
@@ -282,7 +282,7 @@ describe('the one write that the command permits for itself', () => {
     // Another Store's command now holds the page, and this Store's old command is over.
     const old: PublicAction = { type: 'SET_FILE_NAME', payload: 'old.png' };
     const ended = held(first);
-    expect(first.authority.permit(old as never)).toBe(true);
+    expect(ended.permit(old as never)).toBe(true);
     ended.release();
     const elsewhere = held(second);
     first.dispatch(old);
@@ -298,7 +298,7 @@ describe('the one write that the command permits for itself', () => {
     expect(operation.pending(), 'promoted').toBe(false);
 
     const judging: PublicAction = { type: 'SET_FILE_NAME', payload: 'judging.png' };
-    expect(editor.authority.permit(judging as never), 'promoted and not yet judged is not ready').toBe(false);
+    expect(operation.permit(judging as never), 'promoted and not yet judged is not ready').toBe(false);
     editor.dispatch(judging);
     expect(editor.live().fileName).toBe('permit-judged.png');
     await act(async () => {
@@ -306,7 +306,7 @@ describe('the one write that the command permits for itself', () => {
     });
     expect(operation.ready()).toBe(true);
     const ready: PublicAction = { type: 'SET_FILE_NAME', payload: 'ready.png' };
-    expect(editor.authority.permit(ready as never)).toBe(true);
+    expect(operation.permit(ready as never)).toBe(true);
     editor.dispatch(ready);
     expect(editor.live().fileName).toBe('ready.png');
     operation.release();
@@ -324,40 +324,79 @@ describe('the one write that the command permits for itself', () => {
     });
     expect(failing.ready(), 'the promotion failed on a debt').toBe(false);
     const refused: PublicAction = { type: 'SET_FILE_NAME', payload: 'refused.png' };
-    expect(editor.authority.permit(refused as never)).toBe(false);
+    expect(failing.permit(refused as never)).toBe(false);
     settles = true;
     pageView().retryUnsettledMemory();
-    expect(editor.authority.permit(refused as never), 'a failed intent stays failed').toBe(false);
+    expect(failing.permit(refused as never), 'a failed intent stays failed').toBe(false);
     editor.dispatch(refused);
     expect(editor.live().fileName).toBe('ready.png');
     failing.release();
   });
 
-  it('is refused while the command waits, and for a Store that holds no command', () => {
+  it('is refused while the command waits', () => {
     const editor = mountEditor('permit-waiting');
-    const other = mountEditor('permit-other');
     const earlier = openPhysicalScope().holdHeavy('background presentation', { optional: true });
     const operation = held(editor);
     expect(operation.pending()).toBe(true);
 
     const early: PublicAction = { type: 'SET_FILE_NAME', payload: 'early.png' };
-    expect(editor.authority.permit(early as never), 'not granted the page yet').toBe(false);
-    expect(other.authority.permit(early as never), 'holds no command').toBe(false);
+    expect(operation.permit(early as never), 'not granted the page yet').toBe(false);
     editor.dispatch(early);
     expect(editor.live().fileName).toBe('permit-waiting.png');
     operation.release();
     earlier?.();
   });
 
-  it('is not given to the Store of another command: its permit is no grant here', () => {
+  it('is no grant in another Store of the page: the Store that issued it is the one that spends it', () => {
     const first = mountEditor('permit-first');
     const second = mountEditor('permit-second');
     const operation = held(first);
     const foreign: PublicAction = { type: 'SET_FILE_NAME', payload: 'foreign.png' };
-    expect(second.authority.permit(foreign as never)).toBe(false);
-    first.dispatch({ type: 'SET_FILE_NAME', payload: 'ignored.png' });
-    expect(first.live().fileName).toBe('permit-first.png');
+    expect(operation.permit(foreign as never)).toBe(true);
+
+    second.dispatch(foreign);
+    expect(second.live().fileName, 'refused in the Store that holds no command').toBe('permit-second.png');
+    first.dispatch(foreign);
+    expect(first.live().fileName, 'and admitted, once, in the Store whose command it is').toBe('foreign.png');
     operation.release();
+  });
+
+  it('cannot be issued by a command that ended, or by a retained continuation of it, under its successor (same Store)', () => {
+    const editor = mountEditor('permit-successor');
+    const a = held(editor);
+    a.release();
+    const b = held(editor);
+    expect(b.ready()).toBe(true);
+
+    const stale: PublicAction = { type: 'SET_FILE_NAME', payload: 'stale.png' };
+    expect(a.permit(stale as never), 'the ended command issues nothing while its successor holds the page').toBe(false);
+    editor.dispatch(stale);
+    expect(editor.live().fileName).toBe('permit-successor.png');
+
+    const own: PublicAction = { type: 'SET_FILE_NAME', payload: 'b-own.png' };
+    expect(b.permit(own as never), 'the successor issues its own').toBe(true);
+    editor.dispatch(own);
+    expect(editor.live().fileName).toBe('b-own.png');
+    b.release();
+  });
+
+  it('cannot be issued by a command of an earlier lifetime of the Store under a command of the next one', () => {
+    const editor = mountEditor('permit-remounted');
+    const a = held(editor);
+    editor.authority.unmount();
+    expect(a.isHeld(), 'the unmount ended it').toBe(false);
+    editor.authority.mount();
+    const b = held(editor);
+
+    const stale: PublicAction = { type: 'SET_FILE_NAME', payload: 'stale-remount.png' };
+    expect(a.permit(stale as never)).toBe(false);
+    editor.dispatch(stale);
+    expect(editor.live().fileName).toBe('permit-remounted.png');
+    const own: PublicAction = { type: 'SET_FILE_NAME', payload: 'b-remount.png' };
+    expect(b.permit(own as never)).toBe(true);
+    editor.dispatch(own);
+    expect(editor.live().fileName).toBe('b-remount.png');
+    b.release();
   });
 });
 

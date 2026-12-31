@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   applyFilterStackV2,
   applyFilterStackV2Cpu,
+  applyFilterStackV2InPlace,
   clampFilterParam,
   FilterContractError,
   filterStackForApply,
@@ -11,6 +12,7 @@ import {
   readStoredFilterStack,
   replaceByCoverage,
   resolveFilterEdgeMode,
+  runFilterCpu,
   type FilterStackV2,
 } from '../filter-contract.ts';
 import { applyFilterStackCpu, normalizeFilterStack, type FilterStack } from '../filter-stack.ts';
@@ -467,5 +469,71 @@ describe('integer parameters and the sharpening filters (PEWORK-246)', () => {
       expect([...masked.slice(4, 12)]).toEqual([...raster.slice(4, 12)]);
       expect([...masked.slice(12, 16)]).toEqual([...whole.slice(12, 16)]);
     }
+  });
+});
+
+describe('applyFilterStackV2InPlace (PEWORK-2069: the processor blends into its own readback)', () => {
+  /** Seeded bytes, with the ends and the middle of the range as often as everything else together. */
+  const seeded = (length: number, seed: number) => {
+    let state = seed;
+    const edges = [0, 1, 127, 254, 255];
+    return Uint8ClampedArray.from({ length }, () => {
+      state = (state * 1103515245 + 12345) % 2147483648;
+      const pick = (state >>> 16) % 10;
+      return pick < edges.length ? edges[pick]! : (state >>> 8) & 0xff;
+    });
+  };
+  const coverage = (pixels: number, seed: number) => new Uint8Array(seeded(pixels, seed));
+
+  it.each([
+    [1, 7],
+    [9, 1],
+    [8, 8],
+    [96, 64],
+  ])('writes the bytes of applyFilterStackV2 at %i x %i, and leaves the mask alone', (width, height) => {
+    const original = seeded(width * height * 4, width + 3);
+    const mask = coverage(width * height, height + 5);
+    const before = mask.slice();
+    const stack = stackV2([box(1), invert()]);
+    const expected = applyFilterStackV2Cpu(original.slice(), width, height, stack, mask);
+
+    const pixels = original.slice();
+    applyFilterStackV2InPlace(pixels, width, height, stack, mask, runFilterCpu);
+
+    expect(pixels).toEqual(expected);
+    expect(mask).toEqual(before);
+  });
+
+  it('writes the whole result without a selection, and nothing when no filter runs', () => {
+    const original = seeded(16, 11);
+    const pixels = original.slice();
+
+    applyFilterStackV2InPlace(pixels, 4, 1, stackV2([{ ...invert(), enabled: false }]), coverage(4, 2), runFilterCpu);
+    expect(pixels).toEqual(original);
+
+    applyFilterStackV2InPlace(pixels, 4, 1, stackV2([invert()]), null, runFilterCpu);
+    expect(pixels).toEqual(applyFilterStackV2Cpu(original, 4, 1, stackV2([invert()]), null));
+  });
+
+  it('does not blend in place over a result that shares its memory', () => {
+    // The pixels are bytes 4..11 and the result bytes 0..7: blending pixel by pixel would read what it just wrote.
+    const memory = Uint8ClampedArray.of(20, 40, 60, 150, 90, 120, 190, 255, 7, 8, 9, 10);
+    const pixels = memory.subarray(4, 12);
+    const overlapping = memory.subarray(0, 8);
+    const expected = overlapping.slice();
+
+    applyFilterStackV2InPlace(pixels, 2, 1, stackV2([invert()]), new Uint8Array([255, 255]), () => overlapping);
+
+    expect(Array.from(pixels)).toEqual(Array.from(expected));
+  });
+
+  it('refuses a mask of another size before writing anything', () => {
+    const original = seeded(16, 13);
+    const pixels = original.slice();
+
+    expect(() => applyFilterStackV2InPlace(pixels, 4, 1, stackV2([invert()]), coverage(3, 2), runFilterCpu)).toThrow(
+      RangeError
+    );
+    expect(pixels).toEqual(original);
   });
 });
