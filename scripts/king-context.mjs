@@ -4,6 +4,7 @@ import { TextDecoder } from 'node:util';
 import { MAX_CARD_REPORT_INPUT_BYTES, reportCardSizes } from './lib/king-card-size.mjs';
 import { isEntryPoint } from './lib/entrypoint.mjs';
 import { compactInbox, compactWorkItems, KING_QUERY_PACK } from './lib/king-context.mjs';
+import { pickupParitySql } from './lib/king-pickup-parity.mjs';
 import { reportPickup } from './lib/king-pickup-report.mjs';
 
 export function usage() {
@@ -14,6 +15,7 @@ export function usage() {
     '  node scripts/king-context.mjs --compact-work-items [JSON_PATH|-]\n' +
     '  node scripts/king-context.mjs --card-size-report [JSON_PATH|-]\n' +
     '  node scripts/king-context.mjs --pickup-report [JSON_PATH|-]\n' +
+    '  node scripts/king-context.mjs --pickup-parity-sql [PEWORK-N]\n' +
     'The query pack is static and read-only. It does not connect to Supabase or accept an actor ID.\n'
   );
 }
@@ -58,6 +60,15 @@ export function run(argv = process.argv.slice(2), io = { stdout: process.stdout,
   if (argv.length === 1 && argv[0] === '--query-pack') {
     io.stdout.write(`${JSON.stringify(KING_QUERY_PACK)}\n`);
     return 0;
+  }
+  if (argv[0] === '--pickup-parity-sql' && argv.length <= 2) {
+    try {
+      io.stdout.write(pickupParitySql(argv[1]));
+      return 0;
+    } catch (error) {
+      io.stderr.write(`Cannot print pickup parity SQL: ${error.message}\n`);
+      return 2;
+    }
   }
   if ((argv[0] === '--card-size-report' || argv[0] === '--pickup-report') && argv.length <= 2) {
     try {
