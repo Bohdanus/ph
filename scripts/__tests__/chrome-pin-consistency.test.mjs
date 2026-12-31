@@ -1,0 +1,88 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { describe, expect, it } from 'vitest';
+import { parse as parseYaml } from 'yaml';
+
+import { CHROME_FOR_TESTING_VERSION } from '../chrome-for-testing.ts';
+
+const WORKFLOWS_DIRECTORY = join(import.meta.dirname, '..', '..', '.github', 'workflows');
+const WORKFLOWS = [
+  ['capture-linux-baselines.yml', 'capture'],
+  ['capture-platform-export-baselines.yml', 'capture'],
+  ['focused-e2e.yml', 'focused-e2e'],
+];
+
+const PIN_NAME = 'PLAYWRIGHT_CHROME_VERSION';
+const PIN_INPUT = '${{ env.PLAYWRIGHT_CHROME_VERSION }}';
+const VERSION_CHECK =
+  "${{ steps.setup-chrome.outputs.chrome-version != env.PLAYWRIGHT_CHROME_VERSION || steps.setup-chrome.outputs.chrome-path == '' }}";
+
+const readWorkflow = (workflow) => readFileSync(join(WORKFLOWS_DIRECTORY, workflow), 'utf8');
+
+function expectPinWiring(source, jobId) {
+  const job = parseYaml(source).jobs?.[jobId];
+  expect(job?.env?.[PIN_NAME], `${jobId} job env pin`).toBe(CHROME_FOR_TESTING_VERSION);
+
+  const steps = job?.steps ?? [];
+  const setup = steps.filter((step) => step.id === 'setup-chrome');
+  expect(setup, `${jobId} setup-chrome step`).toHaveLength(1);
+  const [install] = setup;
+  expect(install.uses, `${jobId} Chrome setup action`).toMatch(/^browser-actions\/setup-chrome@[a-f0-9]{40}$/);
+  expect(install.with?.['chrome-version'], `${jobId} Chrome action input`).toBe(PIN_INPUT);
+  expect(install.env?.[PIN_NAME], `${jobId} Chrome action must use the job env pin`).toBeUndefined();
+
+  const checks = steps.filter((step) => step.name === 'Verify pinned Chrome version');
+  expect(checks, `${jobId} actual version check`).toHaveLength(1);
+  const [check] = checks;
+  expect(steps.indexOf(check)).toBeGreaterThan(steps.indexOf(install));
+  expect(check.if?.replace(/\s+/g, ''), `${jobId} browser version and path check`).toBe(
+    VERSION_CHECK.replace(/\s+/g, '')
+  );
+  expect(check.env?.[PIN_NAME], `${jobId} verification must use the job env pin`).toBeUndefined();
+  expect(check.run?.trim(), `${jobId} browser mismatch fails the job`).toBe('exit 1');
+  expect(check['continue-on-error'] ?? false, `${jobId} browser check must be required`).toBe(false);
+}
+
+function replaceOnce(source, from, to) {
+  expect(source.split(from)).toHaveLength(2);
+  return source.replace(from, to);
+}
+
+describe('Chrome for Testing pin', () => {
+  it.each(WORKFLOWS)('installs and verifies the exported Chrome pin in %s', (workflow, job) => {
+    expectPinWiring(readWorkflow(workflow), job);
+  });
+
+  it('accepts a separate version literal, IPv4 comment and CRLF in the workflow', () => {
+    const source = readWorkflow('focused-e2e.yml');
+    const pinBlock = `\n    env:\n      ${PIN_NAME}:`;
+    const withUnrelatedVersion = replaceOnce(
+      source,
+      pinBlock,
+      "\n    env:\n      UNRELATED_VERSION: '12.3.4.5' # Example address 192.0.2.10\n      " + PIN_NAME + ':'
+    ).replace(/\r?\n/g, '\r\n');
+    expectPinWiring(withUnrelatedVersion, 'focused-e2e');
+  });
+
+  it.each([
+    ['a disconnected Chrome input', `chrome-version: ${PIN_INPUT}`, 'chrome-version: latest', /Chrome action input/],
+    [
+      'a missing env pin',
+      `${PIN_NAME}: '${CHROME_FOR_TESTING_VERSION}'`,
+      `OTHER_PIN: '${CHROME_FOR_TESTING_VERSION}'`,
+      /job env pin/,
+    ],
+    ['a different env pin', `${PIN_NAME}: '${CHROME_FOR_TESTING_VERSION}'`, `${PIN_NAME}: '1.2.3.4'`, /job env pin/],
+    ['a disconnected version check', VERSION_CHECK, '${{ false }}', /browser version and path check/],
+    [
+      'a version check that cannot fail the job',
+      `${VERSION_CHECK}\n        run: exit 1`,
+      `${VERSION_CHECK}\n        run: exit 0`,
+      /browser mismatch fails/,
+    ],
+  ])('refuses %s even with the rest of the workflow intact', (_reason, from, to, diagnostic) => {
+    const source = replaceOnce(readWorkflow('focused-e2e.yml'), from, to);
+    expect(() => expectPinWiring(source, 'focused-e2e')).toThrow(diagnostic);
+  });
+});
