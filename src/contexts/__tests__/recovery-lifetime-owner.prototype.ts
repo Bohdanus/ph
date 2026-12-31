@@ -18,7 +18,7 @@ export type LifetimeEvent<Source> =
   | { kind: 'activated'; lifetime: object | null }
   /**
    * A state that is not on disk was accepted for this document. Also to be announced when a state can be pinned
-   * again after `pinAccepted` answered null: nothing else brings the capture back.
+   * again after `pinAccepted` answered null: only this, or a return to the document, brings the capture back.
    */
   | { kind: 'changed'; lifetime: object }
   /**
