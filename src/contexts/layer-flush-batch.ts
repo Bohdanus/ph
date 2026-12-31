@@ -52,6 +52,11 @@
  * revision that moves between two dispatches is the caller's to detect. A test against the real reducer/dispatcher is the
  * integration owner's gate, not covered here.
  *
+ * DO NOT WIRE THE PROPOSAL BELOW AS WRITTEN (PEMSG-10974, PEWORK-1984). The first row carries every prepared layer, so a
+ * refusal at a later row leaves pixels published that no History step records. The same holds for a preview that
+ * normalizes to no row but changed pixels. Each row has to publish only its own layer, and consume its own exact preview,
+ * once it is accepted.
+ *
  * INTEGRATION (proposal for the single owner of useLayer/StoreContext, NOT applied): in `commitDirtyTool` replace the
  * collect-and-dispatch loop with `const batch = prepareLayerFlushBatch({...})`; on `refused` return null WITHOUT touching
  * `previewLayersRef`; on `prepared` follow `batch.publication`: `rows` dispatches `batch.rows` in order (row 0 carries
