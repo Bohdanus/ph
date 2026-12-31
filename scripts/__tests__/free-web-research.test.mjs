@@ -232,6 +232,9 @@ describe('CLI: integration with mocked deps', () => {
     expect(completeImpl).toHaveBeenCalled();
     const output = stdout.write.mock.calls.map((c) => c[0]).join('');
     const result = JSON.parse(output);
+    expect(Object.keys(result).sort()).toEqual(
+      ['url', 'prompt', 'source', 'model', 'finishReason', 'usage', 'content', 'degraded'].sort()
+    );
     expect(result.content).toContain('This is a test summary.');
   });
 
@@ -372,6 +375,198 @@ describe('CLI: integration with mocked deps', () => {
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
+  });
+
+  it('writes JSON only to the selected file when --json and --output-file are combined', async () => {
+    const outputPath = 'out.json';
+    const stdout = { write: vi.fn() };
+    const stderr = { write: vi.fn() };
+    const writeFileFn = vi.fn().mockResolvedValue(undefined);
+    const fetchUrlImpl = vi.fn().mockResolvedValue('Test content');
+    const completeImpl = vi.fn().mockResolvedValue({
+      source: 'kilo',
+      model: 'test-free-model',
+      content: 'Summary 🙂',
+      finishReason: 'stop',
+      usage: { prompt_tokens: 3, completion_tokens: 2 },
+    });
+
+    const code = await main(['https://example.com', '--json', '--output-file', outputPath], {
+      fetchUrlImpl,
+      completeImpl,
+      writeFileFn,
+      stdout,
+      stderr,
+    });
+
+    expect(code).toBe(0);
+    expect(writeFileFn).toHaveBeenCalledWith(outputPath, expect.any(String), 'utf8');
+    expect(JSON.parse(writeFileFn.mock.calls[0][1])).toEqual({
+      url: 'https://example.com/',
+      prompt: null,
+      source: 'kilo',
+      model: 'test-free-model',
+      finishReason: 'stop',
+      usage: { prompt_tokens: 3, completion_tokens: 2 },
+      content: 'Summary 🙂',
+      degraded: false,
+    });
+    expect(stdout.write).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { byteLength: 65_536, expectedCode: 0 },
+    { byteLength: 65_537, expectedCode: 4 },
+  ])('applies the UTF-8 byte limit to serialized JSON at $byteLength bytes', async ({ byteLength, expectedCode }) => {
+    const outputPath = 'out.json';
+    const stdout = { write: vi.fn() };
+    const stderr = { write: vi.fn() };
+    const writeFileFn = vi.fn().mockResolvedValue(undefined);
+    const prefix = '🙂';
+    const payload = {
+      url: 'https://example.com/',
+      prompt: null,
+      source: 'kilo',
+      model: 'test-free-model',
+      finishReason: 'stop',
+      usage: null,
+      content: prefix,
+      degraded: false,
+    };
+    const serializedPrefix = `${JSON.stringify(payload, null, 2)}\n`;
+    const content = `${prefix}${'x'.repeat(byteLength - Buffer.byteLength(serializedPrefix, 'utf8'))}`;
+    payload.content = content;
+    const expected = `${JSON.stringify(payload, null, 2)}\n`;
+    expect(Buffer.byteLength(expected, 'utf8')).toBe(byteLength);
+
+    const code = await main(['https://example.com', '--json', '-o', outputPath], {
+      fetchUrlImpl: vi.fn().mockResolvedValue('Test content'),
+      completeImpl: vi.fn().mockResolvedValue({
+        source: 'kilo',
+        model: 'test-free-model',
+        content,
+        finishReason: 'stop',
+        usage: null,
+      }),
+      writeFileFn,
+      stdout,
+      stderr,
+    });
+
+    expect(code).toBe(expectedCode);
+    if (expectedCode === 0) {
+      expect(writeFileFn).toHaveBeenCalledWith(outputPath, expected, 'utf8');
+    } else {
+      expect(writeFileFn).not.toHaveBeenCalled();
+      expect(stdout.write).not.toHaveBeenCalled();
+      expect(stderr.write).toHaveBeenCalledWith(expect.stringContaining('65536 byte limit'));
+    }
+  });
+
+  it.each([
+    { byteLength: 65_536, expectedCode: 0 },
+    { byteLength: 65_537, expectedCode: 4 },
+  ])('applies the UTF-8 byte limit to text files at $byteLength bytes', async ({ byteLength, expectedCode }) => {
+    const outputPath = 'out.txt';
+    const stdout = { write: vi.fn() };
+    const stderr = { write: vi.fn() };
+    const writeFileFn = vi.fn().mockResolvedValue(undefined);
+    const emptyReport = `URL: https://example.com/\nSource: kilo/test-free-model\nFinish reason: stop\nUsage: null\n\n\n\n`;
+    const content = 'x'.repeat(byteLength - Buffer.byteLength(emptyReport, 'utf8'));
+    const expected = emptyReport.replace(/\n{4}$/, `\n\n\n${content}\n`);
+    expect(Buffer.byteLength(expected, 'utf8')).toBe(byteLength);
+
+    const code = await main(['https://example.com', '-o', outputPath], {
+      fetchUrlImpl: vi.fn().mockResolvedValue('Test content'),
+      completeImpl: vi.fn().mockResolvedValue({
+        source: 'kilo',
+        model: 'test-free-model',
+        content,
+        finishReason: 'stop',
+        usage: null,
+      }),
+      writeFileFn,
+      stdout,
+      stderr,
+    });
+
+    expect(code).toBe(expectedCode);
+    if (expectedCode === 0) {
+      expect(writeFileFn).toHaveBeenCalledWith(outputPath, expected, 'utf8');
+    } else {
+      expect(writeFileFn).not.toHaveBeenCalled();
+      expect(stdout.write).not.toHaveBeenCalled();
+      expect(stderr.write).toHaveBeenCalledWith(expect.stringContaining('65536 byte limit'));
+    }
+  });
+
+  it.each([
+    { outputArgs: [], outputPath: null },
+    { outputArgs: ['--output-file', 'out.json'], outputPath: 'out.json' },
+  ])('signals degraded raw-excerpt fallback for JSON $outputArgs', async ({ outputArgs, outputPath }) => {
+    const stdout = { write: vi.fn() };
+    const stderr = { write: vi.fn() };
+    const writeFileFn = vi.fn().mockResolvedValue(undefined);
+    const code = await main(['https://example.com', '--json', ...outputArgs], {
+      fetchUrlImpl: vi.fn().mockResolvedValue('Raw page excerpt'),
+      completeImpl: vi.fn().mockRejectedValue(new Error('no free models')),
+      writeFileFn,
+      stdout,
+      stderr,
+    });
+
+    expect(code).toBe(5);
+    expect(stderr.write).toHaveBeenCalledWith(expect.stringContaining('raw page excerpt'));
+    const serialized = outputPath ? writeFileFn.mock.calls[0]?.[1] : stdout.write.mock.calls[0]?.[0];
+    expect(serialized).toBeDefined();
+    expect(JSON.parse(serialized)).toMatchObject({ content: 'Raw page excerpt', degraded: true });
+    if (outputPath) expect(writeFileFn).toHaveBeenCalledWith(outputPath, serialized, 'utf8');
+    else expect(writeFileFn).not.toHaveBeenCalled();
+    if (outputPath) expect(stdout.write).not.toHaveBeenCalled();
+  });
+
+  it('marks degraded text fallback in the report and on stderr', async () => {
+    const stdout = { write: vi.fn() };
+    const stderr = { write: vi.fn() };
+    const code = await main(['https://example.com'], {
+      fetchUrlImpl: vi.fn().mockResolvedValue('Raw page excerpt'),
+      completeImpl: vi.fn().mockRejectedValue(new Error('no free models')),
+      stdout,
+      stderr,
+    });
+
+    expect(code).toBe(5);
+    expect(stdout.write.mock.calls.map(([chunk]) => chunk).join('')).toContain(
+      'DEGRADED: raw page excerpt; free-model summary unavailable.'
+    );
+    expect(stderr.write).toHaveBeenCalledWith(expect.stringContaining('raw page excerpt'));
+  });
+
+  it.each([
+    { mode: 'JSON', flags: ['--json'], failure: new Error('disk full') },
+    { mode: 'text', flags: [], failure: 'disk full' },
+  ])('reports a $mode file write failure without emitting success or stdout', async ({ flags, failure }) => {
+    const stdout = { write: vi.fn() };
+    const stderr = { write: vi.fn() };
+    const writeFileFn = vi.fn().mockRejectedValue(failure);
+    const code = await main(['https://example.com', ...flags, '-o', 'out.json'], {
+      fetchUrlImpl: vi.fn().mockResolvedValue('Test content'),
+      completeImpl: vi.fn().mockResolvedValue({
+        source: 'kilo',
+        model: 'test-free-model',
+        content: 'Summary result',
+        finishReason: 'stop',
+        usage: null,
+      }),
+      writeFileFn,
+      stdout,
+      stderr,
+    });
+
+    expect(code).toBe(1);
+    expect(stderr.write).toHaveBeenCalledWith(expect.stringContaining('Unable to write report to out.json: disk full'));
+    expect(stderr.write).not.toHaveBeenCalledWith(expect.stringContaining('Results written to'));
+    expect(stdout.write).not.toHaveBeenCalled();
   });
 
   it('falls back to truncated content when free model fails', async () => {
