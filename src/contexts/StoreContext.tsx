@@ -741,6 +741,66 @@ export const FOREGROUND_ACTION_POLICY = {
   SET_DURABLE_PRESENTATION: 'settle',
 } as const satisfies Record<StoreAction['type'], 'owner' | 'settle'>;
 
+/**
+ * What each action kind may do while a semantic command (a History command) holds the page, waiting for an earlier holder or not
+ * (PEWORK-1672, PEMSG-10978, PEMSG-11124, PEMSG-11198). The command is the only writer: an independent write that lands beside it,
+ * or between its steps, would be replayed over or lost, so every kind that is not the command's own is decided here:
+ *  - 'refused': refused unless it is the exact action the command permitted for itself, once (`EditorAuthority.permit`). Every
+ *    'owner' kind, and the 'settle' kinds that are a generic state change rather than a settlement: the durable status (it clears
+ *    the accepted projection; only the command's own terminal recovery reports it), the selection clipboard (no substitute for a
+ *    Copy while the command owns the page; a Copy that already finished has dispatched before the page was taken) and the cancel of
+ *    a selection draft (no new draft starts, and a stale cancel is not the command's).
+ *  - 'allowed': what only settles an earlier owner's obligation, or is no document's state. The presentation kinds finish or
+ *    discard what an earlier optional holder had already issued (no new producer is admitted while the page is held, so nothing new
+ *    arrives), the save and parked-release kinds act only on the exact receipt of an operation that was already accepted, and the
+ *    colours belong to no document, so a colour change neither waits nor supersedes the command.
+ *  - 'leased': the adoption of rasters is admitted only when it is the leased release of an adoption that already holds them: giving
+ *    them back must stay reachable, and a raw adoption is a publication of the document.
+ * The record is exhaustive, so a new kind does not compile until it is decided here, and a kind that the foreground policy calls an
+ * 'owner' write cannot be 'allowed' (the census in StoreContext.operation-admission pins that).
+ */
+export const OPERATION_ACTION_POLICY = {
+  SET_HAS_IMAGE: 'refused',
+  SET_HAS_UNSAVED_CHANGES: 'refused',
+  SET_FILE_NAME: 'refused',
+  SET_ORIGINAL_IMAGE: 'refused',
+  SET_SIZE: 'refused',
+  SET_TOOL_NAME: 'refused',
+  SET_LAYERS: 'refused',
+  SET_ACTIVE_LAYER: 'refused',
+  ADD_LAYER: 'refused',
+  PROMOTE_LAYER_PRESENTATIONS: 'allowed',
+  REORDER_LAYERS: 'refused',
+  BATCH_UPDATES: 'refused',
+  APPLY_SAVE_RECEIPT: 'allowed',
+  COMMIT_DOCUMENT_EDIT: 'refused',
+  APPLY_HISTORY_REPLAY: 'refused',
+  REPLACE_DOCUMENT: 'refused',
+  SWITCH_DOCUMENT: 'refused',
+  RELEASE_PARKED_DOCUMENT: 'allowed',
+  CLOSE_LIVE_DOCUMENT: 'refused',
+  PARK_LIVE_DOCUMENT: 'refused',
+  SET_DURABLE_STATUS: 'refused',
+  SET_COLOR: 'allowed',
+  SET_BACKGROUND_COLOR: 'allowed',
+  SWAP_COLORS: 'allowed',
+  RESET_COLORS: 'allowed',
+  SET_SELECTIONS: 'refused',
+  ADD_SELECTION: 'refused',
+  COMMIT_SELECTION: 'refused',
+  UPDATE_SELECTION: 'refused',
+  MOVE_SELECTION: 'refused',
+  SET_ACTIVE_SELECTION: 'refused',
+  START_SELECTION_DRAFT: 'refused',
+  CANCEL_SELECTION_DRAFT: 'refused',
+  SET_SELECTION_CLIPBOARD: 'refused',
+  MARK_SELECTION_COPIED: 'refused',
+  CLEAR_SELECTIONS: 'refused',
+  PUBLISH_RUNTIME_PRESENTATION: 'refused',
+  ADOPT_LAYER_BITMAPS: 'leased',
+  SET_DURABLE_PRESENTATION: 'allowed',
+} as const satisfies Record<StoreAction['type'], 'refused' | 'allowed' | 'leased'>;
+
 type UninterceptedActionType = Exclude<StoreAction['type'], (typeof INTERCEPTED_STORE_ACTION_TYPES)[number]>;
 
 /** Photoshop's Default Foreground and Background Colors: black over white. */
@@ -2420,6 +2480,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     if (FOREGROUND_ACTION_POLICY[action.type] === 'owner' && isReleasingBackings()) {
       console.warn(`Refused ${action.type}: the releases of the previous transition have not finished`);
       return;
+    }
+    // While a semantic command holds the page, in any Store of it, only the exact write that it permitted for itself changes the
+    // document or its status (see OPERATION_ACTION_POLICY). Refused, not queued, before any grant or receipt is spent. Inert when no
+    // command holds the page, which is every moment until one is issued.
+    if (pageView().operationHeld()) {
+      const kind = OPERATION_ACTION_POLICY[action.type];
+      if ((kind === 'refused' || (kind === 'leased' && !isLeasedAdoption)) && !authority.takePermit(action as Action)) {
+        console.warn(`Refused ${action.type}: a command holds the page`);
+        return;
+      }
     }
     // While a foreground decode holds the page only its own publication edits the document (PEWORK-1749). Inert when nothing decodes.
     if (FOREGROUND_ACTION_POLICY[action.type] === 'owner' && !foregroundAdmits()) {

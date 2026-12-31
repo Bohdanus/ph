@@ -68,6 +68,29 @@ describe('an operation that holds the page', () => {
     expect(operation.isHeld()).toBe(false);
   });
 
+  it('says that an operation holds the page while it does, waiting or not, and not for other heavy work or after it ended', () => {
+    const scope = createOpenPhysicalScope();
+    expect(scope.operationHeld()).toBe(false);
+    const earlier = scope.holdHeavy('background presentation', { optional: true });
+    expect(scope.operationHeld(), 'heavy work is not an operation').toBe(false);
+    const operation = held(scope.holdOperation('undo'));
+    expect(operation.pending()).toBe(true);
+    expect(scope.operationHeld(), 'a waiting operation holds the page').toBe(true);
+    earlier?.();
+    expect(operation.pending()).toBe(false);
+    expect(scope.operationHeld()).toBe(true);
+    operation.release();
+    expect(scope.operationHeld()).toBe(false);
+  });
+
+  it('says it no more after a reset of the page', () => {
+    const scope = createOpenPhysicalScope();
+    held(scope.holdOperation('undo'));
+    expect(scope.operationHeld()).toBe(true);
+    resetOpenPhysicalScopeForTests(scope);
+    expect(scope.operationHeld()).toBe(false);
+  });
+
   it('attaches the children of a composer to its owner while it is active', () => {
     const scope = openPhysicalScope();
     const operation = held(scope.holdOperation('undo'));
