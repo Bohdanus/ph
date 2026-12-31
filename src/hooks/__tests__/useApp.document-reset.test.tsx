@@ -871,6 +871,13 @@ describe('opening an image kills the outgoing document history and layers', () =
     const freed = vi.fn();
     const data = { fileName: 'photo.png', image: Object.assign(createImage(64, 48), { removeAttribute: freed }) };
     const { claim, lane } = await claimOf(data);
+    const baselineHolders = () =>
+      new Set(
+        getAssetRegistry()
+          .censusHoldings()
+          .assets.flatMap((asset) => asset.baselineDocumentIds)
+      );
+    const holdersBefore = baselineHolders();
     const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument').mockImplementation(() => {
       throw new Error('the outgoing document could not be disposed');
     });
@@ -890,7 +897,68 @@ describe('opening an image kills the outgoing document history and layers', () =
     expect(result.current.store.documentId).toBe(before);
     expect(claim.receipt.accepted()).toBe(false);
     expect(claim.receipt.admits()).toBe(true);
+    // The replacement that was never published registered baselines for its document while it converted; none of them stays.
+    expect([...baselineHolders()].filter((id) => !holdersBefore.has(id))).toEqual([]);
     // The publication that failed is over: a refusal now is made at once and frees what nobody holds.
+    claim.release('refused');
+    expect(claim.isLive()).toBe(false);
+    expect(freed).toHaveBeenCalled();
+    lane.unmount();
+  });
+
+  it('says the disposal failure and releases the claim even when the rollback of the refused replacement also fails', async () => {
+    const result = setup();
+    await seedOutgoingDocument(result);
+    const before = result.current.store.documentId;
+    const freed = vi.fn();
+    const data = { fileName: 'photo.png', image: Object.assign(createImage(64, 48), { removeAttribute: freed }) };
+    const { claim, lane } = await claimOf(data);
+    const registry = getAssetRegistry();
+    const begin = registry.beginDocumentAssetTransaction.bind(registry);
+    const rollbacks = vi.fn();
+    const transaction = vi.spyOn(registry, 'beginDocumentAssetTransaction').mockImplementation((id) => {
+      const real = begin(id);
+      return {
+        commit: real.commit,
+        rollback: () => {
+          real.rollback();
+          rollbacks(id);
+          throw new Error('the rollback could not be completed');
+        },
+      };
+    });
+    const dispose = vi.spyOn(registry, 'disposeDocument').mockImplementation(() => {
+      throw new Error('the outgoing document could not be disposed');
+    });
+    const report = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    let thrown: unknown;
+    let reported: unknown[][] = [];
+    try {
+      await act(async () => {
+        try {
+          await result.current.app.setImageFromUpload(claim.data, withClaim(claim));
+        } catch (error) {
+          thrown = error;
+        }
+      });
+    } finally {
+      reported = [...report.mock.calls];
+      dispose.mockRestore();
+      transaction.mockRestore();
+      report.mockRestore();
+    }
+    // The replacement was refused and its registrations rolled back (and the rollback's own failure was reported, not thrown).
+    expect(rollbacks).toHaveBeenCalled();
+    expect(result.current.store.documentId).toBe(before);
+    expect(claim.receipt.accepted()).toBe(false);
+    // The error that was leaving is the one that arrives, and the rollback's own failure was reported rather than thrown.
+    expect(thrown).toBeInstanceOf(Error);
+    expect((thrown as Error).message).toContain('could not be disposed');
+    expect(reported).toContainEqual([
+      'Unable to settle the assets of a durable conversion',
+      expect.objectContaining({ message: 'the rollback could not be completed' }),
+    ]);
+    // The publication section is closed whatever the rollback did: a refusal now is made at once and frees what nobody holds.
     claim.release('refused');
     expect(claim.isLive()).toBe(false);
     expect(freed).toHaveBeenCalled();
@@ -959,6 +1027,98 @@ describe('opening an image kills the outgoing document history and layers', () =
       // its own desired-red witness, not a condition of this guard control.
       if (target !== null && target !== result.current.store.getCurrentState().documentId)
         registry.disposeDocument(target);
+    }
+  });
+
+  it('does not retain an unpublished target registry owner when the claim is released during its actual history conversion', async () => {
+    const result = setup();
+    await seedOutgoingDocument(result);
+    const before = result.current.store.getCurrentState();
+    const data = { fileName: 'photo.png', image: Object.assign(createImage(64, 48), { removeAttribute: vi.fn() }) };
+    const { claim, lane } = await claimOf(data);
+    const registry = getAssetRegistry();
+    const register = registry.registerBaseline.bind(registry);
+    let target: string | null = null;
+    const spy = vi.spyOn(registry, 'registerBaseline').mockImplementation((id, bitmap, options) => {
+      const asset = register(id, bitmap, options);
+      if (id !== before.documentId && target === null) {
+        target = id;
+        claim.release('refused');
+      }
+      return asset;
+    });
+    let accepted: boolean | undefined;
+    try {
+      await act(async () => {
+        accepted = await result.current.app.setImageFromUpload(claim.data, withClaim(claim));
+      });
+      expect(target).not.toBeNull();
+      const orphan = registry.censusHoldings().assets.filter((asset) => asset.baselineDocumentIds.includes(target!));
+      expect({
+        accepted,
+        receipt: claim.receipt.accepted(),
+        sameDocument: result.current.store.getCurrentState().documentId === before.documentId,
+        sameHistory: result.current.store.getCurrentState().history === before.history,
+        targetRetains: orphan.length,
+      }).toEqual({ accepted: false, receipt: false, sameDocument: true, sameHistory: true, targetRetains: 0 });
+    } finally {
+      spy.mockRestore();
+      claim.release('refused');
+      lane.unmount();
+      if (target !== null && target !== result.current.store.getCurrentState().documentId)
+        registry.disposeDocument(target);
+    }
+  });
+
+  it('a refused Open leaves no baseline of the file it refused in the registry', async () => {
+    const result = setup();
+    await seedOutgoingDocument(result);
+    const before = result.current.store.getCurrentState();
+    const original = Object.assign(document.createElement('canvas'), { width: 20, height: 30 });
+    const psdDoc = createPsdDocument();
+    psdDoc.layers['psd-raster'].source = {
+      kind: 'image',
+      bitmap: original,
+      pos: { x: 0, y: 0, width: 20, height: 30 },
+    };
+    const bitmap = { width: 20, height: 30, close: vi.fn() } as unknown as ImageBitmap;
+    vi.stubGlobal(
+      'createImageBitmap',
+      vi.fn(async () => bitmap)
+    );
+    const { claim, lane } = await claimOf({ fileName: 'refused.psd', document: psdDoc });
+    const registry = getAssetRegistry();
+    const real = registry.registerBaseline.bind(registry);
+    let candidate: string | undefined;
+    const register = vi.spyOn(registry, 'registerBaseline').mockImplementation((id, backing, options) => {
+      const registered = real(id, backing, options);
+      if (id !== before.documentId && !candidate) {
+        candidate = id;
+        claim.release('refused');
+      }
+      return registered;
+    });
+    try {
+      let opened: boolean | undefined;
+      try {
+        await act(async () => {
+          opened = await result.current.app.setImageFromUpload(claim.data, withClaim(claim));
+        });
+      } catch {
+        /* a refused replacement may throw */
+      }
+      expect(candidate).toBeDefined();
+      expect(opened).not.toBe(true);
+      expect(result.current.store.getCurrentState()).toBe(before);
+      expect(claim.receipt.accepted()).toBe(false);
+      const retained = registry.censusHoldings().assets.filter((a) => a.baselineDocumentIds.includes(candidate!));
+      expect(bitmap.close).toHaveBeenCalledOnce();
+      expect(retained.map((asset) => ({ exact: asset.bitmap === bitmap, count: asset.retainCount }))).toEqual([]);
+    } finally {
+      register.mockRestore();
+      claim.release('refused');
+      lane.unmount();
+      if (candidate) registry.disposeDocument(candidate);
     }
   });
 

@@ -3,8 +3,9 @@
  * owner that replaced it is still registered. Once that owner unmounts, nothing can ever settle the debt, and every later
  * Open is refused until a reload.
  *
- * The `it.fails` case states the wanted behaviour and turns red once it holds: make it ordinary and delete the case that
- * pins today's behaviour.
+ * The `it.fails` cases state the wanted behaviour and turn red once it holds: make them ordinary and delete the cases that
+ * pin today's behaviour. A new surface on the same ref is its own case: letting a retry through only while no owner is
+ * registered for the ref would satisfy the first and leave that one stuck.
  */
 import { cleanup, render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -27,7 +28,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** A mounted surface whose outgoing canvas would not empty at publication, and now would. */
+/** A mounted surface whose outgoing canvas would not empty at publication, and still will not until `lift`. */
 function publishedWithACanvasOwed() {
   const ref = { current: null as HTMLCanvasElement | null };
   const view = render(<DocumentSurface surfaceRef={ref} data-testid="surface" />);
@@ -49,9 +50,22 @@ function publishedWithACanvasOwed() {
   publishDocumentSurfaces(ref, 'next');
   expect(ref.current).not.toBe(old);
   expect(openPhysicalScope().hasUnsettledMemory()).toBe(true);
-  stuck = false;
+  const lift = () => {
+    stuck = false;
+  };
   const dimensions = () => [old.width, old.height];
-  return { view, dimensions };
+  return { view, ref, dimensions, lift };
+}
+
+/** The same ref gets a new surface, as when the host is remounted. */
+function remountOnTheSameRef({ view, ref }: ReturnType<typeof publishedWithACanvasOwed>) {
+  const before = ref.current;
+  view.rerender(<DocumentSurface key="next" surfaceRef={ref} data-testid="surface" />);
+  const next = ref.current!;
+  expect(next).not.toBe(before);
+  next.width = 7;
+  next.height = 4;
+  return () => [next.width, next.height];
 }
 
 /** How many times an Open got as far as the decoder. */
@@ -68,13 +82,16 @@ async function openStarts() {
 
 describe('a canvas owed by a published surface', () => {
   it('is emptied by a retry while its surface is still mounted', async () => {
-    const { dimensions } = publishedWithACanvasOwed();
+    const { dimensions, lift } = publishedWithACanvasOwed();
+    expect(await openStarts()).toBe(0);
+    lift();
     expect(await openStarts()).toBe(1);
     expect(dimensions()).toEqual([0, 0]);
   });
 
   it('PEWORK-1946, as it is today: unmounted first, it is never emptied and later Opens stay refused', async () => {
-    const { view, dimensions } = publishedWithACanvasOwed();
+    const { view, dimensions, lift } = publishedWithACanvasOwed();
+    lift();
     view.unmount();
     render(<DocumentSurface surfaceRef={{ current: null }} data-testid="remounted" />);
     expect(await openStarts()).toBe(0);
@@ -83,9 +100,32 @@ describe('a canvas owed by a published surface', () => {
   });
 
   it.fails('PEWORK-1946: unmounted first, a later retry still empties it and admits an Open', async () => {
-    const { view, dimensions } = publishedWithACanvasOwed();
+    const { view, dimensions, lift } = publishedWithACanvasOwed();
+    lift();
     view.unmount();
     expect(await openStarts()).toBe(1);
     expect(dimensions()).toEqual([0, 0]);
   });
+
+  it('PEWORK-1946, as it is today: a new surface on the same ref leaves the outgoing canvas owed', async () => {
+    const surface = publishedWithACanvasOwed();
+    const current = remountOnTheSameRef(surface);
+    surface.lift();
+    expect(await openStarts()).toBe(0);
+    expect(surface.dimensions()).toEqual([3, 2]);
+    expect(current()).toEqual([7, 4]);
+  });
+
+  it.fails(
+    'PEWORK-1946: after a remount on the same ref, Opens wait for the old canvas and spare the new one',
+    async () => {
+      const surface = publishedWithACanvasOwed();
+      const current = remountOnTheSameRef(surface);
+      expect(await openStarts()).toBe(0);
+      surface.lift();
+      expect(await openStarts()).toBe(1);
+      expect(surface.dimensions()).toEqual([0, 0]);
+      expect(current()).toEqual([7, 4]);
+    }
+  );
 });
