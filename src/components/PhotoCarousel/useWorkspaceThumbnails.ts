@@ -163,11 +163,12 @@ export function useWorkspaceThumbnails(sessions: readonly Session[], paused: boo
   // After every commit: the canvas area paints in a layout effect, which has run by now, and the store, which this reads,
   // re-renders the caller for every change that repaints.
   useEffect(() => {
-    if (!enabled) return;
+    // Off, nothing is copied; a copy still held, of a photo since closed, is still dropped.
+    if (!enabled && derivatives.getSnapshot().size === 0) return;
     const { sessions: open, activeId } = owner.workspace.getSnapshot();
     derivatives.update(
       open,
-      paused ? undefined : open.find((session) => session.id === activeId),
+      paused || !enabled ? undefined : open.find((session) => session.id === activeId),
       store.canvasRef.current,
       store.getCurrentState().documentId
     );

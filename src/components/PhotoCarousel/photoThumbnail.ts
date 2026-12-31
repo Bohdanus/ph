@@ -136,6 +136,8 @@ type Entry = {
   failedVersion?: number | string;
   timer: ReturnType<typeof setTimeout> | null;
   ready: boolean;
+  /** The request whose source was found freed: any other request for the photo is due, also at the same version. */
+  freed?: ThumbnailRequest;
   /** Place in the line for the encoder; the smallest due one goes next. */
   turn: number;
 };
@@ -190,7 +192,13 @@ export class ThumbnailCache {
       if (!entry) {
         const turn = ++this.turns;
         this.entries.set(request.id, { version: request.version, url: null, timer: null, ready: true, turn });
-      } else if (entry.version !== request.version) {
+        continue;
+      }
+      if (entry.freed !== undefined && entry.freed !== request) {
+        entry.freed = undefined;
+        entry.ready = true;
+      }
+      if (entry.version !== request.version) {
         entry.version = request.version;
         // New pixels: keep showing the old thumbnail and redraw once edits have settled. A photo that never had one
         // gets it straight away.
@@ -261,6 +269,7 @@ export class ThumbnailCache {
     const giveBack = request.borrow ? request.borrow() : () => {};
     if (!giveBack) {
       entry.ready = false;
+      entry.freed = request;
       return this.pump();
     }
     const generation = this.generation;

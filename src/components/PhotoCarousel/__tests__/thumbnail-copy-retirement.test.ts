@@ -23,7 +23,7 @@ let canvas: HTMLCanvasElement;
 let derivatives: Derivatives;
 let cache: ThumbnailCache;
 /** The encodes under way, oldest first: what each reads, its size when the read began, and how to finish it. */
-let encodes: { source: HTMLCanvasElement; width: number; finish: () => void }[];
+let encodes: { source: HTMLCanvasElement; width: number; finish: () => void; fail: () => void }[];
 let revoked: string[];
 let urls: number;
 
@@ -58,9 +58,11 @@ beforeEach(() => {
   cache = new ThumbnailCache(
     {
       render: (source: ThumbnailSource) =>
-        new Promise<Blob>((resolve) => {
+        new Promise<Blob>((resolve, reject) => {
           const copy = source as HTMLCanvasElement;
-          encodes.push({ source: copy, width: copy.width, finish: () => resolve(new Blob()) });
+          const finishIt = () => resolve(new Blob());
+          const failIt = () => reject(new Error('encoding failed'));
+          encodes.push({ source: copy, width: copy.width, finish: finishIt, fail: failIt });
         }),
       createObjectURL: () => `blob:${++urls}`,
       revokeObjectURL: (url) => void revoked.push(url),
@@ -96,6 +98,30 @@ describe('the life of a thumbnail copy', () => {
     expect(revoked).toEqual(['blob:1']);
     expect(cache.getSnapshot().get(thumbnailKey(a))).toBe('blob:2');
     expect([first, second, third].map(freed)).toEqual([1, 1, 0]);
+  });
+
+  it('frees a replaced copy also when the encode that was reading it fails', async () => {
+    const first = paint(a);
+    paint(a);
+
+    encodes[0]!.fail();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(sizeOf(first)).toEqual([0, 0]);
+    expect(freed(first)).toBe(1);
+  });
+
+  it('draws the successor of a freed copy even when it carries the same version', async () => {
+    const source = document.createElement('canvas');
+    source.width = 256;
+    source.height = 128;
+    const request = { id: 'one', source, width: 256, height: 128, version: 7 };
+    cache.sync([{ ...request, borrow: () => null }]);
+    expect(encodes).toHaveLength(0);
+
+    cache.sync([{ ...request, borrow: () => () => {} }]);
+
+    expect(encodes).toHaveLength(1);
   });
 
   it('frees the copy of a photo closed during its encode, and leaves the other photo its picture', async () => {
