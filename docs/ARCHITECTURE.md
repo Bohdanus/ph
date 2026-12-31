@@ -172,8 +172,9 @@ for acceptance and the resource owner for settlement.
 | Allocation, retirement and editor teardown | The physical scope tracks outstanding retirement. An export render target can fail before the caller receives its backing. Workspace census charges also need an exact editor-lifetime teardown. Parked teardown can return a charge while its bitmap still awaits retirement. | Bind fresh backing to its owner at creation before growth or native work. Keep the Save grant through encoder settlement. On failure and teardown, preserve the exact obligation until it settles or transfers, including with numerical policy absent. Each child settles on its own effect and the aggregate waits for its own children. Retry only unfinished receipt obligations. Confirmed retirement, credit and document acknowledgement settle once. PEWORK-1664, PEWORK-1964, PEWORK-2021, PEWORK-2023, PEWORK-2026, PEWORK-2030 and PEWORK-2032. |
 | Observations, consent and producer results | The Workspace context exposes a value snapshot. Some Store observations still alias mutable data. A raw presentation action can receive a parked photo's bitmap.                                                                                                               | Keep UI observations immutable at the accepted revision. Bind consent to the same lifetime, accepted revision and meaningful draft, with renewal after actual progress. Validate each producer's own exact result before promotion. Reject stale or foreign results at the boundary and leave foreign backing with its owner. PEWORK-1930, PEWORK-1983 and PEWORK-2034.                                                                                                                                                                                    |
 
-Acquire ownership before the first conflicting asynchronous or allocating step.
-Prepare privately, revalidate the target and approval, then publish accepted
+Acquire the common operation before the first conflicting semantic mutation,
+including a dirty-tool flush or draft disposal, callback, native submission or
+allocation. Prepare privately, revalidate the target and approval, then publish accepted
 state before notifying listeners. On refusal, keep the accepted state and
 retire the command's own provisional backing. During uncertain cleanup, retain
 its exact obligation for retry. A leaf must be able to settle while its parent
@@ -185,23 +186,32 @@ Finish in this order.
 1. Reconcile the single PEWORK-1672 checkpoint with main and finish Open,
    Switch, History replay and parked Close. Verify active and parked identity,
    frame and accepted History through failed Open, replay rollback and
-   retirement. Keep the established pressure-close behaviour. Cover every
-   allocator and retirement entry point that can run during these operations
-   with the common authority. Optional background presentation work may wait
-   or coalesce until idle. Required child work uses the active owner's
-   delegation. PEWORK-1666.
-2. Migrate each edit family onto the one acceptance contract. Begin with the
-   existing Crop pilot and Text, then Filter and selection, then
-   append/clipboard and merge. Remove raw paths once their real callers use
-   the semantic command. Keep unrelated view interactions responsive.
+   retirement. Keep the established pressure-close behaviour. Cover conflicting
+   semantic writers, presentation and registry mutations, allocators and
+   retirement entry points with the common authority, including writes that
+   allocate no memory. Unconverted paths refuse while an independent owner
+   holds the operation. Optional background work may wait or coalesce until
+   idle. Required child work uses the active owner's delegation, and exact
+   admitted backing can settle after logical cancellation. PEWORK-1646,
+   PEWORK-1652, PEWORK-1655 and PEWORK-1666.
+2. Migrate each edit family's remaining idle path onto the one acceptance
+   contract. Begin with the existing Crop pilot and Text, then Filter and
+   selection, then append/clipboard and merge. Remove raw paths once their
+   real callers use the semantic command. Keep unrelated view interactions
+   responsive. Before completing the cutover, inventory public and lower
+   mutation boundaries and verify that incomplete writes cannot bypass the
+   semantic command.
 3. Use mounted tests to distinguish start, acceptance and exact physical
    settlement. Keep the native fixture adapters aligned with gated Add
    admission, including their declared accounting limits (PEWORK-2019 and
    PEWORK-2022). Use the real-admission profile for A+B accounting
    (PEWORK-1936 and PEWORK-1432). Qualify the 12 MP and 25 MP two-photo journeys
    with real Open, independent edits, Switch, Undo/Redo, export, Close and
-   recovery. Keep Add Photo default-off until its acceptance decision.
-   Use actual native runs for native qualification.
+   recovery when the exact budget admits them. If it does not, verify refusal
+   before allocation preserves the accepted state and a fresh command can
+   succeed after lawful settlement. Keep Add Photo default-off until the
+   existing release decision. A passing vertical slice alone does not grant
+   activation. Use actual native runs for native qualification.
 
 ## The pipeline, one gesture
 
