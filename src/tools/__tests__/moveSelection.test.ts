@@ -9,7 +9,12 @@ import {
   type SelectionProcessorSnapshot,
 } from '../../util/selection.ts';
 import { encodeRasterSelectionMask } from '../../util/selection-mask.ts';
-import { liftSelectionPixels, MAX_SELECTION_MOVE_PIXELS, selectionsAfterToolArgs } from '../moveSelection.ts';
+import {
+  hasSelectedPixels,
+  liftSelectionPixels,
+  MAX_SELECTION_MOVE_PIXELS,
+  selectionsAfterToolArgs,
+} from '../moveSelection.ts';
 import { reposition } from '../reposition.ts';
 import { commitKindForArgs, toolProcessors } from '../toolProcessors.ts';
 
@@ -340,5 +345,49 @@ describe('the recorded selection move', () => {
     expect(moved[1]).toBe(selections[1]);
     expect(selectionsAfterToolArgs(moved, args)).toEqual(moved);
     expect(selectionsAfterToolArgs(selections, { toolName: 'reposition', move: { x: 1, y: 1 } })).toBe(selections);
+  });
+});
+
+describe('whether a selection holds any pixels', () => {
+  const size = { width: 14, height: 12 };
+  const sparse = () => {
+    const canvas = new PathPixelCanvas(size.width, size.height);
+    canvas.pixels.set([10, 20, 30, 1], (6 * size.width + 6) * 4);
+    canvas.pixels.set([10, 20, 30, 255], (1 * size.width + 12) * 4);
+    return { raster: asBitmap(canvas), size };
+  };
+
+  it.each([
+    ['one faint pixel inside', rect(5, 5, 4, 4)],
+    ['nothing inside', rect(1, 1, 3, 3)],
+    ['a faint pixel only under the feathered edge', rect(8, 8, 3, 3, 3)],
+    ['an opaque pixel inside', rect(11, 0, 3, 3)],
+    ['a selection off the layer', rect(40, 40, 3, 3)],
+  ])('answers as the cut would, for %s', (_name, selection) => {
+    const lift = liftSelectionPixels(sparse(), selection);
+    expect(hasSelectedPixels(sparse(), selection)).toBe(lift !== null);
+  });
+
+  it('makes no surface for the pixels that would move, and hands the one it reads through over', () => {
+    const made: unknown[] = [];
+    const Canvas = globalThis.OffscreenCanvas;
+    const input = sparse();
+    vi.stubGlobal(
+      'OffscreenCanvas',
+      class extends Canvas {
+        constructor(width: number, height: number) {
+          super(width, height);
+          made.push(this);
+        }
+      }
+    );
+    const retired: unknown[] = [];
+
+    expect(hasSelectedPixels(input, rect(5, 5, 4, 4), (surface) => retired.push(surface))).toBe(true);
+
+    // The selection mask has a surface of its own; the other one is the read.
+    expect(made).toHaveLength(2);
+    expect(retired).toHaveLength(1);
+    expect(made).toContain(retired[0]);
   });
 });
