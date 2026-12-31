@@ -19,6 +19,12 @@ export const READ_BAND_PIXELS = 1 << 20;
 /** A surface that could not be given back is still there, and reading a whole layer beside it would add to it. */
 const owedMemory = () => new Error('Memory from an earlier step could not be freed yet, so the layer was not read.');
 
+/** A sliced filter allocates its whole output next, so a canvas the read could not give back ends it here. */
+const refuseOwedMemory = (raster: FilterRaster): FilterRaster => {
+  if (pageView().hasUnsettledMemory()) throw owedMemory();
+  return raster;
+};
+
 /**
  * The staged, drawn layer: the one OffscreenCanvas both readers read back from. Everything that has to see
  * the layer as it is now (staging, the draw) happens here, in one task, so a read in bands afterwards reads
@@ -68,11 +74,13 @@ function readRows(context: OffscreenCanvasRenderingContext2D, width: number, y: 
 
 export function readLayerFilterRaster(layer: Layer): FilterRaster {
   const { canvas, context, width, height } = drawLayerForFilter(layer);
+  let raster: FilterRaster;
   try {
-    return { width, height, data: readRows(context, width, 0, height) };
+    raster = { width, height, data: readRows(context, width, 0, height) };
   } finally {
     retireScratch(canvas);
   }
+  return refuseOwedMemory(raster);
 }
 
 /**
@@ -93,6 +101,7 @@ export async function readLayerFilterRasterInBands(
   signal?.throwIfAborted();
   if (!Number.isFinite(bandPixels)) throw new RangeError('bandPixels must be finite');
   const { canvas, context, width, height } = drawLayerForFilter(layer);
+  let raster: FilterRaster;
   try {
     const data = new Uint8ClampedArray(width * height * 4);
     const most = Math.max(1, Math.floor(bandPixels / Math.max(1, width)));
@@ -114,8 +123,9 @@ export async function readLayerFilterRasterInBands(
       }
     }
     signal?.throwIfAborted();
-    return { width, height, data };
+    raster = { width, height, data };
   } finally {
     retireScratch(canvas);
   }
+  return refuseOwedMemory(raster);
 }
