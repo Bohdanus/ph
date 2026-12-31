@@ -210,9 +210,10 @@ describe('registry transaction rollback', () => {
       expect(registry.matchesRegisteredSource(fresh.id, fresh.baseline.bitmap, documentId)).toBe(true);
     });
 
-    // Historical counterexample for the permissive raw API. The semantic command test belongs at
-    // the actual acquisition boundary and must accept a typed refusal before staging or allocation.
-    it.fails('legacy rollback leaves the separately committed registration live', () => {
+    // The counterexample for the permissive raw API, fixed: a transaction owns exactly what it registered, so the rollback of the
+    // older one cannot release what a newer, committed one registered. Refusing the overlap before staging or allocation is
+    // still the semantic command's job at the acquisition boundary.
+    it('a rollback of the older transaction leaves the separately committed registration live', () => {
       expect(registry.matchesRegisteredSource(committedId, committed.bitmap, documentId)).toBe(true);
       expect(committed.close).not.toHaveBeenCalled();
     });
