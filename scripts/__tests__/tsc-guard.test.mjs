@@ -1,11 +1,15 @@
 import { describe, it, expect, vi } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import {
+  appendFileSync,
+  cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   rmSync,
   statSync,
@@ -204,6 +208,16 @@ describe('the tsc guard: which invocations it refuses', () => {
     }
   });
 
+  it('refuses --noCheck in every spelling the compiler accepts (PEWORK-1825)', async () => {
+    const { decide } = await import(GUARD);
+    // TypeScript drops one or two leading dashes and lowercases the rest before it looks an option up, so each
+    // of these switches checking off exactly as `--noCheck` does.
+    for (const flag of ['--nocheck', '--NOCHECK', '--NoCheck', '-noCheck', '-nocheck']) {
+      expect(decide(['-b', flag]).action, `tsc -b ${flag} checks nothing`).toBe('reject');
+      expect(decide([flag, '--build']).action, `tsc ${flag} --build checks nothing`).toBe('reject');
+    }
+  });
+
   it('refuses --all, which reads like "show options" and type-checks nothing', async () => {
     const { decide } = await import(GUARD);
     // Added because a review found this whitelisted on the strength of its name:
@@ -325,6 +339,14 @@ describe('the tsc guard: it is actually installed', () => {
 
       // And the guard, asked the --noCheck question, says no.
       expect(runBin(['-b', '--noCheck']).status).not.toBe(0);
+
+      for (const flag of ['--nocheck', '-NOCHECK']) {
+        const variant = spawnSync(process.execPath, [REAL_COMPILER, '-b', flag, dir], { encoding: 'utf8' });
+        expect(variant.status, `the real compiler accepts ${flag} and checks nothing`).toBe(0);
+        const guarded = runBin(['-b', flag, dir]);
+        expect(guarded.status, `so the guard refuses ${flag}`).not.toBe(0);
+        expect(guarded.stderr).toMatch(/refusing to run without build mode/);
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -528,4 +550,146 @@ describe('the tsc guard installer', () => {
     const manifest = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8'));
     expect(manifest.scripts.prepare).toContain('install-tsc-guard.mjs');
   });
+});
+
+/**
+ * A linked `node_modules` or `node_modules/.bin` belongs to the checkout it points into. Every checkout here is a
+ * copy of the installer and the guard under one temporary directory, so nothing these tests run can reach a real one.
+ */
+describe('the tsc guard installer in a checkout that borrows its bin directory (PEWORK-1825)', () => {
+  const NPM_LINK = '../typescript/bin/tsc';
+
+  function copyInstaller(root, name) {
+    const dir = join(root, name);
+    mkdirSync(join(dir, 'scripts'), { recursive: true });
+    cpSync(join(REPO_ROOT, 'scripts', 'lib'), join(dir, 'scripts', 'lib'), { recursive: true });
+    for (const file of ['tsc-guard.mjs', 'install-tsc-guard.mjs']) {
+      cpSync(join(REPO_ROOT, 'scripts', file), join(dir, 'scripts', file));
+    }
+    return dir;
+  }
+
+  function addCompiler(dir) {
+    mkdirSync(join(dir, 'node_modules', 'typescript', 'bin'), { recursive: true });
+    writeFileSync(join(dir, 'node_modules', 'typescript', 'bin', 'tsc'), 'process.exit(0);\n');
+  }
+
+  /** An owner with npm's plain launcher, and a borrower of either the whole `node_modules` or only `.bin`. */
+  function borrowedPair(shape) {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'tsc-guard-borrow-')));
+    const owner = copyInstaller(root, 'owner');
+    const borrower = copyInstaller(root, 'borrower');
+    addCompiler(owner);
+    mkdirSync(join(owner, 'node_modules', '.bin'));
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+    if (shape === 'node_modules') {
+      symlinkSync(join(owner, 'node_modules'), join(borrower, 'node_modules'), linkType);
+    } else {
+      addCompiler(borrower);
+      symlinkSync(join(owner, 'node_modules', '.bin'), join(borrower, 'node_modules', '.bin'), linkType);
+    }
+    return { root, owner, borrower, bin: join(owner, 'node_modules', '.bin') };
+  }
+
+  const launcher = (bin) => join(bin, process.platform === 'win32' ? 'tsc.cmd' : 'tsc');
+
+  function plantNpmLauncher(bin) {
+    if (process.platform === 'win32') writeFileSync(launcher(bin), '@ECHO off\r\nnode plain %*\r\n');
+    else symlinkSync(NPM_LINK, launcher(bin));
+  }
+
+  /** The launcher itself, not what it resolves to: a replaced entry has a new inode. */
+  function snapshot(bin) {
+    const file = launcher(bin);
+    return {
+      entries: readdirSync(bin).sort(),
+      inode: lstatSync(file, { bigint: true }).ino,
+      content: lstatSync(file).isSymbolicLink() ? readlinkSync(file) : readFileSync(file, 'utf8'),
+    };
+  }
+
+  function runInstaller(dir, ...args) {
+    return spawnSync(process.execPath, [join(dir, 'scripts', 'install-tsc-guard.mjs'), ...args], {
+      cwd: dir,
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH, HOME: dir, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+    });
+  }
+
+  for (const shape of ['node_modules', '.bin']) {
+    it(`leaves the owner's plain launcher alone when ${shape} is borrowed, and says so`, () => {
+      const { root, borrower, bin } = borrowedPair(shape);
+      try {
+        plantNpmLauncher(bin);
+        const before = snapshot(bin);
+
+        const prepare = runInstaller(borrower);
+        expect(prepare.status, prepare.stderr).toBe(0);
+        expect(prepare.stdout).toMatch(/not installed .*belongs to another checkout/);
+        expect(snapshot(bin)).toEqual(before);
+
+        const strict = runInstaller(borrower, '--restore-strict');
+        expect(strict.status, 'strict mode must not be reported as restored').toBe(1);
+        expect(strict.stderr).toMatch(/belongs to another checkout/);
+        expect(snapshot(bin)).toEqual(before);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    it(`accepts the owner's guard when ${shape} is borrowed, only if it is this guard`, () => {
+      const { root, owner, borrower, bin } = borrowedPair(shape);
+      try {
+        plantNpmLauncher(bin);
+        const installed = runInstaller(owner);
+        expect(installed.status, installed.stderr).toBe(0);
+        const before = snapshot(bin);
+
+        const strict = runInstaller(borrower, '--restore-strict');
+        expect(strict.status, strict.stderr).toBe(0);
+        expect(snapshot(bin)).toEqual(before);
+
+        appendFileSync(join(owner, 'scripts', 'tsc-guard.mjs'), '// a different guard\n');
+        expect(runInstaller(borrower, '--restore-strict').status, 'another guard is not this one').toBe(1);
+        expect(snapshot(bin)).toEqual(before);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    it(`does not take the owner's guard out for a standalone human profile that borrows ${shape}`, () => {
+      const { root, owner, borrower, bin } = borrowedPair(shape);
+      try {
+        plantNpmLauncher(bin);
+        expect(runInstaller(owner).status).toBe(0);
+        const before = snapshot(bin);
+        makeHumanClone(borrower);
+
+        const prepare = runInstaller(borrower);
+        expect(prepare.status, prepare.stderr).toBe(0);
+        expect(prepare.stdout).toMatch(/belongs to another checkout/);
+        expect(snapshot(bin)).toEqual(before);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+  }
+
+  function makeHumanClone(dir) {
+    const env = { PATH: process.env.PATH, HOME: dir, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+    const git = (...args) => {
+      const result = spawnSync('git', args, { cwd: dir, env, encoding: 'utf8' });
+      expect(result.status, result.stderr).toBe(0);
+    };
+    git('init', '-b', 'main', '.');
+    const gitDir = join(dir, '.git');
+    const hooksDir = join(gitDir, 'ph-human-empty-hooks');
+    mkdirSync(hooksDir);
+    writeFileSync(
+      join(gitDir, 'ph-protection-profile.json'),
+      JSON.stringify({ mode: 'human', humanGuard: 2, gitDir, commonDir: gitDir, hooksDir })
+    );
+    git('config', 'ph.humanClone', 'true');
+    git('config', 'core.hooksPath', hooksDir);
+  }
 });

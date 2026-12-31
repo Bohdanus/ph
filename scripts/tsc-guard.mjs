@@ -57,8 +57,12 @@ import { pathToFileURL, fileURLToPath } from 'node:url';
  *
  * The cost of refusing it is nil: nobody type-checks by asking for no checking,
  * and the way to skip the compiler is to not run it.
+ *
+ * Arguments are lowercased before the lookup, with either number of dashes,
+ * because the compiler looks its own option names up that way: `--nocheck` and
+ * `-NOCHECK` switch checking off just as `--noCheck` does.
  */
-const NO_CHECK_FLAGS = new Set(['--noCheck']);
+const NO_CHECK_FLAGS = new Set(['-nocheck', '--nocheck']);
 
 /**
  * Flags that print something and type-check nothing.
@@ -106,7 +110,7 @@ export function isBuildMode(argv) {
  * no-checking build through.
  */
 export function decide(argv) {
-  if (argv.some((arg) => NO_CHECK_FLAGS.has(arg))) {
+  if (argv.some((arg) => NO_CHECK_FLAGS.has(arg.toLowerCase()))) {
     return { action: 'reject' };
   }
   if (isBuildMode(argv)) {
