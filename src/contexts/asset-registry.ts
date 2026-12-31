@@ -37,8 +37,17 @@ export type MaterializationLease<Metadata = undefined> = Readonly<{
 
 export type DocumentAssetTransaction = Readonly<{
   commit: () => void;
+  /** Releases exactly the baselines this transaction attached, and none that another transaction or an earlier registration holds. */
   rollback: () => void;
 }>;
+
+/** What one open transaction attached, so a rollback releases its own registrations and nothing a nested one made. */
+type OpenAssetTransaction = {
+  /** Assets whose baseline for the document this transaction attached (new, or new to the document). */
+  readonly added: Set<AssetId>;
+  /** Assets a transaction opened after this one registered through: they are not this transaction's to release. */
+  readonly shared: Set<AssetId>;
+};
 
 type AssetEntry = {
   record: AssetRecord;
@@ -162,6 +171,8 @@ class RuntimeAssetRegistry {
   readonly #documentGenerations = new Map<string, number>();
   readonly #documentInvalidationEpochs = new Map<string, number>();
   readonly #disposedDocuments = new Set<string>();
+  /** Per document, the transactions still open, oldest first. A registration belongs to the newest. */
+  readonly #openTransactions = new Map<string, OpenAssetTransaction[]>();
   readonly #documentReleases = new Map<string, Array<() => void>>();
   /** Documents whose releases `disposeDocument` must leave attached until they are settled. */
   readonly #heldReleases = new Set<string>();
@@ -197,30 +208,55 @@ class RuntimeAssetRegistry {
   /**
    * Groups synchronous baseline registrations so a rejected durable
    * conversion cannot retain assets that no published document references.
+   *
+   * A transaction owns exactly the baselines it attached itself. Transactions nest (an edit accepted from a callback while an
+   * outer one is open), and a registration belongs to the newest open one, so the outer rollback of a refused edit cannot release
+   * what the nested, accepted edit registered. An asset the nested transaction registered through, even one the outer had already
+   * attached, is shared and is left to the document; a refused outer then keeps it rather than risk closing a live asset.
    */
   beginDocumentAssetTransaction(documentId: string): DocumentAssetTransaction {
-    const existingAssets = new Set<AssetId>();
-    for (const [assetId, entry] of this.#assets) {
-      if (entry.baselineDocuments.has(documentId)) existingAssets.add(assetId);
-    }
+    const own: OpenAssetTransaction = { added: new Set(), shared: new Set() };
+    const open = this.#openTransactions.get(documentId) ?? [];
+    open.push(own);
+    this.#openTransactions.set(documentId, open);
+    const close = () => {
+      const stack = this.#openTransactions.get(documentId);
+      if (!stack) return;
+      const index = stack.indexOf(own);
+      if (index >= 0) stack.splice(index, 1);
+      if (stack.length === 0) this.#openTransactions.delete(documentId);
+    };
 
     let settled = false;
     return {
       commit: () => {
+        if (settled) return;
         settled = true;
+        close();
       },
       rollback: () => {
         if (settled) return;
         settled = true;
+        close();
         // Detach every baseline before invoking any potentially throwing close callback.
         const steps: Array<() => void> = [];
-        for (const [assetId, entry] of this.#assets) {
-          if (existingAssets.has(assetId) || !entry.baselineDocuments.delete(documentId)) continue;
+        for (const assetId of own.added) {
+          const entry = this.#assets.get(assetId);
+          if (own.shared.has(assetId) || !entry || !entry.baselineDocuments.delete(documentId)) continue;
           steps.push(() => this.#retireIfUnowned(entry));
         }
         finishDisposals(steps);
       },
     };
+  }
+
+  /** Records a registration with the transactions open for the document: `attached` when it made the baseline new to it. */
+  #noteRegistration(documentId: string, assetId: AssetId, attached: boolean): void {
+    const open = this.#openTransactions.get(documentId);
+    if (!open || open.length === 0) return;
+    const newest = open[open.length - 1]!;
+    if (attached) newest.added.add(assetId);
+    for (const older of open) if (older !== newest && older.added.has(assetId)) older.shared.add(assetId);
   }
 
   registerBaseline(
@@ -237,11 +273,13 @@ class RuntimeAssetRegistry {
     if (existingId) {
       const existing = this.#assets.get(existingId);
       if (existing && !existing.disposed) {
-        if (!existing.baselineDocuments.has(documentId)) {
+        const attached = !existing.baselineDocuments.has(documentId);
+        if (attached) {
           existing.baselineDocuments.add(documentId);
           this.#nextGeneration(documentId);
         }
         this.#disposedDocuments.delete(documentId);
+        this.#noteRegistration(documentId, existingId, attached);
         return existingId;
       }
       this.#externalIds.delete(external);
@@ -277,6 +315,7 @@ class RuntimeAssetRegistry {
     });
     this.#externalIds.set(external, id);
     this.#disposedDocuments.delete(documentId);
+    this.#noteRegistration(documentId, id, true);
     return id;
   }
 
@@ -626,6 +665,13 @@ class RuntimeAssetRegistry {
     if (this.#disposedDocuments.has(documentId)) return;
     this.#disposedDocuments.add(documentId);
     this.#nextGeneration(documentId);
+    // A transaction that is still open for a document that is gone owns nothing of it any more (its baselines are detached below),
+    // and attributes nothing from here on: its own closure may still settle, and must not release what the document later holds.
+    for (const open of this.#openTransactions.get(documentId) ?? []) {
+      open.added.clear();
+      open.shared.clear();
+    }
+    this.#openTransactions.delete(documentId);
     // Detach every obligation before invoking user-provided close callbacks.
     const steps: Array<() => void> = [];
     for (const entry of this.#assets.values()) {
