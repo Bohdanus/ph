@@ -13,9 +13,12 @@ import Footer from '../../components/Footer/Footer.tsx';
 import { replayDurableDocument } from '../durable-replay.ts';
 import { legacyHistoryToDurable } from '../history-adapter.ts';
 import { replayHistory } from '../history-replay.ts';
-import { createInsertionAnchors, createLayerSource, getSortedLayersArray } from '../layer-utils.ts';
+import { createInsertionAnchors, createLayerSource, getSortedLayersArray, issuedLayerNames } from '../layer-utils.ts';
 import type { HistoryItem } from '../history-types.ts';
-import { NEW_LAYER_ACTION } from '../../util/constants.ts';
+import type { LayersRecord } from '../layer-types.ts';
+import type { ToolArgs } from '../tool-types.ts';
+import { toolProcessors } from '../../tools/toolProcessors.ts';
+import { NEW_LAYER_ACTION, RENAME_LAYER_ACTION } from '../../util/constants.ts';
 
 vi.mock('../layer-renderer.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../layer-renderer.ts')>()),
@@ -27,6 +30,8 @@ type ProbeValue = {
   layers: ReturnType<typeof useLayers>;
   toggle: (historyId: string) => Promise<void>;
   undo: () => Promise<void>;
+  redo: () => Promise<void>;
+  canvasRef: ReturnType<typeof useStore>[0]['canvasRef'];
 };
 
 const probeRef = { current: null as ProbeValue | null };
@@ -34,9 +39,10 @@ const probeRef = { current: null as ProbeValue | null };
 function Probe() {
   const [store] = useStore();
   const layers = useLayers();
-  const { toggleDisabled, undo } = useHistory();
+  const { toggleDisabled, undo, redo } = useHistory();
   useLayoutEffect(() => {
-    probeRef.current = { getState: store.getCurrentState, layers, toggle: toggleDisabled, undo };
+    const { getCurrentState: getState, canvasRef } = store;
+    probeRef.current = { getState, layers, toggle: toggleDisabled, undo, redo, canvasRef };
   });
   return null;
 }
@@ -111,6 +117,270 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+describe('generated names when an independent creation is disabled', () => {
+  beforeEach(() => {
+    a = newLayer(base);
+    b = newLayer(base);
+  });
+
+  it('keeps the surviving name, identity and history while its order adapts', async () => {
+    const before = state();
+    const name = before.layers[b]!.name;
+    const oldOrder = before.layers[b]!.order;
+    const historyIds = before.history.map((item) => item.id);
+    const cursor = before.historyIndex;
+    expect(name).not.toBe(before.layers[a]!.name);
+    expect(before.history.find((item) => item.layerId === b)?.insertAfterLayerId).toBe(base);
+
+    await toggle(createRow(a));
+
+    expect(stack()).toEqual([base, b]);
+    expect(activeId()).toBe(b);
+    expect(state().history.map((item) => item.id)).toEqual(historyIds);
+    expect(state().historyIndex).toBe(cursor);
+    expect(state().history.find((item) => item.id === createRow(a))?.disabled).toBe(true);
+    expect(state().layers[b]!.order).not.toBe(oldOrder);
+    expect(state().layers[b]!.name).toBe(name);
+  });
+
+  it('keeps the accepted name in durable conversion of the filtered history', async () => {
+    const acceptedName = state().layers[b]!.name;
+    await toggle(createRow(a));
+    const { history, historyIndex } = state();
+    const converted = legacyHistoryToDurable(history, { documentId: 'generated-name-parity' });
+    expect(converted.diagnostics.filter((item) => item.severity === 'error')).toEqual([]);
+    const durable = replayDurableDocument(converted.document, converted.legacyCursorToDurableCursor[historyIndex]!);
+    expect(durable.layers[b]?.snapshot.name).toBe(acceptedName);
+  });
+
+  it('restores both accepted names and places when the creation is switched on again', async () => {
+    const before = places();
+    const ids = state().history.map((item) => item.id);
+    const cursor = state().historyIndex;
+    await toggle(createRow(a));
+    await toggle(createRow(a));
+    expect(places()).toEqual(before);
+    expect(state().history.map((item) => item.id)).toEqual(ids);
+    expect(state().historyIndex).toBe(cursor);
+    expect(state().history.find((item) => item.id === createRow(a))?.disabled).toBe(false);
+  });
+
+  it('preserves a user rename across the same toggle and repeated undo and redo', async () => {
+    act(() => probeRef.current!.layers.updateLayer(b, { name: 'Portrait' }, RENAME_LAYER_ACTION));
+    expect(state().layers[b]!.name).toBe('Portrait');
+    await toggle(createRow(a));
+    expect(state().layers[b]!.name).toBe('Portrait');
+    for (let i = 0; i < 2; i += 1) {
+      await act(async () => probeRef.current!.undo());
+      expect(state().layers[b]!.name).not.toBe('Portrait');
+      await act(async () => probeRef.current!.redo());
+      expect(state().layers[b]!.name).toBe('Portrait');
+    }
+  });
+
+  it('chooses a distinct generated name for a new layer after the toggle', async () => {
+    await toggle(createRow(a));
+    const survivor = state().layers[b]!.name;
+    const next = newLayer(base);
+    expect(next).not.toBe(b);
+    expect(state().layers[next]!.name).not.toBe(survivor);
+  });
+});
+
+describe('a new layer added while a creation is switched off', () => {
+  const names = () => getSortedLayersArray(state().layers).map((layer) => layer.name);
+
+  it.each([
+    ['without an anchor', () => newLayer()],
+    ['above the Background', () => newLayer(base)],
+  ])('takes a name that creation never had, %s', async (_label, add) => {
+    a = add();
+    b = add();
+    const issued = state().layers[b]!.name;
+    await toggle(createRow(b));
+
+    const c = add();
+    const name = state().layers[c]!.name;
+    expect(name).not.toBe(issued);
+    expect(state().durableStatus).toBe('current');
+    expect(state().durableDiagnostics.map((item) => item.code)).not.toContain('durable-append-mismatch');
+
+    await toggle(createRow(b));
+
+    expect(state().layers[b]!.name).toBe(issued);
+    expect(state().layers[c]!.name).toBe(name);
+    expect(new Set(names()).size).toBe(names().length);
+  });
+
+  it('may take the name of a creation that was undone, which History can no longer bring back', async () => {
+    a = newLayer();
+    const issued = state().layers[a]!.name;
+    await act(async () => {
+      await probeRef.current!.undo();
+    });
+
+    const next = newLayer();
+
+    expect(state().layers[next]!.name).toBe(issued);
+  });
+});
+
+describe('generated names from every creating command', () => {
+  const raster = () => ({ ...SIZE, close: vi.fn() }) as unknown as ImageBitmap;
+  const commands = () => probeRef.current!.layers;
+  const durableName = (layerId: string) => {
+    const { history, historyIndex } = state();
+    const converted = legacyHistoryToDurable(history, { documentId: 'generated-name-commands' });
+    expect(converted.diagnostics.filter((item) => item.severity === 'error')).toEqual([]);
+    return replayDurableDocument(converted.document, converted.legacyCursorToDurableCursor[historyIndex]!).layers[
+      layerId
+    ]?.snapshot.name;
+  };
+  const shapeSource = (color: string) => ({
+    args: { toolName: 'shape', figure: 'rectangle', alpha: 1, color, backgroundColor: null, lineWidth: 2 } as ToolArgs,
+    pos: { x: 0, y: 0, ...SIZE },
+  });
+
+  const pasteRaster = async () => {
+    await act(async () => {
+      await commands().createLayerFromBitmap({ bitmap: raster(), name: 'Pasted.png', pos: { x: 0, y: 0, ...SIZE } });
+    });
+    return activeId();
+  };
+  const drawShape = async () => {
+    act(() => {
+      commands().createLayerFromTool(shapeSource('#000000'));
+    });
+    return activeId();
+  };
+  const fromBackground = async () => {
+    await act(async () => {
+      await commands().convertBedrockLayer(base);
+    });
+    return base;
+  };
+  const merge = async () => {
+    probeRef.current!.canvasRef.current = document.createElement('canvas');
+    await act(async () => {
+      await commands().mergeAllLayers();
+    });
+    return activeId();
+  };
+
+  beforeEach(() => {
+    vi.stubGlobal(
+      'createImageBitmap',
+      vi.fn(async () => raster())
+    );
+    vi.spyOn(toolProcessors.shape, 'imageProcessor').mockReturnValue(() => [
+      new OffscreenCanvas(SIZE.width, SIZE.height),
+    ]);
+    a = newLayer(base);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    ['a pasted raster', pasteRaster],
+    ['a shape', drawShape],
+    ['Layer from Background', fromBackground],
+    ['Merge', merge],
+  ])('keeps the name of %s when an earlier creation is switched off', async (_label, make) => {
+    const rows = state().history.length;
+    const id = await make();
+    expect(state().history).toHaveLength(rows + 1);
+    const name = state().layers[id]!.name;
+
+    await toggle(createRow(a));
+
+    expect(state().layers[id]!.name).toBe(name);
+    expect(durableName(id)).toBe(name);
+  });
+
+  const lastRow = () => state().history.at(-1)!.id;
+  const durableAppendName = () => {
+    const operation = state().durableDocument!.history.at(-1)!.operation;
+    if (operation.kind === 'create-layer') return operation.layer.name;
+    return operation.kind === 'merge-document' ? operation.result.name : undefined;
+  };
+
+  it.each([
+    ['a pasted raster', pasteRaster],
+    ['a shape', drawShape],
+    ['Layer from Background', fromBackground],
+    ['Merge', merge],
+  ])('never gives %s the name of a switched-off creation', async (_label, make) => {
+    const first = await make();
+    const issued = state().layers[first]!.name;
+    await toggle(lastRow());
+
+    const second = await make();
+
+    const name = state().layers[second]!.name;
+    expect(name).not.toBe(issued);
+    expect(durableAppendName()).toBe(name);
+    expect(state().durableStatus).toBe('current');
+    expect(state().durableDiagnostics.map((item) => item.code)).not.toContain('durable-append-mismatch');
+  });
+
+  it('never renames an edited shape to the name of a switched-off creation', async () => {
+    const id = await drawShape();
+    const other = await drawShape();
+    const issued = state().layers[other]!.name;
+    await toggle(lastRow());
+
+    act(() => {
+      commands().replaceLayerSource(id, { kind: 'tool', ...shapeSource('#ff0000') });
+    });
+
+    expect(state().layers[id]!.name).not.toBe(issued);
+  });
+
+  it('does not renumber a shape each time its source is edited', async () => {
+    const id = await drawShape();
+    const name = state().layers[id]!.name;
+
+    for (const colour of ['#ff0000', '#00ff00', '#0000ff']) {
+      act(() => {
+        commands().replaceLayerSource(id, { kind: 'tool', ...shapeSource(colour) });
+      });
+    }
+
+    expect(state().layers[id]!.name).toBe(name);
+  });
+
+  it('reserves the names an opened file came with', () => {
+    const layers = { first: { name: 'Blank 2' }, second: { name: 'Sky' } } as unknown as LayersRecord;
+
+    expect(issuedLayerNames([{ documentSource: { layers } }, { layerName: 'shape 3' }], 1)).toEqual([
+      'Blank 2',
+      'Sky',
+      'shape 3',
+    ]);
+  });
+
+  // The durable model's source edit carries no name, so only the store's replay is compared here.
+  it('keeps the name a shape was given when its source was edited', async () => {
+    // Two creations off: with one, the shape's own recorded name bumps a re-derived one to the same number.
+    const second = newLayer();
+    act(() => {
+      commands().createLayerFromTool(shapeSource('#000000'));
+    });
+    const id = activeId();
+    act(() => {
+      commands().replaceLayerSource(id, { kind: 'tool', ...shapeSource('#ff0000') });
+    });
+    const name = state().layers[id]!.name;
+
+    await toggle(createRow(a));
+    await toggle(createRow(second));
+
+    expect(state().layers[id]!.name).toBe(name);
+  });
 });
 
 describe('switching off the creation a later layer was added above', () => {
