@@ -1,5 +1,6 @@
 import { stageProcessorInputForTool } from '../contexts/presentation-evaluator.ts';
 import type { Layer } from '../contexts/layer-types.ts';
+import { retireScratch } from '../contexts/retire-scratch.ts';
 import type { FilterRaster } from '../filters/filter-registry.ts';
 import { findToolProcessor } from '../tools/toolProcessors.ts';
 
@@ -17,9 +18,12 @@ export const READ_BAND_PIXELS = 1 << 20;
 /**
  * The staged, drawn layer: the one OffscreenCanvas both readers read back from. Everything that has to see
  * the layer as it is now (staging, the draw) happens here, in one task, so a read in bands afterwards reads
- * a private copy that later edits cannot change.
+ * a private copy that later edits cannot change. A surface staging made is given back once it is drawn; the
+ * layer's own raster, which staging hands through when it makes none, is left alone. The returned canvas is
+ * the reader's to give back.
  */
 function drawLayerForFilter(layer: Layer): {
+  canvas: OffscreenCanvas;
   context: OffscreenCanvasRenderingContext2D;
   width: number;
   height: number;
@@ -28,12 +32,22 @@ function drawLayerForFilter(layer: Layer): {
   const processor = findToolProcessor('filter');
   if (!bitmap || !processor) throw new Error('This layer has no pixels to filter.');
   const staged = stageProcessorInputForTool(layer, bitmap, processor);
-  const { width, height } = staged.rasterSize;
-  const canvas = new OffscreenCanvas(width, height);
-  const context = canvas.getContext('2d');
-  if (!context) throw new Error('A 2D canvas context is required to read the layer.');
-  context.drawImage(staged.bitmap, 0, 0, width, height);
-  return { context, width, height };
+  try {
+    const { width, height } = staged.rasterSize;
+    const canvas = new OffscreenCanvas(width, height);
+    let drawn = false;
+    try {
+      const context = canvas.getContext('2d');
+      if (!context) throw new Error('A 2D canvas context is required to read the layer.');
+      context.drawImage(staged.bitmap, 0, 0, width, height);
+      drawn = true;
+      return { canvas, context, width, height };
+    } finally {
+      if (!drawn) retireScratch(canvas);
+    }
+  } finally {
+    if (staged.bitmap !== bitmap) retireScratch(staged.bitmap as OffscreenCanvas);
+  }
 }
 
 /** The one readback of the file (the decode-site inventory counts it once): rows `y..y + rows` of the drawn layer. */
@@ -42,8 +56,12 @@ function readRows(context: OffscreenCanvasRenderingContext2D, width: number, y: 
 }
 
 export function readLayerFilterRaster(layer: Layer): FilterRaster {
-  const { context, width, height } = drawLayerForFilter(layer);
-  return { width, height, data: readRows(context, width, 0, height) };
+  const { canvas, context, width, height } = drawLayerForFilter(layer);
+  try {
+    return { width, height, data: readRows(context, width, 0, height) };
+  } finally {
+    retireScratch(canvas);
+  }
 }
 
 /**
@@ -60,24 +78,28 @@ export async function readLayerFilterRasterInBands(
 ): Promise<FilterRaster> {
   signal?.throwIfAborted();
   if (!Number.isFinite(bandPixels)) throw new RangeError('bandPixels must be finite');
-  const { context, width, height } = drawLayerForFilter(layer);
-  const data = new Uint8ClampedArray(width * height * 4);
-  const rows = Math.max(1, Math.floor(bandPixels / Math.max(1, width)));
-  for (let y = 0; y < height; y += rows) {
-    const bandHeight = Math.min(rows, height - y);
-    signal?.throwIfAborted();
-    data.set(readRows(context, width, y, bandHeight), y * width * 4);
-    signal?.throwIfAborted();
-    if (y + bandHeight < height) {
-      try {
-        await yieldBetween();
-      } catch (error) {
-        // A cancelled run takes precedence over a scheduler rejection.
-        signal?.throwIfAborted();
-        throw error;
+  const { canvas, context, width, height } = drawLayerForFilter(layer);
+  try {
+    const data = new Uint8ClampedArray(width * height * 4);
+    const rows = Math.max(1, Math.floor(bandPixels / Math.max(1, width)));
+    for (let y = 0; y < height; y += rows) {
+      const bandHeight = Math.min(rows, height - y);
+      signal?.throwIfAborted();
+      data.set(readRows(context, width, y, bandHeight), y * width * 4);
+      signal?.throwIfAborted();
+      if (y + bandHeight < height) {
+        try {
+          await yieldBetween();
+        } catch (error) {
+          // A cancelled run takes precedence over a scheduler rejection.
+          signal?.throwIfAborted();
+          throw error;
+        }
       }
     }
+    signal?.throwIfAborted();
+    return { width, height, data };
+  } finally {
+    retireScratch(canvas);
   }
-  signal?.throwIfAborted();
-  return { width, height, data };
 }
