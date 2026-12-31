@@ -15,15 +15,41 @@ import { clickToolButton, openToolFlyoutViaRightClick, selectFromFlyout } from '
  * As in `second-photo-open-workflow.spec.ts`, the admission module is replaced and the ledger is in memory: the second photo's
  * bitmap is the only thing charged to it. What is allocated is what the page creates, not what the browser holds.
  */
+// Test-only analytic profile: the outgoing A hold is zero bytes, so this does not qualify total A+B residency.
 const ADMISSION = `
 import { admitPngOpen } from '/src/engine/memory/open-admission.ts';
-import { getWorkspaceLedger } from '/src/contexts/open-admission-gate.ts';
+import { getWorkspaceLedger, openRefusalMessage } from '/src/contexts/open-admission-gate.ts';
+import { PNG_HEADER_BYTES } from '/src/engine/memory/png-open-preflight.ts';
 export const hasSecondPhotoOpenAdmission = () => getWorkspaceLedger() !== null;
 export const isSecondPhotoOpenFeatureEnabled = () => true;
-export async function reserveSecondPhotoOpen(file) {
+export async function reserveSecondPhotoOpen(file, outgoingPhoto) {
   const ledger = getWorkspaceLedger();
-  const header = new Uint8Array(await file.slice(0, 33).arrayBuffer());
-  return { ...admitPngOpen(header, ledger, { peakExtraBytes: 0 }), isCurrent: () => true };
+  if (!ledger) return { ok: false, reason: 'unqualified', message: 'The test workspace ledger is unavailable.' };
+  const header = new Uint8Array(await file.slice(0, PNG_HEADER_BYTES).arrayBuffer());
+  const result = admitPngOpen(header, ledger, { peakExtraBytes: 0 });
+  if (!result.ok) return { ...result, message: openRefusalMessage(result, file.name) };
+  let outgoingState = 'open';
+  const outgoing = {
+    bytes: { photo: 0, workspace: 0 },
+    commit(secondDocumentId) {
+      if (
+        outgoingState !== 'open' ||
+        result.pending.state !== 'materialized' ||
+        secondDocumentId === outgoingPhoto?.documentId
+      ) return false;
+      outgoingState = 'committed';
+      return true;
+    },
+    drain() {
+      return { ok: true };
+    },
+    rollback() {
+      if (outgoingState !== 'open' || result.pending.state === 'pending') return false;
+      outgoingState = 'rolled-back';
+      return true;
+    },
+  };
+  return { ...result, outgoing, isCurrent: () => getWorkspaceLedger() === ledger };
 }
 `;
 
