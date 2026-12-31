@@ -157,6 +157,7 @@ export const useApp = (): UseAppType => {
       isStoreMounted,
       isWorkspaceShell,
       hasPendingHistoryReplayPresentation,
+      isReleasingBackings,
     },
     dispatch,
   ] = useStore();
@@ -200,6 +201,8 @@ export const useApp = (): UseAppType => {
     // While a decode holds the page the Store refuses this replacement; it is refused here first so that nothing is resized, no import
     // is overtaken and no preview is cleared for a document that will not be published (PEWORK-1749).
     if (!foregroundAdmits()) return;
+    // The same while the releases of an accepted transition run: the Store refuses the replacement (PEWORK-1664).
+    if (isReleasingBackings?.()) return;
     assertWithinDocumentPixelBudget(params.size, 'Document');
     overtakeDocumentImports();
     handleImageCreate(params.size);
@@ -515,6 +518,9 @@ export const useApp = (): UseAppType => {
       announceForegroundRefusal();
       return false;
     }
+    // Nor does the Store take the switch while the releases of an accepted transition run (PEWORK-1664). Asked before a draft is
+    // discarded and before a gesture skips the commit, whose answer would otherwise be the only one a caller sees.
+    if (isReleasingBackings?.()) return getCurrentState().toolName === nextToolName;
     // A pending asynchronous edit (PH-03) holds the claim after pointer-up. A switch to another tool is refused, and said, before
     // anything is discarded, committed or cancelled: the edit is the one the user already asked for, so it settles (or is cancelled
     // deliberately, with Escape) and the tool is chosen again after. Choosing the tool already active is not a switch (PEWORK-1633).

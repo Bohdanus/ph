@@ -255,6 +255,7 @@ export const useHistory = () => {
       documentRevision,
       clearPreviewLayers,
       getCurrentState,
+      isReleasingBackings,
       publishDurableNavigationPresentation,
       replayAnchor,
       beginHistoryReplayPresentation,
@@ -345,7 +346,7 @@ export const useHistory = () => {
   ) {
     // PEWORK-1629: while a foreground decode holds the page the Store refuses the replay's publication (PEWORK-1749), so it is
     // refused here, before it commits a Text draft, stages a copy or starts a raster processor for a timeline it cannot apply.
-    if (!foregroundAdmits()) return Promise.resolve();
+    if (!foregroundAdmits() || isReleasingBackings?.()) return Promise.resolve();
     let current = getCurrentState();
     const stableTarget = typeof requestedTarget === 'number' ? null : requestedTarget;
     let replayEntries = stableTarget ? current.history : (requestedHistory ?? current.history);
@@ -864,7 +865,7 @@ export const useHistory = () => {
 
   function toggleDisabled(historyId: string) {
     // The same refusal as a navigation, before the Text draft is committed or the timeline recomputed (PEWORK-1629).
-    if (!foregroundAdmits()) return Promise.resolve();
+    if (!foregroundAdmits() || isReleasingBackings?.()) return Promise.resolve();
     let current = getCurrentState();
     const entry = current.history.find((item) => item.id === historyId);
     if (entry && current.history[0] === entry && entry.actionName === OPEN_DOCUMENT_ACTION && !entry.disabled)

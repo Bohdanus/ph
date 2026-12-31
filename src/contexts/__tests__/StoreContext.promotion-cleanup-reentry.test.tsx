@@ -7,7 +7,13 @@ import { OPEN_DOCUMENT_ACTION, RENAME_LAYER_ACTION, SET_LAYER_OPACITY_ACTION } f
 import type { BitmapSource } from '../general-types.ts';
 import type { HistoryItem } from '../history-types.ts';
 import type { Layer, LayerId, LayersRecord } from '../layer-types.ts';
-import { StoreProvider, useStore, type StoreData } from '../StoreContext.tsx';
+import {
+  StoreProvider,
+  useStore,
+  wasDocumentEditAccepted,
+  type PublicAction,
+  type StoreData,
+} from '../StoreContext.tsx';
 import { useLayers } from '../useLayer.ts';
 
 const layerId: LayerId = 'layer-1';
@@ -67,9 +73,10 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+// PEWORK-1664: the releases of an accepted promotion refuse every other document edit until they have finished.
 describe('promotion cleanup reentry', () => {
   it.each(['stale-first', 'current-first'] as const)(
-    'keeps a document replacement accepted during stale cleanup when the batch is %s',
+    'refuses a document replacement during stale cleanup and accepts it afterwards when the batch is %s',
     async (order) => {
       const staleCanvas = canvas(11, 12);
       const currentCanvas = canvas();
@@ -87,24 +94,31 @@ describe('promotion cleanup reentry', () => {
           [layerId]: layerWithCanvas(layerId, currentCanvas),
         })
       );
-      let replacementWasSynchronousAtClose = false;
+      let documentAtClose: string | undefined;
       vi.mocked(staleBitmap.close).mockImplementation(() => {
         replaceDocument(harness.result.current.dispatch, 'doc-b', {
           [layerId]: layerWithCanvas(layerId, replacementCanvas),
         });
-        const accepted = harness.result.current.store.getCurrentState();
-        replacementWasSynchronousAtClose =
-          accepted.documentId === 'doc-b' && accepted.layers[layerId]?.tmpCanvas === replacementCanvas;
+        documentAtClose = harness.result.current.store.getCurrentState().documentId;
       });
 
       const staleRequest = { layerId, canvas: staleCanvas };
       const currentRequest = { layerId, canvas: currentCanvas };
       await promote(harness, order === 'stale-first' ? [staleRequest, currentRequest] : [currentRequest, staleRequest]);
 
+      expect(staleBitmap.close).toHaveBeenCalledTimes(1);
+      expect(documentAtClose).toBe('doc-a');
+      expect(harness.result.current.store.documentId).toBe('doc-a');
+      expect(harness.result.current.store.layers[layerId]?.bitmap).toBe(currentBitmap);
+      expect(currentBitmap.close).not.toHaveBeenCalled();
+
+      act(() =>
+        replaceDocument(harness.result.current.dispatch, 'doc-b', {
+          [layerId]: layerWithCanvas(layerId, replacementCanvas),
+        })
+      );
       const rendered = harness.result.current.store;
       const synchronous = rendered.getCurrentState();
-      expect(staleBitmap.close).toHaveBeenCalledTimes(1);
-      expect(replacementWasSynchronousAtClose).toBe(true);
       expect(currentBitmap.close).toHaveBeenCalledTimes(1);
       expect(rendered.documentId).toBe('doc-b');
       expect(rendered.history[0]?.id).toBe('doc-b-baseline');
@@ -117,7 +131,7 @@ describe('promotion cleanup reentry', () => {
     }
   );
 
-  it('keeps a direct COMMIT_DOCUMENT_EDIT accepted during stale cleanup', async () => {
+  it('refuses a direct COMMIT_DOCUMENT_EDIT during stale cleanup and accepts it afterwards', async () => {
     const staleCanvas = canvas(11, 12);
     const currentCanvas = canvas();
     const staleBitmap = createMockImageBitmap(11, 12);
@@ -131,14 +145,12 @@ describe('promotion cleanup reentry', () => {
     const initialLayer = layerWithCanvas(layerId, currentCanvas);
     act(() => replaceDocument(harness.result.current.dispatch, 'doc-a', { [layerId]: initialLayer }));
 
-    let editWasSynchronousAtClose = false;
-    vi.mocked(staleBitmap.close).mockImplementation(() => {
+    const commitOpacity = () => {
       const current = harness.result.current.store.getCurrentState();
-      const editedLayer = { ...current.layers[layerId]!, opacity: 0.25 };
-      harness.result.current.dispatch({
+      const action: PublicAction = {
         type: 'COMMIT_DOCUMENT_EDIT',
         payload: {
-          updates: { layers: { [layerId]: editedLayer } },
+          updates: { layers: { [layerId]: { ...current.layers[layerId]!, opacity: 0.25 } } },
           historyItem: {
             id: 'edit-reentry',
             actionName: SET_LAYER_OPACITY_ACTION,
@@ -146,10 +158,13 @@ describe('promotion cleanup reentry', () => {
             args: { opacity: 0.25 },
           },
         },
-      });
-      const accepted = harness.result.current.store.getCurrentState();
-      editWasSynchronousAtClose =
-        accepted.layers[layerId]?.opacity === 0.25 && accepted.history.at(-1)?.id === 'edit-reentry';
+      };
+      harness.result.current.dispatch(action);
+      return wasDocumentEditAccepted(action);
+    };
+    let acceptedAtClose: boolean | undefined;
+    vi.mocked(staleBitmap.close).mockImplementation(() => {
+      acceptedAtClose = commitOpacity();
     });
 
     await promote(harness, [
@@ -157,10 +172,14 @@ describe('promotion cleanup reentry', () => {
       { layerId, canvas: currentCanvas },
     ]);
 
+    expect(staleBitmap.close).toHaveBeenCalledTimes(1);
+    expect(acceptedAtClose).toBe(false);
+    expect(harness.result.current.store.history.map(({ id }) => id)).toEqual(['doc-a-baseline']);
+    expect(harness.result.current.store.layers[layerId]?.bitmap).toBe(currentBitmap);
+
+    act(() => expect(commitOpacity()).toBe(true));
     const rendered = harness.result.current.store;
     const synchronous = rendered.getCurrentState();
-    expect(staleBitmap.close).toHaveBeenCalledTimes(1);
-    expect(editWasSynchronousAtClose).toBe(true);
     expect(currentBitmap.close).not.toHaveBeenCalled();
     expect(rendered.layers[layerId]?.opacity).toBe(0.25);
     expect(rendered.history.at(-1)?.id).toBe('edit-reentry');
@@ -201,7 +220,7 @@ describe('promotion cleanup reentry', () => {
     }
   );
 
-  it('keeps an accepted edit through multiple stale closes, autosave preparation, and the next layer command', async () => {
+  it('refuses an edit through multiple failing stale closes, then keeps one through autosave and the next layer command', async () => {
     const staleCanvasA = canvas(11, 12);
     const currentCanvas = canvas();
     const staleCanvasB = canvas(13, 14);
@@ -222,11 +241,10 @@ describe('promotion cleanup reentry', () => {
     act(() =>
       replaceDocument(harness.result.current.dispatch, 'doc-a', { [layerId]: layerWithCanvas(layerId, currentCanvas) })
     );
-    let editWasSynchronousAtClose = false;
+    let historyLengthAtClose = 0;
     vi.mocked(staleBitmapA.close).mockImplementation(() => {
       harness.result.current.layers.updateLayer(layerId, { opacity: 0.25 }, SET_LAYER_OPACITY_ACTION);
-      const accepted = harness.result.current.store.getCurrentState();
-      editWasSynchronousAtClose = accepted.layers[layerId]?.opacity === 0.25 && accepted.history.length === 2;
+      historyLengthAtClose = harness.result.current.store.getCurrentState().history.length;
       throw new Error('first stale close failed after the edit');
     });
     vi.mocked(staleBitmapB.close).mockImplementation(() => {
@@ -239,11 +257,15 @@ describe('promotion cleanup reentry', () => {
       { layerId, canvas: staleCanvasB },
     ]);
 
-    const rendered = harness.result.current.store;
-    const synchronous = rendered.getCurrentState();
     expect(staleBitmapA.close).toHaveBeenCalledTimes(1);
     expect(staleBitmapB.close).toHaveBeenCalledTimes(1);
-    expect(editWasSynchronousAtClose).toBe(true);
+    expect(historyLengthAtClose).toBe(1);
+    expect(harness.result.current.store.history).toHaveLength(1);
+    expect(harness.result.current.store.layers[layerId]?.opacity).not.toBe(0.25);
+
+    act(() => harness.result.current.layers.updateLayer(layerId, { opacity: 0.25 }, SET_LAYER_OPACITY_ACTION));
+    const rendered = harness.result.current.store;
+    const synchronous = rendered.getCurrentState();
     expect(currentBitmap.close).not.toHaveBeenCalled();
     expect(consoleError).toHaveBeenCalledTimes(2);
     expect(rendered.layers[layerId]?.bitmap).not.toBe(staleBitmapA);

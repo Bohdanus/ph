@@ -575,7 +575,7 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
     if (!selection || !selectionChanged) {
       try {
         if (shouldClearEmptiedSelection) {
-          clearSelections();
+          if (clearSelections() === false) cancelSelectionDraft();
           selectionDraftStartedRef.current = false;
         } else {
           cancelSelectionDraft();
@@ -593,7 +593,8 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
     // into a local mask and repainted the overlay; the store saw nothing until here, so a
     // drag of any length is one undoable edit.
     try {
-      commitSelection(selection, 'create');
+      // Refused, and said by the writer. The stroke's pointer is gone, so it ends as an abort.
+      if (commitSelection(selection, 'create') === false) cancelSelectionDraft();
       selectionDraftStartedRef.current = false;
     } catch (error) {
       cancelSelectionDraft();
