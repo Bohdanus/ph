@@ -160,6 +160,7 @@ function photoA() {
 
 let store: ReturnType<typeof useStore>[0];
 let beforeSurfaces: (documentId: string) => void;
+let seededClipboard: HTMLCanvasElement | null = null;
 let openDocumentIds: () => readonly string[] = () => [];
 
 /** The part of Main that owns the display canvases: the same surfaces, published from the same effect. */
@@ -185,6 +186,27 @@ function Editor() {
       <DocumentSurface surfaceRef={rectOverlayRef} data-testid="rect-overlay" />
       <button onClick={() => dispatch({ type: 'REPLACE_DOCUMENT', payload: photoA() })}>Seed A</button>
       <button onClick={() => dispatch({ type: 'SET_HAS_UNSAVED_CHANGES', payload: true })}>Mark A dirty</button>
+      <button
+        onClick={() => {
+          const bitmap = document.createElement('canvas');
+          bitmap.width = 3;
+          bitmap.height = 2;
+          seededClipboard = bitmap;
+          dispatch({
+            type: 'SET_SELECTION_CLIPBOARD',
+            payload: {
+              bitmap,
+              copiedAt: 123,
+              name: 'workspace copy',
+              sourceSelectionId: 'selection-copy',
+              pos: { x: 0, y: 0, width: 3, height: 2 },
+            },
+          });
+        }}
+      >
+        Seed clipboard
+      </button>
+      <button onClick={() => dispatch({ type: 'SET_SELECTION_CLIPBOARD', payload: null })}>Clear clipboard</button>
       <button onClick={secondPhoto.openPicker}>Add Photo</button>
       <WorkspaceCarousel />
     </>
@@ -239,9 +261,11 @@ describe('Add Photo bound to the live runtime', () => {
     if (!census.ok) throw new Error(`The test photo could not be counted: ${census.reason} ${census.detail}`);
     const sum = (value: Record<string, number>) => Object.values(value).reduce((total, bytes) => total + bytes, 0);
     const photoBytes = sum(census.totals.photo);
+    const workspaceBytes = sum(census.totals.workspace);
     return {
       photoBytes,
-      totalBytes: photoBytes + sum(census.totals.workspace) + census.displayBytes,
+      workspaceBytes,
+      totalBytes: photoBytes + workspaceBytes + census.displayBytes,
     };
   }
 
@@ -270,8 +294,8 @@ describe('Add Photo bound to the live runtime', () => {
   }
 
   let before: { history: unknown; layers: unknown; canvas: HTMLCanvasElement | null };
-  function start() {
-    render(
+  function start(withClipboard = false) {
+    const view = render(
       <StoreProvider>
         <WorkspaceProvider>
           <SecondPhotoProvider>
@@ -284,12 +308,13 @@ describe('Add Photo bound to the live runtime', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: 'Seed A' }));
     fireEvent.click(screen.getByRole('button', { name: 'Mark A dirty' }));
+    if (withClipboard) fireEvent.click(screen.getByRole('button', { name: 'Seed clipboard' }));
     const live = store.getCurrentState();
     before = { history: live.history, layers: live.layers, canvas: store.canvasRef.current };
     const outgoing = outgoingCharge();
     expect(outgoing.photoBytes).toBeGreaterThan(0);
     install(outgoing.totalBytes + PEAK);
-    return { outgoing, budget: outgoing.totalBytes + PEAK };
+    return { outgoing, budget: outgoing.totalBytes + PEAK, view };
   }
 
   function expectAUntouched() {
@@ -311,6 +336,7 @@ describe('Add Photo bound to the live runtime', () => {
 
   beforeEach(() => {
     photoAId = `photo-a-${++photoASequence}`;
+    seededClipboard = null;
     vi.stubEnv('VITE_ENABLE_SECOND_PHOTO_OPEN', 'true');
     setRatio(1);
     observed = { ...RUNTIME };
@@ -359,6 +385,61 @@ describe('Add Photo bound to the live runtime', () => {
     expectBothPhotoCharges(outgoing);
     expect(free()).toBeLessThan(budget - RETAINED);
     expect(store.canvasRef.current).toMatchObject({ width: PHOTO_B.width, height: PHOTO_B.height });
+  });
+
+  /** A and B are both held, then the whole editor goes away. Nothing releases anything on the test's behalf. */
+  async function unmountWithBothPhotos(withClipboard: boolean) {
+    const { outgoing, budget, view } = start(withClipboard);
+    pick();
+    await screen.findByRole('tab', { name: 'b.png' });
+    expectBothPhotoCharges(outgoing);
+    expect(ledger.snapshot().openReservations).toBe(0);
+    if (withClipboard) {
+      expect(outgoing.workspaceBytes).toBeGreaterThan(0);
+      fireEvent.click(screen.getByRole('button', { name: 'Clear clipboard' }));
+      expect(store.getCurrentState().selectionClipboard).toBeNull();
+      // The fixture owns this canvas (no document or cache shares it), so emptying it is its physical release.
+      seededClipboard!.width = 0;
+      seededClipboard!.height = 0;
+    }
+    view.unmount();
+    expect(bitmapClose).toHaveBeenCalledTimes(1);
+    // Asked, not retried: a retry here could itself settle the debt whose absence the ledger is about to show.
+    expect(pageView().hasUnsettledMemory()).toBe(false);
+    ledger.assertConsistent();
+    return { outgoing, budget };
+  }
+
+  const nothingHeld = (budget: number) => ({
+    availableBytes: budget,
+    liveBytes: 0,
+    liveAllocations: 0,
+    openReservations: 0,
+    headroomBytes: 0,
+  });
+
+  it('returns every charge when the editor unmounts with nothing on the clipboard', async () => {
+    const { budget } = await unmountWithBothPhotos(false);
+    expect(ledger.snapshot()).toMatchObject(nothingHeld(budget));
+  });
+
+  // PEWORK-2023: production never calls releaseWorkspaceCharge, so the workspace's holder outlives the editor.
+  it('PEWORK-2023, as it is today: a cleared clipboard stays charged after unmount until the dead Store is released', async () => {
+    const { outgoing, budget } = await unmountWithBothPhotos(true);
+    expect(ledger.snapshot()).toMatchObject({
+      liveBytes: outgoing.workspaceBytes,
+      liveAllocations: 2,
+      openReservations: 0,
+      headroomBytes: 0,
+    });
+    releaseWorkspaceCharge({ store });
+    expect(ledger.snapshot()).toMatchObject(nothingHeld(budget));
+  });
+
+  // Turns red when the leak is fixed: then make this an ordinary test and delete the one above.
+  it.fails('PEWORK-2023: a cleared clipboard is not charged once the editor has unmounted', async () => {
+    const { budget } = await unmountWithBothPhotos(true);
+    expect(ledger.snapshot()).toMatchObject(nothingHeld(budget));
   });
 
   it('refuses a photo one byte over the budget before decoding it', async () => {

@@ -12,7 +12,7 @@
  *              another main already contains is behind it, and what it says is left out of the result.
  *   possible   not contained, but a commit naming it is on another ref, a branch named for it has commits on no main,
  *              or the commit on a main was reverted.
- *   none       all three mains and every other ref were searched and nothing was found.
+ *   none       all searched refs lack positively attributed work. Ambiguous mentions may still be listed.
  *   unknown    a main ref is missing, the clone is shallow or git failed, or a revert of the work was itself
  *              reverted. Never read as none.
  *
@@ -32,14 +32,24 @@ const NEXT = {
     `Stop: ${published ? 'this looks already delivered' : 'this is written but not seen on canonical main'}, so do not implement it again; hand it off through the fenced (owner, state, attempt) transition in docs/SUPABASE-WORKFLOW.md.`,
   possible: (code) =>
     `Next: not shown as delivered. Read that work before writing your own: node scripts/ticket-prior-work.mjs ${code}`,
-  none: () => 'Next: nothing here names it. Remote refs are as of the last fetch; uncommitted work is not checked.',
+  none: (code) =>
+    `Next: check the full ${code} card for exact candidate or delivery receipts before editing. Remote refs are as of the last fetch.`,
   unknown: () => 'Next: cannot tell whether it was done. Do not read this as not done.',
 };
 
 function gitIn(cwd) {
-  const env = { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1' };
+  const env = {
+    ...process.env,
+    GIT_OPTIONAL_LOCKS: '0',
+    GIT_NO_LAZY_FETCH: '1',
+  };
   return (args) => {
-    const result = spawnSync('git', args, { cwd, env, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+    const result = spawnSync('git', args, {
+      cwd,
+      env,
+      encoding: 'utf8',
+      maxBuffer: 16 * 1024 * 1024,
+    });
     return { status: result.status ?? 128, stdout: result.stdout ?? '' };
   };
 }
@@ -53,21 +63,33 @@ export function mainRemotes(listing) {
       byUrl.find((r) => r.name === name) ?? byUrl[0] ?? remotes.find((r) => r.name === name && !other.test(r.url));
     return found?.name ?? null;
   };
-  return { canonical: pick(CANONICAL_URL, MIRROR_URL, 'origin'), mirror: pick(MIRROR_URL, CANONICAL_URL, 'mirror') };
+  return {
+    canonical: pick(CANONICAL_URL, MIRROR_URL, 'origin'),
+    mirror: pick(MIRROR_URL, CANONICAL_URL, 'mirror'),
+  };
 }
 
 const unknown = (note) => ({ status: 'unknown', note, commits: [] });
 
 function search(code, git, revs) {
-  const { error, commits, truncated } = cardCommitsOf(code, git, revs);
+  const { error, commits, mentions, capped, truncated } = cardCommitsOf(code, git, revs);
   if (error) return unknown(error);
-  if (commits.some((c) => !c.revertedBy && !c.contested)) return { status: 'contained', commits };
+  const matches = { commits, mentions, capped, truncated };
+  if (commits.some((c) => !c.revertedBy && !c.contested)) return { status: 'contained', ...matches };
   if (commits.some((c) => c.contested))
-    return { ...unknown('a revert of it was itself reverted'), commits, contested: true };
-  if (commits.length > 0) return { status: 'possible', note: 'reverted', commits };
+    return {
+      ...unknown('a revert of it was itself reverted'),
+      ...matches,
+      contested: true,
+    };
+  if (commits.length > 0) return { status: 'possible', note: 'reverted', ...matches };
   // Only the newest matches are read, so a search cut off among passing mentions proves nothing.
-  if (truncated) return unknown('too many passing mentions to search them all');
-  return { status: 'none', commits: [] };
+  if (truncated)
+    return {
+      ...unknown('too many passing mentions to search them all'),
+      ...matches,
+    };
+  return { status: 'none', ...matches };
 }
 
 /** Everything on no main: commits naming the code, and branches named for it that have commits of their own. */
@@ -83,7 +105,7 @@ function searchElsewhere(code, git, exclude) {
     if (own.stdout.trim()) branches.push(ref.replace(/^refs\/(heads|remotes)\//, ''));
   }
   if (found.status !== 'contained' && branches.length === 0) return found;
-  return { status: 'possible', commits: found.commits, branches };
+  return { ...found, status: 'possible', branches };
 }
 
 function classify(code, git) {
@@ -100,7 +122,13 @@ function classify(code, git) {
     if (!ref) return { role, name: '(no remote)', ...unknown('no such remote') };
     const tip = git(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]);
     if (tip.status !== 0) return { role, name, ...unknown(unreadable ?? 'ref not found') };
-    return { role, name, ref, tip: tip.stdout.trim(), ...(unreadable ? unknown(unreadable) : search(code, git, ref)) };
+    return {
+      role,
+      name,
+      ref,
+      tip: tip.stdout.trim(),
+      ...(unreadable ? unknown(unreadable) : search(code, git, ref)),
+    };
   });
   const exclude = mains.filter((m) => m.ref).map((m) => `^${m.ref}`);
   const others = unreadable ? unknown(unreadable) : searchElsewhere(code, git, exclude);
@@ -163,6 +191,23 @@ function format({ code, result, mains, others }) {
         ? ', reverted and the revert reverted'
         : '';
     out.push(`    ${sha.slice(0, 9)} [${via}${undone}] ${printable(subject)}`);
+  }
+  const leads = new Map();
+  for (const source of [...mains, { ...others, name: 'other refs' }]) {
+    for (const { sha, subject } of source.mentions ?? []) {
+      if (commits.has(sha)) continue;
+      if (!leads.has(sha)) leads.set(sha, { subject, refs: [] });
+      leads.get(sha).refs.push(source.name);
+    }
+  }
+  if (leads.size > 0) {
+    out.push('  Ambiguous mentions (check King evidence for attribution):');
+    for (const [sha, { subject, refs }] of [...leads].slice(0, 5)) {
+      out.push(`    ${sha} [${refs.map(printable).join(', ')}] ${printable(subject)}`);
+    }
+    if (leads.size > 5 || [...mains, others].some((source) => source.capped || source.truncated)) {
+      out.push('    More search matches may exist.');
+    }
   }
   out.push(NEXT[result](code, mains[0].status === 'contained'));
   return `${out.join('\n')}\n`;

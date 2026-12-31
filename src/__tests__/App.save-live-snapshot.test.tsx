@@ -30,6 +30,7 @@ import { savePsd } from '../contexts/psd-utils.ts';
 import { composeDurableDocument } from '../contexts/durable-compositor.ts';
 import { replayDurableAtCursor } from '../contexts/durable-replay.ts';
 import { OPEN_DOCUMENT_ACTION } from '../util/constants.ts';
+import { pageView } from '../contexts/open-physical-scope.ts';
 
 type LayersApi = { createBlankLayer: (params: object) => void };
 
@@ -450,8 +451,8 @@ describe('(4) cancel/reopen and a tool-driven Save keep their normal semantics',
 /**
  * ACCEPTANCE (5) of PEWORK-1075, delivered by PEWORK-1429: the Save tells `handleImageSave` when the live document is no
  * longer the exported state, so a late acknowledgement neither names another photo nor marks a newer edit clean. It does
- * not use PEWORK-580's pinned-save acknowledgement (src/engine/workspace/pinned-save.ts): a photo that was switched away
- * from during its export stays unsaved in its own session.
+ * not use PEWORK-580's pinned-save acknowledgement (src/engine/workspace/pinned-save.ts). The shared first-wins
+ * authority refuses Add/Switch until physical encoding settles; delayed acknowledgement is a separate lifetime.
  */
 describe('(5) an export already accepted keeps going; a stale acknowledgement does not clear other or later edits', () => {
   beforeEach(() => {
@@ -463,8 +464,8 @@ describe('(5) an export already accepted keeps going; a stale acknowledgement do
     );
   });
 
-  async function startAcceptedRasterExport() {
-    await mountApp();
+  async function startAcceptedRasterExport(mount = true) {
+    if (mount) await mountApp();
     await openSaveFromFileMenu();
     await pressSave();
     expect(rasterFinishers).toHaveLength(1); // accepted: rendered and handed to the encoder
@@ -473,7 +474,7 @@ describe('(5) an export already accepted keeps going; a stale acknowledgement do
 
   async function finishEncode() {
     await act(async () => {
-      rasterFinishers[0]!();
+      rasterFinishers.shift()!();
     });
     await flush();
   }
@@ -483,41 +484,100 @@ describe('(5) an export already accepted keeps going; a stale acknowledgement do
     return captured.workspace;
   }
 
-  it('the active photo changes during the encode: the export finishes, the other photo stays dirty and keeps its name', async () => {
-    const exportedLayers = await startAcceptedRasterExport();
-    const a = live().documentId;
+  it('refuses Add during an accepted encode, acknowledges A, then admits a fresh dirty B', async () => {
+    await mountApp();
+    realEdit();
+    await landPendingPresentations();
+    expect(live().hasUnsavedChanges).toBe(true);
     const binding = workspaceOverLiveStore();
+    const before = documentSnapshot();
+    const roster = binding.workspace.getSnapshot();
+    const exportedLayers = await startAcceptedRasterExport(false);
+    try {
+      expect(pageView().heavyHeld()).toBe(true);
+      act(() => {
+        expect(binding.addPhoto({ label: 'b.png', payload: replacementPayload('photo-b', true) })).toEqual({
+          ok: false,
+          reason: 'busy',
+        });
+      });
+      expect(documentSnapshot()).toEqual(before);
+      expect(binding.workspace.getSnapshot()).toEqual(roster);
+      expect(saveImageToDisk).toHaveBeenCalledTimes(1);
+      expect(renderExportCanvas).toHaveBeenCalledTimes(1);
+      expect(exportedLayers).toBe(live().layers);
+      expect(screen.getByTestId('save-dialog')).toBeInTheDocument();
+    } finally {
+      await finishEncode();
+    }
+    expect(pageView().heavyHeld()).toBe(false);
+    expect(screen.queryByTestId('save-dialog')).toBeNull();
+    expect(live().documentId).toBe(before.documentId);
+    expect(live().hasUnsavedChanges).toBe(false);
+    expect(live().fileName).toMatch(/\(copy\)/);
     act(() => {
       expect(binding.addPhoto({ label: 'b.png', payload: replacementPayload('photo-b', true) }).ok).toBe(true);
     });
-    expect(live().documentId).toBe('photo-b');
-    await finishEncode();
-
-    expect(saveImageToDisk).toHaveBeenCalledTimes(1);
-    expect(Object.keys(exportedLayers).length).toBeGreaterThan(0);
-    expect(screen.queryByTestId('save-dialog')).toBeNull(); // the accepted export completed normally
     expect(live().documentId).toBe('photo-b');
     expect(live().hasUnsavedChanges).toBe(true);
     expect(live().fileName).toBe('photo-b.png');
-    expect(a).not.toBe('photo-b');
+    expect(binding.workspace.getSnapshot().sessions).toHaveLength(roster.sessions.length + 1);
   });
 
-  it('CONTROL: activation alone is not a new edit: A to B and back to A during the encode still acknowledges A', async () => {
-    await startAcceptedRasterExport();
+  it('CONTROL: held encode refuses Switch; activation after physical settlement still acknowledges the same A revision', async () => {
+    await mountApp();
+    realEdit();
+    await landPendingPresentations();
     const binding = workspaceOverLiveStore();
-    let a = '';
+    const a = binding.workspace.getSnapshot().activeId!;
     act(() => {
-      a = binding.workspace.getSnapshot().activeId!;
       expect(binding.addPhoto({ label: 'b.png', payload: replacementPayload('photo-b', true) }).ok).toBe(true);
     });
+    const b = binding.workspace.getSnapshot().activeId!;
+    expect(b).not.toBe(a);
+    const beforeB = documentSnapshot();
     await act(async () => {
       await expect(binding.workspace.switchTo(a)).resolves.toEqual({ ok: true });
     });
-    expect(live().documentId).not.toBe('photo-b');
-    await finishEncode();
-
-    expect(live().hasUnsavedChanges).toBe(false);
-    expect(live().fileName).toMatch(/\(copy\)/);
+    await landPendingPresentations();
+    const beforeA = documentSnapshot();
+    expect(beforeA.hasUnsavedChanges).toBe(true);
+    const roster = binding.workspace.getSnapshot();
+    await startAcceptedRasterExport(false);
+    let deliver: (() => void) | undefined;
+    try {
+      expect(pageView().heavyHeld()).toBe(true);
+      await act(async () => {
+        await expect(binding.workspace.switchTo(b)).resolves.toEqual({ ok: false, reason: 'busy' });
+      });
+      expect(documentSnapshot()).toEqual(beforeA);
+      expect(binding.workspace.getSnapshot()).toEqual(roster);
+      expect(saveImageToDisk).toHaveBeenCalledTimes(1);
+      expect(renderExportCanvas).toHaveBeenCalledTimes(1);
+      deliver = await finishEncodeHoldingAcknowledgement();
+      expect(pageView().heavyHeld()).toBe(false);
+      expect(documentSnapshot()).toEqual(beforeA); // the ACK has not run yet
+      await act(async () => {
+        await expect(binding.workspace.switchTo(b)).resolves.toEqual({ ok: true });
+      });
+      expect(documentSnapshot()).toEqual(beforeB);
+      await act(async () => {
+        await expect(binding.workspace.switchTo(a)).resolves.toEqual({ ok: true });
+      });
+      expect(documentSnapshot()).toEqual(beforeA);
+      deliver();
+      deliver = undefined;
+      expect(live().hasUnsavedChanges).toBe(false);
+      expect(live().fileName).toMatch(/\(copy\)/);
+      await act(async () => {
+        await expect(binding.workspace.switchTo(b)).resolves.toEqual({ ok: true });
+      });
+      expect(documentSnapshot()).toEqual(beforeB);
+    } finally {
+      if (rasterFinishers.length) await finishEncode();
+      deliver?.();
+      captured.heldAcknowledgements = null;
+    }
   });
 
   it('a later edit to the same photo during the encode is not marked clean by the earlier export', async () => {

@@ -502,6 +502,28 @@ describe('FontSelect dismissals', () => {
   });
 });
 
+const compositionCases = [
+  { label: 'native composition flag', isComposing: true, keyCode: 0 },
+  { label: 'legacy composition key code', isComposing: false, keyCode: 229 },
+];
+
+function composingSearchKey(
+  input: HTMLInputElement,
+  key: 'Enter' | 'Escape',
+  composition: (typeof compositionCases)[number]
+) {
+  const event = new KeyboardEvent('keydown', {
+    key,
+    bubbles: true,
+    cancelable: true,
+    isComposing: composition.isComposing,
+  });
+  Object.defineProperty(event, 'keyCode', { value: composition.keyCode });
+  expect(event.isComposing || event.keyCode === 229).toBe(true);
+  fireEvent(input, event);
+  return event;
+}
+
 describe('FontSelect keyboard interaction', () => {
   it('selects the highlighted search result once using the focused input', () => {
     const { onChange, onCommit } = renderFontSelect('Arial');
@@ -525,20 +547,92 @@ describe('FontSelect keyboard interaction', () => {
     expect(popupList()).toBeNull();
   });
 
-  it('does not commit on empty results or composing Enter and restores previews on Escape', () => {
+  it.each(compositionCases)('keeps the active preview on composing Escape ($label)', (composition) => {
     const { onChange, onCommit } = renderFontSelect('Arial');
     fireEvent.click(trigger());
     const input = searchInput()!;
+    expect(document.activeElement).toBe(input);
+    fireEvent.change(input, { target: { value: 'Roboto' } });
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    expect(input).toHaveAttribute('aria-activedescendant', option('Roboto').id);
+    expect(onChange).toHaveBeenCalledExactlyOnceWith('Roboto', { preview: true });
+
+    const documentKey = vi.fn();
+    document.addEventListener('keydown', documentKey);
+    try {
+      expect(composingSearchKey(input, 'Escape', composition).defaultPrevented).toBe(false);
+    } finally {
+      document.removeEventListener('keydown', documentKey);
+    }
+    expect(searchInput()).toBe(input);
+    expect(documentKey).not.toHaveBeenCalled();
+    expect(input).toHaveValue('Roboto');
+    expect(document.activeElement).toBe(input);
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onCommit).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(onChange.mock.calls).toEqual([
+      ['Roboto', { preview: true }],
+      ['Arial', { preview: false }],
+    ]);
+    expect(onCommit).not.toHaveBeenCalled();
+    expect(popupList()).toBeNull();
+    expect(document.activeElement).toBe(trigger());
+    fireEvent.click(trigger());
+    expect(searchInput()).toHaveValue('');
+  });
+
+  it.each(compositionCases)(
+    'waits for ordinary Enter before committing a highlighted result ($label)',
+    (composition) => {
+      const { onChange, onCommit } = renderFontSelect('Arial');
+      fireEvent.click(trigger());
+      const input = searchInput()!;
+      expect(document.activeElement).toBe(input);
+      fireEvent.change(input, { target: { value: 'Roboto' } });
+      fireEvent.keyDown(input, { key: 'ArrowDown' });
+      expect(input).toHaveAttribute('aria-activedescendant', option('Roboto').id);
+      expect(onChange).toHaveBeenCalledExactlyOnceWith('Roboto', { preview: true });
+
+      const documentKey = vi.fn();
+      document.addEventListener('keydown', documentKey);
+      try {
+        expect(composingSearchKey(input, 'Enter', composition).defaultPrevented).toBe(false);
+        expect(documentKey).not.toHaveBeenCalled();
+      } finally {
+        document.removeEventListener('keydown', documentKey);
+      }
+      expect(onCommit).not.toHaveBeenCalled();
+      expect(onChange).toHaveBeenCalledTimes(1);
+      expect(searchInput()).toBe(input);
+      expect(document.activeElement).toBe(input);
+
+      expect(fireEvent.keyDown(input, { key: 'Enter', bubbles: true, cancelable: true })).toBe(false);
+      expect(onCommit).toHaveBeenCalledExactlyOnceWith('Roboto');
+      expect(onChange.mock.calls).toEqual([
+        ['Roboto', { preview: true }],
+        ['Roboto', { preview: false }],
+      ]);
+      expect(document.activeElement).toBe(trigger());
+      expect(popupList()).toBeNull();
+    }
+  );
+
+  it('does not commit without a highlighted result or when no fonts match', () => {
+    const { onChange, onCommit } = renderFontSelect('Arial');
+    fireEvent.click(trigger());
+    const input = searchInput()!;
+    fireEvent.change(input, { target: { value: 'Roboto' } });
+    expect(hasOption('Roboto')).toBe(true);
+    fireEvent.keyDown(input, { key: 'Enter' });
     fireEvent.change(input, { target: { value: 'no-such-font' } });
+    expect(options()).toHaveLength(0);
     fireEvent.keyDown(input, { key: 'ArrowDown' });
     fireEvent.keyDown(input, { key: 'Enter' });
-    fireEvent.change(input, { target: { value: 'Roboto' } });
-    fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+    expect(onChange).not.toHaveBeenCalled();
     expect(onCommit).not.toHaveBeenCalled();
-    fireEvent.mouseEnter(option('Roboto'));
-    press('Escape');
-    expect(onChange).toHaveBeenLastCalledWith('Arial', { preview: false });
-    expect(onCommit).not.toHaveBeenCalled();
+    expect(searchInput()).toBe(input);
   });
 
   it('restores a keyboard preview when focus leaves without committing or stealing focus', () => {

@@ -304,6 +304,12 @@ const ALLOWED_SITES: readonly Entry[] = [
     'Promotes a layer presentation canvas to a bitmap cache.'
   ),
   bitmapCopy('src/contexts/materialization-bitmap.ts', 'toOwnedBitmap', 2, 'Copies a canvas into an owned bitmap.'),
+  bitmapCopy(
+    'src/contexts/durable-compositor.ts',
+    'composeOwnedDocument',
+    1,
+    'Copies the already-rendered document-frame canvas into a fresh bitmap under the exact heavy producer and its frame/result custody; no file or clipboard bytes enter this conversion.'
+  ),
   typeOnly('src/contexts/general-types.ts', '<module>'),
   typeOnly('src/contexts/useFile.tsx', '<module>'),
   // ---- image codec packages ----------------------------------------------------------------------

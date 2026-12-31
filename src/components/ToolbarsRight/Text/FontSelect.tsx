@@ -175,16 +175,22 @@ const FontSelect: React.FC<FontSelectProps> = ({ value, onChange, onCommit }) =>
   }, [isOpen, initialValue, onChange]);
 
   const handleSearchKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    const composing = event.nativeEvent.isComposing || event.keyCode === 229;
+    if (event.key === 'Escape' && composing) {
+      // Keep Escape out of the popup shortcut while the input method handles cancellation.
+      event.stopPropagation();
+      return;
+    }
     if (event.key === 'Enter') {
       // The editor must never interpret a search Enter as a text commit.
       event.stopPropagation();
-      if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+      if (composing) return;
       event.preventDefault();
       if (highlightedIndex !== null && filteredFonts[highlightedIndex]) handleSelect(filteredFonts[highlightedIndex]);
       return;
     }
     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (composing) return;
     event.preventDefault();
     event.stopPropagation();
     if (!filteredFonts.length) return;

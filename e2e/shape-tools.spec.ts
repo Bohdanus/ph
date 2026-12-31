@@ -757,13 +757,20 @@ test.describe('Shape tools', () => {
 
   test('Rectangle Path mode thumbnail matches its rounded unfilled result', async ({ page }, testInfo) => {
     test.setTimeout(DEFAULT_TEST_TIMEOUT_MS);
+    // The fill is the background colour, and the default white one would leave a filled interior looking unfilled.
+    await page.getByTestId('background-color-input').fill(BLUE);
+    await expect(page.getByTestId('background-color-input')).toHaveValue(BLUE);
     const before = await captureShapeThumbnail(page, testInfo, 'shape-rectangle-default');
 
-    await toolMode(page).selectOption('path');
-    await cornerRadius(page).fill('54');
-    await thickness(page).fill('20');
-    await filledToggle(page).check();
-    await page.locator('#alpha-slider').fill('0.5');
+    // Which of these sit in the options bar's More panel depends on the window and font widths (the sliders move
+    // there first). The panel is closed again before the thumbnail is captured and the canvas is dragged.
+    await withBarMore(page, async () => {
+      await toolMode(page).selectOption('path');
+      await cornerRadius(page).fill('54');
+      await thickness(page).fill('20');
+      await filledToggle(page).check();
+      await page.locator('#alpha-slider').fill('0.5');
+    });
     await expect(toolMode(page)).toHaveValue('path');
     await expect(cornerRadius(page)).toHaveValue('54');
     await expect(filledToggle(page)).toBeChecked();

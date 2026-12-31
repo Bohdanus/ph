@@ -197,3 +197,62 @@ describe('display physical custody blocks independent native decode submission',
     }
   });
 });
+
+/**
+ * PEWORK-1951: one batch holds an overlay that grows by ratio, which reserves memory, and one already at that ratio that
+ * grows only by size, which reserves none. A resize that fails on the second has to be undone, or remembered, all the same.
+ */
+describe('a failed resize in a batch of overlays at different ratios (PEWORK-1951)', () => {
+  /** A is 3x3 at ratio 1 and B is 6x6 at ratio 2. Asking both for 4x4 at ratio 2 makes each 8x8. */
+  function mixed() {
+    const a = overlay();
+    const canvas = document.createElement('canvas');
+    const b = { canvas, ref: { current: canvas as HTMLCanvasElement | null } };
+    applyDisplayBacking([b.ref], 3, 3, 2);
+    expect([b.canvas.width, b.canvas.height]).toEqual([6, 6]);
+    const grow = () => applyDisplayBacking([a.ref, b.ref], 4, 4, 2);
+    return { a, b, grow };
+  }
+  const size = (canvas: HTMLCanvasElement) => [canvas.width, canvas.height];
+
+  it('resizes both when nothing fails', () => {
+    const { a, b, grow } = mixed();
+    grow();
+    expect([size(a.canvas), size(b.canvas)]).toEqual([
+      [8, 8],
+      [8, 8],
+    ]);
+    expect(ledger.snapshot().openReservations).toBe(0);
+  });
+
+  /** B takes the new width, then its new height either throws or is silently ignored. */
+  function failOnB(how: 'throws' | 'is ignored') {
+    const { b, grow } = mixed();
+    let refused = 0;
+    intercept(b.canvas, 'height', (v, write) => {
+      if (v !== 8) return write();
+      refused++;
+      if (how === 'throws') throw new Error('growth failed');
+    });
+    grow();
+    expect(refused).toBe(1);
+    return { size: size(b.canvas), owed: openPhysicalScope().hasUnsettledMemory() };
+  }
+
+  it.each(['throws', 'is ignored'] as const)(
+    'PEWORK-1951, as it is today: the uncharged overlay is left half resized when its height %s',
+    (how) => {
+      expect(failOnB(how)).toEqual({ size: [8, 6], owed: false });
+    }
+  );
+
+  // Either answer is safe: B back at its old size, or the page remembering that it still owes that memory. Once the
+  // rollback covers every overlay it started, make this ordinary and delete the case above.
+  it.fails.each(['throws', 'is ignored'] as const)(
+    'PEWORK-1951: the uncharged overlay is restored or remembered when its height %s',
+    (how) => {
+      const after = failOnB(how);
+      expect(after.owed || after.size.join('x') === '6x6').toBe(true);
+    }
+  );
+});

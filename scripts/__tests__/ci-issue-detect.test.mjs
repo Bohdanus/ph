@@ -264,6 +264,7 @@ describe('analyzeRun', () => {
     };
     const job = {
       id: 456,
+      run_id: 123,
       name: 'CI checks',
       conclusion: 'failure',
       steps: [{ name: 'Test', number: 10, conclusion: 'failure' }],
@@ -296,7 +297,7 @@ describe('analyzeRun', () => {
       conclusion: 'failure',
       head_sha: '1'.repeat(40),
     };
-    const job = { id: 456, name: 'CI checks', conclusion: 'failure', steps: [] };
+    const job = { id: 456, run_id: 123, name: 'CI checks', conclusion: 'failure', steps: [] };
     const { run, calls } = scripted(ok(workflowRun), jobsPage([job]), fail('HTTP 401 Bad credentials'));
     const sleep = vi.fn();
 
@@ -315,7 +316,7 @@ describe('analyzeRun', () => {
       conclusion: 'failure',
       head_sha: '2'.repeat(40),
     };
-    const job = { id: 456, name: 'CI checks', conclusion: 'failure', steps: [] };
+    const job = { id: 456, run_id: 123, name: 'CI checks', conclusion: 'failure', steps: [] };
     const { run, calls } = scripted(
       ok(workflowRun),
       jobsPage([job]),
@@ -348,6 +349,7 @@ describe('analyzeRun', () => {
     };
     const job = {
       id: 456,
+      run_id: 123,
       name: 'e2e (windows, shard 1 of 2)',
       conclusion: 'failure',
       labels: ['windows-latest'],
@@ -391,9 +393,10 @@ describe('analyzeRun', () => {
       head_sha: 'c'.repeat(40),
       event: 'push',
     };
-    const failed = { id: 456, name: 'Windows platform tests', conclusion: 'failure', steps: [] };
+    const failed = { id: 456, run_id: 123, name: 'Windows platform tests', conclusion: 'failure', steps: [] };
     const cancelled = {
       id: 789,
+      run_id: 123,
       name: 'e2e shard 2',
       conclusion: 'cancelled',
       started_at: '2026-12-10T22:04:15Z',
@@ -401,12 +404,20 @@ describe('analyzeRun', () => {
     };
     const cancelledAfterFailure = {
       id: 987,
+      run_id: 123,
       name: 'e2e shard 3',
       conclusion: 'cancelled',
       started_at: '2026-12-10T22:04:16Z',
       steps: [{ name: 'Run Playwright specs', number: 12, conclusion: 'failure' }],
     };
-    const cancelledBeforeStart = { id: 654, name: 'e2e shard 4', conclusion: 'cancelled', started_at: null, steps: [] };
+    const cancelledBeforeStart = {
+      id: 654,
+      run_id: 123,
+      name: 'e2e shard 4',
+      conclusion: 'cancelled',
+      started_at: null,
+      steps: [],
+    };
     const { run, calls } = scripted(
       ok(workflowRun),
       jobsPage([failed, cancelled, cancelledAfterFailure, cancelledBeforeStart]),
@@ -478,6 +489,7 @@ describe('analyzeRun', () => {
     };
     const timedOut = {
       id: 456,
+      run_id: 123,
       name: 'e2e shard 1',
       conclusion: 'timed_out',
       steps: [{ name: 'Run Playwright specs', number: 12, conclusion: 'timed_out' }],
@@ -514,7 +526,7 @@ describe('analyzeRun', () => {
       head_sha: 'f'.repeat(40),
       status: 'in_progress',
     };
-    const job = { id: 456, name: 'e2e-unit', conclusion: 'failure', steps: [] };
+    const job = { id: 456, run_id: 123, name: 'e2e-unit', conclusion: 'failure', steps: [] };
     const { run, calls } = scripted(ok(workflowRun), jobsPage([job]), {
       status: 0,
       stdout: '##[error] Failed Tests 1\nFAIL e2e/helpers/example.test.ts > detects failure',
@@ -566,7 +578,14 @@ describe('analyzeRun', () => {
       conclusion: 'failure',
       head_sha: 'b'.repeat(40),
     };
-    const cancelled = { id: 789, name: 'queued cancelled shard', conclusion: 'cancelled', started_at: null, steps: [] };
+    const cancelled = {
+      id: 789,
+      run_id: 123,
+      name: 'queued cancelled shard',
+      conclusion: 'cancelled',
+      started_at: null,
+      steps: [],
+    };
     const { run, calls } = scripted(ok(workflowRun), jobsPage([cancelled]));
 
     const result = analyzeRun('123', 'o/r', { run });
@@ -588,6 +607,7 @@ describe('analyzeRun', () => {
     };
     const failures = Array.from({ length: 21 }, (_, index) => ({
       id: 1000 + index,
+      run_id: 123,
       name: `failed job ${index + 1}`,
       conclusion: 'failure',
       steps: [],
@@ -622,12 +642,14 @@ describe('analyzeRun', () => {
     };
     const failures = Array.from({ length: 20 }, (_, index) => ({
       id: 2000 + index,
+      run_id: 123,
       name: `failed job ${index + 1}`,
       conclusion: 'failure',
       steps: [],
     }));
     const cancelled = Array.from({ length: 9 }, (_, index) => ({
       id: 3000 + index,
+      run_id: 123,
       name: `cancelled shard ${index + 1}`,
       conclusion: 'cancelled',
       started_at: `2026-12-10T22:04:${String(10 + index).padStart(2, '0')}Z`,
@@ -668,11 +690,12 @@ describe('analyzeRun', () => {
     };
     const firstPage = Array.from({ length: 100 }, (_, index) => ({
       id: index + 1,
+      run_id: 123,
       name: `successful job ${index + 1}`,
       conclusion: 'success',
       steps: [],
     }));
-    const failure = { id: 101, name: 'failure after page one', conclusion: 'failure', steps: [] };
+    const failure = { id: 101, run_id: 123, name: 'failure after page one', conclusion: 'failure', steps: [] };
     const { run, calls } = scripted(
       ok(workflowRun),
       ok({ total_count: 101, jobs: firstPage }),
@@ -699,6 +722,7 @@ describe('analyzeRun', () => {
     };
     const job = {
       id: 456,
+      run_id: 123,
       name: 'e2e (windows, windows-latest, 1, 2, 40, npm run test:e2e:install)',
       conclusion: 'failure',
       steps: [{ name: 'Run Playwright specs', number: 12, conclusion: 'failure' }],
@@ -743,7 +767,13 @@ describe('analyzeRun', () => {
   /** Run the analysis of one tail-fallback E2E job against an artifact listing. */
   function lookup(artifacts, runOverrides = {}) {
     const workflowRun = { id: 123, run_attempt: 2, conclusion: 'failure', head_sha: sha, head_branch: 'main' };
-    const job = { id: 456, name: 'e2e (linux, ubuntu-latest, 2, 2, 35, install)', conclusion: 'failure', steps: [] };
+    const job = {
+      id: 456,
+      run_id: 123,
+      name: 'e2e (linux, ubuntu-latest, 2, 2, 35, install)',
+      conclusion: 'failure',
+      steps: [],
+    };
     const { run } = scripted(
       ok({ ...workflowRun, ...runOverrides }),
       jobsPage([job]),
@@ -820,6 +850,7 @@ describe('analyzeRun', () => {
     };
     const job = {
       id: 456,
+      run_id: 123,
       name: 'e2e (linux, ubuntu-latest, 2, 2, 35, install)',
       conclusion: 'failure',
       steps: [],
@@ -900,6 +931,13 @@ describe('analyzeRun job inventory', () => {
     expect(commands).toEqual([pageCall(1)]);
   });
 
+  it('accepts a job without an attempt field from the exact attempt endpoint', () => {
+    const { result, error, commands } = analyze([jobsPage([{ ...failed, run_attempt: undefined }])]);
+    expect(error).toBeNull();
+    expect(result.jobs).toHaveLength(1);
+    expect(commands[0]).toEqual(pageCall(1));
+  });
+
   it.each([
     ['an ID repeated on a later page', [jobsPage(hundred, 101), jobsPage([failed], 101)], /repeats job ID 1\b/],
     ['an ID repeated within a page', [jobsPage([failed, failed], 2)], /repeats job ID 1\b/],
@@ -913,6 +951,12 @@ describe('analyzeRun job inventory', () => {
     ['a missing total', [ok({ jobs: [failed] })], /no valid total_count/],
     ['a negative total', [jobsPage([], -1)], /no valid total_count/],
     ['a total sent as text', [jobsPage([failed], '1')], /no valid total_count/],
+    ['a missing run ID', [jobsPage([{ ...failed, run_id: undefined }])], /no valid run ID/],
+    ['a null run ID', [jobsPage([{ ...failed, run_id: null }])], /no valid run ID/],
+    ['a textual run ID', [jobsPage([{ ...failed, run_id: '123' }])], /no valid run ID/],
+    ['an unsafe run ID', [jobsPage([{ ...failed, run_id: 2 ** 53 }])], /no valid run ID/],
+    ['a null job attempt', [jobsPage([{ ...failed, run_attempt: null }])], /no valid run attempt/],
+    ['a textual job attempt', [jobsPage([{ ...failed, run_attempt: '2' }])], /no valid run attempt/],
     ['another attempt', [jobsPage([{ ...failed, run_attempt: 1 }])], /different run attempt/],
     ['another run', [jobsPage([{ ...failed, run_id: 124 }])], /different run\b/],
   ])('rejects %s before any log request', (_name, pages, reason) => {
@@ -943,6 +987,20 @@ describe('analyzeRun job inventory', () => {
     const { error, commands } = analyze(pages);
     expect(error?.message).toMatch(/pagination cap reached/);
     expect(commands).toEqual(pages.map((_page, index) => pageCall(index + 1)));
+  });
+
+  it('accepts exactly 10,000 jobs without a page beyond the cap', () => {
+    const pages = Array.from({ length: 100 }, (_, index) => jobsPage(jobsFrom(index * 100 + 1, 100), 10_000));
+    const { result, error, commands } = analyze(pages);
+    expect(error).toBeNull();
+    expect(result.jobs).toHaveLength(10_000);
+    expect(commands).toEqual(pages.map((_page, index) => pageCall(index + 1)));
+  });
+
+  it('rejects a page larger than requested without reading logs', () => {
+    const { error, commands } = analyze([jobsPage([...hundred, ...jobsFrom(101, 1)])]);
+    expect(error?.message).toMatch(/page 1 exceeds the requested 100 jobs/);
+    expect(commands).toEqual([pageCall(1)]);
   });
 
   it('reports an active run whose inventory changes between pages as unavailable', () => {
