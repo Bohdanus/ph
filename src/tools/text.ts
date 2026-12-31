@@ -1424,6 +1424,14 @@ function textCacheKey(size: { width: number; height: number }, args: TextToolArg
   });
 }
 
+/** The browser gave a text raster no 2D context: an expected refusal under memory pressure, not a defect. */
+export class TextRasterInitError extends Error {
+  constructor() {
+    super('Unable to initialize text raster canvas');
+    this.name = 'TextRasterInitError';
+  }
+}
+
 export const text =
   ({ size, backingScale = 1 }: CreatorToolParams) =>
   (args: TextToolArgs) => {
@@ -1442,7 +1450,7 @@ export const text =
       const ctx = canvas.getContext('2d');
       if (!ctx) {
         if (!args.text) return [canvas]; // An empty edit intentionally produces a transparent source.
-        throw new Error('Unable to initialize text raster canvas');
+        throw new TextRasterInitError();
       }
       ctx.setTransform(backingScale, 0, 0, backingScale, 0, 0);
 
