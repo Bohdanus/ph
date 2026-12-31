@@ -14,6 +14,8 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { dispatcher } from '../lib/hook-dispatcher.mjs';
 import { HOOK_NAMES, agentSessionEnvironment, humanProvisioningAllowed } from '../lib/protection-profile.mjs';
 import { requireHumanProvisioning } from '../protection-profile.mjs';
 
@@ -455,6 +457,64 @@ describe.skipIf(process.platform === 'win32')('operator protection profiles', ()
     expect(f.provision(['strict'], task).status).toBe(0);
     expect(status(task).mode).toBe('agent');
     expect(f.run('git', ['commit', '--allow-empty', '-m', 'no chat'], task).status).not.toBe(0);
+  });
+
+  // PEWORK-1982: a half-written gate reads as a custom one, so every later run refused it until someone removed it.
+  // A killed process runs no cleanup, so only a set installed in one step survives that case.
+  it.each([
+    ['fails', "throw Object.assign(new Error('ENOSPC: injected hook write failure'), { code: 'ENOSPC' });"],
+    ['kills the process', "process.kill(process.pid, 'SIGKILL');"],
+  ])('leaves no shared gate when writing one of its hooks %s, so the next run installs it', (_, fail) => {
+    const f = fixture();
+    const gate = join(f.repo, '.git', 'hooks-gate');
+    const fault = join(f.root, 'fail-hook-write.mjs');
+    // Fails the write of a hook in the middle of the set, after its predecessors are on disk.
+    expect(HOOK_NAMES.indexOf('pre-merge-commit')).toBeGreaterThan(0);
+    writeFileSync(
+      fault,
+      [
+        "import fs from 'node:fs';",
+        "import { syncBuiltinESMExports } from 'node:module';",
+        'const write = fs.writeFileSync;',
+        'fs.writeFileSync = (file, ...rest) => {',
+        `  if (/hooks-gate[^/]*\\/pre-merge-commit\\./.test(String(file))) { ${fail} }`,
+        '  return write(file, ...rest);',
+        '};',
+        'syncBuiltinESMExports();',
+      ].join('\n')
+    );
+
+    const failed = f.provision(['guarded-human'], f.repo, { NODE_OPTIONS: `--import=${pathToFileURL(fault).href}` });
+    expect(failed.status).not.toBe(0);
+    expect(existsSync(gate)).toBe(false);
+    expect(f.run('git', ['config', '--get', 'core.hooksPath']).status).toBe(1);
+
+    const retried = f.provision(['guarded-human']);
+    expect(retried.status, retried.stdout).toBe(0);
+    expect(readdirSync(gate).sort()).toEqual([...HOOK_NAMES].sort());
+    for (const name of HOOK_NAMES) expect(readFileSync(join(gate, name), 'utf8'), name).toBe(dispatcher(name));
+  });
+
+  // A failure that can be caught also removes the staged copy.
+  it('removes its staged hooks when writing one of them fails', () => {
+    const f = fixture();
+    const fault = join(f.root, 'fail-hook-write.mjs');
+    writeFileSync(
+      fault,
+      [
+        "import fs from 'node:fs';",
+        "import { syncBuiltinESMExports } from 'node:module';",
+        'const write = fs.writeFileSync;',
+        'fs.writeFileSync = (file, ...rest) => {',
+        "  if (String(file).includes('pre-merge-commit.')) throw new Error('injected hook write failure');",
+        '  return write(file, ...rest);',
+        '};',
+        'syncBuiltinESMExports();',
+      ].join('\n')
+    );
+    const failed = f.provision(['guarded-human'], f.repo, { NODE_OPTIONS: `--import=${pathToFileURL(fault).href}` });
+    expect(failed.stdout).toContain('injected hook write failure');
+    expect(readdirSync(join(f.repo, '.git')).filter((name) => name.startsWith('hooks-gate'))).toEqual([]);
   });
 
   it('keeps a pre-worktreeConfig primary profile readable after the extension is enabled', () => {
