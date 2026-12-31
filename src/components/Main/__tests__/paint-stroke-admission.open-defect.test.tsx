@@ -4,8 +4,9 @@
 // Real StoreProvider, `useLayers`, `useHistory`, `usePaintStroke`, tool areas and processors. The doubles are the pointer
 // mapping (jsdom has no layout), the toolbar args and the pixel canvas, so this says nothing about native memory.
 //
-// Passing: an idle stroke, and one refused while a file decodes or a release runs. `it.fails`: the refusal wanted beside
-// other heavy work or owed memory. The "today" cases pin what happens there now; a fix removes them and the `.fails`.
+// Passing: an idle stroke, one refused while a file decodes or a release runs, and a page left free afterwards.
+// `it.fails`: the refusal wanted beside other heavy work or owed memory, and the page held for the whole stroke. The
+// "today" cases pin what happens now; a fix removes them and the `.fails`.
 import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { useLayoutEffect, type RefObject } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -15,7 +16,7 @@ import { SpotHealingToolArea } from '../SpotHealingToolArea.tsx';
 import { StoreProvider, useStore } from '../../../contexts/StoreContext.tsx';
 import { useLayers } from '../../../contexts/useLayer.ts';
 import { useHistory } from '../../../contexts/useHistory.ts';
-import { useCommandStatus } from '../../../hooks/command-status-store.ts';
+import { clearCommandStatus, useCommandStatus } from '../../../hooks/command-status-store.ts';
 import { resetDocumentGestures } from '../../../hooks/document-gesture.ts';
 import { createOpenDecodeLane } from '../../../contexts/open-decode-lane.ts';
 import { openPhysicalScope, pageView, resetOpenPhysicalScopeForTests } from '../../../contexts/open-physical-scope.ts';
@@ -106,6 +107,13 @@ const run = (action: () => unknown) =>
 
 const NO_OVERLAY = { current: null } as RefObject<CanvasRenderingContext2D | null>;
 
+/** Whether another producer could take the page now; it is handed straight back. */
+const pageIsFree = () => {
+  const release = pageView().holdHeavy('other work');
+  release?.();
+  return release !== null;
+};
+
 const TOOLS = [
   {
     name: 'Spot Healing',
@@ -118,6 +126,7 @@ const TOOLS = [
 
 beforeEach(() => {
   resetOpenPhysicalScopeForTests();
+  clearCommandStatus();
   stubPixelOffscreenCanvas();
   installPixelCanvasElement();
   vi.stubGlobal('createImageBitmap', async (source: unknown) => {
@@ -177,10 +186,15 @@ describe.each(TOOLS)('a $name stroke and the page', ({ tool, Area, args }) => {
 
     const area = view.container.querySelector('.paint-area') as HTMLDivElement;
     const at = (x: number, y: number) => ({ button: 0, pointerId: 1, clientX: x, clientY: y });
-    const stroke = async () => {
+    const press = async () => {
       await run(() => fireEvent.pointerDown(area, at(7, 4)));
       await run(() => fireEvent.pointerMove(area, at(9, 6)));
-      await run(() => fireEvent.pointerUp(area, at(9, 6)));
+    };
+    const release = () => run(() => fireEvent.pointerUp(area, at(9, 6)));
+    const leave = () => run(() => fireEvent.pointerLeave(area, at(9, 6)));
+    const stroke = async () => {
+      await press();
+      await release();
     };
 
     const expectUntouched = () => {
@@ -194,7 +208,7 @@ describe.each(TOOLS)('a $name stroke and the page', ({ tool, Area, args }) => {
       expect(now().store.history).toHaveLength(entries + 1);
       expect(pixels()).not.toEqual(before);
     };
-    return { stroke, pixels, before, expectUntouched, expectPainted };
+    return { press, release, leave, stroke, pixels, before, expectUntouched, expectPainted };
   }
 
   it('paints an idle page: one entry, and Undo and Redo are exact', async () => {
@@ -203,11 +217,41 @@ describe.each(TOOLS)('a $name stroke and the page', ({ tool, Area, args }) => {
     await page.stroke();
 
     page.expectPainted();
+    expect(pageIsFree(), 'the page is free after the commit').toBe(true);
     const painted = page.pixels();
     await run(() => now().history.undo());
     expect(page.pixels()).toEqual(page.before);
     await run(() => now().history.redo());
     expect(page.pixels()).toEqual(painted);
+  });
+
+  it('leaves the page free after a cancelled stroke', async () => {
+    const page = await open();
+
+    await page.press();
+    await page.leave();
+
+    expect(pageIsFree()).toBe(true);
+  });
+
+  it('today lets other heavy work start in the middle of a stroke', async () => {
+    const page = await open();
+
+    await page.press();
+    const free = pageIsFree();
+    await page.release();
+
+    expect(free).toBe(true);
+  });
+
+  it.fails('holds the page for as long as the stroke is down', async () => {
+    const page = await open();
+
+    await page.press();
+    const free = pageIsFree();
+    await page.release();
+
+    expect(free).toBe(false);
   });
 
   it('starts nothing while a file decodes, and paints once it has', async () => {
@@ -272,13 +316,23 @@ describe.each(TOOLS)('a $name stroke and the page', ({ tool, Area, args }) => {
       page.expectPainted();
     });
 
-    it.fails('starts nothing and says why', async () => {
+    it.fails('starts nothing, says why, and paints once the page is free', async () => {
       const page = await open();
+      const told = vi.fn();
+      const unwatch = openPhysicalScope().watchRefusals({}, told);
 
-      await taken(page.stroke);
+      try {
+        await taken(page.stroke);
 
-      page.expectUntouched();
-      expect(now().status).not.toBeNull();
+        page.expectUntouched();
+        // Whichever channel the fix uses: the footer status, a notice of the tool area's own, or the page's refusal.
+        const said = told.mock.calls.length > 0 || now().status !== null || /memory/i.test(document.body.textContent!);
+        expect(said, 'the refusal is said').toBe(true);
+        await page.stroke();
+        page.expectPainted();
+      } finally {
+        unwatch();
+      }
     });
   });
 });
