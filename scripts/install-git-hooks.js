@@ -34,7 +34,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { dispatcher } from './lib/hook-dispatcher.mjs';
 import { applySshKeepAlive } from './lib/ssh-keepalive.mjs';
-import { installHook } from './lib/install-hook.mjs';
+import { assertHooksDirectory, installHook } from './lib/install-hook.mjs';
 import { samePath } from './lib/path-identity.mjs';
 import { assertNativeWslCheckout, assertNativeWslDesignation, assertNativeWslRoster } from './lib/wsl-task-fleet.mjs';
 import { clearNoHooksMarker } from './install-no-hooks.mjs';
@@ -345,6 +345,8 @@ function main() {
   }
 
   const hooksDir = path.join(commonDir, 'hooks-gate');
+  // Before `mkdirSync`, which accepts a link to a directory and fails obscurely on a dangling one.
+  assertHooksDirectory(hooksDir);
   mkdirSync(hooksDir, { recursive: true });
 
   let current = null;
