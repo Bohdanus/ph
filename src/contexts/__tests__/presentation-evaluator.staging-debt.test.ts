@@ -8,7 +8,8 @@
  * page's public questions only, so they assume neither the number of receipts nor where the fix registers them. When a pin
  * starts passing, make it `it`.
  *
- * Canvas and context are fakes: this shows which obligations are recorded, not what a browser has reclaimed.
+ * Canvas and context are fakes: this shows which obligations are recorded, not what a browser has reclaimed. Not
+ * covered: the backing that the replay path in `materialization.ts` discards after its processor has run.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -22,8 +23,9 @@ type Step = 'draw' | 'read';
 let surfaces: Fake[] = [];
 /** The step that fails, on which surface. */
 let fault: { at: Step; surface: number } | null = null;
-/** While set, neither side of any surface can be set to zero. */
-let resetFails = false;
+/** The surfaces, by number, of which neither side can be set to zero. */
+let stuck: number[] = [];
+const ALL = [1, 2];
 /** While set, an element refuses the size staging asks for. */
 let sizingFails = false;
 
@@ -35,7 +37,7 @@ class Fake {
     this.id = surfaces.push(this);
   }
   private write(side: 'width' | 'height', value: number) {
-    if (value === 0 && resetFails) throw new Error(`${side} cannot be reset`);
+    if (value === 0 && stuck.includes(this.id)) throw new Error(`${side} cannot be reset`);
     if (value !== 0 && sizingFails) throw new RangeError(`${side} refused`);
     this.side[side] = value;
   }
@@ -70,11 +72,14 @@ beforeEach(() => {
   resetOpenPhysicalScopeForTests();
   surfaces = [];
   fault = null;
-  resetFails = false;
+  stuck = [];
   sizingFails = false;
   vi.stubGlobal('OffscreenCanvas', Fake);
 });
 afterEach(() => {
+  // The scope's test reset keeps retirements, so anything a test left owed is settled here.
+  stuck = [];
+  pageView().retryUnsettledMemory();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   resetOpenPhysicalScopeForTests();
@@ -136,7 +141,7 @@ describe.each(faults)('PEWORK-1489 staging debt: %s fails', (_name, arm, run, me
 
   it('reports that failure when the surfaces cannot be reset either', () => {
     arm();
-    resetFails = true;
+    stuck = ALL;
 
     expect(thrownBy(run)).toBe(message);
 
@@ -147,19 +152,51 @@ describe.each(faults)('PEWORK-1489 staging debt: %s fails', (_name, arm, run, me
 
   it.fails('owes the surfaces it could not reset until a retry resets them', () => {
     arm();
-    resetFails = true;
+    stuck = ALL;
     thrownBy(run);
 
     expect(pageView().retryUnsettledMemory()).toBe(true);
-    resetFails = false;
+    stuck = [];
     expect(pageView().retryUnsettledMemory()).toBe(false);
     expect(sizes()).toEqual(released(made));
   });
 });
 
+/** With two surfaces, a receipt that settles once either of them is reset would lose the other. */
+describe.each<[string, string, Step, number, number]>([
+  ['the physical draw', 'the logical', 'draw', 2, 1],
+  ['the physical draw', 'the physical', 'draw', 2, 2],
+  ['the baseline read', 'the logical', 'read', 1, 1],
+  ['the baseline read', 'the physical', 'read', 1, 2],
+])('PEWORK-1489 staging debt: %s fails and only %s surface is stuck', (_name, _which, at, surface, id) => {
+  const arm = () => {
+    fault = { at, surface };
+    stuck = [id];
+  };
+
+  it('reports that failure and resets the other one', () => {
+    arm();
+
+    expect(thrownBy(stage)).toBe(`${at} failed`);
+
+    expect(sizes().map(([width]) => width === 0)).toEqual([id !== 1, id !== 2]);
+  });
+
+  it.fails('owes the stuck one until a retry resets it', () => {
+    arm();
+    thrownBy(stage);
+
+    expect(pageView().retryUnsettledMemory()).toBe(true);
+    stuck = [];
+    expect(pageView().retryUnsettledMemory()).toBe(false);
+    expect(sizes()).toEqual(released(2));
+  });
+});
+
 /**
- * A backing no larger than the logical raster is not kept. Staging may then refuse or hand the logical surface over;
- * either way the physical one, which nobody keeps, stays owed while it cannot be reset.
+ * A backing no larger than the logical raster is not kept. Today staging still returns when it cannot be reset, and the
+ * release model test requires that; a fix that refuses instead has to change that test too. These pins accept either:
+ * the physical surface, which nobody keeps, stays owed while it cannot be reset.
  */
 describe('PEWORK-1489 staging debt: a discarded backing cannot be reset', () => {
   const shrunk = layer({
@@ -169,7 +206,7 @@ describe('PEWORK-1489 staging debt: a discarded backing cannot be reset', () => 
     ] as unknown as Layer['operations'],
   });
   const attempt = () => {
-    resetFails = true;
+    stuck = ALL;
     try {
       return stageProcessorInput(shrunk, borrowed(101, 100), { preserveBacking: true });
     } catch {
@@ -190,7 +227,7 @@ describe('PEWORK-1489 staging debt: a discarded backing cannot be reset', () => 
     const staged = attempt();
 
     expect(pageView().retryUnsettledMemory()).toBe(true);
-    resetFails = false;
+    stuck = [];
     expect(pageView().retryUnsettledMemory()).toBe(false);
     expect(sizes()[1]).toEqual([0, 0]);
     // A refused staging gives its logical surface back too; a result that was handed over keeps it.
