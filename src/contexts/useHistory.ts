@@ -815,10 +815,17 @@ export const useHistory = () => {
       console.error('History replay is unavailable', error);
       // A rollback that throws leaves this block above and keeps its attempt pending, and so does an unverified restore
       // below. From here a failing report or cleanup step must not leave the attempt pending for good.
-      try {
-        dispatch({ type: 'SET_DURABLE_STATUS', payload: { status: 'unavailable', diagnostics: [diagnostic] } });
-      } catch (statusError) {
-        console.error('History replay: reporting the unavailable presentation failed after the rollback', statusError);
+      // A switch refused for a later step's pixels published nothing, so the accepted durable document still stands.
+      const refusedUnpublished = error instanceof RasterFrameMismatchError && !replayDispatched && !restoreAccepted;
+      if (!refusedUnpublished) {
+        try {
+          dispatch({ type: 'SET_DURABLE_STATUS', payload: { status: 'unavailable', diagnostics: [diagnostic] } });
+        } catch (statusError) {
+          console.error(
+            'History replay: reporting the unavailable presentation failed after the rollback',
+            statusError
+          );
+        }
       }
       // The durable status is not shown to users; say why the click did nothing (PEWORK-1882).
       if (refusedForMissingAnchor(error)) {

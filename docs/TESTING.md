@@ -453,6 +453,13 @@ contributors with repository write access as trusted workflow authors.
 - `windows-platform-tests`: Windows-compatible script tests and E2E helper unit tests on a
   Windows runner. Linux skips Win32-only cases, and the Windows Playwright matrix does not
   run Vitest, so this required job exercises Windows-specific path and process behavior.
+  It runs as two legs with their own runners, both required, because one runner often needed
+  28 or more of the 30 minutes and some runs were cancelled at the limit. The `long` leg runs the
+  `agent-commit-profile`, `ci-bisect-hardening`, `main-landing-blocked-recovery`,
+  `merge-release`, `publication-guard` and `recover-stale-auto-merge` suites, the focused
+  steps and the E2E helper tests; the `rest` leg runs every other script suite, including
+  any new one. Moving a suite between the legs changes both commands in `ci.yml` and the
+  list in `e2e-timeout-contract.test.mjs`.
   The script-test step excludes `e2e-run`, `landing-cas`, `main-landing-alert`,
   `main-worktree-guard`, `merge-takeover-guard`, `ownership-orchestration`, `ph-lock`,
   and `task-start` suites because they mix POSIX lock/process-group operations with
