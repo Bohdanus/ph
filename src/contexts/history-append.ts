@@ -53,6 +53,7 @@ import {
   validateAffineTransform,
   type AffineTransform,
 } from './affine-transform.ts';
+import { withRecordedName } from './layer-utils.ts';
 import type { HistoryTimeline } from './history-timeline.ts';
 import type { DocumentFrameHistoryArgs, HistoryItem, NewHistoryItem } from './history-types.ts';
 import { isResampleMethod } from './image-size.ts';
@@ -925,11 +926,14 @@ export type SourceBackedEntryContext = Readonly<{
 function durableLayerForSource(item: HistoryItem, context: SourceBackedEntryContext): DurableLayerSnapshot | null {
   const source = sourceFromEntry(item);
   if (!source) return null;
-  const runtimeLayer = sourceToRuntimeLayer(
-    item.layerId,
-    source,
-    context.liveLayers ?? new Map(context.preLayers),
-    item.insertAfterLayerId
+  const runtimeLayer = withRecordedName(
+    sourceToRuntimeLayer(
+      item.layerId,
+      source,
+      context.liveLayers ?? new Map(context.preLayers),
+      item.insertAfterLayerId
+    ),
+    item
   );
   const layer = convertLayer(runtimeLayer, context.documentId, context.registry);
   if (layer.source.kind === 'legacy-tool') {
@@ -2030,7 +2034,10 @@ function validatePlannedDurableEntryUnchecked(
     // The adapter's source-to-runtime rule determines the canonical layer metadata.
     let runtime: Layer;
     try {
-      runtime = sourceToRuntimeLayer(entry.layerId, source, liveLayers ?? new Map(preLayers), entry.insertAfterLayerId);
+      runtime = withRecordedName(
+        sourceToRuntimeLayer(entry.layerId, source, liveLayers ?? new Map(preLayers), entry.insertAfterLayerId),
+        entry
+      );
     } catch (error) {
       return error instanceof Error ? error.message : String(error);
     }

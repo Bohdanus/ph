@@ -747,6 +747,7 @@ export const useLayers = () => {
       newLayer,
       {
         layerId: newLayer.id,
+        layerName: newLayer.name,
         actionName: NEW_LAYER_ACTION,
         layerSource: source,
         ...(layerInsertionAnchor !== undefined ? { insertAfterLayerId: layerInsertionAnchor } : {}),
@@ -932,7 +933,7 @@ export const useLayers = () => {
         const publish = () =>
           _addLayer(
             newLayer,
-            { layerId: newLayer.id, actionName: NEW_LAYER_ACTION, layerSource: source },
+            { layerId: newLayer.id, layerName: newLayer.name, actionName: NEW_LAYER_ACTION, layerSource: source },
             replaceDocument
               ? {
                   size: params.isBedrock ? params.size : { width: params.pos.width, height: params.pos.height },
@@ -1057,6 +1058,7 @@ export const useLayers = () => {
       newLayer,
       {
         layerId: newLayer.id,
+        layerName: newLayer.name,
         actionName: NEW_LAYER_ACTION,
         layerSource: source,
       },
@@ -1131,6 +1133,7 @@ export const useLayers = () => {
     delete previewLayersRef.current[id];
     const item = {
       layerId: id,
+      layerName: nextLayer.name,
       actionName: REPLACE_LAYER_SOURCE_ACTION,
       args: { source: nextLayer.source },
     } as const;
@@ -3158,6 +3161,7 @@ export const useLayers = () => {
           updates: { layers: newLayers, activeLayerId: layer.id },
           historyItem: createHistoryItem({
             layerId: layer.id,
+            layerName: layer.name,
             actionName: MERGE_ACTION,
             args: source,
           }),
@@ -3405,6 +3409,7 @@ export const useLayers = () => {
         converted,
         {
           layerId: bedrockId,
+          layerName: converted.name,
           actionName: NEW_LAYER_ACTION,
           layerSource: source,
           ...(editArgs ? { args: editArgs } : {}),

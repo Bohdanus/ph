@@ -342,6 +342,10 @@ export function deriveLayerNameAndOrder(
   return { name, order };
 }
 
+/** A replayed layer takes the name its History item recorded; without one the derived name stands. */
+export const withRecordedName = <T extends { name: string }>(layer: T, { layerName }: { layerName?: string }): T =>
+  layerName === undefined ? layer : { ...layer, name: layerName };
+
 /**
  * The name a layer has once its source is replaced by `replacement`. A type layer keeps its own:
  * editing or converting its text is not a rename, and the user may have chosen the name.
