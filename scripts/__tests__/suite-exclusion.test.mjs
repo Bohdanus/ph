@@ -508,6 +508,8 @@ describe('wiring', () => {
       const script = scripts[args.at(-1)];
       expect(script, args.at(-1)).toBeDefined();
       expect(SUITE_LABELS.has(/ph-heavy\.mjs (\S+)/.exec(script)?.[1]), `${args.at(-1)}: ${script}`).toBe(false);
+      // Some steps never call ph-heavy, so also reject a test runner that names no files.
+      expect(script, args.at(-1)).not.toMatch(/\bvitest(\s+-\S+)*\s*($|&&|;)/);
     }
   });
 
