@@ -1,5 +1,9 @@
 import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
-import { announceForegroundRefusal, foregroundAdmits } from '../contexts/foreground-authority.ts';
+import {
+  announceForegroundRefusal,
+  foregroundAdmits,
+  foregroundPageOperationHeld,
+} from '../contexts/foreground-authority.ts';
 import {
   cancelDocumentOperation,
   isDocumentGestureOpen,
@@ -119,7 +123,9 @@ export const KeyboardEventsProvider = ({ children }: { children: React.ReactNode
       const gestureOpenAtKeyDown = isDocumentGestureOpen();
       // A foreground decode holds the page (PEWORK-1749): a shortcut that would mutate the document is refused here, as it is while a
       // gesture is open, and the refusal is said. It cancels nothing: the Store would refuse the command either way.
-      const decodeHoldsPage = !foregroundAdmits();
+      // The same while a semantic command (a History command) holds the page, waiting for an earlier holder or not: the Store refuses
+      // what is not its own, so the shortcut is refused and said here, before any dispatch or draft commit (PEWORK-1672).
+      const decodeHoldsPage = !foregroundAdmits() || foregroundPageOperationHeld();
       // The deliberate cancel of a pending edit (PEWORK-1633): an unrelated command no longer cancels it, so without this a worker
       // that never answers would hold the document for the rest of the session. Not inside a text field, where Escape is that
       // field's own, and not on auto-repeat. The key goes on to the registrations below, which this press still refuses.

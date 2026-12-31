@@ -9,7 +9,12 @@ import type { ReplacementApproval } from '../contexts/UnsavedChangesContext.tsx'
 import type { Layer, LayersRecord } from '../contexts/layer-types.ts';
 import type { NewDocumentBlankParams, ToolName } from '../contexts/tool-types.ts';
 import { useLayers } from '../contexts/useLayer.ts';
-import { announceForegroundRefusal, foregroundAdmits } from '../contexts/foreground-authority.ts';
+import {
+  announceForegroundRefusal,
+  foregroundAdmits,
+  foregroundPageOperationHeld,
+  refuseWhilePageOperationHeld,
+} from '../contexts/foreground-authority.ts';
 import { StaleOwnerError } from '../contexts/foreground-authority.ts';
 import { getWorkspaceLedger } from '../contexts/open-admission-gate.ts';
 import { workspaceMemoryHasAllocation } from '../engine/memory/architecture-workspace-memory-ledger.ts';
@@ -516,6 +521,14 @@ export const useApp = (): UseAppType => {
     if (!foregroundAdmits()) {
       if (getCurrentState().toolName === nextToolName) return true;
       announceForegroundRefusal();
+      return false;
+    }
+    // Nor while a semantic command (a History command) holds the page, waiting for an earlier holder or not: the Store refuses the
+    // switch, and the draft that the commit below would take (a Text session in progress) must not be committed or discarded for a
+    // write that is then refused. Refused here first, and said (PEWORK-1672).
+    if (foregroundPageOperationHeld()) {
+      if (getCurrentState().toolName === nextToolName) return true;
+      refuseWhilePageOperationHeld();
       return false;
     }
     // Nor does the Store take the switch while the releases of an accepted transition run (PEWORK-1664). Asked before a draft is

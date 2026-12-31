@@ -1996,10 +1996,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const historyReplayAttemptDocumentRevisionRef = useRef<number | null>(null);
   const isHistoryReplayPresentationCurrent = (attemptId: number) =>
     historyReplayAttemptPendingRef.current && attemptId === historyReplayAttemptRef.current;
+  // A navigation has not published yet while its attempt is pending, and also while a semantic command (a History command) holds
+  // the page: a command that replays privately has no attempt before its one publication, and a Save, an autosave or a photo census
+  // that read the document in between would certify a state the command is about to replace (PEWORK-1672).
   const hasPendingHistoryReplayPresentation = (documentId: string, documentRevision: number) =>
-    historyReplayAttemptPendingRef.current &&
-    historyReplayAttemptDocumentIdRef.current === documentId &&
-    historyReplayAttemptDocumentRevisionRef.current === documentRevision;
+    pageView().operationHeld() ||
+    (historyReplayAttemptPendingRef.current &&
+      historyReplayAttemptDocumentIdRef.current === documentId &&
+      historyReplayAttemptDocumentRevisionRef.current === documentRevision);
   const cancelHistoryReplayPresentation = (attemptId: number) => {
     if (attemptId === historyReplayAttemptRef.current) {
       replayAnchor.current = null;
