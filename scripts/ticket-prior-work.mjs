@@ -70,7 +70,7 @@ const codeSource = (n) => `(^|[^A-Za-z0-9])pe[-_]?(work[-_]?)?${n}([^0-9]|$)`;
 
 export function commitIds(text) {
   const withoutUuids = text.replace(/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/gi, ' ');
-  const found = withoutUuids.match(/(?<![0-9A-Za-z_])(?:[0-9a-f]{40}|[0-9a-f]{8,12})(?![0-9A-Za-z_])/gi) ?? [];
+  const found = withoutUuids.match(/(?<![0-9A-Za-z_])[0-9a-f]{7,40}(?![0-9A-Za-z_])/gi) ?? [];
   return [...new Set(found.map((id) => id.toLowerCase()))];
 }
 
@@ -233,6 +233,8 @@ function report({ git, caller, root, number, ticketText, remotes, localRefs, wor
   const grep = ['-E', '-i', `--grep=${codeSource(number)}`];
   const gaps = [];
   let found = 0;
+  // Named by the ticket and already on main: often only the commit it was written against.
+  let namedOnMain = 0;
 
   const states = (remotes ?? []).map((remote, i) => readRemote(git, remote, i));
   if (!remotes) gaps.push('remotes could not be listed');
@@ -344,7 +346,7 @@ function report({ git, caller, root, number, ticketText, remotes, localRefs, wor
   } else {
     const ids = unlanded ? lines(unlanded.out) : [];
     found += ids.length;
-    if (!ids.length) out.push('    none');
+    if (!ids.length) out.push(allFetched(states) ? '    none' : '    none among those visible');
     for (const id of ids.slice(0, LIST_LIMIT)) {
       const location = holders(git, caller, id, states);
       out.push(`    ${describe(git, id)}`, `      ${location.text}`);
@@ -387,6 +389,9 @@ function report({ git, caller, root, number, ticketText, remotes, localRefs, wor
         continue;
       }
       if (type !== 'commit' && looksLikeDate(id)) continue;
+      // At the less usual lengths a bare number or word that names nothing is taken for what it looks like.
+      const usualLength = (id.length >= 8 && id.length <= 12) || id.length === 40;
+      if (type === 'missing' && !usualLength && /^([0-9]+|[a-f]+)$/i.test(id)) continue;
       listed += 1;
       if (type === 'ambiguous') {
         out.push(`  ${id}: ambiguous short id; write more digits`);
@@ -396,11 +401,11 @@ function report({ git, caller, root, number, ticketText, remotes, localRefs, wor
         gaps.push('explicit ticket commit not visible');
       } else if (type !== 'commit') {
         out.push(`  ${id}: not a commit object (${type})`);
-        gaps.push('explicit ticket id is not a commit');
       } else {
         const oid = match[1];
-        found += 1;
         const placed = placement(git, caller, base, oid, states);
+        if (placed.landed) namedOnMain += 1;
+        else found += 1;
         out.push(`  ${id}: reachable, ${placed.text}`);
         if (placed.incomplete) gaps.push(placed.incomplete);
       }
@@ -416,26 +421,33 @@ function report({ git, caller, root, number, ticketText, remotes, localRefs, wor
       ? `RESULT: prior work found for ${code}. Read it before starting.`
       : gaps.length
         ? `RESULT: prior-work status unknown for ${code}.`
-        : `RESULT: no prior work seen for ${code}.`) +
+        : namedOnMain
+          ? `RESULT: no unlanded work seen for ${code}; the ticket names ${namedOnMain} commit(s) already on main, so check that none of them is this work.`
+          : `RESULT: no prior work seen for ${code}.`) +
       incomplete +
       unread
   );
   return out.join('\n');
 }
 
+/** Whether every configured remote's branches were seen and their commits fetched. */
+const allFetched = (states) =>
+  states.length > 0 && states.every((state) => state.visible && (state.heads.length === 0 || state.fetched));
+
 /** Branches of this clone, tracking ones included, and of the fetched servers that contain `oid`. */
 function holders(git, caller, oid, states) {
   const contains = (run, ...scopes) => run(['for-each-ref', `--contains=${oid}`, '--format=%(refname)', ...scopes]);
-  const here = contains(caller, 'refs/heads', 'refs/remotes');
+  // Asking git which of them contain an object that is absent here only fails.
+  const local = caller(['cat-file', '--batch-check'], { input: `${oid}\n` });
+  const absent = local.ok && local.out.trim() === `${oid} missing`;
+  const here = absent ? { ok: true, out: '' } : contains(caller, 'refs/heads', 'refs/remotes');
   const there = contains(git, 'refs/prior');
   const names = new Set(here.ok ? lines(here.out).map((ref) => ref.replace(/^refs\/(heads|remotes)\//, '')) : []);
   const fetched = new Set(there.ok ? lines(there.out) : []);
   for (const state of states) {
     for (const head of state.heads) if (fetched.has(head.local)) names.add(`${state.names[0]}/${head.name}`);
   }
-  const remoteIncomplete =
-    !states.length || states.some((state) => !state.visible || (state.heads.length > 0 && !state.fetched));
-  if (!here.ok || !there.ok || remoteIncomplete) {
+  if (!here.ok || !there.ok || !allFetched(states)) {
     const known = names.size ? `; known holders: ${[...names].map(printable).join(', ')}` : '';
     return {
       text: `not checked: branch-holder probes incomplete${known}`,
@@ -458,24 +470,35 @@ function placement(git, caller, base, oid, states) {
       incomplete: 'ticket commit ancestry not checked',
     };
   }
-  if (onMain.value) return { text: 'on main', incomplete: null };
-  const patch = base ? git(['cherry', base, oid, `${oid}^`]) : null;
-  if (!patch?.ok) {
+  if (onMain.value) return { text: 'on main', incomplete: null, landed: true };
+  const parents = git(['rev-list', '--parents', '-n', '1', oid]);
+  if (!parents.ok) {
     return {
-      text: `not checked: patch comparison (${patch?.reason || 'git cherry failed'})`,
+      text: `not checked: commit parents (${parents.reason || 'git rev-list failed'})`,
       incomplete: 'ticket patch comparison not checked',
     };
   }
-  const rows = lines(patch.out);
-  if (rows.length !== 1 || !/^[+-] [0-9a-f]{40,64}$/i.test(rows[0])) {
-    return {
-      text: 'not checked: patch comparison returned no usable commit row',
-      incomplete: 'ticket patch comparison malformed',
-    };
+  const merge = parents.out.trim().split(' ').length > 2;
+  let landed = 'not on main by history; a merge commit, whose own changes are not compared, ';
+  if (!merge) {
+    const patch = git(['cherry', base, oid, `${oid}^`]);
+    if (!patch.ok) {
+      return {
+        text: `not checked: patch comparison (${patch.reason || 'git cherry failed'})`,
+        incomplete: 'ticket patch comparison not checked',
+      };
+    }
+    const rows = lines(patch.out);
+    if (rows.length !== 1 || !/^[+-] [0-9a-f]{40,64}$/i.test(rows[0])) {
+      return {
+        text: 'not checked: patch comparison returned no usable commit row',
+        incomplete: 'ticket patch comparison malformed',
+      };
+    }
+    landed = rows[0].startsWith('-')
+      ? 'on main by patch identity; an equivalent squashed or rebased change is not ruled out, '
+      : 'no matching patch identity on main; an equivalent squashed or rebased change is not ruled out, ';
   }
-  const landed = rows[0].startsWith('-')
-    ? 'on main by patch identity; an equivalent squashed or rebased change is not ruled out, '
-    : 'no matching patch identity on main; an equivalent squashed or rebased change is not ruled out, ';
   const where = holders(git, caller, oid, states);
   const localObject = caller(['cat-file', '--batch-check'], { input: `${oid}\n` });
   if (!localObject.ok) {
@@ -494,7 +517,7 @@ function placement(git, caller, base, oid, states) {
   }
   const text =
     localMatch[2].toLowerCase() === 'commit' ? landed + where.text : `${landed}only on a remote; ${where.text}`;
-  return { text, incomplete: where.incomplete };
+  return { text, incomplete: merge ? 'ticket merge commit not compared' : where.incomplete };
 }
 
 function parseArgs(argv) {
@@ -526,7 +549,10 @@ export function inspect({ cwd, number, ticketFile, environment = process.env, sp
   const ticketText = { value: null, error: null };
   if (ticketFile) {
     try {
-      ticketText.value = readFileSync(resolve(cwd, ticketFile), 'utf8');
+      const bytes = readFileSync(resolve(cwd, ticketFile));
+      const text = bytes.toString(bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf16le' : 'utf8');
+      if (text.includes('\0')) ticketText.error = 'the ticket file is not readable text';
+      else ticketText.value = text;
     } catch (err) {
       ticketText.error = `could not read the ticket file (${err.code ?? 'error'})`;
     }
@@ -584,10 +610,10 @@ export function inspect({ cwd, number, ticketFile, environment = process.env, sp
   if (cleanupError) {
     const reportLines = result.split('\n');
     const resultLine = reportLines.at(-1);
-    if (resultLine.startsWith(`RESULT: no prior work seen for PEWORK-${number}.`)) {
+    if (/^RESULT: no (prior|unlanded) work seen /.test(resultLine)) {
+      const unread = resultLine.match(/ Ticket text not checked.*$/)?.[0] ?? '';
       reportLines[reportLines.length - 1] =
-        resultLine.replace('no prior work seen', 'prior-work status unknown') +
-        ' INCOMPLETE (temporary repository cleanup failed): absence is not proof.';
+        `RESULT: prior-work status unknown for PEWORK-${number}. INCOMPLETE (temporary repository cleanup failed): absence is not proof.${unread}`;
       result = reportLines.join('\n');
     }
     const cleanupPath = existsSync(temp)

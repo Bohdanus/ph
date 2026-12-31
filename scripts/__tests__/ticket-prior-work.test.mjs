@@ -315,11 +315,13 @@ describe('ticket-prior-work', () => {
     expect(part).not.toContain('20261222');
     expect(part).not.toContain('e7bbf65e');
     expect(part).not.toContain('5ff155fff1a2');
+    expect(part).not.toContain('not checked');
     // Every server branch is fetched, so a run for another ticket finds it too.
     const other = section(run(['PEWORK-99', '--ticket-file', file]), 4);
     expect(other).toContain(`${ids.open}: reachable, no matching patch identity on main`);
     expect(other).toContain('equivalent squashed or rebased change is not ruled out');
     expect(other).toContain('origin/task/pework-12-open');
+    expect(other).not.toContain('not checked');
   });
 
   it('treats a reachable ticket-listed candidate as prior work even under an unrelated branch name', () => {
@@ -331,6 +333,7 @@ describe('ticket-prior-work', () => {
     expect(section(text, 4)).toContain('task/pework-batch-a');
     expect(text).toContain('RESULT: prior work found for PEWORK-99.');
     expect(text).not.toContain('RESULT: no prior work seen for PEWORK-99.');
+    expect(text).not.toContain('INCOMPLETE');
   });
 
   it('does not call an absent ticket-listed candidate no prior work', () => {
@@ -395,6 +398,53 @@ describe('ticket-prior-work', () => {
     expect(patch).toContain('INCOMPLETE');
   });
 
+  it('does not call a listed merge commit landed by the patches beside it', () => {
+    git(author, 'checkout', '-b', 'task/merge-candidate', 'main');
+    git(author, 'checkout', '-b', 'side-merge', 'main');
+    const side = commit(author, 'side-merge.txt', 'the side half');
+    git(author, 'checkout', 'task/merge-candidate');
+    git(author, 'merge', '--no-ff', '--no-commit', 'side-merge');
+    const merged = commit(author, 'only-in-merge.txt', 'a merge with its own file');
+    git(author, 'checkout', 'main');
+    git(author, 'cherry-pick', '-x', side);
+    git(author, 'push', 'origin', 'main', 'task/merge-candidate');
+    const file = join(root, 'merge-ticket-candidate.txt');
+    writeTicketText(file, `${merged}\n`);
+
+    const text = inspect({ cwd: caller, number: '99', ticketFile: file, environment: env });
+    expect(section(text, 4)).toContain('a merge commit, whose own changes are not compared');
+    expect(section(text, 4)).not.toContain('on main by patch identity');
+    expect(text).toContain('ticket merge commit not compared');
+  });
+
+  it('reads short and long ids, passes over words and numbers, and reads a UTF-16 ticket file', () => {
+    const file = join(root, 'lengths-ticket-candidate.txt');
+    const words = 'acceded to run 1234567';
+    writeTicketText(file, `${words}: ${ids.otherName.slice(0, 7)} and ${ids.open.slice(0, 20)}\n`);
+    const text = inspect({ cwd: caller, number: '99', ticketFile: file, environment: env });
+    expect(section(text, 4)).toContain(`${ids.otherName.slice(0, 7)}: reachable`);
+    expect(section(text, 4)).toContain(`${ids.open.slice(0, 20)}: reachable`);
+    expect(section(text, 4)).not.toContain('acceded');
+    expect(section(text, 4)).not.toContain('1234567:');
+
+    writeTicketText(file, Buffer.from(`\ufeffcandidate ${ids.otherName}\r\n`, 'utf16le'));
+    expect(section(run(['PEWORK-99', '--ticket-file', file]), 4)).toContain(`${ids.otherName}: reachable`);
+    writeTicketText(file, Buffer.from(`candidate ${ids.otherName}\n`, 'utf16le'));
+    const unreadable = run(['PEWORK-99', '--ticket-file', file]);
+    expect(unreadable).toContain('not checked: the ticket file is not readable text');
+    expect(unreadable).not.toContain('RESULT: no prior work seen for PEWORK-99.');
+  });
+
+  it('neither claims nor denies prior work for a ticket that only names commits already on main', () => {
+    const file = join(root, 'base-only-ticket.txt');
+    writeTicketText(file, `Reviewed on ${ids.named}\n`);
+    const text = run(['PEWORK-99', '--ticket-file', file]);
+    expect(section(text, 4)).toContain(`${ids.named}: reachable, on main`);
+    expect(text).toMatch(
+      /RESULT: no unlanded work seen for PEWORK-99; the ticket names 1 commit\(s\) already on main, so check that none of them is this work\.\n$/
+    );
+  });
+
   it('keeps partial branch-holder failure unknown instead of saying no branch', () => {
     const file = join(root, 'holder-ticket-candidate.txt');
     writeTicketText(file, `${ids.otherName}\n`);
@@ -404,10 +454,15 @@ describe('ticket-prior-work', () => {
       }
       return spawnChild(command, args, options);
     };
+    // Only on the server, so this clone's own branches cannot be asked about it: that is not a failure.
+    const whole = inspect({ cwd: caller, number: '99', ticketFile: file, environment: env });
+    expect(section(whole, 4)).toContain('only on a remote; on origin/task/pework-batch-a');
+    expect(whole).not.toContain('INCOMPLETE');
+
     const text = inspect({ cwd: caller, number: '99', ticketFile: file, environment: env, spawn });
     expect(text).toContain('branch-holder probes incomplete');
     expect(text).toContain('branch holders not fully checked');
-    expect(text).not.toContain('on no branch');
+    expect(text).not.toContain('on no checked local or fetched branch');
     expect(text).toContain('RESULT: prior work found for PEWORK-99.');
   });
 
@@ -439,7 +494,7 @@ describe('ticket-prior-work', () => {
       expect(section(text, 1)).toContain(`origin: ${branch}\n`);
     }
     expect(section(text, 3)).toContain('batched: PEWORK-55');
-    expect(section(text, 3)).toContain('origin/task/pework-batch-a');
+    expect(section(text, 3)).toMatch(/batched: PEWORK-55\n +on origin\/task\/pework-batch-a\n/);
     expect(text).toContain('RESULT: prior work found');
   });
 
