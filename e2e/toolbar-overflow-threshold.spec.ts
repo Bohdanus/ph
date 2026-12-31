@@ -76,9 +76,9 @@ const fromWide = async (page: Page, width: number) => {
   await atWidth(page, width);
 };
 
-/** The narrowest viewport at which the tracking slider stays on the bar. */
+/** The narrowest desktop viewport at which the tracking slider stays on the bar. */
 async function thresholdWidth(page: Page): Promise<number> {
-  let low = 800;
+  let low = 1024;
   let high = 2600;
   while (low < high) {
     const middle = Math.floor((low + high) / 2);
@@ -226,7 +226,7 @@ test.describe('options bar at its overflow width', () => {
       if (target >= width) expect(await inMore(page)).toBe(false);
     }
 
-    await atWidth(page, 800);
+    await atWidth(page, width - 1);
     const narrowMembership = await settledMembership(page);
     expect(narrowMembership.length).toBeGreaterThan(0);
     expect(await inMore(page)).toBe(true);
@@ -254,14 +254,14 @@ test.describe('options bar at its overflow width', () => {
     expect(closedRowFits, 'visible controls and More stay inside the toolbar').toBe(true);
 
     for (const target of targets) {
-      await atWidth(page, 800);
+      await atWidth(page, width - 1);
       await atWidth(page, target);
       const membership = await settledMembership(page);
       expect(membership).toEqual(expected.get(target));
       await expect(moreButton).toHaveCount(membership.length > 0 ? 1 : 0);
     }
 
-    await atWidth(page, 800);
+    await atWidth(page, width - 1);
     await moreButton.click();
     await expect(moreButton).toHaveAttribute('aria-expanded', 'true');
     await expect(page.locator(SLIDER)).toBeVisible();
