@@ -386,7 +386,8 @@ describe('the active layer is too large to fill or erase', () => {
 
   it('tells a layer that cannot be staged for another reason from one that is too large: no footer notice', async () => {
     const env = await openDocument();
-    env.arm(bucket());
+    // All Layers stages nothing to ask its question (PEWORK-2054), so the fault is met by the single-layer bucket.
+    env.arm(bucket({ sampleAllLayers: false }));
     staging.fault = new Error('the presentation cannot be built');
     const before = stateOf(env.ids);
 

@@ -9,7 +9,15 @@ import { useBarOverflow } from '../useBarOverflow.ts';
  * mounts, while the wrapper mock shrinks by its 72px slot; the tests cover decisions, not browser box behavior.
  */
 
-type Part = { id: string; w: number; kind?: 'slider' | 'help' | 'button' | 'select'; text?: string };
+type Part = {
+  id: string;
+  w: number;
+  kind?: 'slider' | 'help' | 'button' | 'select';
+  text?: string;
+  min?: number;
+  /** A second line, with both lines grouped in one element the way the Magnetic Lasso writes its hint. */
+  detail?: string;
+};
 
 function Bar({
   width,
@@ -41,8 +49,21 @@ function Bar({
             {parts.map((part) => {
               if (part.kind === 'help') {
                 return (
-                  <div key={part.id} data-id={part.id} data-w={part.w} className="bg-blue-50">
-                    <div>{part.text ?? 'Click to start'}</div>
+                  <div
+                    key={part.id}
+                    data-id={part.id}
+                    data-w={part.w}
+                    className="bg-blue-50"
+                    style={part.min ? { minWidth: part.min } : undefined}
+                  >
+                    {part.detail ? (
+                      <div>
+                        <div>{part.text}</div>
+                        <div>{part.detail}</div>
+                      </div>
+                    ) : (
+                      <div>{part.text ?? 'Click to start'}</div>
+                    )}
                   </div>
                 );
               }
@@ -214,6 +235,19 @@ describe('useBarOverflow', () => {
     expect(total).toBeLessThanOrEqual(600 - 72);
   });
 
+  // PEWORK-1981: a hint can shrink to its floor, so its drawn width must not push controls into More.
+  it('counts a hint at its minimum width, not at the width it has grown to', () => {
+    const parts: Part[] = [
+      { id: 'help', w: 320, min: 80, kind: 'help' },
+      { id: 's1', w: 120, kind: 'slider' },
+      { id: 's2', w: 120, kind: 'slider' },
+      { id: 's3', w: 120, kind: 'slider' },
+      { id: 'sel', w: 120, kind: 'select' },
+    ];
+    const { container } = render(<Bar width={600} parts={parts} />);
+    expect(moved(container)).toEqual(['s3']);
+  });
+
   it('never moves a pinned action button, and moves only what can move when the row cannot fit', () => {
     const parts: Part[] = [
       { id: 's1', w: 200, kind: 'slider' },
@@ -232,6 +266,40 @@ describe('useBarOverflow', () => {
     const { container } = render(<Bar width={400} parts={parts} />);
     expect(moved(container)).toEqual([]);
     expect(container.querySelector('[data-testid=wrapper]')?.getAttribute('data-overflowing')).toBe('false');
+  });
+
+  it('keeps the lines of a hint apart when one element groups them', () => {
+    const { container } = render(
+      <Bar
+        width={900}
+        parts={[
+          { id: 'help', w: 320, kind: 'help', text: 'Click to start', detail: 'Esc cancels' },
+          { id: 'copy', w: 80, kind: 'button' },
+        ]}
+      />
+    );
+    expect(container.querySelector('[data-id=help]')?.getAttribute('data-help')).toBe('Click to start\nEsc cancels');
+  });
+
+  it.each([
+    ['has room to its right', 100, '0px'],
+    ['would run off the right edge', 600, '-192px'],
+    ['starts at the very edge', 0, '8px'],
+  ])('opens the hint popover inside the window when the hint %s', (_case, left, shift) => {
+    const { container } = render(
+      <Bar
+        width={900}
+        parts={[
+          { id: 'help', w: 160, kind: 'help' },
+          { id: 'copy', w: 80, kind: 'button' },
+        ]}
+      />
+    );
+    const box = container.querySelector<HTMLElement>('[data-id=help]')!;
+    vi.spyOn(box, 'getBoundingClientRect').mockReturnValue({ left } as DOMRect);
+    vi.spyOn(document.documentElement, 'clientWidth', 'get').mockReturnValue(768);
+    fireEvent.pointerOver(box.firstElementChild!);
+    expect(box.style.getPropertyValue('--bar-help-left')).toBe(shift);
   });
 
   it('leaves a coarse pointer alone: it scrolls, nothing moves', () => {

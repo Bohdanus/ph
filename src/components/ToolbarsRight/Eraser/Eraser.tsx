@@ -76,6 +76,7 @@ const Eraser: React.FC<{}> = () => {
         <input
           className={SLIDER_CLASS}
           id="eraser-size"
+          data-bar-pin
           max={ERASER_SIZE_MAX}
           min={ERASER_SIZE_MIN}
           step="1"

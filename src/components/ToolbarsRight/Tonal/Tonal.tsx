@@ -174,6 +174,7 @@ const Tonal: React.FC<{}> = () => {
         </div>
         <input
           id={`${activeTool}-exposure`}
+          data-bar-pin
           className={SLIDER_CLASS}
           max={DODGE_BURN_EXPOSURE_MAX}
           min={DODGE_BURN_EXPOSURE_MIN}
@@ -205,6 +206,7 @@ const Tonal: React.FC<{}> = () => {
         </div>
         <input
           id={`${activeTool}-size`}
+          data-bar-pin
           className={SLIDER_CLASS}
           max={BRUSH_SIZE_MAX}
           min={BRUSH_SIZE_MIN}

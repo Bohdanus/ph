@@ -3,9 +3,9 @@
  *
  * `saveAutosave` awaits the open and only then creates its transaction; the provider's last check is made before the call.
  * Through the provider that wait is never a pending open: nothing is saved until a start-up read of the slot has succeeded
- * (the recovery hold), a read needs the open, and the module keeps that connection. Only after the browser closes it does
- * a save wait on an open again: the slot lock is held over that wait, and a state it overtakes is saved next. The real
- * provider, slot ownership and storage modules run
+ * (the recovery hold), a read needs the open, and the module keeps that connection. After the browser closes it, the
+ * module opens it again shortly after, and a save that arrives before that has finished is refused, not held: so no save
+ * waits on an open then either. The real provider, slot ownership and storage modules run
  * here over an `indexedDB` double whose open and commits can be held. The last group calls the storage module directly:
  * what it shows there is NOT something the provider can make happen.
  */
@@ -103,6 +103,10 @@ function makeIndexedDb() {
           oncomplete: null as Handler,
           objectStore: () => ({
             get: () => step(() => idb.stored),
+            delete: () =>
+              step(() => {
+                idb.stored = undefined;
+              }),
             put: (value: Stored) =>
               step(() => {
                 idb.stored = value;
@@ -278,18 +282,19 @@ describe('AutoSaveProvider: when a save can be waiting for the database open', (
     // From here the handle refuses every transaction, and says why.
     idb.closed = true;
     await act(async () => idb.connection.onclose?.());
+    expect(idb.opens, 'nothing is opened inside the close event, which Chrome would abort').toBe(1);
+    await advance(0);
     return editor;
   }
 
-  it('a connection the browser closed is opened again by the next save', async () => {
+  it('a connection the browser closed is opened again without a save, and the next save is stored', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const editor = await storedThenClosed();
-
-    await editor.work(2);
-    await advance(30_000);
-    expect(idb.opens).toBe(2);
+    expect(idb.opens, 'reopened without waiting for a save').toBe(2);
     idb.closed = false;
     await release();
+
+    await editor.work(2);
     await advance(30_000);
 
     expect(idb.puts).toEqual(['doc-1:1', 'doc-1:2']);
@@ -297,47 +302,164 @@ describe('AutoSaveProvider: when a save can be waiting for the database open', (
     error.mockRestore();
   });
 
-  it('a reopen that is refused later is also tried again, and a clear meanwhile reports it', async () => {
+  // What the provider checked before the call may not hold by the time a reopen ends, so nothing is left waiting on one.
+  it('a save that arrives while the database is reopening is refused, and never written afterwards', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const editor = await storedThenClosed();
-    const { clearAutosave } = await import('../autosave-storage.ts');
 
-    const cleared = expect(clearAutosave()).rejects.toThrow();
-    await act(async () => idb.request.onerror?.());
-    await cleared;
-
-    idb.closed = false;
     await editor.work(2);
     await advance(30_000);
+    expect(error).toHaveBeenCalled();
+    idb.closed = false;
     await release();
     await advance(30_000);
-    expect(idb.puts).toEqual(['doc-1:1', 'doc-1:2']);
-    expect(idb.opens).toBe(3);
+    expect(idb.puts, 'the refused state is not written late').toEqual(['doc-1:1']);
+
+    await editor.work(3);
+    await advance(30_000);
+    expect(idb.puts).toEqual(['doc-1:1', 'doc-1:3']);
     error.mockRestore();
   });
 
-  it('a reopen that fails is tried again by the next save', async () => {
+  // The part of PEWORK-1955 still open: it takes the provider asking again once the reopen succeeds.
+  it.fails('stores a save refused during the reopen once the database is open, with no further edit', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const editor = await storedThenClosed();
+    await editor.work(2);
+    await advance(30_000);
+    idb.closed = false;
+    await release();
+    await advance(30_000);
+    error.mockRestore();
+
+    expect(idb.puts).toEqual(['doc-1:1', 'doc-1:2']);
+  });
+
+  it('an aborted reopen is tried again shortly, without waiting for a save', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const editor = await storedThenClosed();
+    await act(async () => idb.request.onerror?.());
+    await advance(250);
+    expect(idb.opens).toBe(3);
+    idb.closed = false;
+    await release();
+
+    await editor.work(2);
+    await advance(30_000);
+
+    expect(idb.puts).toEqual(['doc-1:1', 'doc-1:2']);
+    expect(error).not.toHaveBeenCalled();
+    error.mockRestore();
+  });
+
+  it('a scheduled attempt stands down when a use has already opened the database', async () => {
+    await storedThenClosed();
+    const { loadAutosave } = await import('../autosave-storage.ts');
+    await act(async () => idb.request.onerror?.());
+    const loading = loadAutosave();
+    idb.closed = false;
+    await release();
+    await advance(60_000);
+
+    expect(idb.opens, 'the first, the aborted attempt and the load').toBe(3);
+    await expect(loading).resolves.not.toBeNull();
+  });
+
+  it('a later close replaces the retries of an earlier one instead of adding to them', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await openEditor();
+    await release();
+    const { loadAutosave } = await import('../autosave-storage.ts');
     const open = idb.factory.open;
-    idb.factory.open = () => {
+    const refuse = () => {
       idb.opens += 1;
       throw new Error('Connection to Indexed Database server lost');
     };
 
-    await editor.work(2);
-    await advance(30_000);
-    expect(idb.puts).toEqual(['doc-1:1']);
-    expect(error).toHaveBeenCalled();
+    // The first close: its attempt at once is refused, so a later one is waiting when a load reconnects.
+    idb.factory.open = refuse;
+    await act(async () => idb.connection.onclose?.());
+    await advance(0);
+    idb.factory.open = open;
+    const loading = loadAutosave();
+    await release();
+    await loading;
+    expect(idb.opens, 'the first open, one refused attempt and the load’s own').toBe(3);
+
+    idb.factory.open = refuse;
+    await act(async () => idb.connection.onclose?.());
+    await advance(60_000);
+
+    expect(idb.opens, 'three attempts for the later close, none left over from the earlier').toBe(6);
+  });
+
+  it('once the scheduled attempts have failed, the next save asks again', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const open = idb.factory.open;
+    idb.factory.open = () => {
+      if (idb.opens === 0) return open();
+      idb.opens += 1;
+      throw new Error('Connection to Indexed Database server lost');
+    };
+    const editor = await storedThenClosed();
+    await advance(60_000);
+    expect(idb.opens, 'the first open and three attempts, then none').toBe(4);
 
     idb.factory.open = open;
     idb.closed = false;
-    await editor.work(3);
+    await editor.work(2);
     await advance(30_000);
+    expect(idb.opens).toBe(5);
     await release();
+    await editor.work(3);
     await advance(30_000);
     expect(idb.puts).toEqual(['doc-1:1', 'doc-1:3']);
     error.mockRestore();
+  });
+
+  // A second attempt may already be under way when the first one's failure reaches its caller.
+  it('a clear reports the reopen it waited on, also when the next attempt has started meanwhile', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await storedThenClosed();
+    const { clearAutosave, loadAutosave } = await import('../autosave-storage.ts');
+
+    const cleared = expect(clearAutosave()).rejects.toThrow();
+    // Both in one task, so the second attempt is under way before the clear hears of the first one's failure.
+    idb.request.onerror?.();
+    const loading = loadAutosave();
+    await cleared;
+    expect(idb.opens).toBe(3);
+    expect(idb.stored, 'the copy is still there').toBeDefined();
+
+    idb.closed = false;
+    await release();
+    await expect(loading).resolves.not.toBeNull();
+    error.mockRestore();
+  });
+
+  it('a clear reports a reopen that throws', async () => {
+    const open = idb.factory.open;
+    idb.factory.open = () => {
+      if (idb.opens === 0) return open();
+      idb.opens += 1;
+      throw new Error('Connection to Indexed Database server lost');
+    };
+    await storedThenClosed();
+    const { clearAutosave } = await import('../autosave-storage.ts');
+
+    await expect(clearAutosave()).rejects.toThrow('server lost');
+    expect(idb.stored, 'the copy is still there').toBeDefined();
+  });
+
+  it('a clear that arrives while the database is reopening waits for it, and clears', async () => {
+    await storedThenClosed();
+    const { clearAutosave } = await import('../autosave-storage.ts');
+    const cleared = clearAutosave();
+    idb.closed = false;
+    await release();
+
+    await expect(cleared).resolves.toBeUndefined();
+    expect(idb.stored).toBeUndefined();
   });
 
   it('as it is today: with the database open, a microtask but no task runs between the last check and the transaction', async () => {

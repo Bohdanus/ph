@@ -547,7 +547,8 @@ export const createColorReplacementPlan = (
 export const readLayerImageData = (
   bitmap: BitmapSource,
   size: Size,
-  region: { x: number; y: number; width: number; height: number } = { x: 0, y: 0, ...size }
+  region: { x: number; y: number; width: number; height: number } = { x: 0, y: 0, ...size },
+  retire: (canvas: OffscreenCanvas) => void = releaseCanvas
 ): ImageData | null => {
   if (size.width <= 0 || size.height <= 0) return null;
 
@@ -567,7 +568,7 @@ export const readLayerImageData = (
     return null;
   } finally {
     // Scratch for this one read, given back now and not at some later collection; the ImageData does not borrow it.
-    if (sourceCanvas) releaseCanvas(sourceCanvas);
+    if (sourceCanvas) retire(sourceCanvas);
   }
 };
 

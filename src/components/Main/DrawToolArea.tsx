@@ -22,6 +22,7 @@ import { canvasToDocumentPoint, documentFrameFromSize } from '../../contexts/doc
 import { clearCanvasBackingStore } from '../../util/canvas.ts';
 import { releaseCanvas } from '../../util/release-canvas.ts';
 import { getActiveSelection } from '../../util/selection.ts';
+import { isTileOutsideSupport, paintSelectionSupport, type SelectionSupport } from './selection-tile-support.ts';
 
 /**
  * What the footer says when a finished stroke is refused (a stale document, another document gesture, an
@@ -153,6 +154,8 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
   const sprayStrokeActiveRef = useRef(false);
   const frameRequested = useRef<{ id: number } | null>(null);
   const strokeSelectionRef = useRef<PaintSelectionSnapshot | null>(null);
+  /** Document-space bounds of the captured selection's coverage; `null` builds a mask for every tile. */
+  const strokeSupportRef = useRef<SelectionSupport | null>(null);
   const selectionMaskTilesRef = useRef<Map<string, OffscreenCanvas>>(new Map());
   /**
    * The pointer id this component's own claim was taken with. The cancel handler and the unmount
@@ -183,6 +186,7 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
     currentPointRef.current = null;
     sprayStartedAtRef.current = null;
     strokeSelectionRef.current = null;
+    strokeSupportRef.current = null;
     retireSelectionMaskTiles(selectionMaskTilesRef.current);
   }, [cancelDrawingFrame]);
 
@@ -221,15 +225,17 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
     }
   };
 
+  const selectionMaskTileSize = (tileX: number, tileY: number) => ({
+    width: Math.min(SELECTION_MASK_TILE_SIZE, totalSize.width - tileX),
+    height: Math.min(SELECTION_MASK_TILE_SIZE, totalSize.height - tileY),
+  });
+
   const getSelectionMaskTile = (selection: PaintSelectionSnapshot, tileX: number, tileY: number): OffscreenCanvas => {
     const key = `${tileX}:${tileY}`;
     const cached = selectionMaskTilesRef.current.get(key);
     if (cached) return cached;
 
-    const tileSize = {
-      width: Math.min(SELECTION_MASK_TILE_SIZE, totalSize.width - tileX),
-      height: Math.min(SELECTION_MASK_TILE_SIZE, totalSize.height - tileY),
-    };
+    const tileSize = selectionMaskTileSize(tileX, tileY);
     const documentOrigin = canvasToDocumentPoint({ x: tileX, y: tileY }, documentFrame);
     const snapshot = rebasePaintSelectionSnapshot(selection, documentOrigin);
     const canvas = createSelectionMaskCanvas(snapshot, tileSize);
@@ -251,10 +257,30 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
       return;
     }
 
+    const support = strokeSupportRef.current;
     const firstTileX = Math.floor(left / SELECTION_MASK_TILE_SIZE) * SELECTION_MASK_TILE_SIZE;
     const firstTileY = Math.floor(top / SELECTION_MASK_TILE_SIZE) * SELECTION_MASK_TILE_SIZE;
     for (let tileY = firstTileY; tileY < bottom; tileY += SELECTION_MASK_TILE_SIZE) {
       for (let tileX = firstTileX; tileX < right; tileX += SELECTION_MASK_TILE_SIZE) {
+        const size = selectionMaskTileSize(tileX, tileY);
+        const origin = canvasToDocumentPoint({ x: tileX, y: tileY }, documentFrame);
+        if (support && isTileOutsideSupport(support, origin, size)) {
+          // No coverage can reach this tile, so its stroke pixels are erased without building a mask.
+          paintInSavedContext(ctx, () => {
+            ctx.beginPath();
+            ctx.rect(tileX, tileY, size.width, size.height);
+            ctx.clip();
+            // Larger than the clip, so the clip alone shapes the edge, as it does for a mask tile
+            // whose edge falls between backing pixels.
+            ctx.clearRect(
+              tileX - SELECTION_MASK_TILE_SIZE,
+              tileY - SELECTION_MASK_TILE_SIZE,
+              size.width + SELECTION_MASK_TILE_SIZE * 2,
+              size.height + SELECTION_MASK_TILE_SIZE * 2
+            );
+          });
+          continue;
+        }
         const tile = getSelectionMaskTile(selection, tileX, tileY);
         paintInSavedContext(ctx, () => {
           // Porter-Duff destination-in is unbounded: without this clip each tile draw would
@@ -351,6 +377,7 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
       resetStroke();
       const activeSelection = isPaintTool ? getActiveSelection(selections ?? [], activeSelectionId ?? null) : null;
       strokeSelectionRef.current = activeSelection ? capturePaintSelectionSnapshot(activeSelection) : null;
+      strokeSupportRef.current = strokeSelectionRef.current ? paintSelectionSupport(strokeSelectionRef.current) : null;
 
       const point = getLocalCoords(event);
       pointsRef.current = [point];

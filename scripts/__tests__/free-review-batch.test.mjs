@@ -339,6 +339,12 @@ describe('classifyOutput', () => {
     expect(classifyOutput({ timedOut: true, code: null })).toMatchObject({ ok: false, reason: 'timeout' });
   });
 
+  it('reports a length cutoff apart from other route failures', () => {
+    const errorLine =
+      'No free model completed the request. Requests attempted: {}. openrouter/x:free: empty completion (finish_reason=length)';
+    expect(classifyOutput({ code: 1, stderr: errorLine })).toMatchObject({ ok: false, reason: 'truncated' });
+  });
+
   it('fails on a non-zero exit or a spawn error even when stdout looks fine', () => {
     expect(classifyOutput({ ...ok(), code: 1 })).toMatchObject({ ok: false, reason: 'error' });
     expect(classifyOutput({ ...ok(), code: null, signal: 'SIGKILL' })).toMatchObject({ ok: false, reason: 'error' });

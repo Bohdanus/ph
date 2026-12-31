@@ -1,0 +1,349 @@
+/**
+ * While a semantic command holds the page, in whichever Store it was taken, only the exact write it permitted for itself changes the
+ * document or its status (PEWORK-1672, PEMSG-10978, PEMSG-11124, PEMSG-11198). Mounted Stores and the real page scope; the operation
+ * is taken through the Store's own editor authority, which the test reads off the provider it creates, because no command takes one
+ * yet. The writes are made through the Store's own dispatch, so the guard under test is the lower one: no UI is asked.
+ */
+import { act, cleanup, renderHook } from '@testing-library/react';
+import type { PropsWithChildren } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
+import { installPixelCanvasElement, stubPixelOffscreenCanvas } from '../../__tests__/fixtures/pixelCanvas.ts';
+import { OPEN_DOCUMENT_ACTION, SET_DOCUMENT_FRAME_ACTION } from '../../util/constants.ts';
+import type { EditorAuthority } from '../editor-authority.ts';
+import { deriveSetDocumentFrameEntry } from '../history-adapter.ts';
+import type { HistoryItem } from '../history-types.ts';
+import type { Layer, LayersRecord } from '../layer-types.ts';
+import { pageView, resetOpenPhysicalScopeForTests, openPhysicalScope } from '../open-physical-scope.ts';
+import {
+  FOREGROUND_ACTION_POLICY,
+  OPERATION_ACTION_POLICY,
+  StoreProvider,
+  useStore,
+  type PublicAction,
+} from '../StoreContext.tsx';
+import { WorkspaceProvider } from '../WorkspaceContext.tsx';
+
+const created = vi.hoisted(() => ({ authorities: [] as unknown[] }));
+vi.mock('../editor-authority.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../editor-authority.ts')>();
+  return {
+    ...actual,
+    createEditorAuthority: (...args: Parameters<typeof actual.createEditorAuthority>) => {
+      const authority = actual.createEditorAuthority(...args);
+      created.authorities.push(authority);
+      return authority;
+    },
+  };
+});
+
+type Commit = Extract<PublicAction, { type: 'COMMIT_DOCUMENT_EDIT' }>;
+
+const size = { width: 400, height: 300 };
+const frame = { x: 0, y: 0, ...size };
+const cropped = { x: 20, y: 10, width: 200, height: 150 };
+
+function blankLayer(id: string, order: number): Layer {
+  return {
+    ...createMockLayer({ id, order, isBedrock: false, pos: frame }),
+    source: { kind: 'blank', color: '#ffffff', opacity: 1, isBedrock: false, pos: frame },
+    tmpCanvas: null,
+  };
+}
+
+function openPayload(id: string): Extract<PublicAction, { type: 'REPLACE_DOCUMENT' }>['payload'] {
+  const layers: LayersRecord = { a: blankLayer('a', 0), b: blankLayer('b', 1) };
+  return {
+    documentId: id,
+    history: [
+      { id: `${id}-open`, actionName: OPEN_DOCUMENT_ACTION, layerId: 'a', documentSource: { layers, size, frame } },
+    ],
+    historyIndex: 0,
+    updates: {
+      layers,
+      activeLayerId: 'a',
+      hasImage: true,
+      totalSize: size,
+      documentFrame: frame,
+      fileName: `${id}.png`,
+    },
+  };
+}
+
+function Wrapper({ children }: PropsWithChildren) {
+  return (
+    <StoreProvider>
+      <WorkspaceProvider>{children}</WorkspaceProvider>
+    </StoreProvider>
+  );
+}
+
+/** A mounted Store with a document open and one accepted crop, and the editor authority that its provider created. */
+function mountEditor(documentId: string) {
+  const before = created.authorities.length;
+  const mounted = renderHook(() => useStore(), { wrapper: Wrapper });
+  const authority = created.authorities[before] as EditorAuthority;
+  const api = () => mounted.result.current;
+  const live = () => api()[0].getCurrentState();
+  const dispatch = (action: PublicAction) => act(() => api()[1](action));
+  dispatch({ type: 'REPLACE_DOCUMENT', payload: openPayload(documentId) });
+  const item: HistoryItem = {
+    id: `${documentId}-crop`,
+    actionName: SET_DOCUMENT_FRAME_ACTION,
+    layerId: 'document',
+    args: { previousFrame: frame, nextFrame: cropped },
+  };
+  const crop: Commit = {
+    type: 'COMMIT_DOCUMENT_EDIT',
+    payload: {
+      updates: { documentFrame: cropped, totalSize: { width: cropped.width, height: cropped.height } },
+      historyItem: item,
+      durableEntry: deriveSetDocumentFrameEntry(item, frame),
+    },
+  };
+  dispatch(crop);
+  return { authority, live, dispatch, documentId };
+}
+type Editor = ReturnType<typeof mountEditor>;
+
+beforeEach(() => {
+  installPixelCanvasElement();
+  stubPixelOffscreenCanvas();
+  vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+});
+
+afterEach(() => {
+  cleanup();
+  for (let i = 0; i < 3 && pageView().hasUnsettledMemory(); i++) pageView().retryUnsettledMemory();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  resetOpenPhysicalScopeForTests();
+  created.authorities.length = 0;
+});
+
+function held(editor: Editor, label = 'undo') {
+  const result = editor.authority.holdOperation(label);
+  if (!('held' in result)) throw new Error(`the operation was refused: ${result.refused}`);
+  return result.held;
+}
+
+/** One write of each family that the policy refuses, and the colour write that it leaves alone. */
+function writes(editor: Editor) {
+  const crop2: Commit = {
+    type: 'COMMIT_DOCUMENT_EDIT',
+    payload: {
+      updates: { documentFrame: frame, totalSize: size },
+      historyItem: { id: 'late-edit', actionName: SET_DOCUMENT_FRAME_ACTION, layerId: 'document', args: {} },
+    },
+  };
+  const attempts: Array<{ name: string; action: PublicAction; changed: () => unknown }> = [
+    {
+      name: 'a file name',
+      action: { type: 'SET_FILE_NAME', payload: 'other.png' },
+      changed: () => editor.live().fileName,
+    },
+    { name: 'a document edit', action: crop2, changed: () => editor.live().history.length },
+    {
+      name: 'the active layer',
+      action: { type: 'SET_ACTIVE_LAYER', payload: 'b' },
+      changed: () => editor.live().activeLayerId,
+    },
+    { name: 'the tool', action: { type: 'SET_TOOL_NAME', payload: 'brush' }, changed: () => editor.live().toolName },
+    {
+      name: 'a selection draft',
+      action: { type: 'START_SELECTION_DRAFT', payload: undefined as never },
+      changed: () => editor.live().selectionDraft,
+    },
+    {
+      name: 'the durable status',
+      action: { type: 'SET_DURABLE_STATUS', payload: { status: 'unavailable', diagnostics: [] } },
+      changed: () => editor.live().durableStatus,
+    },
+    {
+      name: 'the selection clipboard',
+      action: { type: 'SET_SELECTION_CLIPBOARD', payload: null },
+      changed: () => editor.live().selectionClipboard,
+    },
+  ];
+  return attempts;
+}
+
+describe('the writes that are not the command’s own, while it holds the page', () => {
+  it('refuses each of them, leaves the document as it was, and leaves the colours responsive', () => {
+    const editor = mountEditor('admission-active');
+    const operation = held(editor);
+    expect(pageView().operationHeld()).toBe(true);
+
+    for (const { name, action, changed } of writes(editor)) {
+      const before = changed();
+      const stateBefore = editor.live();
+      editor.dispatch(action);
+      expect(changed(), `${name} did not land`).toEqual(before);
+      expect(editor.live(), `${name} left the state object as it was`).toBe(stateBefore);
+    }
+    editor.dispatch({ type: 'SET_COLOR', payload: '#123456' });
+    expect(editor.live().color, 'a colour belongs to no document').toBe('#123456');
+    operation.release();
+  });
+
+  it('refuses them while the command still waits for an earlier optional holder, too', () => {
+    const editor = mountEditor('admission-pending');
+    const earlier = openPhysicalScope().holdHeavy('background presentation', { optional: true });
+    const operation = held(editor);
+    expect(operation.pending()).toBe(true);
+
+    for (const { name, action, changed } of writes(editor)) {
+      const before = changed();
+      editor.dispatch(action);
+      expect(changed(), `${name} did not land while waiting`).toEqual(before);
+    }
+    editor.dispatch({ type: 'SWAP_COLORS' });
+    expect(editor.live().color).not.toBe('#000000');
+    operation.release();
+    earlier?.();
+  });
+
+  it('admits them again once the command has ended, and a waiting command that was released leaves the earlier holder alone', () => {
+    const editor = mountEditor('admission-released');
+    const earlier = openPhysicalScope().holdHeavy('background presentation', { optional: true });
+    const operation = held(editor);
+    operation.release();
+    expect(pageView().operationHeld()).toBe(false);
+    expect(pageView().heavyHeld(), 'the earlier holder is still there').toBe(true);
+    earlier?.();
+
+    editor.dispatch({ type: 'SET_FILE_NAME', payload: 'renamed.png' });
+    expect(editor.live().fileName).toBe('renamed.png');
+  });
+
+  it('refuses the writes of another Store of the same page: the page is one', () => {
+    const first = mountEditor('admission-first');
+    const second = mountEditor('admission-second');
+    const operation = held(first);
+
+    second.dispatch({ type: 'SET_FILE_NAME', payload: 'second-renamed.png' });
+    expect(second.live().fileName).toBe('admission-second.png');
+    operation.release();
+    second.dispatch({ type: 'SET_FILE_NAME', payload: 'second-renamed.png' });
+    expect(second.live().fileName).toBe('second-renamed.png');
+  });
+
+  it('refuses a raw adoption of rasters (a publication of the document); a colour and a save receipt are not asked about it', () => {
+    const editor = mountEditor('admission-adopt');
+    const operation = held(editor);
+    editor.dispatch({ type: 'ADOPT_LAYER_BITMAPS', payload: { bitmaps: [] } } as unknown as PublicAction);
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('ADOPT_LAYER_BITMAPS'));
+    operation.release();
+  });
+});
+
+describe('the one write that the command permits for itself', () => {
+  it('lets the exact action through once, and nothing equal to it, and nothing after the command ended', () => {
+    const editor = mountEditor('permit-exact');
+    const operation = held(editor);
+    expect(operation.pending()).toBe(false);
+
+    const own: PublicAction = { type: 'SET_FILE_NAME', payload: 'own.png' };
+    const next: PublicAction = { type: 'SET_FILE_NAME', payload: 'next.png' };
+    expect(editor.authority.permit(own as never)).toBe(true);
+    editor.dispatch({ type: 'SET_FILE_NAME', payload: 'look-alike.png' });
+    expect(editor.live().fileName, 'a look-alike is not the permitted action').toBe('permit-exact.png');
+    editor.dispatch(own);
+    expect(editor.live().fileName, 'the exact action is admitted').toBe('own.png');
+
+    expect(editor.authority.permit(next as never)).toBe(true);
+    editor.dispatch(next);
+    expect(editor.live().fileName).toBe('next.png');
+    editor.dispatch(own);
+    expect(editor.live().fileName, 'the first one is spent: the same object is not admitted again').toBe('next.png');
+
+    const late: PublicAction = { type: 'SET_FILE_NAME', payload: 'late.png' };
+    expect(editor.authority.permit(late as never)).toBe(true);
+    operation.release();
+    editor.dispatch(late);
+    expect(editor.live().fileName, 'after the command ended it is an ordinary write, admitted as one').toBe('late.png');
+  });
+
+  it('does not outlive its command: a permit that was never used is no grant to a later command of any Store', () => {
+    const first = mountEditor('permit-lived-first');
+    const second = mountEditor('permit-lived-second');
+
+    // The same Store, a second command: the permit of the first one was never spent.
+    const unspent: PublicAction = { type: 'SET_FILE_NAME', payload: 'unspent.png' };
+    const firstCommand = held(first);
+    expect(first.authority.permit(unspent as never)).toBe(true);
+    firstCommand.release();
+    const secondCommand = held(first);
+    first.dispatch(unspent);
+    expect(first.live().fileName, 'a new command begins with no permit').toBe('permit-lived-first.png');
+    secondCommand.release();
+
+    // Another Store's command now holds the page, and this Store's old command is over.
+    const old: PublicAction = { type: 'SET_FILE_NAME', payload: 'old.png' };
+    const ended = held(first);
+    expect(first.authority.permit(old as never)).toBe(true);
+    ended.release();
+    const elsewhere = held(second);
+    first.dispatch(old);
+    expect(first.live().fileName, 'its permit died with it').toBe('permit-lived-first.png');
+    elsewhere.release();
+  });
+
+  it('is refused while the command waits, and for a Store that holds no command', () => {
+    const editor = mountEditor('permit-waiting');
+    const other = mountEditor('permit-other');
+    const earlier = openPhysicalScope().holdHeavy('background presentation', { optional: true });
+    const operation = held(editor);
+    expect(operation.pending()).toBe(true);
+
+    const early: PublicAction = { type: 'SET_FILE_NAME', payload: 'early.png' };
+    expect(editor.authority.permit(early as never), 'not granted the page yet').toBe(false);
+    expect(other.authority.permit(early as never), 'holds no command').toBe(false);
+    editor.dispatch(early);
+    expect(editor.live().fileName).toBe('permit-waiting.png');
+    operation.release();
+    earlier?.();
+  });
+
+  it('is not given to the Store of another command: its permit is no grant here', () => {
+    const first = mountEditor('permit-first');
+    const second = mountEditor('permit-second');
+    const operation = held(first);
+    const foreign: PublicAction = { type: 'SET_FILE_NAME', payload: 'foreign.png' };
+    expect(second.authority.permit(foreign as never)).toBe(false);
+    first.dispatch({ type: 'SET_FILE_NAME', payload: 'ignored.png' });
+    expect(first.live().fileName).toBe('permit-first.png');
+    operation.release();
+  });
+});
+
+describe('the policy table', () => {
+  it('refuses every kind that the foreground policy calls an owner write, and lists the rest it leaves open', () => {
+    const open = Object.entries(OPERATION_ACTION_POLICY)
+      .filter(([, kind]) => kind !== 'refused')
+      .map(([type]) => type)
+      .sort();
+    expect(open).toEqual(
+      [
+        'ADOPT_LAYER_BITMAPS',
+        'APPLY_SAVE_RECEIPT',
+        'PROMOTE_LAYER_PRESENTATIONS',
+        'RELEASE_PARKED_DOCUMENT',
+        'RESET_COLORS',
+        'SET_BACKGROUND_COLOR',
+        'SET_COLOR',
+        'SET_DURABLE_PRESENTATION',
+        'SWAP_COLORS',
+      ].sort()
+    );
+    for (const [type, kind] of Object.entries(FOREGROUND_ACTION_POLICY)) {
+      if (kind === 'owner') {
+        expect(OPERATION_ACTION_POLICY[type as keyof typeof OPERATION_ACTION_POLICY], `${type} is an owner write`).toBe(
+          'refused'
+        );
+      }
+    }
+    expect(OPERATION_ACTION_POLICY.ADOPT_LAYER_BITMAPS).toBe('leased');
+  });
+});

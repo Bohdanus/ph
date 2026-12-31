@@ -8,7 +8,7 @@
  * already given back.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 
 import { ColorReplacementToolArea } from '../ColorReplacementToolArea.tsx';
 import { processorPresentationBounds } from '../../../contexts/presentation-evaluator.ts';
@@ -206,7 +206,13 @@ describe.each(['sample', 'replace'] as const)('a %s on a layer that stages a ras
 
     stroke(gesture);
 
-    expect(gesture === 'sample' ? patches : updates).toHaveBeenCalledTimes(1);
+    // A replacement that matched stops short of the edit while the raster is still owed (PEWORK-2055). Its notice says it
+    // matched, which a read of a discarded surface could not have.
+    if (gesture === 'sample') expect(patches).toHaveBeenCalledTimes(1);
+    else {
+      expect(updates).not.toHaveBeenCalled();
+      expect(screen.getByText(/changed nothing: memory from reading the picture/)).toBeInTheDocument();
+    }
     const raster = staged.results[0]!.bitmap as unknown as TrackedCanvas;
     expect(zeroings(raster)).toBe('1w/1h');
     expect(usesAfterRelease(made)).toEqual([]);

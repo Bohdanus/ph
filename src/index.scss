@@ -203,6 +203,23 @@ body {
     margin: 0;
   }
 
+  // Nothing in the bar is smaller than a label (PEWORK-1981): the panels' own 9px and 10px utilities are raised here.
+  :is(.text-\[9px\], .text-\[10px\]) {
+    font-size: 11px;
+  }
+
+  // The hint yields to the controls (PEWORK-1981). Its `width` is what it contributes to the row's smallest size, so
+  // it shrinks to that floor before a control has to move into More, and takes only the room the controls leave.
+  // Without this its one nowrap line held the row open, and the overflow measure's answer moved between frames.
+  [data-bar-row]:has(> [data-bar-help]) {
+    flex-grow: 1;
+  }
+
+  [data-bar-row] > [data-bar-help] {
+    flex-basis: max-content;
+    width: 5rem;
+  }
+
   // A label that wraps its own control (the common slider and select shape) lays out as one row.
   label:has(> input:not([type='checkbox']):not([type='radio'])),
   label:has(> select),
@@ -357,14 +374,23 @@ body {
     min-width: 5rem;
     max-width: 20rem;
     overflow: hidden;
+    // Over each tool's own `items-start py-1` (PEWORK-1981): the first line spans the box, which is what lets it end
+    // in an ellipsis, and fills the 26px inside the border, which is what centres it.
+    align-items: stretch;
+    padding-block: 0;
 
     // Every line stays in the DOM and rendered (tests and screen readers read all of it); the lines below
     // the first are only clipped by the 28px box and shown by the hover popover.
     > :first-child {
       flex: none;
-      height: 28px;
-      line-height: 28px;
+      height: 26px;
+      line-height: 26px;
       margin: 0;
+    }
+
+    // `text-overflow` is not inherited, so a wrapper around the lines needs it on the lines too.
+    > :first-child,
+    > :first-child > * {
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
@@ -432,7 +458,7 @@ body {
       content: attr(data-help);
       position: absolute;
       top: calc(100% + 4px);
-      left: 0;
+      left: var(--bar-help-left, 0);
       width: max-content;
       max-width: 22rem;
       white-space: pre-line;

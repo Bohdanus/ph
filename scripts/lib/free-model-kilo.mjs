@@ -1512,7 +1512,7 @@ export async function runKiloCompletion({
   ) {
     return { error: 'Invalid completion timeout' };
   }
-  const profile = freeModelProfile(model, maxTokens);
+  const profile = freeModelProfile(model, maxTokens, 'kilo');
   const effectiveTimeoutMs = timeoutMs ?? profile.timeoutMs;
   if (
     !Number.isSafeInteger(profile.maxTokens) ||

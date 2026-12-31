@@ -40,6 +40,14 @@
  * right, because the shim cannot be made un-removeable inside `node_modules` and
  * the answer does not depend on the answer.
  *
+ * WHY A BORROWED BIN DIRECTORY IS NEVER WRITTEN
+ * ---------------------------------------------
+ * A linked `node_modules`, or a linked `node_modules/.bin`, belongs to the
+ * checkout it points into. Writing a launcher through the link would change the
+ * compiler of a checkout this run does not own, so only its launcher is read:
+ * it counts as installed when it already runs this same guard, and otherwise the
+ * outcome says whose directory it is.
+ *
  * A shim cannot be made un-removeable inside node_modules, so this does not
  * pretend otherwise. The defence is that the absence is LOUD rather than
  * invisible: `scripts/__tests__/tsc-guard.test.mjs` resolves the same launcher
@@ -117,6 +125,33 @@ function windowsLaunchers(target) {
   };
 }
 
+/** How a checkout with a borrowed bin directory gets one, and so a guard, of its own. */
+const BORROWED_REMEDY = 'remove the node_modules (or node_modules/.bin) link itself and run npm ci in this worktree';
+
+/**
+ * Whether `node_modules/.bin` is this checkout's own directory.
+ *
+ * Compared as strings after resolving links: a helper that resolved both sides
+ * would follow a linked `.bin` twice and call it owned.
+ */
+function ownsBinDir() {
+  return realpathSync(BIN_DIR) === path.join(realpathSync(REPO_ROOT), 'node_modules', '.bin');
+}
+
+/** Whether another checkout's launcher already runs a guard identical to this one. Reads only. */
+function borrowedLauncherRunsThisGuard() {
+  try {
+    const guard = readFileSync(TARGET, 'utf8');
+    if (IS_WINDOWS) {
+      const backing = path.resolve(realpathSync(BIN_DIR), '..', '..', 'scripts', 'tsc-guard.mjs');
+      return alreadyGuarded() && readFileSync(backing, 'utf8') === guard;
+    }
+    return lstatSync(LINK).isSymbolicLink() && readFileSync(LINK, 'utf8') === guard;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Whether the platform's launcher already invokes the guard.
  *
@@ -188,6 +223,15 @@ export function install() {
   if (!existsSync(BIN_DIR)) {
     return { installed: false, reason: 'node_modules/.bin does not exist here' };
   }
+  if (!ownsBinDir()) {
+    if (borrowedLauncherRunsThisGuard()) return { installed: true, changed: false };
+    return {
+      installed: false,
+      reason:
+        `node_modules/.bin belongs to another checkout (${realpathSync(BIN_DIR)}) and was left untouched; ` +
+        BORROWED_REMEDY,
+    };
+  }
   if (alreadyGuarded() && resolvesToAFile()) {
     return { installed: true, changed: false };
   }
@@ -254,7 +298,15 @@ function main() {
   try {
     const checkout = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd: REPO_ROOT, encoding: 'utf8' });
     if (checkout.status === 0 && isIndependentHumanProfile(readProfile(REPO_ROOT))) {
-      if (alreadyGuarded()) restoreNpmLink();
+      if (alreadyGuarded()) {
+        if (!ownsBinDir()) {
+          process.stdout.write(
+            `tsc-guard: node_modules/.bin belongs to another checkout and was left untouched; ${BORROWED_REMEDY}\n`
+          );
+          return;
+        }
+        restoreNpmLink();
+      }
       process.stdout.write('tsc-guard: using the normal compiler for standalone human profile\n');
       return;
     }

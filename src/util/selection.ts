@@ -19,9 +19,8 @@ import { MAX_CREATABLE_DOCUMENT_PIXELS } from './raster-limits.ts';
 import type { DocumentFrame } from '../contexts/document-frame.ts';
 import { documentToCanvasPoint } from '../contexts/document-frame.ts';
 import {
-  decodeRasterSelectionMask,
   isCanonicalRasterSelectionMask,
-  isRasterSelectionPixelSelected,
+  readRasterSelectionMask,
   isRasterSelectionPixelSelectedAt,
   MAX_RASTER_SELECTION_PIXELS,
 } from './selection-mask.ts';
@@ -991,7 +990,7 @@ function rasterizePolygonMask(
 
 function rasterizePackedMaskCoverage(
   mask: RasterSelectionMask,
-  packed: Uint8Array,
+  isSelected: (x: number, y: number) => boolean,
   origin: Point,
   width: number,
   height: number
@@ -1020,7 +1019,7 @@ function rasterizePackedMaskCoverage(
         if (overlapY === 0) continue;
 
         for (let sourceX = firstSourceX; sourceX <= lastSourceX; sourceX += 1) {
-          if (!isRasterSelectionPixelSelected(mask, packed, sourceX, sourceY)) continue;
+          if (!isSelected(sourceX, sourceY)) continue;
           const overlapX = Math.max(0, Math.min(sourceRight, sourceX + 1) - Math.max(sourceLeft, sourceX));
           coverage += overlapX * overlapY;
         }
@@ -1163,12 +1162,12 @@ export function createSelectionAlphaMask(
   const height = Math.max(0, Math.floor(size.height));
   const rasterMask = Array.isArray(selection) ? undefined : selection.rasterMask;
   const points = Array.isArray(selection) ? selection : selection.points;
-  const packed = rasterMask
-    ? decodeRasterSelectionMask({ width: rasterMask.width, height: rasterMask.height, data: rasterMask.data })
+  const isSelected = rasterMask
+    ? readRasterSelectionMask({ width: rasterMask.width, height: rasterMask.height, data: rasterMask.data })
     : null;
   const rasterized =
-    rasterMask && packed
-      ? rasterizePackedMaskCoverage(rasterMask, packed, rasterMask, width, height)
+    rasterMask && isSelected
+      ? rasterizePackedMaskCoverage(rasterMask, isSelected, rasterMask, width, height)
       : rasterizePolygonMask(selectionPointPathsToContours(points), width, height);
   return createFeatheredAlphaMask(
     rasterized.values,
@@ -1205,14 +1204,14 @@ export function createSelectionRegionMask(
     );
   }
 
-  const packed = rasterMask
-    ? decodeRasterSelectionMask({ width: rasterMask.width, height: rasterMask.height, data: rasterMask.data })
+  const isSelected = rasterMask
+    ? readRasterSelectionMask({ width: rasterMask.width, height: rasterMask.height, data: rasterMask.data })
     : null;
   const rasterized =
-    rasterMask && packed
+    rasterMask && isSelected
       ? rasterizePackedMaskCoverage(
           rasterMask,
-          packed,
+          isSelected,
           { x: rasterMask.x - bounds.x, y: rasterMask.y - bounds.y },
           bounds.width,
           bounds.height
@@ -1485,8 +1484,8 @@ export function copySelectionToCanvas(
 
   if (selection.geometry !== 'rectangle' && selection.rasterMask) {
     const { rasterMask, pos } = selection;
-    const packed = decodeRasterSelectionMask(rasterMask);
-    if (!packed) return null;
+    const isSelected = readRasterSelectionMask(rasterMask);
+    if (!isSelected) return null;
 
     const bounds = getMaskedCopyBounds(rectContour(pos, rasterMask), featherRadius, imageSize);
     if (!bounds) return null;
@@ -1498,7 +1497,7 @@ export function copySelectionToCanvas(
       () =>
         rasterizePackedMaskCoverage(
           rasterMask,
-          packed,
+          isSelected,
           { x: pos.x - bounds.x, y: pos.y - bounds.y },
           bounds.width,
           bounds.height

@@ -6,9 +6,9 @@ point-in-time results, not a fresh availability check.
 
 ## Current model policy
 
-The exact Upstage: Solar Mini 4.5 model, `upstage/solar-mini-4-5-free`, is the preferred free
-model across eligible providers. Try every eligible Solar Mini 4.5 provider/model pair before any weaker
-model. A route-specific quarantine or provider failure excludes only that pair; after all Solar Mini 4.5
+Nemotron 3 Ultra is tried first when a verified-free route is available. The exact Upstage: Solar Mini
+4.5 model, `upstage/solar-mini-4-5-free`, is next: try every eligible Solar Mini 4.5 provider/model pair
+before any weaker model. A route-specific quarantine or provider failure excludes only that pair; after all Solar Mini 4.5
 routes fail or are quarantined, continue by the maintained model-strength ranks across providers.
 Xing 4.0 is the next explicitly ranked model; unranked models share the final tier and are interleaved
 by provider. See [`MODELS.md`](../MODELS.md) for current route and rank details.
