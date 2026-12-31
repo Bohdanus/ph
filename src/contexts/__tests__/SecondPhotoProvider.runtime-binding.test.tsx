@@ -404,7 +404,8 @@ describe('Add Photo bound to the live runtime', () => {
     }
     view.unmount();
     expect(bitmapClose).toHaveBeenCalledTimes(1);
-    expect(pageView().retryUnsettledMemory()).toBe(false);
+    // Asked, not retried: a retry here could itself settle the debt whose absence the ledger is about to show.
+    expect(pageView().hasUnsettledMemory()).toBe(false);
     ledger.assertConsistent();
     return { outgoing, budget };
   }

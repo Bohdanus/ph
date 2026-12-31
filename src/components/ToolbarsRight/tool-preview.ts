@@ -18,6 +18,13 @@ const documentLength = (deviceLength: number, brushScale: number) => {
 };
 
 /**
+ * The dash pattern for a thumbnail drawn with its stroke width times `dpr`. A dash and a gap are lengths like the
+ * width, so they take the ratio too; a solid stroke has no pattern and keeps none.
+ */
+export const previewLineDash = (lineDash: number[] | null | undefined, dpr: number) =>
+  lineDash && lineDash.map((length) => length * dpr);
+
+/**
  * Draws one options-bar thumbnail: a miniature of the stroke or figure at the size it will have on the canvas.
  *
  * `render` is given a surface in DOCUMENT units (`size`) drawn through the contain fit (`backingScale`), so the

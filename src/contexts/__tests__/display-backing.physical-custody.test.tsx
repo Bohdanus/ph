@@ -197,3 +197,113 @@ describe('display physical custody blocks independent native decode submission',
     }
   });
 });
+
+/**
+ * PEWORK-1951: one batch holds an overlay that grows by ratio, which reserves memory, and one already at that ratio that
+ * grows only by size, which reserves none. A resize that fails on the second has to be undone, or remembered, all the same.
+ */
+describe('a failed resize in a batch of overlays at different ratios (PEWORK-1951)', () => {
+  /** A is 3x3 at ratio 1 and B is 6x6 at ratio 2. Asking both for 4x4 at ratio 2 makes each 8x8. */
+  function mixed() {
+    const a = overlay();
+    const canvas = document.createElement('canvas');
+    const b = { canvas, ref: { current: canvas as HTMLCanvasElement | null } };
+    applyDisplayBacking([b.ref], 3, 3, 2);
+    expect([b.canvas.width, b.canvas.height]).toEqual([6, 6]);
+    const grow = () => applyDisplayBacking([a.ref, b.ref], 4, 4, 2);
+    return { a, b, grow };
+  }
+  const size = (canvas: HTMLCanvasElement) => [canvas.width, canvas.height];
+
+  it('resizes both when nothing fails', () => {
+    const { a, b, grow } = mixed();
+    grow();
+    expect([size(a.canvas), size(b.canvas)]).toEqual([
+      [8, 8],
+      [8, 8],
+    ]);
+    expect(ledger.snapshot().openReservations).toBe(0);
+  });
+
+  /** B takes the new width, then its new height either throws or is silently ignored. */
+  function failOnB(how: 'throws' | 'is ignored') {
+    const { b, grow } = mixed();
+    let refused = 0;
+    intercept(b.canvas, 'height', (v, write) => {
+      if (v !== 8) return write();
+      refused++;
+      if (how === 'throws') throw new Error('growth failed');
+    });
+    grow();
+    const left = { size: size(b.canvas), owed: openPhysicalScope().hasUnsettledMemory(), refused };
+    // Back at its old size at once, or once the page has retried what it recorded.
+    openPhysicalScope().retryUnsettledMemory();
+    return { ...left, restored: size(b.canvas).join('x') === '6x6' };
+  }
+
+  it.each(['throws', 'is ignored'] as const)(
+    'PEWORK-1951, as it is today: the uncharged overlay is left half resized when its height %s',
+    (how) => {
+      expect(failOnB(how)).toMatchObject({ size: [8, 6], owed: false, refused: 1 });
+    }
+  );
+
+  // Once the rollback covers every overlay it started, make this ordinary and delete the case above. A fix may refuse
+  // before B is ever written, so this asks only where B ends up.
+  it.fails.each(['throws', 'is ignored'] as const)(
+    'PEWORK-1951: the uncharged overlay ends at its old size when its height %s',
+    (how) => {
+      expect(failOnB(how).restored).toBe(true);
+    }
+  );
+
+  /** Every byte left is taken, so A's growth is refused its memory: A keeps its scale, B is resized all the same. */
+  function growWithoutMemory(how?: 'throws' | 'is ignored') {
+    const { a, b, grow } = mixed();
+    const rest = ledger.tryReserve(ledger.snapshot().availableBytes);
+    if (!rest.ok) throw new Error('the pressure did not fit');
+    let refused = 0;
+    if (how) {
+      intercept(b.canvas, 'height', (v, write) => {
+        if (v !== 8) return write();
+        refused++;
+        if (how === 'throws') throw new Error('growth failed');
+      });
+    }
+    let escaped = false;
+    try {
+      grow();
+    } catch {
+      escaped = true;
+    } finally {
+      rest.reservation.fail();
+    }
+    const left = { a: size(a.canvas), b: size(b.canvas), escaped, owed: openPhysicalScope().hasUnsettledMemory() };
+    openPhysicalScope().retryUnsettledMemory();
+    return { ...left, refused, restored: size(b.canvas).join('x') === '6x6' };
+  }
+
+  // Not wanted behaviour: growing anything with no memory granted is PEWORK-1785. A fix that writes nothing removes this.
+  it('PEWORK-1785, as it is today: with the memory refused both are resized all the same', () => {
+    expect(growWithoutMemory()).toMatchObject({ a: [4, 4], b: [8, 8], escaped: false, owed: false, refused: 0 });
+  });
+
+  it.each([
+    ['throws', true],
+    ['is ignored', false],
+  ] as const)(
+    'PEWORK-1951, as it is today: with the memory refused, B is left half resized when its height %s',
+    (how, escaped) => {
+      expect(growWithoutMemory(how)).toMatchObject({ b: [8, 6], escaped, owed: false, refused: 1 });
+    }
+  );
+
+  // The refused path has no check and no rollback of its own: once it has, make this ordinary and delete the case above.
+  it.fails.each(['throws', 'is ignored'] as const)(
+    'PEWORK-1951: with the memory refused, B ends at its old size when its height %s',
+    (how) => {
+      const after = growWithoutMemory(how);
+      expect({ escaped: after.escaped, restored: after.restored }).toEqual({ escaped: false, restored: true });
+    }
+  );
+});

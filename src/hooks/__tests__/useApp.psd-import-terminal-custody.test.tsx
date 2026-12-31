@@ -6,7 +6,7 @@ import { FileProvider, useFile, type FileContextType } from '../../contexts/useF
 import { StoreProvider, useStore } from '../../contexts/StoreContext.tsx';
 import { createHistoryItem } from '../../contexts/history-utils.ts';
 import { documentFrameFromSize } from '../../contexts/document-frame.ts';
-import { pageView } from '../../contexts/open-physical-scope.ts';
+import { openPhysicalScope, pageView } from '../../contexts/open-physical-scope.ts';
 import type { Layer } from '../../contexts/layer-types.ts';
 import type { PsdDocument } from '../../contexts/psd-utils.ts';
 import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
@@ -616,4 +616,130 @@ describe('a file is refused upstream, before any decode, while an earlier import
       report.mockRestore();
     }
   });
+});
+
+describe('the retry between two layers of a PSD import (PEWORK-1918)', () => {
+  /**
+   * While the first layer converts, someone else is left owing memory. The second layer's turn asks for it again: `answer`
+   * says how that goes, and may end this import's caller as it does.
+   */
+  async function secondLayerTurn(answer: (endCaller: () => void) => boolean) {
+    const report = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const result = setup();
+    const before = snapshot(result);
+    const sources = { first: mutableSource(), second: mutableSource() };
+    const created = stubCreateImageBitmap(Object.values(sources));
+    const rasters = [raster(), raster()];
+    let live = true;
+    let settling = false;
+    let cleared = false;
+    let importing!: Promise<unknown>;
+    act(() => {
+      importing = result.current.app
+        .setImageFromUpload(
+          {
+            fileName: 'a.psd',
+            document: document2([imageLayer('first', 1, sources.first), imageLayer('second', 2, sources.second)]),
+          },
+          { callerIsLive: () => live }
+        )
+        .catch((error: unknown) => error);
+    });
+    const owed = {};
+    expect(pageView().retire(owed, () => cleared || (settling && answer(() => (live = false))))).toBe(false);
+    settling = true;
+    await act(async () => {
+      created.pending(sources.first).resolve(rasters[0]!);
+    });
+    const startedSecond = created.stub.mock.calls.length === 2;
+    await act(async () => {
+      if (startedSecond) created.pending(sources.second).resolve(rasters[1]!);
+      await importing;
+    });
+    const outcome = await importing;
+    const closes = rasters.map((owned) => owned.close.mock.calls.length);
+    expectUnchanged(result, before);
+    // Whatever the answer was, nothing is left owing for the next case.
+    cleared = true;
+    expect(pageView().retryUnsettledMemory()).toBe(false);
+    report.mockRestore();
+    return { startedSecond, outcome, closes };
+  }
+
+  it('starts no second layer while the memory is still owed, and closes the first', async () => {
+    const after = await secondLayerTurn(() => false);
+    expect(after.startedSecond).toBe(false);
+    expect(after.outcome).toBeInstanceOf(Error);
+    expect(after.closes).toEqual([1, 0]);
+  });
+
+  const retryEndsCaller = (endCaller: () => void) => {
+    endCaller();
+    return true;
+  };
+
+  it('PEWORK-1918, as it is today: a retry that ends the caller still starts the second layer, then closes both', async () => {
+    expect(await secondLayerTurn(retryEndsCaller)).toEqual({ startedSecond: true, outcome: false, closes: [1, 1] });
+  });
+
+  // Turns red once the loop asks whether it is still wanted after the retry: make it ordinary and delete the case above.
+  it.fails('PEWORK-1918: a retry that ends the caller starts no second layer', async () => {
+    expect((await secondLayerTurn(retryEndsCaller)).startedSecond).toBe(false);
+  });
+});
+
+describe('a layered import beside someone else on the page (PEWORK-1922)', () => {
+  /** Each takes the page, or leaves it owing memory, and returns what gives it back. */
+  const occupants: Record<string, () => () => void> = {
+    'an independent decode': () => {
+      const token = Symbol('independent decode');
+      expect(openPhysicalScope().hold(token)).toBe(true);
+      expect(openPhysicalScope().startDecoding(token, 'other.png')).toBe(true);
+      return () => openPhysicalScope().release(token);
+    },
+    'another heavy producer': () => {
+      const release = pageView().holdHeavy('other work');
+      expect(release).not.toBeNull();
+      return release!;
+    },
+    'memory someone else still owes': () => {
+      let settles = false;
+      expect(pageView().retire({}, () => settles)).toBe(false);
+      return () => {
+        settles = true;
+        expect(pageView().retryUnsettledMemory()).toBe(false);
+      };
+    },
+  };
+
+  it.each(Object.keys(occupants))(
+    'converts and changes nothing beside %s, then imports once it is gone',
+    async (who) => {
+      const result = setup();
+      const b = incomingB();
+      const created = stubCreateImageBitmap([b.source]);
+      const before = snapshot(result);
+      const revision = documentImportRevision();
+      const giveBack = occupants[who]!();
+      let held = true;
+      try {
+        let refused: boolean | undefined;
+        await act(async () => {
+          refused = await result.current.app.setImageFromUpload(b.document);
+        });
+        expect(refused).toBe(false);
+        expect(created.stub).not.toHaveBeenCalled();
+        expect(documentImportRevision()).toBe(revision);
+        expectUnchanged(result, before);
+        act(() => giveBack());
+        held = false;
+      } finally {
+        // A case that failed must not leave the next one a held page or an unsettled obligation.
+        if (held) act(() => giveBack());
+      }
+      expect(await attemptB(result, b, created)).toBe(true);
+      expect(created.stub).toHaveBeenCalledTimes(1);
+      expect(result.current.store.layers.b).toBeDefined();
+    }
+  );
 });

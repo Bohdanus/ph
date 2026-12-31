@@ -8,13 +8,14 @@
  * asset registry) may still hold the same object, and no garbage collection is timed here.
  */
 import type { ReactNode } from 'react';
-import { act, renderHook } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
 import { OPEN_DOCUMENT_ACTION, SET_LAYER_OPACITY_ACTION } from '../../util/constants.ts';
 import { documentFrameFromSize } from '../document-frame.ts';
 import { captureDocumentSlice } from '../document-slice.ts';
+import { pageView } from '../open-physical-scope.ts';
 import type { Layer } from '../layer-types.ts';
 import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
 import { useHistory } from '../useHistory.ts';
@@ -109,6 +110,13 @@ function setup() {
   };
 }
 
+async function settlePage() {
+  await waitFor(() => {
+    expect(pageView().heavyHeld()).toBe(false);
+    expect(pageView().hasUnsettledMemory()).toBe(false);
+  });
+}
+
 function reachable(...roots: unknown[]): Set<unknown> {
   const seen = new Set<unknown>();
   const queue = [...roots];
@@ -153,12 +161,15 @@ describe('the active session slot does not retain superseded document state', ()
     await env.switchTo(a!);
     env.opacity(0.5);
     expect(env.live().hasUnsavedChanges).toBe(true);
+    await settlePage();
     let asked: unknown;
     await act(async () => {
-      await env.result.current.owner.closePhoto(a, async (record) => {
-        asked = record.data.hasUnsavedChanges;
-        return 'cancel';
-      });
+      await expect(
+        env.result.current.owner.closePhoto(a, async (record) => {
+          asked = record.data.hasUnsavedChanges;
+          return 'cancel';
+        })
+      ).resolves.toEqual({ ok: false, reason: 'cancelled' });
     });
     expect(asked).toBe(true);
   });
@@ -167,7 +178,11 @@ describe('the active session slot does not retain superseded document state', ()
     const env = setup();
     const a = env.registry().activeId!;
     env.opacity(0.5);
+    expect(env.live().layers.top!.opacity).toBe(0.5);
+    await settlePage();
     env.opacity(0.3);
+    expect(env.live().layers.top!.opacity).toBe(0.3);
+    await settlePage();
     const pruned = env.live().history[2];
     env.addB();
     const b = env.registry().activeId!;
@@ -180,6 +195,7 @@ describe('the active session slot does not retain superseded document state', ()
     await env.undo();
     // Undo keeps the row on purpose: the live timeline can still redo it.
     expect(env.live().history).toContain(pruned);
+    await settlePage();
     env.opacity(0.9);
     expect(env.live().history.map((row) => row.args)).toEqual([undefined, { opacity: 0.5 }, { opacity: 0.9 }]);
 
@@ -231,8 +247,13 @@ describe('what the lighter slot must not lose', () => {
     const env = setup();
     const a = env.registry().activeId!;
     env.opacity(0.5);
+    expect(env.live().layers.top!.opacity).toBe(0.5);
+    await settlePage();
     env.opacity(0.3);
+    expect(env.live().layers.top!.opacity).toBe(0.3);
+    await settlePage();
     await env.undo();
+    await settlePage();
     const sliceA = captureDocumentSlice(env.live());
     expect([sliceA.layers.top!.opacity, sliceA.historyIndex, sliceA.hasUnsavedChanges]).toEqual([0.5, 1, true]);
     env.addB();
@@ -244,6 +265,7 @@ describe('what the lighter slot must not lose', () => {
     for (const [key, value] of Object.entries(sliceA)) expect(env.live()[key as keyof typeof sliceA], key).toBe(value);
     await env.redo();
     expect(env.live().layers.top!.opacity).toBe(0.3);
+    await settlePage();
     await env.switchTo(b);
     for (const [key, value] of Object.entries(sliceB)) expect(env.live()[key as keyof typeof sliceB], key).toBe(value);
     await env.switchTo(a);
@@ -254,6 +276,7 @@ describe('what the lighter slot must not lose', () => {
     const env = setup();
     const a = env.registry().activeId!;
     env.opacity(0.5);
+    await settlePage();
     const layersA = env.live().layers;
     env.addB();
     const before = env.registry();
@@ -268,8 +291,35 @@ describe('what the lighter slot must not lose', () => {
     );
     expect(env.registry()).toBe(before);
     env.result.current.store.cancelHistoryReplayPresentation(attempt);
+    await settlePage();
     await env.switchTo(a);
     expect(env.live().layers).toBe(layersA);
+  });
+
+  it('refuses Add while an accepted edit owns presentation, then parks the exact settled A', async () => {
+    const env = setup();
+    const registry = env.registry();
+    const a = registry.activeId!;
+    env.opacity(0.5);
+    const edited = env.live();
+    expect(edited.layers.top!.opacity).toBe(0.5);
+    expect(pageView().heavyHeld()).toBe(true);
+    act(() => {
+      expect(env.result.current.owner.addPhoto({ label: 'b', payload: payload('b') })).toMatchObject({
+        ok: false,
+        reason: 'busy',
+      });
+    });
+    expect(env.live()).toBe(edited);
+    expect(env.registry()).toBe(registry);
+    await settlePage();
+    const acceptedA = captureDocumentSlice(env.live());
+    env.addB();
+    expect(env.registry().sessions).toHaveLength(2);
+    expect(env.live().documentId).toBe('b');
+    await env.switchTo(a);
+    for (const [key, value] of Object.entries(acceptedA))
+      expect(env.live()[key as keyof typeof acceptedA], key).toBe(value);
   });
 
   it('the active slot can never be restored as a document', () => {
@@ -283,6 +333,7 @@ describe('what the lighter slot must not lose', () => {
     const env = setup();
     const a = env.registry().activeId!;
     env.opacity(0.5);
+    await settlePage();
     env.addB();
     await env.switchTo(a);
     expect(env.registry().sessions[0]!.data).toMatchObject({ documentId: 'a', hasUnsavedChanges: true });

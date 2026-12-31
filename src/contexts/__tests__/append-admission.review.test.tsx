@@ -23,6 +23,7 @@ import { getAssetRegistry } from '../asset-registry.ts';
 import { createLayerSource } from '../layer-utils.ts';
 import { documentFrameFromSize } from '../document-frame.ts';
 import { setExportMemoryPolicy } from '../export-memory-gate.ts';
+import { pageView } from '../open-physical-scope.ts';
 import { useSelectionClipboard } from '../useSelectionClipboard.ts';
 import { useFilterGallery } from '../../hooks/useFilterGallery.ts';
 import { commandStatusScope, useCommandStatus } from '../../hooks/command-status-store.ts';
@@ -198,6 +199,91 @@ const done = (harness: Harness, ...ids: string[]) => {
   harness.unmount();
   for (const id of ids) getAssetRegistry().disposeDocument(id);
 };
+
+describe.each([true, false])('exact appended backing with qualified memory policy=%s (PEWORK-1940)', (qualified) => {
+  async function expectRefused(harness: Harness, input: OffscreenCanvas, output: Bitmap, reason: RegExp) {
+    const before = harness.result.current.store.getCurrentState();
+    harness.create.mockResolvedValueOnce(output);
+    await act(async () => {
+      await expect(append(harness, input)).rejects.toThrow(reason);
+    });
+    const after = harness.result.current.store.getCurrentState();
+    expect(harness.create).toHaveBeenCalledOnce();
+    expect(harness.create.mock.calls[0]?.[0]).toBe(input);
+    expect(after.layers).toBe(before.layers);
+    expect(after.history).toBe(before.history);
+    expect(after).toMatchObject({
+      activeLayerId: before.activeLayerId,
+      documentId: before.documentId,
+      documentRevision: before.documentRevision,
+      historyIndex: before.historyIndex,
+      branchRevision: before.branchRevision,
+      hasUnsavedChanges: before.hasUnsavedChanges,
+    });
+    expect(pageView().heavyHeld()).toBe(false);
+    expect(pageView().hasUnsettledMemory()).toBe(false);
+  }
+
+  it('refuses a registry-owned result without closing it or borrowing its charge', async () => {
+    const ledger = qualified ? installLedger(128) : null;
+    const id = `append-aliased-result-${qualified}`;
+    const foreignId = `${id}-parked`;
+    const harness = setup(id, { footer: false });
+    const registry = getAssetRegistry();
+    const foreign = snapshot(surface('#ff0000'));
+    registry.registerBaseline(foreignId, foreign, { ownership: 'adopt' });
+    const foreignCharge = ledger?.adopt(foreign, COPY);
+    const holding = () => registry.censusHoldings().assets.find((asset) => asset.bitmap === foreign);
+    try {
+      try {
+        expect(holding()?.retainCount).toBe(1);
+        await expectRefused(harness, surface('#00ff00'), foreign, /aliases/);
+      } finally {
+        done(harness, id);
+      }
+      expect(foreign.close).not.toHaveBeenCalled();
+      expect([...foreign.pixels.slice(0, 4)]).toEqual([255, 0, 0, 255]);
+      expect(holding()?.retainCount).toBe(1);
+      if (ledger) expect(used(ledger)).toEqual({ live: COPY, pending: 0 });
+    } finally {
+      foreignCharge?.release();
+      registry.disposeDocument(foreignId);
+    }
+  });
+
+  it.each([
+    { reason: 'larger', width: 4, height: 4 },
+    { reason: 'transposed with the same byte count', width: 4, height: 2 },
+  ])('retires a fresh result that is $reason before publishing', async ({ width, height }) => {
+    const ledger = qualified ? installLedger(128) : null;
+    const id = `append-result-${width}-${height}-${qualified}`;
+    const harness = setup(id, { footer: false });
+    const input = surface('#00ff00', 2, 4);
+    const malformed = snapshot(surface('#00ff00', width, height));
+    try {
+      await expectRefused(harness, input, malformed, /dimensions do not match the reserved backing/);
+      expect(malformed.close).toHaveBeenCalledOnce();
+      if (ledger) expect(used(ledger)).toEqual({ live: 0, pending: 0 });
+
+      const history = harness.result.current.store.getCurrentState().history;
+      const fresh = snapshot(input);
+      harness.create.mockResolvedValueOnce(fresh);
+      await act(async () => {
+        await expect(append(harness, input, 'Fresh exact copy')).resolves.toBe(true);
+      });
+      const live = harness.result.current.store.getCurrentState();
+      expect(live.history).toHaveLength(history.length + 1);
+      expect(live.activeLayerId).toBe(live.history.at(-1)?.layerId);
+      const accepted = live.activeLayerId ? live.layers[live.activeLayerId] : undefined;
+      expect(accepted?.source?.kind).toBe('image');
+      expect(accepted?.source?.kind === 'image' && accepted.source.bitmap).toBe(fresh);
+      expect(fresh.close).not.toHaveBeenCalled();
+    } finally {
+      done(harness, id);
+    }
+    expect(malformed.close).toHaveBeenCalledOnce();
+  });
+});
 
 beforeEach(() => {
   effects.length = 0;

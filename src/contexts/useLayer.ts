@@ -414,6 +414,7 @@ export const useLayers = () => {
       canvasRef,
       getCurrentState,
       isStoreMounted,
+      isReleasingBackings,
       isWorkspaceShell,
       toolOverlayRef,
       layers,
@@ -441,6 +442,9 @@ export const useLayers = () => {
     dispatch,
   ] = storeContext;
   const renderedFrom = numberOfSnapshot(storeContext[0]);
+
+  // Asked at the entry of a writer: the Store would refuse its edit only after it had dropped a preview or a draft (PEWORK-1664).
+  const refusesEdits = () => isReleasingBackings?.() ?? false;
 
   const setToolArgs = useSetToolArgs();
   const setFallbackToolArgs = (args: ToolArgs) => {
@@ -694,7 +698,7 @@ export const useLayers = () => {
     newDocumentOptions: { hasUnsavedChanges?: boolean; resolution?: number } = { hasUnsavedChanges: true }
   ) => {
     // PEWORK-581: the store refuses both a new document and a new layer in the workspace shell.
-    if (isWorkspaceShell()) return;
+    if (isWorkspaceShell() || refusesEdits()) return;
     if (replaceDocument && hasUnpublishedReplay(getCurrentState())) return;
     if ('size' in params && params.size.width > 0 && params.size.height > 0) {
       assertWithinDocumentPixelBudget(params.size, 'Document');
@@ -788,7 +792,7 @@ export const useLayers = () => {
     // A document gesture owns its in-flight preview until its pointer-up/cancel
     // path decides whether to publish it. Do not let an append commit that draft
     // or change activeLayerId underneath the gesture.
-    if (!replaceDocument && isDocumentGestureOpen()) return false;
+    if (!replaceDocument && (isDocumentGestureOpen() || refusesEdits())) return false;
     // PEWORK-581: the store refuses the layer in the workspace shell, so materialize nothing and report nothing added.
     if (isWorkspaceShell()) return false;
 
@@ -1046,6 +1050,7 @@ export const useLayers = () => {
     const current = getCurrentState();
     if (
       !isStoreMounted() ||
+      refusesEdits() ||
       isDocumentGestureOpen() ||
       current.documentId !== documentId ||
       current.documentRevision !== documentRevision ||
@@ -1117,6 +1122,7 @@ export const useLayers = () => {
     const current = getCurrentState();
     if (
       !isStoreMounted() ||
+      refusesEdits() ||
       isDocumentGestureOpen() ||
       current.documentId !== documentId ||
       current.documentRevision !== documentRevision ||
@@ -1182,6 +1188,8 @@ export const useLayers = () => {
     expectedPreview,
     documentReadback,
   }: LayerEditParams): boolean => {
+    // Before `refuse`, which would drop the preview.
+    if (refusesEdits()) return false;
     let ownsStagedPreview = false;
     const refuse = () => {
       const current = getCurrentState();
@@ -1387,6 +1395,7 @@ export const useLayers = () => {
     const current = getCurrentState();
     if (
       !isStoreMounted() ||
+      refusesEdits() ||
       isDocumentGestureOpen() ||
       current.documentId !== documentId ||
       current.documentRevision !== documentRevision ||
@@ -1560,7 +1569,7 @@ export const useLayers = () => {
     const requestState = getCurrentState();
     const requestIsCurrentDocument =
       requestState.documentId === documentId && requestState.documentRevision === documentRevision;
-    if (!isStoreMounted() || !requestIsCurrentDocument) return null;
+    if (!isStoreMounted() || !requestIsCurrentDocument || (!preservePreviewState && refusesEdits())) return null;
     const baseLayers = requestIsCurrentDocument ? requestState.layers : requestedBaseLayers;
     // can be run safely if no dirty layer
 
@@ -1987,7 +1996,7 @@ export const useLayers = () => {
 
   const getCurrentLayerWriteState = () => {
     const current = getCurrentState();
-    if (!isStoreMounted() || isDocumentGestureOpen()) return null;
+    if (!isStoreMounted() || refusesEdits() || isDocumentGestureOpen()) return null;
     if (!layerWriteToken || !checkDataToken(layerWriteToken, liveSessionObservation(current)).ok) return null;
     return current;
   };
@@ -2187,7 +2196,7 @@ export const useLayers = () => {
   const setActiveLayer = (id?: LayerId | null): boolean => {
     // A pending asynchronous edit (PH-03) is aimed at the layer that is active: choosing another is refused, and said, rather than
     // retargeting what the user already asked for (PEWORK-1633). A pointer gesture does not gate this, as a tool selects layers in its own.
-    if (refuseWhileOperationHeld()) return false;
+    if (refuseWhileOperationHeld() || refusesEdits()) return false;
     dispatch({ type: 'SET_ACTIVE_LAYER', payload: id ?? null });
     return true;
   };
@@ -2939,6 +2948,7 @@ export const useLayers = () => {
     const current = getCurrentState();
     if (
       !isStoreMounted() ||
+      refusesEdits() ||
       current.documentId !== documentId ||
       current.documentRevision !== documentRevision ||
       !renderSnapshotIsCurrent(current)
@@ -3024,7 +3034,8 @@ export const useLayers = () => {
   const applyCanvasSize = (size: Size, anchor: CanvasAnchor): boolean => {
     const requested = getCurrentState();
     // A file being opened refuses here too: the Store would refuse the write only after the layers were made.
-    if (!isStoreMounted() || refuseWhileDocumentGestureOpen() || !renderSnapshotIsCurrent(requested)) return false;
+    if (!isStoreMounted() || refusesEdits() || refuseWhileDocumentGestureOpen()) return false;
+    if (!renderSnapshotIsCurrent(requested)) return false;
     if (canvasSizeRefusal(size, requested.totalSize, requested.layers) !== null) return false;
     if (size.width === requested.totalSize.width && size.height === requested.totalSize.height) return true;
     // A crop box is stored relative to the frame, so moving the frame would move it over the content.
@@ -3055,7 +3066,8 @@ export const useLayers = () => {
   const applyImageSize = (size: Size, method: ResampleMethod | null, resolution?: number): string | null => {
     const busy = 'The image could not be resized now. Finish the current edit, then try again.';
     const requested = getCurrentState();
-    if (!isStoreMounted() || refuseWhileDocumentGestureOpen() || !renderSnapshotIsCurrent(requested)) return busy;
+    if (!isStoreMounted() || refusesEdits() || refuseWhileDocumentGestureOpen()) return busy;
+    if (!renderSnapshotIsCurrent(requested)) return busy;
     // A crop box is stored relative to the frame, and an open text box would become a text layer.
     const toolArgs = currentArgsRef.current;
     if ((toolArgs?.toolName === 'crop' || toolArgs?.toolName === 'text') && toolArgs.rect) return busy;
@@ -3101,7 +3113,7 @@ export const useLayers = () => {
   };
 
   async function mergeLayers(name: string): Promise<Layer | null> {
-    if (!isStoreMounted() || isDocumentGestureOpen()) return null;
+    if (!isStoreMounted() || refusesEdits() || isDocumentGestureOpen()) return null;
     const requestState = getCurrentState();
     if (
       requestState.documentId !== documentId ||
@@ -3244,7 +3256,7 @@ export const useLayers = () => {
   /** `edit` changes the pixels as part of the conversion, so both are one history state, named for its tool. */
   async function convertBedrockLayer(id?: LayerId | null, edit?: BackgroundEdit): Promise<Layer | null> {
     const bedrockId = id ?? activeLayerId ?? undefined;
-    if (!bedrockId || !isStoreMounted() || refuseWhileDocumentGestureOpen()) return null;
+    if (!bedrockId || !isStoreMounted() || refusesEdits() || refuseWhileDocumentGestureOpen()) return null;
 
     // This action can await raster materialization. Admit it only from a current
     // logical snapshot; a cache-only promotion is safe, but a pending edit,

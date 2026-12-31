@@ -98,7 +98,8 @@ const TOOL_ARGS = {
   lineJoin: 'round',
   cornerRadius: 0,
   sides: 3,
-} as const;
+};
+const DEFAULT_TOOL_ARGS = { ...TOOL_ARGS };
 
 vi.mock('../../../contexts/useCurrentTool.tsx', () => ({
   useCurrentTool: () => ({
@@ -151,7 +152,10 @@ beforeEach(() => {
   drawMock.args = null;
 });
 
-afterEach(() => vi.clearAllMocks());
+afterEach(() => {
+  Object.assign(TOOL_ARGS, DEFAULT_TOOL_ARGS);
+  vi.clearAllMocks();
+});
 
 describe('option-bar thumbnail resolution', () => {
   /**
@@ -247,6 +251,48 @@ describe('option-bar thumbnail resolution', () => {
 
       // 10 document px at dpr 1, 20 device px at dpr 2 — the same weight on screen.
       expect(args.lineWidth).toBe(20);
+    });
+  });
+
+  // PEWORK-2039: a dash pattern and a corner radius are lengths in the same space as the stroke width, so they take
+  // the ratio with it. Left alone they come out half size beside a correctly weighted stroke at dpr 2.
+  it.each([1, 2, 3])('Draw scales the dash pattern with the stroke width at dpr %s', async (dpr) => {
+    await withDpr(dpr, async () => {
+      Object.assign(TOOL_ARGS, { penType: 'pen-dashed', lineDash: [5, 30] });
+      const Bar = (await import('../Draw/Draw.tsx')).default;
+      render(<Bar />);
+      await vi.waitFor(() => expect(drawMock.args).not.toBeNull());
+
+      expect(drawMock.args).toMatchObject({ lineWidth: 10 * dpr, lineDash: [5 * dpr, 30 * dpr] });
+      // The committed stroke keeps the pattern the sliders show.
+      expect(TOOL_ARGS.lineDash).toEqual([5, 30]);
+    });
+  });
+
+  it.each([1, 2, 3])('Shape scales the dash pattern and corner radius with the stroke width at dpr %s', async (dpr) => {
+    await withDpr(dpr, async () => {
+      Object.assign(TOOL_ARGS, { lineDash: [5, 30], cornerRadius: 12 });
+      const Bar = (await import('../Figures/Shape.tsx')).default;
+      render(<Bar />);
+      await vi.waitFor(() => expect(drawMock.args).not.toBeNull());
+
+      expect(drawMock.args).toMatchObject({
+        lineWidth: 10 * dpr,
+        lineDash: [5 * dpr, 30 * dpr],
+        cornerRadius: 12 * dpr,
+      });
+      expect(TOOL_ARGS).toMatchObject({ lineDash: [5, 30], cornerRadius: 12 });
+    });
+  });
+
+  it('Shape leaves a solid figure solid at dpr 2', async () => {
+    await withDpr(2, async () => {
+      Object.assign(TOOL_ARGS, { lineDash: null });
+      const Bar = (await import('../Figures/Shape.tsx')).default;
+      render(<Bar />);
+      await vi.waitFor(() => expect(drawMock.args).not.toBeNull());
+
+      expect(drawMock.args).toMatchObject({ lineDash: null });
     });
   });
 });
