@@ -21,6 +21,14 @@ state, autosave or another session's preview. Apply may reuse only the exact sti
 shared acceptance transaction; otherwise refuse or use an explicitly admitted fresh operation. Do not silently
 recompute an expensive CPU fallback for a GPU filter.
 
+For acceptance, the Store/Workspace/History transaction publishes one canonical immutable logical snapshot;
+React observes that accepted snapshot rather than rerunning the caller's mutable command. A delayed or skipped render
+is not a physical retirement receipt. A presentation reader must acquire the exact backing before it starts; a stale
+reader that has not started must refuse, and an already-admitted reader keeps its holder until settlement. Do not copy
+native pixel buffers per observation or make ordinary render timing the owner of native resource cleanup. View-only
+preferences need a verified nonsemantic path so they neither mutate accepted document content nor invalidate an
+otherwise valid owner. This is the PEWORK-1930 integration target, not a claim that the current Store has it.
+
 Context recovery belongs to the same authority. `useGpuRetryWhileRefused` currently calls
 `getWebGL2FilterRunner()` from a timer; that call can create a native context. A busy refusal alone is insufficient:
 when the retry is due and the lifecycle does not change, the hook can re-arm at the 50 ms margin. The integrated
