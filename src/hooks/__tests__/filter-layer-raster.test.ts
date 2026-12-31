@@ -345,7 +345,7 @@ describe('the canvases a filter readback makes', () => {
     expectAllGivenBack();
   });
 
-  it('keeps a canvas it could not give back owed to the page until it can', () => {
+  it('reads nothing beside a surface it could not give back, and reads again once it can', async () => {
     let stuck = true;
     let width = WIDTH;
     Object.defineProperty(privateStage, 'width', {
@@ -355,12 +355,23 @@ describe('the canvases a filter readback makes', () => {
         width = value;
       },
     });
+    const between = vi.fn(yields);
+    stage.mockClear();
 
-    expect(readLayerFilterRaster(ownLayer).data).toEqual(SOURCE);
+    expect(() => readLayerFilterRaster(ownLayer)).toThrow('could not be freed');
+    expect(reads).toEqual([]);
+    expect(size(made[0]!)).toEqual([0, 0]);
     expect(pageView().holdHeavy('other work')).toBeNull();
-    stuck = false;
 
-    expect(pageView().holdHeavy('other work')).not.toBeNull();
-    expect(size(privateStage)).toEqual([0, 0]);
+    // While it is still owed, the next run does not stage or make anything at all.
+    await expect(readLayerFilterRasterInBands(ownLayer, between, 1)).rejects.toThrow('could not be freed');
+    expect(stage).toHaveBeenCalledTimes(1);
+    expect(made).toHaveLength(1);
+    expect(between).not.toHaveBeenCalled();
+
+    stuck = false;
+    privateStage = surface();
+    expect(readLayerFilterRaster(ownLayer).data).toEqual(SOURCE);
+    expect(pageView().hasUnsettledMemory()).toBe(false);
   });
 });
