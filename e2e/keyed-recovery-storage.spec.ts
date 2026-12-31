@@ -418,6 +418,7 @@ type CaptureProbe = {
     capture: ReturnType<CaptureProbe['issuer']['open']>['capture'];
   }) => Promise<Writer.CaptureReceipt>;
   row: (address: Storage.RecoveryAuthority) => Promise<{ generation: number; documentId: string; pixels: number[] }>;
+  decode: (buffer: ArrayBuffer) => Promise<number[]>;
   gate: { open: Promise<void> };
   fault: { abortNextPut: boolean };
 };
@@ -520,22 +521,25 @@ test('keyed recovery: the accepted-capture writer keeps the accepted pixels acro
       const row = async (address: { key: string; lifecycle: string }) => {
         const result = await storage.read(address);
         if (result.status !== 'ok' || result.value.kind !== 'committed') throw new Error(JSON.stringify(result));
-        const bitmap = await createImageBitmap(new Blob([result.value.record.buffer], { type: 'image/png' }));
-        const context = canvasOf(bitmap.width, bitmap.height);
-        context.drawImage(bitmap, 0, 0);
-        bitmap.close();
         return {
           generation: result.value.generation,
           documentId: result.value.record.metadata.documentId,
-          pixels: Array.from(context.getImageData(0, 0, 2, 2).data),
+          pixels: await decode(result.value.record.buffer),
         };
+      };
+      const decode = async (buffer: ArrayBuffer) => {
+        const bitmap = await createImageBitmap(new Blob([buffer], { type: 'image/png' }));
+        const context = canvasOf(bitmap.width, bitmap.height);
+        context.drawImage(bitmap, 0, 0);
+        bitmap.close();
+        return Array.from(context.getImageData(0, 0, 2, 2).data);
       };
       const capture: CaptureProbe['capture'] = async (writer) => {
         const result = await writer.capture();
         if (result.status !== 'captured') throw new Error(JSON.stringify(result));
         return result.receipt;
       };
-      Object.assign(window, { recoveryProbe: { issuer, opening, capture, row, gate, fault } });
+      Object.assign(window, { recoveryProbe: { issuer, opening, capture, row, decode, gate, fault } });
     });
 
   await install();
@@ -553,13 +557,15 @@ test('keyed recovery: the accepted-capture writer keeps the accepted pixels acro
     const b = await open('B', 90);
     await b.writer.submit(await capture(b.writer));
 
-    // A's encoder is held while A is edited in place and B's capture is offered to A's writer.
+    // A's encoder is held while A is edited in place and B's receipt is offered to A's writer.
+    const bReceipt = await capture(b.writer);
     let release!: () => void;
     gate.open = new Promise<void>((resolve) => {
       release = resolve;
     });
     const capturing = capture(a.writer);
     a.owner.paint(200);
+    const crossed = await a.writer.submit(bReceipt);
     release();
     const written = await a.writer.submit(await capturing);
 
@@ -568,6 +574,7 @@ test('keyed recovery: the accepted-capture writer keeps the accepted pixels acro
     const aborted = await a.writer.submit(next);
 
     return {
+      crossed,
       written,
       aborted: aborted.status,
       a: await row(a.writer.address),
@@ -578,6 +585,7 @@ test('keyed recovery: the accepted-capture writer keeps the accepted pixels acro
       offerB: b.writer.address,
     };
   });
+  expect(before.crossed).toEqual({ status: 'capture-refused', reason: 'unverified-capture' });
   expect(before.written).toEqual({ status: 'ok', value: 1 });
   expect(before.aborted).toBe('storage-error');
   expect(before.a).toEqual({ generation: 1, documentId: 'A', pixels: before.aAccepted });
@@ -587,28 +595,40 @@ test('keyed recovery: the accepted-capture writer keeps the accepted pixels acro
   await install();
   const after = await page.evaluate(
     async ({ offer, offerB }) => {
-      const { issuer, opening, capture, row } = (window as unknown as { recoveryProbe: CaptureProbe }).recoveryProbe;
+      const { issuer, opening, capture, row, decode } = (window as unknown as { recoveryProbe: CaptureProbe })
+        .recoveryProbe;
       const stored = await row(offer);
       const owner = opening('A-recovered', 40);
-      const recovery = await issuer.recover(owner, offer);
+      // The recovered document is what the row holds: its pixels are loaded before the opening is accepted.
+      const recovery = await issuer.recover(offer, async (record) => {
+        owner.live.data.set(await decode(record.buffer));
+        return owner;
+      });
       if (recovery.status !== 'recovered') throw new Error(JSON.stringify(recovery));
       const written = await recovery.writer.submit(await capture(recovery.writer));
+      const rebound = await row(offer);
+      owner.paint(130);
+      const edited = await recovery.writer.submit(await capture(recovery.writer));
       return {
         stored,
         written,
-        rebound: await row(offer),
+        rebound,
+        edited,
+        latest: await row(offer),
         accepted: Array.from(owner.live.data),
         b: await row(offerB),
         closed: await recovery.writer.close(),
-        gone: await issuer.recover(opening('C', 1), offer),
+        gone: await issuer.recover(offer, () => opening('C', 1)),
       };
     },
     { offer: before.offer, offerB: before.offerB }
   );
   expect(after.stored).toEqual(before.a);
   expect(after.written).toEqual({ status: 'ok', value: 2 });
-  expect(after.rebound).toEqual({ generation: 2, documentId: 'A-recovered', pixels: after.accepted });
+  expect(after.rebound).toEqual({ generation: 2, documentId: 'A-recovered', pixels: before.a.pixels });
+  expect(after.edited).toEqual({ status: 'ok', value: 3 });
+  expect(after.latest).toEqual({ generation: 3, documentId: 'A-recovered', pixels: after.accepted });
   expect(after.b).toEqual(before.b);
-  expect(after.closed).toEqual({ status: 'ok', value: 2 });
+  expect(after.closed).toEqual({ status: 'ok', value: 3 });
   expect(after.gone).toMatchObject({ status: 'refused', reason: 'missing' });
 });

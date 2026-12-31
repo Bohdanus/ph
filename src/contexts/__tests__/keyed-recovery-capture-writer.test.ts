@@ -177,7 +177,7 @@ describe('PEWORK-1966 accepted recovery capture', () => {
   });
 
   it.each(['pinning', 'reading the metadata', 'reading the source'])(
-    'starts no encoder when the opening closes while %s',
+    'starts no encoder when the opening ends while %s',
     async (moment) => {
       const { idb, encode, expectRow, a } = await setup();
       a.owner.release.mockClear();
@@ -211,25 +211,109 @@ describe('PEWORK-1966 accepted recovery capture', () => {
     }
   );
 
-  it('keeps a held encoder in custody after close, admits no successor, then retires its late result', async () => {
-    const { idb, issuer, encodeResults, holdEncoder, expectRow, a } = await setup();
-    a.owner.release.mockClear();
-    const gate = holdEncoder();
-    const capturing = a.writer.capture();
-    const retained = a.writer.retain();
-    expect(await idb.settled(retained)).toBe('hang');
-    expect(a.owner.release).not.toHaveBeenCalled();
-    expect(await idb.settled(issuer.recover(createOpening('A', 81), a.writer.address))).toEqual(refusal('busy'));
-    const before = idb.state.transactions.length;
+  it.each(['retain', 'close'] as const)(
+    'keeps a held encoder in custody after %s, admits no successor, then retires its late result',
+    async (ending) => {
+      const { idb, issuer, encodeResults, holdEncoder, expectRow, expectMissing, a } = await setup();
+      a.owner.release.mockClear();
+      const gate = holdEncoder();
+      const capturing = a.writer.capture();
+      const ended = a.writer[ending]();
+      expect(await idb.settled(ended)).toBe('hang');
+      expect(a.owner.release).not.toHaveBeenCalled();
+      const successor = issuer.recover(a.writer.address, () => createOpening('A', 81));
+      expect(await idb.settled(successor)).toEqual(refusal('busy'));
+      const before = idb.state.transactions.length;
 
+      gate.resolve();
+      expect(await capturing).toEqual(refusal('closed'));
+      expect(await ended).toEqual(ending === 'close' ? { status: 'ok', value: 1 } : null);
+      expect(a.owner.release).toHaveBeenCalledOnce();
+      expect(encodeResults.at(-1)?.byteLength).toBe(0);
+      expect(await a.writer.capture()).toEqual(refusal('closed'));
+      expect(idb.state.transactions).toHaveLength(before);
+      if (ending === 'close') await expectMissing(a.writer);
+      else await expectRow(a.writer, 'A', 1, 11);
+    }
+  );
+
+  it('waits for an encoder that ended its own opening before returning', async () => {
+    const { idb, encode, a } = await setup();
+    a.owner.release.mockClear();
+    const gate = deferred();
+    let ended: Promise<unknown> | undefined;
+    encode.mockImplementationOnce(async (source) => {
+      ended = a.writer.retain();
+      await gate.promise;
+      return source.slice(0);
+    });
+    const capturing = a.writer.capture();
+    expect(await idb.settled(ended!)).toBe('hang');
+    expect(a.owner.release).not.toHaveBeenCalled();
     gate.resolve();
     expect(await capturing).toEqual(refusal('closed'));
-    expect(await retained).toBeNull();
+    expect(await idb.settled(ended!)).toBeNull();
     expect(a.owner.release).toHaveBeenCalledOnce();
-    expect(encodeResults.at(-1)?.byteLength).toBe(0);
-    expect(await a.writer.capture()).toEqual(refusal('closed'));
-    expect(idb.state.transactions).toHaveLength(before);
+  });
+
+  it('answers closed when a held encoder fails after its opening ended', async () => {
+    const { encode, a } = await setup();
+    const gate = deferred();
+    encode.mockImplementationOnce(async () => {
+      await gate.promise;
+      throw new Error('Injected late failure');
+    });
+    const capturing = a.writer.capture();
+    void a.writer.retain();
+    gate.resolve();
+    expect(await capturing).toEqual(refusal('closed'));
+  });
+
+  it('allows one capture at a time, from the encoder until the receipt is used', async () => {
+    const { idb, encode, holdEncoder, a } = await setup();
+    const gate = holdEncoder();
+    const capturing = capture(a.writer);
+    expect(await a.writer.capture()).toEqual(refusal('busy'));
+    gate.resolve();
+    const receipt = await capturing;
+    expect(await a.writer.capture()).toEqual(refusal('busy'));
+    expect(encode).toHaveBeenCalledOnce();
+    expect(await idb.settled(a.writer.submit(receipt))).toEqual({ status: 'ok', value: 2 });
+  });
+
+  it('refuses an empty encoding and stays usable', async () => {
+    const { idb, encode, expectRow, a } = await setup();
+    encode.mockResolvedValueOnce(new ArrayBuffer(0));
+    expect(await a.writer.capture()).toMatchObject({ status: 'capture-error' });
     await expectRow(a.writer, 'A', 1, 11);
+    expect(await idb.settled(a.writer.submit(await capture(a.writer)))).toEqual({ status: 'ok', value: 2 });
+  });
+
+  it('gives no receipt when the owner cannot release, and neither wedges nor keeps the row bound', async () => {
+    const { idb, issuer, expectRow, a } = await setup();
+    const cause = new Error('Injected release failure');
+    a.owner.release.mockImplementationOnce(() => {
+      throw cause;
+    });
+    expect(await a.writer.capture()).toEqual({ status: 'capture-error', cause });
+    await expectRow(a.writer, 'A', 1, 11);
+    expect(await idb.settled(a.writer.submit(await capture(a.writer)))).toEqual({ status: 'ok', value: 2 });
+    expect(await idb.settled(a.writer.retain())).toBeNull();
+    const recovery = await idb.settled(issuer.recover(a.writer.address, () => createOpening('A', 12)));
+    expect(recovery).toMatchObject({ status: 'recovered' });
+  });
+
+  it('refuses the other ending once an opening has ended', async () => {
+    const { idb, expectRow, expectMissing, a, b } = await setup();
+    const retained = a.writer.retain();
+    expect(a.writer.retain()).toBe(retained);
+    expect(await idb.settled(a.writer.close())).toEqual(refusal('closed'));
+    await expectRow(a.writer, 'A', 1, 11);
+
+    const closed = b.writer.close();
+    expect(await idb.settled(b.writer.retain())).toEqual(refusal('closed'));
+    expect(await idb.settled(closed)).toEqual({ status: 'ok', value: 1 });
+    await expectMissing(b.writer);
   });
 
   it('revokes an unsubmitted receipt when its opening ends', async () => {
@@ -326,13 +410,19 @@ describe('PEWORK-1966 accepted recovery capture', () => {
     await expectRow(a.writer, 'A', 1, 11);
   });
 
-  it('binds a recovered row to the new opening alone', async () => {
+  it('builds the recovered opening from the row it read and binds the row to that opening alone', async () => {
     const { idb, issuer, expectRow, a, b } = await setup();
     await idb.settled(a.writer.retain());
     const next = createOpening('A-recovered', 12);
     next.accept(2, 13);
-    const recovery = await idb.settled(issuer.recover(next, a.writer.address));
+    const accept = vi.fn((record: AutosaveRecord) => {
+      expect(record.metadata).toEqual(metadata('A', 1));
+      expect(new Uint8Array(record.buffer)).toEqual(new Uint8Array(bytes(11)));
+      return next;
+    });
+    const recovery = await idb.settled(issuer.recover(a.writer.address, accept));
     if (recovery === 'hang' || recovery.status !== 'recovered') throw new Error('Expected a recovered writer');
+    expect(accept).toHaveBeenCalledOnce();
 
     expect(await a.writer.capture()).toEqual(refusal('closed'));
     next.pinAccepted.mockImplementationOnce(() => a.owner.pinAccepted());
@@ -343,9 +433,37 @@ describe('PEWORK-1966 accepted recovery capture', () => {
     await expectRow(b.writer, 'B', 1, 71);
   });
 
-  it('refuses offers that are bound, foreign, discarded or hold nothing', async () => {
+  it('gives an opening that already has a writer no second row', async () => {
     const { idb, issuer, expectRow, a, b } = await setup();
-    const recover = (offer: Writer['address']) => idb.settled(issuer.recover(createOpening('D', 41), offer));
+    await idb.settled(a.writer.retain());
+    const before = idb.state.transactions.length;
+    expect(() => issuer.open(b.owner)).toThrow('one writer');
+    expect(idb.state.transactions).toHaveLength(before);
+    expect(await idb.settled(issuer.recover(a.writer.address, () => b.owner))).toEqual(refusal('foreign-snapshot'));
+    await expectRow(a.writer, 'A', 1, 11);
+    const retry = await idb.settled(issuer.recover(a.writer.address, () => createOpening('A', 12)));
+    expect(retry).toMatchObject({ status: 'recovered' });
+  });
+
+  it('has one writer per row, and keeps the address it was offered', async () => {
+    const { idb, issuer, expectRow, a, b } = await setup();
+    await idb.settled(a.writer.retain());
+    const offer = { ...a.writer.address };
+    const first = issuer.recover(offer, () => createOpening('A', 12));
+    const second = issuer.recover(a.writer.address, () => createOpening('A', 13));
+    Object.assign(offer, b.writer.address);
+    expect(await idb.settled(second)).toEqual(refusal('busy'));
+    const recovery = await idb.settled(first);
+    if (recovery === 'hang' || recovery.status !== 'recovered') throw new Error('Expected a recovered writer');
+    expect(recovery.writer.address).toEqual(a.writer.address);
+    const third = issuer.recover(a.writer.address, () => createOpening('A', 14));
+    expect(await idb.settled(third)).toEqual(refusal('busy'));
+    await expectRow(b.writer, 'B', 1, 71);
+  });
+
+  it('refuses offers that are bound, foreign, discarded or hold nothing, and frees the row each time', async () => {
+    const { idb, issuer, expectRow, a, b } = await setup();
+    const recover = (offer: Writer['address']) => idb.settled(issuer.recover(offer, () => createOpening('D', 41)));
     expect(await recover(a.writer.address)).toEqual(refusal('busy'));
     await idb.settled(a.writer.retain());
     expect(await recover({ key: a.writer.address.key, lifecycle: b.writer.address.lifecycle })).toMatchObject({
@@ -353,6 +471,12 @@ describe('PEWORK-1966 accepted recovery capture', () => {
       reason: 'foreign',
     });
     await expectRow(a.writer, 'A', 1, 11);
+    const failure = new Error('Injected load failure');
+    const failing = issuer.recover(a.writer.address, () => {
+      throw failure;
+    });
+    await expect(idb.settled(failing)).rejects.toBe(failure);
+    expect(await recover(a.writer.address)).toMatchObject({ status: 'recovered' });
 
     await idb.settled(b.writer.close());
     expect(await recover(b.writer.address)).toMatchObject({ status: 'refused', reason: 'missing' });
@@ -370,7 +494,7 @@ describe('PEWORK-1966 accepted recovery capture', () => {
     const open = async (source: typeof issuer, tag: number) => {
       const owner = createOpening('A', tag);
       owner.accept(2, tag);
-      const recovery = await idb.settled(source.recover(owner, a.writer.address));
+      const recovery = await idb.settled(source.recover(a.writer.address, () => owner));
       if (recovery === 'hang' || recovery.status !== 'recovered') throw new Error('Expected a recovered writer');
       return recovery.writer;
     };

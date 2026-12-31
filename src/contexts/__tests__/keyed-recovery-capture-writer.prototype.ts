@@ -43,12 +43,14 @@ const transfer = (buffer: ArrayBuffer, length?: number) =>
 /**
  * Test-only qualification of the semantic writer that has to stand in front of keyed recovery storage.
  *
- * The issuer is the only way to get a writer, and it never takes an address together with an opening on trust: it
- * issues a new address for a new opening, or reads the offered row itself before binding it to a recovered one.
- * A caller cannot supply a record, forge a receipt or move a capture to another writer.
+ * The issuer is the only way to get a writer. It issues a new address for a new opening, or reads the offered row
+ * itself and has the owner build the recovered opening from that record. One opening gets one writer, and one row
+ * has one writer at a time here. A caller cannot supply a record to write, forge a receipt or move a capture to
+ * another writer. That the recovered opening really holds the record's content stays the owner's duty.
  */
 export function createRecoveryWriterIssuer<Source>(storage: Storage, encode: (source: Source) => Promise<ArrayBuffer>) {
   const boundKeys = new Set<string>();
+  const usedLifetimes = new WeakSet<object>();
 
   function createWriter(
     opening: RecoveryOpening<Source>,
@@ -57,10 +59,11 @@ export function createRecoveryWriterIssuer<Source>(storage: Storage, encode: (so
     exists: boolean
   ) {
     const { lifetime, pinAccepted } = opening;
+    usedLifetimes.add(lifetime);
     let generation = committed;
     let begun = exists;
     let pending: PendingCapture | null = null;
-    let ending: Promise<RecoveryResult<number> | null> | null = null;
+    let ending: { removesRow: boolean; done: Promise<RecoveryResult<number> | null> } | null = null;
     // Physical work that outlives a logical close. Neither promise rejects.
     let rowWork: Promise<unknown> = Promise.resolve();
     let encoderWork: Promise<unknown> = Promise.resolve();
@@ -75,12 +78,22 @@ export function createRecoveryWriterIssuer<Source>(storage: Storage, encode: (so
       return creating;
     }
 
+    // A release that fails must not leave the writer busy or make its ending reject.
+    function releaseQuietly(pinned: PinnedSnapshot<Source> | null) {
+      try {
+        pinned?.release();
+      } catch {
+        // The result being returned is already a refusal or an error.
+      }
+    }
+
     async function encodeAccepted(): Promise<CaptureResult> {
       const encoding: PendingCapture = { kind: 'encoding' };
       pending = encoding;
-      let pinned: PinnedSnapshot<Source> | null = null;
+      let held: PinnedSnapshot<Source> | null = null;
       try {
-        pinned = pinAccepted();
+        const pinned = pinAccepted();
+        held = pinned;
         if (!pinned || pinned.lifetime !== lifetime) return refused(ending ? 'closed' : 'foreign-snapshot');
         const metadata = structuredClone(pinned.metadata);
         const source = pinned.source;
@@ -92,14 +105,19 @@ export function createRecoveryWriterIssuer<Source>(storage: Storage, encode: (so
           return refused('closed');
         }
         if (encoded.byteLength === 0) throw new Error('Empty recovery capture');
+        const record: AutosaveRecord = { metadata, buffer: transfer(encoded) };
+        // Released before the receipt exists: an owner that cannot release gets an error and no receipt.
+        held = null;
+        pinned.release();
+        if (ending) return refused('closed');
         const receipt = Object.freeze({}) as CaptureReceipt;
-        pending = { kind: 'ready', receipt, record: { metadata, buffer: transfer(encoded) } };
+        pending = { kind: 'ready', receipt, record };
         return { status: 'captured', receipt };
       } catch (cause) {
         return ending ? refused('closed') : { status: 'capture-error', cause };
       } finally {
         if (pending === encoding) pending = null;
-        pinned?.release();
+        releaseQuietly(held);
       }
     }
 
@@ -107,8 +125,13 @@ export function createRecoveryWriterIssuer<Source>(storage: Storage, encode: (so
       if (ending) return Promise.resolve(refused('closed'));
       if (!begun) return Promise.resolve(refused('not-begun'));
       if (pending) return Promise.resolve(refused('busy'));
+      // In place before the encoder is called, so an ending from inside that call still waits for it.
+      let encoderDone!: () => void;
+      encoderWork = new Promise<void>((resolve) => {
+        encoderDone = resolve;
+      });
       const capturing = encodeAccepted();
-      encoderWork = capturing;
+      void capturing.then(encoderDone);
       return capturing;
     }
 
@@ -130,18 +153,20 @@ export function createRecoveryWriterIssuer<Source>(storage: Storage, encode: (so
     }
 
     /** Ends the opening at once. The result arrives when its storage work and its encoder have both finished. */
-    function end(removeRow: boolean) {
-      if (ending) return ending;
+    function end(removeRow: boolean): Promise<CaptureRefusal | RecoveryResult<number> | null> {
+      // Asking again gets the same answer. Asking for the other ending is refused: it can no longer happen.
+      if (ending) return ending.removesRow === removeRow ? ending.done : Promise.resolve(refused('closed'));
       if (pending?.kind !== 'writing') pending = null;
       const encoder = encoderWork;
-      ending = rowWork
+      const done = rowWork
         .then(() => (removeRow && begun ? storage.discard(address, generation) : null))
         .then(async (removed) => {
           await encoder;
           boundKeys.delete(address.key);
           return removed;
         });
-      return ending;
+      ending = { removesRow: removeRow, done };
+      return done;
     }
 
     return {
@@ -157,21 +182,32 @@ export function createRecoveryWriterIssuer<Source>(storage: Storage, encode: (so
   }
 
   function open(opening: RecoveryOpening<Source>) {
+    if (usedLifetimes.has(opening.lifetime)) throw new Error('An opening can have one writer');
     const address = storage.issue();
     boundKeys.add(address.key);
     return createWriter(opening, address, 0, false);
   }
 
-  async function recover(opening: RecoveryOpening<Source>, offer: RecoveryAuthority) {
+  /** `accept` turns the record that was read into the new opening, so the writer is bound to what it was built from. */
+  async function recover(
+    offer: RecoveryAuthority,
+    accept: (record: AutosaveRecord) => RecoveryOpening<Source> | Promise<RecoveryOpening<Source>>
+  ) {
     const address = Object.freeze({ key: offer.key, lifecycle: offer.lifecycle });
     if (boundKeys.has(address.key)) return refused('busy');
     boundKeys.add(address.key);
-    const found = await storage.read(address);
-    if (found.status === 'ok' && found.value.kind === 'committed') {
-      return { status: 'recovered' as const, writer: createWriter(opening, address, found.value.generation, true) };
+    let writer: ReturnType<typeof createWriter> | null = null;
+    try {
+      const found = await storage.read(address);
+      if (found.status !== 'ok') return found;
+      if (found.value.kind !== 'committed') return refused('nothing-to-recover');
+      const opening = await accept(found.value.record);
+      if (usedLifetimes.has(opening.lifetime)) return refused('foreign-snapshot');
+      writer = createWriter(opening, address, found.value.generation, true);
+      return { status: 'recovered' as const, writer };
+    } finally {
+      if (!writer) boundKeys.delete(address.key);
     }
-    boundKeys.delete(address.key);
-    return found.status === 'ok' ? refused('nothing-to-recover') : found;
   }
 
   return { open, recover };
