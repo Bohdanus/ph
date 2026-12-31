@@ -428,6 +428,48 @@ describe('DrawToolArea', () => {
       };
     };
 
+    it('clips each backing pixel once when a tile edge falls between pixels', () => {
+      const { overlay, press } = mount();
+      vi.mocked(overlay.getTransform).mockReturnValue({ a: 1.1, b: 0, c: 0, d: 1.1, e: 0, f: 0 } as DOMMatrix);
+      Object.assign(overlay.canvas, { width: 330, height: 220 });
+      press();
+
+      // The seam is at backing x 281.6: pixel 281 goes whole to the left tile, from its last mask column.
+      const runs = vi.mocked(overlay.rect).mock.calls.map(([x, , width]) => [Math.round(x) + 0, Math.round(width)]);
+      expect(runs).toEqual([
+        [0, 281],
+        [281, 1],
+        [282, 48],
+      ]);
+      expect(vi.mocked(overlay.drawImage).mock.calls[1]).toEqual([expect.anything(), 255, 0, 1, 200, 281, 0, 1, 200]);
+    });
+
+    /** The backing pixel runs clipped along x, for a preview of one press at `x` under `ratio`. */
+    const clippedColumns = (ratio: number, x: number, backingWidth: number) => {
+      const { area, overlay } = mount();
+      // The transform comes back in single precision, while the backing was sized with the double.
+      const a = Math.fround(ratio);
+      vi.mocked(overlay.getTransform).mockReturnValue({ a, b: 0, c: 0, d: a, e: 0, f: 0 } as DOMMatrix);
+      overlay.canvas.width = backingWidth;
+      fireEvent.pointerDown(area, { pointerId: 7, button: 0, clientX: x, clientY: 40 });
+      return vi.mocked(overlay.rect).mock.calls.map(([left, , width]) => {
+        const start = Math.round(left) + 0;
+        return [start, start + Math.round(width)];
+      });
+    };
+    const covers = (runs: number[][], column: number) => runs.some(([start, end]) => column >= start && column < end);
+
+    it('clips the last backing column when the transform rounds the width down', () => {
+      // 300 x 1.175 is 352.5, so the backing has 353 columns; in single precision it rounds to 352.
+      expect(covers(clippedColumns(1.175, 290, Math.round(300 * 1.175)), 352)).toBe(true);
+    });
+
+    it('clips a pixel the neighboring tile owns when only the next tile holds the stroke', () => {
+      toolArgsState.current = { ...toolArgsState.current, lineWidth: 1 };
+      // At 0.67 the seam is at backing x 171.52, so pixel 171 is the left tile's while the stroke starts at 256.
+      expect(covers(clippedColumns(0.67, 257.5, 201), 171)).toBe(true);
+    });
+
     it.each(['pen', 'spray'])(
       'reuses live tiles across a %s stroke and retires them after its final paint',
       (penType) => {
