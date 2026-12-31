@@ -860,3 +860,132 @@ describe('Recover takes the one open custody before its first question (PEWORK-1
     expect(double.imports).toBe(1);
   });
 });
+
+// PEWORK-95 follow-up (found reviewing the PEWORK-1955 reconnect): the copy on offer can be gone by the time Recover
+// reads the slot, because site data was cleared or the browser evicted it.
+describe('Recover when the offered copy is no longer stored', () => {
+  beforeEach(() => {
+    freshLane();
+    double.slot = { metadata: copyMetadata('crashed.psd'), buffer: encode('copy-A') };
+  });
+
+  async function recoverAfterItVanished() {
+    const tab = await openTab();
+    await settle();
+    expect(tab.api.autosaveMetadata?.fileName).toBe('crashed.psd');
+    double.slot = null;
+    await act(async () => {
+      await tab.api.recoverFromAutosave();
+    });
+    await settle();
+    return tab;
+  }
+
+  /** Work the user does after that click, with every autosave timer given time to run. */
+  async function workOn(tab: Tab) {
+    Object.assign(double.store, { hasImage: true, hasUnsavedChanges: true, fileName: 'mine.psd', historyIndex: 1 });
+    await act(async () => tab.view.rerender(tab.tree()));
+    await act(async () => void (await vi.advanceTimersByTimeAsync(60_000)));
+    await settle();
+  }
+
+  it('decodes and imports nothing, and gives the custody back', async () => {
+    await recoverAfterItVanished();
+
+    expect({ decodes: double.decodes, imports: double.imports, clears: double.clears }).toEqual({
+      decodes: 0,
+      imports: 0,
+      clears: [],
+    });
+    expect(laneIsFree()).toBe(true);
+  });
+
+  it('leaves the offer up until the next edit, which takes it down and is autosaved', async () => {
+    const tab = await recoverAfterItVanished();
+    expect(tab.api.autosaveMetadata?.fileName, 'the click alone changes nothing').toBe('crashed.psd');
+
+    await workOn(tab);
+
+    expect(tab.api.autosaveMetadata).toBeNull();
+    expect(double.writes).not.toEqual([]);
+  });
+});
+
+// PEWORK-2050: here the user's own work began while the start-up read was still out, so the copy is offered under the
+// recovery hold. That hold is what turns a copy which has since vanished into unprotected work.
+describe('Recover finds the offered copy gone while newer work is held back (PEWORK-2050)', () => {
+  beforeEach(freshLane);
+
+  const tick = async () => {
+    await act(async () => void (await vi.advanceTimersByTimeAsync(60_000)));
+    await settle();
+  };
+
+  async function offeredOverDirtyWork() {
+    double.holdReads = true;
+    const tab = await openTab();
+    await settle();
+    Object.assign(double.store, {
+      hasImage: true,
+      hasUnsavedChanges: true,
+      fileName: 'mine.psd',
+      documentId: 'doc-B',
+      historyIndex: 1,
+    });
+    await act(async () => tab.view.rerender(tab.tree()));
+    double.holdReads = false;
+    double.slot = { metadata: copyMetadata('crashed.psd'), buffer: encode('copy-A') };
+    const copy = double.slot;
+    await act(async () => double.heldReads.shift()!({ metadata: copy.metadata, buffer: copy.buffer.slice(0) }));
+    await tick();
+    expect(tab.api.autosaveMetadata?.fileName).toBe('crashed.psd');
+    expect(double.writes, 'the offered copy is not overwritten').toEqual([]);
+    return tab;
+  }
+
+  async function recover(tab: Tab) {
+    await act(async () => {
+      await tab.api.recoverFromAutosave();
+    });
+    await tick();
+  }
+
+  it('as it is today: nothing is recovered, the offer stays and the work stays unprotected', async () => {
+    const tab = await offeredOverDirtyWork();
+    double.slot = null;
+
+    await recover(tab);
+
+    expect({ decodes: double.decodes, imports: double.imports, clears: double.clears }).toEqual({
+      decodes: 0,
+      imports: 0,
+      clears: [],
+    });
+    expect(tab.api.autosaveMetadata?.fileName).toBe('crashed.psd');
+    expect(double.writes).toEqual([]);
+    expect(laneIsFree()).toBe(true);
+  });
+
+  it.fails('takes the gone offer down and autosaves the held work, with no further edit', async () => {
+    const tab = await offeredOverDirtyWork();
+    double.slot = null;
+
+    await recover(tab);
+
+    expect(tab.api.autosaveMetadata).toBeNull();
+    expect(double.writes).not.toEqual([]);
+  });
+
+  it('control: Dismiss lifts the hold and the held work is autosaved', async () => {
+    const tab = await offeredOverDirtyWork();
+    double.slot = null;
+
+    await act(async () => {
+      await tab.api.dismissAutosave();
+    });
+    await tick();
+
+    expect(tab.api.autosaveMetadata).toBeNull();
+    expect(double.writes).not.toEqual([]);
+  });
+});
