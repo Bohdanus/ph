@@ -539,7 +539,7 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
           };
           if (closed && reset) attempt(failTicket);
           // Only the canvas is left (nothing is staged until it has been reset), so what this New holds can still be returned.
-          else if (closed && faults.length === 1) {
+          else if (closed && faults.length === 1 && blankSource?.retirementTracked) {
             returnOnReset = () => {
               failTicket();
               scratch?.drained();
