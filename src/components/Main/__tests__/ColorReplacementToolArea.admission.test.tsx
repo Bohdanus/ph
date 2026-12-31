@@ -245,6 +245,49 @@ describe.each(['sample', 'replace'] as const)('a %s while the page is taken', (g
     expect(acted()).toHaveBeenCalledTimes(1);
     expect(pageView().holdHeavy('other work')).not.toBeNull();
   });
+
+  it('keeps the bytes reserved for as long as a raster it could not give back is owed', () => {
+    storeState.layers = { a: layer(SIZE * 2) };
+    const press = mount(gesture);
+    const ledger = installLedger(1 << 20);
+    let stuck = true;
+    let installed = false;
+    const refuseReset = () => {
+      installed = true;
+      const made = staged.results[0]!.bitmap as unknown as { width: number };
+      let width = made.width;
+      Object.defineProperty(made, 'width', {
+        configurable: true,
+        get: () => width,
+        set: (value: number) => {
+          if (stuck) throw new Error('refused');
+          width = value;
+        },
+      });
+    };
+    const read = OffscreenCanvas.prototype.getContext;
+    vi.spyOn(OffscreenCanvas.prototype, 'getContext').mockImplementation(function (this: OffscreenCanvas, ...args) {
+      if (staged.results[0] && !installed) refuseReset();
+      return read.apply(this, args);
+    } as typeof read);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    press();
+    // A sample is only a setting. A replacement would start a second full pass beside the raster still owed.
+    expect(acted()).toHaveBeenCalledTimes(gesture === 'sample' ? 1 : 0);
+    if (gesture === 'replace') expect(screen.getByText(UNREAD)).toBeInTheDocument();
+    expect(pageView().holdHeavy('other work')).toBeNull();
+    expect(ledger.snapshot().openReservations).toBe(1);
+    stuck = false;
+    acted().mockClear();
+    press();
+
+    expect(acted()).toHaveBeenCalledTimes(1);
+    expect(pageView().holdHeavy('other work')).not.toBeNull();
+    expect(ledger.snapshot().openReservations).toBe(0);
+    ledger.assertConsistent();
+    setExportMemoryPolicy(null);
+  });
 });
 
 describe('the pixel a sample reads', () => {
