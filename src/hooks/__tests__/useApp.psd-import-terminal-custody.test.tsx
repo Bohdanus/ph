@@ -6,7 +6,7 @@ import { FileProvider, useFile, type FileContextType } from '../../contexts/useF
 import { StoreProvider, useStore } from '../../contexts/StoreContext.tsx';
 import { createHistoryItem } from '../../contexts/history-utils.ts';
 import { documentFrameFromSize } from '../../contexts/document-frame.ts';
-import { pageView } from '../../contexts/open-physical-scope.ts';
+import { openPhysicalScope, pageView } from '../../contexts/open-physical-scope.ts';
 import type { Layer } from '../../contexts/layer-types.ts';
 import type { PsdDocument } from '../../contexts/psd-utils.ts';
 import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
@@ -686,4 +686,60 @@ describe('the retry between two layers of a PSD import (PEWORK-1918)', () => {
   it.fails('PEWORK-1918: a retry that ends the caller starts no second layer', async () => {
     expect((await secondLayerTurn(retryEndsCaller)).startedSecond).toBe(false);
   });
+});
+
+describe('a layered import beside someone else on the page (PEWORK-1922)', () => {
+  /** Each takes the page, or leaves it owing memory, and returns what gives it back. */
+  const occupants: Record<string, () => () => void> = {
+    'an independent decode': () => {
+      const token = Symbol('independent decode');
+      expect(openPhysicalScope().hold(token)).toBe(true);
+      expect(openPhysicalScope().startDecoding(token, 'other.png')).toBe(true);
+      return () => openPhysicalScope().release(token);
+    },
+    'another heavy producer': () => {
+      const release = pageView().holdHeavy('other work');
+      expect(release).not.toBeNull();
+      return release!;
+    },
+    'memory someone else still owes': () => {
+      let settles = false;
+      expect(pageView().retire({}, () => settles)).toBe(false);
+      return () => {
+        settles = true;
+        expect(pageView().retryUnsettledMemory()).toBe(false);
+      };
+    },
+  };
+
+  it.each(Object.keys(occupants))(
+    'converts and changes nothing beside %s, then imports once it is gone',
+    async (who) => {
+      const result = setup();
+      const b = incomingB();
+      const created = stubCreateImageBitmap([b.source]);
+      const before = snapshot(result);
+      const revision = documentImportRevision();
+      const giveBack = occupants[who]!();
+      let held = true;
+      try {
+        let refused: boolean | undefined;
+        await act(async () => {
+          refused = await result.current.app.setImageFromUpload(b.document);
+        });
+        expect(refused).toBe(false);
+        expect(created.stub).not.toHaveBeenCalled();
+        expect(documentImportRevision()).toBe(revision);
+        expectUnchanged(result, before);
+        act(() => giveBack());
+        held = false;
+      } finally {
+        // A case that failed must not leave the next one a held page or an unsettled obligation.
+        if (held) act(() => giveBack());
+      }
+      expect(await attemptB(result, b, created)).toBe(true);
+      expect(created.stub).toHaveBeenCalledTimes(1);
+      expect(result.current.store.layers.b).toBeDefined();
+    }
+  );
 });
