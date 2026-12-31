@@ -5,11 +5,16 @@ import { captureDataToken, checkDataToken } from '../engine/workspace/session-id
 import { useCallback, useEffect, useRef } from 'react';
 import { v4 as uuidv4 } from 'uuid';
 import { isEqual } from 'lodash-es';
-import { useStore, wasDocumentEditAccepted, type StoreData } from './StoreContext.tsx';
+import { useStore, wasDocumentEditAccepted, type PublicAction, type StoreData } from './StoreContext.tsx';
 import type { ReplacementApproval } from './UnsavedChangesContext.tsx';
 import type { BitmapSource, Ctx2D, Pos, RectXY, Size } from './general-types.ts';
 import { useSetToolArgs } from './set-tool-args.ts';
-import { StaleOwnerError, refuseWhilePageOperationHeld } from './foreground-authority.ts';
+import {
+  StaleOwnerError,
+  announceForegroundRefusal,
+  foregroundAdmits,
+  refuseWhilePageOperationHeld,
+} from './foreground-authority.ts';
 import type { ResultReceipt } from './open-decode-lane.ts';
 import { beginHeavyResource, pageView, type HeavyRelease } from './open-physical-scope.ts';
 import { admitAppendCopy, claimAppendBacking, type AppendCharge } from './append-admission.ts';
@@ -160,6 +165,13 @@ import {
 } from './affine-transform.ts';
 
 type LayerDrawResult = 'rendered' | 'deferred' | 'failed';
+
+/**
+ * A semantic command's own submit for one write (PEWORK-1672): called with the EXACT action object right before it is dispatched,
+ * it spends the command's one-shot permit on that object, and answers whether it did. False refuses the write, and nothing is
+ * dispatched. It is not a general permission: the Text flush alone takes one, and only down to the two leaves that write.
+ */
+export type OwnedSubmit = (action: PublicAction) => boolean;
 type SmallCapsDraftPreviewResult = LayerDrawResult | 'unavailable' | 'overlay-deferred';
 type SmallCapsEditLayerMode = 'preserve' | 'show-committed' | 'hide-committed';
 
@@ -443,8 +455,13 @@ export const useLayers = () => {
   ] = storeContext;
   const renderedFrom = numberOfSnapshot(storeContext[0]);
 
-  // Asked at the entry of a writer: the Store would refuse its edit only after it had dropped a preview or a draft (PEWORK-1664).
-  const refusesEdits = () => isReleasingBackings?.() ?? false;
+  /**
+   * Asked at the entry of a writer: the Store would refuse its edit only after it had dropped a preview or a draft (PEWORK-1664).
+   * A write is refused here, before it builds or touches anything, while the releases of the previous transition run, and while a
+   * semantic command (a History command) holds the page unless the write is that command's own (`owned`): the draft, the preview
+   * and the overlay it was about to consume are then left as they are.
+   */
+  const refusesEdits = (owned = false) => (isReleasingBackings?.() ?? false) || (!owned && pageView().operationHeld());
 
   const setToolArgs = useSetToolArgs();
   const setFallbackToolArgs = (args: ToolArgs) => {
@@ -607,7 +624,8 @@ export const useLayers = () => {
       /** An Open's file: the replacement carries its receipt, which the Store accepts at the commit. */
       result?: ResultReceipt;
     },
-    currentLayers: LayersRecord = layers
+    currentLayers: LayersRecord = layers,
+    owned?: OwnedSubmit
   ): boolean => {
     const entry = createHistoryItem(historyItem);
     if (newDocument) {
@@ -642,6 +660,8 @@ export const useLayers = () => {
         historyItem: entry,
       },
     };
+    // A command's own write spends its permit on this exact object, once, right before it is dispatched; no permit, no dispatch.
+    if (owned && !owned(action)) return false;
     dispatch(action);
     if (!wasDocumentEditAccepted(action)) return false;
     requestPresentation(layer);
@@ -1063,11 +1083,16 @@ export const useLayers = () => {
     return { newLayer, source };
   };
 
-  const createLayerFromTool = (sourceArgs: Optional<FullArgs, 'pos'>) => {
+  /**
+   * Creates a layer from a tool's draft and answers it only when the Store accepted it. Refused before anything is built while a
+   * file is opened or a command that is not `owned` holds the page; refused after the build, the layer is private staging that is
+   * given back and the overlay and the draft stay as they were.
+   */
+  const createLayerFromTool = (sourceArgs: Optional<FullArgs, 'pos'>, owned?: OwnedSubmit) => {
     const current = getCurrentState();
     if (
       !isStoreMounted() ||
-      refusesEdits() ||
+      refusesEdits(owned !== undefined) ||
       isDocumentGestureOpen() ||
       current.documentId !== documentId ||
       current.documentRevision !== documentRevision ||
@@ -1075,11 +1100,15 @@ export const useLayers = () => {
     ) {
       return null;
     }
+    if (!foregroundAdmits()) {
+      announceForegroundRefusal();
+      return null;
+    }
     const currentLayers = current.layers;
     const { newLayer, source } = buildLayerFromTool(sourceArgs, dpr, currentLayers);
 
     // `_addLayer` publishes the layer and requests its presentation cache.
-    _addLayer(
+    const accepted = _addLayer(
       newLayer,
       {
         layerId: newLayer.id,
@@ -1088,8 +1117,14 @@ export const useLayers = () => {
         layerSource: source,
       },
       undefined,
-      currentLayers
+      currentLayers,
+      owned
     );
+    if (!accepted) {
+      // The layer was never published: its raster is this call's own.
+      if (newLayer.tmpCanvas && 'width' in newLayer.tmpCanvas) retireCanvas(newLayer.tmpCanvas);
+      return null;
+    }
 
     clearOverlay();
     return newLayer;
@@ -1135,16 +1170,21 @@ export const useLayers = () => {
     };
   };
 
-  const replaceLayerSource = (id: LayerId, source: EditableToolLayerSource): Layer | null => {
+  /** Replaces a layer's tool source and answers it only when the Store accepted it; refused, the preview and the layer stay as they were. */
+  const replaceLayerSource = (id: LayerId, source: EditableToolLayerSource, owned?: OwnedSubmit): Layer | null => {
     const current = getCurrentState();
     if (
       !isStoreMounted() ||
-      refusesEdits() ||
+      refusesEdits(owned !== undefined) ||
       isDocumentGestureOpen() ||
       current.documentId !== documentId ||
       current.documentRevision !== documentRevision ||
       !renderSnapshotIsCurrent(current)
     ) {
+      return null;
+    }
+    if (!foregroundAdmits()) {
+      announceForegroundRefusal();
       return null;
     }
     const currentLayers = current.layers;
@@ -1157,7 +1197,6 @@ export const useLayers = () => {
       return layer;
     }
 
-    delete previewLayersRef.current[id];
     const item = {
       layerId: id,
       actionName: REPLACE_LAYER_SOURCE_ACTION,
@@ -1178,15 +1217,26 @@ export const useLayers = () => {
     } catch (error) {
       console.error('Unable to plan durable history for a layer source edit', error);
     }
-    dispatch({
-      type: 'COMMIT_DOCUMENT_EDIT',
+    const action = {
+      type: 'COMMIT_DOCUMENT_EDIT' as const,
       payload: {
         updates: { layers: { ...current.layers, [id]: nextLayer } },
         historyItem: planned?.entry ?? createHistoryItem(item),
         durableEntry: planned?.durableEntry,
         ...(planned ? { durableDiagnostics: planned.diagnostics } : {}),
       },
-    });
+    };
+    // The replacement's raster is private until the Store accepts it; refused, only that is given back.
+    const refuse = () => {
+      if (nextLayer.tmpCanvas && nextLayer.tmpCanvas !== layer.tmpCanvas && 'width' in nextLayer.tmpCanvas)
+        retireCanvas(nextLayer.tmpCanvas);
+      return null;
+    };
+    if (owned && !owned(action)) return refuse();
+    dispatch(action);
+    if (!wasDocumentEditAccepted(action)) return refuse();
+    // The preview that this replacement consumed goes only now that it is accepted.
+    delete previewLayersRef.current[id];
     return nextLayer;
   };
 
@@ -1581,12 +1631,16 @@ export const useLayers = () => {
     {
       preservePreviewState = false,
       baseLayers: requestedBaseLayers = layers,
-    }: { preservePreviewState?: boolean; baseLayers?: LayersRecord } = {}
+      owned,
+    }: { preservePreviewState?: boolean; baseLayers?: LayersRecord; owned?: OwnedSubmit } = {}
   ): LayersRecord | null => {
     const requestState = getCurrentState();
     const requestIsCurrentDocument =
       requestState.documentId === documentId && requestState.documentRevision === documentRevision;
-    if (!isStoreMounted() || !requestIsCurrentDocument || (!preservePreviewState && refusesEdits())) return null;
+    // A command's own flush is the Text draft and nothing else: any other tool's commit goes through no permit.
+    if (owned && toolName !== 'text') return null;
+    if (!isStoreMounted() || !requestIsCurrentDocument || (!preservePreviewState && refusesEdits(owned !== undefined)))
+      return null;
     const baseLayers = requestIsCurrentDocument ? requestState.layers : requestedBaseLayers;
     // can be run safely if no dirty layer
 
@@ -1618,11 +1672,15 @@ export const useLayers = () => {
 
         const replacementArgs = { ...args, text: '', rect: originalRect, placeholderUntouched: false };
         delete replacementArgs.editingLayerId;
-        const replaced = replaceLayerSource(activeLayer.id, {
-          kind: 'tool',
-          args: replacementArgs,
-          pos: { ...originalPos },
-        });
+        const replaced = replaceLayerSource(
+          activeLayer.id,
+          {
+            kind: 'tool',
+            args: replacementArgs,
+            pos: { ...originalPos },
+          },
+          owned
+        );
         if (!replaced) return null;
 
         const { editingLayerId, ...persistedArgs } = args;
@@ -1708,7 +1766,7 @@ export const useLayers = () => {
             },
             pos,
           };
-          const replaced = replaceLayerSource(activeLayer.id, source);
+          const replaced = replaceLayerSource(activeLayer.id, source, owned);
           if (!replaced) return null;
 
           const { editingLayerId, ...persistedArgs } = args;
@@ -1724,7 +1782,7 @@ export const useLayers = () => {
 
       const { editingLayerId, ...persistedArgs } = args;
       void editingLayerId;
-      const layer = createLayerFromTool({ args: { ...persistedArgs, placeholderUntouched: false } });
+      const layer = createLayerFromTool({ args: { ...persistedArgs, placeholderUntouched: false } }, owned);
       if (!layer) return null;
       const cleared = clearTextDraftArgs(persistedArgs);
       if (setToolArgs) {
@@ -2214,7 +2272,7 @@ export const useLayers = () => {
     // A pending asynchronous edit (PH-03) is aimed at the layer that is active: choosing another is refused, and said, rather than
     // retargeting what the user already asked for (PEWORK-1633). A pointer gesture does not gate this, as a tool selects layers in its own.
     // Nor while a semantic command (a History command) holds the page: refused, and said, as the Store would refuse it unsaid.
-    if (refuseWhileOperationHeld() || refusesEdits() || refuseWhilePageOperationHeld()) return false;
+    if (refuseWhileOperationHeld() || refuseWhilePageOperationHeld() || refusesEdits()) return false;
     dispatch({ type: 'SET_ACTIVE_LAYER', payload: id ?? null });
     return true;
   };
@@ -3052,7 +3110,9 @@ export const useLayers = () => {
   const applyCanvasSize = (size: Size, anchor: CanvasAnchor): boolean => {
     const requested = getCurrentState();
     // A file being opened refuses here too: the Store would refuse the write only after the layers were made.
-    if (!isStoreMounted() || refusesEdits() || refuseWhileDocumentGestureOpen()) return false;
+    // The question that says so comes first: refusesEdits also answers for a command that holds the page, but silently.
+    if (!isStoreMounted() || refuseWhilePageOperationHeld() || refusesEdits() || refuseWhileDocumentGestureOpen())
+      return false;
     if (!renderSnapshotIsCurrent(requested)) return false;
     if (canvasSizeRefusal(size, requested.totalSize, requested.layers) !== null) return false;
     if (size.width === requested.totalSize.width && size.height === requested.totalSize.height) return true;
@@ -3084,7 +3144,8 @@ export const useLayers = () => {
   const applyImageSize = (size: Size, method: ResampleMethod | null, resolution?: number): string | null => {
     const busy = 'The image could not be resized now. Finish the current edit, then try again.';
     const requested = getCurrentState();
-    if (!isStoreMounted() || refusesEdits() || refuseWhileDocumentGestureOpen()) return busy;
+    if (!isStoreMounted() || refuseWhilePageOperationHeld() || refusesEdits() || refuseWhileDocumentGestureOpen())
+      return busy;
     if (!renderSnapshotIsCurrent(requested)) return busy;
     // A crop box is stored relative to the frame, and an open text box would become a text layer.
     const toolArgs = currentArgsRef.current;
@@ -3274,7 +3335,14 @@ export const useLayers = () => {
   /** `edit` changes the pixels as part of the conversion, so both are one history state, named for its tool. */
   async function convertBedrockLayer(id?: LayerId | null, edit?: BackgroundEdit): Promise<Layer | null> {
     const bedrockId = id ?? activeLayerId ?? undefined;
-    if (!bedrockId || !isStoreMounted() || refusesEdits() || refuseWhileDocumentGestureOpen()) return null;
+    if (
+      !bedrockId ||
+      !isStoreMounted() ||
+      refuseWhilePageOperationHeld() ||
+      refusesEdits() ||
+      refuseWhileDocumentGestureOpen()
+    )
+      return null;
 
     // This action can await raster materialization. Admit it only from a current
     // logical snapshot; a cache-only promotion is safe, but a pending edit,
