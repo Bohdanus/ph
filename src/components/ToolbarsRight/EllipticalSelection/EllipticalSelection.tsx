@@ -173,7 +173,9 @@ const EllipticalSelection: React.FC<{}> = () => {
         </button>
       </div>
 
-      <div className={HINT_CLASS}>{hint}</div>
+      <div className={HINT_CLASS}>
+        <div>{hint}</div>
+      </div>
     </div>
   );
 };

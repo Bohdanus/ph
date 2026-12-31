@@ -5,6 +5,8 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { ColorReplacementToolArea } from '../ColorReplacementToolArea.tsx';
 import { defaultSettings } from '../../../tools/settings.ts';
 import type { Layer, LayersRecord } from '../../../contexts/layer-types.ts';
+import { setExportMemoryPolicy } from '../../../contexts/export-memory-gate.ts';
+import { WorkspaceMemoryLedger } from '../../../engine/memory/architecture-workspace-memory-ledger.ts';
 import { resetDocumentGestures } from '../../../hooks/document-gesture.ts';
 import type { ProcessorStaging } from '../../../contexts/presentation-evaluator.ts';
 import { pageView, resetOpenPhysicalScopeForTests } from '../../../contexts/open-physical-scope.ts';
@@ -12,6 +14,8 @@ import { fieldOf, stubPixelOffscreenCanvas } from '../../../__tests__/fixtures/p
 
 const SIZE = 8;
 const BUSY = /could not start while other work is using memory/;
+const OWED = /could not be released\. Save your work and reload the page/;
+const UNREAD = /changed nothing: memory from reading the picture could not be released/;
 const FIELD = [200, 200, 10] as const;
 const MARK = { r: 10, g: 20, b: 30, a: 255 };
 
@@ -137,11 +141,11 @@ const mount = (gesture: 'sample' | 'replace') => {
 
 describe.each(['sample', 'replace'] as const)('a %s while the page is taken', (gesture) => {
   const acted = () => (gesture === 'replace' ? updates : patches);
-  const expectRefused = () => {
+  const expectRefused = (notice = BUSY) => {
     expect(staged.results).toHaveLength(0);
     expect(reads).toEqual([]);
     expect(acted()).not.toHaveBeenCalled();
-    expect(screen.getByText(BUSY)).toBeInTheDocument();
+    expect(screen.getByText(notice)).toBeInTheDocument();
   };
 
   it('reads and changes nothing beside other heavy work, and works once that has ended', () => {
@@ -164,7 +168,7 @@ describe.each(['sample', 'replace'] as const)('a %s while the page is taken', (g
     pageView().retire({}, () => !owed);
 
     press();
-    expectRefused();
+    expectRefused(OWED);
     owed = false;
     press();
 
@@ -230,10 +234,15 @@ describe.each(['sample', 'replace'] as const)('a %s while the page is taken', (g
     vi.spyOn(console, 'error').mockImplementation(() => {});
 
     press();
-    expect(acted()).toHaveBeenCalledTimes(1);
+    // A sample is only a setting. A replacement would start a second full pass beside the raster still owed.
+    expect(acted()).toHaveBeenCalledTimes(gesture === 'sample' ? 1 : 0);
+    if (gesture === 'replace') expect(screen.getByText(UNREAD)).toBeInTheDocument();
     expect(pageView().holdHeavy('other work')).toBeNull();
     stuck = false;
+    acted().mockClear();
+    press();
 
+    expect(acted()).toHaveBeenCalledTimes(1);
     expect(pageView().holdHeavy('other work')).not.toBeNull();
   });
 });
@@ -268,5 +277,45 @@ describe('the pixel a sample reads', () => {
     expect(staged.results).toHaveLength(0);
     expect(reads).toEqual([]);
     expect(patches).not.toHaveBeenCalled();
+  });
+});
+
+const installLedger = (capacity: number) => {
+  const ledger = new WorkspaceMemoryLedger(capacity);
+  setExportMemoryPolicy({ ledger, canvasCopies: 1, encoderCopies: 0, qualified: true });
+  return ledger;
+};
+
+describe.each(['sample', 'replace'] as const)('a %s under a workspace ledger', (gesture) => {
+  const acted = () => (gesture === 'replace' ? updates : patches);
+  afterEach(() => {
+    cleanup();
+    setExportMemoryPolicy(null);
+  });
+
+  it('is refused without room, before anything is staged or read, and gives the page back', () => {
+    installLedger(100);
+
+    mount(gesture)();
+
+    expect(staged.results).toHaveLength(0);
+    expect(reads).toEqual([]);
+    expect(acted()).not.toHaveBeenCalled();
+    expect(screen.getByText(/not enough memory/)).toBeInTheDocument();
+    expect(pageView().holdHeavy('other work')).not.toBeNull();
+  });
+
+  it('holds one reservation while it acts, and gives it back', () => {
+    const ledger = installLedger(1 << 20);
+    let during = 0;
+    acted().mockImplementation(() => {
+      during = ledger.snapshot().openReservations;
+    });
+
+    mount(gesture)();
+
+    expect(during).toBe(1);
+    expect(ledger.snapshot().openReservations).toBe(0);
+    ledger.assertConsistent();
   });
 });

@@ -21,7 +21,9 @@ import {
   type RedEyeToolArgs,
 } from '../../tools/redEye.ts';
 import { RasterCommandNotice } from '../ToolbarsRight/RasterCommandNotice.tsx';
-import { admitToolRead, busyToolRefusal, retireScratch } from './tool-read-admission.ts';
+import type { RasterCommandRefusal } from '../../hooks/raster-command-refusal.ts';
+import { retireScratch } from '../../contexts/retire-scratch.ts';
+import { admitToolRead, owedReadRefusal, toolWorkingSetBytes } from './tool-read-admission.ts';
 
 type RedEyeToolAreaProps = { className?: string };
 
@@ -29,8 +31,9 @@ export const RED_EYE_NO_LAYER_PIXELS = 'red-eye-no-layer-pixels';
 export const RED_EYE_READBACK_UNAVAILABLE = 'red-eye-readback-unavailable';
 export const RED_EYE_REGION_TOO_LARGE = 'red-eye-region-too-large';
 
-const BUSY_NOTICE = busyToolRefusal('Red Eye');
 const BUSY_NOTICE_ID = 'red-eye-busy-notice';
+/** Bytes per pixel of the search region: its pixels, the canvas they are read through and the flood's own lists. */
+const REGION_BYTES_PER_PIXEL = 24;
 
 export const RedEyeToolArea = ({ className }: RedEyeToolAreaProps) => {
   const [store] = useStore();
@@ -52,11 +55,11 @@ export const RedEyeToolArea = ({ className }: RedEyeToolAreaProps) => {
 
   // The refusal belongs to one document, layer and tool: a change of any drops it.
   const noticeScope = `${store.documentId}\u0000${activeLayerId ?? ''}\u0000${args.toolName}`;
-  const [busy, setBusy] = useState(false);
+  const [refusal, setRefusal] = useState<RasterCommandRefusal | null>(null);
   const [seenScope, setSeenScope] = useState(noticeScope);
   if (seenScope !== noticeScope) {
     setSeenScope(noticeScope);
-    setBusy(false);
+    setRefusal(null);
   }
 
   const toLayerPoint = (point: Point): Point => {
@@ -131,15 +134,23 @@ export const RedEyeToolArea = ({ className }: RedEyeToolAreaProps) => {
     const point = toLayerPoint(getLocalCoords(event));
     if (rasterBounds && !redEyeSearchRegion(getProcessorRasterSize(rasterBounds), point, args.pupilSize)) return;
 
-    // The page is taken before anything is staged or read, and held through the committed correction.
-    const owner = admitToolRead('Red Eye preflight');
-    setBusy(!owner);
-    if (!owner) return;
+    // The page is taken before anything is staged or read, and held through the committed correction. The working set is
+    // the staged raster, the processor's own and its output, and the search region.
+    const size = rasterBounds ? getProcessorRasterSize(rasterBounds) : { width: 0, height: 0 };
+    const region = redEyeSearchRegion(size, point, args.pupilSize);
+    const admission = admitToolRead(
+      'Red Eye',
+      toolWorkingSetBytes(size, 3) + (region ? toolWorkingSetBytes(region, 0, REGION_BYTES_PER_PIXEL) : 0)
+    );
+    setRefusal(admission.ok ? null : admission.refusal);
+    if (!admission.ok) return;
     try {
-      if (findsRedEye(activeLayer, bitmap, processor, point))
-        updateLayerByTool({ toolArgs: { ...args, point, algorithm: RED_EYE_DARKEN_ALGORITHM } });
+      if (!findsRedEye(activeLayer, bitmap, processor, point)) return;
+      const owed = owedReadRefusal('Red Eye');
+      if (owed) setRefusal(owed);
+      else updateLayerByTool({ toolArgs: { ...args, point, algorithm: RED_EYE_DARKEN_ALGORITHM } });
     } finally {
-      owner();
+      admission.release();
     }
   };
 
@@ -149,9 +160,9 @@ export const RedEyeToolArea = ({ className }: RedEyeToolAreaProps) => {
 
   return (
     <div className={`${className} cursor-crosshair`} onPointerDown={handlePointerDown} onPointerUp={handlePointerUp}>
-      {busy ? (
+      {refusal ? (
         <div className="pointer-events-none absolute left-2 top-2 z-10">
-          <RasterCommandNotice id={BUSY_NOTICE_ID} refusal={BUSY_NOTICE} />
+          <RasterCommandNotice id={BUSY_NOTICE_ID} refusal={refusal} />
         </div>
       ) : null}
     </div>

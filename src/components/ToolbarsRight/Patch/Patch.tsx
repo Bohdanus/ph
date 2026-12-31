@@ -26,6 +26,7 @@ const Patch: React.FC = () => {
       <label htmlFor="patch-diffusion" className="text-[11px] font-medium text-gray-700 dark:text-gray-300">
         Diffusion
       </label>
+      <span className={`${TOOLBAR_NUMERIC_READOUT_BOLD_CLASS} text-[11px]`}>{args.diffusion}</span>
       <input
         id="patch-diffusion"
         className="h-1.5 cursor-pointer appearance-none rounded-lg bg-gray-200 dark:bg-gray-700"
@@ -36,7 +37,6 @@ const Patch: React.FC = () => {
         value={args.diffusion}
         onChange={(event) => patchToolArgs('patch', { diffusion: Number(event.target.value) })}
       />
-      <span className={`${TOOLBAR_NUMERIC_READOUT_BOLD_CLASS} text-[11px]`}>{args.diffusion}</span>
     </div>
   );
 };

@@ -280,6 +280,7 @@ const Shape: React.FC = () => {
         Tool mode
         <select
           aria-label="Tool mode"
+          data-bar-pin
           value={toolMode}
           onChange={handleModeChange}
           className="h-7 rounded border border-gray-300 bg-white px-2 text-xs dark:border-gray-600 dark:bg-gray-800"
@@ -304,6 +305,7 @@ const Shape: React.FC = () => {
         </label>
         <input
           id="thickness-slider"
+          data-bar-pin
           type="range"
           min="0.5"
           max="500"
@@ -360,6 +362,7 @@ const Shape: React.FC = () => {
           </label>
           <input
             id={`${figure === 'star' ? 'star-points' : 'polygon-sides'}-input`}
+            data-bar-pin
             aria-label={figure === 'star' ? 'Points' : 'Sides'}
             type="number"
             min={MIN_POLYGON_SIDES}
