@@ -25,7 +25,7 @@
  * included), and the reservation is held until the encode and download have actually finished. A refusal is typed,
  * readable, changes nothing and never silently lowers resolution, quality or format. No byte limit, copy count or
  * browser limit is chosen here: they are fields of an injected, measured, reviewed profile, and a policy that is not
- * marked `qualified` is inactive.
+ * marked `qualified` is inactive, unless it declares itself the development preview's estimate (`estimatedPreview`).
  *
  * COVERAGE: the raster formats the profile names are admitted as a whole. PSD rasterizes through its own canvases and
  * is NOT admitted as a whole ({@link exportMemoryCoverage} says so), and neither is a raster format the profile omits;
@@ -75,8 +75,13 @@ export type ExportMemoryPolicy = Readonly<{
   maxCanvasDimension?: number;
   /** The browser's largest canvas area, in pixels. Omit to skip the check. */
   maxCanvasPixels?: number;
-  /** Set only for a profile built from reviewed real-browser measurement. Anything else is inactive. */
+  /** Set only for a profile built from reviewed real-browser measurement. */
   qualified?: boolean;
+  /**
+   * Fixed estimates taken on an explicit development opt-in (PEWORK-2045): the gate runs, and nothing is reported as
+   * measured. Never together with `qualified`. A policy with neither is inactive.
+   */
+  estimatedPreview?: boolean;
 }>;
 
 /** What one export asks for besides its size. */
@@ -141,9 +146,11 @@ function assertPolicy(policy: ExportMemoryPolicy): void {
   if (policy.compositorCopies !== undefined && !isCount(policy.compositorCopies, 0)) {
     throw new TypeError('compositorCopies must be an integer of at least 0');
   }
-  if (policy.qualified !== undefined && typeof policy.qualified !== 'boolean') {
-    throw new TypeError('qualified must be a boolean');
+  for (const key of ['qualified', 'estimatedPreview'] as const) {
+    if (policy[key] !== undefined && typeof policy[key] !== 'boolean') throw new TypeError(`${key} must be a boolean`);
   }
+  if (policy.qualified && policy.estimatedPreview)
+    throw new TypeError('an estimated preview is not a qualified profile');
   if (policy.formats !== undefined) {
     for (const [name, copies] of Object.entries(policy.formats)) {
       if (UNGATED_FORMATS.includes(name))
@@ -195,9 +202,12 @@ function refuseSize(width: number, height: number): never {
   );
 }
 
-/** Whether `policy` is a reviewed, measured profile. Anything else (including no policy) leaves export ungated. */
+/**
+ * Whether the gate runs: for a reviewed, measured profile, or for the development preview's estimates. Anything else
+ * (including no policy) leaves export ungated.
+ */
 export function isExportMemoryGateActive(policy: ExportMemoryPolicy | null | undefined): policy is ExportMemoryPolicy {
-  return policy != null && policy.qualified === true;
+  return policy != null && (policy.qualified === true || policy.estimatedPreview === true);
 }
 
 /** True when this gate admits `format` under `policy` (PSD never; a raster format the `formats` table omits, no). */
@@ -212,12 +222,15 @@ export function isFormatGated(policy: ExportMemoryPolicy, format: string | undef
 /** What the active profile covers, so nobody has to read the code to know (and nothing is claimed that is not). */
 export function exportMemoryCoverage(policy: ExportMemoryPolicy | null | undefined): Readonly<{
   active: boolean;
+  /** Present when the figures are the preview's estimates, not a measured profile. */
+  estimated?: true;
   gated: readonly string[];
   ungated: readonly string[];
 }> {
   if (!isExportMemoryGateActive(policy)) return { active: false, gated: [], ungated: [] };
   return {
     active: true,
+    ...(policy.estimatedPreview && { estimated: true as const }),
     gated: policy.formats ? Object.keys(policy.formats).sort() : ['all raster formats (policy defaults)'],
     ungated: [...RASTER_FORMATS, ...UNGATED_FORMATS].filter((format) => !isFormatGated(policy, format)),
   };

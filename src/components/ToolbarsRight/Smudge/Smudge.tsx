@@ -172,6 +172,7 @@ const Smudge: React.FC<{}> = () => {
         Size <span className={VALUE_CLASS}>{tip.size}px</span>
         <TouchSlider
           id="smudge-size"
+          data-bar-pin
           aria-label="Size"
           className={SLIDER_CLASS}
           max={BRUSH_SIZE_MAX}
@@ -211,6 +212,7 @@ const Smudge: React.FC<{}> = () => {
         Strength <span className={VALUE_CLASS}>{strength}%</span>
         <TouchSlider
           id="smudge-strength"
+          data-bar-pin
           aria-label="Strength"
           className={SLIDER_CLASS}
           max={SMUDGE_STRENGTH_MAX}

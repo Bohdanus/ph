@@ -31,6 +31,7 @@ export type RasterCommandRefusalCode =
   | 'selection-over-pixel-limit'
   | 'locked'
   | 'pending-preview'
+  | 'filter-draft-pending'
   | 'nothing-to-apply'
   | 'stage-failed'
   | 'preview-failed'
