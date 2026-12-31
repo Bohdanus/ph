@@ -60,6 +60,18 @@ export function admitToolRead(tool: string, workingSetBytes: number): ToolReadAd
   }
 }
 
+/**
+ * Asked between a tool's read and its edit. Null when everything the read made was given back; otherwise the edit must not
+ * start another full pass while that memory is still owed.
+ */
+export const owedReadRefusal = (tool: string): RasterCommandRefusal | null =>
+  pageView().hasUnsettledMemory()
+    ? Object.freeze({
+        code: 'over-memory-budget',
+        message: `${tool} changed nothing: memory from reading the picture could not be released. Save your work and reload the page.`,
+      })
+    : null;
+
 /** Bytes for `rasters` whole RGBA copies of a picture and `perPixel` bytes of working arrays. A planning estimate, not a measurement. */
 export const toolWorkingSetBytes = (
   { width, height }: Readonly<{ width: number; height: number }>,

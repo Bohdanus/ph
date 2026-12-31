@@ -23,7 +23,7 @@ import {
 import { RasterCommandNotice } from '../ToolbarsRight/RasterCommandNotice.tsx';
 import type { RasterCommandRefusal } from '../../hooks/raster-command-refusal.ts';
 import { retireScratch } from '../../contexts/retire-scratch.ts';
-import { admitToolRead, toolWorkingSetBytes } from './tool-read-admission.ts';
+import { admitToolRead, owedReadRefusal, toolWorkingSetBytes } from './tool-read-admission.ts';
 
 type RedEyeToolAreaProps = { className?: string };
 
@@ -145,8 +145,10 @@ export const RedEyeToolArea = ({ className }: RedEyeToolAreaProps) => {
     setRefusal(admission.ok ? null : admission.refusal);
     if (!admission.ok) return;
     try {
-      if (findsRedEye(activeLayer, bitmap, processor, point))
-        updateLayerByTool({ toolArgs: { ...args, point, algorithm: RED_EYE_DARKEN_ALGORITHM } });
+      if (!findsRedEye(activeLayer, bitmap, processor, point)) return;
+      const owed = owedReadRefusal('Red Eye');
+      if (owed) setRefusal(owed);
+      else updateLayerByTool({ toolArgs: { ...args, point, algorithm: RED_EYE_DARKEN_ALGORITHM } });
     } finally {
       admission.release();
     }
