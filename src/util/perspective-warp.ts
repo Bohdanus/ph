@@ -673,8 +673,8 @@ function preparePlane(plane: WarpPlane, extent: number) {
  *
  * Refuses with `RangeError`, before allocating: a size that is not the model's or not a positive whole number, an image
  * above `MAX_PERSPECTIVE_WARP_PIXELS` or whose byte length does not match it, more than `MAX_PERSPECTIVE_WARP_PLANES`
- * planes, a `blendWidth` that is not finite, a plane that cannot be solved, or plane tiles that add up to more than
- * `MAX_PERSPECTIVE_WARP_TILE_PIXELS`.
+ * planes, an unknown mode, duplicate plane IDs, a `blendWidth` that is not finite, a plane that cannot be solved,
+ * or plane tiles that add up to more than `MAX_PERSPECTIVE_WARP_TILE_PIXELS`.
  */
 export function renderPerspectiveWarp(
   source: ImageData,
@@ -701,6 +701,14 @@ export function renderPerspectiveWarp(
   }
   const { signal } = options;
   throwIfAborted(signal);
+  if (model.mode !== 'layout' && model.mode !== 'warp') {
+    throw new RangeError('Perspective warp needs layout or warp mode');
+  }
+  const planeIds = new Set<string>();
+  for (const plane of model.planes) {
+    if (planeIds.has(plane.id)) throw new RangeError(`Perspective warp plane ID "${plane.id}" is duplicated`);
+    planeIds.add(plane.id);
+  }
   const prepared =
     model.mode === 'warp' ? model.planes.map((plane) => preparePlane(plane, Math.max(width, height))) : [];
   const margin = tileMargin(options);
