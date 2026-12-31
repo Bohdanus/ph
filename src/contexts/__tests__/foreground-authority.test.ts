@@ -367,6 +367,11 @@ describe('who can reach the delegation', () => {
       .filter((path) => /\bbeginAcceptance\b/.test(readFileSync(path, 'utf8')))
       .sort();
     expect(spenders).toEqual([join('src', 'contexts', 'StoreContext.tsx')]);
+    // A blanket re-export would hand the opener on without naming it, so no module re-exports the lane.
+    const reExporters = productionModules().filter((path) =>
+      /export\s*\*\s*(?:as\s+\w+\s*)?from\s*['"][^'"]*open-decode-lane/.test(readFileSync(path, 'utf8'))
+    );
+    expect(reExporters).toEqual([]);
   });
 
   it('is never made by a helper that exists for tests, outside the tests', () => {
