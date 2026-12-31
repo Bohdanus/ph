@@ -2290,19 +2290,28 @@ export async function loadDocumentFile(file: File, options: LoadDocumentOptions 
     const { loadTiffFile } = await import('./tiff-utils.ts');
     stillWanted();
     if (pageView().retryUnsettledMemory()) throw new Error('Physical memory retirement is unsettled');
-    return { fileName: file.name, image: takeIfWanted(await loadTiffFile(file)) };
+    const image = await (isWanted ? loadTiffFile(file, stillWanted) : loadTiffFile(file));
+    return { fileName: file.name, image: takeIfWanted(image) };
   }
   if (isBmpFile(file, signature)) {
     const { loadBmpFile } = await import('./bmp-utils.ts');
     stillWanted();
     if (pageView().retryUnsettledMemory()) throw new Error('Physical memory retirement is unsettled');
-    return { fileName: file.name, image: takeIfWanted(await loadBmpFile(file)) };
+    const image = await (isWanted ? loadBmpFile(file, stillWanted) : loadBmpFile(file)).catch((error: unknown) => {
+      stillWanted();
+      throw error;
+    });
+    return { fileName: file.name, image: takeIfWanted(image) };
   }
   if (isAvifFile(file, signature)) {
     const { loadAvifFile } = await import('./avif-utils.ts');
     stillWanted();
     if (pageView().retryUnsettledMemory()) throw new Error('Physical memory retirement is unsettled');
-    return { fileName: file.name, image: takeIfWanted(await loadAvifFile(file)) };
+    const image = await (isWanted ? loadAvifFile(file, stillWanted) : loadAvifFile(file)).catch((error: unknown) => {
+      stillWanted();
+      throw error;
+    });
+    return { fileName: file.name, image: takeIfWanted(image) };
   }
   if (isIcoFile(file, signature)) {
     const { loadIcoFile } = await import('./ico-utils.ts');
