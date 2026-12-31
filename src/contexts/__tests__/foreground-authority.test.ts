@@ -384,6 +384,22 @@ describe('who can reach the delegation', () => {
     expect(optional).toEqual([]);
   });
 
+  it('lets a command write for itself only through a permit that the editor authority gives, and the Store alone takes it', () => {
+    // A permit is the one exact write a command that holds the page may make while every other write is refused. Only the Store's
+    // gate spends one, and nothing outside the authority gives one yet: the command object that will is a reviewed addition.
+    const spenders = productionModules()
+      .filter((path) => /\btakePermit\(/.test(readFileSync(path, 'utf8')))
+      .sort();
+    expect(spenders).toEqual(
+      [join('src', 'contexts', 'StoreContext.tsx'), join('src', 'contexts', 'editor-authority.ts')].sort()
+    );
+    const givers = productionModules()
+      .filter((path) => !path.endsWith('editor-authority.ts'))
+      .filter((path) => /(?<!take)\bpermit\(/.test(readFileSync(path, 'utf8')))
+      .sort();
+    expect(givers).toEqual([]);
+  });
+
   it('spends a result receipt only in the Store, at the commit that publishes the file', () => {
     // The import asks a receipt and carries it; nothing but the Store's replacement can accept a result. Any mention of the opener,
     // however it is imported or re-exported, is a use of it.
