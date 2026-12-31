@@ -43,6 +43,7 @@
 import {
   announceForegroundRefusal,
   foregroundAdmits,
+  foregroundPageOperationHeld,
   foregroundTopologyHeld,
 } from '../contexts/foreground-authority.ts';
 
@@ -155,7 +156,9 @@ export function claimDocumentGesture(kind: DocumentGestureKind, pointerId: numbe
   // commit the Store would refuse (PEWORK-1749). The refusal is said, and it is not a race lost: nothing is open.
   // Nor while a topology command already admitted holds the page: a stroke claimed then would defeat it (PEMSG-8104). The command's
   // own commit is not an input route and is not asked here.
-  if (!foregroundAdmits() || foregroundTopologyHeld()) {
+  // Nor while a semantic command (a History command, waiting for an earlier holder or not) holds the page: a stroke claimed then would
+  // commit into a document the command is about to replay over, and the Store refuses that commit (PEWORK-1672, PEMSG-11245 review).
+  if (!foregroundAdmits() || foregroundTopologyHeld() || foregroundPageOperationHeld()) {
     announceForegroundRefusal();
     return false;
   }
@@ -269,7 +272,9 @@ export function refuseWhileDocumentGestureOpen(): boolean {
     // A foreground decode refuses the command too, with nothing to cancel: the operation it would cancel is not what was pressed
     // against, and the command would be refused by the Store anyway (PEWORK-1749).
     // Nor does a topology command already admitted, in any Store of the page, take an independent command beside it (PEMSG-8127).
-    if (foregroundAdmits() && !foregroundTopologyHeld()) return false;
+    // Nor a semantic command that holds the page, waiting or not: History owns it until it ends, and the Store refuses everything
+    // that is not its own, so the command is refused here and said, before anything is committed or discarded for it (PEWORK-1672).
+    if (foregroundAdmits() && !foregroundTopologyHeld() && !foregroundPageOperationHeld()) return false;
     announceForegroundRefusal();
     return true;
   }
