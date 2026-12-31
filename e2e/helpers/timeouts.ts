@@ -162,3 +162,12 @@ export const RULER_READOUT_LAYOUT_TEST_TIMEOUT_MS = 90_000;
 
 /** The options-bar overflow threshold test checks adjacent widths, resize direction, and the open More panel. */
 export const OPTIONS_BAR_OVERFLOW_THRESHOLD_TEST_TIMEOUT_MS = 90_000;
+
+/** Old and new Eraser coverage compared byte for byte over every mode, then a full-resolution stroke. */
+export const ERASER_COVERAGE_PARITY_TEST_TIMEOUT_MS = 180_000;
+
+/** Bounded and whole-raster Eraser reads compared over the case matrix in the real rasterizer. */
+export const ERASER_BOUNDED_READ_TEST_TIMEOUT_MS = 120_000;
+
+/** Several photos opened in the development preview, each decoded, painted and saved. */
+export const MULTI_PHOTO_PREVIEW_TEST_TIMEOUT_MS = 240_000;
