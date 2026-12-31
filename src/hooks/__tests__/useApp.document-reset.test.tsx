@@ -897,6 +897,71 @@ describe('opening an image kills the outgoing document history and layers', () =
     lane.unmount();
   });
 
+  it('refuses before outgoing disposal when the exact claim ends during baseline preparation', async () => {
+    const result = setup();
+    await seedOutgoingDocument(result);
+    const before = result.current.store.getCurrentState();
+    const snapshot = () => {
+      const current = result.current.store.getCurrentState();
+      return {
+        documentId: current.documentId,
+        revision: current.documentRevision,
+        cursor: current.historyIndex,
+        dirty: current.hasUnsavedChanges,
+        history: current.history.map(({ id, actionName, layerId }) => ({ id, actionName, layerId })),
+        layers: Object.values(current.layers).map(({ id, name, order, opacity, pos }) => ({
+          id,
+          name,
+          order,
+          opacity,
+          pos: { ...pos },
+        })),
+      };
+    };
+    const acceptedBefore = snapshot();
+    const freed = vi.fn();
+    const data = { fileName: 'photo.png', image: Object.assign(createImage(64, 48), { removeAttribute: freed }) };
+    const { claim, lane } = await claimOf(data);
+    const registry = getAssetRegistry();
+    const realRegister = registry.registerBaseline.bind(registry);
+    let target: string | null = null;
+    const register = vi.spyOn(registry, 'registerBaseline').mockImplementation((id, bitmap, options) => {
+      const asset = realRegister(id, bitmap, options);
+      if (id !== before.documentId && target === null) {
+        target = id;
+        claim.release('refused');
+      }
+      return asset;
+    });
+    const dispose = vi.spyOn(registry, 'disposeDocument');
+    try {
+      let opened: boolean | undefined;
+      await act(async () => {
+        opened = await result.current.app.setImageFromUpload(claim.data, withClaim(claim));
+      });
+      // Prove the fault happened after registry projection started, not at an early caller guard.
+      expect(target).not.toBeNull();
+      expect(freed).toHaveBeenCalledOnce();
+      expect(claim.isLive()).toBe(false);
+      expect({
+        opened,
+        receiptAccepted: claim.receipt.accepted(),
+        acceptedStateUnchanged: JSON.stringify(snapshot()) === JSON.stringify(acceptedBefore),
+        outgoingDisposed: dispose.mock.calls.some(([id]) => id === before.documentId),
+      }).toEqual({ opened: false, receiptAccepted: false, acceptedStateUnchanged: true, outgoingDisposed: false });
+      expect(snapshot()).toEqual(acceptedBefore);
+    } finally {
+      register.mockRestore();
+      dispose.mockRestore();
+      claim.release('refused');
+      lane.unmount();
+      // The exact independent registry-retention defect (PEMSG-10295/96) has
+      // its own desired-red witness, not a condition of this guard control.
+      if (target !== null && target !== result.current.store.getCurrentState().documentId)
+        registry.disposeDocument(target);
+    }
+  });
+
   it('keeps the claim through the callbacks of the outgoing disposal: a refusal asked there waits, and the data the new document holds is not freed', async () => {
     const result = setup();
     await seedOutgoingDocument(result);
