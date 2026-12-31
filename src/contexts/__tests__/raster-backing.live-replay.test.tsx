@@ -34,25 +34,29 @@ const softEraser = vi.hoisted(() => ({
   refuseCoverage: false,
   outputs: [] as Array<{ width: number; height: number }>,
 }));
-vi.mock('../../tools/eraser.ts', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../tools/eraser.ts')>()),
-  eraser:
-    ({ bitmap, size }: { bitmap: { data: Uint8ClampedArray }; size: { width: number; height: number } }) =>
-    () => {
-      const coverage = bitmap.data.every((byte) => byte === 255);
-      const wrong = coverage && softEraser.refuseCoverage;
-      const out = new OffscreenCanvas(wrong ? 1 : size.width, wrong ? 1 : size.height) as OffscreenCanvas & {
-        data: Uint8ClampedArray;
-      };
-      softEraser.outputs.push(out);
-      // One logical cell is erased: in the pixels, and in the coverage the backing restore reads.
-      if (!wrong) {
-        out.data.set(bitmap.data);
-        out.data.set([200, 1, 2, 0], 4);
-      }
-      return [out];
-    },
-}));
+vi.mock('../../tools/eraser.ts', async (importOriginal) => {
+  type Size = { width: number; height: number };
+  // One logical cell is erased: in the pixels, and in the coverage the backing restore reads.
+  const erased = (size: Size, source: Uint8ClampedArray | null, wrong = false) => {
+    const out = new OffscreenCanvas(wrong ? 1 : size.width, wrong ? 1 : size.height) as OffscreenCanvas & {
+      data: Uint8ClampedArray;
+    };
+    softEraser.outputs.push(out);
+    if (!wrong) {
+      if (source) out.data.set(source);
+      else out.data.fill(255);
+      out.data.set([200, 1, 2, 0], 4);
+    }
+    return out;
+  };
+  return {
+    ...(await importOriginal<typeof import('../../tools/eraser.ts')>()),
+    eraser:
+      ({ bitmap, size }: { bitmap: { data: Uint8ClampedArray }; size: Size }) =>
+      () => [erased(size, bitmap.data)],
+    produceBuiltinEraserCoverage: (size: Size) => erased(size, null, softEraser.refuseCoverage),
+  };
+});
 
 class SoftCanvas {
   readonly data: Uint8ClampedArray;
