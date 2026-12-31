@@ -38,7 +38,11 @@ function page(recentDirect, extras = {}) {
     lanes: {
       recentDirect: lane(recentDirect, extras.recentDirect),
       oldestDirect: lane(extras.oldestDirectRows ?? [], extras.oldestDirect),
-      oldestBroadcast: lane(extras.oldestBroadcastRows ?? [], extras.oldestBroadcast),
+      // The broadcast query returns broadcast rows only.
+      oldestBroadcast: lane(
+        (extras.oldestBroadcastRows ?? []).map((row) => ({ ...row, to_kind: 'broadcast' })),
+        extras.oldestBroadcast
+      ),
     },
   };
 }
@@ -202,12 +206,10 @@ describe('legacy and blank work_item_code links on inbox messages', () => {
     const blank = message(20, { work_item_code: '' });
     const legacy = message(21, { work_item_code: 'PEWORK-R7' });
     const bad = message(22, { work_item_code: 'nope' });
-    const envelope = parsed(
-      page([blank, legacy, bad], { oldestDirectRows: [blank, legacy, bad], oldestBroadcastRows: [bad] })
-    );
+    const envelope = parsed(page([blank, legacy, bad], { oldestDirectRows: [blank, legacy, bad] }));
 
     expect(envelope.messages).toHaveLength(3);
-    expect(envelope.duplicate_rows_removed).toBe(4);
+    expect(envelope.duplicate_rows_removed).toBe(3);
     expect(envelope.work_item_link_diagnostics.map((d) => d.id)).toEqual([20, 22]);
     expect(envelope.unresolved_work_item_links).toBe(1);
   });
