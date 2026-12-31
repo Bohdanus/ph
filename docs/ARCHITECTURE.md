@@ -763,3 +763,20 @@ command's one-shot permit on the exact action immediately before it is dispatche
 permit, no dispatch). It is the Text draft's commit alone, never another tool's, and nothing
 is permitted for a stretch of code: an independent write made meanwhile, from inside the
 build, is refused.
+
+**A Text draft is frozen while a command holds the page.** The command reads the draft once,
+through its own flush, so what is typed, pasted, composed or styled after it was asked for
+must not become that draft (including while it still waits behind an earlier holder, and
+while a released command drains). `TextEditOverlay` refuses native input before the browser
+changes the element (a cancelable `beforeinput`; paste; the keys that break the line or
+commit), says so once through the page's notice, and measures and publishes nothing. An IME
+composition cannot be cancelled: the candidate stays until it ends, then the element shows
+the draft again, and nothing typed meanwhile is queued or replayed. The Text options bar
+refuses the same way while a draft is open (style, colour, decorations, font, Convert,
+Commit, Discard), without writing the preference that would have followed; with no draft
+open a control only sets what the next draft starts from and is not refused. The question is
+asked at the route, not in `setToolArgs`, which hydration and the command's own flush also
+use. The public `commitDirtyTool()` already refuses at its entry, before the three Text
+branches that write nothing (an emptied new draft, a placeholder never typed into, a draft
+naming a layer that is no longer Text), so an independent Save cannot discard a draft
+meanwhile.

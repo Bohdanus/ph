@@ -385,3 +385,57 @@ describe('a replaced Text source', () => {
     expect(test.result.current.store.previewLayers.current[layer.id]).toBeUndefined();
   });
 });
+
+/**
+ * Three drafts that write nothing: a new draft emptied of its text, a placeholder never typed into, and a draft that names a layer
+ * which is no longer a Text layer. A flush closes each of them locally, with no Store write to refuse, so the only thing that can
+ * keep an independent flush (a Save, a click-away) from discarding the draft while a command holds the page is the entry of
+ * `commitDirtyTool` (PEMSG-11339).
+ */
+const draftsThatWriteNothing: Array<[string, Record<string, unknown>]> = [
+  ['a new draft emptied of its text', { text: '', placeholderUntouched: false }],
+  ['a placeholder that was never typed into', { text: 'Type here', placeholderUntouched: true }],
+  ['a draft that names a layer that is not a Text layer', { text: 'Gone', editingLayerId: 'ghost-layer' }],
+];
+
+describe('a Text draft that writes nothing', () => {
+  const open = (test: Setup, patch: Record<string, unknown>) =>
+    test.publishDraft({ rect: { x1: 4, y1: 3, x2: 54, y2: 28 }, ...patch });
+
+  it.each(draftsThatWriteNothing)(
+    'is kept as it is by a public flush while a command holds the page: %s',
+    (_name, patch) => {
+      const test = setup();
+      const draft = open(test, patch);
+      const before = test.live();
+      test.overlayContext.mockClear();
+      const command = takePage('undo');
+
+      expect(flush(test), 'the independent flush is refused').toBeNull();
+      expect(test.result.current.tool.getToolArgs('text'), 'the draft is the very same one').toBe(draft);
+      expect(test.overlayContext, 'the overlay was not cleared').not.toHaveBeenCalled();
+      expect(test.live().history).toBe(before.history);
+      expect(test.live().layers).toBe(before.layers);
+
+      command.release();
+      expect(flush(test), 'and closes it once the command is over').not.toBeNull();
+      expect(test.result.current.tool.getToolArgs('text')).not.toBe(draft);
+      expect(test.overlayContext).toHaveBeenCalled();
+    }
+  );
+
+  it.each(draftsThatWriteNothing)(
+    'is closed by the flush of the command that holds the page, which has nothing to submit: %s',
+    (_name, patch) => {
+      const test = setup();
+      const draft = open(test, patch);
+      const command = takeOwn(test.authority);
+      const owned = vi.fn<OwnedSubmit>((action) => command.permit(action));
+
+      expect(flush(test, owned), 'the command\u2019s own flush is not refused').not.toBeNull();
+      expect(owned, 'nothing was written, so no permit was spent').not.toHaveBeenCalled();
+      expect(test.result.current.tool.getToolArgs('text')).not.toBe(draft);
+      expect(test.overlayContext).toHaveBeenCalled();
+    }
+  );
+});

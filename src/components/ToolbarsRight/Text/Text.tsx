@@ -4,6 +4,7 @@ import { calculateNewRect, canvasRectToLocal as toLocal, sortRect, sortedRectToP
 import { useStore } from '../../../contexts/StoreContext.tsx';
 import { useLayers } from '../../../contexts/useLayer.ts';
 import { useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
+import { refuseWhilePageOperationHeld } from '../../../contexts/foreground-authority.ts';
 import { saveTextToolPreferences } from '../../../util/settings.ts';
 import { canvasToDocumentPos, documentFrameFromSize } from '../../../contexts/document-frame.ts';
 import {
@@ -120,6 +121,13 @@ const Text: React.FC<{}> = () => {
    * the reason this cannot stay a per-handler decision: All Caps and Small Caps change every
    * character's advance, and neither is a field `calculateNewRect` knew about before.
    */
+  /**
+   * A draft is open and a command holds the page (PEWORK-1672, PEMSG-11342): the draft is frozen at what it was when the command was
+   * asked for, so a control that would change it, or discard it, changes nothing, writes no preference for it, and says so. With no
+   * draft open a control only sets what the next draft will start from, and that is not refused.
+   */
+  const draftFrozen = () => editing && refuseWhilePageOperationHeld();
+
   const publishStyle = (
     changes: Partial<typeof toolArgs>,
     {
@@ -127,6 +135,7 @@ const Text: React.FC<{}> = () => {
       transientPreview = false,
     }: { persistPreferences?: boolean; transientPreview?: boolean } = {}
   ) => {
+    if (draftFrozen()) return;
     const baseArgs = getToolArgsForCommit('text') ?? toolArgs;
     const newArgs = { ...baseArgs, ...changes };
     // A cleared fixed leading is removed, not stored as `undefined`: these args are copied into history.
@@ -252,6 +261,7 @@ const Text: React.FC<{}> = () => {
   };
 
   const handleFontFamilyCommit = (fontFamilyValue: string) => {
+    if (draftFrozen()) return;
     saveTextToolPreferences({ fontFamily: fontFamilyValue });
   };
 
@@ -280,17 +290,20 @@ const Text: React.FC<{}> = () => {
    * occupy.
    */
   const handleColorChange = (event: ChangeEvent<HTMLInputElement>) => {
+    if (draftFrozen()) return;
     saveTextToolPreferences({ color: event.target.value });
     onChange({ ...toolArgs, color: event.target.value });
   };
 
   const handleUnderlineToggle = () => {
+    if (draftFrozen()) return;
     const underline = !style.underline;
     saveTextToolPreferences({ underline });
     onChange({ ...toolArgs, underline });
   };
 
   const handleStrikethroughToggle = () => {
+    if (draftFrozen()) return;
     const strikethrough = !style.strikethrough;
     saveTextToolPreferences({ strikethrough });
     onChange({ ...toolArgs, strikethrough });
@@ -317,6 +330,7 @@ const Text: React.FC<{}> = () => {
    * this function was the odd one out rather than the rule being wrong somewhere.
    */
   const applyText = () => {
+    if (refuseWhilePageOperationHeld()) return;
     const scope = commandStatusScope({ documentId, documentRevision, branchRevision, historyIndex, activeLayerId });
     const refuseApply = () =>
       reportCommandRefusal(
@@ -428,6 +442,7 @@ const Text: React.FC<{}> = () => {
    * pixels cannot move; the next text edit fits the bounds to the box again.
    */
   const handleConvert = () => {
+    if (refuseWhilePageOperationHeld()) return;
     const scope = commandStatusScope({ documentId, documentRevision, branchRevision, historyIndex, activeLayerId });
     const report = (refusal: RasterCommandRefusal) => reportCommandRefusal(refusal, scope);
     const draft = editing ? (getToolArgsForCommit('text') ?? toolArgs) : null;
@@ -475,6 +490,7 @@ const Text: React.FC<{}> = () => {
   };
 
   const clear = () => {
+    if (draftFrozen()) return;
     if (toolArgs.editingLayerId) cancelLayerPreview(toolArgs.editingLayerId);
     const { editingLayerId: _editingLayerId, ...persistedArgs } = toolArgs;
     void _editingLayerId;
