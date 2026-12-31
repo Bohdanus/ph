@@ -25,6 +25,61 @@ if (!available)
     probe.stderr || probe.error?.message || ''
   );
 
+function readIfPresent(path) {
+  try {
+    return readFileSync(path, 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ESRCH') return null;
+    throw error;
+  }
+}
+
+function workerState({ pid, start }) {
+  const stat = readIfPresent('/proc/' + pid + '/stat');
+  if (stat === null) return 'gone';
+  const fields = stat.slice(stat.lastIndexOf(')') + 2).trim().split(/\s+/);
+  if (!/^\d+$/.test(fields[19] ?? '')) throw new Error('Unrecognized worker stat');
+  if (fields[19] !== start) return 'reused';
+  if (fields[0] === 'Z' || fields[0] === 'X') return 'exited';
+  return 'running';
+}
+
+function serviceState(unit) {
+  const result = spawnSync(
+    'systemctl',
+    ['--user', 'show', '-p', 'LoadState', '-p', 'ActiveState', '-p', 'ControlGroup', '--', unit],
+    { encoding: 'utf8', timeout: 1000 }
+  );
+  if (result.error) throw result.error;
+  const fields = Object.fromEntries(
+    result.stdout
+      .trim()
+      .split('\n')
+      .map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)])
+  );
+  if (!fields.ActiveState || !fields.LoadState || (result.status !== 0 && fields.LoadState !== 'not-found')) {
+    throw new Error('Cannot observe fixture service: ' + result.stderr);
+  }
+  return fields;
+}
+
+function terminalSnapshot(identity) {
+  const worker = workerState(identity);
+  const service = serviceState(identity.unit);
+  const events = readIfPresent(join('/sys/fs/cgroup', identity.group, 'cgroup.events'));
+  const populated = events === null ? null : /^populated ([01])$/m.exec(events)?.[1];
+  if (populated === undefined) throw new Error('Cannot observe fixture cgroup population');
+  return {
+    worker,
+    service: service.ActiveState,
+    populated,
+    terminal:
+      worker !== 'running' &&
+      ['inactive', 'failed'].includes(service.ActiveState) &&
+      (populated === null || populated === '0'),
+  };
+}
+
 suite('cgroup memory cap', () => {
   function run(dir, code, limit = 96 * 1024 ** 2) {
     const receipt = join(dir, 'receipt.json');
@@ -160,7 +215,8 @@ suite('cgroup memory cap', () => {
 
   it('cleans up its own service when the supervisor is killed', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'e2e-cap-watchdog-'));
-    const marker = join(dir, 'pid');
+    const marker = join(dir, 'identity.json');
+    const pending = marker + '.tmp';
     const child = spawn(
       process.execPath,
       [
@@ -170,30 +226,50 @@ suite('cgroup memory cap', () => {
         '--',
         process.execPath,
         '-e',
-        `require('fs').writeFileSync(${JSON.stringify(marker)}, String(process.pid)); setInterval(() => {}, 1000)`,
+        `const fs = require('node:fs');
+          const stat = fs.readFileSync('/proc/self/stat', 'utf8');
+          const start = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
+          const groups = fs.readFileSync('/proc/self/cgroup', 'utf8');
+          const group = groups.split('\\n').find(line => line.startsWith('0::'))?.slice(3);
+          fs.writeFileSync(${JSON.stringify(pending)}, JSON.stringify({ pid: process.pid, start, group }));
+          fs.renameSync(${JSON.stringify(pending)}, ${JSON.stringify(marker)});
+          setInterval(() => {}, 1000)`,
       ],
       { stdio: 'ignore' }
     );
+    let identity;
     try {
       const deadline = Date.now() + 10000;
       while (!existsSync(marker) && Date.now() < deadline && child.exitCode === null)
         await new Promise((resolveWait) => setTimeout(resolveWait, 50));
       expect(existsSync(marker)).toBe(true);
-      const pid = Number(readFileSync(marker, 'utf8'));
-      child.kill('SIGKILL');
+      const recorded = JSON.parse(readFileSync(marker, 'utf8'));
+      const unit = typeof recorded.group === 'string' ? recorded.group.split('/').at(-1) : '';
+      expect(unit).toMatch(/^ph-e2e-cap-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.service$/);
+      expect(recorded.group).toMatch(/^\/(?:[\w@.:\\-]+\/)*[\w.-]+$/);
+      expect(recorded.group.split('/')).not.toContain('..');
+      expect(Number.isSafeInteger(recorded.pid) && recorded.pid > 1).toBe(true);
+      expect(recorded.start).toMatch(/^\d+$/);
+      expect(workerState(recorded)).toBe('running');
+      const membership = readIfPresent('/proc/' + recorded.pid + '/cgroup');
+      expect(membership?.split('\n')).toContain('0::' + recorded.group);
+      expect(serviceState(unit)).toMatchObject({ ActiveState: 'active', ControlGroup: recorded.group });
+      identity = { ...recorded, unit };
+
+      expect(child.kill('SIGKILL')).toBe(true);
       const stopDeadline = Date.now() + 10000;
-      let alive = true;
-      while (alive && Date.now() < stopDeadline) {
-        try {
-          process.kill(pid, 0);
-        } catch {
-          alive = false;
-        }
-        if (alive) await new Promise((resolveWait) => setTimeout(resolveWait, 50));
+      let snapshot = terminalSnapshot(identity);
+      while (!snapshot.terminal && Date.now() < stopDeadline) {
+        await new Promise((resolveWait) => setTimeout(resolveWait, 50));
+        snapshot = terminalSnapshot(identity);
       }
-      expect(alive).toBe(false);
+      expect(snapshot.terminal, JSON.stringify(snapshot)).toBe(true);
     } finally {
       if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+      if (identity) {
+        // Cleanup is idempotent and only targets the service verified while its worker was running.
+        spawnSync('systemctl', ['--user', 'stop', '--', identity.unit], { timeout: 3000, stdio: 'ignore' });
+      }
       rmSync(dir, { recursive: true, force: true });
     }
   }, 25000);
