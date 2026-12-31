@@ -179,6 +179,8 @@ async function refusedSecondStep(id: string): Promise<Outcome> {
   refusedAllocation = 2;
   const outcome = await watch(hook, () => redo(hook));
   expect(refusedAllocation).toBe(0);
+  // Only the first step's output: the refusal really was the second step's.
+  expect(outcome.created).toBe(1);
   return { ...outcome, accepted: same(hook, accepted) };
 }
 
