@@ -67,9 +67,13 @@ type OperationState = {
   pending: boolean;
   /** Ended for good: released, or the page was reset. */
   ended: boolean;
-  /** Promoted from pending: the owed memory is retried once more when it is told that it may proceed. */
-  promoted: boolean;
-  /** What it was told that it may proceed with, once: a later observer hears the same answer, never a better one. */
+  /**
+   * The one judgement of the operation, made once and never revised: `ready` (it holds the page and nothing earlier remains, with the
+   * owed memory retried once more) or `debt` (unsettled memory remained: the intent failed). Taken at once when nothing was earlier,
+   * and after a promotion only when the page is out of any release callback, so while it waits, is promoted and not yet judged, or
+   * has failed, the operation attaches no child and its command writes nothing. A later observer hears the same answer, never a
+   * better one: a failed intent stays failed after the debt settles, and a fresh command is the way on.
+   */
   settled?: 'ready' | 'debt';
   readonly waiters: Set<(outcome: OperationOutcome) => void>;
 };
@@ -99,6 +103,11 @@ export type HeldOperation = Readonly<{
   /** Whether it still holds the page: false once released, or once the page was reset. */
   isHeld(): boolean;
   pending(): boolean;
+  /**
+   * Whether the promotion was judged healthy and the operation still holds the page: the one predicate that a child's start and a
+   * command's write ask. False while it waits, while it is promoted and not yet judged, and for good once the judgement was `debt`.
+   */
+  ready(): boolean;
   whenReady(notify: (outcome: OperationOutcome) => void): void;
   release(): void;
 }>;
@@ -509,12 +518,9 @@ export class OpenPhysicalScope {
       const second = refusal(false);
       if (second) return { refused: second };
       if (this.#retirements.size > 0) return { refused: 'debt' };
-      const operation: OperationState = {
-        pending: this.#heavy.size > 0,
-        ended: false,
-        promoted: false,
-        waiters: new Set(),
-      };
+      const operation: OperationState = { pending: this.#heavy.size > 0, ended: false, waiters: new Set() };
+      // Nothing was earlier: the debt was retried just now, and the judgement is this one.
+      if (!operation.pending) operation.settled = 'ready';
       const entry: HeavyEntry = { label, accepting: true, children: new Set(), operation };
       this.#heavy.add(entry);
       const owner = (() => {
@@ -530,6 +536,7 @@ export class OpenPhysicalScope {
           owner,
           isHeld: () => !operation.ended,
           pending: () => operation.pending && !operation.ended,
+          ready: () => !operation.ended && operation.settled === 'ready',
           whenReady: (notify: (outcome: OperationOutcome) => void) => {
             if (operation.ended) {
               this.#tell(notify, 'ended', operation);
@@ -552,7 +559,6 @@ export class OpenPhysicalScope {
     const [entry] = this.#heavy;
     if (!entry?.operation?.pending || entry.operation.ended) return;
     entry.operation.pending = false;
-    entry.operation.promoted = true;
     this.#scheduleReady(entry);
   }
 
@@ -569,10 +575,11 @@ export class OpenPhysicalScope {
         });
         return;
       }
-      // Decided once. Whoever asks next, and whenever, is told what the first was told: a debt that was owed when the promotion was
-      // judged is not forgotten by the next observer, and it is retried here and never in a loop.
+      // Judged once, here (a promotion; an operation taken with nothing earlier was judged at its acquisition). Whoever asks next, and
+      // whenever, is told what the first was told: a debt that was owed is not forgotten by the next observer, and it is retried here
+      // and never in a loop.
       if (!operation.settled) {
-        const owed = operation.promoted && (this.retryUnsettledMemory() || this.#retirements.size > 0);
+        const owed = this.retryUnsettledMemory() || this.#retirements.size > 0;
         operation.settled = owed ? 'debt' : 'ready';
       }
       this.#settleWaiters(entry, operation.settled);
@@ -623,7 +630,8 @@ export class OpenPhysicalScope {
     const entry = this.#heavyOwners.get(owner);
     if (
       !entry?.accepting ||
-      entry.operation?.pending ||
+      // Only a judged-ready operation admits a child; the judgement is never revised, so `current` below need not ask again.
+      (entry.operation && entry.operation.settled !== 'ready') ||
       !this.#heavy.has(entry) ||
       this.#reserved.size ||
       this.#decoding.size ||
@@ -637,7 +645,6 @@ export class OpenPhysicalScope {
     let started = false;
     const current = () =>
       entry.accepting &&
-      !entry.operation?.pending &&
       this.#heavy.has(entry) &&
       entry.children.has(child) &&
       !this.#reserved.size &&

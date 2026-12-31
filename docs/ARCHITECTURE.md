@@ -421,6 +421,12 @@ every observer is told that same answer, so a debt that was owed is not turned i
 a later observer, and an operation released between the notice being queued and delivered is
 told `ended`, never a stale `ready`. The authority rechecks, after the page answers, that the
 Store was not unmounted (or remounted) meanwhile, and ends the operation it just took if so.
+The one predicate that a child's start and a command's write ask is `ready()`: the promotion
+was judged healthy. It is false while the operation waits, while it is promoted and not yet
+judged (the judgement runs once the page is out of any release callback), and for good once
+the judgement was `debt`: a failed intent stays failed after the debt settles, nothing may
+begin on it, and the command releases it and a fresh one is issued. An operation taken with
+nothing earlier is judged at its acquisition.
 It is not a queue: a second
 operation is refused, and releasing a pending one removes only itself, never the holder it
 waited for. The page says it is idle only when no heavy entry remains. A Store's authority
