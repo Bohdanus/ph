@@ -18,7 +18,7 @@ import {
 import { canvasToDocumentPoint, documentFrameFromSize, type DocumentFrame } from '../../contexts/document-frame.ts';
 import { clearCanvasBackingStore, resetOverlayAlpha } from '../../util/canvas.ts';
 import { readCanvasImageDataAtLogicalSize } from '../../util/canvas-image-data.ts';
-import { createSelectionRasterOutlineCanvas, type SelectionRasterOutline } from '../../hooks/useSelectionAnts.ts';
+import { withTransientSelectionOutline, type SelectionRasterOutline } from '../../hooks/useSelectionAnts.ts';
 import {
   QUICK_SELECTION_SOURCE_TOOL,
   appendQuickSelectionStrokeSeeds,
@@ -166,9 +166,6 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
   const strokeToleranceRef = useRef<number>(args?.tolerance ?? 0);
   const selectionChangedRef = useRef(false);
   const previewPointsRef = useRef<Point[][] | null>(null);
-  const previewRasterRef = useRef<{ outline: SelectionRasterOutline; x: number; y: number; scale: number } | null>(
-    null
-  );
   const previewAnimationFrameRef = useRef<number | null>(null);
 
   /**
@@ -219,28 +216,24 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
   function refreshPreview(accumulator: QuickSelectionAccumulator): void {
     const { mask, width, height, scale } = accumulator.preview;
     const polygon = createQuickSelectionPolygon(mask, width, height);
+    const previewSize = { width: accumulator.width, height: accumulator.height };
     if (polygon?.rasterMask) {
-      const outline = createSelectionRasterOutlineCanvas(polygon.rasterMask);
-      previewRasterRef.current =
-        outline === null
-          ? null
-          : { outline, x: (polygon.bounds.x - 1) * scale, y: (polygon.bounds.y - 1) * scale, scale };
       previewPointsRef.current = null;
-    } else {
-      previewRasterRef.current = null;
-      previewPointsRef.current =
-        polygon?.points.map((contour) =>
-          contour.map((point) => ({
-            x: Math.min(point.x * scale, accumulator.width),
-            y: Math.min(point.y * scale, accumulator.height),
-          }))
-        ) ?? null;
+      const x = (polygon.bounds.x - 1) * scale;
+      const y = (polygon.bounds.y - 1) * scale;
+      withTransientSelectionOutline(polygon.rasterMask, (outline) =>
+        redrawOverlay({ previewRaster: outline && { outline, x, y, scale }, previewSize })
+      );
+      return;
     }
-    redrawOverlay({
-      previewPoints: previewPointsRef.current,
-      previewRaster: previewRasterRef.current,
-      previewSize: { width: accumulator.width, height: accumulator.height },
-    });
+    previewPointsRef.current =
+      polygon?.points.map((contour) =>
+        contour.map((point) => ({
+          x: Math.min(point.x * scale, accumulator.width),
+          y: Math.min(point.y * scale, accumulator.height),
+        }))
+      ) ?? null;
+    redrawOverlay({ previewPoints: previewPointsRef.current, previewSize });
   }
 
   function schedulePreview(accumulator: QuickSelectionAccumulator): void {
@@ -335,7 +328,6 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
     strokeModeRef.current = null;
     selectionChangedRef.current = false;
     previewPointsRef.current = null;
-    previewRasterRef.current = null;
     releaseIdleWorkspace();
   }, [releaseIdleWorkspace]);
 
@@ -496,7 +488,6 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
       seedSamplerRef.current = seedSampler;
       selectionChangedRef.current = false;
       previewPointsRef.current = null;
-      previewRasterRef.current = null;
 
       dispatch({ type: 'START_SELECTION_DRAFT', payload: { sourceTool: QUICK_SELECTION_SOURCE_TOOL } });
       selectionDraftStartedRef.current = true;
