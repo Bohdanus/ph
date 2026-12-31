@@ -884,6 +884,7 @@ set +e
 output="$(bash -c ${command} 2>&1)"
 status=$?
 printf '%s\\n' "$output"
+printf 'ci-issue-detect: reproduction exited %s\\n' "$status" >&2
 if [ "$status" -eq ${BISECT_SKIP_EXIT_CODE} ] || [ "$status" -ge ${BISECT_ABORT_MIN_EXIT_CODE} ]; then exit "$status"; fi
 if ${infrastructure}; then
   printf 'ci-issue-detect: infrastructure exit %s: no verdict; aborting\\n' "$status" >&2
@@ -898,21 +899,26 @@ exit ${BISECT_SKIP_EXIT_CODE}
 `;
 }
 
-function runEndpointReproduction(revision, label, scriptPath, bisectRoot, run, timeout) {
+function runEndpointReproduction(revision, label, wrapper, bisectRoot, run, timeout) {
   const checkout = run('git', ['checkout', '--detach', revision], { cwd: bisectRoot });
   if (checkout.status !== 0) {
     return { status: 'unavailable', reason: `Could not check out the ${label} endpoint (exit ${checkout.status}).` };
   }
   // The very wrapper `git bisect run` uses, so an endpoint and a trial are never judged by different rules.
-  const result = run('bash', [scriptPath], { cwd: bisectRoot, timeout, maxBuffer: MAX_REPRODUCTION_OUTPUT_BYTES });
+  const result = run('bash', ['-c', wrapper], { cwd: bisectRoot, timeout, maxBuffer: MAX_REPRODUCTION_OUTPUT_BYTES });
   const { status } = result;
-  if (result.error || !Number.isInteger(status) || status < 0 || status >= BISECT_ABORT_MIN_EXIT_CODE) {
-    return { status: 'unavailable', reason: `The reproduction was inconclusive at the ${label} endpoint.` };
+  // The command's own status, as the wrapper reports it. Without that line the wrapper never ran.
+  const exited = /^ci-issue-detect: reproduction exited (\d+)$/m.exec(result.stderr ?? '')?.[1];
+  // An abort, a wrapper that did not start and a command that asked to skip (125) say nothing about the commit.
+  const judged = [0, 1, BISECT_SKIP_EXIT_CODE].includes(status) && exited !== undefined;
+  if (!judged || Number(exited) === BISECT_SKIP_EXIT_CODE) {
+    const seen = exited === undefined ? '' : ` (the command exited ${exited})`;
+    return { status: 'unavailable', reason: `The reproduction was inconclusive at the ${label} endpoint${seen}.` };
   }
   if (label === 'bad' && status !== 1) {
     return {
       status: 'not-reproduced',
-      reason: 'The selected failure signature did not reproduce with exit status 1 at the supplied bad endpoint.',
+      reason: `The selected failure signature did not reproduce with exit status 1 at the supplied bad endpoint (the command exited ${exited}).`,
     };
   }
   if (label === 'good' && status !== 0) {
@@ -992,7 +998,8 @@ export function runBisectForPush(
   const scriptPath = join(sessionRoot, 'bisect-test.sh');
   let bisectStarted = false;
   try {
-    writeFileSync(scriptPath, buildFailureSignatureBisectScript(testScript, expectedFailure));
+    const wrapper = buildFailureSignatureBisectScript(testScript, expectedFailure);
+    writeFileSync(scriptPath, wrapper);
     chmodSync(scriptPath, 0o755);
 
     const clone = run('git', ['clone', '--no-checkout', sourceRoot, bisectRoot], { cwd: sourceRoot });
@@ -1008,9 +1015,9 @@ export function runBisectForPush(
       else symlinkSync(sourceNodeModules, linkPath);
     }
 
-    const badEndpoint = runEndpointReproduction(range.bad, 'bad', scriptPath, bisectRoot, run, bisectTimeoutMs);
+    const badEndpoint = runEndpointReproduction(range.bad, 'bad', wrapper, bisectRoot, run, bisectTimeoutMs);
     if (badEndpoint.status !== 'verified') return { status: badEndpoint.status, reason: badEndpoint.reason };
-    const goodEndpoint = runEndpointReproduction(range.good, 'good', scriptPath, bisectRoot, run, bisectTimeoutMs);
+    const goodEndpoint = runEndpointReproduction(range.good, 'good', wrapper, bisectRoot, run, bisectTimeoutMs);
     if (goodEndpoint.status !== 'verified') return { status: goodEndpoint.status, reason: goodEndpoint.reason };
 
     const checkoutBad = run('git', ['checkout', '--detach', range.bad], { cwd: bisectRoot });
@@ -1283,7 +1290,9 @@ Options:
   --before <sha>      Explicit before boundary for manual analysis; never inferred from Git parents
   --test-script <script>  Failure-specific command for manual bisect only
   --expected-failure <literal>  One line of exact failure text. A commit is bad only when the command exits 1 and
-                      prints it; 124, 126, 127 and signals abort, any other failure gives no verdict
+                      prints it; 124, 126, 127 and signals abort, any other failure gives no verdict.
+                      A tool that reports failures with another status (tsc -b can exit 2) needs a
+                      command that turns that status into 1
 
 Examples:
   # Analyze a failed CI run

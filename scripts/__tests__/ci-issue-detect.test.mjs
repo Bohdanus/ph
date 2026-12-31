@@ -1782,14 +1782,28 @@ describe('runBisectForPush', () => {
     expect(calls.filter((call) => call.command.startsWith('bisect'))).toEqual([]);
   });
 
-  it('does not accept an endpoint whose runner reports a spawn error', () => {
+  it('reports a wrapper that could not be started as inconclusive, not as a finding about the commit', () => {
     const { run: recorded } = recording();
     const run = (cmd, args, opts) =>
-      cmd === 'bash'
-        ? { status: 1, stdout: failureSignature, stderr: '', error: new Error('spawn') }
-        : recorded(cmd, args, opts);
+      cmd === 'bash' ? { status: 127, stdout: '', stderr: 'bash: not found' } : recorded(cmd, args, opts);
 
     expect(bisect(push(), reproduction, { run })).toMatchObject({ status: 'unavailable' });
+  });
+
+  it.each([
+    ['bad', 'if test -f broken; then exit 125; fi'],
+    ['good', `if test -f broken; then printf '%s\\n' '${failureSignature}'; exit 1; else exit 125; fi`],
+  ])('reports a skip at the %s endpoint as inconclusive', (label, script) => {
+    const result = bisect(push(), script);
+
+    expect(result).toMatchObject({ status: 'unavailable' });
+    expect(result.reason).toContain(`${label} endpoint (the command exited 125)`);
+  });
+
+  it('says which status the command gave when the bad endpoint does not qualify', () => {
+    const result = bisect(push(), `printf '%s\\n' '${failureSignature}'; exit 2`);
+
+    expect(result.reason).toContain('(the command exited 2)');
   });
 
   /** Fails for the selected reason from the third commit on, except that one middle commit does something else. */
