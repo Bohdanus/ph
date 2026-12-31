@@ -518,3 +518,58 @@ describe('planReceipt: fail-closed hardening', () => {
     expect(plan({ observations: [noTotal] }).current.reasons).toContain('attempt-job-total-missing');
   });
 });
+
+describe('planReceipt: a job passes only with completed status and success conclusion (PEWORK-1815)', () => {
+  const NAME = 'CI checks';
+  // One required job rewritten on an otherwise green, completed run.
+  const withJob = (patch) => jobs().map((j) => (j.name === NAME ? { ...j, ...patch } : j));
+  const unfinished = [
+    ['in_progress with success', { status: 'in_progress' }],
+    ['queued with success', { status: 'queued' }],
+    ['no status with success', { status: undefined }],
+    ['null status with success', { status: null }],
+    ['status success and no conclusion', { status: 'success', conclusion: undefined }],
+    ['status success and a null conclusion', { status: 'success', conclusion: null }],
+    ['completed with no conclusion', { conclusion: null }],
+  ];
+  const coverage = (r) => r.receipts[0].invariants.find((i) => i.id === 'static-and-unit').requires;
+
+  it('verifies the unmodified control', () => {
+    expect(plan({ observations: [obs({ jobList: withJob({}) })] }).current.verdict).toBe('verified');
+  });
+
+  it.each(unfinished)('does not verify a required job that is %s', (_label, patch) => {
+    const r = plan({ observations: [obs({ jobList: withJob(patch) })] });
+    expect(r.current.verdict).toBe('incomplete');
+    expect(r.current.reasons).toContain('invariant-incomplete:static-and-unit');
+    expect(coverage(r).filter((c) => c.status === 'not-passed')).toEqual([
+      expect.objectContaining({ discovered: 1, passed: 0 }),
+    ]);
+  });
+
+  it.each(unfinished)('a duplicate listing that is %s is the worst one, in either order', (_label, patch) => {
+    const bad = withJob(patch).find((j) => j.name === NAME);
+    for (const jobList of [
+      [...jobs(), bad],
+      [bad, ...jobs()],
+    ]) {
+      expect(plan({ observations: [obs({ jobList })] }).current.verdict).toBe('incomplete');
+    }
+  });
+
+  it('a failure conclusion stays a failure whatever the status says', () => {
+    for (const status of ['completed', 'in_progress', undefined]) {
+      const r = plan({ observations: [obs({ jobList: withJob({ status, conclusion: 'failure' }) })] });
+      expect(coverage(r).map((c) => c.status)).toContain('failed');
+    }
+  });
+
+  it('observations that differ only in a job status conflict instead of collapsing', () => {
+    const done = obs();
+    const running = obs({ jobList: withJob({ status: 'in_progress' }) });
+    const a = plan({ observations: [done, running] });
+    expect(a).toEqual(plan({ observations: [running, done] }));
+    expect(a.findings[0].type).toBe('conflicting-duplicate');
+    expect(a.current.verdict).toBe('incomplete');
+  });
+});

@@ -13,7 +13,8 @@
 //    for an invariant whose jobs were skipped, cancelled, absent or fewer than the
 //    contract expects. "Job green" alone is never positive scope. A job name listed
 //    twice with different conclusions counts as its worst conclusion, so listing order
-//    can never hide a failure.
+//    can never hide a failure. A job passes only with status `completed` AND conclusion
+//    `success`; either one missing or different is not a pass.
 //  - A receipt belongs to one (run id, attempt, tested sha). A passing attempt 2 never
 //    overwrites or inherits attempt 1; every attempt keeps its own receipt. Order of
 //    arrival does not matter: a delayed attempt-1 analysis cannot displace attempt 2.
@@ -82,7 +83,7 @@ export function mapChangedPaths(paths, rules) {
 
 const jobRows = (jobs) =>
   (jobs ?? [])
-    .map((j) => [String(j?.name), String(j?.conclusion ?? j?.status ?? ''), platformOf(j ?? {})])
+    .map((j) => [String(j?.name), String(j?.conclusion ?? ''), String(j?.status ?? ''), platformOf(j ?? {})])
     .sort((a, b) => sortStr(a.join('|'), b.join('|')));
 
 // The digest covers everything that can change a verdict, so two observations of one
@@ -123,9 +124,15 @@ const WORST = [
   'pending',
   '',
 ];
+// A status is never a result. Success also needs a completed job; a non-success conclusion is kept as reported.
+function jobConclusion(job) {
+  const conclusion = String(job.conclusion ?? '');
+  return conclusion === 'success' && job.status !== 'completed' ? '' : conclusion;
+}
+
 /** Effective conclusion of a name listed more than once: success only if every listing succeeded. */
 function effectiveConclusion(listings) {
-  const concl = listings.map((j) => String(j.conclusion ?? j.status ?? ''));
+  const concl = listings.map(jobConclusion);
   if (concl.every((c) => c === 'success')) return 'success';
   const rank = (c) => (WORST.includes(c) ? WORST.indexOf(c) : WORST.length);
   return concl.filter((c) => c !== 'success').sort((a, b) => rank(a) - rank(b) || sortStr(a, b))[0];
