@@ -750,3 +750,16 @@ geometry the preview draws` pins the gesture-to-commit relation, and `renders a
 committed shape at its preview bounds through a non-zero frame` pins the
 renderer side. Keep a non-zero frame in both cases; a zero origin hides a
 dropped offset.
+
+**A refused write consumes nothing.** `createLayerFromTool()` and `replaceLayerSource()`
+answer a layer only when the Store accepted the exact action they dispatched
+(`wasDocumentEditAccepted`). Refused, the Text draft, the overlay, the preview, the timeline
+and the pixels stay as they were, and only the raster the call itself built, which is
+private until published, is given back. Both refuse before they build anything while a file
+opens, a release runs, or a semantic command that is not the flush holds the page (they
+ask `refusesEdits`, which says so for every layer writer). The command's own Text flush
+passes `owned` through `commitDirtyTool` to the two leaves: a submit that spends the
+command's one-shot permit on the exact action immediately before it is dispatched (no
+permit, no dispatch). It is the Text draft's commit alone, never another tool's, and nothing
+is permitted for a stretch of code: an independent write made meanwhile, from inside the
+build, is refused.
