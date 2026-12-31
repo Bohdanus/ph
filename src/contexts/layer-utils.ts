@@ -355,15 +355,15 @@ export const withRecordedName = <T extends { name: string }>(layer: T, { layerNa
  * because switching a row back on brings its name back. Undone rows are past the cursor and are dropped by the
  * next edit.
  */
-export const issuedLayerNames = (history: ReadonlyArray<{ layerName?: string }>, historyIndex: number): string[] =>
-  history.slice(0, historyIndex + 1).flatMap(({ layerName }) => (layerName === undefined ? [] : [layerName]));
-
-/**
- * The name a layer has once its source is replaced by `replacement`. A type layer keeps its own:
- * editing or converting its text is not a rename, and the user may have chosen the name.
- */
-export const nameAfterSourceReplacement = (layer: Layer, replacement: Layer): string =>
-  replacement.source?.kind === 'tool' && replacement.source.args.toolName === 'text' ? layer.name : replacement.name;
+export const issuedLayerNames = (
+  history: ReadonlyArray<{ layerName?: string; documentSource?: { layers: LayersRecord } }>,
+  historyIndex: number
+): string[] =>
+  history.slice(0, historyIndex + 1).flatMap(({ layerName, documentSource }) => {
+    // An opened file's layers came with their names: they are issued too.
+    const opened = Object.values(documentSource?.layers ?? {}).map((layer) => layer.name);
+    return layerName === undefined ? opened : [layerName, ...opened];
+  });
 
 export function createLayerSource({
   layerId: idFromHistory,

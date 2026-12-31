@@ -13,8 +13,9 @@ import Footer from '../../components/Footer/Footer.tsx';
 import { replayDurableDocument } from '../durable-replay.ts';
 import { legacyHistoryToDurable } from '../history-adapter.ts';
 import { replayHistory } from '../history-replay.ts';
-import { createInsertionAnchors, createLayerSource, getSortedLayersArray } from '../layer-utils.ts';
+import { createInsertionAnchors, createLayerSource, getSortedLayersArray, issuedLayerNames } from '../layer-utils.ts';
 import type { HistoryItem } from '../history-types.ts';
+import type { LayersRecord } from '../layer-types.ts';
 import type { ToolArgs } from '../tool-types.ts';
 import { toolProcessors } from '../../tools/toolProcessors.ts';
 import { NEW_LAYER_ACTION, RENAME_LAYER_ACTION } from '../../util/constants.ts';
@@ -337,6 +338,29 @@ describe('generated names from every creating command', () => {
     });
 
     expect(state().layers[id]!.name).not.toBe(issued);
+  });
+
+  it('does not renumber a shape each time its source is edited', async () => {
+    const id = await drawShape();
+    const name = state().layers[id]!.name;
+
+    for (const colour of ['#ff0000', '#00ff00', '#0000ff']) {
+      act(() => {
+        commands().replaceLayerSource(id, { kind: 'tool', ...shapeSource(colour) });
+      });
+    }
+
+    expect(state().layers[id]!.name).toBe(name);
+  });
+
+  it('reserves the names an opened file came with', () => {
+    const layers = { first: { name: 'Blank 2' }, second: { name: 'Sky' } } as unknown as LayersRecord;
+
+    expect(issuedLayerNames([{ documentSource: { layers } }, { layerName: 'shape 3' }], 1)).toEqual([
+      'Blank 2',
+      'Sky',
+      'shape 3',
+    ]);
   });
 
   // The durable model's source edit carries no name, so only the store's replay is compared here.

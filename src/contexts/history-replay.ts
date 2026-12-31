@@ -12,7 +12,6 @@ import {
   createLayerOperation,
   createInsertionAnchors,
   insertLayerRecordAfter,
-  nameAfterSourceReplacement,
   reorderLayers,
   withRecordedName,
 } from './layer-utils.ts';
@@ -511,7 +510,6 @@ export function replayHistory(
         ...layers,
         [layerId]: {
           ...layer,
-          name: nameAfterSourceReplacement(layer, withRecordedName(replacement, item)),
           pos: { ...replacement.pos },
           source: replacement.source,
           bitmap: replacement.bitmap,

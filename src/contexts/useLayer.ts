@@ -37,7 +37,6 @@ import {
   createLayerSource,
   issuedLayerNames,
   deriveLayerNameAndOrder,
-  nameAfterSourceReplacement,
   getSortedLayersArray,
   insertLayerRecordAfter,
 } from './layer-utils.ts';
@@ -1109,15 +1108,13 @@ export const useLayers = () => {
     // Render the replacement before returning it so export uses the same source and raster.
     let rebuilt: Layer;
     try {
-      const issuedNames = namesInHistory();
-      rebuilt = createLayerSource({ layerId: id, layers: currentLayers, source: nextSource, issuedNames });
+      rebuilt = createLayerSource({ layerId: id, layers: currentLayers, source: nextSource });
     } catch (error) {
       console.error('Unable to render a replacement layer source', error);
       return null;
     }
     return {
       ...layer,
-      name: nameAfterSourceReplacement(layer, rebuilt),
       source: rebuilt.source,
       pos: { ...rebuilt.pos },
       bitmap: rebuilt.bitmap,
@@ -1150,7 +1147,6 @@ export const useLayers = () => {
     delete previewLayersRef.current[id];
     const item = {
       layerId: id,
-      layerName: nextLayer.name,
       actionName: REPLACE_LAYER_SOURCE_ACTION,
       args: { source: nextLayer.source },
     } as const;
