@@ -101,6 +101,16 @@ const OUTDATED_REASON = 'Adding a photo became unavailable while it was loading.
 const MEMORY_UNCONFIRMED_REASON =
   'Memory used for this photo could not be confirmed freed. Save your work and reload before opening or adding another photo.';
 
+/** Frees `backing`, throwing only while it is not known to be freed: a reset can report an error after it took effect. */
+function releaseBacking(backing: FreshBacking | undefined): void {
+  try {
+    backing?.release();
+  } catch (error) {
+    if (!backing?.settled) throw error;
+    console.error('A canvas was freed, but its reset reported an error', error);
+  }
+}
+
 /** Whether an add got as far as asking for a producer's memory: from then on a failure can never be taken for "nothing started". */
 interface AddProgress {
   began: boolean;
@@ -206,6 +216,8 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
       let untracked: ImageBitmap | null = null;
       // Set when a cleanup step failed or a staged canvas could not be freed: memory the ledger still charges is not known to be gone.
       let cleanupUncertain = false;
+      /** Returns what a refused New still holds, once a later retry of its canvas's receipt has freed it. */
+      let returnOnReset: (() => void) | undefined;
 
       const startedAtRevision = documentImportRevision();
       // An Open, New, drop or recovery asked for from here on was chosen after this photo, so it wins.
@@ -328,8 +340,11 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
         /** The new document, under the id chosen for it. */
         let documentPayload: (id: string) => ReturnType<typeof makeDocumentPayload>;
         if (incoming.kind === 'blank') {
-          if (pageView().retryUnsettledMemory())
-            throw new Error('New image refused: physical memory remains unsettled');
+          const unsettled = 'New image refused: physical memory remains unsettled';
+          if (pageView().retryUnsettledMemory()) throw new Error(unsettled);
+          // The retry runs other commands' settlement callbacks, which can end what this New was asked for or leave new debt.
+          refuseIfStale(admission);
+          if (pageView().hasUnsettledMemory()) throw new Error(unsettled);
           // Nothing to read or decode: the pixels of its one layer are the whole raster, and they were reserved above. The
           // canvas is held before anything is done to it and the bitmap the moment it exists, so a failure from here on
           // either frees what was made or keeps it charged.
@@ -347,7 +362,7 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
           if (!pageView().claimFreshBacking(moved)) throw new Error('The new image returned a known backing.');
           bitmap = moved;
           // Before any canvas is staged for the document, so the two are never held at once.
-          blankSource.release();
+          releaseBacking(blankSource);
           const blank = blankDocument(layer, moved, incoming.params);
           size = blank.size;
           documentPayload = (id) => ({
@@ -514,15 +529,24 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
           const closed = attempt(() => {
             bitmap?.close();
           });
-          const reset = attempt(() => blankSource?.release());
+          const reset = attempt(() => releaseBacking(blankSource));
           if (chargedId && disposed && cancelled && closed && reset)
             attempt(() => registry.settleDocumentReleases(chargedId));
           // Likewise a reservation not yet adopted stays charged if its bitmap would not close or its canvas would not reset.
-          if (closed && reset) {
-            attempt(() => {
-              if (ticket?.state === 'pending') ticket.fail();
-              if (ticket?.state === 'cancelled') ticket.decodeSettled();
-            });
+          const failTicket = () => {
+            if (ticket?.state === 'pending') ticket.fail();
+            if (ticket?.state === 'cancelled') ticket.decodeSettled();
+          };
+          if (closed && reset) attempt(failTicket);
+          // Only the canvas is left (nothing is staged until it has been reset), so what this New holds can still be returned.
+          else if (closed && faults.length === 1) {
+            returnOnReset = () => {
+              failTicket();
+              scratch?.drained();
+              if (outgoingHold && !outgoingHold.rollback()) {
+                console.error('Outgoing photo accounting stayed charged because its rollback was not settled');
+              }
+            };
           }
         }
         if (faults.length) {
@@ -594,7 +618,13 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
           if (!cleanupUncertain && !outgoingCommitUncertain && pageView().hasUnsettledMemory()) custody?.();
           reportMemoryUnconfirmed();
         };
-        if (stagedSurfaces) {
+        if (returnOnReset) {
+          // Everything stays charged, and the custody goes back as it does for staged canvases: a later command retries the
+          // same receipt, and the charges are returned when that frees the canvas.
+          blankSource!.whenSettled(returnOnReset);
+          custody?.();
+          reportMemoryUnconfirmed();
+        } else if (stagedSurfaces) {
           try {
             stagedSurfaces.whenSettled(drain, reportStagedDebt);
           } catch (fault) {

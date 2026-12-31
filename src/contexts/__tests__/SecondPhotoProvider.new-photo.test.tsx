@@ -14,6 +14,8 @@ import { useEffect, useSyncExternalStore } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const staging = vi.hoisted(() => ({ fail: false }));
+/** What the seeded photo's workspace holds on the internal clipboard. */
+const seed = vi.hoisted(() => ({ clipboard: null as unknown }));
 vi.mock('../../util/document-surfaces.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../util/document-surfaces.ts')>();
   return {
@@ -34,6 +36,7 @@ import { NEW_LAYER_ACTION } from '../../util/constants.ts';
 import { getAssetRegistry } from '../asset-registry.ts';
 import { setExportMemoryPolicy } from '../export-memory-gate.ts';
 import { disposeDisplayBacking } from '../display-backing.ts';
+import { noteDocumentRequest } from '../../hooks/document-requests.ts';
 import { blankDocument, drawBlankLayer } from '../new-document.ts';
 import { pageView } from '../open-physical-scope.ts';
 import { installTestOnlySecondPhotoProfile } from '../second-photo-open-admission.ts';
@@ -74,7 +77,12 @@ function Harness() {
             payload: {
               documentId: 'photo-a',
               history: first.history,
-              updates: { ...first.updates, fileName: 'a.png', toolName: 'reposition' },
+              updates: {
+                ...first.updates,
+                fileName: 'a.png',
+                toolName: 'reposition',
+                selectionClipboard: seed.clipboard as never,
+              },
             },
           });
         }}
@@ -162,6 +170,7 @@ const nothingCharged = () => ({
 
 beforeEach(() => {
   staging.fail = false;
+  seed.clipboard = null;
   vi.stubGlobal('devicePixelRatio', 1);
   vi.stubGlobal('ImageBitmap', Bitmap);
   vi.spyOn(OffscreenCanvas.prototype, 'transferToImageBitmap').mockImplementation(function (this: OffscreenCanvas) {
@@ -287,42 +296,186 @@ describe('File > New beside the open photo', () => {
     expect(screen.getByTestId('custody').textContent).toBe('free');
   });
 
-  it('keeps the memory charged and the custody taken while that canvas cannot be reset', async () => {
+  /** Makes the canvas's `axis` refuse to be set while `stuck.on`, so that its reset cannot be confirmed. */
+  function holdAxis(canvas: OffscreenCanvas, axis: 'width' | 'height', stuck: { on: boolean }): void {
+    let size = canvas[axis];
+    Object.defineProperty(canvas, axis, {
+      configurable: true,
+      get: () => size,
+      set: (next: number) => {
+        if (stuck.on) throw new Error('the canvas would not reset');
+        size = next;
+      },
+    });
+  }
+
+  it.each(['width', 'height'] as const)(
+    'keeps everything charged while the %s of that canvas will not reset, and returns it once a retry frees it',
+    async (axis) => {
+      await renderEditor();
+      const before = live();
+      const charged = nothingCharged();
+      const stuck = { on: true };
+      const transfer = vi.mocked(OffscreenCanvas.prototype.transferToImageBitmap);
+      transfer.mockImplementationOnce(function (this: OffscreenCanvas) {
+        holdAxis(this, axis, stuck);
+        throw new Error('no bitmap');
+      });
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+      click('New');
+      await answerNewDialog(7, 5);
+
+      expect(await screen.findByText(/no bitmap/)).toBeInTheDocument();
+      expect(live()).toEqual(before);
+      const held = nothingCharged();
+      expect(held.openReservations).toBeGreaterThan(0);
+      expect(held.availableBytes).toBeLessThan(charged.availableBytes);
+
+      // A New asked for meanwhile starts nothing: it reads no pixels, takes no room and changes neither photo.
+      click('New');
+      await answerNewDialog(6, 6);
+      await waitFor(() => expect(screen.queryByTestId('new-image-dialog')).not.toBeInTheDocument());
+      expect(transfer).toHaveBeenCalledTimes(1);
+      expect(live()).toEqual(before);
+
+      // A later command retries the same receipt: while the reset still fails nothing is credited.
+      act(() => {
+        pageView().retryUnsettledMemory();
+      });
+      expect(nothingCharged()).toEqual(held);
+
+      stuck.on = false;
+      act(() => {
+        pageView().retryUnsettledMemory();
+      });
+      expect(pageView().hasUnsettledMemory()).toBe(false);
+      expect(nothingCharged()).toEqual(charged);
+      click('Probe custody');
+      expect(screen.getByTestId('custody').textContent).toBe('free');
+
+      click('New');
+      await answerNewDialog(7, 5);
+      await waitFor(() => expect(live().sessions).toBe(2));
+    }
+  );
+
+  it('opens the new image when the canvas was freed although its reset reported an error', async () => {
     await renderEditor();
-    const before = live();
-    const charged = nothingCharged();
-    let stuck = true;
+    const moved = vi.mocked(OffscreenCanvas.prototype.transferToImageBitmap).getMockImplementation()!;
     vi.mocked(OffscreenCanvas.prototype.transferToImageBitmap).mockImplementation(function (this: OffscreenCanvas) {
+      const bitmap = moved.call(this);
       let width = this.width;
       Object.defineProperty(this, 'width', {
         get: () => width,
         set: (next: number) => {
-          if (stuck) throw new Error('the canvas would not reset');
           width = next;
+          throw new Error('reported after the reset');
         },
       });
-      throw new Error('no bitmap');
+      return bitmap;
+    });
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    click('New');
+    await answerNewDialog(7, 5);
+
+    await waitFor(() => expect(live().sessions).toBe(2));
+    expect(logged.mock.calls.some(([message]) => String(message).includes('its reset reported an error'))).toBe(true);
+    await waitFor(() => expect(ledger.snapshot().openReservations).toBe(0));
+    click('Probe custody');
+    expect(screen.getByTestId('custody').textContent).toBe('free');
+  });
+
+  it.each(['constructor', 'context', 'fill'] as const)(
+    'gives back every byte when the canvas fails at its %s',
+    async (step) => {
+      await renderEditor();
+      const before = live();
+      const charged = nothingCharged();
+      const made: OffscreenCanvas[] = [];
+      const Canvas = OffscreenCanvas;
+      const getContext = Canvas.prototype.getContext;
+      if (step === 'constructor') {
+        vi.stubGlobal(
+          'OffscreenCanvas',
+          class extends Canvas {
+            constructor(width: number, height: number) {
+              if (width === 7 && height === 5) throw new Error('canvas constructor failed');
+              super(width, height);
+            }
+          }
+        );
+      } else {
+        vi.spyOn(Canvas.prototype, 'getContext').mockImplementation(function (this: OffscreenCanvas, ...args) {
+          const context = Reflect.apply(getContext, this, args) as OffscreenCanvasRenderingContext2D;
+          if (this.width !== 7 || this.height !== 5) return context;
+          made.push(this);
+          if (step === 'context') throw new Error('canvas context failed');
+          vi.spyOn(context, 'fillRect').mockImplementation(() => {
+            throw new Error('canvas fill failed');
+          });
+          return context;
+        });
+      }
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+      click('New');
+      await answerNewDialog(7, 5);
+
+      expect(await screen.findByText(new RegExp(`canvas ${step} failed`))).toBeInTheDocument();
+      expect(made.map((canvas) => [canvas.width, canvas.height])).toEqual(step === 'constructor' ? [] : [[0, 0]]);
+      expect(live()).toEqual(before);
+      await waitFor(() => expect(nothingCharged()).toEqual(charged));
+      click('Probe custody');
+      expect(screen.getByTestId('custody').textContent).toBe('free');
+    }
+  );
+
+  it('allocates nothing when settling an older canvas ends what this New was asked for', async () => {
+    await renderEditor();
+    const before = live();
+    const charged = nothingCharged();
+    const registry = getAssetRegistry();
+    const generationOf = registry.getDocumentGeneration.bind(registry);
+    let tries = 0;
+    // Debt that appears once this New is already decoding; its own retry settles it, and that settlement asks for another open.
+    vi.spyOn(registry, 'getDocumentGeneration').mockImplementationOnce((id) => {
+      pageView().retire({}, () => {
+        if (++tries === 1) return false;
+        noteDocumentRequest();
+        return true;
+      });
+      return generationOf(id);
     });
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
 
     click('New');
     await answerNewDialog(7, 5);
 
-    expect(await screen.findByText(/no bitmap/)).toBeInTheDocument();
+    expect(await screen.findByText(/Another open or new image was started/)).toBeInTheDocument();
+    expect(tries).toBe(2);
+    expect(OffscreenCanvas.prototype.transferToImageBitmap).not.toHaveBeenCalled();
     expect(live()).toEqual(before);
-    expect(ledger.snapshot().availableBytes).toBeLessThan(charged.availableBytes);
-    click('Probe custody');
-    expect(screen.getByTestId('custody').textContent).toBe('taken');
+    await waitFor(() => expect(nothingCharged()).toEqual(charged));
+  });
 
-    // The page retries the same receipt, and once the reset works the canvas is gone. The reservation stays until a reload,
-    // as it does for a bitmap that will not close.
-    stuck = false;
-    act(() => {
-      pageView().retryUnsettledMemory();
-    });
-    expect(pageView().hasUnsettledMemory()).toBe(false);
-    // This ledger is left holding that reservation on purpose; let the next test install its own.
-    vi.spyOn(ledger, 'snapshot').mockReturnValue({ ...ledger.snapshot(), liveAllocations: 0, openReservations: 0 });
+  it('leaves the internal clipboard with the workspace', async () => {
+    const clip = {
+      bitmap: new Bitmap(2, 2),
+      copiedAt: 1,
+      name: 'clip',
+      pos: { x: 0, y: 0 },
+      sourceSelectionId: 'selection',
+    };
+    seed.clipboard = clip;
+    await renderEditor();
+
+    click('New');
+    await answerNewDialog(7, 5);
+
+    await waitFor(() => expect(live().sessions).toBe(2));
+    expect(mounted!.getCurrentState().selectionClipboard).toBe(clip);
   });
 
   it('refuses a third image and keeps both, while the memory of only one other can be counted', async () => {
