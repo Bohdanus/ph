@@ -36,12 +36,14 @@ and models API, and the installed Kilo model metadata agreed. The Kilo `:free` a
 limits are unverified: they get no reasoning parameter and keep the ordinary output budget. Add a
 route to the table in `scripts/lib/free-model-policy.mjs` only after verifying it the same way.
 
-A Nemotron route is held as `provider_outage` for 3 hours only when the provider says it cannot serve
-the model: HTTP 404, 502 or 503, a typed `provider_overloaded` or `provider_unavailable` error, or a
-model-attributable 429 or 5xx. Length cutoffs, empty or unfinished answers, timeouts (including 408
-and 504), account limits, failures without a status or attribution, and a route that answers on its
-retry create no such hold. The general failure counters described under [Routing](#routing) are
-separate. A hold does not change the route's profile: releasing it restores the same request.
+A Nemotron route is held as `provider_outage` for 3 hours only when the provider says it cannot serve the
+model: 502 or 503, a typed `provider_overloaded` or `provider_unavailable` error, or a 404, 429 or 5xx
+attributed to the model or an upstream provider. A status carried as `error.code` in an HTTP 200 body
+counts the same. An unattributed 404 can be an account setting, so it creates no hold. Length cutoffs,
+empty or unfinished answers, timeouts (including 408 and 504), account limits, failures without a status
+or attribution, and a route that answers on its retry create no such hold. The general failure counters
+described under [Routing](#routing) are separate. A hold does not change the route's profile: releasing
+it restores the same request.
 
 For Solar Mini 4.5, request high reasoning where supported, a minimum 4,096-token response budget, and a
 30-minute inference timeout. The runner defaults Solar Mini 4.5 to 4,096 tokens; an explicit higher budget

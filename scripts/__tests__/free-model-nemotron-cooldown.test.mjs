@@ -47,17 +47,19 @@ const answer = () =>
 const failure = (status, metadata) => reply({ error: { message: 'upstream failed', metadata } }, status);
 const choice = (content, finishReason, error) =>
   reply({ model: ULTRA, choices: [{ message: { content }, finish_reason: finishReason, ...(error && { error }) }] });
+/** A failure reported after HTTP 200 was committed: the status is only in the body. */
+const inBody = (code, metadata) => reply({ error: { code, message: 'upstream failed', metadata } });
+const quotaLeft = (remaining) =>
+  reply({ data: { free_model_daily_requests: { remaining, limit: 50, used: 50 - remaining } } });
 const timedOut = () => {
   throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
 };
 
 /** Mocked catalogs, a positive OpenRouter quota and scripted completions. Nothing reaches the network. */
-function mockProviders(completions = [], pricing = { prompt: '0', completion: '0' }) {
+function mockProviders(completions = [], { pricing = { prompt: '0', completion: '0' }, laterQuota } = {}) {
   const requests = [];
   const fetchImpl = async (url, init = {}) => {
-    if (url.endsWith('/key')) {
-      return reply({ data: { free_model_daily_requests: { remaining: 40, limit: 50, used: 10 } } });
-    }
+    if (url.endsWith('/key')) return requests.length > 0 && laterQuota ? laterQuota() : quotaLeft(40);
     if (url.endsWith('/chat/completions')) {
       requests.push({ body: JSON.parse(init.body), signal: init.signal });
       return (completions.length > 1 ? completions.shift() : completions[0])();
@@ -225,7 +227,7 @@ describe('Nemotron adapter payloads', () => {
 
   it('sends nothing when the Nemotron route is no longer exactly free', async () => {
     await withTempDir(async (directory) => {
-      const { fetchImpl, requests } = mockProviders([answer], { prompt: '0.0000001', completion: '0' });
+      const { fetchImpl, requests } = mockProviders([answer], { pricing: { prompt: '0.0000001', completion: '0' } });
       await expect(run(directory, { fetchImpl })).rejects.toThrow(/No verified free model route matches/);
       expect(requests).toEqual([]);
     });
@@ -244,6 +246,16 @@ describe('Nemotron cooldown is for outages only', () => {
     ['a timeout behind a bad gateway', () => failure(502, { error_type: 'timeout' })],
     ['the account rate limit', () => failure(429, { limit_source: 'openrouter_free_tier_per_minute' })],
     ['a generic server error', () => failure(500)],
+    ['a 404 that names no provider, as an account setting gives', () => failure(404)],
+    ['a typed not-found that names no provider', () => failure(404, { error_type: 'not_found' })],
+    ['a gateway timeout inside HTTP 200', () => inBody(504, UPSTREAM)],
+    ['a generic server error inside HTTP 200', () => inBody(500)],
+    ['an unattributed rate limit inside HTTP 200', () => inBody(429)],
+    ['the account rate limit inside HTTP 200', () => inBody(429, { limit_source: 'openrouter_free_tier_per_minute' })],
+    [
+      'a platform limit that also names a provider',
+      () => inBody(429, { limit_source: 'openrouter_free_tier_per_minute', ...UPSTREAM }),
+    ],
   ])('does not hold the route after %s', async (_name, completion) => {
     await withTempDir(async (directory) => {
       const { fetchImpl } = mockProviders([completion]);
@@ -255,7 +267,11 @@ describe('Nemotron cooldown is for outages only', () => {
   it.each([
     ['is down', () => failure(502)],
     ['is unavailable', () => failure(503)],
-    ['has no endpoint', () => failure(404)],
+    ['cannot find the model upstream', () => failure(404, UPSTREAM)],
+    ['reports a bad gateway inside HTTP 200', () => inBody(502)],
+    ['reports no capacity inside an HTTP 200 choice', () => choice('', 'error', { code: 503 })],
+    ['drops an answer part-way with a bad gateway', () => choice('partial', 'error', { code: 502 })],
+    ['is rate limited upstream inside HTTP 200', () => inBody(429, UPSTREAM)],
     ['fails upstream', () => failure(500, UPSTREAM)],
     ['is rate limited upstream', () => failure(429, UPSTREAM)],
     ['reports overload mid-answer', () => choice('', 'error', { metadata: { error_type: 'provider_overloaded' } })],
@@ -263,6 +279,17 @@ describe('Nemotron cooldown is for outages only', () => {
   ])('holds the route when the provider %s', async (_name, completion) => {
     await withTempDir(async (directory) => {
       const { fetchImpl } = mockProviders([completion]);
+      await expect(run(directory, { fetchImpl })).rejects.toThrow(/No free model completed/);
+      expect(await isHeld(directory)).toBe(true);
+    });
+  });
+
+  it.each([
+    ['cannot be read', () => reply({}, 500)],
+    ['reports nothing left', () => quotaLeft(0)],
+  ])('holds an upstream rate limit even when the quota afterwards %s', async (_name, laterQuota) => {
+    await withTempDir(async (directory) => {
+      const { fetchImpl } = mockProviders([() => failure(429, UPSTREAM)], { laterQuota });
       await expect(run(directory, { fetchImpl })).rejects.toThrow(/No free model completed/);
       expect(await isHeld(directory)).toBe(true);
     });
@@ -290,10 +317,39 @@ describe('Nemotron cooldown is for outages only', () => {
         expect(await attempt(async () => ({ error: 'completion exceeded 900000 ms' }))).toBe(false);
         expect(await attempt(async () => Promise.reject(new Error('timed out')))).toBe(false);
         expect(await attempt(async () => ({ error: 'gateway', status: 504, modelAttributable: true }))).toBe(false);
+        expect(await attempt(async () => ({ error: 'not found', status: 404 }))).toBe(false);
         expect(await attempt(async () => ({ error: 'unavailable', status: 503 }))).toBe(true);
       });
     }
   );
+
+  it.each(ADAPTER_ROUTES)('holds the %s route for a 404 about the model', async (provider, model, name, extra) => {
+    await withTempDir(async (directory) => {
+      const adapter = async () => ({ error: 'model not found', status: 404, modelAttributable: true });
+      const options = { fetchImpl: mockProviders().fetchImpl, provider, [name]: adapter, ...extra };
+      await expect(run(directory, options)).rejects.toThrow(/No free model completed/);
+      expect(await isHeld(directory, provider, model)).toBe(true);
+    });
+  });
+
+  it.each([
+    [true, { errorType: 'provider_overloaded' }],
+    [true, { errorType: 'provider.unavailable' }],
+    [true, { errorType: 'model.overloaded' }],
+    [false, { errorType: 'timeout', status: 502 }],
+    [false, { errorType: 'provider.timeout', status: 503 }],
+    [false, { errorType: 'provider.error' }],
+  ])('reads the typed OpenCode error: held %s for %o', async (held, fields) => {
+    const failed = { error: 'failed', ...fields };
+    const thrown = Object.assign(new Error('failed'), fields);
+    for (const runOpenCode of [async () => failed, async () => Promise.reject(thrown)]) {
+      await withTempDir(async (directory) => {
+        const options = { fetchImpl: mockProviders().fetchImpl, provider: 'opencode', opencodeCommand: 'fake' };
+        await expect(run(directory, { ...options, runOpenCode })).rejects.toThrow(/No free model completed/);
+        expect(await isHeld(directory, 'opencode', OPENCODE_ULTRA)).toBe(held);
+      });
+    }
+  });
 
   it('does not hold the OpenCode route when the account quota is spent', async () => {
     await withTempDir(async (directory) => {

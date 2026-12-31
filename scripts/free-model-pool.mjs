@@ -1700,7 +1700,7 @@ export async function runOpenCodeCompletion({
   }
 }
 
-const ROUTE_DOWN_STATUSES = new Set([404, 502, 503]);
+const ROUTE_DOWN_STATUSES = new Set([502, 503]);
 const ROUTE_DOWN_ERROR_TYPES = ['provider_overloaded', 'provider_unavailable'];
 const TIMEOUT_STATUSES = new Set([408, 504]);
 
@@ -1711,7 +1711,40 @@ const TIMEOUT_STATUSES = new Set([408, 504]);
 function isRouteOutage({ status, modelAttributable = false, errorTypes = [] }) {
   if (TIMEOUT_STATUSES.has(status) || errorTypes.includes('timeout')) return false;
   if (ROUTE_DOWN_STATUSES.has(status) || errorTypes.some((type) => ROUTE_DOWN_ERROR_TYPES.includes(type))) return true;
-  return modelAttributable && (status === 429 || status >= 500 || errorTypes.includes('rate_limit_exceeded'));
+  // A 404 can also come from an account setting, so like a 429 or 5xx it counts only when attributed.
+  return (
+    modelAttributable &&
+    (status === 404 || status === 429 || status >= 500 || errorTypes.includes('rate_limit_exceeded'))
+  );
+}
+
+/** What an OpenRouter failure says about the route. After HTTP 200 is committed, the status is in the body. */
+function openRouterRouteFailure(response, payload) {
+  const bodyStatus =
+    response.status === 200
+      ? responseErrorObjects(payload)
+          .map((error) => Number(error.code))
+          .find((code) => code >= 400 && code <= 599)
+      : undefined;
+  const status = bodyStatus ?? response.status;
+  return {
+    status,
+    modelAttributable:
+      isModelAttributableOpenRouterFailure(response, payload) ||
+      ((bodyStatus !== undefined || status === 404) && hasUpstreamProviderMetadata(payload)),
+    errorTypes: normalizedOpenRouterErrorTypes(payload),
+  };
+}
+
+/** OpenCode gives one `errorType`, dotted or not: `provider.overloaded`, `provider_overloaded`, `timeout`. */
+function openCodeRouteFailure({ status, modelAttributable, errorType }) {
+  const type = String(errorType ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[.-]/g, '_');
+  const name = /^(?:(?:provider|model)_)?(overloaded|unavailable|timeout)$/.exec(type)?.[1];
+  const errorTypes = name ? [name === 'timeout' ? name : `provider_${name}`] : [];
+  return { status, modelAttributable, errorTypes };
 }
 
 /**
@@ -2085,6 +2118,8 @@ async function completeWithFreeModelRun(prompt, options, outages) {
         limitSources.some((source) => source.startsWith('openrouter_')) || openRouterPlatformRemaining(response) === 0;
       const rateLimitFailure =
         status === 429 || hasOpenRouterRateLimitError(payload) || dailyQuotaFailure || isPlatformLimit;
+      // Noted before the quota probe below, which can end this handler on its own.
+      if (!isPlatformLimit && !dailyQuotaFailure) noteOutage(candidate, openRouterRouteFailure(response, payload));
       let quotaRefreshed = false;
       let refreshedQuotaRemains = openRouterQuotaKnownPositive;
       if (rateLimitFailure) {
@@ -2100,11 +2135,6 @@ async function completeWithFreeModelRun(prompt, options, outages) {
         return { retry: false };
       }
       const attributed = isModelAttributableOpenRouterFailure(response, payload);
-      noteOutage(candidate, {
-        status,
-        modelAttributable: attributed,
-        errorTypes: normalizedOpenRouterErrorTypes(payload),
-      });
       let failureResult = null;
       if (attributed) {
         try {
@@ -2441,7 +2471,7 @@ async function completeWithFreeModelRun(prompt, options, outages) {
           }
           errors.push(`opencode/${candidate.model}: ${result?.error ?? 'incomplete completion'}`);
           const metadata = openCodeErrorMetadata(result);
-          if (!metadata.accountQuota) noteOutage(candidate, metadata);
+          if (!metadata.accountQuota) noteOutage(candidate, openCodeRouteFailure(metadata));
           if (metadata.accountQuota) {
             exhausted.add('opencode');
             stderr.write(
@@ -2472,7 +2502,7 @@ async function completeWithFreeModelRun(prompt, options, outages) {
           if (isContentPolicyError(error)) stopForContentPolicy(candidate);
           errors.push(`opencode/${candidate.model}: ${sanitizeErrorMessage(error.message)}`);
           const metadata = openCodeErrorMetadata(error);
-          if (!metadata.accountQuota) noteOutage(candidate, metadata);
+          if (!metadata.accountQuota) noteOutage(candidate, openCodeRouteFailure(metadata));
           if (error.code === 'ENOENT') exhausted.add(candidate.source);
           if (metadata.accountQuota) exhausted.add('opencode');
           if (metadata.modelAttributable && metadata.status !== null && !metadata.accountQuota) {
@@ -2644,6 +2674,7 @@ async function completeWithFreeModelRun(prompt, options, outages) {
         };
       }
       if (response.ok && typeof content === 'string' && content.trim() && finishReason !== 'stop') {
+        noteOutage(candidate, openRouterRouteFailure(response, payload));
         if (candidate.source === 'openrouter') await refreshOpenRouterQuotaAfterAttempt();
         errors.push(
           `${candidate.source}/${candidate.model}: incomplete completion (finish_reason=${finishReason ?? 'missing'})`
