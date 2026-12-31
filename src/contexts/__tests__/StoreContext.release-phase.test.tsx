@@ -11,7 +11,9 @@ import type { PropsWithChildren } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
+import { installPixelCanvasElement, stubPixelOffscreenCanvas } from '../../__tests__/fixtures/pixelCanvas.ts';
 import { OPEN_DOCUMENT_ACTION, RENAME_LAYER_ACTION, SET_DOCUMENT_FRAME_ACTION } from '../../util/constants.ts';
+import { createCommittedRectangleSelection } from '../../util/selection.ts';
 import { getAssetRegistry } from '../asset-registry.ts';
 import { finishDisposals } from '../disposal-errors.ts';
 import * as compositor from '../durable-compositor.ts';
@@ -420,6 +422,81 @@ describe('a close that the registry makes outside any disposal list', () => {
     expect(await settled(editor, attempt!)).toEqual(REFUSED);
     act(() => editor.api().dispatch({ type: 'SET_FILE_NAME', payload: 'after-reader.png' }));
     expect(editor.live().fileName).toBe('after-reader.png');
+  });
+});
+
+describe('ordinary Copy asked while a release executes', () => {
+  beforeEach(() => {
+    stubPixelOffscreenCanvas();
+    installPixelCanvasElement();
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  // The Store refuses the clipboard write by itself, so only what Copy did before that write shows that it asked first.
+  it('takes no custody, makes and reads no snapshot, marks nothing and keeps the earlier clipboard', () => {
+    const editor = mountEditor('doc-copy');
+    const composite = document.createElement('canvas');
+    composite.width = cropped.width;
+    composite.height = cropped.height;
+    editor.api().store.canvasRef.current = composite;
+    // Inside the frame the editor's one accepted crop left, in document space.
+    const marquee = createCommittedRectangleSelection({
+      id: 'selection',
+      rect: { x1: cropped.x, y1: cropped.y, x2: cropped.x + 2, y2: cropped.y + 2 },
+      imageSize: size,
+    })!;
+    // Feathered, because only then does the Copy of a rectangle read pixels back.
+    act(() =>
+      editor.api().dispatch({
+        type: 'COMMIT_SELECTION',
+        payload: { ...marquee, metadata: { ...marquee.metadata, featherRadius: 1 } },
+      })
+    );
+    const copy = () => {
+      let answer: boolean | undefined;
+      act(() => {
+        answer = editor.api().clipboard.copyActiveSelection();
+      });
+      return answer;
+    };
+    expect(copy()).toBe(true);
+    const selection = () => editor.live().selections.find((candidate) => candidate.id === 'selection');
+    const earlier = { clipboard: editor.live().selectionClipboard, selection: selection() };
+    expect(earlier.clipboard).not.toBeNull();
+
+    const context = Object.getPrototypeOf(composite.getContext('2d')) as CanvasRenderingContext2D;
+    const made = vi.fn();
+    const Real = globalThis.OffscreenCanvas;
+    vi.stubGlobal(
+      'OffscreenCanvas',
+      class extends Real {
+        constructor(width: number, height: number) {
+          super(width, height);
+          made();
+        }
+      }
+    );
+    const work = {
+      custody: vi.spyOn(pageView(), 'holdHeavy'),
+      canvases: made,
+      draws: vi.spyOn(context, 'drawImage'),
+      reads: vi.spyOn(context, 'getImageData'),
+    };
+
+    expect(pageView().runRelease(copy)).toBe(false);
+
+    for (const [name, spy] of Object.entries(work)) expect(spy, name).not.toHaveBeenCalled();
+    expect(editor.live().selectionClipboard).toBe(earlier.clipboard);
+    expect(selection()).toBe(earlier.selection);
+
+    // The same Copy once the phase has closed: it succeeds, and does the work the refusal above was watched for.
+    expect(copy()).toBe(true);
+    expect(work.custody).toHaveBeenCalled();
+    expect(work.canvases).toHaveBeenCalled();
+    expect(work.draws).toHaveBeenCalled();
+    expect(work.reads).toHaveBeenCalled();
+    expect(editor.live().selectionClipboard).not.toBe(earlier.clipboard);
+    expect(selection()).not.toBe(earlier.selection);
   });
 });
 

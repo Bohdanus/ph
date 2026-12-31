@@ -3,6 +3,7 @@ import path from 'node:path';
 import sharp from 'sharp';
 import { expect, test, type Page, type TestInfo } from './fixtures/extended-test';
 import { getWorkspaceCanvas } from './helpers/canvas-helpers';
+import { openFilterGallery } from './helpers/filter-gallery-layers';
 import { setForegroundColor } from './helpers/color-helpers';
 import { getRedoButton, getUndoButton } from './helpers/history-helpers';
 import {
@@ -315,6 +316,26 @@ test.describe('real editor second-photo opening and closing', () => {
     await page.goto('/');
     await page.getByTestId('header-file-menu-button').click();
     await expect(page.getByTestId('header-file-add-photo-button')).toHaveCount(0);
+  });
+
+  // PEWORK-2049: a locked layer refused the empty stack too, and the draft that left behind kept the workspace closed.
+  test('a filter added to a locked layer and deleted again leaves Add Photo working', async ({ page }, testInfo) => {
+    const { pngA, pngB } = await createSameNamePhotos(testInfo);
+    await openFirstPhoto(page, pngA);
+    // The photo's own layer is the Background, which cannot be locked: lock a new one above it.
+    await page.getByTestId('layers-new-layer-button').click();
+    await page
+      .getByRole('button', { name: /^Lock Blank/ })
+      .first()
+      .click();
+    await expect(page.getByRole('button', { name: /^Unlock Blank/ }).first()).toBeVisible();
+    await openFilterGallery(page);
+    await page.getByTestId('filter-gallery-add-adjustment.invert').click();
+    await expect(page.getByTestId('filter-gallery-entry')).toHaveCount(1);
+    await page.getByRole('button', { name: 'Delete Invert' }).click();
+    await expect(page.getByTestId('filter-gallery-entry')).toHaveCount(0);
+
+    await addSecondPhoto(page, pngB);
   });
 
   test('opens B in the mounted editor, switches back to dirty A, then closes B and releases its charge', async ({

@@ -265,6 +265,61 @@ describe('a baseline close that fails', () => {
     expect(fixture.charged()).toBe(0);
   });
 
+  it.each(['none', 'before-effect'] as const)(
+    'keeps the charge of a holder registered from inside the old close (close fault %s)',
+    (fault) => {
+      const fixture = setup();
+      const old = fakeBitmap(fault);
+      fixture.open('A', old);
+      old.onClose = () => {
+        old.onClose = () => {};
+        fixture.open('A', fakeBitmap('none'));
+      };
+
+      if (fault === 'none') fixture.registry.disposeDocument('A');
+      else expect(() => fixture.registry.disposeDocument('A')).toThrow('injected close failure');
+      old.fault = 'none';
+      expect(fixture.registry.retryFailedRetirements()).toBe(0);
+      expect(fixture.charged()).toBe(BYTES);
+
+      fixture.registry.disposeDocument('A');
+      expect(fixture.charged()).toBe(0);
+    }
+  );
+
+  it('ignores a second settle once the id is reopened', () => {
+    const fixture = setup();
+    fixture.open('A', fakeBitmap('none'));
+    fixture.registry.holdDocumentReleases('A');
+    fixture.registry.disposeDocument('A');
+    fixture.registry.settleDocumentReleases('A');
+    fixture.open('A', fakeBitmap('none'));
+
+    fixture.registry.settleDocumentReleases('A');
+
+    expect(fixture.charged()).toBe(BYTES);
+  });
+
+  it('does not return a charge to a settle made from inside its first close', () => {
+    const fixture = setup();
+    const first = fakeBitmap('none');
+    const second = fakeBitmap('before-effect');
+    fixture.open('A', first);
+    fixture.registry.registerBaseline('A', second as unknown as ImageBitmap);
+    fixture.registry.holdDocumentReleases('A');
+    let chargedDuringClose = 0;
+    first.onClose = () => fixture.registry.settleDocumentReleases('A');
+    second.onClose = () => (chargedDuringClose = fixture.charged());
+
+    expect(() => fixture.registry.disposeDocument('A')).toThrow('injected close failure');
+
+    expect(chargedDuringClose).toBe(BYTES);
+    expect(fixture.charged()).toBe(BYTES);
+    second.fault = 'none';
+    expect(fixture.registry.retryFailedRetirements()).toBe(0);
+    expect(fixture.charged()).toBe(0);
+  });
+
   it('runs a held charge that was never settled at shutdown', () => {
     const fixture = setup();
     fixture.open('A', fakeBitmap('none'));
