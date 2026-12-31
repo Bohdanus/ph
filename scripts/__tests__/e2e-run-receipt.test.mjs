@@ -170,12 +170,12 @@ describe('e2e-run receipt: terminal record (PEWORK-1827)', () => {
     expect(readRecord().finishedAt).toBeTruthy();
   });
 
-  it("keeps the runner's diagnostic when the release fails too", async () => {
+  it("throws the runner's error and keeps the release's beside it when both fail", async () => {
     const lock = fakeLock({ release: rejectWith(new Error('release broke')) });
 
-    await expect(start([], { lock, runner: rejectWith(new Error('runner broke')) })).rejects.toThrow();
+    await expect(start([], { lock, runner: rejectWith(new Error('runner broke')) })).rejects.toThrow('runner broke');
 
-    expect(readRecord()).toMatchObject({ exitCode: null, error: 'runner broke' });
+    expect(readRecord()).toMatchObject({ exitCode: null, error: 'runner broke', releaseError: 'release broke' });
   });
 
   it.each([

@@ -449,9 +449,8 @@ export async function run(argv, options = {}) {
   let code;
   // The first thing that made the run reject. The record is closed either way, and a rejected run has no exit code.
   let failure = null;
-  const failed = (error) => {
-    failure ??= { message: String(error instanceof Error ? error.message : error).slice(0, MAX_DIAGNOSTIC) };
-  };
+  let releaseError = null;
+  const diagnostic = (error) => String(error instanceof Error ? error.message : error).slice(0, MAX_DIAGNOSTIC);
   try {
     code = await spawnSuite(playwrightArgv, {
       ...options,
@@ -469,7 +468,7 @@ export async function run(argv, options = {}) {
       };
     }
   } catch (error) {
-    failed(error);
+    failure = { message: diagnostic(error) };
     throw error;
   } finally {
     try {
@@ -479,8 +478,13 @@ export async function run(argv, options = {}) {
         log(PREFIX + ' could not verify process-group drainage; preserving the heavy-slot blocker');
       }
     } catch (error) {
-      failed(error);
-      throw error;
+      if (!failure) {
+        failure = { message: diagnostic(error) };
+        throw error;
+      }
+      // The runner's error stays the one the caller sees.
+      releaseError = diagnostic(error);
+      log(`${PREFIX} releasing the lock failed too: ${releaseError}`);
     } finally {
       writeRunRecord(
         {
@@ -488,6 +492,7 @@ export async function run(argv, options = {}) {
           lock: lockInfo,
           exitCode: failure ? null : code,
           ...(failure && { error: failure.message }),
+          ...(releaseError && { releaseError }),
           finishedAt: new Date().toISOString(),
         },
         runRecordPath
