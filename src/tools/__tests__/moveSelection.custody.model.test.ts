@@ -366,7 +366,9 @@ describe('the surfaces a cut of selected pixels is made and placed through, agai
           }
           // The surface the pixels are read through is the first one the lift makes. It is given back whatever failed
           // after it was made: its own context, its own read, anything after it.
-          const lifted = o.made.filter((canvas) => canvas.site === 'liftSelectionPixels');
+          const lifted = o.made.filter(
+            (canvas) => canvas.site === 'readSelectedRegion' || canvas.site === 'liftSelectionPixels'
+          );
           if (lifted[0]) {
             readSurfaces += 1;
             expect(given(lifted[0]), `${context}: the surface the pixels are read through was not given back`).toBe(

@@ -94,15 +94,15 @@ const rasterScale = ({ raster, size }: SelectionMoveSource): Point => ({
   y: raster.height / size.height,
 });
 
-/**
- * Cut the selected pixels out of the source without changing it, or `null` when the selection covers
- * no visible pixel. A partly selected pixel is divided: the alpha that moves and the alpha that
- * stays always add up to the original.
- */
-export function liftSelectionPixels(
+/** The share of a pixel's alpha that moves. */
+const movedShare = (present: number, coverage: number): number => Math.round((present * coverage) / 255);
+
+/** The selected area's pixels, in raster coordinates, and the selection's coverage of each. The source is only read. */
+function readSelectedRegion(
   source: SelectionMoveSource,
-  selection: SelectionProcessorSnapshot
-): SelectionLift | null {
+  selection: SelectionProcessorSnapshot,
+  retire: (surface: OffscreenCanvas) => void
+) {
   const mask = createSelectionRegionMask(selection, source.size);
   if (!mask) return null;
   const { bounds, alpha } = mask;
@@ -133,8 +133,44 @@ export function liftSelectionPixels(
     ctx.drawImage(raster, -region.x, -region.y);
     rest = ctx.getImageData(0, 0, region.width, region.height);
   } finally {
-    releaseCanvas(read);
+    retire(read);
   }
+  return { region, rest, coverageAt };
+}
+
+/**
+ * Whether `liftSelectionPixels` would find anything, answered without cutting: no surface is made for the pixels that
+ * would move. `retire` receives the one private surface the question needs.
+ */
+export function hasSelectedPixels(
+  source: SelectionMoveSource,
+  selection: SelectionProcessorSnapshot,
+  retire: (surface: OffscreenCanvas) => void = releaseCanvas
+): boolean {
+  const selected = readSelectedRegion(source, selection, retire);
+  if (!selected) return false;
+  const { region, rest, coverageAt } = selected;
+  for (let y = 0, pixel = 0; y < region.height; y += 1) {
+    for (let x = 0; x < region.width; x += 1, pixel += 1) {
+      const present = rest.data[pixel * 4 + 3];
+      if (present !== 0 && movedShare(present, coverageAt(x, y)) !== 0) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Cut the selected pixels out of the source without changing it, or `null` when the selection covers
+ * no visible pixel. A partly selected pixel is divided: the alpha that moves and the alpha that
+ * stays always add up to the original.
+ */
+export function liftSelectionPixels(
+  source: SelectionMoveSource,
+  selection: SelectionProcessorSnapshot
+): SelectionLift | null {
+  const selected = readSelectedRegion(source, selection, releaseCanvas);
+  if (!selected) return null;
+  const { region, rest, coverageAt } = selected;
   const movedAlpha = new Uint8Array(region.width * region.height);
   let left = region.width;
   let top = region.height;
@@ -144,7 +180,7 @@ export function liftSelectionPixels(
     for (let x = 0; x < region.width; x += 1, pixel += 1) {
       const present = rest.data[pixel * 4 + 3];
       if (present === 0) continue;
-      const share = Math.round((present * coverageAt(x, y)) / 255);
+      const share = movedShare(present, coverageAt(x, y));
       if (share === 0) continue;
       movedAlpha[pixel] = share;
       left = Math.min(left, x);

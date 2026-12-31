@@ -529,11 +529,18 @@ export const FeatherMagneticLassoToolArea = ({ className, overlayCtxRef }: Feath
     } finally {
       // Without an edge map the draft keeps nothing, and without a draft nothing is kept for it.
       if (opened && edgeMapRef.current) {
-        admission.finishReading();
+        // Kept before the page is let go: letting go tells waiting work at once, and a reset that arrives there has to
+        // find what it gives back.
         releaseDraftMemoryRef.current = admission.release;
+        admission.finishReading();
       } else {
         edgeMapRef.current = null;
         admission.release();
+        if (!opened) {
+          anchorsRef.current = [];
+          syncDraftAnchorGate();
+          pointsRef.current = [];
+        }
       }
     }
     redrawOverlay();
