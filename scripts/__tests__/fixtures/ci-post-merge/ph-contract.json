@@ -21,7 +21,7 @@
     {
       "id": "windows-platform",
       "match": ["scripts/", "src/"],
-      "requires": [{ "kind": "windows platform tests", "count": 1 }]
+      "requires": [{ "kind": "windows platform tests", "count": 2 }]
     },
     {
       "id": "docs-only",
