@@ -1,9 +1,4 @@
 /// <reference types="vite/client" />
-/// <reference path="../../../src/types/css-tree-subpaths.d.ts" />
-/// <reference path="../../../src/types/gifenc.d.ts" />
-/// <reference path="../../../src/types/lodash-es.d.ts" />
-/// <reference path="../../../src/types/pako.d.ts" />
-/// <reference path="../../../src/types/utif.d.ts" />
 
 import { useState } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -26,6 +21,11 @@ import { KeyboardEventsProvider } from '../../../src/hooks/useKeyboardEvents';
 import type { CloseDecision } from '../../../src/contexts/store-workspace';
 
 const size = { width: 16, height: 16 };
+
+/** Publishes probe state to the page. Outside the component, which may not write to `window` itself. */
+function record(state: { finishClose?: (decision: CloseDecision) => void; closeResult?: unknown }) {
+  Object.assign(window, state);
+}
 
 function Probe() {
   const [store] = useStore();
@@ -77,20 +77,17 @@ function Probe() {
       },
       begin: (modal: boolean) => {
         const { activeId } = owner.workspace.getSnapshot();
-        const probe = window as Window & { finishClose?: (decision: CloseDecision) => void; closeResult?: unknown };
-        probe.closeResult = undefined;
+        record({ closeResult: undefined });
         void owner
           .closePhoto(
             activeId,
             () =>
               new Promise<CloseDecision>((resolve) => {
-                probe.finishClose = resolve;
+                record({ finishClose: resolve });
                 if (modal) setAnswer(() => resolve);
               })
           )
-          .then((result) => {
-            probe.closeResult = result;
-          });
+          .then((result) => record({ closeResult: result }));
       },
     },
   });
