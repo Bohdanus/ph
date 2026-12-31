@@ -1,0 +1,289 @@
+/**
+ * An operation holds the page for one semantic command (PEWORK-1672, PEMSG-10964, PEMSG-10978): it is taken before the command does
+ * anything, it waits for an optional background holder without queueing behind anything else, and it ends on its own without ever
+ * releasing the holder it waited for. Nothing here calls a History command: this is the page's contract, and the editor authority's
+ * ownership of the one operation of a Store. No production code takes an operation yet.
+ */
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { createEditorAuthority } from '../editor-authority.ts';
+import {
+  beginHeavyResource,
+  createOpenPhysicalScope,
+  openPhysicalScope,
+  resetOpenPhysicalScopeForTests,
+  type HeldOperation,
+  type OperationOutcome,
+  type OperationRefusal,
+  type OperationResult,
+} from '../open-physical-scope.ts';
+
+afterEach(() => {
+  resetOpenPhysicalScopeForTests();
+});
+
+/** Enough turns for the page's microtask notices, which are two deep (the promotion, then the notice to the waiter). */
+async function settle() {
+  for (let turn = 0; turn < 6; turn++) await Promise.resolve();
+}
+
+function held(result: OperationResult | { refused: string }): HeldOperation {
+  if (!('held' in result)) throw new Error(`the operation was refused: ${result.refused}`);
+  return result.held;
+}
+
+function refusal(result: OperationResult | { refused: string }): string {
+  if (!('refused' in result)) throw new Error('the operation was held');
+  return result.refused;
+}
+
+function waiter(operation: HeldOperation) {
+  const told: OperationOutcome[] = [];
+  operation.whenReady((outcome) => told.push(outcome));
+  return told;
+}
+
+describe('an operation that holds the page', () => {
+  it('holds it at once when nothing else does: nothing else is admitted, and it lets go with one idle notice', async () => {
+    const scope = createOpenPhysicalScope();
+    const idle = vi.fn();
+    scope.watchIdle({}, idle);
+    const operation = held(scope.holdOperation('undo'));
+    const told = waiter(operation);
+
+    expect(operation.isHeld()).toBe(true);
+    expect(operation.pending()).toBe(false);
+    expect(scope.heavyHeld()).toBe(true);
+    expect(scope.holdHeavy('another producer')).toBeNull();
+    expect(scope.hold(Symbol('open'))).toBe(false);
+    expect(scope.beginTopology({}, 'release-only')).toBe(false);
+    await settle();
+    expect(told, 'told once that it may proceed').toEqual(['ready']);
+
+    operation.release();
+    expect(scope.heavyHeld()).toBe(false);
+    expect(idle).toHaveBeenCalledTimes(1);
+    operation.release();
+    expect(idle, 'releasing twice is harmless').toHaveBeenCalledTimes(1);
+    expect(operation.isHeld()).toBe(false);
+  });
+
+  it('attaches the children of a composer to its owner while it is active', () => {
+    const scope = openPhysicalScope();
+    const operation = held(scope.holdOperation('undo'));
+    const child = beginHeavyResource(operation.owner);
+    expect(child).not.toBeNull();
+    child?.finish();
+    operation.release();
+    expect(beginHeavyResource(operation.owner), 'nothing is attached to a released operation').toBeNull();
+  });
+
+  it.each<[string, OperationRefusal, (scope: ReturnType<typeof createOpenPhysicalScope>) => void]>([
+    ['another operation exists', 'operation', (scope) => void held(scope.holdOperation('first'))],
+    ['heavy work that is not optional runs', 'heavy', (scope) => void scope.holdHeavy('export')],
+    ['a topology command holds the page', 'topology', (scope) => void scope.beginTopology({}, 'release-only')],
+    [
+      'a file decodes',
+      'custody',
+      (scope) => {
+        const token = Symbol('open');
+        scope.hold(token);
+        scope.startDecoding(token, 'photo.png');
+      },
+    ],
+    ['unsettled memory is owed', 'debt', (scope) => void scope.retire({}, () => false)],
+  ])('is refused, with its reason, while %s', (_what, reason, arrange) => {
+    const scope = createOpenPhysicalScope();
+    arrange(scope);
+    expect(refusal(scope.holdOperation('undo'))).toBe(reason);
+  });
+
+  it('retries owed memory once before it refuses, and is not refused by a debt that settles', () => {
+    const scope = createOpenPhysicalScope();
+    let settles = false;
+    scope.retire({}, () => settles);
+    expect(refusal(scope.holdOperation('undo'))).toBe('debt');
+    settles = true;
+    const operation = held(scope.holdOperation('undo'));
+    expect(operation.isHeld()).toBe(true);
+  });
+
+  it("is not refused by a release phase: that refusal is the Store's to make, it never starts a command inside one", () => {
+    const scope = createOpenPhysicalScope();
+    const end = scope.beginRelease();
+    // A release phase is the Store's refusal to make (it never starts a command inside one); the page only answers for memory.
+    expect(held(scope.holdOperation('undo')).isHeld()).toBe(true);
+    end();
+  });
+});
+
+describe('an operation that waits for an optional holder', () => {
+  function pending() {
+    const scope = openPhysicalScope();
+    const idle = vi.fn();
+    scope.watchIdle({}, idle);
+    const optional = scope.holdHeavy('background presentation', { optional: true });
+    if (!optional) throw new Error('the optional holder was refused');
+    const operation = held(scope.holdOperation('undo'));
+    const told = waiter(operation);
+    return { scope, idle, optional, operation, told };
+  }
+
+  it('holds the page and is pending: no producer is admitted and no child is attached', async () => {
+    const { scope, operation, told, optional } = pending();
+    expect(operation.pending()).toBe(true);
+    expect(scope.heavyHeld()).toBe(true);
+    expect(scope.holdHeavy('another producer')).toBeNull();
+    expect(scope.beginTopology({}, 'allocating')).toBe(false);
+    expect(beginHeavyResource(operation.owner), 'a pending operation starts no native work').toBeNull();
+    await settle();
+    expect(told).toEqual([]);
+    optional();
+    operation.release();
+  });
+
+  it('is promoted when the holder lets go, told from a microtask, with no idle notice because the page is not idle', async () => {
+    const { operation, told, optional, idle } = pending();
+    optional();
+
+    expect(operation.pending(), 'promoted at once').toBe(false);
+    expect(told, 'but not told from inside the release of the holder').toEqual([]);
+    await settle();
+    expect(told).toEqual(['ready']);
+    expect(idle, 'the page is still held').not.toHaveBeenCalled();
+    const child = beginHeavyResource(operation.owner);
+    expect(child).not.toBeNull();
+    child?.finish();
+
+    operation.release();
+    expect(idle, 'it is idle when the operation lets go').toHaveBeenCalledTimes(1);
+  });
+
+  it('is cancelled by releasing it: only itself is removed, the holder it waited for stays, and its waiter is told', async () => {
+    const { scope, operation, told, optional, idle } = pending();
+    operation.release();
+
+    expect(scope.heavyHeld(), 'the earlier holder is untouched').toBe(true);
+    expect(idle).not.toHaveBeenCalled();
+    await settle();
+    expect(told).toEqual(['ended']);
+    expect(scope.holdHeavy('another producer'), 'and still refuses others').toBeNull();
+    optional();
+    expect(idle).toHaveBeenCalledTimes(1);
+    expect(held(scope.holdOperation('again')).isHeld(), 'a fresh operation may be taken afterwards').toBe(true);
+  });
+
+  it('is ended, and its waiter told, by a reset of the page', async () => {
+    const { operation, told } = pending();
+    resetOpenPhysicalScopeForTests();
+    await settle();
+    expect(told).toEqual(['ended']);
+    expect(operation.isHeld()).toBe(false);
+  });
+
+  it('says so when unsettled memory is owed at promotion, and holds the page until it is released', async () => {
+    const { scope, operation, told, optional } = pending();
+    let settles = false;
+    scope.retire({}, () => settles);
+    optional();
+    await settle();
+
+    expect(told).toEqual(['debt']);
+    expect(operation.isHeld()).toBe(true);
+    expect(scope.heavyHeld()).toBe(true);
+    operation.release();
+    settles = true;
+    scope.retryUnsettledMemory();
+  });
+
+  it('waits for a release callback that runs at promotion to end, then tells its waiter', async () => {
+    const { scope, operation, told, optional } = pending();
+    const end = scope.beginRelease();
+    optional();
+    await settle();
+    expect(told, 'not while a release callback runs').toEqual([]);
+    end();
+    await settle();
+    expect(told).toEqual(['ready']);
+    operation.release();
+  });
+
+  it('refuses a second operation while the first one waits: there is one waiter, not a queue', () => {
+    const { scope, operation, optional } = pending();
+    expect(refusal(scope.holdOperation('second'))).toBe('operation');
+    operation.release();
+    optional();
+  });
+
+  it('tells a waiter that was added after it became ready, once, and a waiter of an ended operation that it ended', async () => {
+    const scope = createOpenPhysicalScope();
+    const operation = held(scope.holdOperation('undo'));
+    const late = waiter(operation);
+    await settle();
+    expect(late).toEqual(['ready']);
+    operation.release();
+    const after = waiter(operation);
+    await settle();
+    expect(after).toEqual(['ended']);
+    expect(late).toEqual(['ready']);
+  });
+
+  it('tells every waiter although one of them throws', async () => {
+    const scope = createOpenPhysicalScope();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const operation = held(scope.holdOperation('undo'));
+    const second = vi.fn();
+    operation.whenReady(() => {
+      throw new Error('a waiter failed');
+    });
+    operation.whenReady(second);
+    await settle();
+    expect(second).toHaveBeenCalledWith('ready');
+    operation.release();
+  });
+
+  it('is not an optional holder: only a holder that said so is waited for', () => {
+    const scope = createOpenPhysicalScope();
+    scope.holdHeavy('background presentation');
+    expect(refusal(scope.holdOperation('undo'))).toBe('heavy');
+  });
+});
+
+describe('the editor authority and the operation of its Store', () => {
+  function authorityOver() {
+    const scope = createOpenPhysicalScope();
+    return { scope, authority: createEditorAuthority(undefined, () => scope) };
+  }
+
+  it('gives a Store one operation at a time, whether it waits or not, and a new one once it ended', () => {
+    const { authority } = authorityOver();
+    const first = held(authority.holdOperation('undo'));
+    expect(refusal(authority.holdOperation('redo'))).toBe('operation');
+    first.release();
+    expect(held(authority.holdOperation('redo')).isHeld()).toBe(true);
+  });
+
+  it('ends the operation when the Store unmounts: a waiter is told, the earlier holder is not released, and no new one is given', async () => {
+    const { scope, authority } = authorityOver();
+    const optional = scope.holdHeavy('background presentation', { optional: true });
+    const operation = held(authority.holdOperation('undo'));
+    const told = waiter(operation);
+    expect(operation.pending()).toBe(true);
+
+    authority.unmount();
+    await settle();
+
+    expect(told).toEqual(['ended']);
+    expect(operation.isHeld()).toBe(false);
+    expect(scope.heavyHeld(), 'the optional holder is still there').toBe(true);
+    expect(refusal(authority.holdOperation('redo'))).toBe('unmounted');
+    optional?.();
+    expect(scope.heavyHeld()).toBe(false);
+  });
+
+  it('answers with the page: a heavy holder that is not optional refuses it, a topology command too', () => {
+    const { scope, authority } = authorityOver();
+    scope.holdHeavy('export');
+    expect(refusal(authority.holdOperation('undo'))).toBe('heavy');
+  });
+});

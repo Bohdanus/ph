@@ -108,6 +108,20 @@ function checkManagedGate(location) {
   return gate;
 }
 
+// The set is built beside the gate and renamed into place, so it appears whole or not at all. A partly filled gate
+// would read as a custom one, and every later setup would refuse it.
+function createManagedGate(gate) {
+  const staging = `${gate}.${randomUUID()}.tmp`;
+  mkdirSync(staging, { mode: 0o700 });
+  try {
+    for (const name of HOOK_NAMES) installHook(join(staging, name), dispatcher(name));
+    renameSync(staging, gate);
+  } catch (error) {
+    rmSync(staging, { recursive: true, force: true });
+    throw error;
+  }
+}
+
 function checkPrivateHooks(dir, mode, omitted) {
   if (!realDirectory(dir)) return;
   const expected = mode === 'human' ? VALIDATION_HOOKS : HOOK_NAMES;
@@ -539,10 +553,7 @@ export function changeProfile(cwd, action, omitted = []) {
     // shared gate before enabling the private operator hooks, even in a fresh
     // clone that has not run prepare yet.
     if (realDirectory(gate)) checkManagedGate(loc);
-    else {
-      mkdirSync(gate, { mode: 0o700 });
-      for (const name of HOOK_NAMES) installHook(join(gate, name), dispatcher(name));
-    }
+    else createManagedGate(gate);
     if (effective === null) gitAt(loc.root, ['config', '--local', 'core.hooksPath', gate]);
     return installHumanProfile(loc, {
       previousHooksPath,

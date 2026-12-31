@@ -37,6 +37,8 @@ type DbState =
   | { status: 'unavailable' }
   | { status: 'opening'; ready: Promise<IDBDatabase> }
   | { status: 'ready'; db: IDBDatabase }
+  /** The browser closed the connection under the page. The next use opens it again. */
+  | { status: 'closed' }
   | { status: 'error'; error: Error };
 
 let dbState: DbState = { status: 'unavailable' };
@@ -54,45 +56,56 @@ function getIndexedDb(): IDBFactory | undefined {
 
 const indexedDb = getIndexedDb();
 
-if (indexedDb) {
+/**
+ * A first open that fails stays failed, so the caller learns it once. A failed reopen is tried again by the next use:
+ * the page has already had a working database, and giving up would stop autosave until a reload.
+ */
+function openDatabase(factory: IDBFactory, reopening: boolean): void {
+  const failed = (error: Error): DbState => (reopening ? { status: 'closed' } : { status: 'error', error });
   let request: IDBOpenDBRequest | undefined;
+  let refused = new Error('IndexedDB open failed without a request');
   try {
-    request = indexedDb.open(DB_NAME, DB_VERSION);
+    request = factory.open(DB_NAME, DB_VERSION);
   } catch (cause) {
-    dbState = {
-      status: 'error',
-      error: cause instanceof Error ? cause : new Error('IndexedDB open failed', { cause }),
+    refused = cause instanceof Error ? cause : new Error('IndexedDB open failed', { cause });
+  }
+
+  if (!request) {
+    dbState = failed(refused);
+    if (reopening) throw refused;
+    return;
+  }
+
+  const opening = request;
+  const ready = new Promise<IDBDatabase>((resolve, reject) => {
+    opening.onupgradeneeded = () => {
+      opening.result.createObjectStore(STORE_NAME, { keyPath: 'key' });
     };
-  }
-
-  if (!request && dbState.status !== 'error') {
-    dbState = { status: 'error', error: new Error('IndexedDB open failed without a request') };
-  }
-
-  if (request) {
-    const ready = new Promise<IDBDatabase>((resolve, reject) => {
-      request.onupgradeneeded = () => {
-        request.result.createObjectStore(STORE_NAME, { keyPath: 'key' });
+    opening.onsuccess = () => {
+      const db = opening.result;
+      // Clearing site data, or a storage backend that drops the connection, leaves this handle unusable for good.
+      db.onclose = () => {
+        dbState = { status: 'closed' };
       };
-      request.onsuccess = () => {
-        const db = request.result;
-        dbState = { status: 'ready', db };
-        resolve(db);
-      };
-      request.onerror = () => {
-        const error = new Error(request.error?.message ?? 'IndexedDB open failed');
-        dbState = { status: 'error', error };
-        reject(error);
-      };
-    });
-    // Opening can fail before a caller requests the database. Mark the shared promise observed;
-    // callers still receive the same rejection through getDb().
-    void ready.catch(() => undefined);
-    dbState = { status: 'opening', ready };
-  }
+      dbState = { status: 'ready', db };
+      resolve(db);
+    };
+    opening.onerror = () => {
+      const error = new Error(opening.error?.message ?? 'IndexedDB open failed');
+      dbState = failed(error);
+      reject(error);
+    };
+  });
+  // Opening can fail before a caller requests the database. Mark the shared promise observed;
+  // callers still receive the same rejection through getDb().
+  void ready.catch(() => undefined);
+  dbState = { status: 'opening', ready };
 }
 
+if (indexedDb) openDatabase(indexedDb, false);
+
 async function getDb(): Promise<IDBDatabase> {
+  if (dbState.status === 'closed' && indexedDb) openDatabase(indexedDb, true);
   if (dbState.status === 'ready') return dbState.db;
   if (dbState.status === 'error') throw dbState.error;
   if (dbState.status === 'opening') return dbState.ready;
@@ -160,7 +173,9 @@ export async function clearAutosave(): Promise<void> {
   let db: IDBDatabase;
   try {
     db = await getDb();
-  } catch {
+  } catch (error) {
+    // A reopen that failed leaves a copy that may well be there, so the caller hears of it.
+    if (dbState.status === 'closed') throw error;
     // An unavailable database has no clearable record; transaction failures below still propagate.
     return;
   }

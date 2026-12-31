@@ -1,4 +1,5 @@
 import type { AutosaveRecord } from '../src/contexts/autosave-storage.ts';
+import type * as Writer from '../src/contexts/__tests__/keyed-recovery-capture-writer.prototype.ts';
 import type * as Storage from '../src/contexts/keyed-recovery-storage.ts';
 import { expect, test } from './fixtures/extended-test';
 
@@ -405,4 +406,231 @@ test('keyed recovery: a real exhausted quota is reported and keeps the earlier r
     };
   });
   expect(seen).toEqual({ earlier: 'ok', refused: ['storage-error', true], after: [1, '1,1,1,1'] });
+});
+
+type CaptureProbe = {
+  issuer: ReturnType<typeof Writer.createRecoveryWriterIssuer<ImageData>>;
+  opening: (
+    documentId: string,
+    seed: number
+  ) => Writer.RecoveryOpening<ImageData> & { live: ImageData; paint: (value: number) => void };
+  capture: (writer: {
+    capture: ReturnType<CaptureProbe['issuer']['open']>['capture'];
+  }) => Promise<Writer.CaptureReceipt>;
+  row: (address: Storage.RecoveryAuthority) => Promise<{ generation: number; documentId: string; pixels: number[] }>;
+  decode: (buffer: ArrayBuffer) => Promise<number[]>;
+  gate: { open: Promise<void> };
+  fault: { abortNextPut: boolean };
+};
+
+test('keyed recovery: the accepted-capture writer keeps the accepted pixels across a reload', async ({ page }) => {
+  await page.route('**/keyed-recovery-probe', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<html></html>' })
+  );
+  await page.goto('/keyed-recovery-probe');
+
+  // Installed again after the reload: the second page is a new runtime that has only the database and an offer.
+  const install = () =>
+    page.evaluate(async () => {
+      const storagePath = '/src/contexts/keyed-recovery-storage.ts';
+      const writerPath = '/src/contexts/__tests__/keyed-recovery-capture-writer.prototype.ts';
+      const { createKeyedRecoveryStorage } = (await import(
+        storagePath
+      )) as typeof import('../src/contexts/keyed-recovery-storage.ts');
+      const { createRecoveryWriterIssuer } = (await import(
+        writerPath
+      )) as typeof import('../src/contexts/__tests__/keyed-recovery-capture-writer.prototype.ts');
+
+      const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const request = indexedDB.open('recovery-capture-proof', 1);
+        request.onupgradeneeded = () => request.result.createObjectStore('documents', { keyPath: 'key' });
+        request.onsuccess = () => {
+          resolve(request.result);
+        };
+        request.onerror = () => {
+          reject(request.error ?? new Error('open failed'));
+        };
+      });
+      // The next readwrite transaction is aborted by the browser after its put has succeeded.
+      const fault = { abortNextPut: false };
+      const faultingDb = {
+        transaction(storeName: string, mode: IDBTransactionMode) {
+          const transaction = db.transaction(storeName, mode);
+          if (mode !== 'readwrite' || !fault.abortNextPut) return transaction;
+          fault.abortNextPut = false;
+          const store = transaction.objectStore(storeName);
+          const put = store.put.bind(store);
+          store.put = (value: unknown) => {
+            const request = put(value);
+            request.onsuccess = () => {
+              transaction.abort();
+            };
+            return request;
+          };
+          transaction.objectStore = () => store;
+          return transaction;
+        },
+      } as IDBDatabase;
+      const storage = createKeyedRecoveryStorage(faultingDb);
+
+      const canvasOf = (width: number, height: number) => {
+        const context = new OffscreenCanvas(width, height).getContext('2d');
+        if (!context) throw new Error('no 2d context');
+        return context;
+      };
+      const gate: { open: Promise<void> } = { open: Promise.resolve() };
+      const issuer = createRecoveryWriterIssuer(storage, async (source: ImageData) => {
+        await gate.open;
+        const context = canvasOf(source.width, source.height);
+        context.putImageData(source, 0, 0);
+        return (await context.canvas.convertToBlob({ type: 'image/png' })).arrayBuffer();
+      });
+      const opening = (documentId: string, seed: number) => {
+        const lifetime = {};
+        // Opaque, so a PNG round trip is exact.
+        const live = new ImageData(2, 2);
+        const paint = (value: number) => {
+          for (let i = 0; i < live.data.length; i++) live.data[i] = i % 4 === 3 ? 255 : (value + i * 7) % 256;
+        };
+        paint(seed);
+        let revision = 0;
+        return {
+          lifetime,
+          live,
+          paint,
+          pinAccepted: () => ({
+            lifetime,
+            metadata: {
+              fileName: 'same.psd',
+              documentId,
+              documentRevision: revision,
+              branchRevision: 0,
+              historyIndex: 0,
+              toolName: 'reposition' as const,
+              color: '#000000',
+              backgroundColor: '#ffffff',
+              totalSize: { width: 2, height: 2 },
+              documentFrame: { x: 0, y: 0, width: 2, height: 2 },
+              savedAt: ++revision,
+            },
+            source: new ImageData(new Uint8ClampedArray(live.data), 2, 2),
+            release: () => {},
+          }),
+        };
+      };
+      const row = async (address: { key: string; lifecycle: string }) => {
+        const result = await storage.read(address);
+        if (result.status !== 'ok' || result.value.kind !== 'committed') throw new Error(JSON.stringify(result));
+        return {
+          generation: result.value.generation,
+          documentId: result.value.record.metadata.documentId,
+          pixels: await decode(result.value.record.buffer),
+        };
+      };
+      const decode = async (buffer: ArrayBuffer) => {
+        const bitmap = await createImageBitmap(new Blob([buffer], { type: 'image/png' }));
+        const context = canvasOf(bitmap.width, bitmap.height);
+        context.drawImage(bitmap, 0, 0);
+        bitmap.close();
+        return Array.from(context.getImageData(0, 0, 2, 2).data);
+      };
+      const capture: CaptureProbe['capture'] = async (writer) => {
+        const result = await writer.capture();
+        if (result.status !== 'captured') throw new Error(JSON.stringify(result));
+        return result.receipt;
+      };
+      Object.assign(window, { recoveryProbe: { issuer, opening, capture, row, decode, gate, fault } });
+    });
+
+  await install();
+  const before = await page.evaluate(async () => {
+    const { issuer, opening, capture, row, gate, fault } = (window as unknown as { recoveryProbe: CaptureProbe })
+      .recoveryProbe;
+    const open = async (documentId: string, seed: number) => {
+      const owner = opening(documentId, seed);
+      const writer = issuer.open(owner);
+      await writer.begin();
+      const accepted = Array.from(owner.live.data);
+      return { owner, writer, accepted };
+    };
+    const a = await open('A', 10);
+    const b = await open('B', 90);
+    await b.writer.submit(await capture(b.writer));
+
+    // A's encoder is held while A is edited in place.
+    const bReceipt = await capture(b.writer);
+    let release!: () => void;
+    gate.open = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const capturing = capture(a.writer);
+    a.owner.paint(200);
+    release();
+    const aReceipt = await capturing;
+    // Offered while A's writer holds a receipt of its own, so only the receipt's identity can refuse it.
+    const crossed = await a.writer.submit(bReceipt);
+    const written = await a.writer.submit(aReceipt);
+
+    const next = await capture(a.writer);
+    fault.abortNextPut = true;
+    const aborted = await a.writer.submit(next);
+
+    return {
+      crossed,
+      written,
+      aborted: aborted.status,
+      a: await row(a.writer.address),
+      b: await row(b.writer.address),
+      aAccepted: a.accepted,
+      bAccepted: b.accepted,
+      offer: a.writer.address,
+      offerB: b.writer.address,
+    };
+  });
+  expect(before.crossed).toEqual({ status: 'capture-refused', reason: 'unverified-capture' });
+  expect(before.written).toEqual({ status: 'ok', value: 1 });
+  expect(before.aborted).toBe('storage-error');
+  expect(before.a).toEqual({ generation: 1, documentId: 'A', pixels: before.aAccepted });
+  expect(before.b).toEqual({ generation: 1, documentId: 'B', pixels: before.bAccepted });
+
+  await page.reload();
+  await install();
+  const after = await page.evaluate(
+    async ({ offer, offerB }) => {
+      const { issuer, opening, capture, row, decode } = (window as unknown as { recoveryProbe: CaptureProbe })
+        .recoveryProbe;
+      const stored = await row(offer);
+      const owner = opening('A-recovered', 40);
+      // The recovered document is what the row holds: its pixels are loaded before the opening is accepted.
+      const recovery = await issuer.recover(offer, async (record) => {
+        owner.live.data.set(await decode(record.buffer));
+        return owner;
+      });
+      if (recovery.status !== 'recovered') throw new Error(JSON.stringify(recovery));
+      const written = await recovery.writer.submit(await capture(recovery.writer));
+      const rebound = await row(offer);
+      owner.paint(130);
+      const edited = await recovery.writer.submit(await capture(recovery.writer));
+      return {
+        stored,
+        written,
+        rebound,
+        edited,
+        latest: await row(offer),
+        accepted: Array.from(owner.live.data),
+        b: await row(offerB),
+        closed: await recovery.writer.close(),
+        gone: await issuer.recover(offer, () => opening('C', 1)),
+      };
+    },
+    { offer: before.offer, offerB: before.offerB }
+  );
+  expect(after.stored).toEqual(before.a);
+  expect(after.written).toEqual({ status: 'ok', value: 2 });
+  expect(after.rebound).toEqual({ generation: 2, documentId: 'A-recovered', pixels: before.a.pixels });
+  expect(after.edited).toEqual({ status: 'ok', value: 3 });
+  expect(after.latest).toEqual({ generation: 3, documentId: 'A-recovered', pixels: after.accepted });
+  expect(after.b).toEqual(before.b);
+  expect(after.closed).toEqual({ status: 'ok', value: 3 });
+  expect(after.gone).toMatchObject({ status: 'refused', reason: 'missing' });
 });
