@@ -135,7 +135,11 @@ vi.mock('../../util/document-surfaces.ts', async (importOriginal) => {
   };
 });
 
-import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
+import {
+  type HolderCapability,
+  Reservation,
+  WorkspaceMemoryLedger,
+} from '../../engine/memory/architecture-workspace-memory-ledger.ts';
 import {
   acquireHolder,
   reserveForHolder,
@@ -1705,5 +1709,81 @@ describe('a successful reservation whose grant lacks the outgoing receipt is sti
     expect(ledger.snapshot()).toMatchObject({ liveBytes: SIBLING, unmaterializedBytes: 0, openReservations: 0 });
     expect(sibling.released).toBe(false);
     expect(isFree()).toBe(true);
+  });
+});
+
+/**
+ * PEWORK-1964. Add is refused after its photo was charged, and its cleanup gives the charge back. With `fault`, that release
+ * throws before it reaches the ledger or after. The registry records the throw and reports nothing to Add.
+ */
+async function refusedAfterTheCharge(fault: 'none' | 'before' | 'after') {
+  const materialize = Reservation.prototype.materialize;
+  const release = vi.fn();
+  let exact: HolderCapability | undefined;
+  vi.spyOn(Reservation.prototype, 'materialize').mockImplementation(function (this: Reservation, identity) {
+    const issued = materialize.call(this, identity);
+    if ((identity as { width?: number }).width !== SECOND.width) return issued;
+    exact = issued;
+    // The admission lapses as the photo is charged, so Add refuses it on its next look.
+    admission.current = false;
+    release.mockImplementation(() => {
+      if (fault !== 'before') issued.release();
+      if (fault !== 'none') throw new Error('injected holder release fault');
+    });
+    return Object.freeze({ ...issued, release });
+  });
+  mount();
+  stubChooser();
+  const charged = ledger.snapshot().liveBytes;
+  vi.mocked(loadDocumentFile).mockResolvedValueOnce({ fileName: 'b.png', image: document.createElement('img') });
+  addPhoto();
+  choose();
+  await waitFor(() => expect(release).toHaveBeenCalledOnce());
+  await waitFor(() => expect(busy()).toHaveTextContent('false'));
+  const stillHeld = ledger.snapshot().liveBytes - charged;
+  return { stillHeld, cleanUp: () => exact?.release() };
+}
+
+describe('a refused Add whose charge release fails (PEWORK-1964)', () => {
+  it('gives the page back after a release that works, and keeps the open photo', async () => {
+    const { stillHeld, cleanUp } = await refusedAfterTheCharge('none');
+    try {
+      expect(stillHeld).toBe(0);
+      expect(liveDocumentId()).toBe('custody-a');
+      expect(isFree()).toBe(true);
+    } finally {
+      cleanUp();
+    }
+  });
+
+  // Whether a repair may give the page back here depends on it being able to tell this from the fault below.
+  it('keeps the open photo when the release throws after giving the charge back', async () => {
+    const { stillHeld, cleanUp } = await refusedAfterTheCharge('after');
+    try {
+      expect(stillHeld).toBe(0);
+      expect(liveDocumentId()).toBe('custody-a');
+    } finally {
+      cleanUp();
+    }
+  });
+
+  // OPEN DEFECT: drop `.fails` as the repair lands.
+  it.fails('does not give the page back while the refused photo is still charged', async () => {
+    const { stillHeld, cleanUp } = await refusedAfterTheCharge('before');
+    try {
+      expect(stillHeld > 0 && isFree()).toBe(false);
+    } finally {
+      cleanUp();
+    }
+  });
+
+  it('control: the release that fails before its effect does leave the photo charged', async () => {
+    const { stillHeld, cleanUp } = await refusedAfterTheCharge('before');
+    try {
+      expect(stillHeld).toBe(SECOND.width * SECOND.height * 4);
+      expect(liveDocumentId()).toBe('custody-a');
+    } finally {
+      cleanUp();
+    }
   });
 });
