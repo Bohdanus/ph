@@ -340,15 +340,17 @@ describe('ordinary Copy asked while a release executes', () => {
     composite.width = cropped.width;
     composite.height = cropped.height;
     editor.api().store.canvasRef.current = composite;
+    // Inside the frame the editor's one accepted crop left, in document space.
+    const marquee = createCommittedRectangleSelection({
+      id: 'selection',
+      rect: { x1: cropped.x, y1: cropped.y, x2: cropped.x + 2, y2: cropped.y + 2 },
+      imageSize: size,
+    })!;
+    // Feathered, because only then does the Copy of a rectangle read pixels back.
     act(() =>
       editor.api().dispatch({
         type: 'COMMIT_SELECTION',
-        payload: createCommittedRectangleSelection({
-          id: 'selection',
-          // Inside the frame the editor's one accepted crop left, in document space.
-          rect: { x1: cropped.x, y1: cropped.y, x2: cropped.x + 2, y2: cropped.y + 2 },
-          imageSize: size,
-        })!,
+        payload: { ...marquee, metadata: { ...marquee.metadata, featherRadius: 1 } },
       })
     );
     const copy = () => {
@@ -393,6 +395,7 @@ describe('ordinary Copy asked while a release executes', () => {
     expect(work.custody).toHaveBeenCalled();
     expect(work.canvases).toHaveBeenCalled();
     expect(work.draws).toHaveBeenCalled();
+    expect(work.reads).toHaveBeenCalled();
     expect(editor.live().selectionClipboard).not.toBe(earlier.clipboard);
     expect(selection()).not.toBe(earlier.selection);
   });
