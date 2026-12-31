@@ -1,12 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, type PointerEvent } from 'react';
 import { useStore } from '../contexts/StoreContext.tsx';
 import { useLayers } from '../contexts/useLayer.ts';
+import { getWorkspaceLedger } from '../contexts/open-admission-gate.ts';
+import { pageView } from '../contexts/open-physical-scope.ts';
+import { retireCanvas } from '../contexts/retire-canvas.ts';
 import type { Point, Selection } from '../contexts/general-types.ts';
 import { isRetainedPaintToolSource, type Layer } from '../contexts/layer-types.ts';
 import { sameLayerExceptPresentation } from '../contexts/layer-presentation.ts';
 import { processorPresentationBounds, stageProcessorInputForTool } from '../contexts/presentation-evaluator.ts';
-import { liftSelectionPixels, type SelectionMove } from '../tools/moveSelection.ts';
-import { releaseCanvas } from '../util/release-canvas.ts';
+import { hasSelectedPixels, type SelectionMove } from '../tools/moveSelection.ts';
 import type { RepositionToolArgs } from '../tools/reposition.ts';
 import { toolProcessors } from '../tools/toolProcessors.ts';
 import { getActiveSelection, getSelectionProcessorSnapshot, isPointInSelection } from '../util/selection.ts';
@@ -61,19 +63,53 @@ const moveArgs = (base: MoveBase, selection: Selection, delta: Point): Repositio
   },
 });
 
+const busy = () => refusal('commit-refused', 'Wait for the current operation to finish, then try again.');
+
+/** The page held for synchronous pixel work, or `null` when other heavy work, a file or unfreed memory has it. */
+const holdPage = () => (pageView().releaseExecuting() ? null : pageView().holdHeavy('Move selected pixels'));
+
+/**
+ * Whether the preview or the commit may start. Both run without yielding and take what they need themselves, so the
+ * page is given straight back: nothing can come in between.
+ */
+const pageIsBusy = (): boolean => {
+  const release = holdPage();
+  release?.();
+  return !release;
+};
+
+/** Gives back a private surface. A refused reset stays owed, and the page refuses heavy work until it is confirmed. */
+const retireOwned = (surface: { width: number; height: number }) => {
+  pageView().retire(surface, () => {
+    retireCanvas(surface);
+    return surface.width === 0 && surface.height === 0;
+  });
+};
+
+/** Bytes per pixel a look may hold at once: the staged raster, the read surface, its pixels and the selection mask. */
+const LOOK_BYTES_PER_PIXEL = 13;
+
 /** Why the selected area has nothing to move, or `null`. It reads pixels, so ask only once a move is certain. */
 function pixelRefusal(layer: Layer, base: MoveBase): RasterCommandRefusal | null {
+  const release = holdPage();
+  if (!release) return busy();
   const raster = (layer.tmpCanvas ?? layer.bitmap)!;
+  const { width, height } = base.layerBounds;
+  let grant: ReturnType<NonNullable<ReturnType<typeof getWorkspaceLedger>>['tryReserve']> | undefined;
   let staged: ReturnType<typeof stageProcessorInputForTool> | undefined;
   try {
-    staged = stageProcessorInputForTool(layer, raster, toolProcessors.reposition, true);
-    const lift = liftSelectionPixels(
-      { raster: staged.backing?.canvas ?? staged.bitmap, size: staged.rasterSize },
-      base.selection
+    grant = getWorkspaceLedger()?.tryReserve(
+      Math.ceil(Math.max(width * height, raster.width * raster.height)) * LOOK_BYTES_PER_PIXEL
     );
-    if (!lift) return refusal('empty-selection', 'The selected area is empty on this layer. Nothing was moved.');
-    releaseCanvas(lift.moved);
-    return null;
+    if (grant && !grant.ok)
+      return refusal('over-pixel-limit', 'There is not enough free memory to move the selected pixels.');
+    staged = stageProcessorInputForTool(layer, raster, toolProcessors.reposition, true);
+    const found = hasSelectedPixels(
+      { raster: staged.backing?.canvas ?? staged.bitmap, size: staged.rasterSize },
+      base.selection,
+      retireOwned
+    );
+    return found ? null : refusal('empty-selection', 'The selected area is empty on this layer. Nothing was moved.');
   } catch (error) {
     if (error instanceof RangeError)
       return refusal('over-pixel-limit', 'This layer or selection is too large to move selected pixels.');
@@ -82,8 +118,13 @@ function pixelRefusal(layer: Layer, base: MoveBase): RasterCommandRefusal | null
   } finally {
     // This was only a look: nothing staged for it is kept. The layer's own raster, handed over unstaged, is borrowed.
     for (const surface of new Set([staged?.bitmap, staged?.backing?.canvas])) {
-      if (surface && surface !== raster) releaseCanvas(surface as OffscreenCanvas);
+      if (surface && surface !== raster) retireOwned(surface as OffscreenCanvas);
     }
+    if (grant?.ok) {
+      grant.reservation.cancel();
+      grant.reservation.drain();
+    }
+    release();
   }
 }
 
@@ -163,8 +204,8 @@ export function useMoveSelectionNudge(): (delta: Point) => void {
     const current = store.getCurrentState();
     if (current.historyIndex !== store.historyIndex || !current.selections.includes(selection)) return;
     const base = moveBase(activeLayer, selection);
-    const empty = pixelRefusal(activeLayer, base);
-    if (empty) report(empty);
+    const refused = pixelRefusal(activeLayer, base) ?? (pageIsBusy() ? busy() : null);
+    if (refused) report(refused);
     else void commit(activeLayer.id, moveArgs(base, selection, delta));
   };
 }
@@ -242,17 +283,18 @@ export function useMoveSelectionGesture() {
     }
     drag.delta = delta;
     // Back where it started is the untouched layer, not a zero-distance cut and paste.
-    if (delta.x === 0 && delta.y === 0) cancelLayerPreview(drag.layer.id);
-    // A distance the layer cannot grow to shows the untouched layer, never an older position.
-    else if (
-      tempUpdateLayer({ id: drag.layer.id, toolArgs: moveArgs(drag.base, drag.selection, drag.delta) }) === false
-    )
-      cancelLayerPreview(drag.layer.id);
+    const previewed =
+      (delta.x !== 0 || delta.y !== 0) &&
+      !pageIsBusy() &&
+      tempUpdateLayer({ id: drag.layer.id, toolArgs: moveArgs(drag.base, drag.selection, delta) }) !== false;
+    // What cannot be shown moves neither the pixels nor the ants: both show the untouched layer, never an older position.
+    if (!previewed) cancelLayerPreview(drag.layer.id);
+    const shown = previewed ? delta : { x: 0, y: 0 };
     publishSelectionDragPreview({
       kind: 'follow',
       selection: {
         ...drag.selection,
-        pos: { ...drag.selection.pos, x: drag.selection.pos.x + delta.x, y: drag.selection.pos.y + delta.y },
+        pos: { ...drag.selection.pos, x: drag.selection.pos.x + shown.x, y: drag.selection.pos.y + shown.y },
       },
     });
     return true;
@@ -313,6 +355,11 @@ export function useMoveSelectionGesture() {
       if (!dragTo(drag, point)) return;
       if (drag.delta.x === 0 && drag.delta.y === 0) {
         settle(drag);
+        return;
+      }
+      if (pageIsBusy()) {
+        settle(drag);
+        report(busy());
         return;
       }
       dragRef.current = null;

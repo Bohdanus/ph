@@ -1,10 +1,12 @@
-import { act, fireEvent, render } from '@testing-library/react';
+import { act, fireEvent, render, waitFor } from '@testing-library/react';
 import { useLayoutEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { PathPixelCanvas, stubPathPixelCanvas } from '../../../__tests__/fixtures/pathPixelCanvas.ts';
 import { StoreProvider, useStore } from '../../../contexts/StoreContext.tsx';
 import type { Pos, Selection } from '../../../contexts/general-types.ts';
+import { pageView } from '../../../contexts/open-physical-scope.ts';
+import { WorkspaceMemoryLedger } from '../../../engine/memory/architecture-workspace-memory-ledger.ts';
 import { legacyHistoryToDurable } from '../../../contexts/history-adapter.ts';
 import { AssetRegistry } from '../../../contexts/asset-registry.ts';
 import { replayDurableDocument } from '../../../contexts/durable-replay.ts';
@@ -25,6 +27,12 @@ vi.mock('../../../hooks/useApp.ts', () => ({ useApp: () => ({ goToTool: vi.fn() 
 vi.mock('../../../contexts/layer-renderer.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../contexts/layer-renderer.ts')>()),
   drawLayersToCanvas: vi.fn(() => true),
+}));
+
+const memory = vi.hoisted((): { ledger: unknown } => ({ ledger: null }));
+vi.mock('../../../contexts/open-admission-gate.ts', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  getWorkspaceLedger: () => memory.ledger,
 }));
 
 const DOC = { width: 40, height: 30 };
@@ -99,8 +107,9 @@ async function mount(selected: Pos = { x: 12, y: 12, width: 4, height: 3 }, feat
   act(() => live().selection.commitSelection({ ...committed, metadata: { featherRadius } } as Selection, 'create'));
   // jsdom has no pointer capture, and the whole-layer drag refuses a press it cannot capture.
   Object.assign(area(), { setPointerCapture: vi.fn(), releasePointerCapture: vi.fn() });
-  // The store swaps each new canvas for an ImageBitmap in the background; start after that.
+  // The store swaps each new canvas for an ImageBitmap in the background; start after that, once it has given the page back.
   await act(async () => {});
+  await waitFor(() => expect(pageView().heavyHeld()).toBe(false));
   return view;
 }
 
@@ -510,5 +519,175 @@ describe('Move tool inside an active selection', () => {
     await pointer('pointerUp', 25, 18);
     expect(live().store.history.at(-1)!.args).toMatchObject({ toolName: 'reposition', move: { x: 3, y: 2 } });
     expect(outline()).toMatchObject({ x: 12, y: 12 });
+  });
+});
+
+describe('admission of the selected-pixel move', () => {
+  /** Every surface made from here on. */
+  function watchSurfaces() {
+    const made: { width: number; height: number }[] = [];
+    const Canvas = globalThis.OffscreenCanvas;
+    vi.stubGlobal(
+      'OffscreenCanvas',
+      class extends Canvas {
+        constructor(width: number, height: number) {
+          super(width, height);
+          made.push(this);
+        }
+      }
+    );
+    return made;
+  }
+  const nudge = (x: number, y: number) => act(async () => live().nudge({ x, y }));
+  const waiting = () => expect(live().status?.refusal.message).toContain('Wait for the current operation');
+  const untouched = (history: unknown) => {
+    expect(live().store.history).toBe(history);
+    expect(outline()).toMatchObject({ x: 12, y: 12 });
+    expect(previewed()).toBeUndefined();
+    expect([at(12, 12), at(18, 14)]).toEqual([RED, RED]);
+  };
+  afterEach(() => {
+    memory.ledger = null;
+  });
+
+  it.each<[string, (act: () => Promise<void>) => Promise<void>]>([
+    [
+      'other heavy work has the page',
+      async (command) => {
+        const release = pageView().holdHeavy('other work')!;
+        await command();
+        release();
+      },
+    ],
+    [
+      'memory is not confirmed freed',
+      async (command) => {
+        let confirmed = false;
+        pageView().retire({}, () => confirmed);
+        await command();
+        confirmed = true;
+      },
+    ],
+  ])('reads nothing for a drag or a nudge while %s, and both work afterwards', async (_name, during) => {
+    await mount();
+    const { history } = live().store;
+    for (const command of [() => dragBy(6, 2), () => nudge(1, 0)]) {
+      const made = watchSurfaces();
+      await during(command);
+      expect(made).toEqual([]);
+      waiting();
+      untouched(history);
+      expect(isDocumentGestureOpen()).toBe(false);
+      act(() => clearCommandStatus());
+    }
+    await nudge(1, 0);
+    expect(outline()).toMatchObject({ x: 13, y: 12 });
+  });
+
+  it('reads nothing while a release callback is running', async () => {
+    await mount();
+    const { history } = live().store;
+    const made = watchSurfaces();
+    await act(async () => {
+      pageView().runRelease(() => live().nudge({ x: 1, y: 0 }));
+    });
+    expect(made).toEqual([]);
+    waiting();
+    untouched(history);
+  });
+
+  it('refuses when the memory for the look is not there, and leaves no charge either way', async () => {
+    await mount();
+    const { history } = live().store;
+    const small = new WorkspaceMemoryLedger(64);
+    memory.ledger = small;
+    const made = watchSurfaces();
+    await nudge(1, 0);
+    expect(made).toEqual([]);
+    expect(live().status?.refusal.message).toContain('not enough free memory');
+    expect(small.snapshot()).toMatchObject({ availableBytes: 64, openReservations: 0 });
+    untouched(history);
+  });
+
+  it('keeps pixels and outline on the last shown position when other work takes the page mid-drag', async () => {
+    await mount();
+    const { history } = live().store;
+    await pointer('pointerDown', 13, 13);
+    await pointer('pointerMove', 15, 13);
+    const release = pageView().holdHeavy('other work')!;
+    await pointer('pointerMove', 19, 15);
+
+    expect(previewed()).toBeUndefined();
+    expect(readSelectionDragPreview()).toMatchObject({ selection: { pos: { x: 12, y: 12 } } });
+    await pointer('pointerUp', 19, 15);
+    waiting();
+    untouched(history);
+    expect(readSelectionDragPreview()).toBeNull();
+    expect(isDocumentGestureOpen()).toBe(false);
+    release();
+  });
+
+  it('never moves the ants without the pixels when a distance cannot be shown, and a nearer one still works', async () => {
+    await mount();
+    const { history } = live().store;
+    await pointer('pointerDown', 13, 13);
+    await pointer('pointerMove', 15, 13);
+    // Far past the largest layer a move may grow to: the preview is refused before any output is made.
+    await pointer('pointerMove', 3_000_013, 13);
+
+    expect(previewed()).toBeUndefined();
+    expect(readSelectionDragPreview()).toMatchObject({ selection: { pos: { x: 12, y: 12 } } });
+    await pointer('pointerMove', 17, 13);
+    expect(readSelectionDragPreview()).toMatchObject({ selection: { pos: { x: 16, y: 12 } } });
+    expect(at(16, 12, previewed())).toEqual(RED);
+    await pointer('pointerMove', 3_000_013, 13);
+    await pointer('pointerUp', 3_000_013, 13);
+    expect(live().status?.refusal.code).toBe('commit-refused');
+    untouched(history);
+  });
+
+  it('gives back every surface of the look, including one that finds nothing', async () => {
+    await mount();
+    (layer().bitmap as unknown as PathPixelCanvas).pixels.fill(0);
+    const made = watchSurfaces();
+    await nudge(1, 0);
+    expect(live().status?.refusal.code).toBe('empty-selection');
+    expect(made.length).toBeGreaterThan(0);
+    expect(made.filter(({ width, height }) => width || height)).toEqual([]);
+  });
+
+  it('keeps a surface that could not be reset owed, and moves once it has been freed', async () => {
+    await mount();
+    const { history } = live().store;
+    const Canvas = globalThis.OffscreenCanvas;
+    let refuses = true;
+    vi.stubGlobal(
+      'OffscreenCanvas',
+      class extends Canvas {
+        constructor(width: number, height: number) {
+          super(width, height);
+          if (!refuses) return;
+          let held = width;
+          Object.defineProperty(this, 'width', {
+            get: () => held,
+            set: (value: number) => {
+              if (refuses) throw new Error('the reset is refused');
+              held = value;
+            },
+          });
+        }
+      }
+    );
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    await nudge(1, 0);
+    waiting();
+    untouched(history);
+    expect(pageView().hasUnsettledMemory()).toBe(true);
+
+    refuses = false;
+    await nudge(1, 0);
+    expect(pageView().hasUnsettledMemory()).toBe(false);
+    expect(outline()).toMatchObject({ x: 13, y: 12 });
   });
 });
