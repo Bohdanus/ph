@@ -1,13 +1,16 @@
+import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import {
+  deriveLayerNameAndOrder,
   getSortedLayersArray,
   layersArrayToRecord,
   minLayerOrder,
   maxLayerOrder,
   getLayerIdByPoint,
   reorderLayers,
+  type LayerOrderRecord,
 } from '../layer-utils.ts';
-import type { Layer, LayersRecord } from '../layer-types.ts';
+import type { Layer, LayerSource, LayersRecord } from '../layer-types.ts';
 
 function makeLayer(overrides: Partial<Layer> & { id: string; order: number }): Layer {
   return {
@@ -210,5 +213,78 @@ describe('reorderLayers', () => {
     const original = { ...layers.a };
     reorderLayers({ layers, layerToMoveId: 'a', afterWhichLayerId: 'nonexistent' });
     expect(layers.a).toEqual(original);
+  });
+});
+
+// PEWORK-1832. The free-name search counts up from the highest order until a label is free, and at 2^53, 2^60,
+// Infinity or NaN adding 1 changes nothing. These cases record what that does today; they do not approve of it.
+describe('deriveLayerNameAndOrder name search progress', () => {
+  const ATTEMPT_BUDGET = 32;
+  class BudgetSpent extends Error {}
+
+  /**
+   * Never lets a stalled search hang the run. Every candidate label reads the base name once, so a counting tool name
+   * bounds the attempts; the vm timeout covers a search that stops rereading it.
+   */
+  function probe(layers: LayerOrderRecord, { issued = [] as string[], after = undefined as string | undefined } = {}) {
+    let attempts = 0;
+    const toolName = {
+      toString() {
+        attempts += 1;
+        if (attempts > ATTEMPT_BUDGET) throw new BudgetSpent();
+        return 'shape';
+      },
+    };
+    const source = { kind: 'tool', args: { toolName } } as unknown as LayerSource;
+    const search = () => deriveLayerNameAndOrder(layers, source, after, undefined, issued);
+    try {
+      const found = runInNewContext('search()', { search }, { timeout: 5_000 }) as ReturnType<typeof search>;
+      return { ...found, attempts };
+    } catch (error) {
+      if (error instanceof BudgetSpent) return 'stalled';
+      throw error;
+    }
+  }
+
+  const at = (order: number, name = 'other'): LayerOrderRecord => ({ held: { order, name } });
+
+  it('takes the first free label above the highest order, counting live and History-held names', () => {
+    const layers = { a: { order: 1, name: 'shape 4' }, b: { order: 3, name: 'b' } };
+    expect(probe({ a: { order: 3 } })).toEqual({ name: 'shape 4', order: 4, attempts: 1 });
+    expect(probe(layers)).toEqual({ name: 'shape 5', order: 4, attempts: 2 });
+    expect(probe(layers, { issued: ['shape 5'] })).toEqual({ name: 'shape 6', order: 4, attempts: 3 });
+  });
+
+  it('rounds a fractional highest order up for the label only, and numbers tied layers once', () => {
+    const fractional = { a: { order: 1 }, b: { order: 1.5 }, c: { order: 1.5 } };
+    expect(probe(fractional)).toEqual({ name: 'shape 3', order: 2.5, attempts: 1 });
+    const tied = { a: { order: 2, name: 'shape 3' }, b: { order: 2 } };
+    expect(probe(tied)).toEqual({ name: 'shape 4', order: 3, attempts: 2 });
+  });
+
+  it.each([-(2 ** 60), -Infinity])('starts the labels at 1 when every order is %s', (order) => {
+    expect(probe(at(order, 'shape 1'))).toMatchObject({ name: 'shape 2', attempts: 2 });
+  });
+
+  it('still advances from the last safe integer until 2^53 is also taken', () => {
+    const layers = at(Number.MAX_SAFE_INTEGER - 1, `shape ${Number.MAX_SAFE_INTEGER}`);
+    expect(probe(layers)).toMatchObject({ name: `shape ${2 ** 53}`, attempts: 2 });
+    expect(probe(layers, { issued: [`shape ${2 ** 53}`] })).toBe('stalled');
+  });
+
+  it.each([2 ** 53, 2 ** 60, Infinity, NaN])('never gets past an occupied label at order %s', (order) => {
+    // The first create is answered at once, with the very label that the next one cannot get past: nobody has to type
+    // it, and History still holds it after that layer is deleted.
+    const first = probe(at(order));
+    expect(first).toMatchObject({ name: `shape ${order}`, order, attempts: 1 });
+    if (first === 'stalled') return;
+
+    expect(probe({ ...at(order), created: first })).toBe('stalled');
+    expect(probe(at(order), { issued: [first.name] })).toBe('stalled');
+  });
+
+  it.each([Infinity, -Infinity, NaN])('refuses to insert above an anchor of order %s before any search', (order) => {
+    // Holding the label a search would want makes a search that ran first stall instead of throwing.
+    expect(() => probe(at(order, `shape ${order}`), { after: 'held' })).toThrow(RangeError);
   });
 });
