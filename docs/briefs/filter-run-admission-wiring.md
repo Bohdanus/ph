@@ -53,6 +53,14 @@ race qualification on supported browsers before enabling or claiming the product
   still wait for actual resource settlement. GEGL and Krita are native architectures; their behavior does not prove
   WebGL driver behavior or justify copying their concurrency or memory limits into this browser application.
 
+Existing repository work is the starting point for any future regional filter path: `src/engine/raster/read-set.ts`
+already prepares and pins declared input footprints with halos and refuses reads outside the prepared set.
+`src/engine/verification/chart-seam-torture.ts` and `gpu-seam.ts` provide separate CPU and WebGPU seam-verification
+work. These are not evidence that the current WebGL filter runner uses tiled inputs or shares the editor authority.
+Before integrating them, verify edge-mode and selection semantics, exact format/alpha behavior, memory admission,
+resource lifetime and stale-result handling against the actual filter path; the WebGPU verification is not a WebGL
+driver qualification. Prefer adapting these existing components over introducing a second tile or read-set model.
+
 Wires the pure admission modules of PEWORK-1028 (`docs/briefs/filter-budget-admission.md`) into the product, on top
 of the GPU-only rule of PEWORK-1027 (`docs/briefs/flt-gpu-only.md`). A live filter run that is too large for this
 device is refused with a typed reason **before anything is allocated or staged**; replay (undo, redo, history
