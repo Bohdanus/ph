@@ -78,8 +78,11 @@ export function readLayerFilterRaster(layer: Layer): FilterRaster {
 /**
  * The same raster as {@link readLayerFilterRaster}, read back a band of whole rows at a time with `yieldBetween`
  * awaited after each band, so no single task holds the page for the whole readback of a 12 MP layer (a 48 MB
- * `getImageData` measured at over 200 ms in one task on a shared macOS runner; CI run 49239384203). The bytes are
- * identical: a band is a rectangle of the same canvas, and the bands tile it exactly.
+ * `getImageData` measured at over 200 ms in one task on a shared macOS runner; CI run 49239384203). The processor
+ * compares these bytes with its own whole read, and Chrome 159 with the GPU on converts partial alpha differently in a
+ * read of a few thousand pixels (measured up to 4000). So the rows are shared out evenly, with no short band left over:
+ * at the default budget every band of a split raster is about half a budget or more. A caller that passes a budget of a
+ * few thousand pixels gets no such promise.
  */
 export async function readLayerFilterRasterInBands(
   layer: Layer,
@@ -92,13 +95,15 @@ export async function readLayerFilterRasterInBands(
   const { canvas, context, width, height } = drawLayerForFilter(layer);
   try {
     const data = new Uint8ClampedArray(width * height * 4);
-    const rows = Math.max(1, Math.floor(bandPixels / Math.max(1, width)));
-    for (let y = 0; y < height; y += rows) {
-      const bandHeight = Math.min(rows, height - y);
+    const most = Math.max(1, Math.floor(bandPixels / Math.max(1, width)));
+    const bands = Math.ceil(height / most);
+    for (let band = 0; band < bands; band++) {
+      const y = Math.floor((band * height) / bands);
+      const bandHeight = Math.floor(((band + 1) * height) / bands) - y;
       signal?.throwIfAborted();
       data.set(readRows(context, width, y, bandHeight), y * width * 4);
       signal?.throwIfAborted();
-      if (y + bandHeight < height) {
+      if (band + 1 < bands) {
         try {
           await yieldBetween();
         } catch (error) {
