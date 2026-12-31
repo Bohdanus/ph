@@ -343,3 +343,24 @@ it('refuses heavy admission until a failed-retirement question settles, includin
   expect(reentrant).toEqual([null, null, null]);
   expect(scope.memoryUnconfirmed()).toBe(false);
 });
+
+it('takes heavy work once: a second is refused, so is a topology command, and the lanes are told exactly once when it ends (PEWORK-1908)', () => {
+  const scope = createOpenPhysicalScope();
+  const told = vi.fn();
+  scope.watchIdle({}, told);
+  const first = scope.holdHeavy('composition');
+  expect(first).not.toBeNull();
+  expect(scope.holdHeavy('another composition')).toBeNull();
+  const switching = {};
+  expect(scope.beginTopology(switching)).toBe(false);
+  expect(scope.beginTopology(switching, 'release-only')).toBe(false);
+  expect(scope.hold(Symbol('open'))).toBe(false);
+  expect(scope.heavyHeld()).toBe(true);
+  expect(told).not.toHaveBeenCalled();
+  first?.();
+  first?.();
+  expect(told).toHaveBeenCalledTimes(1);
+  expect(scope.heavyHeld()).toBe(false);
+  expect(scope.beginTopology(switching)).toBe(true);
+  scope.endTopology(switching);
+});
