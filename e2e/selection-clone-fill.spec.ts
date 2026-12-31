@@ -281,17 +281,40 @@ async function documentPointToClient(page: Page, documentSize: DocumentSize, poi
   return { x: box.x + offset.x, y: box.y + offset.y };
 }
 
+type Interruption = (page: Page, at: { x: number; y: number }) => Promise<void>;
+
+/**
+ * Two boundary events that do not end a held stroke (PEWORK-2060): the owning pointer's with no button change, and
+ * another pointer's. Dispatched on whatever takes the pointer at `at`, which is the tool area.
+ */
+const refusedLeaves: Interruption = (page, at) =>
+  page.evaluate(({ x, y }) => {
+    const area = document.elementFromPoint(x, y)!;
+    for (const event of [
+      { pointerId: 1, button: -1 },
+      { pointerId: 99, button: 0 },
+    ]) {
+      area.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, relatedTarget: document.body, ...event }));
+    }
+  }, at);
+
 async function dragDocument(
   page: Page,
   documentSize: DocumentSize,
   from: { x: number; y: number },
   to: { x: number; y: number },
-  steps: number
+  steps: number,
+  midway?: Interruption
 ): Promise<void> {
   const start = await documentPointToClient(page, documentSize, from);
   const end = await documentPointToClient(page, documentSize, to);
   await page.mouse.move(start.x, start.y);
   await page.mouse.down();
+  if (midway) {
+    const middle = { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 };
+    await page.mouse.move(middle.x, middle.y, { steps });
+    await midway(page, middle);
+  }
   await page.mouse.move(end.x, end.y, { steps });
   await page.mouse.up();
 }
@@ -341,7 +364,7 @@ async function makeRectangularSelection(page: Page, documentSize: DocumentSize, 
   await waitForCommittedAnts(page, 'the hard-edged selection that constrains the edit');
 }
 
-async function cloneAcrossSelectionEdge(page: Page, documentSize: DocumentSize): Promise<void> {
+async function cloneAcrossSelectionEdge(page: Page, documentSize: DocumentSize, midway?: Interruption): Promise<void> {
   await clickToolButton(page, 'clone-stamp');
   await expectToolSelected(page, 'clone-stamp');
   const size = page.getByRole('slider', { name: /^Size/ });
@@ -361,7 +384,7 @@ async function cloneAcrossSelectionEdge(page: Page, documentSize: DocumentSize):
   await page.mouse.click(source.x, source.y);
   await page.keyboard.up('Alt');
 
-  await dragDocument(page, documentSize, CLONE_FROM, CLONE_TO, 16);
+  await dragDocument(page, documentSize, CLONE_FROM, CLONE_TO, 16, midway);
 }
 
 async function fillAtPoint(page: Page, documentSize: DocumentSize): Promise<void> {
@@ -411,83 +434,88 @@ test.describe('Clone Stamp and Paint Bucket with an active selection', () => {
     }
   });
 
-  test('Clone Stamp changes only selected pixels, leaves the rest byte-identical, and undoes and redoes exactly', async ({
-    page,
-  }) => {
-    const documentSize = await openWithSlab(page);
-    await makeRectangularSelection(page, documentSize, CLONE_SELECTION);
-    await snapshotCanvas(page, 'before');
-    await expect(historyRows(page, 'clone-stamp')).toHaveCount(0);
+  for (const [title, midway] of [
+    ['', undefined],
+    [' after leave events the stroke refuses', refusedLeaves],
+  ] as const) {
+    test(`Clone Stamp changes only selected pixels${title}, leaves the rest byte-identical, and undoes and redoes exactly`, async ({
+      page,
+    }) => {
+      const documentSize = await openWithSlab(page);
+      await makeRectangularSelection(page, documentSize, CLONE_SELECTION);
+      await snapshotCanvas(page, 'before');
+      await expect(historyRows(page, 'clone-stamp')).toHaveCount(0);
 
-    await cloneAcrossSelectionEdge(page, documentSize);
-    await expectSelectionStillActive(page, 'the selection to survive the Alt-click and the stroke');
-    await expect(historyRows(page, 'clone-stamp'), 'one titled history entry for the stroke').toHaveCount(1);
+      await cloneAcrossSelectionEdge(page, documentSize, midway);
+      await expectSelectionStillActive(page, 'the selection to survive the Alt-click and the stroke');
+      await expect(historyRows(page, 'clone-stamp'), 'one titled history entry for the stroke').toHaveCount(1);
 
-    const zone = expand(CLONE_SELECTION, EDGE_MARGIN);
-    const core = shrink(CLONE_EXPECTED_CHANGE, EDGE_MARGIN);
-    // The stroke's pixels reach the canvas on commit; wait for the inside to change, then measure.
-    await expect
-      .poll(async () => (await reportChanges(page, 'before', documentSize, zone, core, SLAB_RGB)).changedInside, {
-        message: 'the clone stroke to change pixels inside the selection',
-      })
-      .toBeGreaterThan(0);
-    const report = await reportChanges(page, 'before', documentSize, zone, core, SLAB_RGB);
+      const zone = expand(CLONE_SELECTION, EDGE_MARGIN);
+      const core = shrink(CLONE_EXPECTED_CHANGE, EDGE_MARGIN);
+      // The stroke's pixels reach the canvas on commit; wait for the inside to change, then measure.
+      await expect
+        .poll(async () => (await reportChanges(page, 'before', documentSize, zone, core, SLAB_RGB)).changedInside, {
+          message: 'the clone stroke to change pixels inside the selection',
+        })
+        .toBeGreaterThan(0);
+      const report = await reportChanges(page, 'before', documentSize, zone, core, SLAB_RGB);
 
-    expect(report.coreTotal, 'the checked core region exists').toBeGreaterThan(0);
-    expect(report.coreMatching, 'every pixel deep inside the selection carries the copied slab colour').toBe(
-      report.coreTotal
-    );
-    expect(
-      report.changedOutside,
-      `no pixel outside the selection may differ from the pre-stroke canvas; changed bounds=${JSON.stringify(report.changedBounds)}`
-    ).toBe(0);
-    const bounds = report.changedBounds;
-    if (!bounds) throw new Error('The clone stroke changed no pixels');
-    // The change reaches the selection's left and right edges (the stroke crosses both) and stops at
-    // the stroke's own top edge and the selection's bottom edge.
-    expect(bounds.left, 'the change reaches the selection left edge').toBeLessThanOrEqual(
-      CLONE_EXPECTED_CHANGE.left + EDGE_MARGIN
-    );
-    expect(bounds.right, 'the change reaches the selection right edge').toBeGreaterThanOrEqual(
-      CLONE_EXPECTED_CHANGE.right - EDGE_MARGIN
-    );
-    expect(bounds.top, 'the change starts at the stroke top, inside the selection').toBeGreaterThanOrEqual(
-      CLONE_EXPECTED_CHANGE.top - EDGE_MARGIN
-    );
-    expect(bounds.bottom, 'the stroke is clipped at the selection bottom edge').toBeLessThanOrEqual(
-      CLONE_EXPECTED_CHANGE.bottom + EDGE_MARGIN
-    );
+      expect(report.coreTotal, 'the checked core region exists').toBeGreaterThan(0);
+      expect(report.coreMatching, 'every pixel deep inside the selection carries the copied slab colour').toBe(
+        report.coreTotal
+      );
+      expect(
+        report.changedOutside,
+        `no pixel outside the selection may differ from the pre-stroke canvas; changed bounds=${JSON.stringify(report.changedBounds)}`
+      ).toBe(0);
+      const bounds = report.changedBounds;
+      if (!bounds) throw new Error('The clone stroke changed no pixels');
+      // The change reaches the selection's left and right edges (the stroke crosses both) and stops at
+      // the stroke's own top edge and the selection's bottom edge.
+      expect(bounds.left, 'the change reaches the selection left edge').toBeLessThanOrEqual(
+        CLONE_EXPECTED_CHANGE.left + EDGE_MARGIN
+      );
+      expect(bounds.right, 'the change reaches the selection right edge').toBeGreaterThanOrEqual(
+        CLONE_EXPECTED_CHANGE.right - EDGE_MARGIN
+      );
+      expect(bounds.top, 'the change starts at the stroke top, inside the selection').toBeGreaterThanOrEqual(
+        CLONE_EXPECTED_CHANGE.top - EDGE_MARGIN
+      );
+      expect(bounds.bottom, 'the stroke is clipped at the selection bottom edge').toBeLessThanOrEqual(
+        CLONE_EXPECTED_CHANGE.bottom + EDGE_MARGIN
+      );
 
-    // The pixels the unselected control changed, and the selection must have protected.
-    for (const [name, region] of [
-      ['left', CLONE_PROTECTED_LEFT],
-      ['right', CLONE_PROTECTED_RIGHT],
-    ] as const) {
-      const protectedReport = await reportChanges(page, 'before', documentSize, zone, region, SLAB_RGB);
-      expect(protectedReport.coreTotal, `the ${name} protected region exists`).toBeGreaterThan(0);
-      expect(protectedReport.coreMatching, `the ${name} protected stroke footprint is not slab coloured`).toBe(0);
-      expect(protectedReport.coreChanged, `the ${name} protected stroke footprint is byte-identical`).toBe(0);
-    }
+      // The pixels the unselected control changed, and the selection must have protected.
+      for (const [name, region] of [
+        ['left', CLONE_PROTECTED_LEFT],
+        ['right', CLONE_PROTECTED_RIGHT],
+      ] as const) {
+        const protectedReport = await reportChanges(page, 'before', documentSize, zone, region, SLAB_RGB);
+        expect(protectedReport.coreTotal, `the ${name} protected region exists`).toBeGreaterThan(0);
+        expect(protectedReport.coreMatching, `the ${name} protected stroke footprint is not slab coloured`).toBe(0);
+        expect(protectedReport.coreChanged, `the ${name} protected stroke footprint is byte-identical`).toBe(0);
+      }
 
-    await snapshotCanvas(page, 'after');
+      await snapshotCanvas(page, 'after');
 
-    await page.getByTestId('undo-button').click();
-    await expect
-      .poll(() => differingPixels(page, 'before'), { message: 'Undo to restore every canvas pixel exactly' })
-      .toBe(0);
-    // The undone entry stays listed as a redo target; it is just no longer the current state.
-    await expect(historyRows(page, 'clone-stamp')).toHaveCount(1);
-    await expect(historyRows(page, 'clone-stamp').getByTitle('Current state')).toHaveCount(0);
-    await expectSelectionStillActive(page, 'Undo of the stroke to leave the selection active');
+      await page.getByTestId('undo-button').click();
+      await expect
+        .poll(() => differingPixels(page, 'before'), { message: 'Undo to restore every canvas pixel exactly' })
+        .toBe(0);
+      // The undone entry stays listed as a redo target; it is just no longer the current state.
+      await expect(historyRows(page, 'clone-stamp')).toHaveCount(1);
+      await expect(historyRows(page, 'clone-stamp').getByTitle('Current state')).toHaveCount(0);
+      await expectSelectionStillActive(page, 'Undo of the stroke to leave the selection active');
 
-    await page.getByTestId('redo-button').click();
-    await expect
-      .poll(() => differingPixels(page, 'after'), { message: 'Redo to reproduce the stroke exactly' })
-      .toBe(0);
-    await expect(historyRows(page, 'clone-stamp')).toHaveCount(1);
-    await expect(historyRows(page, 'clone-stamp').getByTitle('Current state')).toHaveCount(1);
-    await expectSelectionStillActive(page, 'Redo of the stroke to keep the selection active');
-  });
+      await page.getByTestId('redo-button').click();
+      await expect
+        .poll(() => differingPixels(page, 'after'), { message: 'Redo to reproduce the stroke exactly' })
+        .toBe(0);
+      await expect(historyRows(page, 'clone-stamp')).toHaveCount(1);
+      await expect(historyRows(page, 'clone-stamp').getByTitle('Current state')).toHaveCount(1);
+      await expectSelectionStillActive(page, 'Redo of the stroke to keep the selection active');
+    });
+  }
 
   test('Paint Bucket without a selection fills the whole connected region (positive control)', async ({ page }) => {
     const documentSize = await openWithSlab(page);
