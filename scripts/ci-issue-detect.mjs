@@ -11,6 +11,8 @@
  *   node scripts/ci-issue-detect.mjs analyze --run-id <run-id> --repo <owner/repo>
  *   node scripts/ci-issue-detect.mjs analyze-push --sha <sha> --repo <owner/repo>
  *   node scripts/ci-issue-detect.mjs report <run-id>
+ *
+ * A reproduction session (only with --test-script) has one deadline: see MAX_BISECT_SESSION_MS.
  */
 
 import {
@@ -23,7 +25,6 @@ import {
   mkdtempSync,
   realpathSync,
   renameSync,
-  rmSync,
   statSync,
   symlinkSync,
 } from 'node:fs';
@@ -66,6 +67,20 @@ const MAX_PUSH_BOUNDARY_RECEIPT_BYTES = 16 * 1024;
 const MAX_COMMIT_GRAPH_BYTES = 512 * 1024;
 const MAX_REPRODUCTION_OUTPUT_BYTES = 1024 * 1024;
 const MAX_REPORT_BYTES = 1024 * 1024;
+/**
+ * One explicit reproduction session - range checks, setup, both endpoints, `git bisect` and cleanup - ends within its
+ * budget: 40 minutes unless `--budget-minutes` says otherwise, never more than 60. The default leaves a 60-minute job
+ * room for the report. A tenth of the budget, at most one minute, is held back for cleanup.
+ */
+export const MAX_BISECT_SESSION_MS = 60 * 60 * 1000;
+export const DEFAULT_BISECT_SESSION_MS = 40 * 60 * 1000;
+const MAX_CLEANUP_GRACE_MS = 60 * 1000;
+/** No single Git step gets longer than this, however much of the session is left. */
+const MAX_GIT_STEP_MS = 5 * 60 * 1000;
+/** The steps that run the operator's command, which may start processes of its own. */
+const REPRODUCTION_PHASES = ['bad endpoint', 'good endpoint', 'bisect run'];
+// Run in a child process, so that removing the clone can be given up on like any other step.
+const REMOVE_SCRIPT = "require('node:fs').rmSync(process.argv[1], { recursive: true, force: true })";
 const ANSI_ESCAPE = /\u001b\[[0-?]*[ -/]*[@-~]/g;
 // `gh run view --log` renders ESC bytes as the visible two-character sequence `^[`.
 const VISIBLE_ANSI_ESCAPE = /\^\[\[[0-?]*[ -/]*[@-~]/g;
@@ -687,8 +702,12 @@ function parseCommitRecords(text, maxRows) {
 }
 
 /** Read a bounded commit range from the trusted local checkout; never request full commit bodies. */
-export function getCommitRangeMetadata(beforeSha, afterSha, { cwd = REPO_ROOT, run = runCommand } = {}) {
-  const range = assertBisectRange(beforeSha, afterSha, { cwd });
+export function getCommitRangeMetadata(
+  beforeSha,
+  afterSha,
+  { cwd = REPO_ROOT, run = runCommand, rangeRun = runCommand } = {}
+) {
+  const range = assertBisectRange(beforeSha, afterSha, { cwd, run: rangeRun });
   const result = run(
     'git',
     [
@@ -938,13 +957,47 @@ exit ${BISECT_SKIP_EXIT_CODE}
 `;
 }
 
-function runEndpointReproduction(revision, label, wrapper, bisectRoot, run, timeout) {
-  const checkout = run('git', ['checkout', '--detach', revision], { cwd: bisectRoot });
+/** A step the session had no time left for, or one that was killed at the end of its allowance. */
+class SessionTimeout extends Error {
+  constructor(phase, started) {
+    super(
+      started
+        ? `The ${phase} step did not finish within its allowance and was killed.`
+        : `The session budget was spent before the ${phase} step could start.`
+    );
+    this.phase = phase;
+    this.started = started;
+  }
+}
+
+/** A runner for one named step that may not outlast `deadline`. */
+function deadlineRunner({ run, now, deadline }) {
+  return (phase, cap = Infinity) =>
+    (cmd, args, options = {}) => {
+      const startedAt = now();
+      const allowance = Math.floor(Math.min(deadline - startedAt, cap));
+      if (allowance < 1) throw new SessionTimeout(phase, false);
+      try {
+        return run(cmd, args, { ...options, timeout: allowance, killSignal: 'SIGKILL' });
+      } catch (error) {
+        if (now() - startedAt >= allowance || /ETIMEDOUT$/.test(error.message)) throw new SessionTimeout(phase, true);
+        throw error;
+      }
+    };
+}
+
+function runEndpointReproduction(revision, label, wrapper, bisectRoot, step) {
+  const checkout = step(`${label} endpoint checkout`, MAX_GIT_STEP_MS)('git', ['checkout', '--detach', revision], {
+    cwd: bisectRoot,
+  });
   if (checkout.status !== 0) {
     return { status: 'unavailable', reason: `Could not check out the ${label} endpoint (exit ${checkout.status}).` };
   }
   // The very wrapper `git bisect run` uses, so an endpoint and a trial are never judged by different rules.
-  const result = run('bash', ['-c', wrapper], { cwd: bisectRoot, timeout, maxBuffer: MAX_REPRODUCTION_OUTPUT_BYTES });
+  const result = step(`${label} endpoint`)('bash', ['-c', wrapper], {
+    cwd: bisectRoot,
+    maxBuffer: MAX_REPRODUCTION_OUTPUT_BYTES,
+  });
   const { status } = result;
   // The command's own status, as the wrapper reports it. Without that line the wrapper never ran.
   const exited = /^ci-issue-detect: reproduction exited (\d+)$/m.exec(result.stderr ?? '')?.[1];
@@ -978,12 +1031,25 @@ function runEndpointReproduction(revision, label, wrapper, bisectRoot, run, time
  * process can leave only an isolated temporary directory behind, not operation state in the
  * source worktree. Range problems (unknown commit, good not an ancestor of bad, empty range)
  * throw before a clone is created.
+ *
+ * The whole session, cleanup included, has `budgetMs` (see MAX_BISECT_SESSION_MS). When time runs
+ * out the result is `timed-out` with the `timeoutPhase` and names no commit. `session` on the result
+ * (or on a thrown error) says what was spent and whether the clone was removed or kept, with its
+ * path. A clone is kept when removal did not finish, or when a reproduction was killed for time:
+ * processes that command started are not killed with it and may still be running there.
  */
 export function runBisectForPush(
   pushInfo,
   repo,
   testScript,
-  { cwd = REPO_ROOT, reportDir = REPORT_DIR, run = runCommand, bisectTimeoutMs = 3600000, expectedFailure } = {}
+  {
+    cwd = REPO_ROOT,
+    reportDir = REPORT_DIR,
+    run = runCommand,
+    budgetMs = DEFAULT_BISECT_SESSION_MS,
+    now = () => performance.now(),
+    expectedFailure,
+  } = {}
 ) {
   console.log(`\n=== Starting bisect for push ===`);
   console.log(`Commits to test: ${pushInfo.commitsInPush.length}`);
@@ -1008,10 +1074,41 @@ export function runBisectForPush(
     };
   }
 
-  const knownGood = pushInfo.baseSha;
-  const knownBad = pushInfo.afterSha;
-  const range = assertBisectRange(knownGood, knownBad, { cwd });
-  const verifiedRange = getCommitRangeMetadata(range.good, range.bad, { cwd }).map((commit) => commit.sha);
+  if (!Number.isInteger(budgetMs) || budgetMs < 1000 || budgetMs > MAX_BISECT_SESSION_MS) {
+    throw new Error(`The session budget must be a whole number of milliseconds from 1000 to ${MAX_BISECT_SESSION_MS}`);
+  }
+
+  const startedAt = now();
+  const deadline = startedAt + budgetMs;
+  const graceMs = Math.min(MAX_CLEANUP_GRACE_MS, Math.floor(budgetMs / 10));
+  const scratch = { sessionRoot: null, bisectRoot: null, bisectStarted: false };
+  const step = deadlineRunner({ run, now, deadline: deadline - graceMs });
+  let outcome;
+  let failure;
+  let reproductionMayBeRunning = false;
+  try {
+    outcome = reproduceAndBisect(pushInfo, testScript, expectedFailure, { cwd, reportDir, step, scratch });
+  } catch (error) {
+    if (error instanceof SessionTimeout) {
+      outcome = { status: 'timed-out', timeoutPhase: error.phase, reason: error.message };
+      reproductionMayBeRunning = error.started && REPRODUCTION_PHASES.includes(error.phase);
+    } else {
+      failure = error;
+    }
+  }
+  const cleanup = cleanUpSession(scratch, { run, now, deadline, graceMs, reproductionMayBeRunning });
+  const session = { budgetMs, elapsedMs: Math.round(now() - startedAt), cleanup };
+  if (failure) throw Object.assign(failure, { session });
+  return { ...outcome, session };
+}
+
+/** The work of one session; every process goes through `step`, so none outlasts the work deadline. */
+function reproduceAndBisect(pushInfo, testScript, expectedFailure, { cwd, reportDir, step, scratch }) {
+  const rangeRun = step('range verification', MAX_GIT_STEP_MS);
+  const range = assertBisectRange(pushInfo.baseSha, pushInfo.afterSha, { cwd, run: rangeRun });
+  const verifiedRange = getCommitRangeMetadata(range.good, range.bad, { cwd, run: rangeRun, rangeRun }).map(
+    (commit) => commit.sha
+  );
   const reportedRange = pushInfo.commitsInPush.map((sha) => String(sha).toLowerCase());
   if (
     verifiedRange.length !== reportedRange.length ||
@@ -1035,80 +1132,106 @@ export function runBisectForPush(
   const sessionRoot = mkdtempSync(join(tempParent, 'ph-ci-bisect-'));
   const bisectRoot = join(sessionRoot, 'repo');
   const scriptPath = join(sessionRoot, 'bisect-test.sh');
-  let bisectStarted = false;
-  try {
-    const wrapper = buildFailureSignatureBisectScript(testScript, expectedFailure);
-    writeFileSync(scriptPath, wrapper);
-    chmodSync(scriptPath, 0o755);
+  Object.assign(scratch, { sessionRoot, bisectRoot });
+  const wrapper = buildFailureSignatureBisectScript(testScript, expectedFailure);
+  writeFileSync(scriptPath, wrapper);
+  chmodSync(scriptPath, 0o755);
 
-    const clone = run('git', ['clone', '--no-checkout', sourceRoot, bisectRoot], { cwd: sourceRoot });
-    if (clone.status !== 0) {
-      throw new Error(`git clone for CI bisect failed (exit ${clone.status}): ${clone.stderr}`);
-    }
+  const clone = step('clone', MAX_GIT_STEP_MS)('git', ['clone', '--no-checkout', sourceRoot, bisectRoot], {
+    cwd: sourceRoot,
+  });
+  if (clone.status !== 0) {
+    throw new Error(`git clone for CI bisect failed (exit ${clone.status}): ${clone.stderr}`);
+  }
 
-    // Reuse already-installed tooling while keeping every Git operation in the clone.
-    const sourceNodeModules = join(sourceRoot, 'node_modules');
-    if (existsSync(sourceNodeModules)) {
-      const linkPath = join(bisectRoot, 'node_modules');
-      if (process.platform === 'win32') symlinkSync(sourceNodeModules, linkPath, 'junction');
-      else symlinkSync(sourceNodeModules, linkPath);
-    }
+  // Reuse already-installed tooling while keeping every Git operation in the clone.
+  const sourceNodeModules = join(sourceRoot, 'node_modules');
+  if (existsSync(sourceNodeModules)) {
+    const linkPath = join(bisectRoot, 'node_modules');
+    if (process.platform === 'win32') symlinkSync(sourceNodeModules, linkPath, 'junction');
+    else symlinkSync(sourceNodeModules, linkPath);
+  }
 
-    const badEndpoint = runEndpointReproduction(range.bad, 'bad', wrapper, bisectRoot, run, bisectTimeoutMs);
-    if (badEndpoint.status !== 'verified') return { status: badEndpoint.status, reason: badEndpoint.reason };
-    const goodEndpoint = runEndpointReproduction(range.good, 'good', wrapper, bisectRoot, run, bisectTimeoutMs);
-    if (goodEndpoint.status !== 'verified') return { status: goodEndpoint.status, reason: goodEndpoint.reason };
+  const badEndpoint = runEndpointReproduction(range.bad, 'bad', wrapper, bisectRoot, step);
+  if (badEndpoint.status !== 'verified') return { status: badEndpoint.status, reason: badEndpoint.reason };
+  const goodEndpoint = runEndpointReproduction(range.good, 'good', wrapper, bisectRoot, step);
+  if (goodEndpoint.status !== 'verified') return { status: goodEndpoint.status, reason: goodEndpoint.reason };
 
-    const checkoutBad = run('git', ['checkout', '--detach', range.bad], { cwd: bisectRoot });
-    if (checkoutBad.status !== 0) {
-      throw new Error(`git checkout for CI bisect failed (exit ${checkoutBad.status}): ${checkoutBad.stderr}`);
-    }
+  const setUp = step('bisect setup', MAX_GIT_STEP_MS);
+  const checkoutBad = setUp('git', ['checkout', '--detach', range.bad], { cwd: bisectRoot });
+  if (checkoutBad.status !== 0) {
+    throw new Error(`git checkout for CI bisect failed (exit ${checkoutBad.status}): ${checkoutBad.stderr}`);
+  }
 
-    const start = run('git', ['bisect', 'start'], { cwd: bisectRoot });
-    if (start.status !== 0) {
-      throw new Error(`git bisect start failed (exit ${start.status}): ${start.stderr}`);
-    }
-    bisectStarted = true;
+  const start = setUp('git', ['bisect', 'start'], { cwd: bisectRoot });
+  if (start.status !== 0) {
+    throw new Error(`git bisect start failed (exit ${start.status}): ${start.stderr}`);
+  }
+  scratch.bisectStarted = true;
 
-    for (const args of [
-      ['bisect', 'bad', range.bad],
-      ['bisect', 'good', range.good],
-    ]) {
-      const step = run('git', args, { cwd: bisectRoot });
-      if (step.status !== 0) {
-        throw new Error(`git ${args.join(' ')} failed (exit ${step.status}): ${step.stderr}`);
-      }
-    }
-
-    const result = run('git', ['bisect', 'run', scriptPath], { cwd: bisectRoot, timeout: bisectTimeoutMs });
-    const bisectOutput = extractFailureEvidence(result.stdout).excerpt;
-    console.log(bisectOutput);
-
-    const firstBadCommit = parseFirstBadCommit(result.stdout);
-    // An aborted run has no result, even if something it printed reads like one.
-    if (result.status === 0 && firstBadCommit)
-      return { status: 'attributed-for-selected-reproduction', firstBadCommit, bisectOutput };
-    const why = result.status !== 0 ? ` (git bisect run exited ${result.status})` : '';
-    return { error: `Bisect did not complete successfully${why}`, bisectOutput };
-  } finally {
-    if (bisectStarted) {
-      try {
-        const reset = run('git', ['bisect', 'reset'], { cwd: bisectRoot });
-        if (reset.status !== 0) console.error(`Warning: temporary git bisect reset failed: ${reset.stderr}`);
-      } catch (error) {
-        console.error(`Warning: temporary git bisect reset failed: ${error.message}`);
-      }
-    }
-    try {
-      rmSync(sessionRoot, { recursive: true, force: true });
-    } catch (error) {
-      console.error(`Warning: could not remove temporary CI bisect checkout ${sessionRoot}: ${error.message}`);
+  for (const args of [
+    ['bisect', 'bad', range.bad],
+    ['bisect', 'good', range.good],
+  ]) {
+    const mark = setUp('git', args, { cwd: bisectRoot });
+    if (mark.status !== 0) {
+      throw new Error(`git ${args.join(' ')} failed (exit ${mark.status}): ${mark.stderr}`);
     }
   }
+
+  const result = step('bisect run')('git', ['bisect', 'run', scriptPath], { cwd: bisectRoot });
+  const bisectOutput = extractFailureEvidence(result.stdout).excerpt;
+  console.log(bisectOutput);
+
+  const firstBadCommit = parseFirstBadCommit(result.stdout);
+  // An aborted run has no result, even if something it printed reads like one.
+  if (result.status === 0 && firstBadCommit)
+    return { status: 'attributed-for-selected-reproduction', firstBadCommit, bisectOutput };
+  const why = result.status !== 0 ? ` (git bisect run exited ${result.status})` : '';
+  return { error: `Bisect did not complete successfully${why}`, bisectOutput };
+}
+
+/**
+ * Reset and remove the disposable clone in what is left of the session. Only the clone is ever touched; anything not
+ * confirmed gone is reported with its path, for the operator to remove.
+ */
+function cleanUpSession(
+  { sessionRoot, bisectRoot, bisectStarted },
+  { run, now, deadline, graceMs, reproductionMayBeRunning }
+) {
+  if (!sessionRoot) return { status: 'not-needed' };
+  const retained = (reason) => {
+    console.error(`Warning: temporary CI bisect checkout ${sessionRoot} was kept: ${reason}`);
+    return { status: 'retained', scratchPath: sessionRoot, reason };
+  };
+  if (reproductionMayBeRunning) {
+    return retained('The reproduction was killed for time, and processes it started may still be running there.');
+  }
+  const cleanup = deadlineRunner({ run, now, deadline });
+  if (bisectStarted) {
+    try {
+      // Half the grace at most: removing the clone matters more than resetting a clone about to be removed.
+      const reset = cleanup('bisect reset', graceMs / 2)('git', ['bisect', 'reset'], { cwd: bisectRoot });
+      if (reset.status !== 0) console.error(`Warning: temporary git bisect reset failed: ${reset.stderr}`);
+    } catch (error) {
+      console.error(`Warning: temporary git bisect reset failed: ${error.message}`);
+    }
+  }
+  try {
+    const removal = cleanup('removal')(process.execPath, ['-e', REMOVE_SCRIPT, sessionRoot], {
+      cwd: dirname(sessionRoot),
+    });
+    if (removal.status !== 0 || existsSync(sessionRoot)) {
+      return retained(`Removal did not complete (exit ${removal.status}).`);
+    }
+  } catch (error) {
+    return retained(error.message);
+  }
+  return { status: 'removed' };
 }
 
 /** Bisect only an explicitly bounded range with a matching bad signature and clean good endpoint. */
-function bisectOrError(pushAnalysis, repo, testScript, expectedFailure) {
+function bisectOrError(pushAnalysis, repo, testScript, expectedFailure, budgetMs) {
   if (!testScript || !expectedFailure) {
     return {
       status: 'skipped',
@@ -1122,12 +1245,12 @@ function bisectOrError(pushAnalysis, repo, testScript, expectedFailure) {
   console.log('\nRunning a bisect only after the supplied endpoints verify the same failure signature...');
   try {
     return {
-      ...runBisectForPush(pushAnalysis, repo, testScript, { expectedFailure }),
+      ...runBisectForPush(pushAnalysis, repo, testScript, { expectedFailure, budgetMs }),
       reproductionCommand: redactEvidence(testScript),
     };
   } catch (error) {
     console.error(`Bisect failed: ${error.message}`);
-    return { status: 'unavailable', reason: redactEvidence(error.message) };
+    return { status: 'unavailable', reason: redactEvidence(error.message), session: error.session };
   }
 }
 
@@ -1213,6 +1336,13 @@ export function generateReport(analysis, outputPath) {
       );
     }
     if (bisect.reason || bisect.error) md.push(`- **Reason**: ${markdownText(bisect.reason ?? bisect.error)}`);
+    if (bisect.timeoutPhase) md.push(`- **Timed out in**: ${markdownText(bisect.timeoutPhase)}`);
+    if (bisect.session) {
+      const { elapsedMs, budgetMs, cleanup } = bisect.session;
+      md.push(`- **Session time**: ${markdownText(elapsedMs)} ms of ${markdownText(budgetMs)} ms`);
+      const kept = cleanup.status === 'retained' ? ` at ${cleanup.scratchPath} (${cleanup.reason})` : '';
+      md.push(`- **Scratch clone**: ${markdownText(cleanup.status)}${markdownText(kept)}`);
+    }
     md.push('');
   }
 
@@ -1294,6 +1424,15 @@ export function assertSafeRepo(value) {
   return value;
 }
 
+/** `--budget-minutes` as milliseconds. */
+function budgetMinutes(value) {
+  const minutes = /^[1-9]\d?$/.test(value) ? Number(value) : NaN;
+  if (!(minutes * 60_000 <= MAX_BISECT_SESSION_MS)) {
+    throw new Error('--budget-minutes must be a whole number from 1 to 60');
+  }
+  return minutes * 60_000;
+}
+
 /** Value following a flag; a missing value or another flag in its place is an error, not a silent shift. */
 export function flagValue(args, index, flag) {
   const value = args[index + 1];
@@ -1309,7 +1448,7 @@ CI Issue Detection - Post-Push CI Failure Analysis
 
 Usage:
   node scripts/ci-issue-detect.mjs analyze --run-id <run-id> --repo <owner/repo> [--attempt <n>] [--head-sha <sha>]
-  node scripts/ci-issue-detect.mjs analyze-push --sha <sha> --repo <owner/repo> [--before <sha>] [--test-script "<script>"] [--expected-failure <literal>]
+  node scripts/ci-issue-detect.mjs analyze-push --sha <sha> --repo <owner/repo> [--before <sha>] [--test-script "<script>"] [--expected-failure <literal>] [--budget-minutes <n>]
   node scripts/ci-issue-detect.mjs ensure-receipt --run-id <id> --attempt <n> --head-sha <sha> [--checkout-outcome <status>] [--setup-outcome <status>] [--install-outcome <status>] [--analysis-outcome <status>]
   node scripts/ci-issue-detect.mjs report <run-id>
 
@@ -1332,6 +1471,9 @@ Options:
                       prints it; 124, 126, 127 and signals abort, any other failure gives no verdict.
                       A tool that reports failures with another status (tsc -b can exit 2) needs a
                       command that turns that status into 1
+  --budget-minutes <n>  One deadline for the whole reproduction session (range checks, clone, both endpoints,
+                      bisect, cleanup): 1-60, default 40. Out of time, no commit is named. A clone that could
+                      not be confirmed removed is reported with its path
 
 Examples:
   # Analyze a failed CI run
@@ -1361,14 +1503,17 @@ Examples:
           beforeSha = null,
           boundaryReceiptPath = null,
           expectedHeadSha = null,
-          runAttempt = null;
+          runAttempt = null,
+          budgetMs;
         for (let i = 0; i < cmdArgs.length; i++) {
           if (cmdArgs[i] === '--run-id') runId = flagValue(cmdArgs, i++, '--run-id');
           else if (cmdArgs[i] === '--repo') repo = flagValue(cmdArgs, i++, '--repo');
           else if (cmdArgs[i] === '--test-script') testScript = flagValue(cmdArgs, i++, '--test-script');
           else if (cmdArgs[i] === '--expected-failure') expectedFailure = flagValue(cmdArgs, i++, '--expected-failure');
           else if (cmdArgs[i] === '--before') beforeSha = flagValue(cmdArgs, i++, '--before');
-          else if (cmdArgs[i] === '--boundary-receipt') {
+          else if (cmdArgs[i] === '--budget-minutes') {
+            budgetMs = budgetMinutes(flagValue(cmdArgs, i++, '--budget-minutes'));
+          } else if (cmdArgs[i] === '--boundary-receipt') {
             boundaryReceiptPath = flagValue(cmdArgs, i++, '--boundary-receipt');
           } else if (cmdArgs[i] === '--head-sha') expectedHeadSha = flagValue(cmdArgs, i++, '--head-sha');
           else if (cmdArgs[i] === '--attempt') runAttempt = Number(flagValue(cmdArgs, i++, '--attempt'));
@@ -1404,7 +1549,7 @@ Examples:
           boundaryError,
         });
 
-        const bisectResult = bisectOrError(pushAnalysis, repo, testScript, expectedFailure);
+        const bisectResult = bisectOrError(pushAnalysis, repo, testScript, expectedFailure, budgetMs);
 
         const analysis = {
           run: runAnalysis.run,
@@ -1423,14 +1568,17 @@ Examples:
           repo = null,
           testScript = null,
           beforeSha = null,
-          expectedFailure = null;
+          expectedFailure = null,
+          budgetMs;
         for (let i = 0; i < cmdArgs.length; i++) {
           if (cmdArgs[i] === '--sha') sha = flagValue(cmdArgs, i++, '--sha');
           else if (cmdArgs[i] === '--repo') repo = flagValue(cmdArgs, i++, '--repo');
           else if (cmdArgs[i] === '--test-script') testScript = flagValue(cmdArgs, i++, '--test-script');
           else if (cmdArgs[i] === '--before') beforeSha = flagValue(cmdArgs, i++, '--before');
           else if (cmdArgs[i] === '--expected-failure') expectedFailure = flagValue(cmdArgs, i++, '--expected-failure');
-          else throw new Error(`Unknown option: ${cmdArgs[i]}`);
+          else if (cmdArgs[i] === '--budget-minutes') {
+            budgetMs = budgetMinutes(flagValue(cmdArgs, i++, '--budget-minutes'));
+          } else throw new Error(`Unknown option: ${cmdArgs[i]}`);
         }
         if (!sha || !repo) throw new Error('--sha and --repo are required');
         assertSafeId(sha, /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i, '--sha');
@@ -1439,7 +1587,7 @@ Examples:
 
         const pushAnalysis = analyzePush(sha, repo, { beforeSha });
 
-        const bisectResult = bisectOrError(pushAnalysis, repo, testScript, expectedFailure);
+        const bisectResult = bisectOrError(pushAnalysis, repo, testScript, expectedFailure, budgetMs);
 
         const analysis = {
           push: pushAnalysis,

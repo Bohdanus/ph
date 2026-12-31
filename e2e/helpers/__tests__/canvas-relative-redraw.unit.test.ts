@@ -542,36 +542,106 @@ describe('waitForCanvasRelativePixels: fixed-viewport control', () => {
   });
 });
 
-describe('waitForCanvasRelativePixels: missing box fails clearly and never passes', () => {
-  it('refuses before capturing when the canvas has no box', async () => {
-    const harness = createReflowPage([{ box: null, ink: [] }]);
+describe('waitForCanvasRelativePixels: a missing box is retried and never passes', () => {
+  const GONE: Frame = { box: null, ink: [] };
+  const TIMING = { timeoutMs: 300, pollIntervalMs: 100 };
+
+  it('discards a capture after which the canvas box disappeared, then passes on the next one', async () => {
+    const harness = createReflowPage([FRAME_A, GONE, FRAME_B_STROKE_ONLY], (event, count) => {
+      if (event === 'afterScreenshot' && count === 1) return 1;
+      if (event === 'wait' && count === 1) return 2;
+      return undefined;
+    });
+    const predicate = spyOn(darkInMask);
+
+    await waitForCanvasRelativePixels(harness.page, target, predicate, TIMING);
+
+    // The first capture was never shown to the predicate; the returned box drives the clip and the mask.
+    expect(harness.renderedFrames()).toEqual([0, 2]);
+    expect(harness.clips()).toEqual([CLIP_A, CLIP_B]);
+    expect(predicate).toHaveBeenCalledTimes(1);
+    expect(predicate.mock.calls[0][1]).toEqual({ capture: CLIP_B, document: BOX_B });
+    expect(harness.waitForTimeout.mock.calls).toEqual([[100]]);
+  });
+
+  it('keeps waiting, without capturing, while the box stays missing into the next poll', async () => {
+    const harness = createReflowPage([FRAME_A, GONE, FRAME_B_STROKE_ONLY], (event, count) => {
+      if (event === 'afterScreenshot' && count === 1) return 1;
+      if (event === 'wait' && count === 2) return 2;
+      return undefined;
+    });
+    const resolver = vi.fn(target);
+
+    await waitForCanvasRelativePixels(harness.page, resolver, darkInMask, TIMING);
+
+    expect(harness.renderedFrames()).toEqual([0, 2]);
+    expect(resolver).toHaveBeenCalledTimes(2);
+    expect(harness.waitForTimeout).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries when the canvas has no box on the very first poll', async () => {
+    const harness = createReflowPage([GONE, FRAME_B_STROKE_ONLY], reflowAfterFirstPoll);
+
+    await waitForCanvasRelativePixels(harness.page, target, darkInMask, TIMING);
+
+    expect(harness.renderedFrames()).toEqual([1]);
+  });
+
+  it('fails within the deadline, without capturing, when the canvas never has a box', async () => {
+    const harness = createReflowPage([GONE]);
     const predicate = spyOn(async () => true);
     const resolver = vi.fn(target);
 
-    await expect(waitForCanvasRelativePixels(harness.page, resolver, predicate)).rejects.toThrow(
-      'waitForCanvasRelativePixels: workspace canvas has no measurable bounding box before capture (poll 1)'
+    await expect(
+      waitForCanvasRelativePixels(harness.page, resolver, predicate, { ...TIMING, description: 'the stroke' })
+    ).rejects.toThrow(
+      /^Canvas did not render the stroke within 300ms after 4 polls \(4 polls found no measurable canvas box\)$/
     );
     expect(harness.screenshot).not.toHaveBeenCalled();
     expect(resolver).not.toHaveBeenCalled();
     expect(predicate).not.toHaveBeenCalled();
-    expect(harness.waitForTimeout).not.toHaveBeenCalled();
   });
 
-  it('refuses, unseen, a capture after which the canvas box disappeared', async () => {
-    const harness = createReflowPage([FRAME_A, FRAME_B_DISTRACTOR_ONLY, { box: null, ink: [] }], (event, count) => {
-      if (event === 'wait' && count === 1) return 1;
+  it('counts moved captures and missing boxes separately when it gives up', async () => {
+    const harness = createReflowPage([FRAME_A, FRAME_B_DISTRACTOR_ONLY, GONE], (event, count) => {
+      if (event === 'afterScreenshot' && count === 1) return 1;
       if (event === 'afterScreenshot' && count === 2) return 2;
       return undefined;
     });
-    const predicate = spyOn(async () => false);
+    const predicate = spyOn(async () => true);
 
     await expect(
-      waitForCanvasRelativePixels(harness.page, target, predicate, { timeoutMs: 1_000, pollIntervalMs: 100 })
+      waitForCanvasRelativePixels(harness.page, target, predicate, { timeoutMs: 200, pollIntervalMs: 100 })
     ).rejects.toThrow(
-      'waitForCanvasRelativePixels: workspace canvas has no measurable bounding box after capture (poll 2)'
+      'after 3 polls (1 capture discarded because the canvas box moved during capture; ' +
+        '2 polls found no measurable canvas box)'
     );
-    // Poll 1 was consistent and answered by the predicate; poll 2's capture was never shown to it.
-    expect(predicate).toHaveBeenCalledTimes(1);
-    expect(harness.screenshot).toHaveBeenCalledTimes(2);
+    expect(predicate).not.toHaveBeenCalled();
+  });
+
+  it('does not retry a clip the caller cannot build from a measured box', async () => {
+    const harness = createReflowPage([FRAME_A]);
+    const failure = new Error('invalid clip');
+
+    await expect(
+      waitForCanvasRelativePixels(
+        harness.page,
+        () => {
+          throw failure;
+        },
+        darkInMask,
+        TIMING
+      )
+    ).rejects.toBe(failure);
+    expect(harness.screenshot).not.toHaveBeenCalled();
+    expect(harness.waitForTimeout).not.toHaveBeenCalled();
+  });
+
+  it('says "1 poll" for a single missing box', async () => {
+    const harness = createReflowPage([GONE]);
+
+    await expect(waitForCanvasRelativePixels(harness.page, target, darkInMask, { timeoutMs: 0 })).rejects.toThrow(
+      'after 1 poll (1 poll found no measurable canvas box)'
+    );
   });
 });
