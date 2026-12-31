@@ -22,7 +22,6 @@ import {
 } from '../../tools/redEye.ts';
 import { RasterCommandNotice } from '../ToolbarsRight/RasterCommandNotice.tsx';
 import type { RasterCommandRefusal } from '../../hooks/raster-command-refusal.ts';
-import { retireScratch } from '../../contexts/retire-scratch.ts';
 import { admitToolRead, owedReadRefusal, toolWorkingSetBytes } from './tool-read-admission.ts';
 
 type RedEyeToolAreaProps = { className?: string };
@@ -72,7 +71,8 @@ export const RedEyeToolArea = ({ className }: RedEyeToolAreaProps) => {
     layer: Layer,
     bitmap: NonNullable<Layer['bitmap']>,
     processor: NonNullable<ReturnType<typeof findToolProcessor>>,
-    point: Point
+    point: Point,
+    retire: (raster: { width: number; height: number }) => void
   ): boolean => {
     let staged;
     try {
@@ -91,10 +91,10 @@ export const RedEyeToolArea = ({ className }: RedEyeToolAreaProps) => {
     try {
       region = redEyeSearchRegion(size, point, args.pupilSize);
       if (!region) return false;
-      image = readLayerImageData(staged.bitmap, size, region, retireScratch);
+      image = readLayerImageData(staged.bitmap, size, region, retire);
     } finally {
       // A raster staged for this read has served once the pixels are out; the layer's own is left alone.
-      if (staged.bitmap !== bitmap) retireScratch(staged.bitmap as OffscreenCanvas);
+      if (staged.bitmap !== bitmap) retire(staged.bitmap as OffscreenCanvas);
     }
     if (!image) {
       console.error(RED_EYE_READBACK_UNAVAILABLE, `the active layer ${layer.id} cannot be read`);
@@ -145,7 +145,7 @@ export const RedEyeToolArea = ({ className }: RedEyeToolAreaProps) => {
     setRefusal(admission.ok ? null : admission.refusal);
     if (!admission.ok) return;
     try {
-      if (!findsRedEye(activeLayer, bitmap, processor, point)) return;
+      if (!findsRedEye(activeLayer, bitmap, processor, point, admission.retire)) return;
       const owed = owedReadRefusal('Red Eye');
       if (owed) setRefusal(owed);
       else updateLayerByTool({ toolArgs: { ...args, point, algorithm: RED_EYE_DARKEN_ALGORITHM } });

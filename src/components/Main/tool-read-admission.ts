@@ -2,10 +2,17 @@
 import { checkedAdd, checkedMul } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
 import { getWorkspaceLedger } from '../../contexts/open-admission-gate.ts';
 import { pageView } from '../../contexts/open-physical-scope.ts';
+import { retireScratch } from '../../contexts/retire-scratch.ts';
 import type { RasterCommandRefusal } from '../../hooks/raster-command-refusal.ts';
 
 export type ToolReadAdmission =
-  Readonly<{ ok: true; release: () => void }> | Readonly<{ ok: false; refusal: RasterCommandRefusal }>;
+  | Readonly<{
+      ok: true;
+      /** Gives back a raster this read made. One that cannot be given back stays owed, and keeps the bytes reserved. */
+      retire: (raster: { width: number; height: number }) => void;
+      release: () => void;
+    }>
+  | Readonly<{ ok: false; refusal: RasterCommandRefusal }>;
 
 const refused = (code: RasterCommandRefusal['code'], message: string): ToolReadAdmission => ({
   ok: false,
@@ -15,7 +22,8 @@ const refused = (code: RasterCommandRefusal['code'], message: string): ToolReadA
 /**
  * Takes the page for one read and the edit that follows it, and reserves the working set on the shared workspace ledger
  * where one is configured. Refused during a release, an Open, a topology command, other heavy work, while earlier memory
- * is still owed, or when the ledger has no room. `release` must run once the edit is committed or given up.
+ * is still owed, or when the ledger has no room. `release` must run once the edit is committed or given up; where a raster
+ * given to `retire` is still owed then, the reservation is returned by the retirement that settles it.
  */
 export function admitToolRead(tool: string, workingSetBytes: number): ToolReadAdmission {
   const releasePage = pageView().releaseExecuting() ? null : pageView().holdHeavy(`${tool} read`);
@@ -33,7 +41,7 @@ export function admitToolRead(tool: string, workingSetBytes: number): ToolReadAd
   }
 
   const ledger = getWorkspaceLedger();
-  if (!ledger) return { ok: true, release: releasePage };
+  if (!ledger) return { ok: true, retire: (raster) => void retireScratch(raster), release: releasePage };
 
   let admitted = false;
   try {
@@ -45,11 +53,25 @@ export function admitToolRead(tool: string, workingSetBytes: number): ToolReadAd
       );
     }
     admitted = true;
+    // Returning a reservation says nothing of it exists, so it waits for every raster the read could not give back.
+    const owed = new Set<object>();
+    let released = false;
+    const giveBytesBack = () => {
+      if (released && owed.size === 0 && granted.reservation.state === 'pending') granted.reservation.fail();
+    };
     return {
       ok: true,
+      retire: (raster) => {
+        const settled = retireScratch(raster, () => {
+          owed.delete(raster);
+          giveBytesBack();
+        });
+        if (!settled) owed.add(raster);
+      },
       release: () => {
         try {
-          if (granted.reservation.state === 'pending') granted.reservation.fail();
+          released = true;
+          giveBytesBack();
         } finally {
           releasePage();
         }
