@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { admitAppendCopy } from '../append-admission.ts';
+import { admitAppendCopy, claimAppendBacking } from '../append-admission.ts';
 import { openPhysicalScope, pageView, createOpenPhysicalScope, type HeavyRelease } from '../open-physical-scope.ts';
 import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
 import { setExportMemoryPolicy } from '../export-memory-gate.ts';
@@ -33,6 +33,86 @@ describe.each([true, false])('append lower capability, qualified=%s', (qualified
       wrong();
     }
   });
+  it('proves only a confirmed exact backing under its issuing operation and charge', () => {
+    const f = setup(qualified);
+    const owner = f.scope.holdHeavy('real decoder')!;
+    const wrong = createOpenPhysicalScope().holdHeavy('elsewhere')!;
+    const a = admitAppendCopy({ width: 4, height: 3 }, owner);
+    if (!a.ok) throw Error('control not admitted');
+    const exact = raster();
+    const other = raster();
+    let release: (() => void) | undefined;
+    try {
+      expect(claimAppendBacking(a.charge, owner, exact)).toBeNull();
+      a.charge.start();
+      release = a.charge.keep(exact);
+      expect(claimAppendBacking(a.charge, wrong, exact)).toBeNull();
+      expect(claimAppendBacking(a.charge, owner, other)).toBeNull();
+      expect(claimAppendBacking({ ...a.charge }, owner, exact)).toBeNull();
+      expect(claimAppendBacking(undefined, owner, exact)).toBeNull();
+      const proof = claimAppendBacking(a.charge, owner, exact);
+      expect(proof?.()).toBe(true);
+      expect(claimAppendBacking(a.charge, owner, exact)).toBeNull();
+      a.charge.transfer();
+      expect(proof?.()).toBe(false);
+      expect(claimAppendBacking(a.charge, owner, exact)).toBeNull();
+      expect(exact.close).not.toHaveBeenCalled();
+      expect(other.close).not.toHaveBeenCalled();
+    } finally {
+      release?.();
+      a.charge.abandon();
+      owner();
+      wrong();
+    }
+    expect(exact.close).toHaveBeenCalledOnce();
+    expect(other.close).not.toHaveBeenCalled();
+  });
+
+  it('issues a frozen charge, and a proof dies at the release of its backing without any transfer', () => {
+    const f = setup(qualified);
+    const owner = f.scope.holdHeavy('real decoder')!;
+    const a = admitAppendCopy({ width: 4, height: 3 }, owner);
+    if (!a.ok) throw Error('control not admitted');
+    const exact = raster();
+    // Identity is the key of the proof: a holder that could replace a method of the genuine charge could change what it proves.
+    expect(Object.isFrozen(a.charge)).toBe(true);
+    let release: (() => void) | undefined;
+    try {
+      a.charge.start();
+      release = a.charge.keep(exact);
+      const proof = claimAppendBacking(a.charge, owner, exact);
+      expect(proof?.()).toBe(true);
+      release?.();
+      release = undefined;
+      // Nothing transferred the charge: only the release of the backing it confirmed can have ended the proof.
+      expect(proof?.()).toBe(false);
+      expect(claimAppendBacking(a.charge, owner, exact)).toBeNull();
+    } finally {
+      release?.();
+      a.charge.abandon();
+      owner();
+    }
+    expect(exact.close).toHaveBeenCalledOnce();
+  });
+
+  it('proves nothing for a charge that was abandoned before it kept a backing', () => {
+    const f = setup(qualified);
+    const owner = f.scope.holdHeavy('real decoder')!;
+    const a = admitAppendCopy({ width: 4, height: 3 }, owner);
+    if (!a.ok) throw Error('control not admitted');
+    const exact = raster();
+    try {
+      a.charge.start();
+      a.charge.abandon();
+      expect(a.charge.keep(exact)).toBeUndefined();
+      expect(claimAppendBacking(a.charge, owner, exact)).toBeNull();
+    } finally {
+      a.charge.abandon();
+      owner();
+    }
+    expect(exact.close).not.toHaveBeenCalled();
+  });
+
   it('pins issued native work during cancellation and closes its exact late result', () => {
     const f = setup(qualified);
     const owner = f.scope.holdHeavy('Paste')!;

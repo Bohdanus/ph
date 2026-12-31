@@ -384,6 +384,20 @@ describe('who can reach the delegation', () => {
     expect(reExporters).toEqual([]);
   });
 
+  it('proves an append backing only for the append that publishes it', () => {
+    // `claimAppendBacking` is one-shot: any other holder of a charge, an owner and a bitmap that asked would spend it, and the real
+    // publisher would then be refused. Only the append itself (and the module that issues the proof) names it.
+    const claimers = productionModules()
+      .filter((path) => /\bclaimAppendBacking\b/.test(readFileSync(path, 'utf8')))
+      .sort();
+    expect(claimers).toEqual([join('src', 'contexts', 'append-admission.ts'), join('src', 'contexts', 'useLayer.ts')]);
+    // A blanket re-export would hand the claim on without naming it.
+    const reExporters = productionModules().filter((path) =>
+      /export\s*\*\s*(?:as\s+\w+\s*)?from\s*['"][^'"]*append-admission/.test(readFileSync(path, 'utf8'))
+    );
+    expect(reExporters).toEqual([]);
+  });
+
   it('is never made by a helper that exists for tests, outside the tests', () => {
     // The helpers the scope itself exports for tests: any other module's own reset for its tests is its business, not the page's.
     const scopeSource = readFileSync(join('src', 'contexts', 'open-physical-scope.ts'), 'utf8');
