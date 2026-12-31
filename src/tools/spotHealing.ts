@@ -7,6 +7,7 @@ import {
 } from '../util/brush-engine.ts';
 import { blendPixel, clampPointToSize, forEachPixelInRect, readRgba } from '../util/pixels.ts';
 import { correctionAt, solvePoissonCorrection } from '../util/poisson-blend.ts';
+import { releaseCanvas } from '../util/release-canvas.ts';
 import type { Point, Size } from '../contexts/general-types.ts';
 import type { ProcessorToolParams, ToolResult } from './toolProcessors.ts';
 
@@ -127,17 +128,23 @@ export const spotHealing =
   ({ bitmap, size }: ProcessorToolParams) =>
   ({ size: tipSize, hardness, opacity, points }: SpotHealingToolArgs): ToolResult => {
     const canvas = new OffscreenCanvas(size.width, size.height);
-    const ctx = canvas.getContext('2d')!;
-    ctx.drawImage(bitmap, 0, 0);
-    if (!points.length || typeof ctx.getImageData !== 'function' || typeof ctx.putImageData !== 'function')
-      return [canvas];
+    try {
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('Spot Healing could not create a 2D canvas context');
+      ctx.drawImage(bitmap, 0, 0);
+      if (!points.length || typeof ctx.getImageData !== 'function' || typeof ctx.putImageData !== 'function')
+        return [canvas];
 
-    const settings = clampBrushTipSettings({
-      size: tipSize,
-      hardness,
-      opacity,
-      spacing: SPOT_HEALING_SPACING_PERCENT,
-    });
-    healStroke(ctx, size, points, settings);
-    return [canvas];
+      const settings = clampBrushTipSettings({
+        size: tipSize,
+        hardness,
+        opacity,
+        spacing: SPOT_HEALING_SPACING_PERCENT,
+      });
+      healStroke(ctx, size, points, settings);
+      return [canvas];
+    } catch (error) {
+      releaseCanvas(canvas);
+      throw error;
+    }
   };

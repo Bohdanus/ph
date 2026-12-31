@@ -422,7 +422,8 @@ function LayerOpacityControl({ layer, updateLayer, textEditActive }: LayerOpacit
 }
 
 export default function LayersTab() {
-  const [{ documentId, layers, activeLayerId, documentFrame, totalSize, previewLayers, hasImage }] = useStore();
+  const [{ documentId, layers, activeLayerId, documentFrame, totalSize, previewLayers, hasImage, getCurrentState }] =
+    useStore();
   const {
     toggleVisibility,
     removeLayer,
@@ -693,16 +694,15 @@ export default function LayersTab() {
 
   function handleNameChange(layerId: LayerId, newName: string, labelNode: HTMLElement) {
     const trimmed = newName.trim();
-    const committed = Boolean(trimmed && trimmed !== layers[layerId]?.name);
-    if (committed) {
+    if (trimmed && trimmed !== layers[layerId]?.name) {
       updateLayer(layerId, { name: trimmed }, RENAME_LAYER_ACTION);
-    } else {
-      // A refused rename leaves the stored name untouched, so React re-renders with the very
-      // same text child and writes nothing — the blank text node the browser left behind would
-      // survive and the row would show a nameless layer. Writing the stored name back, the way
-      // the Escape branch does, has to happen before edit mode ends.
-      labelNode.textContent = layers[layerId]?.name ?? '';
     }
+    // A rename that was not made, blank or refused by the writer or the Store, leaves the stored name untouched, so React
+    // re-renders with the very same text child and writes nothing: the text the browser left behind would survive and the
+    // row would show a name the document does not have. Writing the stored name back, the way the Escape branch does, has
+    // to happen before edit mode ends. Read live, because an accepted rename has not rendered yet.
+    const stored = getCurrentState().layers[layerId]?.name ?? '';
+    if (labelNode.textContent !== stored) labelNode.textContent = stored;
     // Ending edit mode re-renders with the same text child, so the write-back must land first.
     setEditingLayerId(null);
   }

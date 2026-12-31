@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useLayoutEffect, useRef } from 'react';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import {
   clearCommandStatus,
@@ -23,7 +23,7 @@ const CommandStatus = () => {
   // Committed scope only (an effect), and only the scope just left, so a reason already reported for the new
   // scope is kept.
   const previousScope = useRef(scope);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const left = previousScope.current;
     previousScope.current = scope;
     if (left !== scope) retireCommandStatusFor(left);
@@ -31,7 +31,7 @@ const CommandStatus = () => {
     setCommittedCommandScope(scope);
   }, [scope]);
   // No footer, no document on screen: a reason must not be waiting when one comes back (PEWORK-1443).
-  useEffect(
+  useLayoutEffect(
     () => () => {
       setCommittedCommandScope(null);
       clearCommandStatus();

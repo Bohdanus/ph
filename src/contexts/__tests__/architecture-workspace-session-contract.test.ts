@@ -1051,6 +1051,10 @@ const MODULE_STATE: Readonly<Record<string, readonly [ModuleStateVerdict, string
     'app-global',
     "the status line's committed scope, which refuses late reports",
   ],
+  'src/hooks/command-status-store.ts pendingCompletion': [
+    'app-global',
+    'the one command invocation still allowed to report to the status line',
+  ],
   'src/hooks/command-status-store.ts listeners': ['app-global', 'subscribers to the status line'],
   'src/hooks/document-gesture.ts notificationQueued': ['app-global', 'notification batching'],
   'src/hooks/document-gesture.ts openGesture': [
@@ -1510,7 +1514,7 @@ describe('census: the store actions, fields and module state, classified', () =>
     const lets = moduleLevelLets();
     expect(lets.filter((l) => !Object.hasOwn(MODULE_STATE, l))).toEqual([]);
     expect(Object.keys(MODULE_STATE).filter((l) => !lets.includes(l))).toEqual([]);
-    expect(lets.length).toBe(37);
+    expect(lets.length).toBe(38);
     expect(read('src/contexts/useFile.tsx')).not.toMatch(/lastExportMarker|getLastExportMarker|exportMarkerSeq/);
   });
 

@@ -42,6 +42,22 @@ function validateSize({ width, height }: Size) {
     throw new Error('Unsupported PSD dimensions (1..30000 pixels per side, at most 64 megapixels)');
 }
 
+const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype) as object;
+const typedArrayTag = Object.getOwnPropertyDescriptor(typedArrayPrototype, Symbol.toStringTag)?.get as (
+  this: unknown
+) => string | undefined;
+const typedArrayLength = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'length')?.get as (
+  this: unknown
+) => number;
+
+/** Use the intrinsic brand and length so unsigned byte views work across realms. Dimensions are already bounded. */
+function assertDecodedRgba({ width, height, data }: Size & { data: unknown }, raster: string) {
+  const tag = typedArrayTag.call(data);
+  if ((tag !== 'Uint8Array' && tag !== 'Uint8ClampedArray') || typedArrayLength.call(data) !== width * height * 4) {
+    throw new Error(`Invalid decoded PSD pixels: ${raster}`);
+  }
+}
+
 /** A canvas with its 2D context. `owned` takes the canvas before anything can fail, so the caller can retire it. */
 function canvas2d(width: number, height: number, owned?: HTMLCanvasElement[]) {
   const canvas = document.createElement('canvas');
@@ -310,6 +326,7 @@ export async function loadPsd(buffer: ArrayBuffer, options: LoadPsdOptions = {})
         // Charge any growth before creating the application canvas.
         pixels += Math.max(0, image.width * image.height - declaredPixels);
         if (pixels > MAX_PSD_PIXELS) throw new Error('PSD exceeds the 64 megapixel total raster budget');
+        assertDecodedRgba(image, `layer "${name}"`);
       }
       const { canvas, ctx } = canvas2d(image ? image.width : 1, image ? image.height : 1, owned);
       if (image) {
@@ -378,6 +395,10 @@ export async function loadPsd(buffer: ArrayBuffer, options: LoadPsdOptions = {})
     if (!Object.keys(layers).length) {
       const image = getCompositeImageData(psd);
       if (image) {
+        if (image.width !== size.width || image.height !== size.height) {
+          throw new Error('Invalid decoded PSD pixels: composite geometry differs from the document');
+        }
+        assertDecodedRgba(image, 'composite');
         const { canvas, ctx } = canvas2d(size.width, size.height, owned);
         const data = ctx.createImageData(size.width, size.height);
         data.data.set(image.data);

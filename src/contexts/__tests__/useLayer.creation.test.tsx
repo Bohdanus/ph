@@ -1,10 +1,11 @@
-import { act, renderHook } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import { startTransition } from 'react';
 import { flushSync } from 'react-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { StoreProvider, useStore } from '../StoreContext.tsx';
 import { getAssetRegistry } from '../asset-registry.ts';
+import { pageView } from '../open-physical-scope.ts';
 import { useLayers } from '../useLayer.ts';
 import { useHistory } from '../useHistory.ts';
 import { documentFrameFromSize, type DocumentFrame } from '../document-frame.ts';
@@ -98,6 +99,13 @@ function deferred<T>() {
     resolve = resolvePromise;
   });
   return { promise, resolve };
+}
+
+async function settlePage() {
+  await waitFor(() => {
+    expect(pageView().heavyHeld()).toBe(false);
+    expect(pageView().hasUnsettledMemory()).toBe(false);
+  });
 }
 
 function setup({
@@ -455,16 +463,35 @@ describe('useLayers concurrent bitmap append', () => {
     expect(materialized.close).toHaveBeenCalledOnce();
   });
 
-  it('rebases out-of-order raster materialization on the latest legacy timeline', async () => {
+  it('refuses a concurrent raster before native start and replays the fresh append in accepted order', async () => {
     const firstRaster = { width: 12, height: 8, close: vi.fn() } as unknown as ImageBitmap;
     const secondRaster = { width: 12, height: 8, close: vi.fn() } as unknown as ImageBitmap;
     const firstMaterialization = deferred<ImageBitmap>();
     const secondMaterialization = deferred<ImageBitmap>();
-    const createImageBitmapSpy = vi
-      .fn()
-      .mockResolvedValue({ width: 12, height: 8, close: vi.fn() } as unknown as ImageBitmap)
-      .mockImplementationOnce(() => firstMaterialization.promise)
-      .mockImplementationOnce(() => secondMaterialization.promise);
+    const firstSource = new OffscreenCanvas(12, 8);
+    const secondSource = new OffscreenCanvas(12, 8);
+    const make = globalThis.createImageBitmap;
+    const copiedFrom = new Map<ImageBitmap, ImageBitmapSource>();
+    const createImageBitmapSpy = vi.fn(async (source: ImageBitmapSource) => {
+      if (source === firstSource) return firstMaterialization.promise;
+      if (source === secondSource) return secondMaterialization.promise;
+      const dimensions = source as { width?: number; height?: number };
+      const copy =
+        typeof dimensions.width === 'number' && typeof dimensions.height === 'number'
+          ? ({ width: dimensions.width, height: dimensions.height, close: vi.fn() } as unknown as ImageBitmap)
+          : await make(source);
+      if (source instanceof OffscreenCanvas || source instanceof HTMLCanvasElement) {
+        const draw = source.getContext('2d')?.drawImage;
+        if (vi.isMockFunction(draw) && draw.mock.calls.length === 1) {
+          copiedFrom.set(copy, draw.mock.calls[0]![0] as ImageBitmapSource);
+        } else {
+          copiedFrom.set(copy, source);
+        }
+      } else {
+        copiedFrom.set(copy, source);
+      }
+      return copy;
+    });
     vi.stubGlobal('createImageBitmap', createImageBitmapSpy);
 
     const { result } = renderHook(useLayerPairHarness, { wrapper: StoreProvider });
@@ -476,36 +503,64 @@ describe('useLayers concurrent bitmap append', () => {
     });
 
     let firstCreate!: Promise<boolean>;
-    let secondCreate!: Promise<boolean>;
     act(() => {
       firstCreate = result.current.firstLayers.createLayerFromBitmap({
-        bitmap: new OffscreenCanvas(12, 8) as unknown as ImageBitmap,
+        bitmap: firstSource as unknown as ImageBitmap,
         name: 'First pasted image',
         pos: { x: 0, y: 0, width: 12, height: 8 },
       });
-      secondCreate = result.current.secondLayers.createLayerFromBitmap({
-        bitmap: new OffscreenCanvas(12, 8) as unknown as ImageBitmap,
-        name: 'Second pasted image',
-        pos: { x: 12, y: 0, width: 12, height: 8 },
+    });
+    const secondArgs = {
+      bitmap: secondSource as unknown as ImageBitmap,
+      name: 'Second pasted image',
+      pos: { x: 12, y: 0, width: 12, height: 8 },
+    };
+    try {
+      expect(createImageBitmapSpy).toHaveBeenCalledOnce();
+      const before = result.current.store.getCurrentState();
+      await act(async () => {
+        await expect(result.current.secondLayers.createLayerFromBitmap(secondArgs)).resolves.toBe(false);
       });
-    });
-    expect(createImageBitmapSpy).toHaveBeenCalledTimes(2);
-
+      expect(createImageBitmapSpy.mock.calls.filter(([source]) => source === secondSource)).toHaveLength(0);
+      expect(result.current.store.getCurrentState().history).toBe(before.history);
+      expect(result.current.store.getCurrentState().layers).toBe(before.layers);
+    } finally {
+      await act(async () => {
+        firstMaterialization.resolve(firstRaster);
+        await expect(firstCreate).resolves.toBe(true);
+      });
+    }
+    await settlePage();
     await act(async () => {
-      secondMaterialization.resolve(secondRaster);
-      await secondCreate;
+      const fresh = result.current.secondLayers.createLayerFromBitmap(secondArgs);
+      try {
+        expect(createImageBitmapSpy.mock.calls.filter(([source]) => source === secondSource)).toHaveLength(1);
+      } finally {
+        secondMaterialization.resolve(secondRaster);
+        await expect(fresh).resolves.toBe(true);
+      }
     });
-    await act(async () => {
-      firstMaterialization.resolve(firstRaster);
-      await firstCreate;
-    });
+    await settlePage();
 
     const store = result.current.store;
     const layers = Object.values(store.layers).sort((a, b) => a.order - b.order);
-    expect(layers.map(({ name, order, bitmap }) => ({ name, order, bitmap }))).toEqual([
-      { name: 'Second pasted image 1', order: 1, bitmap: secondRaster },
-      { name: 'First pasted image 2', order: 2, bitmap: firstRaster },
+    expect(layers.map(({ name, order }) => ({ name, order }))).toEqual([
+      { name: 'First pasted image 1', order: 1 },
+      { name: 'Second pasted image 2', order: 2 },
     ]);
+    const originalByLayer = new Map([
+      [layers[0]!.id, firstRaster],
+      [layers[1]!.id, secondRaster],
+    ]);
+    // A settled presentation may be promoted to a new immutable cache before the next edit.
+    // The logical source must still be the accepted raster, not an unrelated same-size copy.
+    for (const layer of layers) {
+      const original = originalByLayer.get(layer.id);
+      let root = layer.bitmap as ImageBitmapSource;
+      while (copiedFrom.has(root as ImageBitmap)) root = copiedFrom.get(root as ImageBitmap)!;
+      expect(root).toBe(original);
+      expect(layer.bitmap).toMatchObject({ width: 12, height: 8 });
+    }
     expect(store.history).toHaveLength(2);
     expect(store.durableStatus).toBe('current');
     expect(store.durableDocument).not.toBeNull();
@@ -529,7 +584,7 @@ describe('useLayers concurrent bitmap append', () => {
         .map(({ id, name, order }) => ({ id, name, order }))
     ).toEqual(layers.map(({ id, name, order }) => ({ id, name, order })));
     for (const layer of layers) {
-      expect(replayed.layers[layer.id]?.bitmap).toBe(layer.bitmap);
+      expect(replayed.layers[layer.id]?.bitmap).toBe(originalByLayer.get(layer.id));
       expect(replayed.layers[layer.id]?.pos).toEqual(layer.pos);
     }
     const durableReplay = replayDurableDocument(store.durableDocument!);
@@ -549,7 +604,7 @@ describe('useLayers concurrent bitmap append', () => {
         // Matching IDs, order, and bounds can still hide a cross-wired shadow.
         // Resolve its asset reference and prove each durable layer points to
         // the bitmap paired with that layer by authoritative legacy replay.
-        expect(lease.bitmap).toBe(layer.bitmap);
+        expect(lease.bitmap).toBe(originalByLayer.get(layer.id));
       } finally {
         lease.release();
       }
@@ -598,6 +653,7 @@ describe('useLayers concurrent bitmap append', () => {
           pos: { x: 0, y: 0, width: 12, height: 8 },
         })
       ).resolves.toBe(true);
+      await settlePage();
       await expect(
         result.current.layers.createLayerFromBitmap({
           bitmap: secondRaster,
@@ -608,14 +664,17 @@ describe('useLayers concurrent bitmap append', () => {
     });
     expect(result.current.store.history).toHaveLength(2);
     expect(result.current.store.historyIndex).toBe(1);
+    await settlePage();
+    const undoFromBeforeThird = result.current.history.undo;
 
     const materialized = { width: 12, height: 8, close: vi.fn() } as unknown as ImageBitmap;
     const materialization = deferred<ImageBitmap>();
+    const appendCanvas = new OffscreenCanvas(12, 8) as unknown as ImageBitmap;
+    const make = globalThis.createImageBitmap;
     vi.stubGlobal(
       'createImageBitmap',
-      vi.fn(() => materialization.promise)
+      vi.fn((source: ImageBitmapSource) => (source === appendCanvas ? materialization.promise : make(source)))
     );
-    const appendCanvas = new OffscreenCanvas(12, 8) as unknown as ImageBitmap;
     let append!: Promise<boolean>;
 
     await act(async () => {
@@ -626,7 +685,8 @@ describe('useLayers concurrent bitmap append', () => {
       });
       materialization.resolve(materialized);
       await expect(append).resolves.toBe(true);
-      await result.current.history.undo();
+      await settlePage();
+      await undoFromBeforeThird();
     });
 
     expect(result.current.store.history).toHaveLength(3);
@@ -672,6 +732,7 @@ describe('useLayers concurrent bitmap append', () => {
           pos: { x: 0, y: 0, width: 12, height: 8 },
         })
       ).resolves.toBe(true);
+      await settlePage();
       await expect(
         appendFromSameRender({
           bitmap: secondRaster,
@@ -758,6 +819,7 @@ describe('useLayers concurrent bitmap append', () => {
           pos: { x: 0, y: 0, width: 12, height: 8 },
         })
       ).resolves.toBe(true);
+      await settlePage();
       await expect(
         appendFromSameRender({
           bitmap: secondRaster,
@@ -835,6 +897,7 @@ describe('useLayers concurrent bitmap append', () => {
           pos: { x: 0, y: 0, width: 12, height: 8 },
         })
       ).resolves.toBe(true);
+      await settlePage();
       await expect(
         appendFromSameRender({
           bitmap: secondRaster,

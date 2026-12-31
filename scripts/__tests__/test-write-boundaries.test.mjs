@@ -145,6 +145,11 @@ const REVIEWED = {
       'Reads the documented SQL from one repository file and runs it in an isolated in-memory PostgreSQL WASM database; no filesystem writes, network, subprocess or live King access.',
     patterns: ``,
   },
+  'king-pickup-unknown-outcome.test.mjs': {
+    scope:
+      'Reads a checked-in function snapshot and runs it against an isolated in-memory PostgreSQL WASM database; no filesystem writes, network, subprocess or live King access.',
+    patterns: ``,
+  },
   'king-retrieval-postgres.test.mjs': {
     scope:
       'Creates an isolated in-memory PostgreSQL WASM database for scoped retrieval tests; no filesystem, network, subprocess or live King access.',
@@ -186,6 +191,11 @@ const REVIEWED = {
   },
   'chrome-for-testing.test.mjs': {
     scope: 'Pure platform-to-download-path mapping; the test performs no filesystem, network or subprocess operations.',
+    patterns: ``,
+  },
+  'chrome-pin-consistency.test.mjs': {
+    scope:
+      'Read-only: reads three workflow files under .github/workflows and compares their pinned Chrome version with the exported pin constant; no writes, subprocesses, network or database access.',
     patterns: ``,
   },
   'probe-console.test.mjs': {
@@ -385,7 +395,7 @@ const REVIEWED = {
   'e2e-memory-cap.test.mjs': {
     scope:
       'Linux systemd-run probes and bounded child processes use unique temporary fixtures and clean up their own services.',
-    patterns: `subprocess:spawnSync=4 filesystem-write:mkdtempSync=3 filesystem-write:rmSync=3 subprocess:spawn=2`,
+    patterns: `subprocess:spawnSync=6 filesystem-write:mkdtempSync=3 filesystem-write:rmSync=3 subprocess:spawn=2`,
   },
   'e2e-memory-cap.fake-linux.test.mjs': {
     scope:
@@ -651,6 +661,10 @@ const REVIEWED = {
   'closure-trial.test.mjs': {
     scope:
       'Pure closure-trial evaluator tests over in-memory receipt objects; no filesystem, subprocess, network or database access.',
+    patterns: '',
+  },
+  'delivery-receipt-inventory.test.mjs': {
+    scope: 'Calls the receipt CLI with injected in-memory ports; no filesystem writes, subprocess or network access.',
     patterns: '',
   },
   'delivery-receipt.test.mjs': {

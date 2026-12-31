@@ -7,6 +7,7 @@ import { clearCommandStatus, commandStatusScope, useCommandStatus } from '../com
 import type { RasterCommandRefusal, RasterCommandRefusalCode, RasterCommandResult } from '../raster-command-refusal.ts';
 import { IDENTITY_CURVES, type CurvesAdjustment } from '../../util/curves-adjust.ts';
 import type { FilterStack } from '../../filters/filter-stack.ts';
+import Footer from '../../components/Footer/Footer.tsx';
 
 /**
  * Every way Invert, Curves and the Filter Gallery (preview and Apply) can decline to change the
@@ -21,6 +22,8 @@ const cancelLayerPreview = vi.hoisted(() => vi.fn());
 const stageProcessorInput = vi.hoisted(() => vi.fn());
 const storeState = vi.hoisted(() => {
   const state = {
+    hasImage: true,
+    totalSize: { width: 10, height: 10 },
     layers: {} as Record<string, unknown>,
     activeLayerId: null as string | null,
     selections: [] as unknown[],
@@ -334,6 +337,14 @@ describe.each(SUBJECTS)('$name', (subject) => {
 });
 
 describe('reason lifetime', () => {
+  const deferCommit = () => {
+    let resolve!: (committed: boolean) => void;
+    const promise = new Promise<boolean>((settle) => {
+      resolve = settle;
+    });
+    return { promise, resolve };
+  };
+
   it('drops a panel reason once the document moves on, and on the next success', async () => {
     updateLayerByTool.mockResolvedValue(false);
     const { result, rerender } = renderHook(() => useApplyCurves());
@@ -399,6 +410,62 @@ describe('reason lifetime', () => {
       await result.current.invert.invertActiveLayer();
     });
     expect(result.current.footer).toBeNull();
+  });
+
+  it.each(['Invert', 'Curves'] as const)('%s keeps a newer refusal within the same scope', async (command) => {
+    const { result } = renderHook(() => ({
+      invert: useInvertLayer(),
+      curves: useApplyCurves(),
+      footer: useCommandStatus(),
+    }));
+    const run = () =>
+      command === 'Invert' ? result.current.invert.invertActiveLayer() : result.current.curves.applyCurves(lift);
+    const readStatus = () => (command === 'Invert' ? result.current.footer?.refusal : result.current.curves.status);
+    const completion = deferCommit();
+    updateLayerByTool.mockReturnValueOnce(completion.promise).mockResolvedValueOnce(false);
+    const first = run();
+    await act(async () => {
+      await expect(run()).resolves.toMatchObject({ ok: false });
+    });
+    const shown = readStatus();
+    expect(shown?.code).toBe('commit-refused');
+
+    await act(async () => {
+      completion.resolve(true);
+      await expect(first).resolves.toEqual({ ok: true });
+    });
+    expect(readStatus()).toBe(shown);
+  });
+
+  it('does not resurrect a delayed refusal when both scopes leave and return', async () => {
+    const { result, rerender } = renderHook(
+      () => ({ invert: useInvertLayer(), curves: useApplyCurves(), footer: useCommandStatus() }),
+      {
+        wrapper: ({ children }) => (
+          <>
+            {children}
+            <Footer />
+          </>
+        ),
+      }
+    );
+    const completion = deferCommit();
+    updateLayerByTool.mockReturnValue(completion.promise);
+    const first = result.current.invert.invertActiveLayer();
+    const second = result.current.curves.applyCurves(lift);
+    const originalIndex = storeState.historyIndex;
+    storeState.historyIndex += 1;
+    rerender();
+    storeState.historyIndex = originalIndex;
+    rerender();
+
+    await act(async () => {
+      completion.resolve(false);
+      await expect(first).resolves.toMatchObject({ ok: false });
+      await expect(second).resolves.toMatchObject({ ok: false });
+    });
+    expect(result.current.footer).toBeNull();
+    expect(result.current.curves.status).toBeNull();
   });
 });
 

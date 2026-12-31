@@ -7,7 +7,7 @@ import { useLayoutEffect } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const admission = vi.hoisted(() => ({ reserve: vi.fn() }));
+const admission = vi.hoisted(() => ({ reserve: vi.fn(), commitOutgoing: vi.fn(() => true) }));
 vi.mock('../second-photo-open-admission.ts', () => ({
   isSecondPhotoOpenFeatureEnabled: () => true,
   hasSecondPhotoOpenAdmission: () => true,
@@ -23,6 +23,8 @@ import { reserveForHolder } from '../../engine/memory/workspace-holder-lease.ts'
 import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
 import SidebarRight from '../../components/SidebarRight/SidebarRight.tsx';
 import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
+import { hasLayerWork } from '../../hooks/layer-work.ts';
+import { pageView } from '../open-physical-scope.ts';
 import { getAssetRegistry } from '../asset-registry.ts';
 import { loadDocumentFile } from '../image-load-save-utils.ts';
 import { useSecondPhotoOpen } from '../second-photo-open-context.ts';
@@ -116,6 +118,12 @@ beforeEach(() => {
       finalBytes: bytes,
       peakExtraBytes: 0,
       pending: reservation.pending,
+      outgoing: {
+        bytes: { photo: 0, workspace: 0 },
+        commit: admission.commitOutgoing,
+        drain: () => ({ ok: true as const }),
+        rollback: () => true,
+      },
       isCurrent: () => true,
     };
   });
@@ -135,6 +143,36 @@ afterEach(() => {
 });
 
 describe('a name that was being typed in a layer that went away and came back', () => {
+  async function addAfterPresentationSettles(h: ReturnType<typeof mount>) {
+    // Layer removal can leave actual asynchronous presentation work. The old test submitted Add
+    // while this independent work still held the page, then misattributed the busy refusal to renaming.
+    // Wait for that *physical* work, not for the rename hold to disappear; the latter is asserted separately.
+    expect(hasLayerWork(PHOTO_A)).toBe(false);
+    await waitFor(() => {
+      expect(pageView().heavyHeld()).toBe(false);
+      expect(pageView().hasUnsettledMemory()).toBe(false);
+    });
+    const before = h.editor.current.owner.workspace.getSnapshot();
+    expect(before.sessions).toHaveLength(1);
+    expect(h.editor.current.store.getCurrentState().documentId).toBe(PHOTO_A);
+    act(() => h.editor.current.addPhoto.openPicker());
+    fireEvent.change(screen.getByTestId('second-photo-file-input'), {
+      target: { files: [new File(['png'], NAME, { type: 'image/png' })] },
+    });
+    await waitFor(() => expect(h.sessions()).toHaveLength(2));
+    const after = h.editor.current.owner.workspace.getSnapshot();
+    expect(after.activeId).not.toBe(before.activeId);
+    expect(after.sessions.find((session) => session.id === before.activeId)?.data.documentId).toBe(PHOTO_A);
+    expect(after.sessions.find((session) => session.id === after.activeId)?.data.documentId).toBe(
+      h.editor.current.store.getCurrentState().documentId
+    );
+    expect(admission.reserve).toHaveBeenCalledOnce();
+    expect(loadDocumentFile).toHaveBeenCalledOnce();
+    expect(admission.commitOutgoing).toHaveBeenCalledExactlyOnceWith(
+      h.editor.current.store.getCurrentState().documentId
+    );
+  }
+
   async function renameThenRemoveThenUndo() {
     const h = mount();
     fireEvent.click(screen.getByTestId('layers-new-layer-button'));
@@ -142,14 +180,23 @@ describe('a name that was being typed in a layer that went away and came back', 
     const row = screen.getAllByTestId('layer-row')[0];
     const layerId = row.getAttribute('data-layer-id')!;
     const name = row.querySelector('[data-testid="layer-name"]') as HTMLElement;
+    const originalName = name.textContent;
     fireEvent.doubleClick(name);
+    expect(name).toHaveAttribute('contenteditable', 'true');
+    expect(hasLayerWork(PHOTO_A)).toBe(true);
     name.textContent = 'Sky';
     act(() => h.editor.current.layers.removeLayer(layerId));
     await waitFor(() => expect(screen.getAllByTestId('layer-row')).toHaveLength(1));
+    expect(hasLayerWork(PHOTO_A)).toBe(false);
     await act(async () => {
       await h.editor.current.history.undo();
     });
     await waitFor(() => expect(screen.getAllByTestId('layer-row')).toHaveLength(2));
+    const restored = screen
+      .getAllByTestId('layer-row')
+      .find((candidate) => candidate.getAttribute('data-layer-id') === layerId);
+    expect(restored?.querySelector('[data-testid="layer-name"]')?.textContent).toBe(originalName);
+    expect(hasLayerWork(PHOTO_A)).toBe(false);
     return h;
   }
 
@@ -159,14 +206,15 @@ describe('a name that was being typed in a layer that went away and came back', 
     await waitFor(() => expect(screen.getAllByTestId('layer-row')).toHaveLength(2));
     const row = screen.getAllByTestId('layer-row')[0];
     const layerId = row.getAttribute('data-layer-id')!;
-    fireEvent.doubleClick(row.querySelector('[data-testid="layer-name"]')!);
+    const name = row.querySelector('[data-testid="layer-name"]')!;
+    fireEvent.doubleClick(name);
+    expect(name).toHaveAttribute('contenteditable', 'true');
+    expect(hasLayerWork(PHOTO_A)).toBe(true);
     act(() => h.editor.current.layers.removeLayer(layerId));
     await waitFor(() => expect(screen.getAllByTestId('layer-row')).toHaveLength(1));
-    act(() => h.editor.current.addPhoto.openPicker());
-    fireEvent.change(screen.getByTestId('second-photo-file-input'), {
-      target: { files: [new File(['png'], NAME, { type: 'image/png' })] },
-    });
-    await waitFor(() => expect(h.sessions()).toHaveLength(2));
+    expect(hasLayerWork(PHOTO_A)).toBe(false);
+    expect(document.querySelectorAll('[data-testid="layer-name"][contenteditable="true"]')).toHaveLength(0);
+    await addAfterPresentationSettles(h);
   });
 
   it('does not open its name for typing again', async () => {
@@ -176,10 +224,6 @@ describe('a name that was being typed in a layer that went away and came back', 
 
   it('does not hold the photo, so another can be added', async () => {
     const h = await renameThenRemoveThenUndo();
-    act(() => h.editor.current.addPhoto.openPicker());
-    fireEvent.change(screen.getByTestId('second-photo-file-input'), {
-      target: { files: [new File(['png'], NAME, { type: 'image/png' })] },
-    });
-    await waitFor(() => expect(h.sessions()).toHaveLength(2));
+    await addAfterPresentationSettles(h);
   });
 });

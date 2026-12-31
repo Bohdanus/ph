@@ -46,7 +46,7 @@ export const useApplyCurves = () => {
   ] = useStore();
   const { updateLayerByTool } = useLayers();
   const scope = commandStatusScope({ documentId, documentRevision, branchRevision, historyIndex, activeLayerId });
-  const { failure, record } = useScopedCommandFailure(scope);
+  const { failure, begin } = useScopedCommandFailure(scope);
 
   const activeLayer = activeLayerId ? layers[activeLayerId] : undefined;
   const refusal: RasterCommandRefusal | null = rasterCommandRefusal('curves', {
@@ -104,6 +104,7 @@ export const useApplyCurves = () => {
 
   const applyCurves = useCallback(
     async (curves: CurvesAdjustment): Promise<RasterCommandResult> => {
+      const completeStatus = begin();
       let result: RasterCommandResult;
       try {
         result = await run(curves);
@@ -113,10 +114,10 @@ export const useApplyCurves = () => {
         console.error('Curves could not be applied', error);
         result = { ok: false, refusal: rasterCommandFailure('curves', 'commit-refused') };
       }
-      record(result, scope);
+      completeStatus(result);
       return result;
     },
-    [record, run, scope]
+    [begin, run]
   );
 
   // What a late refusal must still match to be put back: the document (its id and its revision, since

@@ -40,6 +40,7 @@ import {
 } from '../../tools/ruler-measurement-store.ts';
 import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
 import { getAssetRegistry } from '../asset-registry.ts';
+import { pageView } from '../open-physical-scope.ts';
 import type { DocumentSlice } from '../document-slice.ts';
 import { loadDocumentFile } from '../image-load-save-utils.ts';
 import { useSecondPhotoOpen } from '../second-photo-open-context.ts';
@@ -61,6 +62,25 @@ import { useEditorWorkspace, WorkspaceProvider } from '../WorkspaceContext.tsx';
 const SIZE = { width: 4, height: 3 };
 const NAME = 'photo.png';
 const PHOTO_A = 'pe584-a';
+
+async function settlePage() {
+  await waitFor(() => {
+    expect(pageView().heavyHeld()).toBe(false);
+    expect(pageView().hasUnsettledMemory()).toBe(false);
+  });
+}
+
+function makeBitmap(
+  source: ImageBitmapSource,
+  close: () => void = () => chargedAtClose.push(ledger.snapshot().liveBytes)
+) {
+  const size =
+    source instanceof HTMLImageElement
+      ? { width: source.naturalWidth || source.width, height: source.naturalHeight || source.height }
+      : (source as { width: number; height: number });
+  if (!size.width || !size.height) throw new Error('test decoder must receive a sized source');
+  return { width: size.width, height: size.height, close } as unknown as ImageBitmap;
+}
 
 function photoA(): Extract<Action, { type: 'REPLACE_DOCUMENT' }>['payload'] {
   const frame = { x: 0, y: 0, ...SIZE };
@@ -236,6 +256,7 @@ beforeEach(() => {
     const bytes = SIZE.width * SIZE.height * 4;
     const reservation = reserveForHolder(ledger, bytes);
     if (!reservation.ok) throw new Error('the test ledger is full');
+    let committed = false;
     return {
       ok: true,
       ...SIZE,
@@ -243,16 +264,25 @@ beforeEach(() => {
       peakExtraBytes: 0,
       pending: reservation.pending,
       isCurrent: () => true,
+      // This fixture counts the incoming raster only. The outgoing ledger
+      // and display charge are exercised by the admission and provider suites.
+      outgoing: {
+        bytes: { photo: 0, workspace: 0 },
+        commit: (secondDocumentId: string) => {
+          committed ||= secondDocumentId !== PHOTO_A && reservation.pending.state === 'materialized';
+          return committed;
+        },
+        drain: () => ({ ok: true as const }),
+        rollback: () =>
+          !committed && reservation.pending.state !== 'pending' && reservation.pending.state !== 'cancelled',
+      },
     };
   });
   vi.mocked(loadDocumentFile).mockImplementation(async () => ({
     fileName: NAME,
-    image: document.createElement('img'),
+    image: Object.assign(document.createElement('img'), SIZE),
   }));
-  vi.stubGlobal(
-    'createImageBitmap',
-    async () => ({ ...SIZE, close: () => chargedAtClose.push(ledger.snapshot().liveBytes) }) as unknown as ImageBitmap
-  );
+  vi.stubGlobal('createImageBitmap', async (source: ImageBitmapSource) => makeBitmap(source));
 });
 
 afterEach(() => {
@@ -331,7 +361,7 @@ describe('the view of each photo', () => {
 
 describe('copying from one photo into the other', () => {
   const clipboard = () => ({
-    bitmap: document.createElement('canvas'),
+    bitmap: Object.assign(document.createElement('canvas'), { width: 2, height: 2 }),
     copiedAt: 1,
     name: 'Selection copy',
     pos: { x: 0, y: 0, width: 2, height: 2 },
@@ -361,7 +391,10 @@ describe('copying from one photo into the other', () => {
   it('the copied pixels outlive the photo they came from, are never closed, and paste into B only', async () => {
     const h = mount();
     const closeBitmap = vi.fn();
-    const copied = { ...clipboard(), bitmap: Object.assign(document.createElement('canvas'), { close: closeBitmap }) };
+    const copied = {
+      ...clipboard(),
+      bitmap: Object.assign(document.createElement('canvas'), { width: 2, height: 2, close: closeBitmap }),
+    };
     act(() => h.editor.current.dispatch({ type: 'SET_SELECTION_CLIPBOARD', payload: copied }));
     const b = await h.addB();
     expect(await h.close(PHOTO_A)).toMatchObject({ ok: true });
@@ -370,6 +403,7 @@ describe('copying from one photo into the other', () => {
       expect(await h.editor.current.clipboard.pasteSelectionClipboard()).toBe(true);
     });
     expect(h.layersOf(b)).toBe(2);
+    await settlePage();
     expect(await h.close(b)).toMatchObject({ ok: true });
     expect(h.live().selectionClipboard).toBe(copied);
     expect(closeBitmap).not.toHaveBeenCalled();
@@ -490,7 +524,7 @@ describe('switching while something is open or running', () => {
     let pasted!: Promise<unknown>;
     act(() => {
       pasted = h.editor.current.layers.createLayerFromBitmap({
-        bitmap: document.createElement('canvas'),
+        bitmap: Object.assign(document.createElement('canvas'), { width: 2, height: 2 }),
         name: 'pasted into A',
         pos: { x: 0, y: 0, width: 2, height: 2 },
       });
@@ -501,6 +535,7 @@ describe('switching while something is open or running', () => {
       release();
       await pasted;
     });
+    await settlePage();
     const pastedInto = { a: h.layersOf(PHOTO_A), b: h.layersOf(b) };
     // Once the paste has ended the switch goes through.
     await h.show(b);
@@ -525,7 +560,7 @@ describe('switching while something is open or running', () => {
       h.editor.current.dispatch({
         type: 'SET_SELECTION_CLIPBOARD',
         payload: {
-          bitmap: document.createElement('canvas'),
+          bitmap: Object.assign(document.createElement('canvas'), { width: 2, height: 2 }),
           copiedAt: 1,
           name: 'Selection copy',
           pos: { x: 0, y: 0, width: 2, height: 2 },
@@ -541,7 +576,7 @@ describe('switching while something is open or running', () => {
     });
     expect(calls).toHaveBeenCalledOnce();
     expect(await h.close(PHOTO_A)).toEqual({ ok: false, reason: 'busy' });
-    vi.stubGlobal('createImageBitmap', async () => ({ ...SIZE, close: () => undefined }) as unknown as ImageBitmap);
+    vi.stubGlobal('createImageBitmap', async (source: ImageBitmapSource) => makeBitmap(source, () => undefined));
     h.pickB();
     expect(await screen.findByText('Finish the current edit before adding another photo.')).toBeTruthy();
     expect(h.sessions()).toHaveLength(1);
@@ -551,6 +586,7 @@ describe('switching while something is open or running', () => {
     });
     expect(h.layersOf(PHOTO_A)).toBe(2);
     expect(h.live().history).toHaveLength(2);
+    await settlePage();
     await h.addB();
   });
 
@@ -584,30 +620,45 @@ describe('switching while something is open or running', () => {
         reply();
         expect(await pasted).toBe(answer === 'an image');
       });
+      await settlePage();
       expect([h.layersOf(PHOTO_A), h.layersOf(b)]).toEqual([answer === 'an image' ? 2 : 1, 1]);
       await h.show(b);
     }
   );
 
-  it('a paste left behind by File > Open does not hold the photo that replaced it', async () => {
+  it('an injected destructive replacement cannot clear a stale paste’s physical ownership early', async () => {
     const h = mount();
-    await h.addB();
-    const { release } = holdBitmaps();
+    const b = await h.addB();
+    const { calls, release } = holdBitmaps();
     let pasted!: Promise<unknown>;
     act(() => {
       pasted = h.editor.current.layers.createLayerFromBitmap({
-        bitmap: document.createElement('canvas'),
+        bitmap: Object.assign(document.createElement('canvas'), { width: 2, height: 2 }),
         name: 'pasted into B',
         pos: { x: 0, y: 0, width: 2, height: 2 },
       });
     });
-    act(() => h.editor.current.dispatch({ type: 'REPLACE_DOCUMENT', payload: { ...photoA(), documentId: 'opened' } }));
+    try {
+      expect(calls).toHaveBeenCalledOnce();
+      // Deliberate raw Store supersession fault, NOT the File > Open admission route.
+      act(() =>
+        h.editor.current.dispatch({ type: 'REPLACE_DOCUMENT', payload: { ...photoA(), documentId: 'opened' } })
+      );
+      expect(h.live().documentId).toBe('opened');
+      expect(h.sessions().some((session) => session.data.documentId === b)).toBe(false);
+      expect(await h.switchTo(PHOTO_A)).toEqual({ ok: false, reason: 'busy' });
+      expect(h.live().documentId).toBe('opened');
+    } finally {
+      await act(async () => {
+        release();
+        expect(await pasted).toBe(false);
+      });
+    }
+    await settlePage();
     await h.show(PHOTO_A);
-    await act(async () => {
-      release();
-      expect(await pasted).toBe(false);
-    });
     expect([h.layersOf(PHOTO_A), h.layersOf('opened')]).toEqual([1, 1]);
+    await h.show('opened');
+    expect(h.live().history).toHaveLength(1);
   });
 
   it.each(['mergeAllLayers', 'convertBedrockLayer'] as const)('%s holds A until it has finished', async (command) => {
@@ -628,6 +679,7 @@ describe('switching while something is open or running', () => {
     });
     expect(h.live().documentId).toBe(PHOTO_A);
     expect(h.live().history).toHaveLength(2);
+    await settlePage();
     await h.show(b);
   });
 });
@@ -645,6 +697,7 @@ describe('the Layers panel', () => {
     fireEvent.click(screen.getByTestId('layers-new-layer-button'));
     fireEvent.click(screen.getByTestId('layers-new-layer-button'));
     await waitFor(() => expect(screen.getAllByTestId('layer-row')).toHaveLength(3));
+    await settlePage();
     return { h, b };
   }
 
@@ -722,7 +775,7 @@ describe('a layer being renamed while the second photo is still decoding', () =>
       fireEvent.blur(field);
       expect(nameOf(h)).toEqual(['Sky']);
       expect(h.live().history).toHaveLength(entries + 1);
-
+      await settlePage();
       await h.addB();
       expect(nameOf(h)).toEqual([NAME_IN_B]);
       await h.show(PHOTO_A);

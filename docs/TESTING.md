@@ -177,6 +177,9 @@ only lint, typecheck, and build. This is the correct local gate.
 
 ## Test traps
 
+Use the [editor authority fixture guide](AUTHORITY-TEST-FIXTURES.md) when a test holds a command, injects a
+Store refusal, or verifies backing retirement.
+
 - One setup file: **`src/test/setup.ts`** (jsdom, `OffscreenCanvas`,
   `createImageBitmap` polyfills). `src/__tests__/` holds `canvas-mock.ts` and
   shared `fixtures/`. Do not add a second setup file, or global mocks to a path
@@ -603,6 +606,24 @@ the child exit and signal, completeness and every contributing cause. A Linux
   digests. A Git fact that cannot be read reports `unverified`, which fails rather than certifying. The
   capture workflow's `source_sha` input does not yet select the Chrome version (it still reads the
   trusted workflow's literal pin), so a capture of a not-yet-landed bump is a separate follow-up.
+
+  Checklist for a deliberate bump, all in one reviewed change:
+  1. Change the pin in the four places that hold it: `scripts/chrome-for-testing.ts`
+     (`CHROME_FOR_TESTING_VERSION`) and the `PLAYWRIGHT_CHROME_VERSION` literal in the `env:` block of
+     `.github/workflows/capture-linux-baselines.yml`, `capture-platform-export-baselines.yml` and
+     `focused-e2e.yml`. The later `PLAYWRIGHT_CHROME_VERSION` assignment in the platform capture
+     workflow records the version that was installed. Update current expectations such as
+     `scripts/__tests__/chrome-for-testing.test.mjs` and keep historical provenance fixtures as needed.
+     `scripts/__tests__/chrome-pin-consistency.test.mjs` checks the job env pin, the Chrome setup action's
+     input and the actual-version verification against `CHROME_FOR_TESTING_VERSION`.
+  2. Change `@playwright/test` in `package.json` and the lockfile in the same change, as the paragraph
+     on the pin above says.
+  3. Do not proceed on baselines captured under the old pin. Until `source_sha` selects the Chrome
+     version, confirm how each platform will be captured with the new pin, and check the recorded
+     browser version of each capture (see [`E2E-MIRROR.md`](E2E-MIRROR.md) for the capture workflow).
+  4. Follow the required order above, then update `provenance.json` (`oldPin`, `newPin`, all three
+     platforms) and merge main only after the record.
+  5. Review the baseline diff; do not widen the 100-pixel budget.
 
 - The 100-pixel budget in `visual-regression.spec.ts` is a tripwire, not a
   tolerance. Do not widen `threshold` or `maxDiffPixels` to make a red go green —

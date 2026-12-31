@@ -660,6 +660,22 @@ describe('blur stroke form', () => {
     expect(Array.from(half)).not.toEqual(Array.from(stroke({ points: [{ x: 24, y: 20 }] }).pixels));
   });
 
+  it('distinguishes stationary samples in one stroke from two successive strokes', () => {
+    const centre = { x: 24, y: 20 };
+    const dab = { points: [centre], hardness: 50, strength: 50 };
+    const once = stroke(dab).pixels;
+
+    vi.mocked(gaussianBlurRgba8).mockClear();
+    const held = stroke({ ...dab, points: [centre, centre, centre, centre] }).pixels;
+    expect(gaussianBlurRgba8).toHaveBeenCalledTimes(1);
+    expect(held).toEqual(once);
+
+    const twice = stroke(dab, once).pixels;
+    const at = (centre.y * frame.width + centre.x) * 4;
+    expect(twice.subarray(at, at + 4)).not.toEqual(once.subarray(at, at + 4));
+    expect(twice.subarray(0, 4)).toEqual(field.subarray(0, 4));
+  });
+
   it('clips the stroke to the selection it started under', () => {
     const selection = rect(0, 0, 24, 40);
     const args = { points: sweep, size: 10, hardness: 100, strength: 100, selection };
