@@ -10,6 +10,8 @@ import {
   isRasterSelectionBoundaryPixel,
   MAX_RASTER_SELECTION_PIXELS,
 } from '../util/selection-mask.ts';
+import { pageView } from '../contexts/open-physical-scope.ts';
+import { retireCanvas } from '../contexts/retire-canvas.ts';
 
 /**
  * The two strokes that make the classic marching-ants border: a black dash and a
@@ -69,7 +71,7 @@ type OutlineCacheEntry = {
   bytes: number;
 };
 
-// Content-keyed so a preview mask and its committed re-encoding share one outline.
+// Content-keyed, for committed selections only: a stroke's intermediate outlines stay out of it.
 // The base64 string is already owned by the mask and is reused as the map key without
 // building a second, multi-megabyte composite key.
 const selectionOutlineCache = new Map<string, OutlineCacheEntry[]>();
@@ -121,10 +123,19 @@ function cacheSelectionOutline(mask: RasterSelectionMask, outline: SelectionRast
   selectionOutlineCacheEntries += 1;
 }
 
+/** Resets a private outline canvas. A refused reset stays owed; returns whether it was confirmed. */
+function retireOutlineCanvas(canvas: HTMLCanvasElement): boolean {
+  return pageView().retire(canvas, () => {
+    retireCanvas(canvas);
+    return canvas.width === 0 && canvas.height === 0;
+  });
+}
+
 function createOutlineAtScale(
   mask: RasterSelectionMask,
   packed: Uint8Array,
-  scaleFactor: number
+  scaleFactor: number,
+  discard: (canvas: HTMLCanvasElement) => void
 ): SelectionRasterOutline | null {
   const innerWidth = Math.ceil(mask.width / scaleFactor);
   const innerHeight = Math.ceil(mask.height / scaleFactor);
@@ -138,8 +149,7 @@ function createOutlineAtScale(
     canvas.height = canvasHeight;
     const ctx = canvas.getContext('2d');
     if (!ctx) {
-      canvas.width = 0;
-      canvas.height = 0;
+      discard(canvas);
       return null;
     }
 
@@ -188,10 +198,7 @@ function createOutlineAtScale(
       scaleFactor,
     };
   } catch {
-    if (canvas) {
-      canvas.width = 0;
-      canvas.height = 0;
-    }
+    if (canvas) discard(canvas);
     return null;
   }
 }
@@ -215,6 +222,37 @@ function shapePath(selection: Selection, frame: DocumentFrame): Path2D | null {
   return path;
 }
 
+/**
+ * The full-resolution edge image is exact. Retry at progressively smaller scales, skipping dimensions that exceed the
+ * canvas budget before allocating. Long, narrow masks need more than the old fixed 8x fallback to fit common canvas
+ * limits. Selection processors and hit tests always use the original packed mask. A failed attempt whose canvas cannot
+ * be reset ends the search: nothing else is allocated while it is owed.
+ */
+function buildSelectionOutline(mask: RasterSelectionMask, packed: Uint8Array): SelectionRasterOutline | null {
+  let owed = false;
+  const discard = (canvas: HTMLCanvasElement) => {
+    if (!retireOutlineCanvas(canvas)) owed = true;
+  };
+  for (let scaleFactor = 1; scaleFactor <= Math.max(mask.width, mask.height); scaleFactor *= 2) {
+    const canvasWidth = Math.ceil(mask.width / scaleFactor) + 2;
+    const canvasHeight = Math.ceil(mask.height / scaleFactor) + 2;
+    if (
+      canvasWidth > MAX_SELECTION_OUTLINE_DIMENSION ||
+      canvasHeight > MAX_SELECTION_OUTLINE_DIMENSION ||
+      canvasWidth * canvasHeight > MAX_RASTER_SELECTION_PIXELS ||
+      canvasWidth * canvasHeight * 4 > MAX_SELECTION_OUTLINE_CACHE_BYTES
+    ) {
+      continue;
+    }
+    const outline = createOutlineAtScale(mask, packed, scaleFactor, discard);
+    if (outline) return outline;
+    if (owed) break;
+  }
+
+  console.error('Unable to prepare the raster selection outline at any supported resolution');
+  return null;
+}
+
 /** Create the bounded edge image used by the animated raster-mask overlay. */
 export function createSelectionRasterOutlineCanvas(mask: RasterSelectionMask): SelectionRasterOutline | null {
   const packed = decodeRasterSelectionMask(mask);
@@ -227,29 +265,26 @@ export function createSelectionRasterOutlineCanvas(mask: RasterSelectionMask): S
   }
   if (!packed || typeof document === 'undefined') return null;
 
-  // The full-resolution edge image is exact. Retry at progressively smaller scales,
-  // skipping dimensions that exceed the canvas budget before allocating. Long, narrow
-  // masks need more than the old fixed 8x fallback to fit common canvas limits. Selection
-  // processors and hit tests always use the original packed mask.
-  for (let scaleFactor = 1; scaleFactor <= Math.max(mask.width, mask.height); scaleFactor *= 2) {
-    const canvasWidth = Math.ceil(mask.width / scaleFactor) + 2;
-    const canvasHeight = Math.ceil(mask.height / scaleFactor) + 2;
-    if (
-      canvasWidth > MAX_SELECTION_OUTLINE_DIMENSION ||
-      canvasHeight > MAX_SELECTION_OUTLINE_DIMENSION ||
-      canvasWidth * canvasHeight > MAX_RASTER_SELECTION_PIXELS ||
-      canvasWidth * canvasHeight * 4 > MAX_SELECTION_OUTLINE_CACHE_BYTES
-    ) {
-      continue;
-    }
-    const outline = createOutlineAtScale(mask, packed, scaleFactor);
-    if (!outline) continue;
-    cacheSelectionOutline(mask, outline);
-    return outline;
-  }
+  const outline = buildSelectionOutline(mask, packed);
+  if (outline) cacheSelectionOutline(mask, outline);
+  return outline;
+}
 
-  console.error('Unable to prepare the raster selection outline at any supported resolution');
-  return null;
+/**
+ * An outline that lives only while `draw` runs: never looked up in, or added to, the committed cache, and reset as soon
+ * as `draw` returns or throws. `draw` gets `null` when there is no outline, including while an earlier reset is owed.
+ */
+export function withTransientSelectionOutline(
+  mask: RasterSelectionMask,
+  draw: (outline: SelectionRasterOutline | null) => void
+): void {
+  const packed = pageView().hasUnsettledMemory() ? null : decodeRasterSelectionMask(mask);
+  const outline = packed && typeof document !== 'undefined' ? buildSelectionOutline(mask, packed) : null;
+  try {
+    draw(outline);
+  } finally {
+    if (outline) retireOutlineCanvas(outline.canvas);
+  }
 }
 
 function createMarchingAntsPatternCanvas(): HTMLCanvasElement | null {

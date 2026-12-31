@@ -54,6 +54,7 @@ import { StoreProvider, useStore, type Action } from '../../../contexts/StoreCon
 import { WorkspaceProvider, useEditorWorkspace } from '../../../contexts/WorkspaceContext.tsx';
 import { useHistory } from '../../../contexts/useHistory.ts';
 import { documentFrameFromSize } from '../../../contexts/document-frame.ts';
+import { openPhysicalScope, pageView } from '../../../contexts/open-physical-scope.ts';
 import { createLayerSource } from '../../../contexts/layer-utils.ts';
 import { setExportMemoryPolicy } from '../../../contexts/export-memory-gate.ts';
 import { quickSelectionWorkingSetBytes } from '../../../contexts/quick-selection-admission.ts';
@@ -429,5 +430,134 @@ describe('Quick Selection is admitted before it reads or allocates (PEWORK-1482)
     stroke(5);
     expect(live().history).toHaveLength(before.history.length + 1);
     expect(charged(ledger)).toBe(0);
+  });
+});
+
+describe('the page a stroke needs', () => {
+  /** What a stroke makes before it can select anything. */
+  const nothingStarted = (before: ReturnType<typeof documentState>) => {
+    expect(getImageData).not.toHaveBeenCalled();
+    expect(probes.accumulator).not.toHaveBeenCalled();
+    expect(isDocumentGestureOpen()).toBe(false);
+    expect(documentState()).toEqual(before);
+    expect(editor().status?.refusal.message).toContain('Wait for the current operation');
+    expect(toolArea.releasePointerCapture).toHaveBeenCalled();
+  };
+
+  const holders: [string, () => () => void][] = [
+    [
+      'a file is reserved',
+      () => {
+        const token = Symbol('open');
+        openPhysicalScope().hold(token);
+        return () => openPhysicalScope().release(token);
+      },
+    ],
+    [
+      'a file is decoding',
+      () => {
+        const token = Symbol('decode');
+        openPhysicalScope().hold(token);
+        openPhysicalScope().startDecoding(token, 'b.png');
+        return () => openPhysicalScope().release(token);
+      },
+    ],
+    [
+      'other heavy work has the page',
+      () => {
+        const release = pageView().holdHeavy('other work')!;
+        return () => release();
+      },
+    ],
+    [
+      'memory is not confirmed freed',
+      () => {
+        let confirmed = false;
+        pageView().retire({}, () => confirmed);
+        return () => {
+          confirmed = true;
+        };
+      },
+    ],
+  ];
+
+  describe.each(['with a memory budget', 'without one'])('%s', (policy) => {
+    it.each(holders)('reads nothing while %s, and the next press selects', (_name, holder) => {
+      mount();
+      const ledger = policy === 'with a memory budget' ? installLedger(10_000_000) : null;
+      const before = documentState();
+      const free = holder();
+
+      act(() => stroke(5));
+
+      nothingStarted(before);
+      if (ledger) expect(charged(ledger)).toBe(0);
+      free();
+      act(() => stroke(5));
+      expect(geometry()).toBeTruthy();
+      expect(live().history).toHaveLength(before.history.length + 1);
+    });
+  });
+
+  it('reads nothing while a release callback is running', () => {
+    mount();
+    const before = documentState();
+
+    act(() => {
+      pageView().runRelease(() => down(5));
+    });
+
+    nothingStarted(before);
+  });
+
+  it.each<[string, () => void]>([
+    ['the release', () => up(5)],
+    ['a cancelled pointer', () => fireEvent.pointerCancel(toolArea, { pointerId: 1 })],
+    ['a lost capture', () => fireEvent.lostPointerCapture(toolArea, { pointerId: 1 })],
+    ['the tool going away', () => editor().hideTool()],
+  ])('keeps the page for the whole stroke and gives it back on %s', (_name, end) => {
+    mount();
+
+    act(() => down(5));
+    act(() => move(8));
+    expect(pageView().holdHeavy('other work')).toBeNull();
+    act(() => end());
+
+    const release = pageView().holdHeavy('other work');
+    expect(release).not.toBeNull();
+    release?.();
+  });
+
+  it('gives the page back when the numeric budget refuses the stroke', () => {
+    mount();
+    installLedger(64);
+
+    act(() => stroke(5));
+
+    expect(getImageData).not.toHaveBeenCalled();
+    const release = pageView().holdHeavy('other work');
+    expect(release).not.toBeNull();
+    release?.();
+  });
+
+  it.each<[string, () => void]>([
+    ['nothing', () => getImageData.mockImplementation(() => null as unknown as ImageData)],
+    [
+      'an error',
+      () =>
+        getImageData.mockImplementation(() => {
+          throw new Error('read refused');
+        }),
+    ],
+  ])('gives the page back when the readback returns %s', (_name, arrange) => {
+    mount();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    arrange();
+
+    act(() => down(5));
+
+    const release = pageView().holdHeavy('other work');
+    expect(release).not.toBeNull();
+    release?.();
   });
 });

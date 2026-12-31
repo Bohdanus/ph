@@ -393,13 +393,16 @@ describe('a failure at each step of the call', () => {
     expect(bytes(held.backing.canvas)).toBe(held.before);
   });
 
-  it('gives back both scratch canvases when the restoration cannot read the processed raster', () => {
+  it('never reads the processed raster, so one that cannot be read does not stop the restoration (PEWORK-2066)', () => {
     const held = stage(0);
-    (held.processed as ScriptedCanvas).failEveryRead = true;
+    const processed = held.processed as ScriptedCanvas;
+    processed.failEveryRead = true;
     arm();
+    const readBefore = processed.reads;
 
-    expect(() => restore(held)).toThrowError('read refused');
+    expect(() => restore(held)).not.toThrow();
 
+    expect(processed.reads).toBe(readBefore);
     const fresh = made.slice(held.first);
     expect(fresh.map(zeroings)).toEqual(['1w/1h', '1w/1h']);
     expect(dims(held.processed)).toBe(`${held.s.size.width}x${held.s.size.height}`);
