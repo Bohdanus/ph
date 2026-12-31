@@ -1,4 +1,5 @@
 import { expect, test } from './fixtures/extended-test';
+import { ERASER_BOUNDED_READ_TEST_TIMEOUT_MS } from './helpers/timeouts';
 
 /**
  * PEWORK-2065: a Flow stroke reads and writes only a rectangle around itself. Strokes are part of accepted History, so the
@@ -9,7 +10,7 @@ import { expect, test } from './fixtures/extended-test';
  * (a software raster, as on CI) this still checks that the rectangle covers the stroke; the annotation says which ran.
  */
 test('a Flow stroke reading a rectangle gives the bytes a whole read and write give', async ({ page }) => {
-  test.setTimeout(120_000);
+  test.setTimeout(ERASER_BOUNDED_READ_TEST_TIMEOUT_MS);
   await page.goto('/');
   await page.waitForLoadState('networkidle');
 

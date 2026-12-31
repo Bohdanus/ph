@@ -284,6 +284,21 @@ describe('ConsolePolice.assertClean', () => {
     expect(failures).toEqual([]);
   });
 
+  it('passes the same pair when the failed Save is reported at SaveDialog itself, as without console forwarding', () => {
+    const { police, emitConsole } = harness();
+    const wasm = { url: AVIF_WASM_URL, lineNumber: 0 };
+    emitConsole('error', AVIF_WASM_ERROR, wasm);
+    emitConsole('error', AVIF_WASM_ERROR, wasm);
+    emitConsole('error', AVIF_SAVE_ERROR, {
+      url: 'http://localhost:5173/src/components/SaveDialog/SaveDialog.tsx',
+      lineNumber: 30,
+    });
+
+    police.assertClean(testInfo({ file: AVIF_RETRY_FILE, title: AVIF_RETRY_TITLE }));
+
+    expect(failures).toEqual([]);
+  });
+
   it('does not waive a missing, duplicated, mislocated, or unrelated AVIF retry console error', () => {
     const scope = { file: AVIF_RETRY_FILE, title: AVIF_RETRY_TITLE };
     const makeCompletePair = (emitConsole: Harness['emitConsole']) => {
@@ -339,6 +354,7 @@ describe('ConsolePolice.assertClean', () => {
   it.each([
     ['another message', 'Failed to save file: Error: Disk full\n    at handleSave (x:1:1)', '/@vite/client'],
     ['another location', AVIF_SAVE_ERROR, '/src/app.js'],
+    ['another component', AVIF_SAVE_ERROR, '/src/components/Other/SaveDialog.tsx'],
     ['no stack', 'Failed to save file: TypeError: Failed to fetch', '/@vite/client'],
     ['appended text', `${AVIF_SAVE_ERROR}\nand something else broke`, '/@vite/client'],
   ])('does not waive a single error with %s beside the refused startup requests', (_label, text, path) => {

@@ -1,4 +1,5 @@
 import { expect, test } from './fixtures/extended-test';
+import { ERASER_COVERAGE_PARITY_TEST_TIMEOUT_MS } from './helpers/timeouts';
 
 test('eraser backing: the real eraser restores the same pixels and keeps no scratch canvas', async ({ page }) => {
   await page.route('**/eraser-backing-probe', (route) =>
@@ -97,7 +98,7 @@ test('eraser backing: the real eraser restores the same pixels and keeps no scra
 });
 
 test('eraser coverage: one canvas gives the pixels an opaque source gave, in every mode', async ({ page }) => {
-  test.setTimeout(180_000);
+  test.setTimeout(ERASER_COVERAGE_PARITY_TEST_TIMEOUT_MS);
   await page.route('**/eraser-backing-probe', (route) =>
     route.fulfill({ contentType: 'text/html', body: '<html></html>' })
   );

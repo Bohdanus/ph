@@ -9,6 +9,7 @@ import { expect, test, type Page, type TestInfo } from './fixtures/extended-test
 import { fillSaveDialog, openSaveDialog, submitSaveDialogForDownload, type ExportFormat } from './export/helpers';
 import { drawLineFromDocument, getWorkspaceCanvas } from './helpers/canvas-helpers';
 import { getRedoButton, getUndoButton } from './helpers/history-helpers';
+import { MULTI_PHOTO_PREVIEW_TEST_TIMEOUT_MS } from './helpers/timeouts';
 
 const SIZE = { width: 4000, height: 3000 };
 const PNG: ExportFormat = { label: 'PNG', extension: '.png', verification: 'browser-pixels' };
@@ -159,7 +160,7 @@ async function switchTo(page: Page, index: number): Promise<void> {
 test.describe('the multi-photo preview', () => {
   // Retina: the canvases on screen are four times the photo's pixels, the case the budget has to cover.
   test.use({ deviceScaleFactor: 2 });
-  test.setTimeout(240_000);
+  test.setTimeout(MULTI_PHOTO_PREVIEW_TEST_TIMEOUT_MS);
 
   test('a photo and a new image each keep their own paint, History and saved pixels', async ({ page }, testInfo) => {
     await openPreview(page);

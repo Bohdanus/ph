@@ -182,6 +182,13 @@ const CONSOLE_TEXT_LIMIT = 300;
 const AVIF_STARTUP_RETRY_TEST = 'a failed encoder startup keeps the dirty document and permits an explicit retry';
 
 /**
+ * The failed Save is logged by SaveDialog. Vite relays it through `/@vite/client` when it forwards
+ * the browser console (under a coding agent); otherwise Playwright reports the component itself.
+ */
+export const isAvifSaveFailurePath = (pathname: string | null): boolean =>
+  pathname === '/@vite/client' || pathname === '/src/components/SaveDialog/SaveDialog.tsx';
+
+/**
  * The AVIF retry E2E deliberately refuses the prewarm and the first Save's WASM
  * transport, then proves a later fetch and real encode succeed. Accept only the
  * complete observed pair: two failures for the exact encoder resource and one
@@ -206,7 +213,7 @@ function expectedAvifStartupRetryFault(
     return pathname !== null && /\/codec\/enc\/avif_enc(?:_mt)?\.wasm$/.test(pathname);
   });
   const saveFailures = entries.filter((entry) => {
-    if (entry.count !== 1 || locationPathname(entry.location) !== '/@vite/client') return false;
+    if (entry.count !== 1 || !isAvifSaveFailurePath(locationPathname(entry.location))) return false;
     const [firstLine, ...frames] = entry.text.split(/\r?\n/);
     // The recorder cuts long text, which can leave the last frame incomplete.
     const complete = entry.text.length >= CONSOLE_TEXT_LIMIT ? frames.slice(0, -1) : frames;

@@ -9,6 +9,7 @@ import {
 } from './helpers/canvas-helpers';
 import { clickToolButton } from './helpers/toolbar-helpers';
 import { setForegroundColor } from './helpers/color-helpers';
+import { isAvifSaveFailurePath } from './helpers/console-police';
 import { getUndoButton } from './helpers/history-helpers';
 import {
   fillSaveDialog,
@@ -309,9 +310,9 @@ test.describe('AVIF encoder startup retry', () => {
         consoleErrors.filter(
           ({ text, url }) =>
             text.startsWith('Failed to save file: TypeError: Failed to fetch') &&
-            new URL(url).pathname === '/@vite/client'
+            isAvifSaveFailurePath(new URL(url).pathname)
         ),
-        'the failed first Save must emit the exact application error from the Vite wrapper'
+        'the failed first Save must emit the exact application error, relayed by Vite or direct'
       ).toHaveLength(1);
       expect(consoleErrors, 'no other console error is expected in this fault test').toHaveLength(3);
     } finally {
