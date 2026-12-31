@@ -244,7 +244,9 @@ suite when it cannot find the file and a per-run directory would move it every r
 
 The wrapper also writes one record of the last run to `.kilo/e2e-last-run.json` —
 the port, the base URL actually under test, the output directory, and the exit
-code. It is **gitignored and machine-local by design** (`.kilo/` holds nothing
+code. A run that rejects records `error` and a null exit code; an `--output` that
+cannot be read as one directory records a null output directory and
+`outputDirUnknown`. It is **gitignored and machine-local by design** (`.kilo/` holds nothing
 durable), it is a single overwritten slot rather than an archive, and
 `npm run test:e2e:clean` deliberately leaves it, because it must outlive the
 `test-results/` it points at. The same numbers are on stdout.
