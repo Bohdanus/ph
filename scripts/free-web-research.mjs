@@ -169,7 +169,7 @@ function usage() {
     '  URL                  The HTTPS URL to fetch and summarize\n' +
     '  PROMPT               Optional research question; if omitted, produces a general summary\n' +
     '\n' +
-    '  -o, --output-file PATH   Write results to this file instead of stdout\n' +
+    '  -o, --output-file PATH   Write results to this file instead of stdout (maximum 65,536 UTF-8 bytes)\n' +
     '  -p, --prompt TEXT        Research question (alternative to positional PROMPT arg)\n' +
     '  --max-summary-tokens N   Max tokens for the free-model summary (default ' +
     DEFAULT_SUMMARY_TOKENS +
@@ -187,7 +187,7 @@ function usage() {
     MAX_CONTENT_CHARS +
     ')\n' +
     '  --probe-openrouter-quota Compatibility flag; OpenRouter quota is checked automatically before inference\n' +
-    '  --json                   Emit machine-readable JSON to stdout\n' +
+    '  --json                   Emit machine-readable JSON to stdout or the selected output file\n' +
     '  -h, --help               Show this help\n' +
     '\n' +
     'Fetches a single URL, strips HTML, and summarizes or researches it using only\n' +
@@ -312,9 +312,11 @@ ${prompt ? `Question: ${prompt}\n` : ''}Source: ${result.source}/${result.model}
 Finish reason: ${result.finishReason ?? 'stop'}
 Usage: ${JSON.stringify(result.usage ?? null)}
 
+${degraded ? 'DEGRADED: raw page excerpt; free-model summary unavailable.\n\n' : ''}
 ${result.content}
 `;
 
+  let rendered;
   if (jsonOutput) {
     const jsonResult = {
       url: validatedUrl,
@@ -326,19 +328,29 @@ ${result.content}
       content: result.content,
       degraded,
     };
-    stdout.write(JSON.stringify(jsonResult, null, 2) + '\n');
-    return degraded ? 5 : 0;
+    rendered = JSON.stringify(jsonResult, null, 2) + '\n';
+  } else {
+    rendered = report;
   }
 
   if (outputFile) {
-    if (Buffer.byteLength(report, 'utf8') > MAX_OUTPUT_FILE_BYTES) {
+    if (Buffer.byteLength(rendered, 'utf8') > MAX_OUTPUT_FILE_BYTES) {
       stderr.write(`Output report exceeds ${MAX_OUTPUT_FILE_BYTES} byte limit\n`);
       return 4;
     }
-    await writeFileFn(outputFile, report, 'utf8');
+    try {
+      await writeFileFn(outputFile, rendered, 'utf8');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      stderr.write(`Unable to write report to ${outputFile}: ${sanitizeErrorMessage(message)}\n`);
+      return 1;
+    }
     stderr.write(`Results written to ${outputFile}\n`);
   } else {
-    stdout.write(report);
+    stdout.write(rendered);
+  }
+  if (degraded) {
+    stderr.write('DEGRADED: output contains a raw page excerpt because free-model summarization failed.\n');
   }
   return degraded ? 5 : 0;
 }
