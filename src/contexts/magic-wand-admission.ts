@@ -9,11 +9,10 @@ import { checkedAdd, checkedMul, rgba8Bytes } from '../engine/memory/architectur
 import type { RasterCommandRefusal } from '../hooks/raster-command-refusal.ts';
 import { MAX_READBACK_CHUNK_PIXELS } from '../util/canvas-image-data.ts';
 import { isRasterSelectionSizeWithinBudget } from '../util/selection-mask.ts';
-import { holdForegroundMemory } from './foreground-authority.ts';
 import type { Size } from './general-types.ts';
 import { getWorkspaceLedger } from './open-admission-gate.ts';
-import { pageView } from './open-physical-scope.ts';
 import { edgeMapBytes, ENCODE_COPIES, FLOOD_BYTES_PER_PIXEL, packedBytes } from './quick-selection-admission.ts';
+import { holdPageForSelectionRead } from './selection-read-hold.ts';
 
 /** The largest of the click's phases, in bytes, for a document of `size` (positive integers). */
 export function magicWandWorkingSetBytes(
@@ -49,23 +48,9 @@ export function admitMagicWandClick(
   contiguous: boolean,
   releasingBackings: boolean
 ): MagicWandAdmission {
-  // The page lets the owner of a release take heavy custody inside it, so a click has to ask about one itself. Asked
-  // first: a release runs inside a retirement, whose receipt is not yet owed memory.
-  if (releasingBackings || pageView().releaseExecuting()) {
-    return refused('commit-refused', 'the previous edit is still finishing. Try again.');
-  }
-  // Retried here because the hold below refuses other work before it looks: memory still owed after a retry will not free
-  // itself by waiting.
-  if (pageView().retryUnsettledMemory()) {
-    return refused(
-      'over-memory-budget',
-      'memory from an earlier operation could not be released. Save your work and reload the page.'
-    );
-  }
-  const releasePage = holdForegroundMemory('magic wand selection');
-  if (!releasePage) {
-    return refused('commit-refused', 'the editor is busy with another operation. Try again once it has finished.');
-  }
+  const hold = holdPageForSelectionRead('magic wand selection', releasingBackings);
+  if (!hold.ok) return refused(hold.code, hold.reason);
+  const releasePage = hold.release;
 
   const ledger = getWorkspaceLedger();
   const width = Math.floor(logicalSize.width);

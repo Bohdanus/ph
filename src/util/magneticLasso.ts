@@ -2,7 +2,7 @@ import type { Point, Size } from '../contexts/general-types.ts';
 import { distanceBetweenPoints } from './selection.ts';
 import { readCanvasImageDataAtLogicalSize } from './canvas-image-data.ts';
 
-const MAX_MAGNETIC_PATH_AREA = 32_000;
+export const MAX_MAGNETIC_PATH_AREA = 32_000;
 const LINE_SAMPLE_STEP = 2;
 
 /**
