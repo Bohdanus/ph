@@ -32,7 +32,7 @@ export const CI_PRECONDITION_VERSION = 1;
 /** Exact reviewed ci.yml blob: every main push in this workflow gets a distinct run and cannot cancel the prior run. */
 export const NON_CANCELLING_CI_WORKFLOW_BLOB = '5276ec7f6357e9e453c6ee63e44add055ee20447';
 /** The full reviewed workflow directory; another workflow can share a concurrency group with ci.yml. */
-export const NON_CANCELLING_WORKFLOWS_TREE = 'f4a47d1d961b77705de2b0142f10fec4be185571';
+export const NON_CANCELLING_WORKFLOWS_TREE = '482061015894c37f681723ec5b38fe501be18afe';
 /** The lease `createPublicationGuard` holds for the whole publication. */
 export const LEASE_FILE = 'ph-publication.lock';
 /** Names the batch a push belongs to. It grants nothing by itself: every fact is checked against the proof. */
