@@ -43,7 +43,8 @@ export type LineConstraint = Readonly<{
   points: readonly Point[];
   /**
    * Relative weight, default 1: it scales the squared residuals, so a weight of 4 counts like four identical
-   * constraints. A finite number >= 0; `solveWideAngleCorrection` throws `RangeError` for anything else.
+   * constraints and a weight of 0 takes the line out of the fit. A finite number >= 0;
+   * `solveWideAngleCorrection` throws `RangeError` for anything else.
    */
   weight?: number;
 }>;
@@ -80,6 +81,7 @@ export const MAX_WIDE_ANGLE_TOTAL_POINTS = 32_768;
 /** Solver iterations a caller may ask for; the default is 60. */
 export const MAX_WIDE_ANGLE_ITERATIONS = 500;
 
+const CONSTRAINT_KINDS: readonly LineConstraintKind[] = ['straight', 'horizontal', 'vertical'];
 const PARAM_SNAP = 1e-9;
 const DEFAULT_FOCAL = 1;
 /** Largest cosine between the residuals and a parameter's derivative that still counts as a minimum. */
@@ -275,6 +277,8 @@ function residualVector(
   const out: number[] = [];
   for (const constraint of constraints) {
     throwIfAborted(signal);
+    // Not even correctability: a line with no weight must not rule out any pair.
+    if (constraint.weight === 0) continue;
     const corrected: Point[] = [];
     for (const p of constraint.points) {
       const c = correctWithFrame(params, frame, p);
@@ -291,7 +295,10 @@ function residualVector(
 
 const sumSquares = (values: readonly number[]) => values.reduce((total, v) => total + v * v, 0);
 
-/** RMS constraint residual in output pixels (no ridge term, unweighted); Infinity when uncorrectable. */
+/**
+ * RMS constraint residual in output pixels (no ridge term, unweighted); Infinity when uncorrectable. A line
+ * with fewer than two points is left out, as the fit leaves it out.
+ */
 export function constraintRms(
   params: WideAngleParams,
   geometry: WideAngleGeometry,
@@ -301,6 +308,7 @@ export function constraintRms(
   let total = 0;
   let count = 0;
   for (const constraint of constraints) {
+    if (constraint.points.length < 2) continue;
     const corrected: Point[] = [];
     for (const p of constraint.points) {
       const c = correctWithFrame(params, frame, p);
@@ -347,8 +355,9 @@ export type WideAngleSolution =
        */
       identifiable: boolean;
       /**
-       * sqrt(largest / smallest eigenvalue) of J^T J at the solution; large means k1 and blend trade off. J
+       * sqrt(largest / smallest eigenvalue) of J^T J at `params`; large means k1 and blend trade off. J
        * includes the ridge rows, so a finite value does not show that the data determine the parameters.
+       * Infinity when J is singular or cannot be taken there (a point at the fold of the radial model).
        */
       jacobianCondition: number;
       residualCount: number;
@@ -374,6 +383,17 @@ function isLevel(
   return Number.isFinite(curvature) && Math.abs(gradient) <= STATIONARY_COSINE * Math.sqrt(curvature) * residualNorm;
 }
 
+/** sqrt(largest / smallest eigenvalue) of J^T J for the columns k1, blend; Infinity when it is singular. */
+function conditionOf(k1Column: readonly number[], blendColumn: readonly number[]): number {
+  const h00 = sumSquares(k1Column);
+  const h11 = sumSquares(blendColumn);
+  const h01 = k1Column.reduce((t, v, i) => t + v * blendColumn[i], 0);
+  const mean = (h00 + h11) / 2;
+  const disc = Math.sqrt(Math.max(0, ((h00 - h11) / 2) ** 2 + h01 * h01));
+  const lowest = mean - disc;
+  return lowest > 0 ? Math.sqrt((mean + disc) / lowest) : Infinity;
+}
+
 /** Whether the data rows of the Jacobian (columns k1, blend) have full rank above rounding noise. */
 function determinesBoth(k1Column: readonly number[], blendColumn: readonly number[], noise: number): boolean {
   const h00 = sumSquares(k1Column);
@@ -391,10 +411,11 @@ function determinesBoth(k1Column: readonly number[], blendColumn: readonly numbe
  * Fit (k1, blend) by Levenberg-Marquardt on the line-constraint residuals, started from the best point of a
  * fixed coarse grid (identity first, so ties keep the identity). Deterministic: no randomness, fixed
  * iteration order, finite-difference Jacobian with a fixed step. Constraints with fewer than two points are
- * ignored and counted in `ignoredConstraints`. Parameters closer than 1e-9 to zero are snapped to exactly zero.
+ * ignored and counted in `ignoredConstraints`; those with weight 0 take no part in the fit, though the two
+ * reported RMS figures still measure them. Parameters closer than 1e-9 to zero are snapped to exactly zero.
  *
- * Throws `RangeError` for invalid geometry, a non-finite point coordinate, a weight or `ridge` that is not a
- * finite number >= 0, a `maxIterations` that is not an integer >= 0, or anything above a `MAX_WIDE_ANGLE_*`
+ * Throws `RangeError` for invalid geometry, an unknown constraint kind, a non-finite point coordinate, a weight or
+ * `ridge` that is not a finite number >= 0, a `maxIterations` that is not an integer >= 0, or anything above a `MAX_WIDE_ANGLE_*`
  * limit. Throws `OperationAbortedError` (name `AbortError`), with no result, when `options.signal` is aborted.
  * The solve is synchronous, so it sees an abort raised before the call or from code it calls, not one that
  * needs the event loop to turn.
@@ -422,6 +443,10 @@ export function solveWideAngleCorrection(
   }
   let totalPoints = 0;
   for (const constraint of constraints) {
+    // An unknown kind would be fitted as `straight`.
+    if (!CONSTRAINT_KINDS.includes(constraint.kind)) {
+      throw new RangeError(`Wide angle does not know the constraint kind ${constraint.kind}`);
+    }
     // Both counts are checked before the points are walked.
     const { length } = constraint.points;
     if (length > MAX_WIDE_ANGLE_POINTS_PER_CONSTRAINT) {
@@ -487,7 +512,6 @@ export function solveWideAngleCorrection(
   let iterations = 0;
   let converged = false;
   let stalled = false;
-  let condition = 1;
   for (; iterations < maxIterations; iterations++) {
     const lin = jacobianAt(params);
     if (!lin) break;
@@ -497,10 +521,6 @@ export function solveWideAngleCorrection(
     const h01 = c0.reduce((t, v, i) => t + v * c1[i], 0);
     const g0 = c0.reduce((t, v, i) => t + v * lin.r[i], 0);
     const g1 = c1.reduce((t, v, i) => t + v * lin.r[i], 0);
-    const mean = (h00 + h11) / 2;
-    const disc = Math.sqrt(Math.max(0, ((h00 - h11) / 2) ** 2 + h01 * h01));
-    const lowest = mean - disc;
-    condition = lowest > 0 ? Math.sqrt((mean + disc) / lowest) : Infinity;
     if (Math.hypot(g0, g1) < 1e-12 * Math.max(1, Math.sqrt(sumSquares(lin.r)))) {
       converged = true;
       break;
@@ -547,7 +567,8 @@ export function solveWideAngleCorrection(
   };
   // Rank of the data rows alone (the last two rows are the ridge), at the identity if the solution has no
   // correctable neighbourhood to difference.
-  const atSolution = jacobianAt(snapped) ?? jacobianAt(IDENTITY_WIDE_ANGLE);
+  const atParams = jacobianAt(snapped);
+  const atSolution = atParams ?? jacobianAt(IDENTITY_WIDE_ANGLE);
   const largestWeight = usable.reduce((largest, c) => Math.max(largest, c.weight ?? 1), 0);
   const identifiable =
     atSolution !== null &&
@@ -564,7 +585,7 @@ export function solveWideAngleCorrection(
     iterations,
     converged,
     identifiable,
-    jacobianCondition: condition,
+    jacobianCondition: atParams ? conditionOf(atParams.j[0], atParams.j[1]) : Infinity,
     residualCount: usable.reduce((total, c) => total + c.points.length, 0),
     ignoredConstraints: constraints.length - usable.length,
   };
@@ -597,7 +618,10 @@ function makeImageData(width: number, height: number): ImageData {
 function foldDistance(params: WideAngleParams, frame: Frame): number {
   if (!(params.k1 < 0)) return Infinity;
   // r (1 + k1 r^2) stops rising at r^2 = -1 / (3 k1); r is the lens radius, so map it back to the output.
-  const rho = sceneRadius(1 / Math.sqrt(-3 * params.k1) / frame.fn, params.blend);
+  const cubic = -3 * params.k1;
+  // The product overflows below about -6e307, which would put the fold at the principal point itself.
+  const turn = Number.isFinite(cubic) ? 1 / Math.sqrt(cubic) : 1 / (Math.sqrt(3) * Math.sqrt(-params.k1));
+  const rho = sceneRadius(turn / frame.fn, params.blend);
   return rho === null ? Infinity : rho * frame.fn * frame.f;
 }
 
