@@ -229,6 +229,14 @@ const ALLOWED_SITES: readonly Entry[] = [
   typeOnly('src/contexts/raster-utils.ts', 'loadImageSource'),
   typeOnly('src/contexts/raster-utils.ts', 'imageDataToImage'),
   {
+    file: 'src/contexts/raster-frame.ts',
+    symbol: 'read',
+    primitive: 'getImageData',
+    count: 1,
+    kind: 'canvas-readback',
+    reason: 'Compares decoded replay rasters in tiles of at most 1024 per side for a History switch; opens no file.',
+  },
+  {
     file: 'src/contexts/raster-utils.ts',
     symbol: 'getCanvasImageData',
     primitive: 'getImageData',

@@ -33,6 +33,8 @@ import {
   type Hook,
 } from './pixel-history.harness.ts';
 import { RasterFrameMismatchError } from '../raster-frame.ts';
+import { pageView } from '../open-physical-scope.ts';
+import { toolProcessors } from '../../tools/toolProcessors.ts';
 
 const drawLayersToCanvas = vi.hoisted(() => vi.fn(() => true));
 vi.mock('../layer-renderer.ts', async (importOriginal) => ({
@@ -298,6 +300,26 @@ async function expectRefused(hook: Hook, entry: string) {
   expect(logged.mock.calls.flat().some((value) => value instanceof RasterFrameMismatchError)).toBe(true);
 }
 
+/** Fails the pixel comparison that `caller` asks for, and no other canvas work. */
+function failComparison(caller: string, fault: 'no 2D context' | 'a failed readback') {
+  const failed = vi.fn();
+  const real = OffscreenCanvas.prototype.getContext as (this: OffscreenCanvas, ...args: unknown[]) => unknown;
+  vi.spyOn(OffscreenCanvas.prototype, 'getContext').mockImplementation(function (
+    this: OffscreenCanvas,
+    ...args: unknown[]
+  ) {
+    const stack = new Error().stack ?? '';
+    if (!stack.includes('changesWithin') || !stack.includes(caller)) return real.apply(this, args) as never;
+    failed();
+    if (fault === 'no 2D context') return null;
+    const readback = () => {
+      throw new RangeError('Out of memory at ImageData creation');
+    };
+    return { clearRect: () => undefined, drawImage: () => undefined, getImageData: readback } as never;
+  } as never);
+  return failed;
+}
+
 describe('a switch that leaves the whole of a later edit outside the layer is refused (PEWORK-2027)', () => {
   it('refuses when the later edit is in the pixels the growth added', async () => {
     const hook = mount('rebase-refuse-grown', BASE);
@@ -312,6 +334,19 @@ describe('a switch that leaves the whole of a later edit outside the layer is re
     expect(posOf(hook)).toEqual({ x: 20, y: 10, width: 36, height: 20 });
     await commit(hook, fill('paint-bucket', 35, 0));
     await expectRefused(hook, grow);
+  });
+
+  it.each(
+    (['isIdleOnSmallerRaster', 'worksOnlyOutside'] as const).flatMap((caller) =>
+      (['no 2D context', 'a failed readback'] as const).map((fault) => ({ caller, fault }))
+    )
+  )('refuses when $caller meets $fault', async ({ caller, fault }) => {
+    const hook = mount(`rebase-unchecked-${caller}-${fault}`, BASE);
+    const grow = await selectionMove(hook, { x: 20, y: 10 }, { x: -6, y: 0 });
+    await commit(hook, fill('paint-bucket', 0, 0));
+    const failed = failComparison(caller, fault);
+    await expectRefused(hook, grow);
+    expect(failed).toHaveBeenCalled();
   });
 
   it('accepts the same switch under an edit inside the old bounds', async () => {
@@ -641,4 +676,83 @@ it('follows a growth made after a flip, on a layer that had grown before it (PEW
   expect(posOf(hook)).toEqual({ x: 14, y: 10, width: 36, height: 20 });
   expect(shownPixels(hook)).toEqual(expected);
   expect(await durableDifference(hook, id)).toEqual([]);
+});
+
+/** The size of every raster the paint replay makes: a replay that never starts leaves this empty. */
+function watchPaintReplays() {
+  const processor = toolProcessors['paint-bucket'];
+  const actual = processor.imageProcessor;
+  const made: Array<[number, number]> = [];
+  vi.spyOn(processor, 'imageProcessor').mockImplementation((params) => {
+    const process = actual(params);
+    return (args) => {
+      const result = process(args);
+      made.push([result[0].width, result[0].height]);
+      return result;
+    };
+  });
+  return made;
+}
+
+// PEWORK-2036, OPEN DEFECT: a switch replays the paint before anything asks whether another producer holds the page,
+// and one that is allowed is taken while it does. Drop `.fails` as the repair lands.
+describe('a switch asked for while another producer holds the page (PEWORK-2036)', () => {
+  /** A growth to the right under a later edit out in the new pixels (refused) or in the old ones (allowed). */
+  async function arrange(id: string, later: 'outside' | 'inside') {
+    const hook = mount(id, BASE);
+    const grow = await selectionMove(hook, { x: 49, y: 10 }, { x: 6, y: 0 });
+    await commit(hook, fill('paint-bucket', later === 'outside' ? 35 : 1, 0));
+    const replays = watchPaintReplays();
+    const release = pageView().holdHeavy('independent held producer');
+    if (!release) throw new Error('the fixture was not admitted');
+    return { hook, grow, replays, release };
+  }
+
+  async function switchWhileHeld(hook: Hook, entry: string, release: () => void) {
+    try {
+      await toggle(hook, entry);
+    } finally {
+      release();
+    }
+  }
+
+  it('leaves the document alone when the switch is refused anyway', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { hook, grow, release } = await arrange('held-refused-state', 'outside');
+    const before = accepted(hook);
+    const pixels = shownPixels(hook);
+    await switchWhileHeld(hook, grow, release);
+    expect(accepted(hook).history).toBe(before.history);
+    expect(accepted(hook).layers).toBe(before.layers);
+    expect(shownPixels(hook)).toEqual(pixels);
+  });
+
+  it.fails('starts no paint replay for it', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { hook, grow, replays, release } = await arrange('held-refused-replay', 'outside');
+    await switchWhileHeld(hook, grow, release);
+    expect(replays).toEqual([]);
+  });
+
+  it('replays, and refuses for its own reason, once the page is free', async () => {
+    const { hook, grow, replays, release } = await arrange('free-refused', 'outside');
+    release();
+    await expectRefused(hook, grow);
+    expect(replays.length).toBeGreaterThan(0);
+  });
+
+  it.fails('does not switch an allowed step off while the page is held', async () => {
+    const { hook, grow, release } = await arrange('held-allowed', 'inside');
+    const before = accepted(hook);
+    await switchWhileHeld(hook, grow, release);
+    expect(accepted(hook).history).toBe(before.history);
+  });
+
+  it('switches that step off once the page is free', async () => {
+    const { hook, grow, replays, release } = await arrange('free-allowed', 'inside');
+    release();
+    await toggle(hook, grow);
+    expect(isDisabled(hook, grow)).toBe(true);
+    expect(replays.length).toBeGreaterThan(0);
+  });
 });
