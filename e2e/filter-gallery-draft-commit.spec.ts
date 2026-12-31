@@ -9,6 +9,7 @@ import {
   addInvert,
   apply,
   buildTwoLayers,
+  cancel,
   entries,
   expectLayers,
   historyRows,
@@ -127,5 +128,38 @@ test.describe('Layer commands discard a Filter Gallery draft instead of recordin
     await expect
       .poll(async () => (await readPoints(page)).a, { message: 'A keeps the committed pixels' })
       .toEqual(previewed);
+  });
+});
+
+/**
+ * PEWORK-1348: plain Copy takes what the canvas shows, and a gallery draft is on the canvas. This states what happens
+ * today, not what is wanted: Layer via Copy discards the draft first, plain Copy does not. If Copy comes to take the
+ * committed pixels, or to refuse, the pasted layer shows cyan and the last expectation flips.
+ */
+test.describe('Plain Copy with a Filter Gallery draft on the canvas', () => {
+  test.describe.configure({ timeout: DEFAULT_TEST_TIMEOUT_MS * 2 });
+
+  test('today: Copy takes the draft, and Paste after Cancel brings the discarded pixels back', async ({
+    page,
+  }, testInfo) => {
+    const { before: opened } = await twoLayers(page, testInfo);
+    await page.keyboard.press(`${MOD}+a`);
+    await expect(historyRows(page), 'Select All records its selection state').toHaveCount(opened + 1);
+    const before = await settledHistoryCount(page);
+    await previewInvertOnA(page);
+
+    await page.keyboard.press(`${MOD}+c`);
+    await expect(entries(page), 'Copy leaves the draft in the gallery').toHaveCount(1);
+    await expect(historyRows(page), 'Copy records nothing').toHaveCount(before);
+
+    await cancel(page).click();
+    await expectLayers(page, { a: CYAN, b: YELLOW }, 'Cancel discards the draft');
+    await expect(historyRows(page), 'Cancel records nothing').toHaveCount(before);
+
+    await page.keyboard.press(`${MOD}+v`);
+
+    await expect(layerRows(page)).toHaveCount(4);
+    await expect(historyRows(page), 'one state: the pasted layer').toHaveCount(before + 1);
+    await expectLayers(page, { a: RED, b: YELLOW }, 'the pasted layer holds the draft that Cancel discarded');
   });
 });
