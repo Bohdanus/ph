@@ -384,8 +384,8 @@ export const useFilterGallery = ({
       const built = normalizeFilterStack(stack).filters.length === 0 ? null : buildArgs(stack, 'preview');
       let result: RasterCommandResult;
       if (!built) {
-        releaseOwnPreview();
-        draftRef.current = null;
+        // Revoked, not only cleared: a callback kept from before this one must not bring the draft back.
+        discardDraft(false);
         result = RASTER_COMMAND_OK;
       } else if (built.kind === 'empty') {
         // Hidden filters are still this layer's stack.
@@ -418,7 +418,7 @@ export const useFilterGallery = ({
       completeStatus(result);
       return result;
     },
-    [begin, bindDraft, buildArgs, discardStaleDraft, draftVersion, gpuRunRefusal, previewLayers]
+    [begin, bindDraft, buildArgs, discardDraft, discardStaleDraft, draftVersion, gpuRunRefusal, previewLayers]
   );
 
   /**
