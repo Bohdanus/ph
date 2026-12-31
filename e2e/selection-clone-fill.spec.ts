@@ -290,6 +290,8 @@ type Interruption = (page: Page, at: { x: number; y: number }) => Promise<void>;
 const refusedLeaves: Interruption = (page, at) =>
   page.evaluate(({ x, y }) => {
     const area = document.elementFromPoint(x, y)!;
+    // Anything else at this point would swallow the events, and the test would prove nothing.
+    if (!area.classList.contains('cursor-crosshair')) throw new Error(`Not the tool area: ${area.outerHTML}`);
     for (const event of [
       { pointerId: 1, button: -1 },
       { pointerId: 99, button: 0 },
