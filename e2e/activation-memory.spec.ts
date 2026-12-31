@@ -14,16 +14,20 @@ import type { Layer, LayersRecord, ToolLayerSource } from '../src/contexts/layer
  * nothing or closes it. A canvas resized in place counts at both sizes while it is resized. That is the page's own account of
  * its surfaces, not the browser's or the GPU's memory.
  */
+type OffscreenAllocation = { width: number; height: number; retired: boolean };
+
 type Meter = {
   live: number;
   peak: number;
   log: string[];
+  offscreens: OffscreenAllocation[];
   reset: () => void;
 };
 type Photos = Readonly<{
   active: readonly [number, number];
   parked: readonly [number, number];
   layers?: 'text' | 'shape';
+  allCopiesVisible?: boolean;
 }>;
 type MeterWindow = Window & { __surfaceMeter: Meter };
 // The E2E TS project does not compile TSX. Deliberately model only the observation and semantic commands
@@ -52,13 +56,18 @@ type WorkspaceProbe = Readonly<{
   closeActiveWithoutNeighbor: (id: string) => { ok: boolean };
   activateFromShell: (id: string) => Promise<{ ok: boolean }>;
 }>;
+type FixtureCopy = Readonly<{
+  id: string;
+  visible: boolean;
+  sample?: Readonly<{ x: number; y: number }>;
+}>;
 type ActivationFixture = Readonly<{
   targetDocumentId: string;
   outgoingSize: { width: number; height: number };
   targetSize: { width: number; height: number };
   shellEstimate: number;
   neighborEstimate: number;
-  copies: readonly string[];
+  copies: readonly FixtureCopy[];
 }>;
 
 function installSurfaceMeter() {
@@ -66,13 +75,16 @@ function installSurfaceMeter() {
     live: 0,
     peak: 0,
     log: [],
+    offscreens: [],
     reset() {
       meter.peak = meter.live;
       meter.log = [];
+      meter.offscreens = [];
     },
   };
   (window as unknown as MeterWindow).__surfaceMeter = meter;
   const sizes = new WeakMap<object, number>();
+  const offscreens = new WeakMap<object, OffscreenAllocation>();
   const measure = (surface: object, kind: string, bytes: number) => {
     const before = sizes.get(surface) ?? 0;
     if (before === bytes) return;
@@ -90,9 +102,12 @@ function installSurfaceMeter() {
       const native = Object.getOwnPropertyDescriptor(prototype, side)!;
       Object.defineProperty(prototype, side, {
         ...native,
-        set(this: HTMLCanvasElement, value: number) {
+        set(this: HTMLCanvasElement | OffscreenCanvas, value: number) {
           native.set!.call(this, value);
-          measure(this, `${kind}[${this.dataset?.testid ?? ''}]`, this.width * this.height * 4);
+          const allocation = offscreens.get(this);
+          if (allocation) allocation.retired = this.width === 0 && this.height === 0;
+          const testId = 'dataset' in this ? (this.dataset.testid ?? '') : '';
+          measure(this, `${kind}[${testId}]`, this.width * this.height * 4);
         },
       });
     }
@@ -100,6 +115,9 @@ function installSurfaceMeter() {
   window.OffscreenCanvas = new Proxy(OffscreenCanvas, {
     construct(target, args, newTarget) {
       const canvas = Reflect.construct(target, args, newTarget) as OffscreenCanvas;
+      const allocation = { width: canvas.width, height: canvas.height, retired: false };
+      offscreens.set(canvas, allocation);
+      meter.offscreens.push(allocation);
       measure(canvas, 'offscreen', canvas.width * canvas.height * 4);
       return canvas;
     },
@@ -134,7 +152,21 @@ const CASES = [
   // The layer is made by hand and then repeated, half of the copies hidden.
   { name: 'full of large text layers', active: [1000, 800], parked: [1000, 800], layers: 'text', copies: 8 },
   { name: 'small, full of large text layers', active: [1000, 800], parked: [500, 400], layers: 'text', copies: 8 },
-  { name: 'full of large shape layers', active: [1000, 800], parked: [1000, 800], layers: 'shape', copies: 8 },
+  {
+    name: 'full of visible large shape layers',
+    active: [1000, 800],
+    parked: [1000, 800],
+    layers: 'shape',
+    copies: 8,
+    allCopiesVisible: true,
+  },
+  {
+    name: 'full of mixed visible and hidden large shape layers',
+    active: [1000, 800],
+    parked: [1000, 800],
+    layers: 'shape',
+    copies: 8,
+  },
 ] as const;
 
 for (const ratio of [1, 2]) {
@@ -153,8 +185,19 @@ for (const ratio of [1, 2]) {
 
           expect(result.outcome).toMatchObject({ ok: true });
           expect(result.allocated, result.log.join('\n')).toBeLessThanOrEqual(result.estimate);
-          if ('copies' in photos) {
-            // One for each copy at least, hidden ones included: at 1x a text shares its surface between photo and layer list.
+          if ('layers' in photos && photos.layers === 'shape') {
+            // Only visible copies need a full backing for the photo. The layer list may use a smaller thumbnail.
+            const retiredFullSize = result.offscreens.filter(
+              ({ width, height, retired }) =>
+                retired && width === fixture.targetSize.width * ratio && height === fixture.targetSize.height * ratio
+            );
+            const visibleCount = fixture.copies.filter(({ visible }) => visible).length;
+            expect(retiredFullSize.length, result.log.join('\n')).toBeGreaterThanOrEqual(visibleCount);
+            expect(result.shapePixels).toEqual(
+              fixture.copies.map(({ visible }) => (visible ? [20, 184, 90, 255] : [51, 102, 204, 255]))
+            );
+          } else if ('copies' in photos) {
+            // Preserve the text fixture's original redraw check.
             const drawn = result.log.filter((line) => line.startsWith('offscreen 0->')).length;
             expect(drawn, result.log.join('\n')).toBeGreaterThanOrEqual(photos.copies);
           }
@@ -172,7 +215,7 @@ async function openPhotos(
   testInfo: TestInfo,
   { active: a, parked: b, ...photo }: Photos,
   pixelRatio: number,
-  copies: number
+  copyCount: number
 ): Promise<ActivationFixture> {
   await page.addInitScript(installSurfaceMeter);
   await page.route('**/src/contexts/second-photo-open-admission.ts*', (route) =>
@@ -236,7 +279,7 @@ async function openPhotos(
   // is exposed or rewritten. Calculate the estimate from that accepted B and the known next-photo geometry,
   // and transport only numeric values/IDs across the park boundary.
   const fixture = await page.evaluate(
-    async ({ count, nextSize, ratio }): Promise<ActivationFixture> => {
+    async ({ count, nextSize, ratio, allVisible }): Promise<ActivationFixture> => {
       const root = document.getElementById('root')!;
       const key = Object.keys(root).find((name) => name.startsWith('__reactContainer$'))!;
       type Fiber = { memoizedProps?: { value?: unknown }; child: Fiber | null; sibling: Fiber | null };
@@ -267,7 +310,7 @@ async function openPhotos(
       ]);
       const before = live.getCurrentState();
       const drawn = Object.values(before.layers).find((layer) => layer.source?.kind === 'tool');
-      const ids: string[] = [];
+      const copies: FixtureCopy[] = [];
       for (let copy = 0; copy < count; copy++) {
         if (drawn?.source?.kind !== 'tool') throw new Error('test fixture expected an accepted shape or text layer');
         const current = live.getCurrentState();
@@ -275,10 +318,27 @@ async function openPhotos(
           throw new Error('fixture target changed during layer construction');
         const id = 'activation-fixture-copy-' + copy;
         const pos = { x: 0, y: 0, ...current.totalSize };
+        // Each shape puts an opaque fill in its own probe cell, above the hand-drawn rectangle.
+        const sample = drawn.source.args.toolName === 'shape' ? { x: 36 + copy * 40, y: 32 } : undefined;
+        const visible = allVisible || copy % 2 === 0;
         const source = {
           ...drawn.source,
           pos,
-          args: { ...drawn.source.args, text: id },
+          args: sample
+            ? {
+                ...drawn.source.args,
+                alpha: 1,
+                color: '#14b85a',
+                backgroundColor: '#14b85a',
+                hasFill: true,
+                figure: 'rectangle',
+                lineWidth: 1,
+                cornerRadius: 0,
+                toolMode: 'shape',
+                start: { x: sample.x - 12, y: sample.y - 12 },
+                end: { x: sample.x + 12, y: sample.y + 12 },
+              }
+            : { ...drawn.source.args, text: id },
         } as ToolLayerSource;
         // Source-only fixture, not a copied cached bitmap or tmpCanvas. That would make the activation
         // measurement reuse an already materialized surface, defeating the original cold-redraw control.
@@ -305,7 +365,7 @@ async function openPhotos(
         const added = live.getCurrentState();
         if (!added.layers[id] || added.historyIndex !== current.historyIndex + 1)
           throw new Error('fixture layer Add was not accepted: ' + id);
-        if (copy % 2 !== 0) {
+        if (!visible) {
           dispatch({
             type: 'COMMIT_DOCUMENT_EDIT',
             payload: {
@@ -319,16 +379,16 @@ async function openPhotos(
           )
             throw new Error('fixture layer Hide was not accepted: ' + id);
         }
-        ids.push(id);
+        copies.push({ id, visible, sample });
       }
       const target = live.getCurrentState();
-      for (const [index, id] of ids.entries()) {
+      for (const { id, visible } of copies) {
         const layer = target.layers[id];
         if (
           !layer ||
           layer.pos.width !== target.totalSize.width ||
           layer.pos.height !== target.totalSize.height ||
-          layer.visible !== (index % 2 === 0) ||
+          layer.visible !== visible ||
           layer.source?.kind !== 'tool' ||
           layer.bitmap !== null ||
           layer.tmpCanvas !== null
@@ -343,10 +403,10 @@ async function openPhotos(
         targetSize: { ...target.totalSize },
         shellEstimate: shellActivationBytes(target, ratio) as number,
         neighborEstimate: neighborActivationBytes(outgoing, target, ratio) as number,
-        copies: ids,
+        copies,
       };
     },
-    { count: copies, nextSize: a, ratio: pixelRatio }
+    { count: copyCount, nextSize: a, ratio: pixelRatio, allVisible: photo.allCopiesVisible ?? false }
   );
   const second = page.waitForEvent('filechooser');
   await page.getByTestId('header-file-menu-button').click();
@@ -491,13 +551,13 @@ async function measureActivation(
           neighborActivationBytes(outgoing, activated, ratio) !== fixture.neighborEstimate
         )
           throw new Error('fixture estimate inputs drifted between live capture and reactivation');
-        for (const [index, id] of fixture.copies.entries()) {
+        for (const { id, visible } of fixture.copies) {
           const layer = activated.layers[id];
           if (
             !layer ||
             layer.pos.width !== fixture.targetSize.width ||
             layer.pos.height !== fixture.targetSize.height ||
-            layer.visible !== (index % 2 === 0) ||
+            layer.visible !== visible ||
             layer.source?.kind !== 'tool' ||
             layer.bitmap !== null ||
             layer.tmpCanvas !== null
@@ -505,12 +565,33 @@ async function measureActivation(
             throw new Error('activation lost or changed its accepted fixture layer: ' + id);
         }
       }
+      // Snapshot the meter before the test's own pixel readback.
+      const allocated = meter.peak - before + onScreen;
+      const log = [...meter.log];
+      const offscreens = [...meter.offscreens];
+      const shapePixels: number[][] = [];
+      if (outcome.ok && fixture.copies.some(({ sample }) => sample)) {
+        const shownCanvas = document.querySelector<HTMLCanvasElement>('[data-testid="workspace-canvas"]');
+        if (
+          !shownCanvas ||
+          shownCanvas.width !== fixture.targetSize.width * ratio ||
+          shownCanvas.height !== fixture.targetSize.height * ratio
+        ) {
+          throw new Error('activated canvas backing differs from the shape fixture');
+        }
+        const context = shownCanvas.getContext('2d')!;
+        for (const { sample } of fixture.copies) {
+          if (sample) shapePixels.push(Array.from(context.getImageData(sample.x * ratio, sample.y * ratio, 1, 1).data));
+        }
+      }
       return {
         outcome,
         estimate: how === 'shell' ? fixture.shellEstimate : fixture.neighborEstimate,
-        allocated: meter.peak - before + onScreen,
+        allocated,
         shown: how === 'shell' ? display() : onScreen,
-        log: meter.log,
+        log,
+        offscreens,
+        shapePixels,
       };
     },
     { how: way, ratio: pixelRatio, fixture: activationFixture }
