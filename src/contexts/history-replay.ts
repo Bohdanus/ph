@@ -12,8 +12,8 @@ import {
   createLayerOperation,
   createInsertionAnchors,
   insertLayerRecordAfter,
-  nameAfterSourceReplacement,
   reorderLayers,
+  withRecordedName,
 } from './layer-utils.ts';
 import {
   isUnpromotedCropRasterLayer,
@@ -34,6 +34,7 @@ import { requireCanvasFilter } from '../util/canvas-filter.ts';
 import type { RepositionToolArgs } from '../tools/reposition.ts';
 import { imageSizeRefusal, isResampleMethod, resizeLayers, resizeOrigin, type SkippedResize } from './image-size.ts';
 import { clipLayersToFrame } from './delete-cropped.ts';
+import type { RasterFrame } from './raster-frame.ts';
 import {
   isResolutionChange,
   recordedResolutionChange,
@@ -155,6 +156,9 @@ export type RasterReplayContext = Readonly<{
   layers: LayersRecord;
   documentFrame: DocumentFrame;
   processor?: ToolProcessorDefinition;
+  historyId?: string;
+  /** The raster the item's args were recorded in (`raster-frame.ts`). */
+  rasterFrame?: RasterFrame;
 }>;
 
 function hasUsableBitmap(bitmap: Layer['bitmap']): boolean {
@@ -397,7 +401,7 @@ export function replayHistory(
     if (actionName === NEW_LAYER_ACTION || (actionName === TOOL_ACTION && layerSource?.kind === 'tool')) {
       if (!source) continue;
       const insertAfterLayerId = anchors.resolve(item.insertAfterLayerId, (id) => Object.hasOwn(layers, id));
-      const layer = dependencies.createLayer({ layerId, layers, source, insertAfterLayerId });
+      const layer = withRecordedName(dependencies.createLayer({ layerId, layers, source, insertAfterLayerId }), item);
       layers = insertLayerRecordAfter(layers, layer, insertAfterLayerId);
       anchors.added(layer.id, item.insertAfterLayerId);
       continue;
@@ -475,7 +479,7 @@ export function replayHistory(
     }
     if (actionName === MERGE_ACTION) {
       if (!source) continue;
-      const layer = dependencies.createLayer({ layerId, layers, source });
+      const layer = withRecordedName(dependencies.createLayer({ layerId, layers, source }), item);
       layers = { [layer.id]: layer };
       continue;
     }
@@ -510,7 +514,6 @@ export function replayHistory(
         ...layers,
         [layerId]: {
           ...layer,
-          name: nameAfterSourceReplacement(layer, replacement),
           pos: { ...replacement.pos },
           source: replacement.source,
           bitmap: replacement.bitmap,
@@ -518,6 +521,8 @@ export function replayHistory(
           // rely on a different reconstruction path.
           tmpCanvas: replacement.tmpCanvas,
           presentationBounds: null,
+          // A new source is a new raster: no earlier growth applies to it (PEWORK-2027).
+          grownFrame: undefined,
           operations: [...layer.operations],
           lastHistoryId: item.id,
         },
@@ -656,7 +661,13 @@ export function replayHistory(
     if (commit === 'document-operation') continue;
     let replayed: Layer;
     try {
-      replayed = dependencies.applyRasterTool(layer, toolArgs, { layers, documentFrame, processor });
+      replayed = dependencies.applyRasterTool(layer, toolArgs, {
+        layers,
+        documentFrame,
+        processor,
+        historyId: item.id,
+        rasterFrame: item.rasterFrame,
+      });
     } catch (error) {
       throw new HistoryReplayEntryError(item.id, actionName, error);
     }

@@ -2,6 +2,9 @@
  * PEWORK-1477: the edges of the one authority that resizes the overlay backings, with no editor mounted: the room a growth
  * needs (the new backing, the backing the width is written through, the old backing unless it is charged already), what is
  * charged after it, what a refusal leaves untouched, and what asks a refused growth again.
+ *
+ * PEWORK-1913, OPEN DEFECT, at the end: a shrink releases the old charge before it takes the new one. The `it.fails` cases
+ * pass only while that is so; drop `.fails` with the repair. The failures are injected into a modelled ledger.
  */
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -24,12 +27,14 @@ import {
 import { documentFrameFromSize } from '../document-frame.ts';
 import { setExportMemoryPolicy } from '../export-memory-gate.ts';
 import {
+  LedgerError,
   MAX_LEDGER_METADATA_UNITS,
   Reservation,
   type HolderCapability,
   WorkspaceMemoryLedger,
 } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
 import { claimDocumentGesture, resetDocumentGestures } from '../../hooks/document-gesture.ts';
+import { pageView } from '../open-physical-scope.ts';
 
 const BUDGET = 1_000_000;
 let ledger: WorkspaceMemoryLedger;
@@ -774,5 +779,114 @@ describe('what listens while a growth is refused', () => {
     expect(remove.mock.calls.filter(([type, listener]) => type === 'resize' && listener === added[0]![1])).toHaveLength(
       1
     );
+  });
+});
+
+/**
+ * Three overlays grown to 100 bytes each, the release of one charge failing: `before` it reached the ledger or `after`.
+ * `confirm` is the test's way out, giving the charge back so that nothing stays owed to the next test.
+ */
+function grownWithAFailingRelease(position: number, effect: 'before' | 'after') {
+  const materialize = Reservation.prototype.materialize;
+  let made = 0;
+  let real: HolderCapability | undefined;
+  const release = vi.fn(() => {
+    if (effect === 'after') real!.release();
+    throw new Error('holder release outcome is unknown');
+  });
+  const spy = vi.spyOn(Reservation.prototype, 'materialize').mockImplementation(function (this: Reservation, identity) {
+    const capability = materialize.call(this, identity);
+    if (made++ !== position) return capability;
+    real = capability;
+    return { ...capability, release };
+  });
+  const refs = mounted();
+  applyDisplayBacking(refs, 3, 3, 1.5);
+  spy.mockRestore();
+  const confirm = () => {
+    real!.release();
+    disposeDisplayBacking();
+    expect(pageView().retryUnsettledMemory()).toBe(false);
+  };
+  return { refs, release, confirm };
+}
+
+/** Applies a ratio and hands back what it threw, if anything. */
+function thrownByApplying(refs: readonly Ref[], ratio: number): unknown {
+  try {
+    applyDisplayBacking(refs, 3, 3, ratio);
+    return undefined;
+  } catch (error) {
+    return error;
+  }
+}
+
+describe('a shrink (PEWORK-1913)', () => {
+  it.each([0, 63, 64])('with %i bytes free, never leaves a live overlay uncharged', (spare) => {
+    const refs = mounted();
+    applyDisplayBacking(refs, 3, 3, 1.5);
+    leaveFree(spare);
+    applyDisplayBacking(refs, 3, 3, 1.25);
+    expect(dims(refs)).toEqual(all(4));
+    // 192 once every charge is lowered; up to the old 300 if lowering one is put off.
+    expect(ledger.snapshot().liveBytes).toBeGreaterThanOrEqual(192);
+    expect(ledger.snapshot().liveBytes).toBeLessThanOrEqual(300);
+  });
+
+  it.fails('keeps each live overlay charged when the replacement holders are refused', () => {
+    const refs = mounted();
+    applyDisplayBacking(refs, 3, 3, 1.5);
+    const adopt = vi.mocked(ledger.adopt);
+    const original = adopt.getMockImplementation()!;
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    adopt.mockImplementation((identity, bytes) => {
+      if (bytes === 64) throw new LedgerError('over-budget', 'replacement overlay holder refused');
+      return original(identity, bytes);
+    });
+    try {
+      applyDisplayBacking(refs, 3, 3, 1.25);
+      expect(dims(refs)).toEqual(all(4));
+      expect(ledger.snapshot().liveBytes).toBe(300);
+    } finally {
+      adopt.mockImplementation(original);
+    }
+  });
+});
+
+const failingReleases = [0, 1, 2].flatMap((position) =>
+  (['before', 'after'] as const).map((effect) => [position, effect] as const)
+);
+
+describe.each(failingReleases)('a shrink whose release of charge %i fails %s taking effect', (position, effect) => {
+  it('tries that release once, resets no canvas until disposed, and credits nothing unconfirmed', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { refs, release, confirm } = grownWithAFailingRelease(position, effect);
+    try {
+      thrownByApplying(refs, 1.25);
+      thrownByApplying(refs, 1.25);
+      expect(release).toHaveBeenCalledOnce();
+      expect(dims(refs)).toEqual(all(4));
+
+      disposeDisplayBacking();
+      disposeDisplayBacking();
+      expect(release).toHaveBeenCalledOnce();
+      expect(dims(refs)).toEqual(all(0));
+      expect(ledger.snapshot().liveBytes).toBe(effect === 'before' ? 100 : 0);
+    } finally {
+      confirm();
+    }
+  });
+
+  it.fails('lowers the other charges and stops throwing, leaving no live overlay uncharged', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { refs, confirm } = grownWithAFailingRelease(position, effect);
+    try {
+      thrownByApplying(refs, 1.25);
+      expect(thrownByApplying(refs, 1.25)).toBeUndefined();
+      // A release with no effect keeps the old 100, with or without a new 64 beside it.
+      expect(effect === 'before' ? [228, 292] : [192]).toContain(ledger.snapshot().liveBytes);
+    } finally {
+      confirm();
+    }
   });
 });

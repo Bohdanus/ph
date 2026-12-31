@@ -51,7 +51,8 @@ export type RasterCommandRefusalCode =
   | 'text-overflow'
   | 'text-transformed'
   | 'text-outside-canvas'
-  | 'history-anchor-missing';
+  | 'history-anchor-missing'
+  | 'history-raster-changed';
 
 export type RasterCommandRefusal = Readonly<{ code: RasterCommandRefusalCode; message: string }>;
 
