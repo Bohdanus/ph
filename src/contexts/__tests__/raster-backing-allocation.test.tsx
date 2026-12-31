@@ -256,9 +256,9 @@ describe('raster backing explicit allocation characterization', () => {
     expect(result.data[3]).toBe(0);
     expect(result.data[11]).toBe(255);
     expect(original.data).toEqual(before);
-    expect(totals()).toEqual({ borrowed: 96, scratch: 168, readback: 88 });
+    // The processed raster is not read (PEWORK-2066): the baseline, the coverage and the backing cells are.
+    expect(totals()).toEqual({ borrowed: 96, scratch: 168, readback: 64 });
     expect(reads.map((r) => [r.width, r.height])).toEqual([
-      [3, 2],
       [3, 2],
       [3, 2],
       [2, 2],
