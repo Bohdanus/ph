@@ -124,8 +124,11 @@ export function restoreRasterBacking(
   }
   try {
     if (canvas !== backing.canvas) context(canvas).drawImage(backing.canvas, copyX, copyY);
-    const result = readPixels(processed).data;
-    const coverage = eraserCoverage ? readPixels(eraserCoverage) : undefined;
+    // An eraser restore decides from its coverage alone; only the ordinary one looks at, and copies, processed pixels.
+    const read = eraserCoverage
+      ? { coverage: readPixels(eraserCoverage), result: undefined }
+      : { coverage: undefined, result: readPixels(processed).data };
+    const { coverage } = read;
     if (
       coverage &&
       (coverage.width !== processed.width || coverage.height !== processed.height || offsetX || offsetY)
@@ -133,14 +136,14 @@ export function restoreRasterBacking(
       throw new Error('Invalid eraser coverage placement');
     }
     const changedAt = (x: number, y: number) => {
-      if (coverage) return coverage.data[(y * processed.width + x) * 4 + 3] !== 255;
+      if (read.coverage) return read.coverage.data[(y * processed.width + x) * 4 + 3] !== 255;
       const originalX = x - offsetX;
       const originalY = y - offsetY;
       const inside = originalX >= 0 && originalX < baseline.width && originalY >= 0 && originalY < baseline.height;
       const source = (y * processed.width + x) * 4;
       const previous = (originalY * baseline.width + originalX) * 4;
       for (let channel = 0; channel < 4; channel++) {
-        if (result[source + channel] !== (inside ? baseline.data[previous + channel] : 0)) return true;
+        if (read.result[source + channel] !== (inside ? baseline.data[previous + channel] : 0)) return true;
       }
       return false;
     };
@@ -179,8 +182,15 @@ export function restoreRasterBacking(
           if (!changedAt(logicalX, logicalY)) continue;
           const source = (logicalY * processed.width + logicalX) * 4;
           const dest = (y * bandWidth + x) * 4;
-          if (coverage && eraserPaint) {
-            const weight = 1 - coverage.data[source + 3]! / 255;
+          if (read.coverage === undefined) {
+            band.data[dest] = read.result[source]!;
+            band.data[dest + 1] = read.result[source + 1]!;
+            band.data[dest + 2] = read.result[source + 2]!;
+            band.data[dest + 3] = read.result[source + 3]!;
+            continue;
+          }
+          if (eraserPaint) {
+            const weight = 1 - read.coverage.data[source + 3]! / 255;
             if (!(weight > 0)) continue;
             const kept = (band.data[dest + 3]! / 255) * (1 - weight);
             const total = weight + kept;
@@ -192,16 +202,9 @@ export function restoreRasterBacking(
             band.data[dest + 3] = Math.round(total * 255);
             continue;
           }
-          if (coverage) {
-            const alpha = Math.round((band.data[dest + 3]! * coverage.data[source + 3]!) / 255);
-            band.data[dest + 3] = alpha;
-            if (!alpha) band.data.fill(0, dest, dest + 4);
-            continue;
-          }
-          band.data[dest] = result[source]!;
-          band.data[dest + 1] = result[source + 1]!;
-          band.data[dest + 2] = result[source + 2]!;
-          band.data[dest + 3] = result[source + 3]!;
+          const alpha = Math.round((band.data[dest + 3]! * read.coverage.data[source + 3]!) / 255);
+          band.data[dest + 3] = alpha;
+          if (!alpha) band.data.fill(0, dest, dest + 4);
         }
       }
       ctx.putImageData(band, physicalLeft, row);
