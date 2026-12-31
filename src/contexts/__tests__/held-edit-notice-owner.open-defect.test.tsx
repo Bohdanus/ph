@@ -52,7 +52,7 @@ describe('the pending-edit notice belongs to the operation refused', () => {
 
   // A and B change in one controlled turn. This test establishes the provider boundary;
   // it does not claim that a person can produce this timing through the browser UI.
-  it.fails('removes A’s notice when B becomes the held operation without a new refusal', async () => {
+  it('removes A’s notice when B becomes the held operation without a new refusal', async () => {
     mountPage();
     const first = beginPendingEdit(1);
     act(() => void refuseWhileDocumentGestureOpen());
@@ -69,7 +69,7 @@ describe('the pending-edit notice belongs to the operation refused', () => {
     expect(screen.queryByRole('button', { name: 'Cancel edit' })).toBeNull();
   });
 
-  it.fails('does not abort B when the visible control was issued for A', async () => {
+  it('does not abort B when the visible control was issued for A', async () => {
     mountPage();
     const first = beginPendingEdit(1);
     act(() => void refuseWhileDocumentGestureOpen());

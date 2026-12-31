@@ -385,7 +385,7 @@ const REVIEWED = {
   'e2e-memory-cap.test.mjs': {
     scope:
       'Linux systemd-run probes and bounded child processes use unique temporary fixtures and clean up their own services.',
-    patterns: `subprocess:spawnSync=4 filesystem-write:mkdtempSync=3 filesystem-write:rmSync=3 subprocess:spawn=2`,
+    patterns: `subprocess:spawnSync=6 filesystem-write:mkdtempSync=3 filesystem-write:rmSync=3 subprocess:spawn=2`,
   },
   'e2e-memory-cap.fake-linux.test.mjs': {
     scope:
@@ -646,6 +646,10 @@ const REVIEWED = {
   'closure-trial.test.mjs': {
     scope:
       'Pure closure-trial evaluator tests over in-memory receipt objects; no filesystem, subprocess, network or database access.',
+    patterns: '',
+  },
+  'delivery-receipt-inventory.test.mjs': {
+    scope: 'Calls the receipt CLI with injected in-memory ports; no filesystem writes, subprocess or network access.',
     patterns: '',
   },
   'delivery-receipt.test.mjs': {

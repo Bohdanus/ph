@@ -287,7 +287,7 @@ describe('PEWORK-1748: startup preset and the shared Open lane', () => {
   });
 
   // PEWORK-1650 / PEWORK-1672: a chooser guard cannot protect the direct command entry point.
-  it.fails('does not let direct blank creation overtake a held drop on the empty editor', async () => {
+  it('does not let direct blank creation overtake a held drop on the empty editor', async () => {
     await expectHeldDropToWin(directNew);
   });
 
