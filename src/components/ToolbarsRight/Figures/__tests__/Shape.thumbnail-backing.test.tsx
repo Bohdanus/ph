@@ -608,7 +608,7 @@ describe('where the stroke lands (PEWORK-1605)', () => {
       near(stroke.points[1][1], PREVIEW_HEIGHT * ratio - margin);
     });
 
-    it('keeps the alpha, and scales a dash with the stroke, as it did', () => {
+    it('keeps the alpha, and scales a dash with the stroke', () => {
       state.alpha = 0.4;
       state.lineDash = [10, 6];
       render(<Shape />);
@@ -616,8 +616,9 @@ describe('where the stroke lands (PEWORK-1605)', () => {
       const stroke = strokeOf();
       expect(stroke.alpha).toBe(0.4);
       expect(stroke.dash).toHaveLength(2);
-      near(stroke.dash[0], 10 * fit, 1e-9);
-      near(stroke.dash[1], 6 * fit, 1e-9);
+      // PEWORK-2039: a dash takes the display ratio with the stroke width, or it is half size at a ratio of 2.
+      near(stroke.dash[0], 10 * ratio * fit, 1e-9);
+      near(stroke.dash[1], 6 * ratio * fit, 1e-9);
     });
   });
 });
