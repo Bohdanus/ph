@@ -312,6 +312,21 @@ the replacement record because the document-change effect does not run.
 A release callback may publish again: the scope drops every departing claim before
 the first callback, so a reclaimed bitmap stays live and keeps its old leases
 beside the new ones.
+
+**No edit while an accepted transition releases its backing.** From the publication
+of a transition until its last synchronous release has returned or thrown, the Store
+refuses every other document edit: `dispatchAction()` drops each kind that
+`FOREGROUND_ACTION_POLICY` calls `owner`, with a `console.warn`, and
+`wasDocumentEditAccepted()` stays false. The edit is not queued. A writer that would
+drop a preview or a draft first asks `isReleasingBackings()`. Reorder, replay and
+replacement hold the block from before their conversion, which releases assets too.
+The block is lifted in a `finally`, so a failed close, whose debt the page scope
+keeps, counts as finished and cannot lock the editor. Kinds that only settle
+something, a promotion among them, are still admitted, so every sweep reads the
+latest state of its own document and never an older record. This is a proof of
+concept (PEWORK-1664): revisit it if edits are felt to be refused too often. It must
+never be held across an `await`.
+
 A departing document's memory charge is held by `AssetRegistry.holdDocumentReleases()`
 and settled through `DocumentPresentationScope.whenClosed()`, which waits until every
 bitmap that document published has actually closed; after a close that throws it
