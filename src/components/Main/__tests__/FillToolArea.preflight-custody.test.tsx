@@ -347,6 +347,32 @@ describe('FillToolArea preflight custody (PEWORK-2054)', () => {
       expect(ledger.snapshot()).toMatchObject({ availableBytes: 64, openReservations: 0 });
     });
 
+    it.each<[string, number, () => void]>([
+      ['a layer that is staged', 16, () => {}],
+      [
+        'a layer matched as it is',
+        12,
+        () => {
+          storeState.layers = { base: makeLayer('base', { x: 0, y: 0, width: 4, height: 4 }) };
+        },
+      ],
+    ])('asks for the whole working set of %s: one byte less is refused', (_name, perPixel, arrange) => {
+      arrange();
+      const layer = storeState.layers.base;
+      const { rasterSize } = describeProcessorStaging(layer, layer.bitmap!);
+      const need = rasterSize.width * rasterSize.height * perPixel;
+      const area = renderArea();
+
+      probe.ledger = new WorkspaceMemoryLedger(need - 1);
+      click(area, 1, 1);
+      expect(committed).toEqual([]);
+      expect(probe.refusals[0]).toContain('not enough free memory');
+
+      probe.ledger = new WorkspaceMemoryLedger(need);
+      click(area, 1, 1);
+      expect(committed).toHaveLength(1);
+    });
+
     it('returns its charge before the edit is asked for', () => {
       const ledger = new WorkspaceMemoryLedger(1_000_000);
       probe.ledger = ledger;

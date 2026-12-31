@@ -349,8 +349,9 @@ export const FillToolArea = ({ className }: FillToolAreaProps) => {
     layerSeed: Point
   ): boolean => {
     const pixels = presented.rasterSize.width * presented.rasterSize.height;
-    // The staged raster when one is made, the scratch, the pixels read back and the mask over them.
-    return preflight(pixels * (presented.makesSurface ? 13 : 9), () => {
+    // Per pixel: the staged raster when one is made (4), the pixels read back (4) and the flood's mask, visited marks and
+    // stack with its growth (8). The read surface is given back before the flood.
+    return preflight(pixels * (presented.makesSurface ? 16 : 12), () => {
       let staged: ProcessorStaging;
       try {
         staged = stageProcessorInput(layer, bitmap, { maxPixelCount: MAX_RASTER_SELECTION_PIXELS });
@@ -387,8 +388,9 @@ export const FillToolArea = ({ className }: FillToolAreaProps) => {
       );
       return false;
     }
-    // The composite, the pixels read back from it and the mask over the layer's raster.
-    return preflight(composite.width * composite.height * 8 + size.width * size.height, () =>
+    // Per composite pixel: the composite (4), the pixels read back (4) and the flood's working set (8). Then the mask over
+    // the layer's raster.
+    return preflight(composite.width * composite.height * 16 + size.width * size.height, () =>
       matchesComposite(layerBounds, size, layerSeed)
     );
   };
