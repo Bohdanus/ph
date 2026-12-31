@@ -695,6 +695,7 @@ describe('analyzeRun', () => {
       display_title: 'CI',
       conclusion: 'failure',
       head_sha: 'd'.repeat(40),
+      head_branch: 'main',
     };
     const job = {
       id: 456,
@@ -708,11 +709,12 @@ describe('analyzeRun', () => {
       size_in_bytes: 4096,
       expired: false,
     };
+    const workflow_run = { id: 123, head_sha: 'd'.repeat(40), head_branch: 'main' };
     const { run, calls } = scripted(
       ok(workflowRun),
       jobsPage([job]),
       { status: 0, stdout: 'cleanup completed without a recognized failure marker', stderr: '' },
-      ok({ total_count: 1, artifacts: [artifact] })
+      ok({ total_count: 1, artifacts: [{ ...artifact, workflow_run }] })
     );
 
     const result = analyzeRun('123', 'o/r', { run });
@@ -724,6 +726,88 @@ describe('analyzeRun', () => {
       { ...artifact, url: 'https://github.com/o/r/actions/runs/123/artifacts/789' },
     ]);
     expect(calls[3].args[1]).toContain('/actions/runs/123/artifacts?per_page=100&page=1');
+  });
+
+  const reportName = 'playwright-report-linux-shard-2-123-attempt-2';
+  const sha = 'b'.repeat(40);
+  const report = (overrides = {}) => ({
+    id: 789,
+    name: reportName,
+    size_in_bytes: 4096,
+    expired: false,
+    workflow_run: { id: 123, head_sha: sha, head_branch: 'main' },
+    ...overrides,
+  });
+  const recordedFor = (overrides) => ({ workflow_run: { id: 123, head_sha: sha, head_branch: 'main', ...overrides } });
+
+  /** Run the analysis of one tail-fallback E2E job against an artifact listing. */
+  function lookup(artifacts, runOverrides = {}) {
+    const workflowRun = { id: 123, run_attempt: 2, conclusion: 'failure', head_sha: sha, head_branch: 'main' };
+    const job = { id: 456, name: 'e2e (linux, ubuntu-latest, 2, 2, 35, install)', conclusion: 'failure', steps: [] };
+    const { run } = scripted(
+      ok({ ...workflowRun, ...runOverrides }),
+      jobsPage([job]),
+      { status: 0, stdout: 'no recognized markers', stderr: '' },
+      ok({ total_count: artifacts.length, artifacts })
+    );
+    return analyzeRun('123', 'o/r', { run }).nonSuccessJobs[0].failureEvidence;
+  }
+
+  it('matches the one report recorded for this run, commit and branch', () => {
+    const other = report({ id: 1, name: 'coverage' });
+    const evidence = lookup([other, report(recordedFor({ head_sha: sha.toUpperCase() }))]);
+
+    expect(evidence.artifactLookup).toBe('matched');
+    expect(evidence.relatedArtifacts).toEqual([
+      {
+        id: 789,
+        name: reportName,
+        size_in_bytes: 4096,
+        expired: false,
+        url: 'https://github.com/o/r/actions/runs/123/artifacts/789',
+      },
+    ]);
+  });
+
+  it.each([
+    ['has expired', [report({ expired: true })], /expired/],
+    ['is empty', [report({ size_in_bytes: 0 })], /empty/],
+    ['has no expiry flag', [report({ expired: undefined })], /expiry and size/],
+    ['has no size', [report({ size_in_bytes: undefined })], /expiry and size/],
+    ['has no usable ID', [report({ id: '789/../../x' })], /valid ID/],
+    ['has a zero ID', [report({ id: 0 })], /valid ID/],
+    ['names no source run', [report({ workflow_run: undefined })], /not recorded/],
+    ['belongs to another run', [report(recordedFor({ id: 124 }))], /not recorded/],
+    ['was built from another commit', [report(recordedFor({ head_sha: 'c'.repeat(40) }))], /not recorded/],
+    ['was built from another branch', [report(recordedFor({ head_branch: 'topic' }))], /not recorded/],
+    ['shares its name with a second one', [report(), report({ id: 790 })], /2 artifacts/],
+    ['shares its name with an expired one listed first', [report({ id: 788, expired: true }), report()], /2 artifacts/],
+  ])('reports a report that %s as unavailable and links nothing', (_label, artifacts, reason) => {
+    const evidence = lookup(artifacts);
+
+    expect(evidence.artifactLookup).toBe('unavailable');
+    expect(evidence.artifactLookupReason).toMatch(reason);
+    expect(evidence.relatedArtifacts).toBeUndefined();
+  });
+
+  it.each([
+    ['commit', { head_sha: '' }],
+    ['branch', { head_branch: '' }],
+  ])('matches nothing when the run reports no %s', (_label, runOverrides) => {
+    const evidence = lookup([report()], runOverrides);
+
+    expect(evidence.artifactLookup).toBe('unavailable');
+    expect(evidence.artifactLookupReason).toMatch(/no commit and branch/);
+  });
+
+  it.each([
+    ['there is no artifact at all', []],
+    ['only another attempt uploaded one', [report({ name: 'playwright-report-linux-shard-2-123-attempt-1' })]],
+  ])('reports no match when %s', (_label, artifacts) => {
+    const evidence = lookup(artifacts);
+
+    expect(evidence.artifactLookup).toBe('no-match');
+    expect(evidence.artifactLookupReason).toBeUndefined();
   });
 
   it('records artifact lookup failure without discarding the run analysis', () => {
@@ -1457,6 +1541,42 @@ describe('buildFailureSignatureBisectScript', () => {
     expect(spawnSync('bash', ['-c', bad], { encoding: 'utf8' })).toMatchObject({ status: 1 });
     expect(spawnSync('bash', ['-c', good], { encoding: 'utf8' })).toMatchObject({ status: 125 });
   });
+
+  const marker = 'selected failure marker';
+  const exitOf = (command) =>
+    spawnSync('bash', ['-c', buildFailureSignatureBisectScript(command, marker)], { encoding: 'utf8' }).status;
+
+  it.each([
+    // test exit, verdict with the signature printed, verdict without it
+    [0, 125, 0],
+    [1, 1, 125],
+    [2, 125, 125],
+    [3, 125, 125],
+    [42, 125, 125],
+    [123, 125, 125],
+    [124, 128, 128],
+    [125, 125, 125],
+    [126, 128, 128],
+    [127, 128, 128],
+    [130, 130, 130],
+    [143, 143, 143],
+  ])('judges exit %i as %i with the signature and %i without it', (status, matching, unrelated) => {
+    expect(exitOf(`printf '%s\\n' '${marker}'; exit ${status}`)).toBe(matching);
+    expect(exitOf(`printf 'other output\\n'; exit ${status}`)).toBe(unrelated);
+  });
+
+  it('gives no verdict for a missing executable or a signalled shell that printed the signature', () => {
+    expect(exitOf(`printf '%s\\n' '${marker}'; ph-no-such-command`)).toBe(128);
+    expect(exitOf(`printf '%s\\n' '${marker}'; kill -TERM $$`)).toBe(143);
+  });
+
+  it('reads the signature from stderr as well', () => {
+    expect(exitOf(`printf '%s\\n' '${marker}' >&2; exit 1`)).toBe(1);
+  });
+
+  it('refuses a signature of several lines, which grep would read as alternatives', () => {
+    expect(() => buildFailureSignatureBisectScript('npm test', 'first\nsecond')).toThrow(/single line/);
+  });
 });
 
 describe('runBisectForPush', () => {
@@ -1718,6 +1838,79 @@ describe('runBisectForPush', () => {
 
     expect(result).toMatchObject({ status: 'unavailable' });
     expect(result.firstBadCommit).toBeUndefined();
+  });
+
+  it.each([
+    [2, 'not-reproduced'],
+    [124, 'unavailable'],
+    [126, 'unavailable'],
+    [127, 'unavailable'],
+  ])('does not start a bisect when the bad endpoint prints the signature but exits %i', (status, outcome) => {
+    const { run, calls } = recording();
+    const script = `if test -f broken; then printf '%s\\n' '${failureSignature}'; exit ${status}; fi`;
+    const result = bisect(push(), script, { run });
+
+    expect(result).toMatchObject({ status: outcome });
+    expect(calls.filter((call) => call.command.startsWith('bisect'))).toEqual([]);
+  });
+
+  it.each([
+    [1, 'baseline-not-good'],
+    [127, 'unavailable'],
+  ])('does not start a bisect when the good endpoint exits %i', (status, outcome) => {
+    const { run, calls } = recording();
+    const script = `if test -f broken; then printf '%s\\n' '${failureSignature}'; exit 1; else exit ${status}; fi`;
+    const result = bisect(push(), script, { run });
+
+    expect(result).toMatchObject({ status: outcome });
+    expect(calls.filter((call) => call.command.startsWith('bisect'))).toEqual([]);
+  });
+
+  it('reports a wrapper that could not be started as inconclusive, not as a finding about the commit', () => {
+    const { run: recorded } = recording();
+    const run = (cmd, args, opts) =>
+      cmd === 'bash' ? { status: 127, stdout: '', stderr: 'bash: not found' } : recorded(cmd, args, opts);
+
+    expect(bisect(push(), reproduction, { run })).toMatchObject({ status: 'unavailable' });
+  });
+
+  it.each([
+    ['bad', 'if test -f broken; then exit 125; fi'],
+    ['good', `if test -f broken; then printf '%s\\n' '${failureSignature}'; exit 1; else exit 125; fi`],
+  ])('reports a skip at the %s endpoint as inconclusive', (label, script) => {
+    const result = bisect(push(), script);
+
+    expect(result).toMatchObject({ status: 'unavailable' });
+    expect(result.reason).toContain(`${label} endpoint (the command exited 125)`);
+  });
+
+  it('says which status the command gave when the bad endpoint does not qualify', () => {
+    const result = bisect(push(), `printf '%s\\n' '${failureSignature}'; exit 2`);
+
+    expect(result.reason).toContain('(the command exited 2)');
+  });
+
+  /** Fails for the selected reason from the third commit on, except that one middle commit does something else. */
+  const atThirdCommit = (instead) =>
+    `if [ "$(git rev-parse HEAD)" = '${repo.shas[2]}' ]; then ${instead}; fi; ${reproduction}`;
+
+  it.each([
+    ['cannot run the test', 127],
+    ['times out', 124],
+    ['fails for another reason', 2],
+  ])('attributes nothing when a middle commit %s yet prints the signature', (_label, status) => {
+    const result = bisect(push(), atThirdCommit(`printf '%s\\n' '${failureSignature}'; exit ${status}`));
+
+    expect(result.firstBadCommit).toBeUndefined();
+    expect(result.error).toMatch(/did not complete/);
+  });
+
+  it('ignores a first-bad line printed by the test when the run aborts', () => {
+    const line = `${'a'.repeat(40)} is the first bad commit`;
+    const result = bisect(push(), atThirdCommit(`printf '%s\\n' '${line}'; exit 127`));
+
+    expect(result.firstBadCommit).toBeUndefined();
+    expect(result.error).toMatch(/did not complete/);
   });
 
   it('passes a per-run test wrapper to Git and removes it with the temporary clone', () => {

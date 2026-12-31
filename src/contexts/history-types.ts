@@ -32,6 +32,12 @@ export type NewHistoryItem = {
   layerId: LayerId;
   layerSource?: LayerSource;
   insertAfterLayerId?: LayerId;
+  /**
+   * The name the layer had when this item made it or replaced its source. Generated names count the
+   * layers present, so replaying without an earlier creation would derive another one. Items without it
+   * derive the name at replay.
+   */
+  layerName?: string;
   documentSource?: { layers: LayersRecord; size: Size; frame?: DocumentFrame };
   args?: ToolArgs | object;
   /**
@@ -44,7 +50,7 @@ export type NewHistoryItem = {
   processorVersion?: number;
   /**
    * The raster a tool action's coordinates were recorded in, so a replay over another raster can follow it
-   * (`raster-frame.ts`). Absent for a step that names no raster coordinate.
+   * (`raster-frame.ts`). Recorded for every raster step, whether or not it names a coordinate.
    */
   rasterFrame?: RasterFrame;
 };

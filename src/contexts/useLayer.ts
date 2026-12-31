@@ -35,8 +35,8 @@ import {
   createLayerOperation,
   createAffineLayerOperation,
   createLayerSource,
+  issuedLayerNames,
   deriveLayerNameAndOrder,
-  nameAfterSourceReplacement,
   getSortedLayersArray,
   insertLayerRecordAfter,
 } from './layer-utils.ts';
@@ -658,6 +658,12 @@ export const useLayers = () => {
     return true;
   };
 
+  /** Read at the moment of creation: a flushed draft may just have added a row. A new document has no History. */
+  const namesInHistory = () => {
+    const current = getCurrentState();
+    return issuedLayerNames(current.history, current.historyIndex);
+  };
+
   const hasPendingDirtyToolState = () =>
     Object.keys(previewLayersRef.current).length > 0 ||
     (isTextToolArgs(currentArgsRef.current) && Boolean(currentArgsRef.current.rect));
@@ -743,12 +749,18 @@ export const useLayers = () => {
       const liveActiveLayerId = currentState?.activeLayerId;
       layerInsertionAnchor = liveActiveLayerId && currentLayers[liveActiveLayerId] ? liveActiveLayerId : undefined;
     }
-    const newLayer = createLayerSource({ layers: currentLayers, source, insertAfterLayerId: layerInsertionAnchor });
+    const newLayer = createLayerSource({
+      layers: currentLayers,
+      source,
+      insertAfterLayerId: layerInsertionAnchor,
+      issuedNames: replaceDocument ? [] : namesInHistory(),
+    });
 
     _addLayer(
       newLayer,
       {
         layerId: newLayer.id,
+        layerName: newLayer.name,
         actionName: NEW_LAYER_ACTION,
         layerSource: source,
         ...(layerInsertionAnchor !== undefined ? { insertAfterLayerId: layerInsertionAnchor } : {}),
@@ -925,7 +937,11 @@ export const useLayers = () => {
           ...(resolvePos ? { pos: resolvePos(latestState) } : {}),
           bitmap,
         };
-        const newLayer = createLayerSource({ layers: currentLayers, source });
+        const newLayer = createLayerSource({
+          layers: currentLayers,
+          source,
+          issuedNames: replaceDocument ? [] : namesInHistory(),
+        });
         publication = {
           layerId: newLayer.id,
           history: latestState.history,
@@ -934,7 +950,7 @@ export const useLayers = () => {
         const publish = () =>
           _addLayer(
             newLayer,
-            { layerId: newLayer.id, actionName: NEW_LAYER_ACTION, layerSource: source },
+            { layerId: newLayer.id, layerName: newLayer.name, actionName: NEW_LAYER_ACTION, layerSource: source },
             replaceDocument
               ? {
                   size: params.isBedrock ? params.size : { width: params.pos.width, height: params.pos.height },
@@ -1036,7 +1052,7 @@ export const useLayers = () => {
       } as ToolLayerSource; // clone args anyway
     }
 
-    const newLayer = createLayerSource({ layers: currentLayers, source, backingScale });
+    const newLayer = createLayerSource({ layers: currentLayers, source, backingScale, issuedNames: namesInHistory() });
     return { newLayer, source };
   };
 
@@ -1059,6 +1075,7 @@ export const useLayers = () => {
       newLayer,
       {
         layerId: newLayer.id,
+        layerName: newLayer.name,
         actionName: NEW_LAYER_ACTION,
         layerSource: source,
       },
@@ -1100,7 +1117,6 @@ export const useLayers = () => {
     }
     return {
       ...layer,
-      name: nameAfterSourceReplacement(layer, rebuilt),
       source: rebuilt.source,
       pos: { ...rebuilt.pos },
       bitmap: rebuilt.bitmap,
@@ -3174,6 +3190,7 @@ export const useLayers = () => {
       const layer = createLayerSource({
         layers: latestState.layers,
         source,
+        issuedNames: namesInHistory(),
       });
 
       const newLayers = { [layer.id]: layer } as LayersRecord;
@@ -3183,6 +3200,7 @@ export const useLayers = () => {
           updates: { layers: newLayers, activeLayerId: layer.id },
           historyItem: createHistoryItem({
             layerId: layer.id,
+            layerName: layer.name,
             actionName: MERGE_ACTION,
             args: source,
           }),
@@ -3423,13 +3441,19 @@ export const useLayers = () => {
         fromBackground: true,
       };
 
-      const converted = createLayerSource({ layerId: bedrockId, layers: latestState.layers, source });
+      const converted = createLayerSource({
+        layerId: bedrockId,
+        layers: latestState.layers,
+        source,
+        issuedNames: namesInHistory(),
+      });
 
       publicationHistory = latestState.history;
       _addLayer(
         converted,
         {
           layerId: bedrockId,
+          layerName: converted.name,
           actionName: NEW_LAYER_ACTION,
           layerSource: source,
           ...(editArgs ? { args: editArgs } : {}),

@@ -82,6 +82,7 @@ import {
 import {
   createInsertionAnchors,
   deriveLayerNameAndOrder,
+  withRecordedName,
   reorderLayerOrderValues,
   type LayerOrderRecord,
   toolLayerBlendMode,
@@ -1458,11 +1459,9 @@ export function legacyHistoryToDurable(
         }
         // A switched-off create is recorded even when its own place cannot be told: only what hangs off it is refused.
         const placeable = enabled || (insertAfterLayerId !== undefined && currentLayers.has(insertAfterLayerId));
-        const runtimeLayer = sourceToRuntimeLayer(
-          item.layerId,
-          source,
-          currentLayers,
-          placeable ? insertAfterLayerId : undefined
+        const runtimeLayer = withRecordedName(
+          sourceToRuntimeLayer(item.layerId, source, currentLayers, placeable ? insertAfterLayerId : undefined),
+          item
         );
         const layer = convertLayer(runtimeLayer, assetOwnerId, registry);
         if (enabled) {
@@ -1610,7 +1609,7 @@ export function legacyHistoryToDurable(
           if (enabled) currentSelections = operation.after;
         }
       } else if (item.actionName === MERGE_ACTION && source) {
-        const runtimeLayer = sourceToRuntimeLayer(item.layerId, source, currentLayers);
+        const runtimeLayer = withRecordedName(sourceToRuntimeLayer(item.layerId, source, currentLayers), item);
         const layer = convertLayer(runtimeLayer, assetOwnerId, registry);
         const removedLayerIds = [...currentLayers.keys()].filter((id) => id !== layer.id);
         if (enabled) currentLayers = new Map([[layer.id, layer]]);

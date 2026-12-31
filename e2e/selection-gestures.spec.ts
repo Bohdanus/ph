@@ -1016,6 +1016,48 @@ test.describe('Selection tools', () => {
     await waitForCommittedAnts(page, 'the polygon committed by Enter after a canvas click');
   });
 
+  test('Escape cancels a layer rename and preserves the open polygonal lasso', async ({ page }) => {
+    const box = await workspaceBox(page);
+    const clip = await overlayClip(page, box);
+    const historyRows = page.getByTitle('Click to go back to this state');
+    await expect(historyRows.first()).toBeVisible();
+    const originalHistory = await historyRows.allTextContents();
+    await selectPolygonalLasso(page);
+
+    const points = [
+      { x: Math.round(box.width * 0.3), y: Math.round(box.height * 0.3) },
+      { x: Math.round(box.width * 0.6), y: Math.round(box.height * 0.36) },
+      { x: Math.round(box.width * 0.36), y: Math.round(box.height * 0.64) },
+    ];
+    for (const point of points) await page.mouse.click(box.x + point.x, box.y + point.y);
+    await waitForSelectionBlue(page, clip, 'the open draft polyline');
+
+    const name = page.getByTestId('layer-name').first();
+    const originalName = await name.innerText();
+    await name.dblclick();
+    await expect(name).toHaveAttribute('contenteditable', 'true');
+    await expect(name).toBeFocused();
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.type('Discard this rename');
+    await expect(name).toHaveText('Discard this rename');
+    const originalDraft = await waitForSelectionBlue(page, clip, 'the open draft while editing the layer name');
+
+    await page.keyboard.press('Escape');
+
+    await expect(name).toHaveText(originalName);
+    await expect(name).toHaveAttribute('contenteditable', 'false');
+    await expect(name).not.toBeFocused();
+    await expect(historyRows).toHaveText(originalHistory);
+    expect(await selectionBlue(page, clip), 'the draft overlay after cancelling the rename').toEqual(originalDraft);
+    expect(await committedAntsOutline(page), 'the draft is still open').toBeNull();
+
+    await page.mouse.click(box.x + points[2].x, box.y + points[2].y + 20);
+    await page.keyboard.press('Escape');
+    await waitForNoSelectionBlue(page, clip, 'the outline to be gone after Escape on the canvas');
+    expect(await committedAntsOutline(page), 'the draft was cancelled without a committed outline').toBeNull();
+    await expect(historyRows).toHaveText(originalHistory);
+  });
+
   test('Escape cancels a polygonal lasso and leaves no outline', async ({ page }) => {
     const box = await workspaceBox(page);
     const clip = await overlayClip(page, box);

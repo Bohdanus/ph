@@ -12,8 +12,8 @@ import {
   createLayerOperation,
   createInsertionAnchors,
   insertLayerRecordAfter,
-  nameAfterSourceReplacement,
   reorderLayers,
+  withRecordedName,
 } from './layer-utils.ts';
 import {
   isUnpromotedCropRasterLayer,
@@ -401,7 +401,7 @@ export function replayHistory(
     if (actionName === NEW_LAYER_ACTION || (actionName === TOOL_ACTION && layerSource?.kind === 'tool')) {
       if (!source) continue;
       const insertAfterLayerId = anchors.resolve(item.insertAfterLayerId, (id) => Object.hasOwn(layers, id));
-      const layer = dependencies.createLayer({ layerId, layers, source, insertAfterLayerId });
+      const layer = withRecordedName(dependencies.createLayer({ layerId, layers, source, insertAfterLayerId }), item);
       layers = insertLayerRecordAfter(layers, layer, insertAfterLayerId);
       anchors.added(layer.id, item.insertAfterLayerId);
       continue;
@@ -479,7 +479,7 @@ export function replayHistory(
     }
     if (actionName === MERGE_ACTION) {
       if (!source) continue;
-      const layer = dependencies.createLayer({ layerId, layers, source });
+      const layer = withRecordedName(dependencies.createLayer({ layerId, layers, source }), item);
       layers = { [layer.id]: layer };
       continue;
     }
@@ -514,7 +514,6 @@ export function replayHistory(
         ...layers,
         [layerId]: {
           ...layer,
-          name: nameAfterSourceReplacement(layer, replacement),
           pos: { ...replacement.pos },
           source: replacement.source,
           bitmap: replacement.bitmap,
