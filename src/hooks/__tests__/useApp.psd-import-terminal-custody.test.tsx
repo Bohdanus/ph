@@ -694,7 +694,7 @@ describe('a layered import beside someone else on the page (PEWORK-1922)', () =>
     'an independent decode': () => {
       const token = Symbol('independent decode');
       expect(openPhysicalScope().hold(token)).toBe(true);
-      openPhysicalScope().startDecoding(token, 'other.png');
+      expect(openPhysicalScope().startDecoding(token, 'other.png')).toBe(true);
       return () => openPhysicalScope().release(token);
     },
     'another heavy producer': () => {
@@ -721,17 +721,22 @@ describe('a layered import beside someone else on the page (PEWORK-1922)', () =>
       const before = snapshot(result);
       const revision = documentImportRevision();
       const giveBack = occupants[who]!();
-
-      let refused: boolean | undefined;
-      await act(async () => {
-        refused = await result.current.app.setImageFromUpload(b.document);
-      });
-      expect(refused).toBe(false);
-      expect(created.stub).not.toHaveBeenCalled();
-      expect(documentImportRevision()).toBe(revision);
-      expectUnchanged(result, before);
-
-      act(() => giveBack());
+      let held = true;
+      try {
+        let refused: boolean | undefined;
+        await act(async () => {
+          refused = await result.current.app.setImageFromUpload(b.document);
+        });
+        expect(refused).toBe(false);
+        expect(created.stub).not.toHaveBeenCalled();
+        expect(documentImportRevision()).toBe(revision);
+        expectUnchanged(result, before);
+        act(() => giveBack());
+        held = false;
+      } finally {
+        // A case that failed must not leave the next one a held page or an unsettled obligation.
+        if (held) act(() => giveBack());
+      }
       expect(await attemptB(result, b, created)).toBe(true);
       expect(created.stub).toHaveBeenCalledTimes(1);
       expect(result.current.store.layers.b).toBeDefined();
