@@ -25,12 +25,13 @@ const policy = (budget = 1024): ExportMemoryPolicy => ({
   encoderCopies: 0,
 });
 
-/** Tries to install, and says whether the editor let it. */
+/** Tries to install, and says whether the editor let it. A crash is not a refusal. */
 function installs(next: ExportMemoryPolicy): boolean {
   try {
     setExportMemoryPolicy(next);
     return true;
-  } catch {
+  } catch (error) {
+    if (error instanceof TypeError || error instanceof ReferenceError) throw error;
     return false;
   }
 }
@@ -38,9 +39,12 @@ function installs(next: ExportMemoryPolicy): boolean {
 const cleanUps: Array<() => void> = [];
 
 afterEach(() => {
-  for (const cleanUp of cleanUps.splice(0)) cleanUp();
-  resetOpenPhysicalScopeForTests();
-  setExportMemoryPolicy(null);
+  try {
+    for (const cleanUp of cleanUps.splice(0)) cleanUp();
+  } finally {
+    resetOpenPhysicalScopeForTests();
+    setExportMemoryPolicy(null);
+  }
 });
 
 /** A retirement that cannot finish until the test lets it: memory the page knows is still there. */
