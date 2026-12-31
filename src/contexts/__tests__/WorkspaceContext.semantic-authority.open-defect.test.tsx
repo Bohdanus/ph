@@ -24,7 +24,8 @@ import { StoreProvider, useStore, type Action, type StoreData } from '../StoreCo
 import { FileProvider, useFile } from '../useFile.tsx';
 import { WorkspaceProvider, useEditorWorkspace } from '../WorkspaceContext.tsx';
 
-// PEWORK-1672 and PEWORK-1664 use these mounted baseline failures alongside the PEWORK-1753 public facade tests.
+// PEWORK-1672 and PEWORK-1664 use these mounted baselines (the cases still marked `it.fails` are the open defects) alongside the
+// PEWORK-1753 public facade tests.
 // When integrating the runtime, migrate the fixture's initial Open and custody to the semantic commands and promote the cases.
 vi.mock('@jsquash/avif/encode', () => ({ init: vi.fn().mockResolvedValue(undefined) }));
 
@@ -453,7 +454,8 @@ describe('PEDEC-50 mounted semantic transaction boundary (PEMSG-7789, PEMSG-7800
 });
 
 // These are actual mounted red-before witnesses, not native memory measurements.
-// Keep as explicit desired-policy failures until the accepted custody/census cutover.
+// The `it.fails` cases stay explicit desired-policy failures until the accepted custody/census cutover; a case that is promoted
+// to a plain `it` is a defect that was fixed and now guards against its return.
 it.fails('a census observation cannot dispose the parked photo raster (PEMSG-7905)', async () => {
   const editor = mountTwoPhotos();
   const registry = getAssetRegistry();
@@ -466,7 +468,7 @@ it.fails('a census observation cannot dispose the parked photo raster (PEMSG-790
   expect(exposed).toBeUndefined();
 });
 
-it.fails('a transaction opened before semantic Add cannot roll back its accepted baseline (PEMSG-7905)', () => {
+it('a transaction opened before semantic Add cannot roll back its accepted baseline (PEMSG-7905)', () => {
   const editor = mountTwoPhotos();
   const registry = getAssetRegistry();
   const c = `stale-transaction-c-${serial}`;

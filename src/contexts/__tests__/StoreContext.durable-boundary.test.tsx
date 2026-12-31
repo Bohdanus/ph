@@ -8,12 +8,23 @@ import {
   type StoreDispatch,
   StoreProvider,
   useStore,
+  wasDocumentEditAccepted,
+  type PublicAction,
 } from '../StoreContext.tsx';
 import type { HistoryItem } from '../history-types.ts';
 import type { Layer } from '../layer-types.ts';
 import * as durableCompositor from '../durable-compositor.ts';
-import { OPEN_DOCUMENT_ACTION, SET_DOCUMENT_FRAME_ACTION, TOOL_ACTION, type ActionType } from '../../util/constants.ts';
-import type { DurableDocument, DurableOperation } from '../history-model.ts';
+import {
+  OPEN_DOCUMENT_ACTION,
+  SET_DOCUMENT_FRAME_ACTION,
+  TOOL_ACTION,
+  NEW_LAYER_ACTION,
+  RENAME_LAYER_ACTION,
+  type ActionType,
+} from '../../util/constants.ts';
+import { collectDurableAssetIds, type DurableDocument, type DurableOperation } from '../history-model.ts';
+import { planHistoryAppend } from '../history-append.ts';
+import { createMockImageBitmap } from '../../__tests__/fixtures/canvas.ts';
 import { getAssetRegistry } from '../asset-registry.ts';
 import type { ToolArgs } from '../tool-types.ts';
 
@@ -64,7 +75,9 @@ function toolItem(id: string, toolName: string, args: Record<string, unknown> = 
 }
 
 function createStoreProbe() {
-  const probeRef: { current: { store: StoreData; dispatch: StoreDispatch } | null } = { current: null };
+  const probeRef: { current: { store: ReturnType<typeof useStore>[0]; dispatch: StoreDispatch } | null } = {
+    current: null,
+  };
   const Probe = () => {
     const [store, dispatch] = useStore();
     useEffect(() => {
@@ -78,7 +91,7 @@ function createStoreProbe() {
       if (!probeRef.current) throw new Error('Probe not rendered');
       return probeRef.current;
     },
-    store: () => probeRef.current?.store as StoreData,
+    store: () => probeRef.current?.store as ReturnType<typeof useStore>[0],
     dispatch: () => probeRef.current?.dispatch as StoreDispatch,
   };
 }
@@ -1247,4 +1260,126 @@ describe('StoreContext history and unsaved-change semantics', () => {
     expect(afterBranch.branchRevision).toBe(5);
     expect(afterBranch.hasUnsavedChanges).toBe(true);
   });
+});
+
+describe('a refused append cannot remove assets from the accepted document', () => {
+  it.each(['fallback', 'planned'] as const)(
+    'preserves accepted asset identities when a %s append loses its state fence',
+    async (route) => {
+      const { store, dispatch, unmount } = renderWithProbe();
+      const registry = getAssetRegistry();
+      const baselineBitmap = createMockImageBitmap(100, 80);
+      const baselineLayer: Layer = {
+        ...createBlankLayer(),
+        bitmap: baselineBitmap,
+        source: { kind: 'image', bitmap: baselineBitmap, isBedrock: false, pos: createBlankLayer().pos },
+      };
+      const docId = 'stale-append-reconcile-' + route;
+      try {
+        act(() =>
+          dispatch()({
+            type: 'REPLACE_DOCUMENT',
+            payload: {
+              documentId: docId,
+              history: [
+                {
+                  ...baselineItem(),
+                  documentSource: { layers: { [layerId]: baselineLayer }, size: initialSize, frame: defaultFrame },
+                },
+              ],
+              updates: {
+                layers: { [layerId]: baselineLayer },
+                activeLayerId: layerId,
+                totalSize: initialSize,
+                documentFrame: defaultFrame,
+                hasImage: true,
+              },
+            },
+          })
+        );
+        const old = store().getCurrentState();
+        expect(old.durableStatus).toBe('current');
+        const nestedId = 'new-image';
+        const bitmap = createMockImageBitmap(4, 3);
+        const layer: Layer = {
+          ...createBlankLayer(nestedId, { x: 0, y: 0, width: 4, height: 3 }),
+          bitmap,
+          source: { kind: 'image', bitmap, isBedrock: false, pos: { x: 0, y: 0, width: 4, height: 3 } },
+        };
+        const nested: PublicAction = {
+          type: 'COMMIT_DOCUMENT_EDIT',
+          payload: {
+            historyItem: {
+              id: 'nested-create',
+              layerId: nestedId,
+              actionName: NEW_LAYER_ACTION,
+              layerSource: layer.source!,
+            },
+            updates: { layers: { ...old.layers, [nestedId]: layer }, activeLayerId: nestedId },
+          },
+        };
+        const rename = { layerId, actionName: RENAME_LAYER_ACTION, args: { name: 'outer rename' } } as const;
+        const plan = planHistoryAppend({
+          item: rename,
+          timeline: { entries: old.history, cursor: old.historyIndex, branchRevision: old.branchRevision },
+          currentFrame: old.documentFrame,
+          currentLayer: baselineLayer,
+        });
+        expect(plan.durableEntry).not.toBeNull();
+        const outer: PublicAction = {
+          type: 'COMMIT_DOCUMENT_EDIT',
+          payload: {
+            historyItem: plan.entry,
+            updates: { layers: { ...old.layers, [layerId]: { ...baselineLayer, name: 'outer rename' } } },
+            ...(route === 'planned' ? { durableEntry: plan.durableEntry } : {}),
+          },
+        };
+        const actualBegin = registry.beginDocumentAssetTransaction.bind(registry);
+        let attempted = false;
+        let during: ReturnType<typeof collectDurableAssetIds> | undefined;
+        let allAssetsLiveDuring = false;
+        const begin = vi.spyOn(registry, 'beginDocumentAssetTransaction').mockImplementation((id) => {
+          const transaction = actualBegin(id);
+          if (!attempted && id === docId) {
+            attempted = true;
+            dispatch()(nested);
+            const live = store().getCurrentState();
+            if (live.durableDocument) during = collectDurableAssetIds(live.durableDocument);
+            allAssetsLiveDuring =
+              Boolean(during?.size) && [...during!].every((assetId) => Boolean(registry.getRecord(assetId)));
+          }
+          return transaction;
+        });
+        try {
+          act(() => dispatch()(outer));
+        } finally {
+          begin.mockRestore();
+        }
+        const accepted = store().getCurrentState();
+        expect(attempted).toBe(true);
+        expect(wasDocumentEditAccepted(outer) !== wasDocumentEditAccepted(nested)).toBe(true);
+        expect(accepted.durableStatus).toBe('current');
+        const ids = [...collectDurableAssetIds(accepted.durableDocument!)];
+        expect(allAssetsLiveDuring).toBe(true);
+        if (wasDocumentEditAccepted(nested)) {
+          expect(accepted.history.map((e) => e.id)).toContain('nested-create');
+          expect(accepted.layers[nestedId]?.bitmap).toBe(bitmap);
+          expect(ids).toEqual([...during!]);
+          expect(ids).toHaveLength(2);
+        } else {
+          expect(accepted.layers[nestedId]).toBeUndefined();
+          expect(accepted.layers[layerId]?.name).toBe('outer rename');
+          expect(ids).toHaveLength(1);
+        }
+        expect(ids.length).toBeGreaterThan(0);
+        for (const id of ids) {
+          expect(registry.getRecord(id), 'accepted durable asset missing').toBeDefined();
+          const lease = await registry.resolve(id);
+          lease.release();
+        }
+      } finally {
+        unmount();
+      }
+    }
+  );
 });
