@@ -18,7 +18,8 @@ const PIN_INPUT = '${{ env.PLAYWRIGHT_CHROME_VERSION }}';
 const VERSION_CHECK =
   "${{ steps.setup-chrome.outputs.chrome-version != env.PLAYWRIGHT_CHROME_VERSION || steps.setup-chrome.outputs.chrome-path == '' }}";
 
-const readWorkflow = (workflow) => readFileSync(join(WORKFLOWS_DIRECTORY, workflow), 'utf8');
+// A Windows checkout may give CRLF line endings; the mutations below search for LF text.
+const readWorkflow = (workflow) => readFileSync(join(WORKFLOWS_DIRECTORY, workflow), 'utf8').replaceAll('\r\n', '\n');
 
 function expectPinWiring(source, jobId) {
   const job = parseYaml(source).jobs?.[jobId];
