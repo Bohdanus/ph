@@ -1008,7 +1008,9 @@ describe('e2e-run: quiet mode (--quiet / E2E_QUIET=1)', () => {
       runPlaywright: suite,
     });
 
-    expect(suite.calls[0].args.slice(1, 6)).toEqual(['e2e/foo.spec.ts', '--', '--quiet', '--verbose', '--no-lock']);
+    const { args } = suite.calls[0];
+    expect(args[1]).toBe('e2e/foo.spec.ts');
+    expect(args.slice(args.indexOf('--'))).toEqual(['--', '--quiet', '--verbose', '--no-lock']);
     expect(suite.calls[0].quiet, 'post-separator tokens do not alter wrapper quiet mode').toBe(false);
   });
 

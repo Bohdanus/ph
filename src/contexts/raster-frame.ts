@@ -131,8 +131,8 @@ function changesWithin({ before, after }: ReplayedRasterStep, area: Pos): boolea
   const tile = new OffscreenCanvas(Math.min(area.width, COMPARE_TILE), Math.min(area.height, COMPARE_TILE));
   try {
     const context = tile.getContext('2d', { willReadFrequently: true });
-    // Pixels that cannot be compared count as changed, so they never hold a switch back.
-    if (!context) return true;
+    // No answer either way: the switch that asked is refused.
+    if (!context) throw new Error('No 2D context to compare a History step');
     const read = (source: BitmapSource, x: number, y: number) => {
       context.clearRect(0, 0, tile.width, tile.height);
       context.drawImage(source, -x, -y);
@@ -155,10 +155,20 @@ function changesWithin({ before, after }: ReplayedRasterStep, area: Pos): boolea
   }
 }
 
-/** A History switch would leave a later step's whole work outside the layer's raster. */
+/**
+ * A History switch would leave a later step's whole work outside the layer's raster, or, when `unchecked`, the pixels
+ * that would show it could not be compared.
+ */
 export class RasterFrameMismatchError extends Error {
-  constructor() {
-    super("A later step's work would lie wholly outside the layer's raster");
+  readonly unchecked: boolean;
+
+  constructor(unchecked = false) {
+    super(
+      unchecked
+        ? "Could not check that a later step's work stays on the layer"
+        : "A later step's work would lie wholly outside the layer's raster"
+    );
     this.name = 'RasterFrameMismatchError';
+    this.unchecked = unchecked;
   }
 }
