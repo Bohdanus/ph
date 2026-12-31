@@ -136,7 +136,7 @@ vi.mock('../../util/document-surfaces.ts', async (importOriginal) => {
 });
 
 import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
-import { reserveForHolder } from '../../engine/memory/workspace-holder-lease.ts';
+import { acquireHolder, reserveForHolder, type HolderLease } from '../../engine/memory/workspace-holder-lease.ts';
 import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
 import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
 import { noteDocumentRequest } from '../../hooks/document-requests.ts';
@@ -151,8 +151,9 @@ import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
 import { FileProvider, useFile } from '../useFile.tsx';
 import { getAssetRegistry } from '../asset-registry.ts';
 import { stubChooser } from './second-photo-chooser.ts';
-import { WorkspaceProvider } from '../WorkspaceContext.tsx';
+import { useEditorWorkspace, WorkspaceProvider } from '../WorkspaceContext.tsx';
 import type { OpenReservation } from '../open-decode-lane.ts';
+import { registerDocumentSurface } from '../../util/document-surfaces.ts';
 
 const SIZE = { width: 4, height: 3 };
 const SECOND = { width: 3, height: 2 };
@@ -191,6 +192,7 @@ type Handle = {
   add: ReturnType<typeof useSecondPhotoOpen>;
   store: ReturnType<typeof useStore>[0];
   dispatch: ReturnType<typeof useStore>[1];
+  workspace: ReturnType<typeof useEditorWorkspace>['workspace'];
   hide: () => void;
 };
 const handle = {} as Handle;
@@ -205,7 +207,8 @@ function Harness() {
   const [store, dispatch] = useStore();
   const open = useFile();
   const add = useSecondPhotoOpen();
-  Object.assign(handle, { open, add, store, dispatch });
+  const { workspace } = useEditorWorkspace();
+  Object.assign(handle, { open, add, store, dispatch, workspace });
   return (
     <>
       <button onClick={() => dispatch({ type: 'REPLACE_DOCUMENT', payload: payload('custody-a') })}>Seed A</button>
@@ -993,6 +996,137 @@ describe('a fault after the work began is memory not known to be gone, not "noth
       if (charged) getAssetRegistry().disposeDocument(charged);
     }
   });
+
+  it.each(['ordinary', 'before effect', 'after effect'] as const)(
+    'classifies the exact refused Add charge when registry release is %s (PEWORK-2030)',
+    async (fault) => {
+      mount();
+      stubChooser();
+      act(() => handle.dispatch({ type: 'SET_HAS_UNSAVED_CHANGES', payload: true }));
+      const before = handle.store.getCurrentState();
+      const workspace = handle.workspace.getSnapshot();
+      expect(before.hasUnsavedChanges).toBe(true);
+
+      const canvas = Object.assign(document.createElement('canvas'), SIZE);
+      const ref = handle.store.canvasRef;
+      ref.current = canvas;
+      const replace = vi.fn();
+      const unregister = registerDocumentSurface(ref, { current: () => ref.current, replace });
+      const created: HTMLCanvasElement[] = [];
+      const createElement = document.createElement.bind(document);
+      const createSpy = vi.spyOn(document, 'createElement').mockImplementation((tag, options) => {
+        const element = createElement(tag, options);
+        if (element instanceof HTMLCanvasElement) created.push(element);
+        return element;
+      });
+      let staged: HTMLCanvasElement | undefined;
+      staging.afterStaged = () => {
+        staged = created.at(-1);
+        expect(staged).toMatchObject(SECOND);
+      };
+
+      const bitmap = { ...SECOND, close: vi.fn() };
+      vi.mocked(globalThis.createImageBitmap).mockResolvedValueOnce(bitmap as unknown as ImageBitmap);
+      const drained = vi.fn();
+      const grant = admit(drained);
+      const error = new Error(`registry release ${fault}`);
+      let documentLease: HolderLease | undefined;
+      let sibling: HolderLease | undefined;
+      const release = vi.fn(() => {
+        expect(bitmap.close).toHaveBeenCalledOnce();
+        expect(staged).toMatchObject({ width: 0, height: 0 });
+        if (fault === 'before effect') throw error;
+        documentLease!.release();
+        if (fault === 'after effect') throw error;
+      });
+      admissionMock.reserve.mockResolvedValueOnce({
+        ...grant,
+        pending: {
+          ...grant.pending,
+          get state() {
+            return grant.pending.state;
+          },
+          acquire(identity: Parameters<typeof grant.pending.acquire>[0]) {
+            const adopted = grant.pending.acquire(identity);
+            if (!adopted.ok) return adopted;
+            const lease = (documentLease = adopted.lease);
+            if (fault === 'after effect') {
+              // Keep a second numeric reference to exactly this allocation. Its bytes cannot prove the first release.
+              const acquired = acquireHolder(ledger, identity, grant.finalBytes);
+              if (!acquired.ok) throw new Error(acquired.message);
+              sibling = acquired.lease;
+            }
+            return {
+              ok: true,
+              lease: {
+                ...lease,
+                get released() {
+                  return lease.released;
+                },
+                get state() {
+                  return lease.state;
+                },
+                release,
+              },
+            };
+          },
+        },
+      });
+      const finishDecode = holdDecode();
+      try {
+        addPhoto();
+        choose();
+        await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledOnce());
+        fireEvent.compositionStart(document.body);
+        try {
+          await finishDecode();
+        } finally {
+          fireEvent.compositionEnd(document.body);
+        }
+
+        const status = await screen.findByRole('status');
+        expect(status).toHaveTextContent(/finish the current edit/i);
+        expect(release).toHaveBeenCalledOnce();
+        expect(bitmap.close).toHaveBeenCalledOnce();
+        expect(staged).toMatchObject({ width: 0, height: 0 });
+        expect(canvas).toMatchObject(SIZE);
+        expect(ref.current).toBe(canvas);
+        expect(replace).not.toHaveBeenCalled();
+        expect(handle.store.getCurrentState()).toBe(before);
+        expect(handle.workspace.getSnapshot()).toEqual(workspace);
+        if (fault !== 'ordinary') {
+          expect(getAssetRegistry().releaseFailures.map((failure) => failure.error)).toContain(error);
+        }
+        expect(documentLease?.state).toBe(fault === 'before effect' ? 'active' : 'released');
+        expect(ledger.snapshot().liveBytes).toBe(fault === 'ordinary' ? 0 : grant.finalBytes);
+        if (fault === 'before effect') {
+          expect.soft(status).toHaveTextContent(/could not be confirmed freed/);
+          expect.soft(drained).not.toHaveBeenCalled();
+          expect.soft(isFree(), 'Open admission before exact charge settlement').toBe(false);
+          const save = pageView().holdHeavy('Save/export');
+          save?.();
+          expect.soft(save, 'Save admission before exact charge settlement').toBeNull();
+        } else {
+          expect(drained).toHaveBeenCalledOnce();
+          expect(isFree()).toBe(true);
+          expect(sibling?.state).toBe(fault === 'after effect' ? 'active' : undefined);
+          staging.afterStaged = null;
+          unregister();
+          ref.current = null;
+          vi.mocked(loadDocumentFile).mockClear();
+          vi.mocked(globalThis.createImageBitmap).mockClear();
+          // A fresh user request succeeds after the exact release, including a diagnostic after the effect.
+          await addUntilPublished('fresh.png');
+        }
+      } finally {
+        documentLease?.release();
+        sibling?.release();
+        createSpy.mockRestore();
+        unregister();
+        ref.current = null;
+      }
+    }
+  );
 
   it('keeps the custody when the refusal path itself throws before its cleanup ran, and does not call the add undone', async () => {
     mount();
