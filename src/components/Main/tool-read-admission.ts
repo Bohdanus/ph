@@ -1,9 +1,8 @@
-// What a tool does before it stages or reads a raster of its own, and with what it made for that read.
+// What a tool does before it stages or reads a raster of its own.
 import { checkedAdd, checkedMul } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
 import { getWorkspaceLedger } from '../../contexts/open-admission-gate.ts';
 import { pageView } from '../../contexts/open-physical-scope.ts';
 import type { RasterCommandRefusal } from '../../hooks/raster-command-refusal.ts';
-import { releaseCanvas } from '../../util/release-canvas.ts';
 
 export type ToolReadAdmission =
   Readonly<{ ok: true; release: () => void }> | Readonly<{ ok: false; refusal: RasterCommandRefusal }>;
@@ -60,14 +59,6 @@ export function admitToolRead(tool: string, workingSetBytes: number): ToolReadAd
     if (!admitted) releasePage();
   }
 }
-
-/** A raster made for one read. A reset that fails stays owed to the page, which refuses heavy work until it is confirmed. */
-export const retireScratch = (canvas: { width: number; height: number }) => {
-  pageView().retire(canvas, () => {
-    releaseCanvas(canvas);
-    return canvas.width === 0 && canvas.height === 0;
-  });
-};
 
 /** Bytes for `rasters` whole RGBA copies of a picture and `perPixel` bytes of working arrays. A planning estimate, not a measurement. */
 export const toolWorkingSetBytes = (

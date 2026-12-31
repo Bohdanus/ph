@@ -22,7 +22,8 @@ import {
 } from '../../tools/redEye.ts';
 import { RasterCommandNotice } from '../ToolbarsRight/RasterCommandNotice.tsx';
 import type { RasterCommandRefusal } from '../../hooks/raster-command-refusal.ts';
-import { admitToolRead, retireScratch, toolWorkingSetBytes } from './tool-read-admission.ts';
+import { retireScratch } from '../../contexts/retire-scratch.ts';
+import { admitToolRead, toolWorkingSetBytes } from './tool-read-admission.ts';
 
 type RedEyeToolAreaProps = { className?: string };
 
