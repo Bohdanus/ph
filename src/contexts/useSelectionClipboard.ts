@@ -39,7 +39,7 @@ import { assertWithinDocumentPixelBudget } from './raster-utils.ts';
 import { loadDocumentFile } from './image-load-save-utils.ts';
 import { preflightBmpFile } from './bmp-utils.ts';
 import { ClipboardImageTurnedAway, readImageFromClipboard } from '../util/clipboard.ts';
-import { discardFilterGalleryDraftsBeforeLayerCommand } from '../hooks/filter-gallery-draft.ts';
+import { discardFilterGalleryDraftsBeforeLayerCommand, hasPendingGalleryDraft } from '../hooks/filter-gallery-draft.ts';
 import { beginLayerWork } from '../hooks/layer-work.ts';
 
 const SELECTION_LAYER_NAME = 'Selection copy';
@@ -73,6 +73,12 @@ const CLIPBOARD_PIN_REFUSAL: RasterCommandRefusal = {
 const STALLED_COPY_REFUSAL: RasterCommandRefusal = {
   code: 'over-memory-budget',
   message: 'Not copied: memory used by a clipboard copy could not be released. Reload the page to continue.',
+};
+
+/** What Copy says while the canvas shows a Filter Gallery draft. Not a failure: the shortcut does not log it. */
+const GALLERY_DRAFT_COPY_REFUSAL: RasterCommandRefusal = {
+  code: 'filter-draft-pending',
+  message: 'Apply or cancel the filter before copying.',
 };
 
 /** What Layer via Copy says when memory from an earlier snapshot it could not publish is still held. */
@@ -466,6 +472,12 @@ export const useSelectionClipboard = () => {
     // Explicit Copy names a selection by ID; use its current geometry even when another selection is active.
     const target = (state.selections ?? []).find((candidate) => candidate.id === requested.id);
     if (!target || !canCopyFrom(canvasRef.current)) return false;
+    // PEWORK-2046: the canvas shows the draft, so a copy would keep pixels that Cancel discards. Asked before anything is
+    // retried, claimed or allocated, and the draft and the previous entry are left as they are.
+    if (hasPendingGalleryDraft(state)) {
+      reportAppendRefusal(GALLERY_DRAFT_COPY_REFUSAL, commandStatusScope(state));
+      return false;
+    }
     const scope: DocumentRequestScope = { documentId: state.documentId, documentRevision: state.documentRevision };
     if (refusedWhileRetirementOwed(STALLED_COPY_REFUSAL, commandStatusScope(state))) return false;
     const owner = pageView().holdHeavy('selection Copy');

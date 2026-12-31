@@ -18,7 +18,7 @@ import {
   type RasterCommandRefusal,
   type RasterCommandResult,
 } from './raster-command-refusal.ts';
-import { commandStatusScope, useScopedCommandFailure } from './command-status-store.ts';
+import { commandStatusScope, useScopedCommandFailure, retireCommandRefusal } from './command-status-store.ts';
 import {
   isFilterGalleryPreview,
   ownsPreviewSlot,
@@ -194,6 +194,8 @@ export const useFilterGallery = ({
   // so it runs before `CurrentToolProvider` rehydrates the tool args from the remembered stack.
   useLayoutEffect(() => {
     discardStaleDraft();
+    // PEWORK-2046: with no draft left, a refused Copy's reason is no longer true. Cancel changes no scope that would hide it.
+    if (!draftRef.current) retireCommandRefusal('filter-draft-pending');
   });
 
   // The tool switch discards the draft before it commits (`goToTool`), and an unmount for any other
@@ -204,6 +206,7 @@ export const useFilterGallery = ({
     const unregister = registerFilterGalleryDraftOwner({
       discard: (emptyPanel) => discardDraft(emptyPanel),
       holdsDraft: () => draftRef.current !== null,
+      holdsGalleryDraft: (current) => draftRef.current !== null && sameDraftDocument(draftRef.current, current),
       preview: () => {
         const draft = draftRef.current;
         if (!draft) return null;
@@ -214,6 +217,7 @@ export const useFilterGallery = ({
       mountedRef.current = false;
       unregister();
       discardDraft(false);
+      retireCommandRefusal('filter-draft-pending');
     };
   }, [discardDraft, previewLayers]);
 

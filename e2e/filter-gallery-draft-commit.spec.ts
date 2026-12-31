@@ -13,11 +13,13 @@ import {
   entries,
   expectLayers,
   historyRows,
+  layerRow,
   layerRows,
   openFilterGallery,
   openSplitImage,
   previewInvertOnA,
   readPoints,
+  selectLayer,
   settledHistoryCount,
   twoLayers,
 } from './helpers/filter-gallery-layers';
@@ -131,35 +133,92 @@ test.describe('Layer commands discard a Filter Gallery draft instead of recordin
   });
 });
 
+const copyRefusal = (page: Page) => page.getByTestId('footer-command-status');
+const REFUSAL = 'Apply or cancel the filter before copying.';
+
 /**
- * PEWORK-1348: plain Copy takes what the canvas shows, and a gallery draft is on the canvas. This states what happens
- * today, not what is wanted: Layer via Copy discards the draft first, plain Copy does not. If Copy comes to take the
- * committed pixels, or to refuse, the pasted layer shows cyan and the last expectation flips.
+ * PEWORK-2046: plain Copy takes what the canvas shows, and a gallery draft is on the canvas, so Copy is refused while the
+ * draft is pending. Layer via Copy, above, discards the draft instead.
  */
 test.describe('Plain Copy with a Filter Gallery draft on the canvas', () => {
-  test.describe.configure({ timeout: DEFAULT_TEST_TIMEOUT_MS * 2 });
+  test.describe.configure({ timeout: DEFAULT_TEST_TIMEOUT_MS * 3 });
 
-  test('today: Copy takes the draft, and Paste after Cancel brings the discarded pixels back', async ({
+  test('Copy is refused until Apply or Cancel, keeps the earlier clipboard, and works again after either', async ({
     page,
   }, testInfo) => {
-    const { before: opened } = await twoLayers(page, testInfo);
+    const { a, b } = await twoLayers(page, testInfo);
+    const hideB = () => layerRow(page, b).getByRole('button', { name: 'Hide layer' }).click();
+    const showB = () => layerRow(page, b).getByRole('button', { name: 'Show layer' }).click();
+    // An earlier Copy taken with B hidden (cyan | blue) differs from the draft (red | yellow) and from the accepted
+    // document (cyan | yellow), so each Paste below names the Copy it came from.
+    await hideB();
+    await expectLayers(page, { a: CYAN, b: BLUE }, 'B is hidden');
     await page.keyboard.press(`${MOD}+a`);
-    await expect(historyRows(page), 'Select All records its selection state').toHaveCount(opened + 1);
+    await page.keyboard.press(`${MOD}+c`);
+    await showB();
+    await expectLayers(page, { a: CYAN, b: YELLOW }, 'B is shown again');
     const before = await settledHistoryCount(page);
     await previewInvertOnA(page);
 
     await page.keyboard.press(`${MOD}+c`);
-    await expect(entries(page), 'Copy leaves the draft in the gallery').toHaveCount(1);
-    await expect(historyRows(page), 'Copy records nothing').toHaveCount(before);
+    await expect(copyRefusal(page), 'the refusal says why').toHaveText(REFUSAL);
+    await expect(entries(page), 'the draft stays in the gallery').toHaveCount(1);
+    await expectLayers(page, { a: RED, b: YELLOW }, 'the draft still previews');
+    await expect(historyRows(page), 'the refused Copy records nothing').toHaveCount(before);
 
     await cancel(page).click();
     await expectLayers(page, { a: CYAN, b: YELLOW }, 'Cancel discards the draft');
-    await expect(historyRows(page), 'Cancel records nothing').toHaveCount(before);
+    await expect(copyRefusal(page), 'the reason leaves with the draft').toHaveCount(0);
+    await page.keyboard.press(`${MOD}+v`);
+    await expect(layerRows(page)).toHaveCount(4);
+    await expect(historyRows(page), 'one state: the pasted layer').toHaveCount(before + 1);
+    await expectLayers(page, { a: CYAN, b: BLUE }, 'the clipboard still holds the earlier Copy');
+    await page.keyboard.press(`${MOD}+z`);
+    await expect(layerRows(page)).toHaveCount(3);
 
+    await page.keyboard.press(`${MOD}+c`);
+    await hideB();
+    await expectLayers(page, { a: CYAN, b: BLUE }, 'B is hidden before the Paste');
+    await page.keyboard.press(`${MOD}+v`);
+    await expect(layerRows(page)).toHaveCount(4);
+    await expectLayers(page, { a: CYAN, b: YELLOW }, 'a Copy after Cancel holds the accepted pixels');
+    await page.keyboard.press(`${MOD}+z`);
+    await expect(layerRows(page)).toHaveCount(3);
+    await showB();
+    await expectLayers(page, { a: CYAN, b: YELLOW }, 'back to the two layers');
+
+    // Undoing a Paste does not choose A again, and the draft goes on the active layer.
+    await selectLayer(page, a);
+    const beforeApply = await settledHistoryCount(page);
+    await previewInvertOnA(page);
+    await page.keyboard.press(`${MOD}+c`);
+    await expect(copyRefusal(page)).toHaveText(REFUSAL);
+    await apply(page).click();
+    await expect(historyRows(page), 'Apply records the filter').toHaveCount(beforeApply + 1);
+    await expect(copyRefusal(page), 'the reason leaves with the draft').toHaveCount(0);
+    await page.keyboard.press(`${MOD}+c`);
+    await page.keyboard.press(`${MOD}+z`);
+    await expectLayers(page, { a: CYAN, b: YELLOW }, 'the filter is undone');
+    await page.keyboard.press(`${MOD}+v`);
+    await expect(layerRows(page)).toHaveCount(4);
+    await expectLayers(page, { a: RED, b: YELLOW }, 'a Copy after Apply holds the applied pixels');
+  });
+
+  test('a selection tool’s Copy button takes the accepted pixels: choosing the tool discards the draft', async ({
+    page,
+  }, testInfo) => {
+    await twoLayers(page, testInfo);
+    await page.keyboard.press(`${MOD}+a`);
+    const before = await settledHistoryCount(page);
+    await previewInvertOnA(page);
+
+    await page.keyboard.press('m');
+    await expectLayers(page, { a: CYAN, b: YELLOW }, 'leaving the gallery discards the draft');
+    await page.getByRole('button', { name: 'Copy', exact: true }).click();
     await page.keyboard.press(`${MOD}+v`);
 
     await expect(layerRows(page)).toHaveCount(4);
     await expect(historyRows(page), 'one state: the pasted layer').toHaveCount(before + 1);
-    await expectLayers(page, { a: RED, b: YELLOW }, 'the pasted layer holds the draft that Cancel discarded');
+    await expectLayers(page, { a: CYAN, b: YELLOW }, 'the draft never reached the clipboard');
   });
 });
