@@ -2302,7 +2302,11 @@ export async function loadDocumentFile(file: File, options: LoadDocumentOptions 
     const { loadAvifFile } = await import('./avif-utils.ts');
     stillWanted();
     if (pageView().retryUnsettledMemory()) throw new Error('Physical memory retirement is unsettled');
-    return { fileName: file.name, image: takeIfWanted(await loadAvifFile(file)) };
+    const image = await (isWanted ? loadAvifFile(file, stillWanted) : loadAvifFile(file)).catch((error: unknown) => {
+      stillWanted();
+      throw error;
+    });
+    return { fileName: file.name, image: takeIfWanted(image) };
   }
   if (isIcoFile(file, signature)) {
     const { loadIcoFile } = await import('./ico-utils.ts');
