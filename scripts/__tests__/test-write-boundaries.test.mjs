@@ -688,9 +688,10 @@ const REVIEWED = {
   },
   'install-hook.test.mjs': {
     scope: 'Hook files live in a unique temporary directory that is removed afterwards; the spawned reader only reads.',
-    scopeExtension: 'The fixture also contains a decoy victim and a planted symlink.',
-    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 subprocess:spawn=1`,
-    patternExtension: `filesystem-write:symlinkSync=1 filesystem-write:writeFileSync=1`,
+    scopeExtension:
+      'The fixture also contains decoy victims, planted symbolic and hard links, and throwaway repositories with their own installer copy and no inherited Git environment.',
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 subprocess:spawn=1 subprocess:spawnSync=1`,
+    patternExtension: `filesystem-write:symlinkSync=6 filesystem-write:writeFileSync=5 filesystem-write:mkdirSync=5 filesystem-write:chmodSync=2 filesystem-write:linkSync=1 filesystem-write:cpSync=1`,
   },
   'orphan-branches.test.mjs': {
     scope:
