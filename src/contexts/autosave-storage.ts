@@ -35,8 +35,10 @@ export interface AutosaveRecord {
 
 type DbState =
   | { status: 'unavailable' }
-  | { status: 'opening'; ready: Promise<IDBDatabase> }
+  | { status: 'opening'; ready: Promise<IDBDatabase>; reopening: boolean }
   | { status: 'ready'; db: IDBDatabase }
+  /** The browser closed the connection under the page and it is not open again. The next use tries. */
+  | { status: 'closed' }
   | { status: 'error'; error: Error };
 
 let dbState: DbState = { status: 'unavailable' };
@@ -54,45 +56,97 @@ function getIndexedDb(): IDBFactory | undefined {
 
 const indexedDb = getIndexedDb();
 
-if (indexedDb) {
+const REOPEN_AFTER_CLOSE_MS = [0, 250, 2_000] as const;
+
+/** What a reopen failed with, kept per attempt: by the time a caller sees it, another attempt may be under way. */
+const reopenFailures = new WeakSet<Error>();
+
+/**
+ * A first open that fails stays failed, so the caller learns it once. A failed reopen is tried again by the next use:
+ * the page has already had a working database, and giving up would stop autosave until a reload.
+ */
+function openDatabase(factory: IDBFactory, reopening: boolean): Promise<IDBDatabase> | undefined {
+  const failed = (error: Error): DbState => {
+    if (!reopening) return { status: 'error', error };
+    reopenFailures.add(error);
+    return { status: 'closed' };
+  };
   let request: IDBOpenDBRequest | undefined;
+  let refused = new Error('IndexedDB open failed without a request');
   try {
-    request = indexedDb.open(DB_NAME, DB_VERSION);
+    request = factory.open(DB_NAME, DB_VERSION);
   } catch (cause) {
-    dbState = {
-      status: 'error',
-      error: cause instanceof Error ? cause : new Error('IndexedDB open failed', { cause }),
+    refused = cause instanceof Error ? cause : new Error('IndexedDB open failed', { cause });
+  }
+
+  if (!request) {
+    dbState = failed(refused);
+    if (reopening) throw refused;
+    return undefined;
+  }
+
+  const opening = request;
+  const ready = new Promise<IDBDatabase>((resolve, reject) => {
+    opening.onupgradeneeded = () => {
+      opening.result.createObjectStore(STORE_NAME, { keyPath: 'key' });
     };
-  }
+    opening.onsuccess = () => {
+      const db = opening.result;
+      // Clearing site data, or a storage backend that drops the connection, leaves this handle unusable for good.
+      db.onclose = () => {
+        dbState = { status: 'closed' };
+        reopenAfterClose(factory, REOPEN_AFTER_CLOSE_MS);
+      };
+      dbState = { status: 'ready', db };
+      resolve(db);
+    };
+    opening.onerror = () => {
+      const error = new Error(opening.error?.message ?? 'IndexedDB open failed');
+      dbState = failed(error);
+      reject(error);
+    };
+  });
+  // Opening can fail before a caller requests the database. Mark the shared promise observed;
+  // callers still receive the same rejection through getDb().
+  void ready.catch(() => undefined);
+  dbState = { status: 'opening', ready, reopening };
+  return ready;
+}
 
-  if (!request && dbState.status !== 'error') {
-    dbState = { status: 'error', error: new Error('IndexedDB open failed without a request') };
-  }
+/**
+ * Opens again after the browser closed the connection, so that it is normally ready before the next write. Never from
+ * inside the close event: Chrome aborts an open issued there while site data is being cleared. The later delays cover a
+ * backend that is not back yet; after them, the next use tries again and reports the failure.
+ */
+function reopenAfterClose(factory: IDBFactory, delays: readonly number[]): void {
+  const [delay, ...later] = delays;
+  if (delay === undefined) return;
+  setTimeout(() => {
+    // A use may have started an attempt of its own.
+    if (dbState.status !== 'closed') return;
+    try {
+      void openDatabase(factory, true)?.catch(() => reopenAfterClose(factory, later));
+    } catch {
+      reopenAfterClose(factory, later);
+    }
+  }, delay);
+}
 
-  if (request) {
-    const ready = new Promise<IDBDatabase>((resolve, reject) => {
-      request.onupgradeneeded = () => {
-        request.result.createObjectStore(STORE_NAME, { keyPath: 'key' });
-      };
-      request.onsuccess = () => {
-        const db = request.result;
-        dbState = { status: 'ready', db };
-        resolve(db);
-      };
-      request.onerror = () => {
-        const error = new Error(request.error?.message ?? 'IndexedDB open failed');
-        dbState = { status: 'error', error };
-        reject(error);
-      };
-    });
-    // Opening can fail before a caller requests the database. Mark the shared promise observed;
-    // callers still receive the same rejection through getDb().
-    void ready.catch(() => undefined);
-    dbState = { status: 'opening', ready };
-  }
+if (indexedDb) openDatabase(indexedDb, false);
+
+/**
+ * A save never waits for a reopen (PEWORK-1955): what its caller checked just before the call (the slot grant, the
+ * recovery hold, that no newer state has taken its place) may not hold once the wait ends. It fails instead, with
+ * nothing written. Nothing tries it again, so that state is stored only by a later save (PEWORK-281).
+ */
+function refuseWhileReopening(): void {
+  if (dbState.status === 'closed' && indexedDb) openDatabase(indexedDb, true);
+  if (dbState.status !== 'opening' || !dbState.reopening) return;
+  throw new Error('The autosave database is being reopened; nothing was written');
 }
 
 async function getDb(): Promise<IDBDatabase> {
+  if (dbState.status === 'closed' && indexedDb) openDatabase(indexedDb, true);
   if (dbState.status === 'ready') return dbState.db;
   if (dbState.status === 'error') throw dbState.error;
   if (dbState.status === 'opening') return dbState.ready;
@@ -100,6 +154,7 @@ async function getDb(): Promise<IDBDatabase> {
 }
 
 export async function saveAutosave(record: AutosaveRecord): Promise<void> {
+  refuseWhileReopening();
   const db = await getDb();
   return new Promise((resolve, reject) => {
     const transaction = db.transaction(STORE_NAME, 'readwrite');
@@ -160,7 +215,9 @@ export async function clearAutosave(): Promise<void> {
   let db: IDBDatabase;
   try {
     db = await getDb();
-  } catch {
+  } catch (error) {
+    // A reopen that failed leaves a copy that may well be there, so the caller hears of it.
+    if (error instanceof Error && reopenFailures.has(error)) throw error;
     // An unavailable database has no clearable record; transaction failures below still propagate.
     return;
   }

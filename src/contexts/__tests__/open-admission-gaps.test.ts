@@ -266,23 +266,29 @@ describe('PEWORK-628 S3 open ticket: gaps', () => {
     ledger.assertConsistent();
   });
 
-  it('a disposal whose asset close throws still returns the open charge, and reports the disposal failure', () => {
+  it('a disposal whose asset close throws holds the open charge until the close is confirmed (PEWORK-1664)', () => {
     const { ledger, registry, open } = ticketSetup();
+    let closeFails = true;
     registry.registerBaseline(
       'doc',
       {
         width: 1,
         height: 1,
         close: () => {
-          throw new Error('close failed');
+          if (closeFails) throw new Error('close failed');
         },
       } as unknown as ImageBitmap,
       { ownership: 'adopt' }
     );
     expect(open().adopt('doc', fakeBitmap(10, 10), 10, 10).ok).toBe(true);
     expect(() => registry.disposeDocument('doc')).toThrow('close failed');
+    // The registry cannot tell which of the document's charges pays for which bitmap, so all of them wait.
+    expect(ledger.snapshot()).toMatchObject({ liveBytes: BYTES, liveAllocations: 1 });
+    expect(registry.releaseFailures).toEqual([expect.objectContaining({ documentId: 'doc' })]);
+
+    closeFails = false;
+    expect(registry.retryFailedRetirements()).toBe(0);
     expect(ledger.snapshot()).toMatchObject({ liveBytes: 0, liveAllocations: 0, availableBytes: 10_000 });
-    expect(registry.releaseFailures).toEqual([]);
   });
 });
 

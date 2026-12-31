@@ -2039,6 +2039,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     };
   }, [presentationScope]);
 
+  const releaseEnded = () =>
+    new Promise<void>((resolve) => {
+      const stop = pageView().watchReleaseEnd(() => {
+        stop();
+        resolve();
+      });
+    });
   const publishDurablePresentation = async (
     state: StoreData,
     document: DurableDocument,
@@ -2155,6 +2162,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         if (!allowLegacySelector) publishRecord({ status: 'legacy-fallback', cursor: durableCursor, reason: 'stale' });
         return { status: 'stale', reason: 'stale', cursor: durableCursor };
       }
+      // The page is held from here, as it always was, but no native work starts while a release callback runs: the accepting
+      // dispatch asks for this from inside its own release phase. Once the outermost phase has closed the state is judged again,
+      // so an intent that a newer edit has overtaken allocates nothing and lets the queued newest one start.
+      if (pageView().releaseExecuting()) await releaseEnded();
       assertFresh();
       composite = await composeDurableDocument(replay, {
         documentId: state.documentId,

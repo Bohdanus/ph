@@ -458,6 +458,8 @@ describe('durable Store presentation and foreground ownership (PEWORK-1750)', ()
       let overlap: { starts: number; nativePending: boolean } | undefined;
       let accepted: ReturnType<typeof logicalState> | undefined;
       try {
+        // The composition starts once the release of the accepted edit has ended, not on the stack of the dispatch (PEWORK-1672).
+        await vi.waitFor(() => expect(compose.mock.results.length).toBeGreaterThan(0));
         const composition = compose.mock.results[0]?.value;
         if (!composition) throw new Error('the accepted edit did not start background composition');
         await port.waitForStart(composition);
@@ -938,6 +940,8 @@ describe('PEDEC-50: accepted append may not start optional composition over budg
       expect(getWorkspaceLedger()).toBe(ledger);
       expect(ledger.snapshot().availableBytes).toBe(available);
       editor.append();
+      // With room the composition starts once the release of the accepted edit has ended (PEWORK-1672); wait for it, then for it to settle.
+      if (available > 0) await vi.waitFor(() => expect(compose).toHaveBeenCalled());
       await act(async () => {
         await Promise.allSettled(compose.mock.results.map(({ value }) => value));
       });

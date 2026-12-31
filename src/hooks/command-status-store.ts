@@ -126,6 +126,11 @@ export const retireAppendRefusal = (): void => {
   if (current?.append) clearCommandStatus();
 };
 
+/** Retires the stored reason if it has this code, for a reason whose cause ended without the scope changing. */
+export const retireCommandRefusal = (code: RasterCommandRefusal['code']): void => {
+  if (current?.refusal.code === code) clearCommandStatus();
+};
+
 /**
  * Retires the stored reason if it was reported in `scope`, the scope the app has just left. A scope that is merely
  * different is not enough to drop it: a reason reported for the scope being entered, or a later one, is kept.

@@ -61,7 +61,44 @@ export type HeavyResource = Readonly<{
   current(): boolean;
   finish(): void;
 }>;
-type HeavyEntry = { label: string; accepting: boolean; children: Set<object> };
+/** What a pending or active operation (a semantic command that owns the page) keeps in its heavy entry. */
+type OperationState = {
+  /** Waiting for the optional holder that was there first: no child is attached and no native work starts. */
+  pending: boolean;
+  /** Ended for good: released, or the page was reset. */
+  ended: boolean;
+  readonly waiters: Set<(outcome: OperationOutcome) => void>;
+};
+type HeavyEntry = {
+  label: string;
+  accepting: boolean;
+  children: Set<object>;
+  /** Heavy work that an operation may wait for, because its result is optional (a background presentation). */
+  optional?: boolean;
+  operation?: OperationState;
+};
+
+/**
+ * How a command that waited for the page was released from waiting: `ready` (it holds the page and no earlier holder remains, and
+ * the owed memory was retried once more), `debt` (unsettled memory remains: the command must end truthfully; it still holds the
+ * page until it releases), `ended` (released, or the page was reset: nothing is held for it).
+ */
+export type OperationOutcome = 'ready' | 'debt' | 'ended';
+/** Why a command could not take the page. */
+export type OperationRefusal = 'topology' | 'custody' | 'operation' | 'heavy' | 'debt';
+/**
+ * The page held for one semantic command. `owner` is its heavy owner: a composer attaches private children to it, and none is
+ * attached while the operation is pending. Releasing ends the operation only; an earlier holder is never released by it.
+ */
+export type HeldOperation = Readonly<{
+  owner: HeavyRelease;
+  /** Whether it still holds the page: false once released, or once the page was reset. */
+  isHeld(): boolean;
+  pending(): boolean;
+  whenReady(notify: (outcome: OperationOutcome) => void): void;
+  release(): void;
+}>;
+export type OperationResult = Readonly<{ held: HeldOperation }> | Readonly<{ refused: OperationRefusal }>;
 
 /** Set by the class body, so the helpers meant for tests can reach the private fields without being members of the class. */
 let clearScope: (scope: OpenPhysicalScope) => void;
@@ -117,6 +154,8 @@ export class OpenPhysicalScope {
    * one that only releases, while in any other phase a release-only topology command (the retirement of a parked photo) may.
    */
   readonly #phases = new Set<{ readonly retirement: boolean }>();
+  /** Who is told, after the outermost release phase has closed, that the page no longer runs a release callback. */
+  readonly #releaseEndWatchers = new Set<() => void>();
   #admittingProducer = false;
   /**
    * The one topology command (Add, Switch, Close, Park, retire) that holds the page right now, whichever Store it belongs to. It is
@@ -143,8 +182,10 @@ export class OpenPhysicalScope {
       scope.#refusalWatchers.clear();
       scope.#running.length = 0;
       scope.#topology = null;
+      scope.#endOperations();
       scope.#heavy.clear();
       scope.#phases.clear();
+      scope.#releaseEndWatchers.clear();
     };
     delegateAsDecoder = (scope, fn) => {
       const [token] = scope.#decoding.keys();
@@ -308,8 +349,9 @@ export class OpenPhysicalScope {
   /**
    * The delegation rule, without the release phase: outside a delegation, only while nothing decodes; inside one, only while
    * the innermost delegation holds a custody that still decodes and its permission still holds. A permission that throws does not hold.
-   * Acquiring heavy custody and a publication's own topology step ask this, not `admitsWrites`: they are not Store writes, and the
-   * Store takes heavy custody for the presentation of an edit it accepted while the release of that edit is still running.
+   * Acquiring heavy custody and a publication's own topology step ask this, not `admitsWrites`: they are not Store writes. The Store
+   * takes the page for the presentation of an edit it accepted while that edit's release is still running, so that nothing begins
+   * in between; it starts no native work until `watchReleaseEnd` says the release is over. An Open's own publication may take it too.
    */
   #delegationAdmits(): boolean {
     // Inside a delegation only the innermost one speaks, and there is no idle fallback: a publication whose custody ended in the
@@ -406,7 +448,7 @@ export class OpenPhysicalScope {
    * page's questions is refused, until the returned release is called. Refused (null) while a file holds the page (outside its own
    * publication) or a topology command does. Releasing twice, or after a reset, is harmless.
    */
-  holdHeavy(label: string): HeavyRelease | null {
+  holdHeavy(label: string, options?: Readonly<{ optional?: boolean }>): HeavyRelease | null {
     if (this.#checkingMemory || this.#admittingProducer || this.#topology !== null || this.#heavy.size > 0) return null;
     this.#admittingProducer = true;
     try {
@@ -415,7 +457,7 @@ export class OpenPhysicalScope {
       if (this.retryUnsettledMemory()) return null;
       if ((this.#decoding.size > 0 || this.#reserved.size > 0) && !this.#insideValidDelegation()) return null;
       if (this.#topology !== null || this.#heavy.size > 0 || this.#retirements.size > 0) return null;
-      const entry: HeavyEntry = { label, accepting: true, children: new Set() };
+      const entry: HeavyEntry = { label, accepting: true, children: new Set(), optional: options?.optional === true };
       this.#heavy.add(entry);
       const release = (() => {
         entry.accepting = false;
@@ -429,7 +471,128 @@ export class OpenPhysicalScope {
   }
 
   #finishHeavy(entry: HeavyEntry): void {
-    if (!entry.accepting && entry.children.size === 0 && this.#heavy.delete(entry)) this.notifyIdle(entry);
+    if (entry.accepting || entry.children.size > 0 || !this.#heavy.delete(entry)) return;
+    if (entry.operation) this.#settleWaiters(entry, 'ended');
+    this.#promoteOperation();
+    // An operation that took over from this entry still holds the page: it is not idle, and nobody is told so.
+    if (this.#heavy.size === 0) this.notifyIdle(entry);
+  }
+
+  /**
+   * Holds the page for one semantic command (a History command, say). Refused, with the reason, while a topology command or a memory
+   * check holds the page, while a file reserves or decodes, while another operation exists, while heavy work that is not optional
+   * runs, or while unsettled memory stays owed after one more retry. While an optional holder (a background presentation) is still
+   * composing, the operation is pending: it holds the page, no producer is admitted and no child is attached, and `whenReady` says
+   * when the holder has let go. It does not queue: a second operation is refused, and releasing a pending one removes only itself.
+   */
+  holdOperation(label: string): OperationResult {
+    // `reentrant`: another producer is being admitted right now (the first look only; the second runs under this one's own flag).
+    const refusal = (reentrant: boolean): OperationRefusal | null => {
+      if (this.#checkingMemory || (reentrant && this.#admittingProducer) || this.#topology !== null) return 'topology';
+      for (const held of this.#heavy) {
+        if (held.operation) return 'operation';
+        if (!held.optional) return 'heavy';
+      }
+      if ((this.#decoding.size > 0 || this.#reserved.size > 0) && !this.#insideValidDelegation()) return 'custody';
+      return null;
+    };
+    const first = refusal(true);
+    if (first) return { refused: first };
+    this.#admittingProducer = true;
+    try {
+      // Retry debt before acquiring, then ask again: the retry can invoke external code.
+      if (this.retryUnsettledMemory()) return { refused: 'debt' };
+      const second = refusal(false);
+      if (second) return { refused: second };
+      if (this.#retirements.size > 0) return { refused: 'debt' };
+      const operation: OperationState = { pending: this.#heavy.size > 0, ended: false, waiters: new Set() };
+      const entry: HeavyEntry = { label, accepting: true, children: new Set(), operation };
+      this.#heavy.add(entry);
+      const owner = (() => {
+        if (operation.ended) return;
+        operation.ended = true;
+        entry.accepting = false;
+        this.#settleWaiters(entry, 'ended');
+        this.#finishHeavy(entry);
+      }) as HeavyRelease;
+      this.#heavyOwners.set(owner, entry);
+      return {
+        held: Object.freeze({
+          owner,
+          isHeld: () => !operation.ended,
+          pending: () => operation.pending && !operation.ended,
+          whenReady: (notify: (outcome: OperationOutcome) => void) => {
+            if (operation.ended) {
+              this.#tell(notify, 'ended');
+              return;
+            }
+            operation.waiters.add(notify);
+            if (!operation.pending) this.#scheduleReady(entry, false);
+          },
+          release: owner,
+        }),
+      };
+    } finally {
+      this.#admittingProducer = false;
+    }
+  }
+
+  /** Once no other heavy entry remains, the pending operation holds the page for real and its waiters are told, from a microtask. */
+  #promoteOperation(): void {
+    if (this.#heavy.size !== 1) return;
+    const [entry] = this.#heavy;
+    if (!entry?.operation?.pending || entry.operation.ended) return;
+    entry.operation.pending = false;
+    this.#scheduleReady(entry, true);
+  }
+
+  /** Never from inside the release that freed the page: its caller may be in a dispatch or a release phase of its own. */
+  #scheduleReady(entry: HeavyEntry, retryDebt: boolean): void {
+    queueMicrotask(() => {
+      const operation = entry.operation;
+      if (!operation || operation.ended || operation.pending || !this.#heavy.has(entry)) return;
+      if (this.releaseExecuting()) {
+        // A release callback runs: ask again when the page says it is over.
+        const stop = this.watchReleaseEnd(() => {
+          stop();
+          this.#scheduleReady(entry, retryDebt);
+        });
+        return;
+      }
+      const owed = retryDebt && (this.retryUnsettledMemory() || this.#retirements.size > 0);
+      this.#settleWaiters(entry, owed ? 'debt' : 'ready');
+    });
+  }
+
+  #settleWaiters(entry: HeavyEntry, outcome: OperationOutcome): void {
+    const waiters = entry.operation ? [...entry.operation.waiters] : [];
+    entry.operation?.waiters.clear();
+    for (const notify of waiters) this.#tell(notify, outcome);
+  }
+
+  /** From a microtask, and a notice that throws does not keep the others from being told. */
+  #tell(notify: (outcome: OperationOutcome) => void, outcome: OperationOutcome): void {
+    queueMicrotask(() => {
+      try {
+        notify(outcome);
+      } catch (error) {
+        try {
+          console.error('Open: the notice that an operation can proceed failed', error);
+        } catch {
+          // The sink failed; the others are still told.
+        }
+      }
+    });
+  }
+
+  /** A reset of the page: every operation is over, and a waiter is told so rather than left waiting. */
+  #endOperations(): void {
+    for (const entry of this.#heavy) {
+      if (!entry.operation || entry.operation.ended) continue;
+      entry.operation.ended = true;
+      entry.accepting = false;
+      this.#settleWaiters(entry, 'ended');
+    }
   }
 
   /**
@@ -442,6 +605,7 @@ export class OpenPhysicalScope {
     const entry = this.#heavyOwners.get(owner);
     if (
       !entry?.accepting ||
+      entry.operation?.pending ||
       !this.#heavy.has(entry) ||
       this.#reserved.size ||
       this.#decoding.size ||
@@ -455,6 +619,7 @@ export class OpenPhysicalScope {
     let started = false;
     const current = () =>
       entry.accepting &&
+      !entry.operation?.pending &&
       this.#heavy.has(entry) &&
       entry.children.has(child) &&
       !this.#reserved.size &&
@@ -498,7 +663,42 @@ export class OpenPhysicalScope {
     const phase = { retirement };
     this.#phases.add(phase);
     return () => {
-      this.#phases.delete(phase);
+      if (this.#phases.delete(phase) && this.#phases.size === 0) this.#announceReleaseEnd();
+    };
+  }
+
+  /**
+   * Tells the watchers that no release callback runs, from a microtask: never while the callback that just ended is still
+   * unwinding (its caller may be inside the very dispatch that opened the phase), and only if the page is still free by then.
+   * A watcher is told once per outermost close and must ask again what it needs; one that throws does not stop the others.
+   */
+  #announceReleaseEnd(): void {
+    if (this.#releaseEndWatchers.size === 0) return;
+    queueMicrotask(() => {
+      if (this.releaseExecuting()) return;
+      for (const notify of [...this.#releaseEndWatchers]) {
+        try {
+          notify();
+        } catch (error) {
+          try {
+            console.error('Open: the notice that a release ended failed', error);
+          } catch {
+            // The sink failed; the others are still told.
+          }
+        }
+      }
+    });
+  }
+
+  /**
+   * Asks to be told, once the outermost release phase has closed, that the page runs no release callback. The notice is a hint to
+   * ask again (an optional presentation that was put off, say), never a grant, and it is not given while another phase is open.
+   * Returns the function that stops it. A reset of the page forgets every watcher.
+   */
+  watchReleaseEnd(notify: () => void): () => void {
+    this.#releaseEndWatchers.add(notify);
+    return () => {
+      this.#releaseEndWatchers.delete(notify);
     };
   }
 
@@ -665,6 +865,7 @@ export type PageView = Pick<
   | 'heavyHeld'
   | 'admitsWrites'
   | 'releaseExecuting'
+  | 'watchReleaseEnd'
   | 'beginRelease'
   | 'runRelease'
   | 'topologyHeld'

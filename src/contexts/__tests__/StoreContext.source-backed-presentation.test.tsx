@@ -208,7 +208,8 @@ describe('source-backed create presentation', () => {
     const reconcile = vi.spyOn(registry, 'reconcileDocumentAssets');
     probe.create(layer);
     expect(probe.store().durableDiagnostics).toEqual([]);
-    expect(compose).toHaveBeenCalledTimes(1);
+    // The composition starts when the release of the accepted edit has ended, not on the stack of the dispatch (PEWORK-1672).
+    await vi.waitFor(() => expect(compose).toHaveBeenCalledTimes(1));
     expect(reconcile.mock.invocationCallOrder[0]).toBeLessThan(compose.mock.invocationCallOrder[0]);
     expect(probe.store().renderSelector.source).toBe('legacy');
     expect(probe.store().history).toHaveLength(2);
@@ -313,7 +314,7 @@ describe('source-backed create presentation', () => {
     const { composite } = compositeFor({ ...probe.store().layers, [first.id]: first });
 
     probe.create(first);
-    expect(compose).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(compose).toHaveBeenCalledTimes(1));
     probe.create(added('image', 'later', 2));
 
     expect(compose).toHaveBeenCalledTimes(1);
@@ -345,11 +346,13 @@ describe('source-backed create presentation', () => {
 
   it('discards a completed create when its document was replaced', async () => {
     const pending = deferred<DurableComposite>();
-    vi.spyOn(compositor, 'composeDurableDocument').mockReturnValue(pending.promise);
+    const compose = vi.spyOn(compositor, 'composeDurableDocument').mockReturnValue(pending.promise);
     const probe = mount();
     const layer = added('image');
     const { composite } = compositeFor({ ...probe.store().layers, [layer.id]: layer });
     probe.create(layer);
+    // The composition is running when the document is replaced (it starts once the release of the accepted edit has ended).
+    await vi.waitFor(() => expect(compose).toHaveBeenCalledTimes(1));
     probe.replace('replacement');
     await act(async () => {
       pending.resolve(composite);

@@ -468,6 +468,27 @@ describe('workspace carousel thumbnails', () => {
     expect(tiles()).toEqual(['red 256x128', 'blue 256x128']);
   });
 
+  it('frees the copies it holds when the carousel goes', async () => {
+    const create = document.createElement.bind(document);
+    const made: HTMLCanvasElement[] = [];
+    vi.spyOn(document, 'createElement').mockImplementation(((tag: string) => {
+      const element = create(tag);
+      if (tag === 'canvas') made.push(element as HTMLCanvasElement);
+      return element;
+    }) as typeof document.createElement);
+    mount();
+    await open('doc-a', 'red');
+    await add('doc-b', 'blue');
+    await pastDebounce();
+    const held = () => made.filter((canvas) => canvas.width === THUMBNAIL_MAX_EDGE);
+    expect(held()).toHaveLength(2);
+
+    cleanup();
+    await act(async () => {});
+
+    expect(held()).toEqual([]);
+  });
+
   it('drops the copy of a photo that is no longer open', () => {
     const derivatives = new Derivatives();
     const a = { id: 'session-a', data: { documentId: 'doc-a' } };
@@ -645,6 +666,31 @@ describe('workspace carousel thumbnails', () => {
     await repaintA();
     await pastDebounce();
     expect(tiles()).toEqual([expected, 'blue 256x128']);
+  });
+
+  it('frees the copy of a photo closed back to one while a second cannot be opened', async () => {
+    vi.stubEnv('VITE_ENABLE_SECOND_PHOTO_OPEN', 'false');
+    const create = document.createElement.bind(document);
+    const made: HTMLCanvasElement[] = [];
+    vi.spyOn(document, 'createElement').mockImplementation(((tag: string) => {
+      const element = create(tag);
+      if (tag === 'canvas') made.push(element as HTMLCanvasElement);
+      return element;
+    }) as typeof document.createElement);
+    const held = () => made.filter((canvas) => canvas.width === THUMBNAIL_MAX_EDGE);
+    mount();
+    await open('doc-a', 'red');
+    await add('doc-b', 'blue');
+    await pastDebounce();
+    const [closed] = held();
+    expect(pixels.get(closed!)).toBe('blue');
+
+    await act(async () => {
+      await handle.owner.closePhoto(sessionAt(1), async () => 'discard');
+    });
+    await settle();
+
+    expect([closed!.width, closed!.height]).toEqual([0, 0]);
   });
 
   it('copies and encodes nothing for one photo while a second cannot be opened', async () => {

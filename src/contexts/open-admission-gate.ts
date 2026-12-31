@@ -15,7 +15,7 @@ import { PNG_HEADER_BYTES } from '../engine/memory/png-open-preflight.ts';
 import { getExportMemoryPolicy, isExportMemoryGateActive } from './export-memory-gate.ts';
 
 /**
- * The shared workspace ledger, or null when the memory gate is inactive (no policy, or one that is not `qualified`;
+ * The shared workspace ledger, or null when the memory gate is inactive (no policy, or one that is neither `qualified` nor an estimated preview;
  * the same predicate export uses). Null means: callers open ungated exactly as today; they must not refuse and must
  * not invent a budget or a ledger.
  */

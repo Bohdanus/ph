@@ -369,6 +369,21 @@ describe('who can reach the delegation', () => {
     expect(users).toEqual([join('src', 'contexts', 'StoreContext.tsx')]);
   });
 
+  it('takes the page for a semantic command only through the editor authority, and lets nothing call itself optional yet', () => {
+    // An operation waits for heavy work that said it was optional, so who may say so is a decision, and each caller is a reviewed
+    // one: today there is none, and the Store's background presentation joins in the increment that gives it a reason to.
+    const operations = productionModules()
+      .filter((path) => !path.endsWith('open-physical-scope.ts'))
+      .filter((path) => /\bholdOperation\(/.test(readFileSync(path, 'utf8')))
+      .sort();
+    expect(operations).toEqual([join('src', 'contexts', 'editor-authority.ts')]);
+    const optional = productionModules()
+      .filter((path) => !path.endsWith('open-physical-scope.ts'))
+      .filter((path) => /\boptional:\s*true\b/.test(readFileSync(path, 'utf8')))
+      .sort();
+    expect(optional).toEqual([]);
+  });
+
   it('spends a result receipt only in the Store, at the commit that publishes the file', () => {
     // The import asks a receipt and carries it; nothing but the Store's replacement can accept a result. Any mention of the opener,
     // however it is imported or re-exported, is a use of it.
@@ -380,6 +395,20 @@ describe('who can reach the delegation', () => {
     // A blanket re-export would hand the opener on without naming it, so no module re-exports the lane.
     const reExporters = productionModules().filter((path) =>
       /export\s*\*\s*(?:as\s+\w+\s*)?from\s*['"][^'"]*open-decode-lane/.test(readFileSync(path, 'utf8'))
+    );
+    expect(reExporters).toEqual([]);
+  });
+
+  it('proves an append backing only for the append that publishes it', () => {
+    // `claimAppendBacking` is one-shot: any other holder of a charge, an owner and a bitmap that asked would spend it, and the real
+    // publisher would then be refused. Only the append itself (and the module that issues the proof) names it.
+    const claimers = productionModules()
+      .filter((path) => /\bclaimAppendBacking\b/.test(readFileSync(path, 'utf8')))
+      .sort();
+    expect(claimers).toEqual([join('src', 'contexts', 'append-admission.ts'), join('src', 'contexts', 'useLayer.ts')]);
+    // A blanket re-export would hand the claim on without naming it.
+    const reExporters = productionModules().filter((path) =>
+      /export\s*\*\s*(?:as\s+\w+\s*)?from\s*['"][^'"]*append-admission/.test(readFileSync(path, 'utf8'))
     );
     expect(reExporters).toEqual([]);
   });

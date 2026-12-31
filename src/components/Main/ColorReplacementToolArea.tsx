@@ -13,7 +13,6 @@ import {
   isColorReplacementMode,
   type ColorReplacementToolArgs,
 } from '../../tools/colorReplacement.ts';
-import { releaseCanvas } from '../../util/release-canvas.ts';
 import type { Point } from '../../contexts/general-types.ts';
 import type { Layer } from '../../contexts/layer-types.ts';
 import { sameLayerExceptPresentation } from '../../contexts/layer-presentation.ts';
@@ -21,11 +20,13 @@ import type { DocumentFrame } from '../../contexts/document-frame.ts';
 import {
   ProcessorStagingBudgetError,
   processorPresentationBounds,
+  describeProcessorStaging,
   stageProcessorInput,
   type ProcessorStaging,
 } from '../../contexts/presentation-evaluator.ts';
 import { canvasToDocumentPoint, documentFrameEquals, documentFrameFromSize } from '../../contexts/document-frame.ts';
 import { RasterCommandNotice } from '../ToolbarsRight/RasterCommandNotice.tsx';
+import { admitToolRead, busyToolRefusal, retireScratch } from './tool-read-admission.ts';
 import type { RasterCommandRefusal } from '../../hooks/raster-command-refusal.ts';
 
 type ColorReplacementToolAreaProps = {
@@ -55,17 +56,39 @@ const OVER_BUDGET_NOTICE: RasterCommandRefusal = Object.freeze({
   code: 'over-pixel-limit',
   message: `Color Replacement works on layers up to ${COLOR_REPLACEMENT_MAX_STAGING_PIXELS.toLocaleString()} pixels, and this layer is larger. Nothing was changed.`,
 });
+const BUSY_NOTICE = busyToolRefusal('Color Replacement');
 const SIZE_NOTICE_ID = 'color-replacement-size-notice';
 
 /**
  * The pixels of a staged presentation, read once. A raster staged only for this read is given back here, before anything
  * else runs; `own`, the layer's bitmap, is what staging hands through when it makes none, and is left alone.
  */
-const readStaged = (staged: ProcessorStaging, own: NonNullable<Layer['bitmap']>): ImageData | null => {
+const readStaged = (
+  staged: ProcessorStaging,
+  own: NonNullable<Layer['bitmap']>,
+  region?: { x: number; y: number; width: number; height: number }
+): ImageData | null => {
   try {
-    return readLayerImageData(staged.bitmap, staged.rasterSize);
+    return readLayerImageData(staged.bitmap, staged.rasterSize, region, retireScratch);
   } finally {
-    if (staged.bitmap !== own) releaseCanvas(staged.bitmap as OffscreenCanvas);
+    if (staged.bitmap !== own) retireScratch(staged.bitmap as OffscreenCanvas);
+  }
+};
+
+/**
+ * False when the geometry alone proves a press misses the raster, so nothing is allocated for it. A layer that cannot be
+ * described is left for staging to refuse and report.
+ */
+const mayHitRaster = (layer: Layer, bitmap: NonNullable<Layer['bitmap']>, point: Point): boolean => {
+  try {
+    const { rasterSize } = describeProcessorStaging(layer, bitmap, {
+      maxPixelCount: COLOR_REPLACEMENT_MAX_STAGING_PIXELS,
+    });
+    const x = Math.floor(point.x);
+    const y = Math.floor(point.y);
+    return x >= 0 && y >= 0 && x < rasterSize.width && y < rasterSize.height;
+  } catch {
+    return true;
   }
 };
 
@@ -106,11 +129,11 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
    */
   const noticeScope = (layerId: string) => `${store.documentId}\u0000${layerId}\u0000${args.toolName}`;
   const scopeKey = noticeScope(activeLayerId ?? '');
-  const [sizeNotice, setSizeNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ scope: string; refusal: RasterCommandRefusal } | null>(null);
   const [sizeNoticeScope, setSizeNoticeScope] = useState(scopeKey);
   if (sizeNoticeScope !== scopeKey) {
     setSizeNoticeScope(scopeKey);
-    setSizeNotice(null);
+    setNotice(null);
   }
   const pointsRef = useRef<Point[]>([]);
   const gestureModeRef = useRef<'idle' | 'sample' | 'replace'>('idle');
@@ -187,12 +210,12 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
   const stageLayerPresentation = (layer: Layer, bitmap: NonNullable<Layer['bitmap']>): ProcessorStaging | null => {
     try {
       const staged = stageProcessorInput(layer, bitmap, { maxPixelCount: COLOR_REPLACEMENT_MAX_STAGING_PIXELS });
-      if (sizeNotice !== null) setSizeNotice(null);
+      if (notice !== null) setNotice(null);
       return staged;
     } catch (error) {
       if (error instanceof ProcessorStagingBudgetError) {
         // Not `scopeKey`: a drag keeps the layer it began on, which may no longer be the active one at the release.
-        setSizeNotice(noticeScope(layer.id));
+        setNotice({ scope: noticeScope(layer.id), refusal: OVER_BUDGET_NOTICE });
         return null;
       }
       console.error(
@@ -202,6 +225,37 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
       );
       return null;
     }
+  };
+
+  /**
+   * Takes the page before anything is staged or read, or refuses visibly: during a release, an Open, a topology command,
+   * other heavy work, or while earlier memory is still owed (PEWORK-2055).
+   */
+  const admitRead = (layerId: string) => {
+    const owner = admitToolRead('Color Replacement read');
+    if (!owner) setNotice({ scope: noticeScope(layerId), refusal: BUSY_NOTICE });
+    else if (notice !== null) setNotice(null);
+    return owner;
+  };
+
+  /** The colour under `point`, read as that one pixel: the staged raster is addressed one-to-one. */
+  const sampleLayerPixel = (layer: Layer, bitmap: NonNullable<Layer['bitmap']>, point: Point) => {
+    if (!mayHitRaster(layer, bitmap, point)) return null;
+    const staged = stageLayerPresentation(layer, bitmap);
+    if (!staged) return null;
+
+    const imageData = readStaged(staged, bitmap, {
+      x: Math.floor(point.x),
+      y: Math.floor(point.y),
+      width: 1,
+      height: 1,
+    });
+    if (!imageData) {
+      console.error(COLOR_REPLACEMENT_READBACK_UNAVAILABLE, `${args.toolName} cannot read the active layer's pixels`);
+      return null;
+    }
+
+    return samplePixelAt(imageData, { x: 0, y: 0 });
   };
 
   /** Canvas space to the presented raster's local frame, the space the processor reads. */
@@ -306,24 +360,21 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
       return;
     }
 
-    const staged = stageLayerPresentation(activeLayer, bitmap);
-    if (!staged) return;
+    const owner = admitRead(activeLayer.id);
+    if (!owner) return;
+    try {
+      const sampled = sampleLayerPixel(activeLayer, bitmap, layerPoint);
+      // Outside the layer, or a fully transparent pixel: no colour to remember, so the tool stays in
+      // its asking state rather than arming itself with a colour the user never chose.
+      if (!sampled || sampled.a === 0) return;
 
-    const imageData = readStaged(staged, bitmap);
-    if (!imageData) {
-      console.error(COLOR_REPLACEMENT_READBACK_UNAVAILABLE, `${args.toolName} cannot read the active layer's pixels`);
-      return;
+      // `patchToolArgs`, not `setToolArgs`: this is a tool SETTING the user picks by clicking, the
+      // same channel Tolerance and Limits travel on, and `util/settings.ts`'s arm for this tool omits
+      // it — so switching away and back returns the tool to asking, which is what Photoshop does.
+      patchToolArgs('color-replacement', { sampleColor: sampled });
+    } finally {
+      owner();
     }
-
-    const sampled = samplePixelAt(imageData, layerPoint);
-    // Outside the layer, or a fully transparent pixel: no colour to remember, so the tool stays in
-    // its asking state rather than arming itself with a colour the user never chose.
-    if (!sampled || sampled.a === 0) return;
-
-    // `patchToolArgs`, not `setToolArgs`: this is a tool SETTING the user picks by clicking, the
-    // same channel Tolerance and Limits travel on, and `util/settings.ts`'s arm for this tool omits
-    // it — so switching away and back returns the tool to asking, which is what Photoshop does.
-    patchToolArgs('color-replacement', { sampleColor: sampled });
   };
 
   const handlePointerMove = (event: PointerEvent<HTMLDivElement>) => {
@@ -397,9 +448,14 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
 
       return createColorReplacementPlan(imageData, commitArgs) !== null;
     };
-    if (!hasReplacementPlan()) return;
-
-    updateLayerByTool({ id: gesture.layerId, toolArgs: commitArgs });
+    // One owner from the read to the committed edit.
+    const owner = admitRead(gesture.layerId);
+    if (!owner) return;
+    try {
+      if (hasReplacementPlan()) updateLayerByTool({ id: gesture.layerId, toolArgs: commitArgs });
+    } finally {
+      owner();
+    }
   };
 
   const handlePointerCancel = (event: PointerEvent<HTMLDivElement>) => {
@@ -412,7 +468,7 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
   // tolerance scan plus flood per move. A cheaper overlay that painted the brush swath regardless
   // of tolerance would show colour over pixels the commit is about to leave alone, which is a worse
   // lie than none. The commit happens on pointer-up, like the fill tools'.
-  const showSizeNotice = sizeNotice === scopeKey && args.toolName === 'color-replacement';
+  const shownNotice = notice?.scope === scopeKey && args.toolName === 'color-replacement' ? notice.refusal : null;
 
   return (
     <div
@@ -424,9 +480,9 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
       onLostPointerCapture={handlePointerCancel}
       style={{ userSelect: 'none' }}
     >
-      {showSizeNotice ? (
+      {shownNotice ? (
         <div className="pointer-events-none absolute left-2 top-2 z-10">
-          <RasterCommandNotice id={SIZE_NOTICE_ID} refusal={OVER_BUDGET_NOTICE} />
+          <RasterCommandNotice id={SIZE_NOTICE_ID} refusal={shownNotice} />
         </div>
       ) : null}
     </div>
