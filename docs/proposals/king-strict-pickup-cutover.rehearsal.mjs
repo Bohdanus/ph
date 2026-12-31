@@ -55,9 +55,7 @@ for (const profile of ['legacy preimage', 'tactical preimage']) {
     await assert.rejects(db.exec(cutover), /strict dispatch admission must be staged/);
     await db.exec('rollback');
     await db.exec('alter table agents enable trigger dispatch_agent_serialization');
-    await db.exec(
-      'alter function public.claim_work_item(text,uuid,interval) set search_path to public, pg_temp'
-    );
+    await db.exec('alter function public.claim_work_item(text,uuid,interval) set search_path to public, pg_temp');
     await assert.rejects(db.exec(cutover), /pickup, claim or strict validator definition drifted/);
     await db.exec('rollback');
     await db.exec('alter function public.claim_work_item(text,uuid,interval) set search_path to public');
@@ -80,8 +78,7 @@ for (const profile of ['legacy preimage', 'tactical preimage']) {
       false
     );
     await db.exec('set role service_role');
-    const pickup = async (handle) =>
-      (await db.query('select public.pickup($1) as result', [handle])).rows[0].result;
+    const pickup = async (handle) => (await db.query('select public.pickup($1) as result', [handle])).rows[0].result;
     const valid = await pickup('fixture-aligned');
     assert.equal(valid.code, 'PEWORK-73');
     assert.equal(valid.scope.state, 'In progress');
@@ -111,20 +108,11 @@ for (const profile of ['legacy preimage', 'tactical preimage']) {
       ),
       /dependency PEWORK-71/
     );
-    assert.equal(
-      (await db.query("select state from work_items where code='PEWORK-71'")).rows[0].state,
-      'Done'
-    );
-    assert.equal(
-      (await db.query("select state from work_items where code='PEWORK-84'")).rows[0].state,
-      'Proposed'
-    );
+    assert.equal((await db.query("select state from work_items where code='PEWORK-71'")).rows[0].state, 'Done');
+    assert.equal((await db.query("select state from work_items where code='PEWORK-84'")).rows[0].state, 'Proposed');
     await db.exec('reset role');
     assert.equal((await db.query('select count(*)::int as n from dispatch_claim_admissions')).rows[0].n, 2);
-    console.log(
-      profile,
-      'selection, evidence, ACL, shared direct claim checks, final-state rollback, receipts passed'
-    );
+    console.log(profile, 'selection, evidence, ACL, shared direct claim checks, final-state rollback, receipts passed');
   } finally {
     await db.close();
   }

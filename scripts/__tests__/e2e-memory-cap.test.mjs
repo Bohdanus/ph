@@ -37,7 +37,10 @@ function readIfPresent(path) {
 function workerState({ pid, start }) {
   const stat = readIfPresent('/proc/' + pid + '/stat');
   if (stat === null) return 'gone';
-  const fields = stat.slice(stat.lastIndexOf(')') + 2).trim().split(/\s+/);
+  const fields = stat
+    .slice(stat.lastIndexOf(')') + 2)
+    .trim()
+    .split(/\s+/);
   if (!/^\d+$/.test(fields[19] ?? '')) throw new Error('Unrecognized worker stat');
   if (fields[19] !== start) return 'reused';
   if (fields[0] === 'Z' || fields[0] === 'X') return 'exited';
