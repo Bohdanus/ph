@@ -11,6 +11,7 @@ import { composeDocumentSample, drawLayersToCanvas } from './layer-renderer.ts';
 import { documentSampleStack, requiresDocumentSample } from '../tools/documentSample.ts';
 import { foregroundAdmits } from './foreground-authority.ts';
 import { HistoryReplayEntryError, replayHistory } from './history-replay.ts';
+import { contentFrameAfterGrowth, RasterFrameMismatchError, runInRecordedFrame } from './raster-frame.ts';
 import {
   NEW_LAYER_ACTION,
   OPEN_DOCUMENT_ACTION,
@@ -200,10 +201,10 @@ export function selectHistoryPanelProjection(input: HistoryPanelProjectionInput)
   return { source: 'durable', rows: Object.freeze(durableRows) };
 }
 
-/** Whether replay stopped because a layer's recorded place is gone, however the error was wrapped on the way. */
-function refusedForMissingAnchor(error: unknown): boolean {
+/** Whether replay stopped for this reason, however the error was wrapped on the way. */
+function refusedFor(error: unknown, matches: (cause: Error) => boolean): boolean {
   for (let cause = error; cause instanceof Error; cause = cause.cause) {
-    if (cause instanceof MissingInsertionAnchorError) return true;
+    if (matches(cause)) return true;
   }
   return false;
 }
@@ -483,14 +484,20 @@ export const useHistory = () => {
                 : undefined;
               let processed: ToolResult;
               try {
-                processed = processor.imageProcessor({
-                  bitmap: staged.bitmap,
-                  size: staged.rasterSize,
-                  ...(staged.backing ? { backing: staged.backing.canvas } : {}),
-                  ...(documentSample ? { documentSample } : {}),
-                  layerOrigin: { x: staged.bounds.x, y: staged.bounds.y },
-                  layerExtent: { width: staged.bounds.width, height: staged.bounds.height },
-                })(args);
+                processed = runInRecordedFrame(
+                  context.rasterFrame,
+                  layer.contentFrame,
+                  {
+                    bitmap: staged.bitmap,
+                    size: staged.rasterSize,
+                    ...(staged.backing ? { backing: staged.backing.canvas } : {}),
+                    ...(documentSample ? { documentSample } : {}),
+                    layerOrigin: { x: staged.bounds.x, y: staged.bounds.y },
+                    layerExtent: { width: staged.bounds.width, height: staged.bounds.height },
+                  },
+                  args,
+                  (params) => processor.imageProcessor(params)(args)
+                );
               } finally {
                 // Composited for this one stroke; no result borrows it.
                 if (documentSample) releaseCanvas(documentSample.bitmap as OffscreenCanvas);
@@ -503,8 +510,10 @@ export const useHistory = () => {
               // re-evaluated a transform and a filter the canvas already carried, at the layer's
               // original `pos` instead of the evaluated one. The disabled entries survive, so
               // `toggleDisabled()` still governs them.
+              const contentFrame = contentFrameAfterGrowth(layer.contentFrame, staged.bounds, patch);
               replayed = holdRaster({
                 ...layer,
+                ...(contentFrame ? { contentFrame } : {}),
                 pos: patch ? { ...staged.bounds, ...patch } : { ...staged.bounds },
                 operations: operationsRetainedAfterBake(layer),
                 source: undefined,
@@ -749,15 +758,18 @@ export const useHistory = () => {
         console.error('History replay: reporting the unavailable presentation failed after the rollback', statusError);
       }
       // The durable status is not shown to users; say why the click did nothing (PEWORK-1882).
-      if (refusedForMissingAnchor(error)) {
-        reportCommandRefusal(
-          {
-            code: 'history-anchor-missing',
+      const refusal = refusedFor(error, (cause) => cause instanceof MissingInsertionAnchorError)
+        ? {
+            code: 'history-anchor-missing' as const,
             message: 'History was not changed: a later layer would lose its place in the stack without that step.',
-          },
-          commandStatusScope(getCurrentState())
-        );
-      }
+          }
+        : refusedFor(error, (cause) => cause instanceof RasterFrameMismatchError)
+          ? {
+              code: 'history-raster-changed' as const,
+              message: "History was not changed: a later edit would not fit the layer's pixels without that step.",
+            }
+          : null;
+      if (refusal) reportCommandRefusal(refusal, commandStatusScope(getCurrentState()));
       if (attemptId !== null && !unverified) {
         let finalized: boolean | undefined;
         try {

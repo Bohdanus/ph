@@ -303,6 +303,7 @@ function durableEntryShapeProblem(value: unknown): string | null {
       break;
     case 'apply-raster-processor':
       requiredOperationKeys = ['kind', 'layerId', 'processorId', 'version', 'args'];
+      optionalOperationKeys = ['rasterFrame'];
       operationShapeReason = 'the durable apply-raster-processor operation does not have the canonical shape';
       break;
     case 'set-document-frame':
@@ -1587,7 +1588,8 @@ function retainedToolOperationProblem(
   }
 
   if (operation.kind === 'apply-raster-processor') {
-    if (!hasCanonicalKeys(operation, ['kind', 'layerId', 'processorId', 'version', 'args'])) {
+    const keys = ['kind', 'layerId', 'processorId', 'version', 'args', ...(entry.rasterFrame ? ['rasterFrame'] : [])];
+    if (!hasCanonicalKeys(operation, keys)) {
       return 'the durable apply-raster-processor operation does not have the canonical shape';
     }
     if (operation.processorId !== legacyArgs.toolName) {
@@ -1600,6 +1602,9 @@ function retainedToolOperationProblem(
     if (typeof expected === 'string') return expected;
     if (operation.version !== expected) {
       return 'the durable processor version does not match the version the legacy entry recorded';
+    }
+    if (entry.rasterFrame && !sameJsonValue(operation.rasterFrame, entry.rasterFrame)) {
+      return 'the durable recorded raster does not match the legacy entry';
     }
     return sameJsonValue(operation.args, legacyArgs)
       ? null

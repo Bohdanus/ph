@@ -40,6 +40,12 @@ import {
   getSortedLayersArray,
   insertLayerRecordAfter,
 } from './layer-utils.ts';
+import {
+  contentFrameAfterGrowth,
+  contentFrameAfterScale,
+  recordRasterFrame,
+  type RasterFrame,
+} from './raster-frame.ts';
 import { composeDocumentSample, drawLayerSource, drawLayersToCanvas } from './layer-renderer.ts';
 import { markPaintedDocument, paintedDocument } from './painted-document.ts';
 import { createSmudgePreviewSession, type SmudgePreviewSession } from '../tools/smudge-preview-session.ts';
@@ -1104,6 +1110,8 @@ export const useLayers = () => {
       bitmap: rebuilt.bitmap,
       tmpCanvas: rebuilt.tmpCanvas,
       presentationBounds: null,
+      // A new source is a new raster: no earlier growth or scale places anything in it (PEWORK-2027).
+      contentFrame: undefined,
     };
   };
 
@@ -1284,6 +1292,8 @@ export const useLayers = () => {
     // window. The synchronous store may still contain a presentation-only publication from a prior
     // event; `renderSnapshotIsCurrent` admits that case, and the owned commit is rebased onto the
     // latest layer record below so caches on unrelated layers are preserved.
+    // Read before the flush consumes the preview.
+    const rasterFrame = previewLayersRef.current[id]?.rasterFrame;
     const committedLayers = commitDirtyTool(true, id, { baseLayers: initialState.layers });
     if (committedLayers === null) return refuse();
     const latestState = getCurrentState();
@@ -1313,7 +1323,12 @@ export const useLayers = () => {
     const outgoingLayers = { ...latestState.layers, [id]: committedLayerWithCurrentCache };
     const committedArgs = normalizeCommittedToolArgs(committedLayerWithCurrentCache, toolArgs, latestLayer);
     if (!committedArgs) return refuse();
-    const item = { layerId: id, actionName: TOOL_ACTION, args: committedArgs } as const;
+    const item = {
+      layerId: id,
+      actionName: TOOL_ACTION,
+      args: committedArgs,
+      ...(rasterFrame ? { rasterFrame } : {}),
+    } as const;
     let planned: ReturnType<typeof planHistoryAppend> | undefined;
     try {
       planned = planHistoryAppend({
@@ -1702,7 +1717,7 @@ export const useLayers = () => {
     // asks for a cache promotion.
     const pendingPresentations = new Map<LayerId, Layer>();
 
-    const pendingToolEdits: Array<{ layerId: LayerId; args: ToolArgs | object }> = [];
+    const pendingToolEdits: Array<{ layerId: LayerId; args: ToolArgs | object; rasterFrame?: RasterFrame }> = [];
     // A Filter Gallery draft is not a pending edit: only its Apply commits it (PEWORK-240). An
     // unscoped flush that did not discard it first (export, the autosave snapshot) leaves the
     // exact record an open gallery's draft installed out of the layers it returns and the history
@@ -1774,7 +1789,8 @@ export const useLayers = () => {
       hasPreviewLayers = true;
       if (preview.toolArgs) {
         const committedArgs = normalizeCommittedToolArgs(layer, preview.toolArgs, liveLayer);
-        if (committedArgs) pendingToolEdits.push({ layerId: id, args: committedArgs });
+        if (committedArgs)
+          pendingToolEdits.push({ layerId: id, args: committedArgs, rasterFrame: preview.rasterFrame });
       }
       if (layer.tmpCanvas) pendingPresentations.set(id, layer);
     }
@@ -1808,6 +1824,7 @@ export const useLayers = () => {
             layerId: pendingEdit.layerId,
             actionName: TOOL_ACTION,
             args: pendingEdit.args,
+            ...(pendingEdit.rasterFrame ? { rasterFrame: pendingEdit.rasterFrame } : {}),
           } as const;
           let planned: ReturnType<typeof planHistoryAppend> | undefined;
           try {
@@ -2282,9 +2299,16 @@ export const useLayers = () => {
       const { move, resize } = toolArgs as RepositionToolArgs;
       const positionPatch = resize ?? move;
       if (!positionPatch) return false;
+      const pos = { ...layer.pos, ...positionPatch };
+      const contentFrame = contentFrameAfterScale(
+        layer.contentFrame,
+        pos.width / layer.pos.width,
+        pos.height / layer.pos.height
+      );
       const previewLayer = {
         ...layer,
-        pos: { ...layer.pos, ...positionPatch },
+        pos,
+        ...(contentFrame ? { contentFrame } : {}),
         tmpCanvas: null,
         presentationBounds: null,
       };
@@ -2392,15 +2416,28 @@ export const useLayers = () => {
     const rasterBoundary = commit === 'raster' || (isTransformArgs(toolArgs) && toolArgs.trapezoid !== 0);
     const bakedPresentation = rasterBoundary && input !== null && input.presentationIsBaked;
     const publishedPosition = bakedPresentation && input ? input.bounds : layer.pos;
+    // A raster step records the raster its args address, and any growth moves the layer's first raster inside it.
+    const rasterFrame =
+      commit === 'raster' && input ? recordRasterFrame(layer.contentFrame, input.rasterSize, toolArgs) : undefined;
+    const contentFrame =
+      commit === 'raster' && input
+        ? contentFrameAfterGrowth(layer.contentFrame, input.bounds, positionPatch)
+        : undefined;
     const previewLayer = {
       ...layer,
+      ...(contentFrame ? { contentFrame } : {}),
       pos: positionPatch ? { ...publishedPosition, ...positionPatch } : { ...publishedPosition },
       ...(bakedPresentation ? { operations: operationsRetainedAfterBake(layer) } : {}),
       ...(commit === 'raster' || (isTransformArgs(toolArgs) && toolArgs.trapezoid !== 0) ? { source: undefined } : {}),
       tmpCanvas: canvas,
       presentationBounds: null,
     };
-    installPreview(id, { layer: previewLayer, baseLayer: previewBaseLayer, toolArgs });
+    installPreview(id, {
+      layer: previewLayer,
+      baseLayer: previewBaseLayer,
+      toolArgs,
+      ...(rasterFrame ? { rasterFrame } : {}),
+    });
     releaseWorkingSurfaces(canvas);
 
     drawAllLayers();

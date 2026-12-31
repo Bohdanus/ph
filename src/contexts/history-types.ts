@@ -7,6 +7,7 @@ import type { AffineTransform } from './affine-transform.ts';
 import type { DocumentFrameCommand } from './history-model.ts';
 import type { ResampleMethod } from './image-size.ts';
 import type { ResolutionChange } from './document-resolution.ts';
+import type { RasterFrame } from './raster-frame.ts';
 
 export type DocumentFrameHistoryArgs = {
   previousFrame?: DocumentFrame;
@@ -41,6 +42,11 @@ export type NewHistoryItem = {
    * (`src/tools/processorVersions.ts`).
    */
   processorVersion?: number;
+  /**
+   * The raster a tool action's coordinates were recorded in, so a replay over another raster can follow it
+   * (`raster-frame.ts`). Absent for a step that names no raster coordinate.
+   */
+  rasterFrame?: RasterFrame;
 };
 
 export type HistoryItem = NewHistoryItem & {

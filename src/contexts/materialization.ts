@@ -1,3 +1,9 @@
+import {
+  contentFrameAfterGrowth,
+  contentFrameAfterScale,
+  runInRecordedFrame,
+  type ContentFrame,
+} from './raster-frame.ts';
 import { restoreToolRasterBacking } from './raster-processor-backing.ts';
 import { assertBackingBudget, captureRasterBacking } from './raster-backing.ts';
 import type { BitmapSource, Pos, Size } from './general-types.ts';
@@ -62,6 +68,8 @@ export type ResolvedLayerSourceBitmap = Readonly<{
   borrowed: boolean;
   /** Where the source arrives, when only its pixels could say (`DurablePlacement.start` is `null`). */
   pos?: Pos;
+  /** The content frame the source arrives with, when its earlier state's pixels say it (`raster-frame.ts`). */
+  contentFrame?: ContentFrame;
 }>;
 
 export type MaterializedLayer = Readonly<{
@@ -71,8 +79,11 @@ export type MaterializedLayer = Readonly<{
   visible: boolean;
   opacity: number;
   blendMode: GlobalCompositeOperation;
-  lease: MaterializationLease<Pos>;
+  lease: MaterializationLease<PlacedRaster>;
 }>;
+
+/** Where a materialized raster stands, and where the layer's first raster lies in it (`raster-frame.ts`). */
+type PlacedRaster = Pos & { contentFrame?: ContentFrame };
 
 export type MaterializedDocument = Readonly<{
   replay: DurableReplayResult;
@@ -260,7 +271,19 @@ export async function resolveLayerSourceBitmap(
       const pos = frames && scaleLayerPos(materialized.bounds, frames.previous, frames.next);
       const target = pos ? { width: pos.width, height: pos.height } : size;
       const bitmap = resampleRaster(materialized.bitmap, target, method);
-      return { bitmap, release: () => undefined, size: target, borrowed: false, ...(pos ? { pos } : {}) };
+      const contentFrame = contentFrameAfterScale(
+        materialized.lease.metadata.contentFrame,
+        layer.resampledFrom.factor?.x ?? 1,
+        layer.resampledFrom.factor?.y ?? 1
+      );
+      return {
+        bitmap,
+        release: () => undefined,
+        size: target,
+        borrowed: false,
+        ...(pos ? { pos } : {}),
+        ...(before.placement && contentFrame ? { contentFrame } : {}),
+      };
     } finally {
       materialized.lease.release();
     }
@@ -274,7 +297,15 @@ export async function resolveLayerSourceBitmap(
       // `before`, not `layer`: an edit made after the trim adds a placement to `layer`, whose place is then its own.
       const pos = before.placement ? materialized.bounds : undefined;
       const size = pos ? { width: pos.width, height: pos.height } : layerSize(layer);
-      return { bitmap, release: () => undefined, size, borrowed: false, ...(pos ? { pos } : {}) };
+      const { contentFrame } = materialized.lease.metadata;
+      return {
+        bitmap,
+        release: () => undefined,
+        size,
+        borrowed: false,
+        ...(pos ? { pos } : {}),
+        ...(before.placement && contentFrame ? { contentFrame } : {}),
+      };
     } finally {
       materialized.lease.release();
     }
@@ -511,6 +542,7 @@ function computeMaterializationKey(
     operations,
     pos: layer.snapshot.pos,
     ...(layer.placement ? { placement: layer.placement } : {}),
+    ...(layer.contentFrame ? { contentFrame: layer.contentFrame } : {}),
     affineRevision: operations.filter(
       (operation) => (operation as { kind?: string }).kind === 'apply-affine-transform'
     ),
@@ -545,7 +577,7 @@ export async function materializeLayer(
 ): Promise<MaterializedLayer> {
   assertProducerAuthority(request);
   const key = createMaterializationKey(layer, request);
-  const lease = await request.assetRegistry.materialize({
+  const lease = await request.assetRegistry.materialize<PlacedRaster>({
     key,
     documentId: request.documentId,
     expectedDocumentGeneration: request.baselineAssetGeneration,
@@ -562,11 +594,14 @@ export async function materializeLayer(
       const start = source.pos ?? startPos(layer);
       let size: Size = { width: start.width, height: start.height };
       let origin = { x: start.x, y: start.y };
+      let contentFrame = source.contentFrame ?? layer.contentFrame;
       const settle = (index: number) => {
         const move = layer.placement?.moves[index];
         if (!move) return;
         origin = { x: move.x ?? origin.x, y: move.y ?? origin.y };
-        size = { width: move.width ?? size.width, height: move.height ?? size.height };
+        const next = { width: move.width ?? size.width, height: move.height ?? size.height };
+        contentFrame = contentFrameAfterScale(contentFrame, next.width / size.width, next.height / size.height);
+        size = next;
       };
       let ownsBitmap = !source.borrowed;
       let frameSurface = sharedFrameSurface;
@@ -699,7 +734,7 @@ export async function materializeLayer(
           }
         },
       ];
-      let result: { bitmap: BitmapSource; metadata: Pos };
+      let result: { bitmap: BitmapSource; metadata: PlacedRaster };
       try {
         let retainedOperations: DurableOperation[] = [];
         for (let operationIndex = 0; operationIndex < layer.operations.length; operationIndex++) {
@@ -786,16 +821,22 @@ export async function materializeLayer(
             let processed: BitmapSource | undefined;
             let patch: Partial<Pos> | undefined;
             try {
-              [processed, patch] = processor.imageProcessor({
-                bitmap,
-                size: rasterSize,
-                ...(backing ? { backing: backing.canvas } : {}),
-                ...(composite
-                  ? { documentSample: { bitmap: composite.bitmap, x: composite.frame.x, y: composite.frame.y } }
-                  : {}),
-                layerOrigin: { x: origin.x, y: origin.y },
-                layerExtent: { width: size.width, height: size.height },
-              })(operation.args as ToolArgs);
+              [processed, patch] = runInRecordedFrame(
+                operation.rasterFrame,
+                contentFrame,
+                {
+                  bitmap,
+                  size: rasterSize,
+                  ...(backing ? { backing: backing.canvas } : {}),
+                  ...(composite
+                    ? { documentSample: { bitmap: composite.bitmap, x: composite.frame.x, y: composite.frame.y } }
+                    : {}),
+                  layerOrigin: { x: origin.x, y: origin.y },
+                  layerExtent: { width: size.width, height: size.height },
+                },
+                operation.args,
+                (params) => processor.imageProcessor(params)(operation.args as ToolArgs)
+              );
             } catch (error) {
               disposeAfterFailure([() => composite?.release()]);
               throw error;
@@ -835,6 +876,7 @@ export async function materializeLayer(
                 if (restored !== output && output !== input) closeOwnedBitmap(output);
               },
             ]);
+            contentFrame = contentFrameAfterGrowth(contentFrame, { ...origin, ...size }, patch);
             origin = {
               x: patch?.x ?? origin.x,
               y: patch?.y ?? origin.y,
@@ -885,7 +927,7 @@ export async function materializeLayer(
         if (!request.frame) {
           // Handed to the cache, so the cleanup below must leave it alone.
           ownsBitmap = false;
-          result = { bitmap: presentation, metadata: bounds };
+          result = { bitmap: presentation, metadata: contentFrame ? { ...bounds, contentFrame } : bounds };
         } else {
           const documentFrame = request.frame;
           const paint = (frameContext: ReturnType<typeof context2d>) => {
@@ -949,10 +991,11 @@ export async function materializeLayer(
     lease.release();
     throw error;
   }
+  const { x, y, width, height } = lease.metadata;
   return {
     layerId: layer.snapshot.id,
     bitmap: lease.bitmap,
-    bounds: lease.metadata,
+    bounds: lease.metadata.contentFrame ? { x, y, width, height } : lease.metadata,
     visible: layer.snapshot.visible,
     opacity: layer.snapshot.opacity,
     blendMode: layer.snapshot.blendMode,

@@ -125,6 +125,7 @@ export function createHistoryItem(input: NewHistoryItem, id = uuidv4()): History
     ...(documentSource ? { documentSource } : {}),
     ...(input.args ? { args: cloneArgs(input.args) } : {}),
     ...(processorVersion !== undefined ? { processorVersion } : {}),
+    ...(input.rasterFrame ? { rasterFrame: { ...input.rasterFrame } } : {}),
   };
 
   if (import.meta.env.DEV) {
