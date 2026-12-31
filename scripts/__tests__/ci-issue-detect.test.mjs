@@ -767,7 +767,13 @@ describe('analyzeRun', () => {
   /** Run the analysis of one tail-fallback E2E job against an artifact listing. */
   function lookup(artifacts, runOverrides = {}) {
     const workflowRun = { id: 123, run_attempt: 2, conclusion: 'failure', head_sha: sha, head_branch: 'main' };
-    const job = { id: 456, name: 'e2e (linux, ubuntu-latest, 2, 2, 35, install)', conclusion: 'failure', steps: [] };
+    const job = {
+      id: 456,
+      run_id: 123,
+      name: 'e2e (linux, ubuntu-latest, 2, 2, 35, install)',
+      conclusion: 'failure',
+      steps: [],
+    };
     const { run } = scripted(
       ok({ ...workflowRun, ...runOverrides }),
       jobsPage([job]),
