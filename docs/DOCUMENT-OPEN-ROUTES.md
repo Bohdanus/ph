@@ -132,6 +132,18 @@ The first whole-file read is the decode entry; the `ImageBitmap` is always alloc
 > two, so the route is unavailable by default. Unit coverage is not a measured memory bound and does not make the route
 > safe to enable.
 
+**Opt-in preview (PEWORK-2045).** A development server started with `VITE_MULTI_PHOTO_PREVIEW=true` turns multi-photo
+mode on; a production build never takes it. `contexts/multi-photo-preview.ts` installs one shared budget at startup and
+never replaces a policy already in force: 2 GiB where the browser reports 8 GB of memory, 1 GiB where it reports 4 GB,
+none below that. A browser that reports no memory needs `VITE_MULTI_PHOTO_PREVIEW_BUDGET_MB` (256 to 4096). Beside an
+open photo, File > Open admits static PNG files and File > New creates images up to 8192 pixels a side and 25
+megapixels; the file may be up to 64 MB. The current photo's memory is counted only with the Move or Draw tool selected
+and no selection; otherwise New and Open refuse and say which to change. The policy is marked `estimatedPreview`, never
+`qualified`: the figures are arithmetic, so an admitted photo can still exhaust the tab's memory, and the photo off
+screen has no recovery copy. The editor says so on screen at startup, or says why the preview stayed off. The budget
+also switches on the memory checks of the other operations that use the shared ledger. It is off by default and is not
+the reviewed activation described above.
+
 A development build also accepts a test-only profile (`installTestOnlySecondPhotoProfile`), so that
 `e2e/two-photo-real-journeys.spec.ts` can open a second photo through this route. It states which small PNGs may be
 opened, needs no flag, and measures nothing. A production build refuses it and does not contain its admission code. A
