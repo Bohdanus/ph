@@ -9,7 +9,7 @@ import {
 } from '../../filters/webgl2-filter-runner.ts';
 import { oracleWebGL2Runner } from '../../__tests__/fixtures/oracle-webgl2-runner.ts';
 import type { FilterStack } from '../../filters/filter-stack.ts';
-import { FilterContractError, type FilterStackV2 } from '../../filters/filter-contract.ts';
+import { FilterContractError, replaceByCoverage, type FilterStackV2 } from '../../filters/filter-contract.ts';
 import { createMockImageBitmap } from '../../__tests__/fixtures/canvas.ts';
 import type { BitmapSource } from '../../contexts/general-types.ts';
 import { getFilterDefinition } from '../../filters/filter-registry.ts';
@@ -465,11 +465,15 @@ describe('filter processor', () => {
           },
         })
       );
-      run(medianStack(1), someSelection);
+      const pixels = run(medianStack(1), someSelection);
+      expect(whole).toBe(0);
+      // Positive control: the same counter sees the pure blend's one whole raster, which is also the expected bytes.
+      const expected = replaceByCoverage(seed(), offered, selectionMask.value);
+      expect(whole).toBe(1);
       vi.stubGlobal('Uint8ClampedArray', Real);
 
       expect(hasPrecomputedFilterResult()).toBe(false);
-      expect(whole).toBe(0);
+      expect(pixels).toEqual([...expected]);
       expect(output).toEqual(offered);
     });
 
