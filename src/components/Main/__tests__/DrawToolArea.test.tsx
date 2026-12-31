@@ -453,12 +453,20 @@ describe('DrawToolArea', () => {
       (outcome) => {
         if (outcome === 'no overlap') {
           storeState.selections[0].pos = { x: 0, y: 0, width: 2, height: 2 };
+          // A second speck in the far corner, so the selection's bounds reach both tiles of the
+          // stroke while neither speck reaches the stroke itself.
           storeState.selections[0].points = [
             [
               { x: 0, y: 0 },
               { x: 2, y: 0 },
               { x: 2, y: 2 },
               { x: 0, y: 2 },
+            ],
+            [
+              { x: 297, y: 197 },
+              { x: 299, y: 197 },
+              { x: 299, y: 199 },
+              { x: 297, y: 199 },
             ],
           ];
         }
