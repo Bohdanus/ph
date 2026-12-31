@@ -84,6 +84,42 @@ describe('an operation that holds the page', () => {
     expect(scope.operationHeld()).toBe(false);
   });
 
+  it("keeps saying it while a released operation still drains a child, and stops at the child's last finish", () => {
+    const scope = openPhysicalScope();
+    const operation = held(scope.holdOperation('undo'));
+    const child = beginHeavyResource(operation.owner);
+    expect(child).not.toBeNull();
+    child?.start();
+
+    operation.release();
+    expect(operation.isHeld(), 'it has no authority left').toBe(false);
+    expect(operation.ready()).toBe(false);
+    expect(operation.pending()).toBe(false);
+    expect(scope.operationHeld(), 'the page is not free while its child works').toBe(true);
+    expect(scope.heavyHeld()).toBe(true);
+    expect(refusal(scope.holdOperation('redo')), 'no second command meanwhile').toBe('operation');
+    expect(scope.holdHeavy('export'), 'no producer meanwhile').toBeNull();
+    expect(beginHeavyResource(operation.owner), 'no new child for the old command').toBeNull();
+    expect(child?.current(), 'the child it has is no longer current').toBe(false);
+
+    child?.finish();
+    expect(scope.operationHeld()).toBe(false);
+    expect(scope.heavyHeld()).toBe(false);
+    expect(held(scope.holdOperation('redo')).ready(), 'a fresh command succeeds').toBe(true);
+  });
+
+  it('leaves the page at once when a waiting operation is released before any child, the earlier holder unchanged', () => {
+    const scope = openPhysicalScope();
+    const earlier = scope.holdHeavy('background presentation', { optional: true });
+    const operation = held(scope.holdOperation('undo'));
+    expect(operation.pending()).toBe(true);
+    operation.release();
+    expect(scope.operationHeld(), 'no child was ever attached: nothing drains').toBe(false);
+    expect(scope.heavyHeld(), 'the earlier holder continues').toBe(true);
+    earlier?.();
+    expect(scope.heavyHeld()).toBe(false);
+  });
+
   it('says it no more after a reset of the page', () => {
     const scope = createOpenPhysicalScope();
     held(scope.holdOperation('undo'));
