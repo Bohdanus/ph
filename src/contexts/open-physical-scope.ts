@@ -664,6 +664,15 @@ export class OpenPhysicalScope {
     return this.#heavy.size > 0;
   }
 
+  /**
+   * Whether a semantic command (an operation) holds the page, waiting or not, in any Store. A Store refuses the writes that are not
+   * the command's own while it does: the page is one, so this is asked of the page and not of one provider's flag.
+   */
+  operationHeld(): boolean {
+    for (const entry of this.#heavy) if (entry.operation && !entry.operation.ended) return true;
+    return false;
+  }
+
   // ---- Release phases.
 
   /**
@@ -881,6 +890,7 @@ export type PageView = Pick<
   | 'runningResult'
   | 'holdHeavy'
   | 'heavyHeld'
+  | 'operationHeld'
   | 'admitsWrites'
   | 'releaseExecuting'
   | 'watchReleaseEnd'
