@@ -118,6 +118,7 @@ const ColorReplacement: ToolbarRightComponent = () => {
         <input
           className={SLIDER_CLASS}
           id="color-replacement-size"
+          data-bar-pin
           max="200"
           min="1"
           onChange={handleSizeChange}
@@ -170,6 +171,7 @@ const ColorReplacement: ToolbarRightComponent = () => {
         <input
           className={SLIDER_CLASS}
           id="color-replacement-tolerance"
+          data-bar-pin
           max={COLOR_REPLACEMENT_TOLERANCE_MAX}
           min="0"
           onChange={handleToleranceChange}

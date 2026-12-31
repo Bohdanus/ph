@@ -29,6 +29,7 @@ const PolygonalLasso: React.FC<{}> = () => {
         <button
           type="button"
           aria-label="Fill / Outline"
+          data-bar-pin
           aria-pressed={isFill}
           onClick={handleFillToggle}
           className={`px-3 py-1 rounded border text-sm transition-colors ${
@@ -79,6 +80,7 @@ const PolygonalLasso: React.FC<{}> = () => {
         Feather <span className={TOOLBAR_NUMERIC_READOUT_CLASS}>{featherRadius}px</span>
         <input
           id="polygonal-lasso-feather"
+          data-bar-pin
           type="range"
           min="0"
           max="250"

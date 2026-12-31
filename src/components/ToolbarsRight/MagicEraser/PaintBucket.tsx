@@ -42,22 +42,22 @@ const PaintBucket: ToolbarRightComponent = () => {
   if (!getToolArgs('paint-bucket')) return null;
 
   return (
-    <div className="flex h-full flex-row items-center gap-5">
-      <label htmlFor="paint-bucket-fill" className={FIELD_CLASS}>
-        {/* `toUpperCase` is presentation only: the store's hex is lowercase, and a stable label
-            keeps the readout identical whichever case a colour source wrote it in. The value
-            passed to the processor is the store's own string, untouched. */}
-        Fill <span className={VALUE_CLASS}>{color.toUpperCase()}</span>
-        <select id="paint-bucket-fill" className={SELECT_CLASS} defaultValue="foreground">
-          <option value="foreground">Foreground</option>
-          <option value="pattern" disabled>
-            Pattern
-          </option>
-        </select>
-      </label>
-
-      <BucketBar />
-    </div>
+    <BucketBar
+      leading={
+        <label htmlFor="paint-bucket-fill" className={FIELD_CLASS}>
+          {/* `toUpperCase` is presentation only: the store's hex is lowercase, and a stable label
+              keeps the readout identical whichever case a colour source wrote it in. The value
+              passed to the processor is the store's own string, untouched. */}
+          Fill <span className={VALUE_CLASS}>{color.toUpperCase()}</span>
+          <select id="paint-bucket-fill" data-bar-pin className={SELECT_CLASS} defaultValue="foreground">
+            <option value="foreground">Foreground</option>
+            <option value="pattern" disabled>
+              Pattern
+            </option>
+          </select>
+        </label>
+      }
+    />
   );
 };
 
