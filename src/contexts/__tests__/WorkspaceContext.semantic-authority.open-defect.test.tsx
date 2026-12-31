@@ -437,7 +437,22 @@ describe('PEDEC-50 mounted semantic transaction boundary (PEMSG-7789, PEMSG-7800
     expect(ledger.snapshot().liveBytes).toBe(0);
   });
 
-  it.fails.each(['disposeDocument', 'settleDocumentReleases'] as const)(
+  it.fails.each(['disposeDocument'] as const)(
+    'cannot retire accepted parked resource custody through %s',
+    async (operation) => {
+      const editor = mountTwoPhotos();
+      const { registry, ledger } = chargeParkedPhoto(editor);
+      const before = editor.topology();
+      (registry as Partial<Record<typeof operation, (id: string) => void>>)[operation]?.(editor.a);
+      expect({ topology: editor.topology(), bytes: ledger.snapshot().liveBytes }).toEqual({
+        topology: before,
+        bytes: 4,
+      });
+      await editor.switchToA();
+    }
+  );
+
+  it.each(['settleDocumentReleases'] as const)(
     'cannot retire accepted parked resource custody through %s',
     async (operation) => {
       const editor = mountTwoPhotos();

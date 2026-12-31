@@ -375,13 +375,18 @@ export const useFilterGallery = ({
         const draft = draftRef.current;
         if (draft) releaseDraftPreview(draft, current(), previewLayers.current, live.cancelLayerPreview);
       };
-      const built = buildArgs(stack, 'preview');
+      // PEWORK-2049: an emptied stack is no draft at all, even on a layer that would refuse one. There is nothing to
+      // apply or cancel, so nothing may hold the photo.
+      const built = normalizeFilterStack(stack).filters.length === 0 ? null : buildArgs(stack, 'preview');
       let result: RasterCommandResult;
-      if (built.kind === 'empty') {
+      if (!built) {
         releaseOwnPreview();
-        // Hidden filters are still this layer's stack; an emptied stack is no draft at all.
-        if (normalizeFilterStack(stack).filters.length === 0) draftRef.current = null;
-        else bindDraft(stack, null);
+        draftRef.current = null;
+        result = RASTER_COMMAND_OK;
+      } else if (built.kind === 'empty') {
+        // Hidden filters are still this layer's stack.
+        releaseOwnPreview();
+        bindDraft(stack, null);
         result = RASTER_COMMAND_OK;
       } else if (built.kind === 'refused') {
         // Still this layer's stack: a refusal the user resolves in place (Unlock) must not hand the
