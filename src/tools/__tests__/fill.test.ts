@@ -659,6 +659,24 @@ describe('magicEraser matching boundary (PEWORK-1364, current behaviour)', () =>
     expect(alphaAt(erase(data, { contiguous: true }), 3, 3)).toBe(255);
   });
 
+  it.each([
+    // [channel under test, neighbour colour at the limit, neighbour colour one unit beyond it]
+    ['green', [250, 124, 60, 255], [250, 125, 60, 255]],
+    ['blue', [250, 60, 124, 255], [250, 60, 125, 255]],
+    ['alpha', [250, 60, 60, 191], [250, 60, 60, 190]],
+  ] as const)(
+    'without contiguity the %s channel counts toward the same inclusive limit at tolerance 32',
+    (_channel, atLimit, beyond) => {
+      // All four channels are summed into one distance, so each is pinned separately: dropping green, blue or alpha
+      // from that sum would otherwise leave every other test in this file green.
+      const seed = [0, 0, 250, 60, 60, 255] as const;
+      const scan = (colour: readonly [number, number, number, number]) =>
+        alphaAt(erase(bitmapOf([seed, [3, 3, ...colour]]), { contiguous: false }), 3, 3);
+      expect(scan(atLimit)).toBe(0);
+      expect(scan(beyond)).toBe(beyond[3]);
+    }
+  );
+
   it('keeps diagonal and disconnected islands out of a contiguous erase, and reaches them when not contiguous', () => {
     const data = bitmapOf([
       [0, 0, 200, 0, 0, 255],
