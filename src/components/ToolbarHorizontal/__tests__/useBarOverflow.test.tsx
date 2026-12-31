@@ -9,7 +9,15 @@ import { useBarOverflow } from '../useBarOverflow.ts';
  * mounts, while the wrapper mock shrinks by its 72px slot; the tests cover decisions, not browser box behavior.
  */
 
-type Part = { id: string; w: number; kind?: 'slider' | 'help' | 'button' | 'select'; text?: string; min?: number };
+type Part = {
+  id: string;
+  w: number;
+  kind?: 'slider' | 'help' | 'button' | 'select';
+  text?: string;
+  min?: number;
+  /** A second line, with both lines grouped in one element the way the Magnetic Lasso writes its hint. */
+  detail?: string;
+};
 
 function Bar({
   width,
@@ -48,7 +56,14 @@ function Bar({
                     className="bg-blue-50"
                     style={part.min ? { minWidth: part.min } : undefined}
                   >
-                    <div>{part.text ?? 'Click to start'}</div>
+                    {part.detail ? (
+                      <div>
+                        <div>{part.text}</div>
+                        <div>{part.detail}</div>
+                      </div>
+                    ) : (
+                      <div>{part.text ?? 'Click to start'}</div>
+                    )}
                   </div>
                 );
               }
@@ -251,6 +266,40 @@ describe('useBarOverflow', () => {
     const { container } = render(<Bar width={400} parts={parts} />);
     expect(moved(container)).toEqual([]);
     expect(container.querySelector('[data-testid=wrapper]')?.getAttribute('data-overflowing')).toBe('false');
+  });
+
+  it('keeps the lines of a hint apart when one element groups them', () => {
+    const { container } = render(
+      <Bar
+        width={900}
+        parts={[
+          { id: 'help', w: 320, kind: 'help', text: 'Click to start', detail: 'Esc cancels' },
+          { id: 'copy', w: 80, kind: 'button' },
+        ]}
+      />
+    );
+    expect(container.querySelector('[data-id=help]')?.getAttribute('data-help')).toBe('Click to start\nEsc cancels');
+  });
+
+  it.each([
+    ['has room to its right', 100, '0px'],
+    ['would run off the right edge', 600, '-192px'],
+    ['starts at the very edge', 0, '8px'],
+  ])('opens the hint popover inside the window when the hint %s', (_case, left, shift) => {
+    const { container } = render(
+      <Bar
+        width={900}
+        parts={[
+          { id: 'help', w: 160, kind: 'help' },
+          { id: 'copy', w: 80, kind: 'button' },
+        ]}
+      />
+    );
+    const box = container.querySelector<HTMLElement>('[data-id=help]')!;
+    vi.spyOn(box, 'getBoundingClientRect').mockReturnValue({ left } as DOMRect);
+    vi.spyOn(document.documentElement, 'clientWidth', 'get').mockReturnValue(768);
+    fireEvent.pointerOver(box.firstElementChild!);
+    expect(box.style.getPropertyValue('--bar-help-left')).toBe(shift);
   });
 
   it('leaves a coarse pointer alone: it scrolls, nothing moves', () => {

@@ -418,6 +418,13 @@ const measurePopover = (box: HTMLElement) => {
   const issues: string[] = [];
   if (style.content === 'none') issues.push('shows no popover');
   else if (lineHeight > parseFloat(style.fontSize) * 1.6) issues.push(`popover lines are ${style.lineHeight} apart`);
+  // PEWORK-2057: it opens from the hint's left edge, which near the right of a narrow window leaves no room.
+  const left = box.getBoundingClientRect().left + parseFloat(style.left);
+  const right = left + parseFloat(style.width);
+  const view = document.documentElement.clientWidth;
+  if (left < 0 || right > view + 0.5) {
+    issues.push(`popover runs from ${Math.round(left)} to ${Math.round(right)} in a ${view}px window`);
+  }
   return issues;
 };
 
