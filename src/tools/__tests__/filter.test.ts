@@ -9,7 +9,7 @@ import {
 } from '../../filters/webgl2-filter-runner.ts';
 import { oracleWebGL2Runner } from '../../__tests__/fixtures/oracle-webgl2-runner.ts';
 import type { FilterStack } from '../../filters/filter-stack.ts';
-import { FilterContractError, type FilterStackV2 } from '../../filters/filter-contract.ts';
+import { FilterContractError, replaceByCoverage, type FilterStackV2 } from '../../filters/filter-contract.ts';
 import { createMockImageBitmap } from '../../__tests__/fixtures/canvas.ts';
 import type { BitmapSource } from '../../contexts/general-types.ts';
 import { getFilterDefinition } from '../../filters/filter-registry.ts';
@@ -447,6 +447,34 @@ describe('filter processor', () => {
       expect(run(stack)).toEqual(Array(12).fill(77));
       expect(hasPrecomputedFilterResult()).toBe(false);
       expect(getLastFilterBackend()).toBe('cpu');
+    });
+
+    it('blends a selected result into its own readback: no second whole raster, the taken bytes untouched', () => {
+      selectionMask.value = new Uint8Array([0, 128, 255]);
+      const output = studioFilterBytes({ ...wide, data: seed() }, { kind: 'median', radius: 1 });
+      const offered = output.slice();
+      offer(1, output);
+      const Real = Uint8ClampedArray;
+      let whole = 0;
+      vi.stubGlobal(
+        'Uint8ClampedArray',
+        new Proxy(Real, {
+          construct(target, args: unknown[], newTarget) {
+            if (args[0] === wide.width * wide.height * 4) whole++;
+            return Reflect.construct(target, args, newTarget) as object;
+          },
+        })
+      );
+      const pixels = run(medianStack(1), someSelection);
+      expect(whole).toBe(0);
+      // Positive control: the same counter sees the pure blend's one whole raster, which is also the expected bytes.
+      const expected = replaceByCoverage(seed(), offered, selectionMask.value);
+      expect(whole).toBe(1);
+      vi.stubGlobal('Uint8ClampedArray', Real);
+
+      expect(hasPrecomputedFilterResult()).toBe(false);
+      expect(pixels).toEqual([...expected]);
+      expect(output).toEqual(offered);
     });
 
     it('applies the selection to a taken result exactly as it does to a computed one', () => {

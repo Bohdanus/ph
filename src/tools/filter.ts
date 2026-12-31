@@ -1,7 +1,7 @@
 import { createSelectionAlphaMask } from '../util/selection.ts';
 import { releaseCanvas } from '../util/release-canvas.ts';
 import {
-  applyFilterStackV2,
+  applyFilterStackV2InPlace,
   readStoredFilterStack,
   type FilterAlgorithmRun,
   type StoredFilterStack,
@@ -110,7 +110,7 @@ export const filter =
           backends.add(backend);
           return pixels;
         };
-        imageData.data.set(applyFilterStackV2(imageData.data, size.width, size.height, stack, selectionMask, run));
+        applyFilterStackV2InPlace(imageData.data, size.width, size.height, stack, selectionMask, run);
         lastBackend = backends.size === 1 && backends.has('webgl2') ? 'webgl2' : 'cpu';
         ctx.putImageData(imageData, 0, 0);
         return [canvas];
