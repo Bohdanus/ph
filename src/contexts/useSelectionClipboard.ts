@@ -472,13 +472,16 @@ export const useSelectionClipboard = () => {
     // Explicit Copy names a selection by ID; use its current geometry even when another selection is active.
     const target = (state.selections ?? []).find((candidate) => candidate.id === requested.id);
     if (!target || !canCopyFrom(canvasRef.current)) return false;
+    const scope: DocumentRequestScope = { documentId: state.documentId, documentRevision: state.documentRevision };
+    // While a release callback executes (in any Store of the page) a command takes no custody and allocates nothing; asked first, so
+    // that the refusal is not reported as a stalled retirement.
+    if (isReleasingBackings?.()) return false;
     // PEWORK-2046: the canvas shows the draft, so a copy would keep pixels that Cancel discards. Asked before anything is
     // retried, claimed or allocated, and the draft and the previous entry are left as they are.
     if (hasPendingGalleryDraft(state)) {
       reportAppendRefusal(GALLERY_DRAFT_COPY_REFUSAL, commandStatusScope(state));
       return false;
     }
-    const scope: DocumentRequestScope = { documentId: state.documentId, documentRevision: state.documentRevision };
     if (refusedWhileRetirementOwed(STALLED_COPY_REFUSAL, commandStatusScope(state))) return false;
     const owner = pageView().holdHeavy('selection Copy');
     if (!owner) return false;
@@ -633,6 +636,8 @@ export const useSelectionClipboard = () => {
   async function pasteSelectionClipboard(): Promise<boolean> {
     const scope = captureDocumentRequestScope();
     if (isWorkspaceShell() || !isDocumentRequestCurrent(scope)) return false;
+    // Asked first, as in Copy.
+    if (isReleasingBackings?.()) return false;
     if (refusedWhileRetirementOwed(STALLED_RETIREMENT_REFUSAL, commandStatusScope(getCurrentState()))) return false;
     const owner = pageView().holdHeavy('selection clipboard Paste');
     if (!owner) {
@@ -650,6 +655,8 @@ export const useSelectionClipboard = () => {
     // PEWORK-581: the workspace shell takes no paste, so the clipboard is not read or decoded.
     if (isWorkspaceShell() || !isDocumentRequestCurrent(scope)) return false;
     // Reading and decoding come before the layer is made, and the photo has to stay for them too.
+    // While a release callback executes (in any Store of the page) a command takes no custody and allocates nothing.
+    if (isReleasingBackings?.()) return false;
     const releasePhysical = pageView().holdHeavy('clipboard Paste');
     if (!releasePhysical) {
       reportAppendRefusal(STALLED_RETIREMENT_REFUSAL, commandStatusScope(getCurrentState()));
@@ -797,7 +804,8 @@ export const useSelectionClipboard = () => {
           },
           undefined,
           undefined,
-          operationOwner
+          operationOwner,
+          charge
         );
         if (created) accepted = true;
         return accepted;
@@ -821,6 +829,8 @@ export const useSelectionClipboard = () => {
 
   async function layerViaCopy(scope = captureDocumentRequestScope()): Promise<boolean> {
     if (!isDocumentRequestCurrent(scope)) return false;
+    // Asked first, as in Copy.
+    if (isReleasingBackings?.()) return false;
     if (refusedWhileRetirementOwed(STALLED_LAYER_REFUSAL, commandStatusScope(getCurrentState()))) return false;
     const owner = pageView().holdHeavy('layer via copy');
     if (!owner) {

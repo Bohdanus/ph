@@ -579,6 +579,125 @@ describe('solveWideAngleCorrection: fit status (PEWORK-1393)', () => {
   });
 });
 
+/**
+ * sqrt(largest / smallest eigenvalue) of J^T J at `params`, J taken by central differences from the public point map,
+ * with the two ridge rows (default weight 1e-6) the solver adds.
+ */
+function conditionAt(params: WideAngleParams, lines: readonly LineConstraint[]): number {
+  const residuals = (p: WideAngleParams) =>
+    lines.flatMap((line) =>
+      constraintResiduals(
+        line.kind,
+        line.points.map((point) => correctPoint(p, geometry, point)!)
+      )
+    );
+  const step = 1e-6;
+  const ridge = 1e-3 * Math.hypot(geometry.width / 2, geometry.height / 2);
+  const columns = (['k1', 'blend'] as const).map((axis) => {
+    const low = residuals({ ...params, [axis]: params[axis] - step });
+    const high = residuals({ ...params, [axis]: params[axis] + step });
+    const data = high.map((v, i) => (v - low[i]!) / (2 * step));
+    return [...data, axis === 'k1' ? ridge : 0, axis === 'blend' ? ridge : 0];
+  });
+  const dot = (a: number[], b: number[]) => a.reduce((t, v, i) => t + v * b[i]!, 0);
+  const [a, b] = columns as [number[], number[]];
+  const mean = (dot(a, a) + dot(b, b)) / 2;
+  const disc = Math.hypot((dot(a, a) - dot(b, b)) / 2, dot(a, b));
+  return Math.sqrt((mean + disc) / (mean - disc));
+}
+
+describe('solveWideAngleCorrection: honest status (PEWORK-1393)', () => {
+  it('leaves a zero-weighted line out of the fit, also one the model can correct only for some strengths', () => {
+    const lines = throughLens(sceneLines(), TRUTH);
+    // Far outside the frame: past the fold of every barrel model the fit should be able to reach.
+    const off: LineConstraint = {
+      kind: 'straight',
+      weight: 0,
+      points: [
+        { x: -4000, y: 0 },
+        { x: 4000, y: 300 },
+      ],
+    };
+    const base = solveWideAngleCorrection(geometry, lines);
+    const withOff = solveWideAngleCorrection(geometry, [...lines, off]);
+    if (!base.ok || !withOff.ok) throw new Error('solve failed');
+    expect(withOff.params).toEqual(base.params);
+    expect(withOff.iterations).toBe(base.iterations);
+    expect(withOff.converged).toBe(true);
+  });
+
+  it('leaves a zero-weighted line out of both RMS figures and the point count, so a fit cannot report Infinity', () => {
+    const lines = throughLens(sceneLines().slice(0, 4), { k1: -0.3, blend: 0 });
+    // The top edge of the frame: no k1 = -0.3 lens can have recorded its corners.
+    const edge: LineConstraint = {
+      kind: 'straight',
+      weight: 0,
+      points: [
+        { x: 0, y: 0 },
+        { x: 400, y: 0 },
+      ],
+    };
+    const base = solveWideAngleCorrection(geometry, lines);
+    const solution = solveWideAngleCorrection(geometry, [...lines, edge]);
+    if (!base.ok || !solution.ok) throw new Error('solve failed');
+    expect(solution.converged).toBe(true);
+    expect(Number.isFinite(solution.rmsAfter)).toBe(true);
+    expect(solution).toEqual(base);
+    expect(constraintRms(solution.params, geometry, [...lines, edge])).toBe(solution.rmsAfter);
+  });
+
+  it('keeps both RMS figures finite when every weight is zero', () => {
+    const lines = throughLens(sceneLines(), TRUTH).map((line) => ({ ...line, weight: 0 }));
+    const solution = solveWideAngleCorrection(geometry, lines);
+    expect(solution).toMatchObject({ ok: true, rmsBefore: 0, rmsAfter: 0, residualCount: 0, identifiable: false });
+  });
+
+  it.each([0, 1])('reports the condition at the returned pair when it stops after %i iterations', (maxIterations) => {
+    const lines = throughLens(sceneLines(), TRUTH);
+    const solution = solveWideAngleCorrection(geometry, lines, { maxIterations });
+    if (!solution.ok) throw new Error(solution.reason);
+    expect(solution.converged).toBe(false);
+    expect(solution.jacobianCondition / conditionAt(solution.params, lines)).toBeCloseTo(1, 5);
+  });
+
+  it('reports an infinite condition when the returned pair has no neighbourhood to difference', () => {
+    const truth = { k1: -0.3, blend: 0 };
+    // A point a billionth inside the largest radius k1 = -0.3 can produce: any stronger k1 cannot correct it.
+    const radius = (2 / (3 * Math.sqrt(0.9))) * (1 - 1e-9) * 250;
+    const atFold: LineConstraint = {
+      kind: 'horizontal',
+      weight: 1e-12,
+      points: [
+        { x: 200 + radius, y: 150 },
+        { x: 210, y: 150 },
+      ],
+    };
+    const solution = solveWideAngleCorrection(geometry, [...throughLens(sceneLines(), truth), atFold], {
+      maxIterations: 0,
+    });
+    if (!solution.ok) throw new Error(solution.reason);
+    expect(solution.params).toEqual(truth);
+    expect(solution.jacobianCondition).toBe(Infinity);
+  });
+
+  it.each(['Horizontal', 'diagonal', '', undefined])('refuses the constraint kind %o', (kind) => {
+    const bad = { kind: kind as never, points: throughLens(sceneLines(), TRUTH)[0]!.points };
+    expect(() => solveWideAngleCorrection(geometry, [...throughLens(sceneLines(), TRUTH), bad])).toThrow(RangeError);
+  });
+
+  it('measures lines with fewer than two points as the fit treats them: not at all', () => {
+    const line = throughLens(sceneLines(), TRUTH)[0]!;
+    const alone = constraintRms(IDENTITY_WIDE_ANGLE, geometry, [line]);
+    expect(alone).toBeGreaterThan(1);
+    const short: LineConstraint[] = [
+      { kind: 'straight', points: [] },
+      { kind: 'horizontal', points: [{ x: 10, y: 10 }] },
+    ];
+    expect(constraintRms(IDENTITY_WIDE_ANGLE, geometry, [line, ...short])).toBe(alone);
+    expect(constraintRms(TRUTH, geometry, short)).toBe(0);
+  });
+});
+
 describe('renderWideAngleCorrected', () => {
   /** R = x, G = y, opaque: linear in position, so a bilinear sample of it reads back the position exactly. */
   const ramp = (width: number, height: number): ImageData => {

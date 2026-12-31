@@ -12,7 +12,7 @@ import { useSetToolArgs } from './set-tool-args.ts';
 import { StaleOwnerError } from './foreground-authority.ts';
 import type { ResultReceipt } from './open-decode-lane.ts';
 import { beginHeavyResource, pageView, type HeavyRelease } from './open-physical-scope.ts';
-import { admitAppendCopy } from './append-admission.ts';
+import { admitAppendCopy, claimAppendBacking, type AppendCharge } from './append-admission.ts';
 import {
   carryAppendRefusal,
   commandStatusScope,
@@ -125,6 +125,7 @@ import type {
   NewHistoryItem,
 } from './history-types.ts';
 import { createHistoryItem } from './history-utils.ts';
+import { newDocumentUpdates } from './new-document.ts';
 import { planHistoryAppend } from './history-append.ts';
 import { derivedLayerPropertyPatch, isSetLayerPropertiesAction, layerPropertyKeyFor } from './history-adapter.ts';
 import type { BitmapLease, LayerPresentationRequest } from './layer-presentation.ts';
@@ -619,22 +620,7 @@ export const useLayers = () => {
           documentId: replacementId,
           result: newDocument.result,
           history: [entry],
-          updates: {
-            layers: { [layer.id]: layer },
-            activeLayerId: layer.id,
-            deletedLayers: {},
-            totalSize: { ...newDocument.size },
-            documentFrame: documentFrameFromSize(newDocument.size),
-            documentResolution: newDocument.resolution ?? null,
-            fileName: newDocument.fileName,
-            hasImage: true,
-            hasUnsavedChanges: newDocument.hasUnsavedChanges,
-            selections: [],
-            activeSelectionId: null,
-            selectionDraft: { status: 'idle' },
-            selectionCleared: null,
-            selectionClipboard: null,
-          },
+          updates: { ...newDocumentUpdates(layer, newDocument), selectionClipboard: null },
         },
       });
       // A replacement the store refused leaves the live document as it was: its previews stay and its layer is not drawn over it.
@@ -801,7 +787,8 @@ export const useLayers = () => {
     runAsOwner?: <T>(fn: () => T) => T,
     // For an Open's replacement: the receipt of the file, carried by the replacement the Store accepts it from.
     result?: ResultReceipt,
-    operationOwner?: HeavyRelease
+    operationOwner?: HeavyRelease,
+    incomingBacking?: AppendCharge
   ) => {
     // A document gesture owns its in-flight preview until its pointer-up/cancel
     // path decides whether to publish it. Do not let an append commit that draft
@@ -813,8 +800,24 @@ export const useLayers = () => {
     const requestState = getCurrentState();
     const requestDocumentId = requestState.documentId;
     const requestDocumentRevision = requestState.documentRevision;
-    const ownsMaterializedBitmap = typeof (params.bitmap as { close?: unknown }).close !== 'function';
+    // The caller's params may be a live object. Its bitmap is taken here once, and left out of the spread that records the rest of
+    // the params as the layer's source, so no later read can answer differently. This local decides what the input is, whom its
+    // backing belongs to, what is admitted and what is handed to the raster step, whatever a callback in between does to the params.
+    const { bitmap: inputBitmap, ...paramsWithoutBitmap } = params;
+    const ownsMaterializedBitmap = typeof (inputBitmap as { close?: unknown }).close !== 'function';
     const renderIsCurrent = !replaceDocument && renderSnapshotIsCurrent(requestState);
+    // An input that arrives with the charge of the operation that decoded it (a system Paste) is appended only if that exact charge
+    // still confirms exactly this bitmap, for this operation, and has not been spent or released: a close-bearing bitmap is not proof
+    // of its own backing. The claim is one-shot, and `incomingCurrent` asks it again at every step that follows a callback.
+    // A close-bearing input carried without a charge is the caller's own bitmap and is appended without a claim.
+    const incomingProof =
+      replaceDocument || ownsMaterializedBitmap || !incomingBacking
+        ? null
+        : claimAppendBacking(incomingBacking, operationOwner, inputBitmap);
+    const incomingCurrent = () =>
+      replaceDocument || ownsMaterializedBitmap || !incomingBacking || incomingProof?.() === true;
+    if (!incomingCurrent()) return false;
+
     if (!replaceDocument) {
       // Staged tool state belongs to this render, but cache-only publications may
       // have advanced the live layer records. Admit only the logical snapshot and
@@ -853,7 +856,7 @@ export const useLayers = () => {
       command?.start();
       // PEWORK-1443: asked before the copy, and before the flush below, which a refusal could not take back.
       const admission =
-        !replaceDocument && ownsMaterializedBitmap && appendOwner ? admitAppendCopy(params.bitmap, appendOwner) : null;
+        !replaceDocument && ownsMaterializedBitmap && appendOwner ? admitAppendCopy(inputBitmap, appendOwner) : null;
       if (admission && !admission.ok) {
         reportAppendRefusal(admission.refusal, commandStatusScope(requestState));
         return false;
@@ -901,9 +904,9 @@ export const useLayers = () => {
           if (commitDirtyTool(false, undefined, { baseLayers: requestState.layers }) === null) return false;
         }
         // Dirty-tool cleanup was an external callback boundary. Check immediately before native copy.
-        if (pageView().retryUnsettledMemory() || (command && !command.current())) return false;
+        if (pageView().retryUnsettledMemory() || (command && !command.current()) || !incomingCurrent()) return false;
         charge?.start();
-        bitmap = await immutableRaster(params.bitmap);
+        bitmap = await immutableRaster(inputBitmap);
         if (charge) {
           privateRelease = charge.keep(bitmap as ImageBitmap);
           if (!privateRelease) return false;
@@ -937,7 +940,7 @@ export const useLayers = () => {
         const currentLayers = replaceDocument ? {} : latestState.layers;
         const source: ImageLayerSource = {
           kind: 'image',
-          ...params,
+          ...paramsWithoutBitmap,
           ...(resolvePos ? { pos: resolvePos(latestState) } : {}),
           bitmap,
         };
@@ -966,7 +969,7 @@ export const useLayers = () => {
               : undefined,
             currentLayers
           );
-        if (command && !command.current()) return false;
+        if ((command && !command.current()) || !incomingCurrent()) return false;
         let taken: boolean;
         try {
           taken = runAsOwner ? runAsOwner(publish) : publish();

@@ -124,12 +124,12 @@ const bump = (stats: Stats, key: string): void => {
   stats[key] = (stats[key] ?? 0) + 1;
 };
 
-function fakeBitmap(width: number, height: number, throwOnClose = false): ImageBitmap {
+function fakeBitmap(width: number, height: number, closeFails: () => boolean = () => false): ImageBitmap {
   return {
     width,
     height,
     close: () => {
-      if (throwOnClose) throw new Error('close boom');
+      if (closeFails()) throw new Error('close boom');
     },
   } as unknown as ImageBitmap;
 }
@@ -145,6 +145,10 @@ class World {
   readonly leases = new Map<string, OLease[]>();
   readonly disposed = new Set<string>();
   readonly throwingAssets = new Map<string, number>();
+  /** Charges of a document disposed with a failed close: held until the close is confirmed. */
+  readonly withheld: OLease[] = [];
+  faultsLifted = false;
+  expectedCloseFailures = 0;
   readonly gen = new Map<string, number>();
   readonly bitmapPool: Array<{ bitmap: ImageBitmap; bytes: number }> = [];
   shut = false;
@@ -394,7 +398,8 @@ class World {
 
   register(doc: string, throwing: boolean): void {
     if (this.shut) return;
-    this.registry.registerBaseline(doc, fakeBitmap(1, 1, throwing), { ownership: 'adopt' });
+    const bitmap = fakeBitmap(1, 1, () => throwing && !this.faultsLifted);
+    this.registry.registerBaseline(doc, bitmap, { ownership: 'adopt' });
     this.disposed.delete(doc);
     this.gen.set(doc, (this.gen.get(doc) ?? 0) + 1);
     if (throwing) this.throwingAssets.set(doc, (this.throwingAssets.get(doc) ?? 0) + 1);
@@ -414,17 +419,26 @@ class World {
     if (!this.disposed.has(doc)) {
       this.disposed.add(doc);
       this.gen.set(doc, (this.gen.get(doc) ?? 0) + 1);
-      this.throwingAssets.delete(doc);
-      for (const lease of this.leases.get(doc) ?? []) {
-        if (lease.released) continue;
-        lease.released = true;
-        this.holderRemove(lease.ident);
-      }
+      this.releaseCharges(doc);
       bump(this.stats, 'dispose');
     } else {
       bump(this.stats, 'dispose:repeat');
     }
     this.expectSnapshot(`dispose(${doc})`);
+  }
+
+  private releaseCharges(doc: string): void {
+    this.expectedCloseFailures += this.throwingAssets.get(doc) ?? 0;
+    const failed = this.throwingAssets.delete(doc);
+    for (const lease of this.leases.get(doc) ?? []) {
+      if (lease.released) continue;
+      if (failed) this.withheld.push(lease);
+      else {
+        lease.released = true;
+        this.holderRemove(lease.ident);
+      }
+    }
+    if (failed) this.leases.delete(doc);
   }
 
   shutdown(): void {
@@ -441,7 +455,7 @@ class World {
         if (this.disposed.has(doc)) continue;
         this.disposed.add(doc);
         this.gen.set(doc, (this.gen.get(doc) ?? 0) + 1);
-        this.throwingAssets.delete(doc);
+        this.releaseCharges(doc);
       }
       for (const [, leases] of this.leases) {
         for (const lease of leases) {
@@ -460,7 +474,12 @@ class World {
       try {
         this.registry.disposeDocument(doc);
       } catch {
-        // partial disposal failure is surfaced; the release step must still have run
+        // partial disposal failure is surfaced; the charges of that document stay held
+      }
+      // The disposal above is the oracle's too.
+      if (!this.disposed.has(doc)) {
+        this.disposed.add(doc);
+        this.releaseCharges(doc);
       }
     }
     for (const rec of this.opens) {
@@ -478,6 +497,15 @@ class World {
         }
       }
     }
+    // Only what a failed close holds is still charged; confirming the closes returns exactly that.
+    this.expectSnapshot('before retry');
+    if (this.withheld.length) bump(this.stats, 'close:charge-held');
+    this.faultsLifted = true;
+    expect(this.registry.retryFailedRetirements(), `${this.tag} closes still owed`).toBe(0);
+    for (const lease of this.withheld.splice(0)) {
+      lease.released = true;
+      this.holderRemove(lease.ident);
+    }
     expect(this.idents.size, `${this.tag} oracle leaked an identity`).toBe(0);
     const s = this.ledger.snapshot();
     expect(s, `${this.tag} ledger returns to zero`).toEqual({
@@ -491,8 +519,10 @@ class World {
       openReservations: 0,
     });
     this.ledger.assertConsistent();
-    expect(this.releaseErrors, `${this.tag} no release callback threw`).toEqual([]);
-    expect(this.registry.releaseFailures).toEqual([]);
+    const unexpected = this.releaseErrors.filter((error) => (error as Error).message !== 'close boom');
+    expect(unexpected, `${this.tag} no release callback threw`).toEqual([]);
+    expect(this.releaseErrors, `${this.tag} one record per failed close`).toHaveLength(this.expectedCloseFailures);
+    expect(this.registry.releaseFailures.filter(({ error }) => (error as Error).message !== 'close boom')).toEqual([]);
   }
 }
 
@@ -658,6 +688,7 @@ describe('PEWORK-628 sequence model (independent oracle)', () => {
       'dispose',
       'dispose:repeat',
       'dispose:partial-failure',
+      'close:charge-held',
       'shutdown',
     ]) {
       expect(stats[key] ?? 0, `coverage of ${key}`).toBeGreaterThan(0);

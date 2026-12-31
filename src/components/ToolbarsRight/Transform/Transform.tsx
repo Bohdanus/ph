@@ -57,6 +57,15 @@ const Transform: React.FC<{}> = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   });
 
+  // Each commit applies these values to the layer as it is now, so a commit spends them. Kept, the next gesture
+  // would apply them again, on this photo or on the next one (PEWORK-2048). A refused commit answers null and
+  // leaves its preview, so the values stay with it.
+  //
+  // The rotate buttons and the mirror toggles are finished gestures too, so they commit here like a released slider.
+  const commitPreview = () => {
+    if (commitDirtyTool?.()) setToolArgs(resetArgs);
+  };
+
   // A finished gesture is the commit gesture.
   //
   // React's `onChange` on a range input is bound to the native `input` event, which
@@ -76,20 +85,12 @@ const Transform: React.FC<{}> = () => {
     const onValueCommitted = (event: Event) => {
       const target = event.target;
       if (target instanceof HTMLInputElement && target.type === 'range') {
-        commitDirtyTool?.();
+        commitPreview();
       }
     };
     bar.addEventListener('change', onValueCommitted);
     return () => bar.removeEventListener('change', onValueCommitted);
   });
-
-  // The discrete controls commit in the same place a released slider does: the
-  // rotate buttons and the two mirror toggles are finished gestures too, and a
-  // panel where a slider lands in history but a mirror flip does not is a panel
-  // whose history nobody can reason about.
-  const commitPreview = () => {
-    commitDirtyTool?.();
-  };
 
   const throttledOnChange = (newArgs: TransformToolArgs) => {
     // This is a transient preview. History is created only when the dirty
@@ -357,7 +358,8 @@ const Transform: React.FC<{}> = () => {
         />
       </div>
 
-      <div className="flex flex-1 items-center justify-center">
+      {/* Centred by auto margins, never by growing: the More overflow measure adds up each control's width. */}
+      <div className="mx-auto flex items-center justify-center">
         <div className="flex gap-1">
           <button
             className={`flex h-6 w-8 items-center justify-center rounded border transition-colors focus:outline-none ${

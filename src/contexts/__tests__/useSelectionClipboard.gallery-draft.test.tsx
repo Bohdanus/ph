@@ -255,6 +255,20 @@ describe('Copy while the Filter Gallery owns a draft', () => {
     }
   );
 
+  it('answers a release that is executing first, without the filter’s reason', () => {
+    const harness = setup();
+    preview(harness);
+    const before = held(harness);
+
+    expect(pageView().runRelease(() => copy(harness))).toBe(false);
+
+    expect(harness.result.current.status).toBeNull();
+    expect(live(harness).selectionClipboard).toBe(before.clipboard);
+    // Once it has closed, the draft is what refuses.
+    expect(copy(harness)).toBe(false);
+    expect(harness.result.current.status?.refusal.message).toBe(MESSAGE);
+  });
+
   it('takes down only its own reason: another command’s stays on screen when the gallery renders', () => {
     const harness = setup();
     const other = { code: 'over-memory-budget', message: 'Not copied: not enough memory.' } as const;

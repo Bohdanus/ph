@@ -376,13 +376,27 @@ A release callback may publish again: the scope drops every departing claim befo
 the first callback, so a reclaimed bitmap stays live and keeps its old leases
 beside the new ones.
 
-**No edit while an accepted transition releases its backing.** From the publication
-of a transition until its last synchronous release has returned or thrown, the Store
-refuses every other document edit: `dispatchAction()` drops each kind that
-`FOREGROUND_ACTION_POLICY` calls `owner`, with a `console.warn`, and
-`wasDocumentEditAccepted()` stays false. The edit is not queued. A writer that would
-drop a preview or a draft, resize a canvas or overtake an import first asks
-`isReleasingBackings()`. `commitSelection()` and `clearSelections()` answer `false` for
+**No edit while a release callback executes.** From the publication of an accepted
+transition until its last synchronous release has returned or thrown, and whenever any
+other release callback runs (a retirement the page retries later, a registry release, a
+disposal list), the page is in a release phase and the Store refuses every other
+document edit: `dispatchAction()` drops each kind that `FOREGROUND_ACTION_POLICY` calls
+`owner`, with a `console.warn`, and `wasDocumentEditAccepted()` stays false. The edit is
+not queued. The phase is the page's, not a provider's: the scope keeps the open phases
+(`beginRelease`, `runRelease`, `releaseExecuting` on the page view), so a callback of an
+older provider, or of another Store of the page, is refused in the Store that is mounted
+now. While a phase is open `admitsWrites()` is false whatever delegation is on the
+stack, `hold`, `startDecoding` and an allocating topology command are refused, and a
+release-only topology command (the retirement of a parked photo) may begin unless the
+phase is the attempt of an exact retirement receipt. Heavy custody is not refused: the
+Store's optional background presentation of an accepted edit takes the page at once, so no
+Open, Add or drop begins between the edit and its presentation, and an Open's own
+publication may take it too. That presentation starts no native work while a release
+runs: it waits for the page's notice, given from a microtask after the outermost phase
+has closed (`watchReleaseEnd`), and judges the state again, so an intent that a newer
+edit or a replaced document has overtaken allocates nothing and lets the queued newest
+one start. A writer that would drop a preview or a draft, resize a canvas, overtake an
+import, copy or paste first asks `isReleasingBackings()`, which answers from the page. `commitSelection()` and `clearSelections()` answer `false` for
 a refusal: a path built click by click is kept, a drag whose pointer is gone ends as an
 abort, and the footer says why. Reorder, replay and
 replacement hold the block from before their conversion, which releases assets too.

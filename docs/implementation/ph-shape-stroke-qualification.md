@@ -64,10 +64,13 @@ routing belongs to PEWORK-1322/1323/194, not to this qualification.
 - `e2e/shape-stroke-envelope.spec.ts` invokes a bounded processor-only diagnostic on a blank
   page. Eight configurations at backing scales 1 and 2 compare `drawShape` on an oversized
   transparent reference with the real `shape()` raster after integer-origin rebasing. It
-  counts nonzero reference alpha, outside-allocation ink, reference-border ink and
-  RGBA-byte differences inside the declared allocation. Reference and output must be
-  nonempty, fully contained and aligned; this is a comparison of the **same current renderer**
-  in different allocations, not an independent native rendering oracle. No mounted gesture,
+  requires no ink outside the allocation or on the reference border, and byte equality with
+  `drawShape` of the unshifted coordinates on a canvas of the processor's own size. Against the
+  oversized reference, opacity may differ by at most 32 of 255: Chrome shades a few edge pixels
+  differently on a smaller canvas (up to 18 measured on hosted Linux). A renderer defect that
+  depends on canvas size and stays within that limit, or changes only colour, is not caught.
+  Reference and output must be nonempty, fully contained and aligned; this compares the **same
+  current renderer**, not an independent native rendering oracle. No mounted gesture,
   history, shape-source edit or replay is exercised.
 - Local unit run: both shape suites, 136 ordinary passes and two pre-existing expected
   failures. The pinned Chrome for Testing 156.0.8078.80 installation succeeded; the guarded
