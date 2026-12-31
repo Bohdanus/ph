@@ -175,6 +175,10 @@ vi.mock('../../../tools/moveSelection.ts', async (importOriginal) => {
       if (lifts.fail) throw lifts.fail;
       return actual.liftSelectionPixels(...args);
     },
+    hasSelectedPixels: (...args: Parameters<typeof actual.hasSelectedPixels>) => {
+      if (lifts.fail) throw lifts.fail;
+      return actual.hasSelectedPixels(...args);
+    },
   };
 });
 

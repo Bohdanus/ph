@@ -1,5 +1,6 @@
 import { stageProcessorInputForTool } from '../contexts/presentation-evaluator.ts';
 import type { Layer } from '../contexts/layer-types.ts';
+import { pageView } from '../contexts/open-physical-scope.ts';
 import { retireScratch } from '../contexts/retire-scratch.ts';
 import type { FilterRaster } from '../filters/filter-registry.ts';
 import { findToolProcessor } from '../tools/toolProcessors.ts';
@@ -14,6 +15,9 @@ import { findToolProcessor } from '../tools/toolProcessors.ts';
  */
 /** Pixels read back per task by {@link readLayerFilterRasterInBands}: about 4 MB, a few milliseconds even on a slow runner. */
 export const READ_BAND_PIXELS = 1 << 20;
+
+/** A surface that could not be given back is still there, and reading a whole layer beside it would add to it. */
+const owedMemory = () => new Error('Memory from an earlier step could not be freed yet, so the layer was not read.');
 
 /**
  * The staged, drawn layer: the one OffscreenCanvas both readers read back from. Everything that has to see
@@ -31,7 +35,9 @@ function drawLayerForFilter(layer: Layer): {
   const bitmap = layer.tmpCanvas ?? layer.bitmap;
   const processor = findToolProcessor('filter');
   if (!bitmap || !processor) throw new Error('This layer has no pixels to filter.');
+  if (pageView().retryUnsettledMemory()) throw owedMemory();
   const staged = stageProcessorInputForTool(layer, bitmap, processor);
+  let drawnLayer: ReturnType<typeof drawLayerForFilter>;
   try {
     const { width, height } = staged.rasterSize;
     const canvas = new OffscreenCanvas(width, height);
@@ -41,13 +47,18 @@ function drawLayerForFilter(layer: Layer): {
       if (!context) throw new Error('A 2D canvas context is required to read the layer.');
       context.drawImage(staged.bitmap, 0, 0, width, height);
       drawn = true;
-      return { canvas, context, width, height };
+      drawnLayer = { canvas, context, width, height };
     } finally {
       if (!drawn) retireScratch(canvas);
     }
   } finally {
     if (staged.bitmap !== bitmap) retireScratch(staged.bitmap as OffscreenCanvas);
   }
+  if (pageView().hasUnsettledMemory()) {
+    retireScratch(drawnLayer.canvas);
+    throw owedMemory();
+  }
+  return drawnLayer;
 }
 
 /** The one readback of the file (the decode-site inventory counts it once): rows `y..y + rows` of the drawn layer. */

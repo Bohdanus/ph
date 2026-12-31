@@ -205,6 +205,18 @@ export function decodeRasterSelectionMask(mask: RasterSelectionMask): Uint8Array
   return cachedRasterSelectionBytes(mask)?.slice() ?? null;
 }
 
+/**
+ * A pixel lookup over the mask's decoded bytes, or `null` wherever `decodeRasterSelectionMask` would be. The mask is
+ * validated and resolved here, once, and the bytes stay private, so code that only reads needs no copy of the whole mask.
+ */
+export function readRasterSelectionMask(mask: RasterSelectionMask): ((x: number, y: number) => boolean) | null {
+  const packed = cachedRasterSelectionBytes(mask);
+  if (!packed) return null;
+  // The size that was resolved, whatever later happens to the object that described it.
+  const size = { width: mask.width, height: mask.height, data: mask.data };
+  return (x, y) => isRasterSelectionPixelSelected(size, packed, x, y);
+}
+
 /** Read one pixel from the packed row-major mask. Out-of-bounds pixels are unselected. */
 export function isRasterSelectionPixelSelected(mask: RasterSelectionMask, packed: Uint8Array, x: number, y: number) {
   if (!Number.isSafeInteger(x) || !Number.isSafeInteger(y) || x < 0 || y < 0 || x >= mask.width || y >= mask.height) {
