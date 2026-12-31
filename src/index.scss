@@ -203,6 +203,23 @@ body {
     margin: 0;
   }
 
+  // Nothing in the bar is smaller than a label (PEWORK-1981): the panels' own 9px and 10px utilities are raised here.
+  :is(.text-\[9px\], .text-\[10px\]) {
+    font-size: 11px;
+  }
+
+  // The hint yields to the controls (PEWORK-1981). Its `width` is what it contributes to the row's smallest size, so
+  // it shrinks to that floor before a control has to move into More, and takes only the room the controls leave.
+  // Without this its one nowrap line held the row open, and the overflow measure's answer moved between frames.
+  [data-bar-row]:has(> [data-bar-help]) {
+    flex-grow: 1;
+  }
+
+  [data-bar-row] > [data-bar-help] {
+    flex-basis: max-content;
+    width: 5rem;
+  }
+
   // A label that wraps its own control (the common slider and select shape) lays out as one row.
   label:has(> input:not([type='checkbox']):not([type='radio'])),
   label:has(> select),

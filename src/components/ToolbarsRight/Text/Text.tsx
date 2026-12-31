@@ -505,7 +505,7 @@ const Text: React.FC<{}> = () => {
           >
             Font
           </label>
-          <div className="w-32 flex items-center">
+          <div className="w-32 flex items-center" data-bar-pin>
             <FontSelect
               key={JSON.stringify([
                 documentId,
@@ -541,6 +541,7 @@ const Text: React.FC<{}> = () => {
         </label>
         <input
           id="font-size-input"
+          data-bar-pin
           data-testid="font-size-input"
           type="number"
           min={FONT_SIZE_MIN}
@@ -573,6 +574,13 @@ const Text: React.FC<{}> = () => {
           Line Height
         </label>
         <div className="flex items-center gap-1.5">
+          <span
+            data-testid="line-height-readout"
+            aria-hidden="true"
+            className={`${TOOLBAR_NUMERIC_READOUT_CLASS} text-[11px] font-mono text-gray-900 dark:text-gray-100`}
+          >
+            {style.leading === undefined ? style.lineHeight.toFixed(1) : '—'}
+          </span>
           <input
             id="line-height-slider"
             data-testid="line-height-slider"
@@ -586,19 +594,12 @@ const Text: React.FC<{}> = () => {
             aria-describedby={style.leading !== undefined ? 'line-height-help' : undefined}
             className="h-1.5 w-24 cursor-pointer appearance-none rounded-lg bg-gray-200 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-gray-700"
           />
-          <span
-            data-testid="line-height-readout"
-            aria-hidden="true"
-            className={`${TOOLBAR_NUMERIC_READOUT_CLASS} text-[11px] font-mono text-gray-900 dark:text-gray-100`}
-          >
-            {style.leading === undefined ? style.lineHeight.toFixed(1) : '—'}
-          </span>
           <button
             type="button"
             aria-label={`Set line height to ${AUTO_LEADING} (${Math.round(AUTO_LEADING * 100)}%)`}
             title={`Set line height to ${AUTO_LEADING} (${Math.round(AUTO_LEADING * 100)}% of type size)`}
             onClick={handleLineHeightPreset}
-            className="text-xs px-1.5 h-7 rounded hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-600 dark:text-gray-300 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2"
+            className="text-xs px-1.5 h-7 rounded border border-gray-300 dark:border-gray-600 hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-600 dark:text-gray-300 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2"
           >
             {Math.round(AUTO_LEADING * 100)}%
           </button>
@@ -648,6 +649,13 @@ const Text: React.FC<{}> = () => {
           Tracking
         </label>
         <div className="flex items-center gap-1.5">
+          <span
+            data-testid="tracking-readout"
+            aria-hidden="true"
+            className={`${TOOLBAR_NUMERIC_READOUT_CLASS} text-[11px] font-mono text-gray-900 dark:text-gray-100`}
+          >
+            {style.tracking}
+          </span>
           <input
             id="tracking-slider"
             data-testid="tracking-slider"
@@ -659,13 +667,6 @@ const Text: React.FC<{}> = () => {
             onChange={handleTrackingChange}
             className="h-1.5 w-24 cursor-pointer appearance-none rounded-lg bg-gray-200 dark:bg-gray-700"
           />
-          <span
-            data-testid="tracking-readout"
-            aria-hidden="true"
-            className={`${TOOLBAR_NUMERIC_READOUT_CLASS} text-[11px] font-mono text-gray-900 dark:text-gray-100`}
-          >
-            {style.tracking}
-          </span>
         </div>
       </div>
 
@@ -680,6 +681,7 @@ const Text: React.FC<{}> = () => {
         </label>
         <input
           id="text-color"
+          data-bar-pin
           type="color"
           value={color}
           onChange={handleColorChange}

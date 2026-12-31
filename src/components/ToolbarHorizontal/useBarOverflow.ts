@@ -84,8 +84,12 @@ export function useBarOverflow(wrapperRef: RefObject<HTMLElement | null>, toolKe
     const available = Math.max(wrapper.clientWidth, parentContentWidth);
     // Help boxes take room on the row like any other child, so they count here; they are only exempt from moving.
     const shown = children.filter((child) => child.offsetWidth > 0);
+    // A hint shrinks to its CSS floor before a control has to move, so it counts at that floor (PEWORK-1981). Its
+    // current width follows what has been moved: counting that moved every control out.
+    const roomFor = (child: HTMLElement) =>
+      (child.hasAttribute('data-bar-help') && Number.parseFloat(getComputedStyle(child).minWidth)) || child.offsetWidth;
     const widthOf = (items: HTMLElement[]) =>
-      items.reduce((sum, child, index) => sum + child.offsetWidth + (index === 0 ? 0 : gap), 0);
+      items.reduce((sum, child, index) => sum + roomFor(child) + (index === 0 ? 0 : gap), 0);
     if (widthOf(shown) <= available) {
       setOverflowing(false);
       return;

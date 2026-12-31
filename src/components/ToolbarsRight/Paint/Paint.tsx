@@ -167,6 +167,7 @@ export const createPaintToolbar = (toolName: PaintBarToolName): ToolbarRightComp
           Size <span className={VALUE_CLASS}>{Math.round(args.lineWidth)}px</span>
           <input
             id={`${toolName}-size`}
+            data-bar-pin
             className={SLIDER_CLASS}
             max={PAINT_SIZE_MAX}
             min={PAINT_SIZE_MIN}

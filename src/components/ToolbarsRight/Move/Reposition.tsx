@@ -48,6 +48,7 @@ const Reposition: React.FC<{}> = () => {
       >
         <input
           checked={isAutoSelectOn(toolArgs)}
+          data-bar-pin
           type="checkbox"
           onChange={(event) => patchToolArgs('reposition', { autoSelect: event.target.checked })}
         />
