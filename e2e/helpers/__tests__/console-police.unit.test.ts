@@ -322,6 +322,35 @@ describe('ConsolePolice.assertClean', () => {
     expect(() => unrelatedPolice.assertClean(testInfo(scope))).toThrow();
   });
 
+  it('accepts the failed Save when the recorder cut its stack inside a frame', () => {
+    const { police, emitConsole } = harness();
+    const wasm = { url: AVIF_WASM_URL, lineNumber: 0 };
+    emitConsole('error', AVIF_WASM_ERROR, wasm);
+    emitConsole('error', AVIF_WASM_ERROR, wasm);
+    const head = `${AVIF_SAVE_ERROR}\n    at `;
+    const long = `${AVIF_SAVE_ERROR}${' '.repeat(300 - head.length)}\n    at cutOff (x:1:1)`;
+    emitConsole('error', long, { url: 'http://localhost:5173/@vite/client', lineNumber: 363 });
+
+    police.assertClean(testInfo({ file: AVIF_RETRY_FILE, title: AVIF_RETRY_TITLE }));
+
+    expect(failures).toEqual([]);
+  });
+
+  it.each([
+    ['another message', 'Failed to save file: Error: Disk full\n    at handleSave (x:1:1)', '/@vite/client'],
+    ['another location', AVIF_SAVE_ERROR, '/src/app.js'],
+    ['no stack', 'Failed to save file: TypeError: Failed to fetch', '/@vite/client'],
+    ['appended text', `${AVIF_SAVE_ERROR}\nand something else broke`, '/@vite/client'],
+  ])('does not waive a single error with %s beside the refused startup requests', (_label, text, path) => {
+    const { police, emitConsole } = harness();
+    const wasm = { url: AVIF_WASM_URL, lineNumber: 0 };
+    emitConsole('error', AVIF_WASM_ERROR, wasm);
+    emitConsole('error', AVIF_WASM_ERROR, wasm);
+    emitConsole('error', text, { url: `http://localhost:5173${path}`, lineNumber: 363 });
+
+    expect(() => police.assertClean(testInfo({ file: AVIF_RETRY_FILE, title: AVIF_RETRY_TITLE }))).toThrow();
+  });
+
   it.each([
     ['one', 1, AVIF_WASM_URL],
     ['three', 3, AVIF_WASM_URL],
