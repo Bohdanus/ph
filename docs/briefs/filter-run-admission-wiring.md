@@ -39,6 +39,20 @@ debt. Verify exact pixels, selection, History and dirty state, and that unrelate
 These controlled tests do not establish native GPU behavior. Run pinned real-hardware parity, context-loss, memory and
 race qualification on supported browsers before enabling or claiming the production contract.
 
+### Lessons from existing editors
+
+- [GIMP's GEGL architecture](https://developer.gimp.org/resource/writing-a-filter/architecture-install/) represents
+  image processing as a graph and distinguishes point operations from neighborhood operations whose required input
+  extends beyond the output. Carry the existing registry's exact halo and edge semantics into any future regional
+  execution plan; qualify seams, transparent pixels, selection and full-frame parity before using a region. A graph
+  description does not itself grant memory, authorize publication or prove a GPU implementation safe.
+- [Krita's stroke queue](https://docs.krita.org/en/untranslatable_pages/strokes_documentation.html) distinguishes
+  sequential, concurrent and barrier jobs, and describes only one stroke executing on the CPU at a time. The useful
+  principle here is explicit ordering and a bounded execution boundary, not a second scheduler: keep one admitted
+  filter producer and one replaceable parameter intent under the existing editor authority. Logical cancellation must
+  still wait for actual resource settlement. GEGL and Krita are native architectures; their behavior does not prove
+  WebGL driver behavior or justify copying their concurrency or memory limits into this browser application.
+
 Wires the pure admission modules of PEWORK-1028 (`docs/briefs/filter-budget-admission.md`) into the product, on top
 of the GPU-only rule of PEWORK-1027 (`docs/briefs/flt-gpu-only.md`). A live filter run that is too large for this
 device is refused with a typed reason **before anything is allocated or staged**; replay (undo, redo, history
