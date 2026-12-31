@@ -156,12 +156,14 @@ ones the fit was made with; without it the render uses the image centre and a fo
   follows the direction of travel from the first to the last point (an earlier version took it from the principal axis
   angle, which flips between +90 and -90 degrees on a near-vertical line and corrupted the finite-difference Jacobian:
   four near-vertical `straight` lines returned `blend = 1`, converged, 1 px short). A weight multiplies the squared
-  residuals, so a weight of 4 counts like four identical constraints; it must be a finite number >= 0, otherwise the
-  solver throws `RangeError` (it used to answer `uncorrectable`).
+  residuals, so a weight of 4 counts like four identical constraints and a weight of 0 ignores the line: it is left out
+  of the fit, `rmsBefore`, `rmsAfter`, `constraintRms` and `residualCount`. A weight must be a finite number >= 0, otherwise the solver throws
+  `RangeError` (it used to answer `uncorrectable`).
 - **Solve:** Levenberg-Marquardt over `(k1, blend)` with finite-difference Jacobian and a tiny ridge (1e-6), started
   from the best point of a fixed 45-point grid whose first entry is the identity. Bounds: `k1` in [-0.6, 0.6]. No
   randomness; parameters under 1e-9 snap to zero.
-- **Invalid input** throws `RangeError`: an image size that is not a positive integer pair, a non-finite principal
+- **Invalid input** throws `RangeError`: an unknown constraint kind, an image size that is not a positive integer
+  pair, a non-finite principal
   point, focal length or constraint coordinate, a weight or `ridge` that is not a finite number >= 0, and a
   `maxIterations` that is not an integer >= 0.
 - **Work limits** (inclusive, `RangeError` above them; the `MAX_WIDE_ANGLE_*` constants): for the solver and the
@@ -175,7 +177,9 @@ ones the fit was made with; without it the render uses the image centre and a fo
 - **Fit status:** `converged` is true only at a minimum within the bounds (a solver that cannot step, or is held
   against the fold of the radial model while the cost still slopes, reports false). `identifiable` is false when the
   data rows of the Jacobian, without the ridge, do not determine both parameters; `jacobianCondition` includes the
-  ridge and does not show this.
+  ridge and does not show this. It is taken at the returned parameters and is infinite when it cannot be taken there.
+  `constraintRms` leaves out lines with fewer than two points or weight 0, as the fit does; to measure a held-out
+  residual, pass it a line the fit was not given.
 - **Render:** output grid to source through the forward model, one alpha-weighted bilinear sample per pixel. Identity
   parameters copy the source byte for byte. `invalidPixels` on the result counts the output pixels with no valid
   inverse mapping: those the model sends outside the source (transparent) and those past a barrel fold, which are

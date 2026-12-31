@@ -357,7 +357,8 @@ const Transform: React.FC<{}> = () => {
         />
       </div>
 
-      <div className="flex flex-1 items-center justify-center">
+      {/* Centred by auto margins, never by growing: the More overflow measure adds up each control's width. */}
+      <div className="mx-auto flex items-center justify-center">
         <div className="flex gap-1">
           <button
             className={`flex h-6 w-8 items-center justify-center rounded border transition-colors focus:outline-none ${
