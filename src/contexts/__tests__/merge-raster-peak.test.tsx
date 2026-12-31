@@ -5,6 +5,7 @@ import { StoreProvider, useStore } from '../StoreContext.tsx';
 import { useLayers } from '../useLayer.ts';
 import { useHistory } from '../useHistory.ts';
 import { getAssetRegistry } from '../asset-registry.ts';
+import { openPhysicalScope, resetOpenPhysicalScopeForTests } from '../open-physical-scope.ts';
 import { documentFrameFromSize } from '../document-frame.ts';
 import { registerFilterGalleryDraftOwner } from '../../hooks/filter-gallery-draft.ts';
 import { markPaintedDocument } from '../painted-document.ts';
@@ -615,4 +616,81 @@ describe('representative merge raster accounting', () => {
       }
     }
   );
+});
+
+/**
+ * PEWORK-1841 (PEMSG-11018): the Store refuses an edit while another file's Open decodes, by returning normally. Merge
+ * does not ask whether its edit was accepted, so it reports the merged layer and keeps the copy it made.
+ */
+describe('a merge whose edit the Store refuses', () => {
+  const token = Symbol('another open');
+  /** Another file takes the page, as an Open does before it decodes. */
+  function beginOtherOpen() {
+    expect(openPhysicalScope().hold(token)).toBe(true);
+    expect(openPhysicalScope().startDecoding(token, 'B.png')).toBe(true);
+  }
+  afterEach(() => {
+    openPhysicalScope().release(token);
+    resetOpenPhysicalScopeForTests();
+  });
+
+  /** Starts a merge, lets the other Open begin while the canvas copy is pending, then delivers the copy. */
+  async function mergeAcrossAnOpen(id: string) {
+    const harness = setup(id);
+    const before = harness.result.current.store.history;
+    harness.setHold(true);
+    let request!: Promise<Layer | null>;
+    act(() => {
+      request = harness.result.current.layers.mergeAllLayers();
+    });
+    expect(harness.held).toHaveLength(1);
+    let merged: Layer | null = null;
+    await act(async () => {
+      beginOtherOpen();
+      harness.held[0]!.release();
+      merged = await request;
+    });
+    return { ...harness, before, merged: merged as Layer | null, copy: harness.held[0]!.bitmap };
+  }
+
+  it('as it is today: reports a merged layer although nothing changed, and keeps the copy', async () => {
+    const id = 'pe1841-plain-refusal';
+    const { result, unmount, before, merged, copy } = await mergeAcrossAnOpen(id);
+    try {
+      expect(merged).not.toBeNull();
+      expect(result.current.store.history).toBe(before);
+      expect(Object.keys(result.current.store.layers)).toEqual(['left', 'right']);
+      expect(copy.close).not.toHaveBeenCalled();
+    } finally {
+      unmount();
+      getAssetRegistry().disposeDocument(id);
+    }
+  });
+
+  it.fails('answers null and closes the copy once', async () => {
+    const id = 'pe1841-plain-refusal-wanted';
+    const { unmount, merged, copy } = await mergeAcrossAnOpen(id);
+    try {
+      expect(merged).toBeNull();
+      expect(copy.close).toHaveBeenCalledOnce();
+    } finally {
+      unmount();
+      getAssetRegistry().disposeDocument(id);
+    }
+  });
+
+  it.fails('does not copy the canvas while the other file is already decoding', async () => {
+    const id = 'pe1841-already-decoding';
+    const { result, unmount } = setup(id);
+    try {
+      act(beginOtherOpen);
+      await act(async () => {
+        await result.current.layers.mergeAllLayers();
+      });
+      expect(globalThis.createImageBitmap).not.toHaveBeenCalled();
+    } finally {
+      unmount();
+      getAssetRegistry().disposeDocument(id);
+    }
+  });
 });
