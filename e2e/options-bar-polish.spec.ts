@@ -365,6 +365,80 @@ test.describe('each tool keeps its primary controls on a narrow bar', () => {
   }
 });
 
+/** Tools whose bar carries a blue hint; listed so the audit below cannot pass by finding none. */
+const HINT_TOOLS = [
+  'reposition',
+  'rectangular-selection',
+  'elliptical-selection',
+  'freehand-lasso',
+  'polygonal-lasso',
+  'feather-magnetic-lasso',
+  'magic-wand',
+  'quick-selection',
+];
+/** A hint whose first line is longer than the hint's widest box at every desktop width. */
+const ALWAYS_TRUNCATED = 'feather-magnetic-lasso';
+
+/** The first line of a hint box as drawn: whether it is too long, what is wrong with how it is cut, and where it sits. */
+const measureHint = (box: HTMLElement) => {
+  const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+  let text = walker.nextNode();
+  while (text && !text.textContent?.trim()) text = walker.nextNode();
+  if (!text?.parentElement) return { tooLong: false, issues: ['has no text'] };
+  const holder = text.parentElement;
+  const range = document.createRange();
+  range.selectNodeContents(text);
+  const line = range.getBoundingClientRect();
+  const outer = box.getBoundingClientRect();
+  const boxStyle = getComputedStyle(box);
+  const right = outer.right - parseFloat(boxStyle.borderRightWidth) - parseFloat(boxStyle.paddingRight);
+  const tooLong = line.right > right + 0.5;
+  const issues: string[] = [];
+  if (tooLong) {
+    const style = getComputedStyle(holder);
+    // The ellipsis is drawn only by a block that is itself narrower than its text; anything else is a hard clip.
+    const cuts =
+      style.textOverflow === 'ellipsis' &&
+      style.overflowX !== 'visible' &&
+      style.whiteSpace === 'nowrap' &&
+      style.display === 'block' &&
+      holder.scrollWidth > holder.clientWidth &&
+      (holder === box || holder.getBoundingClientRect().right <= right + 0.5);
+    if (!cuts) issues.push('is clipped without an ellipsis');
+  }
+  const offset = (line.top + line.bottom) / 2 - (outer.top + outer.bottom) / 2;
+  if (Math.abs(offset) > 2) issues.push(`sits ${offset.toFixed(1)}px off centre`);
+  return { tooLong, issues };
+};
+
+// PEWORK-1981: the hint shrinks before a control moves, so its one visible line has to be cut and placed properly.
+test.describe('the blue hint shows one centred line that ends in an ellipsis', () => {
+  test.describe.configure({ timeout: OPTIONS_BAR_AUDIT_TEST_TIMEOUT_MS });
+
+  for (const group of GROUPS) {
+    test(`hint: ${group.map((t) => t.name).join(', ')}`, async ({ page }) => {
+      await openBlankDocument(page, 'dark', 1280);
+      const issues: string[] = [];
+      for (const tool of group) {
+        await page.setViewportSize({ width: 1280, height: TALL });
+        await selectTool(page, group, tool);
+        for (const width of [1280, 768]) {
+          await page.setViewportSize({ width, height: TALL });
+          await settledMore(page);
+          const hints = page.locator(`${BAR} [data-bar-help]`);
+          if (HINT_TOOLS.includes(tool.name)) await expect(hints).not.toHaveCount(0);
+          for (const hint of await hints.all()) {
+            const found = await hint.evaluate(measureHint);
+            if (tool.name === ALWAYS_TRUNCATED) expect(found.tooLong, `${tool.label} hint at ${width}px`).toBe(true);
+            issues.push(...found.issues.map((issue) => `${tool.label} (${width}px): the hint ${issue}`));
+          }
+        }
+      }
+      expect(issues.join('\n')).toBe('');
+    });
+  }
+});
+
 // PEWORK-1848: the audit above opens More only when a bar happens to overflow, and measures it without axe. This one
 // requires an overflow and runs the same rules on the open panel.
 test.describe('the open More panel, against the accessibility rules', () => {
