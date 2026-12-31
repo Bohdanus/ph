@@ -291,6 +291,7 @@ const FeatherMagneticLasso: React.FC<{}> = () => {
         <label className="flex min-w-28 flex-col text-[10px] font-medium text-gray-700 dark:text-gray-300">
           Width <span className={TOOLBAR_NUMERIC_READOUT_BOLD_CLASS}>{args.magneticWidth}px</span>
           <input
+            data-bar-pin
             className={SLIDER_CLASS}
             max="64"
             min="1"
