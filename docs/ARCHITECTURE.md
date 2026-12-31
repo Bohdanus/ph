@@ -150,6 +150,69 @@ outside the reducer because options bars change at pointer rate. The
 `StoreContext.boundary-gates.test.ts` test pins the public and internal action
 sets.
 
+### Completing the shared authority cutover
+
+PEDEC-50 is the accepted policy. The inventory below describes public main
+`654f8a06baa7d2e368772fea04577d1364734c20`. PEWORK-1672 owns runtime integration.
+King records which changes from PR #232 reached main and which checkpoints
+await integration. Verify a checkpoint's parent, tree and overlapping paths
+against current main before applying it.
+
+A client needs three separate answers. Can the command start? Did its exact
+transition become the accepted editor state? Have its native work and backing
+settled? Use the existing editor authority for admission, the semantic command
+for acceptance and the resource owner for settlement.
+
+| Boundary                                   | Current route and remaining gap                                                                                                                                                                                                                                                | Migration and evidence                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Open, New, Recover, Switch and Close       | `store-workspace.ts` uses exact topology grants for Add, Switch, Park and Close. The Store validates an Open receipt when one is present or running. Some replacement paths can still submit a raw `REPLACE_DOCUMENT`.                                                         | Publish Store, Workspace and the accepted History together for the exact document lifetime under the semantic command. After conflict or refusal, preserve accepted pixels, History and backing. For parked Close, retire the exact removed document after its readers settle. PEWORK-1644, PEWORK-1647, PEWORK-1774 and PEWORK-1987.                                                                                                                                                                                                                      |
+| Add Photo and Switch accounting            | The gated PEWORK-628 Add path recounts and charges the outgoing photo before decode. `withOutgoing` can infer acceptance from a materialized bitmap and a different active document ID. Workspace display high-water charges and exact overlay holders can overlap.            | Commit the outgoing charge from the same-generation accepted Store and Workspace operation for the intended added photo. Credit a retained backing once using exact identity, live geometry and custody. Pin policy to the editor lifetime. Give unproven coverage zero credit. PEWORK-1961, PEWORK-1962 and PEWORK-1963.                                                                                                                                                                                                                                  |
+| Text, Filter, frame and layer edits        | The Store records acceptance for the exact `COMMIT_DOCUMENT_EDIT` action. Several `useLayer.ts` and selection writers still use void dispatch, then draw, clear a draft, or return without reading that result.                                                                | Prepare one payload and submit it once. Use exact acceptance for success, draft clearing and backing transfer. Preserve accepted state through diagnostic or cleanup errors. Extend the History writer inventory as each call family migrates. PEWORK-1879, PEWORK-1892, PEWORK-1923, PEWORK-1928, PEWORK-1978 and PEWORK-1984.                                                                                                                                                                                                                            |
+| History, Save and autosave                 | `useHistory.ts` can apply a provisional timeline before presentation finishes. It retains an accepted anchor for compensation, including failures of the rollback dispatch.                                                                                                    | Keep one immutable accepted capture and one recovery path. Refuse edits, branch pruning, export and Switch against provisional state. Verify pixels, cursor, branch, dirty flag and redo suffix after recovery. An immutable autosave capture already accepted for writing can finish. PEWORK-1927, PEWORK-1955, PEWORK-2015 and PEWORK-1643.                                                                                                                                                                                                              |
+| Allocation, retirement and editor teardown | The physical scope tracks outstanding retirement. An export render target can fail before the caller receives its backing. Workspace census charges also need an exact editor-lifetime teardown. Parked teardown can return a charge while its bitmap still awaits retirement. | Bind fresh backing to its owner at creation before growth or native work. Keep the Save grant through encoder settlement. On failure and teardown, preserve the exact obligation until it settles or transfers, including with numerical policy absent. Each child settles on its own effect and the aggregate waits for its own children. Retry only unfinished receipt obligations. Confirmed retirement, credit and document acknowledgement settle once. PEWORK-1664, PEWORK-1964, PEWORK-2021, PEWORK-2023, PEWORK-2026, PEWORK-2030 and PEWORK-2032. |
+| Observations, consent and producer results | The Workspace context exposes a value snapshot. Some Store observations still alias mutable data. A raw presentation action can receive a parked photo's bitmap.                                                                                                               | Keep UI observations immutable at the accepted revision. Bind consent to the same lifetime, accepted revision and meaningful draft, with renewal after actual progress. Validate each producer's own exact result before promotion. Reject stale or foreign results at the boundary and leave foreign backing with its owner. PEWORK-1930, PEWORK-1983 and PEWORK-2034.                                                                                                                                                                                    |
+
+Acquire the common operation before the first conflicting semantic mutation,
+including a dirty-tool flush or draft disposal, callback, native submission or
+allocation. Prepare privately, revalidate the target and approval, then publish accepted
+state before notifying listeners. On refusal, keep the accepted state and
+retire the command's own provisional backing. During uncertain cleanup, retain
+its exact obligation for retry. A leaf must be able to settle while its parent
+is waiting. Recovery of accepted editor state and settlement of native backing
+can finish at different times.
+
+Finish in this order.
+
+1. Reconcile the single PEWORK-1672 checkpoint with main and finish Open,
+   Switch, History replay and parked Close. Verify active and parked identity,
+   frame and accepted History through failed Open, replay rollback and
+   retirement. Keep the established pressure-close behaviour. Cover conflicting
+   semantic writers, presentation and registry mutations, allocators and
+   retirement entry points with the common authority, including writes that
+   allocate no memory. Unconverted paths refuse while an independent owner
+   holds the operation. Optional background work may wait or coalesce until
+   idle. Required child work uses the active owner's delegation, and exact
+   admitted backing can settle after logical cancellation. PEWORK-1646,
+   PEWORK-1652, PEWORK-1655 and PEWORK-1666.
+2. Migrate each edit family's remaining idle path onto the one acceptance
+   contract. Begin with the existing Crop pilot and Text, then Filter and
+   selection, then append/clipboard and merge. Remove raw paths once their
+   real callers use the semantic command. Keep unrelated view interactions
+   responsive. Before completing the cutover, inventory public and lower
+   mutation boundaries and verify that incomplete writes cannot bypass the
+   semantic command.
+3. Use mounted tests to distinguish start, acceptance and exact physical
+   settlement. Keep the native fixture adapters aligned with gated Add
+   admission, including their declared accounting limits (PEWORK-2019 and
+   PEWORK-2022). Use the real-admission profile for A+B accounting
+   (PEWORK-1936 and PEWORK-1432). Qualify the 12 MP and 25 MP two-photo journeys
+   with real Open, independent edits, Switch, Undo/Redo, export, Close and
+   recovery when the exact budget admits them. If it does not, verify refusal
+   before allocation preserves the accepted state and a fresh command can
+   succeed after lawful settlement. Keep Add Photo default-off until the
+   existing release decision. A passing vertical slice alone does not grant
+   activation. Use actual native runs for native qualification.
+
 ## The pipeline, one gesture
 
 Traced through Smudge, a `usePaintStroke` consumer:
