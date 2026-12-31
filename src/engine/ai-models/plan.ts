@@ -20,8 +20,24 @@ import {
 /** Set-level reasons block even a fully cached set: a not-admitted model never runs. */
 const SET_LEVEL_BLOCKS = new Set(['not-admitted', 'test-fixture-outside-tests']);
 
+const isByteCount = (bytes: unknown): bytes is number =>
+  typeof bytes === 'number' && Number.isSafeInteger(bytes) && bytes >= 0;
+
+const assetByteCount = (bytes: unknown): number | null => (isByteCount(bytes) && bytes > 0 ? bytes : null);
+
+function sumAssetBytes(assets: readonly { bytes: number | null }[]): number | null {
+  let total = 0;
+  for (const asset of assets) {
+    const bytes = assetByteCount(asset.bytes);
+    if (bytes === null || bytes > Number.MAX_SAFE_INTEGER - total) return null;
+    total += bytes;
+  }
+  return total;
+}
+
 /** True when `bytes` needs the dialog. Exactly the threshold needs it (owner rule: strictly less is silent). */
-export const needsConsentFor = (bytes: number | null): boolean => bytes === null || bytes >= CONSENT_THRESHOLD_BYTES;
+export const needsConsentFor = (bytes: number | null): boolean =>
+  !isByteCount(bytes) || bytes >= CONSENT_THRESHOLD_BYTES;
 
 const freezePlan = (plan: FirstUsePlan): FirstUsePlan =>
   Object.freeze({
@@ -42,11 +58,11 @@ export function planFirstUse(set: ModelSet, cached: ReadonlyMap<string, AssetCac
   for (const asset of set.assets) {
     const state = cached.get(asset.id) ?? 'absent';
     if (state === 'ready' || state === 'bundled') continue;
-    missing.push(Object.freeze({ id: asset.id, role: asset.role, bytes: asset.bytes, sha256: asset.sha256, state }));
+    missing.push(
+      Object.freeze({ id: asset.id, role: asset.role, bytes: assetByteCount(asset.bytes), sha256: asset.sha256, state })
+    );
   }
-  const total = missing.every((m) => m.bytes !== null)
-    ? missing.reduce((sum, m) => sum + (m.bytes as number), 0)
-    : null;
+  const total = sumAssetBytes(missing);
 
   if (setBlocks.length > 0) {
     return freezePlan({ kind: 'blocked', missing, totalMissingBytes: total, reasons: setBlocks, consentKey: null });
@@ -56,6 +72,20 @@ export function planFirstUse(set: ModelSet, cached: ReadonlyMap<string, AssetCac
   }
   const missingIds = new Set(missing.map((m) => m.id));
   const reasons: DisabledReason[] = set.disabled.filter((r) => r.assetId === null || missingIds.has(r.assetId));
+  if (total === null) {
+    const uncounted = missing.filter((asset) => asset.bytes === null);
+    for (const asset of uncounted) {
+      if (reasons.some((reason) => reason.code === 'unknown-size' && reason.assetId === asset.id)) continue;
+      reasons.push(
+        Object.freeze({ code: 'unknown-size', assetId: asset.id, detail: 'exact positive byte count is not known' })
+      );
+    }
+    if (uncounted.length === 0) {
+      reasons.push(
+        Object.freeze({ code: 'unknown-size', assetId: null, detail: 'total download size cannot be counted exactly' })
+      );
+    }
+  }
   if (reasons.length > 0 || total === null || set.setId === null) {
     return freezePlan({ kind: 'blocked', missing, totalMissingBytes: total, reasons, consentKey: null });
   }
@@ -63,9 +93,7 @@ export function planFirstUse(set: ModelSet, cached: ReadonlyMap<string, AssetCac
   // that is not shipped with the app, stored ones included) reaches the threshold always asks, so a consent-sized set
   // cannot be completed silently after a Cancel, a failure or an eviction of part of it. Stored files still shrink
   // the figure the dialog discloses.
-  const install = set.assets.every((a) => a.bytes !== null || cached.get(a.id) === 'bundled')
-    ? set.assets.reduce((sum, a) => sum + (cached.get(a.id) === 'bundled' ? 0 : (a.bytes as number)), 0)
-    : null;
+  const install = sumAssetBytes(set.assets.filter((asset) => cached.get(asset.id) !== 'bundled'));
   const consentKey: ConsentKey = Object.freeze({
     setId: set.setId,
     digests: Object.freeze(missing.map((m) => m.sha256 as string).sort()),
