@@ -352,16 +352,20 @@ body {
     box-sizing: border-box;
     display: flex;
     flex-direction: column;
-    flex-shrink: 1;
+    flex: 0 0 15rem;
     height: 28px;
-    min-width: 5rem;
-    max-width: 20rem;
+    min-width: 15rem;
+    max-width: 15rem;
     overflow: hidden;
 
     // Every line stays in the DOM and rendered (tests and screen readers read all of it); the lines below
     // the first are only clipped by the 28px box and shown by the hover popover.
     > :first-child {
+      box-sizing: border-box;
       flex: none;
+      min-width: 0;
+      width: 100%;
+      max-width: 100%;
       height: 28px;
       line-height: 28px;
       margin: 0;
@@ -412,10 +416,25 @@ body {
       overflow: visible;
     }
 
-    // Controls keep their natural width: a shrunk label reads as "fits" to the overflow measure while its content
-    // spills over the next control. Only the help text is flexible.
+    // Preserve the original sizing behavior in browsers without :has(). In current browsers, the more specific
+    // rules below let help wrappers shrink while keeping the controls inside them at their natural width.
     [data-bar-row] > :not([data-bar-help]) {
       flex-shrink: 0;
+    }
+
+    @supports selector(:has(*)) {
+      [data-bar-row] > :not([data-bar-help]):not(:has([data-bar-help])) {
+        flex-shrink: 0;
+      }
+
+      [data-bar-row] > :has([data-bar-help]) {
+        flex-shrink: 1;
+        min-width: 0;
+      }
+
+      [data-bar-row] > :has([data-bar-help]) :not([data-bar-help]):not(:has([data-bar-help])) {
+        flex-shrink: 0;
+      }
     }
 
     // Help text: first line only, the full text drops down on hover.
@@ -485,6 +504,18 @@ body {
   .dark .toolbar-horizontal > div[data-more-open] [data-bar-row] {
     border-bottom-color: var(--color-gray-700);
     background: var(--color-gray-800);
+  }
+}
+
+// The fine-pointer desktop rules above provide the More-panel layout, but the 768-1023px tablet band
+// still needs the toolbar's own scroller. Reassert that band after those desktop overrides.
+@media (pointer: fine) and (hover: hover) and (min-width: 768px) and (max-width: 1023px) {
+  .toolbar-horizontal {
+    overflow-x: auto;
+
+    > div {
+      min-width: max-content;
+    }
   }
 }
 
