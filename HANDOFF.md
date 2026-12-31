@@ -278,7 +278,7 @@ one real entry through `commitSelection` / `clearSelections` / `appendSelectionC
 | gesture                                                          | append site                                                                                              |
 | ---------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
 | Clear/Deselect control, and the tool switch                      | `clearSelections` / `appendSelectionClear` in `useSelectionHistory.ts`, and `goToTool` in `useApp.ts`    |
-| magic-wand click                                                 | `handlePointerDown` in `MagicWandToolArea.tsx`                                                           |
+| magic-wand click                                                 | `selectAt` in `MagicWandToolArea.tsx`, from an admitted `handlePointerDown`                              |
 | rectangle drag end                                               | `onChangeEnd` in `RectangularSelectionToolArea.tsx`                                                      |
 | polygonal / freehand lasso close, feathered magnetic lasso close | `finishSelection` in `PolygonClickToolArea.tsx`, `finishSelection` in `FeatherMagneticLassoToolArea.tsx` |
 | polygon's committed anchor or body drag                          | `handlePointerUp` in `PolygonClickToolArea.tsx`                                                          |
