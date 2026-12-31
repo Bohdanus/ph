@@ -13,8 +13,6 @@ import {
   isColorReplacementMode,
   type ColorReplacementToolArgs,
 } from '../../tools/colorReplacement.ts';
-import { pageView } from '../../contexts/open-physical-scope.ts';
-import { releaseCanvas } from '../../util/release-canvas.ts';
 import type { Point } from '../../contexts/general-types.ts';
 import type { Layer } from '../../contexts/layer-types.ts';
 import { sameLayerExceptPresentation } from '../../contexts/layer-presentation.ts';
@@ -28,6 +26,7 @@ import {
 } from '../../contexts/presentation-evaluator.ts';
 import { canvasToDocumentPoint, documentFrameEquals, documentFrameFromSize } from '../../contexts/document-frame.ts';
 import { RasterCommandNotice } from '../ToolbarsRight/RasterCommandNotice.tsx';
+import { admitToolRead, retireScratch, toolWorkingSetBytes } from './tool-read-admission.ts';
 import type { RasterCommandRefusal } from '../../hooks/raster-command-refusal.ts';
 
 type ColorReplacementToolAreaProps = {
@@ -57,19 +56,9 @@ const OVER_BUDGET_NOTICE: RasterCommandRefusal = Object.freeze({
   code: 'over-pixel-limit',
   message: `Color Replacement works on layers up to ${COLOR_REPLACEMENT_MAX_STAGING_PIXELS.toLocaleString()} pixels, and this layer is larger. Nothing was changed.`,
 });
-const BUSY_NOTICE: RasterCommandRefusal = Object.freeze({
-  code: 'over-memory-budget',
-  message: 'Color Replacement could not start while other work is using memory. Nothing was changed. Try again.',
-});
+/** Bytes per pixel of the planner's working arrays: eligibility, the flood queue, coverage and the two blur fields. */
+const PLAN_BYTES_PER_PIXEL = 17;
 const SIZE_NOTICE_ID = 'color-replacement-size-notice';
-
-/** A raster made for one read. A reset that fails stays owed to the page, which refuses heavy work until it is confirmed. */
-const retireScratch = (canvas: { width: number; height: number }) => {
-  pageView().retire(canvas, () => {
-    releaseCanvas(canvas);
-    return canvas.width === 0 && canvas.height === 0;
-  });
-};
 
 /**
  * The pixels of a staged presentation, read once. A raster staged only for this read is given back here, before anything
@@ -240,14 +229,27 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
   };
 
   /**
-   * Takes the page before anything is staged or read, or refuses visibly: during a release, an Open, a topology command,
-   * other heavy work, or while earlier memory is still owed (PEWORK-2055).
+   * The raster a read is about to stage, or nothing where staging is going to refuse it: that refusal is staging's to
+   * report.
    */
-  const admitRead = (layerId: string) => {
-    const owner = pageView().releaseExecuting() ? null : pageView().holdHeavy('Color Replacement read');
-    if (!owner) setNotice({ scope: noticeScope(layerId), refusal: BUSY_NOTICE });
-    else if (notice !== null) setNotice(null);
-    return owner;
+  const stagedSizeOf = (layer: Layer, bitmap: NonNullable<Layer['bitmap']>) => {
+    try {
+      return describeProcessorStaging(layer, bitmap, { maxPixelCount: COLOR_REPLACEMENT_MAX_STAGING_PIXELS })
+        .rasterSize;
+    } catch {
+      return { width: 0, height: 0 };
+    }
+  };
+
+  /** Takes the page before anything is staged or read, or refuses visibly (PEWORK-2055). Returns what gives it back. */
+  const admitRead = (layerId: string, workingSetBytes: number) => {
+    const admission = admitToolRead('Color Replacement', workingSetBytes);
+    if (!admission.ok) {
+      setNotice({ scope: noticeScope(layerId), refusal: admission.refusal });
+      return null;
+    }
+    if (notice !== null) setNotice(null);
+    return admission.release;
   };
 
   /** The colour under `point`, read as that one pixel: the staged raster is addressed one-to-one. */
@@ -372,7 +374,7 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
       return;
     }
 
-    const owner = admitRead(activeLayer.id);
+    const owner = admitRead(activeLayer.id, toolWorkingSetBytes(stagedSizeOf(activeLayer, bitmap), 1));
     if (!owner) return;
     try {
       const sampled = sampleLayerPixel(activeLayer, bitmap, layerPoint);
@@ -461,7 +463,7 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
       return createColorReplacementPlan(imageData, commitArgs) !== null;
     };
     // One owner from the read to the committed edit.
-    const owner = admitRead(gesture.layerId);
+    const owner = admitRead(gesture.layerId, toolWorkingSetBytes(stagedSizeOf(layer, bitmap), 4, PLAN_BYTES_PER_PIXEL));
     if (!owner) return;
     try {
       if (hasReplacementPlan()) updateLayerByTool({ id: gesture.layerId, toolArgs: commitArgs });
