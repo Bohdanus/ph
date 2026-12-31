@@ -339,6 +339,11 @@ const REVIEWED = {
       'Pure window-coverage reducer tripwire that temporarily replaces String.prototype.localeCompare and restores it in finally; no filesystem, network or subprocess operations.',
     patterns: ``,
   },
+  'ci-reconcile-receipt-adapter.test.mjs': {
+    scope:
+      'Drives the reconciliation CLI against an in-memory GitHub with injected git and gh runners. Reports, the fake downloads and one symlink are written only inside unique OS temporary directories removed afterwards, plus one read of the committed workflow file; no subprocess, network or database access.',
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:writeFileSync=3 filesystem-write:symlinkSync=1 filesystem-write:rmSync=1`,
+  },
   'ci-reconcile.test.mjs': {
     scope:
       'Pure reconciliation and Markdown rendering fixtures with injected API and ancestry functions; no filesystem, network or subprocess operations.',
@@ -1060,6 +1065,11 @@ const REVIEWED = {
   'king-obligation-reconciliation.test.mjs': {
     scope:
       'Pure in-memory reconciliation tests over synthetic obligation and inbox snapshots; no filesystem, subprocess, network or database access.',
+    patterns: '',
+  },
+  'king-context-projection-identity.test.mjs': {
+    scope:
+      'Pure in-memory tests of compact-projection row identity over invented inbox and work item header rows; no filesystem, subprocess, environment, network or database access, and no King call is made.',
     patterns: '',
   },
   'king-context-legacy-links.test.mjs': {
