@@ -289,6 +289,9 @@ async function expectRefused(hook: Hook, entry: string) {
   const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
   const before = accepted(hook);
   const pixels = shownPixels(hook);
+  const { durableDocument, durableStatus } = hook.result.current.store.getCurrentState();
+  expect(durableStatus).toBe('current');
+  expect(durableDocument).not.toBeNull();
   await toggle(hook, entry);
   const after = accepted(hook);
   expect(after.history).toBe(before.history);
@@ -296,6 +299,9 @@ async function expectRefused(hook: Hook, entry: string) {
   expect(after.layers).toBe(before.layers);
   expect(after.selections).toBe(before.selections);
   expect(shownPixels(hook)).toEqual(pixels);
+  // Nothing was published, so the accepted durable document is still the current one.
+  expect(hook.result.current.store.getCurrentState().durableStatus).toBe(durableStatus);
+  expect(hook.result.current.store.getCurrentState().durableDocument).toBe(durableDocument);
   // Refused because the step would not fit, not because something else failed on the way.
   expect(logged.mock.calls.flat().some((value) => value instanceof RasterFrameMismatchError)).toBe(true);
 }
