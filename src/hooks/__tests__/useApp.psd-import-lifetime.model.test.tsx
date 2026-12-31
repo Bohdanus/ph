@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { StoreProvider, useStore } from '../../contexts/StoreContext.tsx';
 import { createHistoryItem } from '../../contexts/history-utils.ts';
 import { documentFrameFromSize } from '../../contexts/document-frame.ts';
+import { pageView } from '../../contexts/open-physical-scope.ts';
 import type { Layer } from '../../contexts/layer-types.ts';
 import type { PsdDocument } from '../../contexts/psd-utils.ts';
 import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
@@ -213,6 +214,8 @@ interface Oracle {
    * (in its abandoned import's own cleanup) was refused and it stayed on record until the next import was admitted.
    */
   retried: number[][];
+  /** Outstanding failed closes after each event, predicted without reading the page ledger. */
+  pending: Array<Array<{ imp: number; layer: number }>>;
 }
 
 /** Pure: no React, no store. One revision counter and one import in progress shared by every provider, one mounted flag each. */
@@ -232,74 +235,79 @@ function predict(scenario: Scenario): Oracle {
   let holder: number | null = null;
   /** Rasters an abandoned import could not close at its end: retried (and closed) when the next import is admitted. */
   let unconfirmed: Array<{ imp: number; layer: number }> = [];
+  const pending: Oracle['pending'] = [];
   const retried = scenario.imports.map((plan) => plan.refuses.map(() => 0));
   const abandon = (imp: number, closed: number[]) => {
     for (const layer of closed) if (scenario.imports[imp]!.closeThrows[layer]) unconfirmed.push({ imp, layer });
   };
   for (const [index, step] of scenario.ops.entries()) {
-    if (step.op === 'start') {
-      const plan = scenario.imports[step.imp]!;
-      if (!mounted[plan.prov]) {
-        expected[step.imp] = { kind: 'false', reason: 'torn-down-at-call', closed: [] };
-      } else if (holder !== null) {
-        // Refused before it warns, moves the revision or converts: nothing of it exists afterwards.
-        expected[step.imp] = { kind: 'false', reason: 'refused-at-call', closed: [] };
-        refused.push(step.imp);
-      } else {
-        // Admitted: first every raster an earlier abandoned import left open is closed again (the retry that precedes an admission).
-        for (const { imp, layer } of unconfirmed) retried[imp]![layer]!++;
-        unconfirmed = [];
-        startRevision[step.imp] = ++revision;
-        inFlight[step.imp] = 0;
-        started[step.imp] = 1;
-        holder = step.imp;
+    try {
+      if (step.op === 'start') {
+        const plan = scenario.imports[step.imp]!;
+        if (!mounted[plan.prov]) {
+          expected[step.imp] = { kind: 'false', reason: 'torn-down-at-call', closed: [] };
+        } else if (holder !== null) {
+          // Refused before it warns, moves the revision or converts: nothing of it exists afterwards.
+          expected[step.imp] = { kind: 'false', reason: 'refused-at-call', closed: [] };
+          refused.push(step.imp);
+        } else {
+          // Admitted: first every raster an earlier abandoned import left open is closed again (the retry that precedes an admission).
+          for (const { imp, layer } of unconfirmed) retried[imp]![layer]!++;
+          unconfirmed = [];
+          startRevision[step.imp] = ++revision;
+          inFlight[step.imp] = 0;
+          started[step.imp] = 1;
+          holder = step.imp;
+        }
+      } else if (step.op === 'settle') {
+        if (inFlight[step.imp] !== step.layer) continue;
+        applies[index] = true;
+        const plan = scenario.imports[step.imp]!;
+        const made = plan.refuses.flatMap((_, layer) => (layer <= step.layer ? [layer] : []));
+        if (plan.refuses[step.layer]) {
+          // The first refusing layer ends the import; nothing after it starts, and every raster made before it closes.
+          inFlight[step.imp] = null;
+          completed.push(step.imp);
+          holder = null;
+          expected[step.imp] = { kind: 'rejected', failedLayer: step.layer, closed: made.slice(0, -1) };
+          abandon(step.imp, made.slice(0, -1));
+        } else if (!mounted[plan.prov]) {
+          inFlight[step.imp] = null;
+          completed.push(step.imp);
+          holder = null;
+          expected[step.imp] = { kind: 'false', reason: 'torn-down-at-settle', closed: made };
+          abandon(step.imp, made);
+        } else if (startRevision[step.imp] !== revision) {
+          inFlight[step.imp] = null;
+          completed.push(step.imp);
+          holder = null;
+          expected[step.imp] = { kind: 'false', reason: 'overtaken', closed: made };
+          abandon(step.imp, made);
+        } else if (step.layer === plan.refuses.length - 1) {
+          inFlight[step.imp] = null;
+          completed.push(step.imp);
+          holder = null;
+          expected[step.imp] = { kind: 'true' };
+        } else {
+          // Still wanted: the next layer starts now, and only now.
+          inFlight[step.imp] = step.layer + 1;
+          started[step.imp]!++;
+        }
+      } else if (step.op === 'unmount') {
+        if (!mounted[step.prov]) continue;
+        mounted[step.prov] = false;
+      } else if (step.op === 'new') {
+        if (!mounted[step.prov]) continue;
+        revision++;
+      } else if (mounted[step.prov]) {
+        continue;
       }
-    } else if (step.op === 'settle') {
-      if (inFlight[step.imp] !== step.layer) continue;
-      applies[index] = true;
-      const plan = scenario.imports[step.imp]!;
-      const made = plan.refuses.flatMap((_, layer) => (layer <= step.layer ? [layer] : []));
-      if (plan.refuses[step.layer]) {
-        // The first refusing layer ends the import; nothing after it starts, and every raster made before it closes.
-        inFlight[step.imp] = null;
-        completed.push(step.imp);
-        holder = null;
-        expected[step.imp] = { kind: 'rejected', failedLayer: step.layer, closed: made.slice(0, -1) };
-        abandon(step.imp, made.slice(0, -1));
-      } else if (!mounted[plan.prov]) {
-        inFlight[step.imp] = null;
-        completed.push(step.imp);
-        holder = null;
-        expected[step.imp] = { kind: 'false', reason: 'torn-down-at-settle', closed: made };
-        abandon(step.imp, made);
-      } else if (startRevision[step.imp] !== revision) {
-        inFlight[step.imp] = null;
-        completed.push(step.imp);
-        holder = null;
-        expected[step.imp] = { kind: 'false', reason: 'overtaken', closed: made };
-        abandon(step.imp, made);
-      } else if (step.layer === plan.refuses.length - 1) {
-        inFlight[step.imp] = null;
-        completed.push(step.imp);
-        holder = null;
-        expected[step.imp] = { kind: 'true' };
-      } else {
-        // Still wanted: the next layer starts now, and only now.
-        inFlight[step.imp] = step.layer + 1;
-        started[step.imp]!++;
-      }
-    } else if (step.op === 'unmount') {
-      if (!mounted[step.prov]) continue;
-      mounted[step.prov] = false;
-    } else if (step.op === 'new') {
-      if (!mounted[step.prov]) continue;
-      revision++;
-    } else if (mounted[step.prov]) {
-      continue;
+      effective.push(step);
+    } finally {
+      pending.push(unconfirmed.map((entry) => ({ ...entry })));
     }
-    effective.push(step);
   }
-  return { expected, started, applies, completed, effective, refused, retried };
+  return { expected, started, applies, completed, effective, refused, retried, pending };
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -371,8 +379,21 @@ async function run(scenario: Scenario, oracle: Oracle) {
     })
   );
   const outcomes: Outcome[] = scenario.imports.map(() => ({ state: 'pending' }));
+  const publications = scenario.imports.map(
+    () =>
+      [] as Array<{
+        receipt: string;
+        currentDocument: string;
+        bitmaps: unknown[];
+        sourceBitmaps: unknown[];
+      }>
+  );
   const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
   const firstLateOutcomes: boolean[] = [];
+  const observedDebt: boolean[] = [];
+  let finished = false;
+  let failed = false;
+  let originalError: unknown;
 
   const upload = (imp: number): ImageUploadResponse => {
     const plan = scenario.imports[imp]!;
@@ -388,97 +409,172 @@ async function run(scenario: Scenario, oracle: Oracle) {
     return { fileName: `import-${imp}.psd`, document };
   };
 
-  for (const [index, step] of scenario.ops.entries()) {
-    if (step.op === 'start') {
-      const { result } = providers[scenario.imports[step.imp]!.prov]!;
-      const outcome = outcomes[step.imp]!;
-      await act(async () => {
-        result.current.app.setImageFromUpload(upload(step.imp)).then(
-          (value) => {
-            outcome.state = value ? 'true' : 'false';
-          },
-          (reason: unknown) => {
-            outcome.state = 'rejected';
-            outcome.reason = reason;
-          }
-        );
-        await Promise.resolve();
-      });
+  const execute = async () => {
+    for (const [index, step] of scenario.ops.entries()) {
+      const executeStep = async () => {
+        if (step.op === 'start') {
+          const { result } = providers[scenario.imports[step.imp]!.prov]!;
+          const outcome = outcomes[step.imp]!;
+          await act(async () => {
+            result.current.app
+              .setImageFromUpload(upload(step.imp), {
+                onPublished: ({ documentId }) => {
+                  const current = result.current.store.getCurrentState();
+                  const ids = [
+                    `borrowed${step.imp}`,
+                    ...scenario.imports[step.imp]!.refuses.map((_, layer) => `l${step.imp}.${layer}`),
+                  ];
+                  publications[step.imp]!.push({
+                    receipt: documentId,
+                    currentDocument: current.documentId,
+                    bitmaps: ids.map((id) => current.layers[id]?.bitmap),
+                    sourceBitmaps: ids.map((id) => {
+                      const source = current.layers[id]?.source;
+                      return source?.kind === 'image' ? source.bitmap : undefined;
+                    }),
+                  });
+                },
+              })
+              .then(
+                (value) => {
+                  outcome.state = value ? 'true' : 'false';
+                },
+                (reason: unknown) => {
+                  outcome.state = 'rejected';
+                  outcome.reason = reason;
+                }
+              );
+            await Promise.resolve();
+          });
+          await drain();
+        } else if (step.op === 'settle') {
+          if (!oracle.applies[index]) return;
+          const source = sources[step.imp]![step.layer]!;
+          const failure = decodeFailures[step.imp]![step.layer];
+          await act(async () => {
+            if (failure) decodes.get(source)!.reject(failure);
+            else decodes.get(source)!.resolve(rasters[step.imp]![step.layer]!);
+          });
+          await drain();
+        } else if (step.op === 'unmount') {
+          if (!live[step.prov]) return;
+          live[step.prov] = false;
+          documentAtTeardown[step.prov] = providers[step.prov]!.result.current.store.getCurrentState().documentId;
+          providers[step.prov]!.unmount();
+        } else if (step.op === 'new') {
+          if (!live[step.prov]) return;
+          await act(async () => {
+            providers[step.prov]!.result.current.app.setBlankImage({
+              size,
+              color: '#ffffff',
+              opacity: 1,
+              isBedrock: true,
+            });
+          });
+          await drain();
+        } else {
+          if (live[step.prov]) return;
+          const lateSource = { ...size } as unknown as HTMLCanvasElement;
+          lateSources.add(lateSource);
+          const late: ImageUploadResponse =
+            step.kind === 'document'
+              ? {
+                  fileName: 'late.psd',
+                  document: {
+                    size,
+                    warnings: [],
+                    layers: { late: imageLayer('late', 0, lateSource) },
+                  },
+                }
+              : { fileName: 'late.png', image: { ...size, close: vi.fn() } as unknown as HTMLImageElement };
+          const decodesBefore = lateDecodes;
+          firstLateOutcomes.push(await providers[step.prov]!.result.current.app.setImageFromUpload(late));
+          expect(lateDecodes).toBe(decodesBefore);
+        }
+      };
+      await executeStep();
       await drain();
-    } else if (step.op === 'settle') {
-      if (!oracle.applies[index]) continue;
-      const source = sources[step.imp]![step.layer]!;
-      const failure = decodeFailures[step.imp]![step.layer];
-      await act(async () => {
-        if (failure) decodes.get(source)!.reject(failure);
-        else decodes.get(source)!.resolve(rasters[step.imp]![step.layer]!);
+      observedDebt.push(pageView().hasUnsettledMemory());
+      expect(pageView().observe().questions, `event ${index}: outstanding obligations`).toBe(
+        oracle.pending[index]!.length
+      );
+      for (const { imp, layer } of oracle.pending[index]!) {
+        const raster = rasters[imp]![layer]!;
+        expect(raster.close, `event ${index}: failed close ${imp}.${layer}`).toHaveBeenCalledTimes(1);
+      }
+    }
+
+    // Exactly the conversions the oracle says started: one layer at a time, none after a refusal or once the import was abandoned.
+    expect(registeredCalls).toBe(oracle.started.reduce((n, count) => n + count, 0));
+
+    // Everything still mounted is torn down, so every published document releases what it adopted.
+    for (const [prov, provider] of providers.entries()) {
+      if (live[prov]) {
+        live[prov] = false;
+        provider.unmount();
+      }
+    }
+    await act(async () => {
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 5);
       });
-      await drain();
-    } else if (step.op === 'unmount') {
-      if (!live[step.prov]) continue;
-      live[step.prov] = false;
-      documentAtTeardown[step.prov] = providers[step.prov]!.result.current.store.getCurrentState().documentId;
-      providers[step.prov]!.unmount();
-    } else if (step.op === 'new') {
-      if (!live[step.prov]) continue;
-      await act(async () => {
-        providers[step.prov]!.result.current.app.setBlankImage({
-          size,
-          color: '#ffffff',
-          opacity: 1,
-          isBedrock: true,
-        });
-      });
-      await drain();
-    } else {
-      if (live[step.prov]) continue;
-      const lateSource = { ...size } as unknown as HTMLCanvasElement;
-      lateSources.add(lateSource);
-      const late: ImageUploadResponse =
-        step.kind === 'document'
-          ? {
-              fileName: 'late.psd',
-              document: {
-                size,
-                warnings: [],
-                layers: { late: imageLayer('late', 0, lateSource) },
-              },
-            }
-          : { fileName: 'late.png', image: { ...size, close: vi.fn() } as unknown as HTMLImageElement };
-      const decodesBefore = lateDecodes;
-      firstLateOutcomes.push(await providers[step.prov]!.result.current.app.setImageFromUpload(late));
-      expect(lateDecodes).toBe(decodesBefore);
+    });
+    finished = true;
+    return {
+      outcomes,
+      publications,
+      rasters,
+      rasterCloseCounts: rasters.map(closeCounts),
+      borrowed,
+      closeFailures,
+      decodeFailures,
+      observedDebt,
+      firstLateOutcomes,
+      documentAtTeardown,
+      providers,
+      live,
+    };
+  };
+  let output: Awaited<ReturnType<typeof execute>> | undefined;
+  try {
+    output = await execute();
+  } catch (error) {
+    failed = true;
+    originalError = error;
+  }
+  const cleanupErrors: unknown[] = [];
+  for (const [prov, provider] of providers.entries()) {
+    try {
+      if (live[prov]) provider.unmount();
+    } catch (error) {
+      cleanupErrors.push(error);
     }
   }
-
-  // Exactly the conversions the oracle says started: one layer at a time, none after a refusal or once the import was abandoned.
-  expect(registeredCalls).toBe(oracle.started.reduce((n, count) => n + count, 0));
-
-  // Everything still mounted is torn down, so every published document releases what it adopted.
-  for (const [prov, provider] of providers.entries()) {
-    if (live[prov]) provider.unmount();
+  try {
+    // Retry only the obligations created by this scenario. Every injected close refuses at most once.
+    const before = rasters.map(closeCounts);
+    expect(pageView().retryUnsettledMemory(), 'fixture cleanup must settle the page ledger').toBe(false);
+    if (finished) {
+      const pending = oracle.pending.at(-1) ?? [];
+      for (const [imp, row] of rasters.entries()) {
+        for (const [layer, raster] of row.entries()) {
+          const increment = pending.some((entry) => entry.imp === imp && entry.layer === layer) ? 1 : 0;
+          expect(raster.close.mock.calls.length, `cleanup ${imp}.${layer}`).toBe(before[imp]![layer]! + increment);
+        }
+      }
+    }
+  } catch (error) {
+    cleanupErrors.push(error);
+  } finally {
+    errors.mockRestore();
   }
-  await act(async () => {
-    await new Promise<void>((resolve) => {
-      setTimeout(resolve, 5);
+  if (failed && cleanupErrors.length)
+    throw new AggregateError([originalError, ...cleanupErrors], 'scenario and cleanup both failed', {
+      cause: originalError,
     });
-  });
-  const abandonmentLogs = errors.mock.calls.filter(
-    ([message]) => typeof message === 'string' && message.includes('abandoned PSD import')
-  );
-  errors.mockRestore();
-  return {
-    outcomes,
-    rasters,
-    borrowed,
-    closeFailures,
-    decodeFailures,
-    abandonmentLogs,
-    firstLateOutcomes,
-    documentAtTeardown,
-    providers,
-    live,
-  };
+  if (failed) throw originalError;
+  if (cleanupErrors.length) throw new AggregateError(cleanupErrors, 'scenario cleanup failed');
+  return output!;
 }
 
 function closeCounts(list: Raster[]) {
@@ -493,12 +589,25 @@ async function verify(name: string, scenario: Scenario, oracle: Oracle) {
     const got = outcome.outcomes[imp]!;
     const label = `${name} import ${imp}`;
     expect(got.state, label).toBe(expected.kind);
+    const publications = outcome.publications[imp]!;
+    expect(publications, `${label} publication callbacks`).toHaveLength(expected.kind === 'true' ? 1 : 0);
+    if (expected.kind === 'true') {
+      const published = publications[0]!;
+      expect(published.receipt, `${label} accepted document receipt`).toBe(published.currentDocument);
+      const expectedBitmaps = [outcome.borrowed[imp]!, ...outcome.rasters[imp]!];
+      expect(published.bitmaps).toHaveLength(expectedBitmaps.length);
+      expect(published.sourceBitmaps).toHaveLength(expectedBitmaps.length);
+      expectedBitmaps.forEach((bitmap, layer) => {
+        expect(published.bitmaps[layer], `${label} bitmap ${layer}`).toBe(bitmap);
+        expect(published.sourceBitmaps[layer], `${label} source bitmap ${layer}`).toBe(bitmap);
+      });
+    }
     if (expected.kind === 'rejected') {
       // Several layers may refuse; the import reports the first refusing layer, never a close failure.
       expect(got.reason, label).toBe(outcome.decodeFailures[imp]![expected.failedLayer]);
     }
 
-    const closes = closeCounts(outcome.rasters[imp]!);
+    const closes = outcome.rasterCloseCounts[imp]!;
     if (expected.kind === 'true') {
       // Published: the document owns each raster and releases it once when it goes (provider unmount at the latest).
       expect(closes, `${label} published rasters`).toEqual(plan.refuses.map(() => 1));
@@ -512,26 +621,8 @@ async function verify(name: string, scenario: Scenario, oracle: Oracle) {
     }
   });
 
-  // One report per abandoned import with a failed close: the failure itself when one close refused, otherwise an
-  // aggregate carrying every failure in layer order. Reports follow the order in which the imports finished.
-  const expectedReports = oracle.completed.flatMap((imp) => {
-    const plan = scenario.imports[imp]!;
-    const expected = oracle.expected[imp]!;
-    if (
-      expected.kind === 'true' ||
-      (expected.kind === 'false' && ['torn-down-at-call', 'refused-at-call'].includes(expected.reason))
-    )
-      return [];
-    const failures = expected.closed.flatMap((layer) =>
-      plan.closeThrows[layer] ? [outcome.closeFailures[imp]![layer]!] : []
-    );
-    if (failures.length === 0) return [];
-    return [failures.length === 1 ? failures[0]! : expect.objectContaining({ errors: failures })];
-  });
-  expect(
-    outcome.abandonmentLogs.map(([, reported]) => reported),
-    name
-  ).toEqual(expectedReports);
+  // The independent model predicts debt after each event, including before any later admission retries it.
+  expect(outcome.observedDebt, name).toEqual(oracle.pending.map((pending) => pending.length > 0));
 
   // A call on a torn-down editor resolved false and decoded nothing (the run asserts the latter per call).
   for (const resolved of outcome.firstLateOutcomes) expect(resolved, name).toBe(false);
