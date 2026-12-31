@@ -99,6 +99,13 @@ function photoPixels(photo: Photo): number[] {
 const PIXELS_A = photoPixels(A);
 const PIXELS_B = photoPixels(B);
 const inverse = (pixels: readonly number[]) => pixels.map((value, index) => (index % 4 === 3 ? value : 255 - value));
+/** Each row read from the right. */
+const mirrored = (pixels: readonly number[]) =>
+  pixels.map((_, index) => {
+    const pixel = Math.floor(index / 4);
+    const x = pixel % SIZE.width;
+    return pixels[(pixel - x + SIZE.width - 1 - x) * 4 + (index % 4)]!;
+  });
 
 async function writePhoto(testInfo: TestInfo, folder: string, pixels: readonly number[]): Promise<string> {
   const filePath = testInfo.outputPath(folder, 'photo.png');
@@ -1067,6 +1074,21 @@ test.describe('editing two photos', () => {
       throw primaryFailure;
     }
     if (hasCleanupFailure) throw cleanupFailure;
+  });
+
+  test('a Mirror used on one photo is not carried to the next one', async ({ page }, testInfo) => {
+    const mirror = () => page.getByRole('button', { name: 'Mirror Horizontal', exact: true }).click();
+    await openA(page, testInfo);
+    await addB(page, testInfo);
+    await show(page, 0, PIXELS_A, 'A');
+    await page.getByTestId('header-edit-menu-button').click();
+    await page.getByTestId('edit-menu-free-transform-button').click();
+    await mirror();
+    await expectCanvas(page, mirrored(PIXELS_A), 'A is mirrored');
+
+    await show(page, 1, PIXELS_B, 'B is as its file');
+    await mirror();
+    await expectCanvas(page, mirrored(PIXELS_B), 'B is mirrored, and nothing more');
   });
 
   test('Free Transform and an eye pressed on one photo change nothing on the next', async ({ page }, testInfo) => {
