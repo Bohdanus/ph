@@ -101,6 +101,8 @@ function protectedTopology(action: Action): boolean {
  * terminal settlement (still migrated from the existing Open lane). */
 export function createEditorAuthority(readState?: () => StoreData, page: () => OpenPhysicalScope = openPhysicalScope) {
   let live = true;
+  // Counts the unmounts: a command that began in one lifetime of the Store is not granted in the next.
+  let lifetime = 0;
   let active: ActiveOwner | null = null;
   let workspaceOwner: unknown;
   const spentActions = new WeakMap<Action, ActiveOwner>();
@@ -152,9 +154,16 @@ export function createEditorAuthority(readState?: () => StoreData, page: () => O
    */
   function holdOperation(label: string): EditorOperationResult {
     if (!live) return { refused: 'unmounted' };
+    const began = lifetime;
     // The page holds one operation at a time, in any Store, so a second one is refused there.
     const result = page().holdOperation(label);
     if ('refused' in result) return result;
+    // Retrying owed memory can invoke a callback that unmounts this Store (and mounts it again) before the page returns. Nothing
+    // owns the operation yet, so `unmount` could not end it: end the one just taken, and nothing else, and refuse.
+    if (!live || lifetime !== began) {
+      result.held.release();
+      return { refused: 'unmounted' };
+    }
     operation = result.held;
     return result;
   }
@@ -226,6 +235,7 @@ export function createEditorAuthority(readState?: () => StoreData, page: () => O
     },
     unmount() {
       live = false;
+      lifetime++;
       if (active) page().endTopology(active);
       active = null;
       // A waiting command is ended, and told so; the earlier holder it waited for is not touched.
