@@ -21,6 +21,25 @@ export type AppendCharge = Readonly<{
   transfer(): void;
 }>;
 
+// Only the issuer populates the identity/owner proof. A structurally identical
+// callback object, another bitmap, or another owner's charge is not a grant.
+//
+// `claimAppendBacking` answers null, or a closure the caller asks again after every callback and before it publishes. It answers a
+// closure only if this exact charge was kept for exactly this bitmap, under exactly this operation, and has not been released; the
+// closure then stays true until the charge is transferred, abandoned or released. A claim that is refused consumes nothing. Only a
+// successful claim is one-shot: the next claim of the same charge is null, so two holders cannot both be its publisher.
+const transferProofs = new WeakMap<
+  AppendCharge,
+  (owner: HeavyRelease, bitmap: ImageBitmap) => (() => boolean) | null
+>();
+export function claimAppendBacking(
+  charge: AppendCharge | undefined,
+  owner: HeavyRelease | undefined,
+  bitmap: ImageLayerSource['bitmap']
+): (() => boolean) | null {
+  return charge && owner ? (transferProofs.get(charge)?.(owner, bitmap as ImageBitmap) ?? null) : null;
+}
+
 export type AppendAdmission =
   Readonly<{ ok: true; charge: AppendCharge }> | Readonly<{ ok: false; refusal: RasterCommandRefusal }>;
 
@@ -65,8 +84,11 @@ export function admitAppendCopy(
     let started = false;
     let spent = false;
     let kept = false;
+    let exactBitmap: ImageBitmap | undefined;
     let abandoned = false;
+    let released = false;
     const release = () => {
+      released = true;
       try {
         owned.release();
       } finally {
@@ -74,39 +96,45 @@ export function admitAppendCopy(
         if (owned.settled || owned.retirementTracked) producer.finish();
       }
     };
-    return {
-      ok: true,
-      charge: {
-        start() {
-          producer.start();
-          started = true;
-        },
-        current: producer.current,
-        abandon() {
-          if (kept || abandoned) return;
-          abandoned = true;
-          spent = true;
-          finishDisposals([release, dropSource]);
-        },
-        keep(copy) {
-          if (spent || !started) return undefined;
-          spent = true;
-          // Even a logically revoked producer must take custody of its genuine late result.
-          owned.bind(copy);
-          if (!producer.current()) throw new Error('Append authority ended during the native producer');
-          owned.confirm();
-          if (!producer.current()) throw new Error('Append authority ended during confirmation');
-          dropSource(); // the native result settled; no further source read is required
-          if (!producer.current()) throw new Error('Append authority ended during source settlement');
-          kept = true;
-          return release;
-        },
-        transfer() {
-          if (!kept) throw new Error('No private append result to transfer');
-          producer.finish();
-        },
+    const charge: AppendCharge = Object.freeze({
+      start() {
+        producer.start();
+        started = true;
       },
-    };
+      current: producer.current,
+      abandon() {
+        if (kept || abandoned) return;
+        abandoned = true;
+        spent = true;
+        finishDisposals([release, dropSource]);
+      },
+      keep(copy) {
+        if (spent || !started) return undefined;
+        spent = true;
+        // Even a logically revoked producer must take custody of its genuine late result.
+        owned.bind(copy);
+        if (!producer.current()) throw new Error('Append authority ended during the native producer');
+        owned.confirm();
+        if (!producer.current()) throw new Error('Append authority ended during confirmation');
+        dropSource(); // the native result settled; no further source read is required
+        if (!producer.current()) throw new Error('Append authority ended during source settlement');
+        kept = true;
+        exactBitmap = copy;
+        return release;
+      },
+      transfer() {
+        if (!kept) throw new Error('No private append result to transfer');
+        producer.finish();
+      },
+    });
+    let claimed = false;
+    transferProofs.set(charge, (candidate, bitmap) => {
+      const current = () => candidate === owner && exactBitmap === bitmap && kept && !released && producer.current();
+      if (claimed || !current()) return null;
+      claimed = true;
+      return current;
+    });
+    return { ok: true, charge };
   } catch {
     try {
       finishDisposals([() => backing?.release(), dropSource]);

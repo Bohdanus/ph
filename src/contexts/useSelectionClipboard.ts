@@ -792,7 +792,8 @@ export const useSelectionClipboard = () => {
           },
           undefined,
           undefined,
-          operationOwner
+          operationOwner,
+          charge
         );
         if (created) accepted = true;
         return accepted;
