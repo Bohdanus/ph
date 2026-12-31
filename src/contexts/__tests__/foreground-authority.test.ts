@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { foregroundAdmits, foregroundHolds, StaleOwnerError } from '../foreground-authority.ts';
 import {
-  commitResult,
+  beginAcceptance,
   createOpenDecodeLane,
   isIssuedReceipt,
   type OpenClaim,
@@ -24,6 +24,16 @@ const flush = async () => {
 };
 const file = (name: string) => new File(['x'], name, { lastModified: 1 });
 const data = (name: string) => ({ fileName: name, image: document.createElement('img') }) as ImageUploadResponse;
+/** The Store's acceptance in one step: open the publication, accept, close. */
+const spend = (receipt: unknown): boolean => {
+  const acceptance = beginAcceptance(receipt);
+  if (!acceptance) return false;
+  try {
+    return acceptance.commit();
+  } finally {
+    acceptance.close();
+  }
+};
 
 /** A custody the test took itself, as a lane does: the hold, then the decode. Returns the token only the test knows. */
 function decoding(scope: OpenPhysicalScope, name: string): symbol {
@@ -289,21 +299,49 @@ describe('who can reach the delegation', () => {
     expect(users).toEqual([join('src', 'contexts', 'open-decode-lane.ts')]);
   });
 
-  it('is imported only by the modules that are allowed to hold the page scope, under any name', () => {
-    // Nothing is aliased or re-exported to reach it: the importers are listed, so a new one is a decision, not an accident.
-    const importers = productionModules()
-      .filter((path) => !path.endsWith('open-physical-scope.ts'))
-      .filter((path) => /from\s+['"][^'"]*open-physical-scope(?:\.ts)?['"]/.test(readFileSync(path, 'utf8')))
-      .sort();
-    expect(importers).toEqual(
-      [
-        join('src', 'contexts', 'editor-authority.ts'),
-        join('src', 'contexts', 'foreground-authority.ts'),
-        join('src', 'contexts', 'open-decode-lane.ts'),
-        join('src', 'contexts', 'useFile.tsx'),
-        join('src', 'hooks', 'useApp.ts'),
-      ].sort()
-    );
+  it('is imported by ambient modules only for its read-only view, never for the scope that can take or give back the page', () => {
+    // Nothing is aliased or re-exported to reach the whole scope: a module outside the three that hold it may import only the read-only
+    // view and the heavy-work types and ports, so a new importer of anything else is a decision, not an accident.
+    const holders = [
+      join('src', 'contexts', 'editor-authority.ts'),
+      join('src', 'contexts', 'open-decode-lane.ts'),
+      join('src', 'contexts', 'useFile.tsx'),
+    ];
+    const readOnly = new Set([
+      'pageView',
+      'PageView',
+      'HeavyRelease',
+      'HeavyResource',
+      'beginHeavyResource',
+      'isCurrentHeavyResource',
+    ]);
+    const stray: string[] = [];
+    const seen: string[] = [];
+    for (const path of productionModules()) {
+      if (path.endsWith('open-physical-scope.ts') || holders.includes(path)) continue;
+      const source = readFileSync(path, 'utf8');
+      // A namespace, default or side-effect import names nothing a list could check, so it is refused outright.
+      if (/from\s+['"][^'"]*open-physical-scope(?:\.ts)?['"]/.test(source)) {
+        seen.push(path);
+        const named = [
+          ...source.matchAll(/import\s*(?:type\s*)?\{([^}]*)\}\s*from\s*['"][^'"]*open-physical-scope(?:\.ts)?['"]/g),
+        ];
+        if (named.length === 0) stray.push(`${path}: not a named import`);
+        for (const [, list] of named) {
+          for (const entry of list!.split(',')) {
+            const name = entry
+              .trim()
+              .replace(/^type\s+/, '')
+              .split(/\s+as\s+/)[0]!
+              .trim();
+            if (name && !readOnly.has(name)) stray.push(`${path}: ${name}`);
+          }
+        }
+      }
+    }
+    // The scan saw what it is about: the Store asks the page through its read-only view.
+    expect(seen).toContain(join('src', 'contexts', 'StoreContext.tsx'));
+    expect(stray).toEqual([]);
   });
 
   it('hands the whole page scope, with its custody and topology mutators, only to the lane and the authority that take it', () => {
@@ -322,18 +360,28 @@ describe('who can reach the delegation', () => {
   });
 
   it('spends a result receipt only in the Store, at the commit that publishes the file', () => {
-    // The import asks a receipt and carries it; nothing but the Store's replacement can accept a result.
+    // The import asks a receipt and carries it; nothing but the Store's replacement can accept a result. Any mention of the opener,
+    // however it is imported or re-exported, is a use of it.
     const spenders = productionModules()
       .filter((path) => !path.endsWith('open-decode-lane.ts'))
-      .filter((path) => /import\s*\{[^}]*\bcommitResult\b[^}]*\}/.test(readFileSync(path, 'utf8')))
+      .filter((path) => /\bbeginAcceptance\b/.test(readFileSync(path, 'utf8')))
       .sort();
     expect(spenders).toEqual([join('src', 'contexts', 'StoreContext.tsx')]);
   });
 
   it('is never made by a helper that exists for tests, outside the tests', () => {
+    // The helpers the scope itself exports for tests: any other module's own reset for its tests is its business, not the page's.
+    const scopeSource = readFileSync(join('src', 'contexts', 'open-physical-scope.ts'), 'utf8');
+    const helpers = [...scopeSource.matchAll(/export\s+(?:function|const)\s+(\w*ForTests)\b/g)].map(
+      (match) => match[1]!
+    );
+    expect(helpers.length).toBeGreaterThan(0);
     const users = productionModules()
-      .filter((path) => /ForTests\b/.test(readFileSync(path, 'utf8')) && !path.endsWith('open-physical-scope.ts'))
-      .filter((path) => readFileSync(path, 'utf8').includes('open-physical-scope'))
+      .filter((path) => !path.endsWith('open-physical-scope.ts'))
+      .filter((path) => {
+        const source = readFileSync(path, 'utf8');
+        return helpers.some((name) => new RegExp(`\\b${name}\\b`).test(source));
+      })
       .sort();
     expect(users).toEqual([]);
   });
@@ -385,14 +433,14 @@ describe('what a claim and a custody can enter', () => {
     expect(receipt.admits()).toBe(true);
     expect(receipt.admits()).toBe(true);
     expect(isIssuedReceipt({ ...receipt })).toBe(false);
-    expect(commitResult({ ...receipt })).toBe(false);
-    expect(commitResult(undefined)).toBe(false);
+    expect(spend({ ...receipt })).toBe(false);
+    expect(spend(undefined)).toBe(false);
     expect(receipt.accepted()).toBe(false);
     // The Store's commit: once.
-    expect(commitResult(receipt)).toBe(true);
+    expect(spend(receipt)).toBe(true);
     expect(receipt.accepted()).toBe(true);
     expect(receipt.admits()).toBe(false);
-    expect(commitResult(receipt)).toBe(false);
+    expect(spend(receipt)).toBe(false);
     expect(receipt.bound()).toBe(true);
     claim.release('accepted');
     expect(receipt.bound()).toBe(false);
@@ -403,7 +451,7 @@ describe('what a claim and a custody can enter', () => {
     const accepted = await claimFirst(scope);
     const kept = vi.fn();
     (accepted.data as { image: unknown }).image = { removeAttribute: kept, width: 1, height: 1 };
-    expect(commitResult(accepted.receipt)).toBe(true);
+    expect(spend(accepted.receipt)).toBe(true);
     accepted.release('refused');
     expect(kept).not.toHaveBeenCalled();
     expect(scope.observe().decoding).toEqual([]);
@@ -423,8 +471,53 @@ describe('what a claim and a custody can enter', () => {
     claim.release('refused');
     expect(receipt.admits()).toBe(false);
     expect(receipt.bound()).toBe(false);
-    expect(commitResult(receipt)).toBe(false);
+    expect(spend(receipt)).toBe(false);
     expect(receipt.accepted()).toBe(false);
+  });
+
+  it('opens one publication at a time, and a closed one accepts nothing', async () => {
+    const scope = createOpenPhysicalScope();
+    const claim = await claimFirst(scope);
+    const first = beginAcceptance(claim.receipt);
+    expect(first).not.toBeNull();
+    expect(beginAcceptance(claim.receipt)).toBeNull();
+    first?.close();
+    first?.close();
+    expect(claim.receipt.accepted()).toBe(false);
+    expect(first?.commit()).toBe(false);
+    // A publication that accepted nothing leaves the claim as it was: another may open and accept.
+    expect(spend(claim.receipt)).toBe(true);
+    claim.release('accepted');
+  });
+
+  it('makes a release asked during the publication once, when it closes, and the first one asked counts', async () => {
+    const scope = createOpenPhysicalScope();
+    const claim = await claimFirst(scope);
+    const freed = vi.fn();
+    (claim.data as { image: unknown }).image = { removeAttribute: freed, width: 1, height: 1 };
+    const acceptance = beginAcceptance(claim.receipt);
+    claim.release('refused');
+    claim.release('accepted');
+    expect(claim.isLive()).toBe(true);
+    expect(freed).not.toHaveBeenCalled();
+    acceptance?.close();
+    expect(claim.isLive()).toBe(false);
+    expect(freed).toHaveBeenCalledTimes(1);
+    expect(scope.observe().decoding).toEqual([]);
+  });
+
+  it('accepts at the commit even when a release was asked inside the publication, and then frees nothing', async () => {
+    const scope = createOpenPhysicalScope();
+    const claim = await claimFirst(scope);
+    const freed = vi.fn();
+    (claim.data as { image: unknown }).image = { removeAttribute: freed, width: 1, height: 1 };
+    const acceptance = beginAcceptance(claim.receipt);
+    claim.release('refused');
+    expect(acceptance?.commit()).toBe(true);
+    acceptance?.close();
+    expect(claim.receipt.accepted()).toBe(true);
+    expect(freed).not.toHaveBeenCalled();
+    expect(claim.isLive()).toBe(false);
   });
 
   it('a reservation writes as its own owner while it holds, nobody else does, and a given-back hold runs nothing (a New decodes nothing)', () => {
