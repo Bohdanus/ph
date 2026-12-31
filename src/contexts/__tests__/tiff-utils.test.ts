@@ -252,6 +252,86 @@ describe('TIFF encoding and decoding', () => {
     expect(Array.from(image.data)).toEqual(Array.from(rgba));
   });
 
+  it.each([false, true])('stops after the held TIFF payload settles (read fails=%s)', async (fails) => {
+    installImageHarness();
+    const file = new Blob(['tiff']);
+    let finish!: () => void;
+    const pending = new Promise<ArrayBuffer>((resolve, reject) => {
+      finish = () => (fails ? reject(new Error('read failed')) : resolve(new ArrayBuffer(8)));
+    });
+    const read = vi.spyOn(file, 'arrayBuffer').mockReturnValue(pending);
+    const superseded = new Error('superseded');
+    let wanted = true;
+    const checkWanted = () => {
+      if (!wanted) throw superseded;
+    };
+    const load = loadTiffFile(file, checkWanted);
+    expect(read).toHaveBeenCalledOnce();
+    wanted = false;
+    finish();
+    await expect(load).rejects.toBe(superseded);
+    expect(decode).not.toHaveBeenCalled();
+    expect(decodeImage).not.toHaveBeenCalled();
+    expect(toRGBA8).not.toHaveBeenCalled();
+    expect(putImageData).not.toHaveBeenCalled();
+    expect(imageStub).toBeNull();
+  });
+
+  it('preserves a wanted payload error without starting the decoder', async () => {
+    const file = new Blob(['tiff']);
+    const failure = new Error('read failed');
+    vi.spyOn(file, 'arrayBuffer').mockRejectedValue(failure);
+    await expect(loadTiffFile(file, () => undefined)).rejects.toBe(failure);
+    expect(decode).not.toHaveBeenCalled();
+  });
+
+  it('never begins the payload read if already superseded', async () => {
+    const file = new Blob(['tiff']);
+    const read = vi.spyOn(file, 'arrayBuffer');
+    const superseded = new Error('superseded');
+    await expect(
+      loadTiffFile(file, () => {
+        throw superseded;
+      })
+    ).rejects.toBe(superseded);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it('drains PNG encoding without opening a native image when the request ends', async () => {
+    installImageHarness();
+    decode.mockReturnValue([
+      {
+        width: 1,
+        height: 1,
+        t256: [1],
+        t257: [1],
+        t258: [8],
+        t259: [1],
+        t262: [1],
+        t273: [0],
+        t277: [1],
+      },
+    ]);
+    toRGBA8.mockReturnValue(new Uint8Array([1, 2, 3, 255]));
+    let finish!: BlobCallback;
+    Object.defineProperty(HTMLCanvasElement.prototype, 'toBlob', {
+      configurable: true,
+      value: (callback: BlobCallback) => {
+        finish = callback;
+      },
+    });
+    let wanted = true;
+    const superseded = new Error('superseded');
+    const load = loadTiffFile(new Blob(['tiff']), () => {
+      if (!wanted) throw superseded;
+    });
+    await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
+    wanted = false;
+    finish(new Blob(['png']));
+    await expect(load).rejects.toBe(superseded);
+    expect(imageStub).toBeNull();
+  });
+
   it('unpremultiplies associated RGB alpha before displaying pixels', async () => {
     installImageHarness();
     const page = {

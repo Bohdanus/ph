@@ -130,7 +130,7 @@ function isOwnedImageBitmap(bitmap: BitmapSource): bitmap is ImageBitmap {
 }
 
 function disposeOwnedBitmap(bitmap: BitmapSource) {
-  if (isOwnedImageBitmap(bitmap)) bitmap.close();
+  if (isOwnedImageBitmap(bitmap)) pageView().runRelease(() => bitmap.close());
 }
 
 function immutableRasterCopy(bitmap: BitmapSource): BitmapSource {
@@ -623,7 +623,7 @@ class RuntimeAssetRegistry {
 
   #runRelease(documentId: string | undefined, release: () => void): void {
     try {
-      release();
+      pageView().runRelease(release);
     } catch (error) {
       const failure: DocumentReleaseFailure = { documentId, error };
       this.#failedReleases.push(failure);

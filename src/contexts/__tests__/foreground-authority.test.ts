@@ -359,6 +359,16 @@ describe('who can reach the delegation', () => {
     );
   });
 
+  it('opens a release phase that outlives a scope only in the Store, whose dispatch closes it in a finally', () => {
+    // A phase only denies, but one that is never closed denies for good: every other module runs its callbacks inside `runRelease`,
+    // which closes in a `finally`, so a new caller of `beginRelease` is a decision about who closes it, not an accident.
+    const users = productionModules()
+      .filter((path) => !path.endsWith('open-physical-scope.ts'))
+      .filter((path) => /\bbeginRelease\(/.test(readFileSync(path, 'utf8')))
+      .sort();
+    expect(users).toEqual([join('src', 'contexts', 'StoreContext.tsx')]);
+  });
+
   it('spends a result receipt only in the Store, at the commit that publishes the file', () => {
     // The import asks a receipt and carries it; nothing but the Store's replacement can accept a result. Any mention of the opener,
     // however it is imported or re-exported, is a use of it.
@@ -370,6 +380,20 @@ describe('who can reach the delegation', () => {
     // A blanket re-export would hand the opener on without naming it, so no module re-exports the lane.
     const reExporters = productionModules().filter((path) =>
       /export\s*\*\s*(?:as\s+\w+\s*)?from\s*['"][^'"]*open-decode-lane/.test(readFileSync(path, 'utf8'))
+    );
+    expect(reExporters).toEqual([]);
+  });
+
+  it('proves an append backing only for the append that publishes it', () => {
+    // `claimAppendBacking` is one-shot: any other holder of a charge, an owner and a bitmap that asked would spend it, and the real
+    // publisher would then be refused. Only the append itself (and the module that issues the proof) names it.
+    const claimers = productionModules()
+      .filter((path) => /\bclaimAppendBacking\b/.test(readFileSync(path, 'utf8')))
+      .sort();
+    expect(claimers).toEqual([join('src', 'contexts', 'append-admission.ts'), join('src', 'contexts', 'useLayer.ts')]);
+    // A blanket re-export would hand the claim on without naming it.
+    const reExporters = productionModules().filter((path) =>
+      /export\s*\*\s*(?:as\s+\w+\s*)?from\s*['"][^'"]*append-admission/.test(readFileSync(path, 'utf8'))
     );
     expect(reExporters).toEqual([]);
   });

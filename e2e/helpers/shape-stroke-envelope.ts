@@ -42,7 +42,16 @@ export function probeShapeStrokeEnvelope() {
           end: { x: geometry.end.x - bounds.x, y: geometry.end.y - bounds.y },
         });
         if (!(bitmap instanceof OffscreenCanvas)) throw new Error('shape processor must return a canvas');
+        // The processor's canvas size with the original coordinates, so only one of the two can differ from each side.
+        const translated = new OffscreenCanvas(bitmap.width, bitmap.height);
         try {
+          const translatedCtx = translated.getContext('2d')!;
+          translatedCtx.setTransform(scale, 0, 0, scale, -bounds.x * scale, -bounds.y * scale);
+          setShapeCtx(translatedCtx, args);
+          drawShape(translatedCtx, args);
+          const moved = translatedCtx.getImageData(0, 0, translated.width, translated.height).data;
+          // localDrift is what rebasing the coordinates changed. The rest compares against the oversized canvas.
+          let localDrift = 0;
           const refData = refCtx.getImageData(0, 0, ref.width, ref.height).data;
           const actual = bitmap.getContext('2d')!.getImageData(0, 0, bitmap.width, bitmap.height).data;
           const left = (bounds.x - origin) * scale;
@@ -51,10 +60,8 @@ export function probeShapeStrokeEnvelope() {
           let outsideInk = 0;
           let edgeInk = 0;
           let mismatchedBytes = 0;
-          // What kind of difference the bytes are: coverage appearing or vanishing, against a shade of the same edge.
-          let supportLost = 0;
-          let supportGained = 0;
-          let maxChannelDelta = 0;
+          // Opacity rather than colour says how visible a difference is: colour is unreliable on a nearly clear pixel.
+          let maxAlphaDelta = 0;
           for (let y = 0; y < ref.height; y++) {
             for (let x = 0; x < ref.width; x++) {
               const refIndex = (y * ref.width + x) * 4;
@@ -68,12 +75,11 @@ export function probeShapeStrokeEnvelope() {
                 continue;
               }
               const actualIndex = ((y - top) * bitmap.width + x - left) * 4;
-              if (ink && actual[actualIndex + 3] === 0) supportLost++;
-              if (!ink && actual[actualIndex + 3] !== 0) supportGained++;
+              maxAlphaDelta = Math.max(maxAlphaDelta, Math.abs(actual[actualIndex + 3] - refData[refIndex + 3]));
               for (let channel = 0; channel < 4; channel++) {
                 const delta = Math.abs(actual[actualIndex + channel] - refData[refIndex + channel]);
                 if (delta) mismatchedBytes++;
-                maxChannelDelta = Math.max(maxChannelDelta, delta);
+                if (actual[actualIndex + channel] !== moved[actualIndex + channel]) localDrift++;
               }
             }
           }
@@ -84,14 +90,14 @@ export function probeShapeStrokeEnvelope() {
             outsideInk,
             edgeInk,
             mismatchedBytes,
-            supportLost,
-            supportGained,
-            maxChannelDelta,
+            maxAlphaDelta,
+            localDrift,
             fitsReference:
               left >= 0 && top >= 0 && left + bitmap.width <= ref.width && top + bitmap.height <= ref.height,
             correctSize: bitmap.width === bounds.width * scale && bitmap.height === bounds.height * scale,
           });
         } finally {
+          translated.width = translated.height = 0;
           bitmap.width = bitmap.height = 0;
         }
       } finally {

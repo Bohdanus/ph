@@ -274,6 +274,38 @@ describe('sampleColorAtMappedPixels', () => {
     expect(color).toBeNull();
   });
 
+  it('refuses the whole footprint when one non-centre pixel cannot be mapped, instead of averaging the rest', () => {
+    const data = bitmap(10, 10, [255, 255, 255]);
+    // Only the pixel right of the centre is unreachable: a 3-pixel sample must not quietly average the other eight.
+    const holeMapper = (x: number, y: number) => (x === 6 && y === 5 ? null : { x, y });
+
+    const centreOnly = sampleColorAtMappedPixels(
+      data,
+      10,
+      10,
+      { width: 10, height: 10 },
+      { x: 5, y: 5 },
+      1,
+      holeMapper
+    );
+    const block = sampleColorAtMappedPixels(data, 10, 10, { width: 10, height: 10 }, { x: 5, y: 5 }, 3, holeMapper);
+    expect(centreOnly).toBe('#ffffff');
+    expect(block).toBeNull();
+  });
+
+  it('returns null when the buffer is one byte too short for the last pixel it would read', () => {
+    const full = bitmap(10, 10, [255, 255, 255]);
+    const truncated = full.slice(0, full.length - 1);
+    const identityMapper = (x: number, y: number) => ({ x, y });
+
+    expect(sampleColorAtMappedPixels(full, 10, 10, { width: 10, height: 10 }, { x: 9, y: 9 }, 1, identityMapper)).toBe(
+      '#ffffff'
+    );
+    expect(
+      sampleColorAtMappedPixels(truncated, 10, 10, { width: 10, height: 10 }, { x: 9, y: 9 }, 1, identityMapper)
+    ).toBeNull();
+  });
+
   it('returns null when mapper returns non-integer coordinates', () => {
     const data = bitmap(10, 10, [255, 255, 255]);
     const fractionalMapper = (x: number, y: number) => ({ x: x + 0.5, y: y });

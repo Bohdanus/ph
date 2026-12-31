@@ -329,6 +329,11 @@ const REVIEWED = {
       'Report, source-dependency, failed-link and shadow workflow fixtures are confined to unique temporary directories cleaned by afterEach or test finally. Bash runs the bisect predicate (with commands that only print, exit or signal their own shell) and the extracted shadow step with a temporary Node stub. Other Node children check quiet import and fixed --help output.',
     patterns: `filesystem-write:mkdirSync=5 filesystem-write:writeFileSync=5 filesystem-write:symlinkSync=1 subprocess:spawnSync=6`,
   },
+  'ci-issue-detect.session-budget.test.mjs': {
+    scope:
+      'Throwaway git repositories, report directories and disposable bisect clones are written only inside unique OS temporary directories removed afterwards, including clones the code under test deliberately keeps. One case copies the detector scripts into its throwaway repository and runs the command line there, so its reports stay in that directory. Spawned children are git, bash running shell snippets that only read the throwaway repository or sleep, and that copied command line.',
+    patterns: `filesystem-write:mkdirSync=1 filesystem-write:copyFileSync=1 subprocess:spawnSync=1`,
+  },
   'ci-issue-detect.report-pair.open-defect.test.mjs': {
     scope:
       'Writes and removes report files only inside one unique temporary directory per case (fixtures/ci-temp-repo.mjs makeTempDir), removed in afterEach; no subprocess, network or repository writes.',

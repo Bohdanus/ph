@@ -645,3 +645,36 @@ describe('AVIF round-trip through the public contract', () => {
     expect(encode.mock.calls.map(([, options]) => options)).toEqual([{ quality: 80 }, { quality: 80 }]);
   });
 });
+
+describe('AVIF load lifetime', () => {
+  const decoded = { width: 1, height: 1, data: new Uint8ClampedArray([1, 2, 3, 255]) };
+
+  it.each(['before read', 'during read', 'during decode'] as const)(
+    'stops further work when superseded %s',
+    async (when) => {
+      let wanted = when !== 'before read';
+      const stale = new Error('superseded');
+      const checkWanted = () => {
+        if (!wanted) throw stale;
+      };
+      const blob = new Blob();
+      const bytes = new ArrayBuffer(4);
+      const read = vi.spyOn(blob, 'arrayBuffer').mockImplementation(async () => {
+        if (when === 'during read') wanted = false;
+        return bytes;
+      });
+      decode.mockImplementation(async () => {
+        if (when === 'during decode') wanted = false;
+        return decoded;
+      });
+      const raster = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(() => {
+        throw new Error('unexpected raster work');
+      });
+
+      await expect(loadAvifFile(blob, checkWanted)).rejects.toBe(stale);
+      expect(read).toHaveBeenCalledTimes(when === 'before read' ? 0 : 1);
+      expect(decode).toHaveBeenCalledTimes(when === 'during decode' ? 1 : 0);
+      expect(raster).not.toHaveBeenCalled();
+    }
+  );
+});

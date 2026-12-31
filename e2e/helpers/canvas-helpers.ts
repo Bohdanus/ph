@@ -1243,18 +1243,19 @@ function boxMovedDuringCapture(
  * on the stroke that landed in the moved target. This one takes the REGION as a function of the
  * box and, on every poll, in this order:
  *
- * 1. measures the canvas box (none -> throws, nothing captured);
+ * 1. measures the canvas box (none -> nothing is captured on this poll);
  * 2. resolves the clip from that box (`clipForBox` gets a copy);
  * 3. captures it (scrolling it into view if needed, exactly as `waitForCanvasPixels` does);
- * 4. re-measures the box. If it moved other than by that scroll (by more than
+ * 4. re-measures the box. If it is gone, or it moved other than by that scroll (by more than
  *    `BOX_STABILITY_TOLERANCE_CSS_PX` on any edge or size), the layout changed during the
- *    capture, so the capture is DISCARDED unseen and the poll counts towards the timeout; a
- *    vanished box throws;
+ *    capture, so the capture is DISCARDED unseen;
  * 5. otherwise hands the predicate the capture and the document mask of that same box and clip.
  *
- * So the clip, the pixels and the mask always describe one layout. Timeout, interval and error
- * wording are the shared ones; a timeout after discarded captures says how many. Callers whose
- * region is genuinely a fixed viewport rect keep using `waitForCanvasPixels`, unchanged.
+ * A staged document surface can replace the canvas for a moment, so a missing box is retried
+ * like a moved one, as in `waitForCanvasPixels`. So the clip, the pixels and the mask always
+ * describe one layout. Timeout, interval and error wording are the shared ones; a timeout says
+ * how many captures were discarded and how many polls found no box. Callers whose region is
+ * genuinely a fixed viewport rect keep using `waitForCanvasPixels`, unchanged.
  */
 export async function waitForCanvasRelativePixels(
   page: Page,
@@ -1268,42 +1269,41 @@ export async function waitForCanvasRelativePixels(
   const canvas = getWorkspaceCanvas(page);
   let pollCount = 0;
   let discarded = 0;
+  let unmeasured = 0;
 
   for (;;) {
     pollCount += 1;
     const box = await canvas.boundingBox();
     if (!box) {
-      throw new Error(
-        `waitForCanvasRelativePixels: workspace canvas has no measurable bounding box before capture (poll ${pollCount})`
-      );
-    }
-    const clip = clipForBox({ x: box.x, y: box.y, width: box.width, height: box.height });
-    const onScreen = await onScreenClip(page, clip);
-    try {
-      const screenshot = await page.screenshot({ clip: onScreen.clip });
-      const after = await canvas.boundingBox();
-      if (!after) {
-        throw new Error(
-          `waitForCanvasRelativePixels: workspace canvas has no measurable bounding box after capture (poll ${pollCount})`
-        );
+      unmeasured += 1;
+    } else {
+      const clip = clipForBox({ x: box.x, y: box.y, width: box.width, height: box.height });
+      const onScreen = await onScreenClip(page, clip);
+      try {
+        const screenshot = await page.screenshot({ clip: onScreen.clip });
+        const after = await canvas.boundingBox();
+        if (!after) {
+          unmeasured += 1;
+        } else if (boxMovedDuringCapture(box, after, clip, onScreen.clip)) {
+          discarded += 1;
+        } else {
+          const mask = await workspaceDocumentPixelMask(page, after, onScreen.clip);
+          if (await predicate(screenshot, mask)) return;
+        }
+      } finally {
+        await onScreen.restore();
       }
-      if (boxMovedDuringCapture(box, after, clip, onScreen.clip)) {
-        discarded += 1;
-      } else {
-        const mask = await workspaceDocumentPixelMask(page, after, onScreen.clip);
-        if (await predicate(screenshot, mask)) return;
-      }
-    } finally {
-      await onScreen.restore();
     }
     if (Date.now() >= deadline) {
       const pollLabel = pollCount === 1 ? 'poll' : 'polls';
-      const discardNote =
-        discarded === 0
-          ? ''
-          : ` (${discarded} ${discarded === 1 ? 'capture' : 'captures'} discarded because the canvas box moved during capture)`;
+      const notes = [
+        discarded > 0 &&
+          `${discarded} ${discarded === 1 ? 'capture' : 'captures'} discarded because the canvas box moved during capture`,
+        unmeasured > 0 && `${unmeasured} ${unmeasured === 1 ? 'poll' : 'polls'} found no measurable canvas box`,
+      ].filter(Boolean);
+      const note = notes.length > 0 ? ` (${notes.join('; ')})` : '';
       throw new Error(
-        `Canvas did not render ${options.description ?? 'the expected pixels'} within ${timeoutMs}ms after ${pollCount} ${pollLabel}${discardNote}`
+        `Canvas did not render ${options.description ?? 'the expected pixels'} within ${timeoutMs}ms after ${pollCount} ${pollLabel}${note}`
       );
     }
     await page.waitForTimeout(pollIntervalMs);
