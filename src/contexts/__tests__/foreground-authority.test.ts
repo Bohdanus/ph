@@ -359,6 +359,16 @@ describe('who can reach the delegation', () => {
     );
   });
 
+  it('opens a release phase that outlives a scope only in the Store, whose dispatch closes it in a finally', () => {
+    // A phase only denies, but one that is never closed denies for good: every other module runs its callbacks inside `runRelease`,
+    // which closes in a `finally`, so a new caller of `beginRelease` is a decision about who closes it, not an accident.
+    const users = productionModules()
+      .filter((path) => !path.endsWith('open-physical-scope.ts'))
+      .filter((path) => /\bbeginRelease\(/.test(readFileSync(path, 'utf8')))
+      .sort();
+    expect(users).toEqual([join('src', 'contexts', 'StoreContext.tsx')]);
+  });
+
   it('spends a result receipt only in the Store, at the commit that publishes the file', () => {
     // The import asks a receipt and carries it; nothing but the Store's replacement can accept a result. Any mention of the opener,
     // however it is imported or re-exported, is a use of it.
