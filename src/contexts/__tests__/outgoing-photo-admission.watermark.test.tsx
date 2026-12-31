@@ -744,69 +744,72 @@ describe('Switch after outgoing display accounting (PEWORK-1962)', () => {
       peakWithoutChargedOverlays,
       false,
     ],
-    ['exact overlay receipts at exact fit', true, 0, peakWithoutChargedOverlays, peakWithoutChargedOverlays, true],
+    ['matching overlay charges at exact fit', true, 0, peakWithoutChargedOverlays, peakWithoutChargedOverlays, true],
     [
-      'exact overlay receipts one byte short',
+      'matching overlay charges one byte short',
       true,
       0,
       peakWithoutChargedOverlays - 1,
       peakWithoutChargedOverlays,
       false,
     ],
-  ] as const)('reserves conservatively with %s', (_label, overlays, workspaceBytes, available, needed, ok) => {
-    // At 2x, both documents use a 4x4 backing. Two more are required for
-    // the snapshot and staging. No layer rematerializes in this fixture.
-    vi.stubGlobal('devicePixelRatio', 2);
-    const logicalSize = { width: 2, height: 2 };
-    const photo = { totalSize: logicalSize, documentFrame: documentFrameFromSize(logicalSize), layers: {} };
-    const unrelatedBytes = 64;
-    const overlayBytes = overlays ? threeOverlays : 0;
-    const displayLedger = install(unrelatedBytes + overlayBytes + workspaceBytes + available);
-    const unrelated = displayLedger.adopt({}, unrelatedBytes);
-    const workspace = new WorkspaceCharge(displayLedger);
-    const canvases = [0, 1, 2, 3].map(() => Object.assign(document.createElement('canvas'), { width: 4, height: 4 }));
-    const overlayRefs = canvases.slice(1).map((current) => ({ current }));
-    let admission: ReturnType<typeof admitNeighborActivation> | undefined;
-    try {
-      if (overlays) {
-        applyDisplayBacking(overlayRefs, 2, 2, 1);
-        applyDisplayBacking(overlayRefs, 2, 2, 2);
-      }
-      if (workspaceBytes) {
-        const measured = canvases.reduce((bytes, canvas) => bytes + canvas.width * canvas.height * 4, 0);
-        expect(measured).toBe(fourDisplays);
-        workspace.track('parked-image', workspaceBytes);
-        expect(workspace.setDisplay(workspace.sizeFor(measured))).toBeNull();
-      }
-      expect(chargedDisplayBytes()).toBe(overlayBytes);
-      expect(neighborActivationBytes(photo, photo, 2)).toBe(undiscountedPeak);
-      const before = displayLedger.snapshot();
-      expect(before).toMatchObject({
-        liveBytes: unrelatedBytes + overlayBytes + workspaceBytes,
-        availableBytes: available,
-      });
-      const reserveHeadroom = vi.spyOn(displayLedger, 'tryReserve');
-      admission = admitNeighborActivation(photo, photo);
-      expect(reserveHeadroom).toHaveBeenCalledExactlyOnceWith(0, needed);
-      expect(admission.ok).toBe(ok);
-      if (admission.ok) {
-        expect(displayLedger.snapshot()).toMatchObject({
-          liveBytes: before.liveBytes,
-          headroomBytes: needed,
-          openReservations: 1,
+  ] as const)(
+    'characterizes the current reservation with %s',
+    (_label, overlays, workspaceBytes, available, needed, ok) => {
+      // At 2x, both documents use a 4x4 backing. Two more are required for
+      // the snapshot and staging. No layer rematerializes in this fixture.
+      vi.stubGlobal('devicePixelRatio', 2);
+      const logicalSize = { width: 2, height: 2 };
+      const photo = { totalSize: logicalSize, documentFrame: documentFrameFromSize(logicalSize), layers: {} };
+      const unrelatedBytes = 64;
+      const overlayBytes = overlays ? threeOverlays : 0;
+      const displayLedger = install(unrelatedBytes + overlayBytes + workspaceBytes + available);
+      const unrelated = displayLedger.adopt({}, unrelatedBytes);
+      const workspace = new WorkspaceCharge(displayLedger);
+      const canvases = [0, 1, 2, 3].map(() => Object.assign(document.createElement('canvas'), { width: 4, height: 4 }));
+      const overlayRefs = canvases.slice(1).map((current) => ({ current }));
+      let admission: ReturnType<typeof admitNeighborActivation> | undefined;
+      try {
+        if (overlays) {
+          applyDisplayBacking(overlayRefs, 2, 2, 1);
+          applyDisplayBacking(overlayRefs, 2, 2, 2);
+        }
+        if (workspaceBytes) {
+          const measured = canvases.reduce((bytes, canvas) => bytes + canvas.width * canvas.height * 4, 0);
+          expect(measured).toBe(fourDisplays);
+          workspace.track('parked-image', workspaceBytes);
+          expect(workspace.setDisplay(workspace.sizeFor(measured))).toBeNull();
+        }
+        expect(chargedDisplayBytes()).toBe(overlayBytes);
+        expect(neighborActivationBytes(photo, photo, 2)).toBe(undiscountedPeak);
+        const before = displayLedger.snapshot();
+        expect(before).toMatchObject({
+          liveBytes: unrelatedBytes + overlayBytes + workspaceBytes,
+          availableBytes: available,
         });
-        admission.release();
-        admission.release();
+        const reserveHeadroom = vi.spyOn(displayLedger, 'tryReserve');
+        admission = admitNeighborActivation(photo, photo);
+        expect(reserveHeadroom).toHaveBeenCalledExactlyOnceWith(0, needed);
+        expect(admission.ok).toBe(ok);
+        if (admission.ok) {
+          expect(displayLedger.snapshot()).toMatchObject({
+            liveBytes: before.liveBytes,
+            headroomBytes: needed,
+            openReservations: 1,
+          });
+          admission.release();
+          admission.release();
+        }
+        expect(displayLedger.snapshot()).toEqual(before);
+        expect(canvases.map(({ width, height }) => [width, height])).toEqual(Array.from({ length: 4 }, () => [4, 4]));
+        displayLedger.assertConsistent();
+      } finally {
+        if (admission?.ok) admission.release();
+        disposeDisplayBacking();
+        workspace.close();
+        unrelated.release();
       }
-      expect(displayLedger.snapshot()).toEqual(before);
-      expect(canvases.map(({ width, height }) => [width, height])).toEqual(Array.from({ length: 4 }, () => [4, 4]));
-      displayLedger.assertConsistent();
-    } finally {
-      if (admission?.ok) admission.release();
-      disposeDisplayBacking();
-      workspace.close();
-      unrelated.release();
+      expect(displayLedger.snapshot()).toMatchObject(empty());
     }
-    expect(displayLedger.snapshot()).toMatchObject(empty());
-  });
+  );
 });
