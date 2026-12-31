@@ -421,6 +421,21 @@ describe('DrawToolArea', () => {
       };
     };
 
+    it('clips each backing pixel once when a tile edge falls between pixels', () => {
+      const { overlay, press } = mount();
+      vi.mocked(overlay.getTransform).mockReturnValue({ a: 1.1, b: 0, c: 0, d: 1.1, e: 0, f: 0 } as DOMMatrix);
+      press();
+
+      // The seam is at backing x 281.6: pixel 281 goes whole to the left tile, from its last mask column.
+      const runs = vi.mocked(overlay.rect).mock.calls.map(([x, , width]) => [Math.round(x) + 0, Math.round(width)]);
+      expect(runs).toEqual([
+        [0, 281],
+        [281, 1],
+        [282, 48],
+      ]);
+      expect(vi.mocked(overlay.drawImage).mock.calls[1]).toEqual([expect.anything(), 255, 0, 1, 200, 281, 0, 1, 200]);
+    });
+
     it.each(['pen', 'spray'])(
       'reuses live tiles across a %s stroke and retires them after its final paint',
       (penType) => {
