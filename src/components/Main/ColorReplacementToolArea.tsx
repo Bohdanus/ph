@@ -26,7 +26,6 @@ import {
 } from '../../contexts/presentation-evaluator.ts';
 import { canvasToDocumentPoint, documentFrameEquals, documentFrameFromSize } from '../../contexts/document-frame.ts';
 import { RasterCommandNotice } from '../ToolbarsRight/RasterCommandNotice.tsx';
-import { retireScratch } from '../../contexts/retire-scratch.ts';
 import { admitToolRead, owedReadRefusal, toolWorkingSetBytes } from './tool-read-admission.ts';
 import type { RasterCommandRefusal } from '../../hooks/raster-command-refusal.ts';
 
@@ -68,12 +67,13 @@ const SIZE_NOTICE_ID = 'color-replacement-size-notice';
 const readStaged = (
   staged: ProcessorStaging,
   own: NonNullable<Layer['bitmap']>,
+  retire: (raster: { width: number; height: number }) => void,
   region?: { x: number; y: number; width: number; height: number }
 ): ImageData | null => {
   try {
-    return readLayerImageData(staged.bitmap, staged.rasterSize, region, retireScratch);
+    return readLayerImageData(staged.bitmap, staged.rasterSize, region, retire);
   } finally {
-    if (staged.bitmap !== own) retireScratch(staged.bitmap as OffscreenCanvas);
+    if (staged.bitmap !== own) retire(staged.bitmap as OffscreenCanvas);
   }
 };
 
@@ -250,16 +250,21 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
       return null;
     }
     if (notice !== null) setNotice(null);
-    return admission.release;
+    return admission;
   };
 
   /** The colour under `point`, read as that one pixel: the staged raster is addressed one-to-one. */
-  const sampleLayerPixel = (layer: Layer, bitmap: NonNullable<Layer['bitmap']>, point: Point) => {
+  const sampleLayerPixel = (
+    layer: Layer,
+    bitmap: NonNullable<Layer['bitmap']>,
+    point: Point,
+    retire: (raster: { width: number; height: number }) => void
+  ) => {
     if (!mayHitRaster(layer, bitmap, point)) return null;
     const staged = stageLayerPresentation(layer, bitmap);
     if (!staged) return null;
 
-    const imageData = readStaged(staged, bitmap, {
+    const imageData = readStaged(staged, bitmap, retire, {
       x: Math.floor(point.x),
       y: Math.floor(point.y),
       width: 1,
@@ -378,7 +383,7 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
     const owner = admitRead(activeLayer.id, toolWorkingSetBytes(stagedSizeOf(activeLayer, bitmap), 1));
     if (!owner) return;
     try {
-      const sampled = sampleLayerPixel(activeLayer, bitmap, layerPoint);
+      const sampled = sampleLayerPixel(activeLayer, bitmap, layerPoint, owner.retire);
       // Outside the layer, or a fully transparent pixel: no colour to remember, so the tool stays in
       // its asking state rather than arming itself with a colour the user never chose.
       if (!sampled || sampled.a === 0) return;
@@ -388,7 +393,7 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
       // it — so switching away and back returns the tool to asking, which is what Photoshop does.
       patchToolArgs('color-replacement', { sampleColor: sampled });
     } finally {
-      owner();
+      owner.release();
     }
   };
 
@@ -448,11 +453,11 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
       return;
     }
 
-    const hasReplacementPlan = (): boolean => {
+    const hasReplacementPlan = (retire: (raster: { width: number; height: number }) => void): boolean => {
       const staged = stageLayerPresentation(layer, bitmap);
       if (!staged) return false;
 
-      const imageData = readStaged(staged, bitmap);
+      const imageData = readStaged(staged, bitmap, retire);
       if (!imageData) {
         console.error(
           COLOR_REPLACEMENT_READBACK_UNAVAILABLE,
@@ -467,12 +472,12 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
     const owner = admitRead(gesture.layerId, toolWorkingSetBytes(stagedSizeOf(layer, bitmap), 4, PLAN_BYTES_PER_PIXEL));
     if (!owner) return;
     try {
-      if (!hasReplacementPlan()) return;
+      if (!hasReplacementPlan(owner.retire)) return;
       const owed = owedReadRefusal('Color Replacement');
       if (owed) setNotice({ scope: noticeScope(gesture.layerId), refusal: owed });
       else updateLayerByTool({ id: gesture.layerId, toolArgs: commitArgs });
     } finally {
-      owner();
+      owner.release();
     }
   };
 
