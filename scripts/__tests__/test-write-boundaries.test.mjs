@@ -188,6 +188,11 @@ const REVIEWED = {
     scope: 'Pure platform-to-download-path mapping; the test performs no filesystem, network or subprocess operations.',
     patterns: ``,
   },
+  'chrome-pin-consistency.test.mjs': {
+    scope:
+      'Read-only: reads three workflow files under .github/workflows and compares their pinned Chrome version with the exported pin constant; no writes, subprocesses, network or database access.',
+    patterns: ``,
+  },
   'probe-console.test.mjs': {
     scope:
       'Pure browser lifecycle tests over injected Chromium, context, page, listener and output fakes; the test performs no filesystem, network or subprocess operations.',
