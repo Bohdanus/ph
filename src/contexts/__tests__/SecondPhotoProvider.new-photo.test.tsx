@@ -345,20 +345,41 @@ describe('File > New beside the open photo', () => {
       });
       expect(nothingCharged()).toEqual(held);
 
+      // The next ordinary New drives the retry itself: the old one's memory comes back and this one opens. Nothing left
+      // over can hide: the ledger would refuse to be replaced after the test.
       stuck.on = false;
-      act(() => {
-        pageView().retryUnsettledMemory();
-      });
-      expect(pageView().hasUnsettledMemory()).toBe(false);
-      expect(nothingCharged()).toEqual(charged);
-      click('Probe custody');
-      expect(screen.getByTestId('custody').textContent).toBe('free');
-
       click('New');
       await answerNewDialog(7, 5);
       await waitFor(() => expect(live().sessions).toBe(2));
+      expect(pageView().hasUnsettledMemory()).toBe(false);
+      await waitFor(() => expect(ledger.snapshot().openReservations).toBe(0));
+      click('Probe custody');
+      expect(screen.getByTestId('custody').textContent).toBe('free');
     }
   );
+
+  it('returns the refused New exactly to where the ledger was once its canvas is freed', async () => {
+    await renderEditor();
+    const charged = nothingCharged();
+    const stuck = { on: true };
+    vi.mocked(OffscreenCanvas.prototype.transferToImageBitmap).mockImplementationOnce(function (this: OffscreenCanvas) {
+      holdAxis(this, 'width', stuck);
+      throw new Error('no bitmap');
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    click('New');
+    await answerNewDialog(7, 5);
+    expect(await screen.findByText(/no bitmap/)).toBeInTheDocument();
+
+    stuck.on = false;
+    act(() => {
+      pageView().retryUnsettledMemory();
+    });
+
+    expect(nothingCharged()).toEqual(charged);
+    click('Probe custody');
+    expect(screen.getByTestId('custody').textContent).toBe('free');
+  });
 
   it('opens the new image when the canvas was freed although its reset reported an error', async () => {
     await renderEditor();
