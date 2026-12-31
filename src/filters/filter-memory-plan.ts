@@ -556,6 +556,8 @@ function planEntries(
         // The last result and the coverage output, together. Below the mask phase (11N) today, and planned on its own so
         // that a cheaper mask builder cannot drop it.
         cpuPeaks.push(checkedMul(raster, 2));
+        // The processor blends into its own readback now and allocates this only if the arrays share memory; it stays
+        // charged, so the plan remains an upper bound and admits nothing it did not before.
         items.push({
           label: 'selection replaceByCoverage output',
           bytes: raster,
