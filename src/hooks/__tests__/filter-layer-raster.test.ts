@@ -75,11 +75,20 @@ describe('readLayerFilterRasterInBands', () => {
       WIDTH * 4
     );
     expect(reads).toEqual([
-      { y: 0, height: 4 },
-      { y: 4, height: 4 },
-      { y: 8, height: 3 },
+      { y: 0, height: 3 },
+      { y: 3, height: 4 },
+      { y: 7, height: 4 },
     ]);
     expect(yields).toBe(2);
+  });
+
+  it('leaves no short band at the end, which the browser would read differently from the whole (PEWORK-2058)', async () => {
+    // 11 rows at 10 a band would leave one row over.
+    await readLayerFilterRasterInBands(layer, () => Promise.resolve(), WIDTH * 10);
+    expect(reads).toEqual([
+      { y: 0, height: 5 },
+      { y: 5, height: 6 },
+    ]);
   });
 
   it.each([NaN, Infinity, -Infinity])('rejects nonfinite budget %s before staging', async (budget) => {
