@@ -224,6 +224,25 @@ const normalizeEraserFlow = (flow: number): number => {
   return safe / ERASER_FLOW_MAX;
 };
 
+/** The smallest rectangle holding every pixel these dabs can reach, or `null` when none reaches the raster. */
+const strokeRegion = (centers: Point[], radius: number, raster: Size): PixelSpan | null => {
+  let region: PixelSpan | null = null;
+  for (const center of centers) {
+    const span = dabSpan(center, radius, raster.width, raster.height);
+    // A centre that is not a number bounds no pixel, and its dab paints none.
+    if (!span || Number.isNaN(span.left + span.right + span.top + span.bottom)) continue;
+    region = region
+      ? {
+          left: Math.min(region.left, span.left),
+          top: Math.min(region.top, span.top),
+          right: Math.max(region.right, span.right),
+          bottom: Math.max(region.bottom, span.bottom),
+        }
+      : span;
+  }
+  return region;
+};
+
 /**
  * Apply a new Flow-aware stroke. Per-pixel coverage accumulates across dabs but is bounded by
  * Opacity, so overlap builds toward the stroke ceiling instead of repeatedly erasing the
@@ -235,7 +254,8 @@ const eraseWithFlow = (
   size: Size,
   points: Point[],
   tip: BrushTipSettings,
-  flow: number
+  flow: number,
+  wholeRaster: boolean
 ) => {
   const flowRate = normalizeEraserFlow(flow);
   if (points.length === 0 || !(tip.opacity > 0) || !(flowRate > 0)) return;
@@ -243,12 +263,20 @@ const eraseWithFlow = (
   const raster: Size = { width: extent(size.width), height: extent(size.height) };
   if (raster.width === 0 || raster.height === 0) return;
 
-  const image = ctx.getImageData(0, 0, raster.width, raster.height);
+  const radius = tip.size / 2;
+  const centers = brushDabCenters(points, tip.size, tip.spacing);
+  // PEWORK-2065: only the pixels the stroke can reach are read and written back. Coverage stays addressed by raster
+  // position, so the tiles and the order of the dabs are what they were.
+  const region = wholeRaster
+    ? { left: 0, top: 0, right: raster.width - 1, bottom: raster.height - 1 }
+    : strokeRegion(centers, radius, raster);
+  if (!region) return;
+  const regionWidth = region.right - region.left + 1;
+  const image = ctx.getImageData(region.left, region.top, regionWidth, region.bottom - region.top + 1);
   const tileColumns = Math.ceil(raster.width / FLOW_TILE_SIZE);
   const tiles = new Map<number, FlowCoverageTile>();
 
-  for (const center of brushDabCenters(points, tip.size, tip.spacing)) {
-    const radius = tip.size / 2;
+  for (const center of centers) {
     const span = dabSpan(center, radius, raster.width, raster.height);
     if (!span) continue;
 
@@ -285,7 +313,7 @@ const eraseWithFlow = (
         }
 
         const localIndex = (y % FLOW_TILE_SIZE) * FLOW_TILE_SIZE + (x % FLOW_TILE_SIZE);
-        const offset = pixelIndex(x, y, raster.width);
+        const offset = pixelIndex(x - region.left, y - region.top, regionWidth);
         if (offset < 0 || offset + 3 >= image.data.length) continue;
 
         let originalAlpha = tile.originalAlpha[localIndex]!;
@@ -302,7 +330,7 @@ const eraseWithFlow = (
     }
   }
 
-  ctx.putImageData(image, 0, 0);
+  ctx.putImageData(image, region.left, region.top);
 };
 
 /**
@@ -381,7 +409,8 @@ const eraseInto = (canvas: OffscreenCanvas, params: ProcessorToolParams | Creato
           size,
           brushArgs.points,
           buildTipSettings(args),
-          brushArgs.flow
+          brushArgs.flow,
+          original !== null
         );
       } else {
         eraseWithTip(ctx as OffscreenCanvasRenderingContext2D, size, brushArgs.points, buildTipSettings(args));
@@ -392,7 +421,8 @@ const eraseInto = (canvas: OffscreenCanvas, params: ProcessorToolParams | Creato
         size,
         eraserArgs.points,
         buildPencilTipSettings(args),
-        eraserArgs.flow
+        eraserArgs.flow,
+        original !== null
       );
     } else if (
       mode === 'pencil' &&

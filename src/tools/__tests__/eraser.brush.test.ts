@@ -47,16 +47,15 @@ class RecordingOffscreenCanvas {
       const drawn = source as { pixels: Uint8ClampedArray };
       this.pixels.set(drawn.pixels.subarray(0, this.pixels.length));
     }) as unknown as CanvasRenderingContext2D['drawImage']);
-    // A COPY, because a real `getImageData` copies.
-    vi.mocked(ctx.getImageData).mockImplementation(
-      () =>
-        ({
-          data: new Uint8ClampedArray(this.pixels),
-          width: this.width,
-          height: this.height,
-          colorSpace: 'srgb',
-        }) as ImageData
-    );
+    // A COPY of the rectangle asked for, because a real `getImageData` copies.
+    vi.mocked(ctx.getImageData).mockImplementation(((x: number, y: number, width: number, height: number) => {
+      const data = new Uint8ClampedArray(width * height * 4);
+      for (let row = 0; row < height; row++) {
+        const from = ((y + row) * this.width + x) * 4;
+        data.set(this.pixels.subarray(from, from + width * 4), row * width * 4);
+      }
+      return { data, width, height, colorSpace: 'srgb' } as ImageData;
+    }) as unknown as CanvasRenderingContext2D['getImageData']);
     vi.mocked(ctx.putImageData).mockImplementation(((image: ImageData, x: number, y: number) => {
       for (let row = 0; row < image.height; row++) {
         const from = row * image.width * 4;
@@ -902,5 +901,72 @@ describe('a Background stroke paints instead of erasing', () => {
 
     expect(at(2, 4)).toEqual([51, 102, 204, 255]);
     expect(at(5, 4)).toEqual([200, 0, 0, 255]);
+  });
+});
+
+describe('the pixels a Flow stroke reads (PEWORK-2065)', () => {
+  const FIELD = { width: 200, height: 140 };
+  const stroke = (points: { x: number; y: number }[], mode: 'brush' | 'pencil' = 'brush') => {
+    const source = sourceRaster(FIELD.width, FIELD.height, 200);
+    RecordingOffscreenCanvas.instances = [];
+    eraser({ size: FIELD, bitmap: source })(eraserArgs({ mode, flow: 40, lineWidth: 10, hardness: 100, points }));
+    const canvas = RecordingOffscreenCanvas.instances[0]!;
+    const reads = vi.mocked(canvas.ctx.getImageData).mock.calls;
+    const writes = vi
+      .mocked(canvas.ctx.putImageData)
+      .mock.calls.map(([image, x, y]) => [x, y, image.width, image.height]);
+    const changed: { x: number; y: number }[] = [];
+    for (let y = 0; y < FIELD.height; y++)
+      for (let x = 0; x < FIELD.width; x++)
+        if (canvas.pixels[(y * FIELD.width + x) * 4 + 3] !== 200) changed.push({ x, y });
+    return { reads, writes, changed };
+  };
+  const bounds = (pixels: { x: number; y: number }[]) => [
+    Math.min(...pixels.map((p) => p.x)),
+    Math.min(...pixels.map((p) => p.y)),
+    Math.max(...pixels.map((p) => p.x)),
+    Math.max(...pixels.map((p) => p.y)),
+  ];
+
+  it.each(['brush', 'pencil'] as const)(
+    'reads and writes only the rectangle its dabs reach, across a coverage tile seam: %s',
+    (mode) => {
+      const { reads, writes, changed } = stroke(
+        [
+          { x: 50, y: 60 },
+          { x: 80, y: 70 },
+        ],
+        mode
+      );
+
+      expect(reads).toEqual([[45, 55, 41, 21]]);
+      expect(writes).toEqual([[45, 55, 41, 21]]);
+      // Something was erased on both sides of the tile boundary at 64, and nothing outside what was read.
+      expect(changed.some((p) => p.x < 64) && changed.some((p) => p.x >= 64)).toBe(true);
+      const [left, top, right, bottom] = bounds(changed);
+      expect(left).toBeGreaterThanOrEqual(45);
+      expect(top).toBeGreaterThanOrEqual(55);
+      expect(right).toBeLessThan(45 + 41);
+      expect(bottom).toBeLessThan(55 + 21);
+    }
+  );
+
+  it('keeps the rectangle inside the raster at a corner', () => {
+    expect(stroke([{ x: 1, y: 138 }]).reads).toEqual([[0, 133, 7, 7]]);
+  });
+
+  it('reads nothing for a stroke that never reaches the raster', () => {
+    const { reads, writes, changed } = stroke([{ x: -40, y: -40 }]);
+
+    expect([reads, writes, changed]).toEqual([[], [], []]);
+  });
+
+  it('reads the whole raster for a stroke that spans it', () => {
+    expect(
+      stroke([
+        { x: 0, y: 0 },
+        { x: 199, y: 139 },
+      ]).reads
+    ).toEqual([[0, 0, 200, 140]]);
   });
 });
