@@ -11,7 +11,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { PUSH_GATE_COMMANDS } from '../gate-push.mjs';
+import { PUBLISH_GATE_COMMANDS, PUSH_GATE_COMMANDS } from '../gate-push.mjs';
 import { SMOKE_FILES, SMOKE_SELECTED } from '../gate-smoke.mjs';
 import { acquire } from '../lib/ph-lock/index.mjs';
 import {
@@ -403,6 +403,54 @@ describe.skipIf(!HAS_LOCKS)('the real queue', () => {
     expect(outer.stdout).toContain('reusing the caller');
   });
 
+  // The holder here is a sibling process. (A lock taken by this test process would be a real ancestor's.)
+  it('an exported PH_HEAVY_HELD=1 inherits nothing from a foreign suite holder', async () => {
+    await holdSuite();
+    const refused = runHeavy('test', probeSource('foreign-probe'), { PH_HEAVY_HELD: '1', PH_LOCK_MAX_WAIT: '1s' });
+    expect(refused.status, refused.stdout).toBe(75);
+    expect(refused.stdout).not.toContain('reusing the caller');
+    expect(read('foreign-probe'), 'zero starts').toBe('');
+  });
+
+  /** A parent's command that runs each label through `ph-heavy` inside itself and records every exit status. */
+  const nestedRuns = (labels) =>
+    `import { spawnSync } from 'node:child_process';` +
+    `import { appendFileSync } from 'node:fs';` +
+    `for (const [label, source] of ${JSON.stringify(labels.map((label) => [label, pushProbe(`child-${label}`)]))}) {` +
+    `const r = spawnSync(process.execPath, [${JSON.stringify(HEAVY)}, label, '--', process.execPath, '--input-type=module', '-e', source], { env: process.env, encoding: 'utf8', timeout: 30_000 });` +
+    `process.stdout.write(r.stdout + r.stderr);` +
+    `appendFileSync(${JSON.stringify(path.join(dir, 'statuses'))}, label + '=' + r.status + '\\n');` +
+    `}`;
+
+  // PEWORK-1859. The reported self-wait was an outer `gate:push` holding a heavy slot while its own child test queued.
+  it('a suite nested under a branch push gate does not wait for its parent, which holds no slot', () => {
+    const outer = runHeavy('gate:push', nestedRuns(['test']), {
+      PH_HEAVY_SLOTS: '1',
+      PH_LOCK_MAX_WAIT: '5s',
+      VITEST_MAX_WORKERS: '',
+    });
+    expect(outer.status, outer.stderr + outer.stdout).toBe(0);
+    expect(lines('statuses'), outer.stdout).toEqual(['test=0']);
+    expect(outer.stdout).not.toContain('reusing the caller');
+    expect(lines('child-test'), 'the child took the slots itself').toEqual(['true,true,2']);
+  });
+
+  // A whole suite proves itself with the `suite` slot, which a publication gate does not hold. With one heavy slot it
+  // therefore waits behind its own parent; it must end unstarted, and no step of the gate may be such a run.
+  it('under a publication gate the light steps reuse its one heavy slot and a whole suite is DEFERRED unstarted', () => {
+    const outer = runHeavy('gate:push', nestedRuns(['tsc', 'build', 'test']), {
+      ...publication,
+      PH_HEAVY_SLOTS: '1',
+      PH_LOCK_MAX_WAIT: '2s',
+    });
+    expect(outer.status, outer.stderr + outer.stdout).toBe(0);
+    expect(lines('statuses'), outer.stdout).toEqual(['tsc=0', 'build=0', 'test=75']);
+    expect(lines('child-tsc')).toEqual(['false,true,']);
+    expect(lines('child-build')).toEqual(['false,true,']);
+    expect(outer.stdout).toContain('test: DEFERRED: the heavy slot could not be held (max-wait)');
+    expect(read('child-test'), 'zero starts').toBe('');
+  });
+
   it.each([
     ['vitest.config.ts', 'src/util/__tests__'],
     ['vitest.e2e.config.ts', 'e2e'],
@@ -452,6 +500,15 @@ describe('wiring', () => {
 
   it('each smoke run of the publication gate is small enough to need no suite slot', () => {
     for (const group of [SMOKE_FILES, SMOKE_SELECTED]) expect(group.length).toBeLessThanOrEqual(WIDE_RUN_FILE_LIMIT);
+  });
+
+  it('no step of the publication gate is a whole-suite run, which would wait behind the gate itself', () => {
+    const { scripts } = JSON.parse(read('package.json'));
+    for (const [, args] of PUBLISH_GATE_COMMANDS) {
+      const script = scripts[args.at(-1)];
+      expect(script, args.at(-1)).toBeDefined();
+      expect(SUITE_LABELS.has(/ph-heavy\.mjs (\S+)/.exec(script)?.[1]), `${args.at(-1)}: ${script}`).toBe(false);
+    }
   });
 
   it('e2e-run takes suite, then e2e, then heavy', () => {
