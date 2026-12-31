@@ -427,6 +427,30 @@ const eraseInto = (canvas: OffscreenCanvas, params: ProcessorToolParams | Creato
 };
 
 /**
+ * The built-in Eraser's coverage of one stroke: the stroke erased out of an opaque white sheet, so the alpha missing
+ * from a pixel is how much of it the stroke removes. The sheet is filled on the canvas that is then erased, so no
+ * second canvas is made only to be copied into it. The caller owns the answer and gives it back.
+ */
+export const produceBuiltinEraserCoverage = (size: Size, args: ToolArgs): OffscreenCanvas => {
+  const canvas = new OffscreenCanvas(size.width, size.height);
+  try {
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('An eraser coverage context is required');
+    // Bracketed so that the stroke starts from the default context state, as it does over a drawn source.
+    ctx.save();
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, size.width, size.height);
+    ctx.restore();
+    eraseInto(canvas, { size }, args);
+  } catch (error) {
+    // The caller never receives the canvas, so nothing else can release it.
+    releaseCanvas(canvas);
+    throw error;
+  }
+  return canvas;
+};
+
+/**
  * One eraser stroke, as a layer-sized raster. The source is drawn back in first whenever the caller
  * supplied one: `commit: 'raster'` replaces the layer's pixels with this canvas
  * (`src/contexts/materialization.ts:282-284`), so a stroke that skipped it would blank the layer
