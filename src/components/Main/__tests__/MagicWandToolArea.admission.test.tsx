@@ -16,6 +16,28 @@ const toolArgs = vi.hoisted(() => ({
 vi.mock('../../../contexts/useCurrentTool.tsx', () => ({
   useCurrentTool: () => ({ toolArgs: toolArgs.current }),
 }));
+/** Every action a component sends, by type, so that a refused click can be seen to send none. */
+const dispatched = vi.hoisted((): string[] => []);
+vi.mock('../../../contexts/StoreContext.tsx', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../contexts/StoreContext.tsx')>();
+  type Dispatch = ReturnType<typeof actual.useStore>[1];
+  const recording = new WeakMap<Dispatch, Dispatch>();
+  return {
+    ...actual,
+    useStore: (): ReturnType<typeof actual.useStore> => {
+      const [state, dispatch] = actual.useStore();
+      let recorded = recording.get(dispatch);
+      if (!recorded) {
+        recorded = (action) => {
+          dispatched.push(action.type);
+          dispatch(action);
+        };
+        recording.set(dispatch, recorded);
+      }
+      return [state, recorded];
+    },
+  };
+});
 
 import { StoreProvider, useStore, type Action } from '../../../contexts/StoreContext.tsx';
 import { useHistory } from '../../../contexts/useHistory.ts';
@@ -152,6 +174,7 @@ function mount(backing: Readonly<{ width: number; height: number }> = SIZE) {
 
 /** One click on the red pixel at (0,0). */
 const click = () => {
+  dispatched.length = 0;
   act(() => {
     fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, clientX: 0.5, clientY: 0.5 });
   });
@@ -240,6 +263,7 @@ function expectRefused(before: ReturnType<typeof documentState>, code: string) {
   expect(getImageData).not.toHaveBeenCalled();
   expect(createImageData).not.toHaveBeenCalled();
   expect(processor).not.toHaveBeenCalled();
+  expect(dispatched).toEqual([]);
   expect(documentState()).toEqual(before);
   expect(editor().status?.refusal.code).toBe(code);
   expect(editor().status?.refusal.message).toContain('Magic Wand did not select');
@@ -262,7 +286,13 @@ describe.each([
     // Memory that will not free itself is said so; everything else is a wait.
     const stuck = name === 'memory that is not confirmed freed';
     expectRefused(before, stuck ? 'over-memory-budget' : 'commit-refused');
-    expect(editor().status?.refusal.message).toContain(stuck ? 'reload the page' : 'Try again once it has finished');
+    expect(editor().status?.refusal.message).toContain(
+      stuck
+        ? 'reload the page'
+        : name === 'a release that is running'
+          ? 'still finishing'
+          : 'Try again once it has finished'
+    );
     if (ledger) expect(charged(ledger)).toBe(0);
 
     act(() => release());
@@ -347,6 +377,29 @@ describe('an admitted click', () => {
     expect(live().selections).toHaveLength(1);
   });
 
+  it('does not ask for a reload while owed memory can still be freed and other work holds the page', () => {
+    mount();
+    const release = openPhysicalScope().holdHeavy('Save/export')!;
+    drains.push(release);
+    let freed = false;
+    openPhysicalScope().retire({}, () => freed);
+    freed = true;
+
+    click();
+
+    expect(editor().status?.refusal.message).toContain('Try again once it has finished');
+  });
+
+  it('asks about a running release itself, whatever its caller says', () => {
+    const canvas = document.createElement('canvas');
+    const end = openPhysicalScope().beginRelease();
+    const admission = admitMagicWandClick(canvas, SIZE, true, false);
+    end();
+
+    expect(admission.ok).toBe(false);
+    expect(openPhysicalScope().heavyHeld()).toBe(false);
+  });
+
   it('takes an earlier refusal off the screen, even when it then finds nothing to select', () => {
     mount();
     const release = openPhysicalScope().holdHeavy('Save/export')!;
@@ -411,6 +464,12 @@ describe('the memory a click asks for', () => {
     expect(live().selections).toHaveLength(1);
     expect(charged(fitting)).toBe(0);
     expect(editor().status).toBeNull();
+  });
+
+  it('counts the packed mask, not the outline, at the largest selection size', () => {
+    const size = { width: 4096, height: 4096 };
+    expect(magicWandWorkingSetBytes(size, { contiguous: false, hiDpiReadback: false })).toBe(94_371_840);
+    expect(magicWandWorkingSetBytes(size, { contiguous: true, hiDpiReadback: false })).toBe(167_772_160);
   });
 
   it('counts the flood scratch only for a contiguous fill, and the readback strip only for a denser backing', () => {

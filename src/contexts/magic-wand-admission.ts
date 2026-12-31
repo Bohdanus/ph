@@ -49,16 +49,22 @@ export function admitMagicWandClick(
   contiguous: boolean,
   releasingBackings: boolean
 ): MagicWandAdmission {
-  // The hold already refuses while a file holds the page; a release that is running is the caller's to report.
-  const releasePage = releasingBackings ? null : holdForegroundMemory('magic wand selection');
+  // The page lets the owner of a release take heavy custody inside it, so a click has to ask about one itself. Asked
+  // first: a release runs inside a retirement, whose receipt is not yet owed memory.
+  if (releasingBackings || pageView().releaseExecuting()) {
+    return refused('commit-refused', 'the previous edit is still finishing. Try again.');
+  }
+  // Retried here because the hold below refuses other work before it looks: memory still owed after a retry will not free
+  // itself by waiting.
+  if (pageView().retryUnsettledMemory()) {
+    return refused(
+      'over-memory-budget',
+      'memory from an earlier operation could not be released. Save your work and reload the page.'
+    );
+  }
+  const releasePage = holdForegroundMemory('magic wand selection');
   if (!releasePage) {
-    // Asking for the hold has just retried what is owed, so memory still unconfirmed will not free itself by waiting.
-    return pageView().hasUnsettledMemory()
-      ? refused(
-          'over-memory-budget',
-          'memory from an earlier operation could not be released. Save your work and reload the page.'
-        )
-      : refused('commit-refused', 'the editor is busy with another operation. Try again once it has finished.');
+    return refused('commit-refused', 'the editor is busy with another operation. Try again once it has finished.');
   }
 
   const ledger = getWorkspaceLedger();

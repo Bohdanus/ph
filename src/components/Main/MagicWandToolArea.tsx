@@ -17,7 +17,7 @@ import {
 } from '../../util/selection.ts';
 import { canvasToDocumentPoint, documentFrameFromSize } from '../../contexts/document-frame.ts';
 import { clearCanvasBackingStore } from '../../util/canvas.ts';
-import { clearCommandStatus, commandStatusScope, reportCommandRefusal } from '../../hooks/command-status-store.ts';
+import { clearCommandStatus, commandStatusScope, reportAppendRefusal } from '../../hooks/command-status-store.ts';
 
 type MagicWandToolAreaProps = {
   className?: string;
@@ -85,7 +85,8 @@ export const MagicWandToolArea = ({ className, overlayCtxRef }: MagicWandToolAre
       isReleasingBackings?.() ?? false
     );
     if (!admission.ok) {
-      reportCommandRefusal(admission.refusal, commandStatusScope(getCurrentState()));
+      // Reported for the live state: the footer may not have rendered the edit whose releases are running.
+      reportAppendRefusal(admission.refusal, commandStatusScope(getCurrentState()));
       return;
     }
     clearCommandStatus();
