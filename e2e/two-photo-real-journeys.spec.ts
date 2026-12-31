@@ -714,10 +714,14 @@ test.describe('File commands preserve the existing dirty photo in the two-photo 
     await drawStroke(page, STROKE_B_SECOND, { width: SIZE, height: SIZE });
     await expect(getRedoButton(page)).toBeDisabled();
     await expect.poll(() => historyEntries(page).count(), { message: 'A has both committed strokes' }).toBe(3);
+    await expect
+      .poll(() => canvasPixels(page).then((pixels) => strokeCoreDistance(pixels, STROKE_B_SECOND)))
+      .toBeLessThanOrEqual(STROKE_CORE_DISTANCE);
+    const future = await canvasPixels(page);
     await getUndoButton(page).click();
     await expectCanvas(page, edited, 'A is dirty with its second stroke available to redo');
     await expectHistoryEnds(page, true, true);
-    return { edited, history: await historyEntries(page).allInnerTexts(), release };
+    return { edited, future, history: await historyEntries(page).allInnerTexts(), release };
   }
 
   async function expectDirtyPhotoUnchanged(
@@ -773,11 +777,17 @@ test.describe('File commands preserve the existing dirty photo in the two-photo 
       await expect(tabs(page)).toHaveCount(2);
       await expect(tabs(page).nth(1)).toHaveAttribute('aria-selected', 'true');
       await expect.poll(() => canvasSize(page)).toEqual({ width: 48, height: 40 });
+      const blank = new Array<number>(48 * 40 * 4).fill(255);
+      await expectCanvas(page, blank, 'the new image is the white 48 by 40 that was asked for');
+      await expect(tabs(page).nth(1)).toHaveAccessibleName('Untitled unsaved changes');
       await expectHistoryEnds(page, false, false);
 
       await showPhoto(page, 0, photo.edited, 'A remains available after New');
       await expect(tabs(page).nth(0)).toHaveAccessibleName('photo.png unsaved changes');
       await expectDirtyPhotoUnchanged(page, photo);
+      await getRedoButton(page).click();
+      await expectCanvas(page, photo.future, 'Redo brings back exactly the stroke that was undone');
+      await showPhoto(page, 1, blank, 'the new image is as it was made');
     } finally {
       await photo.release();
     }
@@ -810,16 +820,14 @@ test.describe('File commands preserve the existing dirty photo in the two-photo 
       await expect(tabs(page).nth(1)).toHaveAttribute('aria-selected', 'true');
       await expectCanvas(page, photoPixels(PHOTO_B), 'B is the actual same-name PNG from a different folder');
       await expectHistoryEnds(page, false, false);
-      expect((await decodes()).images).toBeGreaterThan(0);
+      expect(await decodes(), 'B is decoded once').toEqual({ files: 1, images: 1 });
 
       await showPhoto(page, 0, photo.edited, 'A remains available after File Open');
       await expect(tabs(page).nth(0)).toHaveAccessibleName('photo.png (1) unsaved changes');
       await expect(tabs(page).nth(1)).toHaveAccessibleName('photo.png (2)');
       await expectDirtyPhotoUnchanged(page, photo);
       await getRedoButton(page).click();
-      await expect
-        .poll(() => canvasPixels(page).then((pixels) => strokeCoreDistance(pixels, STROKE_B_SECOND)))
-        .toBeLessThanOrEqual(STROKE_CORE_DISTANCE);
+      await expectCanvas(page, photo.future, 'Redo brings back exactly the stroke that was undone');
       await expectHistoryEnds(page, true, false);
     } finally {
       await photo.release();

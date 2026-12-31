@@ -150,7 +150,7 @@ function isOwnedImageBitmap(bitmap: BitmapSource): bitmap is ImageBitmap {
 }
 
 function disposeOwnedBitmap(bitmap: BitmapSource) {
-  if (isOwnedImageBitmap(bitmap)) bitmap.close();
+  if (isOwnedImageBitmap(bitmap)) pageView().runRelease(() => bitmap.close());
 }
 
 /** A closed ImageBitmap reports zero sides. Anything else, or sides that cannot be read, may still be alive. */
@@ -713,7 +713,7 @@ class RuntimeAssetRegistry {
 
   #runRelease(documentId: string | undefined, release: () => void): void {
     try {
-      release();
+      pageView().runRelease(release);
     } catch (error) {
       this.#recordReleaseFailure(documentId, error);
     }

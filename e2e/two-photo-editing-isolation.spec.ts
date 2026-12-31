@@ -31,6 +31,11 @@ import { getWorkspaceLedger, openRefusalMessage } from '/src/contexts/open-admis
 import { PNG_HEADER_BYTES } from '/src/engine/memory/png-open-preflight.ts';
 export const hasSecondPhotoOpenAdmission = () => getWorkspaceLedger() !== null;
 export const isSecondPhotoOpenFeatureEnabled = () => true;
+// This spec drives Add Photo only; File > New beside a photo has its own journeys in two-photo-real-journeys.
+export function reserveBlankPhoto() {
+  return { ok: false, reason: 'unqualified', message: 'This stand-in admits no new blank image.' };
+}
+
 export async function reserveSecondPhotoOpen(file, outgoingPhoto) {
   await globalThis.heldAdd;
   const ledger = getWorkspaceLedger();
@@ -94,6 +99,13 @@ function photoPixels(photo: Photo): number[] {
 const PIXELS_A = photoPixels(A);
 const PIXELS_B = photoPixels(B);
 const inverse = (pixels: readonly number[]) => pixels.map((value, index) => (index % 4 === 3 ? value : 255 - value));
+/** Each row read from the right. */
+const mirrored = (pixels: readonly number[]) =>
+  pixels.map((_, index) => {
+    const pixel = Math.floor(index / 4);
+    const x = pixel % SIZE.width;
+    return pixels[(pixel - x + SIZE.width - 1 - x) * 4 + (index % 4)]!;
+  });
 
 async function writePhoto(testInfo: TestInfo, folder: string, pixels: readonly number[]): Promise<string> {
   const filePath = testInfo.outputPath(folder, 'photo.png');
@@ -162,6 +174,17 @@ async function chooseFile(page: Page, item: string, filePath: string): Promise<v
   await page.getByTestId('header-file-menu-button').click();
   await page.getByTestId(item).click();
   await (await chooser).setFiles(filePath);
+}
+
+/** Drops a PNG on the workspace, the route that still replaces the photo on screen. */
+async function dropFile(page: Page, filePath: string): Promise<void> {
+  const file = { bytes: Array.from(await readFile(filePath)), name: path.basename(filePath) };
+  const dataTransfer = await page.evaluateHandle(({ bytes, name }) => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([new Uint8Array(bytes)], name, { type: 'image/png' }));
+    return transfer;
+  }, file);
+  await getWorkspaceCanvas(page).dispatchEvent('drop', { dataTransfer });
 }
 
 async function openA(page: Page, testInfo: TestInfo): Promise<void> {
@@ -697,13 +720,30 @@ test.describe('editing two photos', () => {
     await expect(getUndoButton(page)).toBeDisabled();
   });
 
-  test('File > Open replaces only the photo on screen and asks about that one', async ({ page }, testInfo) => {
+  // This spec's stand-in admits any number of photos; the real memory count refuses a third (PEWORK-1774).
+  test('File > Open adds a tab, asks nothing and leaves both open photos as they were', async ({ page }, testInfo) => {
+    await openA(page, testInfo);
+    const a1 = await stroke(page, '#ff0000', 8, PIXELS_A);
+    await addB(page, testInfo);
+    const third = inverse(PIXELS_B);
+    await chooseFile(page, 'header-file-open-button', await writePhoto(testInfo, 'c', third));
+    await expectCanvas(page, third, 'the opened photo');
+    await expect(page.getByRole('tab')).toHaveCount(3);
+    await expect(getUndoButton(page)).toBeDisabled();
+    await show(page, 0, a1, 'A');
+    await getUndoButton(page).click();
+    await expectCanvas(page, PIXELS_A, 'A undone');
+    await show(page, 1, PIXELS_B, 'B is still open');
+    await show(page, 2, third, 'the opened photo again');
+  });
+
+  test('a dropped file replaces only the photo on screen and asks about that one', async ({ page }, testInfo) => {
     await openA(page, testInfo);
     const a1 = await stroke(page, '#ff0000', 8, PIXELS_A);
     await addB(page, testInfo);
     const third = inverse(PIXELS_B);
     // B is untouched, so nothing is asked although the hidden A has changes.
-    await chooseFile(page, 'header-file-open-button', await writePhoto(testInfo, 'c', third));
+    await dropFile(page, await writePhoto(testInfo, 'c', third));
     await expectCanvas(page, third, 'the opened photo');
     await expect(page.getByRole('tab')).toHaveCount(2);
     await expect(getUndoButton(page)).toBeDisabled();
@@ -1034,6 +1074,21 @@ test.describe('editing two photos', () => {
       throw primaryFailure;
     }
     if (hasCleanupFailure) throw cleanupFailure;
+  });
+
+  test('a Mirror used on one photo is not carried to the next one', async ({ page }, testInfo) => {
+    const mirror = () => page.getByRole('button', { name: 'Mirror Horizontal', exact: true }).click();
+    await openA(page, testInfo);
+    await addB(page, testInfo);
+    await show(page, 0, PIXELS_A, 'A');
+    await page.getByTestId('header-edit-menu-button').click();
+    await page.getByTestId('edit-menu-free-transform-button').click();
+    await mirror();
+    await expectCanvas(page, mirrored(PIXELS_A), 'A is mirrored');
+
+    await show(page, 1, PIXELS_B, 'B is as its file');
+    await mirror();
+    await expectCanvas(page, mirrored(PIXELS_B), 'B is mirrored, and nothing more');
   });
 
   test('Free Transform and an eye pressed on one photo change nothing on the next', async ({ page }, testInfo) => {

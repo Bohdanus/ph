@@ -25,7 +25,8 @@
  * GENERATORS (all odd-sized, symmetric, normalised, deterministic):
  *  - `gaussianPsf(sigma)`: separable Gaussian point-sampled at integer offsets out to ceil(truncate*sigma),
  *    default truncate 4, then renormalised. Point sampling aliases for sigma below about 0.5, where
- *    the result approaches a delta; sigma is bounded below by 0.1 to keep that explicit.
+ *    the result approaches a delta; sigma is bounded below by 0.1 to keep that explicit. The generated
+ *    size is capped by `PSF_MAX_DIMENSION`.
  *  - `discPsf(radius)`: uniform disc ("defocus", a pillbox, a crude lens-bokeh stand-in, NOT a measured
  *    aperture). Each pixel's weight is the fraction of a supersample x supersample grid inside the
  *    disc, so edges are anti-aliased and the footprint changes smoothly with radius. radius in [0.25, 128].
@@ -33,7 +34,8 @@
  *    centred on the origin, direction (cos a, sin a) in raster axes (x right, y down), so 0 degrees blurs
  *    horizontally and 90 degrees blurs vertically (downwards on screen). Uniform sampling along the
  *    segment is splatted bilinearly, so fractional lengths and angles are anti-aliased. The result is
- *    point-symmetric (k(d) = k(-d)), hence convolution and correlation coincide. length in [0, 4096].
+ *    point-symmetric (k(d) = k(-d)), hence convolution and correlation coincide. Length is capped so the
+ *    generated size does not exceed `PSF_MAX_DIMENSION`.
  *
  * USER KERNELS. `validatePsf` / `assertPsf` accept a kernel only if its dimensions are integers in
  * [1, maxDimension], its data length matches, every tap is finite and >= 0, and the sum is 1 within
@@ -152,8 +154,18 @@ export function assertPsf(
  * Throws on an empty/all-zero kernel, a negative or non-finite tap, or a size/length mismatch.
  */
 export const normalizePsf = (width: number, height: number, taps: ArrayLike<number>): Psf => {
-  if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1) {
-    throw new PsfError('invalid-size', `PSF size must be positive integers, got ${width}x${height}`);
+  if (
+    !Number.isInteger(width) ||
+    !Number.isInteger(height) ||
+    width < 1 ||
+    height < 1 ||
+    width > PSF_MAX_DIMENSION ||
+    height > PSF_MAX_DIMENSION
+  ) {
+    throw new PsfError(
+      'invalid-size',
+      `PSF dimensions must be positive integers no larger than ${PSF_MAX_DIMENSION}, got ${width}x${height}`
+    );
   }
   if (taps.length !== width * height) {
     throw new PsfError('size-mismatch', `PSF data length ${taps.length} != ${width}*${height}`);
@@ -224,18 +236,34 @@ const requireRange = (name: string, v: number, lo: number, hi: number): void => 
   }
 };
 
+const requireGeneratorSize = (name: string, size: number): void => {
+  if (size > PSF_MAX_DIMENSION) {
+    throw new PsfError(
+      'invalid-parameter',
+      `${name} produces a ${size}x${size} kernel; the maximum dimension is ${PSF_MAX_DIMENSION}`
+    );
+  }
+};
+
 export interface GaussianPsfOptions {
-  /** Half-width in sigmas. Default `DEFAULT_GAUSSIAN_PSF_TRUNCATE`. */
+  /**
+   * Half-width in sigmas. Default `DEFAULT_GAUSSIAN_PSF_TRUNCATE`; `truncate * sigma` must be at most
+   * `(PSF_MAX_DIMENSION - 1) / 2` so the generated kernel stays within the validated dimension limit.
+   */
   readonly truncate?: number;
 }
 
-/** Normalised isotropic Gaussian PSF; `sigma` in pixels, size 2 * ceil(truncate * sigma) + 1. */
+/**
+ * Normalised isotropic Gaussian PSF; `sigma` in pixels, size 2 * ceil(truncate * sigma) + 1, capped at
+ * `PSF_MAX_DIMENSION`.
+ */
 export const gaussianPsf = (sigma: number, opts: GaussianPsfOptions = {}): Psf => {
   requireRange('sigma', sigma, 0.1, 64);
   const truncate = opts.truncate ?? DEFAULT_GAUSSIAN_PSF_TRUNCATE;
   requireRange('truncate', truncate, 1, 16);
   const half = Math.max(1, Math.ceil(truncate * sigma));
   const size = 2 * half + 1;
+  requireGeneratorSize('Gaussian PSF', size);
   const g = new Float64Array(size);
   for (let i = 0; i < size; i++) g[i] = Math.exp(-((i - half) ** 2) / (2 * sigma * sigma));
   const taps = new Float64Array(size * size);
@@ -276,15 +304,17 @@ export const discPsf = (radius: number, opts: DiscPsfOptions = {}): Psf => {
 };
 
 /**
- * Normalised straight linear-motion PSF. `length` is the total extent in pixels (0 gives the identity),
- * `angleDeg` the direction (cos a, sin a) in raster axes. Size 2 * ceil(length / 2) + 1 on both axes.
+ * Normalised straight linear-motion PSF. `length` is the total extent in pixels in [0, 1024] (0 gives
+ * the identity), `angleDeg` the direction (cos a, sin a) in raster axes. Size 2 * ceil(length / 2) + 1,
+ * capped at `PSF_MAX_DIMENSION`.
  */
 export const motionPsf = (length: number, angleDeg: number): Psf => {
-  requireRange('length', length, 0, 4096);
+  requireRange('length', length, 0, PSF_MAX_DIMENSION - 1);
   requireRange('angleDeg', angleDeg, -1e6, 1e6);
   if (length === 0) return identityPsf();
   const half = Math.max(1, Math.ceil(length / 2));
   const size = 2 * half + 1;
+  requireGeneratorSize('Motion PSF', size);
   const a = (angleDeg * Math.PI) / 180;
   const dx = Math.cos(a);
   const dy = Math.sin(a);
