@@ -51,6 +51,7 @@ const SHORT_ANSWER = /^(?:none|no findings?|no issues?|no problems?|n\/a)[.!\s]*
 const LOCK_PATTERN = /state lock is held/i;
 const ERROR_LINE_PATTERN = /No free model completed[^\n]*/;
 const TIMEOUT_PATTERN = /exceeded \d+ ms|timed out|timeout/i;
+const LENGTH_CUTOFF_PATTERN = /(?:finish reason|finish_reason)\s*[:=]\s*length\b/i;
 const FINDINGS_FORMAT_INSTRUCTION =
   'Output contract: begin with a first line exactly `FINDINGS: N`, where N is the number of actionable findings. Use one space after the colon. Then give exactly N unindented numbered findings, one per entry, numbered sequentially from 1 through N; any continuation lines must be indented. Do not include unnumbered top-level prose or a preamble. If there are no actionable findings, write `FINDINGS: 0` followed by exactly three unindented numbered checks performed, numbered 1 through 3, one per line, with no other text.';
 
@@ -278,11 +279,14 @@ export function classifyOutput({
   // still a review. With a completion header that is the header and stderr; without one, all output.
   const transport = header === null ? `${stdout}\n${stderr}` : `${header}\n${stderr}`;
   if (LOCK_PATTERN.test(transport)) return { ok: false, reason: 'lock', detail: 'quarantine or pool state lock held' };
-  if (header !== null && /(?:finish reason|finish_reason)\s*[:=]\s*length\b/i.test(header)) {
+  if (header !== null && LENGTH_CUTOFF_PATTERN.test(header)) {
     return { ok: false, reason: 'truncated', detail: 'provider reported a length-limited completion' };
   }
   const errorLine = ERROR_LINE_PATTERN.exec(transport);
   if (errorLine) {
+    if (LENGTH_CUTOFF_PATTERN.test(errorLine[0])) {
+      return { ok: false, reason: 'truncated', detail: truncate(errorLine[0]) };
+    }
     return {
       ok: false,
       reason: TIMEOUT_PATTERN.test(errorLine[0]) ? 'timeout' : 'error-line',

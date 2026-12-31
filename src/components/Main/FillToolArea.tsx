@@ -7,6 +7,8 @@ import { createFloodFillMask } from '../../util/floodFill.ts';
 import { composeDocumentSample } from '../../contexts/layer-renderer.ts';
 import { retireCanvas } from '../../contexts/retire-canvas.ts';
 import { getSortedLayersArray } from '../../contexts/layer-utils.ts';
+import { pageView } from '../../contexts/open-physical-scope.ts';
+import { getWorkspaceLedger } from '../../contexts/open-admission-gate.ts';
 import { isRasterSelectionSizeWithinBudget, MAX_RASTER_SELECTION_PIXELS } from '../../util/selection-mask.ts';
 import { clearCommandStatus, commandStatusScope, reportCommandRefusal } from '../../hooks/command-status-store.ts';
 import {
@@ -20,6 +22,7 @@ import { refuseWhileDocumentGestureOpen } from '../../hooks/document-gesture.ts'
 import type { BitmapSource, Point, Pos, Size } from '../../contexts/general-types.ts';
 import type { Layer } from '../../contexts/layer-types.ts';
 import {
+  describeProcessorStaging,
   ProcessorStagingBudgetError,
   stageProcessorInput,
   type ProcessorStaging,
@@ -57,28 +60,30 @@ export const FILL_TOOL_ALL_LAYERS_UNAVAILABLE = 'fill-tool-all-layers-unavailabl
 /** The Magic Eraser's conversion of the Background threw, so nothing was converted or erased. */
 export const FILL_TOOL_BACKGROUND_FAILED = 'fill-tool-background-failed';
 
+type PresentationFrame = ReturnType<typeof describeProcessorStaging>;
+
+const logUnstaged = (layer: Layer, error: unknown): void => {
+  console.error(FILL_TOOL_PRESENTATION_UNAVAILABLE, `the active layer ${layer.id} cannot be staged for a fill`, error);
+};
+
 /**
- * Stages the PRESENTED raster the fill processor will be handed, or `null` when it cannot be
- * staged at all — a degenerate or over-cap presentation, or no 2D context.
+ * The frame and size of the PRESENTED raster the fill processor will be handed, without making it, or `null` when it
+ * cannot be staged at all: a degenerate or over-cap presentation.
  *
  * `null` is a refusal rather than a throw because this runs inside a pointer handler, and it is
  * loud for the same reason the two names above are: the decision this gate protects is "does this
  * click replace anything", and a tool that cannot ask must not write a history row that changed
  * nothing. A layer over the cap is also reported to the user, through `onOverBudget`.
  */
-const stageLayerPresentation = (
+const describeLayerPresentation = (
   layer: Layer,
   bitmap: NonNullable<Layer['bitmap']>,
   onOverBudget: () => void
-): ProcessorStaging | null => {
+): PresentationFrame | null => {
   try {
-    return stageProcessorInput(layer, bitmap, { maxPixelCount: MAX_RASTER_SELECTION_PIXELS });
+    return describeProcessorStaging(layer, bitmap, { maxPixelCount: MAX_RASTER_SELECTION_PIXELS });
   } catch (error) {
-    console.error(
-      FILL_TOOL_PRESENTATION_UNAVAILABLE,
-      `the active layer ${layer.id} cannot be staged for a fill`,
-      error
-    );
+    logUnstaged(layer, error);
     if (error instanceof ProcessorStagingBudgetError) onOverBudget();
     return null;
   }
@@ -206,33 +211,36 @@ export const FillToolArea = ({ className }: FillToolAreaProps) => {
     // The PRESENTED raster, because that is what the processor is handed: a layer carrying a
     // transform or a filter is staged at its evaluated extent first, so a mask computed from the
     // raw pixels would be both the wrong pixels and the wrong size, and it would disagree with the
-    // commit that follows it about whether the gesture replaced anything.
-    const staged = stageLayerPresentation(layer, bitmap, () =>
+    // commit that follows it about whether the gesture replaced anything. Only the frame is asked
+    // here: nothing is staged until a question needs the pixels.
+    const presented = describeLayerPresentation(layer, bitmap, () =>
       reportOverLimit(`This layer is too large to ${args.toolName === 'magic-eraser' ? 'erase' : 'fill'}.`)
     );
-    if (!staged) return;
+    if (!presented) return;
 
-    const size = staged.rasterSize;
+    const size = presented.rasterSize;
 
     // The processor receives the layer's own local coordinates, so the click is converted out of
     // canvas space and into the raster it will write. `commit: 'raster'` replaces the layer's
     // pixels with a canvas of the size it was handed, drawn back at the origin, which is what makes
     // this the right space and not the document's.
     const documentSeed = canvasToDocumentPoint(seed, documentFrame);
-    const layerSeed = documentPointToLayerLocal(documentSeed, staged.bounds);
+    const layerSeed = documentPointToLayerLocal(documentSeed, presented.bounds);
 
     // All Layers is the bucket's alone, and is recorded only when it is on.
     const { sampleAllLayers, ...fillArgs } = args;
     const allLayers =
       args.toolName === 'paint-bucket' && sampleAllLayers === true
-        ? { sampleAllLayers: true, layerBounds: { ...staged.bounds } }
+        ? { sampleAllLayers: true, layerBounds: { ...presented.bounds } }
         : null;
 
     // Nothing matched: a legitimate no-op. No `updateLayerByTool`, so no `TOOL_ACTION`, so the
     // gesture leaves no history entry that changed nothing. A refusal is logged where it is found.
-    const matched = allLayers
-      ? matchesAllLayers(allLayers.layerBounds, size, layerSeed)
-      : matchesLayer(staged, layerSeed);
+    // All Layers asks the composite and needs only the layer's frame. A click beside the layer's own raster can fill
+    // nothing, so it is refused before the raster is staged: the test is the one `createFloodFillMask` applies.
+    let matched: boolean;
+    if (allLayers) matched = matchesAllLayers(allLayers.layerBounds, size, layerSeed);
+    else matched = !isOutsideRaster(layerSeed, size) && matchesLayer(layer, bitmap, presented, layerSeed);
     if (!matched) return;
 
     if (isBackground) {
@@ -240,7 +248,7 @@ export const FillToolArea = ({ className }: FillToolAreaProps) => {
       return;
     }
 
-    const selectionSnapshot = snapshotSelection(staged.bounds);
+    const selectionSnapshot = snapshotSelection(presented.bounds);
 
     // Photoshop's bucket fills the foreground colour AS IT IS AT THE MOMENT OF THE CLICK, so the
     // read belongs here and not in the options bar: the user can change the foreground while the
@@ -298,23 +306,73 @@ export const FillToolArea = ({ className }: FillToolAreaProps) => {
     }
   };
 
-  /** Whether the click replaces anything when the bucket or eraser matches the layer's own pixels. */
-  const matchesLayer = (staged: ProcessorStaging, layerSeed: Point): boolean => {
-    const size = staged.rasterSize;
+  const reportBusy = (): void => {
+    reportCommandRefusal(
+      { code: 'commit-refused', message: 'Wait for the current operation to finish, then click again.' },
+      commandStatusScope({ documentId, documentRevision, branchRevision, historyIndex, activeLayerId })
+    );
+  };
 
-    // A click beside the layer can fill nothing: refuse it before reading the whole raster back.
-    // The test is the one `createFloodFillMask` applies to its seed.
-    if (isOutsideRaster(layerSeed, size)) return false;
-
-    const imageData = readLayerPixels(staged.bitmap, size);
-    if (!imageData) {
-      console.error(FILL_TOOL_READBACK_UNAVAILABLE, `${args.toolName} cannot read the active layer's pixels`);
+  /**
+   * Holds the page, and charges the most the question will have allocated, before it allocates anything; both are let
+   * go before the edit takes its own. Refused while other heavy work, a file or a topology command holds the page, or
+   * while memory an earlier one could not give back is unconfirmed.
+   */
+  const preflight = (peakBytes: number, ask: () => boolean): boolean => {
+    const owner = pageView().holdHeavy('Fill preflight');
+    if (!owner) {
+      reportBusy();
       return false;
     }
+    try {
+      const grant = getWorkspaceLedger()?.tryReserve(peakBytes);
+      if (grant && !grant.ok) {
+        reportOverLimit('There is not enough free memory to fill. Close a photo or remove layers, then click again.');
+        return false;
+      }
+      try {
+        return ask();
+      } finally {
+        grant?.reservation.cancel();
+        grant?.reservation.drain();
+      }
+    } finally {
+      owner();
+    }
+  };
 
-    return (
-      createFloodFillMask(imageData, layerSeed, { tolerance: args.tolerance, contiguous: args.contiguous }) !== null
-    );
+  /** Whether the click replaces anything when the bucket or eraser matches the layer's own pixels. */
+  const matchesLayer = (
+    layer: Layer,
+    bitmap: NonNullable<Layer['bitmap']>,
+    presented: PresentationFrame,
+    layerSeed: Point
+  ): boolean => {
+    const pixels = presented.rasterSize.width * presented.rasterSize.height;
+    // Per pixel: the staged raster when one is made (4), the pixels read back (4) and the flood's mask, visited marks and
+    // stack with its growth (8). The read surface is given back before the flood.
+    return preflight(pixels * (presented.makesSurface ? 16 : 12), () => {
+      let staged: ProcessorStaging;
+      try {
+        staged = stageProcessorInput(layer, bitmap, { maxPixelCount: MAX_RASTER_SELECTION_PIXELS });
+      } catch (error) {
+        logUnstaged(layer, error);
+        return false;
+      }
+      try {
+        const size = staged.rasterSize;
+        const imageData = readLayerPixels(staged.bitmap, size);
+        if (!imageData) {
+          console.error(FILL_TOOL_READBACK_UNAVAILABLE, `${args.toolName} cannot read the active layer's pixels`);
+          return false;
+        }
+        const { tolerance, contiguous } = args;
+        return createFloodFillMask(imageData, layerSeed, { tolerance, contiguous }) !== null;
+      } finally {
+        // A raster staged for this question alone; the commit stages its own. The layer's own is never touched.
+        if (staged.bitmap !== bitmap) retireCanvas(staged.bitmap as OffscreenCanvas);
+      }
+    });
   };
 
   /**
@@ -330,6 +388,14 @@ export const FillToolArea = ({ className }: FillToolAreaProps) => {
       );
       return false;
     }
+    // Per composite pixel: the composite (4), the pixels read back (4) and the flood's working set (8). Then the mask over
+    // the layer's raster.
+    return preflight(composite.width * composite.height * 16 + size.width * size.height, () =>
+      matchesComposite(layerBounds, size, layerSeed)
+    );
+  };
+
+  const matchesComposite = (layerBounds: Pos, size: Size, layerSeed: Point): boolean => {
     let sample: ReturnType<typeof composeDocumentSample> = null;
     try {
       sample = composeDocumentSample(getSortedLayersArray(layers), documentFrame);

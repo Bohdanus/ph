@@ -561,9 +561,10 @@ export function describeProcessorStaging(
   layer: Layer,
   bitmap: BitmapSource,
   options: Pick<ProcessorStagingOptions, 'maxPixelCount'> = {}
-): Readonly<{ bounds: Pos; rasterSize: Size }> {
-  const { bounds, rasterSize } = planProcessorStaging(layer, bitmap, options.maxPixelCount);
-  return { bounds, rasterSize };
+): Readonly<{ bounds: Pos; rasterSize: Size; makesSurface: boolean }> {
+  const { bounds, rasterSize, evaluation } = planProcessorStaging(layer, bitmap, options.maxPixelCount);
+  // Whether staging would make a raster of its own, or hand back the layer's.
+  return { bounds, rasterSize, makesSurface: evaluation !== null };
 }
 
 /**
