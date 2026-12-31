@@ -225,6 +225,47 @@ const normalizeEraserFlow = (flow: number): number => {
 };
 
 /**
+ * A read of a few thousand pixels converts partial alpha differently from a whole-raster read in Chrome with the GPU on
+ * (measured: reads up to 4000 px differ, 8000 px and more do not), so a bounded read is never smaller than this square.
+ */
+const MIN_READ_SIDE = 256;
+
+/** `first .. last` widened to at least `MIN_READ_SIDE`, kept inside `0 .. limit - 1`. */
+const widen = (first: number, last: number, limit: number): [number, number] => {
+  const length = last - first + 1;
+  const side = Math.min(limit, Math.max(MIN_READ_SIDE, length));
+  const start = Math.max(0, Math.min(limit - side, first - Math.floor((side - length) / 2)));
+  return [start, start + side - 1];
+};
+
+/**
+ * The rectangle to read for these dabs: every pixel they can reach, widened as above, or `null` when none reaches the
+ * raster. A raster too narrow to give that many pixels around the stroke is read whole.
+ */
+const strokeRegion = (centers: Point[], radius: number, raster: Size): PixelSpan | null => {
+  let region: PixelSpan | null = null;
+  for (const center of centers) {
+    const span = dabSpan(center, radius, raster.width, raster.height);
+    // A centre that is not a number bounds no pixel, and its dab paints none.
+    if (!span || Number.isNaN(span.left + span.right + span.top + span.bottom)) continue;
+    region = region
+      ? {
+          left: Math.min(region.left, span.left),
+          top: Math.min(region.top, span.top),
+          right: Math.max(region.right, span.right),
+          bottom: Math.max(region.bottom, span.bottom),
+        }
+      : span;
+  }
+  if (!region) return null;
+  const [left, right] = widen(region.left, region.right, raster.width);
+  const [top, bottom] = widen(region.top, region.bottom, raster.height);
+  return (right - left + 1) * (bottom - top + 1) < MIN_READ_SIDE * MIN_READ_SIDE
+    ? { left: 0, top: 0, right: raster.width - 1, bottom: raster.height - 1 }
+    : { left, top, right, bottom };
+};
+
+/**
  * Apply a new Flow-aware stroke. Per-pixel coverage accumulates across dabs but is bounded by
  * Opacity, so overlap builds toward the stroke ceiling instead of repeatedly erasing the
  * remaining alpha past it. The extra state is allocated lazily in 64x64 tiles touched by the
@@ -235,7 +276,8 @@ const eraseWithFlow = (
   size: Size,
   points: Point[],
   tip: BrushTipSettings,
-  flow: number
+  flow: number,
+  wholeRaster: boolean
 ) => {
   const flowRate = normalizeEraserFlow(flow);
   if (points.length === 0 || !(tip.opacity > 0) || !(flowRate > 0)) return;
@@ -243,12 +285,20 @@ const eraseWithFlow = (
   const raster: Size = { width: extent(size.width), height: extent(size.height) };
   if (raster.width === 0 || raster.height === 0) return;
 
-  const image = ctx.getImageData(0, 0, raster.width, raster.height);
+  const radius = tip.size / 2;
+  const centers = brushDabCenters(points, tip.size, tip.spacing);
+  // PEWORK-2065: only a rectangle around the stroke is read and written back. Coverage stays addressed by raster
+  // position, so the tiles and the order of the dabs are what they were.
+  const region = wholeRaster
+    ? { left: 0, top: 0, right: raster.width - 1, bottom: raster.height - 1 }
+    : strokeRegion(centers, radius, raster);
+  if (!region) return;
+  const regionWidth = region.right - region.left + 1;
+  const image = ctx.getImageData(region.left, region.top, regionWidth, region.bottom - region.top + 1);
   const tileColumns = Math.ceil(raster.width / FLOW_TILE_SIZE);
   const tiles = new Map<number, FlowCoverageTile>();
 
-  for (const center of brushDabCenters(points, tip.size, tip.spacing)) {
-    const radius = tip.size / 2;
+  for (const center of centers) {
     const span = dabSpan(center, radius, raster.width, raster.height);
     if (!span) continue;
 
@@ -285,7 +335,7 @@ const eraseWithFlow = (
         }
 
         const localIndex = (y % FLOW_TILE_SIZE) * FLOW_TILE_SIZE + (x % FLOW_TILE_SIZE);
-        const offset = pixelIndex(x, y, raster.width);
+        const offset = pixelIndex(x - region.left, y - region.top, regionWidth);
         if (offset < 0 || offset + 3 >= image.data.length) continue;
 
         let originalAlpha = tile.originalAlpha[localIndex]!;
@@ -302,7 +352,7 @@ const eraseWithFlow = (
     }
   }
 
-  ctx.putImageData(image, 0, 0);
+  ctx.putImageData(image, region.left, region.top);
 };
 
 /**
@@ -381,7 +431,8 @@ const eraseInto = (canvas: OffscreenCanvas, params: ProcessorToolParams | Creato
           size,
           brushArgs.points,
           buildTipSettings(args),
-          brushArgs.flow
+          brushArgs.flow,
+          original !== null
         );
       } else {
         eraseWithTip(ctx as OffscreenCanvasRenderingContext2D, size, brushArgs.points, buildTipSettings(args));
@@ -392,7 +443,8 @@ const eraseInto = (canvas: OffscreenCanvas, params: ProcessorToolParams | Creato
         size,
         eraserArgs.points,
         buildPencilTipSettings(args),
-        eraserArgs.flow
+        eraserArgs.flow,
+        original !== null
       );
     } else if (
       mode === 'pencil' &&
