@@ -881,12 +881,17 @@ test.describe('editing two photos', () => {
     await settled();
     await show(page, 0, a1, 'A');
     await settled();
-    const bTitle = await tab(page, 1).getAttribute('title');
-    expect(bTitle).toBeTruthy();
+    const aId = await tab(page, 0).getAttribute('data-photo-id');
+    const bId = await tab(page, 1).getAttribute('data-photo-id');
+    if (!aId || !bId || aId === bId) throw new Error('Expected two distinct photo sessions');
+    const photoTabs = page.getByTestId('photo-carousel-item').getByRole('tab', { includeHidden: true });
+    const photoTab = (id: string) => photoTabs.and(page.locator(`[data-photo-id=${JSON.stringify(id)}]`));
+    const aTab = photoTab(aId);
+    const bTab = photoTab(bId);
+    await expect(aTab).toHaveAttribute('title', 'photo.png (1)');
+    await expect(bTab).toHaveAttribute('title', 'photo.png (2)');
     await openSaveDialog(page);
     await fillSaveDialog(page, 'held-a', PNG_EXPORT.label);
-    const tabUnderDialog = (index: number) =>
-      page.getByTestId('photo-carousel-item').nth(index).getByRole('tab', { includeHidden: true });
     const gate = await page.evaluateHandle(() => {
       const prototype = HTMLCanvasElement.prototype;
       const encode = prototype.toBlob;
@@ -941,14 +946,16 @@ test.describe('editing two photos', () => {
       await expect(page.getByText('Could not switch photos. Finish the current edit and try again.')).toHaveCount(0);
       // The modal covers the tabs. Invoke the tab's actual click handler
       // while the application still awaits the real PNG callback.
-      await tabUnderDialog(1).evaluate((element) => (element as HTMLElement).click());
+      await bTab.evaluate((element) => (element as HTMLElement).click());
       await expect(page.getByRole('alert', { includeHidden: true })).toContainText(
         'Could not switch photos. Finish the current edit'
       );
-      await expect(tabUnderDialog(0)).toHaveAttribute('aria-selected', 'true');
+      await expect(photoTabs).toHaveCount(2);
+      await expect(aTab).toHaveAttribute('aria-selected', 'true');
+      await expect(bTab).toHaveAttribute('aria-selected', 'false');
       await expectCanvas(page, a1, 'A stays visible until Save settles');
-      await expect(tabUnderDialog(1).getByTestId('photo-carousel-dirty')).toHaveCount(1);
-      await expect(tabUnderDialog(1)).toHaveAttribute('title', bTitle!);
+      await expect(bTab.getByTestId('photo-carousel-dirty')).toHaveCount(1);
+      await expect(bTab).toHaveAttribute('title', 'photo.png (2)');
       expect(downloads).toHaveLength(0);
 
       await gate.evaluate((held) => held.release());
@@ -966,13 +973,19 @@ test.describe('editing two photos', () => {
       expect(data.equals(Buffer.from(a1))).toBe(true);
 
       await expect(page.getByTestId('save-dialog')).toHaveCount(0);
-      await expect(tab(page, 0)).toContainText('held-a');
-      await expect(tab(page, 0).getByTestId('photo-carousel-dirty')).toHaveCount(0);
+      await expect(photoTabs).toHaveCount(2);
+      await expect(aTab).toHaveAttribute('title', 'held-a.png');
+      await expect(aTab.getByTestId('photo-carousel-dirty')).toHaveCount(0);
+      // Saving A removes the duplicate filename. The same B no longer needs an ordinal.
+      await expect(bTab).toHaveAttribute('title', 'photo.png');
       await settled();
-      await expect(tab(page, 0)).toHaveAttribute('aria-selected', 'true');
-      await show(page, 1, b1, 'a fresh switch shows B with its own stroke');
-      await expect(tab(page, 1).getByTestId('photo-carousel-dirty')).toHaveCount(1);
-      await expect(tab(page, 1)).toHaveAttribute('title', bTitle!);
+      await expect(aTab).toHaveAttribute('aria-selected', 'true');
+      await expect(bTab).toHaveAttribute('aria-selected', 'false');
+      await bTab.click();
+      await expect(bTab).toHaveAttribute('aria-selected', 'true');
+      await expectCanvas(page, b1, 'a fresh switch shows B with its own stroke');
+      await expect(bTab.getByTestId('photo-carousel-dirty')).toHaveCount(1);
+      await expect(bTab).toHaveAttribute('title', 'photo.png');
       await settled();
       await getUndoButton(page).click();
       await expectCanvas(page, PIXELS_B, 'Undo on B removes only the B stroke');
@@ -980,8 +993,10 @@ test.describe('editing two photos', () => {
       await getRedoButton(page).click();
       await expectCanvas(page, b1, 'Redo restores the B stroke');
       await settled();
-      await show(page, 0, a1, 'A is still the accepted saved photo');
-      await expect(tab(page, 0).getByTestId('photo-carousel-dirty')).toHaveCount(0);
+      await aTab.click();
+      await expect(aTab).toHaveAttribute('aria-selected', 'true');
+      await expectCanvas(page, a1, 'A is still the accepted saved photo');
+      await expect(aTab.getByTestId('photo-carousel-dirty')).toHaveCount(0);
       expect(downloads).toHaveLength(1);
     } finally {
       page.off('download', onDownload);
