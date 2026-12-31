@@ -35,7 +35,7 @@ vi.mock('../../Icons/DragHandleIcon.tsx', () => ({ DragHandleIcon: () => <span d
 vi.mock('@/contexts/StoreContext.tsx', async () => {
   const { useSyncExternalStore } = await import('react');
   return {
-    useStore: () => [useSyncExternalStore(subscribe, getSnapshot), noopDispatch],
+    useStore: () => [{ ...useSyncExternalStore(subscribe, getSnapshot), getCurrentState: getSnapshot }, noopDispatch],
   };
 });
 

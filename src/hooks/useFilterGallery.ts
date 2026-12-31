@@ -133,7 +133,7 @@ export const useFilterGallery = ({
   ] = useStore();
   const layerCallbacks = useLayers();
   const scope = commandStatusScope({ documentId, documentRevision, branchRevision, historyIndex, activeLayerId });
-  const { failure, record } = useScopedCommandFailure(scope);
+  const { failure, begin } = useScopedCommandFailure(scope);
 
   const draftRef = useRef<FilterGalleryDraft | null>(null);
   const draftVersionRef = useRef(0);
@@ -363,10 +363,11 @@ export const useFilterGallery = ({
     (stack: FilterStack): RasterCommandResult => {
       // A callback retained by an older render cannot create a preview in a replacement draft.
       if (draftVersion !== draftVersionRef.current) return RASTER_COMMAND_OK;
+      const completeStatus = begin();
       // The stack was composed for a layer that is no longer active: it has been emptied, and
       // nothing of it may preview on the layer that is.
       if (discardStaleDraft()) {
-        record(RASTER_COMMAND_OK, scope);
+        completeStatus(RASTER_COMMAND_OK);
         return RASTER_COMMAND_OK;
       }
       const { getCurrentState: current, layerCallbacks: live } = liveRef.current;
@@ -405,10 +406,10 @@ export const useFilterGallery = ({
           };
         }
       }
-      record(result, scope);
+      completeStatus(result);
       return result;
     },
-    [bindDraft, buildArgs, discardStaleDraft, draftVersion, gpuRunRefusal, previewLayers, record, scope]
+    [begin, bindDraft, buildArgs, discardStaleDraft, draftVersion, gpuRunRefusal, previewLayers]
   );
 
   /**
@@ -424,6 +425,7 @@ export const useFilterGallery = ({
       // belong to a closed/replaced draft on the same document and layer.
       if (draftVersion !== draftVersionRef.current) return nothing;
       if (applyingVersionRef.current === draftVersion) return nothing;
+      const completeStatus = begin();
       const stale = discardStaleDraft();
       const draft = draftRef.current;
       // The reason the active layer refuses comes first, as it does for the other commands; then a
@@ -460,7 +462,7 @@ export const useFilterGallery = ({
                 'commit'
               );
         if (refusedToRun) {
-          record({ ok: false, refusal: refusedToRun }, scope);
+          completeStatus({ ok: false, refusal: refusedToRun });
           return { ok: false, refusal: refusedToRun };
         }
 
@@ -515,7 +517,7 @@ export const useFilterGallery = ({
               if (!reusable) live.cancelLayerPreview(built.layerId);
               draftRef.current = retryDraft;
             }
-            record({ ok: false, refusal: rasterCommandFailure('filter', 'commit-refused') }, scope);
+            completeStatus({ ok: false, refusal: rasterCommandFailure('filter', 'commit-refused') });
           } else if (draftRef.current === committing) {
             draftRef.current = null;
             advanceDraftVersion();
@@ -527,28 +529,19 @@ export const useFilterGallery = ({
           if (applyingVersionRef.current === draftVersion) applyingVersionRef.current = null;
         }
       }
-      record(result, scope);
+      completeStatus(result);
       return result;
     },
-    [
-      advanceDraftVersion,
-      buildArgs,
-      discardStaleDraft,
-      draftVersion,
-      gpuRunRefusal,
-      previewLayers,
-      record,
-      runRefusal,
-      scope,
-    ]
+    [advanceDraftVersion, begin, buildArgs, discardStaleDraft, draftVersion, gpuRunRefusal, previewLayers, runRefusal]
   );
 
   /** Discards the draft's own preview, on the layer it belongs to. Records nothing. */
   const cancelPreview = useCallback((): void => {
     if (draftVersion !== draftVersionRef.current) return;
+    const completeStatus = begin();
     discardDraft(false);
-    record(RASTER_COMMAND_OK, scope);
-  }, [discardDraft, draftVersion, record, scope]);
+    completeStatus(RASTER_COMMAND_OK);
+  }, [begin, discardDraft, draftVersion]);
 
   // PEWORK-1036: a GPU refusal left on screen asks the GPU again after the backoff, and the draft previews again
   // when the GPU is back.

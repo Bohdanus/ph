@@ -1,7 +1,8 @@
 /**
  * PEWORK-158 (ADR 0010): the Select Background session machine with FAKE readiness and predictor ports.
  */
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as preprocessing from '../preprocess.ts';
 import type { PredictorTensor } from '../preprocess.ts';
 import {
   INITIAL_SNAPSHOT,
@@ -680,5 +681,168 @@ describe('re-review fixes: no backwards fingerprint, signal only for pending wor
     answers[0]!.resolve('ready');
     await Promise.all([grantA, grantB]);
     expect(session.snapshot().state).toMatchObject({ status: 'previewing', token: 2 });
+  });
+});
+
+describe('raster preparation at the semantic readiness boundary', () => {
+  const analysis = { x: 2, y: 3, width: 28, height: 16, orientation: 1 };
+
+  const input = (revision = 1) =>
+    request(revision, { analysis, documentAlpha: new Uint8Array(DOC.width * DOC.height).fill(255) });
+
+  function meter() {
+    const Original = globalThis.Uint8Array;
+    const rasterBytes = DOC.width * DOC.height * 4;
+    const alphaBytes = DOC.width * DOC.height;
+    const cropBytes = analysis.width * analysis.height * 4;
+    const allocations: number[] = [];
+    vi.stubGlobal(
+      'Uint8Array',
+      new Proxy(Original, {
+        construct(target, args, newTarget) {
+          const supplied = args[0];
+          const bytes =
+            typeof supplied === 'number' ? supplied : supplied instanceof Original ? supplied.byteLength : 0;
+          if (bytes === rasterBytes || bytes === alphaBytes || bytes === cropBytes) allocations.push(bytes);
+          return Reflect.construct(target, args, newTarget);
+        },
+      })
+    );
+    return { allocations, preprocess: vi.spyOn(preprocessing, 'preprocessForForeground') };
+  }
+
+  function offlineSession(answer: () => Promise<ModelReadiness>) {
+    const prediction = diskMap();
+    const readiness = vi.fn(answer);
+    const predict = vi.fn(async (_tensor: PredictorTensor) => prediction);
+    const session = createBackgroundSelectionSession({
+      readiness: { ensureModelReady: readiness },
+      predictor: { predict },
+      onCommand: vi.fn(),
+    });
+    return { session, readiness, predict };
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    { label: 'malformed', width: 0, height: 12, refusal: 'malformed' },
+    { label: 'over the document cap', width: 4097, height: 4096, refusal: 'too-large' },
+  ])('refuses a $label shape before internal preparation or readiness even with a tiny crop', async (row) => {
+    const docRect = { width: row.width, height: row.height };
+    const pending = request(1, {
+      docRect,
+      raster: { ...docRect, data: new Uint8Array(4) },
+      analysis: { x: 0, y: 0, width: 1, height: 1, orientation: 1 },
+    });
+    const h = offlineSession(async () => 'ready');
+    const preparation = meter();
+
+    expect(await h.session.start(pending)).toMatchObject({ ok: false, refusal: { code: row.refusal } });
+    expect(preparation.allocations).toEqual([]);
+    expect(preparation.preprocess).not.toHaveBeenCalled();
+    expect(h.readiness).not.toHaveBeenCalled();
+    expect(h.predict).not.toHaveBeenCalled();
+  });
+
+  // Convert these witnesses to ordinary tests when raster preparation moves behind admission.
+  it.fails('checks a malformed crop before it copies the whole raster', async () => {
+    const pending = request(1, { analysis: { ...analysis, x: DOC.width } });
+    const h = offlineSession(async () => 'ready');
+    const preparation = meter();
+
+    expect(await h.session.start(pending)).toMatchObject({
+      ok: false,
+      refusal: { detail: 'analysis-region-outside-document' },
+    });
+    expect(h.readiness).not.toHaveBeenCalled();
+    expect(h.predict).not.toHaveBeenCalled();
+    expect(preparation.preprocess).not.toHaveBeenCalled();
+    expect(preparation.allocations).toEqual([]);
+  });
+
+  it.fails.each([
+    { label: 'denied', answer: 'denied', status: 'denied', cancel: false },
+    { label: 'consent-needed', answer: 'consent-needed', status: 'consent-needed', cancel: false },
+    { label: 'cancelled before readiness', answer: 'ready', status: 'idle', cancel: true },
+  ] as const)('does not prepare a cold request that is $label', async (row) => {
+    const pending = input();
+    const gate = deferred<ModelReadiness>();
+    const h = offlineSession(() => gate.promise);
+    const preparation = meter();
+
+    const started = h.session.start(pending);
+    expect(h.readiness).toHaveBeenCalledOnce();
+    const heldRequests = [...preparation.allocations];
+    if (row.cancel) h.session.cancel();
+    gate.resolve(row.answer);
+    await started;
+
+    expect(h.session.snapshot().state.status).toBe(row.status);
+    expect(h.predict).not.toHaveBeenCalled();
+    expect(heldRequests).toEqual([]);
+    expect(preparation.allocations).toEqual([]);
+    expect(preparation.preprocess).not.toHaveBeenCalled();
+  });
+
+  it.fails('rejects a known obsolete fingerprint before copying or checking readiness', async () => {
+    const pending = input(1);
+    const h = offlineSession(async () => 'ready');
+    h.session.documentChanged(fp(2));
+    const preparation = meter();
+
+    await h.session.start(pending);
+
+    expect(h.session.snapshot().state.status).toBe('stale');
+    expect(h.readiness).not.toHaveBeenCalled();
+    expect(h.predict).not.toHaveBeenCalled();
+    expect(preparation.allocations).toEqual([]);
+    expect(preparation.preprocess).not.toHaveBeenCalled();
+  });
+
+  it.fails('prepares only the current raster when a superseded request becomes ready late', async () => {
+    const first = input(1);
+    const second = input(2);
+    const gates = [deferred<ModelReadiness>(), deferred<ModelReadiness>()];
+    const answers = [...gates];
+    const h = offlineSession(() => answers.shift()!.promise);
+    const preparation = meter();
+
+    const a = h.session.start(first);
+    const b = h.session.start(second);
+    const heldRequests = [...preparation.allocations];
+    gates[1]!.resolve('ready');
+    await b;
+    gates[0]!.resolve('ready');
+    await a;
+
+    expect(h.session.snapshot().state).toMatchObject({ status: 'previewing', fingerprint: fp(2) });
+    expect(h.predict).toHaveBeenCalledOnce();
+    expect(heldRequests).toEqual([]);
+    expect(preparation.preprocess).toHaveBeenCalledOnce();
+  });
+
+  it('prepares the accepted input once and returns the ordinary mask with fake readiness and prediction', async () => {
+    const pending = input();
+    const original = pending.raster.data.slice();
+    const h = offlineSession(async () => 'ready');
+    const preparation = meter();
+
+    await h.session.start(pending);
+
+    const state = h.session.snapshot().state;
+    if (state.status !== 'previewing') throw new Error(state.status);
+    expect(state.fingerprint).toEqual(fp(1));
+    expect(state.background.data[0]).toBe(255);
+    expect(state.background.data[12 * DOC.width + 16]).toBe(0);
+    expect(preparation.preprocess).toHaveBeenCalledOnce();
+    expect(h.predict).toHaveBeenCalledExactlyOnceWith(
+      preparation.preprocess.mock.results[0]!.value,
+      expect.any(AbortSignal)
+    );
+    expect(pending.raster.data).toEqual(original);
   });
 });

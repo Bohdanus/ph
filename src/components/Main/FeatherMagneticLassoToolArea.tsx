@@ -451,7 +451,11 @@ export const FeatherMagneticLassoToolArea = ({ className, overlayCtxRef }: Feath
     // polygon, so it appends and activates a new selection. This component has
     // no anchor/geometry drag path at all — `UPDATE_SELECTION` is never
     // dispatched here — so a `'move'` commit is unreachable from this file.
-    commitSelection(selection, 'create');
+    if (commitSelection(selection, 'create') === false) {
+      // Refused, and said by the writer: the path stays, so finishing it again commits it.
+      redrawOverlay();
+      return;
+    }
     resetInteractionState();
   }
 

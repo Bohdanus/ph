@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 
 import type { RasterCommandRefusal, RasterCommandResult } from './raster-command-refusal.ts';
 
@@ -40,6 +40,7 @@ export const commandStatusScope = ({
 
 let current: CommandStatus | null = null;
 let listeners: readonly (() => void)[] = [];
+let pendingCompletion: symbol | null = null;
 
 /**
  * Every listener hears the change, and none can fail the command that made it. A listener that throws is reported and
@@ -68,19 +69,35 @@ const emit = () => {
 let committedScope: string | null = null;
 
 export const setCommittedCommandScope = (scope: string | null): void => {
+  if (scope !== committedScope) pendingCompletion = null;
   committedScope = scope;
 };
 
 export const reportCommandRefusal = (refusal: RasterCommandRefusal, scope: string): void => {
   if (committedScope !== null && scope !== committedScope) return;
+  pendingCompletion = null;
   current = Object.freeze({ refusal, scope });
   emit();
 };
 
 export const clearCommandStatus = (): void => {
+  pendingCompletion = null;
   if (current === null) return;
   current = null;
   emit();
+};
+
+/** Capture who may report a result before starting the command. A new invocation, scope or status supersedes it. */
+export const beginCommandStatus = (scope: string): ((result: RasterCommandResult) => void) => {
+  if (committedScope !== null && scope !== committedScope) return () => {};
+  const invocation = Symbol();
+  pendingCompletion = invocation;
+  return (result) => {
+    if (pendingCompletion !== invocation) return;
+    pendingCompletion = null;
+    if (!result.ok) reportCommandRefusal(result.refusal, scope);
+    else if (current?.scope === scope) clearCommandStatus();
+  };
 };
 
 /**
@@ -88,6 +105,7 @@ export const clearCommandStatus = (): void => {
  * committed yet, so it is never dropped as stale.
  */
 export const reportAppendRefusal = (refusal: RasterCommandRefusal, scope: string): void => {
+  pendingCompletion = null;
   current = Object.freeze({ refusal, scope, append: true });
   emit();
 };
@@ -98,6 +116,7 @@ export const reportAppendRefusal = (refusal: RasterCommandRefusal, scope: string
  */
 export const carryAppendRefusal = (from: string, to: string): void => {
   if (!current?.append || current.scope !== from) return;
+  pendingCompletion = null;
   current = Object.freeze({ ...current, scope: to });
   emit();
 };
@@ -113,8 +132,7 @@ export const retireAppendRefusal = (): void => {
  */
 export const retireCommandStatusFor = (scope: string): void => {
   if (current === null || current.scope !== scope) return;
-  current = null;
-  emit();
+  clearCommandStatus();
 };
 
 const subscribe = (listener: () => void) => {
@@ -134,23 +152,30 @@ export const useCommandStatus = (): CommandStatus | null => useSyncExternalStore
  * Local state rather than this module's store, because the panel is where its reason belongs.
  */
 export const useScopedCommandFailure = (scope: string) => {
-  const [failure, setFailure] = useState<CommandStatus | null>(null);
-  // The committed scope, kept in a ref so a late `record` (the command awaited its commit while the user moved on)
-  // can tell it was reported for a scope that has since been left, and ignore it instead of storing it for later.
-  const committedScopeRef = useRef(scope);
-  const record = useCallback((result: RasterCommandResult, atScope: string) => {
-    if (!result.ok && atScope !== committedScopeRef.current) return;
-    setFailure(result.ok ? null : Object.freeze({ refusal: result.refusal, scope: atScope }));
-  }, []);
-  // Leaving the scope a reason was reported in retires it, so returning to that scope (select B then A again, or
-  // undo then redo) does not show a reason about a command that did not just run. Committed scope only: an effect,
-  // never a render-time read.
-  const previousScope = useRef(scope);
-  useEffect(() => {
-    const left = previousScope.current;
-    previousScope.current = scope;
+  const [status, setStatus] = useState<{ scope: string; refusal: RasterCommandRefusal | null }>({
+    scope,
+    refusal: null,
+  });
+  if (status.scope !== scope) setStatus({ scope, refusal: null });
+  const committedScopeRef = useRef<string | null>(null);
+  const pendingRef = useRef<symbol | null>(null);
+  useLayoutEffect(() => {
     committedScopeRef.current = scope;
-    if (left !== scope) setFailure((held) => (held && held.scope === left ? null : held));
+    return () => {
+      committedScopeRef.current = null;
+      pendingRef.current = null;
+    };
   }, [scope]);
-  return { failure: failure && failure.scope === scope ? failure.refusal : null, record };
+
+  const begin = useCallback((): ((result: RasterCommandResult) => void) => {
+    if (committedScopeRef.current !== scope) return () => {};
+    const invocation = Symbol();
+    pendingRef.current = invocation;
+    return (result) => {
+      if (pendingRef.current !== invocation) return;
+      pendingRef.current = null;
+      setStatus({ scope, refusal: result.ok ? null : result.refusal });
+    };
+  }, [scope]);
+  return { failure: status.scope === scope ? status.refusal : null, begin };
 };

@@ -1,7 +1,7 @@
 /**
  * Cases the isolation fixes leave open: each one passes on this source and fails when the line named below is
- * changed. The providers, the Add Photo route, the workspace binding and the panels are real; the decoder and the
- * memory admission are supplied here, exactly as in the other two-photo files.
+ * changed. The providers, the Add Photo route, the workspace binding and the panels are real. This fixture supplies
+ * the decoder and memory admission to exercise panel behavior across three photos, beyond the outgoing-photo census.
  *
  * - Measurements are put back or cleared by the workspace, not by whichever tool area happens to be mounted: with no
  *   tool area on screen a photo added beside a photo with samplers or a ruler line must still open without them, and
@@ -35,6 +35,8 @@ import { MobileLayersDrawer } from '../../components/Mobile/MobileLayersDrawer.t
 import SidebarRight from '../../components/SidebarRight/SidebarRight.tsx';
 import { Zoom } from '../../components/ToolbarsRight/View/View.tsx';
 import { liveDragCursorCount } from '../../hooks/dragCursorLock.ts';
+import { hasLayerWork } from '../../hooks/layer-work.ts';
+import { pageView } from '../open-physical-scope.ts';
 import { useCanvasTouchNavigation } from '../../hooks/useCanvasTouchNavigation.ts';
 import { addColorSampler, resetColorSamplersForTest, useColorSamplers } from '../../tools/color-sampler-store.ts';
 import {
@@ -45,6 +47,7 @@ import {
 import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
 import { getAssetRegistry } from '../asset-registry.ts';
 import { loadDocumentFile } from '../image-load-save-utils.ts';
+import type { SecondPhotoGrant } from '../second-photo-open-admission.ts';
 import { useSecondPhotoOpen } from '../second-photo-open-context.ts';
 import { SecondPhotoProvider } from '../SecondPhotoProvider.tsx';
 import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
@@ -185,6 +188,13 @@ function mount(surface: Surface = 'none') {
   };
 }
 
+async function settlePage() {
+  await waitFor(() => {
+    expect(pageView().heavyHeld()).toBe(false);
+    expect(pageView().hasUnsettledMemory()).toBe(false);
+  });
+}
+
 let ledger: WorkspaceMemoryLedger;
 
 beforeEach(() => {
@@ -192,7 +202,7 @@ beforeEach(() => {
   resetColorSamplersForTest();
   resetRulerMeasurementForTest();
   ledger = new WorkspaceMemoryLedger(1024);
-  admission.reserve.mockImplementation(async () => {
+  admission.reserve.mockImplementation(async (): Promise<SecondPhotoGrant> => {
     const bytes = SIZE.width * SIZE.height * 4;
     const reservation = reserveForHolder(ledger, bytes);
     if (!reservation.ok) throw new Error('the test ledger is full');
@@ -202,7 +212,14 @@ beforeEach(() => {
       finalBytes: bytes,
       peakExtraBytes: 0,
       pending: reservation.pending,
+      outgoing: {
+        bytes: { photo: 0, workspace: 0 },
+        commit: () => true,
+        drain: () => ({ ok: true }),
+        rollback: () => true,
+      },
       isCurrent: () => true,
+      qualifiesDecoded: (width, height) => width === SIZE.width && height === SIZE.height,
     };
   });
   vi.mocked(loadDocumentFile).mockImplementation(async () => ({
@@ -299,6 +316,7 @@ describe('photos with the same document revision', () => {
     await h.show(b);
     fireEvent.click(screen.getByTestId('layers-new-layer-button'));
     await waitFor(() => expect(screen.getAllByTestId('layer-row')).toHaveLength(2));
+    await settlePage();
     const handle = screen.getAllByTestId('layer-row')[0].querySelector('[data-testid="layer-row-content"]')!;
     fireEvent.dragStart(handle, {
       dataTransfer: { setData: vi.fn(), setDragImage: vi.fn(), effectAllowed: '', dropEffect: '' },
@@ -326,6 +344,7 @@ describe('a name being typed', () => {
     await h.show(PHOTO_A);
     fireEvent.click(screen.getByTestId('layers-new-layer-button'));
     await waitFor(() => expect(screen.getAllByTestId('layer-row')).toHaveLength(2));
+    await settlePage();
     const rows = screen.getAllByTestId('layer-row');
     const typed = rows[0].querySelector('[data-testid="layer-name"]') as HTMLElement;
     fireEvent.doubleClick(typed);
@@ -335,12 +354,21 @@ describe('a name being typed', () => {
 
   it('holds the photo while its layer is there, and stops holding it when the layer is gone', async () => {
     const { h, b, layerId } = await renamingNewLayer();
+    expect(hasLayerWork(PHOTO_A)).toBe(true);
     expect(await h.switchTo(b)).toMatchObject({ ok: false });
+    expect(h.live().documentId).toBe(PHOTO_A);
+    const cursor = h.live().historyIndex;
 
     act(() => h.editor.current.layers.removeLayer(layerId));
     await waitFor(() => expect(screen.getAllByTestId('layer-row')).toHaveLength(1));
-
-    expect(await h.switchTo(b)).toMatchObject({ ok: true });
+    expect(h.live().layers[layerId]).toBeUndefined();
+    expect(h.live().historyIndex).toBe(cursor + 1);
+    expect(hasLayerWork(PHOTO_A)).toBe(false);
+    await settlePage();
+    await h.show(b);
+    await h.show(PHOTO_A);
+    expect(h.live().layers[layerId]).toBeUndefined();
+    expect(h.live().historyIndex).toBe(cursor + 1);
   });
 
   it('in the drawer holds the photo only while the drawer is open', async () => {
@@ -349,10 +377,11 @@ describe('a name being typed', () => {
     await h.show(PHOTO_A);
     fireEvent.click(screen.getByRole('button', { name: /^Rename/ }));
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Sky' } });
+    expect(hasLayerWork(PHOTO_A)).toBe(true);
     expect(await h.switchTo(b)).toMatchObject({ ok: false });
 
     h.select('drawer-closed');
-
+    expect(hasLayerWork(PHOTO_A)).toBe(false);
     expect(await h.switchTo(b)).toMatchObject({ ok: true });
   });
 
@@ -362,30 +391,43 @@ describe('a name being typed', () => {
     await h.show(PHOTO_A);
     fireEvent.click(screen.getByTestId('layers-new-layer-button'));
     await waitFor(() => expect(screen.getAllByTestId('layer-row')).toHaveLength(2));
+    await settlePage();
     const layerId = h.live().activeLayerId!;
     const layerName = h.live().layers[layerId].name;
     h.select('drawer');
     fireEvent.click(screen.getByRole('button', { name: `Rename ${layerName}` }));
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Sky' } });
+    expect(hasLayerWork(PHOTO_A)).toBe(true);
     expect(await h.switchTo(b)).toMatchObject({ ok: false });
+    expect(h.live().documentId).toBe(PHOTO_A);
+    const cursor = h.live().historyIndex;
 
     act(() => h.editor.current.layers.removeLayer(layerId));
     await waitFor(() => expect(screen.queryByRole('textbox')).toBeNull());
-
-    expect(await h.switchTo(b)).toMatchObject({ ok: true });
+    expect(h.live().layers[layerId]).toBeUndefined();
+    expect(h.live().historyIndex).toBe(cursor + 1);
+    expect(hasLayerWork(PHOTO_A)).toBe(false);
+    await settlePage();
+    await h.show(b);
+    await h.show(PHOTO_A);
+    expect(h.live().layers[layerId]).toBeUndefined();
+    expect(h.live().historyIndex).toBe(cursor + 1);
   });
 });
 
 describe('a layer dropped in a new place', () => {
-  it('holds the photo until the move is made 200 ms later, and not a moment longer', async () => {
+  it('the animation hold ends exactly at 200 ms; fresh Switch succeeds after physical presentation settlement', async () => {
     const h = mount('panels');
     const b = await h.addPhoto();
     await h.show(PHOTO_A);
     fireEvent.click(screen.getByTestId('layers-new-layer-button'));
     fireEvent.click(screen.getByTestId('layers-new-layer-button'));
     await waitFor(() => expect(screen.getAllByTestId('layer-row')).toHaveLength(3));
+    await settlePage();
     const order = () => screen.getAllByTestId('layer-row').map((row) => row.getAttribute('data-layer-id'));
     const [top, middle, base] = order();
+    const cursor = h.live().historyIndex;
+    expect(hasLayerWork(PHOTO_A)).toBe(false);
     const dataTransfer = { setData: vi.fn(), setDragImage: vi.fn(), effectAllowed: '', dropEffect: '' };
     const handle = screen.getAllByTestId('layer-row')[0].querySelector('[data-testid="layer-row-content"]')!;
     const bottom = screen.getByTestId('layers-bottom-drop-target');
@@ -395,20 +437,27 @@ describe('a layer dropped in a new place', () => {
       fireEvent.dragStart(handle, { dataTransfer });
       fireEvent.dragOver(bottom, { dataTransfer });
       fireEvent.drop(bottom, { dataTransfer });
+      expect(hasLayerWork(PHOTO_A)).toBe(true);
       expect(await h.switchTo(b)).toMatchObject({ ok: false });
 
       act(() => void vi.advanceTimersByTime(199));
       expect(order()).toEqual([top, middle, base]);
+      expect(hasLayerWork(PHOTO_A)).toBe(true);
+      expect(h.live().historyIndex).toBe(cursor);
       expect(await h.switchTo(b)).toMatchObject({ ok: false });
 
       act(() => void vi.advanceTimersByTime(1));
       expect(order()).toEqual([middle, base, top]);
+      expect(hasLayerWork(PHOTO_A)).toBe(false);
+      expect(h.live().historyIndex).toBe(cursor + 1);
     } finally {
       vi.useRealTimers();
     }
+    await settlePage();
     await h.show(b);
     await h.show(PHOTO_A);
     expect(order()).toEqual([middle, base, top]);
+    expect(h.live().historyIndex).toBe(cursor + 1);
   });
 });
 

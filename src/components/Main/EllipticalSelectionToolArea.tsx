@@ -280,7 +280,8 @@ export const EllipticalSelectionToolArea = ({ className, overlayCtxRef }: Ellipt
     // pointer in its `isPointerUpValid`, the store has been untouched since
     // `START_SELECTION_DRAFT`, and every pointer move in between only wrote the overlay —
     // so this is one undoable edit per completed gesture and never one per move.
-    commitSelection(selection, 'create');
+    // Refused, and said by the writer. The pointer is gone, so the drag cannot go on: end it as an abort.
+    if (commitSelection(selection, 'create') === false) dispatch({ type: 'CANCEL_SELECTION_DRAFT' });
     redrawOverlay();
   };
 

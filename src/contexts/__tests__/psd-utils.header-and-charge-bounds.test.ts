@@ -75,7 +75,7 @@ describe('loadPsd layer charge: declared bounds', () => {
     right,
     bottom,
   });
-  const raster = (width: number, height: number) => ({ width, height, data: new Uint8ClampedArray(4) });
+  const smallRaster = { width: 1, height: 1, data: new Uint8ClampedArray(4) };
 
   it('refuses a layer whose right edge is left of its left edge, even when its height is fine', async () => {
     decoder.readPsd.mockReturnValue({ children: [layer(5, 0, 2, 3)] });
@@ -102,12 +102,12 @@ describe('loadPsd layer charge: declared bounds', () => {
     expect(1 + 8192 * 8191 + 8191).toBe(MAX_PSD_PIXELS);
 
     decoder.readPsd.mockReturnValue({ children: [a, emptyWidth(8191)] });
-    decoder.getLayerImageData.mockReturnValueOnce(raster(8192, 8191)).mockReturnValueOnce(undefined);
+    decoder.getLayerImageData.mockReturnValueOnce(smallRaster).mockReturnValueOnce(undefined);
     await expect(loadPsd(header())).resolves.toMatchObject({ size: { width: 1, height: 1 } });
 
     decoder.getLayerImageData.mockReset();
     decoder.readPsd.mockReturnValue({ children: [a, emptyWidth(8192)] });
-    decoder.getLayerImageData.mockReturnValueOnce(raster(8192, 8191)).mockReturnValueOnce(undefined);
+    decoder.getLayerImageData.mockReturnValueOnce(smallRaster).mockReturnValueOnce(undefined);
     await expect(loadPsd(header())).rejects.toThrow('64 megapixel total raster budget');
   });
 });

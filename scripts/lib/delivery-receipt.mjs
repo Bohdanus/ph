@@ -102,6 +102,7 @@ function normalizeRun(run) {
     attempt: Number.isSafeInteger(run?.attempt) ? run.attempt : null,
     workflow: typeof run?.workflow === 'string' ? run.workflow.replace(/@.*$/s, '') : null,
     event: typeof run?.event === 'string' ? run.event : null,
+    branch: typeof run?.branch === 'string' ? run.branch : null,
     headSha: isFullSha(run?.headSha) ? run.headSha : null,
     status: typeof run?.status === 'string' ? run.status : null,
     conclusion: typeof run?.conclusion === 'string' ? run.conclusion : null,
@@ -133,7 +134,9 @@ const FAILURES = new Set(['failure', 'timed_out', 'startup_failure', 'action_req
  * the run's tested revision to the candidate. `outcome` is one of passed | failed | cancelled | pending | skipped | absent.
  */
 function resultOf(run, name) {
-  const job = run.jobs.find((candidate) => candidate.name === name);
+  const matchingJobs = run.jobs.filter((candidate) => candidate.name === name);
+  if (matchingJobs.length > 1) return { outcome: 'unverified', reason: 'duplicate job names are ambiguous' };
+  const job = matchingJobs[0];
   const own = job ?? (workflowIs(run, name) ? run : null);
   if (own === null) return { outcome: 'absent' };
   if (own.status !== 'completed') return { outcome: 'pending', conclusion: own.conclusion ?? null };
@@ -146,7 +149,7 @@ function resultOf(run, name) {
 }
 
 const RELATION_RANK = { exact: 0, contains: 1 };
-const OUTCOME_RANK = { passed: 0, failed: 1, cancelled: 2, pending: 3, skipped: 4 };
+const OUTCOME_RANK = { passed: 0, failed: 1, cancelled: 2, pending: 3, skipped: 4, unverified: 5 };
 
 const DIGITS = /^[0-9]+$/;
 
@@ -180,6 +183,9 @@ function evaluateRequired(name, runs, candidate, isAncestor, access, truncated, 
   if (access === 'unavailable') {
     return { name, status: 'unavailable', reason: 'CI metadata is not visible to this observer' };
   }
+  if (expectation.branch && truncated) {
+    return { name, status: 'unverified', reason: 'the run or job inventory is incomplete' };
+  }
   const qualifying = [];
   const other = [];
   const misdirected = [];
@@ -203,11 +209,15 @@ function evaluateRequired(name, runs, candidate, isAncestor, access, truncated, 
       runConclusion: run.conclusion,
       workflow: run.workflow,
       event: run.event,
+      branch: run.branch,
+      ...(result.reason ? { reason: result.reason } : {}),
     };
     if (relation !== 'exact' && relation !== 'contains') other.push(entry);
     else if (expectation.workflow && !workflowIs(run, expectation.workflow))
       misdirected.push({ ...entry, excluded: 'workflow' });
     else if (expectation.event && run.event !== expectation.event) misdirected.push({ ...entry, excluded: 'event' });
+    else if (expectation.branch && run.branch !== expectation.branch)
+      misdirected.push({ ...entry, excluded: 'branch' });
     else qualifying.push(entry);
   }
   const byStrength = (a, b) =>
@@ -256,6 +266,10 @@ function evaluateRequired(name, runs, candidate, isAncestor, access, truncated, 
       ...wrong,
       reason: 'it passed on a revision that does not contain the candidate',
     };
+  }
+  const missingBranch = misdirected.find((entry) => entry.excluded === 'branch' && entry.branch === null);
+  if (missingBranch) {
+    return { name, status: 'unverified', ...missingBranch, reason: 'the run branch is not available' };
   }
   const wrongKind = misdirected.find((entry) => entry.outcome === 'passed');
   if (wrongKind) {
@@ -323,7 +337,7 @@ export function buildDeliveryReceipt({
   ];
   const runs = (Array.isArray(ci.runs) ? ci.runs : []).map(normalizeRun);
   const expectation = {};
-  for (const key of ['workflow', 'event']) {
+  for (const key of ['workflow', 'event', 'branch']) {
     if (typeof ci.expect?.[key] === 'string' && ci.expect[key] !== '') expectation[key] = ci.expect[key];
   }
   const results = required.map((name) =>
