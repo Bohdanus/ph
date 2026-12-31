@@ -216,8 +216,8 @@ describe('reorderLayers', () => {
   });
 });
 
-// PEWORK-1832. The free-name search counts up from the highest order until a label is free, and past 2^53 (or at
-// Infinity and NaN) adding 1 changes nothing. These cases record what that does today; they do not approve of it.
+// PEWORK-1832. The free-name search counts up from the highest order until a label is free, and at 2^53, 2^60,
+// Infinity or NaN adding 1 changes nothing. These cases record what that does today; they do not approve of it.
 describe('deriveLayerNameAndOrder name search progress', () => {
   const ATTEMPT_BUDGET = 32;
   class BudgetSpent extends Error {}
@@ -284,6 +284,7 @@ describe('deriveLayerNameAndOrder name search progress', () => {
   });
 
   it.each([Infinity, -Infinity, NaN])('refuses to insert above an anchor of order %s before any search', (order) => {
-    expect(() => probe(at(order), { after: 'held' })).toThrow(RangeError);
+    // Holding the label a search would want makes a search that ran first stall instead of throwing.
+    expect(() => probe(at(order, `shape ${order}`), { after: 'held' })).toThrow(RangeError);
   });
 });
