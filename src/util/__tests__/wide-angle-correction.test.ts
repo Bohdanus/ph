@@ -626,6 +626,32 @@ describe('solveWideAngleCorrection: honest status (PEWORK-1393)', () => {
     expect(withOff.converged).toBe(true);
   });
 
+  it('leaves a zero-weighted line out of both RMS figures and the point count, so a fit cannot report Infinity', () => {
+    const lines = throughLens(sceneLines().slice(0, 4), { k1: -0.3, blend: 0 });
+    // The top edge of the frame: no k1 = -0.3 lens can have recorded its corners.
+    const edge: LineConstraint = {
+      kind: 'straight',
+      weight: 0,
+      points: [
+        { x: 0, y: 0 },
+        { x: 400, y: 0 },
+      ],
+    };
+    const base = solveWideAngleCorrection(geometry, lines);
+    const solution = solveWideAngleCorrection(geometry, [...lines, edge]);
+    if (!base.ok || !solution.ok) throw new Error('solve failed');
+    expect(solution.converged).toBe(true);
+    expect(Number.isFinite(solution.rmsAfter)).toBe(true);
+    expect(solution).toEqual(base);
+    expect(constraintRms(solution.params, geometry, [...lines, edge])).toBe(solution.rmsAfter);
+  });
+
+  it('keeps both RMS figures finite when every weight is zero', () => {
+    const lines = throughLens(sceneLines(), TRUTH).map((line) => ({ ...line, weight: 0 }));
+    const solution = solveWideAngleCorrection(geometry, lines);
+    expect(solution).toMatchObject({ ok: true, rmsBefore: 0, rmsAfter: 0, residualCount: 0, identifiable: false });
+  });
+
   it.each([0, 1])('reports the condition at the returned pair when it stops after %i iterations', (maxIterations) => {
     const lines = throughLens(sceneLines(), TRUTH);
     const solution = solveWideAngleCorrection(geometry, lines, { maxIterations });

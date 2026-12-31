@@ -43,7 +43,7 @@ export type LineConstraint = Readonly<{
   points: readonly Point[];
   /**
    * Relative weight, default 1: it scales the squared residuals, so a weight of 4 counts like four identical
-   * constraints and a weight of 0 takes the line out of the fit. A finite number >= 0;
+   * constraints and a weight of 0 ignores the line: it is neither fitted nor measured. A finite number >= 0;
    * `solveWideAngleCorrection` throws `RangeError` for anything else.
    */
   weight?: number;
@@ -296,8 +296,9 @@ function residualVector(
 const sumSquares = (values: readonly number[]) => values.reduce((total, v) => total + v * v, 0);
 
 /**
- * RMS constraint residual in output pixels (no ridge term, unweighted); Infinity when uncorrectable. A line
- * with fewer than two points is left out, as the fit leaves it out.
+ * RMS constraint residual in output pixels (no ridge term, unweighted); Infinity when uncorrectable, 0 when
+ * there is nothing to measure. A line with fewer than two points or with weight 0 is left out, as the fit
+ * leaves it out.
  */
 export function constraintRms(
   params: WideAngleParams,
@@ -308,7 +309,7 @@ export function constraintRms(
   let total = 0;
   let count = 0;
   for (const constraint of constraints) {
-    if (constraint.points.length < 2) continue;
+    if (constraint.points.length < 2 || constraint.weight === 0) continue;
     const corrected: Point[] = [];
     for (const p of constraint.points) {
       const c = correctWithFrame(params, frame, p);
@@ -411,8 +412,8 @@ function determinesBoth(k1Column: readonly number[], blendColumn: readonly numbe
  * Fit (k1, blend) by Levenberg-Marquardt on the line-constraint residuals, started from the best point of a
  * fixed coarse grid (identity first, so ties keep the identity). Deterministic: no randomness, fixed
  * iteration order, finite-difference Jacobian with a fixed step. Constraints with fewer than two points are
- * ignored and counted in `ignoredConstraints`; those with weight 0 take no part in the fit, though the two
- * reported RMS figures still measure them. Parameters closer than 1e-9 to zero are snapped to exactly zero.
+ * ignored and counted in `ignoredConstraints`; those with weight 0 are ignored too, in the fit, both RMS
+ * figures and `residualCount`. Parameters closer than 1e-9 to zero are snapped to exactly zero.
  *
  * Throws `RangeError` for invalid geometry, an unknown constraint kind, a non-finite point coordinate, a weight or
  * `ridge` that is not a finite number >= 0, a `maxIterations` that is not an integer >= 0, or anything above a `MAX_WIDE_ANGLE_*`
@@ -586,7 +587,7 @@ export function solveWideAngleCorrection(
     converged,
     identifiable,
     jacobianCondition: atParams ? conditionOf(atParams.j[0], atParams.j[1]) : Infinity,
-    residualCount: usable.reduce((total, c) => total + c.points.length, 0),
+    residualCount: usable.reduce((total, c) => total + (c.weight === 0 ? 0 : c.points.length), 0),
     ignoredConstraints: constraints.length - usable.length,
   };
   throwIfAborted(signal);
