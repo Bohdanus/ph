@@ -449,6 +449,30 @@ describe('filter processor', () => {
       expect(getLastFilterBackend()).toBe('cpu');
     });
 
+    it('blends a selected result into its own readback: no second whole raster, the taken bytes untouched', () => {
+      selectionMask.value = new Uint8Array([0, 128, 255]);
+      const output = studioFilterBytes({ ...wide, data: seed() }, { kind: 'median', radius: 1 });
+      const offered = output.slice();
+      offer(1, output);
+      const Real = Uint8ClampedArray;
+      let whole = 0;
+      vi.stubGlobal(
+        'Uint8ClampedArray',
+        new Proxy(Real, {
+          construct(target, args: unknown[], newTarget) {
+            if (args[0] === wide.width * wide.height * 4) whole++;
+            return Reflect.construct(target, args, newTarget) as object;
+          },
+        })
+      );
+      run(medianStack(1), someSelection);
+      vi.stubGlobal('Uint8ClampedArray', Real);
+
+      expect(hasPrecomputedFilterResult()).toBe(false);
+      expect(whole).toBe(0);
+      expect(output).toEqual(offered);
+    });
+
     it('applies the selection to a taken result exactly as it does to a computed one', () => {
       selectionMask.value = new Uint8Array([0, 128, 255]);
       const computed = run(medianStack(1), someSelection);
