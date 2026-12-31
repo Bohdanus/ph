@@ -9,6 +9,7 @@ import { encodeRasterSelectionMask } from '../../../util/selection-mask.ts';
 import type { Selection } from '../../../contexts/general-types.ts';
 
 const createLayerFromToolMock = vi.hoisted(() => vi.fn());
+const updateLayerByToolMock = vi.hoisted(() => vi.fn(async () => true));
 const getLocalCoords = vi.hoisted(() => vi.fn((event: PointerEvent) => ({ x: event.clientX, y: event.clientY })));
 const pointerState = vi.hoisted(() => ({
   isMouseDown: { current: false },
@@ -21,10 +22,12 @@ const storeState = vi.hoisted(
     documentFrame: { x: number; y: number; width: number; height: number } | null;
     selections: Selection[];
     activeSelectionId: string | null;
+    activeLayerId: string | null;
   } => ({
     documentFrame: null,
     selections: [],
     activeSelectionId: null,
+    activeLayerId: null,
   })
 );
 const toolArgsState = vi.hoisted(() => ({
@@ -52,6 +55,9 @@ vi.mock('../../../contexts/StoreContext.tsx', () => ({
       get activeSelectionId() {
         return storeState.activeSelectionId;
       },
+      get activeLayerId() {
+        return storeState.activeLayerId;
+      },
     },
     vi.fn(),
   ],
@@ -60,6 +66,7 @@ vi.mock('../../../contexts/StoreContext.tsx', () => ({
 vi.mock('../../../contexts/useLayer.ts', () => ({
   useLayers: () => ({
     createLayerFromTool: createLayerFromToolMock,
+    updateLayerByTool: updateLayerByToolMock,
   }),
 }));
 
@@ -1387,5 +1394,109 @@ describe('DrawToolArea', () => {
       expect(overlayCtx.clearRect).toHaveBeenCalledExactlyOnceWith(0, 0, 640, 480);
       expect(order).toEqual(['teardown-clear', 'incoming-mount-paint']);
     });
+  });
+});
+
+/**
+ * PEWORK-1770 / PEWORK-1920: successive strokes should paint into the selected raster layer. Today each stroke makes its
+ * own layer. The `it.fails` cases say what the routing must become; each shares its setup with a case that passes today,
+ * so it fails on the routing and not on the harness. Turn them into ordinary tests with the implementation.
+ */
+describe('a stroke with a raster layer selected', () => {
+  beforeEach(() => {
+    createLayerFromToolMock.mockClear();
+    updateLayerByToolMock.mockClear();
+    vi.mocked(drawLine).mockClear();
+    pointerState.isMouseDown.current = false;
+    pointerState.activePointer = null;
+    storeState.documentFrame = null;
+    storeState.selections = [];
+    storeState.activeSelectionId = null;
+    storeState.activeLayerId = 'raster-a';
+    toolArgsState.current = { toolName: 'draw', alpha: 1, color: '#ff0000', penType: 'pen', lineWidth: 10, points: [] };
+  });
+  afterEach(() => {
+    storeState.activeLayerId = null;
+    vi.useRealTimers();
+  });
+
+  const mount = () => {
+    const overlayCtx = makeMockContext() as unknown as CanvasRenderingContext2D;
+    const ref = { current: overlayCtx };
+    const view = render(<DrawToolArea overlayCtxRef={ref} />);
+    return {
+      area: () => view.container.firstElementChild as HTMLDivElement,
+      rerender: () => view.rerender(<DrawToolArea className="again" overlayCtxRef={ref} />),
+    };
+  };
+  const stroke = (area: HTMLDivElement, at: number) => {
+    fireEvent.pointerDown(area, { button: 0, clientX: 10 + at, clientY: 20 });
+    fireEvent.pointerMove(area, { button: 0, clientX: 60 + at, clientY: 40 });
+    fireEvent.pointerUp(area, { button: 0, clientX: 60 + at, clientY: 40 });
+  };
+  const painted = () => updateLayerByToolMock.mock.calls.map((call) => (call as unknown as [{ id: string }])[0].id);
+
+  it('makes one new layer and edits none when nothing is selected', () => {
+    storeState.activeLayerId = null;
+    stroke(mount().area(), 0);
+
+    expect(createLayerFromToolMock).toHaveBeenCalledTimes(1);
+    expect(updateLayerByToolMock).not.toHaveBeenCalled();
+  });
+
+  it('previews the four points of the stroke across a rerender', () => {
+    vi.useFakeTimers();
+    const view = mount();
+    fireEvent.pointerDown(view.area(), { button: 0, clientX: 10, clientY: 20 });
+    fireEvent.pointerMove(view.area(), { button: 0, clientX: 40, clientY: 30 });
+    view.rerender();
+    fireEvent.pointerMove(view.area(), { button: 0, clientX: 70, clientY: 60 });
+    fireEvent.pointerMove(view.area(), { button: 0, clientX: 90, clientY: 80 });
+    act(() => {
+      vi.advanceTimersByTime(20);
+    });
+
+    // The preview draws in the stroke's own box, which starts a Size (10) before its first point.
+    expect(vi.mocked(drawLine).mock.calls.at(-1)![0].args.points).toEqual([
+      { x: 10, y: 10 },
+      { x: 40, y: 20 },
+      { x: 70, y: 50 },
+      { x: 90, y: 70 },
+    ]);
+  });
+
+  it('today gives each of ten strokes its own layer', () => {
+    const view = mount();
+    for (let index = 0; index < 10; index++) stroke(view.area(), index);
+
+    expect(createLayerFromToolMock).toHaveBeenCalledTimes(10);
+    expect(updateLayerByToolMock).not.toHaveBeenCalled();
+  });
+
+  it.fails('paints ten strokes into the selected layer and makes none', () => {
+    const view = mount();
+    for (let index = 0; index < 10; index++) stroke(view.area(), index);
+
+    expect(painted()).toEqual(Array(10).fill('raster-a'));
+    expect(createLayerFromToolMock).not.toHaveBeenCalled();
+  });
+
+  it.fails('keeps painting into the same layer after a rerender', () => {
+    const view = mount();
+    stroke(view.area(), 0);
+    view.rerender();
+    stroke(view.area(), 1);
+
+    expect(painted()).toEqual(['raster-a', 'raster-a']);
+  });
+
+  it.fails('paints into the newly selected layer after a switch', () => {
+    const view = mount();
+    stroke(view.area(), 0);
+    storeState.activeLayerId = 'raster-b';
+    view.rerender();
+    stroke(view.area(), 1);
+
+    expect(painted()).toEqual(['raster-a', 'raster-b']);
   });
 });
