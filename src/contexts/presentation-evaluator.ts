@@ -389,6 +389,10 @@ export function operationsRetainedAfterBake(layer: Layer): readonly LayerOperati
   return layer.operations.filter((operation) => !operation.enabled);
 }
 
+/** Whether a bake of this layer's presentation moves its pixels, not only their colors. */
+export const hasEnabledAffine = (layer: Layer): boolean =>
+  layer.operations.some((operation) => operation.enabled && operation.kind === 'affine-transform');
+
 /**
  * The extent the raster a processor addresses occupies in DOCUMENT space — `layer.pos` itself when
  * the layer presents nothing, and its evaluated extent when it does.
