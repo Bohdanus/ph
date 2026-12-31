@@ -290,7 +290,7 @@ describe('PEWORK-1966 accepted recovery capture', () => {
   });
 
   it('gives no receipt when the owner cannot release, and neither wedges nor keeps the row bound', async () => {
-    const { idb, issuer, expectRow, a } = await setup();
+    const { idb, issuer, encode, expectRow, a } = await setup();
     const cause = new Error('Injected release failure');
     a.owner.release.mockImplementationOnce(() => {
       throw cause;
@@ -298,6 +298,13 @@ describe('PEWORK-1966 accepted recovery capture', () => {
     expect(await a.writer.capture()).toEqual({ status: 'capture-error', cause });
     await expectRow(a.writer, 'A', 1, 11);
     expect(await idb.settled(a.writer.submit(await capture(a.writer)))).toEqual({ status: 'ok', value: 2 });
+    // On a failing path too, the first fault is the answer and the ending is not held up.
+    const encoderCause = new Error('Injected encoder failure');
+    encode.mockRejectedValueOnce(encoderCause);
+    a.owner.release.mockImplementationOnce(() => {
+      throw cause;
+    });
+    expect(await a.writer.capture()).toEqual({ status: 'capture-error', cause: encoderCause });
     expect(await idb.settled(a.writer.retain())).toBeNull();
     const recovery = await idb.settled(issuer.recover(a.writer.address, () => createOpening('A', 12)));
     expect(recovery).toMatchObject({ status: 'recovered' });
