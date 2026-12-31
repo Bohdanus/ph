@@ -299,9 +299,11 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  // Read before the fault is lifted: a test that ends with something still held must not be able to drain it here unseen.
+  const leftHeld = pageView().hasUnsettledMemory();
   composite.fault = 'none';
   whileComposing = null;
-  expect(pageView().retryUnsettledMemory()).toBe(false);
+  pageView().retryUnsettledMemory();
   for (const reservation of granted.splice(0)) {
     if (reservation.state === 'pending') reservation.fail();
   }
@@ -311,6 +313,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.clearAllMocks();
+  expect(leftHeld).toBe(false);
 });
 
 describe.each<Backing>(['image bitmap', 'canvas'])('a stale durable composite held as an %s', (backing) => {
