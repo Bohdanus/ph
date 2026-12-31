@@ -56,6 +56,26 @@ type AssetEntry = {
   /** Only outstanding resolve leases; baseline membership is accounted separately. */
   leases: number;
   disposed: boolean;
+  /** The release groups that pay for this bitmap: one per document incarnation that has registered it. */
+  charges: Set<ReleaseGroup>;
+};
+
+/** The releases (memory charges) of one document from its first attach until they run. A reopened id gets a new group. */
+type ReleaseGroup = {
+  readonly documentId: string;
+  readonly releases: Array<() => void>;
+  /** Failed closes of bitmaps this group pays for. The releases do not run while any is left. */
+  owed: number;
+  /** The group was told to run while owed, so the close that clears the last debt runs it. */
+  due: boolean;
+  ran: boolean;
+};
+
+/** A registry-owned bitmap whose close threw, and which may therefore still be alive. */
+type FailedRetirement = {
+  readonly bitmap: BitmapSource;
+  readonly groups: readonly ReleaseGroup[];
+  retrying: boolean;
 };
 
 type CacheEntry = {
@@ -133,6 +153,16 @@ function disposeOwnedBitmap(bitmap: BitmapSource) {
   if (isOwnedImageBitmap(bitmap)) pageView().runRelease(() => bitmap.close());
 }
 
+/** A closed ImageBitmap reports zero sides. Anything else, or sides that cannot be read, may still be alive. */
+function reportsClosed(bitmap: BitmapSource): boolean {
+  try {
+    const { width, height } = bitmap as Readonly<{ width: unknown; height: unknown }>;
+    return width === 0 && height === 0;
+  } catch {
+    return false;
+  }
+}
+
 function immutableRasterCopy(bitmap: BitmapSource): BitmapSource {
   const width = bitmapDimension(bitmap, 'width');
   const height = bitmapDimension(bitmap, 'height');
@@ -173,7 +203,11 @@ class RuntimeAssetRegistry {
   readonly #disposedDocuments = new Set<string>();
   /** Per document, the transactions still open, oldest first. A registration belongs to the newest. */
   readonly #openTransactions = new Map<string, OpenAssetTransaction[]>();
-  readonly #documentReleases = new Map<string, Array<() => void>>();
+  readonly #documentReleases = new Map<string, ReleaseGroup>();
+  /** Groups of disposed incarnations that a caller held back and has not settled. A reopened id does not join them. */
+  readonly #awaitingSettlement = new Map<string, ReleaseGroup[]>();
+  /** Exact ownership of what may still be alive. Unlike `#failedReleases` it is never trimmed. */
+  readonly #failedRetirements = new Set<FailedRetirement>();
   /** Documents whose releases `disposeDocument` must leave attached until they are settled. */
   readonly #heldReleases = new Set<string>();
   readonly #failedReleases: DocumentReleaseFailure[] = [];
@@ -278,6 +312,7 @@ class RuntimeAssetRegistry {
           existing.baselineDocuments.add(documentId);
           this.#nextGeneration(documentId);
         }
+        existing.charges.add(this.#releaseGroup(documentId));
         this.#disposedDocuments.delete(documentId);
         this.#noteRegistration(documentId, existingId, attached);
         return existingId;
@@ -312,6 +347,7 @@ class RuntimeAssetRegistry {
       baselineDocuments: new Set([documentId]),
       leases: 0,
       disposed: false,
+      charges: new Set([this.#releaseGroup(documentId)]),
     });
     this.#externalIds.set(external, id);
     this.#disposedDocuments.delete(documentId);
@@ -391,7 +427,53 @@ class RuntimeAssetRegistry {
     if (this.#assets.get(entry.record.id) !== entry) return;
     entry.disposed = true;
     this.#assets.delete(entry.record.id);
-    if (entry.record.ownership === 'adopt') disposeOwnedBitmap(entry.bitmap);
+    if (entry.record.ownership === 'adopt') this.#closeBaseline(entry);
+  }
+
+  /** A close that threw may have freed nothing. Unless the bitmap reports closed, its charges stay owed with it. */
+  #closeBaseline(entry: AssetEntry): void {
+    try {
+      disposeOwnedBitmap(entry.bitmap);
+    } catch (error) {
+      if (!reportsClosed(entry.bitmap)) {
+        const groups = [...entry.charges].filter((group) => !group.ran);
+        for (const group of groups) group.owed += 1;
+        this.#failedRetirements.add({ bitmap: entry.bitmap, groups, retrying: false });
+      }
+      this.#recordReleaseFailure(entry.record.documentId, error);
+      throw error;
+    }
+  }
+
+  /**
+   * Closes again what an earlier close failed to free. A charge goes back only once the bitmap it pays for is confirmed
+   * closed and its document has been disposed. Returns how many bitmaps are still owed. Never throws for a close.
+   */
+  retryFailedRetirements(): number {
+    for (const failed of [...this.#failedRetirements]) {
+      if (failed.retrying || !this.#failedRetirements.has(failed)) continue;
+      // Registered again since the failure: it is that holder's to close now, and closing it here would blank it.
+      if (!reportsClosed(failed.bitmap) && this.#isHeld(failed.bitmap)) continue;
+      failed.retrying = true;
+      try {
+        if (!reportsClosed(failed.bitmap)) disposeOwnedBitmap(failed.bitmap);
+      } catch {
+        if (!reportsClosed(failed.bitmap)) {
+          failed.retrying = false;
+          continue;
+        }
+      }
+      this.#failedRetirements.delete(failed);
+      for (const group of failed.groups) {
+        group.owed -= 1;
+        if (group.owed === 0 && group.due) this.#runGroup(group);
+      }
+    }
+    return this.#failedRetirements.size;
+  }
+
+  #isHeld(bitmap: BitmapSource): boolean {
+    return [...this.#assets.values(), ...this.#cache.values()].some((entry) => entry.bitmap === bitmap);
   }
 
   /** Returns a retained lease. The caller must release it exactly once. */
@@ -596,7 +678,8 @@ class RuntimeAssetRegistry {
   }
 
   /**
-   * Runs `release` exactly once when the document is disposed or the registry shuts down. It runs immediately when the
+   * Runs `release` exactly once when the document is disposed or the registry shuts down, except while a bitmap the
+   * document pays for has failed to close (see `retryFailedRetirements`). It runs immediately when the
    * registry already shut down, the id is disposed, or `expectedGeneration` is given and no longer equals
    * `getDocumentGeneration(documentId)` (the document was disposed and may have been reopened since the caller looked).
    * Never throws: a throwing release is recorded in `releaseFailures` and reported to `onReleaseError`.
@@ -609,46 +692,68 @@ class RuntimeAssetRegistry {
       this.#runRelease(documentId, release);
       return () => {};
     }
-    const list = this.#documentReleases.get(documentId) ?? [];
-    list.push(release);
-    this.#documentReleases.set(documentId, list);
+    const group = this.#releaseGroup(documentId);
+    group.releases.push(release);
     return () => {
-      // A list no longer on the map is being run, or has been.
-      if (this.#documentReleases.get(documentId) !== list) return;
-      const at = list.indexOf(release);
-      if (at >= 0) list.splice(at, 1);
-      if (!list.length) this.#documentReleases.delete(documentId);
+      // A group that has run, or is running, is no longer to be edited.
+      if (group.ran) return;
+      const at = group.releases.indexOf(release);
+      if (at >= 0) group.releases.splice(at, 1);
     };
+  }
+
+  #releaseGroup(documentId: string): ReleaseGroup {
+    let group = this.#documentReleases.get(documentId);
+    if (!group) {
+      group = { documentId, releases: [], owed: 0, due: false, ran: false };
+      this.#documentReleases.set(documentId, group);
+    }
+    return group;
   }
 
   #runRelease(documentId: string | undefined, release: () => void): void {
     try {
       pageView().runRelease(release);
     } catch (error) {
-      const failure: DocumentReleaseFailure = { documentId, error };
-      this.#failedReleases.push(failure);
-      if (this.#failedReleases.length > MAX_RELEASE_FAILURES) this.#failedReleases.shift();
-      try {
-        this.#onReleaseError?.(failure);
-      } catch {
-        // The sink must never throw into dispose or shutdown.
-      }
+      this.#recordReleaseFailure(documentId, error);
+    }
+  }
+
+  #recordReleaseFailure(documentId: string | undefined, error: unknown): void {
+    const failure: DocumentReleaseFailure = { documentId, error };
+    this.#failedReleases.push(failure);
+    if (this.#failedReleases.length > MAX_RELEASE_FAILURES) this.#failedReleases.shift();
+    try {
+      this.#onReleaseError?.(failure);
+    } catch {
+      // The sink must never throw into dispose or shutdown.
     }
   }
 
   /** Runs and forgets the releases attached to a document. Every release runs; none can throw out. */
   #runDocumentReleases(documentId: string): void {
-    const list = this.#documentReleases.get(documentId);
-    if (!list) return;
+    const group = this.#documentReleases.get(documentId);
+    if (!group) return;
     // Removed BEFORE any call, so a re-entrant dispose cannot run the same release twice.
     this.#documentReleases.delete(documentId);
-    for (const release of list) this.#runRelease(documentId, release);
+    this.#runOrDefer(group);
+  }
+
+  #runOrDefer(group: ReleaseGroup): void {
+    if (group.owed > 0) group.due = true;
+    else this.#runGroup(group);
+  }
+
+  #runGroup(group: ReleaseGroup): void {
+    group.ran = true;
+    // Emptied as they run: an asset another document still holds keeps a reference to this group.
+    for (const release of group.releases.splice(0)) this.#runRelease(group.documentId, release);
   }
 
   /**
    * Keeps a document's releases (its memory charges) attached through `disposeDocument`, for a caller with more to let
    * go of afterwards. Returning a charge first would admit new work against memory a failed close still holds.
-   * `shutdown` runs them regardless.
+   * `shutdown` runs them too, but no path returns a charge while a bitmap it pays for has failed to close.
    */
   holdDocumentReleases(documentId: string): void {
     this.#heldReleases.add(documentId);
@@ -656,8 +761,27 @@ class RuntimeAssetRegistry {
 
   /** Runs the releases held for a document, once. Call when everything they pay for is gone. */
   settleDocumentReleases(documentId: string): void {
-    this.#heldReleases.delete(documentId);
-    this.#runDocumentReleases(documentId);
+    const waiting = this.#awaitingSettlement.get(documentId);
+    if (!waiting) {
+      this.#heldReleases.delete(documentId);
+      this.#runDocumentReleases(documentId);
+      return;
+    }
+    // What was disposed is settled; a hold or a release of the reopened id stays where it is.
+    this.#awaitingSettlement.delete(documentId);
+    // A second hold taken before any reopen was for what is being settled now.
+    if (this.#disposedDocuments.has(documentId)) this.#heldReleases.delete(documentId);
+    for (const group of waiting) this.#runOrDefer(group);
+  }
+
+  /** Sets the disposed incarnation's releases aside until its caller settles them. */
+  #sealReleases(documentId: string): void {
+    const group = this.#documentReleases.get(documentId);
+    if (!group) return;
+    this.#documentReleases.delete(documentId);
+    const waiting = this.#awaitingSettlement.get(documentId);
+    if (waiting) waiting.push(group);
+    else this.#awaitingSettlement.set(documentId, [group]);
   }
 
   disposeDocument(documentId: string): void {
@@ -683,7 +807,8 @@ class RuntimeAssetRegistry {
       entry.invalidated = true;
       if (entry.retainCount === 0) steps.push(() => this.#removeCacheEntry(key, entry));
     }
-    if (!this.#heldReleases.has(documentId)) steps.push(() => this.#runDocumentReleases(documentId));
+    if (this.#heldReleases.delete(documentId)) this.#sealReleases(documentId);
+    else steps.push(() => this.#runDocumentReleases(documentId));
     finishDisposals(steps);
   }
 
@@ -719,6 +844,9 @@ class RuntimeAssetRegistry {
     steps.push(() => this.clearMaterializations());
     for (const documentId of [...this.#documentReleases.keys()])
       steps.push(() => this.#runDocumentReleases(documentId));
+    steps.push(() => {
+      for (const documentId of [...this.#awaitingSettlement.keys()]) this.settleDocumentReleases(documentId);
+    });
     finishDisposals(steps);
   }
 
