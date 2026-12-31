@@ -389,7 +389,7 @@ export async function run(argv, options = {}) {
   let outputDir = outputFlag?.dir ?? null;
   if (!ci) {
     if (!outputFlag) {
-      // Before `--`: anything after it is a test filter to Playwright, not an option.
+      // Before `--`: Playwright does not read options after it.
       const end = playwrightArgv.indexOf('--');
       playwrightArgv.splice(end === -1 ? playwrightArgv.length : end, 0, '--output', paths.outputDir);
       outputDir = paths.outputDir;
