@@ -12,16 +12,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
 import { installPixelCanvasElement, stubPixelOffscreenCanvas } from '../../__tests__/fixtures/pixelCanvas.ts';
-import { OPEN_DOCUMENT_ACTION, SET_DOCUMENT_FRAME_ACTION } from '../../util/constants.ts';
+import { OPEN_DOCUMENT_ACTION, RENAME_LAYER_ACTION, SET_DOCUMENT_FRAME_ACTION } from '../../util/constants.ts';
 import { createCommittedRectangleSelection } from '../../util/selection.ts';
 import { getAssetRegistry } from '../asset-registry.ts';
 import { finishDisposals } from '../disposal-errors.ts';
+import * as compositor from '../durable-compositor.ts';
 import { deriveSetDocumentFrameEntry } from '../history-adapter.ts';
 import type { HistoryItem } from '../history-types.ts';
 import type { Layer, LayersRecord } from '../layer-types.ts';
 import { pageView, resetOpenPhysicalScopeForTests } from '../open-physical-scope.ts';
 import { StoreProvider, useStore, type PublicAction } from '../StoreContext.tsx';
 import { useHistory } from '../useHistory.ts';
+import { useLayers } from '../useLayer.ts';
 import { useSelectionClipboard } from '../useSelectionClipboard.ts';
 import { WorkspaceProvider } from '../WorkspaceContext.tsx';
 
@@ -69,7 +71,7 @@ function Wrapper({ children }: PropsWithChildren) {
 
 function useHarness() {
   const [store, dispatch] = useStore();
-  return { store, dispatch, history: useHistory(), clipboard: useSelectionClipboard() };
+  return { store, dispatch, history: useHistory(), clipboard: useSelectionClipboard(), layers: useLayers() };
 }
 
 /** A mounted Store with a document open and one accepted crop, so that Undo and Toggle have something to act on. */
@@ -296,6 +298,103 @@ describe('a release that the registry or a disposal list runs', () => {
     for (const attempt of attempts) expect(await settled(editor, attempt)).toEqual(REFUSED);
     act(() => editor.api().dispatch({ type: 'SET_FILE_NAME', payload: 'after-list.png' }));
     expect(editor.live().fileName).toBe('after-list.png');
+  });
+});
+
+describe('the optional presentation of an accepted edit', () => {
+  /** The durable revision each composition of the last `watchCompositions` was asked for. */
+  let composedRevisions: number[] = [];
+
+  /** Records, at the moment each composition starts, whether the page was running a release callback. */
+  function watchCompositions() {
+    const original = compositor.composeDurableDocument;
+    const startedInPhase: boolean[] = [];
+    composedRevisions = [];
+    vi.spyOn(compositor, 'composeDurableDocument').mockImplementation((...args) => {
+      startedInPhase.push(pageView().releaseExecuting());
+      composedRevisions.push(args[1].operationSetRevision);
+      return original(...args);
+    });
+    return startedInPhase;
+  }
+
+  it('starts after the edit has released, never while a release callback runs, and then starts', async () => {
+    // No crop in this history: a document frame edit is not composed in the background.
+    const mounted = renderHook(useHarness, { wrapper: Wrapper });
+    const editor = { api: () => mounted.result.current };
+    act(() => editor.api().dispatch({ type: 'REPLACE_DOCUMENT', payload: openPayload('doc-append') }));
+    await act(async () => {});
+    const startedInPhase = watchCompositions();
+
+    await act(async () => {
+      editor.api().layers.updateLayer('a', { name: 'renamed' }, RENAME_LAYER_ACTION);
+    });
+
+    expect(startedInPhase.length, 'the optional composition ran (so the next check is not vacuous)').toBeGreaterThan(0);
+    expect(startedInPhase).not.toContain(true);
+  });
+
+  it('records only the latest intent when several edits are accepted before the page is free, and starts it once', async () => {
+    const mounted = renderHook(useHarness, { wrapper: Wrapper });
+    const editor = { api: () => mounted.result.current };
+    act(() => editor.api().dispatch({ type: 'REPLACE_DOCUMENT', payload: openPayload('doc-latest') }));
+    await act(async () => {});
+    const startedInPhase = watchCompositions();
+
+    await act(async () => {
+      editor.api().layers.updateLayer('a', { name: 'first' }, RENAME_LAYER_ACTION);
+      editor.api().layers.updateLayer('a', { name: 'second' }, RENAME_LAYER_ACTION);
+    });
+
+    expect(mounted.result.current.store.getCurrentState().history.map(({ actionName }) => actionName)).toEqual([
+      OPEN_DOCUMENT_ACTION,
+      RENAME_LAYER_ACTION,
+      RENAME_LAYER_ACTION,
+    ]);
+    expect(startedInPhase, 'one composition, started outside any release').toEqual([false]);
+    expect(composedRevisions, 'and it is the newest edit that was composed').toEqual([
+      mounted.result.current.store.getCurrentState().durableDocument?.durableRevision,
+    ]);
+  });
+
+  it('holds the page from the acceptance of the edit, before the composition may start, and lets go when it has settled', async () => {
+    const mounted = renderHook(useHarness, { wrapper: Wrapper });
+    const editor = { api: () => mounted.result.current };
+    act(() => editor.api().dispatch({ type: 'REPLACE_DOCUMENT', payload: openPayload('doc-held') }));
+    await act(async () => {});
+    const startedInPhase = watchCompositions();
+    let heldAtAcceptance = false;
+    let startedAtAcceptance = true;
+
+    await act(async () => {
+      editor.api().layers.updateLayer('a', { name: 'renamed' }, RENAME_LAYER_ACTION);
+      heldAtAcceptance = pageView().heavyHeld();
+      startedAtAcceptance = startedInPhase.length > 0;
+    });
+
+    expect(heldAtAcceptance, 'no Open, Add or drop can begin between the accepted edit and its presentation').toBe(
+      true
+    );
+    expect(startedAtAcceptance, 'and yet nothing was composed inside the release').toBe(false);
+    expect(startedInPhase).toEqual([false]);
+    await vi.waitFor(() => expect(pageView().heavyHeld(), 'the custody is given back when it has settled').toBe(false));
+  });
+
+  it('allocates nothing for an edit whose document was replaced before the release ended, and lets go of the page', async () => {
+    const mounted = renderHook(useHarness, { wrapper: Wrapper });
+    const editor = { api: () => mounted.result.current };
+    act(() => editor.api().dispatch({ type: 'REPLACE_DOCUMENT', payload: openPayload('doc-gone') }));
+    await act(async () => {});
+    const startedInPhase = watchCompositions();
+
+    await act(async () => {
+      editor.api().layers.updateLayer('a', { name: 'renamed' }, RENAME_LAYER_ACTION);
+      editor.api().dispatch({ type: 'REPLACE_DOCUMENT', payload: openPayload('doc-next') });
+    });
+
+    expect(mounted.result.current.store.getCurrentState().documentId).toBe('doc-next');
+    expect(startedInPhase, 'no composition started for the document that went away').toEqual([]);
+    await vi.waitFor(() => expect(pageView().heavyHeld()).toBe(false));
   });
 });
 
