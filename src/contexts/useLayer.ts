@@ -40,12 +40,7 @@ import {
   getSortedLayersArray,
   insertLayerRecordAfter,
 } from './layer-utils.ts';
-import {
-  contentFrameAfterGrowth,
-  contentFrameAfterScale,
-  recordRasterFrame,
-  type RasterFrame,
-} from './raster-frame.ts';
+import { grownFrameAfter, rasterFrameOf, type RasterFrame } from './raster-frame.ts';
 import { composeDocumentSample, drawLayerSource, drawLayersToCanvas } from './layer-renderer.ts';
 import { markPaintedDocument, paintedDocument } from './painted-document.ts';
 import { createSmudgePreviewSession, type SmudgePreviewSession } from '../tools/smudge-preview-session.ts';
@@ -136,6 +131,7 @@ import type { BitmapLease, LayerPresentationRequest } from './layer-presentation
 import {
   drawEvaluatedPresentation,
   evaluatePresentation,
+  hasEnabledAffine,
   operationsRetainedAfterBake,
   retainedPresentationOperations,
   stageProcessorInputForTool,
@@ -1110,8 +1106,8 @@ export const useLayers = () => {
       bitmap: rebuilt.bitmap,
       tmpCanvas: rebuilt.tmpCanvas,
       presentationBounds: null,
-      // A new source is a new raster: no earlier growth or scale places anything in it (PEWORK-2027).
-      contentFrame: undefined,
+      // A new source is a new raster: no earlier growth applies to it (PEWORK-2027).
+      grownFrame: undefined,
     };
   };
 
@@ -2299,16 +2295,9 @@ export const useLayers = () => {
       const { move, resize } = toolArgs as RepositionToolArgs;
       const positionPatch = resize ?? move;
       if (!positionPatch) return false;
-      const pos = { ...layer.pos, ...positionPatch };
-      const contentFrame = contentFrameAfterScale(
-        layer.contentFrame,
-        pos.width / layer.pos.width,
-        pos.height / layer.pos.height
-      );
       const previewLayer = {
         ...layer,
-        pos,
-        ...(contentFrame ? { contentFrame } : {}),
+        pos: { ...layer.pos, ...positionPatch },
         tmpCanvas: null,
         presentationBounds: null,
       };
@@ -2416,16 +2405,15 @@ export const useLayers = () => {
     const rasterBoundary = commit === 'raster' || (isTransformArgs(toolArgs) && toolArgs.trapezoid !== 0);
     const bakedPresentation = rasterBoundary && input !== null && input.presentationIsBaked;
     const publishedPosition = bakedPresentation && input ? input.bounds : layer.pos;
-    // A raster step records the raster its args address, and any growth moves the layer's first raster inside it.
     const rasterFrame =
-      commit === 'raster' && input ? recordRasterFrame(layer.contentFrame, input.rasterSize, toolArgs) : undefined;
-    const contentFrame =
-      commit === 'raster' && input
-        ? contentFrameAfterGrowth(layer.contentFrame, input.bounds, positionPatch)
+      rasterBoundary && input
+        ? rasterFrameOf(layer.grownFrame, input.bounds, input.rasterSize, hasEnabledAffine(layer))
         : undefined;
     const previewLayer = {
       ...layer,
-      ...(contentFrame ? { contentFrame } : {}),
+      ...(rasterFrame && input
+        ? { grownFrame: grownFrameAfter(rasterFrame, input.bounds, positionPatch, toolArgsToolName) }
+        : {}),
       pos: positionPatch ? { ...publishedPosition, ...positionPatch } : { ...publishedPosition },
       ...(bakedPresentation ? { operations: operationsRetainedAfterBake(layer) } : {}),
       ...(commit === 'raster' || (isTransformArgs(toolArgs) && toolArgs.trapezoid !== 0) ? { source: undefined } : {}),
@@ -2436,7 +2424,7 @@ export const useLayers = () => {
       layer: previewLayer,
       baseLayer: previewBaseLayer,
       toolArgs,
-      ...(rasterFrame ? { rasterFrame } : {}),
+      ...(rasterFrame && commit === 'raster' ? { rasterFrame } : {}),
     });
     releaseWorkingSurfaces(canvas);
 

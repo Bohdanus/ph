@@ -34,7 +34,7 @@ import { requireCanvasFilter } from '../util/canvas-filter.ts';
 import type { RepositionToolArgs } from '../tools/reposition.ts';
 import { imageSizeRefusal, isResampleMethod, resizeLayers, resizeOrigin, type SkippedResize } from './image-size.ts';
 import { clipLayersToFrame } from './delete-cropped.ts';
-import { contentFrameAfterScale, type RasterFrame } from './raster-frame.ts';
+import type { RasterFrame } from './raster-frame.ts';
 import {
   isResolutionChange,
   recordedResolutionChange,
@@ -156,6 +156,7 @@ export type RasterReplayContext = Readonly<{
   layers: LayersRecord;
   documentFrame: DocumentFrame;
   processor?: ToolProcessorDefinition;
+  historyId?: string;
   /** The raster the item's args were recorded in (`raster-frame.ts`). */
   rasterFrame?: RasterFrame;
 }>;
@@ -521,8 +522,8 @@ export function replayHistory(
           // rely on a different reconstruction path.
           tmpCanvas: replacement.tmpCanvas,
           presentationBounds: null,
-          // A new source is a new raster: no earlier growth or scale places anything in it (PEWORK-2027).
-          contentFrame: undefined,
+          // A new source is a new raster: no earlier growth applies to it (PEWORK-2027).
+          grownFrame: undefined,
           operations: [...layer.operations],
           lastHistoryId: item.id,
         },
@@ -639,17 +640,11 @@ export function replayHistory(
       if (patch) {
         const pos = { ...layer.pos, ...patch };
         const sizeChanged = pos.width !== layer.pos.width || pos.height !== layer.pos.height;
-        const contentFrame = contentFrameAfterScale(
-          layer.contentFrame,
-          pos.width / layer.pos.width,
-          pos.height / layer.pos.height
-        );
         layers = {
           ...layers,
           [layerId]: {
             ...layer,
             pos,
-            ...(contentFrame ? { contentFrame } : {}),
             // Blank sources keep only their unpromoted raster. Other caches remain
             // unless a canonical image, text, or vector source can rebuild them.
             tmpCanvas:
@@ -671,6 +666,7 @@ export function replayHistory(
         layers,
         documentFrame,
         processor,
+        historyId: item.id,
         rasterFrame: item.rasterFrame,
       });
     } catch (error) {

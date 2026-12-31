@@ -12,7 +12,6 @@ import {
   HIDE_LAYER_ACTION,
   LOCK_LAYER_ACTION,
   NEW_LAYER_ACTION,
-  REPLACE_LAYER_SOURCE_ACTION,
   OPEN_DOCUMENT_ACTION,
   RENAME_LAYER_ACTION,
   SELECTION_ACTION,
@@ -145,28 +144,8 @@ describe('replayHistory', () => {
 
     const result = replayHistory(history, history.length - 1, initialSize, dependencies);
 
-    const made = createTestLayer(layerId);
-    // The scale is noted for later raster steps (PEWORK-2027); the raster itself is untouched.
-    expect(result.layers[layerId]).toEqual({
-      ...made,
-      pos: resize,
-      contentFrame: { x: 0, y: 0, scaleX: resize.width / made.pos.width, scaleY: resize.height / made.pos.height },
-    });
+    expect(result.layers[layerId]).toEqual({ ...createTestLayer(layerId), pos: resize });
     expect(dependencies.applyRasterTool).not.toHaveBeenCalled();
-  });
-
-  it('forgets an earlier scale when a layer source is replaced, the raster being new', () => {
-    const resize = { x: 20, y: 30, width: 250, height: 160 };
-    const history: HistoryItem[] = [
-      newLayerHistoryItem(),
-      { id: 'resize', actionName: TOOL_ACTION, layerId, args: { toolName: 'reposition', resize } },
-      { id: 'retype', actionName: REPLACE_LAYER_SOURCE_ACTION, layerId, args: { source: { kind: 'tool' } } },
-    ];
-
-    const result = replayHistory(history, history.length - 1, initialSize, createDependencies());
-
-    expect(result.layers[layerId]!.lastHistoryId).toBe('retype');
-    expect(result.layers[layerId]!.contentFrame).toBeUndefined();
   });
 
   it('keeps the unpromoted blank raster through reposition and successive rotated crop replay', () => {

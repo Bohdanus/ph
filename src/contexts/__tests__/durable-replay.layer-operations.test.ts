@@ -523,7 +523,6 @@ describe('replayDurableDocument layer operation semantics (P1.8)', () => {
       layer: before,
       size: { width: layerPos.width * 2, height: layerPos.height * 2 },
       method: 'nearest',
-      factor: { x: 2, y: 2 },
     });
   });
 

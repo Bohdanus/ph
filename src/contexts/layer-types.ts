@@ -1,4 +1,4 @@
-import type { ContentFrame, RasterFrame } from './raster-frame.ts';
+import type { RasterFrame } from './raster-frame.ts';
 import type { BitmapSource, Pos } from './general-types.ts';
 import type { NewLayerData, ToolArgs } from './tool-types.ts';
 import type { AffineTransform } from './affine-transform.ts';
@@ -116,8 +116,8 @@ export type Layer = {
 
   pos: Pos;
   presentationBounds: null | Pos;
-  /** Set once the raster has grown before its origin or been scaled; see `raster-frame.ts`. */
-  contentFrame?: ContentFrame;
+  /** What the last growth of the raster left, sized in document pixels; see `raster-frame.ts`. */
+  grownFrame?: RasterFrame;
 
   source?: LayerSource;
   operations: readonly LayerOperation[];

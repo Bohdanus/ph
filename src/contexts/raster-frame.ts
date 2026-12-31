@@ -1,280 +1,164 @@
 /**
- * The raster a History step's coordinates were recorded in, and how to run the step when the layer's raster is another
- * one at replay (PEWORK-2027).
+ * Where a raster step's coordinates belong when the layer's raster has another origin at replay (PEWORK-2027).
  *
- * A raster step's args name points and masks in the layer's own raster. Switching an earlier step off or on can change
- * that raster's origin (a selection move or smudge that grew it). A resize or Image Size scales it. Each layer
- * therefore carries where its first raster now lies inside its current one, and each step records that with the
- * raster's size.
- * A whole-layer move changes neither, so the step travels with the layer.
+ * A selection move or a Smudge can grow a layer before its origin. A later step then records its points and masks in
+ * the grown raster, and switching the growth off (or on) moves that raster's origin under them. Each raster step
+ * therefore records how far growth had moved the origin, and replay shifts the step's coordinates by the difference.
+ *
+ * Only growth is followed. A resize, Image Size, rotation, flip or taper starts the count again from the raster it
+ * left, and a step is shifted only between rasters that grew from one of the same size. Everything else replays on its
+ * recorded coordinates.
  */
-import type { BitmapSource, Pos, Size } from './general-types.ts';
-import type { ProcessorToolParams, ToolResult } from '../tools/toolProcessors.ts';
+import type { BitmapSource, Point, Pos, Size } from './general-types.ts';
+import type { ToolArgs } from './tool-types.ts';
 import { releaseCanvas } from '../util/release-canvas.ts';
-import { readSelectionMove } from '../tools/moveSelection.ts';
 
-/** A point of the layer's first raster lies at `point * scale + (x, y)` of its current raster, in logical pixels. */
-export type ContentFrame = Readonly<{ x: number; y: number; scaleX: number; scaleY: number }>;
-
-/** The content frame and pixel size of the raster a step's args address. */
-export type RasterFrame = ContentFrame & Readonly<{ width: number; height: number }>;
-
-const IDENTITY: ContentFrame = Object.freeze({ x: 0, y: 0, scaleX: 1, scaleY: 1 });
-const EPSILON = 1e-6;
-const near = (left: number, right: number) => Math.abs(left - right) < EPSILON;
-
-/** `frame` after the raster gained room before its origin: it was at `from` and is now at `to` in the document. */
-export function contentFrameAfterGrowth(
-  frame: ContentFrame | undefined,
-  from: Pos,
-  to: Partial<Pos> | undefined
-): ContentFrame | undefined {
-  const x = from.x - (to?.x ?? from.x);
-  const y = from.y - (to?.y ?? from.y);
-  if (near(x, 0) && near(y, 0)) return frame;
-  const current = frame ?? IDENTITY;
-  return Object.freeze({ ...current, x: current.x + x, y: current.y + y });
-}
-
-/** `frame` after the raster was scaled about its origin. */
-export function contentFrameAfterScale(
-  frame: ContentFrame | undefined,
-  scaleX: number,
-  scaleY: number
-): ContentFrame | undefined {
-  if (!(scaleX > 0 && scaleY > 0 && Number.isFinite(scaleX) && Number.isFinite(scaleY))) return frame;
-  if (near(scaleX, 1) && near(scaleY, 1)) return frame;
-  const current = frame ?? IDENTITY;
-  return Object.freeze({
-    x: current.x * scaleX,
-    y: current.y * scaleY,
-    scaleX: current.scaleX * scaleX,
-    scaleY: current.scaleY * scaleY,
-  });
-}
-
-/** Whole-layer adjustments name no raster coordinate unless a selection limits them. */
-const WHOLE_LAYER_TOOLS: ReadonlySet<string> = new Set(['invert', 'curves', 'filter', 'transform']);
-
-/** What a new step records; `undefined` when its args do not depend on the raster's place or size. */
-export function recordRasterFrame(
-  frame: ContentFrame | undefined,
-  size: Size,
-  args: Readonly<{ toolName: string; selection?: unknown }>
-): RasterFrame | undefined {
-  if (WHOLE_LAYER_TOOLS.has(args.toolName) && !args.selection) return undefined;
-  return Object.freeze({ ...(frame ?? IDENTITY), width: size.width, height: size.height });
-}
+/** `x`, `y`: where the raster it grew from, of `baseWidth` by `baseHeight`, lies inside the one of this size. */
+export type RasterFrame = Readonly<Pos & { baseWidth: number; baseHeight: number }>;
 
 export function isRasterFrame(value: unknown): value is RasterFrame {
   if (value === null || typeof value !== 'object') return false;
-  const { x, y, scaleX, scaleY, width, height } = value as Record<string, unknown>;
+  const { x, y, width, height, baseWidth, baseHeight } = value as Record<string, unknown>;
   return (
-    [x, y, scaleX, scaleY, width, height].every((part) => Number.isFinite(part)) &&
-    (scaleX as number) > 0 &&
-    (scaleY as number) > 0 &&
-    (width as number) > 0 &&
-    (height as number) > 0
+    [x, y].every((part) => Number.isSafeInteger(part)) &&
+    [width, height, baseWidth, baseHeight].every((part) => Number.isSafeInteger(part) && (part as number) > 0)
   );
 }
 
-/** The step cannot be moved to the layer's present raster without misplacing or cutting it: the replay is refused. */
-export class RasterFrameMismatchError extends Error {
-  constructor(reason: string) {
-    super(`A later step no longer fits the layer's raster: ${reason}`);
-    this.name = 'RasterFrameMismatchError';
-  }
-}
-
-const context2d = (canvas: OffscreenCanvas) => {
-  const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('Replaying a step in its recorded raster requires a 2D canvas context');
-  return ctx;
-};
-
-const pixelsOf = (canvas: OffscreenCanvas) => context2d(canvas).getImageData(0, 0, canvas.width, canvas.height).data;
-
-/** A selected-pixel move and a Smudge grow the layer to hold what they carry past its edges; no other step does. */
-const growsLayer = (args: unknown): boolean =>
-  readSelectionMove(args) !== null || (args as { toolName?: unknown }).toolName === 'smudge';
-
 /**
- * Run a raster step on the raster it was recorded in. When the present raster is that one (or only extends past its
- * right or bottom edge), `run` gets `params` unchanged. When its origin or extent differ, `run` gets a raster of the
- * recorded size laid over the same document content, and what it changed there is copied back; a selection move or
- * Smudge grows the present raster to hold it. Any other change outside the present raster refuses with
- * {@link RasterFrameMismatchError}. A scale alone is not remapped: the step runs on its args unless it would then do
- * nothing.
+ * The frame of the raster a step is about to edit. `grown` is what the last growth left on the layer, with the layer's
+ * document size; another size since then, or a transform baked into this raster, means it no longer applies.
  */
-export function runInRecordedFrame(
-  recorded: RasterFrame | undefined,
-  current: ContentFrame | undefined,
-  params: ProcessorToolParams,
-  args: unknown,
-  run: (params: ProcessorToolParams) => ToolResult
-): ToolResult {
-  if (!recorded) return run(params);
-  const now = current ?? IDENTITY;
-  const { size, bitmap } = params;
-  const sameSize = size.width === recorded.width && size.height === recorded.height;
-  // Where the recorded raster's origin lies in the present one.
-  const dx = now.x - recorded.x;
-  const dy = now.y - recorded.y;
-  const sameOrigin = near(dx, 0) && near(dy, 0);
-  if (!near(now.scaleX, recorded.scaleX) || !near(now.scaleY, recorded.scaleY)) {
-    // A fractional resize can leave the pixel grid as it was, and then nothing addressed on it has moved.
-    if (sameOrigin && sameSize) return run(params);
-    if (
-      !near(now.x / now.scaleX, recorded.x / recorded.scaleX) ||
-      !near(now.y / now.scaleY, recorded.y / recorded.scaleY)
-    )
-      throw new RasterFrameMismatchError('its origin moved and it was scaled');
-    // Scale alone does not remap a step (its args stay in layer pixels), but it must not vanish off a smaller raster.
-    return runUnlessLost(params, run);
-  }
-  if (sameOrigin && size.width >= recorded.width && size.height >= recorded.height) return run(params);
-
-  const offsetX = Math.round(dx);
-  const offsetY = Math.round(dy);
-  if (!near(dx, offsetX) || !near(dy, offsetY))
-    throw new RasterFrameMismatchError('its origin moved by part of a pixel');
-  if (params.backing) throw new RasterFrameMismatchError('its full-resolution pixels cannot be moved');
-  const grows = growsLayer(args);
-  const origin = params.layerOrigin;
-  const windowOrigin = origin && { x: origin.x + offsetX, y: origin.y + offsetY };
-
-  const { width, height } = recorded;
-  let window: OffscreenCanvas | undefined;
-  let output: BitmapSource | undefined;
-  try {
-    window = new OffscreenCanvas(width, height);
-    context2d(window).drawImage(bitmap, -offsetX, -offsetY);
-    const before = pixelsOf(window);
-    const [processed, patch] = run({
-      ...params,
-      bitmap: window,
-      size: { width, height },
-      ...(windowOrigin ? { layerOrigin: windowOrigin } : {}),
-      layerExtent: { width, height },
-    });
-    output = processed;
-    // How far the step's own output starts before the recorded raster.
-    const beforeLeft = (windowOrigin?.x ?? 0) - (patch?.x ?? windowOrigin?.x ?? 0);
-    const beforeTop = (windowOrigin?.y ?? 0) - (patch?.y ?? windowOrigin?.y ?? 0);
-    const ownSize = processed.width === width && processed.height === height;
-    if (!grows && (patch || !ownSize)) throw new RasterFrameMismatchError('it would grow the layer');
-    return copyBack(
-      params,
-      before,
-      processed === window ? pixelsOf(window) : copyPixels(processed),
-      { width, height },
-      {
-        width: processed.width,
-        height: processed.height,
-        x: offsetX - beforeLeft,
-        y: offsetY - beforeTop,
-        beforeLeft,
-        beforeTop,
-      },
-      grows
-    );
-  } finally {
-    if (output && output !== window && output !== bitmap) releaseCanvas(output as OffscreenCanvas);
-    if (window) releaseCanvas(window);
-  }
+export function rasterFrameOf(
+  grown: RasterFrame | undefined,
+  bounds: Size,
+  raster: Size,
+  transformed: boolean
+): RasterFrame {
+  const { width, height } = raster;
+  return grown && !transformed && grown.width === bounds.width && grown.height === bounds.height
+    ? { ...grown, width, height }
+    : { x: 0, y: 0, width, height, baseWidth: width, baseHeight: height };
 }
 
-/** `run(params)`, refused when it leaves the raster as it found it: the step's work lies wholly outside it. */
-function runUnlessLost(params: ProcessorToolParams, run: (params: ProcessorToolParams) => ToolResult): ToolResult {
-  const before = copyPixels(params.bitmap);
-  const result = run(params);
-  const [processed, patch] = result;
-  if (patch || processed.width !== params.size.width || processed.height !== params.size.height) return result;
-  const after = copyPixels(processed);
-  if (after.some((value, at) => value !== before[at])) return result;
-  if (processed !== params.bitmap) releaseCanvas(processed as OffscreenCanvas);
-  throw new RasterFrameMismatchError('a later edit would have no effect');
+/** What the layer keeps after a step on `frame` that returned `patch`: `undefined` until something grows it. */
+export function grownFrameAfter(
+  frame: RasterFrame,
+  bounds: Pos,
+  patch: Partial<Pos> | undefined,
+  toolName: string
+): RasterFrame | undefined {
+  // A taper leaves another raster, not a larger one.
+  if (toolName === 'transform') return undefined;
+  const { x, y, width, height } = { ...bounds, ...patch };
+  const grew = frame.width !== frame.baseWidth || frame.height !== frame.baseHeight;
+  if (!patch && !grew) return undefined;
+  // A layer grows by whole pixels; only the subtraction can leave a fraction.
+  return { ...frame, x: frame.x + Math.round(bounds.x - x), y: frame.y + Math.round(bounds.y - y), width, height };
 }
 
-function copyPixels(source: BitmapSource): Uint8ClampedArray {
-  const copy = new OffscreenCanvas(source.width, source.height);
-  try {
-    context2d(copy).drawImage(source, 0, 0);
-    return pixelsOf(copy);
-  } finally {
-    releaseCanvas(copy);
-  }
-}
+/** Whether the two rasters differ by growth alone. */
+const sameBase = (a: RasterFrame, b: RasterFrame) => a.baseWidth === b.baseWidth && a.baseHeight === b.baseHeight;
 
-/**
- * The present raster with the step's work on the recorded one. `out` places the step's output in the present raster;
- * `before` is what the recorded raster held, so a pixel the step left alone outside the present raster is not one of
- * the layer's.
- */
-function copyBack(
-  { bitmap, size, layerOrigin, layerExtent }: ProcessorToolParams,
-  before: Uint8ClampedArray,
-  after: Uint8ClampedArray,
-  recorded: Size,
-  out: Size & Readonly<{ x: number; y: number; beforeLeft: number; beforeTop: number }>,
-  grows: boolean
-): ToolResult {
-  const inside = (x: number, y: number) => x >= 0 && y >= 0 && x < size.width && y < size.height;
-  const changed = (column: number, row: number) => {
-    const x = column - out.beforeLeft;
-    const y = row - out.beforeTop;
-    const was = x >= 0 && y >= 0 && x < recorded.width && y < recorded.height ? (y * recorded.width + x) * 4 : -1;
-    const is = (row * out.width + column) * 4;
-    for (let channel = 0; channel < 4; channel += 1) {
-      if (after[is + channel] !== (was < 0 ? 0 : before[was + channel])) return true;
-    }
-    return false;
+const POINT_KEYS = ['pos', 'point', 'from', 'to', 'source', 'sourceRect', 'donorPoint'] as const;
+
+const isPoint = (value: unknown): value is Point =>
+  typeof (value as Point | null)?.x === 'number' && typeof (value as Point | null)?.y === 'number';
+
+/** `args` with every coordinate in the layer's raster moved by `by`. Document coordinates and offsets stay. */
+function shiftedArgs(args: Record<string, unknown>, by: Point): Record<string, unknown> {
+  const shift = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(shift);
+    return isPoint(value) ? { ...value, x: value.x + by.x, y: value.y + by.y } : value;
   };
-  let left = 0;
-  let top = 0;
-  let right = size.width;
-  let bottom = size.height;
-  for (let row = 0; row < out.height; row += 1) {
-    for (let column = 0; column < out.width; column += 1) {
-      const x = out.x + column;
-      const y = out.y + row;
-      if (inside(x, y) || !changed(column, row)) continue;
-      if (!grows) throw new RasterFrameMismatchError('it reaches pixels the layer no longer has');
-      left = Math.min(left, x);
-      top = Math.min(top, y);
-      right = Math.max(right, x + 1);
-      bottom = Math.max(bottom, y + 1);
-    }
+  const shifted = { ...args };
+  for (const key of POINT_KEYS) if (key in args) shifted[key] = shift(args[key]);
+  if (args.points) shifted.points = shift(args.points);
+  if (args.rasterMask) shifted.rasterMask = shift(args.rasterMask);
+  for (const key of ['selection', 'selectionMove']) {
+    if (args[key]) shifted[key] = shiftedArgs(args[key] as Record<string, unknown>, by);
   }
+  return shifted;
+}
 
-  const result = new OffscreenCanvas(right - left, bottom - top);
+/** The args to run a step with on the raster `present`, or `args` itself unless growth alone moved its origin. */
+export function argsInFrame(
+  args: ToolArgs,
+  recorded: RasterFrame | undefined,
+  present: RasterFrame,
+  dense: boolean
+): ToolArgs {
+  if (!recorded || dense || !sameBase(recorded, present)) return args;
+  const by = { x: present.x - recorded.x, y: present.y - recorded.y };
+  if (by.x === 0 && by.y === 0) return args;
+  return shiftedArgs(args as unknown as Record<string, unknown>, by) as unknown as ToolArgs;
+}
+
+/** One replayed raster step that cannot grow the layer, as a History switch checks it. */
+export type ReplayedRasterStep = Readonly<{
+  historyId: string;
+  recorded: RasterFrame | undefined;
+  present: RasterFrame;
+  dense: boolean;
+  before: BitmapSource;
+  after: BitmapSource;
+}>;
+
+/** Whether a step changes nothing on a raster that lacks part of the one it was made on. */
+export function isIdleOnSmallerRaster(step: ReplayedRasterStep): boolean {
+  const { recorded, present, dense } = step;
+  if (!recorded || dense || !sameBase(recorded, present)) return false;
+  const x = present.x - recorded.x;
+  const y = present.y - recorded.y;
+  const hasAll = x >= 0 && y >= 0 && x + recorded.width <= present.width && y + recorded.height <= present.height;
+  return !hasAll && !changesWithin(step, { x: 0, y: 0, width: present.width, height: present.height });
+}
+
+/** Whether a step changes pixels, and every one of them lies outside `other`. */
+export function worksOnlyOutside(step: ReplayedRasterStep, other: RasterFrame): boolean {
+  const { present, dense } = step;
+  if (dense || !sameBase(present, other)) return false;
+  const { width, height } = other;
+  if (changesWithin(step, { x: present.x - other.x, y: present.y - other.y, width, height })) return false;
+  return changesWithin(step, { x: 0, y: 0, width: present.width, height: present.height });
+}
+
+/** Pixels compared at once, per side: a 4 MB readback whatever the layer's size. */
+const COMPARE_TILE = 1024;
+
+/** Whether the step left another pixel anywhere in `area` of its input raster. Stops at the first tile that differs. */
+function changesWithin({ before, after }: ReplayedRasterStep, area: Pos): boolean {
+  const tile = new OffscreenCanvas(Math.min(area.width, COMPARE_TILE), Math.min(area.height, COMPARE_TILE));
   try {
-    const ctx = context2d(result);
-    ctx.drawImage(bitmap, -left, -top);
-    const pixels = ctx.getImageData(0, 0, result.width, result.height);
-    for (let row = 0; row < out.height; row += 1) {
-      for (let column = 0; column < out.width; column += 1) {
-        const x = out.x + column;
-        const y = out.y + row;
-        if (!inside(x, y) && !changed(column, row)) continue;
-        const from = (row * out.width + column) * 4;
-        pixels.data.set(after.subarray(from, from + 4), ((y - top) * result.width + x - left) * 4);
+    const context = tile.getContext('2d', { willReadFrequently: true });
+    // Pixels that cannot be compared count as changed, so they never hold a switch back.
+    if (!context) return true;
+    const read = (source: BitmapSource, x: number, y: number) => {
+      context.clearRect(0, 0, tile.width, tile.height);
+      context.drawImage(source, -x, -y);
+      const { data } = context.getImageData(0, 0, tile.width, tile.height);
+      return new Uint32Array(data.buffer, data.byteOffset, data.length / 4);
+    };
+    // A tile past the area's edge would read pixels that are not asked about, so the last ones overlap instead.
+    for (let row = 0; row < area.height; row += COMPARE_TILE) {
+      const y = area.y + Math.min(row, area.height - tile.height);
+      for (let column = 0; column < area.width; column += COMPARE_TILE) {
+        const x = area.x + Math.min(column, area.width - tile.width);
+        const was = read(before, x, y);
+        const is = read(after, x, y);
+        if (is.some((pixel, at) => pixel !== was[at])) return true;
       }
     }
-    ctx.putImageData(pixels, 0, 0);
-    const grew = left < 0 || top < 0 || right > size.width || bottom > size.height;
-    if (!grew || !layerOrigin || !layerExtent) return [result];
-    return [
-      result,
-      {
-        x: layerOrigin.x + left,
-        y: layerOrigin.y + top,
-        width: layerExtent.width - left + (right - size.width),
-        height: layerExtent.height - top + (bottom - size.height),
-      },
-    ];
-  } catch (error) {
-    releaseCanvas(result);
-    throw error;
+    return false;
+  } finally {
+    releaseCanvas(tile);
+  }
+}
+
+/** A History switch would leave a later step's whole work outside the layer's raster. */
+export class RasterFrameMismatchError extends Error {
+  constructor() {
+    super("A later step's work would lie wholly outside the layer's raster");
+    this.name = 'RasterFrameMismatchError';
   }
 }

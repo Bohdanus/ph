@@ -1,4 +1,3 @@
-import { contentFrameAfterScale } from './raster-frame.ts';
 import { documentFrameEquals, type DocumentFrame } from './document-frame.ts';
 import type { BitmapSource, Pos, Size } from './general-types.ts';
 import { RETAINED_PAINT_SOURCE_TOOL_NAMES, type Layer, type LayersRecord } from './layer-types.ts';
@@ -180,24 +179,7 @@ export function resizeLayers(
         const pos = scaleLayerPos(layer.pos, previous, next);
         const tmpCanvas = resampleRaster(layerRaster(layer)!, pos, method);
         made.push(tmpCanvas);
-        // By the document's factor: a layer's own width rounds differently with its place.
-        const contentFrame = contentFrameAfterScale(
-          layer.contentFrame,
-          next.width / previous.width,
-          next.height / previous.height
-        );
-        return [
-          id,
-          {
-            ...layer,
-            pos,
-            ...(contentFrame ? { contentFrame } : {}),
-            tmpCanvas,
-            bitmap: tmpCanvas,
-            source: undefined,
-            presentationBounds: null,
-          },
-        ];
+        return [id, { ...layer, pos, tmpCanvas, bitmap: tmpCanvas, source: undefined, presentationBounds: null }];
       })
     );
   } catch (error) {

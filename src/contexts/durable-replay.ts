@@ -1,4 +1,3 @@
-import { contentFrameAfterScale, type ContentFrame } from './raster-frame.ts';
 import { documentFrameSize, type DocumentFrame } from './document-frame.ts';
 import {
   cloneDurableDocument,
@@ -77,8 +76,6 @@ export type DurableReplayLayer = Readonly<{
     layer: DurableReplayLayer;
     size: Size;
     method: ResampleMethod;
-    /** The document's scale factors, which carry the earlier state's content frame. */
-    factor?: Readonly<{ x: number; y: number }>;
     /** Present when `layer` may have grown: its real place is then scaled between these, and `size` is not used. */
     frames?: Readonly<{ previous: DocumentFrame; next: DocumentFrame }>;
   }>;
@@ -89,11 +86,6 @@ export type DurableReplayLayer = Readonly<{
   clippedFrom?: Readonly<{ layer: DurableReplayLayer; frame: DocumentFrame }>;
   /** Present once the layer's place may differ from `snapshot.pos`. */
   placement?: DurablePlacement;
-  /**
-   * The scale of the layer's raster before its first raster edit (`raster-frame.ts`). Later changes follow from
-   * `placement` and from the pixels, which materialization reads.
-   */
-  contentFrame?: ContentFrame;
 }>;
 
 /** The durable reading of `isRasterLayer`: a raster edit of a text or shape layer leaves pixels. */
@@ -132,7 +124,6 @@ function layerWithSnapshot(layer: DurableReplayLayer, snapshot: DurableLayerSnap
     ...(layer.resampledFrom ? { resampledFrom: layer.resampledFrom } : {}),
     ...(layer.clippedFrom ? { clippedFrom: layer.clippedFrom } : {}),
     ...(layer.placement ? { placement: layer.placement } : {}),
-    ...(layer.contentFrame ? { contentFrame: layer.contentFrame } : {}),
   });
 }
 
@@ -155,14 +146,7 @@ function movedLayer(layer: DurableReplayLayer, change: Partial<Pos>): DurableRep
     cloneLayerSnapshot({ ...layer.snapshot, pos: { ...layer.snapshot.pos, ...change } })
   );
   const { placement } = layer;
-  if (!placement) {
-    const contentFrame = contentFrameAfterScale(
-      layer.contentFrame,
-      moved.snapshot.pos.width / layer.snapshot.pos.width,
-      moved.snapshot.pos.height / layer.snapshot.pos.height
-    );
-    return contentFrame ? Object.freeze({ ...moved, contentFrame }) : moved;
-  }
+  if (!placement) return moved;
   const at = layer.operations.length;
   const moves = { ...placement.moves, [at]: Object.freeze({ ...placement.moves[at], ...change }) };
   return Object.freeze({ ...moved, placement: placementOf(placement.start, placement.documentTransforms, moves) });
@@ -183,7 +167,6 @@ function addOperation(
     ...(layer.resampledFrom ? { resampledFrom: layer.resampledFrom } : {}),
     ...(layer.clippedFrom ? { clippedFrom: layer.clippedFrom } : {}),
     ...(layer.placement ? { placement: layer.placement } : {}),
-    ...(layer.contentFrame ? { contentFrame: layer.contentFrame } : {}),
   });
 }
 
@@ -317,23 +300,13 @@ export function replayDurableDocument(document: DurableDocument, targetCursor = 
           const origin = resizeOrigin(operation.previous, frame, skippedResize);
           for (const [layerId, layer] of layers) {
             const pos = scaleLayerPos(layer.snapshot.pos, origin, operation.next);
-            const factor = Object.freeze({
-              x: operation.next.width / origin.width,
-              y: operation.next.height / origin.height,
-            });
-            // A raster-edited layer's frame comes out of its earlier state's pixels, and is scaled there.
-            const contentFrame = layer.placement
-              ? undefined
-              : contentFrameAfterScale(layer.contentFrame, factor.x, factor.y);
             layers.set(
               layerId,
               Object.freeze({
                 snapshot: cloneLayerSnapshot({ ...layer.snapshot, pos }),
                 operations: Object.freeze([]),
-                ...(contentFrame ? { contentFrame } : {}),
                 resampledFrom: Object.freeze({
                   layer,
-                  factor,
                   size: Object.freeze({ width: pos.width, height: pos.height }),
                   method: operation.resample,
                   ...(layer.placement
@@ -357,7 +330,6 @@ export function replayDurableDocument(document: DurableDocument, targetCursor = 
                 snapshot: layer.snapshot,
                 operations: Object.freeze([]),
                 clippedFrom: Object.freeze({ layer, frame: Object.freeze({ ...operation.next }) }),
-                ...(layer.contentFrame ? { contentFrame: layer.contentFrame } : {}),
                 ...(layer.placement ? { placement: placementOf(null) } : {}),
               })
             );
@@ -414,7 +386,6 @@ export function replayDurableDocument(document: DurableDocument, targetCursor = 
               ...layer,
               resampledFrom: undefined,
               clippedFrom: undefined,
-              contentFrame: undefined,
               placement: layer.placement && placementOf(operation.pos, layer.placement.documentTransforms),
             },
             cloneLayerSnapshot({ ...layer.snapshot, pos: { ...operation.pos }, source: operation.source })

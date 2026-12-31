@@ -1118,8 +1118,8 @@ function recordedRasterFrame(item: HistoryItem): { rasterFrame?: RasterFrame } {
   if (property.accessor || !isRasterFrame(property.value)) {
     throw new UnsupportedHistoryFeatureError('The recorded raster of a tool action is malformed', item.id);
   }
-  const { x, y, scaleX, scaleY, width, height } = property.value;
-  return { rasterFrame: Object.freeze({ x, y, scaleX, scaleY, width, height }) };
+  const { x, y, width, height, baseWidth, baseHeight } = property.value;
+  return { rasterFrame: Object.freeze({ x, y, width, height, baseWidth, baseHeight }) };
 }
 
 export function operationForTool(

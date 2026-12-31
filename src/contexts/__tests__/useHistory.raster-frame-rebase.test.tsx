@@ -1,7 +1,8 @@
 /**
- * A raster step records coordinates in the raster the layer had then. Switching an earlier History step off (or on) can
- * give the layer a raster with another origin, size or scale by the time the step replays (PEWORK-2027). The step must
- * then land at the same place in the document, or the switch must be refused with nothing changed.
+ * A raster step records coordinates in the raster the layer had then. Switching off (or on) an earlier History step that
+ * grew the layer gives that raster another origin by the time the step replays (PEWORK-2027). The step must then land at
+ * the same place in the document; a switch that would leave its whole work outside the layer is refused. After any other
+ * change of the raster the step replays on its recorded coordinates.
  *
  * Real store, History and processors over the harness's software canvas. The expected pixels are written out from the
  * base raster's formula, not read back from a replay.
@@ -17,13 +18,17 @@ import {
   docSnap,
   durableDifference,
   installCanvasGlobals,
+  installPaintStubs,
   mount,
+  perform,
   redo,
   releaseAll,
   run,
   sameDoc,
+  setDensity,
   shownRaster,
   toggle,
+  topLayerId,
   undo,
   type Hook,
 } from './pixel-history.harness.ts';
@@ -37,6 +42,7 @@ vi.mock('../layer-renderer.ts', async (importOriginal) => ({
 
 beforeEach(() => installCanvasGlobals());
 afterEach(() => {
+  setDensity(1);
   releaseAll();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -141,6 +147,20 @@ const laterSteps = [
       commit(hook, { toolName: 'invert', selection: pixelMask(at.x, at.y) }),
     // Base red at local (21, 10) is 10 + (321 % 200) = 131.
     expected: (pixels: Pixels) => pixels.set('41,20', `${255 - 131},235,225,255`),
+  },
+  {
+    name: 'clone stamp dab',
+    perform: (hook: Hook, at: { x: number; y: number }) =>
+      commit(hook, {
+        toolName: 'clone-stamp',
+        size: 1,
+        hardness: 100,
+        alpha: 1,
+        aligned: false,
+        source: { x: at.x - 5, y: at.y + 3 },
+        points: [at],
+      }),
+    expected: (pixels: Pixels) => pixels.set('41,20', pixels.get('36,23')!),
   },
   {
     name: 'second selection move',
@@ -275,11 +295,10 @@ async function expectRefused(hook: Hook, entry: string) {
   expect(after.selections).toBe(before.selections);
   expect(shownPixels(hook)).toEqual(pixels);
   // Refused because the step would not fit, not because something else failed on the way.
-  const causes = logged.mock.calls.flat().map((value) => (value as { cause?: unknown } | null)?.cause);
-  expect(causes.some((cause) => cause instanceof RasterFrameMismatchError)).toBe(true);
+  expect(logged.mock.calls.flat().some((value) => value instanceof RasterFrameMismatchError)).toBe(true);
 }
 
-describe('a switch that would cut or misplace a later edit is refused (PEWORK-2027)', () => {
+describe('a switch that leaves the whole of a later edit outside the layer is refused (PEWORK-2027)', () => {
   it('refuses when the later edit is in the pixels the growth added', async () => {
     const hook = mount('rebase-refuse-grown', BASE);
     const grow = await selectionMove(hook, { x: 20, y: 10 }, { x: -6, y: 0 });
@@ -308,16 +327,6 @@ describe('a switch that would cut or misplace a later edit is refused (PEWORK-20
     expect(await durableDifference(hook, id)).toEqual([]);
   });
 
-  it.each([
-    { name: 'evenly', width: 60, height: 40 },
-    { name: 'on one axis', width: 60, height: 20 },
-  ])('refuses to switch off a resize that scaled the raster $name under a point edit', async ({ width, height }) => {
-    const hook = mount(`rebase-refuse-resize-${width}-${height}`, BASE);
-    const resize = await commit(hook, { toolName: 'reposition', resize: { x: 20, y: 10, width, height } });
-    await commit(hook, fill('magic-eraser', 40, 10));
-    await expectRefused(hook, resize);
-  });
-
   it('switches a resize off under an edit that still lands, leaving it on the same layer pixel', async () => {
     const id = 'rebase-resize-inside';
     const hook = mount(id, BASE);
@@ -328,14 +337,6 @@ describe('a switch that would cut or misplace a later edit is refused (PEWORK-20
     expected.delete('30,15');
     expect(shownPixels(hook)).toEqual(expected);
     expect(await durableDifference(hook, id)).toEqual([]);
-  });
-
-  it('refuses to switch a growth off under an edit made after a later resize', async () => {
-    const hook = mount('rebase-growth-then-resize', BASE);
-    const grow = await selectionMove(hook, { x: 20, y: 10 }, { x: -6, y: 0 });
-    await commit(hook, { toolName: 'reposition', resize: { x: 14, y: 10, width: 72, height: 40 } });
-    await commit(hook, fill('magic-eraser', 54, 20));
-    await expectRefused(hook, grow);
   });
 
   it('control: a later step over the whole layer does not stop the resize being switched off', async () => {
@@ -351,16 +352,6 @@ describe('a switch that would cut or misplace a later edit is refused (PEWORK-20
     );
     expect(posOf(hook)).toEqual({ x: 20, y: 10, width: 30, height: 20 });
     expect(shownPixels(hook)).toEqual(expected);
-  });
-
-  it('refuses to switch off an Image Size under a point edit', async () => {
-    const hook = mount('rebase-refuse-image-size', BASE);
-    await run(() => {
-      hook.result.current.layers.applyImageSize({ width: 120, height: 120 }, 'nearest');
-    });
-    const imageSize = hook.result.current.store.history.at(-1)!.id;
-    await commit(hook, fill('magic-eraser', 42, 20));
-    await expectRefused(hook, imageSize);
   });
 });
 
@@ -390,24 +381,6 @@ it('replays an unchanged timeline of resizes, Image Size and a growth as it was 
   expect(shownPixels(hook)).toEqual(pixels);
 });
 
-it('keeps an edit made after Image Size in place when the growth before both is switched off', async () => {
-  const id = 'rebase-growth-image-size';
-  const hook = mount(id, BASE);
-  const grow = await selectionMove(hook, { x: 20, y: 10 }, { x: -6, y: 0 });
-  await resample(hook, 120, 120);
-  expect(posOf(hook)).toEqual({ x: 28, y: 20, width: 72, height: 40 });
-  await commit(hook, fill('magic-eraser', 54, 20));
-  const erased = '82,40';
-  expect(shownPixels(hook).has(erased)).toBe(false);
-  await toggle(hook, grow);
-  expect(posOf(hook)).toEqual({ x: 40, y: 20, width: 60, height: 40 });
-  const shown = shownPixels(hook);
-  // Image Size alone turns each base pixel into a block of four; the erase takes the block at (82, 40).
-  expect(shown.size).toBe(BASE.w * BASE.h * 4 - 4);
-  expect([erased, '83,40', '82,41', '83,41'].filter((at) => shown.has(at))).toEqual([]);
-  expect(await durableDifference(hook, id)).toEqual([]);
-});
-
 it('grows a later selection move from the recorded raster, as it grows any other', async () => {
   const id = 'rebase-windowed-growth';
   const hook = mount(id, BASE);
@@ -419,6 +392,253 @@ it('grows a later selection move from the recorded raster, as it grows any other
   expected.set('41,32', expected.get('41,29')!);
   expected.delete('41,29');
   expect(posOf(hook)).toEqual({ x: 20, y: 10, width: 30, height: 23 });
+  expect(shownPixels(hook)).toEqual(expected);
+  expect(await durableDifference(hook, id)).toEqual([]);
+});
+
+/** Fills everything but the moved pixels' leavings, whatever its color, from the pixel at (x, y). */
+const fillAll = (x: number, y: number) => ({ ...fill('paint-bucket', x, y), tolerance: 255, contiguous: false });
+
+const allRed = (): Pixels => new Map([...basePixels().keys()].map((at) => [at, '255,0,0,255']));
+
+const isDisabled = (hook: Hook, id: string) =>
+  Boolean(hook.result.current.store.history.find((item) => item.id === id)!.disabled);
+
+describe('a switch that is not refused (PEWORK-2027)', () => {
+  it('clips a fill of the whole layer that crossed the edge', async () => {
+    const id = 'rebase-clip-fill';
+    const hook = mount(id, BASE);
+    const grow = await selectionMove(hook, { x: 20, y: 10 }, { x: -6, y: 0 });
+    await commit(hook, fillAll(20, 10));
+    expect(shownPixels(hook).get('14,10')).toBe('255,0,0,255');
+    await toggle(hook, grow);
+    expect(posOf(hook)).toEqual({ x: 20, y: 10, width: 30, height: 20 });
+    expect(shownPixels(hook)).toEqual(allRed());
+    expect(await durableDifference(hook, id)).toEqual([]);
+  });
+
+  it('clips a gradient that crossed the edge and keeps the rest where it was', async () => {
+    const id = 'rebase-clip-gradient';
+    const hook = mount(id, BASE);
+    const grow = await selectionMove(hook, { x: 20, y: 10 }, { x: -6, y: 0 });
+    await commit(hook, {
+      toolName: 'gradient',
+      type: 'linear',
+      from: { x: 0, y: 0 },
+      to: { x: 36, y: 0 },
+      colorA: '#000000',
+      colorB: '#ffffff',
+      alpha: 1,
+    });
+    const live = shownPixels(hook);
+    await toggle(hook, grow);
+    const shown = shownPixels(hook);
+    expect(shown.size).toBe(BASE.w * BASE.h);
+    expect([...shown].filter(([at, pixel]) => live.get(at) !== pixel)).toEqual([]);
+    expect(await durableDifference(hook, id)).toEqual([]);
+  });
+
+  it('accepts a fill repeated over its own work, which changed nothing when it was made', async () => {
+    const hook = mount('rebase-repeat', BASE);
+    const grow = await selectionMove(hook, { x: 49, y: 10 }, { x: 6, y: 0 });
+    await commit(hook, fillAll(0, 0));
+    await commit(hook, fillAll(35, 0));
+    await toggle(hook, grow);
+    expect(isDisabled(hook, grow)).toBe(true);
+    expect(shownPixels(hook)).toEqual(allRed());
+  });
+
+  it('accepts a click in the added pixels that changed nothing when it was made', async () => {
+    const hook = mount('rebase-idle-click', BASE);
+    const grow = await selectionMove(hook, { x: 20, y: 10 }, { x: -6, y: 0 });
+    // The moved pixel already has this color.
+    await commit(hook, { ...fill('paint-bucket', 0, 0), color: '#0a141e' });
+    await toggle(hook, grow);
+    expect(isDisabled(hook, grow)).toBe(true);
+    expect(shownPixels(hook)).toEqual(basePixels());
+  });
+
+  it('accepts a fill from the added pixels whose work reached into the layer', async () => {
+    const hook = mount('rebase-reaches-in', BASE);
+    const grow = await selectionMove(hook, { x: 20, y: 10 }, { x: -6, y: 0 });
+    // The transparent strip and the hole the moved pixel left; neither is there without the growth.
+    await commit(hook, fill('paint-bucket', 1, 1));
+    expect(shownPixels(hook).get('20,10')).toBe('255,0,0,255');
+    await toggle(hook, grow);
+    expect(isDisabled(hook, grow)).toBe(true);
+    expect(shownPixels(hook)).toEqual(basePixels());
+  });
+
+  it('never stops a redo, nor a later switch of a step that is not to blame', async () => {
+    const id = 'rebase-redo';
+    const hook = mount(id, BASE);
+    const erase = await commit(hook, fill('magic-eraser', 5, 5));
+    const grow = await selectionMove(hook, { x: 20, y: 10 }, { x: -6, y: 0 });
+    await commit(hook, fill('paint-bucket', 0, 0));
+    const tip = hook.result.current.store.historyIndex;
+    await undo(hook);
+    await toggle(hook, grow);
+    expect(isDisabled(hook, grow)).toBe(true);
+    await redo(hook);
+    expect(hook.result.current.store.historyIndex).toBe(tip);
+    const erased = basePixels();
+    erased.delete('25,15');
+    expect(shownPixels(hook)).toEqual(erased);
+    expect(await durableDifference(hook, id)).toEqual([]);
+
+    await toggle(hook, erase);
+    expect(shownPixels(hook)).toEqual(basePixels());
+  });
+});
+
+type Step = (hook: Hook) => Promise<unknown>;
+
+const act =
+  (spec: Parameters<typeof perform>[1]): Step =>
+  (hook) =>
+    perform(hook, spec);
+const edit =
+  (args: unknown): Step =>
+  (hook) =>
+    run(() => hook.result.current.layers.updateLayerByTool({ id: topLayerId(hook), toolArgs: args as ToolArgs }));
+/** Moves the top left corner of the layer out by `dx`, which grows it on the left. */
+const growLeft =
+  (id: string, dx = -6): Step =>
+  async (hook) => {
+    await perform(hook, { k: 'select', id, fx1: 0, fy1: 0, fx2: 0.1, fy2: 0.1, feather: 0 });
+    await perform(hook, { k: 'selmove', dx, dy: 0 });
+  };
+
+/**
+ * Cases where growth is not all that differs, or the layer keeps a finer raster. The step then replays on its recorded
+ * coordinates, exactly as one recorded before steps carried their raster.
+ */
+const unmapped: { name: string; density?: number; before?: Step[]; off: Step; after: Step[] }[] = [
+  {
+    name: 'a flip after the growth',
+    off: growLeft('g'),
+    after: [act({ k: 'flip' }), edit(fill('magic-eraser', 4, 9))],
+  },
+  {
+    name: 'a rotated crop after the growth',
+    off: growLeft('g'),
+    after: [act({ k: 'crop', angle: 90, inset: 2 }), edit(fill('magic-eraser', 9, 9))],
+  },
+  {
+    name: 'a flip after the growth and more growth after it',
+    off: growLeft('g'),
+    after: [act({ k: 'flip' }), growLeft('h', -4), edit(fill('magic-eraser', 9, 9))],
+  },
+  {
+    name: 'a flip after the second of two growths',
+    before: [growLeft('a', -3)],
+    off: growLeft('g'),
+    after: [act({ k: 'flip' }), edit(fill('magic-eraser', 9, 9))],
+  },
+  {
+    name: 'a resize after the second of two growths',
+    before: [growLeft('a', -3)],
+    off: growLeft('g'),
+    after: [act({ k: 'resize', x: 5, y: 5, w: 50, h: 40 }), edit(fill('magic-eraser', 14, 9))],
+  },
+  {
+    name: 'Image Size and a growth that only happens without the first',
+    off: growLeft('g'),
+    after: [
+      act({ k: 'imageSize', w: 90, h: 90 }),
+      act({ k: 'select', id: 'h', fx1: 0, fy1: 0.5, fx2: 0.1, fy2: 0.6, feather: 0 }),
+      act({ k: 'selmove', dx: -4, dy: 0 }),
+      edit(fill('magic-eraser', 14, 9)),
+    ],
+  },
+  {
+    name: 'a taper after the growth',
+    off: growLeft('g'),
+    after: [edit({ toolName: 'transform', trapezoid: 20 }), edit(fill('magic-eraser', 15, 9))],
+  },
+  {
+    name: 'a resize after the growth',
+    off: growLeft('g'),
+    after: [act({ k: 'resize', x: 5, y: 5, w: 50, h: 40 }), edit(fill('magic-eraser', 14, 9))],
+  },
+  {
+    name: 'Image Size after the growth',
+    off: growLeft('g'),
+    after: [act({ k: 'imageSize', w: 90, h: 90 }), edit(fill('magic-eraser', 14, 9))],
+  },
+  {
+    name: 'a rotated crop switched off before a fill',
+    off: act({ k: 'crop', angle: 90, inset: 2 }),
+    after: [edit(fillAll(25, 5))],
+  },
+  {
+    name: 'a resize switched off under an edit outside the smaller layer',
+    off: act({ k: 'resize', x: 0, y: 0, w: 60, h: 40 }),
+    after: [edit(fill('magic-eraser', 50, 30)), edit(fill('magic-eraser', 50, 30))],
+  },
+  {
+    name: 'a layer with a finer raster than its size',
+    density: 2,
+    before: [act({ k: 'newDraw', x: 10, y: 8, w: 20, h: 12 })],
+    off: growLeft('g'),
+    after: [
+      edit({
+        toolName: 'gradient',
+        type: 'linear',
+        from: { x: 4, y: 0 },
+        to: { x: 20, y: 0 },
+        colorA: '#000000',
+        colorB: '#ffffff',
+        alpha: 1,
+      }),
+    ],
+  },
+];
+
+it.each(unmapped)('replays a later step on its recorded coordinates: $name (PEWORK-2027)', async (scenario) => {
+  const { density = 1, before = [], off, after } = scenario;
+  setDensity(density);
+  // The software canvas cannot run the shape renderer that makes the finer raster.
+  if (density > 1) installPaintStubs();
+  const id = `rebase-unmapped-${scenario.name}`;
+  const hook = mount(id, BASE);
+  for (const step of before) await step(hook);
+  await off(hook);
+  const switched = hook.result.current.store.history.at(-1)!.id;
+  for (const step of after) await step(hook);
+  await toggle(hook, switched);
+  expect(isDisabled(hook, switched)).toBe(true);
+  expect(await durableDifference(hook, id)).toEqual([]);
+  const got = docSnap(hook);
+
+  // Without the recorded rasters there is nothing to follow: the same history replays the args as they are.
+  const { history, historyIndex } = hook.result.current.store;
+  const plain = history.map(({ rasterFrame: _, ...item }) => item);
+  await run(() => hook.result.current.history.resetHistoryTo(historyIndex, plain));
+  expect(hook.result.current.store.history.some((item) => item.rasterFrame)).toBe(false);
+  expect(sameDoc(got, docSnap(hook))).toBeNull();
+});
+
+it('follows a growth made after a flip, on a layer that had grown before it (PEWORK-2027)', async () => {
+  const id = 'rebase-growth-after-flip';
+  const hook = mount(id, BASE);
+  await growLeft('g')(hook);
+  // The flip stays an operation until the next raster edit, so these pixels are still unflipped, over x 14 to 49.
+  const unflipped = shownPixels(hook);
+  await perform(hook, { k: 'flip' });
+  await growLeft('h', -4)(hook);
+  const grow = hook.result.current.store.history.at(-1)!.id;
+  expect(posOf(hook)).toEqual({ x: 10, y: 10, width: 40, height: 20 });
+  await commit(hook, fill('magic-eraser', 9, 9));
+  await toggle(hook, grow);
+  const expected: Pixels = new Map(
+    [...unflipped].map(([at, pixel]) => {
+      const [x, y] = at.split(',').map(Number);
+      return [`${63 - x!},${y}`, pixel];
+    })
+  );
+  expect(expected.delete('19,19')).toBe(true);
+  expect(posOf(hook)).toEqual({ x: 14, y: 10, width: 36, height: 20 });
   expect(shownPixels(hook)).toEqual(expected);
   expect(await durableDifference(hook, id)).toEqual([]);
 });

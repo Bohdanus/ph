@@ -145,28 +145,23 @@ type Entry =
       dx: number;
       dy: number;
       outline: { x: number; y: number };
-      /** The raster the rect was recorded in: its growth offset and size. */
-      recorded: { ix: number; iy: number; w: number; h: number };
+      /** How far growth had moved the origin of the raster the rect was recorded in. */
+      recorded: { ix: number; iy: number };
     };
 
 function modelApply(m: Model, e: Entry, selectionExists: boolean): Model {
   if (e.kind === 'pos') return { ...m, x: e.x, y: e.y };
-  // selected pixels: opaque pixels inside the recorded rect, at the same place in the document whatever growth came
-  // or went before it (PEWORK-2027), and only within the raster it was recorded in once that differs
-  const dx = (m.ix ?? 0) - e.recorded.ix;
-  const dy = (m.iy ?? 0) - e.recorded.iy;
-  const direct = !dx && !dy && m.w >= e.recorded.w && m.h >= e.recorded.h;
-  const left = direct ? e.rect.x : Math.max(e.rect.x, 0) + dx;
-  const top = direct ? e.rect.y : Math.max(e.rect.y, 0) + dy;
-  const right = direct ? e.rect.x + e.rect.w : Math.min(e.rect.x + e.rect.w, e.recorded.w) + dx;
-  const bottom = direct ? e.rect.y + e.rect.h : Math.min(e.rect.y + e.rect.h, e.recorded.h) + dy;
+  // selected pixels: opaque pixels inside the recorded rect, which growth switched off or on since carries along
+  // (PEWORK-2027), intersected with the layer
+  const left = e.rect.x + (m.ix ?? 0) - e.recorded.ix;
+  const top = e.rect.y + (m.iy ?? 0) - e.recorded.iy;
   const moved: { x: number; y: number }[] = [];
   let partial = !!m.partial;
   for (let y = 0; y < m.h; y++)
     for (let x = 0; x < m.w; x++) {
       if (m.px[(y * m.w + x) * 4 + 3] === 0) continue;
-      const overlapX = Math.min(x + 1, right) - Math.max(x, left);
-      const overlapY = Math.min(y + 1, bottom) - Math.max(y, top);
+      const overlapX = Math.min(x + 1, left + e.rect.w) - Math.max(x, left);
+      const overlapY = Math.min(y + 1, top + e.rect.h) - Math.max(y, top);
       if (overlapX <= 0 || overlapY <= 0) continue;
       if (overlapX < 1 || overlapY < 1) partial = true;
       moved.push({ x, y });
@@ -444,7 +439,7 @@ async function runSeed(seed: number, frac: boolean, results: Result[], stats: Re
           dx,
           dy,
           outline,
-          recorded: { ix: model.ix ?? 0, iy: model.iy ?? 0, w: live.w, h: live.h },
+          recorded: { ix: model.ix ?? 0, iy: model.iy ?? 0 },
         });
       }
       ids.push(hook.result.current.store.history.at(-1)!.id);
