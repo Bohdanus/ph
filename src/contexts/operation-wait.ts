@@ -1,4 +1,7 @@
-import type { HeldOperation } from './open-physical-scope.ts';
+import type { EditorOperation } from './editor-authority.ts';
+
+/** What the wait needs of a command's operation: it asks whether it still waits, is told when it is ready, and releases itself. */
+type WaitedOperation = Pick<EditorOperation, 'isHeld' | 'pending' | 'whenReady' | 'release'>;
 
 /**
  * How the wait of a command for the page ended (PEWORK-1672, PEMSG-10964, PEMSG-11124):
@@ -44,7 +47,7 @@ const timeout = (ms: number, fn: () => void) => {
  * may succeed once it has settled. The deadline is judged again where the command would begin: a `ready` notice that arrives after
  * the budget has gone is a `deadline`, because no new native work may start past it.
  */
-export function waitForOperation(held: HeldOperation, options: OperationWaitOptions = {}): OperationWait {
+export function waitForOperation(held: WaitedOperation, options: OperationWaitOptions = {}): OperationWait {
   const now = options.now ?? monotonicNow;
   const schedule = options.schedule ?? timeout;
   const budget = options.deadlineMs ?? OPERATION_WAIT_DEADLINE_MS;
