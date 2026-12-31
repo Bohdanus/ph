@@ -8,11 +8,42 @@ const git = (root, args, input) =>
 const paths = (output) => output.split('\0').filter(Boolean);
 
 /**
+ * `git status` does not look at an index entry marked assume-unchanged or skip-worktree, so a modified file behind either
+ * flag passes every cleanliness check, stays in place from checkout to checkout and can get an innocent commit blamed.
+ * A sparse checkout is refused too: the tests would judge commits on a tree with files left out. `core.ignorestat` makes
+ * git set assume-unchanged itself at the next checkout. Flags and settings are the user's, so nothing here changes one.
+ */
+export function assertNoHiddenIndexEntries(root) {
+  const setting = (name) => git(root, ['config', '--default', 'false', '--bool', name]).trim() === 'true';
+  if (setting('core.ignorestat')) {
+    throw new Error(
+      'core.ignorestat is true, so git marks the files it checks out assume-unchanged and git status cannot see changes ' +
+        'to them; refusing to move the checkout. Bisect in a separate clean clone without that setting.'
+    );
+  }
+  // `ls-files -v` tags an assume-unchanged entry with a lower-case letter and a skip-worktree one with `S` (`s`: both).
+  const hidden = paths(git(root, ['ls-files', '-v', '-z'])).filter(
+    (entry) => entry[0] === 'S' || entry[0] !== entry[0].toUpperCase()
+  );
+  if (!hidden.length) return;
+  const [tag, path] = [hidden[0][0], JSON.stringify(hidden[0].slice(2))];
+  const others = hidden.length > 1 ? ` (${hidden.length - 1} more entries are flagged)` : '';
+  const why =
+    tag === 'S' && setting('core.sparseCheckout')
+      ? `skip-worktree by sparse checkout${others}, so tests would run on a partial tree and git status cannot vouch for it; ` +
+        'refusing to move the checkout. Bisect in a separate full clone.'
+      : `${tag === 'S' ? 'skip-worktree' : 'assume-unchanged'}${others}, so git status cannot see changes to it; ` +
+        'refusing to move the checkout. Bisect in a separate clean clone.';
+  throw new Error(`Index entry ${path} is marked ${why} This runner never clears index flags.`);
+}
+
+/**
  * Git may overwrite ignored files during bisect checkout. Conservatively check every path
  * present in the starting trees or changed anywhere in the range before allowing a move.
  * Recheck after each test, since the test itself may have created an untracked file.
  */
 export function assertBisectCheckoutSafe(root, { good, bad, originalCommit }) {
+  assertNoHiddenIndexEntries(root);
   if (git(root, ['status', '--porcelain', '--untracked-files=no']).trim()) {
     throw new Error('Tracked files changed; refusing to move the checkout');
   }

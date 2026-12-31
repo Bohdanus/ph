@@ -1080,3 +1080,217 @@ describe('what the runner must not follow or believe (PEWORK-1174)', () => {
     expect(readFileSync(join(repo.dir, 'broken'), 'utf8')).toBe('private bytes');
   });
 });
+
+/**
+ * c1 adds check.sh, which passes; c3 makes it read settings.txt, which holds "ok" in every commit; c5 adds the real
+ * bug (`broken`). With settings.txt edited behind an index flag, c1 still passes, c5 still fails and c3 is blamed.
+ */
+function makeReadingRepo() {
+  const dir = track(makeTempDir('ph-ci-hidden-'));
+  git(dir, ['init', '-q', '-b', 'main']);
+  git(dir, ['config', 'core.autocrlf', 'false']); // a CR in check.sh or settings.txt would fail every commit
+  writeFileSync(join(dir, 'settings.txt'), 'ok\n');
+  writeFileSync(join(dir, 'check.sh'), 'true\n');
+  const shas = [];
+  for (let n = 1; n <= 6; n++) {
+    writeFileSync(join(dir, 'step.txt'), `${n}\n`);
+    if (n === 3) writeFileSync(join(dir, 'check.sh'), 'grep -qx ok settings.txt\n');
+    if (n === 5) writeFileSync(join(dir, 'broken'), 'x\n');
+    git(dir, ['add', '-A']);
+    git(dir, ['commit', '-q', '-m', `commit ${n}`]);
+    shas.push(head(dir));
+  }
+  return { dir, shas, good: shas[0], bad: shas[5], culprit: shas[4] };
+}
+
+const READING_TEST = 'sh check.sh && test ! -f broken';
+const EDITED = 'edited where git status cannot see it\n';
+const settingsIn = (dir) => readFileSync(join(dir, 'settings.txt'), 'utf8');
+const tagOfSettings = (dir) => git(dir, ['ls-files', '-v', '--', 'settings.txt']).stdout.slice(0, 1);
+const statusOf = (dir) => git(dir, ['status', '--porcelain', '--untracked-files=no']).stdout;
+
+const HIDING_FLAGS = [
+  { name: 'assume-unchanged', flags: ['--assume-unchanged'], tag: 'h', says: /assume-unchanged/ },
+  { name: 'skip-worktree', flags: ['--skip-worktree'], tag: 'S', says: /skip-worktree/ },
+  { name: 'both flags', flags: ['--assume-unchanged', '--skip-worktree'], tag: 's', says: /assume-unchanged/ },
+];
+
+function hide(dir, flags = ['--assume-unchanged']) {
+  for (const flag of flags) git(dir, ['update-index', flag, 'settings.txt']);
+  writeFileSync(join(dir, 'settings.txt'), EDITED);
+}
+
+/** A test script that sets the flag and edits the file on its first run only, and counts its runs outside the repo. */
+function hidingScript(counterPath, flag = '--assume-unchanged') {
+  return (
+    `c='${counterPath}'; n=$(cat "$c" 2>/dev/null || echo 0); echo $((n + 1)) > "$c"; ` +
+    `if [ "$n" -eq 0 ]; then git update-index ${flag} settings.txt; echo changed > settings.txt; fi; test ! -f broken`
+  );
+}
+
+const newCounter = () => join(track(makeTempDir('ph-ci-counter-')), 'n');
+const runsIn = (counterPath) => readFileSync(counterPath, 'utf8').trim();
+
+describe('index entries git status cannot see (PEWORK-1174)', () => {
+  it('a clean checkout still finds the commit that introduced the bug', () => {
+    const repo = makeReadingRepo();
+    const ctx = makeContext(repo.dir);
+    bisectStart({ good: repo.good, bad: repo.bad, testScript: READING_TEST, verifyEndpoints: true }, ctx);
+    bisectRun(ctx);
+    expect(readConfig(ctx).firstBadCommit).toBe(repo.culprit);
+    bisectReset(ctx);
+  });
+
+  describe.each(HIDING_FLAGS)('$name set before the start', ({ flags, tag, says }) => {
+    it.each([false, true])('refuses before anything is checked out or written (verify=%s)', (verify) => {
+      const repo = makeReadingRepo();
+      const ctx = makeContext(repo.dir);
+      hide(repo.dir, flags);
+      expect(statusOf(repo.dir)).toBe(''); // the premise: a clean-looking tree
+      const runs = newCounter();
+
+      const error = thrownBy(() =>
+        bisectStart(
+          {
+            good: repo.good,
+            bad: repo.bad,
+            testScript: `echo x >> '${runs}'; ${READING_TEST}`,
+            verifyEndpoints: verify,
+            autoRun: true,
+          },
+          ctx
+        )
+      );
+
+      expect(error?.message).toContain('"settings.txt"');
+      expect(error.message).toMatch(says);
+      expect(error.message).toMatch(/separate (clean|full) clone/);
+      expect(existsSync(runs)).toBe(false);
+      expect(existsSync(ctx.stateDir)).toBe(false);
+      expect(isBisecting(repo.dir)).toBe(false);
+      expect(head(repo.dir)).toBe(repo.bad);
+      expect(branch(repo.dir)).toBe('main');
+      expect(settingsIn(repo.dir)).toBe(EDITED);
+      expect(tagOfSettings(repo.dir)).toBe(tag); // the flag is the user's: still set
+    });
+  });
+
+  it.each(['continue', 'run', 'replay', 'reset'])('refuses "%s" when a flag appears after the start', (command) => {
+    const repo = makeReadingRepo();
+    const ctx = makeContext(repo.dir);
+    bisectStart({ good: repo.good, bad: repo.bad, testScript: READING_TEST }, ctx);
+    hide(repo.dir);
+    const before = { head: head(repo.dir), log: git(repo.dir, ['bisect', 'log']).stdout };
+    const commands = {
+      continue: () => bisectContinue('good', ctx),
+      run: () => bisectRun(ctx),
+      replay: () => bisectReplay(ctx),
+      reset: () => bisectReset(ctx),
+    };
+
+    expect(commands[command]).toThrow(/"settings\.txt" is marked assume-unchanged/);
+
+    expect(head(repo.dir)).toBe(before.head);
+    expect(git(repo.dir, ['bisect', 'log']).stdout).toBe(before.log);
+    expect(existsSync(join(ctx.stateDir, 'bisect-test.sh'))).toBe(false);
+    expect(answersIn(ctx)).toEqual([]);
+    expect(settingsIn(repo.dir)).toBe(EDITED);
+    expect(tagOfSettings(repo.dir)).toBe('h');
+  });
+
+  describe.each(HIDING_FLAGS.slice(0, 2))('$name set by the test itself', ({ flags: [flag], tag }) => {
+    it.each([1, 2])('"run" gives no verdict and runs no further trial (repeat=%s)', (repeat) => {
+      const repo = makeReadingRepo();
+      const ctx = makeContext(repo.dir);
+      const runs = newCounter();
+      bisectStart({ good: repo.good, bad: repo.bad, testScript: hidingScript(runs, flag), repeat }, ctx);
+      const tested = head(repo.dir);
+
+      expect(() => bisectRun(ctx)).toThrow(/without a result .*settings\.txt/);
+
+      expect(runsIn(runs)).toBe('1');
+      expect(head(repo.dir)).toBe(tested);
+      expect(readConfig(ctx).firstBadCommit).toBeUndefined();
+      expect(settingsIn(repo.dir)).toBe('changed\n');
+      expect(tagOfSettings(repo.dir)).toBe(tag);
+    });
+
+    it.each([1, 2])('auto-run records no answer and runs no further trial (repeat=%s)', (repeat) => {
+      const repo = makeReadingRepo();
+      const ctx = makeContext(repo.dir);
+      const runs = newCounter();
+
+      expect(() =>
+        bisectStart(
+          { good: repo.good, bad: repo.bad, testScript: hidingScript(runs, flag), autoRun: true, repeat },
+          ctx
+        )
+      ).toThrow(/settings\.txt/);
+
+      expect(runsIn(runs)).toBe('1');
+      expect(answersIn(ctx)).toEqual([]);
+      expect(settingsIn(repo.dir)).toBe('changed\n');
+      expect(tagOfSettings(repo.dir)).toBe(tag);
+    });
+
+    it.each([1, 2])('endpoint verification stops at the first trial and leaves the checkout (repeat=%s)', (repeat) => {
+      const repo = makeReadingRepo();
+      const runs = newCounter();
+
+      expect(() =>
+        verifyEndpoints(
+          { good: repo.good, bad: repo.bad, testScript: hidingScript(runs, flag), repeat },
+          makeContext(repo.dir)
+        )
+      ).toThrow(/settings\.txt.*could not be restored/s);
+
+      expect(runsIn(runs)).toBe('1');
+      expect(head(repo.dir)).toBe(repo.good);
+      expect(settingsIn(repo.dir)).toBe('changed\n');
+      expect(tagOfSettings(repo.dir)).toBe(tag);
+    });
+  });
+
+  it('refuses a sparse checkout that leaves files out, and says to use a full clone', () => {
+    const repo = makeReadingRepo();
+    mkdirSync(join(repo.dir, 'docs'));
+    writeFileSync(join(repo.dir, 'docs', 'note.md'), 'note\n');
+    git(repo.dir, ['add', '-A']);
+    git(repo.dir, ['commit', '-q', '-m', 'docs']);
+    mkdirSync(join(repo.dir, 'src'));
+    git(repo.dir, ['sparse-checkout', 'set', 'src']);
+    expect(existsSync(join(repo.dir, 'docs', 'note.md'))).toBe(false);
+    const ctx = makeContext(repo.dir);
+
+    expect(() => bisectStart({ good: repo.good, bad: repo.bad, testScript: 'true' }, ctx)).toThrow(
+      /"docs\/note\.md" is marked skip-worktree by sparse checkout.*separate full clone/
+    );
+
+    expect(isBisecting(repo.dir)).toBe(false);
+    expect(existsSync(join(repo.dir, 'docs', 'note.md'))).toBe(false);
+  });
+
+  it('accepts a sparse checkout that leaves nothing out', () => {
+    const repo = makeReadingRepo();
+    git(repo.dir, ['sparse-checkout', 'set', 'src']); // only root files are tracked, and cone mode keeps all of them
+    const ctx = makeContext(repo.dir);
+    bisectStart({ good: repo.good, bad: repo.bad, testScript: READING_TEST }, ctx);
+    bisectRun(ctx);
+    expect(readConfig(ctx).firstBadCommit).toBe(repo.culprit);
+    bisectReset(ctx);
+  });
+
+  it('refuses core.ignorestat, under which git sets assume-unchanged itself at each checkout', () => {
+    const repo = makeReadingRepo();
+    git(repo.dir, ['config', 'core.ignorestat', 'true']);
+    const ctx = makeContext(repo.dir);
+
+    expect(() =>
+      bisectStart({ good: repo.good, bad: repo.bad, testScript: READING_TEST, verifyEndpoints: true }, ctx)
+    ).toThrow(/core\.ignorestat/);
+
+    expect(head(repo.dir)).toBe(repo.bad);
+    expect(branch(repo.dir)).toBe('main');
+    expect(isBisecting(repo.dir)).toBe(false);
+  });
+});
