@@ -255,4 +255,55 @@ describe('a failed resize in a batch of overlays at different ratios (PEWORK-195
       expect(after.owed || after.size.join('x') === '6x6').toBe(true);
     }
   );
+
+  /** Every byte left is taken, so A's growth is refused its memory: A keeps its scale, B is resized all the same. */
+  function growWithoutMemory(how?: 'throws' | 'is ignored') {
+    const { a, b, grow } = mixed();
+    const rest = ledger.tryReserve(ledger.snapshot().availableBytes);
+    if (!rest.ok) throw new Error('the pressure did not fit');
+    let refused = 0;
+    if (how) {
+      intercept(b.canvas, 'height', (v, write) => {
+        if (v !== 8) return write();
+        refused++;
+        if (how === 'throws') throw new Error('growth failed');
+      });
+    }
+    let escaped = false;
+    try {
+      grow();
+    } catch {
+      escaped = true;
+    } finally {
+      rest.reservation.fail();
+    }
+    expect(refused).toBe(how ? 1 : 0);
+    return { a: size(a.canvas), b: size(b.canvas), escaped, owed: openPhysicalScope().hasUnsettledMemory() };
+  }
+
+  it('keeps A at its scale and resizes B when the memory is refused and nothing fails', () => {
+    expect(growWithoutMemory()).toEqual({ a: [4, 4], b: [8, 8], escaped: false, owed: false });
+  });
+
+  it.each([
+    ['throws', true],
+    ['is ignored', false],
+  ] as const)(
+    'PEWORK-1951, as it is today: with the memory refused, B is left half resized when its height %s',
+    (how, escaped) => {
+      expect(growWithoutMemory(how)).toMatchObject({ b: [8, 6], escaped, owed: false });
+    }
+  );
+
+  // The refused path has no check and no rollback of its own: once it has, make this ordinary and delete the case above.
+  it.fails.each(['throws', 'is ignored'] as const)(
+    'PEWORK-1951: with the memory refused, B is restored or remembered when its height %s',
+    (how) => {
+      const after = growWithoutMemory(how);
+      expect({ escaped: after.escaped, safe: after.owed || after.b.join('x') === '6x6' }).toEqual({
+        escaped: false,
+        safe: true,
+      });
+    }
+  );
 });

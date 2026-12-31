@@ -13,7 +13,7 @@ import { useDevicePixelRatio } from '../../../hooks/useDevicePixelRatio.ts';
 import { isLightColor } from '../../../util/color.ts';
 import { useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
 import { useStore } from '../../../contexts/StoreContext.tsx';
-import { drawToolPreview } from '../tool-preview.ts';
+import { drawToolPreview, previewLineDash } from '../tool-preview.ts';
 import type { Point } from '../../../contexts/general-types.ts';
 import {
   AIRBRUSH_INTERVAL_MS,
@@ -182,6 +182,7 @@ const Draw: React.FC<{}> = () => {
       color,
       points: arcPoints,
       lineWidth: args.lineWidth * dpr,
+      lineDash: previewLineDash(args.lineDash, dpr),
       ...(penType === 'spray' ? { pointTimes: arcPoints.map((_, index) => index * AIRBRUSH_INTERVAL_MS) } : {}),
     };
 
