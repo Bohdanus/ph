@@ -18,6 +18,7 @@ import { resetOpenPhysicalScopeForTests, openPhysicalScope } from '../../../../c
 import type { ToolArgs } from '../../../../contexts/tool-types.ts';
 import { toolProcessors, type ToolResult } from '../../../../tools/toolProcessors.ts';
 import { NEW_LAYER_ACTION, OPEN_DOCUMENT_ACTION } from '../../../../util/constants.ts';
+import { TextRasterInitError } from '../../../../tools/text.ts';
 import Text from '../Text.tsx';
 
 type Probe = {
@@ -243,6 +244,33 @@ describe('what a refused Text Commit tells the user (PEWORK-1807)', () => {
     expectNotice(REFUSED);
     expect(draftText()).toBe('Changed');
     expect(live().store.history).toBe(historyBefore);
+  });
+
+  it('explains a raster that cannot be initialised without an uncaught error, and retries', () => {
+    mount();
+    processor.mockImplementationOnce(() => {
+      throw new TextRasterInitError();
+    });
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const caught = vi.fn((event: ErrorEvent) => event.preventDefault());
+    window.addEventListener('error', caught);
+    try {
+      commit();
+    } finally {
+      window.removeEventListener('error', caught);
+    }
+
+    expect(caught).not.toHaveBeenCalled();
+    expect(errors).not.toHaveBeenCalled();
+    expect(warned).toHaveBeenCalledWith(expect.any(TextRasterInitError));
+    expectNotice(REFUSED);
+    expect(draftText()).toBe('Hello');
+    errors.mockRestore();
+    warned.mockRestore();
+
+    commit();
+    expect(layerIds()).toHaveLength(1);
   });
 
   it('says why when the create throws, and still surfaces the error', () => {

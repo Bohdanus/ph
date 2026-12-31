@@ -20,6 +20,7 @@ import { isDocumentGestureOpen } from '../../../hooks/document-gesture.ts';
 import { isTextToolArgs } from '../../../util/typeGuards.ts';
 import FontSelect from './FontSelect.tsx';
 import {
+  TextRasterInitError,
   AUTO_LEADING,
   FONT_SIZE_MAX,
   FONT_SIZE_MIN,
@@ -396,9 +397,17 @@ const Text: React.FC<{}> = () => {
       try {
         created = createLayerFromTool({ args: committedArgs });
       } catch (error) {
-        // Thrown on, keeping its diagnostics. An accepted layer spends the draft, so a retry cannot add it twice.
+        // An accepted layer spends the draft, so a retry cannot add it twice.
         if (accepted()) finishApply();
-        else refuseApply();
+        else {
+          refuseApply();
+          // The expected failure is explained beside the draft, so it goes no further than the console.
+          if (error instanceof TextRasterInitError) {
+            console.warn(error);
+            return;
+          }
+        }
+        // Anything else is thrown on, keeping its diagnostics.
         throw error;
       }
       // A refused create (null: stale document, open gesture, stale render snapshot) made no layer. Consuming
