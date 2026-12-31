@@ -416,7 +416,12 @@ memory stays owed after one more retry. While an optional holder (a background p
 is still composing, the operation is pending: it holds the page, admits no producer and
 attaches no child, and `whenReady` tells its one waiter, from a microtask and not while a
 release callback runs, when the holder has let go (`ready`), when unsettled memory is owed
-(`debt`) or when it was released or the page was reset (`ended`). It is not a queue: a second
+(`debt`) or when it was released or the page was reset (`ended`). The promotion is judged once:
+every observer is told that same answer, so a debt that was owed is not turned into `ready` by
+a later observer, and an operation released between the notice being queued and delivered is
+told `ended`, never a stale `ready`. The authority rechecks, after the page answers, that the
+Store was not unmounted (or remounted) meanwhile, and ends the operation it just took if so.
+It is not a queue: a second
 operation is refused, and releasing a pending one removes only itself, never the holder it
 waited for. The page says it is idle only when no heavy entry remains. A Store's authority
 owns its operation and ends it on unmount. No production code takes one yet (PEWORK-1672).
