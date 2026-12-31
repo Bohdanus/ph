@@ -1457,6 +1457,42 @@ describe('buildFailureSignatureBisectScript', () => {
     expect(spawnSync('bash', ['-c', bad], { encoding: 'utf8' })).toMatchObject({ status: 1 });
     expect(spawnSync('bash', ['-c', good], { encoding: 'utf8' })).toMatchObject({ status: 125 });
   });
+
+  const marker = 'selected failure marker';
+  const exitOf = (command) =>
+    spawnSync('bash', ['-c', buildFailureSignatureBisectScript(command, marker)], { encoding: 'utf8' }).status;
+
+  it.each([
+    // test exit, verdict with the signature printed, verdict without it
+    [0, 125, 0],
+    [1, 1, 125],
+    [2, 125, 125],
+    [3, 125, 125],
+    [42, 125, 125],
+    [123, 125, 125],
+    [124, 128, 128],
+    [125, 125, 125],
+    [126, 128, 128],
+    [127, 128, 128],
+    [130, 130, 130],
+    [143, 143, 143],
+  ])('judges exit %i as %i with the signature and %i without it', (status, matching, unrelated) => {
+    expect(exitOf(`printf '%s\\n' '${marker}'; exit ${status}`)).toBe(matching);
+    expect(exitOf(`printf 'other output\\n'; exit ${status}`)).toBe(unrelated);
+  });
+
+  it('gives no verdict for a missing executable or a signalled shell that printed the signature', () => {
+    expect(exitOf(`printf '%s\\n' '${marker}'; ph-no-such-command`)).toBe(128);
+    expect(exitOf(`printf '%s\\n' '${marker}'; kill -TERM $$`)).toBe(143);
+  });
+
+  it('reads the signature from stderr as well', () => {
+    expect(exitOf(`printf '%s\\n' '${marker}' >&2; exit 1`)).toBe(1);
+  });
+
+  it('refuses a signature of several lines, which grep would read as alternatives', () => {
+    expect(() => buildFailureSignatureBisectScript('npm test', 'first\nsecond')).toThrow(/single line/);
+  });
 });
 
 describe('runBisectForPush', () => {
@@ -1718,6 +1754,79 @@ describe('runBisectForPush', () => {
 
     expect(result).toMatchObject({ status: 'unavailable' });
     expect(result.firstBadCommit).toBeUndefined();
+  });
+
+  it.each([
+    [2, 'not-reproduced'],
+    [124, 'unavailable'],
+    [126, 'unavailable'],
+    [127, 'unavailable'],
+  ])('does not start a bisect when the bad endpoint prints the signature but exits %i', (status, outcome) => {
+    const { run, calls } = recording();
+    const script = `if test -f broken; then printf '%s\\n' '${failureSignature}'; exit ${status}; fi`;
+    const result = bisect(push(), script, { run });
+
+    expect(result).toMatchObject({ status: outcome });
+    expect(calls.filter((call) => call.command.startsWith('bisect'))).toEqual([]);
+  });
+
+  it.each([
+    [1, 'baseline-not-good'],
+    [127, 'unavailable'],
+  ])('does not start a bisect when the good endpoint exits %i', (status, outcome) => {
+    const { run, calls } = recording();
+    const script = `if test -f broken; then printf '%s\\n' '${failureSignature}'; exit 1; else exit ${status}; fi`;
+    const result = bisect(push(), script, { run });
+
+    expect(result).toMatchObject({ status: outcome });
+    expect(calls.filter((call) => call.command.startsWith('bisect'))).toEqual([]);
+  });
+
+  it('reports a wrapper that could not be started as inconclusive, not as a finding about the commit', () => {
+    const { run: recorded } = recording();
+    const run = (cmd, args, opts) =>
+      cmd === 'bash' ? { status: 127, stdout: '', stderr: 'bash: not found' } : recorded(cmd, args, opts);
+
+    expect(bisect(push(), reproduction, { run })).toMatchObject({ status: 'unavailable' });
+  });
+
+  it.each([
+    ['bad', 'if test -f broken; then exit 125; fi'],
+    ['good', `if test -f broken; then printf '%s\\n' '${failureSignature}'; exit 1; else exit 125; fi`],
+  ])('reports a skip at the %s endpoint as inconclusive', (label, script) => {
+    const result = bisect(push(), script);
+
+    expect(result).toMatchObject({ status: 'unavailable' });
+    expect(result.reason).toContain(`${label} endpoint (the command exited 125)`);
+  });
+
+  it('says which status the command gave when the bad endpoint does not qualify', () => {
+    const result = bisect(push(), `printf '%s\\n' '${failureSignature}'; exit 2`);
+
+    expect(result.reason).toContain('(the command exited 2)');
+  });
+
+  /** Fails for the selected reason from the third commit on, except that one middle commit does something else. */
+  const atThirdCommit = (instead) =>
+    `if [ "$(git rev-parse HEAD)" = '${repo.shas[2]}' ]; then ${instead}; fi; ${reproduction}`;
+
+  it.each([
+    ['cannot run the test', 127],
+    ['times out', 124],
+    ['fails for another reason', 2],
+  ])('attributes nothing when a middle commit %s yet prints the signature', (_label, status) => {
+    const result = bisect(push(), atThirdCommit(`printf '%s\\n' '${failureSignature}'; exit ${status}`));
+
+    expect(result.firstBadCommit).toBeUndefined();
+    expect(result.error).toMatch(/did not complete/);
+  });
+
+  it('ignores a first-bad line printed by the test when the run aborts', () => {
+    const line = `${'a'.repeat(40)} is the first bad commit`;
+    const result = bisect(push(), atThirdCommit(`printf '%s\\n' '${line}'; exit 127`));
+
+    expect(result.firstBadCommit).toBeUndefined();
+    expect(result.error).toMatch(/did not complete/);
   });
 
   it('passes a per-run test wrapper to Git and removes it with the temporary clone', () => {
