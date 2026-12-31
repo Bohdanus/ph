@@ -49,25 +49,25 @@ do not fire in an editable field.
    was: an image copied afterwards in another program cannot be pasted.
 2. **Copy does not reach other programs**, although the key and the label are the system's.
 3. **Plain Copy takes what the canvas shows.** It copies the composite, not the active layer, and unlike Layer via Copy it
-   does not discard a Filter Gallery draft first (PEWORK-261). With a draft on the canvas, Select All and Copy take the
-   drafted pixels, and after Cancel, Paste adds them as a new layer (`e2e/filter-gallery-draft-commit.spec.ts`). To
-   decide: copy the committed pixels, refuse, or offer "copy what is shown" as a command of its own.
+   does not discard a Filter Gallery draft first (PEWORK-261). So while the gallery holds a draft, Copy is refused with
+   `Apply or cancel the filter before copying.` and the app clipboard stays as it was (PEWORK-2046,
+   `e2e/filter-gallery-draft-commit.spec.ts`). A selection tool's Copy button never meets a draft: choosing the tool
+   discards it. Filter dialogs and a held Smudge do not refuse Copy this way.
 4. **Copy reads pixels and selection at the moment of the call.** Whether a pending History replay can leave the canvas
    and the selection from different states at that moment was raised on the ticket (PH-HISTORY-ESCAPES-1740-1224) and has
    not been reproduced.
 
 ## Test plan
 
-Each item is a new test file or new cases, with no change to runtime code. Items 1 to 3 state today's behaviour; 4 and 5
-are questions whose answer is not known.
+Each open item is a new test file or new cases, with no change to runtime code. Items 1 to 3 state today's behaviour; 5
+is a question whose answer is not known.
 
 1. No command writes the system clipboard: with `navigator.clipboard.write` spied, run `Ctrl/Cmd+C` and each Copy button.
 2. After a successful Copy and Paste, `Ctrl/Cmd+V` still does not read the system clipboard; after the document is
    replaced (New or Open today) it does.
 3. Copy in one workspace photo, switch, paste in the other; replacing the document then clears it. A New or Open that
    adds a photo instead of replacing one should keep it.
-4. Copy with a Filter Gallery draft on the canvas: covered for Select All (see above). The Copy button of a selection
-   tool's bar with a draft is not covered.
+4. Copy with a Filter Gallery draft on the canvas: covered (PEWORK-2046).
 5. Copy while a History replay is pending: refused, or pixels and selection from the same accepted state.
 
 Not covered by any of these, and needing a real browser: the clipboard permission prompt, the lifetime of a system

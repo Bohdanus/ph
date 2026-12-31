@@ -389,8 +389,13 @@ now. While a phase is open `admitsWrites()` is false whatever delegation is on t
 stack, `hold`, `startDecoding` and an allocating topology command are refused, and a
 release-only topology command (the retirement of a parked photo) may begin unless the
 phase is the attempt of an exact retirement receipt. Heavy custody is not refused: the
-Store composes the presentation of an edit it accepted while that edit's release still
-runs. A writer that would drop a preview or a draft, resize a canvas, overtake an
+Store's optional background presentation of an accepted edit takes the page at once, so no
+Open, Add or drop begins between the edit and its presentation, and an Open's own
+publication may take it too. That presentation starts no native work while a release
+runs: it waits for the page's notice, given from a microtask after the outermost phase
+has closed (`watchReleaseEnd`), and judges the state again, so an intent that a newer
+edit or a replaced document has overtaken allocates nothing and lets the queued newest
+one start. A writer that would drop a preview or a draft, resize a canvas, overtake an
 import, copy or paste first asks `isReleasingBackings()`, which answers from the page. `commitSelection()` and `clearSelections()` answer `false` for
 a refusal: a path built click by click is kept, a drag whose pointer is gone ends as an
 abort, and the footer says why. Reorder, replay and
@@ -401,6 +406,20 @@ something, a promotion among them, are still admitted, so every sweep reads the
 latest state of its own document and never an older record. This is a proof of
 concept (PEWORK-1664): revisit it if edits are felt to be refused too often. It must
 never be held across an `await`.
+
+**One operation holds the page for a semantic command.** `holdOperation` on the page scope
+(reached only through `EditorAuthority.holdOperation`, which a census pins) takes the page
+for one command before it does anything. It is refused, with its reason, while a topology
+command or a memory check holds the page, while a file reserves or decodes, while another
+operation exists, while heavy work that did not say it is optional runs, or while unsettled
+memory stays owed after one more retry. While an optional holder (a background presentation)
+is still composing, the operation is pending: it holds the page, admits no producer and
+attaches no child, and `whenReady` tells its one waiter, from a microtask and not while a
+release callback runs, when the holder has let go (`ready`), when unsettled memory is owed
+(`debt`) or when it was released or the page was reset (`ended`). It is not a queue: a second
+operation is refused, and releasing a pending one removes only itself, never the holder it
+waited for. The page says it is idle only when no heavy entry remains. A Store's authority
+owns its operation and ends it on unmount. No production code takes one yet (PEWORK-1672).
 
 A departing document's memory charge is held by `AssetRegistry.holdDocumentReleases()`
 and settled through `DocumentPresentationScope.whenClosed()`, which waits until every

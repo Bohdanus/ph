@@ -369,6 +369,21 @@ describe('who can reach the delegation', () => {
     expect(users).toEqual([join('src', 'contexts', 'StoreContext.tsx')]);
   });
 
+  it('takes the page for a semantic command only through the editor authority, and lets nothing call itself optional yet', () => {
+    // An operation waits for heavy work that said it was optional, so who may say so is a decision, and each caller is a reviewed
+    // one: today there is none, and the Store's background presentation joins in the increment that gives it a reason to.
+    const operations = productionModules()
+      .filter((path) => !path.endsWith('open-physical-scope.ts'))
+      .filter((path) => /\bholdOperation\(/.test(readFileSync(path, 'utf8')))
+      .sort();
+    expect(operations).toEqual([join('src', 'contexts', 'editor-authority.ts')]);
+    const optional = productionModules()
+      .filter((path) => !path.endsWith('open-physical-scope.ts'))
+      .filter((path) => /\boptional:\s*true\b/.test(readFileSync(path, 'utf8')))
+      .sort();
+    expect(optional).toEqual([]);
+  });
+
   it('spends a result receipt only in the Store, at the commit that publishes the file', () => {
     // The import asks a receipt and carries it; nothing but the Store's replacement can accept a result. Any mention of the opener,
     // however it is imported or re-exported, is a use of it.

@@ -23,6 +23,7 @@ import {
   textWrapWidth,
   trackingPx,
   type TextToolArgs,
+  TextRasterInitError,
 } from '../text.ts';
 import { releaseCanvas } from '../../util/release-canvas.ts';
 import { TEXT_PADDING } from '../../util/constants.ts';
@@ -2321,7 +2322,7 @@ describe('textRasterCache LRU eviction', () => {
   it('retries a nonempty raster after the context was unavailable without caching the failed raster', () => {
     vi.spyOn(RecordingOffscreenCanvas.prototype, 'getContext').mockReturnValueOnce(null);
     const render = text({ size: baseSize });
-    expect(() => render(lruBaseArgs)).toThrow('Unable to initialize text raster canvas');
+    expect(() => render(lruBaseArgs)).toThrow(TextRasterInitError);
     const failed = RecordingOffscreenCanvas.instances.at(-1);
     const [cached] = render(lruBaseArgs);
     expect(cached).not.toBe(failed);

@@ -157,6 +157,11 @@ export type FilterGalleryDraftOwner = Readonly<{
   preview: () => LayerPreviewRecord | null;
   /** Whether there is a draft to lose. An owner without this holds one for as long as it is registered. */
   holdsDraft?: () => boolean;
+  /**
+   * Answered by the Filter Gallery only: whether it holds a draft of `current`'s document, one only Apply or Cancel
+   * settles. A filter dialog and a held Smudge leave it out.
+   */
+  holdsGalleryDraft?: (current: DraftDocument) => boolean;
 }>;
 
 /** The open galleries and filter dialogs, for the commands that must not commit a draft. */
@@ -165,6 +170,14 @@ const draftOwners = new Set<FilterGalleryDraftOwner>();
 /** Whether a gallery or filter dialog currently owns an unsettled draft. An open gallery with no filter in it does not. */
 export function hasFilterGalleryDraftOwners(): boolean {
   return [...draftOwners].some((owner) => owner.holdsDraft?.() ?? true);
+}
+
+/**
+ * Whether the Filter Gallery holds a draft of `current`'s document (PEWORK-2046). Ordinary Copy is refused while it does:
+ * Copy reads the composite, which the draft previews on.
+ */
+export function hasPendingGalleryDraft(current: DraftDocument): boolean {
+  return [...draftOwners].some((owner) => owner.holdsGalleryDraft?.(current) ?? false);
 }
 
 /** Registers a mounted gallery or an open filter dialog; returns the unregister function. */
