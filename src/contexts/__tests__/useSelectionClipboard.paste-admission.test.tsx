@@ -651,14 +651,37 @@ describe('a paste that cannot be published (PEWORK-1923)', () => {
     expect(answered).toBe(true);
   });
 
-  it('PEWORK-1923, as it is today: an accepted internal Paste is kept but reported as failed', async () => {
+  it('keeps the accepted internal Paste, its raster, charge and success when what follows acceptance throws', async () => {
     const { answered } = await acceptThenThrow('internal');
-    expect(answered).toBe(false);
+    expect(answered).toBe(true);
   });
 
-  // Turns red once the internal Paste remembers that the store accepted: make it ordinary and delete the one above.
-  it.fails('PEWORK-1923: an accepted internal Paste reports success when what follows acceptance throws', async () => {
-    const { answered } = await acceptThenThrow('internal');
+  it('reports an accepted Layer via Copy as done when what follows acceptance throws', async () => {
+    const { harness, before } = prepare('system');
+    act(() => {
+      const composite = document.createElement('canvas');
+      composite.width = SIZE.width;
+      composite.height = SIZE.height;
+      composite.getContext('2d')!.drawImage(bitmapOf(2, 2, CLIP) as unknown as CanvasImageSource, 0, 0);
+      harness.result.current.store.canvasRef.current = composite;
+      harness.result.current.dispatch({
+        type: 'COMMIT_SELECTION',
+        payload: createCommittedRectangleSelection({
+          id: 'selection',
+          rect: { x1: 0, y1: 0, x2: 2, y2: 2 },
+          imageSize: SIZE,
+        })!,
+      });
+    });
+    const history = live(harness).history.length;
+    acceptedFault.next = new Error('the step after acceptance failed');
+    let answered: boolean | undefined;
+    await act(async () => {
+      answered = await harness.result.current.clipboard.layerViaCopy();
+    });
+    expect(acceptedFault.next).toBeNull();
+    expect(names(harness)).toHaveLength(before.layers.length + 1);
+    expect(live(harness).history).toHaveLength(history + 1);
     expect(answered).toBe(true);
   });
 });
