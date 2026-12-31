@@ -2079,9 +2079,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     let releaseHeavy: HeavyRelease | null = null;
     try {
       releaseHeavy = holdForegroundMemory('store: durable composition in flight');
-      // Refused: another command holds the page, and nothing of this presentation has been touched. It says stale and publishes
-      // nothing, not even a legacy fallback, which would replace the accepted edit's own presentation with an older record.
-      if (!releaseHeavy) return { status: 'stale', reason: 'stale', cursor: durableCursor };
+      // Refused: another command holds the page, and nothing of this presentation has been touched. A background append has already
+      // painted through the legacy records and publishes nothing, since a fallback record would replace the accepted edit's own
+      // presentation with an older one. A navigation armed a pending selector that only a record resolves, so it publishes the
+      // legacy fallback it always did.
+      if (!releaseHeavy) {
+        if (!allowLegacySelector) publishRecord({ status: 'legacy-fallback', cursor: durableCursor, reason: 'stale' });
+        return { status: 'stale', reason: 'stale', cursor: durableCursor };
+      }
       assertFresh();
       composite = await composeDurableDocument(replay, {
         documentId: state.documentId,
@@ -2914,7 +2919,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
         latestStateRef.current = nextState;
         // The acceptance of an Open's file is the replacement itself: taken where the document is published, so a disposal that threw
-        // earlier published nothing and accepted nothing, and before any callback of the departing document runs.
+        // earlier published nothing and accepted nothing. Until then the section holds the claim against anything the disposal's
+        // callbacks ask of it.
         acceptance?.commit();
         const committedPayload: ReplaceDocumentCommittedPayload = {
           documentId: action.payload.documentId,
