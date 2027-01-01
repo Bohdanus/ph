@@ -12,6 +12,9 @@ import { OPEN_DOCUMENT_ACTION, SET_LAYER_OPACITY_ACTION } from '../../util/const
 import { claimDocumentGesture, resetDocumentGestures } from '../document-gesture.ts';
 import { registerFilterGalleryDraftOwner } from '../filter-gallery-draft.ts';
 import { documentImportRevision, useApp } from '../useApp.ts';
+import { getAssetRegistry } from '../../contexts/asset-registry.ts';
+import { useSelectionHistory } from '../../contexts/useSelectionHistory.ts';
+import { createCommittedRectangleSelection } from '../../util/selection.ts';
 
 const size = { width: 400, height: 300 };
 const frame = { x: 0, y: 0, ...size };
@@ -19,7 +22,7 @@ const NEW_DOCUMENT = { color: '#ffffff', opacity: 1, size: { width: 120, height:
 
 function useHarness() {
   const [store, dispatch] = useStore();
-  return { store, dispatch, app: useApp() };
+  return { store, dispatch, app: useApp(), selection: useSelectionHistory() };
 }
 
 function open() {
@@ -78,7 +81,7 @@ function open() {
     });
     expect(close).toHaveBeenCalledOnce();
   };
-  return { app: () => result.current.app, live, canvas, switchTo, duringRelease };
+  return { app: () => result.current.app, live, canvas, switchTo, duringRelease, result };
 }
 
 beforeEach(() => {
@@ -135,4 +138,66 @@ describe('a tool switch refused by a release', () => {
     expect(editor.live().toolName).toBe('brush');
     expect(editor.switchTo('eraser')).toBe(true);
   });
+});
+
+describe('switch to a selection-unaware tool when the Store refuses the selection clear', () => {
+  function seedSelection() {
+    const editor = open();
+    expect(editor.switchTo('rectangular-selection')).toBe(true);
+    const selection = createCommittedRectangleSelection({
+      id: 's',
+      rect: { x1: 10, y1: 10, x2: 30, y2: 40 },
+      imageSize: size,
+    });
+    act(() => {
+      editor.result.current.selection.commitSelection(selection!, 'replace');
+    });
+    expect(editor.live().activeSelectionId).toBe('s');
+    return editor;
+  }
+
+  it.each(['smudge', 'healing-brush'] as const)('switches to %s once the selection has cleared', (tool) => {
+    const editor = seedSelection();
+    const entries = editor.live().history.length;
+    expect(editor.switchTo(tool)).toBe(true);
+    expect(editor.live().toolName).toBe(tool);
+    expect(editor.live().activeSelectionId).toBeNull();
+    expect(editor.live().history).toHaveLength(entries + 1);
+  });
+
+  it.each(['smudge', 'healing-brush'] as const)(
+    'stays on the selection tool, not %s, when a write in between makes the Store decline the clear',
+    (tool) => {
+      const editor = seedSelection();
+      const registry = getAssetRegistry();
+      const original = registry.beginDocumentAssetTransaction.bind(registry);
+      const before = editor.live();
+      let fired = false;
+      const begin = vi.spyOn(registry, 'beginDocumentAssetTransaction').mockImplementation((id) => {
+        const transaction = original(id);
+        if (!fired && id === before.documentId) {
+          fired = true;
+          editor.result.current.dispatch({ type: 'SET_COLOR', payload: '#123456' });
+        }
+        return transaction;
+      });
+      let answer: boolean | undefined;
+      try {
+        answer = editor.switchTo(tool);
+      } finally {
+        begin.mockRestore();
+      }
+      expect(fired).toBe(true);
+      expect(editor.live().color).toBe('#123456');
+      expect(editor.live().history).toEqual(before.history);
+      expect(editor.live().activeSelectionId).toBe('s');
+      expect(editor.live().toolName).toBe('rectangular-selection');
+      expect(answer).toBe(false);
+
+      expect(editor.switchTo(tool)).toBe(true);
+      expect(editor.live().toolName).toBe(tool);
+      expect(editor.live().activeSelectionId).toBeNull();
+      expect(editor.live().history).toHaveLength(before.history.length + 1);
+    }
+  );
 });
