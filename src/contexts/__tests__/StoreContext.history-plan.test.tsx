@@ -672,10 +672,13 @@ describe('a plan whose presentation is the legacy layers', () => {
     mounted.unmount();
   });
 
-  it('is refused when the debt appears between the replay and the drawing: nothing is drawn, and the replay made is dropped', async () => {
+  it('is refused when the debt appears between the replay and the drawing: nothing is converted, composed or drawn, and the replay made is dropped', async () => {
+    const compose = vi.spyOn(durableCompositor, 'composeDurableDocument');
+    const convert = vi.spyOn(historyAdapter, 'convertLegacyHistorySafely');
     const mounted = mountOpen();
     const operation = hold(mounted);
     const before = mounted.store();
+    convert.mockClear();
     let owed: ReturnType<typeof oweMemory> | undefined;
     replayProbe.after = () => {
       owed = oweMemory();
@@ -687,6 +690,8 @@ describe('a plan whose presentation is the legacy layers', () => {
       reason: 'memory',
     });
     expect(replayProbe.calls).toHaveLength(1);
+    expect(convert, 'the conversion registers assets of its own: not begun').not.toHaveBeenCalled();
+    expect(compose).not.toHaveBeenCalled();
     expect(paint, 'not drawn: the drawing allocates').not.toHaveBeenCalled();
     expect(mounted.store()).toBe(before);
     replayProbe.after = undefined;
@@ -722,6 +727,97 @@ describe('a plan whose presentation is the legacy layers', () => {
     expect(await publish(mounted, planTo(mounted, 0), operation)).toEqual({
       status: 'published',
       presentation: 'legacy',
+    });
+    operation.release();
+    mounted.unmount();
+  });
+});
+
+describe('a plan whose replay ended the command, or whose request is read twice', () => {
+  it('is refused when the replay ended the operation: nothing is converted, composed or drawn', async () => {
+    const compose = vi.spyOn(durableCompositor, 'composeDurableDocument');
+    const convert = vi.spyOn(historyAdapter, 'convertLegacyHistorySafely');
+    const mounted = mountOpen();
+    const operation = hold(mounted);
+    const before = mounted.store();
+    convert.mockClear();
+    replayProbe.after = () => operation.release();
+    const paint = vi.fn(() => true);
+    expect(await publish(mounted, planTo(mounted, 0), operation, paint)).toEqual({
+      status: 'refused',
+      reason: 'operation',
+    });
+    expect(replayProbe.calls).toHaveLength(1);
+    expect(convert).not.toHaveBeenCalled();
+    expect(compose).not.toHaveBeenCalled();
+    expect(paint).not.toHaveBeenCalled();
+    expect(mounted.store()).toBe(before);
+    mounted.unmount();
+  });
+
+  /** A request whose kind answers differently each time it is read: what is judged must be what is used. */
+  const drifting = (answers: string[], historyId: string) => {
+    let reads = 0;
+    let idReads = 0;
+    const request = {
+      get kind() {
+        const answer = answers[Math.min(reads, answers.length - 1)];
+        reads += 1;
+        return answer;
+      },
+      get historyId() {
+        idReads += 1;
+        return historyId;
+      },
+    };
+    return { request: request as unknown as HistoryPlan['request'], reads: () => reads, idReads: () => idReads };
+  };
+
+  it.each([
+    ['a toggle on the second read', ['jump', 'toggle']],
+    ['a kind that is no kind on the second read', ['jump', 'bogus']],
+  ])('uses the kind it judged, once, when the request gives %s: a jump is not a toggle', async (_name, answers) => {
+    const mounted = mountOpen();
+    const operation = hold(mounted);
+    const accepted = mounted.store();
+    unreadableRow();
+    const { request, reads, idReads } = drifting(answers, accepted.history[0].id);
+    expect(await publish(mounted, planTo(mounted, 0, { request }), operation)).toEqual({
+      status: 'published',
+      presentation: 'legacy',
+    });
+    expect(reads(), 'read once').toBe(1);
+    expect(idReads(), 'the row too').toBe(1);
+    const [call] = replayProbe.calls;
+    expect(call.switched, 'not compared as a switch').toBe(false);
+    expect(call.targetIndex).toBe(0);
+    expect((call.entries as HistoryItem[]).some((row) => row.disabled)).toBe(false);
+    operation.release();
+    mounted.unmount();
+  });
+
+  it('refuses a toggle of the opening row that the request later calls a jump: the baseline is not disabled on a second look', async () => {
+    const mounted = mountOpen();
+    const operation = hold(mounted);
+    const accepted = mounted.store();
+    const { request, reads } = drifting(['toggle', 'jump'], accepted.history[0].id);
+    expect(await publish(mounted, planTo(mounted, 0, { request }), operation)).toEqual({
+      status: 'refused',
+      reason: 'incoherent',
+    });
+    expect(reads()).toBe(1);
+    expect(replayProbe.calls).toHaveLength(0);
+    operation.release();
+    mounted.unmount();
+  });
+
+  it('refuses a kind that is no kind on the first read, whatever it says afterwards', async () => {
+    const mounted = mountOpen();
+    const operation = hold(mounted);
+    const { request } = drifting(['bogus', 'jump'], mounted.store().history[0].id);
+    expect(await publish(mounted, planTo(mounted, 0, { request }), operation)).toEqual({
+      status: 'refused',
+      reason: 'incoherent',
     });
     operation.release();
     mounted.unmount();

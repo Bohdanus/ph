@@ -1911,8 +1911,11 @@ function assertPresentationOnly(current: LayersRecord, next: LayersRecord): void
 function sealHistoryPlan(plan: HistoryPlan): SealedHistoryPlan | null {
   try {
     const { base, request } = plan;
-    // An absent request throws here, and is the plan that cannot be read.
-    if (request.kind !== 'jump' && request.kind !== 'toggle') return null;
+    // Each field of the request is read once, and what is judged is what is frozen: a getter that answers differently the second time
+    // (a jump when it is judged, another kind when it is used) would otherwise be derived as a kind that was never validated. An
+    // absent request throws here, and is the plan that cannot be read.
+    const { kind, historyId } = request;
+    if (kind !== 'jump' && kind !== 'toggle') return null;
     return Object.freeze({
       base: Object.freeze({
         documentId: base.documentId,
@@ -1921,7 +1924,7 @@ function sealHistoryPlan(plan: HistoryPlan): SealedHistoryPlan | null {
         historyIndex: base.historyIndex,
         history: base.history,
       }),
-      request: Object.freeze({ kind: request.kind, historyId: request.historyId }),
+      request: Object.freeze({ kind, historyId }),
     });
   } catch {
     return null;
@@ -3737,6 +3740,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       console.error('History replay is unavailable', error);
       return { status: 'refused', reason: 'replay', failure: historyReplayFailure(error) };
     }
+    // Asked again where the replay is over and before the conversion, which registers assets of its own: the replay is native work, and
+    // what it did (a command it ended, a debt it left) is not for the conversion to find out after it has registered them.
+    const afterReplay = judge() ?? (pageView().hasUnsettledMemory() ? 'memory' : null);
+    if (afterReplay) return refused(afterReplay);
     const frame = replayRun.updates.documentFrame;
     let settle: ReturnType<typeof conversionSettler> | undefined;
     let built: DurableProjection;
