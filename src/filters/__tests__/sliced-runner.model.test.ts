@@ -11,7 +11,8 @@ import { runSliced, type SlicedJob, type SlicedRunOptions } from '../sliced-runn
  *    cancel that `onProgress` or a unit caused, and settles at once when the cancel arrives while a scheduler wake is
  *    still pending: the wake is not needed. A scheduler failure that happens first rejects with that failure unchanged;
  *    a cancel that is seen first wins over a later failure.
- *  - `dispose` runs exactly once however the run ends; a throwing `dispose` is the run's error.
+ *  - `dispose` runs exactly once however the run ends. A throwing `dispose` is the run's error when the run had none of
+ *    its own; after a failure of the run it is only reported, and the run rejects with that failure (PEWORK-2081).
  *  - Every abort listener the runner adds is removed by the time the run settles, whether it ended by wake, cancel,
  *    failure or a scheduler that never answers; a scheduler that settles after the run has settled changes nothing.
  *
@@ -331,10 +332,12 @@ async function execute(s: Scenario): Promise<Observed> {
 describe('sliced runner: model-based cancellation scenarios', () => {
   it(`agrees with the contract model over ${SEEDS} seeded scenarios (scheduler double, signal double and real signal)`, async () => {
     const failures: string[] = [];
-    const tally = { cancelled: 0, cancelledWhilePending: 0, done: 0, rejected: 0 };
+    const tally = { cancelled: 0, cancelledWhilePending: 0, done: 0, rejected: 0, failedTwice: 0 };
+    const report = vi.spyOn(console, 'error').mockImplementation(() => {});
     for (let seed = 1; seed <= SEEDS && failures.length < 10; seed++) {
       const s = scenario(mulberry32(seed * 104729 + 7));
       const expected = model(s);
+      report.mockClear();
       const actual = await execute(s);
       const fail = (what: string) => failures.push(`scenario ${seed}: ${what}`);
       if (!actual.settled) {
@@ -347,9 +350,13 @@ describe('sliced runner: model-based cancellation scenarios', () => {
       else tally.rejected += 1;
       if (actual.settledAfterCancel.length) tally.cancelledWhilePending += 1;
       if (actual.disposed !== 1) fail(`disposed ${actual.disposed} times`);
+      const second = s.disposeThrows && expected.kind === 'rejected';
+      if (second) tally.failedTwice += 1;
+      if (report.mock.calls.length !== (second ? 1 : 0))
+        fail(`${report.mock.calls.length} reports of a second failure`);
       if (s.disposeThrows) {
-        if (actual.error !== 'dispose')
-          fail(`a throwing dispose should be the error, got ${String(kind)}/${String(actual.error)}`);
+        const own = expected.kind === 'rejected' ? expected.error : 'dispose';
+        if (actual.error !== own) fail(`with a throwing dispose, ${own}, got ${String(kind)}/${String(actual.error)}`);
       } else {
         if (kind !== expected.kind) fail(`expected ${expected.kind}, got ${kind} ${String(actual.error ?? '')}`);
         else if (expected.kind === 'cancelled' && actual.value?.status === 'cancelled') {
@@ -374,7 +381,9 @@ describe('sliced runner: model-based cancellation scenarios', () => {
         fail('a cancel while the scheduler was pending did not settle the run');
       if (actual.changedByLateSettlement) fail('a scheduler that settled after the run changed the outcome');
     }
+    report.mockRestore();
     expect(failures.slice(0, 10)).toEqual([]);
+    expect(tally.failedTwice).toBeGreaterThan(0);
     // The sweep must actually reach the interesting endings.
     expect(tally.cancelledWhilePending).toBeGreaterThan(0);
     expect(tally.cancelled).toBeGreaterThan(0);

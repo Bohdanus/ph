@@ -775,3 +775,133 @@ describe('yieldToEventLoop', () => {
     expect(resolved).toBe(true);
   });
 });
+
+describe('a run whose cleanup fails too (PEWORK-2081)', () => {
+  const primary = new Error('primary');
+  const secondary = new Error('dispose');
+
+  const throwingDispose = (trace: Trace, job: SlicedJob<string>): SlicedJob<string> => ({
+    ...job,
+    dispose: () => {
+      trace.disposed += 1;
+      throw secondary;
+    },
+  });
+
+  const rejection = async (work: Promise<unknown>) =>
+    work.then(
+      () => ({ rejected: false as const }),
+      (error: unknown) => ({ rejected: true as const, error })
+    );
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const failures: [string, unknown, (trace: Trace) => Promise<unknown>][] = [
+    [
+      'a unit',
+      primary,
+      (trace) => {
+        const job = makeJob(3, 1, trace, {
+          onUnit: () => {
+            throw primary;
+          },
+        });
+        return runSliced(throwingDispose(trace, job), optionsFor(trace));
+      },
+    ],
+    [
+      'the progress callback',
+      primary,
+      (trace) =>
+        runSliced(
+          throwingDispose(trace, makeJob(3, 1, trace)),
+          optionsFor(trace, {
+            onProgress: () => {
+              throw primary;
+            },
+          })
+        ),
+    ],
+    [
+      'the scheduler',
+      primary,
+      (trace) =>
+        runSliced(
+          throwingDispose(trace, makeJob(3, 20, trace)),
+          optionsFor(trace, { yieldToEventLoop: () => Promise.reject(primary) })
+        ),
+    ],
+    [
+      'the result',
+      primary,
+      (trace) =>
+        runSliced(
+          throwingDispose(trace, {
+            ...makeJob(1, 1, trace),
+            result: () => {
+              throw primary;
+            },
+          }),
+          optionsFor(trace)
+        ),
+    ],
+    [
+      'a unit, with a value that is not an error',
+      undefined,
+      (trace) => {
+        const job = makeJob(1, 1, trace, {
+          onUnit: () => {
+            throw undefined;
+          },
+        });
+        return runSliced(throwingDispose(trace, job), optionsFor(trace));
+      },
+    ],
+  ];
+
+  it.each(failures)(
+    'rejects with what %s threw, disposes once and reports the second error',
+    async (_, thrown, run) => {
+      const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const trace = makeTrace();
+
+      const outcome = await rejection(run(trace));
+
+      expect(outcome.rejected).toBe(true);
+      expect('error' in outcome && outcome.error).toBe(thrown);
+      expect(trace.disposed).toBe(1);
+      expect(report).toHaveBeenCalledTimes(1);
+      expect(report.mock.calls[0]).toContain(secondary);
+    }
+  );
+
+  it('still rejects with the run’s own error when the report itself fails', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {
+      throw new Error('console');
+    });
+    const trace = makeTrace();
+
+    const outcome = await rejection(failures[0]![2](trace));
+
+    expect('error' in outcome && outcome.error).toBe(primary);
+    expect(trace.disposed).toBe(1);
+  });
+
+  it.each([
+    ['finished', undefined],
+    ['was cancelled', AbortSignal.abort()],
+  ])('rejects with the cleanup error, and reports no success, when a run that %s cannot dispose', async (_, signal) => {
+    const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const trace = makeTrace();
+
+    const outcome = await rejection(
+      runSliced(throwingDispose(trace, makeJob(2, 1, trace)), optionsFor(trace, { signal }))
+    );
+
+    expect('error' in outcome && outcome.error).toBe(secondary);
+    expect(trace.disposed).toBe(1);
+    expect(report).not.toHaveBeenCalled();
+  });
+});
