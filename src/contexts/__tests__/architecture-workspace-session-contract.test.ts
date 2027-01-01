@@ -1364,6 +1364,10 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
     'app-global',
     'per-pen tool presets for the life of the app: Object.assign-ed by the settings storage load/reset and read when the tool changes, never document data',
   ],
+  'src/tools/smudgeV2.ts unsettled': [
+    'app-global',
+    'private Smudge canvases whose reset did not take, retried until given back (PEWORK-2188); a device resource, not session data',
+  ],
   'src/tools/text.ts canvasCapsMode': ['app-global', 'a WeakMap keyed by canvas context identity, not by session'],
   'src/tools/text.ts nativeSmallCapsCache': [
     'app-global',
