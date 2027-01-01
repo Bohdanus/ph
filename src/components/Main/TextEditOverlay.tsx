@@ -12,6 +12,7 @@ import { useStore } from '../../contexts/StoreContext.tsx';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
 import { useLayers } from '../../contexts/useLayer.ts';
 import { refuseWhilePageOperationHeld } from '../../contexts/foreground-authority.ts';
+import { refuseWhileDocumentGestureOpen } from '../../hooks/document-gesture.ts';
 import { isTextToolArgs } from '../../util/typeGuards.ts';
 import {
   insertPlainTextAtCaret,
@@ -33,6 +34,19 @@ type CaretPositionDocument = Document & {
   caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
   caretRangeFromPoint?: (x: number, y: number) => Range | null;
 };
+
+/**
+ * The browser's own undo and redo of what was typed in the element. They rewrite the element behind the draft's back, with no History
+ * row: while a gesture holds the document (a Text drag, for one), or a foreground command holds the page, the page's Undo and Redo are
+ * refused, so a key that falls through to the browser would undo the typing here instead. They are refused here too, by the same
+ * question the page's own controls ask; every other input is asked only whether a command holds the page.
+ */
+const isNativeHistoryInput = (inputType: string | undefined) =>
+  inputType === 'historyUndo' || inputType === 'historyRedo';
+
+/** Whether the page refuses this input to the element: the question differs for the browser's own undo and redo only. */
+const pageRefusesNativeInput = (inputType: string | undefined) =>
+  isNativeHistoryInput(inputType) ? refuseWhileDocumentGestureOpen() : refuseWhilePageOperationHeld();
 
 /** Place the contenteditable caret at a viewport point, falling back to its end if the browser misses. */
 function placeCaretAtClientPoint(host: HTMLElement, clientX: number, clientY: number): void {
@@ -446,9 +460,12 @@ export const TextEditOverlay = () => {
     const host = hostRef.current;
     if (!editing || !host) return;
     const refuse = (event: Event) => {
-      if (!refuseWhilePageOperationHeld()) return;
       const { inputType, isComposing } = event as InputEvent;
-      if (isComposing || inputType === 'insertCompositionText') refusedCompositionRef.current = true;
+      if (!pageRefusesNativeInput(inputType)) return;
+      // The composition's own updates are what is remembered; a browser undo is not one of them.
+      if (!isNativeHistoryInput(inputType) && (isComposing || inputType === 'insertCompositionText')) {
+        refusedCompositionRef.current = true;
+      }
       if (event.cancelable) event.preventDefault();
     };
     host.addEventListener('beforeinput', refuse);
@@ -518,7 +535,8 @@ export const TextEditOverlay = () => {
       const host = hostRef.current;
       if (!host) return;
       // A command holds the page: the draft is frozen at the text it had, and what the browser has put in the element since is not kept.
-      if (refuseWhilePageOperationHeld()) {
+      // A native undo or redo the browser did not let the page cancel is put back the same way while a gesture holds the document.
+      if (pageRefusesNativeInput((event.nativeEvent as InputEvent).inputType)) {
         showAccepted(host);
         return;
       }

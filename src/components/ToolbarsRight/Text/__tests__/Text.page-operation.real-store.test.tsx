@@ -21,7 +21,7 @@ import { StoreProvider, useStore } from '../../../../contexts/StoreContext.tsx';
 import type { ToolArgs } from '../../../../contexts/tool-types.ts';
 import { CurrentToolProvider, useCurrentTool } from '../../../../contexts/useCurrentTool.tsx';
 import { clearCommandStatus } from '../../../../hooks/command-status-store.ts';
-import { resetDocumentGestures } from '../../../../hooks/document-gesture.ts';
+import { claimDocumentGesture, resetDocumentGestures } from '../../../../hooks/document-gesture.ts';
 import { KeyboardEventsProvider } from '../../../../hooks/useKeyboardEvents.tsx';
 import { toolProcessors, type ToolResult } from '../../../../tools/toolProcessors.ts';
 import { calculateNewRect } from '../../../../util/rect.ts';
@@ -432,5 +432,83 @@ describe('a Text draft once the command is over', () => {
     expect(told).toHaveLength(0);
     stop();
     end();
+  });
+});
+
+describe('a Text draft while a real drag holds the document', () => {
+  // The page's Undo and Redo are refused during a gesture and the key falls through to the browser, whose own undo would rewrite the
+  // element behind the draft's back, with no History row: the typing would be lost.
+  const nativeHistory = (inputType: 'historyUndo' | 'historyRedo', cancelable = true) =>
+    beforeInput({ inputType, data: null, cancelable });
+
+  it.each(['historyUndo', 'historyRedo'] as const)(
+    'refuses the browser\u2019s own %s, before it changes the element',
+    (inputType) => {
+      mount();
+      const before = { accepted: accepted(), shown: shown() };
+      expect(claimDocumentGesture('text-box', 1)).toBe(true);
+
+      const event = nativeHistory(inputType);
+
+      expect(event.defaultPrevented, 'the native undo was cancelled').toBe(true);
+      expect(host().textContent).toBe('Hello');
+      expect(accepted()).toBe(before.accepted);
+      expect(shown()).toBe(before.shown);
+      expect(calculateNewRect).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(['historyUndo', 'historyRedo'] as const)(
+    'puts the draft back when the browser applied its %s anyway',
+    (inputType) => {
+      mount();
+      const before = accepted();
+      expect(claimDocumentGesture('text-box', 1)).toBe(true);
+
+      nativeHistory(inputType, false);
+      host().textContent = 'Hell';
+      fireEvent.input(host(), { inputType });
+
+      expect(host().textContent).toBe('Hello');
+      expect(accepted()).toBe(before);
+      expect(calculateNewRect).not.toHaveBeenCalled();
+    }
+  );
+
+  it('refuses it as well while a command holds the page, and says so once', () => {
+    mount();
+    const before = accepted();
+    const end = enter('holding the page');
+    const { told, stop } = listen();
+
+    expect(nativeHistory('historyUndo').defaultPrevented).toBe(true);
+    expect(host().textContent).toBe('Hello');
+    expect(accepted()).toBe(before);
+    expect(told).toHaveLength(1);
+    stop();
+    end();
+  });
+
+  it('does not take a refused browser undo for a refused composition: what is composed during the drag is kept', () => {
+    mount();
+    expect(claimDocumentGesture('text-box', 1)).toBe(true);
+    fireEvent.compositionStart(host());
+    expect(beforeInput({ inputType: 'historyUndo', data: null, isComposing: true }).defaultPrevented).toBe(true);
+    host().textContent = 'Helloか';
+    fireEvent.input(host(), { inputType: 'insertCompositionText', isComposing: true });
+    fireEvent.compositionEnd(host());
+    expect((accepted() as { text?: string }).text).toBe('Helloか');
+  });
+
+  it('leaves the rest alone: typing is not refused by the drag, and the browser\u2019s undo is its own once the drag is over', () => {
+    mount();
+    expect(claimDocumentGesture('text-box', 1)).toBe(true);
+    expect(beforeInput().defaultPrevented, 'typing during a drag is not this change').toBe(false);
+    resetDocumentGestures();
+
+    expect(nativeHistory('historyUndo').defaultPrevented, 'no drag, nothing to refuse').toBe(false);
+    host().textContent = 'Hell';
+    fireEvent.input(host(), { inputType: 'historyUndo' });
+    expect((accepted() as { text?: string }).text, 'an ordinary native undo is adopted as before').toBe('Hell');
   });
 });
