@@ -35,8 +35,10 @@ vi.mock('../StoreContext.tsx', async (importOriginal) => {
         const instead = faults.instead;
         faults.instead = null;
         if (instead) return instead(dispatch as (other: never) => void);
-        dispatch(action);
+        // Whatever the Store's dispatch answers is passed on, so a repair that reads it still sees the real answer.
+        const answered = dispatch(action);
         faults.afterDispatch?.();
+        return answered;
       };
       return [store, faulted] as ReturnType<typeof actual.useStore>;
     },
