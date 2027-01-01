@@ -45,7 +45,8 @@ const buildImage = (): ImageData => {
 
 /**
  * Replaces each typed-array global with a recording constructor for the duration of `run`, then
- * restores the originals. Every allocation keeps its real `byteLength`, so behaviour is unchanged.
+ * restores the originals. Every allocation keeps its real `byteLength`, so behaviour is unchanged. A view over an
+ * existing buffer allocates nothing and is not logged.
  */
 const recordAllocations = (run: () => void): Allocation[] => {
   const log: Allocation[] = [];
@@ -55,7 +56,8 @@ const recordAllocations = (run: () => void): Allocation[] => {
     class Recording {
       constructor(...args: unknown[]) {
         const array = new Original(...args);
-        log.push({ constructor: name, bytes: array.byteLength });
+        if (Object.prototype.toString.call(args[0]) !== '[object ArrayBuffer]')
+          log.push({ constructor: name, bytes: array.byteLength });
         return array as unknown as Recording;
       }
     }
@@ -104,14 +106,14 @@ const measure = (
 };
 
 describe('Color Replacement allocation footprint (measured in the test)', () => {
-  it('contiguous, smoothness 0: Float32 coverage + Uint8 eligibility + Int32 flood queue', () => {
+  it('contiguous, smoothness 0: the flood queue reuses the coverage buffer (PEWORK-2240)', () => {
     const result = measure('contiguous', 0);
 
     expect(result.changed).toBeGreaterThan(0);
     expect(result.allocations.map((allocation) => allocation.constructor).sort()).toEqual(
-      ['Float32Array', 'Int32Array', 'Uint8Array'].sort()
+      ['Float32Array', 'Uint8Array'].sort()
     );
-    expect(result.bytesPerPixel).toBe(9);
+    expect(result.bytesPerPixel).toBe(5);
   });
 
   it('discontinuous, smoothness 0: no flood queue', () => {
@@ -128,7 +130,7 @@ describe('Color Replacement allocation footprint (measured in the test)', () => 
     const result = measure('contiguous', 25);
 
     expect(result.changed).toBeGreaterThan(0);
-    expect(result.bytesPerPixel * PIXELS).toBe(9 * PIXELS + RING_BYTES);
+    expect(result.bytesPerPixel * PIXELS).toBe(5 * PIXELS + RING_BYTES);
   });
 
   it('contiguous, nothing under the brush matches the sample: the flood queue is never allocated', () => {

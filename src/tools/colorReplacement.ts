@@ -476,6 +476,9 @@ export const createBoundedColorReplacementPlan = (
   args: ColorReplacementToolArgs
 ): ColorReplacementPlan | null => planColorReplacement(imageData, args, true);
 
+/** Of the Contiguous search's marks: not yet visited, whether under the brush (4) or not (0). */
+const isUnvisited = (mark: number): boolean => mark === 0 || mark === 4;
+
 const planColorReplacement = (
   imageData: ImageData,
   args: ColorReplacementToolArgs,
@@ -529,16 +532,24 @@ const planColorReplacement = (
   } else {
     // Contiguous: one reusable queue visits each pixel at most once, even when a brush crosses
     // thousands of disconnected matching islands. 0 = unvisited, 1 = matching, 2 = nonmatching,
-    // 3 = queued. This uses the same RGB metric and four-connected topology as the shared fill.
+    // 3 = queued, 4 = under the brush and not yet visited. This uses the same RGB metric and
+    // four-connected topology as the shared fill.
+    //
+    // The brush coverage only says where to start: every connected match ends at strength 1 and all
+    // else at 0. So the seeds are marked first, its buffer then serves as the queue, and the field
+    // is rebuilt after the last search (PEWORK-2240). It must not be read in between.
+    for (let index = 0; index < coverage.length; index++) {
+      if (coverage[index] > 0) eligible[index] = 4;
+    }
     let queue: Int32Array | null = null;
-    for (let seedIndex = 0; seedIndex < coverage.length; seedIndex++) {
-      if (coverage[seedIndex] <= 0 || eligible[seedIndex] !== 0) continue;
+    for (let seedIndex = 0; seedIndex < eligible.length; seedIndex++) {
+      if (eligible[seedIndex] !== 4) continue;
       if (!matchesSampleColor(data, seedIndex, sampleColor, distanceSquared)) {
         eligible[seedIndex] = 2;
         continue;
       }
 
-      queue ??= new Int32Array(width * height);
+      queue ??= new Int32Array(coverage.buffer, coverage.byteOffset, coverage.length);
       hasSeed = true;
       let queueStart = 0;
       let queueEnd = 1;
@@ -553,36 +564,32 @@ const planColorReplacement = (
         }
 
         eligible[index] = 1;
-        coverage[index] = 1;
         const x = index % width;
         const y = Math.floor(index / width);
 
-        if (x > 0 && eligible[index - 1] === 0) {
+        if (x > 0 && isUnvisited(eligible[index - 1])) {
           eligible[index - 1] = 3;
           queue[queueEnd++] = index - 1;
         }
-        if (x < width - 1 && eligible[index + 1] === 0) {
+        if (x < width - 1 && isUnvisited(eligible[index + 1])) {
           eligible[index + 1] = 3;
           queue[queueEnd++] = index + 1;
         }
-        if (y > 0 && eligible[index - width] === 0) {
+        if (y > 0 && isUnvisited(eligible[index - width])) {
           eligible[index - width] = 3;
           queue[queueEnd++] = index - width;
         }
-        if (y < height - 1 && eligible[index + width] === 0) {
+        if (y < height - 1 && isUnvisited(eligible[index + width])) {
           eligible[index + width] = 3;
           queue[queueEnd++] = index + width;
         }
       }
     }
-    // Every brush pixel was visited above, so each one that is not part of a matching region is now
-    // marked 2. Its brush coverage is not that region's: left in, it feeds the Smoothness blur and
-    // makes the same connected island change differently depending on how much non-matching surface
-    // the brush happened to cover. The final strength mask already zeroes it; the blur input has to too.
+    // The blur's input is the region alone. Brush pixels outside it are left out: their coverage would
+    // make the same connected island change differently depending on how much non-matching surface
+    // the brush happened to cover.
     if (hasSeed) {
-      for (let index = 0; index < coverage.length; index++) {
-        if (eligible[index] !== 1) coverage[index] = 0;
-      }
+      for (let index = 0; index < coverage.length; index++) coverage[index] = eligible[index] === 1 ? 1 : 0;
     }
   }
   if (!hasSeed) return null;
