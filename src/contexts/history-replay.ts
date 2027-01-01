@@ -145,6 +145,8 @@ export type HistoryReplayDependencies = {
    * Sample All Layers stroke composites to pick its colour up from (`src/tools/documentSample.ts`).
    */
   applyRasterTool: (layer: Layer, args: ToolArgs, context: RasterReplayContext) => Layer;
+  /** Told of each raster the replay makes itself (Image Size, Delete Cropped Pixels), so its owner can give it back. */
+  madeRaster?: (raster: Layer['tmpCanvas']) => void;
 };
 
 /**
@@ -224,6 +226,14 @@ export function replayHistory(
   let skippedResize: SkippedResize = null;
 
   const anchors = createInsertionAnchors();
+
+  /** A layer that a resize or a trim left as it was keeps its raster, which is whoever's it already was. */
+  const madeFrom = (before: LayersRecord, after: LayersRecord): LayersRecord => {
+    for (const [id, layer] of Object.entries(after)) {
+      if (layer !== before[id]) dependencies.madeRaster?.(layer.tmpCanvas);
+    }
+    return after;
+  };
 
   for (let index = 0; index <= targetIndex; index += 1) {
     const item = history[index];
@@ -319,7 +329,7 @@ export function replayHistory(
           // Those layers can be larger than the ones the command admitted.
           const refusal = imageSizeRefusal(documentFrameSize(nextFrame), origin, layers);
           if (refusal !== null) throw new Error(refusal);
-          layers = resizeLayers(layers, origin, nextFrame, resample);
+          layers = madeFrom(layers, resizeLayers(layers, origin, nextFrame, resample));
           if (resolution !== undefined) documentResolution = resolution.next;
         } catch (error) {
           throw new HistoryReplayEntryError(item.id, actionName, error);
@@ -335,7 +345,7 @@ export function replayHistory(
             throw new TypeError('Delete Cropped Pixels history value is malformed');
           }
           // Trimmed again from the layers as replayed, which can differ from those the command saw.
-          layers = clipLayersToFrame(layers, nextFrame);
+          layers = madeFrom(layers, clipLayersToFrame(layers, nextFrame));
         } catch (error) {
           throw new HistoryReplayEntryError(item.id, actionName, error);
         }

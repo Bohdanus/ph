@@ -13,6 +13,7 @@ import { documentFrameSize, type DocumentFrame } from './document-frame.ts';
 import { forgetPaintedDocument, paintedDocument, restorePaintedDocument } from './painted-document.ts';
 import { recordLayerRenderTelemetry, type LayerRenderOutcome } from './render-telemetry.ts';
 import { retireCanvas } from './retire-canvas.ts';
+import { retireScratch } from './retire-scratch.ts';
 import {
   CanvasFilterUnsupportedError,
   FilterArgumentUnrenderableError,
@@ -567,6 +568,23 @@ function releaseRenderScratch(surface: SnapshotSurface | null): void {
   }
 }
 
+/**
+ * Gives back one of the two surfaces a presentation draw owns (its staging canvas and its snapshot), verifying both axes.
+ * A surface that will not empty still holds its pixels, so it stays owed to the page as an exact receipt (the page
+ * refuses heavy work beside it until a retry confirms it) and the answer is false. True means it is empty. The shape
+ * helpers above keep the unverified release their own tests describe.
+ */
+function retireRenderSurface(surface: SnapshotSurface | null): boolean {
+  if (!surface) return true;
+  try {
+    return retireScratch(surface);
+  } catch (error) {
+    // The receipt could not be taken: the surface may still hold its pixels. The outcome being reported stays.
+    console.error('Unable to retire a temporary render surface', error);
+    return false;
+  }
+}
+
 function snapshotVisibleCanvas(canvas: HTMLCanvasElement, backingSize: Size): SnapshotSurface | null {
   let snapshot: SnapshotSurface | null = null;
   let transferred = false;
@@ -574,8 +592,10 @@ function snapshotVisibleCanvas(canvas: HTMLCanvasElement, backingSize: Size): Sn
     snapshot = createSnapshotSurface(backingSize);
     let context = snapshot.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
     if (!context || typeof context.drawImage !== 'function') {
-      releaseRenderScratch(snapshot);
+      const emptied = retireRenderSurface(snapshot);
       snapshot = null;
+      // A surface that would not empty is still held: no second one is allocated beside it.
+      if (!emptied) return null;
       const fallback = document.createElement('canvas');
       snapshot = fallback;
       fallback.width = backingSize.width;
@@ -592,7 +612,7 @@ function snapshotVisibleCanvas(canvas: HTMLCanvasElement, backingSize: Size): Sn
     console.error('Unable to snapshot the visible runtime layer presentation', error);
     return null;
   } finally {
-    if (!transferred) releaseRenderScratch(snapshot);
+    if (!transferred) retireRenderSurface(snapshot);
   }
 }
 
@@ -781,8 +801,8 @@ function drawLayersToCanvasAttempt(
     }
   } finally {
     // The target and layer sources are borrowed. Only these two local surfaces are owned.
-    releaseRenderScratch(snapshot);
-    releaseRenderScratch(stagingCanvas);
+    retireRenderSurface(snapshot);
+    retireRenderSurface(stagingCanvas);
   }
 }
 
