@@ -20,13 +20,19 @@ import {
   type QuickSelectionAccumulator,
 } from '../quickSelection.ts';
 import { floodFill } from '../../util/flood-fill.ts';
-import { createSelectionAlphaMask, isPointInContours } from '../../util/selection.ts';
-import type { Point, Selection } from '../../contexts/general-types.ts';
+import { createSelectionAlphaMask, isPointInContours, selectionPointPathsToContours } from '../../util/selection.ts';
+import type { Point, Selection, SelectionPointPaths } from '../../contexts/general-types.ts';
 import {
   encodeRasterSelectionMask,
   MAX_RASTER_SELECTION_PIXELS,
   MAX_VECTOR_SELECTION_BOUNDARY_EDGES,
 } from '../../util/selection-mask.ts';
+
+// Passes through, so a test can tell which outlines are tested pixel by pixel.
+vi.mock('../../util/selection.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../util/selection.ts')>();
+  return { ...actual, isPointInContours: vi.fn(actual.isPointInContours) };
+});
 
 type MockCtx = ReturnType<typeof createMockCanvasContext>;
 
@@ -1011,6 +1017,116 @@ describe('rasterizeSelectionMask', () => {
     expect(() =>
       rasterizeSelectionState(selection, { width: MAX_RASTER_SELECTION_PIXELS + 1, height: 1 }, { x: 0, y: 0 })
     ).toThrow(RangeError);
+  });
+});
+
+describe('rasterizeSelectionMask of a rectangle on whole pixels', () => {
+  const size = { width: 7, height: 5 };
+
+  /** The mask by its definition: a pixel is selected when its centre is inside the outline. */
+  const byPixelCentres = (points: SelectionPointPaths) => {
+    const contours = selectionPointPathsToContours(points);
+    return Uint8Array.from({ length: size.width * size.height }, (_, index) =>
+      isPointInContours({ x: (index % size.width) + 0.5, y: Math.floor(index / size.width) + 0.5 }, contours) ? 1 : 0
+    );
+  };
+
+  /** Both windings of the rectangle, each starting from each of its corners. */
+  const everyTracing = (left: number, top: number, right: number, bottom: number): Point[][] => {
+    const corners = [
+      { x: left, y: top },
+      { x: right, y: top },
+      { x: right, y: bottom },
+      { x: left, y: bottom },
+    ];
+    return [corners, [...corners].reverse()].flatMap((wound) =>
+      wound.map((_, start) => [...wound.slice(start), ...wound.slice(0, start)])
+    );
+  };
+
+  it.each([
+    ['inside the image', 2, 1, 5, 4],
+    ['one pixel wide', 3, 0, 4, 5],
+    ['one pixel tall', 0, 4, 7, 5],
+    ['the whole image', 0, 0, 7, 5],
+    ['over every side', -3, -2, 11, 9],
+    ['over the left and top', -3, -2, 2, 2],
+    ['over the right and bottom', 5, 3, 12, 8],
+    ['left of the image, from above it', -9, -1, -2, 4],
+    ['above the image', 1, -9, 4, -2],
+    ['right of the image', 7, 1, 9, 4],
+    ['below the image', 1, 5, 4, 9],
+  ])('fills the pixel centres of one %s, however it is traced', (_name, left, top, right, bottom) => {
+    // Each tracing as a lone path and as one contour of several, which is what a selection state holds.
+    for (const points of everyTracing(left, top, right, bottom).flatMap((path) => [path, [path]])) {
+      const expected = byPixelCentres(points);
+      vi.mocked(isPointInContours).mockClear();
+
+      expect(rasterizeSelectionMask(points, size)).toEqual(expected);
+      expect(isPointInContours).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each([
+    [
+      'has a fractional corner',
+      [
+        { x: 1.75, y: 1 },
+        { x: 5, y: 1 },
+        { x: 5, y: 4 },
+        { x: 1.75, y: 4 },
+      ],
+    ],
+    [
+      'is slanted',
+      [
+        { x: 3, y: 0 },
+        { x: 6, y: 2 },
+        { x: 3, y: 5 },
+        { x: 0, y: 2 },
+      ],
+    ],
+    [
+      'crosses itself',
+      [
+        { x: 1, y: 1 },
+        { x: 6, y: 1 },
+        { x: 1, y: 4 },
+        { x: 6, y: 4 },
+      ],
+    ],
+    [
+      'is a triangle',
+      [
+        { x: 0, y: 0 },
+        { x: 7, y: 0 },
+        { x: 0, y: 5 },
+      ],
+    ],
+    [
+      'repeats a corner',
+      [
+        { x: 1, y: 1 },
+        { x: 5, y: 1 },
+        { x: 5, y: 1 },
+        { x: 1, y: 4 },
+      ],
+    ],
+  ])('still tests pixel centres for an outline that %s', (_name, points) => {
+    const expected = byPixelCentres(points);
+    vi.mocked(isPointInContours).mockClear();
+
+    expect(rasterizeSelectionMask(points, size)).toEqual(expected);
+    expect(isPointInContours).toHaveBeenCalled();
+  });
+
+  it('still tests pixel centres for a rectangle with a hole', () => {
+    const points = [everyTracing(0, 0, 7, 5)[0]!, everyTracing(2, 1, 5, 4)[0]!];
+    const expected = byPixelCentres(points);
+    vi.mocked(isPointInContours).mockClear();
+
+    expect(rasterizeSelectionMask(points, size)).toEqual(expected);
+    expect(isPointInContours).toHaveBeenCalled();
   });
 });
 
