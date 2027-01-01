@@ -637,7 +637,8 @@ export type HistoryPlan = Readonly<{
   /**
    * The accepted state the request was made against; it has to be unchanged when the plan is committed. Read from
    * `getCurrentState()`: the rows of a rendered state are a different array from the ones the dispatcher holds after any accepted
-   * write. It only expresses what the caller saw: the Store never takes a value for the document from it.
+   * write. It only expresses what the caller saw: the rows the timeline is derived from are the accepted ones (judged identical to the
+   * state the replay is then made from), and the Store takes no layer, frame, selection or pixel from it.
    */
   base: Readonly<Pick<StoreData, 'documentId' | 'documentRevision' | 'branchRevision' | 'historyIndex' | 'history'>>;
   request: HistoryRequest;
@@ -1933,7 +1934,8 @@ function sealHistoryPlan(plan: HistoryPlan): SealedHistoryPlan | null {
 
 /** Why the replay of a plan could not be made, as the hook's navigation tells its user: by what the replay threw. */
 function historyReplayFailure(error: unknown): HistoryReplayFailure {
-  for (let cause = error; cause instanceof Error; cause = cause.cause) {
+  // A bounded walk: a cause chain that leads back to itself is no reason to hold the page for ever.
+  for (let cause = error, depth = 0; cause instanceof Error && depth < 16; cause = cause.cause, depth += 1) {
     if (cause instanceof MissingInsertionAnchorError) return 'anchor-missing';
   }
   if (error instanceof RasterFrameMismatchError) return error.unchecked ? 'raster-unchecked' : 'raster-changed';

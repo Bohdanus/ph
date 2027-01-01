@@ -242,6 +242,13 @@ function insideRelease() {
  * Memory an earlier command owes, as the page knows it: a real retirement receipt whose attempt does not succeed until `settle` says
  * so. Not a stubbed answer: the page's own ledger of outstanding receipts is what the Store asks.
  */
+/** An error whose cause is itself: walking its causes until there are none would never end. */
+function selfReferential(): Error {
+  const error = new Error('a cause that is itself');
+  (error as { cause?: unknown }).cause = error;
+  return error;
+}
+
 /** What a test that failed before it settled its debt leaves to be forgiven, so that the failure does not spread to the tests after it. */
 const forgiven: (() => void)[] = [];
 
@@ -358,6 +365,8 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   for (const forgive of forgiven.splice(0)) forgive();
+  // A global a test stubbed (the display ratio, the bitmap decoder) is the next test's own again.
+  vi.unstubAllGlobals();
   for (let i = 0; i < 3 && pageView().hasUnsettledMemory(); i++) pageView().retryUnsettledMemory();
   vi.restoreAllMocks();
   resetOpenPhysicalScopeForTests();
@@ -1800,6 +1809,7 @@ describe('the replay is made by the Store, in the step that judged the plan', ()
     ['a switch that could not be checked', new RasterFrameMismatchError(true), 'raster-unchecked'],
     ['any other failure of replay', new Error('a processor threw'), 'failed'],
     ['a thing that is not an error', 'refused', 'failed'],
+    ['a cause chain that leads back to itself', selfReferential(), 'failed'],
   ] as const)(
     'when replay fails with %s: refused as a replay and why, nothing converted, composed or drawn, nothing published, the operation not used up',
     async (_name, failure, why) => {
