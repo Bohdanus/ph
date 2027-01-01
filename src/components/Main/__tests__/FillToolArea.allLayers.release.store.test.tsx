@@ -8,6 +8,7 @@ import { useLayers } from '../../../contexts/useLayer.ts';
 import { useSelectionHistory } from '../../../contexts/useSelectionHistory.ts';
 import { createCommittedRectangleSelection } from '../../../util/selection.ts';
 import { resetDocumentGestures } from '../../../hooks/document-gesture.ts';
+import { openPhysicalScope, resetOpenPhysicalScopeForTests } from '../../../contexts/open-physical-scope.ts';
 import type { FillToolArgs } from '../../../tools/fill.ts';
 import type { Pos, Selection } from '../../../contexts/general-types.ts';
 import {
@@ -100,8 +101,19 @@ const addLayer = async (name: string, pos: Pos, colour: (x: number, y: number) =
   return now().store.activeLayerId!;
 };
 
+/**
+ * A surface the renderer could not empty is owed to the page until a retry settles it (PEWORK-1952). Lift the fault the
+ * test planted, settle what is owed, and start the next click from a page that owes nothing.
+ */
+function settleWhatIsOwed() {
+  setCanvasFaults({});
+  openPhysicalScope().retryUnsettledMemory();
+  resetOpenPhysicalScopeForTests();
+}
+
 /** A white background whose last row is green, a layer with a black column at x = 3, and an empty active layer. */
 async function openDocument(paintPos: Pos = full) {
+  settleWhatIsOwed();
   const tree = () => (
     <StoreProvider>
       <ProbeHost />
@@ -164,6 +176,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  settleWhatIsOwed();
   resetDocumentGestures();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();

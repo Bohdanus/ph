@@ -1,9 +1,11 @@
 /**
- * PEWORK-1952, OPEN DEFECT: the renderer empties its temporary canvases and drops them without looking. One that would
- * not empty still holds its pixels, and the page is not told, so an Open and the next draw allocate beside it.
+ * PEWORK-1952: the renderer empties its temporary canvases and used to drop them without looking. One that would not
+ * empty still holds its pixels, so it stays owed to the page as an exact receipt, verified on both axes: an Open does not
+ * decode beside it, and no second surface is allocated beside a snapshot surface that is still held.
  *
- * Each `it.fails` states the wanted behaviour and turns red once it holds: make it ordinary and delete the case that pins
- * today's behaviour.
+ * Still open, stated by `it.fails`: the NEXT draw of a renderer that nobody admitted still allocates beside it. That needs
+ * the renderer to tell an authorized presentation of the same owner from an independent draw, which is a separate step;
+ * make that case ordinary once it holds.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { drawLayersToCanvas } from '../layer-renderer.ts';
@@ -88,25 +90,18 @@ describe('temporary canvases of a draw', () => {
   });
 
   it.each(['throw', 'are ignored'] as const)(
-    'PEWORK-1952, as it is today: when the setters %s, the pixels stay, and an Open and a draw carry on',
+    'an Open does not decode beside a canvas whose setters %s on emptying, and the page owes the exact surface',
     async (how) => {
       fault.on = how;
       expect(draw()).toBe(true);
-      const first = made.length;
       expect(held()).toBeGreaterThan(0);
-      expect(openPhysicalScope().hasUnsettledMemory()).toBe(false);
-      expect(await openStarts()).toBe(1);
-      expect(draw()).toBe(true);
-      expect(made.length).toBeGreaterThan(first);
-    }
-  );
-
-  it.fails.each(['throw', 'are ignored'] as const)(
-    'PEWORK-1952: an Open does not decode beside a canvas whose setters %s on emptying',
-    async (how) => {
-      fault.on = how;
-      expect(draw()).toBe(true);
+      expect(openPhysicalScope().hasUnsettledMemory()).toBe(true);
       expect(await openStarts()).toBe(0);
+      // Once the canvas empties, the retry settles what it owes and an Open decodes again.
+      fault.on = null;
+      expect(openPhysicalScope().retryUnsettledMemory()).toBe(false);
+      expect(held()).toBe(0);
+      expect(await openStarts()).toBe(1);
     }
   );
 
@@ -154,21 +149,20 @@ function stubDeadSnapshotSurface() {
 }
 
 describe('the DOM fallback of a snapshot surface that will not empty', () => {
-  /** Two DOM canvases: the staging one and the fallback. */
+  /** The fallback would be a second DOM canvas beside the staging one: it is not made while the dead surface is held. */
   function fallBack() {
     fault.on = 'are ignored';
     const surfaces = stubDeadSnapshotSurface();
     const published = draw();
     expect(surfaces.map(({ width, height }) => [width, height])).toEqual([[4, 3]]);
-    return { published, domCanvases: made.length };
+    return { published, domCanvases: made.length, surfaces };
   }
 
-  it('PEWORK-1952, as it is today: it is allocated beside the surface that is still held', () => {
-    expect(fallBack()).toEqual({ published: true, domCanvases: 2 });
-    expect(openPhysicalScope().hasUnsettledMemory()).toBe(false);
-  });
-
-  it.fails('PEWORK-1952: it is not allocated until that surface has been emptied', () => {
-    expect(fallBack().domCanvases).toBe(1);
+  it('is not allocated until that surface has been emptied: the snapshot is refused and the display keeps what it shows', () => {
+    const { published, domCanvases, surfaces } = fallBack();
+    expect(domCanvases, 'only the staging canvas').toBe(1);
+    expect(published).toBe(false);
+    expect(openPhysicalScope().hasUnsettledMemory(), 'the surface that would not empty is owed to the page').toBe(true);
+    expect(openPhysicalScope().retirementStarted(surfaces[0]!), 'and it is that exact surface').toBe(true);
   });
 });
