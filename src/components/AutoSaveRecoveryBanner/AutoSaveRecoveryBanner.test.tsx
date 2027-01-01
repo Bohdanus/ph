@@ -152,4 +152,25 @@ describe('AutoSaveRecoveryBanner', () => {
     expect(dialog).toHaveAttribute('aria-atomic', 'false');
     expect(dialog).toHaveAccessibleDescription(/Could not clear the recovery copy\. Please try again\./);
   });
+
+  it('says that current work is not saved yet only when the offer arrived over it', () => {
+    const props = { metadata: baseMetadata, recovering: false, onRecover: noop, onDismiss: noop };
+    const { rerender } = render(<AutoSaveRecoveryBanner {...props} />);
+    expect(screen.queryByText(/not saved automatically/)).not.toBeInTheDocument();
+
+    rerender(<AutoSaveRecoveryBanner {...props} savingPaused />);
+
+    expect(screen.getByRole('alertdialog')).toHaveAccessibleDescription(/not saved automatically until you choose/);
+  });
+
+  it('does not say current work is unsaved while the recovery is under way, and says it again if it stops', () => {
+    // The document being recovered counts as unsaved work itself, so the notice would only point at the recovery.
+    const props = { metadata: baseMetadata, onRecover: noop, onDismiss: noop, savingPaused: true };
+    const { rerender } = render(<AutoSaveRecoveryBanner {...props} recovering />);
+    expect(screen.queryByText(/not saved automatically/)).not.toBeInTheDocument();
+
+    rerender(<AutoSaveRecoveryBanner {...props} recovering={false} />);
+
+    expect(screen.getByRole('alertdialog')).toHaveAccessibleDescription(/not saved automatically until you choose/);
+  });
 });

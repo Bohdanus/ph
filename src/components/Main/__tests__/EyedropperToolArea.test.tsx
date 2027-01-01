@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render } from '@testing-library/react';
 import {
   EYEDROPPER_ALL_LAYERS_UNSUPPORTED,
@@ -12,6 +12,7 @@ import {
   syncColorSamplerFrame,
   useColorSamplers,
 } from '../../../tools/color-sampler-store.ts';
+import { forgetPaintedDocument, markPaintedDocument } from '../../../contexts/painted-document.ts';
 import type { ColorSampler } from '../../../tools/colorSampler.ts';
 
 /** The published sampler list, read over a real subscription rather than off the module. */
@@ -41,11 +42,39 @@ const toolState = vi.hoisted(
   })
 );
 
+/** A measurable workspace: the real pointer hook refuses a press it has no viewport to map. */
+const workspaceContainer = vi.hoisted(() => {
+  const element = document.createElement('div');
+  element.getBoundingClientRect = () => new DOMRect(0, 0, 4, 4);
+  for (const property of ['clientWidth', 'clientHeight', 'offsetWidth', 'offsetHeight']) {
+    Object.defineProperty(element, property, { value: 4 });
+  }
+  return element;
+});
+
+const setPointerCaptureMock = vi.fn();
+
+// jsdom implements no pointer capture.
+beforeAll(() => {
+  Object.assign(HTMLElement.prototype, {
+    setPointerCapture: setPointerCaptureMock,
+    releasePointerCapture: vi.fn(),
+  });
+});
+
+afterAll(() => {
+  Reflect.deleteProperty(HTMLElement.prototype, 'setPointerCapture');
+  Reflect.deleteProperty(HTMLElement.prototype, 'releasePointerCapture');
+});
+
+const workspaceContainerRef = vi.hoisted(() => ({ current: null as HTMLDivElement | null }));
+workspaceContainerRef.current = workspaceContainer;
+
 vi.mock('../../../contexts/StoreContext.tsx', () => ({
   useStore: () => [
     {
       canvasRef: { current: workspaceCanvas },
-      containerRef: { current: document.createElement('div') },
+      containerRef: workspaceContainerRef,
       totalSize: { width: 4, height: 4 },
       color: '#000000',
       backgroundColor: '#ffffff',
@@ -67,11 +96,16 @@ vi.mock('../../../contexts/useCurrentTool.tsx', () => ({
   useCurrentTool: () => ({ toolArgs: toolState.toolArgs }),
 }));
 
-vi.mock('../../../hooks/usePointerPosition.ts', () => ({
-  usePointerPosition: () => ({
-    getLocalCoords: (event: PointerEvent) => ({ x: event.clientX, y: event.clientY }),
-  }),
-}));
+// The real admission, validation and release; only the point mapping is the identity.
+vi.mock('../../../hooks/usePointerPosition.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../hooks/usePointerPosition.ts')>();
+  return {
+    usePointerPosition: (args: Parameters<typeof actual.usePointerPosition>[0]) => ({
+      ...actual.usePointerPosition(args),
+      getLocalCoords: (event: PointerEvent) => ({ x: event.clientX, y: event.clientY }),
+    }),
+  };
+});
 
 /** A distinct colour per pixel, so an average is identifiable and a single sample is exact. */
 const pixelColors: [number, number, number, number][] = [
@@ -166,6 +200,12 @@ const renderArea = () => {
   return container.firstElementChild as HTMLDivElement;
 };
 
+/** One whole press. A second is admitted only after it ends; cancelling ends it without a second sample. */
+const tap = (area: Element, init: Parameters<typeof fireEvent.pointerDown>[1]) => {
+  fireEvent.pointerDown(area, init);
+  fireEvent.pointerCancel(area);
+};
+
 const colorActions = () =>
   (dispatchMock.mock.calls as unknown[][])
     .map(([action]) => action as { type: string; payload: string })
@@ -183,6 +223,7 @@ describe('EyedropperToolArea', () => {
     dispatchMock.mockClear();
     storeState.documentFrame = { x: 0, y: 0, width: 4, height: 4 };
     storeState.renderSelector.source = 'legacy';
+    forgetPaintedDocument(workspaceCanvas);
     toolState.toolArgs = { sampleSize: 1, sampleAllLayers: false, toolName: 'eyedropper' };
     composited = createCompositedImageData(4, 4);
     workspaceCanvas.width = 4;
@@ -304,9 +345,10 @@ describe('EyedropperToolArea', () => {
       [0, 3],
       [3, 0],
     ]) {
-      fireEvent.pointerDown(toolArea, { button: 0, clientX, clientY });
+      tap(toolArea, { button: 0, clientX, clientY });
     }
 
+    expect(ctx.getImageData).toHaveBeenCalledTimes(4);
     for (const [x, y, width, height] of ctx.getImageData.mock.calls) {
       expect(x).toBeGreaterThanOrEqual(0);
       expect(y).toBeGreaterThanOrEqual(0);
@@ -360,8 +402,8 @@ describe('EyedropperToolArea', () => {
   it('ignores clicks outside the composited canvas', () => {
     const toolArea = renderArea();
 
-    fireEvent.pointerDown(toolArea, { button: 0, clientX: -1, clientY: 0 });
-    fireEvent.pointerDown(toolArea, { button: 0, clientX: 4, clientY: 0 });
+    tap(toolArea, { button: 0, clientX: -1, clientY: 0 });
+    tap(toolArea, { button: 0, clientX: 4, clientY: 0 });
 
     expect(dispatchMock).not.toHaveBeenCalled();
   });
@@ -394,10 +436,10 @@ describe('EyedropperToolArea', () => {
     const toolArea = renderArea();
 
     // centerX = -1: the block clips to [0, 2) but the centre is outside.
-    fireEvent.pointerDown(toolArea, { button: 0, clientX: -1, clientY: 0 });
+    tap(toolArea, { button: 0, clientX: -1, clientY: 0 });
 
     // centerX = 4 (== canvas.width): the block clips to [3, 4) but the centre is outside.
-    fireEvent.pointerDown(toolArea, { button: 0, clientX: 4, clientY: 0 });
+    tap(toolArea, { button: 0, clientX: 4, clientY: 0 });
 
     expect(dispatchMock).not.toHaveBeenCalled();
   });
@@ -438,8 +480,8 @@ describe('EyedropperToolArea', () => {
   it('sets the BACKGROUND colour on an Alt/Option click, and the foreground otherwise', () => {
     const toolArea = renderArea();
 
-    fireEvent.pointerDown(toolArea, { button: 0, clientX: 1, clientY: 0 });
-    fireEvent.pointerDown(toolArea, { button: 0, clientX: 1, clientY: 0, altKey: true });
+    tap(toolArea, { button: 0, clientX: 1, clientY: 0 });
+    tap(toolArea, { button: 0, clientX: 1, clientY: 0, altKey: true });
 
     expect(dispatchMock.mock.calls.map(([action]) => action)).toEqual([
       { type: 'SET_COLOR', payload: '#00ff00' },
@@ -515,7 +557,7 @@ describe('EyedropperToolArea', () => {
 
     for (const sampleSize of sizes) {
       toolState.toolArgs = { ...toolState.toolArgs, sampleSize };
-      fireEvent.pointerDown(toolArea, { button: 0, clientX: 1, clientY: 1 });
+      tap(toolArea, { button: 0, clientX: 1, clientY: 1 });
     }
 
     expect(colorActions()).toHaveLength(sizes.length);
@@ -553,11 +595,75 @@ describe('EyedropperToolArea', () => {
       // The tool area reads `sampleSize` off the args the last render gave it, and the mock
       // hands back the same object until something republishes it, so each size needs its render.
       rerender(<EyedropperToolArea className="test-eyedropper-area" />);
-      fireEvent.pointerDown(container.firstElementChild as HTMLDivElement, { button: 0, clientX: 64, clientY: 64 });
+      tap(container.firstElementChild as HTMLDivElement, { button: 0, clientX: 64, clientY: 64 });
 
       expect(ctx.getImageData).toHaveBeenLastCalledWith(left, left, sampleSize, sampleSize);
       expect(colorActions().at(-1)).toEqual({ type: 'SET_COLOR', payload: sampled });
     }
+  });
+
+  const mountArea = () => render(<EyedropperToolArea />).container.firstElementChild as HTMLDivElement;
+  const sampledColors = () => dispatchMock.mock.calls.map(([action]) => (action as { payload: string }).payload);
+  const press = (area: Element, pointerId: number, clientX: number) =>
+    fireEvent.pointerDown(area, { button: 0, pointerId, clientX, clientY: 0 });
+  const drag = (area: Element, pointerId: number, clientX: number) =>
+    fireEvent.pointerMove(area, { button: -1, pointerId, clientX, clientY: 0 });
+  const release = (area: Element, pointerId: number, clientX: number, button = 0) =>
+    fireEvent.pointerUp(area, { button, pointerId, clientX, clientY: 0 });
+
+  it('keeps the first pointer while a second one presses, moves, releases and cancels', () => {
+    const area = mountArea();
+
+    press(area, 1, 0);
+    press(area, 2, 3);
+    drag(area, 2, 3);
+    release(area, 2, 3);
+    fireEvent.pointerCancel(area, { pointerId: 2 });
+    drag(area, 1, 1);
+
+    expect(sampledColors()).toEqual(['#ff0000', '#00ff00']);
+  });
+
+  it('keeps the drag through a release of another button of the same pointer', () => {
+    const area = mountArea();
+
+    press(area, 1, 0);
+    release(area, 1, 3, 2);
+    drag(area, 1, 1);
+    release(area, 1, 2);
+    drag(area, 1, 3);
+
+    expect(sampledColors()).toEqual(['#ff0000', '#00ff00', '#0000ff']);
+  });
+
+  it.each(['lostPointerCapture', 'pointerCancel'] as const)(
+    'ends the drag on %s without another sample, and takes the next press',
+    (ending) => {
+      const area = mountArea();
+
+      press(area, 1, 0);
+      fireEvent[ending](area, { pointerId: 1, clientX: 2, clientY: 0 });
+      drag(area, 1, 1);
+      release(area, 1, 1);
+      expect(sampledColors()).toEqual(['#ff0000']);
+
+      press(area, 2, 3);
+      expect(sampledColors()).toEqual(['#ff0000', '#ffff00']);
+    }
+  );
+
+  it('holds nothing when the pointer cannot be captured, and takes the next press', () => {
+    const area = mountArea();
+    setPointerCaptureMock.mockImplementationOnce(() => {
+      throw new DOMException('gone', 'InvalidPointerId');
+    });
+
+    press(area, 1, 0);
+    drag(area, 1, 1);
+    expect(dispatchMock).not.toHaveBeenCalled();
+
+    press(area, 2, 2);
+    expect(sampledColors()).toEqual(['#0000ff']);
   });
 
   it('renders a div carrying the supplied className and the crosshair cursor', () => {
@@ -627,13 +733,12 @@ describe('EyedropperToolArea Shift-click, which places a color sampler', () => {
   it('places a fresh #1 on the first Shift-click in a same-size replacement document, before any sampler tool synced it', () => {
     const view = render(<EyedropperToolArea className="test-eyedropper-area" />);
     const toolArea = view.container.firstElementChild as HTMLDivElement;
-    for (const x of [0, 1, 2, 3])
-      fireEvent.pointerDown(toolArea, { button: 0, clientX: x, clientY: 0, shiftKey: true });
+    for (const x of [0, 1, 2, 3]) tap(toolArea, { button: 0, clientX: x, clientY: 0, shiftKey: true });
     expect(storedSamplers()).toHaveLength(4);
 
     storeState.documentId = 'doc-B';
     view.rerender(<EyedropperToolArea className="test-eyedropper-area" />);
-    fireEvent.pointerDown(toolArea, { button: 0, clientX: 1, clientY: 1, shiftKey: true });
+    tap(toolArea, { button: 0, clientX: 1, clientY: 1, shiftKey: true });
 
     expect(storedSamplers()).toEqual([{ id: 1, point: { x: 1, y: 1 }, color: expect.any(String) }]);
   });
@@ -664,15 +769,29 @@ describe('EyedropperToolArea Shift-click, which places a color sampler', () => {
   it('syncs the document before it looks for a marker to delete, so Shift-Alt-click on a replaced document places a fresh #1', () => {
     const view = render(<EyedropperToolArea className="test-eyedropper-area" />);
     const toolArea = view.container.firstElementChild as HTMLDivElement;
-    fireEvent.pointerDown(toolArea, { button: 0, clientX: 1, clientY: 0, shiftKey: true });
+    tap(toolArea, { button: 0, clientX: 1, clientY: 0, shiftKey: true });
     expect(storedSamplers()).toHaveLength(1);
 
     storeState.documentId = 'doc-B';
     view.rerender(<EyedropperToolArea className="test-eyedropper-area" />);
     // The old marker sits exactly under this click. It belongs to the previous document, so it is not a hit.
-    fireEvent.pointerDown(toolArea, { button: 0, clientX: 1, clientY: 0, shiftKey: true, altKey: true });
+    tap(toolArea, { button: 0, clientX: 1, clientY: 0, shiftKey: true, altKey: true });
 
     expect(storedSamplers()).toEqual([{ id: 1, point: { x: 1, y: 0 }, color: expect.any(String) }]);
+  });
+
+  it('places one sampler for the whole press, and writes no swatch as that press moves or ends', () => {
+    const toolArea = renderArea();
+
+    fireEvent.pointerDown(toolArea, { button: 0, pointerId: 7, clientX: 1, clientY: 0, shiftKey: true });
+    fireEvent.pointerMove(toolArea, { button: -1, pointerId: 7, clientX: 2, clientY: 1, shiftKey: true });
+    fireEvent.pointerMove(toolArea, { button: -1, pointerId: 7, clientX: 3, clientY: 0 });
+    fireEvent.pointerUp(toolArea, { button: 0, pointerId: 7, clientX: 3, clientY: 0 });
+
+    // The press placed its sampler where it landed. A drag that went on sampling would move the swatch as well,
+    // which is the other gesture, not this one.
+    expect(storedSamplers()).toEqual([{ id: 1, point: { x: 1, y: 0 }, color: '#00ff00' }]);
+    expect(colorActions()).toEqual([]);
   });
 
   it('still sets the foreground on a click with no modifier, so Alt keeps meaning background', () => {
@@ -703,10 +822,10 @@ describe('EyedropperToolArea Shift-click, which places a color sampler', () => {
     // (With the Eyedropper tool selected)." It has to be a DELETE and not a second placement on the
     // same pixel, and the delete is checked before the placement for that reason.
     const toolArea = renderArea();
-    fireEvent.pointerDown(toolArea, { button: 0, clientX: 1, clientY: 0, shiftKey: true });
+    tap(toolArea, { button: 0, clientX: 1, clientY: 0, shiftKey: true });
     expect(storedSamplers()).toHaveLength(1);
 
-    fireEvent.pointerDown(toolArea, { button: 0, clientX: 1, clientY: 0, shiftKey: true, altKey: true });
+    tap(toolArea, { button: 0, clientX: 1, clientY: 0, shiftKey: true, altKey: true });
 
     expect(storedSamplers()).toEqual([]);
     expect(colorActions()).toEqual([]);
@@ -718,12 +837,12 @@ describe('EyedropperToolArea Shift-click, which places a color sampler', () => {
     workspaceCanvas.width = 16;
     workspaceCanvas.height = 16;
     const toolArea = renderArea();
-    fireEvent.pointerDown(toolArea, { button: 0, clientX: 1, clientY: 1, shiftKey: true });
+    tap(toolArea, { button: 0, clientX: 1, clientY: 1, shiftKey: true });
     expect(storedSamplers()).toHaveLength(1);
 
     // The pointer is 8.5 document pixels from the marker, outside the eight-pixel hit radius.
     // Flooring it to x=9 first would turn that into a distance of 8 and delete the wrong marker.
-    fireEvent.pointerDown(toolArea, { button: 0, clientX: 9.5, clientY: 1, shiftKey: true, altKey: true });
+    tap(toolArea, { button: 0, clientX: 9.5, clientY: 1, shiftKey: true, altKey: true });
 
     expect(storedSamplers().map(({ id }) => id)).toEqual([1, 2]);
     expect(colorActions()).toEqual([]);
@@ -731,13 +850,13 @@ describe('EyedropperToolArea Shift-click, which places a color sampler', () => {
 
   it('deletes an existing sampler during pending replay without reading the previous canvas', () => {
     const toolArea = renderArea();
-    fireEvent.pointerDown(toolArea, { button: 0, clientX: 1, clientY: 0, shiftKey: true });
+    tap(toolArea, { button: 0, clientX: 1, clientY: 0, shiftKey: true });
     expect(storedSamplers()).toHaveLength(1);
 
     storeState.renderSelector.source = 'pending';
     const context = workspaceCanvas.getContext('2d') as unknown as { getImageData: ReturnType<typeof vi.fn> };
     context.getImageData.mockClear();
-    fireEvent.pointerDown(toolArea, { button: 0, clientX: 1, clientY: 0, shiftKey: true, altKey: true });
+    tap(toolArea, { button: 0, clientX: 1, clientY: 0, shiftKey: true, altKey: true });
 
     expect(storedSamplers()).toEqual([]);
     expect(context.getImageData).not.toHaveBeenCalled();
@@ -753,11 +872,11 @@ describe('EyedropperToolArea Shift-click, which places a color sampler', () => {
     workspaceCanvas.width = 16;
     workspaceCanvas.height = 16;
     const toolArea = renderArea();
-    fireEvent.pointerDown(toolArea, { button: 0, clientX: 1, clientY: 1, shiftKey: true });
+    tap(toolArea, { button: 0, clientX: 1, clientY: 1, shiftKey: true });
 
     // Twelve pixels away, so well outside the radius: the modifier is about the marker, not about
     // the click, so this is an ordinary placement.
-    fireEvent.pointerDown(toolArea, { button: 0, clientX: 13, clientY: 1, shiftKey: true, altKey: true });
+    tap(toolArea, { button: 0, clientX: 13, clientY: 1, shiftKey: true, altKey: true });
 
     expect(storedSamplers().map(({ id }) => id)).toEqual([1, 2]);
   });
@@ -772,5 +891,60 @@ describe('EyedropperToolArea Shift-click, which places a color sampler', () => {
 
     expect(storedSamplers()).toEqual([]);
     expect(consoleErrorSpy).toHaveBeenCalledWith(EYEDROPPER_ALL_LAYERS_UNSUPPORTED, expect.any(String));
+  });
+
+  // PEWORK-1781: the canvas element is reused from photo to photo, so it can still hold the previous one's pixels.
+  describe('a canvas still painted with another document', () => {
+    beforeEach(() => {
+      resetColorSamplersForTest();
+      markPaintedDocument(workspaceCanvas, 'doc-B');
+    });
+
+    const renderWithProbe = () => {
+      renders = [];
+      const { container } = render(
+        <>
+          <EyedropperToolArea className="test-eyedropper-area" />
+          <SamplerProbe />
+        </>
+      );
+      return container.firstElementChild as HTMLDivElement;
+    };
+
+    it.each([{ altKey: false }, { altKey: true }])('sets no swatch from it (%o)', ({ altKey }) => {
+      tap(renderArea(), { button: 0, clientX: 1, clientY: 0, altKey });
+
+      expect(colorActions()).toEqual([]);
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
+    });
+
+    it('places no sampler from it', () => {
+      tap(renderWithProbe(), { button: 0, clientX: 1, clientY: 0, shiftKey: true });
+
+      expect(renders.at(-1)).toEqual([]);
+    });
+
+    it('samples again once this document has painted the canvas', () => {
+      const area = renderWithProbe();
+      markPaintedDocument(workspaceCanvas, storeState.documentId);
+
+      tap(area, { button: 0, clientX: 1, clientY: 0 });
+      tap(area, { button: 0, clientX: 1, clientY: 0, shiftKey: true });
+
+      expect(colorActions()).toEqual([{ type: 'SET_COLOR', payload: '#00ff00' }]);
+      expect(renders.at(-1)).toHaveLength(1);
+    });
+
+    it('still deletes a marker, which reads no pixel', () => {
+      const area = renderWithProbe();
+      markPaintedDocument(workspaceCanvas, storeState.documentId);
+      tap(area, { button: 0, clientX: 1, clientY: 0, shiftKey: true });
+      expect(renders.at(-1)).toHaveLength(1);
+      markPaintedDocument(workspaceCanvas, 'doc-B');
+
+      tap(area, { button: 0, clientX: 1, clientY: 0, shiftKey: true, altKey: true });
+
+      expect(renders.at(-1)).toEqual([]);
+    });
   });
 });

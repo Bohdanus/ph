@@ -10,7 +10,7 @@ import {
   installFilterProcessorProbe,
   measureInputToPaintWhenGone,
 } from './helpers/filter-processor-probe';
-import { getRedoButton, getUndoButton } from './helpers/history-helpers';
+import { getRedoButton, getUndoButton, newestOf } from './helpers/history-helpers';
 import { waitForCommittedAnts } from './helpers/selection-ants';
 import { DEFAULT_TEST_TIMEOUT_MS } from './helpers/timeouts';
 import { sampleDocumentPoint } from './helpers/document-sampling';
@@ -175,7 +175,7 @@ test.describe('Filter Gallery Apply publishes the preview it shows', () => {
       );
       await expect(page.getByTestId('filter-gallery-entry')).toHaveCount(0);
       await expect(historyRows(page), 'Apply records exactly one history state').toHaveCount(before + 1);
-      await expect(historyRows(page).first(), 'and that state is the filter').toContainText('filter');
+      await expect(newestOf(historyRows(page)), 'and that state is the filter').toContainText('filter');
       expect(
         await filterProcessorRuns(page),
         `Apply made no processor call (input to paint ${applyMs.toFixed(0)} ms)`
@@ -254,7 +254,7 @@ test.describe('Filter Gallery Apply publishes the preview it shows', () => {
     await page.getByTestId('filter-gallery-apply').click();
     await expect(page.getByTestId('filter-gallery-entry')).toHaveCount(0);
     await expect(historyRows(page), 'Apply records exactly one state of its own').toHaveCount(before + 2);
-    await expect(historyRows(page).first()).toContainText('filter');
+    await expect(newestOf(historyRows(page))).toContainText('filter');
     expect(await filterProcessorRuns(page), 'a valid Apply with nothing to reuse computes exactly once').toBe(2);
     await expect.poll(level, { message: 'the layer is inverted' }).toEqual([0, 0, 0]);
   });

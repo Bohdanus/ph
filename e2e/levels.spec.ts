@@ -311,6 +311,32 @@ test.describe('Levels adjustment', () => {
     );
   });
 
+  // PEWORK-1854: Redo replays the stored History row, so the line has to come back exactly as it was adjusted.
+  test('Undo and Redo replay a committed brightness adjustment to the same pixel', async ({ page }, testInfo) => {
+    const canvas = getWorkspaceCanvas(page);
+    await expect(canvas).toBeVisible();
+    const box = await canvas.boundingBox();
+    expect(box, 'Canvas should have visible coordinates').not.toBeNull();
+    await drawLevelsStroke(page, box!);
+    await openLevelsTool(page);
+    const brightness = page.getByRole('slider', { name: /Brightness/ });
+    await brightness.fill('-20');
+    await expect(brightness).toHaveValue('-20');
+    // Choosing another tool commits the adjustment.
+    await clickToolButton(page, 'draw');
+    const committedBox = await remeasureCanvasBox(page);
+    const clip = computeLevelsClip(committedBox);
+    const line = (name: string, expected: number, message: string) =>
+      readRedLine(page, committedBox, name, testInfo, (observed) => observed.red === expected, message, clip);
+    await line('levels-committed', MEASURED_BRIGHTNESS_MINUS_20_RED, 'the committed line is the darkened one');
+
+    await page.getByTestId('undo-button').click();
+    await line('levels-undone', UNADJUSTED_STROKE_RED, 'Undo gives back the unadjusted line');
+
+    await page.getByTestId('redo-button').click();
+    await line('levels-redone', MEASURED_BRIGHTNESS_MINUS_20_RED, 'Redo darkens the line by the same amount');
+  });
+
   // changes red line via contrast
   test('changes red line via contrast', async ({ page }, testInfo) => {
     const canvas = getWorkspaceCanvas(page);

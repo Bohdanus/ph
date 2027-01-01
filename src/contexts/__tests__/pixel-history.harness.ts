@@ -18,6 +18,7 @@ import { composeDurableDocument } from '../durable-compositor.ts';
 import { documentFrameFromSize } from '../document-frame.ts';
 import { legacyHistoryToDurable } from '../history-adapter.ts';
 import type { BitmapSource, Selection, Size } from '../general-types.ts';
+import type { HistoryItem } from '../history-types.ts';
 import type { Layer, LayerId } from '../layer-types.ts';
 import { materializeLayer } from '../materialization.ts';
 import { processorPresentationBounds } from '../presentation-evaluator.ts';
@@ -341,6 +342,32 @@ export function mount(documentId: string, base: Base = { x: 10, y: 8, w: 6, h: 5
   });
   mounted.set(hook, documentId);
   return hook;
+}
+
+/**
+ * A fixture, not a command: re-opens the live document with the given timeline and the layers it has now, as an Open that carried that
+ * timeline would. It is how a test gets the Store to hold a history the app would not have produced, since the hook's own commands name
+ * a row of the accepted timeline and never take a timeline of their own.
+ */
+export function seedTimeline(hook: Hook, history: HistoryItem[], historyIndex: number) {
+  const { store, dispatch } = hook.result.current;
+  act(() => {
+    dispatch({
+      type: 'REPLACE_DOCUMENT',
+      payload: {
+        documentId: store.documentId,
+        history,
+        historyIndex,
+        updates: {
+          layers: store.layers,
+          totalSize: store.totalSize,
+          documentFrame: store.documentFrame,
+          activeLayerId: store.activeLayerId,
+          hasImage: true,
+        },
+      },
+    });
+  });
 }
 
 let settling = true;

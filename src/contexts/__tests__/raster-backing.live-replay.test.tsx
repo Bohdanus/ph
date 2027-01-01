@@ -1,13 +1,13 @@
-// PROPOSED (reviewer batch R, must pass at HEAD 5c32082cd). Place as
-// src/contexts/__tests__/raster-backing.live-replay.test.tsx.
 // Drives the REAL store: a tool edit on a 2x-oversampled raster layer is committed live (updateLayerByTool ->
 // tempUpdateLayer) and then replayed through undo/redo (useHistory.applyRasterTool). Both paths must publish
 // the same backing bytes at the same position, honour a processor patch, size the eraser coverage surface by the
 // staged raster, and leave a trapezoid Transform at logical resolution.
-// Kills mutants (verified: /private/tmp/claude-501/rev-R/mut/prop-results.json): G1-47 (live patch dropped),
+// Kills mutants: G1-47 (live patch dropped),
 // G1-48 (live coverage size), G1-49 (replay: transform preserved), G1-50 (replay patch dropped), G1-51 (replay coverage
 // size), G1-52 (replay restoration skipped), and also G1-13, G1-35, G1-37, G1-44. The live trapezoid case cannot kill
 // G1-46: `commit === 'raster' && !isTransformArgs(...)` is redundant because Transform's commit kind is 'affine-operation'.
+// Limits: the SoftCanvas used here keeps its pixels across a resize, so it cannot detect a use after release, and
+// the refused-replay cases use only dense layers and a mocked Eraser.
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -34,25 +34,29 @@ const softEraser = vi.hoisted(() => ({
   refuseCoverage: false,
   outputs: [] as Array<{ width: number; height: number }>,
 }));
-vi.mock('../../tools/eraser.ts', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../tools/eraser.ts')>()),
-  eraser:
-    ({ bitmap, size }: { bitmap: { data: Uint8ClampedArray }; size: { width: number; height: number } }) =>
-    () => {
-      const coverage = bitmap.data.every((byte) => byte === 255);
-      const wrong = coverage && softEraser.refuseCoverage;
-      const out = new OffscreenCanvas(wrong ? 1 : size.width, wrong ? 1 : size.height) as OffscreenCanvas & {
-        data: Uint8ClampedArray;
-      };
-      softEraser.outputs.push(out);
-      // One logical cell is erased: in the pixels, and in the coverage the backing restore reads.
-      if (!wrong) {
-        out.data.set(bitmap.data);
-        out.data.set([200, 1, 2, 0], 4);
-      }
-      return [out];
-    },
-}));
+vi.mock('../../tools/eraser.ts', async (importOriginal) => {
+  type Size = { width: number; height: number };
+  // One logical cell is erased: in the pixels, and in the coverage the backing restore reads.
+  const erased = (size: Size, source: Uint8ClampedArray | null, wrong = false) => {
+    const out = new OffscreenCanvas(wrong ? 1 : size.width, wrong ? 1 : size.height) as OffscreenCanvas & {
+      data: Uint8ClampedArray;
+    };
+    softEraser.outputs.push(out);
+    if (!wrong) {
+      if (source) out.data.set(source);
+      else out.data.fill(255);
+      out.data.set([200, 1, 2, 0], 4);
+    }
+    return out;
+  };
+  return {
+    ...(await importOriginal<typeof import('../../tools/eraser.ts')>()),
+    eraser:
+      ({ bitmap, size }: { bitmap: { data: Uint8ClampedArray }; size: Size }) =>
+      () => [erased(size, bitmap.data)],
+    produceBuiltinEraserCoverage: (size: Size) => erased(size, null, softEraser.refuseCoverage),
+  };
+});
 
 class SoftCanvas {
   readonly data: Uint8ClampedArray;

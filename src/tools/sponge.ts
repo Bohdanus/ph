@@ -1,5 +1,5 @@
 import { BRUSH_SPACING_DEFAULT, clampBrushTipSettings, type BrushTipSettings } from '../util/brush-engine.ts';
-import { buildStrokeCoverage } from '../util/stroke-coverage.ts';
+import { buildRegionalStrokeCoverage, forEachStrokeRow } from '../util/stroke-coverage.ts';
 import { clampChannel, forEachPixelInSize, readRgba, writeRgba } from '../util/pixels.ts';
 import {
   applyToneToRgba8,
@@ -8,10 +8,11 @@ import {
   skinProtection,
   srgb8ToLinear,
 } from '../util/scene-linear-tonal.ts';
+import { releaseCanvas } from '../util/release-canvas.ts';
 import type { BitmapSource, Point, Size } from '../contexts/general-types.ts';
 import type { Rgba } from '../util/pixels.ts';
 import type { ProcessorToolParams, ToolResult } from './toolProcessors.ts';
-import { clipCoverageToSelection } from '../util/stroke-coverage.ts';
+import { clipRegionalCoverageToSelection } from '../util/stroke-coverage.ts';
 import type { SelectionProcessorSnapshot } from '../util/selection.ts';
 
 /**
@@ -428,38 +429,41 @@ const scalePaintedChromaLinear = (
  */
 const applySponge = (bitmap: BitmapSource, size: Size, args: SpongeToolArgs): ToolResult => {
   const canvas = new OffscreenCanvas(size.width, size.height);
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return [canvas];
+  try {
+    const ctx = canvas.getContext('2d');
+    // Nothing can be drawn, and a blank canvas must not pass for the edited layer (PEWORK-1768).
+    if (!ctx) throw new Error('sponge: no 2D context for the output');
 
-  // Always the committed layer raster: a preview never extends a previous preview (PEWORK-200).
-  ctx.drawImage(bitmap, 0, 0);
+    // Always the committed layer raster: a preview never extends a previous preview (PEWORK-200).
+    ctx.drawImage(bitmap, 0, 0);
 
-  // A reduced canvas environment has no read-back at all (the default test canvas mock
-  // documents that the global mock deliberately omits it, and production guards on
-  // exactly this). The drawn source is then the best answer available.
-  if (typeof ctx.getImageData !== 'function' || typeof ctx.putImageData !== 'function') return [canvas];
+    // A reduced canvas environment has no read-back at all (the default test canvas mock
+    // documents that the global mock deliberately omits it, and production guards on
+    // exactly this). The drawn source is then the best answer available.
+    if (typeof ctx.getImageData !== 'function' || typeof ctx.putImageData !== 'function') return [canvas];
 
-  const extent = pixelExtent(size);
-  if (extent.width === 0 || extent.height === 0) return [canvas];
+    const extent = pixelExtent(size);
+    if (extent.width === 0 || extent.height === 0) return [canvas];
 
-  const coverage = clipCoverageToSelection(
-    buildStrokeCoverage(extent, Array.isArray(args.points) ? args.points : [], tipSettings(args)),
-    extent,
-    args.selection
-  );
-  if (!coverage) return [canvas];
+    const stroke = clipRegionalCoverageToSelection(
+      buildRegionalStrokeCoverage(extent, Array.isArray(args.points) ? args.points : [], tipSettings(args)),
+      extent,
+      args.selection
+    );
+    if (!stroke) return [canvas];
 
-  const imageData = ctx.getImageData(0, 0, extent.width, extent.height);
-  if (!imageData.data || imageData.data.length === 0) return [canvas];
+    const imageData = ctx.getImageData(0, 0, extent.width, extent.height);
+    if (!imageData.data || imageData.data.length === 0) return [canvas];
 
-  if (args.sceneLinear === true) {
-    scalePaintedChromaLinear(imageData.data, extent, coverage, args);
-  } else {
-    scalePaintedChroma(imageData.data, extent, coverage, args);
+    const scale = args.sceneLinear === true ? scalePaintedChromaLinear : scalePaintedChroma;
+    forEachStrokeRow(imageData.data, extent, stroke, (pixels, weights, row) => scale(pixels, row, weights, args));
+    ctx.putImageData(imageData, 0, 0);
+
+    return [canvas];
+  } catch (error) {
+    releaseCanvas(canvas);
+    throw error;
   }
-  ctx.putImageData(imageData, 0, 0);
-
-  return [canvas];
 };
 
 /**

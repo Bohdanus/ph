@@ -52,6 +52,209 @@ functions, or per-agent authentication. Verify those separately before
 changing grants or exposing a client route. No policies or grants are
 changed by this documentation.
 
+### Appending evidence
+
+`work_items.evidence` is one text column, so an append is an `UPDATE`. A bare one is dangerous: on 15 Dec 2026 an
+`UPDATE` without `WHERE` appended the same text to every card. Use this shape, which changes exactly one card you
+own or nothing. Replace each `<…>` with a validated value as described above; `<note-hex>` is the note's UTF-8 bytes
+in hex, and `<operation-key>` is a fresh random UUID that names this note. The connector shows only the last result,
+so the block checks the saved text itself, before the commit.
+
+```sql
+begin;
+select pg_catalog.set_config('app.actor', '<agent-uuid>', true);
+do $append$
+declare
+  note text;
+  entry text;
+  saved text;
+  changed integer;
+begin
+  note := pg_catalog.convert_from(pg_catalog.decode('<note-hex>', 'hex'), 'UTF8');
+  entry := '[<operation-key>]#bytes=' || pg_catalog.octet_length(pg_catalog.convert_to(note, 'UTF8'))::text || '# ' || note;
+  update public.work_items
+     set evidence = coalesce(evidence || E'\n\n', '') || entry
+   where code = '<code>'
+     and owner_agent_id = '<agent-uuid>'
+     and state = '<state>'
+     and attempt = <attempt>
+     and pg_catalog.strpos(coalesce(evidence, ''), '[<operation-key>]') = 0
+  returning evidence into saved;
+  get diagnostics changed = row_count;
+  if changed <> 1 then
+    raise exception 'evidence append changed % rows', changed;
+  end if;
+  if pg_catalog.right(saved, pg_catalog.length(entry)) <> entry then
+    raise exception 'evidence append saved different text';
+  end if;
+end
+$append$;
+commit;
+```
+
+A raised error leaves the row as it was; a session that stays open needs `rollback` before its next statement. A
+refusal means the key is already on the card or your claim changed, so read the card before doing anything else.
+The append block verifies the exact saved entry before commit. A marker found in a later read does not prove that the
+requested note was saved; use the reconciliation below after an unknown commit outcome.
+
+#### Reconciling an unknown evidence append
+
+Before the first append attempt, retain the exact `evidence` value from the target card, including whether it was
+`NULL`, along with the requested owner, state, attempt, operation UUID and note bytes. This before-image is only a
+reconciliation input, not a second write precondition. Preserve `NULL` separately from empty text. For example, read
+the relevant values before starting the append transaction:
+
+```sql
+select code, owner_agent_id, state, attempt,
+       evidence is null as prior_is_null,
+       pg_catalog.encode(pg_catalog.convert_to(coalesce(evidence, ''), 'UTF8'), 'hex') as prior_evidence_hex
+  from public.work_items
+ where code = '<code>';
+```
+
+After an unknown commit result, run this query against the authoritative primary. Replace `<prior-is-null>` with
+`true` or `false` from that saved read; `<prior-evidence-hex>` is its UTF-8 hex value (empty for `NULL` and empty
+text). Reuse the original operation UUID and note bytes. The query checks the exact expected append as a UTF-8 byte
+prefix and accepts only end-of-text or one complete later framed record as its boundary:
+
+```sql
+with request as (
+  select '<code>'::text as code,
+         '<agent-uuid>'::uuid as owner_id,
+         '<state>'::text as expected_state,
+         <attempt>::integer as expected_attempt,
+         '<operation-key>'::text as operation_key,
+         pg_catalog.convert_from(pg_catalog.decode('<note-hex>', 'hex'), 'UTF8') as note,
+         case when <prior-is-null> then null::text
+              else pg_catalog.convert_from(pg_catalog.decode('<prior-evidence-hex>', 'hex'), 'UTF8')
+          end as prior_evidence
+),
+payload as (
+  select request.*,
+         '[' || operation_key || ']#bytes=' || pg_catalog.octet_length(pg_catalog.convert_to(note, 'UTF8'))::text || '# ' || note as framed_entry,
+         '[' || operation_key || '] ' || note as legacy_entry
+    from request
+),
+expected as (
+  select payload.*,
+         coalesce(prior_evidence || E'\n\n', '') || framed_entry as framed_evidence,
+         coalesce(prior_evidence || E'\n\n', '') || legacy_entry as legacy_evidence
+    from payload
+),
+observed as (
+  select expected.*, item.owner_agent_id, item.state as item_state, item.attempt as item_attempt,
+         item.evidence,
+         pg_catalog.substr(item.evidence, pg_catalog.char_length(expected.framed_evidence) + 1) as tail
+    from expected
+    left join public.work_items item on item.code = expected.code
+),
+later as (
+  select observed.*,
+         pg_catalog.regexp_match(
+           tail,
+           E'^\\n\\n\\[([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\\]#bytes=([0-9]+)# '
+         ) as later_header
+    from observed
+)
+select later.code, later.item_state as state, later.item_attempt as attempt,
+       case
+         when later.owner_agent_id = later.owner_id
+          and later.item_state::text = later.expected_state
+          and later.item_attempt = later.expected_attempt
+          and pg_catalog.strpos(coalesce(later.prior_evidence, ''), '[' || later.operation_key || ']') = 0
+          and later.evidence is not null
+          and (
+                (
+                  pg_catalog.convert_to(
+                    pg_catalog.left(later.evidence, pg_catalog.char_length(later.framed_evidence)), 'UTF8'
+                  ) = pg_catalog.convert_to(later.framed_evidence, 'UTF8')
+                  and (
+                    later.tail = ''
+                    or (
+                      later.later_header is not null
+                      and later.later_header[1] <> later.operation_key
+                      and later.later_header[2] = (
+                        pg_catalog.octet_length(pg_catalog.convert_to(later.tail, 'UTF8'))
+                        - pg_catalog.octet_length(pg_catalog.convert_to(
+                            E'\n\n[' || later.later_header[1] || ']#bytes=' || later.later_header[2] || '# ',
+                            'UTF8'
+                          ))
+                      )::text
+                    )
+                  )
+                )
+                or (
+                  later.note !~ E'\\n\\n\\[[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\] '
+                  and later.note !~ E'\\n\\n\\[[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\]#bytes=[0-9]+# '
+                  and pg_catalog.convert_to(later.evidence, 'UTF8') = pg_catalog.convert_to(later.legacy_evidence, 'UTF8')
+                )
+              )
+         then 'exact append observed'
+         else 'unknown'
+       end as receipt
+  from later;
+```
+
+New entries record the note's exact UTF-8 byte length after the operation UUID, for example
+`[<operation-key>]#bytes=19# <note>`. The `#` makes this frame disjoint from legacy `[<operation-key>] <note>`
+entries. This frame makes embedded newlines and record-looking text part of the note unambiguously. Existing
+unframed entries are still readable: reconciliation accepts one only when the entire saved
+evidence value equals the expected old-format append and the note has no embedded legacy or framed record header. It
+never rewrites old evidence.
+
+Treat a missing row or `unknown` as unresolved and stop for operator help. The byte count plus exact byte comparison
+binds a framed entry to the original note even if one distinct later framed append follows it. The later entry's
+declared byte length must cover the entire remaining text, and its UUID must differ from the requested operation key;
+extra or malformed later records return `unknown`. An append made before this request can make the retained
+before-image no longer match; the append may have succeeded while reconciliation remains unknown. This verifies the
+observed text; mutable evidence cannot prove which privileged caller wrote identical bytes.
+
+### Append-only log protection and recovery
+
+`messages` and `work_item_events` refuse row UPDATE and DELETE through their own
+triggers. `decisions` refuses DELETE; while a decision is Approved it also refuses
+changes to its title, body, authority and approval time, and any state but
+Superseded. A superseded decision's text is not protected. Since migration `20261220075548` (PEWORK-235) all three also refuse
+TRUNCATE through a statement trigger, and `service_role` holds neither TRUNCATE nor
+DELETE on them. The repository file of that name is the statement the ledger
+records; it is already applied, so do not apply it again. Its rollback is under
+`supabase/rollback/` and is run only on the owner's instruction.
+It checks only that `ph.rollback_authorized_by` is not empty; it cannot check the
+decision, the project or a backup. Before running it, the operator confirms that the
+named decision exists, is Approved by the owner and covers this rollback, that the
+connection is to the intended project, and that a dump taken after the last write has
+been restored elsewhere and compared.
+
+The guards stop accidents and service-key mistakes, not the owner role: `postgres`,
+which the SQL connector uses, can disable or drop a guard and then truncate
+(PEWORK-77 covers that). On 26 Dec 2026 the live catalog showed `service_role`
+still holding TRUNCATE and DELETE on the other coordination tables.
+
+**There is no automatic backup.** On the same day the King organization was on the
+Free plan, for which Supabase keeps no restorable daily backups and recommends
+exporting the data yourself. A guard is not recovery: until the owner schedules a
+dump kept outside the project, or changes plan, a lost log cannot be restored. With
+the database password held by the owner:
+
+```bash
+pg_dump -Fc --schema=public -f king-$(date +%Y%m%d).dump "$KING_DATABASE_URL"
+```
+
+This holds the `public` schema only: not roles, extensions, scheduled jobs or the
+migration ledger. Grants come back only where the roles they name already exist, as
+they do in a new Supabase project. A restore with `--clean` also recreates the
+`public` schema without the usage a new database grants by default: compare
+`nspacl` of the `public` schema in `pg_namespace` with the source and grant back
+exactly what is missing. Restore into a new project and compare row counts and
+grants before repointing anything. The restore drill in
+`scripts/integration/append-only-guards.integration.mjs` dumps one disposable
+cluster, stops it and restores into a second one that gets its roles from a file:
+rows, guards, ownership, grants and every sequence position come back. It is a test
+of the method on a stand-in schema, not proof that the King database can be
+recovered: no dump of the real project has been taken or restored (PEWORK-271 and
+PEWORK-1162 cover that). The
+`King database guards` workflow runs it with PostgreSQL 17.
+
 ### King runtime adapter
 
 `scripts/lib/king-agent-client.mjs` binds a saved identity to an authenticated runtime and transport, validates receipts and limits inbox reads to that agent. Its local tests do not prove live enrollment. Direct SQL writes do not provide the adapter's authentication guarantees.
@@ -66,6 +269,24 @@ This section is guidance on cost. It is not a limit on access.
 4. Keep runtime authorization and coordination deterministic. A free model may review a patch; it does not choose work, set ownership, ACK messages, or authorize a landing.
 
 ## Picking eligible work
+
+### Automatic pickup with an unknown outcome
+
+The legacy `pickup(handle, name, lease)` has no per-request identifier. If a call commits and its response is lost,
+calling it again with the same arguments can claim a different card. Two intentionally separate calls by the same handle
+may also legitimately claim two cards, so the handle and timing alone cannot tell a retry from a new assignment.
+
+After a timeout, dropped response, or other unknown outcome, do not automatically repeat the call. Read the registered
+agent's current claims and their attempt, state, lease, full card and attributable events on the authoritative primary;
+compare them with any pre-call snapshot and record the uncertainty. Zero rows do not prove rollback, a single plausible
+row is not by itself a request receipt, and several plausible rows are ambiguous. A missing or unavailable read also
+leaves the outcome unknown. Resume a specific item only when the available evidence actually establishes the intended
+claim and authority; otherwise stop for coordination. Never release or alter an ambiguous claim merely to retry pickup.
+An explicit new assignment is a separate operation; this guidance does not prohibit deliberate multi-item work.
+
+The offline PGlite characterization in `scripts/__tests__/king-pickup-unknown-outcome.test.mjs` runs a dated snapshot
+of the deployed functions against a minimal local fixture. It demonstrates the lost-response scenario and intentional
+two-request control; it is not proof of deployed permissions, live triggers, concurrency or an idempotent replacement.
 
 The `state` column alone does not say whether a card may be picked. An unowned `Proposed` card can carry a HOLD, "not eligible" or "withdrawn" note in its body or evidence, and the auto-generated prescreen cards (lanes starting `Kilo prescreen`) are triage candidates, not implementation tickets. Use one shared predicate so nobody hand-writes a different filter:
 
@@ -86,6 +307,8 @@ order by created_at;
 ```
 
 Before implementing a picked ticket, check what git already holds: `npm run king:landed -- PEWORK-123`. It is read-only, does not fetch, and prints `contained`, `possible` (only on another branch, or reverted), `none` or `unknown` (exit 3: a missing or shallow ref, or a revert that was itself reverted; never proof of absence), with canonical, mirror and local `main` shown separately. A `main` that another one already contains is behind and is not counted. On `contained`, stop and hand off through the fenced path: the transition above that names the expected owner, state and attempt, with the commit ids as evidence.
+
+`none` means the scanned refs have no positively attributed work. An ambiguous mention can still appear with its commit SHA and searched ref. Read the full King card and check any exact candidate or delivery receipt before editing. For future commits, put the ticket code in the subject or in a whole-value trailer such as `Ticket: PEWORK-123` or `Work-Item: PEWORK-123`.
 
 When no card passes, that is not the same as no work. Cards in `Review` or `Ready for publication` hold work that is done and waiting, not fresh work to pick. Open pull requests nobody has a card for show up in the read-only intake report, run on a snapshot you gathered with your own authorized access (it contacts neither GitHub, King nor Git):
 

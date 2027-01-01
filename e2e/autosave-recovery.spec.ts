@@ -348,6 +348,67 @@ test.describe('autosave recovery retention', () => {
 });
 
 /**
+ * PEWORK-2050: the offered copy is removed from the database while it is on offer, over work the recovery hold has kept
+ * unsaved. Recover reads nothing, so it must take the offer down, say so, and let that work be saved by itself.
+ */
+test('Recover on a copy that is no longer stored says so, keeps the work and saves it without a further edit', async ({
+  page,
+}) => {
+  test.setTimeout(AUTOSAVE_RECOVERY_TEST_TIMEOUT_MS);
+  const seeded = await openCleanDocumentWhileCheckIsHeld(page);
+  const box = await getWorkspaceCanvas(page).boundingBox();
+  if (!box) throw new Error('Workspace canvas has no visible coordinates');
+  await clickToolButton(page, 'draw');
+  await drawLine(page, box, LINE_START_X, LINE_START_Y, LINE_END_X, LINE_END_Y);
+  await waitForCanvasRedraw(page, box);
+  await expect(page.getByTestId('layer-row')).toHaveCount(2);
+  await releaseStartupCheck(page);
+  await expect(banner(page)).toBeVisible();
+  expect(await readStoredCopy(page)).toEqual(seeded);
+
+  // The test itself removes the row, through its own transaction.
+  await page.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('lightshop-autosave', 1);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    await new Promise<void>((resolve, reject) => {
+      const transaction = db.transaction('documents', 'readwrite');
+      transaction.objectStore('documents').delete('current');
+      transaction.oncomplete = () => resolve();
+      transaction.onabort = () => reject(transaction.error);
+    });
+    db.close();
+  });
+  expect(await readStoredCopy(page)).toBeNull();
+  const testOwnWrites = await autosaveWrites(page);
+
+  await page.getByTestId('autosave-recovery-recover-button').click();
+  await acceptDiscardPrompt(page);
+  await expect(banner(page)).toBeHidden();
+  await expect(page.getByTestId('autosave-copy-gone-notice')).toContainText('no longer stored');
+  await expect(page.getByTestId('layer-row'), 'the unsaved work is still the document').toHaveCount(2);
+
+  await expect.poll(() => readStoredCopy(page), { timeout: 20_000 }).not.toBeNull();
+  expect(await autosaveWrites(page), 'one save, and no delete by the app').toBe(testOwnWrites + 1);
+
+  // Boot like production from here: the development baseline document would replace the saved work.
+  await page.addInitScript((key) => {
+    try {
+      window.sessionStorage.removeItem(key);
+    } catch {
+      // Opaque origins have no session storage.
+    }
+  }, E2E_DEFAULT_DOCUMENT_STORAGE_KEY);
+  await reload(page);
+  await expect(banner(page), 'the saved work is offered after a reload').toBeVisible();
+  await page.getByTestId('autosave-recovery-recover-button').click();
+  await expect(banner(page)).toBeHidden();
+  await expect(page.getByTestId('layer-row')).toHaveCount(2);
+});
+
+/**
  * PEWORK-1569: an open queued behind a blocked delete fires no event at all, so the startup read neither
  * succeeds nor fails. The editor must still come up, and pick the read up when the delete goes through.
  */
@@ -375,8 +436,12 @@ test('the editor comes up while the startup read is held by a blocked delete', a
   await expect(page.getByText('Loading your workspace')).toBeVisible();
   // Longer than STARTUP_CHECK_WAIT_MS, with the delete still blocked.
   await expect(getWorkspaceCanvas(page)).toBeVisible({ timeout: 20_000 });
+  // PEWORK-1604: the usable editor says that nothing is being saved for it yet.
+  const paused = page.getByText('Automatic recovery saving is paused');
+  await expect(paused).toBeVisible();
 
   await holder.evaluate(() => (window as unknown as { releaseDatabase: () => void }).releaseDatabase());
+  await expect(paused).toBeHidden();
 
   const box = await getWorkspaceCanvas(page).boundingBox();
   if (!box) throw new Error('Workspace canvas has no visible coordinates');

@@ -21,6 +21,7 @@
     "verbatimModuleSyntax": true,
     "moduleDetection": "force",
     "noEmit": true,
+    "jsx": "react-jsx",
 
     /* Linting */
     "strict": true,
@@ -44,6 +45,8 @@
   // tests is the point of wiring this project into `tsc -b`.
   "include": [
     "e2e/**/*.ts",
+    "e2e/**/*.tsx",
+    "src/types/*.d.ts",
     "playwright.config.ts",
     "playwright.gpu.config.ts",
     "playwright.filters-gpu.config.ts",

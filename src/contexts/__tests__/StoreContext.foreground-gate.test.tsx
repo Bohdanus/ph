@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
 import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
-import { runAsForegroundOwner } from '../foreground-authority.ts';
+import { StaleOwnerError } from '../foreground-authority.ts';
 import { loadDocumentFile } from '../image-load-save-utils.ts';
 import type { Layer, LayersRecord } from '../layer-types.ts';
 import type { OpenClaim } from '../open-decode-lane.ts';
@@ -171,7 +171,7 @@ describe('the decoding command publishes through its own claim', () => {
     const decode = startDecode(editor, 'held.png');
     try {
       const claim = (await decode.claim())!;
-      expect([...openPhysicalScope().decoding.values()]).toContain('held.png');
+      expect(openPhysicalScope().observe().decoding).toContain('held.png');
 
       act(() => editor.result.current.dispatch(rename('outside.png')));
       expect(editor.live().fileName).toBe('accepted.png');
@@ -192,7 +192,13 @@ describe('the decoding command publishes through its own claim', () => {
     const decode = startDecode(editor, 'held.png');
     try {
       await decode.claim();
-      act(() => runAsForegroundOwner(Symbol('held.png'), () => editor.result.current.dispatch(rename('forged.png'))));
+      act(() =>
+        openPhysicalScope().delegate(
+          Symbol('held.png'),
+          () => true,
+          () => editor.result.current.dispatch(rename('forged.png'))
+        )
+      );
       expect(editor.live().fileName).toBe('accepted.png');
     } finally {
       await decode.end();
@@ -207,8 +213,10 @@ describe('the decoding command publishes through its own claim', () => {
     await first.end();
     const second = startDecode(editor, 'second.png');
     try {
-      expect([...openPhysicalScope().decoding.values()]).toEqual(['second.png']);
-      act(() => stale.runAsOwner(() => editor.result.current.dispatch(rename('stale.png'))));
+      expect(openPhysicalScope().observe().decoding).toEqual(['second.png']);
+      const publish = vi.fn(() => editor.result.current.dispatch(rename('stale.png')));
+      expect(() => act(() => stale.runAsOwner(publish))).toThrow(StaleOwnerError);
+      expect(publish).not.toHaveBeenCalled();
       expect(editor.live().fileName).toBe('accepted.png');
     } finally {
       await second.end();
@@ -220,7 +228,7 @@ describe('the decoding command publishes through its own claim', () => {
     const editor = mountEditor();
     const decode = startDecode(editor, 'held.png');
     await decode.end();
-    expect(openPhysicalScope().decoding.size).toBe(0);
+    expect(openPhysicalScope().observe().decoding.length).toBe(0);
     act(() => editor.result.current.dispatch(rename('idle.png')));
     expect(editor.live().fileName).toBe('idle.png');
     editor.unmount();
@@ -249,17 +257,20 @@ describe('what the gate does not refuse', () => {
     }
   });
 
-  it('is not held by a command that has taken the custody but not begun to decode', () => {
+  it('refuses an independent write from the reservation, before any decode, and takes it again once the hold is given back', () => {
     const editor = mountEditor();
+    const before = editor.live().fileName;
     const hold = editor.result.current.files.reserveOpen()!;
     try {
-      expect(openPhysicalScope().reserved.size).toBe(1);
-      expect(openPhysicalScope().decoding.size).toBe(0);
+      expect(openPhysicalScope().observe().reserved).toBe(1);
+      expect(openPhysicalScope().observe().decoding.length).toBe(0);
       act(() => editor.result.current.dispatch(rename('while-asking.png')));
-      expect(editor.live().fileName).toBe('while-asking.png');
+      expect(editor.live().fileName).toBe(before);
     } finally {
       hold.release();
-      editor.unmount();
     }
+    act(() => editor.result.current.dispatch(rename('after-asking.png')));
+    expect(editor.live().fileName).toBe('after-asking.png');
+    editor.unmount();
   });
 });

@@ -90,10 +90,8 @@ export const EllipticalSelectionToolArea = ({ className, overlayCtxRef }: Ellipt
   useLayoutEffect(() => {
     dispatchRef.current = dispatch;
   }, [dispatch]);
-  const { getLocalCoords, isPointerDownValid, isPointerMoveValid, isPointerUpValid } = usePointerPosition({
-    ref: containerRef,
-    imageSize: totalSize,
-  });
+  const { getLocalCoords, isPointerDownValid, isPointerMoveValid, isPointerUpValid, releasePointer } =
+    usePointerPosition({ ref: containerRef, imageSize: totalSize });
 
   /**
    * Repaint the whole overlay: the live marquee, and nothing else.
@@ -282,7 +280,8 @@ export const EllipticalSelectionToolArea = ({ className, overlayCtxRef }: Ellipt
     // pointer in its `isPointerUpValid`, the store has been untouched since
     // `START_SELECTION_DRAFT`, and every pointer move in between only wrote the overlay —
     // so this is one undoable edit per completed gesture and never one per move.
-    commitSelection(selection, 'create');
+    // Refused, and said by the writer. The pointer is gone, so the drag cannot go on: end it as an abort.
+    if (commitSelection(selection, 'create') === false) dispatch({ type: 'CANCEL_SELECTION_DRAFT' });
     redrawOverlay();
   };
 
@@ -291,6 +290,8 @@ export const EllipticalSelectionToolArea = ({ className, overlayCtxRef }: Ellipt
     if (!drag || drag.pointerId !== (typeof event.pointerId === 'number' ? event.pointerId : null)) return;
 
     takeDrag();
+    // Capture loss may arrive without pointercancel or pointerup to clear the tracked press.
+    releasePointer();
     clearSelectionDragPreview();
     // What the repaint still has to do is drop the create arm's marquee. The snap-back an
     // abandoned MOVE gets is not drawn here: the store still shows the un-moved selection, and
@@ -331,6 +332,7 @@ export const EllipticalSelectionToolArea = ({ className, overlayCtxRef }: Ellipt
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={abortDrag}
+      onLostPointerCapture={abortDrag}
       style={{ userSelect: 'none' }}
     />
   );

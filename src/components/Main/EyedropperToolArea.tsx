@@ -11,6 +11,7 @@ import {
   syncColorSamplerFrame,
 } from '../../tools/color-sampler-store.ts';
 import { documentFrameSize } from '../../contexts/document-frame.ts';
+import { isPaintedForOtherDocument } from '../../contexts/painted-document.ts';
 
 type EyedropperToolAreaProps = {
   className?: string;
@@ -76,10 +77,13 @@ export const EyedropperToolArea = ({ className }: EyedropperToolAreaProps) => {
 
   const args = toolArgs as EyedropperToolArgs;
 
-  const { getLocalCoords } = usePointerPosition({
-    ref: containerRef,
-    imageSize: totalSize,
-  });
+  // The hook owns the pointer: the first one wins, and only its primary release ends the press. This
+  // component keeps what that press means.
+  const { getLocalCoords, isPointerDownValid, isPointerMoveValid, isPointerUpValid, releasePointer } =
+    usePointerPosition({
+      ref: containerRef,
+      imageSize: totalSize,
+    });
 
   const sampleAtEvent = (event: PointerEvent<HTMLDivElement>, allowShiftGesture: boolean) => {
     if (args.toolName !== 'eyedropper') return;
@@ -125,8 +129,9 @@ export const EyedropperToolArea = ({ className }: EyedropperToolAreaProps) => {
     }
 
     // A pending replay keeps the previous accepted pixels visible until the target is rendered.
-    // Refuse foreground samples and sampler placements during that interval.
-    if (renderSelector.source === 'pending') return;
+    // Refuse foreground samples and sampler placements during that interval. The canvas is also reused from
+    // photo to photo, so refuse one still marked with another document.
+    if (renderSelector.source === 'pending' || isPaintedForOtherDocument(canvas, documentId)) return;
 
     // Adobe's Shift-click path, resolved BEFORE the readback below because it does not use this
     // tool's sample at all: it places a sampler, which is the Color Sampler's store and overlay.
@@ -164,31 +169,29 @@ export const EyedropperToolArea = ({ className }: EyedropperToolAreaProps) => {
     if (args.toolName !== 'eyedropper') return;
 
     event.preventDefault();
-    const shiftGesture = shiftClickPlacesSampler(event);
-    dragRef.current = { pointerId: event.pointerId, allowShiftGesture: !shiftGesture };
-    event.currentTarget.setPointerCapture?.(event.pointerId);
+    if (!isPointerDownValid(event)) return;
+    dragRef.current = { pointerId: event.pointerId, allowShiftGesture: !shiftClickPlacesSampler(event) };
     sampleAtEvent(event, true);
   };
 
   const handlePointerMove = (event: PointerEvent<HTMLDivElement>) => {
-    const drag = dragRef.current;
-    if (!drag || drag.pointerId !== event.pointerId || !drag.allowShiftGesture) return;
-    sampleAtEvent(event, false);
+    if (!isPointerMoveValid(event)) return;
+    if (dragRef.current?.allowShiftGesture) sampleAtEvent(event, false);
   };
 
   const handlePointerUp = (event: PointerEvent<HTMLDivElement>) => {
-    const drag = dragRef.current;
-    if (!drag || drag.pointerId !== event.pointerId) return;
-    if (drag.allowShiftGesture) sampleAtEvent(event, false);
+    if (!isPointerUpValid(event)) return;
+    if (dragRef.current?.allowShiftGesture) sampleAtEvent(event, false);
     dragRef.current = null;
-    event.currentTarget.releasePointerCapture?.(event.pointerId);
   };
 
-  const handlePointerCancel = (event: PointerEvent<HTMLDivElement>) => {
-    const drag = dragRef.current;
-    if (!drag || drag.pointerId !== event.pointerId) return;
+  // A cancelled or lost pointer ends the press without another sample. The browser also reports the
+  // loss after an ordinary release, when there is no press left to end. The id is compared here
+  // because the hook's own `pointercancel` listener may already have let go of the pointer.
+  const handlePointerAbandoned = (event: PointerEvent<HTMLDivElement>) => {
+    if (dragRef.current?.pointerId !== event.pointerId) return;
     dragRef.current = null;
-    event.currentTarget.releasePointerCapture?.(event.pointerId);
+    releasePointer();
   };
 
   return (
@@ -197,7 +200,8 @@ export const EyedropperToolArea = ({ className }: EyedropperToolAreaProps) => {
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
-      onPointerCancel={handlePointerCancel}
+      onPointerCancel={handlePointerAbandoned}
+      onLostPointerCapture={handlePointerAbandoned}
       style={{ userSelect: 'none' }}
     />
   );

@@ -85,6 +85,7 @@ const BUDGETED = [
   'fleet-capacity.test.mjs',
   'process-candidates.test.mjs',
   'review-preview-custody.test.mjs',
+  'disposal-index-custody.test.mjs',
   'agent-board.test.mjs',
   'agent-commit-profile.test.mjs',
   'agents-citations.test.mjs',
@@ -100,6 +101,7 @@ const BUDGETED = [
   'ci-pinned-citation-range.test.mjs',
   'ci-push-guard.test.mjs',
   'ci-issue-detect.test.mjs',
+  'ci-issue-detect.session-budget.test.mjs',
   'ci-prompts.test.mjs',
   'ci-regression-boundary.test.mjs',
   'docs-index.test.mjs',
@@ -195,6 +197,10 @@ const BUDGETED = [
   'wsl-setup.test.mjs',
   'wsl-checkout-preflight.test.mjs',
   'wsl-landing-preflight.test.mjs',
+  'wsl-registration-gaps.test.mjs',
+  'wsl-landing-installer-gaps.test.mjs',
+  'wsl-identity-marker.test.mjs',
+  'wsl-identity-marker.registration.test.mjs',
 ];
 
 /**

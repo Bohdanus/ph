@@ -15,14 +15,10 @@
  */
 
 import type { Point } from '../contexts/general-types.ts';
-import {
-  applyHomography,
-  IDENTITY_HOMOGRAPHY,
-  invertHomography,
-  isInvertibleHomography,
-  type Homography,
-} from './homography.ts';
-import { resampleThroughHomography } from './homography-resample.ts';
+import { applyHomography, invertHomography, isInvertibleHomography, type Homography } from './homography.ts';
+import { throwIfAborted } from './fft2d.ts';
+import { resampleThroughHomographyRowByRow } from './homography-resample.ts';
+import { MAX_RASTER_FILTER_PIXELS } from './raster-filter-limit.ts';
 
 export type Quad = readonly [Point, Point, Point, Point];
 
@@ -34,7 +30,16 @@ export const DEFAULT_MAX_CONDITION_NUMBER = 1e8;
 
 const COLLINEAR_SINE = 1e-6;
 const DUPLICATE_RELATIVE = 1e-9;
-const NEAR_IDENTITY = 1e-9;
+const NEAR_INTEGER = 1e-9;
+
+/**
+ * Render limits, refused with `RangeError` before anything is allocated. Judgement, not measurement, and a bound on the
+ * inputs only: a render at the pixel limit still needs more than 1 GB.
+ */
+export const MAX_PERSPECTIVE_WARP_PIXELS = MAX_RASTER_FILTER_PIXELS;
+export const MAX_PERSPECTIVE_WARP_PLANES = 64;
+/** All plane tiles together: what bounds the work when planes are large or lie on top of each other. */
+export const MAX_PERSPECTIVE_WARP_TILE_PIXELS = 4 * MAX_PERSPECTIVE_WARP_PIXELS;
 
 // ---------------------------------------------------------------------------------------------------
 // Quad validation
@@ -552,24 +557,38 @@ export type PerspectiveWarpRenderOptions = Readonly<{
   blendWidth?: number;
   /** What shows outside every plane: nothing, or the untouched source image. Default `transparent`. */
   outside?: 'transparent' | 'source';
+  /**
+   * Polled before each plane and between rows; once aborted the render throws `OperationAbortedError`. The render is
+   * synchronous, so the poll cannot let a click or a timer run: a user cancel needs a worker that is terminated.
+   */
+  signal?: AbortSignal;
 }>;
 
 function makeImageData(width: number, height: number): ImageData {
   return { data: new Uint8ClampedArray(width * height * 4), width, height, colorSpace: 'srgb' } as ImageData;
 }
 
-function snapNearIdentity(matrix: Homography): Homography {
-  const close =
-    Math.abs(matrix.a - 1) < NEAR_IDENTITY &&
-    Math.abs(matrix.e - 1) < NEAR_IDENTITY &&
-    Math.abs(matrix.i - 1) < NEAR_IDENTITY &&
-    Math.abs(matrix.b) < NEAR_IDENTITY &&
-    Math.abs(matrix.c) < NEAR_IDENTITY &&
-    Math.abs(matrix.d) < NEAR_IDENTITY &&
-    Math.abs(matrix.f) < NEAR_IDENTITY &&
-    Math.abs(matrix.g) < NEAR_IDENTITY &&
-    Math.abs(matrix.h) < NEAR_IDENTITY;
-  return close ? IDENTITY_HOMOGRAPHY : matrix;
+/**
+ * Entries within 1e-9 of a whole number are made exact. The DLT returns a unit scale as 1 + epsilon, which makes the
+ * resampler supersample 2x2 and blur a plane that was only moved by whole pixels, turned a quarter, or left alone.
+ */
+function snapNearIntegers(m: Homography, extent: number): Homography {
+  // Only the usual scaling, `i` = 1: when the origin maps to infinity the entries are scaled by their largest instead.
+  if (Math.abs(m.i - 1) >= NEAR_INTEGER) return m;
+  const snap = (value: number) => (Math.abs(value - Math.round(value)) < NEAR_INTEGER ? Math.round(value) : value);
+  // `g` and `h` multiply a coordinate, so what rounding them away would move grows with the image.
+  const flatten = (value: number) => (Math.abs(value) * extent < NEAR_INTEGER ? 0 : value);
+  return {
+    a: snap(m.a),
+    b: snap(m.b),
+    c: snap(m.c),
+    d: snap(m.d),
+    e: snap(m.e),
+    f: snap(m.f),
+    g: flatten(m.g),
+    h: flatten(m.h),
+    i: snap(m.i),
+  };
 }
 
 function translateInput(m: Homography, x0: number, y0: number): Homography {
@@ -587,6 +606,48 @@ function translateInput(m: Homography, x0: number, y0: number): Homography {
 }
 
 const clamp01 = (value: number) => (value < 0 ? 0 : value > 1 ? 1 : value);
+
+const renderBlendWidth = (options: PerspectiveWarpRenderOptions) =>
+  Math.max(1, options.blendWidth ?? DEFAULT_BLEND_WIDTH);
+
+const tileMargin = (options: PerspectiveWarpRenderOptions) => Math.ceil(renderBlendWidth(options) / 2) + 1;
+
+/** The part of the image one plane is resampled over. */
+function tileBounds(destination: Quad, margin: number, width: number, height: number) {
+  return {
+    x0: Math.max(0, Math.floor(Math.min(...destination.map((p) => p.x))) - margin),
+    y0: Math.max(0, Math.floor(Math.min(...destination.map((p) => p.y))) - margin),
+    x1: Math.min(width, Math.ceil(Math.max(...destination.map((p) => p.x))) + margin),
+    y1: Math.min(height, Math.ceil(Math.max(...destination.map((p) => p.y))) + margin),
+  };
+}
+
+/** `resampleThroughHomography` into `tile`, polling `signal` after every row. */
+function resampleTile(source: ImageData, tile: ImageData, inverse: Homography, signal: AbortSignal | undefined) {
+  resampleThroughHomographyRowByRow(
+    source,
+    {
+      createImageData: makeImageData,
+      putImageData: (row, _x, y) => {
+        tile.data.set(row.data, y * tile.width * 4);
+        throwIfAborted(signal);
+      },
+    },
+    tile.width,
+    tile.height,
+    inverse
+  );
+}
+
+/** Everything about one plane that can refuse the render, worked out before anything is allocated. */
+function preparePlane(plane: WarpPlane, extent: number) {
+  const estimate = quadHomography(plane.source, plane.destination);
+  const inverse = estimate.ok ? invertHomography(snapNearIntegers(estimate.matrix, extent)) : null;
+  if (!inverse) throw new RangeError(`Perspective warp plane "${plane.id}" has no solvable homography`);
+  const validation = validateQuad(plane.destination);
+  if (!validation.ok) throw new RangeError(`Perspective warp plane "${plane.id}" has an invalid destination quad`);
+  return { plane, inverse, orientation: validation.orientation };
+}
 
 /**
  * Render the model over `source`.
@@ -607,8 +668,13 @@ const clamp01 = (value: number) => (value < 0 ? 0 : value > 1 ? 1 : value);
  *
  * Accumulation is premultiplied in float64 and converted to bytes once. Planes are sampled through an 8-bit
  * intermediate image (the existing resampler's output), so each plane contributes one extra 8-bit rounding.
- * A plane whose homography is the identity within 1e-9 is sampled with the exact identity so an unwarped
- * plane reproduces the source byte for byte.
+ * Homography entries within 1e-9 of a whole number are made exact, so a plane that is unwarped, moved by whole
+ * pixels or turned a quarter reproduces its source pixels byte for byte.
+ *
+ * Refuses with `RangeError`, before allocating: a size that is not the model's or not a positive whole number, an image
+ * above `MAX_PERSPECTIVE_WARP_PIXELS` or whose byte length does not match it, more than `MAX_PERSPECTIVE_WARP_PLANES`
+ * planes, an unknown mode, duplicate plane IDs, a `blendWidth` that is not finite, a plane that cannot be solved,
+ * or plane tiles that add up to more than `MAX_PERSPECTIVE_WARP_TILE_PIXELS`.
  */
 export function renderPerspectiveWarp(
   source: ImageData,
@@ -619,12 +685,52 @@ export function renderPerspectiveWarp(
   if (width !== model.width || height !== model.height) {
     throw new RangeError('Perspective warp model size does not match the source image');
   }
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1) {
+    throw new RangeError(`Perspective warp needs a whole positive image size, got ${width} by ${height}`);
+  }
+  if (width * height > MAX_PERSPECTIVE_WARP_PIXELS) {
+    throw new RangeError(`Perspective warp image of ${width * height} pixels exceeds ${MAX_PERSPECTIVE_WARP_PIXELS}`);
+  }
+  if (model.planes.length > MAX_PERSPECTIVE_WARP_PLANES) {
+    throw new RangeError(
+      `Perspective warp got ${model.planes.length} planes, more than ${MAX_PERSPECTIVE_WARP_PLANES}`
+    );
+  }
+  if (options.blendWidth !== undefined && !Number.isFinite(options.blendWidth)) {
+    throw new RangeError(`Perspective warp needs a finite blend width, got ${options.blendWidth}`);
+  }
+  const { signal } = options;
+  throwIfAborted(signal);
+  if (model.mode !== 'layout' && model.mode !== 'warp') {
+    throw new RangeError('Perspective warp needs layout or warp mode');
+  }
+  const planeIds = new Set<string>();
+  for (const plane of model.planes) {
+    if (planeIds.has(plane.id)) throw new RangeError(`Perspective warp plane ID "${plane.id}" is duplicated`);
+    planeIds.add(plane.id);
+  }
+  const prepared =
+    model.mode === 'warp' ? model.planes.map((plane) => preparePlane(plane, Math.max(width, height))) : [];
+  const margin = tileMargin(options);
+  let tilePixels = 0;
+  for (const { plane } of prepared) {
+    const { x0, y0, x1, y1 } = tileBounds(plane.destination, margin, width, height);
+    tilePixels += Math.max(0, x1 - x0) * Math.max(0, y1 - y0);
+  }
+  if (tilePixels > MAX_PERSPECTIVE_WARP_TILE_PIXELS) {
+    throw new RangeError(
+      `Perspective warp plane tiles cover ${tilePixels} pixels, more than ${MAX_PERSPECTIVE_WARP_TILE_PIXELS}`
+    );
+  }
+  if (source.data.length !== width * height * 4) {
+    throw new RangeError(`Perspective warp source holds ${source.data.length} bytes, not ${width * height * 4}`);
+  }
   const output = makeImageData(width, height);
   if (model.mode === 'layout' || model.planes.length === 0) {
     output.data.set(source.data);
     return output;
   }
-  const blendWidth = Math.max(1, options.blendWidth ?? DEFAULT_BLEND_WIDTH);
+  const blendWidth = renderBlendWidth(options);
   const outside = options.outside ?? 'transparent';
 
   const shared = findSharedEdges(model.planes);
@@ -642,30 +748,21 @@ export function renderPerspectiveWarp(
   const accA = new Float64Array(pixels);
   const weight = new Float64Array(pixels);
 
-  for (const plane of model.planes) {
-    const estimate = quadHomography(plane.source, plane.destination);
-    const inverse = estimate.ok ? invertHomography(snapNearIdentity(estimate.matrix)) : null;
-    if (!estimate.ok || !inverse)
-      throw new RangeError(`Perspective warp plane "${plane.id}" has no solvable homography`);
-    const validation = validateQuad(plane.destination);
-    if (!validation.ok) throw new RangeError(`Perspective warp plane "${plane.id}" has an invalid destination quad`);
-
+  for (const { plane, inverse, orientation } of prepared) {
+    throwIfAborted(signal);
     const dest = plane.destination;
-    const margin = Math.ceil(blendWidth / 2) + 1;
-    const x0 = Math.max(0, Math.floor(Math.min(...dest.map((p) => p.x))) - margin);
-    const y0 = Math.max(0, Math.floor(Math.min(...dest.map((p) => p.y))) - margin);
-    const x1 = Math.min(width, Math.ceil(Math.max(...dest.map((p) => p.x))) + margin);
-    const y1 = Math.min(height, Math.ceil(Math.max(...dest.map((p) => p.y))) + margin);
+    const { x0, y0, x1, y1 } = tileBounds(dest, margin, width, height);
     if (x1 <= x0 || y1 <= y0) continue;
 
     const tile = makeImageData(x1 - x0, y1 - y0);
-    resampleThroughHomography(source, tile, translateInput(inverse, x0, y0));
+    resampleTile(source, tile, translateInput(inverse, x0, y0), signal);
 
     const widths = edgeWidth.get(plane.id)!;
     const lengths = [0, 1, 2, 3].map((i) =>
       Math.hypot(dest[(i + 1) % 4].x - dest[i].x, dest[(i + 1) % 4].y - dest[i].y)
     );
     for (let y = y0; y < y1; y++) {
+      throwIfAborted(signal);
       for (let x = x0; x < x1; x++) {
         const px = x + 0.5;
         const py = y + 0.5;
@@ -673,7 +770,7 @@ export function renderPerspectiveWarp(
         for (let i = 0; i < 4 && mask > 0; i++) {
           const a = dest[i];
           const b = dest[(i + 1) % 4];
-          const inward = (validation.orientation * ((b.x - a.x) * (py - a.y) - (b.y - a.y) * (px - a.x))) / lengths[i];
+          const inward = (orientation * ((b.x - a.x) * (py - a.y) - (b.y - a.y) * (px - a.x))) / lengths[i];
           mask *= clamp01(0.5 + inward / widths[i]);
         }
         if (mask <= 0) continue;
@@ -691,6 +788,7 @@ export function renderPerspectiveWarp(
   }
 
   for (let index = 0; index < pixels; index++) {
+    if (index % width === 0) throwIfAborted(signal);
     const o = index * 4;
     let total = weight[index];
     let r = accR[index];

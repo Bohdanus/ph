@@ -1,9 +1,10 @@
+import { argsInFrame, grownFrameAfter, rasterFrameOf, type RasterFrame } from './raster-frame.ts';
 import { restoreToolRasterBacking } from './raster-processor-backing.ts';
 import { assertBackingBudget, captureRasterBacking } from './raster-backing.ts';
 import type { BitmapSource, Pos, Size } from './general-types.ts';
 import type { DocumentFrame } from './document-frame.ts';
 import type { DurableOperation } from './history-model.ts';
-import { AssetRegistry, type MaterializationLease } from './asset-registry.ts';
+import { type RuntimeAssetRegistry, type MaterializationLease } from './asset-registry.ts';
 import {
   operationAt,
   placedAt,
@@ -34,6 +35,8 @@ import { clipRaster, keptRasterRect } from './delete-cropped.ts';
 // A cycle by design: a Sample All Layers stroke composites the document it was made over, and that
 // composite materializes layers. Only called at run time, never during module evaluation.
 import { composeDurableDocument } from './durable-compositor.ts';
+import type { WorkspaceMemoryLedger } from '../engine/memory/architecture-workspace-memory-ledger.ts';
+import type { HeavyRelease } from './open-physical-scope.ts';
 
 export type MaterializationRequest = Readonly<{
   documentId: string;
@@ -41,7 +44,13 @@ export type MaterializationRequest = Readonly<{
   operationSetRevision: number;
   frame?: DocumentFrame;
   pixelGridFrame?: DocumentFrame;
-  assetRegistry: AssetRegistry;
+  assetRegistry: RuntimeAssetRegistry;
+  /** Nested document samples share the caller's backing policy. Export can cover them in its job reservation. */
+  memoryLedger?: WorkspaceMemoryLedger | null;
+  /** Explicit same-owner delegation from the compositor, never an ambient heavy grant. */
+  operationOwner?: HeavyRelease;
+  /** Internal currentness check supplied by the owning compositor child. */
+  operationCurrent?: () => boolean;
   signal?: AbortSignal;
 }>;
 
@@ -54,6 +63,8 @@ export type ResolvedLayerSourceBitmap = Readonly<{
   borrowed: boolean;
   /** Where the source arrives, when only its pixels could say (`DurablePlacement.start` is `null`). */
   pos?: Pos;
+  /** What an earlier growth left on the source's pixels (`raster-frame.ts`). */
+  grownFrame?: RasterFrame;
 }>;
 
 export type MaterializedLayer = Readonly<{
@@ -63,8 +74,11 @@ export type MaterializedLayer = Readonly<{
   visible: boolean;
   opacity: number;
   blendMode: GlobalCompositeOperation;
-  lease: MaterializationLease<Pos>;
+  lease: MaterializationLease<PlacedRaster>;
 }>;
+
+/** Where a materialized raster stands, and what growth left on it (`raster-frame.ts`). */
+type PlacedRaster = Pos & { grownFrame?: RasterFrame };
 
 export type MaterializedDocument = Readonly<{
   replay: DurableReplayResult;
@@ -131,9 +145,21 @@ function layerSize(layer: DurableReplayLayer): Size {
 }
 
 function assertDocumentGeneration(request: MaterializationRequest): void {
+  if (request.operationCurrent && !request.operationCurrent())
+    throw new DOMException('Materialization operation revoked', 'AbortError');
   if (request.assetRegistry.getDocumentGeneration(request.documentId) !== request.baselineAssetGeneration) {
     throw new DOMException('Materialization invalidated by document disposal', 'AbortError');
   }
+}
+
+/**
+ * Whether the producer may still publish: its request was not aborted and the document it works for is the generation it started
+ * from. Asked after every await that hands the producer something new (a nested layer, a borrowed copy, a staged raster, a document
+ * sample), so a result that was revoked while it was on its way is dropped by the one that acquired it, not started on (PEWORK-1744).
+ */
+function assertProducerAuthority(request: MaterializationRequest): void {
+  if (request.signal?.aborted) throw new DOMException('Materialization aborted', 'AbortError');
+  assertDocumentGeneration(request);
 }
 
 function isAbortError(error: unknown): boolean {
@@ -231,14 +257,24 @@ export async function resolveLayerSourceBitmap(
   layer: DurableReplayLayer,
   request: MaterializationRequest
 ): Promise<ResolvedLayerSourceBitmap> {
+  assertProducerAuthority(request);
   if (layer.resampledFrom) {
     const { layer: before, size, method, frames } = layer.resampledFrom;
     const materialized = await materializeLayer(before, unframedRequest(request));
     try {
+      assertProducerAuthority(request);
       const pos = frames && scaleLayerPos(materialized.bounds, frames.previous, frames.next);
       const target = pos ? { width: pos.width, height: pos.height } : size;
       const bitmap = resampleRaster(materialized.bitmap, target, method);
-      return { bitmap, release: () => undefined, size: target, borrowed: false, ...(pos ? { pos } : {}) };
+      const { grownFrame } = materialized.lease.metadata;
+      return {
+        bitmap,
+        release: () => undefined,
+        size: target,
+        borrowed: false,
+        ...(pos ? { pos } : {}),
+        ...(grownFrame ? { grownFrame } : {}),
+      };
     } finally {
       materialized.lease.release();
     }
@@ -247,11 +283,20 @@ export async function resolveLayerSourceBitmap(
     const { layer: before, frame } = layer.clippedFrom;
     const materialized = await materializeLayer(before, unframedRequest(request));
     try {
+      assertProducerAuthority(request);
       const bitmap = clipRaster(materialized.bitmap, keptRasterRect(materialized.bounds, materialized.bitmap, frame));
       // `before`, not `layer`: an edit made after the trim adds a placement to `layer`, whose place is then its own.
       const pos = before.placement ? materialized.bounds : undefined;
       const size = pos ? { width: pos.width, height: pos.height } : layerSize(layer);
-      return { bitmap, release: () => undefined, size, borrowed: false, ...(pos ? { pos } : {}) };
+      const { grownFrame } = materialized.lease.metadata;
+      return {
+        bitmap,
+        release: () => undefined,
+        size,
+        borrowed: false,
+        ...(pos ? { pos } : {}),
+        ...(grownFrame ? { grownFrame } : {}),
+      };
     } finally {
       materialized.lease.release();
     }
@@ -520,13 +565,14 @@ export async function materializeLayer(
   request: MaterializationRequest,
   sharedFrameSurface?: MaterializationCanvas
 ): Promise<MaterializedLayer> {
-  if (request.signal?.aborted) throw new DOMException('Materialization aborted', 'AbortError');
+  assertProducerAuthority(request);
   const key = createMaterializationKey(layer, request);
-  const lease = await request.assetRegistry.materialize({
+  const lease = await request.assetRegistry.materialize<PlacedRaster>({
     key,
     documentId: request.documentId,
     expectedDocumentGeneration: request.baselineAssetGeneration,
     producer: async () => {
+      assertProducerAuthority(request);
       // The first processor's presented extent can be computed from the immutable record alone.
       // Check it before sourceBitmap creates a blank/creator raster or resolves a borrowed asset.
       preflightFirstRasterProcessor(layer);
@@ -538,6 +584,7 @@ export async function materializeLayer(
       const start = source.pos ?? startPos(layer);
       let size: Size = { width: start.width, height: start.height };
       let origin = { x: start.x, y: start.y };
+      let { grownFrame } = source;
       const settle = (index: number) => {
         const move = layer.placement?.moves[index];
         if (!move) return;
@@ -652,6 +699,8 @@ export async function materializeLayer(
           }
         };
         replaceOwnedBitmap(await ownedFromScratch(output, paint));
+        // Adopted first, so the cleanup that follows a refusal retires the raster this step just made.
+        assertProducerAuthority(request);
         origin = pixelGridBounds
           ? { x: pixelGridBounds.x, y: pixelGridBounds.y }
           : { x: evaluation.bounds.x, y: evaluation.bounds.y };
@@ -673,11 +722,11 @@ export async function materializeLayer(
           }
         },
       ];
-      let result: { bitmap: BitmapSource; metadata: Pos };
+      let result: { bitmap: BitmapSource; metadata: PlacedRaster };
       try {
         let retainedOperations: DurableOperation[] = [];
         for (let operationIndex = 0; operationIndex < layer.operations.length; operationIndex++) {
-          if (request.signal?.aborted) throw new DOMException('Materialization aborted', 'AbortError');
+          assertProducerAuthority(request);
           settle(operationIndex);
           const operation = operationAt(layer, operationIndex, { ...origin, ...size });
 
@@ -731,8 +780,10 @@ export async function materializeLayer(
               // A matching owned raster can be reused without allocation, but every
               // processor still gets its own staging-budget check below.
             }
+            const transformed = retainedOperations.some(({ kind }) => kind === 'apply-affine-transform');
             retainedOperations = [];
             const rasterSize = { width: bitmap.width, height: bitmap.height };
+            const rasterFrame = rasterFrameOf(grownFrame, size, rasterSize, transformed);
             const backing = physicalBacking
               ? captureRasterBacking(physicalBacking, bitmap, rasterSize, processor.maxStagingPixelCount, true)
               : undefined;
@@ -749,6 +800,14 @@ export async function materializeLayer(
                   frame: capturedDocument.frame,
                 })
               : undefined;
+            // The last await before the processor: a borrowed copy, a staged raster or a document sample may have come back stale.
+            try {
+              assertProducerAuthority(request);
+            } catch (error) {
+              // The sample was acquired for a processor that will not run: it is given back here and not by a step that never starts.
+              disposeAfterFailure([() => composite?.release()]);
+              throw error;
+            }
             let processed: BitmapSource | undefined;
             let patch: Partial<Pos> | undefined;
             try {
@@ -761,7 +820,7 @@ export async function materializeLayer(
                   : {}),
                 layerOrigin: { x: origin.x, y: origin.y },
                 layerExtent: { width: size.width, height: size.height },
-              })(operation.args as ToolArgs);
+              })(argsInFrame(operation.args as ToolArgs, operation.rasterFrame, rasterFrame, Boolean(backing)));
             } catch (error) {
               disposeAfterFailure([() => composite?.release()]);
               throw error;
@@ -801,6 +860,7 @@ export async function materializeLayer(
                 if (restored !== output && output !== input) closeOwnedBitmap(output);
               },
             ]);
+            grownFrame = grownFrameAfter(rasterFrame, { ...origin, ...size }, patch, operation.processorId);
             origin = {
               x: patch?.x ?? origin.x,
               y: patch?.y ?? origin.y,
@@ -851,7 +911,10 @@ export async function materializeLayer(
         if (!request.frame) {
           // Handed to the cache, so the cleanup below must leave it alone.
           ownsBitmap = false;
-          result = { bitmap: presentation, metadata: bounds };
+          result = {
+            bitmap: presentation,
+            metadata: grownFrame && !hasRetainedAffine ? { ...bounds, grownFrame } : bounds,
+          };
         } else {
           const documentFrame = request.frame;
           const paint = (frameContext: ReturnType<typeof context2d>) => {
@@ -909,14 +972,17 @@ export async function materializeLayer(
       return result;
     },
   });
-  if (request.signal?.aborted) {
+  try {
+    assertProducerAuthority(request);
+  } catch (error) {
     lease.release();
-    throw new DOMException('Materialization aborted', 'AbortError');
+    throw error;
   }
+  const { x, y, width, height } = lease.metadata;
   return {
     layerId: layer.snapshot.id,
     bitmap: lease.bitmap,
-    bounds: lease.metadata,
+    bounds: lease.metadata.grownFrame ? { x, y, width, height } : lease.metadata,
     visible: layer.snapshot.visible,
     opacity: layer.snapshot.opacity,
     blendMode: layer.snapshot.blendMode,
@@ -951,7 +1017,7 @@ export async function materializeDocument(
       frameSurface = createCanvas(request.pixelGridFrame.width, request.pixelGridFrame.height);
     }
     for (const layer of Object.values(replay.layers)) {
-      if (request.signal?.aborted) throw new DOMException('Materialization aborted', 'AbortError');
+      assertProducerAuthority(request);
       if (!layer.snapshot.visible) continue;
       try {
         materialized[layer.snapshot.id] = await materializeLayer(layer, request, frameSurface);

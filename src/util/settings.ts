@@ -1,5 +1,5 @@
 import { cloneDeep, isEqual, omit } from 'lodash-es';
-import { lastSavedSettings } from '../tools/settings.ts';
+import { defaultSettings, lastSavedSettings } from '../tools/settings.ts';
 import type { ToolArgs } from '../contexts/tool-types.ts';
 import type { PaintToolArgs, PaintToolName } from '../tools/draw.ts';
 import {
@@ -13,6 +13,7 @@ import {
 import type { TextToolArgs } from '../tools/text.ts';
 import { normalizeFigure, type ShapeToolArgs } from '../tools/shape.ts';
 import type { CropToolArgs } from '../tools/crop.ts';
+import type { TransformToolArgs } from '../tools/transform.ts';
 import type { BlurToolArgs } from '../tools/blur.ts';
 import type { ColorsToolArgs } from '../tools/colors.ts';
 import type { LevelsToolArgs } from '../tools/levels.ts';
@@ -55,7 +56,13 @@ export function saveLastSettings(args: ToolArgs, persistenceOptions?: { lineDash
     // deliberately reset after navigation/history hydration against another frame.
     lastSavedSettings.crop = cloneDeep(omit(args as CropToolArgs, 'rect', 'preRatioRect', 'angle'));
   } else if (toolName === 'transform') {
-    lastSavedSettings.transform = cloneDeep(args);
+    // A commit spends the geometry: remembered, it was applied again, to the next layer or photo (PEWORK-2048),
+    // also when the bar closed before it could reset itself. The reference point is the only choice kept.
+    const { referencePoint } = args as TransformToolArgs;
+    lastSavedSettings.transform = {
+      ...cloneDeep(defaultSettings.transform),
+      ...(referencePoint && { referencePoint }),
+    };
   } else if (toolName === 'reposition') {
     lastSavedSettings.reposition = cloneDeep(args);
   } else if (toolName === 'polygonal-lasso') {
@@ -174,8 +181,12 @@ export function saveLastSettings(args: ToolArgs, persistenceOptions?: { lineDash
       ...(lastSavedSettings[toolName] ?? {}),
       ...(args as ToolArgs),
     });
-  } else if (toolName === 'blur') {
-    lastSavedSettings.blur = cloneDeep(args as BlurToolArgs);
+  } else if (toolName === 'blur' || toolName === 'sharpen') {
+    // In their stroke form `points` is the committed path and `selection` belongs to that document, so neither is a
+    // setting: reseeding them would make the next gesture replay the last one.
+    (lastSavedSettings as Record<string, ToolArgs>)[toolName] = cloneDeep(
+      omit(args as BlurToolArgs, 'points', 'selection')
+    ) as ToolArgs;
   } else if (toolName === 'color') {
     lastSavedSettings.color = cloneDeep(args as ColorsToolArgs);
   } else if (toolName === 'levels') {
@@ -188,7 +199,6 @@ export function saveLastSettings(args: ToolArgs, persistenceOptions?: { lineDash
     toolName === 'elliptical-selection' ||
     toolName === 'quick-selection' ||
     toolName === 'gradient' ||
-    toolName === 'sharpen' ||
     toolName === 'patch'
   ) {
     // None of these carry stroke geometry, so the whole args object is the

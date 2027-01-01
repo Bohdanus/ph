@@ -1,9 +1,40 @@
-import type { MouseEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
+import type { KeyboardEvent, MouseEvent } from 'react';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { getHistoryItemTitle, useHistory } from '../../contexts/useHistory.ts';
 import { refuseWhileDocumentGestureOpen } from '../../hooks/document-gesture.ts';
 import { ICON_TOGGLE_BUTTON_VISIBLE, ICON_TOGGLE_BUTTON_HIDDEN } from '../ToolbarsRight/buttonStyles.ts';
 import { EyeIcon } from '../Icons/EyeIcon.tsx';
+import { HistoryOperationIcon } from './HistoryOperationIcon.tsx';
+
+/**
+ * Brings one row of the panel's own list into view by moving the list's scroll offset and nothing else. A
+ * row that is already inside the list's box is left where it is, one above or below it is moved the shortest
+ * distance, and no row (the cursor is before the first entry) takes the list to its top. It reads the
+ * rectangles of the list and the row rather than assuming a row height, and never calls `scrollIntoView`,
+ * which may also scroll the dock or the page that contain the list.
+ *
+ * Returns false, having moved nothing, when the list has no layout box: a hidden panel (Tab hides the
+ * panels, a narrow screen keeps the right panel closed, a rolled-up panel) reports every rectangle as zero,
+ * and reading them would conclude that every row is already in view. The caller then keeps the row to reveal
+ * until the list has a box again.
+ */
+function revealRowInList(list: HTMLUListElement, rowId: string | null): boolean {
+  const listBox = list.getBoundingClientRect();
+  if (listBox.height === 0) return false;
+  if (rowId === null) {
+    list.scrollTop = 0;
+    return true;
+  }
+  const row = Array.from(list.children).find(
+    (child): child is HTMLElement => child instanceof HTMLElement && child.dataset.historyId === rowId
+  );
+  if (!row) return true;
+  const rowBox = row.getBoundingClientRect();
+  if (rowBox.top < listBox.top) list.scrollTop += rowBox.top - listBox.top;
+  else if (rowBox.bottom > listBox.bottom) list.scrollTop += rowBox.bottom - listBox.bottom;
+  return true;
+}
 
 export default function HistoryTab() {
   const [store] = useStore();
@@ -19,7 +50,46 @@ export default function HistoryTab() {
     })),
   };
 
-  const sortedHistory = [...historyPanelProjection.rows].reverse();
+  // Oldest first, newest last, as in Photoshop's History panel. The projection already lists its rows
+  // chronologically (the durable one and the legacy fallback above), so the panel shows them as supplied:
+  // nothing here reverses, sorts or writes the history, and a row is told apart by its entry id, never by
+  // its place in the list.
+  const rows = historyPanelProjection.rows;
+
+  const listRef = useRef<HTMLUListElement | null>(null);
+  // The row the panel keeps in view. With no current row the cursor is either before the first entry
+  // (nothing is active, so the top of the list is the state) or past the end (everything is, so the last row is).
+  const revealRow =
+    rows.find((row) => row.isCurrent) ?? (rows.some((row) => row.isActive) ? rows[rows.length - 1] : null);
+  const revealId = revealRow?.item.id ?? null;
+
+  // Scroll only when the document or the entry the cursor is on changes: a render that only rebuilt the
+  // projection (a heartbeat, a toggled eye, a status line) must not take the list back from a user who
+  // scrolled up to read older entries. Every committed edit moves the cursor onto the entry it appends, so
+  // an edit after an undo, which drops the entries past the cursor, changes that entry too. The document id
+  // is a dependency because two documents with equal-length histories can differ in nothing else.
+  //
+  // A panel that is hidden when the cursor moves cannot be measured, so the row to reveal is kept, not
+  // dropped, and shown the first time the list has a box again (the observer below). Showing the panel
+  // with nothing kept leaves the list where the reader left it.
+  const pendingRevealRef = useRef<{ id: string | null } | null>(null);
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (!list) return;
+    pendingRevealRef.current = revealRowInList(list, revealId) ? null : { id: revealId };
+  }, [store.documentId, revealId]);
+
+  const hasList = rows.length > 0;
+  useEffect(() => {
+    const list = listRef.current;
+    if (!list || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      const pending = pendingRevealRef.current;
+      if (pending && revealRowInList(list, pending.id)) pendingRevealRef.current = null;
+    });
+    observer.observe(list);
+    return () => observer.disconnect();
+  }, [hasList]);
 
   // Both controls below reach `APPLY_HISTORY_REPLAY` through `useHistory`, the
   // same dispatch the keyboard refuses while a pointer gesture owns the document
@@ -56,6 +126,16 @@ export default function HistoryTab() {
     resetHistoryTo({ historyId, documentId: store.documentId, documentRevision: store.documentRevision });
   };
 
+  // The keyboard's click. Only the row's own keys: the eye button's Enter and Space are its own. The row keeps them
+  // from the document shortcuts, which would finish a polygon or take Space for the hand.
+  const handleRowKeyDown = (event: KeyboardEvent<HTMLLIElement>, historyId: string) => {
+    if (event.target !== event.currentTarget || (event.key !== 'Enter' && event.key !== ' ')) return;
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!event.repeat) handleRewind(historyId);
+  };
+
   // `stopPropagation` runs first and unconditionally: acting on the eye control
   // must never also rewind the timeline, and that is a fact about the DOM shape,
   // not about the gesture. The gesture is refused after it, so a refused eye
@@ -68,39 +148,46 @@ export default function HistoryTab() {
 
   return (
     <div className="flex flex-col gap-2 h-full">
-      {sortedHistory.length === 0 ? (
+      {rows.length === 0 ? (
         <div className="text-sm text-gray-500 dark:text-gray-400">No history yet.</div>
       ) : (
-        <ul className="flex flex-col list-none p-0 gap-1 overflow-y-auto min-h-0">
-          {sortedHistory.map(({ item, isActive, isCurrent, title: itemTitle }) => {
+        <ul
+          ref={listRef}
+          className="flex flex-col list-none p-0 overflow-y-auto min-h-0 divide-y divide-gray-200 dark:divide-gray-700/70"
+        >
+          {rows.map(({ item, isActive, isCurrent, title: itemTitle }) => {
             return (
               <li
                 key={item.id}
+                data-history-id={item.id}
                 onClick={() => handleRewind(item.id)}
+                tabIndex={0}
+                data-enter-activates
+                aria-current={isCurrent ? 'step' : undefined}
+                onKeyDown={(event) => handleRowKeyDown(event, item.id)}
                 className={[
-                  'flex items-center gap-2 rounded px-2 py-0 select-none cursor-pointer',
-                  'border border-transparent cursor-pointer',
-                  'hover:bg-white/70 dark:hover:bg-gray-700/40',
-                  isCurrent ? 'bg-white dark:bg-gray-700/60 border-gray-200 dark:border-gray-600' : 'bg-transparent',
+                  'flex min-h-7 shrink-0 items-center gap-2 px-2 py-0.5 select-none cursor-pointer',
+                  'focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-blue-500',
+                  // The current state is one solid band across the whole row, with an accent edge, not a chip.
+                  isCurrent
+                    ? 'bg-blue-50 shadow-[inset_3px_0_0_0_var(--color-blue-500)] dark:bg-gray-700'
+                    : 'bg-transparent hover:bg-white/70 dark:hover:bg-gray-700/40',
                   item.disabled ? 'opacity-45' : !isActive ? 'opacity-50' : 'opacity-100',
                 ].join(' ')}
-                style={{
-                  paddingTop: '1px',
-                  paddingBottom: '1px',
-                }}
                 title="Click to go back to this state"
               >
                 <button
                   type="button"
                   onClick={(e) => handleToggleDisabled(e, item.id)}
                   className={[
-                    'h-6 w-6 grid place-items-center rounded border',
+                    'h-5 w-5 shrink-0 grid place-items-center rounded border',
                     !item.disabled ? ICON_TOGGLE_BUTTON_VISIBLE : ICON_TOGGLE_BUTTON_HIDDEN,
                   ].join(' ')}
                   title={!item.disabled ? 'Disable history item' : 'Enable history item'}
                 >
                   <EyeIcon open={!item.disabled} />
                 </button>
+                <HistoryOperationIcon item={item} />
                 <div className="flex-1 min-w-0">
                   <div className="text-sm font-medium text-gray-800 dark:text-gray-100 truncate flex items-center gap-2">
                     <span className="capitalize">{itemTitle}</span>

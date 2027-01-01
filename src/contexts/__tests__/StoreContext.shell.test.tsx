@@ -1,6 +1,12 @@
 import { act, renderHook } from '@testing-library/react';
 import { useLayoutEffect, type ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { withFixtureTopology } from '../../__tests__/fixtures/editorAuthorityProbe.ts';
+vi.mock('../editor-authority.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../editor-authority.ts')>();
+  const { observeEditorAuthorityFactory } = await import('../../__tests__/fixtures/editorAuthorityProbe.ts');
+  return observeEditorAuthorityFactory(actual);
+});
 
 import { createWorkspaceStore } from '../../engine/workspace/workspace-store.ts';
 import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
@@ -14,6 +20,7 @@ import { DocumentPresentationScope } from '../layer-presentation.ts';
 import type { Layer, LayersRecord } from '../layer-types.ts';
 import { issueSaveReceipt } from '../save-receipt.ts';
 import { SHELL_ACTION_POLICY, StoreProvider, useStore, type Action, type StoreData } from '../StoreContext.tsx';
+import { releaseParked } from '../../__tests__/fixtures/parked-release.ts';
 
 /**
  * PEWORK-581: the workspace shell. The active photo has been parked and nothing took its place, so the store has no live
@@ -64,7 +71,8 @@ function replaceAction(documentId: string, tag: string, retainOutgoing: boolean)
 
 type Harness = { current: ReturnType<typeof useHarness> };
 function useHarness() {
-  const [store, dispatch] = useStore();
+  const [store, rawDispatch] = useStore();
+  const dispatch = withFixtureTopology(store.getCurrentState, rawDispatch);
   return { store, dispatch };
 }
 const live = (result: Harness): StoreData => result.current.store.getCurrentState();
@@ -200,7 +208,7 @@ describe('PARK_LIVE_DOCUMENT', () => {
     expect(live(result)).toBe(before);
     // Observed through its effect: only a parked id can be released.
     const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument');
-    send(result, { type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: idB } });
+    send(result, releaseParked(idB));
     expect(dispose).not.toHaveBeenCalled();
   });
 
@@ -214,7 +222,7 @@ describe('PARK_LIVE_DOCUMENT', () => {
 
     act(() => {
       result.current.dispatch({ type: 'PARK_LIVE_DOCUMENT' });
-      result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: idB } });
+      result.current.dispatch(releaseParked(idB));
     });
 
     expect(raster.close).toHaveBeenCalledTimes(1);
@@ -238,7 +246,7 @@ describe('leaving the shell', () => {
     expect(result.current.store.isWorkspaceShell()).toBe(false);
 
     // With B released nothing may be left parked, or closing the last photo would be refused.
-    send(result, { type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: idB } });
+    send(result, releaseParked(idB));
     send(result, { type: 'CLOSE_LIVE_DOCUMENT' });
     expect(live(result).documentId).toBe('uninitialized');
     expect(result.current.store.isWorkspaceShell()).toBe(false);
@@ -271,7 +279,8 @@ describe('leaving the shell', () => {
     let returnTo: DocumentSlice | null = null;
     // Reacts in the layout phase of the commit that shows the shell, before that commit's passive cleanups.
     function ReactivateAtOnce({ children }: { children: ReactNode }) {
-      const [store, dispatch] = useStore();
+      const [store, rawDispatch] = useStore();
+      const dispatch = withFixtureTopology(store.getCurrentState, rawDispatch);
       useLayoutEffect(() => {
         if (!returnTo || !store.isWorkspaceShell()) return;
         const incoming = returnTo;
@@ -308,7 +317,7 @@ describe('leaving the shell', () => {
     vi.spyOn(DocumentPresentationScope.prototype, 'releaseDocument').mockImplementationOnce(() => {
       throw BOOM;
     });
-    const release = () => send(result, { type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: idB } });
+    const release = () => send(result, releaseParked(idB));
 
     expect(release).toThrow(BOOM);
     const before = live(result);
@@ -330,9 +339,9 @@ describe('leaving the shell', () => {
 
   it('releasing the last parked photo leaves an ordinary empty workspace that can open a document', () => {
     const { result, tag, idA, idB } = shell();
-    send(result, { type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: idA } });
+    send(result, releaseParked(idA));
     expect(result.current.store.isWorkspaceShell()).toBe(true);
-    send(result, { type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: idB } });
+    send(result, releaseParked(idB));
     expect(result.current.store.isWorkspaceShell()).toBe(false);
 
     send(result, replaceAction(`${tag}-new`, 'N', false));
@@ -402,7 +411,7 @@ const SAMPLES: Record<ActionType, (h: Shell) => Record<string, unknown>> = {
   }),
   REPLACE_DOCUMENT: ({ tag }) => ({ ...replaceAction(`${tag}-new`, 'N', false) }),
   SWITCH_DOCUMENT: ({ a }) => ({ payload: { incoming: a } }),
-  RELEASE_PARKED_DOCUMENT: ({ idB }) => ({ payload: { documentId: idB } }),
+  RELEASE_PARKED_DOCUMENT: ({ idB }) => releaseParked(idB),
   CLOSE_LIVE_DOCUMENT: () => ({}),
   PARK_LIVE_DOCUMENT: () => ({}),
   SET_DURABLE_STATUS: () => ({ payload: { status: 'stale', diagnostics: [] } }),
@@ -424,6 +433,7 @@ const SAMPLES: Record<ActionType, (h: Shell) => Record<string, unknown>> = {
   PUBLISH_RUNTIME_PRESENTATION: () => ({ payload: { layers: {} } }),
   ADOPT_LAYER_BITMAPS: () => ({ payload: { bitmaps: [bitmap()] } }),
   SET_DURABLE_PRESENTATION: () => ({ payload: { record: { status: 'unpublished', cursor: null, reason: null } } }),
+  COMMIT_HISTORY_PLAN: () => ({ payload: { replay: {}, presentation: null } }),
 };
 
 const ALLOWED: ActionType[] = [

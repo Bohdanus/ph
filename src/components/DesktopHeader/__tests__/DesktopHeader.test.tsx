@@ -1,4 +1,5 @@
 import { createOpenDecodeLane } from '../../../contexts/open-decode-lane.ts';
+import { openPhysicalScope } from '../../../contexts/open-physical-scope.ts';
 import { documentRequestCount } from '../../../hooks/document-requests.ts';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -25,6 +26,7 @@ const storeState = vi.hoisted(() => ({
   previewLayers: { current: {} as Record<string, unknown> },
   isWorkspaceShell: () => false,
   fileName: 'test.png',
+  history: [] as unknown[],
   hasUnsavedChanges: false,
   totalSize: { width: 800, height: 600 },
   documentFrame: { x: 0, y: 0, width: 800, height: 600 },
@@ -216,6 +218,7 @@ function renderHeader(
     busy: false,
     unavailableReason: SECOND_PHOTO_UNAVAILABLE_REASON,
     openPicker: vi.fn(),
+    newPhoto: vi.fn(),
   }
 ) {
   return render(
@@ -244,6 +247,7 @@ describe('Add Photo', () => {
         busy,
         unavailableReason: SECOND_PHOTO_UNAVAILABLE_REASON,
         openPicker: vi.fn(),
+        newPhoto: vi.fn(),
       });
       openMenu('File');
       expect(screen.getByTestId('header-file-add-photo-button')).toBeDisabled();
@@ -266,12 +270,113 @@ describe('Add Photo', () => {
       busy: false,
       unavailableReason: SECOND_PHOTO_UNAVAILABLE_REASON,
       openPicker: vi.fn(),
+      newPhoto: vi.fn(),
     });
     openMenu('File');
 
     const addPhoto = screen.getByTestId('header-file-add-photo-button');
     expect(addPhoto).toBeDisabled();
     expect(addPhoto).toHaveAttribute('title', SECOND_PHOTO_UNAVAILABLE_REASON);
+  });
+});
+
+describe('File > New and Open in the multi-photo editor (PEWORK-1774)', () => {
+  const multiPhoto = () => ({
+    enabled: true,
+    available: true,
+    busy: false,
+    unavailableReason: SECOND_PHOTO_UNAVAILABLE_REASON,
+    openPicker: vi.fn(),
+    newPhoto: vi.fn(),
+  });
+
+  it.each([
+    ['New', 'header-file-new-button', 'newPhoto', NEW_CONFIRM_MESSAGE],
+    ['Open', 'header-file-open-button', 'openPicker', OPEN_CONFIRM_MESSAGE],
+  ] as const)('%s adds a tab beside an unsaved photo, asking nothing', async (_name, testId, command, question) => {
+    storeState.hasUnsavedChanges = true;
+    const secondPhoto = multiPhoto();
+    renderHeader(secondPhoto);
+    openMenu('File');
+    await act(async () => {
+      fireEvent.click(screen.getByTestId(testId));
+    });
+
+    expect(secondPhoto[command]).toHaveBeenCalledOnce();
+    expect(screen.queryByText(question)).not.toBeInTheDocument();
+    expect(file.openNewImageDialog).not.toHaveBeenCalled();
+    expect(file.openLoadImageDialog).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['New', 'header-file-new-button'],
+    ['Open', 'header-file-open-button'],
+  ] as const)('%s leaves no empty tab behind an untitled canvas nothing was done to', async (_name, testId) => {
+    const { fileName } = storeState;
+    storeState.fileName = '';
+    storeState.hasUnsavedChanges = false;
+    try {
+      const secondPhoto = multiPhoto();
+      renderHeader(secondPhoto);
+      openMenu('File');
+      await act(async () => {
+        fireEvent.click(screen.getByTestId(testId));
+      });
+
+      expect(secondPhoto.newPhoto).not.toHaveBeenCalled();
+      expect(secondPhoto.openPicker).not.toHaveBeenCalled();
+    } finally {
+      storeState.fileName = fileName;
+    }
+  });
+
+  it('New keeps a named photo that has no unsaved change', async () => {
+    storeState.hasUnsavedChanges = false;
+    const secondPhoto = multiPhoto();
+    renderHeader(secondPhoto);
+    openMenu('File');
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('header-file-new-button'));
+    });
+
+    expect(secondPhoto.newPhoto).toHaveBeenCalledTimes(1);
+  });
+
+  it('New keeps an untitled, saved canvas that has an edit not yet committed', async () => {
+    const { fileName } = storeState;
+    storeState.fileName = '';
+    storeState.hasUnsavedChanges = false;
+    storeState.previewLayers.current = { preview: {} };
+    try {
+      const secondPhoto = multiPhoto();
+      renderHeader(secondPhoto);
+      openMenu('File');
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('header-file-new-button'));
+      });
+
+      expect(secondPhoto.newPhoto).toHaveBeenCalledTimes(1);
+    } finally {
+      storeState.fileName = fileName;
+      storeState.previewLayers.current = {};
+    }
+  });
+
+  it.each([
+    ['New', 'header-file-new-button', NEW_CONFIRM_MESSAGE],
+    ['Open', 'header-file-open-button', OPEN_CONFIRM_MESSAGE],
+  ] as const)('%s still asks before replacing when tabs are not switched on', async (_name, testId, question) => {
+    storeState.hasUnsavedChanges = true;
+    const secondPhoto = { ...multiPhoto(), enabled: false, available: false };
+    renderHeader(secondPhoto);
+    openMenu('File');
+    await act(async () => {
+      fireEvent.click(screen.getByTestId(testId));
+    });
+
+    expect(screen.getByText(question)).toBeInTheDocument();
+    expect(secondPhoto.newPhoto).not.toHaveBeenCalled();
+    expect(secondPhoto.openPicker).not.toHaveBeenCalled();
   });
 });
 
@@ -377,6 +482,13 @@ function itWithHeaderMenuRenderTimeout(name: string, run: () => void): void {
 }
 
 describe('DesktopHeader', () => {
+  it('uses the bundled Lightshopy logo with a stable accessible name and header footprint', () => {
+    renderHeader();
+
+    const logo = screen.getByRole('img', { name: 'Lightshopy logo' });
+    expect(logo).toHaveAttribute('src', expect.stringContaining('lightshopy-logo.svg'));
+    expect(logo).toHaveClass('h-8', 'w-16', 'shrink-0', 'object-contain');
+  });
   itWithHeaderMenuRenderTimeout('renders the File, Image, Select, Edit, View and Window menu buttons', () => {
     renderHeader();
 
@@ -1445,6 +1557,24 @@ describe('DesktopHeader menu commands', () => {
     expect(screen.getByTestId('header-image-menu-button')).toHaveFocus();
   });
 
+  it.each([
+    ['image-menu-image-size-button', 'Image Size'],
+    ['image-menu-canvas-size-button', 'Canvas Size'],
+  ])('opens no %s dialog while a file is being opened', (testId, dialog) => {
+    const held = Symbol('held open');
+    expect(openPhysicalScope().hold(held)).toBe(true);
+    expect(openPhysicalScope().startDecoding(held, 'held.png')).toBe(true);
+    try {
+      renderHeader();
+      openMenu('Image');
+      fireEvent.click(screen.getByTestId(testId));
+      expect(screen.queryByRole('dialog', { name: dialog })).toBeNull();
+      expect(screen.queryByTestId('header-image-menu')).toBeNull();
+    } finally {
+      openPhysicalScope().release(held);
+    }
+  });
+
   it('disables Image Size without a document, and says why it is unavailable with one', () => {
     storeState.hasImage = false;
     const { unmount } = renderHeader();
@@ -2223,5 +2353,148 @@ describe('DesktopHeader View menu edge cases', () => {
     fireEvent.mouseDown(document.body);
 
     expect(screen.queryByTestId('header-view-menu')).toBeNull();
+  });
+});
+
+// PEWORK-1769: the audit of the whole menu bar, kept as a test. With no image open, only the commands that need no document
+// stay enabled. A new menu command is therefore disabled without one, or is added to this list deliberately.
+describe('the menu bar with no image open (PEWORK-1769)', () => {
+  const HOSTS = ['File', 'Tools', 'Image', 'Select', 'Filter', 'Edit', 'View', 'Window', 'Help'] as const;
+  const NEEDS_NO_DOCUMENT = ['header-file-new-button', 'header-file-open-button', 'window-menu-reset-workspace-button'];
+
+  beforeEach(() => {
+    visibilityFlags.toolsMenu = true;
+    visibilityFlags.experimentalTools = true;
+  });
+  afterEach(() => {
+    visibilityFlags.toolsMenu = false;
+    visibilityFlags.experimentalTools = false;
+  });
+
+  const hostButton = (name: string) => screen.getByRole('button', { name, expanded: false });
+
+  /** Every command of every host, submenus expanded. A submenu opener is not a command, so it is expanded and left out. */
+  const collectCommands = () => {
+    const commands = new Map<string, boolean>();
+    for (const host of HOSTS) {
+      const opener = hostButton(host);
+      fireEvent.click(opener);
+      const menu = screen.getByTestId(`header-${host.toLowerCase()}-menu`);
+      const openers = within(menu)
+        .queryAllByRole('button')
+        .filter((button) => button.getAttribute('aria-haspopup') === 'true');
+      const read = () => {
+        for (const button of within(menu).queryAllByRole('button')) {
+          if (button.getAttribute('aria-haspopup') === 'true') continue;
+          // Keyed by test id, so a command without one is named here instead of being folded into the next.
+          const id = button.getAttribute('data-testid');
+          expect(id, button.textContent ?? '').not.toBeNull();
+          commands.set(id!, !(button as HTMLButtonElement).disabled);
+        }
+      };
+      read();
+      // One submenu is open at a time, so each is read while it is.
+      for (const submenu of openers) {
+        fireEvent.click(submenu);
+        read();
+      }
+      fireEvent.click(opener);
+    }
+    return commands;
+  };
+
+  const enabledOf = (commands: Map<string, boolean>) =>
+    [...commands].filter(([, enabled]) => enabled).map(([id]) => id);
+
+  it('disables every command that needs a document, in every menu and submenu', () => {
+    storeState.hasImage = false;
+    renderHeader();
+
+    const commands = collectCommands();
+
+    expect(enabledOf(commands).sort()).toEqual([...NEEDS_NO_DOCUMENT].sort());
+    // The walk reached the submenus and the flagged menu: without these the list above would pass on less than the whole bar.
+    expect([...commands.keys()]).toEqual(
+      expect.arrayContaining([
+        'header-file-save-button',
+        'tools-menu-draw-button',
+        'image-menu-adjustments-brightness-contrast-button',
+        'image-menu-adjustments-invert-button',
+        'filter-menu-gaussian-blur-button',
+        'edit-menu-free-transform-button',
+      ])
+    );
+  });
+
+  it('does nothing when a disabled command is clicked', () => {
+    storeState.hasImage = false;
+    renderHeader();
+
+    for (const [host, submenu, item] of [
+      ['File', null, 'header-file-save-button'],
+      ['Tools', null, 'tools-menu-draw-button'],
+      ['Image', 'image-menu-adjustments-button', 'image-menu-adjustments-brightness-contrast-button'],
+      ['Image', 'image-menu-adjustments-button', 'image-menu-adjustments-invert-button'],
+      ['Edit', null, 'edit-menu-free-transform-button'],
+    ] as const) {
+      const opener = hostButton(host);
+      fireEvent.click(opener);
+      if (submenu) fireEvent.click(screen.getByTestId(submenu));
+      fireEvent.click(screen.getByTestId(item));
+      fireEvent.click(opener);
+    }
+
+    expect(app.goToTool).not.toHaveBeenCalled();
+    expect(invertActiveLayer).not.toHaveBeenCalled();
+    expect(layers.commitDirtyTool).not.toHaveBeenCalled();
+    expect(file.openSaveImageDialog).not.toHaveBeenCalled();
+  });
+
+  it('follows the last document closing and the next one opening while a menu is up', () => {
+    const view = renderHeader();
+    openMenu('Edit');
+    const item = () => screen.getByTestId('edit-menu-free-transform-button');
+    const rerender = () =>
+      view.rerender(
+        <SecondPhotoOpenContext.Provider
+          value={{
+            enabled: false,
+            available: false,
+            busy: false,
+            unavailableReason: SECOND_PHOTO_UNAVAILABLE_REASON,
+            openPicker: vi.fn(),
+            newPhoto: vi.fn(),
+          }}
+        >
+          <UnsavedChangesProvider>
+            <DesktopHeader />
+          </UnsavedChangesProvider>
+        </SecondPhotoOpenContext.Provider>
+      );
+    expect(item()).not.toBeDisabled();
+
+    storeState.hasImage = false;
+    rerender();
+    expect(item()).toBeDisabled();
+
+    storeState.hasImage = true;
+    rerender();
+    expect(item()).not.toBeDisabled();
+  });
+
+  it('enables them again with an image', () => {
+    renderHeader();
+
+    const commands = collectCommands();
+
+    for (const id of [
+      'header-file-save-button',
+      'tools-menu-draw-button',
+      'image-menu-adjustments-brightness-contrast-button',
+      'image-menu-adjustments-invert-button',
+      'edit-menu-free-transform-button',
+      'view-menu-zoom-in-button',
+    ])
+      expect(commands.get(id), id).toBe(true);
   });
 });

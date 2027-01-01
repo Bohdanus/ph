@@ -65,7 +65,7 @@ async function installHooks(page: Page): Promise<void> {
     const createElement = document.createElement.bind(document) as (...args: unknown[]) => HTMLElement;
     document.createElement = ((...args: unknown[]) => {
       // Only the navigation's own draw: React's repaint of the same layers must keep working.
-      if (hooks.failDraws > 0 && args[0] === 'canvas' && new Error().stack?.includes('resetHistoryTo')) {
+      if (hooks.failDraws > 0 && args[0] === 'canvas' && new Error().stack?.includes('replayToRow')) {
         hooks.failDraws -= 1;
         hooks.failed += 1;
         throw new Error(fault);
@@ -147,13 +147,8 @@ async function expectAccepted(page: Page, cursor: number, rows: number, colour: 
     .poll(async () => ({ ...(await readState(page)), colour: await canvasColour(page) }), { message: step })
     .toEqual({ cursor, rows, dirty: true, pending: false, closedRasters: 0, colour });
   await expect(historyRows(page), step).toHaveCount(rows);
-  // The panel lists the newest state first.
-  await expect(
-    historyRows(page)
-      .nth(rows - 1 - cursor)
-      .getByTitle('Current state'),
-    step
-  ).toBeVisible();
+  // The panel lists the oldest state first, so the cursor is the place of the row that carries the marker.
+  await expect(historyRows(page).nth(cursor).getByTitle('Current state'), step).toBeVisible();
   await expect(getUndoButton(page), step).toBeEnabled({ enabled: cursor > 0 });
   await expect(getRedoButton(page), step).toBeEnabled({ enabled: cursor < rows - 1 });
 }

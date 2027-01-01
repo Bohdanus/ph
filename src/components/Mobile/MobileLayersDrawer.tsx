@@ -12,7 +12,8 @@ import { useLayers } from '../../contexts/useLayer.ts';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
 import { getSortedLayersArray } from '../../contexts/layer-utils.ts';
 import { getHistoryItemTitle, useHistory } from '../../contexts/useHistory.ts';
-import { isDocumentGestureOpen } from '../../hooks/document-gesture.ts';
+import { refuseWhileForegroundHeld } from '../../contexts/foreground-authority.ts';
+import { isDocumentGestureOpen, refuseWhileOperationHeld } from '../../hooks/document-gesture.ts';
 import type { Layer, LayerId } from '../../contexts/layer-types.ts';
 import { EyeIcon } from '../Icons/EyeIcon.tsx';
 import { TrashIcon } from '../Icons/TrashIcon.tsx';
@@ -266,6 +267,9 @@ export const MobileLayersDrawer: React.FC<MobileLayersDrawerProps> = ({ isOpen, 
   const selectLayer = (id: LayerId) => {
     if (textEditActive && toolArgs.toolName === 'text') {
       if (toolArgs.editingLayerId === id || activeLayerId === id) return;
+      // An accepted edit still running, or a file being opened, refuses the choice before the draft is committed
+      // (PEWORK-1633, PEWORK-1656).
+      if (refuseWhileOperationHeld() || refuseWhileForegroundHeld()) return;
       if (commitDirtyTool() === null) return;
     }
     setActiveLayer(id);

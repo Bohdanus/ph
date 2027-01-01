@@ -46,6 +46,11 @@ A findings file is `[{ "id": "...", "severity": "P0"|"P1", "title": "...", "comm
 - **Protection is mandatory**: the wrapper is always started with `PH_HEAVY_REQUIRE_PROTECTION=1`, whatever the caller's environment says. If the heavy slot cannot be held the wrapper exits 75 with `DEFERRED` and starts nothing; that item is NOT-RUN (not a pass, not a failure of the command), the night stops, and the receipt is `unavailable` so the same target is planned again.
 - **Unavailable host**: `executePlan` takes an optional `hostAvailable` check; when it says no, nothing runs, the receipt says `unavailable` with the reason, and every item is debt. The command line supplies no such check, so there the `unavailable` nights are the other refusals above: the run lock is held, a quarantine marker is present, or the heavy-slot wrapper defers. A busy heavy slot is one of those: with protection required the wrapper waits a bounded time, then exits 75 (deferred) instead of running out the item's timer. A refused night lists every planned item as debt.
 - **Cancellation** (SIGINT/SIGTERM): the running item is CANCELLED, the rest NOT-RUN and listed as debt.
+- **Caller loss** on POSIX: the heavy wrapper watches a dedicated pipe from the nightly caller. If the caller exits
+  abruptly, the wrapper stops its identity-verified group and releases its slot. A queued keeper also abandons its
+  wait when its caller pipe closes. Group identities are checked again before escalation. An unprovable group is
+  left for the existing stale-holder recovery procedure. If the direct command exits with live in-group descendants,
+  the wrapper drains them and reports failure. Windows does not provide this process-group protection.
 - **No push, no repair, no source change**: only `npx vitest run <files>` and `npx tsc -b` (plus a reporter flag)
   are executable; `git`, `gh`, `npm`, `sed`, `python`, update/fix flags and anything else are refused at planning
   and again at execution. Receipts record `pushed: false`, `mutatedSource: false`.

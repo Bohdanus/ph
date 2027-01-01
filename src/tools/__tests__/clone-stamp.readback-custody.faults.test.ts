@@ -244,11 +244,9 @@ function violations(outcome: Outcome): string[] {
   const returned = reachableCanvases(outcome.result);
   for (const canvas of outcome.scratch) {
     const attempts = releaseAttempts(canvas);
-    // The stroke's own result canvas is made first. When the stroke throws it is never handed over: a separate leak.
-    const abandonedResult = outcome.threw && canvas === outcome.scratch[0];
     if (returned.has(canvas)) {
       if (attempts.width || attempts.height) found.push(`#${canvas.index} returned and then reset`);
-    } else if (!abandonedResult && !releasedOncePerSide(canvas)) {
+    } else if (!releasedOncePerSide(canvas)) {
       found.push(
         `#${canvas.index} ${canvas.constructedAs.join('x')} neither returned nor given back once per side (${attempts.width}w/${attempts.height}h)`
       );

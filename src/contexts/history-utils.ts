@@ -122,9 +122,11 @@ export function createHistoryItem(input: NewHistoryItem, id = uuidv4()): History
     layerId: input.layerId,
     ...(layerSource ? { layerSource } : {}),
     ...(input.insertAfterLayerId !== undefined ? { insertAfterLayerId: input.insertAfterLayerId } : {}),
+    ...(input.layerName !== undefined ? { layerName: input.layerName } : {}),
     ...(documentSource ? { documentSource } : {}),
     ...(input.args ? { args: cloneArgs(input.args) } : {}),
     ...(processorVersion !== undefined ? { processorVersion } : {}),
+    ...(input.rasterFrame ? { rasterFrame: { ...input.rasterFrame } } : {}),
   };
 
   if (import.meta.env.DEV) {

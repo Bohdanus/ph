@@ -120,6 +120,7 @@ describe('DevStatusStrip', () => {
     expect(container).not.toBeEmptyDOMElement();
     const strip = screen.getByTestId('dev-status-strip');
     expect(strip).toHaveAttribute('data-presentation-status', 'durable');
+    expect(strip).toHaveAttribute('data-document-id', 'document-1');
     expect(strip).toHaveAttribute('data-durable-cursor', '-1');
     expect(strip).toHaveAttribute('data-durable-publication', 'document-1@rev3.branch4.history0.durable5');
     expect(strip).toHaveAttribute('data-durable-layer-ids', 'visible-layer');

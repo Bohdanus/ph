@@ -86,20 +86,23 @@ trusting a figure stored here.
 
 - `reducer(state: StoreData, action: StoreAction)`, wired by
   `useReducer(reducer, initialState)`.
-- `Action` is the public union of **35** kinds, with `StoreDispatch` exported beside
-  it. `InternalAction` has **3** kinds, `PUBLISH_RUNTIME_PRESENTATION`,
-  `ADOPT_LAYER_BITMAPS` and `SET_DURABLE_PRESENTATION`. The reducer accepts
+- `Action` is the public union of **36** kinds, with `StoreDispatch` exported beside
+  it. `InternalAction` has **4** kinds, `PUBLISH_RUNTIME_PRESENTATION`,
+  `ADOPT_LAYER_BITMAPS`, `SET_DURABLE_PRESENTATION` and `COMMIT_HISTORY_PLAN` (the
+  commit of the private `publishHistoryPlan` command: a History timeline and the
+  presentation of its target as one transition, dispatched only by that command and
+  never by a caller). The reducer accepts
   `StoreAction = Action | InternalAction`; `PublicAction` aliases `Action`, and
   `StoreDispatch` dispatches `PublicAction`.
-- **The reducer has 38 case arms**, covering the public and internal kinds. The
+- **The reducer has 40 case arms**, covering the public and internal kinds. The
   dispatcher registers `ADOPT_LAYER_BITMAPS` and returns without forwarding it.
   `SET_ORIGINAL_IMAGE` is a public typed no-op with no production writer or
   corresponding store field. The reducer's `never` guard makes missing arms a
   typecheck error.
-- **The dispatcher intercepts eleven kinds** in `INTERCEPTED_STORE_ACTION_TYPES`:
+- **The dispatcher intercepts twelve kinds** in `INTERCEPTED_STORE_ACTION_TYPES`:
   `PROMOTE_LAYER_PRESENTATIONS`, `ADOPT_LAYER_BITMAPS`,
   `PUBLISH_RUNTIME_PRESENTATION`, `REORDER_LAYERS`, `COMMIT_DOCUMENT_EDIT`,
-  `APPLY_HISTORY_REPLAY`, `REPLACE_DOCUMENT`, `SWITCH_DOCUMENT`,
+  `APPLY_HISTORY_REPLAY`, `COMMIT_HISTORY_PLAN`, `REPLACE_DOCUMENT`, `SWITCH_DOCUMENT`,
   `RELEASE_PARKED_DOCUMENT`, `CLOSE_LIVE_DOCUMENT`, `PARK_LIVE_DOCUMENT`. Its default calls `reducer()`
   outside React against the current state before `rawDispatch`, so a second
   dispatch in the same batch sees the first transition.
@@ -110,6 +113,31 @@ trusting a figure stored here.
   is the only way back; `WorkspaceCarousel` calls both. `dispatchAction()` then refuses every kind that `SHELL_ACTION_POLICY` does
   not allow, `REPLACE_DOCUMENT` included, so no route can publish a document that
   no session owns.
+- **Workspace observation.** The mounted `WorkspaceProvider` exposes semantic commands and a stable, frozen
+  value-only snapshot of session identity, labels, revisions and photo flags. The actual registry and bootstrap/cleanup
+  writers stay in the provider closure; no parked document slice or raster handle crosses the context or a close decision.
+  The observation cache weakly keys internal records so it does not retain retired backing. Active content is read from the
+  Store, not the slot flags.
+- **Editor-lifetime topology authority (PEWORK-1672, partial PEDEC-50 cutover).** The Store's lifetime-local logical authority
+  accepts a retaining Add, Switch, Park, last Close or parked release only from the specific privately issued action object
+  for the expected outgoing Store state and target. Ambient foreground admission alone cannot delegate any of these
+  mutations. The Switch owner acquires before preparation and display admission, then delegates the exact parked slice through the switcher; it spans registry/Store acceptance and synchronous view/listener delivery;
+  Park and last Close reset the outgoing view before registry notification; parked Close acquires before consent and holds the same owner through receipt-authorized retirement and listeners. An active Close's planned Switch/Park and exact retirement are ordered steps of one owner, with the next grant enabled only by the Store's actual acceptance. A spent parked-release action is not logical acceptance: the Store returns
+  a private exact-action completion fact after removing its parked identity. A swallowed dispatch restores the registry;
+  a fault after that completion cannot resurrect retired backing. Refusal before acceptance retains the earlier pair. Once accepted,
+  view faults are reported without rolling back that pair. The separately committed pressure park and its physical release
+  preserve the shell on release failure. The actual Workspace controller is owned once by the Store authority, not by a presentation provider mount. Standalone Store topology calls are refused without an exact grant too. This does not yet cover initial or
+  non-retaining Open/New/Recover, History replay, direct asset-registry writers, or heavy-allocation/drain custody.
+  White-box Store-only reducer fixtures acquire the real grant using a test-only factory probe; they are not mounted topology qualification.
+- **Registry custody primitives (partial PEDEC-50 cutover).** Baseline membership and outstanding reader leases are
+  separately counted. Only the exact idempotent release closure issued by `resolve` spends its reader obligation; the
+  registry retires a raster only when both kinds of holders are gone. Raw asset-ID retain/release are not operations.
+  The registry's backing maps and internal retirement routines are runtime private. Cache accounting exposes frozen
+  scalar observations, not the underlying cache. Only a separately constructed registry receives its own teardown
+  closure; the shared editor registry has no whole-registry shutdown operation. The authoritative memory ledger also
+  has no identity-only release operation: its adoption or materialization returns the exact holder capability. The Store's per-document retirement
+  and durable History reconciliation still need the exact accepted-document lifetime and physical-drain contract;
+  public document-ID mutation methods and raster-bearing census observations are not yet eliminated.
 
 `StoreData` has **48** top-level fields. These comprise nine refs, eleven
 function-valued handles, five file/image fields, one tool field, three layer fields,
@@ -124,6 +152,69 @@ DOM refs. Tool args remain outside the reducer's changing state.
 outside the reducer because options bars change at pointer rate. The
 `StoreContext.boundary-gates.test.ts` test pins the public and internal action
 sets.
+
+### Completing the shared authority cutover
+
+PEDEC-50 is the accepted policy. The inventory below describes public main
+`654f8a06baa7d2e368772fea04577d1364734c20`. PEWORK-1672 owns runtime integration.
+King records which changes from PR #232 reached main and which checkpoints
+await integration. Verify a checkpoint's parent, tree and overlapping paths
+against current main before applying it.
+
+A client needs three separate answers. Can the command start? Did its exact
+transition become the accepted editor state? Have its native work and backing
+settled? Use the existing editor authority for admission, the semantic command
+for acceptance and the resource owner for settlement.
+
+| Boundary                                   | Current route and remaining gap                                                                                                                                                                                                                                                | Migration and evidence                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Open, New, Recover, Switch and Close       | `store-workspace.ts` uses exact topology grants for Add, Switch, Park and Close. The Store validates an Open receipt when one is present or running. Some replacement paths can still submit a raw `REPLACE_DOCUMENT`.                                                         | Publish Store, Workspace and the accepted History together for the exact document lifetime under the semantic command. After conflict or refusal, preserve accepted pixels, History and backing. For parked Close, retire the exact removed document after its readers settle. PEWORK-1644, PEWORK-1647, PEWORK-1774 and PEWORK-1987.                                                                                                                                                                                                                      |
+| Add Photo and Switch accounting            | The gated PEWORK-628 Add path recounts and charges the outgoing photo before decode. `withOutgoing` can infer acceptance from a materialized bitmap and a different active document ID. Workspace display high-water charges and exact overlay holders can overlap.            | Commit the outgoing charge from the same-generation accepted Store and Workspace operation for the intended added photo. Credit a retained backing once using exact identity, live geometry and custody. Pin policy to the editor lifetime. Give unproven coverage zero credit. PEWORK-1961, PEWORK-1962 and PEWORK-1963.                                                                                                                                                                                                                                  |
+| Text, Filter, frame and layer edits        | The Store records acceptance for the exact `COMMIT_DOCUMENT_EDIT` action. Several `useLayer.ts` and selection writers still use void dispatch, then draw, clear a draft, or return without reading that result.                                                                | Prepare one payload and submit it once. Use exact acceptance for success, draft clearing and backing transfer. Preserve accepted state through diagnostic or cleanup errors. Extend the History writer inventory as each call family migrates. PEWORK-1879, PEWORK-1892, PEWORK-1923, PEWORK-1928, PEWORK-1978 and PEWORK-1984.                                                                                                                                                                                                                            |
+| History, Save and autosave                 | `useHistory.ts` can apply a provisional timeline before presentation finishes. It retains an accepted anchor for compensation, including failures of the rollback dispatch.                                                                                                    | Keep one immutable accepted capture and one recovery path. Refuse edits, branch pruning, export and Switch against provisional state. Verify pixels, cursor, branch, dirty flag and redo suffix after recovery. An immutable autosave capture already accepted for writing can finish. PEWORK-1927, PEWORK-1955, PEWORK-2015 and PEWORK-1643.                                                                                                                                                                                                              |
+| Allocation, retirement and editor teardown | The physical scope tracks outstanding retirement. An export render target can fail before the caller receives its backing. Workspace census charges also need an exact editor-lifetime teardown. Parked teardown can return a charge while its bitmap still awaits retirement. | Bind fresh backing to its owner at creation before growth or native work. Keep the Save grant through encoder settlement. On failure and teardown, preserve the exact obligation until it settles or transfers, including with numerical policy absent. Each child settles on its own effect and the aggregate waits for its own children. Retry only unfinished receipt obligations. Confirmed retirement, credit and document acknowledgement settle once. PEWORK-1664, PEWORK-1964, PEWORK-2021, PEWORK-2023, PEWORK-2026, PEWORK-2030 and PEWORK-2032. |
+| Observations, consent and producer results | The Workspace context exposes a value snapshot. Some Store observations still alias mutable data. A raw presentation action can receive a parked photo's bitmap.                                                                                                               | Keep UI observations immutable at the accepted revision. Bind consent to the same lifetime, accepted revision and meaningful draft, with renewal after actual progress. Validate each producer's own exact result before promotion. Reject stale or foreign results at the boundary and leave foreign backing with its owner. PEWORK-1930, PEWORK-1983 and PEWORK-2034.                                                                                                                                                                                    |
+
+Acquire the common operation before the first conflicting semantic mutation,
+including a dirty-tool flush or draft disposal, callback, native submission or
+allocation. Prepare privately, revalidate the target and approval, then publish accepted
+state before notifying listeners. On refusal, keep the accepted state and
+retire the command's own provisional backing. During uncertain cleanup, retain
+its exact obligation for retry. A leaf must be able to settle while its parent
+is waiting. Recovery of accepted editor state and settlement of native backing
+can finish at different times.
+
+Finish in this order.
+
+1. Reconcile the single PEWORK-1672 checkpoint with main and finish Open,
+   Switch, History replay and parked Close. Verify active and parked identity,
+   frame and accepted History through failed Open, replay rollback and
+   retirement. Keep the established pressure-close behaviour. Cover conflicting
+   semantic writers, presentation and registry mutations, allocators and
+   retirement entry points with the common authority, including writes that
+   allocate no memory. Unconverted paths refuse while an independent owner
+   holds the operation. Optional background work may wait or coalesce until
+   idle. Required child work uses the active owner's delegation, and exact
+   admitted backing can settle after logical cancellation. PEWORK-1646,
+   PEWORK-1652, PEWORK-1655 and PEWORK-1666.
+2. Migrate each edit family's remaining idle path onto the one acceptance
+   contract. Begin with the existing Crop pilot and Text, then Filter and
+   selection, then append/clipboard and merge. Remove raw paths once their
+   real callers use the semantic command. Keep unrelated view interactions
+   responsive. Before completing the cutover, inventory public and lower
+   mutation boundaries and verify that incomplete writes cannot bypass the
+   semantic command.
+3. Use mounted tests to distinguish start, acceptance and exact physical
+   settlement. Keep the native fixture adapters aligned with gated Add
+   admission, including their declared accounting limits (PEWORK-2019 and
+   PEWORK-2022). Use the real-admission profile for A+B accounting
+   (PEWORK-1936 and PEWORK-1432). Qualify the 12 MP and 25 MP two-photo journeys
+   with real Open, independent edits, Switch, Undo/Redo, export, Close and
+   recovery when the exact budget admits them. If it does not, verify refusal
+   before allocation preserves the accepted state and a fresh command can
+   succeed after lawful settlement. Keep Add Photo default-off until the
+   existing release decision. A passing vertical slice alone does not grant
+   activation. Use actual native runs for native qualification.
 
 ## The pipeline, one gesture
 
@@ -287,6 +378,100 @@ the replacement record because the document-change effect does not run.
 A release callback may publish again: the scope drops every departing claim before
 the first callback, so a reclaimed bitmap stays live and keeps its old leases
 beside the new ones.
+
+**No edit while a release callback executes.** From the publication of an accepted
+transition until its last synchronous release has returned or thrown, and whenever any
+other release callback runs (a retirement the page retries later, a registry release, a
+disposal list), the page is in a release phase and the Store refuses every other
+document edit: `dispatchAction()` drops each kind that `FOREGROUND_ACTION_POLICY` calls
+`owner`, with a `console.warn`, and `wasDocumentEditAccepted()` stays false. The edit is
+not queued. The phase is the page's, not a provider's: the scope keeps the open phases
+(`beginRelease`, `runRelease`, `releaseExecuting` on the page view), so a callback of an
+older provider, or of another Store of the page, is refused in the Store that is mounted
+now. While a phase is open `admitsWrites()` is false whatever delegation is on the
+stack, `hold`, `startDecoding` and an allocating topology command are refused, and a
+release-only topology command (the retirement of a parked photo) may begin unless the
+phase is the attempt of an exact retirement receipt. Heavy custody is not refused: the
+Store's optional background presentation of an accepted edit takes the page at once, so no
+Open, Add or drop begins between the edit and its presentation, and an Open's own
+publication may take it too. That presentation starts no native work while a release
+runs: it waits for the page's notice, given from a microtask after the outermost phase
+has closed (`watchReleaseEnd`), and judges the state again, so an intent that a newer
+edit or a replaced document has overtaken allocates nothing and lets the queued newest
+one start. A writer that would drop a preview or a draft, resize a canvas, overtake an
+import, copy or paste first asks `isReleasingBackings()`, which answers from the page. `commitSelection()` and `clearSelections()` answer `false` for
+a refusal: a path built click by click is kept, a drag whose pointer is gone ends as an
+abort, and the footer says why. Reorder, replay and
+replacement hold the block from before their conversion, which releases assets too.
+The block is lifted in a `finally`, so a failed close, whose debt the page scope
+keeps, counts as finished and cannot lock the editor. Kinds that only settle
+something, a promotion among them, are still admitted, so every sweep reads the
+latest state of its own document and never an older record. This is a proof of
+concept (PEWORK-1664): revisit it if edits are felt to be refused too often. It must
+never be held across an `await`.
+
+**One operation holds the page for a semantic command.** `holdOperation` on the page scope
+(reached only through `EditorAuthority.holdOperation`, which a census pins) takes the page
+for one command before it does anything. It is refused, with its reason, while a topology
+command or a memory check holds the page, while a file reserves or decodes, while another
+operation exists, while heavy work that did not say it is optional runs, or while unsettled
+memory stays owed after one more retry. While an optional holder (a background presentation)
+is still composing, the operation is pending: it holds the page, admits no producer and
+attaches no child, and `whenReady` tells its one waiter, from a microtask and not while a
+release callback runs, when the holder has let go (`ready`), when unsettled memory is owed
+(`debt`) or when it was released or the page was reset (`ended`). The promotion is judged once:
+every observer is told that same answer, so a debt that was owed is not turned into `ready` by
+a later observer, and an operation released between the notice being queued and delivered is
+told `ended`, never a stale `ready`. The authority rechecks, after the page answers, that the
+Store was not unmounted (or remounted) meanwhile, and ends the operation it just took if so.
+The one predicate that a child's start and a command's write ask is `ready()`: the promotion
+was judged healthy. It is false while the operation waits, while it is promoted and not yet
+judged (the judgement runs once the page is out of any release callback), and for good once
+the judgement was `debt`: a failed intent stays failed after the debt settles, nothing may
+begin on it, and the command releases it and a fresh one is issued. An operation taken with
+nothing earlier is judged at its acquisition.
+It is not a queue: a second
+operation is refused, and releasing a pending one removes only itself, never the holder it
+waited for. The page says it is idle only when no heavy entry remains. A Store's authority
+owns its operation and ends it on unmount. No production code takes one yet (PEWORK-1672).
+
+**While an operation holds the page only its own write changes the document.** The Store asks
+the page (`operationHeld`, true from the moment an operation is taken, waiting, working or draining, in any
+Store) before every action, and `OPERATION_ACTION_POLICY` decides each kind: every owner write
+and the generic state changes among the settlements (the durable status, the selection
+clipboard, the cancel of a draft) are refused unless the action is the exact object the
+command permitted for itself, once (the `permit` of the exact operation that `holdOperation`
+returned: it is refused unless that operation is still the Store's current one and ready, so
+an ended command, or a retained continuation of it, issues nothing under its successor, and
+the permit dies with the operation; `takePermit` is spent by the Store's gate alone). What only
+settles an earlier owner (the presentation kinds, the save and parked-release receipts, a
+leased adoption) and what is no document's state (the colours) stays admitted, so an earlier
+optional holder finishes and a colour change neither waits nor supersedes the command. The
+record is exhaustive and a census pins that no owner write is ever open. Refusals are logged
+for now; the visible reason is the History command's own.
+
+**The input routes refuse first, and say so.** The Store's gate refuses a write it did not
+permit, but a route that commits a draft or discards a preview before it dispatches would
+lose them to a refusal it ignores. So while a semantic command holds the page, waiting or not,
+the routes ask the page and refuse before they touch anything: a stroke or drag at its claim
+(`claimDocumentGesture`), every command that asks `refuseWhileDocumentGestureOpen` (the
+History buttons, the clipboard, the layer commands), a mutating shortcut at its keydown, a
+tool switch (before the commit of a draft on the way out) and a layer selection. Each says
+what holds the page through the page's refusal notice, and the page is the one that is asked,
+in any Store; a Save, an autosave or a photo census asks `hasPendingHistoryReplayPresentation`,
+which is true for as long as a command holds the page, so none certifies a document a command
+is about to replace. (The gesture module's "held operation" is another thing: a pending
+asynchronous edit.)
+
+**A cancelled command drains; it does not vanish.** Releasing an operation ends its authority
+at once (`ready()` and `isHeld()` are false, so nothing it composed publishes and no permit is
+issued), but the page entry stays until the last child of the command has finished, and
+`operationHeld` stays true until then: the independent writes stay refused, no second command
+and no producer is admitted, and no child is attached for the old one. Only what settles the
+command's own earlier work (the leased adoption, the receipts) passes, as before. A waiting
+command released before any child leaves at once, and the earlier optional holder it waited for
+is untouched. The user-facing side is a plain "Cancelling..." that changes nothing.
+
 A departing document's memory charge is held by `AssetRegistry.holdDocumentReleases()`
 and settled through `DocumentPresentationScope.whenClosed()`, which waits until every
 bitmap that document published has actually closed; after a close that throws it
@@ -314,7 +499,11 @@ Undo is **a full replay from index zero**:
 `src/contexts/history-replay.ts`'s `replayHistory()` walks
 `for (let index = 0; index <= targetIndex; index += 1)`
 from an empty accumulator, re-running each entry's processor through the
-`applyRasterTool` dependency that `useHistory.ts`'s `resetHistoryTo()` injects.
+`applyRasterTool` dependency that `src/contexts/history-replay-build.ts`'s `buildHistoryReplay()` injects:
+the one step (accepted state and timeline in, the eight fields of a navigation and the diagnostics of the replay out; it makes
+private canvases and logs nothing itself) that `useHistory.ts`'s `replayToRow()` calls, for every navigation and toggle, and that the private `publishHistoryPlan` command calls from the
+Store itself: that command's plan is only the row asked for and the accepted rows it was chosen against, so
+no caller offers a layer, frame, selection or pixel.
 Tool-created layer sources retain their original backing scale for this replay; older
 entries without it fall back to the current device pixel ratio.
 `undo()` is `resetHistoryTo(historyIndex - 1)`;
@@ -568,3 +757,67 @@ geometry the preview draws` pins the gesture-to-commit relation, and `renders a
 committed shape at its preview bounds through a non-zero frame` pins the
 renderer side. Keep a non-zero frame in both cases; a zero origin hides a
 dropped offset.
+
+**A refused write consumes nothing.** `createLayerFromTool()` and `replaceLayerSource()`
+answer a layer only when the Store accepted the exact action they dispatched
+(`wasDocumentEditAccepted`). Refused, the Text draft, the overlay, the preview, the timeline
+and the pixels stay as they were, and only the raster the call itself built, which is
+private until published, is given back. Both refuse before they build anything while a file
+opens, a release runs, or a semantic command that is not the flush holds the page (they
+ask `refusesEdits`, which says so for every layer writer). The command's own Text flush
+passes `owned` through `commitDirtyTool` to the two leaves: the operation the Store's
+authority issued, which spends the command's one-shot permit on the exact action immediately
+before it is dispatched (no permit, no dispatch). A write is believed to be the command's own
+only if the Store says so at the entry (`ownsReadyOperation`, an observation that gives
+nothing), before anything is built, closed or discarded: the operation is one THIS Store's
+authority issued and is still its current, ready one (`admits()`, which decides and spends
+nothing), so a genuine operation of another Store is not this Store's command. A permit is
+given once ever for an exact action object: after it was spent, or while it waits, the same
+object is not permitted again (a fresh action is). A callback, an object shaped like an
+operation, a command that ended and one that still waits are none, and the write is refused
+even when no command holds the page; so are the branches that close a Text draft with no
+Store write, and the dry run that keeps previews when it is asked for a Text draft. It is
+the Text draft's commit alone, never another tool's, and nothing is permitted for a stretch
+of code: an independent write made meanwhile, from inside the build, is refused.
+
+The implicit flush of a Text draft (a tool switch, a command's own flush) classifies its write by the Store's receipt for the exact
+action that was dispatched, not by whether the write returned. The writers keep throwing, because the explicit Commit and the
+layer append judge their own faults, and each records the receipt even when its dispatch threw. A fault after the Store accepted the
+layer (a listener, the presentation request, the overlay) is said through a non-throwing diagnostic and the write stands: the flush
+spends the draft once and answers the Store's accepted layers, so the next flush cannot write it a second time. A fault before
+the receipt is the caller's error: the draft stays, and the raster that was built for it is given back.
+
+**A Text draft is frozen while a command holds the page.** The command reads the draft once,
+through its own flush, so what is typed, pasted, composed or styled after it was asked for
+must not become that draft (including while it still waits behind an earlier holder, and
+while a released command drains). `TextEditOverlay` refuses native input before the browser
+changes the element (a cancelable `beforeinput`; paste; the keys that break the line or
+commit), says so once through the page's notice, and measures and publishes nothing. An IME
+composition cannot be cancelled: the candidate stays until it ends, then the element shows
+the draft again, and nothing typed meanwhile is queued or replayed. The Text options bar
+refuses the same way while a draft is open (style, colour, decorations, font, Convert,
+Commit, Discard), without writing the preference that would have followed; with no draft
+open a control only sets what the next draft starts from and is not refused. The question is
+asked at the route, not in `setToolArgs`, which hydration and the command's own flush also
+use. The public `commitDirtyTool()` already refuses at its entry, before the three Text
+branches that write nothing (an emptied new draft, a placeholder never typed into, a draft
+naming a layer that is no longer Text), so an independent Save cannot discard a draft
+meanwhile.
+
+**The Text and Crop boxes are claimed like every other drag.** Both place, move, resize and rotate
+their box through `useRect`, which starts tracking, captures the pointer and previews as soon as
+it accepts a press, and then writes the draft's rectangle and angle from its own refs, so the
+route is refused at the press and not at the write. `useRectDragClaim` takes the existing document
+claim before the press reaches the hook: a command that holds the page refuses it (said once)
+before anything is tracked, captured, measured or previewed, and a drag already in flight keeps
+the claim until the hook has nothing pressed, so a command asked for meanwhile is refused and a
+stale release cannot land over it. The claim is given back for a press the hook refused, at the
+release, a cancel or a lost capture, and on unmount; the Text box gives it back first thing in
+its own release, because the implicit commit that release may cause refuses while a gesture is
+open. Crop's window-capture Escape leaves a held page alone (neither clears the draft nor
+swallows the key, which is the command's own cancel). The optional Small Caps preview answers
+'deferred' at its lower entry while a command holds the page, before it measures, allocates,
+renders, installs or paints, which its caller already reads as no fallback layout, no retry
+and no chrome; a draw-only retry that fires meanwhile drops that attempt and is not re-armed,
+and the next ordinary draw paints the accepted preview. The same-owner flush still clears its own preview. Composition that crosses the end of
+a command (the IME) is not handled here: it needs a native witness.

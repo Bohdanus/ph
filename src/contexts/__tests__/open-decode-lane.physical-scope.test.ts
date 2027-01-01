@@ -11,8 +11,13 @@
  * a retired hold that never decoded keeps anything physical; or the old lane's late end touches a newer custody.
  */
 import { describe, expect, it, vi } from 'vitest';
-import { createOpenDecodeLane, type OpenClaim } from '../open-decode-lane.ts';
-import { createOpenPhysicalScope, type OpenPhysicalScope } from '../open-physical-scope.ts';
+import { StaleOwnerError } from '../foreground-authority.ts';
+import { createOpenDecodeLane, discardUnpublished, type OpenClaim } from '../open-decode-lane.ts';
+import {
+  createOpenPhysicalScope,
+  resetOpenPhysicalScopeForTests,
+  type OpenPhysicalScope,
+} from '../open-physical-scope.ts';
 import type { ImageUploadResponse } from '../useFile.tsx';
 
 const flush = async () => {
@@ -208,7 +213,7 @@ describe('memory an earlier command left unconfirmed keeps every producer out be
   function gated(initial = true) {
     const scope = createOpenPhysicalScope();
     const state = { held: initial, asked: 0 };
-    scope.unconfirmed.set('test', () => {
+    scope.registerQuestion('test', () => {
       state.asked += 1;
       return state.held;
     });
@@ -249,12 +254,12 @@ describe('memory an earlier command left unconfirmed keeps every producer out be
 
   it('asks again at every admission, so a close that succeeds on the retry lets the file through', async () => {
     const { scope, state } = gated();
+    // Questions are separate entries, never replacements: the gate's own stops saying yes and this one decides.
+    state.held = false;
     let attempts = 0;
-    scope.unconfirmed.clear();
-    scope.unconfirmed.set('test', () => {
+    scope.registerQuestion('test', () => {
       attempts += 1;
-      state.held = attempts < 3;
-      return state.held;
+      return attempts < 3;
     });
     const a = withNotice(scope);
 
@@ -305,7 +310,7 @@ describe('memory an earlier command left unconfirmed keeps every producer out be
   it('treats a question that throws as not confirmed: refuses a file and a begin, reports it, and lets a later answer of no through', async () => {
     const scope = createOpenPhysicalScope();
     let broken = true;
-    scope.unconfirmed.set('test', () => {
+    scope.registerQuestion('test', () => {
       if (broken) throw new Error('cannot tell');
       return false;
     });
@@ -323,8 +328,8 @@ describe('memory an earlier command left unconfirmed keeps every producer out be
         'Open: the question whether memory is confirmed freed failed',
         expect.any(Error)
       );
-      expect(scope.decoding.size).toBe(0);
-      expect(scope.reserved.size).toBe(0);
+      expect(scope.observe().decoding.length).toBe(0);
+      expect(scope.observe().reserved).toBe(0);
 
       broken = false;
       void a.lane.enter(file('c.psd'), () => true);
@@ -337,7 +342,7 @@ describe('memory an earlier command left unconfirmed keeps every producer out be
 
   it('still refuses when the report of a throwing question throws too', async () => {
     const scope = createOpenPhysicalScope();
-    scope.unconfirmed.set('test', () => {
+    scope.registerQuestion('test', () => {
       throw new Error('cannot tell');
     });
     const a = lane(scope);
@@ -348,7 +353,7 @@ describe('memory an earlier command left unconfirmed keeps every producer out be
       await expect(a.lane.enter(file('b.psd'), () => true)).resolves.toBeNull();
       expect(a.started).toEqual([]);
       expect(a.reports.busy).toHaveBeenLastCalledWith(null, true);
-      expect(scope.reserved.size).toBe(0);
+      expect(scope.observe().reserved).toBe(0);
     } finally {
       consoleError.mockRestore();
     }
@@ -358,7 +363,7 @@ describe('memory an earlier command left unconfirmed keeps every producer out be
     /** The question runs `act` once (the code it stands for runs again if it asks again) and then answers that nothing is unconfirmed. */
     function during(scope: OpenPhysicalScope, act: () => void) {
       let ran = false;
-      scope.unconfirmed.set('test', () => {
+      scope.registerQuestion('test', () => {
         if (!ran) {
           ran = true;
           act();
@@ -380,14 +385,14 @@ describe('memory an earlier command left unconfirmed keeps every producer out be
       expect(a.lane.begin(hold, 'photo.png')).toBeNull();
       expect(second).not.toBeNull();
       expect(second!.isLive()).toBe(true);
-      expect([...scope.reserved]).toHaveLength(1);
-      expect(scope.decoding.size).toBe(0);
+      expect(scope.observe().reserved).toBe(1);
+      expect(scope.observe().decoding.length).toBe(0);
 
       // The first hold's own release is token-specific: it ends nothing of the replacement.
       hold.release();
       expect(second!.isLive()).toBe(true);
       second!.release();
-      expect(scope.reserved.size).toBe(0);
+      expect(scope.observe().reserved).toBe(0);
       expect(isFree(a.lane)).toBe(true);
     });
 
@@ -399,8 +404,8 @@ describe('memory an earlier command left unconfirmed keeps every producer out be
 
       expect(a.lane.begin(hold, 'photo.png')).toBeNull();
       expect(hold.isLive()).toBe(false);
-      expect(scope.decoding.size).toBe(0);
-      expect(scope.reserved.size).toBe(0);
+      expect(scope.observe().decoding.length).toBe(0);
+      expect(scope.observe().reserved).toBe(0);
     });
 
     it("leaves the custody a question's own command began untouched, and records no second one", () => {
@@ -416,11 +421,11 @@ describe('memory an earlier command left unconfirmed keeps every producer out be
       expect(a.lane.begin(hold, 'outer.png')).toBeNull();
       expect(inner).not.toBeNull();
       expect(inner!.isLive()).toBe(true);
-      expect([...scope.decoding.values()]).toEqual(['inner.png']);
+      expect(scope.observe().decoding).toEqual(['inner.png']);
 
       // Only the exact custody ends it, and the page is then free for a fresh command.
       inner!();
-      expect(scope.decoding.size).toBe(0);
+      expect(scope.observe().decoding.length).toBe(0);
       expect(isFree(a.lane)).toBe(true);
     });
 
@@ -438,14 +443,14 @@ describe('memory an earlier command left unconfirmed keeps every producer out be
       expect(a.lane.begin(hold, 'photo.png')).toBeNull();
       expect(other).not.toBeNull();
       expect(other!.isLive()).toBe(true);
-      expect(scope.decoding.size).toBe(0);
-      expect(scope.reserved.size).toBe(1);
+      expect(scope.observe().decoding.length).toBe(0);
+      expect(scope.observe().reserved).toBe(1);
     });
 
     /** The question runs `act` once, then answers `answer`; the nested ask that `act` makes answers that nothing is unconfirmed. */
     function answering(scope: OpenPhysicalScope, act: () => void, answer: boolean | 'throws') {
       let ran = false;
-      scope.unconfirmed.set('test', () => {
+      scope.registerQuestion('test', () => {
         if (ran) return false;
         ran = true;
         act();
@@ -477,12 +482,12 @@ describe('memory an earlier command left unconfirmed keeps every producer out be
 
         expect(inner).not.toBeNull();
         expect(inner!.isLive()).toBe(true);
-        expect([...scope.decoding.values()]).toEqual(['inner.png']);
+        expect(scope.observe().decoding).toEqual(['inner.png']);
         expect(a.reports.busy).not.toHaveBeenCalled();
         // The page stays closed to a fresh command until the inner producer has settled.
         expect(a.lane.reserve()).toBeNull();
         inner!();
-        expect(scope.decoding.size).toBe(0);
+        expect(scope.observe().decoding.length).toBe(0);
         expect(isFree(a.lane)).toBe(true);
       }
     );
@@ -512,7 +517,7 @@ describe('memory an earlier command left unconfirmed keeps every producer out be
         expect(asked).not.toHaveBeenCalled();
         expect(a.started).toEqual([]);
         expect(inner!.isLive()).toBe(true);
-        expect([...scope.decoding.values()]).toEqual(['inner.png']);
+        expect(scope.observe().decoding).toEqual(['inner.png']);
         expect(a.reports.busy).not.toHaveBeenCalled();
         inner!();
         expect(isFree(a.lane)).toBe(true);
@@ -534,7 +539,7 @@ describe('memory an earlier command left unconfirmed keeps every producer out be
       expect(asked).not.toHaveBeenCalled();
       expect(a.started).toEqual([]);
       expect(second!.isLive()).toBe(true);
-      expect(scope.decoding.size).toBe(0);
+      expect(scope.observe().decoding.length).toBe(0);
     });
 
     it('asks the command nothing more once the lane was torn down while the question ran', async () => {
@@ -547,8 +552,8 @@ describe('memory an earlier command left unconfirmed keeps every producer out be
       await expect(a.lane.enter(file('a.psd'), asked, hold)).resolves.toBeNull();
       expect(asked).not.toHaveBeenCalled();
       expect(a.started).toEqual([]);
-      expect(scope.decoding.size).toBe(0);
-      expect(scope.reserved.size).toBe(0);
+      expect(scope.observe().decoding.length).toBe(0);
+      expect(scope.observe().reserved).toBe(0);
     });
   });
 
@@ -615,8 +620,8 @@ describe('a hold of one lane that has not begun keeps another lane out (PEMSG-75
     await flush();
     expect(a.started).toEqual(['a.psd']);
     // The hold became a decode: it is no longer a promise to ask.
-    expect(scope.reserved.size).toBe(0);
-    expect(scope.decoding.size).toBe(1);
+    expect(scope.observe().reserved).toBe(0);
+    expect(scope.observe().decoding.length).toBe(1);
     await expect(b.lane.enter(file('b.psd'), asked)).resolves.toBeNull();
     expect(b.started).toEqual([]);
   });
@@ -627,12 +632,12 @@ describe('a hold of one lane that has not begun keeps another lane out (PEMSG-75
     const b = lane(scope);
     const hold = a.lane.reserve()!;
     const custody = a.lane.begin(hold, 'photo.png')!;
-    expect(scope.reserved.size).toBe(0);
-    expect(scope.decoding.size).toBe(1);
+    expect(scope.observe().reserved).toBe(0);
+    expect(scope.observe().decoding.length).toBe(1);
 
     expect(b.lane.reserve()).toBeNull();
     custody();
-    expect(scope.decoding.size).toBe(0);
+    expect(scope.observe().decoding.length).toBe(0);
     const next = b.lane.reserve();
     expect(next).not.toBeNull();
     next!.release();
@@ -651,7 +656,7 @@ describe('a hold of one lane that has not begun keeps another lane out (PEMSG-75
     const hold = a.lane.reserve();
     expect(hold).not.toBeNull();
     expect(reentered).toBeNull();
-    expect(scope.reserved.size).toBe(1);
+    expect(scope.observe().reserved).toBe(1);
     hold!.release();
   });
 
@@ -661,48 +666,50 @@ describe('a hold of one lane that has not begun keeps another lane out (PEMSG-75
     const b = lane(scope);
     const old = a.lane.reserve()!;
     a.lane.unmount();
-    expect(scope.reserved.size).toBe(0);
+    expect(scope.observe().reserved).toBe(0);
 
     const next = b.lane.reserve()!;
     expect(next).not.toBeNull();
     old.release();
     expect(next.isLive()).toBe(true);
-    expect(scope.reserved.size).toBe(1);
+    expect(scope.observe().reserved).toBe(1);
     next.release();
   });
 
-  it("stops a command that decodes by itself when another lane's decode is on the page (the defensive last look, state set by hand), and ends only its own hold", () => {
+  it('lets no custody begin beside a hold: the scope refuses it, so a hold that begins finds the page its own', () => {
     const scope = createOpenPhysicalScope();
     const a = lane(scope);
     const hold = a.lane.reserve()!;
-    // The state the page reaches if a lane ever began beside this hold: the foreign token is the other lane's to end.
+    // Another lane's custody, taken or started by hand, cannot be put beside this hold, whatever its token.
     const foreign = Symbol('foreign');
-    scope.decoding.set(foreign, 'b.psd');
+    expect(scope.hold(foreign)).toBe(false);
+    expect(scope.startDecoding(foreign, 'b.psd')).toBe(false);
+    expect(scope.observe()).toMatchObject({ decoding: [], reserved: 1 });
 
-    expect(a.lane.begin(hold, 'photo.png')).toBeNull();
-    expect(hold.isLive()).toBe(false);
-    expect(a.reports.busy).toHaveBeenLastCalledWith('b.psd', false);
-    expect(scope.decoding.has(foreign)).toBe(true);
-    expect([...scope.decoding.values()]).toEqual(['b.psd']);
-    expect(scope.reserved.size).toBe(0);
+    const custody = a.lane.begin(hold, 'photo.png');
+    expect(custody).not.toBeNull();
+    expect(scope.observe()).toMatchObject({ decoding: ['photo.png'], reserved: 0 });
+    // Nor beside the decode it became.
+    expect(scope.hold(foreign)).toBe(false);
+    custody?.();
+    expect(scope.observe()).toMatchObject({ decoding: [], reserved: 0 });
   });
 
-  it("stops a file when another lane's decode is on the page by the time its question was answered (the defensive last look, state set by hand)", async () => {
+  it('refuses a file another lane decodes on the page at the door, by name, before it asks anything', async () => {
     const scope = createOpenPhysicalScope();
     const a = lane(scope);
     const foreign = Symbol('foreign');
+    expect(scope.hold(foreign)).toBe(true);
+    expect(scope.startDecoding(foreign, 'b.psd')).toBe(true);
+    const wanted = vi.fn(() => true);
 
-    await expect(
-      a.lane.enter(file('a.psd'), () => {
-        scope.decoding.set(foreign, 'b.psd');
-        return true;
-      })
-    ).resolves.toBeNull();
+    await expect(a.lane.enter(file('a.psd'), wanted)).resolves.toBeNull();
 
+    expect(wanted).not.toHaveBeenCalled();
     expect(a.started).toEqual([]);
     expect(a.reports.busy).toHaveBeenLastCalledWith('b.psd', false);
-    expect(scope.decoding.has(foreign)).toBe(true);
-    scope.decoding.delete(foreign);
+    expect(scope.observe().decoding).toEqual(['b.psd']);
+    scope.release(foreign);
     expect(isFree(a.lane)).toBe(true);
   });
 
@@ -710,8 +717,143 @@ describe('a hold of one lane that has not begun keeps another lane out (PEMSG-75
     const scope = createOpenPhysicalScope();
     const a = lane(scope);
     a.lane.reserve();
-    expect(scope.reserved.size).toBe(1);
-    scope.reserved.clear();
-    expect(scope.reserved.size).toBe(0);
+    expect(scope.observe().reserved).toBe(1);
+    resetOpenPhysicalScopeForTests(scope);
+    expect(scope.observe().reserved).toBe(0);
+  });
+});
+
+describe('a reserve refused by a topology command says so (PEMSG-8337)', () => {
+  it('reports the topology reason when a switch or close holds the page, the ordinary one when a file holds it, and is free after', () => {
+    const scope = createOpenPhysicalScope();
+    const a = lane(scope);
+    const owner = {};
+    expect(scope.beginTopology(owner)).toBe(true);
+    expect(a.lane.reserve()).toBeNull();
+    expect(a.reports.busy).toHaveBeenLastCalledWith(null, false, 'topology');
+    scope.endTopology(owner);
+    const first = a.lane.reserve();
+    expect(first).not.toBeNull();
+    a.reports.busy.mockClear();
+    expect(a.lane.reserve()).toBeNull();
+    expect(a.reports.busy).toHaveBeenLastCalledWith(null, false);
+    first?.release();
+    expect(isFree(a.lane)).toBe(true);
+  });
+});
+
+describe('a reserve refused by heavy work says so', () => {
+  it('reports the heavy reason while a composition holds the page, and is free after', () => {
+    const scope = createOpenPhysicalScope();
+    const a = lane(scope);
+    const release = scope.holdHeavy('composition');
+    expect(a.lane.reserve()).toBeNull();
+    expect(a.reports.busy).toHaveBeenLastCalledWith(null, false, 'heavy');
+    release?.();
+    expect(isFree(a.lane)).toBe(true);
+  });
+});
+
+describe('a reservation that was promoted publishes nothing more (PEWORK-1917)', () => {
+  it.each(['enter', 'begin'] as const)(
+    'refuses a retained reservation runner once the hold became a decode through %s, and only the decode publishes',
+    async (promotion) => {
+      const scope = createOpenPhysicalScope();
+      const a = lane(scope);
+      const hold = a.lane.reserve();
+      if (!hold) throw new Error('the lane granted no hold');
+      const ran = vi.fn(() => 'ran');
+      // While it only reserves, the hold's own command (a New) publishes as the owner.
+      expect(hold.runAsOwner(ran)).toBe('ran');
+      ran.mockClear();
+
+      let entered: Promise<OpenClaim | null> | undefined;
+      let custody: ReturnType<typeof a.lane.begin> = null;
+      if (promotion === 'enter') {
+        entered = a.lane.enter(file('a.png'), () => true, hold);
+        await flush();
+      } else {
+        custody = a.lane.begin(hold, 'b.png');
+        expect(custody).not.toBeNull();
+      }
+      // Promoted, and the decode has not settled: the old runner is nobody's, and the hold's lifetime is the decode's.
+      expect(() => hold.runAsOwner(ran)).toThrow(StaleOwnerError);
+      expect(ran).not.toHaveBeenCalled();
+      expect(hold.isLive()).toBe(true);
+
+      if (entered) {
+        a.results.get('a.png')?.resolve(image().data);
+        const claim = await entered;
+        if (!claim) throw new Error('the decode granted no claim');
+        expect(() => hold.runAsOwner(ran)).toThrow(StaleOwnerError);
+        expect(claim.runAsOwner(ran)).toBe('ran');
+        claim.release('refused');
+      } else {
+        expect(custody?.runAsOwner(ran)).toBe('ran');
+        custody?.();
+      }
+      expect(ran).toHaveBeenCalledTimes(1);
+      expect(() => hold.runAsOwner(ran)).toThrow(StaleOwnerError);
+      expect(isFree(a.lane)).toBe(true);
+    }
+  );
+});
+
+describe('debt that appears while a command is asked is refused where the hold becomes a decode (PEWORK-1918)', () => {
+  /** A raster that will not detach: left unpublished, it is physical debt on the page until a retry succeeds. */
+  function leaveDebt(scope: OpenPhysicalScope) {
+    let mayDetach = false;
+    discardUnpublished(
+      {
+        fileName: 'left-behind.png',
+        image: {
+          removeAttribute: () => {
+            if (!mayDetach) throw new Error('detach refused');
+          },
+        },
+      } as unknown as ImageUploadResponse,
+      scope
+    );
+    return () => {
+      mayDetach = true;
+      expect(scope.retryUnsettledMemory()).toBe(false);
+    };
+  }
+
+  it('enter: a question that leaves debt behind starts no decode, and the page is free once the debt is settled', async () => {
+    const scope = createOpenPhysicalScope();
+    const a = lane(scope);
+    let settle = () => {};
+    const claim = await a.lane.enter(file('a.png'), () => {
+      settle = leaveDebt(scope);
+      return true;
+    });
+    expect(claim).toBeNull();
+    expect(a.started).toEqual([]);
+    expect(scope.hasUnsettledMemory()).toBe(true);
+    settle();
+    expect(isFree(a.lane)).toBe(true);
+  });
+
+  it('begin: a gesture probe that leaves debt behind starts no custody', () => {
+    const scope = createOpenPhysicalScope();
+    let settle = () => {};
+    const made = createOpenDecodeLane(
+      () => new Promise<ImageUploadResponse>(() => {}),
+      { dropped: vi.fn(), busy: vi.fn(), started: vi.fn(), idle: vi.fn() },
+      scope,
+      () => {
+        settle = leaveDebt(scope);
+        return false;
+      }
+    );
+    made.mount();
+    const hold = made.reserve();
+    if (!hold) throw new Error('the lane granted no hold');
+    expect(made.begin(hold, 'b.png')).toBeNull();
+    expect(scope.decoding()).toBeNull();
+    expect(scope.hasUnsettledMemory()).toBe(true);
+    settle();
+    expect(isFree(made)).toBe(true);
   });
 });

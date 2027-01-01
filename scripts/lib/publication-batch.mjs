@@ -27,6 +27,12 @@ import {
 
 export const BATCH_VERSION = 2;
 export const BATCH_FILE = 'ph-publication-batch.json';
+/** Version the local CI disposition separately so unresolved version-2 push proofs keep their existing meaning. */
+export const CI_PRECONDITION_VERSION = 1;
+/** Exact reviewed ci.yml blob: every main push in this workflow gets a distinct run and cannot cancel the prior run. */
+export const NON_CANCELLING_CI_WORKFLOW_BLOB = 'ffd2185bd4098f0ae47864558fffd3015196a761';
+/** The full reviewed workflow directory; another workflow can share a concurrency group with ci.yml. */
+export const NON_CANCELLING_WORKFLOWS_TREE = 'df60e6a817c76a36ced854d0caf740264ff25645';
 /** The lease `createPublicationGuard` holds for the whole publication. */
 export const LEASE_FILE = 'ph-publication.lock';
 /** Names the batch a push belongs to. It grants nothing by itself: every fact is checked against the proof. */
@@ -35,6 +41,35 @@ export const BATCH_MAX_AGE_MS = STAMP_MAX_AGE_MS;
 /** Origin first: the order of the legs. */
 export const PUBLICATION_REMOTES = Object.freeze(['origin', 'mirror']);
 const MAIN_REF = 'refs/heads/main';
+
+/**
+ * A conservative local precondition for one exact, reviewed workflow directory tree and CI workflow blob. A missing,
+ * unreadable or changed workflow returns null so the publisher takes its ordinary hosted-CI wait. The hook calls this
+ * again for the pushed SHA.
+ */
+export function ciPreconditionForCandidate(sha, cwd, gitResult) {
+  if (!/^[a-f0-9]{40}$/i.test(sha ?? '')) return null;
+  try {
+    const treeResult = gitResult(['ls-tree', sha, '--', '.github/workflows'], { cwd });
+    const treeRow =
+      treeResult?.status === 0
+        ? /^040000 tree ([a-f0-9]{40})\t\.github\/workflows$/.exec(String(treeResult.stdout ?? '').trim())
+        : null;
+    const workflowTree = treeRow?.[1]?.toLowerCase() ?? '';
+    if (workflowTree !== NON_CANCELLING_WORKFLOWS_TREE) return null;
+
+    const workflowResult = gitResult(['ls-tree', sha, '--', '.github/workflows/ci.yml'], { cwd });
+    const workflowRow =
+      workflowResult?.status === 0
+        ? /^100644 blob ([a-f0-9]{40})\t\.github\/workflows\/ci\.yml$/.exec(String(workflowResult.stdout ?? '').trim())
+        : null;
+    const workflowBlob = workflowRow?.[1]?.toLowerCase() ?? '';
+    if (workflowBlob !== NON_CANCELLING_CI_WORKFLOW_BLOB) return null;
+    return { version: CI_PRECONDITION_VERSION, kind: 'non-cancelling-ci', workflowBlob, workflowTree };
+  } catch {
+    return null;
+  }
+}
 
 /** Destinations are compared and stored as digests, so a URL that carries a credential is never written down. */
 export const hashUrl = (url) => createHash('sha256').update(url).digest('hex');
@@ -209,8 +244,23 @@ export function checkPublicationPush({
   });
   if (!verdict.ok) return refuse(verdict.reason);
   if (remoteSha !== batch.tips[remoteName]) return refuse(`${remoteName}/main is not at the tip the gate was run for`);
-  if (batch.ciReady !== true || batch.legs?.[remoteName]?.state !== 'unknown') {
-    return refuse('this leg is not in flight with a current CI-ready proof');
+  const hasCiPrecondition = batch.ciPrecondition !== undefined && batch.ciPrecondition !== null;
+  const expectedCiPrecondition = hasCiPrecondition ? ciPreconditionForCandidate(localSha, cwd, gitResult) : null;
+  const receiptKeys =
+    batch.ciPrecondition && typeof batch.ciPrecondition === 'object' && !Array.isArray(batch.ciPrecondition)
+      ? Object.keys(batch.ciPrecondition).sort().join(',')
+      : '';
+  const exactPrecondition =
+    receiptKeys === 'kind,version,workflowBlob,workflowTree' &&
+    expectedCiPrecondition !== null &&
+    batch.ciPrecondition.version === expectedCiPrecondition.version &&
+    batch.ciPrecondition.kind === expectedCiPrecondition.kind &&
+    batch.ciPrecondition.workflowBlob === expectedCiPrecondition.workflowBlob &&
+    batch.ciPrecondition.workflowTree === expectedCiPrecondition.workflowTree;
+  const ciAuthorization =
+    (batch.ciReady === true && !hasCiPrecondition) || (batch.ciReady === false && exactPrecondition);
+  if (!ciAuthorization || batch.legs?.[remoteName]?.state !== 'unknown') {
+    return refuse('this leg is not in flight with a current CI-ready proof or exact workflow precondition');
   }
   if (remoteName === 'mirror') {
     if (batch.legs?.origin?.state !== 'delivered') {

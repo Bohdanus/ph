@@ -63,25 +63,81 @@ export const MAX_SANITIZE_INPUT_CHARS = 8192;
 const SENSITIVE_ENV_NAME = /token|secret|passw|credential|auth|cookie|private|session|key/i;
 const SECRET_NAME = /token|secret|passw|passphrase|pwd|credential|auth|cookie|key/i;
 const SECRET_SHORT_NAME = /^(?:pass|pw)$/i;
-// A 40-character lowercase hex run is a commit id only in a git context and never right after a secret-named word.
+// A 40-character lowercase hex run is a commit id only in git context and away from nearby secret markers.
 const COMMIT_SHA = /^[0-9a-f]{40}$/;
 const GIT_CONTEXT_BEFORE =
   /(?:\b(?:commit|HEAD|rev-parse|sha\d*|refs?|merge|cherry-pick|reset|checkout|at)\b|->|\.\.|\b[0-9a-f]{7,39}\.\.)/i;
 const GIT_CONTEXT_AFTER = /^\.\.\.?[0-9a-f]{7}/i;
+// Before a commit id any substring counts; after it only a whole word does, so ordinary prose there stays readable.
 const SECRET_WORD_BEFORE = /token|secret|passw|pwd|key|auth|credential|login|bearer|api/i;
-const SECRET_LOOKBACK_CHARS = 60;
+const SECRET_CONTEXT_WORD =
+  /(?<![A-Za-z0-9])(?:(?:token|secret|pwd|key|auth|credential|login|bearer|api(?:[_-]?key)?)(?![A-Za-z0-9])|passw)/i;
+const SECRET_CONTEXT_CHARS = 60;
+// Let a marker starting at the 60-character boundary finish, including its trailing word boundary.
+const SECRET_CONTEXT_WORD_MAX_CHARS = 10;
 const GIT_LOOKBACK_CHARS = 120;
 // mysql family clients (a trailing .exe is covered by the non-word boundary) whose glued -pSECRET (or -PSECRET) is a password.
 const MYSQL_CLIENT = /(?<![\w.-])(?:mysql(?:admin|dump)?|mariadb(?:-dump)?|mycli)(?![\w-])/i;
 function isGitContext(whole, offset, length) {
   const before = whole.slice(Math.max(0, offset - GIT_LOOKBACK_CHARS), offset);
-  if (SECRET_WORD_BEFORE.test(before.slice(-SECRET_LOOKBACK_CHARS))) return false;
+  const after = whole.slice(
+    offset + length,
+    offset + length + SECRET_CONTEXT_CHARS + SECRET_CONTEXT_WORD_MAX_CHARS + 1
+  );
+  const secretAfter = SECRET_CONTEXT_WORD.exec(after);
+  if (
+    SECRET_WORD_BEFORE.test(before.slice(-SECRET_CONTEXT_CHARS)) ||
+    (secretAfter !== null && secretAfter.index <= SECRET_CONTEXT_CHARS)
+  ) {
+    return false;
+  }
   return GIT_CONTEXT_BEFORE.test(before) || GIT_CONTEXT_AFTER.test(whole.slice(offset + length, offset + length + 10));
 }
+// Where a secret's value starts: a name before = or :, a --flag, or a password option or auth scheme before a quote.
+const SECRET_HEAD =
+  /((?<![\w-])(?:-[pu]|--user)(?:\s{0,8}=)?\s{0,8}|\b(?:Bearer|Basic|Digest)(?:\s{0,8}:)?\s{0,8})(?=(?:[^\s:"'\\]{0,128}:)?\\?["'])|\b([\w-]{1,64})(?:\\?["'])?\s{0,8}([:=])\s{0,8}|--([\w-]{1,64})\s{1,8}/gi;
+// Only after one of these commands is a quoted -p, -u or --user value taken for a password.
+const PASSWORD_CLIENT = /(?<![\w.-])(?:mysql(?:admin|dump)?|mariadb(?:-dump)?|mycli|curl|sshpass)(?![\w-])/i;
+// "Author" names a person, not a credential; "authorization" and "authorisation" are left in place.
+const AUTHOR = /author(?!i[sz])/gi;
+// The part of a Cookie value that the rules below are sure to redact.
+const COOKIE_VALUE = /[^\s;]{1,512}(?:;\s{0,2}[^\s;]{1,512}){0,50}/y;
 const TRUNCATION_MARKER = '...[truncated]';
 // Private-use markers that shield text from the redactions below; stripped from the input first.
 const KEEP = '';
 const SCHEME = '';
+
+/** Where the first secret head in `text` that `accept` allows ends, or -1. */
+function secretHeadEnd(text, accept = () => true) {
+  const client = text.search(PASSWORD_CLIENT);
+  for (const match of text.matchAll(SECRET_HEAD)) {
+    const [head, option, name, separator, flag] = match;
+    // An upper-case name alone does not count here: NODE_ENV=test is an ordinary diagnostic.
+    const word = (name ?? flag ?? '').replace(AUTHOR, '');
+    let secret = SECRET_NAME.test(word) || (separator !== ':' && SECRET_SHORT_NAME.test(word));
+    if (option !== undefined) secret = !option.startsWith('-') || (client >= 0 && client < match.index);
+    const end = match.index + head.length;
+    if (secret && accept(name ?? '', end)) return end;
+  }
+  return -1;
+}
+
+/**
+ * Whether the rules below could leave part of a secret in `line`: it has an Authorization header, a quote or
+ * backslash at or after a secret head, or Cookie parts past the ones they match. Their quoting is not parsed; the
+ * caller drops everything after the first secret instead.
+ */
+function mayKeepTail(line) {
+  const lastQuote = Math.max(line.lastIndexOf('"'), line.lastIndexOf("'"), line.lastIndexOf('\\'));
+  const lastPart = Math.max(line.lastIndexOf(';'), line.lastIndexOf('='));
+  const found = secretHeadEnd(line, (name, end) => {
+    if (/authorization$/i.test(name) || end <= lastQuote) return true;
+    if (!/cookie$/i.test(name)) return false;
+    COOKIE_VALUE.lastIndex = end;
+    return lastPart >= (COOKIE_VALUE.test(line) ? COOKIE_VALUE.lastIndex : end);
+  });
+  return found !== -1;
+}
 
 /**
  * Failure text that is safe to put in a machine-readable report: one line, no escape sequences, no credentials
@@ -93,11 +149,12 @@ export function sanitizeFailureText(
   text,
   { worktreePath = null, env = process.env, maxChars = MAX_FAILURE_ERROR_CHARS } = {}
 ) {
-  let out = String(text ?? '')
+  const line = String(text ?? '')
     .slice(0, MAX_SANITIZE_INPUT_CHARS)
     .replace(/[]/g, '')
     .replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '')
     .replace(/[\u0000-\u001f\u007f]+/g, ' ');
+  let out = line;
   for (const [name, value] of Object.entries(env ?? {})) {
     if (SENSITIVE_ENV_NAME.test(name) && typeof value === 'string' && value.length >= 6) {
       out = out.split(value).join('<redacted>');
@@ -164,6 +221,11 @@ export function sanitizeFailureText(
     .join(worktreePath ?? '')
     .replace(/\s+/g, ' ')
     .trim();
+  if (mayKeepTail(line)) {
+    // Only ever cuts what the rules produced, so nothing they redacted can come back.
+    const cuts = [out.indexOf('<redacted>'), secretHeadEnd(out)].filter((at) => at >= 0);
+    out = out.slice(0, cuts.length ? Math.min(...cuts) : 0) + '<redacted>';
+  }
   if (out.length > maxChars) out = out.slice(0, maxChars).trimEnd() + TRUNCATION_MARKER;
   return out;
 }
@@ -434,8 +496,8 @@ async function confirmLandReleased(repoRoot) {
     const slot = join(lockRoot, 'land-0.lock');
     const keeper = join(import.meta.dirname, 'lib', 'ph-lock', 'keeper.pl');
     for (let attempt = 0; attempt < CONFIRM_RELEASE_ATTEMPTS; attempt += 1) {
-      const probe = run('perl', [keeper, '--probe', slot], { cwd: repoRoot, timeout: 5_000 });
-      if (probe.status === 0 && probe.stdout.trim() === 'STALE') return true;
+      const probe = run('perl', [keeper, '--probe-slot', slot], { cwd: repoRoot, timeout: 5_000 });
+      if (probe.status === 0 && probe.stdout.trim() === 'FREE') return true;
       if (attempt < CONFIRM_RELEASE_ATTEMPTS - 1) {
         await new Promise((resolveWait) => setTimeout(resolveWait, attempt < 2 ? 100 : CONFIRM_RELEASE_PAUSE_MS));
       }
@@ -736,8 +798,9 @@ export async function provisionTask({
     throw primaryFailure;
   } finally {
     try {
-      await lock.release();
-      if (!(await verifyRelease(repoRoot))) throw new Error('land lock release could not be confirmed');
+      const releaseConfirmed = await lock.release();
+      if (releaseConfirmed === false || !(await verifyRelease(repoRoot)))
+        throw new Error('land lock release could not be confirmed');
     } catch (error) {
       const failure =
         primaryFailure ??

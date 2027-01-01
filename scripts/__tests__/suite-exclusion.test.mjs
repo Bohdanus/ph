@@ -11,6 +11,8 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { PUBLISH_GATE_COMMANDS, PUSH_GATE_COMMANDS } from '../gate-push.mjs';
+import { SMOKE_FILES, SMOKE_SELECTED } from '../gate-smoke.mjs';
 import { acquire } from '../lib/ph-lock/index.mjs';
 import {
   ancestorPids,
@@ -47,8 +49,8 @@ describe('suiteExclusionRequired', () => {
   });
 
   it('names exactly the whole-suite ph-heavy labels', () => {
-    expect([...SUITE_LABELS].sort()).toEqual(['gate:push', 'test', 'test:e2e:unit', 'test:e2e:unit:coverage']);
-    for (const light of ['tsc', 'build', 'dist', 'gate:commit', 'gate:verify', 'test:performance']) {
+    expect([...SUITE_LABELS].sort()).toEqual(['test', 'test:e2e:unit', 'test:e2e:unit:coverage']);
+    for (const light of ['tsc', 'build', 'dist', 'gate:commit', 'gate:verify', 'gate:push', 'test:performance']) {
       expect(SUITE_LABELS.has(light)).toBe(false);
     }
   });
@@ -291,7 +293,7 @@ describe.skipIf(!HAS_LOCKS)('the real queue', () => {
 
   it('a nested whole-suite label reuses the slot its ancestor really holds', () => {
     const inner = `import { spawnSync } from 'node:child_process'; const r = spawnSync(process.execPath, [${JSON.stringify(HEAVY)}, 'test:e2e:unit', '--', process.execPath, '--input-type=module', '-e', ${JSON.stringify(probeSource('nested-probe'))}], { env: process.env, encoding: 'utf8' }); process.stdout.write(r.stdout); process.exit(r.status ?? 1);`;
-    const outer = runHeavy('gate:push', inner);
+    const outer = runHeavy('test', inner);
     expect(outer.status, outer.stderr + outer.stdout).toBe(0);
     expect(outer.stdout).toContain('reusing the caller');
     expect(lines('nested-probe')).toEqual(['{"held":true}']);
@@ -324,6 +326,129 @@ describe.skipIf(!HAS_LOCKS)('the real queue', () => {
     } finally {
       await blocker.release();
     }
+  });
+
+  const holdSuite = async (extra) => {
+    const holding = `import { appendFileSync } from 'node:fs'; appendFileSync(${JSON.stringify(path.join(dir, 'holding'))}, 'x'); setTimeout(() => {}, 60_000);`;
+    startHeavy('test', holding, extra);
+    await waitFor('holding');
+  };
+  const pushProbe = (marker) =>
+    `import { suiteHeldByAncestor } from ${JSON.stringify(path.join(REPO_ROOT, 'scripts/lib/ph-lock/suite-exclusion.mjs'))};` +
+    `import { appendFileSync } from 'node:fs';` +
+    `const held = (className) => suiteHeldByAncestor({ className, cwd: ${JSON.stringify(REPO_ROOT)} }).held;` +
+    `appendFileSync(${JSON.stringify(path.join(dir, marker))}, [held('suite'), held('heavy'), process.env.VITEST_MAX_WORKERS].join() + '\\n');`;
+  const publication = { PH_HEAVY_REQUIRE_PROTECTION: '1', PH_LOCK_MAX_WAIT: '30s', VITEST_MAX_WORKERS: '' };
+
+  it('no push gate waits behind a full suite: a branch gate takes no slot, a publication a heavy one', async () => {
+    await holdSuite();
+
+    const branch = runHeavy('gate:push', pushProbe('branch'), { VITEST_MAX_WORKERS: '' });
+    expect(branch.status, branch.stderr).toBe(0);
+    expect(branch.stdout).toContain('not waiting for a slot');
+    expect(lines('branch')).toEqual(['false,false,2']);
+
+    const published = runHeavy('gate:push', pushProbe('publication'), publication);
+    expect(published.status, published.stderr).toBe(0);
+    expect(lines('publication')).toEqual(['false,true,']);
+  });
+
+  it('with no free heavy slot a branch gate still starts, and a publication is DEFERRED whatever PH_HEAVY_HELD says', async () => {
+    const oneSlot = { PH_HEAVY_SLOTS: '1' };
+    await holdSuite(oneSlot);
+
+    const branch = runHeavy('gate:push', pushProbe('branch'), { ...oneSlot, VITEST_MAX_WORKERS: '1' });
+    expect(branch.status, branch.stderr).toBe(0);
+    expect(lines('branch')).toEqual(['false,false,1']);
+
+    for (const spoof of ['', '1']) {
+      const refused = runHeavy('gate:push', pushProbe('refused'), {
+        ...publication,
+        ...oneSlot,
+        PH_LOCK_MAX_WAIT: '1s',
+        PH_HEAVY_HELD: spoof,
+      });
+      expect(refused.status, `PH_HEAVY_HELD=${spoof}`).toBe(75);
+    }
+    expect(read('refused'), 'zero starts').toBe('');
+  });
+
+  it.each([
+    ['10', '2'],
+    ['1', '1'],
+    ['half', '2'],
+  ])('nothing accounts for a branch gate, so an inherited VITEST_MAX_WORKERS=%s gives it %s', (asked, given) => {
+    const result = runHeavy('gate:push', pushProbe('workers'), { VITEST_MAX_WORKERS: asked, PH_HEAVY_HELD: '1' });
+    expect(result.status, result.stderr).toBe(0);
+    expect(lines('workers')).toEqual([`false,false,${given}`]);
+  });
+
+  it('a signal to the wrapper alone stops a branch gate, which holds no slot', async () => {
+    const pidFile = path.join(dir, 'pid');
+    const source = `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setTimeout(() => {}, 60_000);`;
+    const wrapper = startHeavy('gate:push', source);
+    await waitFor('pid');
+    await vi.waitFor(() => expect(read('pid')).not.toBe(''));
+    const pid = Number(read('pid'));
+    wrapper.kill('SIGTERM');
+    // `exit`, not `close`: an orphaned run would hold the output pipe open.
+    await new Promise((resolve) => wrapper.once('exit', resolve));
+    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 10_000 });
+  });
+
+  it('a publication nested in a heavy holder reuses that slot', () => {
+    const inner = `import { spawnSync } from 'node:child_process'; const r = spawnSync(process.execPath, [${JSON.stringify(HEAVY)}, 'gate:push', '--', process.execPath, '-e', ''], { env: { ...process.env, PH_HEAVY_REQUIRE_PROTECTION: '1' }, encoding: 'utf8' }); process.stdout.write(r.stdout); process.exit(r.status ?? 1);`;
+    const outer = runHeavy('build', inner, { PH_HEAVY_SLOTS: '1', PH_LOCK_MAX_WAIT: '5s' });
+    expect(outer.status, outer.stderr + outer.stdout).toBe(0);
+    expect(outer.stdout).toContain('reusing the caller');
+  });
+
+  // The holder here is a sibling process. (A lock taken by this test process would be a real ancestor's.)
+  it('an exported PH_HEAVY_HELD=1 inherits nothing from a foreign suite holder', async () => {
+    await holdSuite();
+    const refused = runHeavy('test', probeSource('foreign-probe'), { PH_HEAVY_HELD: '1', PH_LOCK_MAX_WAIT: '1s' });
+    expect(refused.status, refused.stdout).toBe(75);
+    expect(refused.stdout).not.toContain('reusing the caller');
+    expect(read('foreign-probe'), 'zero starts').toBe('');
+  });
+
+  /** A parent's command that runs each label through `ph-heavy` inside itself and records every exit status. */
+  const nestedRuns = (labels) =>
+    `import { spawnSync } from 'node:child_process';` +
+    `import { appendFileSync } from 'node:fs';` +
+    `for (const [label, source] of ${JSON.stringify(labels.map((label) => [label, pushProbe(`child-${label}`)]))}) {` +
+    `const r = spawnSync(process.execPath, [${JSON.stringify(HEAVY)}, label, '--', process.execPath, '--input-type=module', '-e', source], { env: process.env, encoding: 'utf8', timeout: 30_000 });` +
+    `process.stdout.write(r.stdout + r.stderr);` +
+    `appendFileSync(${JSON.stringify(path.join(dir, 'statuses'))}, label + '=' + r.status + '\\n');` +
+    `}`;
+
+  // PEWORK-1859. The reported self-wait was an outer `gate:push` holding a heavy slot while its own child test queued.
+  it('a suite nested under a branch push gate does not wait for its parent, which holds no slot', () => {
+    const outer = runHeavy('gate:push', nestedRuns(['test']), {
+      PH_HEAVY_SLOTS: '1',
+      PH_LOCK_MAX_WAIT: '5s',
+      VITEST_MAX_WORKERS: '',
+    });
+    expect(outer.status, outer.stderr + outer.stdout).toBe(0);
+    expect(lines('statuses'), outer.stdout).toEqual(['test=0']);
+    expect(outer.stdout).not.toContain('reusing the caller');
+    expect(lines('child-test'), 'the child took the slots itself').toEqual(['true,true,2']);
+  });
+
+  // A whole suite proves itself with the `suite` slot, which a publication gate does not hold. With one heavy slot it
+  // therefore waits behind its own parent; it must end unstarted, and no step of the gate may be such a run.
+  it('under a publication gate the light steps reuse its one heavy slot and a whole suite is DEFERRED unstarted', () => {
+    const outer = runHeavy('gate:push', nestedRuns(['tsc', 'build', 'test']), {
+      ...publication,
+      PH_HEAVY_SLOTS: '1',
+      PH_LOCK_MAX_WAIT: '2s',
+    });
+    expect(outer.status, outer.stderr + outer.stdout).toBe(0);
+    expect(lines('statuses'), outer.stdout).toEqual(['tsc=0', 'build=0', 'test=75']);
+    expect(lines('child-tsc')).toEqual(['false,true,']);
+    expect(lines('child-build')).toEqual(['false,true,']);
+    expect(outer.stdout).toContain('test: DEFERRED: the heavy slot could not be held (max-wait)');
+    expect(read('child-test'), 'zero starts').toBe('');
   });
 
   it.each([
@@ -359,13 +484,42 @@ describe('wiring', () => {
     expect(setup.indexOf('assertSuiteSlotHeld({')).toBeLessThan(setup.indexOf('recordRawPlaywrightInvocation();'));
   });
 
+  // A push takes no `suite` slot and a branch push no slot at all (ph-heavy), safe only while these stay small.
+  it('the branch push gate is test:meta alone, a focused vitest run that needs no slot', () => {
+    expect(PUSH_GATE_COMMANDS).toEqual([['npm', ['run', '--silent', 'test:meta']]]);
+    const { scripts } = JSON.parse(read('package.json'));
+    expect([scripts['pretest:meta'], scripts['posttest:meta']], 'nothing else runs with it').toEqual([
+      undefined,
+      undefined,
+    ]);
+    const [command, flag, ...files] = scripts['test:meta'].split(' ');
+    expect([command, flag]).toEqual(['vitest', '--run']);
+    for (const file of files) expect(file).toMatch(/\.test\.(mjs|ts)$/);
+    expect(files.length).toBeLessThanOrEqual(WIDE_RUN_FILE_LIMIT);
+  });
+
+  it('each smoke run of the publication gate is small enough to need no suite slot', () => {
+    for (const group of [SMOKE_FILES, SMOKE_SELECTED]) expect(group.length).toBeLessThanOrEqual(WIDE_RUN_FILE_LIMIT);
+  });
+
+  it('no step of the publication gate is a whole-suite run, which would wait behind the gate itself', () => {
+    const { scripts } = JSON.parse(read('package.json'));
+    for (const [, args] of PUBLISH_GATE_COMMANDS) {
+      const script = scripts[args.at(-1)];
+      expect(script, args.at(-1)).toBeDefined();
+      expect(SUITE_LABELS.has(/ph-heavy\.mjs (\S+)/.exec(script)?.[1]), `${args.at(-1)}: ${script}`).toBe(false);
+      // Some steps never call ph-heavy, so also reject a test runner that names no files.
+      expect(script, args.at(-1)).not.toMatch(/\bvitest(\s+-\S+)*\s*($|&&|;)/);
+    }
+  });
+
   it('e2e-run takes suite, then e2e, then heavy', () => {
     expect(read('scripts/e2e-run/lock.mjs')).toContain("acquireMany(['suite', 'e2e', 'heavy'], options)");
   });
 
-  it('ph-heavy takes suite before heavy and ignores an unverified PH_HEAVY_HELD on a suite label', () => {
+  it('ph-heavy takes suite before heavy and ignores an unverified PH_HEAVY_HELD on a suite label or a publication', () => {
     const source = read('scripts/ph-heavy.mjs');
     expect(source).toContain("acquireMany(['suite', 'heavy'], options)");
-    expect(source).toMatch(/suiteHeldByAncestor\(\{ cwd: process\.cwd\(\) \}\)\.held/);
+    expect(source).toMatch(/suiteHeldByAncestor\(\{ className: proofClass, cwd: process\.cwd\(\) \}\)\.held/);
   });
 });

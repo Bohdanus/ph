@@ -9,6 +9,7 @@ import { encodeRasterSelectionMask } from '../../../util/selection-mask.ts';
 import type { Selection } from '../../../contexts/general-types.ts';
 
 const createLayerFromToolMock = vi.hoisted(() => vi.fn());
+const updateLayerByToolMock = vi.hoisted(() => vi.fn(async () => true));
 const getLocalCoords = vi.hoisted(() => vi.fn((event: PointerEvent) => ({ x: event.clientX, y: event.clientY })));
 const pointerState = vi.hoisted(() => ({
   isMouseDown: { current: false },
@@ -21,10 +22,12 @@ const storeState = vi.hoisted(
     documentFrame: { x: number; y: number; width: number; height: number } | null;
     selections: Selection[];
     activeSelectionId: string | null;
+    activeLayerId: string | null;
   } => ({
     documentFrame: null,
     selections: [],
     activeSelectionId: null,
+    activeLayerId: null,
   })
 );
 const toolArgsState = vi.hoisted(() => ({
@@ -52,6 +55,9 @@ vi.mock('../../../contexts/StoreContext.tsx', () => ({
       get activeSelectionId() {
         return storeState.activeSelectionId;
       },
+      get activeLayerId() {
+        return storeState.activeLayerId;
+      },
     },
     vi.fn(),
   ],
@@ -60,6 +66,7 @@ vi.mock('../../../contexts/StoreContext.tsx', () => ({
 vi.mock('../../../contexts/useLayer.ts', () => ({
   useLayers: () => ({
     createLayerFromTool: createLayerFromToolMock,
+    updateLayerByTool: updateLayerByToolMock,
   }),
 }));
 
@@ -421,6 +428,48 @@ describe('DrawToolArea', () => {
       };
     };
 
+    it('clips each backing pixel once when a tile edge falls between pixels', () => {
+      const { overlay, press } = mount();
+      vi.mocked(overlay.getTransform).mockReturnValue({ a: 1.1, b: 0, c: 0, d: 1.1, e: 0, f: 0 } as DOMMatrix);
+      Object.assign(overlay.canvas, { width: 330, height: 220 });
+      press();
+
+      // The seam is at backing x 281.6: pixel 281 goes whole to the left tile, from its last mask column.
+      const runs = vi.mocked(overlay.rect).mock.calls.map(([x, , width]) => [Math.round(x) + 0, Math.round(width)]);
+      expect(runs).toEqual([
+        [0, 281],
+        [281, 1],
+        [282, 48],
+      ]);
+      expect(vi.mocked(overlay.drawImage).mock.calls[1]).toEqual([expect.anything(), 255, 0, 1, 200, 281, 0, 1, 200]);
+    });
+
+    /** The backing pixel runs clipped along x, for a preview of one press at `x` under `ratio`. */
+    const clippedColumns = (ratio: number, x: number, backingWidth: number) => {
+      const { area, overlay } = mount();
+      // The transform comes back in single precision, while the backing was sized with the double.
+      const a = Math.fround(ratio);
+      vi.mocked(overlay.getTransform).mockReturnValue({ a, b: 0, c: 0, d: a, e: 0, f: 0 } as DOMMatrix);
+      overlay.canvas.width = backingWidth;
+      fireEvent.pointerDown(area, { pointerId: 7, button: 0, clientX: x, clientY: 40 });
+      return vi.mocked(overlay.rect).mock.calls.map(([left, , width]) => {
+        const start = Math.round(left) + 0;
+        return [start, start + Math.round(width)];
+      });
+    };
+    const covers = (runs: number[][], column: number) => runs.some(([start, end]) => column >= start && column < end);
+
+    it('clips the last backing column when the transform rounds the width down', () => {
+      // 300 x 1.175 is 352.5, so the backing has 353 columns; in single precision it rounds to 352.
+      expect(covers(clippedColumns(1.175, 290, Math.round(300 * 1.175)), 352)).toBe(true);
+    });
+
+    it('clips a pixel the neighboring tile owns when only the next tile holds the stroke', () => {
+      toolArgsState.current = { ...toolArgsState.current, lineWidth: 1 };
+      // At 0.67 the seam is at backing x 171.52, so pixel 171 is the left tile's while the stroke starts at 256.
+      expect(covers(clippedColumns(0.67, 257.5, 201), 171)).toBe(true);
+    });
+
     it.each(['pen', 'spray'])(
       'reuses live tiles across a %s stroke and retires them after its final paint',
       (penType) => {
@@ -453,12 +502,20 @@ describe('DrawToolArea', () => {
       (outcome) => {
         if (outcome === 'no overlap') {
           storeState.selections[0].pos = { x: 0, y: 0, width: 2, height: 2 };
+          // A second speck in the far corner, so the selection's bounds reach both tiles of the
+          // stroke while neither speck reaches the stroke itself.
           storeState.selections[0].points = [
             [
               { x: 0, y: 0 },
               { x: 2, y: 0 },
               { x: 2, y: 2 },
               { x: 0, y: 2 },
+            ],
+            [
+              { x: 297, y: 197 },
+              { x: 299, y: 197 },
+              { x: 299, y: 199 },
+              { x: 297, y: 199 },
             ],
           ];
         }
@@ -1379,5 +1436,109 @@ describe('DrawToolArea', () => {
       expect(overlayCtx.clearRect).toHaveBeenCalledExactlyOnceWith(0, 0, 640, 480);
       expect(order).toEqual(['teardown-clear', 'incoming-mount-paint']);
     });
+  });
+});
+
+/**
+ * PEWORK-1770 / PEWORK-1920: successive strokes should paint into the selected raster layer. Today each stroke makes its
+ * own layer. The `it.fails` cases say what the routing must become; each shares its setup with a case that passes today,
+ * so it fails on the routing and not on the harness. Turn them into ordinary tests with the implementation.
+ */
+describe('a stroke with a raster layer selected', () => {
+  beforeEach(() => {
+    createLayerFromToolMock.mockClear();
+    updateLayerByToolMock.mockClear();
+    vi.mocked(drawLine).mockClear();
+    pointerState.isMouseDown.current = false;
+    pointerState.activePointer = null;
+    storeState.documentFrame = null;
+    storeState.selections = [];
+    storeState.activeSelectionId = null;
+    storeState.activeLayerId = 'raster-a';
+    toolArgsState.current = { toolName: 'draw', alpha: 1, color: '#ff0000', penType: 'pen', lineWidth: 10, points: [] };
+  });
+  afterEach(() => {
+    storeState.activeLayerId = null;
+    vi.useRealTimers();
+  });
+
+  const mount = () => {
+    const overlayCtx = makeMockContext() as unknown as CanvasRenderingContext2D;
+    const ref = { current: overlayCtx };
+    const view = render(<DrawToolArea overlayCtxRef={ref} />);
+    return {
+      area: () => view.container.firstElementChild as HTMLDivElement,
+      rerender: () => view.rerender(<DrawToolArea className="again" overlayCtxRef={ref} />),
+    };
+  };
+  const stroke = (area: HTMLDivElement, at: number) => {
+    fireEvent.pointerDown(area, { button: 0, clientX: 10 + at, clientY: 20 });
+    fireEvent.pointerMove(area, { button: 0, clientX: 60 + at, clientY: 40 });
+    fireEvent.pointerUp(area, { button: 0, clientX: 60 + at, clientY: 40 });
+  };
+  const painted = () => updateLayerByToolMock.mock.calls.map((call) => (call as unknown as [{ id: string }])[0].id);
+
+  it('makes one new layer and edits none when nothing is selected', () => {
+    storeState.activeLayerId = null;
+    stroke(mount().area(), 0);
+
+    expect(createLayerFromToolMock).toHaveBeenCalledTimes(1);
+    expect(updateLayerByToolMock).not.toHaveBeenCalled();
+  });
+
+  it('previews the four points of the stroke across a rerender', () => {
+    vi.useFakeTimers();
+    const view = mount();
+    fireEvent.pointerDown(view.area(), { button: 0, clientX: 10, clientY: 20 });
+    fireEvent.pointerMove(view.area(), { button: 0, clientX: 40, clientY: 30 });
+    view.rerender();
+    fireEvent.pointerMove(view.area(), { button: 0, clientX: 70, clientY: 60 });
+    fireEvent.pointerMove(view.area(), { button: 0, clientX: 90, clientY: 80 });
+    act(() => {
+      vi.advanceTimersByTime(20);
+    });
+
+    // The preview draws in the stroke's own box, which starts a Size (10) before its first point.
+    expect(vi.mocked(drawLine).mock.calls.at(-1)![0].args.points).toEqual([
+      { x: 10, y: 10 },
+      { x: 40, y: 20 },
+      { x: 70, y: 50 },
+      { x: 90, y: 70 },
+    ]);
+  });
+
+  it('today gives each of ten strokes its own layer', () => {
+    const view = mount();
+    for (let index = 0; index < 10; index++) stroke(view.area(), index);
+
+    expect(createLayerFromToolMock).toHaveBeenCalledTimes(10);
+    expect(updateLayerByToolMock).not.toHaveBeenCalled();
+  });
+
+  it.fails('paints ten strokes into the selected layer and makes none', () => {
+    const view = mount();
+    for (let index = 0; index < 10; index++) stroke(view.area(), index);
+
+    expect(painted()).toEqual(Array(10).fill('raster-a'));
+    expect(createLayerFromToolMock).not.toHaveBeenCalled();
+  });
+
+  it.fails('keeps painting into the same layer after a rerender', () => {
+    const view = mount();
+    stroke(view.area(), 0);
+    view.rerender();
+    stroke(view.area(), 1);
+
+    expect(painted()).toEqual(['raster-a', 'raster-a']);
+  });
+
+  it.fails('paints into the newly selected layer after a switch', () => {
+    const view = mount();
+    stroke(view.area(), 0);
+    storeState.activeLayerId = 'raster-b';
+    view.rerender();
+    stroke(view.area(), 1);
+
+    expect(painted()).toEqual(['raster-a', 'raster-b']);
   });
 });

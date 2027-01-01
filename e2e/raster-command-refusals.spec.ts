@@ -12,7 +12,7 @@ import {
   type ImageDataResult,
 } from './helpers/canvas-helpers';
 import { acceptDiscardPromptIfPresent, expectNoDiscardPrompt } from './helpers/discard-prompt';
-import { getRedoButton, getUndoButton } from './helpers/history-helpers';
+import { getRedoButton, getUndoButton, newestOf } from './helpers/history-helpers';
 import { clickToolButton, openToolFlyout, selectFromFlyout } from './helpers/toolbar-helpers';
 import { DEFAULT_TEST_TIMEOUT_MS } from './helpers/timeouts';
 import { fillSaveDialog, openSaveDialog, submitSaveDialogForDownload, type ExportFormat } from './export/helpers';
@@ -341,7 +341,7 @@ test.describe('Invert, Curves and the Filter Gallery edit the Background in plac
         () => true
       );
       await expect(historyRows(page), 'one History state').toHaveCount(before + 1);
-      await expect(historyRows(page).first()).toContainText(label);
+      await expect(newestOf(historyRows(page))).toContainText(label);
       await expect(footerStatus(page), 'no reason is shown').toHaveCount(0);
       // Still the Background, in place: the same single row, its lock still unavailable, and the
       // panel still offering to convert it.
@@ -384,7 +384,7 @@ test.describe('Invert, Curves and the Filter Gallery edit the Background in plac
       );
       expect(covered, 'the outline was sampled').toBeGreaterThan(1000);
       await expect(historyRows(page), 'one History state').toHaveCount(before + 1);
-      await expect(historyRows(page).first()).toContainText(label);
+      await expect(newestOf(historyRows(page))).toContainText(label);
       expect(await layerIds(page), 'the same two layers, the Background still at the bottom').toEqual([
         top,
         background,
@@ -498,6 +498,11 @@ test.describe('Invert, Curves and the Filter Gallery edit the Background in plac
     await page.getByTestId('header-file-open-button').click();
     await acceptDiscardPromptIfPresent(page);
     await (await chooser).setFiles(path.join(exports, 'after.psd'));
+    // Wait for the replacement itself. The reopened document has the same size, layer count and pixels
+    // as the one it replaces, so those checks pass while the file is still being decoded, and a Save
+    // started then is refused. The layer ids and the one-row History exist only once it is published.
+    await expect(historyRows(page), 'the reopened document has replaced this one').toHaveCount(1);
+    await expect.poll(() => layerIds(page)).not.toContain(background);
     await expect.poll(() => readWorkspaceDocumentSize(page, 'reopen')).toEqual({ width: 32, height: 32 });
     await expect(layerRows(page)).toHaveCount(2);
     await expectRaster(page, expectedFlattened, 'the reopened PSD shows the same flattened pixels');

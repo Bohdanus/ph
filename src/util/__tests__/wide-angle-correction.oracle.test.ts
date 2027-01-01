@@ -11,7 +11,7 @@
  *
  * Set WIDE_ANGLE_ORACLE_CASES to run more seeded cases (default 400 for each of three seeds, well under a second) and WIDE_ANGLE_ORACLE_HEAVY=1 to also
  * render the 25,000,000 pixel limit once (a few seconds, 100 MB buffers).
- * The most negative finite `k1` is left out on purpose: see wide-angle-correction.open-defect.test.ts.
+ * The most negative finite `k1` has its own case: the model above has no number for its slope at the principal point.
  */
 import { describe, expect, it } from 'vitest';
 
@@ -175,7 +175,7 @@ const SIZES: readonly (readonly [number, number])[] = [
   [47, 47],
   [48, 46],
 ];
-// The strengths the renderer accepts run from tiny to the largest finite number; the most negative one is in the open-defect file.
+// The strengths the renderer accepts run from tiny to the largest finite number; the most negative one has its own case.
 const K1S = [
   0,
   -0,
@@ -382,6 +382,21 @@ describe('the renderer against an independent model (PEWORK-1393)', () => {
       { x: 0.5, y: 0.5 }
     );
     expect(Number.isNaN(first.x) && Number.isNaN(first.y)).toBe(true);
+  });
+});
+
+describe('the strongest barrel model (PEWORK-1393)', () => {
+  // The model maps the principal point to itself for every k1, so that pixel is painted and is not past the fold.
+  it.each([-1e308, -Number.MAX_VALUE])('counts the pixel at the principal point as valid for k1 = %s', (k1) => {
+    const source = {
+      data: new Uint8ClampedArray([10, 20, 30, 255]),
+      width: 1,
+      height: 1,
+      colorSpace: 'srgb',
+    } as ImageData;
+    const out = renderWideAngleCorrected(source, { k1, blend: 0 });
+    expect(Array.from(out.data)).toEqual([10, 20, 30, 255]);
+    expect(out.invalidPixels).toBe(0);
   });
 });
 

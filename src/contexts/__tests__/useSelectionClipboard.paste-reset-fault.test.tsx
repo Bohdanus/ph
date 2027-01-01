@@ -1,7 +1,7 @@
 /**
  * PEWORK-1624: a paste ends by giving back its private clone's backing store and the hold it took on the clipboard's own
- * raster. A clone whose dimension setter refuses must not keep the hold: it is the last thing the paste does, and the paste
- * has already been accepted by then.
+ * raster. An accepted edit stays accepted, but a clone whose dimension setter refuses retains its own physical charge
+ * and blocks new producers until that exact clone settles.
  *
  * The hook, store, workspace and ledger are real; the bitmaps are instances of a class standing for `ImageBitmap`. Only the
  * private clone is made to refuse.
@@ -10,6 +10,7 @@ import type { ReactNode } from 'react';
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { pageView } from '../open-physical-scope.ts';
 import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
 import { WorkspaceProvider } from '../WorkspaceContext.tsx';
 import { useLayers } from '../useLayer.ts';
@@ -28,14 +29,17 @@ import {
   stubPixelOffscreenCanvas,
 } from '../../__tests__/fixtures/pixelCanvas.ts';
 
-/** Set by a test to make the clone the paste takes of the clipboard refuse to be reset. */
+/** Set by a test to make the clone the paste takes of the clipboard refuse to be reset, or to throw once it exists. */
 let onClone: ((canvas: { width: number; height: number }) => void) | null = null;
+/** Set by a test to make the clone fail before anything is allocated, as a canvas constructor that throws would. */
+let beforeClone: (() => void) | null = null;
 vi.mock('../../util/selection.ts', async (importOriginal) => {
   const original = await importOriginal<typeof import('../../util/selection.ts')>();
   return {
     ...original,
-    cloneBitmapToCanvas: (source: Parameters<typeof original.cloneBitmapToCanvas>[0]) => {
-      const canvas = original.cloneBitmapToCanvas(source);
+    cloneBitmapToCanvas: (...args: Parameters<typeof original.cloneBitmapToCanvas>) => {
+      beforeClone?.();
+      const canvas = original.cloneBitmapToCanvas(...args);
       onClone?.(canvas);
       return canvas;
     },
@@ -192,6 +196,7 @@ afterEach(() => {
 
 /** Makes each named side of the clone throw when it is set to zero, and records every attempt at a reset. */
 function refuseReset(sides: readonly ('width' | 'height')[], attempts: string[]) {
+  let blocked = true;
   onClone = (canvas) => {
     for (const side of ['width', 'height'] as const) {
       let value = canvas[side];
@@ -201,11 +206,14 @@ function refuseReset(sides: readonly ('width' | 'height')[], attempts: string[])
         get: () => value,
         set(next: number) {
           if (next === 0) attempts.push(side);
-          if (next === 0 && sides.includes(side)) throw new Error(`the ${side} would not reset`);
+          if (blocked && next === 0 && sides.includes(side)) throw new Error(`the ${side} would not reset`);
           value = next;
         },
       });
     }
+  };
+  return () => {
+    blocked = false;
   };
 }
 
@@ -226,6 +234,7 @@ function replaceClipboard(harness: Harness) {
 
 afterEach(() => {
   onClone = null;
+  beforeClone = null;
 });
 
 describe('a paste whose private clone cannot be reset', () => {
@@ -239,17 +248,94 @@ describe('a paste whose private clone cannot be reset', () => {
     installLedger();
     expect(copy(harness)).toBe(true);
     const attempts: string[] = [];
-    refuseReset(sides, attempts);
+    const loosen = refuseReset(sides, attempts);
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
 
     expect(await paste(harness)).toBe(true);
 
     expect(attempts).toEqual(tried);
-    expect(error).not.toHaveBeenCalled();
-    // The first clipboard goes when the second is copied; a hold the paste kept on it would stay charged after that. What
-    // stays is the second clipboard and the layer the paste made.
+    if (sides.length) {
+      expect(error).toHaveBeenCalledWith('Clipboard clone retirement remains unsettled', expect.any(Error));
+      expect(used()).toEqual({ live: 3 * A, pending: 0, allocations: 3, open: 0 });
+      const before = harness.result.current.store.getCurrentState().selectionClipboard;
+      expect(copy(harness)).toBe(false);
+      expect(harness.result.current.store.getCurrentState().selectionClipboard).toBe(before);
+      expect(used()).toEqual({ live: 3 * A, pending: 0, allocations: 3, open: 0 });
+    } else {
+      expect(error).not.toHaveBeenCalled();
+    }
+    loosen();
+    // Exact fault is removed, only then can another allocation start.
     replaceClipboard(harness);
     expect(used()).toEqual({ live: A + B, pending: 0, allocations: 2, open: 0 });
+    harness.unmount();
+    expect(used()).toEqual({ live: 0, pending: 0, allocations: 0, open: 0 });
+  });
+});
+
+it('also retains physical clone debt without numerical accounting and permits a fresh request only after reset', async () => {
+  const harness = setup();
+  expect(copy(harness)).toBe(true);
+  const attempts: string[] = [];
+  const loosen = refuseReset(['width', 'height'], attempts);
+  vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  try {
+    expect(await paste(harness)).toBe(true);
+    expect(attempts.slice(0, 2)).toEqual(['width', 'height']);
+    expect(pageView().retryUnsettledMemory()).toBe(true);
+    expect(pageView().holdHeavy('independent producer')).toBeNull();
+    const before = harness.result.current.store.getCurrentState().selectionClipboard;
+    expect(copy(harness)).toBe(false);
+    expect(harness.result.current.store.getCurrentState().selectionClipboard).toBe(before);
+    expect(await paste(harness)).toBe(false);
+    loosen();
+    onClone = null;
+    expect(await paste(harness)).toBe(true);
+    expect(pageView().retryUnsettledMemory()).toBe(false);
+  } finally {
+    loosen();
+    pageView().retryUnsettledMemory();
+    harness.unmount();
+  }
+});
+
+describe.each([
+  {
+    stage: 'before drawing the admitted clone',
+    fail: (failure: Error) => {
+      beforeClone = () => {
+        throw failure;
+      };
+    },
+  },
+  {
+    stage: 'after the clone exists and was drawn',
+    fail: (failure: Error) => {
+      onClone = () => {
+        throw failure;
+      };
+    },
+  },
+])('a paste whose private clone fails $stage', ({ fail }) => {
+  it('answers false, reports the failure once and gives back the hold it took on the clipboard', async () => {
+    const harness = setup();
+    installLedger();
+    expect(copy(harness)).toBe(true);
+    const failure = new Error('the clone failed');
+    fail(failure);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    expect(await paste(harness)).toBe(false);
+    onClone = null;
+    beforeClone = null;
+
+    expect(error).toHaveBeenCalledTimes(1);
+    expect(error).toHaveBeenCalledWith('Unable to paste selection clipboard', failure);
+    // The hold is taken before the clone and goes back whether or not a clone exists. The first clipboard goes when the
+    // second is copied; a hold the failed paste kept on it would stay charged after that. No layer was made, so only the
+    // second clipboard stays.
+    replaceClipboard(harness);
+    expect(used()).toEqual({ live: B, pending: 0, allocations: 1, open: 0 });
     harness.unmount();
     expect(used()).toEqual({ live: 0, pending: 0, allocations: 0, open: 0 });
   });

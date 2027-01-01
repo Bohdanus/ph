@@ -31,6 +31,8 @@ const pointerState = vi.hoisted(() => ({
    * expose it. The second is `usePaintStroke`'s, which is the one that ever captures a pointer.
    */
   hookCalls: [] as { ref: unknown; imageSize: unknown }[],
+  /** The contain fit's scale; 0 is what a collapsed viewport measures. */
+  scale: 1,
 }));
 
 /**
@@ -165,7 +167,10 @@ vi.mock('../../../hooks/usePointerPosition.ts', () => ({
         pointerState.isMouseDown.current = false;
         return true;
       }),
-      getLocalCoords: (event: PointerEvent) => ({ x: event.clientX, y: event.clientY }),
+      getLocalCoords: (event: PointerEvent) => ({
+        x: event.clientX / pointerState.scale,
+        y: event.clientY / pointerState.scale,
+      }),
       isMouseDown: pointerState.isMouseDown,
     };
   },
@@ -523,6 +528,44 @@ describe('CloneStampToolArea', () => {
       };
       expect(previewCalls()[0]?.toolArgs.selection).toEqual(expectedSelection);
       expect(commitCalls()[0]?.toolArgs.selection).toEqual(expectedSelection);
+    });
+
+    it.each([
+      ['another pointer leaving', { pointerId: 2, button: 0 }],
+      ['the owning pointer leaving without a primary button', { pointerId: 1, button: -1 }],
+    ])('keeps the selection through %s, which does not end the stroke', (_name, leave) => {
+      storeState.selections = [ACTIVE_SELECTION];
+      storeState.activeSelectionId = ACTIVE_SELECTION.id;
+      const { toolArea } = renderArea();
+
+      fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, clientX: 20, clientY: 20 });
+      fireEvent.pointerLeave(toolArea, leave);
+      fireEvent.pointerMove(toolArea, { button: 0, pointerId: 1, clientX: 100, clientY: 60 });
+      fireEvent.pointerUp(toolArea, { button: 0, pointerId: 1, clientX: 100, clientY: 60 });
+
+      expect(commitCalls()).toHaveLength(1);
+      for (const call of [...previewCalls(), ...commitCalls()]) {
+        expect(call.toolArgs.selection).toMatchObject({ featherRadius: 7 });
+      }
+    });
+
+    it('cancels when the owning pointer leaves, and the next stroke takes the selection then current', () => {
+      storeState.selections = [ACTIVE_SELECTION];
+      storeState.activeSelectionId = ACTIVE_SELECTION.id;
+      const { toolArea, view } = renderArea();
+
+      fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, clientX: 20, clientY: 20 });
+      fireEvent.pointerLeave(toolArea, { button: 0, pointerId: 1 });
+      fireEvent.pointerUp(toolArea, { button: 0, pointerId: 1, clientX: 100, clientY: 60 });
+      expect(commitCalls()).toHaveLength(0);
+
+      storeState.selections = [];
+      storeState.activeSelectionId = null;
+      view.rerender(areaElement(NO_OVERLAY));
+      stroke(toolArea, [20, 20], [100, 60]);
+
+      expect(commitCalls()).toHaveLength(1);
+      expect(commitCalls()[0]?.toolArgs.selection).toBeUndefined();
     });
 
     it('preserves every contour in the selection snapshot sent to preview and commit', () => {
@@ -944,6 +987,19 @@ describe('CloneStampToolArea', () => {
   });
 
   describe('the Alt-click and its source marker', () => {
+    // PEWORK-1846: a collapsed viewport has scale 0, and the conversion then gives no usable point.
+    it('keeps the earlier source when the viewport gives no finite point', () => {
+      const { toolArea } = renderArea();
+      pointerState.scale = 0;
+      try {
+        fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, altKey: true, clientX: 40, clientY: 0 });
+      } finally {
+        pointerState.scale = 1;
+      }
+
+      expect(patchToolArgsMock).not.toHaveBeenCalled();
+    });
+
     it('records the sampled source in document space and starts no stroke', () => {
       const overlay = makeSpyContext();
       const { toolArea } = renderArea(asOverlayRef(overlay.context));

@@ -1,7 +1,7 @@
 import { expect, test, type Page, type TestInfo } from './fixtures/extended-test';
 import { getWorkspaceCanvas, readWorkspaceDocumentSize } from './helpers/canvas-helpers';
 import { expectNoDiscardPrompt } from './helpers/discard-prompt';
-import { getRedoButton, getUndoButton } from './helpers/history-helpers';
+import { getRedoButton, getUndoButton, newestOf } from './helpers/history-helpers';
 import { DEFAULT_TEST_TIMEOUT_MS, STUDIO_FILTER_12MP_TEST_TIMEOUT_MS } from './helpers/timeouts';
 
 /**
@@ -308,7 +308,7 @@ test.describe('Filter ▸ Noise and Blur: Median, Dust & Scratches, Surface Blur
       await expect(dialogOf(page, testCase.filter)).toBeHidden({ timeout: RUN_TIMEOUT_MS });
       await expectDocument(page, THREE_MP, expected, 'OK commits the reference’s bytes');
       await expect(historyRows(page), 'OK records exactly one state').toHaveCount(before + 1);
-      await expect(historyRows(page).first()).toContainText(MENU_ITEMS[testCase.filter].title);
+      await expect(newestOf(historyRows(page))).toContainText(MENU_ITEMS[testCase.filter].title);
 
       await getUndoButton(page).click();
       await expectDocument(page, THREE_MP, original, 'undo is exact');

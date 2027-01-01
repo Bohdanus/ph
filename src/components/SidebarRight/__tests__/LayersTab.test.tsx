@@ -3,6 +3,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import LayersTab, { LAYER_REORDER_LONG_PRESS_MS } from '../LayersTab.tsx';
 import type { Layer, LayerId, LayersRecord, ToolLayerSource } from '@/contexts/layer-types.ts';
 import { createMockLayer } from '@/__tests__/fixtures/layer.ts';
+import {
+  claimDocumentGesture,
+  resetDocumentGestures,
+  transferDocumentGestureToOperation,
+} from '@/hooks/document-gesture.ts';
 import { RENAME_LAYER_ACTION, SET_LAYER_FILL_OPACITY_ACTION, SET_LAYER_OPACITY_ACTION } from '@/util/constants.ts';
 import type { TextToolArgs } from '@/tools/text.ts';
 
@@ -75,7 +80,7 @@ const currentToolState = vi.hoisted(() => ({
 vi.mock('@/contexts/StoreContext.tsx', async () => {
   const { useSyncExternalStore } = await import('react');
   return {
-    useStore: () => [useSyncExternalStore(subscribe, getSnapshot), noopDispatch],
+    useStore: () => [{ ...useSyncExternalStore(subscribe, getSnapshot), getCurrentState: getSnapshot }, noopDispatch],
   };
 });
 
@@ -441,6 +446,51 @@ describe('LayersTab', () => {
     expect(layerMocks.commitDirtyTool).toHaveBeenCalledOnce();
     expect(layerMocks.setActiveLayer).not.toHaveBeenCalled();
   });
+
+  it('refuses a layer choice while an accepted edit is pending, before the text draft is committed or the editor retargeted (PEWORK-1633)', () => {
+    currentToolState.toolArgs = {
+      toolName: 'text',
+      rect: { x1: 10, y1: 10, x2: 80, y2: 40 },
+    };
+    claimDocumentGesture('paint-stroke', 1);
+    expect(transferDocumentGestureToOperation('paint-stroke', 1, { abort: vi.fn() })).not.toBeNull();
+    try {
+      render(<LayersTab />);
+      const row = getListItemFor('Top Layer').querySelector<HTMLElement>('div[title="Drag to reorder"]');
+      if (!row) throw new Error('no row for Top Layer');
+      fireEvent.click(row);
+
+      expect(layerMocks.commitDirtyTool).not.toHaveBeenCalled();
+      expect(layerMocks.setActiveLayer).not.toHaveBeenCalled();
+      expect(layerMocks.beginTextLayerEdit).not.toHaveBeenCalled();
+      expect(currentToolState.setToolArgs).not.toHaveBeenCalled();
+    } finally {
+      resetDocumentGestures();
+    }
+  });
+
+  it.each([
+    { chosen: true, followed: 1 },
+    { chosen: false, followed: 0 },
+  ])(
+    'follows a chosen layer with its tool arguments only when the choice was made ($chosen)',
+    ({ chosen, followed }) => {
+      const args = { toolName: 'move' } as unknown as ToolLayerSource['args'];
+      seed(
+        { moved: createMockLayer({ id: 'moved', name: 'Moved', source: { kind: 'tool', args } as ToolLayerSource }) },
+        'moved'
+      );
+      currentToolState.toolArgs = { toolName: 'move' };
+      layerMocks.setActiveLayer.mockReturnValueOnce(chosen);
+      render(<LayersTab />);
+      const row = getListItemFor('Moved').querySelector<HTMLElement>('div[title="Drag to reorder"]');
+      if (!row) throw new Error('no row for Moved');
+      fireEvent.click(row);
+
+      expect(layerMocks.setActiveLayer).toHaveBeenCalledTimes(1);
+      expect(currentToolState.setToolArgs).toHaveBeenCalledTimes(followed);
+    }
+  );
 
   it('toggles visibility on eye button click', () => {
     render(<LayersTab />);

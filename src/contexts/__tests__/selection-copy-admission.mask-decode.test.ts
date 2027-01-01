@@ -1,17 +1,13 @@
 // PEWORK-1538: the copy admission counts the decode of a packed raster mask.
 //
 // A selection made by Magic Wand or Quick Selection keeps its coverage as a packed bit mask. Copying it decodes that mask
-// before the snapshot is built. On a miss of the two-entry decode cache that is three buffers of one byte for every eight
-// mask pixels: the string `atob` makes, the plane unpacked from it and cached, and the `.slice()` the copy is handed.
+// before the snapshot is built. On a miss of the two-entry decode cache that is two buffers of one byte for every eight
+// mask pixels: the string `atob` makes and the plane unpacked from it and cached, which the copy reads where it lies.
 // What the ledger is asked for is read from the ledger itself. Lives under src/, so no meta-test registration is needed.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { copySelectionToCanvas, createCommittedRasterSelection, selectionCopySize } from '../../util/selection.ts';
-import {
-  decodedMaskCacheHoldings,
-  decodeRasterSelectionMask,
-  encodeRasterSelectionMask,
-} from '../../util/selection-mask.ts';
+import { decodedMaskCacheHoldings, encodeRasterSelectionMask } from '../../util/selection-mask.ts';
 import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
 import { setExportMemoryPolicy } from '../export-memory-gate.ts';
 import { probeSelectionCopy } from '../selection-copy-admission.ts';
@@ -21,6 +17,10 @@ import {
   PixelContext,
   stubPixelOffscreenCanvas,
 } from '../../__tests__/fixtures/pixelCanvas.ts';
+
+// This file observes `atob`, so packed masks are decoded through it here, also on an engine that needs no string
+// (PEWORK-2094).
+Reflect.deleteProperty(Uint8Array, 'fromBase64');
 
 const DOC = { width: 96, height: 96 };
 const spy = { canvas: 0, readback: 0, arrays: 0, on: false };
@@ -141,20 +141,20 @@ describe('the copy figure of a packed raster mask', () => {
 
   it.each([
     ['not feathered', undefined, 31, 10],
-    ['feathered', 2, 32, 20],
+    ['feathered', 2, 32, 18],
   ] as const)('%s: beside its pixels it asks for what the decode makes', (_label, feather, salt, bytesPerPixel) => {
     const selection = rasterSelection(feather, salt);
     const size = selectionCopySize(selection, DOC)!;
     const figure = asked(selection);
     const strings = vi.spyOn(globalThis, 'atob');
+    const slices = vi.spyOn(Uint8Array.prototype, 'slice');
 
-    const handedOut = decodeRasterSelectionMask(selection.rasterMask!)!;
+    expect(allocatedByCopy(selection).copied).toBe(true);
 
     const cached = decodedMaskCacheHoldings()[1] as Uint8Array;
-    expect(cached).not.toBe(handedOut);
     const string = strings.mock.results[0]!.value as string;
-    const decode = string.length + cached.byteLength + handedOut.byteLength;
-    expect(figure - size.width * size.height * bytesPerPixel).toBe(decode);
+    expect(slices.mock.contexts).not.toContain(cached);
+    expect(figure - size.width * size.height * bytesPerPixel).toBe(string.length + cached.byteLength);
   });
 
   it('a mask the document clips is charged whole, not by the pixels of its snapshot', () => {
@@ -169,7 +169,7 @@ describe('the copy figure of a packed raster mask', () => {
 
     expect(copied).toBe(true);
     const { width, height } = selection.rasterMask!;
-    expect(figure).toBe(size.width * size.height * 10 + 3 * Math.ceil((width * height) / 8));
+    expect(figure).toBe(size.width * size.height * 10 + 2 * Math.ceil((width * height) / 8));
     expect(figure).toBeGreaterThanOrEqual(allocated);
   });
 });

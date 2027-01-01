@@ -19,9 +19,8 @@ import { MAX_CREATABLE_DOCUMENT_PIXELS } from './raster-limits.ts';
 import type { DocumentFrame } from '../contexts/document-frame.ts';
 import { documentToCanvasPoint } from '../contexts/document-frame.ts';
 import {
-  decodeRasterSelectionMask,
   isCanonicalRasterSelectionMask,
-  isRasterSelectionPixelSelected,
+  readRasterSelectionMask,
   isRasterSelectionPixelSelectedAt,
   MAX_RASTER_SELECTION_PIXELS,
 } from './selection-mask.ts';
@@ -522,6 +521,16 @@ export type SelectionCanvasSnapshot = {
   pos: Pos;
 };
 
+/** A caller-owned allocation used by the editor's admitted Copy/Layer via Copy producer. */
+export type SelectionCanvasAllocation = Readonly<{
+  canvas: ClipboardCanvas;
+  /** Recheck owner and geometry; the primary allocation confirms its shared peak reservation here. */
+  confirm(): void;
+  /** Give back this exact private allocation, retaining a page receipt if reset is unconfirmed. */
+  release(): void;
+}>;
+export type SelectionCanvasAllocator = (width: number, height: number) => SelectionCanvasAllocation;
+
 /**
  * Where a canvas made inside a copy is handed when giving it back could not be confirmed (its sides are not both zero afterwards).
  * Such a canvas never reaches the caller, so without this its owner would count the memory as free while it may still be held
@@ -575,6 +584,21 @@ function createSelectionCanvas(width: number, height: number, stranded?: Strande
   }
 
   return canvas;
+}
+
+function createSelectionCanvasAllocation(
+  width: number,
+  height: number,
+  stranded?: StrandedCanvasSink,
+  allocate?: SelectionCanvasAllocator
+): SelectionCanvasAllocation {
+  if (allocate) return allocate(Math.max(1, Math.ceil(width)), Math.max(1, Math.ceil(height)));
+  const canvas = createSelectionCanvas(width, height, stranded);
+  return {
+    canvas,
+    confirm: () => undefined,
+    release: () => releaseOrStrand(canvas, stranded),
+  };
 }
 
 function getSelectionCanvasContext(canvas: ClipboardCanvas): Ctx2D | null {
@@ -649,10 +673,16 @@ function requireSelectionCanvasContext(canvas: ClipboardCanvas, operation: strin
 function unavailableSelectionCanvasContext(
   operation: string,
   canvas: ClipboardCanvas,
-  stranded?: StrandedCanvasSink
+  stranded?: StrandedCanvasSink,
+  release: () => void = () => releaseOrStrand(canvas, stranded)
 ): null {
   console.error(new SelectionCanvasContextError(operation, canvas.width, canvas.height));
-  releaseOrStrand(canvas, stranded);
+  try {
+    release();
+  } catch (error) {
+    // The exact receipt owns this reset and will retry it. Context refusal stays an in-band null result.
+    console.error('Selection canvas retirement remains unsettled', error);
+  }
   return null;
 }
 
@@ -660,11 +690,21 @@ function unavailableSelectionCanvasContext(
  * Runs the drawing into a canvas made here. If it throws, no caller ever gets the canvas, so it is given back, and handed to
  * `stranded` when that could not be confirmed.
  */
-function drawnOrReleased<T>(canvas: ClipboardCanvas, draw: () => T, stranded?: StrandedCanvasSink): T {
+function drawnOrReleased<T>(
+  canvas: ClipboardCanvas,
+  draw: () => T,
+  stranded?: StrandedCanvasSink,
+  release: () => void = () => releaseOrStrand(canvas, stranded)
+): T {
   try {
     return draw();
   } catch (error) {
-    releaseOrStrand(canvas, stranded);
+    try {
+      release();
+    } catch (retirementError) {
+      // Preserve the operation error; exact backing custody keeps any failed reset as page debt.
+      console.error('Selection canvas retirement remains unsettled', retirementError);
+    }
     throw error;
   }
 }
@@ -727,13 +767,15 @@ function getSelectionCanvasBounds(points: Point[], padding = 0, imageSize?: Size
   return { x: minX, y: minY, width, height };
 }
 
-export function cloneBitmapToCanvas(source: BitmapSource): ClipboardCanvas {
-  const destCanvas = createSelectionCanvas(source.width, source.height);
-  return drawnOrReleased(destCanvas, () => {
+export function cloneBitmapToCanvas(source: BitmapSource, ownedDestination?: ClipboardCanvas): ClipboardCanvas {
+  const destCanvas = ownedDestination ?? createSelectionCanvas(source.width, source.height);
+  const draw = () => {
     const ctx = requireSelectionCanvasContext(destCanvas, 'cloneBitmapToCanvas');
     ctx.drawImage(source as CanvasImageSource, 0, 0);
     return destCanvas;
-  });
+  };
+  // A scoped caller, not this drawing helper, owns exact retirement of its canvas.
+  return ownedDestination ? draw() : drawnOrReleased(destCanvas, draw);
 }
 
 export function copyPolygonSelectionToCanvas(
@@ -743,21 +785,34 @@ export function copyPolygonSelectionToCanvas(
     imageSize,
     sourceScale = IDENTITY_SELECTION_SOURCE_SCALE,
     stranded,
-  }: { imageSize?: Size; sourceScale?: SelectionSourceScale; stranded?: StrandedCanvasSink } = {}
+    allocate,
+  }: {
+    imageSize?: Size;
+    sourceScale?: SelectionSourceScale;
+    stranded?: StrandedCanvasSink;
+    allocate?: SelectionCanvasAllocator;
+  } = {}
 ): SelectionCanvasSnapshot | null {
   if (points.length < 3) return null;
 
   const bounds = getSelectionCanvasBounds(points, 0, imageSize);
   if (!bounds) return null;
 
-  const destCanvas = createSelectionCanvas(bounds.width, bounds.height, stranded);
+  const allocation = createSelectionCanvasAllocation(bounds.width, bounds.height, stranded, allocate);
+  const destCanvas = allocation.canvas;
   return drawnOrReleased(
     destCanvas,
     () => {
       const { x: minX, y: minY } = bounds;
 
       const ctx = getSelectionCanvasContext(destCanvas);
-      if (!ctx) return unavailableSelectionCanvasContext('copyPolygonSelectionToCanvas', destCanvas, stranded);
+      if (!ctx)
+        return unavailableSelectionCanvasContext(
+          'copyPolygonSelectionToCanvas',
+          destCanvas,
+          stranded,
+          allocation.release
+        );
 
       ctx.save();
 
@@ -778,10 +833,12 @@ export function copyPolygonSelectionToCanvas(
       else drawSelectionSourceRegion(ctx, sourceCanvas, bounds, sourceScale);
 
       ctx.restore();
+      allocation.confirm();
 
       return { bitmap: destCanvas, pos: bounds };
     },
-    stranded
+    stranded,
+    allocation.release
   );
 }
 
@@ -814,23 +871,36 @@ export function copyPolygonContoursSelectionToCanvas(
     imageSize,
     sourceScale = IDENTITY_SELECTION_SOURCE_SCALE,
     stranded,
-  }: { imageSize?: Size; sourceScale?: SelectionSourceScale; stranded?: StrandedCanvasSink } = {}
+    allocate,
+  }: {
+    imageSize?: Size;
+    sourceScale?: SelectionSourceScale;
+    stranded?: StrandedCanvasSink;
+    allocate?: SelectionCanvasAllocator;
+  } = {}
 ): SelectionCanvasSnapshot | null {
   const validContours = contours.filter((contour) => contour.length >= 3);
   if (validContours.length === 0) return null;
   if (validContours.length === 1) {
-    return copyPolygonSelectionToCanvas(sourceCanvas, validContours[0], { imageSize, sourceScale, stranded });
+    return copyPolygonSelectionToCanvas(sourceCanvas, validContours[0], { imageSize, sourceScale, stranded, allocate });
   }
 
   const bounds = getSelectionCanvasBounds(validContours.flat(), 0, imageSize);
   if (!bounds) return null;
 
-  const destCanvas = createSelectionCanvas(bounds.width, bounds.height, stranded);
+  const allocation = createSelectionCanvasAllocation(bounds.width, bounds.height, stranded, allocate);
+  const destCanvas = allocation.canvas;
   return drawnOrReleased(
     destCanvas,
     () => {
       const ctx = getSelectionCanvasContext(destCanvas);
-      if (!ctx) return unavailableSelectionCanvasContext('copyPolygonContoursSelectionToCanvas', destCanvas, stranded);
+      if (!ctx)
+        return unavailableSelectionCanvasContext(
+          'copyPolygonContoursSelectionToCanvas',
+          destCanvas,
+          stranded,
+          allocation.release
+        );
 
       ctx.save();
       drawPolygonContoursPath(
@@ -845,10 +915,12 @@ export function copyPolygonContoursSelectionToCanvas(
         drawSelectionSourceRegion(ctx, sourceCanvas, bounds, sourceScale);
       }
       ctx.restore();
+      allocation.confirm();
 
       return { bitmap: destCanvas, pos: bounds };
     },
-    stranded
+    stranded,
+    allocation.release
   );
 }
 
@@ -861,17 +933,20 @@ function rasterizePolygonMask(
   contours: Point[][],
   width: number,
   height: number,
-  stranded?: StrandedCanvasSink
+  stranded?: StrandedCanvasSink,
+  allocate?: SelectionCanvasAllocator
 ): RasterizedPolygonMask {
   const validContours = contours.filter((contour) => contour.length >= 3);
   if (validContours.length === 0 || width === 0 || height === 0) {
     return { values: new Uint8Array(width * height), preservesCoverage: false };
   }
 
-  const canvas = createSelectionCanvas(width, height, stranded);
+  const allocation = createSelectionCanvasAllocation(width, height, stranded, allocate);
+  const canvas = allocation.canvas;
   // Only `mask`, a copy, leaves this block, so the canvas is given back before the CPU fallback allocates and loops.
   try {
     const ctx = getSelectionCanvasContext(canvas);
+    let nativeMask: RasterizedPolygonMask | undefined;
 
     if (ctx) {
       try {
@@ -888,14 +963,19 @@ function rasterizePolygonMask(
         for (let i = 0; i < mask.length; i++) {
           mask[i] = imageData.data[i * 4 + 3];
         }
-
-        return { values: mask, preservesCoverage: true };
+        nativeMask = { values: mask, preservesCoverage: true };
       } catch {
         // Fall through to CPU rasterization for tests and reduced canvas environments.
       }
     }
+
+    // Custody failures are not unsupported-readback failures and must never authorize the CPU fallback.
+    if (nativeMask) {
+      allocation.confirm();
+      return nativeMask;
+    }
   } finally {
-    releaseOrStrand(canvas, stranded);
+    allocation.release();
   }
 
   const mask = new Uint8Array(width * height);
@@ -910,7 +990,7 @@ function rasterizePolygonMask(
 
 function rasterizePackedMaskCoverage(
   mask: RasterSelectionMask,
-  packed: Uint8Array,
+  isSelected: (x: number, y: number) => boolean,
   origin: Point,
   width: number,
   height: number
@@ -939,7 +1019,7 @@ function rasterizePackedMaskCoverage(
         if (overlapY === 0) continue;
 
         for (let sourceX = firstSourceX; sourceX <= lastSourceX; sourceX += 1) {
-          if (!isRasterSelectionPixelSelected(mask, packed, sourceX, sourceY)) continue;
+          if (!isSelected(sourceX, sourceY)) continue;
           const overlapX = Math.max(0, Math.min(sourceRight, sourceX + 1) - Math.max(sourceLeft, sourceX));
           coverage += overlapX * overlapY;
         }
@@ -952,12 +1032,23 @@ function rasterizePackedMaskCoverage(
   return { values, preservesCoverage: true };
 }
 
-function chamferDistanceFromSeeds(seedMask: Uint8Array, width: number, height: number): Float32Array {
+/**
+ * Each pixel's chamfer distance to the nearest seed, a pixel whose coverage byte is within `lowest`..`highest`. A pixel
+ * past the end of `coverage` has no byte (it compares false both ways) and is never a seed.
+ */
+function chamferDistanceFromSeeds(
+  coverage: Uint8Array,
+  width: number,
+  height: number,
+  lowest: number,
+  highest: number
+): Float32Array {
   const distance = new Float32Array(width * height);
   const infinity = 1_000_000;
 
   for (let i = 0; i < distance.length; i++) {
-    distance[i] = seedMask[i] ? 0 : infinity;
+    const byte = coverage[i]!;
+    distance[i] = byte >= lowest && byte <= highest ? 0 : infinity;
   }
 
   for (let y = 0; y < height; y++) {
@@ -1009,13 +1100,14 @@ export function alphaFromSignedDistance(signedDistance: number, featherRadius: n
   return Math.round(smoothStep(t) * 255);
 }
 
-export function createFeatheredAlphaMask(
+function featherAlphaMask(
   binaryMask: Uint8Array,
   width: number,
   height: number,
   featherRadius: number,
-  antiAlias = true,
-  preservesCoverage = false
+  antiAlias: boolean,
+  preservesCoverage: boolean,
+  ownsBinaryMask: boolean
 ): Uint8Array {
   // Canvas read-back stores coverage as 0-255 alpha, while the CPU fallback deliberately
   // remains a 0/1 mask. The explicit flag keeps a canvas pixel with alpha 1 distinguishable
@@ -1026,9 +1118,9 @@ export function createFeatheredAlphaMask(
   // subpixel edge. A hard mask is already exact; allocating two Float32 distance
   // planes for a large raster selection would multiply its memory cost needlessly.
   if (Math.max(0, featherRadius) === 0) {
-    const hardMask = new Uint8Array(binaryMask.length);
+    const hardMask = ownsBinaryMask ? binaryMask : new Uint8Array(binaryMask.length);
     if (useCoverage && antiAlias) {
-      hardMask.set(binaryMask);
+      if (hardMask !== binaryMask) hardMask.set(binaryMask);
     } else {
       for (let index = 0; index < binaryMask.length; index += 1) {
         hardMask[index] = useCoverage ? (binaryMask[index] >= 128 ? 255 : 0) : binaryMask[index] ? 255 : 0;
@@ -1037,22 +1129,11 @@ export function createFeatheredAlphaMask(
     return hardMask;
   }
 
-  const outsideSeeds = new Uint8Array(binaryMask.length);
-  const insideSeeds = new Uint8Array(binaryMask.length);
-
-  for (let i = 0; i < binaryMask.length; i++) {
-    if (useCoverage) {
-      insideSeeds[i] = binaryMask[i] === 255 ? 1 : 0;
-      outsideSeeds[i] = binaryMask[i] === 0 ? 1 : 0;
-    } else {
-      insideSeeds[i] = binaryMask[i];
-      outsideSeeds[i] = binaryMask[i] ? 0 : 1;
-    }
-  }
-
-  const distanceToOutside = chamferDistanceFromSeeds(outsideSeeds, width, height);
-  const distanceToInside = chamferDistanceFromSeeds(insideSeeds, width, height);
-  const alphaMask = new Uint8Array(binaryMask.length);
+  // A byte of 0 is outside. Of a coverage mask only a full byte is inside; of the 0/1 fallback, any set one.
+  const distanceToOutside = chamferDistanceFromSeeds(binaryMask, width, height, 0, 0);
+  const distanceToInside = chamferDistanceFromSeeds(binaryMask, width, height, useCoverage ? 255 : 1, 255);
+  // Each pixel below reads only its own coverage and the finished distance planes, so the result may replace it.
+  const alphaMask = ownsBinaryMask ? binaryMask : new Uint8Array(binaryMask.length);
 
   for (let i = 0; i < binaryMask.length; i++) {
     const coverage = binaryMask[i] / 255;
@@ -1066,6 +1147,18 @@ export function createFeatheredAlphaMask(
   }
 
   return alphaMask;
+}
+
+/** The alpha of a coverage mask its caller keeps: a new array. */
+export function createFeatheredAlphaMask(
+  binaryMask: Uint8Array,
+  width: number,
+  height: number,
+  featherRadius: number,
+  antiAlias = true,
+  preservesCoverage = false
+): Uint8Array {
+  return featherAlphaMask(binaryMask, width, height, featherRadius, antiAlias, preservesCoverage, false);
 }
 
 /**
@@ -1082,21 +1175,35 @@ export function createSelectionAlphaMask(
   const height = Math.max(0, Math.floor(size.height));
   const rasterMask = Array.isArray(selection) ? undefined : selection.rasterMask;
   const points = Array.isArray(selection) ? selection : selection.points;
-  const packed = rasterMask
-    ? decodeRasterSelectionMask({ width: rasterMask.width, height: rasterMask.height, data: rasterMask.data })
+  const isSelected = rasterMask
+    ? readRasterSelectionMask({ width: rasterMask.width, height: rasterMask.height, data: rasterMask.data })
     : null;
   const rasterized =
-    rasterMask && packed
-      ? rasterizePackedMaskCoverage(rasterMask, packed, rasterMask, width, height)
+    rasterMask && isSelected
+      ? rasterizePackedMaskCoverage(rasterMask, isSelected, rasterMask, width, height)
       : rasterizePolygonMask(selectionPointPathsToContours(points), width, height);
-  return createFeatheredAlphaMask(
+  // The coverage was rasterized just above and nothing else holds it.
+  return featherAlphaMask(
     rasterized.values,
     width,
     height,
     featherRadius,
     antiAlias,
-    rasterized.preservesCoverage
+    rasterized.preservesCoverage,
+    true
   );
+}
+
+/**
+ * The region `createSelectionRegionMask` would allocate for a packed mask, found without allocating anything; `null` when
+ * the mask reaches no pixel of the raster.
+ */
+export function rasterSelectionRegionBounds(
+  mask: PositionedRasterSelectionMask,
+  featherRadius: number,
+  size: Size
+): Pos | null {
+  return getMaskedCopyBounds(rectContour(mask, mask), featherRadius, size);
 }
 
 /**
@@ -1124,14 +1231,14 @@ export function createSelectionRegionMask(
     );
   }
 
-  const packed = rasterMask
-    ? decodeRasterSelectionMask({ width: rasterMask.width, height: rasterMask.height, data: rasterMask.data })
+  const isSelected = rasterMask
+    ? readRasterSelectionMask({ width: rasterMask.width, height: rasterMask.height, data: rasterMask.data })
     : null;
   const rasterized =
-    rasterMask && packed
+    rasterMask && isSelected
       ? rasterizePackedMaskCoverage(
           rasterMask,
-          packed,
+          isSelected,
           { x: rasterMask.x - bounds.x, y: rasterMask.y - bounds.y },
           bounds.width,
           bounds.height
@@ -1139,13 +1246,14 @@ export function createSelectionRegionMask(
       : rasterizeContoursInRegion(contours, bounds);
   return {
     bounds,
-    alpha: createFeatheredAlphaMask(
+    alpha: featherAlphaMask(
       rasterized.values,
       bounds.width,
       bounds.height,
       featherRadius,
       antiAlias,
-      rasterized.preservesCoverage
+      rasterized.preservesCoverage,
+      true
     ),
   };
 }
@@ -1192,12 +1300,14 @@ export function copyFeatheredPolygonSelectionToCanvas(
     imageSize,
     sourceScale = IDENTITY_SELECTION_SOURCE_SCALE,
     stranded,
+    allocate,
   }: {
     antiAlias?: boolean;
     featherRadius?: number;
     imageSize?: Size;
     sourceScale?: SelectionSourceScale;
     stranded?: StrandedCanvasSink;
+    allocate?: SelectionCanvasAllocator;
   } = {}
 ): SelectionCanvasSnapshot | null {
   if (points.length < 3) {
@@ -1211,18 +1321,19 @@ export function copyFeatheredPolygonSelectionToCanvas(
   return copyMaskedRegionToCanvas(
     sourceCanvas,
     bounds,
-    { antiAlias, featherRadius, sourceScale, operation: 'copyFeatheredPolygonSelectionToCanvas', stranded },
-    () => rasterizeContoursInRegion([points], bounds, stranded)
+    { antiAlias, featherRadius, sourceScale, operation: 'copyFeatheredPolygonSelectionToCanvas', stranded, allocate },
+    () => rasterizeContoursInRegion([points], bounds, stranded, allocate)
   );
 }
 
 function rasterizeContoursInRegion(
   contours: Point[][],
   { x, y, width, height }: Pos,
-  stranded?: StrandedCanvasSink
+  stranded?: StrandedCanvasSink,
+  allocate?: SelectionCanvasAllocator
 ): RasterizedPolygonMask {
   const relativeContours = contours.map((contour) => contour.map((point) => ({ x: point.x - x, y: point.y - y })));
-  return rasterizePolygonMask(relativeContours, width, height, stranded);
+  return rasterizePolygonMask(relativeContours, width, height, stranded, allocate);
 }
 
 /**
@@ -1240,12 +1351,14 @@ function copyMaskedRegionToCanvas(
     operation,
     sourceScale,
     stranded,
+    allocate,
   }: {
     antiAlias: boolean;
     featherRadius: number;
     operation: string;
     sourceScale: SelectionSourceScale;
     stranded?: StrandedCanvasSink;
+    allocate?: SelectionCanvasAllocator;
   },
   rasterize: () => RasterizedPolygonMask
 ): SelectionCanvasSnapshot | null {
@@ -1261,24 +1374,27 @@ function copyMaskedRegionToCanvas(
     return null;
   }
 
-  const destCanvas = createSelectionCanvas(width, height, stranded);
+  const allocation = createSelectionCanvasAllocation(width, height, stranded, allocate);
+  const destCanvas = allocation.canvas;
   return drawnOrReleased(
     destCanvas,
     () => {
       const ctx = getSelectionCanvasContext(destCanvas);
-      if (!ctx) return unavailableSelectionCanvasContext(operation, destCanvas, stranded);
+      if (!ctx) return unavailableSelectionCanvasContext(operation, destCanvas, stranded, allocation.release);
 
       drawSelectionSourceRegion(ctx, sourceCanvas, bounds, sourceScale);
 
       const imageData = ctx.getImageData(0, 0, width, height);
       const mask = rasterize();
-      const alphaMask = createFeatheredAlphaMask(
+      // Every caller rasterizes a mask of its own for this copy and keeps none, so the alpha is written into it.
+      const alphaMask = featherAlphaMask(
         mask.values,
         width,
         height,
         featherRadius,
         antiAlias,
-        mask.preservesCoverage
+        mask.preservesCoverage,
+        true
       );
 
       for (let i = 0; i < alphaMask.length; i++) {
@@ -1287,10 +1403,12 @@ function copyMaskedRegionToCanvas(
       }
 
       ctx.putImageData(imageData, 0, 0);
+      allocation.confirm();
 
       return { bitmap: destCanvas, pos: bounds };
     },
-    stranded
+    stranded,
+    allocation.release
   );
 }
 
@@ -1299,23 +1417,28 @@ export function copyRectSelectionToCanvas(
   rect: RectXYSorted,
   imageSize: Size,
   sourceScale: SelectionSourceScale = IDENTITY_SELECTION_SOURCE_SCALE,
-  stranded?: StrandedCanvasSink
+  stranded?: StrandedCanvasSink,
+  allocate?: SelectionCanvasAllocator
 ): SelectionCanvasSnapshot | null {
   const { x, y, width, height } = trimRect(sortRect(rect), imageSize);
   if (width <= 0 || height <= 0) return null;
 
-  const destCanvas = createSelectionCanvas(width, height, stranded);
+  const allocation = createSelectionCanvasAllocation(width, height, stranded, allocate);
+  const destCanvas = allocation.canvas;
   return drawnOrReleased(
     destCanvas,
     () => {
       const ctx = getSelectionCanvasContext(destCanvas);
-      if (!ctx) return unavailableSelectionCanvasContext('copyRectSelectionToCanvas', destCanvas, stranded);
+      if (!ctx)
+        return unavailableSelectionCanvasContext('copyRectSelectionToCanvas', destCanvas, stranded, allocation.release);
 
       drawSelectionSourceRegion(ctx, sourceCanvas, { x, y, width, height }, sourceScale);
+      allocation.confirm();
 
       return { bitmap: destCanvas, pos: { x, y, width, height } };
     },
-    stranded
+    stranded,
+    allocation.release
   );
 }
 
@@ -1334,7 +1457,7 @@ function rectContour({ x, y }: Point, { width, height }: Size): Point[] {
  * Every mask is feathered from the pixels selected inside the document, so a selection that lies
  * wholly outside it has no halo either, however close it is.
  */
-function getMaskedCopyBounds(outline: Point[], featherRadius: number, imageSize: Size): Pos | null {
+export function getMaskedCopyBounds(outline: Point[], featherRadius: number, imageSize: Size): Pos | null {
   if (!getSelectionCanvasBounds(outline, 0, imageSize)) return null;
   return getSelectionCanvasBounds(outline, Math.ceil(Math.max(0, featherRadius)), imageSize);
 }
@@ -1361,7 +1484,8 @@ export function copySelectionToCanvas(
   selection: Selection,
   imageSize: Size,
   sourceScale: SelectionSourceScale = IDENTITY_SELECTION_SOURCE_SCALE,
-  stranded?: StrandedCanvasSink
+  stranded?: StrandedCanvasSink,
+  allocate?: SelectionCanvasAllocator
 ): SelectionCanvasSnapshot | null {
   if (!sourceCanvas) return null;
   if (!Number.isFinite(sourceScale.x) || sourceScale.x <= 0 || !Number.isFinite(sourceScale.y) || sourceScale.y <= 0) {
@@ -1376,15 +1500,22 @@ export function copySelectionToCanvas(
   const isFeathered = featherRadius > 0;
 
   if (selection.geometry === 'rectangle' && !isFeathered) {
-    return copyRectSelectionToCanvas(sourceCanvas, getSelectionRect(selection), imageSize, sourceScale, stranded);
+    return copyRectSelectionToCanvas(
+      sourceCanvas,
+      getSelectionRect(selection),
+      imageSize,
+      sourceScale,
+      stranded,
+      allocate
+    );
   }
 
-  const maskOptions = { antiAlias: selectionAntiAlias(selection), featherRadius, sourceScale, stranded };
+  const maskOptions = { antiAlias: selectionAntiAlias(selection), featherRadius, sourceScale, stranded, allocate };
 
   if (selection.geometry !== 'rectangle' && selection.rasterMask) {
     const { rasterMask, pos } = selection;
-    const packed = decodeRasterSelectionMask(rasterMask);
-    if (!packed) return null;
+    const isSelected = readRasterSelectionMask(rasterMask);
+    if (!isSelected) return null;
 
     const bounds = getMaskedCopyBounds(rectContour(pos, rasterMask), featherRadius, imageSize);
     if (!bounds) return null;
@@ -1396,7 +1527,7 @@ export function copySelectionToCanvas(
       () =>
         rasterizePackedMaskCoverage(
           rasterMask,
-          packed,
+          isSelected,
           { x: pos.x - bounds.x, y: pos.y - bounds.y },
           bounds.width,
           bounds.height
@@ -1419,7 +1550,7 @@ export function copySelectionToCanvas(
       sourceCanvas,
       bounds,
       { ...maskOptions, operation: 'copyFeatheredSelectionToCanvas' },
-      () => rasterizeContoursInRegion(contours, bounds, stranded)
+      () => rasterizeContoursInRegion(contours, bounds, stranded, allocate)
     );
   }
 
@@ -1430,7 +1561,7 @@ export function copySelectionToCanvas(
     });
   }
 
-  return copyPolygonContoursSelectionToCanvas(sourceCanvas, contours, { imageSize, sourceScale, stranded });
+  return copyPolygonContoursSelectionToCanvas(sourceCanvas, contours, { imageSize, sourceScale, stranded, allocate });
 }
 
 /**

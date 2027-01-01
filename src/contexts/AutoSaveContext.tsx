@@ -59,6 +59,9 @@ const STARTUP_CHECK_WAIT_MS = 10_000;
 const SLOT_NOTICE_GRACE_MS = 1500;
 const SLOT_WAITING_NOTICE =
   'Another editor tab keeps the recovery copy, so this tab does not autosave. Saving and editing are not affected. This tab takes over autosave when that tab is closed.';
+// PEWORK-1604: the tab owns the slot but its start-up read has gone unanswered, or kept failing, past the visible wait.
+export const RECOVERY_UNRESOLVED_NOTICE =
+  'Automatic recovery saving is paused while the existing recovery copy is checked. Save your work manually.';
 const SLOT_UNSUPPORTED_NOTICE =
   'This browser cannot give one tab the recovery copy exclusively, so nothing is autosaved here. Saving and editing are not affected.';
 /**
@@ -91,6 +94,8 @@ class AutosaveNoLongerWantedError extends Error {
 }
 // Shown on the recovery prompt when retiring a replaced document's copy failed (PEWORK-1067).
 const RETIRE_FAILED_MESSAGE = 'Could not clear the recovery copy of the replaced document. Please try again.';
+// Said when Recover finds that the offered copy is no longer stored (PEWORK-2050).
+const COPY_GONE_NOTICE = 'The recovery copy is no longer stored, so nothing was recovered.';
 
 /** Whether two records describe the same stored copy, not merely the same document. */
 function sameAutosaveCopy(left: AutosaveMetadata, right: AutosaveMetadata): boolean {
@@ -329,7 +334,22 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
   // without it; reading the slot is not asked for before it either (see the start-up effect). Without autosave
   // storage there is nothing to own.
   const slotGrantRef = useRef<SlotGrant | null>(null);
-  const [slotNotice, setSlotNotice] = useState<'waiting' | 'unsupported' | null>(null);
+  const [slotNotice, setSlotNotice] = useState<'waiting' | 'unsupported' | 'unresolved' | null>(null);
+  // PEWORK-1775: the notice can be put away, in this tab and for this warning only. A different warning, or the same one
+  // after recovery came back, is said again. Nothing about ownership or storage follows from it.
+  const [dismissedNotice, setDismissedNotice] = useState<typeof slotNotice>(null);
+  if (dismissedNotice !== null && dismissedNotice !== slotNotice) setDismissedNotice(null);
+  // PEWORK-2050: put away by the user, or by the next offer.
+  const [copyGone, setCopyGone] = useState(false);
+  if (copyGone && autosaveMetadata) setCopyGone(false);
+  // A keyboard press takes focus to the control that replaces the one pressed. A pointer press does not, so that the
+  // next Space still pans the picture instead of pressing the chip.
+  const focusNoticeControl = useRef(false);
+  const takeNoticeFocus = useCallback((node: HTMLButtonElement | null) => {
+    if (!node || !focusNoticeControl.current) return;
+    focusNoticeControl.current = false;
+    node.focus();
+  }, []);
   // `grant` is what the caller captured when it began (before it encoded, asked or queued anything): only that grant, not
   // retired by the provider's teardown and still the owner, may use the slot. A remount makes a new grant and retires the
   // old one, so the new one cannot authorize what the old one began, even for the same document and dirty key.
@@ -422,7 +442,9 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
         (record) => {
           if (cancelled) return;
           clearTimeout(waitTimer);
+          if (unresolvedTimer) clearTimeout(unresolvedTimer);
           setIsCheckingAutosave(false);
+          setSlotNotice((current) => (current === 'unresolved' ? null : current));
           if (record) {
             // A found copy keeps the hold until the save effect has decided it (see `decideHoldRef`). It is raised here too: a
             // replay of the provider's effects reads again after an earlier decision lowered it, and a copy that is on offer
@@ -453,9 +475,12 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     const grant: SlotGrant = { ownership, retired: false };
     slotGrantRef.current = grant;
     let started = false;
+    let unresolvedTimer: ReturnType<typeof setTimeout> | null = null;
     const begin = () => {
       if (started || cancelled) return;
       started = true;
+      // Its own timer: a failed read ends the visible wait at once, and a quick retry should say nothing.
+      unresolvedTimer = setTimeout(() => setSlotNotice('unresolved'), STARTUP_CHECK_WAIT_MS);
       check();
     };
     const stopListening = ownership.subscribe((next) => {
@@ -494,6 +519,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
       grant.retired = true;
       stopListening();
       if (noticeTimer) clearTimeout(noticeTimer);
+      if (unresolvedTimer) clearTimeout(unresolvedTimer);
       clearTimeout(waitTimer);
       if (retryTimer) clearTimeout(retryTimer);
       // The slot is given back only behind every operation of this tab already queued: the lock is what says that they
@@ -620,6 +646,9 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
         }
       }
     }
+    // Once the copy is settled, a finished import no longer quiets the warning: the offer may stand, or return, over
+    // unsaved work that is not being saved.
+    if (finishedImport && !pendingImportRef.current) setFinishedImport(null);
 
     // A replaced document's copy is retired now, also when the replacement is itself unsaved work (File > New starts
     // dirty): waiting for the replacement's first write left the discarded copy in the slot for up to 11 s, and a
@@ -740,6 +769,9 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     setRecoveryHold,
     finishedImport,
     workspace,
+    // Only to run again when Recover found the copy gone: the offer and the hold may both be down already, and work
+    // whose save came up during that read is still waiting (PEWORK-2050).
+    copyGone,
   ]);
 
   /** True while a History navigation of the current document has moved the state but not yet had its pixels accepted. */
@@ -1038,6 +1070,8 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     // Another tab's newer checkpoint replaced the offered copy while the offer was open: it is shown instead, and nothing of
     // the offered copy is opened, replaced or deleted (PEWORK-95).
     let refreshedOffer: AutosaveMetadata | null = null;
+    // The read answered this very click and found no copy at all (PEWORK-2050).
+    let offeredIsGone = false;
     // A request that a newer replacement overtook, or that the provider's teardown ended, decodes nothing: the copy and its
     // offer stay as they were (PEWORK-95).
     let abandoned = false;
@@ -1063,9 +1097,15 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     let importOutcome: ReturnType<typeof outcomeOf>;
     try {
       const record = await loadAutosave();
-      if (!record) copyUnopened = false;
       // Parked, overtaken or torn down while the copy was read: decode nothing.
-      if (!record || !isWanted()) return;
+      const wanted = isWanted();
+      if (!record) {
+        // A completed read found nothing (a failed one throws, and keeps the offer and its hold).
+        copyUnopened = false;
+        offeredIsGone = wanted;
+        return;
+      }
+      if (!wanted) return;
       // The question and the click were about the copy on offer, not about whatever the slot holds by now.
       if (!sameAutosaveCopy(record.metadata, offered)) {
         refreshedOffer = record.metadata;
@@ -1139,6 +1179,15 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
         // The newer copy was never in view, so nothing may write over it until the user has answered for it.
         holdUnseenCopy();
         setAutosaveMetadata(refreshedOffer);
+      } else if (offeredIsGone) {
+        // Nothing is stored for the hold to protect. The offer goes, and so does what this tab thought it had stored, so
+        // work held back meanwhile is written without waiting for another edit.
+        autosaveGenerationRef.current += 1;
+        storedVersionRef.current = null;
+        lastSavedVersionRef.current = null;
+        setAutosaveMetadata(null);
+        setRecoveryHold(false);
+        setCopyGone(true);
       } else if (copyUnopened && offerTakenDownRef.current && mayUseSlot(grant)) {
         // Not for a grant that has ended (the provider was torn down, or its effects were replayed under a new grant): the
         // slot is read again by whoever holds it now, which offers a found copy under the hold (see the start-up read).
@@ -1227,13 +1276,66 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
   return (
     <AutoSaveContext.Provider value={value}>
       {children}
-      {slotNotice && (
-        <div
-          role="status"
-          data-testid="autosave-slot-notice"
-          className="pointer-events-none fixed bottom-[72px] left-3 z-[1040] max-w-sm rounded border md:bottom-3 border-gray-300 bg-white px-3 py-2 text-sm text-gray-800 shadow dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100"
-        >
-          {slotNotice === 'waiting' ? SLOT_WAITING_NOTICE : SLOT_UNSUPPORTED_NOTICE}
+      {/* On a phone the bottom holds the tools and their options, and the top strip the command messages: the note goes
+          below those, over the picture. It also stacks under the options sheet (z-40), which on a short screen reaches up
+          to it. While it holds keyboard focus it comes to the front, so focus is never behind the sheet (PEWORK-1775). */}
+      {slotNotice &&
+        (dismissedNotice === slotNotice ? (
+          <button
+            type="button"
+            data-testid="autosave-slot-indicator"
+            data-own-enter
+            ref={takeNoticeFocus}
+            aria-label={`Autosave ${slotNotice === 'unresolved' ? 'paused' : 'off'} in this tab. Show why`}
+            onClick={(event) => {
+              focusNoticeControl.current = event.detail === 0;
+              setDismissedNotice(null);
+            }}
+            className="fixed top-28 left-1/2 z-[39] focus-visible:z-[1040] md:z-[1040] -translate-x-1/2 whitespace-nowrap rounded-full border border-gray-300 bg-white px-3 py-1 text-xs text-gray-800 shadow md:bottom-10 md:top-auto dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100"
+          >
+            Autosave {slotNotice === 'unresolved' ? 'paused' : 'off'}
+          </button>
+        ) : (
+          <div className="pointer-events-none fixed top-28 left-1/2 z-[39] has-[:focus-visible]:z-[1040] md:z-[1040] flex w-[min(24rem,calc(100vw-1.5rem))] -translate-x-1/2 items-start gap-2 rounded border border-gray-300 bg-white py-2 pl-3 pr-1 text-sm text-gray-800 shadow md:bottom-10 md:top-auto dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100">
+            <span role="status" data-testid="autosave-slot-notice" className="pointer-events-none">
+              {
+                {
+                  waiting: SLOT_WAITING_NOTICE,
+                  unsupported: SLOT_UNSUPPORTED_NOTICE,
+                  unresolved: RECOVERY_UNRESOLVED_NOTICE,
+                }[slotNotice]
+              }
+            </span>
+            {/* The one part of the note that takes a click: the rest lets it through to the editor. */}
+            <button
+              type="button"
+              aria-label="Dismiss autosave notice"
+              data-own-enter
+              ref={takeNoticeFocus}
+              onClick={(event) => {
+                focusNoticeControl.current = event.detail === 0;
+                setDismissedNotice(slotNotice);
+              }}
+              className="pointer-events-auto flex h-11 w-11 shrink-0 items-center justify-center rounded text-xl leading-none hover:bg-gray-100 md:h-8 md:w-8 dark:hover:bg-gray-700"
+            >
+              <span aria-hidden="true">×</span>
+            </button>
+          </div>
+        ))}
+      {copyGone && (
+        <div className="pointer-events-none fixed top-28 left-1/2 z-[39] has-[:focus-visible]:z-[1040] md:z-[1040] flex w-[min(24rem,calc(100vw-1.5rem))] -translate-x-1/2 items-start gap-2 rounded border border-gray-300 bg-white py-2 pl-3 pr-1 text-sm text-gray-800 shadow md:bottom-10 md:top-auto dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100">
+          <span role="status" data-testid="autosave-copy-gone-notice" className="pointer-events-none">
+            {COPY_GONE_NOTICE}
+          </span>
+          <button
+            type="button"
+            aria-label="Dismiss recovery notice"
+            data-own-enter
+            onClick={() => setCopyGone(false)}
+            className="pointer-events-auto flex h-11 w-11 shrink-0 items-center justify-center rounded text-xl leading-none hover:bg-gray-100 md:h-8 md:w-8 dark:hover:bg-gray-700"
+          >
+            <span aria-hidden="true">×</span>
+          </button>
         </div>
       )}
       {autosaveMetadata && !askingDiscard && (
@@ -1242,6 +1344,7 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
           recovering={recovering}
           busy={recovering || dismissing}
           dismissError={dismissError}
+          savingPaused={hasUnsavedWork && !finishedImport}
           onRecover={recoverFromAutosave}
           onDismiss={dismissAutosave}
         />

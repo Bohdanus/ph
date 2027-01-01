@@ -1,6 +1,17 @@
 import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
-import { announceForegroundRefusal, foregroundAdmits } from '../contexts/foreground-authority.ts';
-import { cancelDocumentOperation, isDocumentGestureOpen, resetDocumentGestures } from './document-gesture.ts';
+import {
+  announceForegroundRefusal,
+  foregroundAdmits,
+  foregroundPageOperationHeld,
+} from '../contexts/foreground-authority.ts';
+import {
+  cancelDocumentOperation,
+  isDocumentGestureOpen,
+  isDocumentOperationHeld,
+  refuseWhileOperationHeld,
+  resetDocumentGestures,
+} from './document-gesture.ts';
+import { isActivatableTarget } from '../util/activatable-target.ts';
 
 export type KeyboardShortcut = {
   key: string;
@@ -10,6 +21,7 @@ export type KeyboardShortcut = {
   preventDefault?: boolean;
   stopPropagation?: boolean;
   allowInInput?: boolean; // Default: false. Set to true for shortcuts that should work in input fields (tool commands, not text editing)
+  yieldToFocusedControl?: boolean; // Default: false. Leaves the key to a focused button or link, default action and all. For a bare `Enter` registration on a canvas tool.
   repeat?: boolean; // Default: false. Set to true for shortcuts that should re-fire while held (a zoom stepper, a scrub). The default is the safety property: one press is one intent. A `repeat: true` registration is resolved independently of the last-registered-wins rule used for the initial press, so a key already owned by a later registration will dispatch the earlier one while held.
   ctrl?: boolean;
   shift?: boolean;
@@ -111,7 +123,22 @@ export const KeyboardEventsProvider = ({ children }: { children: React.ReactNode
       const gestureOpenAtKeyDown = isDocumentGestureOpen();
       // A foreground decode holds the page (PEWORK-1749): a shortcut that would mutate the document is refused here, as it is while a
       // gesture is open, and the refusal is said. It cancels nothing: the Store would refuse the command either way.
-      const decodeHoldsPage = !foregroundAdmits();
+      // The same while a semantic command (a History command) holds the page, waiting for an earlier holder or not: the Store refuses
+      // what is not its own, so the shortcut is refused and said here, before any dispatch or draft commit (PEWORK-1672).
+      const decodeHoldsPage = !foregroundAdmits() || foregroundPageOperationHeld();
+      // The deliberate cancel of a pending edit (PEWORK-1633): an unrelated command no longer cancels it, so without this a worker
+      // that never answers would hold the document for the rest of the session. Not inside a text field, where Escape is that
+      // field's own, and not on auto-repeat. The key goes on to the registrations below, which this press still refuses.
+      // An Escape that another control already took (a menu or flyout closing, a dialog) is theirs, not this edit's.
+      if (
+        event.key === 'Escape' &&
+        !event.repeat &&
+        !event.defaultPrevented &&
+        isDocumentOperationHeld() &&
+        !isEditableTarget(event.target)
+      ) {
+        cancelDocumentOperation();
+      }
 
       for (let i = shortcuts.length - 1; i >= 0; i--) {
         const shortcut = shortcuts[i]();
@@ -140,21 +167,23 @@ export const KeyboardEventsProvider = ({ children }: { children: React.ReactNode
         // pointer, applied to the keyboard channel where it was missing.
         if (shortcut.mutatesDocument !== false && (gestureOpenAtKeyDown || decodeHoldsPage)) {
           // A pending asynchronous edit (PH-03) holds the claim after pointer-up. A shortcut that
-          // would have mutated the document means "not that edit": cancel it now rather than make
-          // the key wait on a worker. The key itself is still refused, never queued or replayed,
-          // for the reason above: the right undo target is not decided until the edit is gone.
+          // would have mutated the document is refused and said, and the edit is left running: it
+          // is the edit the user already asked for, and only Escape cancels it. The key is never
+          // queued or replayed, for the reason above: the right undo target is not decided until
+          // the edit has settled.
           if (
             !event.repeat &&
             (shortcut.allowInInput || !isEditableTarget(event.target)) &&
             matchesShortcut(event, shortcut)
           ) {
-            if (gestureOpenAtKeyDown) cancelDocumentOperation();
+            if (gestureOpenAtKeyDown) refuseWhileOperationHeld();
             else announceForegroundRefusal();
           }
           continue;
         }
 
         if (!shortcut.allowInInput && isEditableTarget(event.target)) continue;
+        if (shortcut.yieldToFocusedControl && isActivatableTarget(event.target)) continue;
 
         if (!matchesShortcut(event, shortcut)) continue;
 

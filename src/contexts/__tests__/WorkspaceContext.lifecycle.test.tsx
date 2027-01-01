@@ -151,22 +151,23 @@ describe('editor workspace owner: closing while the store is busy', () => {
     expect(owner.workspace.getSnapshot().sessions.map((s) => s.data.documentId)).toEqual(['a', 'b']);
   });
 
-  it('a parked photo that became the active one while the user decided is stale-target, still open and still live', async () => {
+  it('a parked Close owns consent and refuses a competing Switch before publication', async () => {
     const { result, owner, aId } = twoPhotos();
-    let answer!: (value: 'discard') => void;
+    let answer!: (value: 'cancel') => void;
     const pending = owner.closePhoto(
       aId,
       () =>
-        new Promise<'discard'>((resolve) => {
+        new Promise<'cancel'>((resolve) => {
           answer = resolve;
         })
     );
     await act(async () => {
-      await expect(owner.workspace.switchTo(aId)).resolves.toEqual({ ok: true });
+      await expect(owner.workspace.switchTo(aId)).resolves.toEqual({ ok: false, reason: 'busy' });
     });
-    expect(result.current.store.getCurrentState().documentId).toBe('a');
-    answer('discard');
-    await expect(pending).resolves.toEqual({ ok: false, reason: 'stale-target' });
+    expect(result.current.store.getCurrentState().documentId).toBe('b');
+    answer('cancel');
+    await expect(pending).resolves.toEqual({ ok: false, reason: 'cancelled' });
+    await act(async () => expect(await owner.workspace.switchTo(aId)).toEqual({ ok: true }));
     expect(owner.workspace.getSnapshot().sessions.map((s) => s.data.documentId)).toEqual(['a', 'b']);
     expect(result.current.store.getCurrentState().documentId).toBe('a');
   });

@@ -22,6 +22,7 @@ import { canvasToDocumentPoint, documentFrameFromSize } from '../../contexts/doc
 import { clearCanvasBackingStore } from '../../util/canvas.ts';
 import { releaseCanvas } from '../../util/release-canvas.ts';
 import { getActiveSelection } from '../../util/selection.ts';
+import { isTileOutsideSupport, paintSelectionSupport, type SelectionSupport } from './selection-tile-support.ts';
 
 /**
  * What the footer says when a finished stroke is refused (a stale document, another document gesture, an
@@ -34,12 +35,54 @@ const STROKE_REFUSED: RasterCommandRefusal = Object.freeze({
 
 const SELECTION_MASK_TILE_SIZE = 256;
 const PREVIEW_ALPHA_READBACK_TILE_SIZE = 256;
+/** Small enough that an antialiased clip's coverage of the next device pixel rounds to nothing. */
+const TILE_CLIP_SLACK = 1 / 1024;
 
 function retireSelectionMaskTiles(cache: Map<string, OffscreenCanvas>) {
   if (cache.size === 0) return;
   const tiles = new Set(cache.values());
   cache.clear();
   for (const tile of tiles) releaseCanvas(tile);
+}
+
+/**
+ * One run of device pixels of a mask tile along one axis. A `null` texel means the scaled tile covers each
+ * pixel whole; otherwise the run is one pixel on a tile edge, which takes that texel at full coverage.
+ */
+type TileSpan = Readonly<{ start: number; length: number; texel: number | null }>;
+
+/**
+ * Split one axis of a tile into whole device pixels. A pixel belongs to the tile that holds its center, so
+ * neighboring tiles never share one: two antialiased clips of a shared pixel leave part of the stroke behind
+ * even where the selection is empty (PEWORK-2064).
+ *
+ * `backingEnd` is the canvas width or height, given for a tile that reaches the document edge. The canvas was
+ * sized with the ratio as a double and the transform reports it in single precision, so the tile's own edge can
+ * round to one pixel short of the canvas.
+ */
+function tileDeviceSpans(
+  origin: number,
+  size: number,
+  scale: number,
+  offset: number,
+  backingEnd: number | null
+): TileSpan[] {
+  const low = origin * scale + offset;
+  const high = (origin + size) * scale + offset;
+  const start = Math.round(low);
+  const end = backingEnd === null ? Math.round(high) : Math.min(backingEnd, Math.round(high) + 1);
+  const wholeStart = Math.min(Math.max(Math.ceil(low), start), end);
+  const wholeEnd = Math.max(Math.min(Math.floor(high), end), wholeStart);
+  const edgePixel = (pixel: number): TileSpan => {
+    const texel = Math.floor((pixel + 0.5 - offset) / scale) - origin;
+    return { start: pixel, length: 1, texel: Math.min(Math.max(texel, 0), size - 1) };
+  };
+
+  const spans: TileSpan[] = [];
+  for (let pixel = start; pixel < wholeStart; pixel += 1) spans.push(edgePixel(pixel));
+  if (wholeEnd > wholeStart) spans.push({ start: wholeStart, length: wholeEnd - wholeStart, texel: null });
+  for (let pixel = wholeEnd; pixel < end; pixel += 1) spans.push(edgePixel(pixel));
+  return spans;
 }
 
 function reportPreviewCleanupFailure(error: unknown) {
@@ -71,6 +114,63 @@ function paintInSavedContext(ctx: CanvasRenderingContext2D, paint: () => void) {
     throw error;
   }
   ctx.restore();
+}
+
+/**
+ * The logical range of the tiles that own a backing pixel which `from`..`to` touches. Below a scale of 1 a
+ * pixel reaching into the range can belong to the tile next to it, so the logical bounds alone miss it.
+ */
+function tileRange(from: number, to: number, scale: number, offset: number, limit: number) {
+  const firstTouched = (Math.floor(from * scale + offset) - offset) / scale;
+  return {
+    first: Math.floor(firstTouched / SELECTION_MASK_TILE_SIZE) * SELECTION_MASK_TILE_SIZE,
+    end: Math.min(limit, (Math.ceil(to * scale + offset) - offset) / scale),
+  };
+}
+
+/** Keep the preview pixels of one device run of a tile only as far as the tile's mask covers them. */
+function clipPreviewRun(
+  ctx: CanvasRenderingContext2D,
+  tile: OffscreenCanvas,
+  origin: Point,
+  column: TileSpan,
+  row: TileSpan,
+  scale: DOMMatrix,
+  slack: number
+) {
+  paintInSavedContext(ctx, () => {
+    // Porter-Duff destination-in is unbounded: without this clip each draw would clear destination
+    // pixels outside its own rectangle and erase prior tiles. It is set in whole device pixels.
+    // Where the tile's own edges fall between pixels, the slack keeps the clip antialiased as before:
+    // a hard clip makes Chrome pick other mask texels where a pixel center lands between two of them.
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.beginPath();
+    ctx.rect(column.start - slack, row.start - slack, column.length + slack * 2, row.length + slack * 2);
+    ctx.clip();
+    const wholeX = column.texel === null;
+    const wholeY = row.texel === null;
+    // A whole run keeps the preview's own scale on its axis; an edge pixel is addressed directly.
+    ctx.setTransform(wholeX ? scale.a : 1, 0, 0, wholeY ? scale.d : 1, wholeX ? scale.e : 0, wholeY ? scale.f : 0);
+    ctx.globalCompositeOperation = 'destination-in';
+    ctx.globalAlpha = 1;
+    if (wholeX && wholeY) {
+      ctx.drawImage(tile, origin.x, origin.y);
+      return;
+    }
+    const sourceWidth = wholeX ? tile.width : 1;
+    const sourceHeight = wholeY ? tile.height : 1;
+    ctx.drawImage(
+      tile,
+      column.texel ?? 0,
+      row.texel ?? 0,
+      sourceWidth,
+      sourceHeight,
+      wholeX ? origin.x : column.start,
+      wholeY ? origin.y : row.start,
+      sourceWidth,
+      sourceHeight
+    );
+  });
 }
 
 /**
@@ -153,6 +253,8 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
   const sprayStrokeActiveRef = useRef(false);
   const frameRequested = useRef<{ id: number } | null>(null);
   const strokeSelectionRef = useRef<PaintSelectionSnapshot | null>(null);
+  /** Document-space bounds of the captured selection's coverage; `null` builds a mask for every tile. */
+  const strokeSupportRef = useRef<SelectionSupport | null>(null);
   const selectionMaskTilesRef = useRef<Map<string, OffscreenCanvas>>(new Map());
   /**
    * The pointer id this component's own claim was taken with. The cancel handler and the unmount
@@ -183,6 +285,7 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
     currentPointRef.current = null;
     sprayStartedAtRef.current = null;
     strokeSelectionRef.current = null;
+    strokeSupportRef.current = null;
     retireSelectionMaskTiles(selectionMaskTilesRef.current);
   }, [cancelDrawingFrame]);
 
@@ -221,15 +324,17 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
     }
   };
 
+  const selectionMaskTileSize = (tileX: number, tileY: number) => ({
+    width: Math.min(SELECTION_MASK_TILE_SIZE, totalSize.width - tileX),
+    height: Math.min(SELECTION_MASK_TILE_SIZE, totalSize.height - tileY),
+  });
+
   const getSelectionMaskTile = (selection: PaintSelectionSnapshot, tileX: number, tileY: number): OffscreenCanvas => {
     const key = `${tileX}:${tileY}`;
     const cached = selectionMaskTilesRef.current.get(key);
     if (cached) return cached;
 
-    const tileSize = {
-      width: Math.min(SELECTION_MASK_TILE_SIZE, totalSize.width - tileX),
-      height: Math.min(SELECTION_MASK_TILE_SIZE, totalSize.height - tileY),
-    };
+    const tileSize = selectionMaskTileSize(tileX, tileY);
     const documentOrigin = canvasToDocumentPoint({ x: tileX, y: tileY }, documentFrame);
     const snapshot = rebasePaintSelectionSnapshot(selection, documentOrigin);
     const canvas = createSelectionMaskCanvas(snapshot, tileSize);
@@ -251,21 +356,39 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
       return;
     }
 
-    const firstTileX = Math.floor(left / SELECTION_MASK_TILE_SIZE) * SELECTION_MASK_TILE_SIZE;
-    const firstTileY = Math.floor(top / SELECTION_MASK_TILE_SIZE) * SELECTION_MASK_TILE_SIZE;
-    for (let tileY = firstTileY; tileY < bottom; tileY += SELECTION_MASK_TILE_SIZE) {
-      for (let tileX = firstTileX; tileX < right; tileX += SELECTION_MASK_TILE_SIZE) {
+    const support = strokeSupportRef.current;
+    const scale = ctx.getTransform();
+    const across = tileRange(left, right, scale.a, scale.e, totalSize.width);
+    const down = tileRange(top, bottom, scale.d, scale.f, totalSize.height);
+    for (let tileY = down.first; tileY < down.end; tileY += SELECTION_MASK_TILE_SIZE) {
+      for (let tileX = across.first; tileX < across.end; tileX += SELECTION_MASK_TILE_SIZE) {
+        const size = selectionMaskTileSize(tileX, tileY);
+        const lastColumn = tileX + size.width === totalSize.width ? ctx.canvas.width : null;
+        const lastRow = tileY + size.height === totalSize.height ? ctx.canvas.height : null;
+        const columns = tileDeviceSpans(tileX, size.width, scale.a, scale.e, lastColumn);
+        const rows = tileDeviceSpans(tileY, size.height, scale.d, scale.f, lastRow);
+        const origin = canvasToDocumentPoint({ x: tileX, y: tileY }, documentFrame);
+        if (support && isTileOutsideSupport(support, origin, size)) {
+          // No coverage can reach this tile, so its stroke pixels are erased without building a mask.
+          paintInSavedContext(ctx, () => {
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+            for (const column of columns) {
+              for (const row of rows) ctx.clearRect(column.start, row.start, column.length, row.length);
+            }
+          });
+          continue;
+        }
         const tile = getSelectionMaskTile(selection, tileX, tileY);
-        paintInSavedContext(ctx, () => {
-          // Porter-Duff destination-in is unbounded: without this clip each tile draw would
-          // clear destination pixels outside its own rectangle and erase prior tiles.
-          ctx.beginPath();
-          ctx.rect(tileX, tileY, tile.width, tile.height);
-          ctx.clip();
-          ctx.globalCompositeOperation = 'destination-in';
-          ctx.globalAlpha = 1;
-          ctx.drawImage(tile, tileX, tileY);
-        });
+        const wholePixelEdges = [
+          tileX * scale.a + scale.e,
+          (tileX + size.width) * scale.a + scale.e,
+          tileY * scale.d + scale.f,
+          (tileY + size.height) * scale.d + scale.f,
+        ].every(Number.isInteger);
+        const slack = wholePixelEdges ? 0 : TILE_CLIP_SLACK;
+        for (const column of columns) {
+          for (const row of rows) clipPreviewRun(ctx, tile, { x: tileX, y: tileY }, column, row, scale, slack);
+        }
       }
     }
   };
@@ -351,6 +474,7 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
       resetStroke();
       const activeSelection = isPaintTool ? getActiveSelection(selections ?? [], activeSelectionId ?? null) : null;
       strokeSelectionRef.current = activeSelection ? capturePaintSelectionSnapshot(activeSelection) : null;
+      strokeSupportRef.current = strokeSelectionRef.current ? paintSelectionSupport(strokeSelectionRef.current) : null;
 
       const point = getLocalCoords(event);
       pointsRef.current = [point];

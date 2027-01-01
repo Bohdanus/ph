@@ -1,8 +1,8 @@
 // PEWORK-1538: what a selection copy really allocates (canvases, readbacks, typed arrays), against what the admission asks
 // the ledger for, over seeded selections of every kind. The probe answers for the allocation that follows, so its figure
 // must be the allocation: never below it, and (for the kinds the copy builds from a contour or a rectangle) equal to it
-// byte for byte. A packed raster mask adds its decode, which the spies see only in part (not the string `atob` makes, nor
-// the `.slice()`): see the mask-decode file for that term. Lives under src/, so no meta-test registration is needed.
+// byte for byte. A packed raster mask adds its decode, which the spies see only in part (not the string `atob`
+// makes): see the mask-decode file for that term. Lives under src/, so no meta-test registration is needed.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -170,14 +170,14 @@ const PER_KIND = Number(process.env.COPY_SWEEP_SEEDS ?? 60);
 /** Bytes a pixel of every kind the copy allocates, as the admission's table gives them. */
 const BYTES_PER_PIXEL: Record<Kind, number[]> = {
   rect: [4],
-  'rect-feathered': [28],
+  'rect-feathered': [26],
   'wand-polygon': [4],
-  'wand-polygon-feathered': [28],
+  'wand-polygon-feathered': [26],
   lasso: [18],
-  'lasso-feathered': [28],
+  'lasso-feathered': [26],
   'multi-lasso': [4],
   raster: [10],
-  'raster-feathered': [20],
+  'raster-feathered': [18],
 };
 /** What the admission of a plain Copy asks the ledger to hold at once. */
 function asked(selection: Selection, size: { width: number; height: number }): number {
@@ -226,7 +226,7 @@ describe('the copy admission figure against what the copy allocates', () => {
         const { width, height } = selection.rasterMask!;
         expect(slack, `${kind} seed ${seed}: the figure covers the allocation`).toBeGreaterThanOrEqual(0);
         expect(slack, `${kind} seed ${seed}: by no more than the decode`).toBeLessThanOrEqual(
-          3 * Math.ceil((width * height) / 8)
+          2 * Math.ceil((width * height) / 8)
         );
       } else {
         expect(slack, `${kind} seed ${seed}: the figure is the allocation, byte for byte`).toBe(0);

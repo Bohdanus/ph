@@ -3,38 +3,41 @@
 PEDEC-43 supersedes PEDEC-21: one paid model, regardless of provider, may act as the sole publisher for canonical `origin/main` and normal `mirror/main` through the existing protected process. Other sessions may prepare/review and hand off; no other session merges or pushes either main. Every publication still follows the guard below.
 
 One decision, reached by every supported way of publishing `main`, **before** any expensive check or ref write.
-A new push must not destroy the CI evidence of the previous publication. `ci.yml` gives every `main` push a
-concurrency group of its own, so it cancels nothing. For a candidate whose `ci.yml` has that exact group line and no
-other `concurrency` key, `publish-main` does not wait for running CI runs; it still requires the prior mirror `main`
-push to be registered, which shows that CI is creating runs. For any other candidate it also waits for CI to be idle,
-because that push can cancel the previous `main` run. Runs of successive `main` pushes can therefore be queued or
-running together and share the hosted runner limits with pull requests.
+A new push must not destroy the CI evidence of the previous publication. The publisher skips its pre-push hosted-CI
+registration wait only when the candidate contains the exact reviewed workflow directory tree
+`df60e6a817c76a36ced854d0caf740264ff25645`, including `ci.yml` Git blob
+`ffd2185bd4098f0ae47864558fffd3015196a761` at regular-file path `.github/workflows/ci.yml`. This pins every
+workflow file because GitHub concurrency groups can be shared across workflows. It writes a versioned local precondition
+receipt bound to both object IDs; the pre-push hook checks those candidate tree entries and receipt again for each leg. This is a local publication precondition, not a CI registration or success
+claim. Every other, missing, unreadable or changed workflow keeps the full hosted-CI registration and idle wait. The
+pinned workflow gives every `main` push its own concurrency group, so successive runs may overlap and share hosted
+runner limits with pull requests.
 
 ## Outcomes
 
-| Outcome             | Meaning                                                                               | Exit |
-| ------------------- | ------------------------------------------------------------------------------------- | ---- |
-| `PUBLISHED`         | Both push destinations answered with the candidate                                    | 0    |
-| `ALREADY-DELIVERED` | Origin **and** mirror already contain the candidate: no CI read, no gate, no push     | 0    |
-| `MIRROR-PENDING`    | Origin has it and the mirror is not confirmed; marked `[PARTIAL]` or `[UNKNOWN]`      | 75   |
-| `BUSY`              | Another request holds the publication lease (a duplicate, any candidate)              | 75   |
-| `DEFERRED`          | CI not proven idle, gate deferred, unusable proof, moved remote, or origin unreadable | 75   |
-| `RECONCILE`         | The mirror has the candidate and origin does not                                      | 1    |
-| `TMP-SPACE-LOW`     | A checked temp directory has under 1 GiB free: refused before a gate would run        | 73   |
+| Outcome             | Meaning                                                                                        | Exit |
+| ------------------- | ---------------------------------------------------------------------------------------------- | ---- |
+| `PUBLISHED`         | Both push destinations answered with the candidate                                             | 0    |
+| `ALREADY-DELIVERED` | Origin **and** mirror already contain the candidate: no CI read, no gate, no push              | 0    |
+| `MIRROR-PENDING`    | Origin has it and the mirror is not confirmed; marked `[PARTIAL]` or `[UNKNOWN]`               | 75   |
+| `BUSY`              | Another request holds the publication lease (a duplicate, any candidate)                       | 75   |
+| `DEFERRED`          | Required CI wait not proven, gate deferred, unusable proof, moved remote, or origin unreadable | 75   |
+| `RECONCILE`         | The mirror has the candidate and origin does not                                               | 1    |
+| `TMP-SPACE-LOW`     | A checked temp directory has under 1 GiB free: refused before a gate would run                 | 73   |
 
 With the opt-in `--until-delivered` (see "Waiting for a delivery") `ALREADY-DELIVERED`, `MIRROR-PENDING`,
 `RECONCILE` and `BUSY` speak about the caller's **landing commit**, not the candidate: the candidate is never
 published by that wait, and a `BUSY` that ends the wait says "wait budget ... ended" in its reason.
 
-A `DEFERRED` for a CI wait that ended says which state it ended in. When the GitHub API was rate-limited it says
+A `DEFERRED` for a full CI wait says which state it ended in. When the GitHub API was rate-limited it says
 when the limit resets (or that this is unknown) and how long the wait lasted, rounded down, and an immediate
 defer says so instead of claiming the whole wait budget; the reason holds only those numbers and the state word,
 never a provider message.
 
 Exit 75 (`EX_TEMPFAIL`) means "not delivered, new evidence is needed": do **not** retry in a loop and never
-bypass. A wait that ends is never permission; only two snapshots in which the prior mirror `main` push run is
-**registered** release a publication, and for a push that could cancel a run they must also show no active
-`push`/`repository_dispatch` run.
+bypass. For an unqualified workflow, a wait ending is never permission; two snapshots must prove the prior mirror
+`main` run is registered and show no active `push`/`repository_dispatch` run. The exact pinned workflow tree
+uses its versioned local precondition instead; that receipt never means hosted CI is registered or passed.
 
 Exit 73 (`EX_CANTCREAT`) is the temp-space preflight (`scripts/lib/tmp-space-preflight.mjs`). It checks free space on
 `os.tmpdir()` and on `TMPDIR` when that is set; `/tmp` is checked too only when `TMPDIR` is unset or empty, so pointing
@@ -74,11 +77,14 @@ node scripts/publish-main.mjs --sha <40hex>   # from a clean task worktree whose
    `build`, `test:smoke`) **once**, before the first ref write, on a checkout that is clean and at
    the candidate both before and after. Record the proof (`ph-publication-batch.json` in the git common dir): commit,
    tree, both starting tips, digests of both push destinations, gate definition, environment and time.
-3. One bounded CI wait, then re-read the live tips. A remote that moved after the gate stops the publication.
+3. For the exact pinned workflow tree, prepare its versioned local precondition without contacting hosted CI.
+   Every other workflow uses one bounded CI wait. Then re-read the live tips; a remote that moved after the gate
+   stops the publication.
 4. Push origin, then mirror. Each push names its batch in `PH_PUBLICATION_BATCH`; the pre-push hook checks that name
    against the proof, the running lease holder, the pushed commit, the destination and the expected old tip. The
-   variable grants nothing by itself. The hook requires an in-flight leg and CI-ready proof, and rechecks the
-   origin push endpoint before allowing the mirror leg.
+   variable grants nothing by itself. The hook requires an in-flight leg plus either a real CI-ready proof from this
+   invocation's wait or an exact versioned precondition receipt; it rechecks the origin push endpoint before allowing
+   the mirror leg.
 5. Read both **push** endpoints back. Only then is it `PUBLISHED`.
 
 **Half delivery.** If origin succeeds and the mirror does not, rerun the same command with the same SHA. While the
@@ -145,6 +151,118 @@ green commits:
   calls (every script test must be classified there).
 
 After `PUBLISHED`, land the same task branch onto local `main` so the next landing starts from the published tip.
+
+## Continuing delivery when a worktree is damaged (PEWORK-202)
+
+A damaged unrelated worktree is a diagnostic/recovery obligation, never a reason
+to stop an independently valid candidate from being published. The same applies
+to a missing, dirty or stuck designated main: preserve it and route delivery
+through a healthy checkout. Bypass the broken checkout, **not** the reviewed
+candidate, main ref protection, publication proof or paired endpoint checks.
+Any paid agent may perform Git recovery under the existing custody rules;
+free agents report findings and may write scratch output only.
+
+| Condition                                                                                      | Shortest safe route                                                                                                                                                                    |
+| ---------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Sibling operation or unreadable metadata; selected source and main are healthy                 | Existing scoped repository-state check, then pinned landing. If the roster itself cannot be read, use the directed selected-path diagnostic when available (PEWORK-1583).              |
+| Exact reviewed landing already exists and a clean task snapshot is available                   | Publish that exact SHA from the snapshot with the normal publisher. Do not retry the merge or wait for unrelated checkout cleanup (PEWORK-1512).                                       |
+| Exact reviewed landing exists but no usable snapshot can be provisioned                        | Import that commit into a clean independent clone and create a clean task snapshot from the pin (PEWORK-1584/1585).                                                                    |
+| Candidate is reviewed but not yet landed; designated main cannot safely accept it              | Import the original candidate branch into a clean independent clone from canonical main; use the existing pinned/owner-fenced landing, then the ordinary publisher (PEWORK-1584/1586). |
+| Exact commit/tree is unavailable from a healthy checkout, approved remote, or preserved bundle | Keep all available evidence, report the missing object/receipt and recover it. Do not reconstruct a guessed candidate or overwrite unowned work.                                       |
+
+### Independent-clone recovery, using existing commands
+
+This is a manual autonomous recovery route for the current publisher, not a
+claim that the automatic fallback is implemented. Follow the verified fresh-clone
+procedure in [WSL setup](WSL-SETUP.md)
+(or the equivalent native filesystem procedure on macOS). Do not use the broken
+clone as an object alternate, copy its Git directory, or borrow its index/hooks.
+Separate clones have separate publication locks: keep the current paid sole
+publisher, or perform the existing authorized handoff/takeover. The one-hour
+ownership inactivity rule is unchanged. Before changing publisher custody,
+reconcile any outstanding origin/mirror leg and its receipt; an old remote tip
+alone does not prove a previously unknown push was rejected.
+
+1. In a clean native shell, remove inherited Git routing overrides. Create a new
+   independent clone of the approved canonical origin, with `main` checked out,
+   and configure the approved mirror. Use `git clone --no-local --no-hardlinks`
+   for a local transport; never `--shared`. Verify root, private/common Git
+   directory, absence of alternates, canonical/mirror push destinations and live
+   main tips using the fresh-clone runbook. Do not touch the old clone.
+2. Recover the exact reviewed candidate via an already-published non-main ref
+   on an approved remote, or a separately preserved verified Git bundle. If
+   the source checkout still works but the commit is local-only, a paid owner can
+   preserve it on an ordinary feature/recovery branch or in a bundle. This is
+   candidate custody, not canonical publication. A bundle preserves committed
+   objects, not local index/working-tree edits.
+3. For an approved named source branch available on a configured remote, fetch
+   the exact branch into the fresh clone (never into `main` and never force).
+   Set these variables from the exact review/King receipt; do not infer pins
+   from the latest branch tip.
+
+   ```sh
+   # CANDIDATE_REMOTE is the approved configured origin or mirror.
+   # SOURCE_BRANCH is the original non-main branch; SHA and TREE are full reviewed pins.
+   (
+     set -eu
+     case "$CANDIDATE_REMOTE" in origin|mirror) ;; *) exit 1 ;; esac
+     test "$SOURCE_BRANCH" != main
+     git check-ref-format "refs/heads/$SOURCE_BRANCH"
+     git fetch --no-tags "$CANDIDATE_REMOTE" "refs/heads/$SOURCE_BRANCH:refs/heads/$SOURCE_BRANCH"
+     test "$(git rev-parse --verify "refs/heads/$SOURCE_BRANCH^{commit}")" = "$SHA"
+     test "$(git rev-parse --verify --end-of-options "$SHA^{tree}")" = "$TREE"
+   )
+   ```
+
+   Stop on any failed command or comparison. Use the actual stored Git object
+   graph, not replacement refs or grafts. If the original review base differs
+   from live canonical main for an unlanded candidate, sync and re-review in the
+   clean clone; do not reuse stale landing pins.
+
+4. Initialize the fresh clone's normal hooks/dependencies from its verified
+   canonical checkout as in WSL setup. For an **already-landed** reviewed SHA,
+   provision a clean task snapshot via the existing `task:start` command:
+
+   ```sh
+   npm run --silent task:start -- <unique-slug> --base "$SHA" --deps ci --host <actual-host> --chat <native-id> --json
+   # Switch to the exact worktreePath from the successful receipt.
+   (
+     set -eu
+     test "$(git rev-parse --verify HEAD)" = "$SHA"
+     test "$(git rev-parse --verify 'HEAD^{tree}')" = "$TREE"
+     status=$(git status --porcelain)
+     test -z "$status"
+     node scripts/publish-main.mjs --sha "$SHA"
+   )
+   ```
+
+   Verify clean HEAD and tree equal the reviewed commit before invoking the
+   publisher. The full commit/tree, the live paired endpoints, and the existing
+   protection proof still govern success. A stale base or unresolved previous
+   publication is handled by the existing publisher; never force a remote ref.
+
+5. For a **not-yet-landed** candidate, preserve the original reviewed source
+   branch, not a newly invented branch/claim identity. In the new clone, check
+   that branch out in a new managed linked worktree and adopt it with the
+   existing `task:start -- --adopt <absolute-path>` procedure under the valid
+   native identity. Use the ordinary scoped state check and existing
+   `main:landing land` with exact reviewed main/incoming/tree/branch/chat pins
+   (and the required ticket attempt fence). The new clean main can now accept
+   the ordinary guarded landing. Publish its resulting exact commit from a
+   clean task snapshot as above. If a valid claim or exact pin cannot be
+   established, do not manufacture one; preserve the candidate for the existing
+   owner/handoff/re-review flow.
+6. Read both approved push endpoints back and record the actual outcome in King.
+   A partial/unknown leg is not Done. Keep branch/PR delivery and other valid
+   work moving; schedule backlog/old-worktree recovery separately. Do not
+   delete, reset, prune, or re-register the damaged old fleet as part of this
+   publication.
+
+The cold-clone preparation (PEWORK-1584), already-landed publication (1585), and
+unlanded fenced landing (1586) are separately testable automation packages.
+Do not gate the existing smaller PE202 fixes on all three. No new publisher,
+cross-clone lock, takeover heuristic, or alternate main update mechanism is
+introduced by this procedure.
 
 ## Entrypoints and what each does
 
@@ -244,7 +362,7 @@ connection is not left idle for the length of the suite.
 
 "Delivered" is none of: landed on local main, an uploaded patch, a mirror-only sighting, or a CI job on another SHA.
 `node scripts/delivery-receipt.mjs --ticket PEWORK-n --candidate <full sha> [--attempt n] [--github OWNER/REPO --run ID
---require "<job name or workflow file>" --workflow ci.yml --event push]` prints, for one candidate, what each endpoint (local main, origin, mirror) was
+--require "<job name or workflow file>" --workflow ci.yml --event push --branch main]` prints, for one candidate, what each endpoint (local main, origin, mirror) was
 observed to hold and when, and for each required name the strongest result with its run, attempt and tested revision.
 
 - Endpoint states: `at-candidate`, `contains-candidate` (a different tip that contains it: a superseding fast-forward,
@@ -268,11 +386,22 @@ observed to hold and when, and for each required name the strongest result with 
   `unavailable` and `ci.unavailableReason` holds one short sanitized line (control characters removed, token-shaped text
   redacted, at most 200 characters). Runs read before the failure are dropped on purpose: a list that stopped half way
   would read as "no run carries this result".
-- `--workflow` (the workflow file, `ci.yml` or `.github/workflows/ci.yml`; the run title is never used) and `--event`
-  name the run that counts: a pass in a run of another workflow or event is `wrong-workflow` or `wrong-event`, with the
-  run shown, and is never a pass.
+- `--workflow` (the workflow file, `ci.yml` or `.github/workflows/ci.yml`; the run title is never used), `--event` and
+  `--branch` name the run that counts. A pass in a different workflow, event or branch is reported as such, never as a
+  pass. With a branch expectation, truncated run or job inventories are unverified even when a returned row passed.
+  Malformed inventories and mismatched run identities are unavailable; repeated job names cannot be chosen arbitrarily.
+  Job reads use the attempt named by the run detail, not whichever attempt becomes latest during collection.
 - It never fetches, so a remote tip whose objects this clone does not have cannot be related to the candidate and is
   reported `unverified`, not guessed; fetch first when that matters.
+- The completion analyzer records failed, cancelled and timed-out CI runs, but no automatic watcher identifies an
+  exact-SHA run that never starts or remains queued. The reconciliation workflow is manual-dispatch only. After
+  publication, use the separate `pre-push mirror/main` SHA printed by `publish-main` or `mirror-ff` with the
+  successful result and the published candidate SHA as two `delivery-receipt` invocations with `--github Bohdanus/ph
+--require ci.yml --workflow ci.yml --event push --branch main`. Confirm `ci.access` is `direct`, `truncated` is false, each
+  `testedSha` matches its requested SHA,
+  and the required result is `passed`. Malformed/incomplete listings and rate limits never count as a pass. Missing, pending, failed or
+  unavailable CI is an observation to hand off separately and never changes the publisher's already-reported delivery
+  outcome.
 - `proof` is `delivered-and-proven`, `incomplete` (with every missing obligation and who acts next) or
   `no-required-result-named`.
 - It only runs `git rev-parse`, `git ls-remote` and `git merge-base --is-ancestor`, and `gh api` GETs. It never
@@ -302,8 +431,9 @@ observed to hold and when, and for each required name the strongest result with 
   before and after the update, an unreadable origin after the push (unknown: deferred, one push, no mirror push) and the
   rerun that follows. `ssh-origin-keepalive.test.mjs` is the policy on every platform.
 - `scripts/__tests__/publication-batch.test.mjs`: one gate for the pair, with the real hook, real lease, two bare
-  remotes and a counted `gate:push`: failing gate, concurrent request, direct push refused, refused and
-  lost-reply mirror leg, resume, expired proof, changed destination, moved remote, merged histories.
+  remotes and a counted `gate:push`: exact pinned-workflow precondition, real-hook receipt tampering, partial resume
+  without replay, altered-workflow wait, failing gate, concurrent request, direct push refused, refused and
+  lost-reply mirror leg, expired proof, changed destination, moved remote, merged histories.
 - `scripts/__tests__/mirror-ff.test.mjs`, `publish-main.test.mjs` (the unit harness; it moves each of origin and mirror
   in turn during the CI wait to pin the re-read of both tips), `ci-push-guard.test.mjs`.
 
@@ -315,9 +445,10 @@ observed to hold and when, and for each required name the strongest result with 
 - The lease is per clone (git common dir). A killed publisher's lease is released at once (dead pid); a live holder is
   never displaced. PID reuse by an unrelated live process would hold it until that process exits.
 - A GitHub re-run of an old main run keeps its original `created_at`, so one older than the lookback window is invisible.
-- If the mirror main is ever updated without a `push` workflow run (`[skip ci]`), registration never appears and the
-  guard stays `DEFERRED` (fail closed) until an owner decides.
-- An ambient `PH_HEAVY_HELD=1` in the pushing shell makes `ph-heavy` reuse an unverified slot, except on the whole-suite labels (`gate:push`, `test`, `test:e2e:unit`, `test:e2e:unit:coverage`): there it is believed only if a live `suite` holder is an ancestor process (docs/TESTING.md, whole-suite exclusion).
+- If the mirror main is ever updated without a `push` workflow run (`[skip ci]`), an unqualified candidate's
+  pre-push wait stays `DEFERRED` (fail closed). The exact pinned workflow tree skips that wait, so its missing or
+  pending run must be reported separately through the post-push evidence route above.
+- An ambient `PH_HEAVY_HELD=1` in the pushing shell is believed by an unprotected run unless the whole-suite rule applies to its label (`test`, `test:e2e:unit`, `test:e2e:unit:coverage`; docs/TESTING.md, whole-suite exclusion). A protected run (`PH_HEAVY_REQUIRE_PROTECTION=1`) believes it only when a live slot holder is an ancestor process, also in CI. A platform without slots can prove nothing, so such a run is DEFERRED. A branch push's `gate:push` takes no slot at all.
 - The keepalive covers origin in `publish-main.mjs` only.
 - **Windows cannot publish main, by design.** The heavy slot (`scripts/lib/ph-lock`) is a perl/fcntl keeper for linux and
   darwin only; on win32 `acquire` reports `unsupported platform win32`. Work that does not require protection still runs

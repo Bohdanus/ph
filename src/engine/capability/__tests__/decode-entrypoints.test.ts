@@ -229,6 +229,14 @@ const ALLOWED_SITES: readonly Entry[] = [
   typeOnly('src/contexts/raster-utils.ts', 'loadImageSource'),
   typeOnly('src/contexts/raster-utils.ts', 'imageDataToImage'),
   {
+    file: 'src/contexts/raster-frame.ts',
+    symbol: 'read',
+    primitive: 'getImageData',
+    count: 1,
+    kind: 'canvas-readback',
+    reason: 'Compares decoded replay rasters in tiles of at most 1024 per side for a History switch; opens no file.',
+  },
+  {
     file: 'src/contexts/raster-utils.ts',
     symbol: 'getCanvasImageData',
     primitive: 'getImageData',
@@ -296,6 +304,12 @@ const ALLOWED_SITES: readonly Entry[] = [
     'Promotes a layer presentation canvas to a bitmap cache.'
   ),
   bitmapCopy('src/contexts/materialization-bitmap.ts', 'toOwnedBitmap', 2, 'Copies a canvas into an owned bitmap.'),
+  bitmapCopy(
+    'src/contexts/durable-compositor.ts',
+    'composeOwnedDocument',
+    1,
+    'Copies the already-rendered document-frame canvas into a fresh bitmap under the exact heavy producer and its frame/result custody; no file or clipboard bytes enter this conversion.'
+  ),
   typeOnly('src/contexts/general-types.ts', '<module>'),
   typeOnly('src/contexts/useFile.tsx', '<module>'),
   // ---- image codec packages ----------------------------------------------------------------------
@@ -390,6 +404,7 @@ const ALLOWED_SITES: readonly Entry[] = [
   readback('src/components/Main/CropToolArea.tsx', 1),
   readback('src/components/Main/DrawToolArea.tsx', 1),
   readback('src/components/Main/FillToolArea.tsx', 2),
+  readback('src/contexts/background-layer.ts', 2),
   readback('src/contexts/delete-cropped.ts', 1),
   readback('src/contexts/layer-pixel-hit.ts', 2),
   readback('src/contexts/layer-renderer.ts', 2),
@@ -403,7 +418,7 @@ const ALLOWED_SITES: readonly Entry[] = [
   readback('src/tools/colorReplacement.ts', 2),
   readback('src/tools/curves.ts', 1),
   readback('src/tools/dodgeBurn.ts', 2),
-  readback('src/tools/eraser.ts', 4),
+  readback('src/tools/eraser.ts', 5),
   readback('src/tools/fill.ts', 1),
   readback('src/tools/filter.ts', 1),
   readback('src/tools/gradient.ts', 2),

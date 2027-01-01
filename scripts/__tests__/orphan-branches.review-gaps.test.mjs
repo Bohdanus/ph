@@ -27,7 +27,7 @@ function runner({ names = ['c', 'a', 'b'], worktree, show = ok(''), override = (
     if (args[0] === 'rev-parse') return ok(oid(1) + '\n');
     if (args[0] === 'worktree')
       return worktree ?? ok('worktree /repo\0HEAD ' + oid(1) + '\0branch refs/heads/main\0\0');
-    if (args[0] === 'branch')
+    if (args[0] === 'for-each-ref')
       return ok(names.map((n, i) => 'refs/heads/' + n + '\t' + oid(i + 2) + '\t2026-01-02T03:04:05+00:00\n').join(''));
     if (args[0] === 'rev-list') return ok('2\n');
     if (args[0] === 'merge-tree') return CLEAN_TREE();
@@ -276,7 +276,7 @@ describe('bounded orphan inspection: review gaps (PEWORK-1395)', () => {
 
   describe('enumeration fails closed', () => {
     it('refuses a non-zero exit with a plausible roster instead of reporting it', () => {
-      for (const command of ['worktree', 'branch', 'rev-parse']) {
+      for (const command of ['worktree', 'for-each-ref', 'rev-parse']) {
         const { run } = runner({
           override: (args) => (args[0] === command ? { status: 128, stdout: Buffer.from('') } : null),
         });
@@ -286,7 +286,7 @@ describe('bounded orphan inspection: review gaps (PEWORK-1395)', () => {
 
     it('spends the budget on enumeration, then reports every branch as unexamined with the true count', () => {
       let clock = 0;
-      const { run, calls } = runner({ tick: (args) => (clock += args[0] === 'branch' ? 100 : 1) });
+      const { run, calls } = runner({ tick: (args) => (clock += args[0] === 'for-each-ref' ? 100 : 1) });
       const scan = scanOrphanBranches({ run, now: () => clock, timeoutMs: 50 });
 
       expect(scan).toMatchObject({
@@ -297,7 +297,7 @@ describe('bounded orphan inspection: review gaps (PEWORK-1395)', () => {
         stopReason: 'deadline',
         branches: [],
       });
-      expect(calls.map((c) => c.args[0])).toEqual(['show-ref', 'rev-parse', 'worktree', 'branch']);
+      expect(calls.map((c) => c.args[0])).toEqual(['show-ref', 'rev-parse', 'worktree', 'for-each-ref']);
       expect(report(scan.branches, { total: scan.count, scan })).toContain(
         'Incomplete scan: 0/3 inspected, 0 unknown (deadline).'
       );
@@ -356,7 +356,7 @@ describe('bounded orphan inspection: review gaps (PEWORK-1395)', () => {
         'refs/tags/a\t' + oid(2) + '\t2026-01-02T03:04:05+00:00\n', // not a branch
       ];
       for (const roster of bad) {
-        const { run } = runner({ override: (args) => (args[0] === 'branch' ? ok(roster) : null) });
+        const { run } = runner({ override: (args) => (args[0] === 'for-each-ref' ? ok(roster) : null) });
         expect(() => scanOrphanBranches({ ...FROZEN, run }), JSON.stringify(roster)).toThrow('Malformed branch roster');
       }
     });

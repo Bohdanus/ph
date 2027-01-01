@@ -12,8 +12,8 @@
  * worktree that gets disposed — the branch goes dark, keeps its commits, and starts reporting
  * conflicts against a `main` it can no longer be merged into without a human deciding to.
  *
- * `git branch --no-merged` appears in no other script here, so that decision is currently only
- * ever made by remembering.
+ * No other script here lists the unmerged branches, so that decision is currently only ever made
+ * by remembering.
  *
  * MEASURED at `main` b16a8368: 58 unmerged branches, 58 with no worktree, 50 already conflicting
  * with main, a median 460 commits behind, holding 192 commits main does not have. Re-derive with
@@ -163,11 +163,12 @@ export function scanOrphanBranches({
   if (!OID.test(baseCommit)) throw new Error('Malformed base commit');
   const held = parseWorktrees(requireOutput(['worktree', 'list', '--porcelain', '-z']));
   const candidates = parseRoster(
+    // for-each-ref, not `git branch`: in a detached worktree `git branch` also prints a "(HEAD detached ...)" row.
     requireOutput([
-      'branch',
-      '--no-merged',
-      baseCommit,
+      'for-each-ref',
+      '--no-merged=' + baseCommit,
       '--format=%(refname)%09%(objectname)%09%(committerdate:iso-strict)',
+      'refs/heads/',
     ]),
     held
   );

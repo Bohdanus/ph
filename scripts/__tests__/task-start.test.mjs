@@ -451,6 +451,39 @@ describe('task worktree provisioning', () => {
     }
   });
 
+  it('preserves the receipt when the released slot is free but the keeper reports failure', async () => {
+    const repo = createRepo();
+    const installDeps = vi.fn();
+    const failure = await provisionTask({
+      cwd: repo.root,
+      slug: 'false-release',
+      host: 'codex',
+      nativeChatId: chat,
+      deps: 'ci',
+      acquireLock: async (...args) => {
+        const lock = await acquirePhLock(...args);
+        return {
+          protected: lock.protected,
+          release: async () => {
+            await lock.release();
+            return false;
+          },
+        };
+      },
+      install: () => 'ok',
+      installDeps,
+    }).catch((error) => error);
+    expect(failure).toMatchObject({
+      stage: 'lock-release',
+      message: 'land lock release could not be confirmed',
+      receipt: { nextAction: 'preserve-until-land-lock-is-verified', completedStages: ['worktree', 'owner', 'hooks'] },
+    });
+    expect(installDeps).not.toHaveBeenCalled();
+    const lock = await acquirePhLock('land', { cwd: repo.root, command: 'test-after-false-release', log: () => {} });
+    expect(lock.protected).toBe(true);
+    await lock.release();
+  });
+
   it('reports a release failure after successful hooks without starting dependencies', async () => {
     const repo = createRepo();
     const installDeps = vi.fn();
@@ -1789,6 +1822,11 @@ describe('failure report hardening', () => {
         'a:',
         'A1_'.repeat(11) + ' ',
         '-----BEGIN A-----',
+        'password="',
+        'password=\\"',
+        '"token":[',
+        '"Cookie: a="',
+        'Authorization: x\n ',
       ]) {
         const out = sanitizeFailureText(unit.repeat(Math.ceil(500_000 / unit.length)), noEnv);
         expect(out.length).toBeLessThanOrEqual(500 + '...[truncated]'.length);

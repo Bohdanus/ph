@@ -8,12 +8,19 @@
 import type { ReactNode } from 'react';
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { withFixtureTopology } from '../../__tests__/fixtures/editorAuthorityProbe.ts';
+vi.mock('../editor-authority.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../editor-authority.ts')>();
+  const { observeEditorAuthorityFactory } = await import('../../__tests__/fixtures/editorAuthorityProbe.ts');
+  return observeEditorAuthorityFactory(actual);
+});
 
 import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
 import { WorkspaceProvider } from '../WorkspaceContext.tsx';
 import { useLayers } from '../useLayer.ts';
 import { useSelectionClipboard } from '../useSelectionClipboard.ts';
 import { getAssetRegistry } from '../asset-registry.ts';
+import { openPhysicalScope } from '../open-physical-scope.ts';
 import { documentFrameFromSize } from '../document-frame.ts';
 import { createLayerSource } from '../layer-utils.ts';
 import { setExportMemoryPolicy } from '../export-memory-gate.ts';
@@ -35,10 +42,10 @@ const FRAME = documentFrameFromSize(SIZE);
 const CLIP = [11, 22, 33, 255, 44, 55, 66, 255, 77, 88, 99, 255, 111, 122, 133, 255];
 const DOC = 'charge-a';
 
-/** The 2x2 selection's snapshot, the 3x3 one's, and the most the feathered 2x2 holds while it is copied (3x3 x 28). */
+/** The 2x2 selection's snapshot, the 3x3 one's, and the most the feathered 2x2 holds while it is copied (3x3 x 26). */
 const A = 2 * 2 * 4;
 const B = 3 * 3 * 4;
-const FEATHERED_PEAK = 3 * 3 * 28;
+const FEATHERED_PEAK = 3 * 3 * 26;
 /** What a paste of A asks on top of the clipboard: the layer's copy and the surface that stands beside it. */
 const PASTE = 2 * A;
 
@@ -102,8 +109,9 @@ function documentPayload(documentId: string): Extract<Action, { type: 'REPLACE_D
 }
 
 function useEditor() {
-  const [store, dispatch] = useStore();
-  return { store, dispatch, layers: useLayers(), clipboard: useSelectionClipboard() };
+  const [store, rawDispatch] = useStore();
+  const dispatch = withFixtureTopology(store.getCurrentState, rawDispatch);
+  return { store, dispatch, rawDispatch, layers: useLayers(), clipboard: useSelectionClipboard() };
 }
 
 const rect = (id: string, side: number, metadata?: Selection['metadata']) =>
@@ -367,7 +375,7 @@ describe('other users of the retained raster', () => {
     expect(used()).toEqual({ live: B, pending: 0 });
   });
 
-  it('a paste in flight keeps the raster it came from counted while the clipboard is replaced', async () => {
+  it('a paste in flight blocks another copy until its raster pin is released', async () => {
     const harness = setup();
     installLedger(A + PASTE + B);
     expect(copy(harness)).toBe(true);
@@ -385,12 +393,11 @@ describe('other users of the retained raster', () => {
     act(() => {
       paste = harness.result.current.clipboard.pasteSelectionClipboard();
     });
-    expect(used()).toEqual({ live: A, pending: PASTE });
+    expect(used()).toEqual({ live: 2 * A, pending: A });
     select(harness, rect('b', 3));
 
-    expect(copy(harness)).toBe(true);
-
-    expect(used()).toEqual({ live: A + B, pending: PASTE });
+    expect(copy(harness)).toBe(false);
+    expect(used()).toEqual({ live: 2 * A, pending: A });
     expect(isHeld(first, A)).toBe(true);
 
     await act(async () => {
@@ -399,8 +406,12 @@ describe('other users of the retained raster', () => {
     });
     const layer = Object.values(live(harness).layers).find((candidate) => candidate.id !== 'background')!;
     expect([...readPixelSource(layer.bitmap)!.data]).toEqual(CLIP);
+    expect(isHeld(first, A)).toBe(true);
+    expect(used()).toEqual({ live: 2 * A, pending: 0 });
+
+    // The same copy is admitted after the paste relinquishes the raster and heavy owner.
+    expect(copy(harness)).toBe(true);
     expect(isHeld(first, A)).toBe(false);
-    // The new clipboard and the pasted layer.
     expect(used()).toEqual({ live: B + A, pending: 0 });
   });
 
@@ -586,6 +597,45 @@ describe('how the hold ends', () => {
       expect(used()).toEqual({ live: 0, pending: 0 });
     }
   );
+
+  it.each(['CLOSE_LIVE_DOCUMENT', 'PARK_LIVE_DOCUMENT'] as const)(
+    'a bare %s through the real Store dispatch is refused, so the document and the clipboard hold stay',
+    (type) => {
+      const { harness, raster } = copied();
+      const before = live(harness).documentId;
+
+      act(() => {
+        harness.result.current.rawDispatch({ type });
+      });
+
+      expect(live(harness).documentId).toBe(before);
+      expect(used()).toEqual({ live: A, pending: 0 });
+      expect(isHeld(raster, A)).toBe(true);
+    }
+  );
+
+  it('refuses a copy while another owner holds the page, allocating nothing and replacing nothing, and copies once it is free (PEMSG-8121)', () => {
+    const harness = setup();
+    installLedger();
+    const owner = {};
+    expect(openPhysicalScope().beginTopology(owner)).toBe(true);
+    try {
+      expect(copy(harness)).toBe(false);
+      expect(used()).toEqual({ live: 0, pending: 0 });
+    } finally {
+      openPhysicalScope().endTopology(owner);
+    }
+    const token = Symbol('open');
+    expect(openPhysicalScope().hold(token)).toBe(true);
+    try {
+      expect(copy(harness)).toBe(false);
+      expect(used()).toEqual({ live: 0, pending: 0 });
+    } finally {
+      openPhysicalScope().release(token);
+    }
+    expect(copy(harness)).toBe(true);
+    expect(used().live).toBe(A);
+  });
 
   it('unmounting gives the hold back once, and a copy asked afterwards keeps none', () => {
     const { harness, raster } = copied();

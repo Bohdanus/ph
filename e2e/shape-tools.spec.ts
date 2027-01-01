@@ -17,6 +17,7 @@ import { type CanvasPixelPredicate, waitForCanvasPixels } from './helpers/canvas
 import { captureCanvasScreenshot } from './helpers/cdp-helpers';
 import { clickToolButton, openToolFlyout, selectFromFlyout, withBarMore } from './helpers/toolbar-helpers';
 import { setForegroundColor } from './helpers/color-helpers';
+import { historyRows, layerIds, layerRows } from './helpers/filter-gallery-layers';
 
 import { DEFAULT_TEST_TIMEOUT_MS } from './helpers/timeouts';
 const THIN_THICKNESS = '4';
@@ -757,13 +758,20 @@ test.describe('Shape tools', () => {
 
   test('Rectangle Path mode thumbnail matches its rounded unfilled result', async ({ page }, testInfo) => {
     test.setTimeout(DEFAULT_TEST_TIMEOUT_MS);
+    // The fill is the background colour, and the default white one would leave a filled interior looking unfilled.
+    await page.getByTestId('background-color-input').fill(BLUE);
+    await expect(page.getByTestId('background-color-input')).toHaveValue(BLUE);
     const before = await captureShapeThumbnail(page, testInfo, 'shape-rectangle-default');
 
-    await toolMode(page).selectOption('path');
-    await cornerRadius(page).fill('54');
-    await thickness(page).fill('20');
-    await filledToggle(page).check();
-    await page.locator('#alpha-slider').fill('0.5');
+    // Which of these sit in the options bar's More panel depends on the window and font widths (the sliders move
+    // there first). The panel is closed again before the thumbnail is captured and the canvas is dragged.
+    await withBarMore(page, async () => {
+      await toolMode(page).selectOption('path');
+      await cornerRadius(page).fill('54');
+      await thickness(page).fill('20');
+      await filledToggle(page).check();
+      await page.locator('#alpha-slider').fill('0.5');
+    });
     await expect(toolMode(page)).toHaveValue('path');
     await expect(cornerRadius(page)).toHaveValue('54');
     await expect(filledToggle(page)).toBeChecked();
@@ -825,6 +833,24 @@ test.describe('Shape tools', () => {
         .toBe(true);
       await captureCanvasScreenshot(page, box, testInfo, `shape-${figure.slug}-committed`, clip);
     }
+  });
+
+  test('a second shape from the same corner is its own layer, and undo removes only it', async ({ page }) => {
+    test.setTimeout(DEFAULT_TEST_TIMEOUT_MS);
+    const corner = { x: 60, y: 60 };
+    const layersBefore = await layerRows(page).count();
+
+    await dragShape(page, { from: corner, to: { x: 200, y: 160 } }, 'the first rectangle');
+    await expect(layerRows(page)).toHaveCount(layersBefore + 1);
+    const idsAfterFirst = await layerIds(page);
+    const rowsAfterFirst = await historyRows(page).count();
+
+    await dragShape(page, { from: corner, to: { x: 360, y: 300 } }, 'the larger rectangle from the same corner');
+    await expect(layerRows(page)).toHaveCount(layersBefore + 2);
+    await expect(historyRows(page)).toHaveCount(rowsAfterFirst + 1);
+
+    await page.keyboard.press('ControlOrMeta+z');
+    await expect.poll(() => layerIds(page)).toEqual(idsAfterFirst);
   });
 });
 

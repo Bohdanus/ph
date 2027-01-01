@@ -1,3 +1,5 @@
+import { beginDocumentImport, documentImportRevision, overtakeDocumentImports } from './document-import-revision.ts';
+export { documentImportRevision, overtakeDocumentImports } from './document-import-revision.ts';
 import { prepareDocumentSurfaces } from '../util/document-surfaces.ts';
 import { documentSinceSaveAtApply, savedReceiptOf } from '../contexts/save-freshness.ts';
 import { currentDevicePixelRatio } from './useDevicePixelRatio.ts';
@@ -7,8 +9,16 @@ import type { ReplacementApproval } from '../contexts/UnsavedChangesContext.tsx'
 import type { Layer, LayersRecord } from '../contexts/layer-types.ts';
 import type { NewDocumentBlankParams, ToolName } from '../contexts/tool-types.ts';
 import { useLayers } from '../contexts/useLayer.ts';
-import { announceForegroundRefusal, foregroundAdmits } from '../contexts/foreground-authority.ts';
-import { openPhysicalScope } from '../contexts/open-physical-scope.ts';
+import {
+  announceForegroundRefusal,
+  foregroundAdmits,
+  foregroundPageOperationHeld,
+  refuseWhilePageOperationHeld,
+} from '../contexts/foreground-authority.ts';
+import { StaleOwnerError } from '../contexts/foreground-authority.ts';
+import { getWorkspaceLedger } from '../contexts/open-admission-gate.ts';
+import { workspaceMemoryHasAllocation } from '../engine/memory/architecture-workspace-memory-ledger.ts';
+import { pageView } from '../contexts/open-physical-scope.ts';
 import type { ImageSaveResponse, ImageUploadResponse } from '../contexts/useFile.tsx';
 import { v4 as uuidv4 } from 'uuid';
 import { OPEN_DOCUMENT_ACTION } from '../util/constants.ts';
@@ -18,10 +28,9 @@ import { setRefValue } from '../util/ref.ts';
 import { createHistoryItem } from '../contexts/history-utils.ts';
 import { documentFrameFromSize } from '../contexts/document-frame.ts';
 import { appendSelectionClear } from '../contexts/useSelectionHistory.ts';
-import { finishDisposals } from '../contexts/disposal-errors.ts';
-import { markRefusedBeforePublication } from '../contexts/open-decode-lane.ts';
+import { isIssuedReceipt, markRefusedBeforePublication, type ResultReceipt } from '../contexts/open-decode-lane.ts';
 import { preservesSelectionOnToolSwitch } from '../util/selection-tool-support.ts';
-import { cancelDocumentOperation, isDocumentGestureOpen } from './document-gesture.ts';
+import { isDocumentGestureOpen, refuseWhileOperationHeld } from './document-gesture.ts';
 import { discardFilterGalleryDrafts } from './filter-gallery-draft.ts';
 import { isToolVisible } from '../tools/tool-visibility.ts';
 
@@ -40,7 +49,14 @@ async function immutableRaster(bitmap: BitmapSource): Promise<{ bitmap: BitmapSo
   if (!globalThis.createImageBitmap) {
     throw new Error('createImageBitmap is required to import a mutable raster source');
   }
-  return { bitmap: await globalThis.createImageBitmap(bitmap as CanvasImageSource), owned: true };
+  pageView().noteBacking(bitmap);
+  const immutable = await globalThis.createImageBitmap(bitmap as CanvasImageSource);
+  if (workspaceMemoryHasAllocation(getWorkspaceLedger(), immutable)) {
+    pageView().noteBacking(immutable);
+    throw new Error('PSD conversion returned an already-owned ledger allocation');
+  }
+  if (!pageView().claimFreshBacking(immutable)) throw new Error('PSD conversion returned a known backing');
+  return { bitmap: immutable, owned: true };
 }
 
 /**
@@ -51,7 +67,6 @@ async function immutableRaster(bitmap: BitmapSource): Promise<{ bitmap: BitmapSo
  * `ImageBitmap.close()` does not throw in a browser, so this is a platform fault), and the refusal is silent for the caller
  * beyond the console report, like the first-wins refusal.
  */
-const unconfirmedRasters = new Set<ImageBitmap>();
 
 /** A report that can never replace the outcome it describes: a failing log sink is left unreported. */
 function report(message: string, error: unknown) {
@@ -65,51 +80,17 @@ function report(message: string, error: unknown) {
 /**
  * Releases the rasters an abandoned import created. Each is attempted once even if another refuses to
  * close, and a refusal is reported here so it never replaces the import's own outcome. A raster that would not close stays
- * on record in `unconfirmedRasters` and is tried again before the next import is admitted.
+ * in the page custody ledger and is tried again before the next producer is admitted.
  */
 function closeOwnedRasters(rasters: readonly { bitmap: BitmapSource; owned: boolean }[]) {
-  try {
-    finishDisposals(
-      rasters.flatMap((raster) =>
-        raster.owned
-          ? [
-              () => {
-                try {
-                  (raster.bitmap as ImageBitmap).close();
-                } catch (error) {
-                  unconfirmedRasters.add(raster.bitmap as ImageBitmap);
-                  throw error;
-                }
-              },
-            ]
-          : []
-      )
-    );
-  } catch (error) {
-    report('Unable to release every raster of an abandoned PSD import', error);
+  for (const raster of rasters) {
+    if (!raster.owned) continue;
+    pageView().retire(raster, () => {
+      (raster.bitmap as ImageBitmap).close();
+      return true;
+    });
   }
 }
-
-/** Whether every raster an earlier abandoned import left open has now closed; each one that still will not stays on record. */
-function retireUnconfirmedRasters(): boolean {
-  for (const bitmap of [...unconfirmedRasters]) {
-    try {
-      bitmap.close();
-      unconfirmedRasters.delete(bitmap);
-    } catch (error) {
-      report('A raster an earlier import left open has not closed yet; a new import waits until it does', error);
-    }
-  }
-  return unconfirmedRasters.size === 0;
-}
-
-// The Open lane asks this before it lets a producer it admits (an Open, a drop, Add Photo, Recover) read or decode a file (PEMSG-7462),
-// so a file is refused before a decoder or a native canvas is allocated beside memory this module cannot count; each question retries
-// the close. Named, so that evaluating this module again replaces the question. The importer's own refusal in `setImageFromUpload`
-// stays as the backstop for an import that did not come through the lane; a paste does not go through the lane.
-openPhysicalScope().unconfirmed.set('useApp: rasters of an abandoned import', () => !retireUnconfirmedRasters());
-
-let imageImportRevision = 0;
 
 /**
  * PEWORK-1672 (PEMSG-7419): the one import in progress, whichever provider or caller began it. The first admitted import wins:
@@ -118,7 +99,6 @@ let imageImportRevision = 0;
  * released only when the whole import has ended: every conversion that started has settled, what it made is closed or adopted,
  * and the document is published or refused. A caller whose request was refused asks again once the holder is done.
  */
-let importInProgress = false;
 
 /** Names the document an import made live. The id is minted for that import, so no other document ever has it. */
 export interface DocumentImportReceipt {
@@ -155,16 +135,12 @@ export interface DocumentImportOptions {
    * for an import with no custody, whose writes the gate then refuses only if some other decode holds the page.
    */
   runAsOwner?: <T>(fn: () => T) => T;
-}
-
-/** A token that changes whenever a document replacement (open, import, new) begins. */
-export function documentImportRevision(): number {
-  return imageImportRevision;
-}
-
-/** For a route that publishes a document without going through this hook: imports already in flight are overtaken. */
-export function overtakeDocumentImports(): void {
-  imageImportRevision++;
+  /**
+   * The receipt of the decoded result this import was given with its claim (Open: the picker and a drop). The import refuses a result
+   * the receipt does not admit, treats a receipt whose claim ended as an ended caller, and consumes it once at the point where the
+   * Store accepts the document. An import without one (Recover, Add, a test) is as it always was.
+   */
+  receipt?: ResultReceipt;
 }
 
 /**
@@ -186,6 +162,7 @@ export const useApp = (): UseAppType => {
       isStoreMounted,
       isWorkspaceShell,
       hasPendingHistoryReplayPresentation,
+      isReleasingBackings,
     },
     dispatch,
   ] = useStore();
@@ -229,8 +206,10 @@ export const useApp = (): UseAppType => {
     // While a decode holds the page the Store refuses this replacement; it is refused here first so that nothing is resized, no import
     // is overtaken and no preview is cleared for a document that will not be published (PEWORK-1749).
     if (!foregroundAdmits()) return;
+    // The same while the releases of an accepted transition run: the Store refuses the replacement (PEWORK-1664).
+    if (isReleasingBackings?.()) return;
     assertWithinDocumentPixelBudget(params.size, 'Document');
-    imageImportRevision++;
+    overtakeDocumentImports();
     handleImageCreate(params.size);
     if (options.hasUnsavedChanges === false || resolution !== undefined) {
       createBlankLayer({ ...params }, true, undefined, {
@@ -242,31 +221,55 @@ export const useApp = (): UseAppType => {
     }
   }
 
-  async function setImageFromUpload(data: ImageUploadResponse, options: DocumentImportOptions = {}): Promise<boolean> {
+  async function setImageFromUpload(data: ImageUploadResponse, given: DocumentImportOptions = {}): Promise<boolean> {
+    // The result the claim holds, and no other, and only while that claim is live: a receipt that does not admit it opens nothing.
+    const receipt = given.receipt;
+    // Only a receipt a claim issued, for this very result, still admitting it. Anything else opens nothing.
+    if (receipt && (!isIssuedReceipt(receipt) || receipt.data !== data || !receipt.admits())) return false;
+    const callerLive = given.callerIsLive;
+    // Wanted until the Store accepts the file, only while the receipt still admits it; once the Store accepted it (the receipt says
+    // so, nothing here spends it), for as long as the claim lives, so a late failure changes nothing.
+    const wanted = () => (receipt ? (receipt.accepted() ? receipt.bound() : receipt.admits()) : true);
+    const options: DocumentImportOptions = receipt
+      ? { ...given, callerIsLive: () => wanted() && (callerLive === undefined || callerLive()) }
+      : given;
     // A torn-down provider opens nothing, and its late call must not overtake a live provider's import.
     // Nor does the workspace shell, where the store refuses the replacement: ask before prompting or materializing anything.
     const mayStart = () =>
       isStoreMounted() &&
       !isWorkspaceShell() &&
-      (options.startedAtRevision === undefined || options.startedAtRevision === imageImportRevision) &&
+      (options.startedAtRevision === undefined || options.startedAtRevision === documentImportRevision()) &&
       (!options.callerIsLive || options.callerIsLive());
     if (!mayStart()) return false;
     // The first admitted import wins; a competing one is refused with nothing changed (PEWORK-1672).
-    if (importInProgress) return false;
-    importInProgress = true;
+    // Direct import and lane-delegated import use the same physical authority.
+    // The delegate is synchronous, but the acquired memory hold survives every await.
+    let releaseHeavy: (() => void) | null;
+    try {
+      releaseHeavy = options.runAsOwner
+        ? options.runAsOwner(() => pageView().holdHeavy('document import'))
+        : pageView().holdHeavy('document import');
+    } catch {
+      return false;
+    }
+    if (!releaseHeavy) return false;
     try {
       // So is one that finds an earlier import's raster still open: that import's physical custody has not ended. The hold is
       // taken first: a close that re-enters is refused by it, so it cannot start an import beside this one (PEMSG-7457).
-      if (!retireUnconfirmedRasters()) return false;
+      if (pageView().retryUnsettledMemory()) return false;
       // Retiring ran code that is not this import's; its caller may have gone or the document been replaced meanwhile.
       if (!mayStart()) return false;
-      return await importUpload(data, options);
+      return await importUpload(data, options, { wanted });
     } finally {
-      importInProgress = false;
+      releaseHeavy();
     }
   }
 
-  async function importUpload(data: ImageUploadResponse, options: DocumentImportOptions): Promise<boolean> {
+  async function importUpload(
+    data: ImageUploadResponse,
+    options: DocumentImportOptions,
+    gate: { wanted: () => boolean }
+  ): Promise<boolean> {
     // The writes this import makes to the Store: while a decode holds the page, only its own custody may make them (PEWORK-1749).
     const asOwner = <T>(fn: () => T): T => (options.runAsOwner ? options.runAsOwner(fn) : fn());
     const { fileName } = data;
@@ -274,7 +277,7 @@ export const useApp = (): UseAppType => {
       const { size, layers, warnings, resolution } = data.document;
       if (warnings.length && !window.confirm(`PSD import limitations:\n\n${warnings.join('\n')}\n\nOpen anyway?`))
         return false;
-      const importRevision = ++imageImportRevision;
+      const importRevision = beginDocumentImport();
       // A caller that cannot say whether it is still wanted is not: once it has said no or thrown, it stays no, so the import
       // stops at its next check and closes what it made instead of leaving a raster behind the throw.
       let callerEnded = false;
@@ -290,7 +293,7 @@ export const useApp = (): UseAppType => {
         return false;
       };
       const isOvertaken = () =>
-        !isStoreMounted() || isWorkspaceShell() || importRevision !== imageImportRevision || !callerIsStillLive();
+        !isStoreMounted() || isWorkspaceShell() || importRevision !== documentImportRevision() || !callerIsStillLive();
       const imageLayers = Object.entries(layers).filter(([, layer]) => layer.source?.kind === 'image');
       // PEWORK-1672/1690: at most one native conversion runs at a time. The next layer starts only after the previous one
       // settled and the import is still wanted (not overtaken by a newer replacement, not torn down), and nothing more is
@@ -302,6 +305,7 @@ export const useApp = (): UseAppType => {
       for (const [, layer] of imageLayers) {
         if (isOvertaken()) break;
         try {
+          if (pageView().retryUnsettledMemory()) throw new Error('Unsettled physical custody prevents PSD conversion');
           const raster = await immutableRaster((layer.source as Extract<Layer['source'], { kind: 'image' }>).bitmap);
           rasterResults.push({ status: 'fulfilled', value: raster });
         } catch (reason) {
@@ -390,11 +394,15 @@ export const useApp = (): UseAppType => {
           size.height,
           currentDevicePixelRatio()
         );
-        asOwner(() =>
+        asOwner(() => {
+          // The receipt is asked at the commit itself: a result another section spent while the file was being prepared is not
+          // published, and nothing of the import has been written yet.
+          if (options.receipt && !gate.wanted()) throw new Error('This file is no longer the one being opened');
           dispatch({
             type: 'REPLACE_DOCUMENT',
             payload: {
               documentId,
+              result: options.receipt,
               history,
               updates: {
                 fileName,
@@ -414,8 +422,8 @@ export const useApp = (): UseAppType => {
                 selectionClipboard: null,
               },
             },
-          })
-        );
+          });
+        });
         if (getCurrentState().documentId !== documentId) throw new Error('Document replacement was refused');
         reportPublished();
         setRefValue(currentArgsRef, {} as typeof currentArgsRef.current);
@@ -469,7 +477,7 @@ export const useApp = (): UseAppType => {
       }
       return true;
     }
-    const importRevision = ++imageImportRevision;
+    const importRevision = beginDocumentImport();
     const { image, resolution } = data;
     const size = { width: image.width, height: image.height };
     // The document this import published, read at the moment its raster is accepted and before anything can intervene.
@@ -479,21 +487,29 @@ export const useApp = (): UseAppType => {
       true,
       // The raster is materialised after this call: the caller's own authority is part of whether the request is current, so
       // an ended caller starts no renewed question and publishes nothing, while one that ends after acceptance changes nothing.
-      () => importRevision === imageImportRevision && (options.callerIsLive === undefined || options.callerIsLive()),
+      () =>
+        importRevision === documentImportRevision() && (options.callerIsLive === undefined || options.callerIsLive()),
       undefined,
       options.approval,
       resolution,
       () => {
         publishedDocumentId = getCurrentState().documentId;
       },
-      options.runAsOwner
+      options.runAsOwner,
+      options.receipt
     );
     if (!created) return false;
     // The size and the name belong to the document that was published. One that replaced it while the result was on its way
     // keeps its own, and the import, which was accepted, still reports that it opened (PEWORK-1650).
     if (publishedDocumentId !== null && getCurrentState().documentId !== publishedDocumentId) return true;
     handleImageCreate(size);
-    asOwner(() => _setFileName(fileName));
+    try {
+      asOwner(() => _setFileName(fileName));
+    } catch (error) {
+      // The document was published by a step this command held the page for. One that no longer holds it makes no further write: the
+      // name it would add is not the page's to take (PEMSG-7819).
+      if (!(error instanceof StaleOwnerError)) throw error;
+    }
     return true;
   }
 
@@ -507,6 +523,21 @@ export const useApp = (): UseAppType => {
       announceForegroundRefusal();
       return false;
     }
+    // Nor while a semantic command (a History command) holds the page, waiting for an earlier holder or not: the Store refuses the
+    // switch, and the draft that the commit below would take (a Text session in progress) must not be committed or discarded for a
+    // write that is then refused. Refused here first, and said (PEWORK-1672).
+    if (foregroundPageOperationHeld()) {
+      if (getCurrentState().toolName === nextToolName) return true;
+      refuseWhilePageOperationHeld();
+      return false;
+    }
+    // Nor does the Store take the switch while the releases of an accepted transition run (PEWORK-1664). Asked before a draft is
+    // discarded and before a gesture skips the commit, whose answer would otherwise be the only one a caller sees.
+    if (isReleasingBackings?.()) return getCurrentState().toolName === nextToolName;
+    // A pending asynchronous edit (PH-03) holds the claim after pointer-up. A switch to another tool is refused, and said, before
+    // anything is discarded, committed or cancelled: the edit is the one the user already asked for, so it settles (or is cancelled
+    // deliberately, with Escape) and the tool is chosen again after. Choosing the tool already active is not a switch (PEWORK-1633).
+    if (getCurrentState().toolName !== nextToolName && refuseWhileOperationHeld()) return false;
     // The Filter Gallery's stack is a draft on one layer, not an edit to commit on the way out
     // (`filter-gallery-draft.ts`). Opening the gallery it already shows changes nothing, and the
     // unscoped commit below would publish that draft as a history state. Leaving the gallery
@@ -517,10 +548,6 @@ export const useApp = (): UseAppType => {
       discardFilterGalleryDrafts();
     }
 
-    // A pending asynchronous edit (PH-03) holds the claim after pointer-up. Switching tool cancels
-    // it, so it does not outlive the tool that started it; a pointer gesture is left to its owner.
-    // Choosing the tool already active is not a switch.
-    if (getCurrentState().toolName !== nextToolName) cancelDocumentOperation();
     const hasOpenDocumentGesture = isDocumentGestureOpen();
     // An unsupported pixel tool must never become editable while an existing selection
     // still promises a constraint it cannot apply. The outgoing gesture owns its claim,

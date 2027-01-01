@@ -98,7 +98,14 @@ export function isCanonicalRasterSelectionMask(value: unknown): value is RasterS
   return usedBits === 0 || (lastByte & ~((1 << usedBits) - 1)) === 0;
 }
 
+/** The engine's own Base64 conversion of bytes, where it has one. The `lib` setting has no types for it. */
+type NativeBase64Bytes = { toBase64?: () => string };
+type NativeBase64Constructor = { fromBase64?: (data: string) => Uint8Array };
+
 function encodeBase64(bytes: Uint8Array): string {
+  const { toBase64 } = bytes as Uint8Array & NativeBase64Bytes;
+  if (toBase64) return toBase64.call(bytes);
+
   const pieces: string[] = [];
   for (let offset = 0; offset < bytes.length; offset += BASE64_CHUNK_BYTES) {
     const end = Math.min(bytes.length, offset + BASE64_CHUNK_BYTES);
@@ -107,6 +114,17 @@ function encodeBase64(bytes: Uint8Array): string {
     pieces.push(btoa(binary));
   }
   return pieces.join('');
+}
+
+/** The bytes of validated Base64 text. Throws where the engine refuses it. */
+function decodeBase64(data: string): Uint8Array {
+  const { fromBase64 } = Uint8Array as Uint8ArrayConstructor & NativeBase64Constructor;
+  if (fromBase64) return fromBase64.call(Uint8Array, data);
+
+  const binary = atob(data);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+  return bytes;
 }
 
 /**
@@ -188,10 +206,8 @@ function cachedRasterSelectionBytes(mask: RasterSelectionMask): Uint8Array | nul
 
   if (!isCanonicalRasterSelectionMask(mask)) return null;
   try {
-    const binary = atob(mask.data);
-    if (binary.length !== Math.ceil((mask.width * mask.height) / 8)) return null;
-    const packed = new Uint8Array(binary.length);
-    for (let index = 0; index < binary.length; index += 1) packed[index] = binary.charCodeAt(index);
+    const packed = decodeBase64(mask.data);
+    if (packed.length !== Math.ceil((mask.width * mask.height) / 8)) return null;
     decodedMaskCache.unshift({ width: mask.width, height: mask.height, data: mask.data, packed });
     if (decodedMaskCache.length > DECODED_MASK_CACHE_LIMIT) decodedMaskCache.length = DECODED_MASK_CACHE_LIMIT;
     return packed;
@@ -203,6 +219,18 @@ function cachedRasterSelectionBytes(mask: RasterSelectionMask): Uint8Array | nul
 /** Decode a validated mask into an owned copy of its packed bytes. */
 export function decodeRasterSelectionMask(mask: RasterSelectionMask): Uint8Array | null {
   return cachedRasterSelectionBytes(mask)?.slice() ?? null;
+}
+
+/**
+ * A pixel lookup over the mask's decoded bytes, or `null` wherever `decodeRasterSelectionMask` would be. The mask is
+ * validated and resolved here, once, and the bytes stay private, so code that only reads needs no copy of the whole mask.
+ */
+export function readRasterSelectionMask(mask: RasterSelectionMask): ((x: number, y: number) => boolean) | null {
+  const packed = cachedRasterSelectionBytes(mask);
+  if (!packed) return null;
+  // The size that was resolved, whatever later happens to the object that described it.
+  const size = { width: mask.width, height: mask.height, data: mask.data };
+  return (x, y) => isRasterSelectionPixelSelected(size, packed, x, y);
 }
 
 /** Read one pixel from the packed row-major mask. Out-of-bounds pixels are unselected. */

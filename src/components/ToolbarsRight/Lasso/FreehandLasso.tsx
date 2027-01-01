@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { TOOLBAR_NUMERIC_READOUT_CLASS } from '../numeric-readout.ts';
 import { useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
 import { useSelectionClipboard } from '../../../contexts/useSelectionClipboard.ts';
 import { useSelectionHistory } from '../../../contexts/useSelectionHistory.ts';
@@ -59,6 +60,7 @@ const FreehandLasso: React.FC<{}> = () => {
         <button
           type="button"
           aria-label="Fill / Outline"
+          data-bar-pin
           aria-pressed={isFill}
           onClick={handleFillToggle}
           className={`px-3 py-1 rounded border text-sm transition-colors ${
@@ -75,7 +77,7 @@ const FreehandLasso: React.FC<{}> = () => {
         htmlFor="freehand-lasso-size"
         className="flex flex-col text-[10px] font-medium text-gray-700 dark:text-gray-300"
       >
-        Size <span>{lineWidth}px</span>
+        Size <span className={TOOLBAR_NUMERIC_READOUT_CLASS}>{lineWidth}px</span>
         <input
           id="freehand-lasso-size"
           type="range"
@@ -90,7 +92,7 @@ const FreehandLasso: React.FC<{}> = () => {
         htmlFor="freehand-lasso-opacity"
         className="flex flex-col text-[10px] font-medium text-gray-700 dark:text-gray-300"
       >
-        Opacity <span>{Math.round(alpha * 100)}%</span>
+        Opacity <span className={TOOLBAR_NUMERIC_READOUT_CLASS}>{Math.round(alpha * 100)}%</span>
         <input
           id="freehand-lasso-opacity"
           type="range"
@@ -106,9 +108,10 @@ const FreehandLasso: React.FC<{}> = () => {
         htmlFor="freehand-lasso-feather"
         className="flex flex-col text-[10px] font-medium text-gray-700 dark:text-gray-300"
       >
-        Feather <span>{featherRadius}px</span>
+        Feather <span className={TOOLBAR_NUMERIC_READOUT_CLASS}>{featherRadius}px</span>
         <input
           id="freehand-lasso-feather"
+          data-bar-pin
           type="range"
           min="0"
           max="250"
@@ -148,8 +151,8 @@ const FreehandLasso: React.FC<{}> = () => {
 
       <div className="text-[10px] text-blue-800 dark:text-blue-300 bg-blue-50 dark:bg-blue-900/20 px-2 py-1 rounded border border-blue-200 dark:border-blue-800 max-w-xs">
         <div>Click and drag to draw • Release to finish</div>
-        <div className="text-[9px] mt-1 opacity-75">Backspace removes anchor • Enter finishes • Esc cancels</div>
-        <div className="text-[9px] mt-1 opacity-75">Drag around the object; the path closes automatically.</div>
+        <div className="text-[9px] mt-1 dark:opacity-75">Backspace removes anchor • Enter finishes • Esc cancels</div>
+        <div className="text-[9px] mt-1 dark:opacity-75">Drag around the object; the path closes automatically.</div>
       </div>
     </div>
   );

@@ -18,8 +18,15 @@ import {
   type OpenCustody,
   type OpenReservation,
 } from './open-decode-lane.ts';
-import { isDocumentGestureOpen } from '../hooks/document-gesture.ts';
-import { openPhysicalScope } from './open-physical-scope.ts';
+import {
+  isDocumentGestureOpen,
+  subscribeDocumentGesture,
+  subscribeHeldOperationRefusal,
+  cancelHeldDocumentOperation,
+  heldDocumentOperation,
+  type DocumentOperationTicket,
+} from '../hooks/document-gesture.ts';
+import { openPhysicalScope, pageView, type HeavyRelease } from './open-physical-scope.ts';
 import { downloadBlob, loadDocumentFile, saveImageToDisk } from './image-load-save-utils.ts';
 import { exportCanvasSize, renderExportCanvas } from './export-canvas.ts';
 import {
@@ -84,7 +91,11 @@ export type ImageSaveResponse = {
 };
 
 export interface FileContextType {
-  openNewImageDialog: () => Promise<NewDocumentBlankParams | null>;
+  /**
+   * `refuseSubmit` is asked at each press of Create. While it answers with a message, the dialog stays with what was typed,
+   * shows the message and answers nothing.
+   */
+  openNewImageDialog: (refuseSubmit?: () => string | null) => Promise<NewDocumentBlankParams | null>;
   /**
    * Settles with the data decoded from the file THIS request picked, or null. A decode that outlives a newer document
    * replacement still settles with its own data, so the caller takes `documentImportRevision()` when the request
@@ -156,11 +167,22 @@ function openDropMessage(fileName: string, reason: OpenDropReason): string {
   return `${notOpened}: it could not be loaded.`;
 }
 
+/** What a command refused for a pending edit is told: the edit is still running, and it can be cancelled from the notice or with Escape. */
+export const HELD_EDIT_NOTICE = 'An edit is still being applied. Wait for it to finish, or cancel it.';
+
 /**
  * Said when a command finds the open custody taken: nothing was queued, so the user is told to try again. Held for a minute,
  * only its ending or a reload frees it; before a file is chosen, a question or a chooser that is not showing is the cause.
  */
-function openBusyMessage(holder: string | null, stuck: boolean, unconfirmed = false): string {
+function openBusyMessage(
+  holder: string | null,
+  stuck: boolean,
+  unconfirmed = false,
+  topology = false,
+  heavy = false
+): string {
+  if (heavy) return 'The document is still being prepared. Try again once it has finished.';
+  if (topology) return 'A photo is being switched or closed. Try again once it has finished.';
   if (unconfirmed) {
     return 'The memory of an earlier image could not be confirmed freed. Save your work and reload the page before opening another file.';
   }
@@ -484,9 +506,13 @@ export const FileProvider = ({ children }: FileProviderProps) => {
   // PEWORK-1504: one decode at a time across the picker and drops; what was dropped or refused is said here.
   const [openNotices, setOpenNotices] = useState<string[]>([]);
   // Who a refused command was told is opening; it goes away when the custody does.
-  const [openBusy, setOpenBusy] = useState<{ holder: string | null; stuck: boolean; unconfirmed?: boolean } | null>(
-    null
-  );
+  const [openBusy, setOpenBusy] = useState<{
+    holder: string | null;
+    stuck: boolean;
+    unconfirmed?: boolean;
+    topology?: boolean;
+    heavy?: boolean;
+  } | null>(null);
   const [openLane] = useState(() => {
     const say = (message: string) =>
       setOpenNotices((shown) => (shown.includes(message) ? shown : [...shown, message].slice(-3)));
@@ -500,12 +526,19 @@ export const FileProvider = ({ children }: FileProviderProps) => {
           setOpenBusy((current) => (current?.unconfirmed ? null : current));
         },
         // The same notice again is the same state, so a write refused again and again does not render again and again.
-        busy: (holder, stuck) =>
-          setOpenBusy((current) =>
-            current && !current.unconfirmed && current.holder === holder && current.stuck === stuck
+        busy: (holder, stuck, reason) =>
+          setOpenBusy((current) => {
+            const topology = reason === 'topology';
+            const heavy = reason === 'heavy';
+            return current &&
+              !current.unconfirmed &&
+              current.holder === holder &&
+              current.stuck === stuck &&
+              Boolean(current.topology) === topology &&
+              Boolean(current.heavy) === heavy
               ? current
-              : { holder, stuck }
-          ),
+              : { holder, stuck, topology, heavy };
+          }),
         unconfirmed: () => setOpenBusy({ holder: null, stuck: true, unconfirmed: true }),
         // The command that drew first settles first: a file chosen beside a stroke, a drag or a pending edit is not decoded.
         gestureOpen: () => say('A stroke or an edit is still in progress. Finish it, then open the file again.'),
@@ -528,6 +561,27 @@ export const FileProvider = ({ children }: FileProviderProps) => {
     openLane.mount();
     return () => openLane.unmount();
   }, [openLane]);
+  // PEWORK-1633: a command refused because an edit is still being applied is said here, in the same notice a refused Open is, and
+  // the notice goes when the edit does. It is told only what the refusal says; it decides nothing.
+  // The edit the notice was last said about: the notice and its Cancel belong to that one, not to whatever holds the claim later.
+  const noticeOperationRef = useRef<DocumentOperationTicket | null>(null);
+  useEffect(() => {
+    const offRefusal = subscribeHeldOperationRefusal(() => {
+      noticeOperationRef.current = heldDocumentOperation();
+      setOpenNotices((shown) => (shown.includes(HELD_EDIT_NOTICE) ? shown : [...shown, HELD_EDIT_NOTICE].slice(-3)));
+    });
+    const offGesture = subscribeDocumentGesture(() => {
+      if (noticeOperationRef.current === null || heldDocumentOperation() === noticeOperationRef.current) return;
+      noticeOperationRef.current = null;
+      setOpenNotices((shown) =>
+        shown.includes(HELD_EDIT_NOTICE) ? shown.filter((n) => n !== HELD_EDIT_NOTICE) : shown
+      );
+    });
+    return () => {
+      offRefusal();
+      offGesture();
+    };
+  }, []);
   const decodeForOpen = useCallback(
     (file: File, isWanted: () => boolean, reservation?: OpenReservation | null) =>
       openLane.enter(file, () => !isWorkspaceShell() && isWanted(), reservation),
@@ -542,6 +596,7 @@ export const FileProvider = ({ children }: FileProviderProps) => {
   // Resolver refs allow promise-based API for consumers
   const uploadResolverRef = useRef<WaitingUpload | null>(null);
   const newResolverRef = useRef<((data: NewDocumentBlankParams | null) => void) | null>(null);
+  const newRefusalRef = useRef<(() => string | null) | undefined>(undefined);
   const saveResolverRef = useRef<((res: ImageSaveResponse | null) => void) | null>(null);
   // Identity of the Save request the dialog currently serves: bumped by every open, so an encode that outlives
   // its dialog (closed, reopened or replaced) can tell it is stale (PEWORK-301). A close alone needs no bump: it
@@ -598,17 +653,21 @@ export const FileProvider = ({ children }: FileProviderProps) => {
     [decodeForOpen, isWorkspaceShell, takeWaitingUpload]
   );
 
-  const openNewImageDialog = useCallback(() => {
-    // One New dialog at a time. A second request while one is shown is refused with null instead of overwriting the
-    // first resolver: overwritten, the first caller would never settle and Create could only reach the newer one
-    // (PEWORK-613). The refused caller treats it like a cancel; the shown dialog keeps its own request.
-    // No dialog in the workspace shell either, which can create nothing.
-    if (newResolverRef.current || isWorkspaceShell()) return Promise.resolve<NewDocumentBlankParams | null>(null);
-    setShowNewDialog(true);
-    return new Promise<NewDocumentBlankParams | null>((resolve) => {
-      newResolverRef.current = resolve;
-    });
-  }, [isWorkspaceShell]);
+  const openNewImageDialog = useCallback(
+    (refuseSubmit?: () => string | null) => {
+      // One New dialog at a time. A second request while one is shown is refused with null instead of overwriting the
+      // first resolver: overwritten, the first caller would never settle and Create could only reach the newer one
+      // (PEWORK-613). The refused caller treats it like a cancel; the shown dialog keeps its own request.
+      // No dialog in the workspace shell either, which can create nothing.
+      if (newResolverRef.current || isWorkspaceShell()) return Promise.resolve<NewDocumentBlankParams | null>(null);
+      newRefusalRef.current = refuseSubmit;
+      setShowNewDialog(true);
+      return new Promise<NewDocumentBlankParams | null>((resolve) => {
+        newResolverRef.current = resolve;
+      });
+    },
+    [isWorkspaceShell]
+  );
 
   // A provider that goes away with a New dialog waiting settles that request as cancelled rather than leaving the
   // caller's promise pending for good.
@@ -730,12 +789,20 @@ export const FileProvider = ({ children }: FileProviderProps) => {
 
   async function handleImageSave({ fileName, format, quality }: ImageSaveResponse): Promise<ImageSaveResponse | null> {
     let durableComposite: Awaited<ReturnType<typeof composeDurableDocument>> | undefined;
+    let exportCanvas: HTMLCanvasElement | undefined;
+    const composites = new Set<NonNullable<typeof durableComposite>>();
+    const retirement = {};
+    let physicalSettled = false;
     // PEDEC-27 / PEWORK-290: the export's admission, held until the encode and download have finished.
     let exportLease: ExportMemoryLease | undefined;
+    let releasePhysical: HeavyRelease | null = null;
     // The request this encode belongs to. Past this point the dialog may be closed or reopened under it.
     const operation = saveOperationRef.current;
     const isCurrentRequest = () => saveOperationRef.current === operation;
     try {
+      releasePhysical = pageView().holdHeavy('Save/export');
+      if (!releasePhysical)
+        throw new Error('Save refused: another operation or unsettled physical memory holds the editor');
       const input = fileInput!;
       const { size, documentFrame } = input;
       let layers = input.layers;
@@ -813,13 +880,16 @@ export const FileProvider = ({ children }: FileProviderProps) => {
               baselineAssetGeneration: getAssetRegistry().getDocumentGeneration(current.documentId),
               operationSetRevision: current.durableDocument.durableRevision,
               assetRegistry: getAssetRegistry(),
+              operationOwner: releasePhysical,
             });
             durableComposite = composite;
+            composites.add(composite);
 
             // Capture fingerprint AFTER composition
             const afterCurrent = getCurrentStoreSnapshot();
             if (!afterCurrent) {
               composite.release();
+              composites.delete(composite);
               durableComposite = undefined;
               layers = currentLayersForFileInput(getCurrentStoreSnapshot(), openedStoreSnapshot, input);
               exportLayers = layers;
@@ -831,6 +901,7 @@ export const FileProvider = ({ children }: FileProviderProps) => {
               // Freshness check: fingerprints must match (per ADR-0002)
               if (!fingerprintsMatch(fingerprintBefore, fingerprintAfter)) {
                 composite.release();
+                composites.delete(composite);
                 durableComposite = undefined;
                 layers = currentLayersForFileInput(getCurrentStoreSnapshot(), openedStoreSnapshot, input);
                 exportLayers = layers;
@@ -850,6 +921,7 @@ export const FileProvider = ({ children }: FileProviderProps) => {
                 });
                 if (!materializedBoundsApprovedForExport) {
                   composite.release();
+                  composites.delete(composite);
                   durableComposite = undefined;
                   exportLayers = layers;
                   exportSize = size;
@@ -867,6 +939,7 @@ export const FileProvider = ({ children }: FileProviderProps) => {
                     durableExportCursor(latest, { layers, size, documentFrame }) !== durableCursor
                   ) {
                     composite.release();
+                    composites.delete(composite);
                     durableComposite = undefined;
                     exportLayers = layers;
                     exportSize = size;
@@ -884,7 +957,13 @@ export const FileProvider = ({ children }: FileProviderProps) => {
             }
           }
         } catch {
-          durableComposite?.release();
+          // A composition cleanup failure is not permission to allocate a fallback beside it.
+          if (pageView().hasUnsettledMemory())
+            throw new Error('Save refused: durable composition retirement is unsettled');
+          if (durableComposite) {
+            durableComposite.release();
+            composites.delete(durableComposite);
+          }
           durableComposite = undefined;
           layers = currentLayersForFileInput(getCurrentStoreSnapshot(), openedStoreSnapshot, input);
           exportLayers = layers;
@@ -920,6 +999,7 @@ export const FileProvider = ({ children }: FileProviderProps) => {
           return layers;
         };
         refreshSnapshotBeforeRasterize();
+        if (pageView().retryUnsettledMemory()) throw new Error('Save refused: physical memory retirement is unsettled');
         const buffer = exportFrame
           ? await savePsd(exportLayers, exportSize, exportFrame, refreshSnapshotBeforeRasterize, ...named)
           : await savePsd(exportLayers, exportSize, undefined, refreshSnapshotBeforeRasterize, ...named);
@@ -933,13 +1013,9 @@ export const FileProvider = ({ children }: FileProviderProps) => {
           const exported = exportCanvasSize(exportSize, exportFrame);
           exportLease.ensure(exported.width, exported.height, { format, durable: durableExportSelected });
         }
-        await saveImageToDisk(
-          renderExportCanvas(exportLayers, exportSize, exportFrame),
-          fileName,
-          format,
-          quality,
-          ...named
-        );
+        if (pageView().retryUnsettledMemory()) throw new Error('Save refused: physical memory retirement is unsettled');
+        exportCanvas = renderExportCanvas(exportLayers, exportSize, exportFrame);
+        await saveImageToDisk(exportCanvas, fileName, format, quality, ...named);
       }
       if (isCurrentRequest()) {
         const sinceNow = () => documentSinceSave(getCurrentStoreSnapshot(), openedStoreSnapshot, input);
@@ -991,8 +1067,47 @@ export const FileProvider = ({ children }: FileProviderProps) => {
       }
       throw error;
     } finally {
-      durableComposite?.release();
-      exportLease?.release();
+      try {
+        if (releasePhysical) {
+          pageView().retire(retirement, () => {
+            if (!physicalSettled) {
+              for (const composite of composites) {
+                try {
+                  composite.release();
+                } catch (error) {
+                  console.error('Save composition cleanup failed', error);
+                  if (!(
+                    composite.backingSettled?.() ??
+                    (composite.bitmap.width === 0 && composite.bitmap.height === 0)
+                  ))
+                    continue;
+                }
+                if (composite.backingSettled && !composite.backingSettled()) continue;
+                composites.delete(composite);
+              }
+              if (exportCanvas) {
+                try {
+                  exportCanvas.width = 0;
+                } catch {
+                  /* Retry this exact canvas. */
+                }
+                try {
+                  exportCanvas.height = 0;
+                } catch {
+                  /* Retry this exact canvas. */
+                }
+                if (exportCanvas.width === 0 && exportCanvas.height === 0) exportCanvas = undefined;
+              }
+              if (composites.size > 0 || exportCanvas || pageView().hasOtherRetirements(retirement)) return false;
+              physicalSettled = true;
+            }
+            exportLease?.release();
+            return true;
+          });
+        }
+      } finally {
+        releasePhysical?.();
+      }
     }
   }
 
@@ -1002,6 +1117,8 @@ export const FileProvider = ({ children }: FileProviderProps) => {
     newResolverRef.current = null;
     setShowNewDialog(false);
   };
+
+  const refuseNewImage = () => newRefusalRef.current?.() ?? null;
 
   const handleNewImageClose = () => {
     newResolverRef.current?.(null);
@@ -1021,7 +1138,9 @@ export const FileProvider = ({ children }: FileProviderProps) => {
     <FileContext.Provider value={value}>
       <SaveDialogLiveStoreContext.Provider value={connectLiveStore}>{children}</SaveDialogLiveStoreContext.Provider>
       <span ref={setFilePickerHost} hidden />
-      {showNewDialog && <NewImageDialog onClose={handleNewImageClose} onCreate={handleNewImageCreate} />}
+      {showNewDialog && (
+        <NewImageDialog onClose={handleNewImageClose} onCreate={handleNewImageCreate} refuseSubmit={refuseNewImage} />
+      )}
       {showSaveDialog && (
         <SaveDialog
           key={`${stripOutputFileExtension(fileInput?.fileName ?? '')}#${saveDialogGeneration}`}
@@ -1040,9 +1159,29 @@ export const FileProvider = ({ children }: FileProviderProps) => {
               </span>
             ))}
             {openBusy !== null && (
-              <span className="block">{openBusyMessage(openBusy.holder, openBusy.stuck, openBusy.unconfirmed)}</span>
+              <span className="block">
+                {openBusyMessage(
+                  openBusy.holder,
+                  openBusy.stuck,
+                  openBusy.unconfirmed,
+                  openBusy.topology,
+                  openBusy.heavy
+                )}
+              </span>
             )}
           </span>
+          {openNotices.includes(HELD_EDIT_NOTICE) && (
+            // The cancel a touch or on-screen-keyboard user can reach (the Escape key is the other): the same deliberate cancel.
+            <button
+              type="button"
+              className="font-semibold underline"
+              onClick={() => {
+                if (noticeOperationRef.current) cancelHeldDocumentOperation(noticeOperationRef.current);
+              }}
+            >
+              Cancel edit
+            </button>
+          )}
           <button
             type="button"
             aria-label="Dismiss message"

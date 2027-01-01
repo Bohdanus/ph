@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { TOOLBAR_NUMERIC_READOUT_BOLD_CLASS } from '../numeric-readout.ts';
 import { draw, type DrawToolArgs } from '../../../tools/draw.ts';
 import {
   CUSTOM_PRESET_LABEL,
@@ -16,6 +17,7 @@ import { isLightColor } from '../../../util/color.ts';
 import { useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
 import { savePaintToolPreferences } from '../../../util/settings.ts';
 import { useStore } from '../../../contexts/StoreContext.tsx';
+import { drawToolPreview } from '../tool-preview.ts';
 import type { Point } from '../../../contexts/general-types.ts';
 import type { ToolbarRightComponent } from '../types.ts';
 
@@ -23,7 +25,7 @@ const PREVIEW_WIDTH = 96;
 const PREVIEW_HEIGHT = 48;
 
 const FIELD_CLASS = 'flex min-w-28 flex-col text-[10px] font-medium text-gray-700 dark:text-gray-300';
-const VALUE_CLASS = 'font-bold text-gray-900 dark:text-gray-200';
+const VALUE_CLASS = TOOLBAR_NUMERIC_READOUT_BOLD_CLASS;
 const SLIDER_CLASS = 'h-1.5 w-28 cursor-pointer appearance-none rounded-lg bg-gray-200 dark:bg-gray-700';
 const SELECT_CLASS = 'h-7 rounded border border-gray-300 bg-white px-2 text-xs dark:border-gray-600 dark:bg-gray-800';
 
@@ -71,17 +73,7 @@ export const createPaintToolbar = (toolName: PaintBarToolName): ToolbarRightComp
     useEffect(() => {
       if (!args || !previewRef.current || !brushScale) return;
 
-      const canvas = previewRef.current;
-      const ctx = canvas.getContext('2d')!;
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = 'low';
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-      // `brushScale` is the workspace contain fit (CSS px per document px), so the thumbnail is a
-      // miniature of the stroke at the size it will actually have on the canvas. `dpr` multiplies
-      // every length below: the raster is rendered at DEVICE resolution and then drawn 1:1 into a
-      // dpr-sized backing store. Drawing it scaled instead would put back exactly the softness this
-      // removes, because the source would be a low-resolution bitmap blown up.
+      // Every length below is in document units times `dpr`; `drawToolPreview` scales them by the contain fit.
       const radius = (PREVIEW_HEIGHT / 2.2 / brushScale) * dpr;
       const centerX = (PREVIEW_WIDTH / 2.1 / brushScale) * dpr;
       const centerY = (PREVIEW_HEIGHT / 2.4 / brushScale) * dpr;
@@ -108,11 +100,11 @@ export const createPaintToolbar = (toolName: PaintBarToolName): ToolbarRightComp
         points: arcPoints,
         lineWidth: args.lineWidth * dpr,
       };
-      const [toolCanvas] = draw({
-        size: { width: (PREVIEW_WIDTH * dpr) / brushScale, height: (PREVIEW_HEIGHT * dpr) / brushScale },
-      })(previewArgs);
-
-      ctx.drawImage(toolCanvas, 0, 0, PREVIEW_WIDTH * dpr, PREVIEW_HEIGHT * dpr);
+      drawToolPreview(
+        previewRef.current,
+        { width: PREVIEW_WIDTH, height: PREVIEW_HEIGHT, dpr, brushScale },
+        (params) => draw(params)(previewArgs)[0]
+      );
     }, [args, brushScale, color, dpr]);
 
     if (!args) return null;
@@ -175,6 +167,7 @@ export const createPaintToolbar = (toolName: PaintBarToolName): ToolbarRightComp
           Size <span className={VALUE_CLASS}>{Math.round(args.lineWidth)}px</span>
           <input
             id={`${toolName}-size`}
+            data-bar-pin
             className={SLIDER_CLASS}
             max={PAINT_SIZE_MAX}
             min={PAINT_SIZE_MIN}

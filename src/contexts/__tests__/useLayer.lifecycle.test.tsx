@@ -1,4 +1,4 @@
-import { act, renderHook } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { StoreProvider, useStore } from '../StoreContext.tsx';
@@ -326,7 +326,9 @@ describe('useLayers createLayerFromBitmap raster import', () => {
 
   it('snapshots a mutable canvas source into an owned bitmap', async () => {
     const copied = immutableBitmap();
-    const createImageBitmapSpy = vi.spyOn(globalThis, 'createImageBitmap').mockResolvedValue(copied);
+    // Only the import may return this exact backing. Background and later promotions must
+    // receive independent bitmaps; a persistent mock reuses the already-retired import.
+    const createImageBitmapSpy = vi.spyOn(globalThis, 'createImageBitmap').mockResolvedValueOnce(copied);
     const mutable = new OffscreenCanvas(12, 8);
     const { result } = setup();
 
@@ -703,9 +705,17 @@ describe('useLayers updateLayerByTool', () => {
     expect(preview.source).toBeUndefined();
 
     await act(async () => {
-      await result.current.layers.updateLayerByTool({ id: 'edited', toolArgs: stroke });
+      expect(await result.current.layers.updateLayerByTool({ id: 'edited', toolArgs: stroke })).toBe(true);
     });
 
+    // The logical commit publishes its staged raster before asynchronous cache promotion.
+    // Wait for that exact result, rather than assuming it completed in React's current render.
+    await waitFor(() => {
+      const current = result.current.store.layers.edited!;
+      expect(current.tmpCanvas).toBeNull();
+      expect(current.bitmap).not.toBe(originalBitmap);
+      expect(current.bitmap).not.toBeNull();
+    });
     const store = result.current.store;
     expect(store.layers.edited!.operations).toEqual([]);
     // The stroke's pixels were promoted into the layer's own raster, and the layer no longer has a
@@ -1392,4 +1402,65 @@ describe('useLayers applyDocumentCrop', () => {
     expect(store.totalSize).toEqual({ width: 400, height: 350 });
     expect(store.history.filter((entry) => entry.actionName === SET_DOCUMENT_FRAME_ACTION)).toHaveLength(2);
   });
+});
+
+describe('useLayers tonal strokes with no 2D context (PEWORK-1768)', () => {
+  it.each(['dodge', 'burn', 'sponge'] as const)(
+    'a %s stroke commits nothing, and commits once a context is there again',
+    async (toolName) => {
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const Working = OffscreenCanvas;
+      const made: OffscreenCanvas[] = [];
+      class NoContext extends Working {
+        constructor(width: number, height: number) {
+          super(width, height);
+          made.push(this);
+        }
+        override getContext() {
+          return null;
+        }
+      }
+      // The context is missing only while the processor runs, so staging and the editor itself are unaffected.
+      const real = toolProcessors[toolName].imageProcessor;
+      const faulty = vi.spyOn(toolProcessors[toolName], 'imageProcessor').mockImplementation((params) => (args) => {
+        vi.stubGlobal('OffscreenCanvas', NoContext);
+        try {
+          return real(params)(args);
+        } finally {
+          vi.stubGlobal('OffscreenCanvas', Working);
+        }
+      });
+      const bitmap = { width: 40, height: 20 } as ImageBitmap;
+      const { result } = setup({
+        layers: { edited: makeLayer('edited', 0, { bitmap }) },
+        activeLayerId: 'edited',
+      });
+      const { history, historyIndex, hasUnsavedChanges } = result.current.store;
+      const toolArgs = strokeArgs(toolName, [
+        { x: 2, y: 3 },
+        { x: 8, y: 9 },
+      ]);
+
+      await act(async () => {
+        await result.current.layers.updateLayerByTool({ id: 'edited', toolArgs });
+      });
+
+      expect(made.length).toBeGreaterThan(0);
+      expect(made.map(({ width, height }) => [width, height])).toEqual(made.map(() => [0, 0]));
+      expect(result.current.store.layers.edited!.bitmap).toBe(bitmap);
+      expect(result.current.store.layers.edited!.tmpCanvas).toBeNull();
+      expect(result.current.store.history).toEqual(history);
+      expect(result.current.store.historyIndex).toBe(historyIndex);
+      expect(result.current.store.hasUnsavedChanges).toBe(hasUnsavedChanges);
+      expect(result.current.store.previewLayers.current).toEqual({});
+
+      faulty.mockRestore();
+      await act(async () => {
+        await result.current.layers.updateLayerByTool({ id: 'edited', toolArgs });
+      });
+
+      expect(result.current.store.history).toHaveLength(history.length + 1);
+      expect(result.current.store.history.at(-1)).toMatchObject({ layerId: 'edited' });
+    }
+  );
 });

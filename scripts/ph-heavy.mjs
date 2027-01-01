@@ -1,14 +1,25 @@
 import { spawn } from 'node:child_process';
+import { Socket } from 'node:net';
 import { constants } from 'node:os';
 import path from 'node:path';
 
 import { acquire, acquireMany, DARWIN_GROUP_IDENTITY_REQUIRED } from './lib/ph-lock/index.mjs';
 import { formatQueuePlace } from './lib/ph-lock/queue.mjs';
-import { SUITE_LABELS, suiteExclusionRequired, suiteHeldByAncestor } from './lib/ph-lock/suite-exclusion.mjs';
-import { createProcessGroupIdentity, processGroupIdentityArgument } from './lib/ph-lock/group-identity.mjs';
+import {
+  SUITE_CLASS,
+  SUITE_LABELS,
+  suiteExclusionRequired,
+  suiteHeldByAncestor,
+} from './lib/ph-lock/suite-exclusion.mjs';
+import {
+  createProcessGroupIdentity,
+  processGroupIdentityArgument,
+  processGroupIdentityMatches,
+} from './lib/ph-lock/group-identity.mjs';
 import { signalProcessTree } from './e2e-run/process-tree.mjs';
 import { faultPoint } from './lib/fault-injection.mjs';
 import { protectionFailureAction } from './lib/protection-policy.mjs';
+import { slotlessVitestWorkers } from './lib/vitest-worker-policy.mjs';
 
 const PREFIX = '[ph-heavy]';
 // PEWORK-268 / PEDEC-30: publishing a main candidate must NEVER run unprotected. `PH_HEAVY_REQUIRE_PROTECTION=1`
@@ -32,14 +43,22 @@ if (separator < 1 || separator === args.length - 1) {
 } else {
   const label = args[0];
   const command = args.slice(separator + 1);
-  // A whole-suite label also takes the one-at-a-time `suite` slot, so a full unit run and an e2e run never overlap.
-  // On such a label an inherited PH_HEAVY_HELD=1 is only believed when a live `suite` holder is an ancestor process:
-  // the variable alone can be exported by anyone, and that was the way to skip the queue.
-  const suiteLabel = SUITE_LABELS.has(label);
-  const suiteRequired = suiteLabel && suiteExclusionRequired(process.env);
-  const inheritedSlot =
-    process.env.PH_HEAVY_HELD === '1' && (!suiteRequired || suiteHeldByAncestor({ cwd: process.cwd() }).held);
   const requireProtection = process.env.PH_HEAVY_REQUIRE_PROTECTION === '1';
+  // A `gate:push` that is not a publication runs `test:meta` alone (`gateCommandsFor` in gate-push.mjs reads the same
+  // variable): seconds of guard tests, which take no slot so that a branch push does not wait behind a full suite.
+  const branchGate = label === 'gate:push' && !requireProtection;
+  // A whole-suite label also takes the one-at-a-time `suite` slot, so a full unit run and an e2e run never overlap.
+  // A publication's `gate:push` is not a whole suite: it takes a `heavy` slot only, so it does not wait behind one.
+  const suiteRequired = SUITE_LABELS.has(label) && suiteExclusionRequired(process.env);
+  // The variable PH_HEAVY_HELD=1 can be exported by anyone, and that was the way to skip the queue. A whole suite and
+  // a protected run believe it only when a live holder of the slot is an ancestor process. Protection asks this
+  // everywhere: a CI job or a platform that is exempt from the suite rule has not thereby got a slot. A branch gate
+  // uses no slot, so it has none to inherit.
+  const proofClass = suiteRequired ? SUITE_CLASS : requireProtection ? 'heavy' : null;
+  const inheritedSlot =
+    !branchGate &&
+    process.env.PH_HEAVY_HELD === '1' &&
+    (!proofClass || suiteHeldByAncestor({ className: proofClass, cwd: process.cwd() }).held);
   // Unlike `requireProtection` this adds no default wait limit (an e2e run can hold the slot for most of an hour);
   // it only forbids starting the command without the slot.
   const mustProtect = requireProtection || suiteRequired;
@@ -49,9 +68,27 @@ if (separator < 1 || separator === args.length - 1) {
       ? { ...process.env, PH_LOCK_MAX_WAIT: DEFAULT_PROTECTED_MAX_WAIT }
       : process.env;
   let lock = null;
+  let groupIdentityToken = null;
   let deferred = null;
+  let abandonProtection = false;
+  // An opt-in pipe is held open only by the caller. EOF also works when that caller is killed.
+  const watchCaller = process.env.PH_CALLER_LIFETIME_FD === '3' && process.platform !== 'win32';
+  let callerGone = false;
+  // Before a command starts, exiting closes the keeper pipe and releases any queued/held slot.
+  let onCallerGone = () => process.exit(DEFERRED_EXIT_CODE);
+  const callerPipe = watchCaller ? new Socket({ fd: 3, readable: true, writable: false }) : null;
+  const callerLost = () => {
+    if (callerGone) return;
+    callerGone = true;
+    onCallerGone();
+  };
+  callerPipe?.on('end', callerLost);
+  callerPipe?.on('error', callerLost);
+  callerPipe?.resume();
   try {
-    if (!inheritedSlot) {
+    if (branchGate) {
+      console.log(PREFIX + ' ' + label + ': branch push guards only, not waiting for a slot');
+    } else if (!inheritedSlot) {
       const acquireSlots = suiteRequired ? (_, options) => acquireMany(['suite', 'heavy'], options) : acquire;
       lock = await acquireSlots('heavy', {
         env: acquireEnv,
@@ -75,14 +112,24 @@ if (separator < 1 || separator === args.length - 1) {
       console.log(PREFIX + ' ' + label + ': reusing the caller’s heavy slot');
     }
 
+    if (watchCaller && inheritedSlot) deferNow(label, 'caller-lifetime protection requires a separately held slot');
+    if (callerGone) deferNow(label, 'caller exited before the command started');
     if (deferred) deferNow(label, deferred);
 
     const childEnv = {
       ...process.env,
       PH_HEAVY_HELD: inheritedSlot || lock?.protected ? '1' : '0',
     };
-    const detached = !inheritedSlot && Boolean(lock?.protected);
-    const groupIdentityToken = detached && process.platform === 'darwin' ? createProcessGroupIdentity() : null;
+    delete childEnv.PH_CALLER_LIFETIME_FD;
+    if (branchGate) childEnv.VITEST_MAX_WORKERS = String(slotlessVitestWorkers());
+    // A process group of its own, so that a signal sent to this wrapper reaches the whole run.
+    const detached = !inheritedSlot && (Boolean(lock?.protected) || (branchGate && process.platform !== 'win32'));
+    groupIdentityToken =
+      detached &&
+      process.platform !== 'win32' &&
+      (process.platform === 'darwin' || watchCaller || Boolean(lock?.protected))
+        ? createProcessGroupIdentity()
+        : null;
     let startProtected = inheritedSlot || Boolean(lock?.protected);
     const child = spawn(
       process.execPath,
@@ -94,7 +141,9 @@ if (separator < 1 || separator === args.length - 1) {
       ],
       {
         cwd: process.cwd(),
-        env: childEnv,
+        // Every identity-bearing isolated group must drain same-group descendants before the
+        // wrapper releases its slot, including invocations without a caller-lifetime pipe.
+        env: { ...childEnv, ...(groupIdentityToken ? { PH_DRAIN_GROUP_ON_EXIT: '1' } : {}) },
         stdio: ['pipe', 'inherit', 'inherit'],
         detached,
         windowsHide: true,
@@ -106,17 +155,29 @@ if (separator < 1 || separator === args.length - 1) {
     let terminationRequested = false;
     let terminationSignal = null;
     let killTimer = null;
+    const signalOwnedGroup = (signal) => {
+      if (!watchCaller) return signalProcessTree(child, signal);
+      // The leader may have exited or its numeric PID may have been reused. Never signal without its identity.
+      if (!processGroupIdentityMatches(child.pid, groupIdentityToken)) return false;
+      try {
+        process.kill(-child.pid, signal);
+        return true;
+      } catch {
+        return false;
+      }
+    };
     const forward = (signal) => () => {
       signalCount += 1;
       terminationRequested = true;
       if (signalCount === 1) {
         terminationSignal = signal;
-        signalProcessTree(child, signal);
-        killTimer = setTimeout(() => signalProcessTree(child, 'SIGKILL'), 5_000);
+        // The identity-bearing leader handles TERM while descendants drain.
+        signalOwnedGroup(watchCaller ? 'SIGTERM' : signal);
+        killTimer = setTimeout(() => signalOwnedGroup('SIGKILL'), 5_000);
         killTimer.unref?.();
       } else {
         clearTimeout(killTimer);
-        signalProcessTree(child, 'SIGKILL');
+        signalOwnedGroup('SIGKILL');
       }
     };
     const onInt = forward('SIGINT');
@@ -124,6 +185,8 @@ if (separator < 1 || separator === args.length - 1) {
     const onHup = forward('SIGHUP');
     const cleanup = () => {
       clearTimeout(killTimer);
+      callerPipe?.destroy();
+      onCallerGone = () => {};
       process.off('SIGINT', onInt);
       process.off('SIGTERM', onTerm);
       process.off('SIGHUP', onHup);
@@ -131,6 +194,8 @@ if (separator < 1 || separator === args.length - 1) {
     process.on('SIGINT', onInt);
     process.on('SIGTERM', onTerm);
     process.on('SIGHUP', onHup);
+    onCallerGone = () => forward('SIGTERM')();
+    if (callerGone) onCallerGone();
 
     let lockLost = false;
     lock?.onLost?.((reason) => {
@@ -144,8 +209,10 @@ if (separator < 1 || separator === args.length - 1) {
         cleanup();
         reject(error);
       });
-      child.once('exit', () => {
-        if (terminationRequested && process.platform !== 'win32') signalProcessTree(child, 'SIGKILL');
+      child.once('exit', (code, signal) => {
+        // A killed leader cannot certify its descendants. Let the keeper inspect the registered group.
+        if (watchCaller && (signal || code == null || code !== 0)) abandonProtection = true;
+        if (terminationRequested && process.platform !== 'win32') signalOwnedGroup('SIGKILL');
       });
       child.once('close', (status, signal) => {
         cleanup();
@@ -181,7 +248,12 @@ if (separator < 1 || separator === args.length - 1) {
         } else {
           console.warn(PREFIX + ' UNPROTECTED: process group registration failed; command continues without the queue');
         }
-        await lock.release();
+        const released = await lock.release();
+        if (released === false) {
+          if (protectionFailureAction({ requireProtection: mustProtect }) === 'defer')
+            deferNow(label, 'heavy slot release could not be verified');
+          throw new Error('heavy slot release could not be verified; refusing to run without the queue');
+        }
         startProtected = false;
       }
     }
@@ -202,6 +274,13 @@ if (separator < 1 || separator === args.length - 1) {
       process.exitCode = 1;
     }
   } finally {
-    await lock?.release?.();
+    callerPipe?.destroy();
+    if (abandonProtection) await lock?.abandon?.();
+    else if (
+      (await lock?.release?.({ drainGroup: Boolean(groupIdentityToken) })) === false &&
+      process.exitCode !== DEFERRED_EXIT_CODE &&
+      !process.exitCode
+    )
+      process.exitCode = 1;
   }
 }

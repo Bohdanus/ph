@@ -18,7 +18,7 @@ import {
   type RasterCommandRefusal,
   type RasterCommandResult,
 } from './raster-command-refusal.ts';
-import { commandStatusScope, useScopedCommandFailure } from './command-status-store.ts';
+import { commandStatusScope, useScopedCommandFailure, retireCommandRefusal } from './command-status-store.ts';
 import {
   isFilterGalleryPreview,
   ownsPreviewSlot,
@@ -29,6 +29,7 @@ import {
   type FilterGalleryDraft,
 } from './filter-gallery-draft.ts';
 import type { Layer, LayerId, LayerPreviewRecord } from '../contexts/layer-types.ts';
+import type { Selection } from '../contexts/general-types.ts';
 import { filterDialogGpuRefusal, filterGpuRefusal, filterMenuGpuRefusal } from './filter-gpu-refusal.ts';
 import {
   filterGalleryAdmissionRefusal,
@@ -133,7 +134,7 @@ export const useFilterGallery = ({
   ] = useStore();
   const layerCallbacks = useLayers();
   const scope = commandStatusScope({ documentId, documentRevision, branchRevision, historyIndex, activeLayerId });
-  const { failure, record } = useScopedCommandFailure(scope);
+  const { failure, begin } = useScopedCommandFailure(scope);
 
   const draftRef = useRef<FilterGalleryDraft | null>(null);
   const draftVersionRef = useRef(0);
@@ -194,6 +195,8 @@ export const useFilterGallery = ({
   // so it runs before `CurrentToolProvider` rehydrates the tool args from the remembered stack.
   useLayoutEffect(() => {
     discardStaleDraft();
+    // PEWORK-2046: with no draft left, a refused Copy's reason is no longer true. Cancel changes no scope that would hide it.
+    if (!draftRef.current) retireCommandRefusal('filter-draft-pending');
   });
 
   // The tool switch discards the draft before it commits (`goToTool`), and an unmount for any other
@@ -204,6 +207,7 @@ export const useFilterGallery = ({
     const unregister = registerFilterGalleryDraftOwner({
       discard: (emptyPanel) => discardDraft(emptyPanel),
       holdsDraft: () => draftRef.current !== null,
+      holdsGalleryDraft: (current) => draftRef.current !== null && sameDraftDocument(draftRef.current, current),
       preview: () => {
         const draft = draftRef.current;
         if (!draft) return null;
@@ -214,6 +218,7 @@ export const useFilterGallery = ({
       mountedRef.current = false;
       unregister();
       discardDraft(false);
+      retireCommandRefusal('filter-draft-pending');
     };
   }, [discardDraft, previewLayers]);
 
@@ -242,7 +247,7 @@ export const useFilterGallery = ({
     (
       stack: FilterStack,
       target: Layer,
-      hasSelection: boolean,
+      selected: Selection | null,
       purpose: LiveFilterRunPurpose
     ): RasterCommandRefusal | null => {
       const size = rasterCommandSize(target);
@@ -261,7 +266,8 @@ export const useFilterGallery = ({
         {
           stack,
           ...size,
-          hasSelection,
+          hasSelection: Boolean(selected),
+          rasterMask: selected?.rasterMask,
           purpose,
           gpuState: filterLiveGpuState(available, live.gpuState()),
           maxTextureSize: maxSide,
@@ -295,7 +301,7 @@ export const useFilterGallery = ({
       if (activeFilters(stack).length === 0) return { kind: 'empty' };
 
       const activeSelection = getActiveSelection(state.selections ?? [], state.activeSelectionId ?? null);
-      const refusedToRun = purpose === null ? null : runRefusal(stack, target, Boolean(activeSelection), purpose);
+      const refusedToRun = purpose === null ? null : runRefusal(stack, target, activeSelection, purpose);
       if (refusedToRun) return { kind: 'refused', refusal: refusedToRun };
       let selection: FilterToolArgs['selection'];
       if (activeSelection) {
@@ -363,10 +369,11 @@ export const useFilterGallery = ({
     (stack: FilterStack): RasterCommandResult => {
       // A callback retained by an older render cannot create a preview in a replacement draft.
       if (draftVersion !== draftVersionRef.current) return RASTER_COMMAND_OK;
+      const completeStatus = begin();
       // The stack was composed for a layer that is no longer active: it has been emptied, and
       // nothing of it may preview on the layer that is.
       if (discardStaleDraft()) {
-        record(RASTER_COMMAND_OK, scope);
+        completeStatus(RASTER_COMMAND_OK);
         return RASTER_COMMAND_OK;
       }
       const { getCurrentState: current, layerCallbacks: live } = liveRef.current;
@@ -374,13 +381,18 @@ export const useFilterGallery = ({
         const draft = draftRef.current;
         if (draft) releaseDraftPreview(draft, current(), previewLayers.current, live.cancelLayerPreview);
       };
-      const built = buildArgs(stack, 'preview');
+      // PEWORK-2049: an emptied stack is no draft at all, even on a layer that would refuse one. There is nothing to
+      // apply or cancel, so nothing may hold the photo.
+      const built = normalizeFilterStack(stack).filters.length === 0 ? null : buildArgs(stack, 'preview');
       let result: RasterCommandResult;
-      if (built.kind === 'empty') {
+      if (!built) {
+        // Revoked, not only cleared: a callback kept from before this one must not bring the draft back.
+        discardDraft(false);
+        result = RASTER_COMMAND_OK;
+      } else if (built.kind === 'empty') {
+        // Hidden filters are still this layer's stack.
         releaseOwnPreview();
-        // Hidden filters are still this layer's stack; an emptied stack is no draft at all.
-        if (normalizeFilterStack(stack).filters.length === 0) draftRef.current = null;
-        else bindDraft(stack, null);
+        bindDraft(stack, null);
         result = RASTER_COMMAND_OK;
       } else if (built.kind === 'refused') {
         // Still this layer's stack: a refusal the user resolves in place (Unlock) must not hand the
@@ -405,10 +417,10 @@ export const useFilterGallery = ({
           };
         }
       }
-      record(result, scope);
+      completeStatus(result);
       return result;
     },
-    [bindDraft, buildArgs, discardStaleDraft, draftVersion, gpuRunRefusal, previewLayers, record, scope]
+    [begin, bindDraft, buildArgs, discardDraft, discardStaleDraft, draftVersion, gpuRunRefusal, previewLayers]
   );
 
   /**
@@ -424,6 +436,7 @@ export const useFilterGallery = ({
       // belong to a closed/replaced draft on the same document and layer.
       if (draftVersion !== draftVersionRef.current) return nothing;
       if (applyingVersionRef.current === draftVersion) return nothing;
+      const completeStatus = begin();
       const stale = discardStaleDraft();
       const draft = draftRef.current;
       // The reason the active layer refuses comes first, as it does for the other commands; then a
@@ -456,11 +469,11 @@ export const useFilterGallery = ({
             : runRefusal(
                 normalizeFilterStack(stack),
                 target,
-                Boolean(getActiveSelection(state.selections ?? [], state.activeSelectionId ?? null)),
+                getActiveSelection(state.selections ?? [], state.activeSelectionId ?? null),
                 'commit'
               );
         if (refusedToRun) {
-          record({ ok: false, refusal: refusedToRun }, scope);
+          completeStatus({ ok: false, refusal: refusedToRun });
           return { ok: false, refusal: refusedToRun };
         }
 
@@ -506,32 +519,40 @@ export const useFilterGallery = ({
                 ok: false,
                 refusal: gpuRunRefusal(started.gpuFailure) ?? rasterCommandFailure('filter', 'commit-refused'),
               };
+        } catch (error) {
+          // A writer that rejects reports nothing. The History says whether it took the edit first: if not, the draft
+          // stays for an explicit retry and the failure is shown; if so, the draft is spent.
+          if (current().history === state.history) {
+            if (draftRef.current === committing) {
+              // A recomputing writer stages its result before publishing it; a later flush would record that.
+              if (!reusable) live.cancelLayerPreview(built.layerId);
+              draftRef.current = retryDraft;
+            }
+            completeStatus({ ok: false, refusal: rasterCommandFailure('filter', 'commit-refused') });
+          } else if (draftRef.current === committing) {
+            draftRef.current = null;
+            advanceDraftVersion();
+            // The stack is committed; left in the panel it would preview a second time on top of itself.
+            liveRef.current.onDraftDiscarded?.();
+          }
+          throw error;
         } finally {
           if (applyingVersionRef.current === draftVersion) applyingVersionRef.current = null;
         }
       }
-      record(result, scope);
+      completeStatus(result);
       return result;
     },
-    [
-      advanceDraftVersion,
-      buildArgs,
-      discardStaleDraft,
-      draftVersion,
-      gpuRunRefusal,
-      previewLayers,
-      record,
-      runRefusal,
-      scope,
-    ]
+    [advanceDraftVersion, begin, buildArgs, discardStaleDraft, draftVersion, gpuRunRefusal, previewLayers, runRefusal]
   );
 
   /** Discards the draft's own preview, on the layer it belongs to. Records nothing. */
   const cancelPreview = useCallback((): void => {
     if (draftVersion !== draftVersionRef.current) return;
+    const completeStatus = begin();
     discardDraft(false);
-    record(RASTER_COMMAND_OK, scope);
-  }, [discardDraft, draftVersion, record, scope]);
+    completeStatus(RASTER_COMMAND_OK);
+  }, [begin, discardDraft, draftVersion]);
 
   // PEWORK-1036: a GPU refusal left on screen asks the GPU again after the backoff, and the draft previews again
   // when the GPU is back.

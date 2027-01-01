@@ -28,7 +28,7 @@ import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { isEntryPoint } from './lib/entrypoint.mjs';
-import { assertBisectCheckoutSafe } from './lib/bisect-safety.mjs';
+import { assertBisectCheckoutSafe, assertNoHiddenIndexEntries } from './lib/bisect-safety.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, '..');
@@ -101,6 +101,7 @@ export function runCommand(cmd, args, options = {}) {
     cwd: options.cwd || REPO_ROOT,
     encoding: 'utf8',
     timeout: options.timeout || 300000,
+    killSignal: options.killSignal,
     maxBuffer: options.maxBuffer ?? 1024 * 1024,
     stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, ...options.env },
@@ -196,6 +197,11 @@ for run in $(seq 1 ${repeat}); do
 ${testScript}
   )
   rc=$?
+  index=$(git ls-files -v 2>/dev/null) || { echo "ci-bisect: cannot read the index; aborting" >&2; exit ${BISECT_ABORT_MIN_EXIT_CODE}; }
+  if hidden=$(printf '%s\\n' "$index" | LC_ALL=C grep -m 1 '^[a-zS] '); then
+    echo "ci-bisect: trial $run left an index entry that git status cannot see (\${hidden#? }); bisect in a separate clean clone; aborting" >&2
+    exit ${BISECT_ABORT_MIN_EXIT_CODE}
+  fi
   if [ "$rc" -eq 0 ]; then n_pass=$((n_pass + 1))
   elif [ "$rc" -eq ${BISECT_SKIP_EXIT_CODE} ]; then exit ${BISECT_SKIP_EXIT_CODE}
   elif [ "$rc" -ge ${BISECT_ABORT_MIN_EXIT_CODE} ]; then exit "$rc"
@@ -219,8 +225,8 @@ exit "$code_bad"
 `;
 }
 
-function resolveCommit(ref, cwd) {
-  const result = runCommand('git', ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], { cwd });
+function resolveCommit(ref, cwd, run = runCommand) {
+  const result = run('git', ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], { cwd });
   if (result.status !== 0 || !result.stdout) return null;
   return result.stdout;
 }
@@ -230,14 +236,14 @@ function resolveCommit(ref, cwd) {
  * of `bad`, so the range is not empty. Returns the resolved shas and the number of commits in
  * `good..bad`. Throws a message that says which check failed rather than leaving git to fail later.
  */
-export function assertBisectRange(good, bad, { cwd = REPO_ROOT } = {}) {
-  const goodSha = resolveCommit(good, cwd);
+export function assertBisectRange(good, bad, { cwd = REPO_ROOT, run = runCommand } = {}) {
+  const goodSha = resolveCommit(good, cwd, run);
   if (!goodSha) throw new Error(`Invalid good commit: ${good}`);
-  const badSha = resolveCommit(bad, cwd);
+  const badSha = resolveCommit(bad, cwd, run);
   if (!badSha) throw new Error(`Invalid bad commit: ${bad}`);
   if (goodSha === badSha) throw new Error(`Good and bad are the same commit (${goodSha}); there is nothing to bisect`);
 
-  const ancestor = runCommand('git', ['merge-base', '--is-ancestor', goodSha, badSha], { cwd });
+  const ancestor = run('git', ['merge-base', '--is-ancestor', goodSha, badSha], { cwd });
   if (ancestor.status === 1) {
     throw new Error(`Good commit ${goodSha} is not an ancestor of bad commit ${badSha}`);
   }
@@ -245,7 +251,7 @@ export function assertBisectRange(good, bad, { cwd = REPO_ROOT } = {}) {
     throw new Error(`git merge-base --is-ancestor failed (exit ${ancestor.status}): ${ancestor.stderr}`);
   }
 
-  const count = runCommand('git', ['rev-list', '--count', `${goodSha}..${badSha}`], { cwd });
+  const count = run('git', ['rev-list', '--count', `${goodSha}..${badSha}`], { cwd });
   if (count.status !== 0) throw new Error(`git rev-list failed (exit ${count.status}): ${count.stderr}`);
   const commits = Number(count.stdout);
   if (!Number.isInteger(commits) || commits < 1) {
@@ -293,7 +299,14 @@ function getCurrentBranch(ctx) {
   return result.stdout || 'detached';
 }
 
+/** Every Node-side trial goes through here: a flag the test sets would hide its edits from all later checks. */
 function runTestScript(testScript, ctx) {
+  const outcome = spawnTestScript(testScript, ctx);
+  assertNoHiddenIndexEntries(ctx.root);
+  return outcome;
+}
+
+function spawnTestScript(testScript, ctx) {
   console.log(`Running test script: ${testScript}`);
   const startTime = Date.now();
   try {
@@ -486,7 +499,7 @@ export function verifyEndpoints({ good, bad, testScript, repeat = 1 }, ctx = DEF
     // Never discard changes made by the test. A failed restore leaves the checkout for inspection.
     try {
       assertCleanTree(ctx);
-      assertBisectCheckoutSafe(ctx.root, range);
+      assertBisectCheckoutSafe(ctx.root, range, { restoring: true });
       restoreCheckout(originalCommit, originalBranch, ctx);
     } catch (restoreError) {
       if (!failure) throw restoreError;
@@ -857,6 +870,7 @@ export function bisectRun(ctx = DEFAULT_CONTEXT) {
 
   console.log(`Running automated bisect with test script: ${config.testScript}`);
 
+  assertBisectCheckoutSafe(ctx.root, config);
   assertStateWritable(ctx, ['bisect-test.sh', 'bisect-guarded.sh']);
   ensureStateDir(ctx);
   const scriptPath = join(ctx.stateDir, 'bisect-test.sh');
@@ -884,7 +898,6 @@ exit "$rc"
 `
   );
   chmodSync(guardedPath, 0o755);
-  assertBisectCheckoutSafe(ctx.root, config);
   const result = runCommand('git', ['bisect', 'run', guardedPath], {
     timeout: 3600000,
     cwd: ctx.root,
@@ -921,7 +934,7 @@ export function bisectReset(ctx = DEFAULT_CONTEXT) {
     console.log('Git was not bisecting; generated state files removed.');
     return;
   }
-  assertBisectCheckoutSafe(ctx.root, config);
+  assertBisectCheckoutSafe(ctx.root, config, { restoring: true });
   if (
     config.originalBranch !== 'detached' &&
     resolveCommit(`refs/heads/${config.originalBranch}`, ctx.root) !== config.originalCommit
@@ -1045,6 +1058,10 @@ Options for start:
                         A trial that moves HEAD, adds or removes untracked paths or changes tracked ones, or exits
                         124/126/127, gives no verdict and aborts. Edits to a file that was already untracked or
                         ignored are not seen.
+
+A sparse checkout, core.ignorestat, or an index entry marked assume-unchanged or skip-worktree is refused: git status
+cannot see changes there. No flag or setting is ever changed for you; bisect in a separate full, clean clone.
+"reset" still restores a checkout that turned sparse mid-session. Flags inside submodules are not checked.
 
 Test script exit codes: 0 = good, 125 = skip this commit, 124 (timeout), 126 and 127 (could not run), a signal or
 128 or more = no verdict, the bisect aborts, anything else = bad. A range of more than 2000 commits is refused.

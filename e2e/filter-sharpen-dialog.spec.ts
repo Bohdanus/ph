@@ -8,7 +8,7 @@ import {
   readWorkspaceDocumentSize,
 } from './helpers/canvas-helpers';
 import { expectNoDiscardPrompt } from './helpers/discard-prompt';
-import { getRedoButton, getUndoButton } from './helpers/history-helpers';
+import { getRedoButton, getUndoButton, newestOf } from './helpers/history-helpers';
 import { waitForCommittedAnts } from './helpers/selection-ants';
 import { DEFAULT_TEST_TIMEOUT_MS } from './helpers/timeouts';
 
@@ -359,7 +359,7 @@ for (const filter of FILTERS) {
       await expect(dialog(page, filter)).toBeHidden();
       await expectDocument(page, result, 'OK commits what the preview showed, the CPU reference’s bytes');
       await expect(historyRows(page), 'OK records exactly one state').toHaveCount(before + 1);
-      await expect(historyRows(page).first()).toContainText(filter.name);
+      await expect(newestOf(historyRows(page))).toContainText(filter.name);
       expect(await lastFilterBackend(page), 'the commit ran on the GPU').toBe('webgl2');
 
       await getUndoButton(page).click();
@@ -446,6 +446,57 @@ for (const filter of FILTERS) {
     });
   });
 }
+
+// PEWORK-1856: an invalid field must go on blocking OK after another field has been edited.
+test.describe('Filter ▸ Unsharp Mask… with one invalid field among valid ones', () => {
+  test.describe.configure({ timeout: DEFAULT_TEST_TIMEOUT_MS * 3 });
+
+  test('refuses Enter and pointer OK, then commits the repaired combination as one state', async ({
+    page,
+  }, testInfo) => {
+    const filter = FILTERS.find((entry) => entry.name === 'Unsharp Mask')!;
+    await page.goto('/');
+    await expect(getWorkspaceCanvas(page)).toBeVisible();
+    await openFixture(page, testInfo);
+    await keepDocument(page, 'original');
+    const before = await settledHistoryCount(page);
+    await openFilter(page, filter);
+
+    await setField(page, 'amount', '300', '300 %');
+    // Not a number: the field keeps the text, and the preview keeps the last valid amount.
+    await field(page, 'amount').fill('-');
+    await setField(page, 'radius', '2.5', '2.5 pixels');
+    const partial = await referenceDigest(page, 'original', filter, { amount: 300, radius: 2.5, threshold: 0 });
+    await expectDocument(page, partial, 'the valid field previews beside the last valid amount');
+
+    const expectRefused = async (how: string) => {
+      await expect(dialog(page, filter), how).toBeVisible();
+      await expect(field(page, 'amount'), how).toHaveValue('-');
+      await expect(field(page, 'amount'), how).toHaveAttribute('aria-invalid', 'true');
+      await expect(field(page, 'amount'), how).toBeFocused();
+      await expect(historyRows(page), how).toHaveCount(before);
+      await expectDocument(page, partial, how);
+    };
+    await field(page, 'radius').press('Enter');
+    await expectRefused('Enter in the valid field');
+    await field(page, 'radius').focus();
+    await page.getByTestId('filter-dialog-ok').click();
+    await expectRefused('pointer OK');
+
+    // Repaired by keyboard alone. A synthetic composing Enter is not a submit; a real IME is not covered here.
+    await field(page, 'amount').fill('150');
+    await field(page, 'amount').dispatchEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true });
+    await expect(dialog(page, filter)).toBeVisible();
+    await expect(historyRows(page), 'a composing Enter records nothing').toHaveCount(before);
+    const combined = await referenceDigest(page, 'original', filter, { amount: 150, radius: 2.5, threshold: 0 });
+    expect(combined).not.toBe(partial);
+    await expectDocument(page, combined, 'the repaired amount previews with the other field');
+    await field(page, 'amount').press('Enter');
+    await expect(dialog(page, filter)).toBeHidden();
+    await expectDocument(page, combined, 'OK commits exactly the combination shown');
+    await expect(historyRows(page), 'one state').toHaveCount(before + 1);
+  });
+});
 
 test.describe('the card’s golden vectors, through the filter processor in Chrome', () => {
   test('Unsharp Mask and High Pass give the vectors on the GPU, and the CPU reference gives the same bytes', async ({

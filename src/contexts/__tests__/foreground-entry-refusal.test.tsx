@@ -14,15 +14,39 @@ import {
   isDocumentGestureOpen,
   refuseWhileDocumentGestureOpen,
   releaseDocumentGesture,
+  releaseDocumentOperation,
   resetDocumentGestures,
+  transferDocumentGestureToOperation,
 } from '../../hooks/document-gesture.ts';
 import { KeyboardEventsProvider, useKeyDownShortcut, type KeyboardShortcut } from '../../hooks/useKeyboardEvents.tsx';
 import { announceForegroundRefusal, foregroundAdmits } from '../foreground-authority.ts';
-import { createOpenDecodeLane } from '../open-decode-lane.ts';
+import { createOpenDecodeLane, type OpenClaim } from '../open-decode-lane.ts';
 import { createOpenPhysicalScope, openPhysicalScope } from '../open-physical-scope.ts';
 import { StoreProvider, useStore } from '../StoreContext.tsx';
-import { FileProvider, useFile, type ImageUploadResponse } from '../useFile.tsx';
+import { FileProvider, HELD_EDIT_NOTICE, useFile, type ImageUploadResponse } from '../useFile.tsx';
 
+// What this file's mounted providers have subscribed to in the gesture module and not yet unsubscribed from. Everything passes
+// through to the real module; only the two subscriptions a provider takes are counted.
+const subscriptions = vi.hoisted(() => ({ refusal: 0, gesture: 0 }));
+vi.mock('../../hooks/document-gesture.ts', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../../hooks/document-gesture.ts')>();
+  const counted =
+    (subscribe: (listener: () => void) => () => void, kind: 'refusal' | 'gesture') => (listener: () => void) => {
+      subscriptions[kind]++;
+      const unsubscribe = subscribe(listener);
+      let live = true;
+      return () => {
+        if (live) subscriptions[kind]--;
+        live = false;
+        return unsubscribe();
+      };
+    };
+  return {
+    ...real,
+    subscribeHeldOperationRefusal: counted(real.subscribeHeldOperationRefusal, 'refusal'),
+    subscribeDocumentGesture: counted(real.subscribeDocumentGesture, 'gesture'),
+  };
+});
 const loadDocumentFile = vi.hoisted(() => vi.fn());
 vi.mock('../image-load-save-utils.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../image-load-save-utils.ts')>()),
@@ -165,12 +189,14 @@ describe('the refusal channel of the page scope', () => {
       scope
     );
     made.mount();
-    expect(scope.refusals.size).toBe(1);
-    scope.decoding.set(Symbol('held'), 'held.png');
+    expect(scope.observe().refusalWatchers).toBe(1);
+    const held = Symbol('held');
+    scope.hold(held);
+    scope.startDecoding(held, 'held.png');
     announceForegroundRefusal(scope);
     expect(busy).toHaveBeenCalledExactlyOnceWith('held.png', false);
     made.unmount();
-    expect(scope.refusals.size).toBe(0);
+    expect(scope.observe().refusalWatchers).toBe(0);
     announceForegroundRefusal(scope);
     expect(busy).toHaveBeenCalledTimes(1);
   });
@@ -179,10 +205,10 @@ describe('the refusal channel of the page scope', () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const scope = createOpenPhysicalScope();
     const told = vi.fn();
-    scope.refusals.set({}, () => {
+    scope.watchRefusals({}, () => {
       throw new Error('a broken notice');
     });
-    scope.refusals.set({}, told);
+    scope.watchRefusals({}, told);
     expect(() => announceForegroundRefusal(scope)).not.toThrow();
     expect(told).toHaveBeenCalledTimes(1);
   });
@@ -212,17 +238,29 @@ function mountApp(onCommit?: () => void) {
 }
 
 function startDecode(name: string) {
+  let settle!: (data: ImageUploadResponse) => void;
   loadDocumentFile.mockReturnValueOnce(
-    new Promise<ImageUploadResponse>(() => {
+    new Promise<ImageUploadResponse>((resolve) => {
       // Held: the test decides when, and whether, it settles.
+      settle = resolve;
     })
   );
   const hold = mounted.files.reserveOpen();
   if (!hold) throw new Error('the custody was not free');
+  let pending!: Promise<OpenClaim | null>;
   act(() => {
-    void mounted.files.decodeForOpen(file(name), () => true, hold);
+    pending = mounted.files.decodeForOpen(file(name), () => true, hold);
   });
-  expect(openPhysicalScope().decoding.size).toBe(1);
+  expect(openPhysicalScope().observe().decoding).toHaveLength(1);
+  return {
+    /** The decode settles and its claim is given back: the custody ends, as it does for a command that has nothing to publish. */
+    end: async () => {
+      await act(async () => {
+        settle({ fileName: name, image: document.createElement('img') });
+        (await pending)?.release('refused');
+      });
+    },
+  };
 }
 
 describe('what the page says when a write is refused for the decode that holds it', () => {
@@ -261,9 +299,9 @@ describe('a stroke, a drag and a shortcut while a decode holds the page', () => 
     loadDocumentFile.mockReset();
   });
 
-  it('starts no gesture, says why, and starts one once the decode has ended', () => {
+  it('starts no gesture, says why, and starts one once the decode has ended', async () => {
     mountApp();
-    startDecode('held.png');
+    const decode = startDecode('held.png');
     let claimed = true;
     act(() => {
       claimed = claimDocumentGesture('brush-stroke', 7);
@@ -275,9 +313,7 @@ describe('a stroke, a drag and a shortcut while a decode holds the page', () => 
     releaseDocumentGesture('brush-stroke', 7);
     expect(isDocumentGestureOpen()).toBe(false);
 
-    act(() => {
-      for (const token of [...openPhysicalScope().decoding.keys()]) openPhysicalScope().decoding.delete(token);
-    });
+    await decode.end();
     expect(foregroundAdmits()).toBe(true);
     expect(claimDocumentGesture('brush-stroke', 7)).toBe(true);
     releaseDocumentGesture('brush-stroke', 7);
@@ -300,7 +336,7 @@ describe('a stroke, a drag and a shortcut while a decode holds the page', () => 
     return null;
   }
 
-  it('refuses a shortcut that would mutate the document and runs one that does not', () => {
+  it('refuses a shortcut that would mutate the document and runs one that does not', async () => {
     mountApp();
     const mutating = vi.fn();
     const reading = vi.fn();
@@ -310,16 +346,14 @@ describe('a stroke, a drag and a shortcut while a decode holds the page', () => 
         <Shortcut shortcut={{ key: 'x', onKeyDown: reading, mutatesDocument: false }} />
       </KeyboardEventsProvider>
     );
-    startDecode('held.png');
+    const decode = startDecode('held.png');
     fireEvent.keyDown(document, { key: 'z' });
     fireEvent.keyDown(document, { key: 'x' });
     expect(mutating).not.toHaveBeenCalled();
     expect(reading).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId('file-open-notice').textContent).toContain('still being opened');
 
-    act(() => {
-      for (const token of [...openPhysicalScope().decoding.keys()]) openPhysicalScope().decoding.delete(token);
-    });
+    await decode.end();
     fireEvent.keyDown(document, { key: 'z' });
     expect(mutating).toHaveBeenCalledTimes(1);
   });
@@ -336,5 +370,125 @@ describe('a stroke, a drag and a shortcut while a decode holds the page', () => 
     fireEvent.keyDown(document, { key: 'z' });
     expect(mutating).not.toHaveBeenCalled();
     expect(screen.queryByTestId('file-open-notice')).toBeNull();
+  });
+});
+
+describe('what the page says when a command is refused for a pending edit (PEWORK-1633)', () => {
+  function holdPendingEdit() {
+    expect(claimDocumentGesture('paint-stroke', 1)).toBe(true);
+    const abort = vi.fn();
+    const ticket = transferDocumentGestureToOperation('paint-stroke', 1, { abort });
+    if (!ticket) throw new Error('the pending edit did not take the claim');
+    return { abort, ticket };
+  }
+
+  it('says that an edit is still being applied, once however often, and takes the notice back when the edit settles', async () => {
+    mountApp();
+    const { abort, ticket } = holdPendingEdit();
+
+    for (let i = 0; i < 5; i++) act(() => void refuseWhileDocumentGestureOpen());
+
+    expect(screen.getByTestId('file-open-notice').textContent?.match(/An edit is still being applied/g)).toHaveLength(
+      1
+    );
+    expect(screen.getByTestId('file-open-notice').textContent).toContain(HELD_EDIT_NOTICE);
+    expect(abort).not.toHaveBeenCalled();
+
+    act(() => releaseDocumentOperation(ticket));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.queryByTestId('file-open-notice')).toBeNull();
+  });
+
+  // PEWORK-1811: claim changes are announced in one microtask, so a successor can hold the document before the page hears.
+  it('neither cancels the next edit from an old notice nor leaves that notice up', async () => {
+    mountApp();
+    const first = holdPendingEdit();
+    act(() => void refuseWhileDocumentGestureOpen());
+    const cancel = screen.getByRole('button', { name: 'Cancel edit' });
+
+    let second: ReturnType<typeof holdPendingEdit> | undefined;
+    await act(async () => {
+      releaseDocumentOperation(first.ticket);
+      second = holdPendingEdit();
+      fireEvent.click(cancel);
+      await Promise.resolve();
+    });
+
+    expect(second!.abort).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('file-open-notice')).toBeNull();
+
+    act(() => void refuseWhileDocumentGestureOpen());
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel edit' }));
+    expect(second!.abort).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await Promise.resolve();
+    });
+  });
+
+  it('keeps the notice while the edit is still held when the claim is announced as changed, and takes it back once it ends', async () => {
+    mountApp();
+    let ticket: ReturnType<typeof holdPendingEdit>['ticket'] | undefined;
+    // The claim passes to the edit and a command is refused before the change in the claim is announced to the page.
+    await act(async () => {
+      ticket = holdPendingEdit().ticket;
+      refuseWhileDocumentGestureOpen();
+    });
+    expect(screen.getByTestId('file-open-notice').textContent).toContain(HELD_EDIT_NOTICE);
+
+    act(() => releaseDocumentOperation(ticket!));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.queryByTestId('file-open-notice')).toBeNull();
+  });
+
+  it('offers a Cancel edit control in the notice that aborts the edit once, and the notice goes with it', async () => {
+    mountApp();
+    const { abort, ticket } = holdPendingEdit();
+    abort.mockImplementation(() => releaseDocumentOperation(ticket));
+    act(() => void refuseWhileDocumentGestureOpen());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel edit' }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(abort).toHaveBeenCalledTimes(1);
+    expect(isDocumentGestureOpen()).toBe(false);
+    expect(screen.queryByTestId('file-open-notice')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Cancel edit' })).toBeNull();
+  });
+
+  it('offers no Cancel edit for a refused Open, which has nothing of the user to cancel', () => {
+    mountApp();
+    startDecode('held.png');
+    act(() => mounted.dispatch({ type: 'SET_FILE_NAME', payload: 'blocked.png' }));
+    expect(screen.getByTestId('file-open-notice')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Cancel edit' })).toBeNull();
+  });
+
+  it("says nothing for a stroke that is still the pointer's, or for a command nothing refused", async () => {
+    mountApp();
+    claimDocumentGesture('paint-stroke', 3);
+    act(() => void refuseWhileDocumentGestureOpen());
+    expect(screen.queryByTestId('file-open-notice')).toBeNull();
+    act(() => releaseDocumentGesture('paint-stroke', 3));
+    expect(refuseWhileDocumentGestureOpen()).toBe(false);
+    expect(screen.queryByTestId('file-open-notice')).toBeNull();
+  });
+
+  it('stops listening when the provider unmounts: a later refusal shows nothing and throws nothing', () => {
+    const before = { ...subscriptions };
+    const view = mountApp();
+    // The provider listens to refused commands and to the claim changing hands.
+    expect(subscriptions.refusal).toBe(before.refusal + 1);
+    expect(subscriptions.gesture).toBeGreaterThan(before.gesture);
+    view.unmount();
+    expect(subscriptions).toEqual(before);
+    holdPendingEdit();
+    expect(() => refuseWhileDocumentGestureOpen()).not.toThrow();
+    expect(refuseWhileDocumentGestureOpen()).toBe(true);
   });
 });

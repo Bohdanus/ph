@@ -7,6 +7,8 @@ export type SecondPhotoOpenContextValue = Readonly<{
   busy: boolean;
   unavailableReason: string;
   openPicker: () => void;
+  /** Asks the New dialog for an image and opens it beside the current photo. */
+  newPhoto: () => void;
 }>;
 
 export const SECOND_PHOTO_UNAVAILABLE_REASON =
@@ -19,6 +21,7 @@ export const SecondPhotoOpenContext = createContext<SecondPhotoOpenContextValue>
     busy: false,
     unavailableReason: SECOND_PHOTO_UNAVAILABLE_REASON,
     openPicker: () => undefined,
+    newPhoto: () => undefined,
   })
 );
 

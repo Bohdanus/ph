@@ -36,6 +36,7 @@ import { documentFrameFromSize } from '../document-frame.ts';
 import { createLayerSource } from '../layer-utils.ts';
 import { setExportMemoryPolicy } from '../export-memory-gate.ts';
 import { useCommandStatus } from '../../hooks/command-status-store.ts';
+import { markPaintedDocument } from '../painted-document.ts';
 import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
 import { createCommittedRectangleSelection } from '../../util/selection.ts';
 import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
@@ -315,18 +316,60 @@ describe('ordinary Copy', () => {
     expect(harness.result.current.status).toBeNull();
   });
 
+  it('does not ask the ledger for a copy that cannot be made from a canvas holding another photo', () => {
+    const harness = setup();
+    selectInA(harness);
+    const canvas = harness.result.current.store.canvasRef.current!;
+    const ledger = installLedger(SNAPSHOT);
+    const drain = pressure(ledger, 1);
+    const made = watchCanvases();
+    markPaintedDocument(canvas, 'paste-b');
+
+    expect(copy(harness)).toBe(false);
+
+    // A refusal for memory would blame the wrong thing: the copy never reached the ledger's question.
+    expect(harness.result.current.status).toBeNull();
+    expect(made).toEqual([]);
+    expect(live(harness).selectionClipboard).toBeNull();
+    expect(used(ledger)).toEqual({ live: 0, pending: 1 });
+
+    drain();
+    markPaintedDocument(canvas, 'paste-a');
+    expect(copy(harness)).toBe(true);
+  });
+
+  it('does not ask the ledger for a copy when there is no canvas to copy from', () => {
+    const harness = setup();
+    selectInA(harness);
+    const canvasRef = harness.result.current.store.canvasRef;
+    const composite = canvasRef.current;
+    const ledger = installLedger(SNAPSHOT);
+    const drain = pressure(ledger, 1);
+    canvasRef.current = null;
+
+    expect(copy(harness)).toBe(false);
+
+    expect(harness.result.current.status).toBeNull();
+    expect(live(harness).selectionClipboard).toBeNull();
+    expect(used(ledger)).toEqual({ live: 0, pending: 1 });
+
+    drain();
+    canvasRef.current = composite;
+    expect(copy(harness)).toBe(true);
+  });
+
   it('asks for the masks of a feathered rectangle, not for its pixels alone', () => {
     const harness = setup();
     selectInA(harness, 1);
-    // The halo makes the snapshot 3x3: 36 bytes of pixels, 252 with the readback, coverage, drawn contour and planes.
-    const ledger = installLedger(3 * 3 * 28 - 1);
+    // The halo makes the snapshot 3x3: 36 bytes of pixels, 234 with the readback, coverage, drawn contour and planes.
+    const ledger = installLedger(3 * 3 * 26 - 1);
     const made = watchCanvases();
 
     expect(copy(harness)).toBe(false);
     expect(made).toEqual([]);
 
     setExportMemoryPolicy(null);
-    installLedger(3 * 3 * 28);
+    installLedger(3 * 3 * 26);
     expect(copy(harness)).toBe(true);
     expect(used(ledger)).toEqual({ live: 0, pending: 0 });
   });

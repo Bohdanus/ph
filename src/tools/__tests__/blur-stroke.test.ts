@@ -495,6 +495,27 @@ describe('blur stroke form', () => {
     expect(data.length).toBe(width * height * 4);
   });
 
+  it('allocates two arrays of the region, the read-back and the blur, and no third copy to blend into', () => {
+    stroke({ strength: 50 });
+    const [, width, height] = vi.mocked(gaussianBlurRgba8).mock.calls[0]!;
+    const regionBytes = width * height * 4;
+    // The frame is larger than the region, so the canvas's own arrays are not counted.
+    expect(regionBytes).toBeLessThan(frame.width * frame.height * 4);
+
+    const lengths: number[] = [];
+    class Counted extends Uint8ClampedArray {
+      constructor(...args: ConstructorParameters<typeof Uint8ClampedArray>) {
+        super(...args);
+        lengths.push(this.length);
+      }
+    }
+    vi.stubGlobal('Uint8ClampedArray', Counted);
+    stroke({ strength: 50 });
+
+    // The recorder's `getImageData` and the Gaussian's output. A blend clone is a third.
+    expect(lengths.filter((length) => length === regionBytes)).toHaveLength(2);
+  });
+
   it('is deterministic: two runs over the same source give identical bytes, and no random number is drawn', () => {
     const random = vi.spyOn(Math, 'random');
     try {
@@ -658,6 +679,22 @@ describe('blur stroke form', () => {
 
     expect(Array.from(half)).toEqual(Array.from(reference(click, 3.3)));
     expect(Array.from(half)).not.toEqual(Array.from(stroke({ points: [{ x: 24, y: 20 }] }).pixels));
+  });
+
+  it('distinguishes stationary samples in one stroke from two successive strokes', () => {
+    const centre = { x: 24, y: 20 };
+    const dab = { points: [centre], hardness: 50, strength: 50 };
+    const once = stroke(dab).pixels;
+
+    vi.mocked(gaussianBlurRgba8).mockClear();
+    const held = stroke({ ...dab, points: [centre, centre, centre, centre] }).pixels;
+    expect(gaussianBlurRgba8).toHaveBeenCalledTimes(1);
+    expect(held).toEqual(once);
+
+    const twice = stroke(dab, once).pixels;
+    const at = (centre.y * frame.width + centre.x) * 4;
+    expect(twice.subarray(at, at + 4)).not.toEqual(once.subarray(at, at + 4));
+    expect(twice.subarray(0, 4)).toEqual(field.subarray(0, 4));
   });
 
   it('clips the stroke to the selection it started under', () => {

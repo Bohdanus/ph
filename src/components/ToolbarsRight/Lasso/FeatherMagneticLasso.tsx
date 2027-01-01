@@ -1,4 +1,5 @@
 import React, { type ChangeEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { TOOLBAR_NUMERIC_READOUT_BOLD_CLASS } from '../numeric-readout.ts';
 import { createPortal } from 'react-dom';
 import { useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
 import {
@@ -251,7 +252,7 @@ const FeatherMagneticLasso: React.FC<{}> = () => {
         <div className="flex min-w-56 items-start gap-2 rounded border border-blue-200 bg-blue-50 px-2 py-1 text-[10px] text-blue-800 dark:border-blue-800 dark:bg-blue-900/20 dark:text-blue-300">
           <div>
             <div>Click to start → Move along edge → Click anchors → double-click closes</div>
-            <div className="mt-1 text-[9px] opacity-75">
+            <div className="mt-1 text-[9px] dark:opacity-75">
               Alt disables magnet • Backspace removes anchor • Esc cancels
             </div>
           </div>
@@ -275,7 +276,7 @@ const FeatherMagneticLasso: React.FC<{}> = () => {
         </div>
 
         <label className="flex min-w-28 flex-col text-[10px] font-medium text-gray-700 dark:text-gray-300">
-          Feather <span className="font-bold text-gray-900 dark:text-gray-200">{args.featherRadius}px</span>
+          Feather <span className={TOOLBAR_NUMERIC_READOUT_BOLD_CLASS}>{args.featherRadius}px</span>
           <input
             className={SLIDER_CLASS}
             max="100"
@@ -288,8 +289,9 @@ const FeatherMagneticLasso: React.FC<{}> = () => {
         </label>
 
         <label className="flex min-w-28 flex-col text-[10px] font-medium text-gray-700 dark:text-gray-300">
-          Width <span className="font-bold text-gray-900 dark:text-gray-200">{args.magneticWidth}px</span>
+          Width <span className={TOOLBAR_NUMERIC_READOUT_BOLD_CLASS}>{args.magneticWidth}px</span>
           <input
+            data-bar-pin
             className={SLIDER_CLASS}
             max="64"
             min="1"
@@ -302,7 +304,7 @@ const FeatherMagneticLasso: React.FC<{}> = () => {
 
         <label className="flex min-w-28 flex-col text-[10px] font-medium text-gray-700 dark:text-gray-300">
           Contrast{' '}
-          <span className="font-bold text-gray-900 dark:text-gray-200">
+          <span className={TOOLBAR_NUMERIC_READOUT_BOLD_CLASS}>
             {normalizeMagneticLassoEdgeContrast(args.edgeContrast)}%
           </span>
           <input
@@ -317,7 +319,7 @@ const FeatherMagneticLasso: React.FC<{}> = () => {
         </label>
 
         <label className="flex min-w-28 flex-col text-[10px] font-medium text-gray-700 dark:text-gray-300">
-          Frequency <span className="font-bold text-gray-900 dark:text-gray-200">{args.frequency}</span>
+          Frequency <span className={TOOLBAR_NUMERIC_READOUT_BOLD_CLASS}>{args.frequency}</span>
           <input
             className={SLIDER_CLASS}
             max={MAGNETIC_LASSO_FREQUENCY_MAX}
@@ -330,8 +332,7 @@ const FeatherMagneticLasso: React.FC<{}> = () => {
         </label>
 
         <label className="flex min-w-28 flex-col text-[10px] font-medium text-gray-700 dark:text-gray-300">
-          Snap{' '}
-          <span className="font-bold text-gray-900 dark:text-gray-200">{Math.round(args.snapStrength * 100)}%</span>
+          Snap <span className={TOOLBAR_NUMERIC_READOUT_BOLD_CLASS}>{Math.round(args.snapStrength * 100)}%</span>
           <input
             className={SLIDER_CLASS}
             max="1"
@@ -344,7 +345,7 @@ const FeatherMagneticLasso: React.FC<{}> = () => {
         </label>
 
         <label className="flex min-w-28 flex-col text-[10px] font-medium text-gray-700 dark:text-gray-300">
-          Smooth <span className="font-bold text-gray-900 dark:text-gray-200">{args.smoothing}px</span>
+          Smooth <span className={TOOLBAR_NUMERIC_READOUT_BOLD_CLASS}>{args.smoothing}px</span>
           <input
             className={SLIDER_CLASS}
             max="10"

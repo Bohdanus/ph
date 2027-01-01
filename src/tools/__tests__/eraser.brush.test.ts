@@ -47,16 +47,15 @@ class RecordingOffscreenCanvas {
       const drawn = source as { pixels: Uint8ClampedArray };
       this.pixels.set(drawn.pixels.subarray(0, this.pixels.length));
     }) as unknown as CanvasRenderingContext2D['drawImage']);
-    // A COPY, because a real `getImageData` copies.
-    vi.mocked(ctx.getImageData).mockImplementation(
-      () =>
-        ({
-          data: new Uint8ClampedArray(this.pixels),
-          width: this.width,
-          height: this.height,
-          colorSpace: 'srgb',
-        }) as ImageData
-    );
+    // A COPY of the rectangle asked for, because a real `getImageData` copies.
+    vi.mocked(ctx.getImageData).mockImplementation(((x: number, y: number, columns: number, rows: number) => {
+      const data = new Uint8ClampedArray(columns * rows * 4);
+      for (let row = 0; row < rows; row++) {
+        const from = ((y + row) * this.width + x) * 4;
+        data.set(this.pixels.subarray(from, from + columns * 4), row * columns * 4);
+      }
+      return { data, width: columns, height: rows, colorSpace: 'srgb' } as ImageData;
+    }) as unknown as CanvasRenderingContext2D['getImageData']);
     vi.mocked(ctx.putImageData).mockImplementation(((image: ImageData, x: number, y: number) => {
       for (let row = 0; row < image.height; row++) {
         const from = row * image.width * 4;
@@ -825,5 +824,184 @@ describe('known limitations (it.fails tripwires)', () => {
     const [, , width, height] = ctx.fillRect.mock.calls[0] as [number, number, number, number];
     expect(width).toBe(1);
     expect(height).toBe(1);
+  });
+});
+
+describe('a Background stroke paints instead of erasing', () => {
+  const size = { width: 20, height: 9 };
+  const source = (pixel: [number, number, number, number]) => {
+    const pixels = new Uint8ClampedArray(size.width * size.height * 4);
+    for (let offset = 0; offset < pixels.length; offset += 4) pixels.set(pixel, offset);
+    return { pixels, width: size.width, height: size.height } as unknown as ImageBitmap;
+  };
+  const paint = (pixel: [number, number, number, number], overrides: Partial<EraserToolArgs> = {}) => {
+    const args: EraserToolArgs = {
+      toolName: 'eraser',
+      mode: 'brush',
+      hardness: 100,
+      lineWidth: 6,
+      alpha: 1,
+      spacing: 25,
+      flow: 100,
+      color: '#000000',
+      backgroundPaint: '#3366cc',
+      points: [{ x: 4, y: 4 }],
+      ...overrides,
+    };
+    const [canvas] = eraser({ bitmap: source(pixel), size })(args as unknown as ToolArgs);
+    const out = (canvas as unknown as { pixels: Uint8ClampedArray }).pixels;
+
+    return (x: number, y: number) => Array.from(out.subarray((y * size.width + x) * 4, (y * size.width + x) * 4 + 4));
+  };
+
+  beforeEach(() => {
+    // The recorder's own `fillRect` is inert; a Background stroke measures itself on an opaque white sheet.
+    vi.stubGlobal(
+      'OffscreenCanvas',
+      class extends RecordingOffscreenCanvas {
+        constructor(width: number, height: number) {
+          super(width, height);
+          vi.mocked(this.ctx.fillRect).mockImplementation(() => this.pixels.fill(255));
+        }
+      }
+    );
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('covers an opaque pixel with the colour and leaves the rest alone', () => {
+    const at = paint([200, 0, 0, 255]);
+
+    expect(at(4, 4)).toEqual([51, 102, 204, 255]);
+    expect(at(15, 4)).toEqual([200, 0, 0, 255]);
+  });
+
+  it('mixes by the stroke Opacity and stays opaque', () => {
+    const at = paint([200, 0, 0, 255], { alpha: 0.5 });
+    const [red, green, blue, alpha] = at(4, 4);
+
+    expect(alpha).toBe(255);
+    expect(Math.abs(red! - 126)).toBeLessThanOrEqual(1);
+    expect(Math.abs(green! - 51)).toBeLessThanOrEqual(1);
+    expect(Math.abs(blue! - 102)).toBeLessThanOrEqual(1);
+  });
+
+  it('never lowers alpha: a transparent pixel under the tip becomes the colour', () => {
+    const at = paint([200, 0, 0, 0]);
+
+    expect(at(4, 4)).toEqual([51, 102, 204, 255]);
+    // Untouched pixels keep their bytes, the colour channels of a transparent one included.
+    expect(at(15, 4)).toEqual([200, 0, 0, 0]);
+  });
+
+  it('paints only inside the selection', () => {
+    const bounds = { x: 0, y: 0, width: 4, height: 9 };
+    const rasterMask = { ...encodeRasterSelectionMask(new Uint8Array(4 * 9).fill(1), 4, 9, bounds)!, x: 0, y: 0 };
+    const selection = { points: [], rasterMask, featherRadius: 0, antiAlias: false };
+    const at = paint([200, 0, 0, 255], { selection });
+
+    expect(at(2, 4)).toEqual([51, 102, 204, 255]);
+    expect(at(5, 4)).toEqual([200, 0, 0, 255]);
+  });
+});
+
+describe('the pixels a Flow stroke reads (PEWORK-2065)', () => {
+  const FIELD = { width: 600, height: 400 };
+  const stroke = (points: { x: number; y: number }[], mode: 'brush' | 'pencil' = 'brush', field = FIELD) => {
+    const source = sourceRaster(field.width, field.height, 200);
+    RecordingOffscreenCanvas.instances = [];
+    eraser({ size: field, bitmap: source })(eraserArgs({ mode, flow: 40, lineWidth: 10, hardness: 100, points }));
+    const canvas = RecordingOffscreenCanvas.instances[0]!;
+    const reads = vi.mocked(canvas.ctx.getImageData).mock.calls;
+    const writes = vi
+      .mocked(canvas.ctx.putImageData)
+      .mock.calls.map(([image, x, y]) => [x, y, image.width, image.height]);
+    const changed: { x: number; y: number }[] = [];
+    for (let y = 0; y < field.height; y++)
+      for (let x = 0; x < field.width; x++)
+        if (canvas.pixels[(y * field.width + x) * 4 + 3] !== 200) changed.push({ x, y });
+    return { reads, writes, changed };
+  };
+
+  it.each(['brush', 'pencil'] as const)(
+    'reads and writes a 256 px square around a small stroke, across a coverage tile seam: %s',
+    (mode) => {
+      const { reads, writes, changed } = stroke(
+        [
+          { x: 300, y: 200 },
+          { x: 330, y: 210 },
+        ],
+        mode
+      );
+
+      expect(reads).toEqual([[188, 78, 256, 256]]);
+      expect(writes).toEqual([[188, 78, 256, 256]]);
+      // Something was erased on both sides of the tile boundary at 320, all of it close to the stroke.
+      expect(changed.some((p) => p.x < 320) && changed.some((p) => p.x >= 320)).toBe(true);
+      expect(changed.every((p) => p.x >= 295 && p.x <= 335 && p.y >= 195 && p.y <= 215)).toBe(true);
+    }
+  );
+
+  it('keeps the square inside the raster at a corner', () => {
+    expect(stroke([{ x: 1, y: 398 }]).reads).toEqual([[0, 144, 256, 256]]);
+  });
+
+  it('keeps the extent of a stroke that is already longer than the square', () => {
+    expect(
+      stroke([
+        { x: 20, y: 200 },
+        { x: 580, y: 200 },
+      ]).reads
+    ).toEqual([[15, 73, 571, 256]]);
+  });
+
+  it.each([
+    { width: 100, height: 1000 },
+    { width: 200, height: 140 },
+  ])('reads a raster that cannot give the square whole: $width x $height', (field) => {
+    expect(stroke([{ x: 50, y: 60 }], 'brush', field).reads).toEqual([[0, 0, field.width, field.height]]);
+  });
+
+  it.each([
+    [
+      'a selection',
+      {
+        selection: {
+          points: [
+            { x: 280, y: 180 },
+            { x: 340, y: 180 },
+            { x: 340, y: 240 },
+            { x: 280, y: 240 },
+          ],
+          featherRadius: 0,
+          antiAlias: false,
+        },
+      },
+    ],
+    ['a Background stroke', { backgroundPaint: '#3366cc' }],
+  ])('reads nothing but the whole raster under %s', (_, extra) => {
+    const source = sourceRaster(FIELD.width, FIELD.height, 200);
+    RecordingOffscreenCanvas.instances = [];
+    eraser({ size: FIELD, bitmap: source })(
+      eraserArgs({ flow: 40, lineWidth: 10, points: [{ x: 300, y: 200 }], ...extra })
+    );
+    const reads = vi.mocked(RecordingOffscreenCanvas.instances[0]!.ctx.getImageData).mock.calls;
+
+    expect(reads.length).toBeGreaterThan(0);
+    expect(reads.every(([x, y, width, height]) => x === 0 && y === 0 && width === 600 && height === 400)).toBe(true);
+  });
+
+  it('reads nothing for a stroke that never reaches the raster', () => {
+    const { reads, writes, changed } = stroke([{ x: -40, y: -40 }]);
+
+    expect([reads, writes, changed]).toEqual([[], [], []]);
+  });
+
+  it('reads the whole raster for a stroke that spans it', () => {
+    expect(
+      stroke([
+        { x: 0, y: 0 },
+        { x: 599, y: 399 },
+      ]).reads
+    ).toEqual([[0, 0, 600, 400]]);
   });
 });

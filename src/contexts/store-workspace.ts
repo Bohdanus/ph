@@ -32,11 +32,13 @@
  * ledger are active.
  */
 import { captureDocumentSlice, isDocumentSlice, type DocumentSlice } from './document-slice.ts';
-import { overtakeDocumentImports } from '../hooks/useApp.ts';
+import { overtakeDocumentImports } from '../hooks/document-import-revision.ts';
 import type { Action, StoreData } from './StoreContext.tsx';
+import type { EditorAuthority, EditorOwner } from './editor-authority.ts';
 import { admitNeighborActivation, admitShellActivation, type ActivationAdmission } from './activation-admission.ts';
 import { getWorkspaceLedger } from './open-admission-gate.ts';
-import { leftSurfacesUnfreed } from '../util/document-surfaces.ts';
+import { issueParkedReleaseReceipt } from './parked-release-receipt.ts';
+import { leftSurfacesUnfreed, whenFailedDocumentSurfacesSettled } from '../util/document-surfaces.ts';
 import { checkDataToken } from '../engine/workspace/session-identity.ts';
 import {
   closeSession,
@@ -72,6 +74,24 @@ export type LivePhotoSlot = Readonly<{
 /** The state of one session: the whole slice while it is parked, a reference to the live store while it is active. */
 export type PhotoSlot = DocumentSlice | LivePhotoSlot;
 
+/** Public photo metadata. A parked document slice and its backing are never part of a close decision. */
+export type ObservedPhotoSlot = Readonly<{
+  documentId: string;
+  hasImage: boolean;
+  hasUnsavedChanges: boolean;
+}>;
+
+function observePhotoRecord(record: SessionRecord<PhotoSlot>): SessionRecord<ObservedPhotoSlot> {
+  const { documentId, hasImage, hasUnsavedChanges } = record.data;
+  return Object.freeze({
+    id: record.id,
+    label: record.label,
+    revision: record.revision,
+    branchRevision: record.branchRevision,
+    data: Object.freeze({ documentId, hasImage, hasUnsavedChanges }),
+  });
+}
+
 export function livePhotoSlot(state: Pick<StoreData, 'documentId' | 'hasImage' | 'hasUnsavedChanges'>): LivePhotoSlot {
   return Object.freeze({
     live: true,
@@ -95,6 +115,8 @@ function whenStageSettled(staged: StagedSurfaces | undefined, release: () => voi
 
 export type StoreWorkspaceHost = Readonly<{
   getCurrentState: () => StoreData;
+  /** Mounted Store lifetime's private issuer. Isolated model hosts do not own a Store. */
+  authority?: EditorAuthority;
   dispatch: (action: Action) => void;
   /** Receives errors thrown by workspace listeners (see `createWorkspaceStore`). */
   onListenerError?: (error: unknown) => void;
@@ -136,7 +158,8 @@ export type AddPhotoOutcome =
   | Readonly<{ ok: true; sessionId: string }>
   | Readonly<{
       ok: false;
-      reason: 'busy' | 'no-active-photo' | 'live-mismatch' | 'duplicate-document' | 'store-refused';
+      reason:
+        'busy' | 'no-active-photo' | 'live-mismatch' | 'duplicate-document' | 'invalid-document' | 'store-refused';
     }>;
 
 /** The user's answer for ONE photo (the app's Save/Discard/Cancel meaning is the caller's). Anything but 'discard' keeps it. */
@@ -169,7 +192,7 @@ export type ClosePhotoOutcome =
         | 'store-refused';
     }>;
 
-export type WorkspaceSwitchOutcome = SwitchOutcome | Readonly<{ ok: false; reason: 'memory-denied' }>;
+export type WorkspaceSwitchOutcome = SwitchOutcome | Readonly<{ ok: false; reason: 'memory-denied' | 'busy' }>;
 
 export type PressureCloseOutcome =
   | Readonly<{ ok: true; closedId: string }>
@@ -226,7 +249,11 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
   const parkedViews = new Map<string, () => void>();
   /** For a fault after the store took a change. Throwing it would undo or misreport what has already happened. */
   function reportAccepted(error: unknown): void {
-    console.error('The photo changed, but a later step failed', error);
+    try {
+      console.error('The photo changed, but a later step failed', error);
+    } catch {
+      // A diagnostic sink cannot roll back an already accepted photo.
+    }
   }
   /** Shows or clears what a photo has on screen. The photos have moved by now, so a fault here is only reported. */
   function attemptView(step: (() => void) | undefined): void {
@@ -251,14 +278,18 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     attemptView(arrivedStage?.cancel);
     arrivedStage = undefined;
   }
-  const canTransition = () => host.canTransition?.() ?? true;
+  const canTransition = (owner?: EditorOwner) =>
+    (owner ? owner.current() : (host.authority?.idle() ?? true)) && (host.canTransition?.() ?? true);
   /** Makes a prepared photo live and proves that the store took it. Throws otherwise, inside the switch's transaction. */
-  function publishLive(incoming: DocumentSlice, target: SessionRecord<PhotoSlot>): void {
+  function publishLive(incoming: DocumentSlice, target: SessionRecord<PhotoSlot>, owner?: EditorOwner): void {
     // The incoming slice is about to be live, so its registry copy goes. A refused switch restores it with the transaction.
     registry.update(target.id, { data: livePhotoSlot(incoming) });
     const accepted = () => host.getCurrentState().documentId === target.data.documentId;
     try {
-      host.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming } });
+      const action: Action = Object.freeze({ type: 'SWITCH_DOCUMENT', payload: Object.freeze({ incoming }) });
+      if (host.authority && (!owner || !owner.delegate(action, host.getCurrentState())))
+        throw new Error('switch authority refused');
+      host.dispatch(action);
     } catch (error) {
       if (!accepted()) throw error;
       reportAccepted(error);
@@ -276,29 +307,44 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     releasePreparing = null;
   }
 
-  const registry = createWorkspaceStore<PhotoSlot, DocumentSlice>({
+  type PreparedPhoto = Readonly<{
+    incoming: DocumentSlice;
+    owner?: EditorOwner;
+    departing?: Readonly<{ live: StoreData; slice: DocumentSlice; view?: () => void }>;
+  }>;
+  const registry = createWorkspaceStore<PhotoSlot, PreparedPhoto, EditorOwner>({
     onListenerError: host.onListenerError,
-    prepare: async (target, signal) => {
-      if (!canTransition()) throw new Error('document transition is busy');
+    prepare: async (target, signal, owner) => {
+      if ((host.authority && !owner) || !canTransition(owner)) throw new Error('document transition is busy');
       const { data } = target;
       if (!isDocumentSlice(data)) throw new Error('the target photo has no parked state');
-      return host.prepare ? host.prepare({ ...target, data }, signal) : data;
+      const incoming = host.prepare ? await host.prepare({ ...target, data }, signal) : data;
+      return { incoming, owner };
     },
-    publish: (incoming, target, outgoing) => {
-      if (!canTransition()) throw new Error('document transition is busy');
+    preparePublication: (prepared, _target, outgoing) => {
+      if (!canTransition(prepared.owner)) throw new Error('document transition is busy');
       const live = host.getCurrentState();
       if (live.documentId !== outgoing.data.documentId) throw new Error('the live photo is not the active session');
-      // Save the slice the outgoing photo leaves with BEFORE the store switches, so nothing that can throw runs after it has.
-      registry.update(outgoing.id, { data: captureDocumentSlice(live) });
+      const slice = captureDocumentSlice(live);
       const view = host.capturePhotoView?.();
-      publishLive(incoming, target);
-      exchangeView(incoming.documentId, { documentId: live.documentId, view });
+      if (!canTransition(prepared.owner) || host.getCurrentState() !== live) {
+        throw new Error('the outgoing photo changed while preparing publication');
+      }
+      return { ...prepared, departing: { live, slice, view } };
     },
-    publishFromEmpty: (incoming, target) => {
+    publish: ({ incoming, departing, owner }, target, outgoing) => {
+      if (!canTransition(owner) || !departing || host.getCurrentState() !== departing.live) {
+        throw new Error('the outgoing photo changed before publication');
+      }
+      registry.update(outgoing.id, { data: departing.slice });
+      publishLive(incoming, target, owner);
+      exchangeView(incoming.documentId, { documentId: departing.live.documentId, view: departing.view });
+    },
+    publishFromEmpty: ({ incoming, owner }, target) => {
       if (activating !== target.id)
         throw new Error('a photo leaves the workspace shell only through activateFromShell');
-      if (!canTransition()) throw new Error('document transition is busy');
-      publishLive(incoming, target);
+      if (!canTransition(owner)) throw new Error('document transition is busy');
+      publishLive(incoming, target, owner);
       exchangeView(incoming.documentId);
     },
   });
@@ -320,12 +366,17 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
   }
 
   /** The switch an admission was granted for. The memory is returned after the paint, or at once if nothing published. */
-  async function switchAdmitted(sessionId: string, documentId: string, admission: Granted): Promise<SwitchOutcome> {
+  async function switchAdmitted(
+    sessionId: string,
+    documentId: string,
+    admission: Granted,
+    owner?: EditorOwner
+  ): Promise<SwitchOutcome> {
     returnPreparingMemory();
     releasePreparing = admission.release;
     let published = false;
     try {
-      const switched = await registry.switchTo(sessionId);
+      const switched = await registry.switchTo(sessionId, owner);
       published = switched.ok;
       return switched;
     } finally {
@@ -335,12 +386,33 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
   }
 
   /** The ordinary switch: asks for the target's display memory before anything is staged, allocated or dispatched. */
-  function switchTo(target: unknown): Promise<WorkspaceSwitchOutcome> {
+  async function switchTo(target: unknown): Promise<WorkspaceSwitchOutcome> {
+    if (host.authority && !host.authority.idle()) return Promise.resolve({ ok: false, reason: 'busy' });
     const choice = ++choices;
     const snapshot = registry.getSnapshot();
     const record = getSession(snapshot, target);
     // With nothing active it is refused as such, before it prepares anything: only activateFromShell leaves the shell.
-    if (snapshot.activeId === null && record) return Promise.resolve({ ok: false, reason: 'no-active-session' });
+    if (snapshot.activeId === null && record) return { ok: false, reason: 'no-active-session' };
+    // Mounted editors acquire before preparation/admission. A refused independent choice may not overtake an admitted one.
+    if (host.authority) {
+      if (!record || record.id === snapshot.activeId || !isDocumentSlice(record.data)) return registry.switchTo(target);
+      if (!canTransition() || host.hasPendingHistory?.()) return { ok: false, reason: 'busy' };
+      const outgoing = host.getCurrentState();
+      if (
+        snapshot.sessions.find((session) => session.id === snapshot.activeId)?.data.documentId !== outgoing.documentId
+      )
+        return { ok: false, reason: 'stale-active' };
+      const owner = host.authority.acquire({ kind: 'switch', outgoing, incoming: record.data });
+      if (!owner) return { ok: false, reason: 'busy' };
+      try {
+        if (!getWorkspaceLedger()) return await registry.switchTo(record.id, owner);
+        const admission = admitNeighborActivation(outgoing, record.data);
+        if (!admission.ok) return { ok: false, reason: 'memory-denied' };
+        return await switchAdmitted(record.id, record.data.documentId, admission, owner);
+      } finally {
+        owner.release();
+      }
+    }
     // Every request supersedes the one preparing, so that one's memory is free for this one.
     returnPreparingMemory();
     // Only a switch to a parked photo asks. The registry refuses the others, and a busy editor, as it always has.
@@ -369,21 +441,42 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
   // The registry can roll back its own session removal if dispatch throws.
   // Already closed resources are not rolled back; the store refuses switches
   // to a releasing document and permits another release attempt.
-  function closeParked(sessionId: string, documentId: string): boolean {
-    let closed = false;
-    workspace.commit(() => {
-      closed = workspace.close(sessionId);
-      if (!closed) return;
-      try {
-        host.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId } });
+  function closeParked(
+    sessionId: string,
+    documentId: string,
+    owner?: EditorOwner
+  ): Readonly<{ ok: true }> | Readonly<{ ok: false; reason: 'busy' | 'closed' | 'store-refused' }> {
+    if (host.authority && !owner?.current()) return { ok: false, reason: 'busy' };
+    const refused = new Error('the store refused the parked release');
+    try {
+      let closed = false;
+      workspace.commit(() => {
+        closed = workspace.close(sessionId);
+        if (!closed) return;
+        const action: Action = Object.freeze({
+          type: 'RELEASE_PARKED_DOCUMENT',
+          payload: Object.freeze({ documentId, receipt: issueParkedReleaseReceipt(documentId) }),
+        });
+        if (host.authority && (!owner || !owner.delegate(action, host.getCurrentState()))) throw refused;
+        try {
+          host.dispatch(action);
+        } catch (error) {
+          if (!owner?.completed(action)) {
+            failedReleases.add(documentId);
+            throw error;
+          }
+          reportAccepted(error);
+        }
+        // Spending a grant is not retirement. A swallowed dispatch is not successful logical removal.
+        if (host.authority && !owner?.completed(action)) throw refused;
         failedReleases.delete(documentId);
         parkedViews.delete(documentId);
-      } catch (error) {
-        failedReleases.add(documentId);
-        throw error;
-      }
-    });
-    return closed;
+      });
+      return closed ? { ok: true } : { ok: false, reason: 'closed' };
+    } catch (error) {
+      if (error === refused) return { ok: false, reason: 'store-refused' };
+      throw error;
+    }
   }
 
   function missingReason(sessionId: unknown): 'closed' | 'missing-target' {
@@ -406,34 +499,42 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     if (!survives) return { ok: false, reason: 'no-survivor' };
     if (!getWorkspaceLedger()) return { ok: false, reason: 'no-ledger' };
 
-    const refused = new Error('the store refused to park the photo');
+    const owner = host.authority?.acquire({ kind: 'close', outgoing: live, targetId: documentId, transition: 'park' });
+    if (host.authority && !owner) return { ok: false, reason: 'busy' };
     try {
-      workspace.commit(() => {
-        workspace.parkActive(record.id, captureDocumentSlice(live));
-        try {
-          host.dispatch({ type: 'PARK_LIVE_DOCUMENT' });
-        } catch (error) {
-          // The store showing the shell is the point of no return: undoing the park would name a photo that is not live.
-          if (host.getCurrentState().documentId !== UNINITIALIZED_DOCUMENT_ID) throw error;
-          reportAccepted(error);
-        }
-        if (host.getCurrentState().documentId === documentId) throw refused;
-      });
-    } catch (error) {
-      if (error !== refused) throw error;
-      return { ok: false, reason: 'store-refused' };
+      const refused = new Error('the store refused to park the photo');
+      try {
+        workspace.commit(() => {
+          workspace.parkActive(record.id, captureDocumentSlice(live));
+          try {
+            const action: Action = Object.freeze({ type: 'PARK_LIVE_DOCUMENT' });
+            if (host.authority && (!owner || !owner.delegate(action, host.getCurrentState()))) throw refused;
+            host.dispatch(action);
+          } catch (error) {
+            // The store showing the shell is the point of no return: undoing the park would name a photo that is not live.
+            if (host.getCurrentState().documentId !== UNINITIALIZED_DOCUMENT_ID) throw error;
+            reportAccepted(error);
+          }
+          if (host.getCurrentState().documentId !== UNINITIALIZED_DOCUMENT_ID) throw refused;
+          overtakeDocumentImports();
+          dropUnshownStage();
+          attemptView(host.resetPhotoView);
+        });
+      } catch (error) {
+        if (error !== refused) throw error;
+        return { ok: false, reason: 'store-refused' };
+      }
+      // A step of its own: a release that fails must not undo the park, since the store cannot make this photo live again.
+      try {
+        const released = closeParked(record.id, documentId, owner ?? undefined);
+        if (!released.ok) return released;
+      } catch (error) {
+        return { ok: false, reason: 'release-failed', error };
+      }
+      return { ok: true, closedId: record.id };
+    } finally {
+      owner?.release();
     }
-    // An import still decoding was asked for on the photo that just left; it may not publish into the shell.
-    overtakeDocumentImports();
-    dropUnshownStage();
-    attemptView(host.resetPhotoView);
-    // A step of its own: a release that fails must not undo the park, since the store cannot make this photo live again.
-    try {
-      if (!closeParked(record.id, documentId)) return { ok: false, reason: 'closed' };
-    } catch (error) {
-      return { ok: false, reason: 'release-failed', error };
-    }
-    return { ok: true, closedId: record.id };
   }
 
   async function activateFromShell(sessionId: string): Promise<ShellActivationOutcome> {
@@ -452,43 +553,50 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     if (!isDocumentSlice(data)) return { ok: false, reason: 'prepare-failed' };
 
     if (!getWorkspaceLedger()) return { ok: false, reason: 'no-ledger' };
-    const admission = admitShellActivation(data);
-    if (!admission.ok) return { ok: false, reason: 'memory-denied' };
-    activating = record.id;
-    let staged: StagedSurfaces | undefined;
-    let published = false;
-    let abandoned = false;
-    // Stands for this attempt's memory until it publishes. A request that supersedes or cancels it, and the attempt's own
-    // failure, free the staged canvases first: the memory follows them, not the request.
-    const abandon = () => {
-      if (abandoned) return;
-      abandoned = true;
-      // A cancel that throws confirms nothing, so the memory stays held.
-      staged?.cancel();
-      whenStageSettled(staged, admission.release);
-    };
+    const owner = host.authority?.acquire({ kind: 'switch', outgoing: host.getCurrentState(), incoming: data });
+    if (host.authority && !owner) return { ok: false, reason: 'busy' };
     try {
-      try {
-        staged = host.stageSurfaces?.(data);
-      } catch (error) {
+      const admission = admitShellActivation(data);
+      if (!admission.ok) return { ok: false, reason: 'memory-denied' };
+      activating = record.id;
+      let staged: StagedSurfaces | undefined;
+      let published = false;
+      let abandoned = false;
+      // Stands for this attempt's memory until it publishes. A request that supersedes or cancels it, and the attempt's own
+      // failure, free the staged canvases first: the memory follows them, not the request.
+      const abandon = () => {
+        if (abandoned) return;
         abandoned = true;
-        if (!leftSurfacesUnfreed(error)) admission.release();
-        return { ok: false, reason: 'prepare-failed', error };
+        // A cancel that throws confirms nothing, so the memory stays held.
+        staged?.cancel();
+        whenStageSettled(staged, admission.release);
+      };
+      try {
+        try {
+          staged = host.stageSurfaces?.(data);
+        } catch (error) {
+          abandoned = true;
+          if (!whenFailedDocumentSurfacesSettled(error, admission.release) && !leftSurfacesUnfreed(error))
+            admission.release();
+          return { ok: false, reason: 'prepare-failed', error };
+        }
+        releasePreparing = abandon;
+        // The registry's own switch: the public one is refused with nothing active, even while this one is running.
+        const switched = await registry.switchTo(record.id, owner ?? undefined);
+        published = switched.ok;
+        return switched;
+      } finally {
+        activating = null;
+        if (published) {
+          arrivedStage = staged;
+          releaseAfterPaint(data.documentId, admission, staged);
+        } else {
+          if (releasePreparing === abandon) releasePreparing = null;
+          abandon();
+        }
       }
-      releasePreparing = abandon;
-      // The registry's own switch: the public one is refused with nothing active, even while this one is running.
-      const switched = await registry.switchTo(record.id);
-      published = switched.ok;
-      return switched;
     } finally {
-      activating = null;
-      if (published) {
-        arrivedStage = staged;
-        releaseAfterPaint(data.documentId, admission, staged);
-      } else {
-        if (releasePreparing === abandon) releasePreparing = null;
-        abandon();
-      }
+      owner?.release();
     }
   }
 
@@ -504,11 +612,11 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
 
   async function closePhoto(
     sessionId: unknown,
-    decide: (record: SessionRecord<PhotoSlot>) => Promise<CloseDecision>
+    decide: (record: SessionRecord<ObservedPhotoSlot>) => Promise<CloseDecision>
   ): Promise<ClosePhotoOutcome> {
+    if (!canTransition()) return { ok: false, reason: 'busy' };
     const requestEpoch = operationEpoch;
     choices++;
-    if (!canTransition()) return { ok: false, reason: 'busy' };
     const start = workspace.getSnapshot();
     const record = getSession(start, sessionId);
     if (!record) return { ok: false, reason: missingReason(sessionId) };
@@ -520,70 +628,98 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
     const liveToken = wasActive ? captureStoreDataToken(live) : null;
     const parkedToken = wasActive ? null : dataTokenFor(start, record.id);
     // The active slot's flags date from when the photo became live: ask about the live ones.
-    const answer = await decide(wasActive ? { ...record, data: livePhotoSlot(live) } : record);
-    if (requestEpoch !== operationEpoch) return { ok: false, reason: 'cancelled' };
-    if (!canTransition()) return { ok: false, reason: 'busy' };
-    if (answer !== 'discard') return { ok: false, reason: 'cancelled' };
+    const plannedNeighbor = wasActive && start.sessions.length > 1 ? closeNeighbor(record.id) : undefined;
+    const plannedData = plannedNeighbor?.data;
+    if (host.authority && wasActive && start.sessions.length > 1 && !isDocumentSlice(plannedData))
+      return { ok: false, reason: 'neighbor-failed' };
+    const transition = !wasActive
+      ? ('parked' as const)
+      : start.sessions.length === 1
+        ? ('last' as const)
+        : { incoming: plannedData as DocumentSlice };
+    const owner = host.authority?.acquire({
+      kind: 'close',
+      outgoing: live,
+      targetId: record.data.documentId,
+      transition,
+    });
+    if (host.authority && !owner) return { ok: false, reason: 'busy' };
+    try {
+      const answer = await decide(observePhotoRecord(wasActive ? { ...record, data: livePhotoSlot(live) } : record));
+      if (requestEpoch !== operationEpoch) return { ok: false, reason: 'cancelled' };
+      if (!canTransition(owner ?? undefined)) return { ok: false, reason: 'busy' };
+      if (answer !== 'discard') return { ok: false, reason: 'cancelled' };
 
-    const now = workspace.getSnapshot();
-    if (!getSession(now, record.id)) return { ok: false, reason: 'closed' };
-    const stillSame = wasActive
-      ? liveToken !== null && now.activeId === record.id && checkStoreDataToken(liveToken, host.getCurrentState()).ok
-      : parkedToken !== null &&
-        now.activeId !== record.id &&
-        checkDataToken(parkedToken, observeSession(now, record.id)).ok;
-    if (!stillSame) return { ok: false, reason: 'stale-target' };
+      const now = workspace.getSnapshot();
+      if (!getSession(now, record.id)) return { ok: false, reason: 'closed' };
+      const stillSame = wasActive
+        ? liveToken !== null && now.activeId === record.id && checkStoreDataToken(liveToken, host.getCurrentState()).ok
+        : parkedToken !== null &&
+          now.activeId !== record.id &&
+          checkDataToken(parkedToken, observeSession(now, record.id)).ok;
+      if (!stillSame) return { ok: false, reason: 'stale-target' };
 
-    if (!wasActive) {
-      if (!closeParked(record.id, record.data.documentId)) return { ok: false, reason: 'closed' };
-      return { ok: true, closedId: record.id, activeId: now.activeId };
-    }
-
-    if (now.sessions.length === 1) {
-      try {
-        host.dispatch({ type: 'CLOSE_LIVE_DOCUMENT' });
-      } catch (error) {
-        // A partial disposal may commit the close before surfacing its error. From then on the close has happened.
-        if (host.getCurrentState().documentId === record.data.documentId) throw error;
-        reportAccepted(error);
+      if (!wasActive) {
+        const released = closeParked(record.id, record.data.documentId, owner ?? undefined);
+        if (!released.ok) return released;
+        return { ok: true, closedId: record.id, activeId: now.activeId };
       }
-      if (host.getCurrentState().documentId === record.data.documentId) return { ok: false, reason: 'store-refused' };
-      // An import still decoding was asked for on the photo that was just closed; it may not reopen the workspace.
-      overtakeDocumentImports();
-      dropUnshownStage();
-      workspace.close(record.id);
-      attemptView(host.resetPhotoView);
-      return { ok: true, closedId: record.id, activeId: null };
+
+      if (now.sessions.length === 1) {
+        try {
+          const action: Action = Object.freeze({ type: 'CLOSE_LIVE_DOCUMENT' });
+          if (host.authority && (!owner || !owner.delegate(action, host.getCurrentState())))
+            return { ok: false, reason: 'store-refused' };
+          host.dispatch(action);
+        } catch (error) {
+          // A partial disposal may commit the close before surfacing its error. From then on the close has happened.
+          if (host.getCurrentState().documentId === record.data.documentId) throw error;
+          reportAccepted(error);
+        }
+        if (host.getCurrentState().documentId === record.data.documentId) return { ok: false, reason: 'store-refused' };
+        // An import still decoding was asked for on the photo that was just closed; it may not reopen the workspace.
+        overtakeDocumentImports();
+        dropUnshownStage();
+        workspace.commit(() => {
+          workspace.close(record.id);
+          attemptView(host.resetPhotoView);
+        });
+        return { ok: true, closedId: record.id, activeId: null };
+      }
+      const neighbor = host.authority ? plannedNeighbor : closeNeighbor(record.id);
+      // Asked last, about the photos as they are now. A denial ends here: only the user may choose to close without a neighbour.
+      const neighborData = neighbor?.data;
+      if (!neighbor || !isDocumentSlice(neighborData)) return { ok: false, reason: 'neighbor-failed' };
+      // As a switch would: the one still preparing is overtaken, so its memory is free for this one.
+      returnPreparingMemory();
+      const admission = admitNeighborActivation(host.getCurrentState(), neighborData);
+      if (!admission.ok) {
+        // Its memory is gone, so it must not publish.
+        registry.cancelPendingSwitch();
+        return { ok: false, reason: 'neighbor-denied' };
+      }
+      const switched = await switchAdmitted(neighbor.id, neighborData.documentId, admission, owner ?? undefined);
+      // A listener can cancel as the switch commits. In that case the neighbor is already live, but the requested
+      // photo must remain parked and open; cancellation cannot undo the completed switch.
+      if (requestEpoch !== operationEpoch)
+        return { ok: false, reason: switched.ok ? 'cancelled-after-switch' : 'cancelled' };
+      if (!switched.ok)
+        return { ok: false, reason: switched.reason === 'superseded' ? 'superseded' : 'neighbor-failed' };
+      if (!canTransition(owner ?? undefined)) return { ok: false, reason: 'busy-after-switch' };
+      const after = workspace.getSnapshot();
+      // The user may have moved again while the neighbour was preparing; only close this photo if it is still a parked one.
+      if (after.activeId === record.id || !getSession(after, record.id)) return { ok: false, reason: 'superseded' };
+      // The switch saved the slice this photo left with. An edit made while the neighbour was preparing is in that slice, not in
+      // what the user decided about: keep the photo, now parked, with the edit, rather than discard it.
+      const parked = getSession(after, record.id)!;
+      if (!isDocumentSlice(parked.data) || !checkStoreDataToken(liveToken, parked.data).ok)
+        return { ok: false, reason: 'edited-while-switching' };
+      const released = closeParked(record.id, record.data.documentId, owner ?? undefined);
+      if (!released.ok) return released;
+      return { ok: true, closedId: record.id, activeId: workspace.getSnapshot().activeId };
+    } finally {
+      owner?.release();
     }
-    const neighbor = closeNeighbor(record.id);
-    // Asked last, about the photos as they are now. A denial ends here: only the user may choose to close without a neighbour.
-    const neighborData = neighbor?.data;
-    if (!neighbor || !isDocumentSlice(neighborData)) return { ok: false, reason: 'neighbor-failed' };
-    // As a switch would: the one still preparing is overtaken, so its memory is free for this one.
-    returnPreparingMemory();
-    const admission = admitNeighborActivation(host.getCurrentState(), neighborData);
-    if (!admission.ok) {
-      // Its memory is gone, so it must not publish.
-      registry.cancelPendingSwitch();
-      return { ok: false, reason: 'neighbor-denied' };
-    }
-    const switched = await switchAdmitted(neighbor.id, neighborData.documentId, admission);
-    // A listener can cancel as the switch commits. In that case the neighbor is already live, but the requested
-    // photo must remain parked and open; cancellation cannot undo the completed switch.
-    if (requestEpoch !== operationEpoch)
-      return { ok: false, reason: switched.ok ? 'cancelled-after-switch' : 'cancelled' };
-    if (!switched.ok) return { ok: false, reason: switched.reason === 'superseded' ? 'superseded' : 'neighbor-failed' };
-    if (!canTransition()) return { ok: false, reason: 'busy-after-switch' };
-    const after = workspace.getSnapshot();
-    // The user may have moved again while the neighbour was preparing; only close this photo if it is still a parked one.
-    if (after.activeId === record.id || !getSession(after, record.id)) return { ok: false, reason: 'superseded' };
-    // The switch saved the slice this photo left with. An edit made while the neighbour was preparing is in that slice, not in
-    // what the user decided about: keep the photo, now parked, with the edit, rather than discard it.
-    const parked = getSession(after, record.id)!;
-    if (!isDocumentSlice(parked.data) || !checkStoreDataToken(liveToken, parked.data).ok)
-      return { ok: false, reason: 'edited-while-switching' };
-    if (!closeParked(record.id, record.data.documentId)) return { ok: false, reason: 'closed' };
-    return { ok: true, closedId: record.id, activeId: workspace.getSnapshot().activeId };
   }
 
   /**
@@ -651,7 +787,10 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
      * only answer an explicit request for exactly that. The other photos stay parked as they are and none becomes active.
      */
     closeActiveWithoutNeighbor,
-    closeNeighbor,
+    closeNeighbor(sessionId: string): SessionRecord<ObservedPhotoSlot> | undefined {
+      const neighbor = closeNeighbor(sessionId);
+      return neighbor && observePhotoRecord(neighbor);
+    },
     /** True for a photo whose release failed part way: it stays listed, cannot become live and can only be closed again. */
     releaseFailed(sessionId: string): boolean {
       const record = getSession(workspace.getSnapshot(), sessionId);
@@ -680,56 +819,110 @@ export function createStoreWorkspace(host: StoreWorkspaceHost) {
       if (before.documentId !== active.data.documentId) return { ok: false, reason: 'live-mismatch' };
       // A payload that names the live photo, or any registered one, would be a same-id RESET or a collision: refuse it before the
       // store is touched, so a failed add can never overwrite accepted A.
+      const payload = request.payload;
+      const documentId = payload.documentId;
+      if (
+        typeof documentId !== 'string' ||
+        documentId.trim().length === 0 ||
+        documentId === UNINITIALIZED_DOCUMENT_ID
+      ) {
+        return { ok: false, reason: 'invalid-document' };
+      }
       const taken = new Set([before.documentId, ...snapshot.sessions.map((session) => session.data.documentId)]);
-      if (taken.has(request.payload.documentId)) return { ok: false, reason: 'duplicate-document' };
-      const outgoing = captureDocumentSlice(before);
-      const departed = { documentId: before.documentId, view: host.capturePhotoView?.() };
-      // REPLACE_DOCUMENT spreads updates over the live state. Start document-owned fields empty before applying the new
-      // photo's explicit payload, so omitted fields cannot leak from the outgoing photo. Shared workspace state stays intact.
-      const updates = {
-        hasImage: false,
-        fileName: '',
-        totalSize: { width: 0, height: 0 },
-        documentFrame: { x: 0, y: 0, width: 0, height: 0 },
-        documentResolution: null,
-        layers: {},
-        deletedLayers: {},
-        activeLayerId: null,
-        selections: [],
-        activeSelectionId: null,
-        selectionDraft: { status: 'idle' } as const,
-        selectionCleared: null,
-        ...request.payload.updates,
-        hasUnsavedChanges: request.payload.updates.hasUnsavedChanges ?? false,
-      };
+      if (taken.has(documentId)) return { ok: false, reason: 'duplicate-document' };
+      const owner = host.authority?.acquire({ kind: 'add', outgoing: before, incomingId: documentId });
+      if (host.authority && !owner) return { ok: false, reason: 'busy' };
       try {
-        host.dispatch({ type: 'REPLACE_DOCUMENT', payload: { ...request.payload, updates, retainOutgoing: true } });
-      } catch (error) {
-        // A replacement may have committed before a disposal error surfaced.
-        const now = host.getCurrentState();
-        if (now.documentId === request.payload.documentId && now.documentId !== before.documentId) {
-          workspace.openActive({ label: request.label, data: livePhotoSlot(now) }, { id: active.id, data: outgoing });
-          exchangeView(now.documentId, departed);
+        // Resolve fallible metadata before the first accepted write. Never call request accessors after acceptance.
+        const label = request.label;
+        if (typeof label !== 'string') return { ok: false, reason: 'invalid-document' };
+        const outgoing = captureDocumentSlice(before);
+        const departed = { documentId: before.documentId, view: host.capturePhotoView?.() };
+        // View preparation may synchronously enter other code. Never publish from an overtaken accepted pair.
+        if (
+          !canTransition(owner ?? undefined) ||
+          host.hasPendingHistory?.() ||
+          host.getCurrentState() !== before ||
+          workspace.getSnapshot() !== snapshot
+        ) {
+          return { ok: false, reason: 'busy' };
         }
-        throw error;
+        // REPLACE_DOCUMENT spreads updates over the live state. Start document-owned fields empty before applying the new
+        // photo's explicit payload, so omitted fields cannot leak from the outgoing photo. Shared workspace state stays intact.
+        const updates = {
+          hasImage: false,
+          fileName: '',
+          totalSize: { width: 0, height: 0 },
+          documentFrame: { x: 0, y: 0, width: 0, height: 0 },
+          documentResolution: null,
+          layers: {},
+          deletedLayers: {},
+          activeLayerId: null,
+          selections: [],
+          activeSelectionId: null,
+          selectionDraft: { status: 'idle' } as const,
+          selectionCleared: null,
+          ...payload.updates,
+          hasUnsavedChanges: payload.updates.hasUnsavedChanges ?? false,
+        };
+        // The Store has accepted the photo once it names the new document. Publish the matching registry
+        // and its view before notifying registry listeners. No older view work runs after that notification.
+        const registerAccepted = (now: StoreData): string => {
+          let sessionId!: string;
+          registry.commit(() => {
+            sessionId = registry.openActive({ label, data: livePhotoSlot(now) }, { id: active.id, data: outgoing });
+            exchangeView(now.documentId, departed);
+          });
+          return sessionId;
+        };
+        const replacement: Action = Object.freeze({
+          type: 'REPLACE_DOCUMENT',
+          payload: Object.freeze({ ...payload, documentId, updates: Object.freeze(updates), retainOutgoing: true }),
+        });
+        if (
+          !canTransition(owner ?? undefined) ||
+          host.getCurrentState() !== before ||
+          workspace.getSnapshot() !== snapshot ||
+          (owner && !owner.delegate(replacement, before))
+        )
+          return { ok: false, reason: 'busy' };
+        try {
+          host.dispatch(replacement);
+        } catch (error) {
+          // A replacement may have committed before a disposal error surfaced.
+          const now = host.getCurrentState();
+          if (now.documentId === documentId && now.documentId !== before.documentId) {
+            registerAccepted(now);
+          }
+          throw error;
+        }
+        const now = host.getCurrentState();
+        if (now.documentId !== documentId || now.documentId === before.documentId) {
+          return { ok: false, reason: 'store-refused' };
+        }
+        return { ok: true, sessionId: registerAccepted(now) };
+      } finally {
+        owner?.release();
       }
-      const now = host.getCurrentState();
-      if (now.documentId !== request.payload.documentId || now.documentId === before.documentId) {
-        return { ok: false, reason: 'store-refused' };
-      }
-      const data = livePhotoSlot(now);
-      exchangeView(now.documentId, departed);
-      return {
-        ok: true,
-        sessionId: workspace.openActive({ label: request.label, data }, { id: active.id, data: outgoing }),
-      };
     },
     /** Closes a PARKED photo and releases its assets. The active photo and unknown ids are refused. */
     close(sessionId: string): boolean {
+      if (host.authority && !host.authority.idle()) return false;
       const snapshot = workspace.getSnapshot();
       const record = snapshot.sessions.find((session) => session.id === sessionId);
       if (!record || snapshot.activeId === sessionId) return false;
-      return closeParked(sessionId, record.data.documentId);
+      const owner = host.authority?.acquire({
+        kind: 'close',
+        outgoing: host.getCurrentState(),
+        targetId: record.data.documentId,
+        transition: 'parked',
+      });
+      if (host.authority && !owner) return false;
+      try {
+        return closeParked(sessionId, record.data.documentId, owner ?? undefined).ok;
+      } finally {
+        owner?.release();
+      }
     },
   };
 }

@@ -18,9 +18,25 @@ const REPO_ROOT = path.resolve(import.meta.dirname, '..', '..');
 const PREFIX = '[e2e-run]';
 
 const RUN_RECORD = path.join(REPO_ROOT, '.kilo', 'e2e-last-run.json');
+const MAX_DIAGNOSTIC = 500;
 
-function hasOutputFlag(args) {
-  return args.some((arg) => arg === '--output' || arg.startsWith('--output='));
+/**
+ * The output directory the runner was told to use, or null when no flag was given. Options end at `--`. Only one flag
+ * with a plain value names a directory; anything else is recorded as unknown rather than guessed.
+ */
+function readOutputFlag(args, cwd) {
+  const end = args.indexOf('--');
+  const options = end === -1 ? args : args.slice(0, end);
+  const values = [];
+  options.forEach((arg, index) => {
+    if (arg === '--output') values.push(options[index + 1]);
+    else if (arg.startsWith('--output=')) values.push(arg.slice('--output='.length));
+  });
+  if (values.length === 0) return null;
+  if (values.length > 1) return { dir: null, unknown: 'repeated --output' };
+  const [value] = values;
+  if (!value || value.startsWith('-')) return { dir: null, unknown: '--output has no plain value' };
+  return { dir: path.resolve(cwd, value), unknown: null };
 }
 
 function isHelpRequest(args) {
@@ -56,7 +72,7 @@ export async function runPlaywright(args, options = {}) {
   const lock = options.lock ?? null;
   const gate = path.resolve(import.meta.dirname, '../lib/ph-lock/gated-command.mjs');
   const stdio = quiet ? ['pipe', 'pipe', 'pipe'] : ['pipe', 'inherit', 'inherit'];
-  const groupIdentityToken = process.platform === 'darwin' ? createProcessGroupIdentity() : null;
+  const groupIdentityToken = process.platform === 'win32' ? null : createProcessGroupIdentity();
   const child = spawn(
     process.execPath,
     [
@@ -69,7 +85,7 @@ export async function runPlaywright(args, options = {}) {
     ],
     {
       cwd,
-      env,
+      env: groupIdentityToken ? { ...env, PH_DRAIN_GROUP_ON_EXIT: '1' } : env,
       stdio,
       detached: process.platform !== 'win32',
       windowsHide: true,
@@ -215,11 +231,19 @@ export async function runPlaywright(args, options = {}) {
     startProtected = false;
     console.error(PREFIX + ' UNPROTECTED: ' + registrationFailure + '; starting the suite without the queue');
     try {
-      await lock?.release?.();
+      const released = await lock?.release?.();
+      if (released === false) {
+        child.stdin.end();
+        await completion;
+        throw new Error('process-group release could not be verified; refusing the unprotected fallback');
+      }
     } catch (error) {
+      child.stdin.end();
+      await completion;
       console.error(
         PREFIX + ' could not release the incomplete lock: ' + (error instanceof Error ? error.message : String(error))
       );
+      throw error;
     }
     if (env && typeof env === 'object') {
       env.PH_E2E_LOCK_HELD = '0';
@@ -338,7 +362,7 @@ export async function run(argv, options = {}) {
   }
 
   if (suiteRequired && !skipReason && lock?.forClass?.('suite')?.status !== 'locked' && !options.lock) {
-    await lock?.release?.();
+    await lock?.release?.({ drainGroup: process.platform !== 'win32' });
     throw new SuiteExclusionError(
       `REFUSED: the suite slot could not be held (${lockSetupReason ?? lock?.reason ?? 'lock unavailable'}), ` +
         'so this e2e run was not started. Fix the lock directory (perl, a local filesystem) and run it again.'
@@ -361,9 +385,14 @@ export async function run(argv, options = {}) {
 
   const runId = `${new Date().toISOString().replace(/[:.]/g, '-')}-${process.pid}`;
   const paths = runOutputPaths(REPO_ROOT, runId);
+  const outputFlag = readOutputFlag(playwrightArgv, options.cwd ?? REPO_ROOT);
+  let outputDir = outputFlag?.dir ?? null;
   if (!ci) {
-    if (!hasOutputFlag(playwrightArgv)) {
-      playwrightArgv.push('--output', paths.outputDir);
+    if (!outputFlag) {
+      // Before `--`: Playwright does not read options after it.
+      const end = playwrightArgv.indexOf('--');
+      playwrightArgv.splice(end === -1 ? playwrightArgv.length : end, 0, '--output', paths.outputDir);
+      outputDir = paths.outputDir;
       log(`${PREFIX} output: ${path.relative(REPO_ROOT, paths.outputDir)}`);
     } else {
       log(`${PREFIX} output: as given on the command line`);
@@ -377,7 +406,8 @@ export async function run(argv, options = {}) {
     baseUrl:
       env.PLAYWRIGHT_BASE_URL ?? (childEnv.PLAYWRIGHT_PORT ? `http://127.0.0.1:${childEnv.PLAYWRIGHT_PORT}` : null),
     remote: Boolean(remote),
-    outputDir: ci ? null : paths.outputDir,
+    outputDir,
+    ...(outputFlag?.unknown && { outputDirUnknown: outputFlag.unknown }),
     queued: lock?.protected ?? false,
     lock: lockInfo,
     startedAt: new Date().toISOString(),
@@ -416,8 +446,13 @@ export async function run(argv, options = {}) {
     log(PREFIX + ' lock lost (' + reason + '); the suite is stopping and the run record was updated');
   });
 
+  let code;
+  // The first thing that made the run reject. The record is closed either way, and a rejected run has no exit code.
+  let failure = null;
+  let releaseError = null;
+  const diagnostic = (error) => String(error instanceof Error ? error.message : error).slice(0, MAX_DIAGNOSTIC);
   try {
-    const code = await spawnSuite(playwrightArgv, {
+    code = await spawnSuite(playwrightArgv, {
       ...options,
       env: childEnv,
       quiet,
@@ -432,14 +467,39 @@ export async function run(argv, options = {}) {
         classes: { suite: classState('suite'), e2e: classState('e2e'), heavy: classState('heavy') },
       };
     }
-    writeRunRecord(
-      { ...runRecord, lock: lockInfo, exitCode: code, finishedAt: new Date().toISOString() },
-      runRecordPath
-    );
-    return code;
+  } catch (error) {
+    failure = { message: diagnostic(error) };
+    throw error;
   } finally {
-    await lock?.release?.();
+    try {
+      const released = await lock?.release?.({ drainGroup: process.platform !== 'win32' });
+      if (released === false) {
+        code = 1;
+        log(PREFIX + ' could not verify process-group drainage; preserving the heavy-slot blocker');
+      }
+    } catch (error) {
+      if (!failure) {
+        failure = { message: diagnostic(error) };
+        throw error;
+      }
+      // The runner's error stays the one the caller sees.
+      releaseError = diagnostic(error);
+      log(`${PREFIX} releasing the lock failed too: ${releaseError}`);
+    } finally {
+      writeRunRecord(
+        {
+          ...runRecord,
+          lock: lockInfo,
+          exitCode: failure ? null : code,
+          ...(failure && { error: failure.message }),
+          ...(releaseError && { releaseError }),
+          finishedAt: new Date().toISOString(),
+        },
+        runRecordPath
+      );
+    }
   }
+  return code;
 }
 const HELP = [
   `${PREFIX} node scripts/e2e-run.mjs [playwright args...]`,

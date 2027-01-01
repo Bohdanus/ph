@@ -15,6 +15,12 @@ import {
   type FilterMemoryPlan,
   type FilterPlanOutcome,
 } from '../filter-memory-plan';
+import { filter } from '../../tools/filter';
+import {
+  decodedMaskCacheHoldings,
+  encodeRasterSelectionMask,
+  readRasterSelectionMask,
+} from '../../util/selection-mask';
 import { getWebGL2FilterRunner, resetWebGL2FilterRunnerForTests } from '../webgl2-filter-runner';
 
 /*
@@ -53,7 +59,7 @@ const TEXEL_BYTES: Record<number, number> = {
   [GL.RGBA32I]: 16,
 };
 
-function installRecordingGl() {
+function installRecordingGl(twoD: object | null = null) {
   const live = new Map<object, number>();
   let bound: object | null = null;
   let current = 0;
@@ -98,7 +104,7 @@ function installRecordingGl() {
     'OffscreenCanvas',
     class {
       getContext(kind: string) {
-        return kind === 'webgl2' ? gl : null;
+        return kind === 'webgl2' ? gl : twoD;
       }
     }
   );
@@ -279,7 +285,7 @@ describe('planFilterPeak: exact hand-computed coefficients', () => {
     expect(plan.cpuBytes).toBe(16 * n + 65_536);
   });
 
-  it('Invert v2 holds 12N; with a selection the CPU adds the mask N and building it 11N', () => {
+  it('Invert v2 holds 12N; with a selection the CPU adds the mask N and building it 9N', () => {
     const plan = ok(
       planFilterPeak({
         type: 'adjustment.invert',
@@ -291,9 +297,9 @@ describe('planFilterPeak: exact hand-computed coefficients', () => {
       })
     );
     expect(plan.gpuBytes).toBe(12 * 1000);
-    // processor 12N + mask N, then the largest of: building the mask (11N), the run (readback 4N) and the end (result
+    // processor 12N + mask N, then the largest of: building the mask (9N), the run (readback 4N) and the end (result
     // 4N + coverage 4N).
-    expect(plan.cpuBytes).toBe(12 * 1000 + 1000 + 11 * 1000);
+    expect(plan.cpuBytes).toBe(12 * 1000 + 1000 + 9 * 1000);
   });
 
   it('Unsharp Mask adds the combine output 4N to the Gaussian', () => {
@@ -510,5 +516,188 @@ describe('planFilterStackPeak', () => {
       reason: 'invalid-request',
     });
     expect(planFilterStackPeak(null)).toMatchObject({ ok: false, reason: 'invalid-request' });
+  });
+});
+
+/** A 2D context that reads back every other pixel as covered, so a feather finds both sides of an edge. */
+const HALF_COVERED_2D = new Proxy(
+  {
+    getImageData: (_x: number, _y: number, width: number, height: number) => {
+      const data = new Uint8ClampedArray(width * height * 4);
+      for (let alpha = 3; alpha < data.length; alpha += 8) data[alpha] = 255;
+      return { data, width, height };
+    },
+  } as Record<string, unknown>,
+  { get: (target, key) => (key in target ? target[key as string] : () => undefined), set: () => true }
+);
+
+/** The bytes of every NEW `Uint8Array` and `Float32Array` made while `work` runs; a view of a buffer is not one. */
+function recordMaskArrays(work: () => void): { coverage: number[]; planes: number[] } {
+  const coverage: number[] = [];
+  const planes: number[] = [];
+  const recording = (Original: Uint8ArrayConstructor | Float32ArrayConstructor, bytes: number[]) =>
+    class extends (Original as Uint8ArrayConstructor) {
+      constructor(...args: unknown[]) {
+        super(...(args as [number]));
+        if (typeof args[0] === 'number' || Array.isArray(args[0]) || ArrayBuffer.isView(args[0]))
+          bytes.push(this.byteLength);
+      }
+    };
+  const originals = { Uint8Array, Float32Array };
+  vi.stubGlobal('Uint8Array', recording(originals.Uint8Array, coverage));
+  vi.stubGlobal('Float32Array', recording(originals.Float32Array, planes));
+  try {
+    work();
+    return { coverage, planes };
+  } finally {
+    vi.stubGlobal('Uint8Array', originals.Uint8Array);
+    vi.stubGlobal('Float32Array', originals.Float32Array);
+  }
+}
+
+// PEWORK-2114: the selection terms are what the real processor's feather allocates, not a figure read once from the code.
+describe('planFilterPeak against the arrays a feathered filter run allocates', () => {
+  const [width, height] = [24, 16];
+  const N = width * height;
+  /** Not a whole-pixel rectangle, so version 2 builds the mask of the whole raster. */
+  const triangle = [
+    { x: 1, y: 1 },
+    { x: 20, y: 2 },
+    { x: 3, y: 14 },
+  ];
+  const rectangle = [
+    { x: 6, y: 5 },
+    { x: 12, y: 5 },
+    { x: 12, y: 9 },
+    { x: 6, y: 9 },
+  ];
+
+  function run(version: 1 | 2, points: readonly { x: number; y: number }[]) {
+    installRecordingGl(HALF_COVERED_2D);
+    const stack =
+      version === 1
+        ? { version: 1, filters: [{ id: 'a', type: 'adjustment.invert', enabled: true }] }
+        : {
+            version: 2,
+            edge: 'clamp',
+            filters: [{ id: 'a', type: 'adjustment.invert', algo: 1, enabled: true, params: {} }],
+          };
+    const recorded = recordMaskArrays(() => {
+      filter({ bitmap: {} as ImageBitmap, size: { width, height } } as never)({
+        toolName: 'filter',
+        stack,
+        selection: { points, featherRadius: 2, antiAlias: true },
+      } as never);
+    });
+    const plan = ok(planFilterStackPeak({ stack, width, height, hasSelection: true }));
+    return { ...recorded, plan };
+  }
+  const item = (plan: FilterMemoryPlan, label: string) => plan.items.find((entry) => entry.label === label)!.bytes;
+  const total = (bytes: readonly number[]) => bytes.reduce((a, b) => a + b, 0);
+
+  it.each([1, 2] as const)('of the whole raster: exactly the mask items (version %i)', (version) => {
+    const { coverage, planes, plan } = run(version, triangle);
+    expect(coverage).toEqual([item(plan, 'selection rasterized coverage')]);
+    expect(planes).toEqual([4 * N, 4 * N]);
+    expect(total(planes)).toBe(item(plan, 'selection feather distance planes'));
+    expect(total(coverage) + total(planes)).toBe(sum(plan, (entry) => entry.scope === 'mask'));
+  });
+
+  it('of a region: the same three arrays over fewer pixels, within the mask items', () => {
+    const { coverage, planes, plan } = run(2, rectangle);
+    // The rectangle and its 2 px halo.
+    const region = (6 + 4) * (4 + 4);
+    expect(coverage).toEqual([region]);
+    expect(planes).toEqual([4 * region, 4 * region]);
+    expect(total(coverage) + total(planes)).toBeLessThan(sum(plan, (entry) => entry.scope === 'mask'));
+  });
+});
+
+// PEWORK-2114: a packed selection is read through its decoded bytes, which are sized by the MASK, not by the layer, and
+// stay cached for the whole call. A 2048 x 2048 mask on a 512 x 512 layer holds two bytes a layer pixel of them.
+describe('planFilterPeak with a packed raster selection', () => {
+  const [side, maskSide] = [512, 2048];
+  const N = side * side;
+  const stack = {
+    version: 2,
+    edge: 'clamp',
+    filters: [{ id: 'a', type: 'adjustment.invert', algo: 1, enabled: true, params: {} }],
+  };
+  const halfSelected = Uint8Array.from({ length: maskSide * maskSide }, (_, index) => index & 1);
+  const rasterMask = encodeRasterSelectionMask(halfSelected, maskSide, maskSide, {
+    x: 0,
+    y: 0,
+    width: maskSide,
+    height: maskSide,
+  })!;
+
+  it('reserves no less than the real filter processor holds, decoded mask bytes included', () => {
+    installRecordingGl(HALF_COVERED_2D);
+    // Decoded before recording, so the count does not depend on how the engine converts Base64.
+    expect(readRasterSelectionMask(rasterMask)).not.toBeNull();
+    const packed = decodedMaskCacheHoldings().find(
+      (held): held is Uint8Array => held instanceof Uint8Array && held.length === (maskSide * maskSide) / 8
+    )!;
+    const { coverage, planes } = recordMaskArrays(() => {
+      filter({ bitmap: {} as ImageBitmap, size: { width: side, height: side } } as never)({
+        toolName: 'filter',
+        stack,
+        selection: { points: [], rasterMask: { ...rasterMask, x: 0, y: 0 }, featherRadius: 2, antiAlias: true },
+      } as never);
+    });
+    expect(coverage).toEqual([N]);
+    expect(planes).toEqual([4 * N, 4 * N]);
+    // Canvas, ImageData and browser staging, then every array the mask holds at once.
+    const held = 12 * N + N + 8 * N + packed.byteLength;
+    expect(held).toBe(6_029_312);
+
+    const plan = ok(planFilterStackPeak({ stack, width: side, height: side, hasSelection: true, rasterMask }));
+    expect(plan.cpuBytes).toBeGreaterThanOrEqual(held);
+    expect(item(plan, 'selection packed mask bytes')).toBe(packed.byteLength);
+  });
+
+  const request = {
+    type: 'sharpen.unsharp-mask',
+    params: { amount: 100, radius: 1, threshold: 0 },
+    width: 10,
+    height: 10,
+    hasSelection: true,
+    stackLength: 2,
+  };
+  const item = (plan: FilterMemoryPlan, label: string) => plan.items.find((entry) => entry.label === label)?.bytes;
+
+  it('adds the decoded bytes to every phase, a run that outweighs the mask phase included', () => {
+    const vector = ok(planFilterPeak(request));
+    const raster = ok(planFilterPeak({ ...request, rasterMask: { width: 41, height: 3 } }));
+    // Run 2 holds more than building the mask does, and the bytes are cached while it runs.
+    expect(raster.cpuBytes).toBe(vector.cpuBytes + 16);
+    expect(raster.gpuBytes).toBe(vector.gpuBytes);
+    expect(raster.request.rasterMask).toEqual({ width: 41, height: 3 });
+    expect(Object.isFrozen(raster.request.rasterMask)).toBe(true);
+    expect('rasterMask' in vector.request).toBe(false);
+  });
+
+  it('adds nothing without a selection, or with no entry to run', () => {
+    const mask = { width: 41, height: 3 };
+    expect(ok(planFilterPeak({ ...request, hasSelection: false, rasterMask: mask })).cpuBytes).toBe(
+      ok(planFilterPeak({ ...request, hasSelection: false })).cpuBytes
+    );
+    const empty = { version: 2, edge: 'clamp', filters: [] };
+    const plan = ok(planFilterStackPeak({ stack: empty, width: 10, height: 10, hasSelection: true, rasterMask: mask }));
+    expect(plan.cpuBytes).toBe(400);
+  });
+
+  it.each([null, 7, {}, { width: 0, height: 1 }, { width: 1, height: 1.5 }])('refuses %j as a mask', (bad) => {
+    const refused = { ok: false, reason: 'invalid-request' };
+    expect(planFilterPeak({ ...request, rasterMask: bad })).toMatchObject(refused);
+    expect(
+      planFilterStackPeak({
+        stack: { version: 2, edge: 'clamp', filters: [] },
+        width: 10,
+        height: 10,
+        hasSelection: true,
+        rasterMask: bad,
+      })
+    ).toMatchObject(refused);
   });
 });

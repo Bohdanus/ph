@@ -15,7 +15,7 @@ export async function makePhoto(source: string, size: PhotoSize): Promise<Buffer
   if (sha256(input) !== PHOTO_SOURCE_SHA256) throw new Error('Photo source checksum changed');
   if (
     ![size.width, size.height].every((n) => Number.isSafeInteger(n) && n > 0) ||
-    size.width * size.height > 24_000_000
+    size.width * size.height > 25_000_000
   )
     throw new Error('Invalid photo dimensions');
   return sharp(input)
@@ -34,13 +34,14 @@ export function photoPoints(size: PhotoSize): { x: number; y: number }[] {
 }
 
 export async function referenceSamples(image: Buffer, size: PhotoSize): Promise<number[][]> {
-  const { data, info } = await sharp(image).removeAlpha().raw().toBuffer({ resolveWithObject: true });
-  if (info.width !== size.width || info.height !== size.height || info.channels !== 3) {
+  // Alpha is read, not assumed: a PNG export that lost transparency must not compare equal. A JPEG decodes opaque.
+  const { data, info } = await sharp(image).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  if (info.width !== size.width || info.height !== size.height || info.channels !== 4) {
     throw new Error('Decoded photo dimensions or channels differ');
   }
   return photoPoints(size).map(({ x, y }) => {
-    const at = (y * size.width + x) * 3;
-    return [data[at], data[at + 1], data[at + 2], 255];
+    const at = (y * size.width + x) * 4;
+    return [data[at], data[at + 1], data[at + 2], data[at + 3]];
   });
 }
 

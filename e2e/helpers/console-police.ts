@@ -118,6 +118,13 @@ export const ACCEPTED_CONSOLE_ERRORS: readonly AcceptedConsoleError[] = [
     urlPattern: /(?:\/src\/components\/Main\/ColorSamplerToolArea\.tsx|\/@vite\/client)$/,
   },
   {
+    match: 'pe2095-test-owned-composite-fault',
+    reason:
+      'e2e/text-small-caps-operation-ownership.spec.ts makes one drawImage on the document canvas throw, so that the app ' +
+      'schedules its own Small Caps retry, and tags the reports of that failed paint with this token. They are ' +
+      'the real failure path the retry comes from. Nothing else says this token.',
+  },
+  {
     match: 'Error boundary caught a throw from',
     reason:
       "The boundary's own console.error at src/components/Common/ErrorBoundary.tsx:90, " +
@@ -178,6 +185,55 @@ export function isAcceptedConsoleError(entry: Pick<ConsoleEntry, 'text' | 'locat
   });
 }
 
+const CONSOLE_TEXT_LIMIT = 300;
+const AVIF_STARTUP_RETRY_TEST = 'a failed encoder startup keeps the dirty document and permits an explicit retry';
+
+/**
+ * The failed Save is logged by SaveDialog. Vite relays it through `/@vite/client` when it forwards
+ * the browser console (under a coding agent); otherwise Playwright reports the component itself.
+ */
+export const isAvifSaveFailurePath = (pathname: string | null): boolean =>
+  pathname === '/@vite/client' || pathname === '/src/components/SaveDialog/SaveDialog.tsx';
+
+/**
+ * The AVIF retry E2E deliberately refuses the prewarm and the first Save's WASM
+ * transport, then proves a later fetch and real encode succeed. Accept only the
+ * complete observed pair: two failures for the exact encoder resource and one
+ * SaveDialog rejection with its stack. A missing, extra, moved,
+ * or duplicated error remains a gate failure.
+ */
+function expectedAvifStartupRetryFault(
+  entries: readonly ConsoleEntry[],
+  testInfo: TestInfo
+): ReadonlySet<ConsoleEntry> | undefined {
+  if (
+    !testInfo.file?.replaceAll('\\', '/').endsWith('/e2e/avif-startup-retry.spec.ts') ||
+    testInfo.title !== AVIF_STARTUP_RETRY_TEST ||
+    entries.length !== 2
+  ) {
+    return undefined;
+  }
+
+  const wasmFailures = entries.filter((entry) => {
+    if (entry.text !== 'Failed to load resource: net::ERR_FAILED' || entry.count !== 2) return false;
+    const pathname = locationPathname(entry.location);
+    return pathname !== null && /\/codec\/enc\/avif_enc(?:_mt)?\.wasm$/.test(pathname);
+  });
+  const saveFailures = entries.filter((entry) => {
+    if (entry.count !== 1 || !isAvifSaveFailurePath(locationPathname(entry.location))) return false;
+    const [firstLine, ...frames] = entry.text.split(/\r?\n/);
+    // The recorder cuts long text, which can leave the last frame incomplete.
+    const complete = entry.text.length >= CONSOLE_TEXT_LIMIT ? frames.slice(0, -1) : frames;
+    return (
+      firstLine === 'Failed to save file: TypeError: Failed to fetch' &&
+      complete.length > 0 &&
+      complete.every((frame) => /^\s+at \S/.test(frame))
+    );
+  });
+  if (wasmFailures.length !== 1 || saveFailures.length !== 1) return undefined;
+  return new Set([...wasmFailures, ...saveFailures]);
+}
+
 /**
  * Accumulates console and page errors for one test and asserts on them at teardown.
  *
@@ -207,7 +263,7 @@ export class ConsolePolice {
             : undefined;
       if (!target) return;
       const { url, lineNumber } = message.location();
-      record(target, message.text().slice(0, 300), url ? { url, lineNumber } : undefined);
+      record(target, message.text().slice(0, CONSOLE_TEXT_LIMIT), url ? { url, lineNumber } : undefined);
     });
     this.page.on('pageerror', (error) => record(this.pageErrors, String(error).slice(0, 300)));
     this.page.on('requestfailed', (request) =>
@@ -228,7 +284,9 @@ export class ConsolePolice {
    * a reason to fail a test that proved what it set out to prove.
    */
   assertClean(testInfo: TestInfo): void {
-    const errors = [...this.consoleErrors.values()].filter((entry) => !isAcceptedConsoleError(entry));
+    const unaccepted = [...this.consoleErrors.values()].filter((entry) => !isAcceptedConsoleError(entry));
+    const expectedAvifFault = expectedAvifStartupRetryFault(unaccepted, testInfo);
+    const errors = unaccepted.filter((entry) => !expectedAvifFault?.has(entry));
     const pageErrors = [...this.pageErrors.values()];
 
     const report = {

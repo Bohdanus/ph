@@ -945,7 +945,7 @@ describe('useHistory undo replay', () => {
     expect(state.branchRevision).toBe(2);
   });
 
-  it('preserves the current state when disabling a create that a later create uses as its insertion anchor', async () => {
+  it('keeps a later create when the create it was inserted after is disabled', async () => {
     const source: LayerSource = {
       kind: 'blank',
       color: '#ffffff',
@@ -977,45 +977,20 @@ describe('useHistory undo replay', () => {
     await useHistory().resetHistoryTo(2);
     expect(Object.keys(state.layers)).toEqual(['base', 'anchor', 'dependent']);
 
-    dispatchMock.mockClear();
     replayControl.calls = [];
-    rendererControl.drawCalls.length = 0;
-    const previousHistory = state.history;
-    const previousLayers = state.layers;
-    const previousActiveLayerId = state.activeLayerId;
-    const previousCursor = state.historyIndex;
-    const previousBranchRevision = state.branchRevision;
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
 
     await useHistory().toggleDisabled('anchor');
 
-    expect(replayControl.calls).toHaveLength(1);
-    expect(replayControl.calls[0]?.targetIndex).toBe(2);
-    expect(replayControl.calls[0]?.entries.find((entry) => entry.id === 'anchor')).toMatchObject({ disabled: true });
-    expect(replayControl.calls[0]?.entries.find((entry) => entry.id === 'dependent')).toMatchObject({
-      id: 'dependent',
-      insertAfterLayerId: 'anchor',
-    });
-    expect(replayControl.calls[0]?.entries.find((entry) => entry.id === 'dependent')?.disabled).not.toBe(true);
-    expect(dispatchedTypes()).toEqual(['SET_DURABLE_STATUS']);
-    expect(dispatchedActions()[0]?.payload?.status).toBe('unavailable');
-    expect(dispatchedActions()[0]?.payload?.diagnostics?.[0]).toMatchObject({
-      historyId: 'dependent',
-      actionName: NEW_LAYER_ACTION,
-      severity: 'error',
-      code: 'conversion-failed',
-      message: 'Cannot insert a layer after missing layer "anchor"',
-    });
-    expect(consoleError).toHaveBeenCalledWith(
-      'History replay is unavailable',
-      expect.objectContaining({ message: 'Cannot insert a layer after missing layer "anchor"' })
-    );
-    expect(rendererControl.drawCalls).toEqual([]);
-    expect(state.history).toBe(previousHistory);
-    expect(state.layers).toBe(previousLayers);
-    expect(state.activeLayerId).toBe(previousActiveLayerId);
-    expect(state.historyIndex).toBe(previousCursor);
-    expect(state.branchRevision).toBe(previousBranchRevision);
+    expect(Object.keys(state.layers)).toEqual(['base', 'dependent']);
+    expect(state.history.find((entry) => entry.id === 'anchor')?.disabled).toBe(true);
+    // The recorded anchor stays, so switching the row on again restores the recorded place.
+    expect(state.history.find((entry) => entry.id === 'dependent')).toMatchObject({ insertAfterLayerId: 'anchor' });
+    expect(consoleError).not.toHaveBeenCalledWith('History replay is unavailable', expect.anything());
+
+    await useHistory().toggleDisabled('anchor');
+
+    expect(Object.keys(state.layers)).toEqual(['base', 'anchor', 'dependent']);
   });
 
   it('selects a surviving layer when redoing deletion', () => {

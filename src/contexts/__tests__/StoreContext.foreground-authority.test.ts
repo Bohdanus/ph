@@ -77,6 +77,7 @@ const qualificationInventory = {
   PUBLISH_RUNTIME_PRESENTATION: 'receipt',
   ADOPT_LAYER_BITMAPS: 'receipt',
   SET_DURABLE_PRESENTATION: 'receipt',
+  COMMIT_HISTORY_PLAN: 'owner',
 } as const satisfies Record<keyof typeof SHELL_ACTION_POLICY, BoundaryClass>;
 
 const size = { width: 8, height: 6 };
@@ -341,7 +342,7 @@ describe('Store foreground authority qualification (PEWORK-1749)', () => {
       expect(mutation.read(before)).not.toEqual(mutation.expected);
       expect(loadDocumentFile).toHaveBeenCalledExactlyOnceWith(held.aFile, { isWanted: expect.any(Function) });
       // The actual page authority, not a mock busy flag, holds A.
-      expect([...openPhysicalScope().decoding.values()]).toContain(held.aFile.name);
+      expect(openPhysicalScope().observe().decoding).toContain(held.aFile.name);
       if (phase === 'publication claimed') {
         const claim = await held.decode();
         expect(claim?.data).toBe(held.data);
@@ -366,12 +367,12 @@ describe('Store foreground authority qualification (PEWORK-1749)', () => {
       expect(editor.live()).toBe(before);
       expect(begin).not.toHaveBeenCalled();
       expect(dispose).not.toHaveBeenCalled();
-      expect([...openPhysicalScope().decoding.values()]).toContain(held.aFile.name);
+      expect(openPhysicalScope().observe().decoding).toContain(held.aFile.name);
 
       const claim = await held.decode();
       expect(claim?.isLive()).toBe(true);
       await held.drain();
-      expect(openPhysicalScope().decoding.size).toBe(0);
+      expect(openPhysicalScope().observe().decoding.length).toBe(0);
       // A new call, not automatic replay. Only ordinary idle commands are given this positive control.
       if (mutation.idlePositive !== false) {
         act(mutation.send);
@@ -392,7 +393,7 @@ describe('Store foreground authority qualification (PEWORK-1749)', () => {
       act(() => editor.result.current.store.setViewState({ panX }));
       expect(editor.result.current.store.viewState.panX).toBe(panX);
       expect(editor.live()).toBe(before);
-      expect([...openPhysicalScope().decoding.values()]).toContain(held.aFile.name);
+      expect(openPhysicalScope().observe().decoding).toContain(held.aFile.name);
     } finally {
       await held.drain();
       editor.unmount();

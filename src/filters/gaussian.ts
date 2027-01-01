@@ -4,7 +4,8 @@
  * The arithmetic is fixed by the card so a later GPU pass (FLT-05b) can be byte-identical to it:
  * 14-bit integer weights from a local exp (no `Math.exp`, whose last bits differ between engines),
  * a horizontal pass on premultiplied colour stored at 16 bits, a vertical pass, and one
- * un-premultiply with floor division. sigma = radius; how Photoshop maps its radius is unconfirmed.
+ * un-premultiply with floor division. The horizontal pass runs row by row just ahead of the
+ * vertical one and keeps only the rows still to be read. sigma = radius; how Photoshop maps its radius is unconfirmed.
  * Edges clamp to the nearest pixel. Zero alpha (decided): the source colour is kept only when the
  * un-premultiply divisor D = (A + 128) >> 8 is 0. While D > 0 the colour is computed, even when the
  * output alpha (A + 2^21) >> 22 rounds to 0, so at r = 1 the 2x1 image [0,255,0,0, 255,0,0,1]
@@ -153,15 +154,21 @@ export function gaussianBlurRgba8(
   const hw = h; // half-width of kernel
 
   // Pass 1 buffers: horizontal
-  // tcBuffer stores Tc = (C_c + 8192) >> 14 for R,G,B (3 channels)
-  // taBuffer stores Ta = (A + 32) >> 6 for alpha
+  // tcRing stores Tc = (C_c + 8192) >> 14 for R,G,B (3 channels)
+  // taRing stores Ta = (A + 32) >> 6 for alpha
+  // Both fit 16 bits: no weight is negative and they sum to 16384, so Tc <= 255 * 255 = 65025 and
+  // Ta <= 255 * 256 = 65280. gaussian.test.ts proves the sign for every radius in range.
+  // Output row y reads rows y - h to y + h, clamped: at most min(height, taps) of them, so source row n is
+  // held in slot n % ringRows until no later output row reads it.
   const pixelCount = w * ht;
-  const tcBuffer = new Uint32Array(pixelCount * 3);
-  const taBuffer = new Uint32Array(pixelCount);
+  const ringRows = Math.min(ht, weights.length);
+  const tcRing = new Uint16Array(ringRows * w * 3);
+  const taRing = new Uint16Array(ringRows * w);
 
-  // Pass 1: horizontal convolution
-  for (let y = 0; y < ht; y++) {
+  // Pass 1: horizontal convolution of one source row into its slot
+  const blurRow = (y: number) => {
     const rowBase = y * w;
+    const ringBase = (y % ringRows) * w;
     for (let x = 0; x < w; x++) {
       let sumR = 0,
         sumG = 0,
@@ -181,36 +188,45 @@ export function gaussianBlurRgba8(
         sumA += weight * a;
       }
 
-      const baseIdx = (rowBase + x) * 3;
-      tcBuffer[baseIdx] = (sumR + WEIGHT_HALF) >> 14;
-      tcBuffer[baseIdx + 1] = (sumG + WEIGHT_HALF) >> 14;
-      tcBuffer[baseIdx + 2] = (sumB + WEIGHT_HALF) >> 14;
-      taBuffer[rowBase + x] = (sumA + ALPHA_HALF_PASS1) >> 6;
+      const baseIdx = (ringBase + x) * 3;
+      tcRing[baseIdx] = (sumR + WEIGHT_HALF) >> 14;
+      tcRing[baseIdx + 1] = (sumG + WEIGHT_HALF) >> 14;
+      tcRing[baseIdx + 2] = (sumB + WEIGHT_HALF) >> 14;
+      taRing[ringBase + x] = (sumA + ALPHA_HALF_PASS1) >> 6;
     }
-  }
+  };
 
   // Pass 2: vertical convolution, write directly to output
   const out = new Uint8ClampedArray(pixelCount * 4);
+  // Where each tap's row starts in the ring, found once per output row.
+  const tapBases = new Int32Array(weights.length);
+  let blurredRows = 0;
 
   // Row-major so the output and the buffers are walked in memory order.
   for (let y = 0; y < ht; y++) {
+    const lastRead = Math.min(ht - 1, y + hw);
+    while (blurredRows <= lastRead) blurRow(blurredRows++);
+    for (let i = -hw; i <= hw; i++) {
+      const wy = y + i;
+      const clampedY = wy < 0 ? 0 : wy >= ht ? ht - 1 : wy;
+      tapBases[i + hw] = (clampedY % ringRows) * w;
+    }
+
     for (let x = 0; x < w; x++) {
       let sumR2 = 0,
         sumG2 = 0,
         sumB2 = 0,
         sumA2 = 0;
 
-      for (let i = -hw; i <= hw; i++) {
-        const wy = y + i;
-        const clampedY = wy < 0 ? 0 : wy >= ht ? ht - 1 : wy;
-        const bufIdx = clampedY * w + x;
-        const weight = weights[i + hw];
+      for (let tap = 0; tap < tapBases.length; tap++) {
+        const bufIdx = tapBases[tap] + x;
+        const weight = weights[tap];
 
         const tcBase = bufIdx * 3;
-        sumR2 += weight * tcBuffer[tcBase];
-        sumG2 += weight * tcBuffer[tcBase + 1];
-        sumB2 += weight * tcBuffer[tcBase + 2];
-        sumA2 += weight * taBuffer[bufIdx];
+        sumR2 += weight * tcRing[tcBase];
+        sumG2 += weight * tcRing[tcBase + 1];
+        sumB2 += weight * tcRing[tcBase + 2];
+        sumA2 += weight * taRing[bufIdx];
       }
 
       const D = (sumA2 + ALPHA_HALF_PASS2) >> 8;

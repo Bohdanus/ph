@@ -20,6 +20,7 @@ import {
   moveSelectionAnchor,
   moveSelectionByDelta,
 } from '../../util/selection.ts';
+import { blurFocusedControl } from '../../util/activatable-target.ts';
 import {
   canvasToDocumentPoint,
   documentFrameEquals,
@@ -345,7 +346,11 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
     // the geometry of an existing one. An anchor or geometry drag reuses an
     // existing selection's `id` instead, and reaches the writer through the other
     // commit point.
-    commitSelection(selection, 'create');
+    if (commitSelection(selection, 'create') === false) {
+      // Refused, and said by the writer: the path stays, so finishing it again commits it.
+      redrawOverlay();
+      return;
+    }
 
     resetInteractionState();
   };
@@ -669,6 +674,7 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
     if (event.button !== 0) return;
 
     event.preventDefault();
+    blurFocusedControl();
 
     // A freehand stroke owns this surface for as long as it runs, and this
     // component cannot ask the hook the question every other tool area asks:
@@ -790,7 +796,8 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
         // `'move'`, not `'create'`: the dragged selection carries the id of the
         // already-committed selection the drag began on, so this replaces its
         // geometry instead of appending a second selection.
-        commitSelection(runningDrag.selection, 'move');
+        // A refused move is dropped, as its pointer is gone; the overlay goes back to the store's geometry.
+        if (commitSelection(runningDrag.selection, 'move') === false) redrawOverlay();
       }
       return;
     }
@@ -816,8 +823,8 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
   };
 
   const handlePointerCancel = (event: PointerEvent<HTMLDivElement>) => {
-    // Cancellation ends only the gesture whose pointerId matches this event. A second pointer may
-    // receive its own cancel while the captured selection drag is still in progress.
+    // Capture can be revoked while the pointer is still down. Cancel only the gesture whose
+    // pointer owns this event, including when a second pointer loses its capture.
     if (abortSelectionDrag(event)) return;
 
     if (isFreehand) {
@@ -975,6 +982,9 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
     key: 'Enter',
     preventDefault: true,
     allowInInput: true,
+    // Only a draft claims Enter, and a focused button keeps it even then.
+    enabled: hasDraftAnchors,
+    yieldToFocusedControl: true,
     mutatesDocument: false,
     onKeyDown: () => finishSelection(),
   });
@@ -1060,6 +1070,7 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
       onPointerUp={handlePointerUp}
       onPointerLeave={handlePointerLeave}
       onPointerCancel={handlePointerCancel}
+      onLostPointerCapture={handlePointerCancel}
       style={{ userSelect: 'none' }}
     />
   );

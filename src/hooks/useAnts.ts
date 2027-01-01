@@ -47,6 +47,29 @@ export type AntsProps = {
   viewZoomRef?: RefObject<number>;
 };
 
+/** The shortest dash, in backing-store pixels, that still alternates on screen instead of blurring together. */
+const MIN_DASH_BACKING_PX = 2;
+
+/**
+ * What to divide `LINE_WIDTH` and `DASH_LENGTH` by, for a border on an overlay shown at `fitScale` x `viewZoom`.
+ *
+ * The overlay holds `data-hidpi-ratio` pixels per document px, so view zoom cannot thin a stroke below one of them or
+ * shorten a dash below two: past that the border only turned fainter until it vanished (PEWORK-599, measured on
+ * screen). `Math.max(fitScale, ...)` leaves unit zoom and zooming out as they were. A view zoom that is not a
+ * positive finite number counts as 1.
+ */
+export function antsScales(canvas: HTMLCanvasElement, fitScale: number, viewZoom: number | undefined) {
+  const zoom = typeof viewZoom === 'number' && Number.isFinite(viewZoom) && viewZoom > 0 ? viewZoom : 1;
+  const scale = fitScale * zoom;
+  // A fit or zoom that overflows is passed on, so the caller still sees that there is nothing it can draw.
+  if (!Number.isFinite(scale)) return { stroke: scale, dash: scale };
+  const backingRatio = Number(canvas.getAttribute('data-hidpi-ratio')) || 1;
+  return {
+    stroke: Math.min(scale, Math.max(fitScale, backingRatio)),
+    dash: Math.min(scale, Math.max(fitScale, (backingRatio * DASH_LENGTH) / MIN_DASH_BACKING_PX)),
+  };
+}
+
 type Outline = { bounds: Pos; path?: Path2D };
 
 function hasUsableBounds({ x, y, width, height }: Pos, allowLine: boolean): boolean {
@@ -115,21 +138,19 @@ export function useMarchingAnts({ overlayRef, containerRef, scaleRef, viewZoomRe
     animationIdRef.current = null;
     try {
       const outline = outlineRef.current;
-      const ctx = overlayRef.current?.getContext('2d');
+      const canvas = overlayRef.current;
+      const ctx = canvas?.getContext('2d');
       // A context that was kept can report that it was lost: it draws nothing, so the outline ends as it does for none.
-      if (!outline || !ctx || contextIsLost(ctx)) {
+      if (!outline || !canvas || !ctx || contextIsLost(ctx)) {
         stopFrame();
         return;
       }
 
-      const viewZoom = viewZoomRef?.current;
-      const scale =
-        (scaleRef?.current ?? 1) *
-        (typeof viewZoom === 'number' && Number.isFinite(viewZoom) && viewZoom > 0 ? viewZoom : 1);
-      const lineWidth = LINE_WIDTH / scale;
-      const dashLength = DASH_LENGTH / scale;
-      const gapLength = GAP_LENGTH / scale;
-      const step = SPEED / scale;
+      const scales = antsScales(canvas, scaleRef?.current ?? 1, viewZoomRef?.current);
+      const lineWidth = LINE_WIDTH / scales.stroke;
+      const dashLength = DASH_LENGTH / scales.dash;
+      const gapLength = GAP_LENGTH / scales.dash;
+      const step = SPEED / scales.dash;
       const period = dashLength + gapLength;
       const { x, y, width, height } = outline.bounds;
       const eraseBounds = {
@@ -142,7 +163,7 @@ export function useMarchingAnts({ overlayRef, containerRef, scaleRef, viewZoomRe
       const whiteOffset = offset + dashLength;
       const nextOffset = (offset - step) % period;
       if (
-        ![scale, lineWidth, dashLength, gapLength, step, period].every(
+        ![scales.stroke, scales.dash, lineWidth, dashLength, gapLength, step, period].every(
           (value) => Number.isFinite(value) && value > 0
         ) ||
         !Number.isFinite(whiteOffset) ||

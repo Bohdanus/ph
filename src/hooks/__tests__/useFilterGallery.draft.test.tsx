@@ -1,7 +1,7 @@
 import { act, renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useFilterGallery } from '../useFilterGallery.ts';
-import { discardFilterGalleryDrafts } from '../filter-gallery-draft.ts';
+import { discardFilterGalleryDrafts, hasFilterGalleryDraftOwners } from '../filter-gallery-draft.ts';
 import type { RasterCommandResult } from '../raster-command-refusal.ts';
 import type { FilterStack } from '../../filters/filter-stack.ts';
 
@@ -310,6 +310,46 @@ describe('the Filter Gallery draft belongs to the layer it was previewed on', ()
     expect(onDraftDiscarded).not.toHaveBeenCalled();
     expect(await apply(hook)).toEqual({ ok: true });
     expect(updateLayerByTool).toHaveBeenCalledWith(expect.objectContaining({ id: 'a' }));
+  });
+
+  // PEWORK-2049: the refusal comes before the stack is looked at, so deleting the last filter used to leave an empty draft.
+  it.each([
+    ['emptied', [], false],
+    ['left with only a hidden filter', [{ ...invertStack.filters[0]!, enabled: false }], true],
+  ])('a refused stack that is %s: does it still hold the photo?', (_case, filters, held) => {
+    storeState.layers = { a: { ...layer('a'), locked: true } };
+    const hook = render();
+    expect(hasFilterGalleryDraftOwners(), 'control: nothing held yet').toBe(false);
+    expect(codeOf(preview(hook))).toBe('locked');
+    expect(hasFilterGalleryDraftOwners(), 'control: a refused filter is a draft').toBe(true);
+
+    act(() => void hook.result.current.previewStack({ version: 1, filters }));
+
+    expect(hasFilterGalleryDraftOwners()).toBe(held);
+  });
+
+  it.each([
+    ['on a locked layer that is then unlocked', true],
+    ['on an ordinary layer', false],
+  ])('a callback kept from before an emptied stack %s cannot bring the draft back', (_case, locked) => {
+    storeState.layers = { a: { ...layer('a'), locked }, b: layer('b') };
+    const hook = render();
+    preview(hook);
+    const kept = hook.result.current.previewStack;
+    act(() => void hook.result.current.previewStack({ version: 1, filters: [] }));
+    storeState.layers = {
+      ...storeState.layers,
+      a: { ...(storeState.layers.a as ReturnType<typeof layer>), locked: false },
+    };
+    hook.rerender();
+    tempUpdateLayer.mockClear();
+
+    act(() => void kept(invertStack));
+
+    expect(tempUpdateLayer).not.toHaveBeenCalled();
+    expect(hasFilterGalleryDraftOwners()).toBe(false);
+    preview(hook);
+    expect(tempUpdateLayer, 'control: the current callback previews').toHaveBeenCalledTimes(1);
   });
 
   it('applies nothing that was not previewed on the active layer', async () => {

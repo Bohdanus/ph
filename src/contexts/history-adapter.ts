@@ -1,9 +1,10 @@
+import { isRasterFrame, type RasterFrame } from './raster-frame.ts';
 import { v4 as uuidv4 } from 'uuid';
 import { isEqual } from 'lodash-es';
 
 import type { DocumentFrame } from './document-frame.ts';
 import { documentFrameFromSize, isValidDocumentFrame } from './document-frame.ts';
-import { AssetRegistry, getAssetRegistry } from './asset-registry.ts';
+import { type RuntimeAssetRegistry, getAssetRegistry } from './asset-registry.ts';
 import {
   DURABLE_SCHEMA_VERSION,
   type DurableBaseline,
@@ -79,7 +80,9 @@ import {
   UNLOCK_LAYER_ACTION,
 } from '../util/constants.ts';
 import {
+  createInsertionAnchors,
   deriveLayerNameAndOrder,
+  withRecordedName,
   reorderLayerOrderValues,
   type LayerOrderRecord,
   toolLayerBlendMode,
@@ -141,6 +144,18 @@ export type DurableSafePrefixProjection = Readonly<{
   release: () => void;
 }>;
 
+/**
+ * What a conversion that was asked to defer its asset settlement leaves to its caller. The conversion has registered the
+ * baselines its document names, but has neither kept them nor released the ones the document no longer names: that waits for
+ * the caller to know what was actually published.
+ */
+export type DeferredAssetSettlement = Readonly<{
+  /** The document was published: keep what it names and release what the document's owner held that it no longer names. */
+  commit: (published: DurableDocument) => void;
+  /** Nothing was published: release exactly what this conversion registered, and nothing another transaction registered. */
+  rollback: () => void;
+}>;
+
 export type DurableConversionAttempt = Readonly<{
   status: DurableConversionStatus;
   document: DurableDocument | null;
@@ -148,6 +163,8 @@ export type DurableConversionAttempt = Readonly<{
   legacyCursorToDurableCursor: readonly number[];
   /** Diagnostic-only exact prefix; never a current StoreData projection. */
   safePrefix?: DurableSafePrefixProjection;
+  /** Present only for a current conversion that was asked to defer its settlement. */
+  settlement?: DeferredAssetSettlement;
 }>;
 
 export type LegacyConversionOptions = Readonly<{
@@ -161,7 +178,14 @@ export type LegacyConversionOptions = Readonly<{
   initialResolution?: DocumentResolution;
   /** Asset owner used for diagnostic-only conversions; defaults to documentId. */
   assetOwnerId?: string;
-  registry?: AssetRegistry;
+  registry?: RuntimeAssetRegistry;
+  /**
+   * Leave the transaction open and the document's assets unreconciled, and hand the caller a
+   * {@link DeferredAssetSettlement}. For a caller that may still refuse what it converted: the conversion is built from the state
+   * its caller read, and by the time the caller publishes (or refuses to) another edit may have been accepted in between, so
+   * reconciling against this timeline would release an asset the accepted document names.
+   */
+  deferAssetSettlement?: boolean;
 }>;
 
 /**
@@ -488,7 +512,7 @@ function malformedLayerSourceMessageForItem(item: HistoryItem): string | null {
     : null;
 }
 
-function registerRaster(registry: AssetRegistry, assetOwnerId: string, bitmap: BitmapSource): AssetId {
+function registerRaster(registry: RuntimeAssetRegistry, assetOwnerId: string, bitmap: BitmapSource): AssetId {
   // Legacy history/runtime layers retain ownership until the durable model is
   // authoritative. The diagnostic sidecar must never close their bitmaps.
   return registry.registerBaseline(assetOwnerId, bitmap, { ownership: 'borrow' });
@@ -557,7 +581,7 @@ function convertSource(
   source: LayerSource,
   layer: Layer,
   assetOwnerId: string,
-  registry: AssetRegistry
+  registry: RuntimeAssetRegistry
 ): DurableLayerSource {
   const size = sourceSize(source);
   const isBedrock = !!source.isBedrock;
@@ -578,7 +602,7 @@ function convertSource(
   }
 }
 
-export function convertLayer(layer: Layer, assetOwnerId: string, registry: AssetRegistry): DurableLayerSnapshot {
+export function convertLayer(layer: Layer, assetOwnerId: string, registry: RuntimeAssetRegistry): DurableLayerSnapshot {
   if (!layer.source) {
     if (!layer.bitmap)
       throw new UnsupportedHistoryFeatureError(`Layer ${layer.id} has no durable source or raster materialization`);
@@ -616,7 +640,11 @@ export function convertLayer(layer: Layer, assetOwnerId: string, registry: Asset
   );
 }
 
-function snapshotLayers(layers: LayersRecord, assetOwnerId: string, registry: AssetRegistry): DurableLayerSnapshot[] {
+function snapshotLayers(
+  layers: LayersRecord,
+  assetOwnerId: string,
+  registry: RuntimeAssetRegistry
+): DurableLayerSnapshot[] {
   return Object.values(layers)
     .sort((left, right) => left.order - right.order)
     .map((layer) => convertLayer(layer, assetOwnerId, registry));
@@ -1105,6 +1133,17 @@ export function resolveItemProcessor(item: HistoryItem, toolName: string) {
   }
 }
 
+/** The item's recorded raster (`raster-frame.ts`), read like its other fields: an own data property only. */
+function recordedRasterFrame(item: HistoryItem): { rasterFrame?: RasterFrame } {
+  const property = readOwnDataProperty(item, 'rasterFrame');
+  if (!property.found || (!property.accessor && property.value === undefined)) return {};
+  if (property.accessor || !isRasterFrame(property.value)) {
+    throw new UnsupportedHistoryFeatureError('The recorded raster of a tool action is malformed', item.id);
+  }
+  const { x, y, width, height, baseWidth, baseHeight } = property.value;
+  return { rasterFrame: Object.freeze({ x, y, width, height, baseWidth, baseHeight }) };
+}
+
 export function operationForTool(
   item: HistoryItem,
   layer: DurableLayerSnapshot,
@@ -1200,13 +1239,14 @@ export function operationForTool(
       processorId: args.toolName,
       version: processorVersion,
       args: plainObject(args, `history:${item.id}.args`, compaction),
+      ...recordedRasterFrame(item),
     });
   }
   if (commit === 'document-operation' || commit === 'selection') return null;
   throw new UnsupportedHistoryFeatureError(`Tool ${args.toolName} cannot be replayed durably`, item.id);
 }
 
-function snapshotFromDocumentSource(item: HistoryItem, assetOwnerId: string, registry: AssetRegistry) {
+function snapshotFromDocumentSource(item: HistoryItem, assetOwnerId: string, registry: RuntimeAssetRegistry) {
   const documentSourceProperty = readOwnDataProperty(item, 'documentSource');
   if (
     !documentSourceProperty.found ||
@@ -1296,6 +1336,7 @@ export function legacyHistoryToDurable(
   const legacyCursorToDurableCursor: number[] = [];
   let firstErrorIndex: number | undefined;
   let currentLayers = new Map(initial.layers.map((layer) => [layer.id, layer]));
+  const anchors = createInsertionAnchors();
   let currentFrame = { ...initial.frame };
   let currentSelections: SelectionSnapshot = selectionBaseline;
   let skippedResize: SkippedResize = null;
@@ -1428,9 +1469,26 @@ export function legacyHistoryToDurable(
       if (malformedSource) throw new Error(malformedSource);
       const source = legacyLayerSourceFromItem(item);
       if ((item.actionName === NEW_LAYER_ACTION || (item.actionName === TOOL_ACTION && source)) && source) {
-        const runtimeLayer = sourceToRuntimeLayer(item.layerId, source, currentLayers, item.insertAfterLayerId);
+        const insertAfterLayerId = anchors.resolve(item.insertAfterLayerId, (id) => currentLayers.has(id));
+        // Before the conversion below, which can refuse: what hangs off this row still has to be followed.
+        if (!enabled && !(source.kind === 'image' && source.fromBackground === true)) {
+          anchors.skip(
+            item.layerId,
+            item.insertAfterLayerId,
+            [...currentLayers.values()].map((present) => [present.id, present.order] as const)
+          );
+        }
+        // A switched-off create is recorded even when its own place cannot be told: only what hangs off it is refused.
+        const placeable = enabled || (insertAfterLayerId !== undefined && currentLayers.has(insertAfterLayerId));
+        const runtimeLayer = withRecordedName(
+          sourceToRuntimeLayer(item.layerId, source, currentLayers, placeable ? insertAfterLayerId : undefined),
+          item
+        );
         const layer = convertLayer(runtimeLayer, assetOwnerId, registry);
-        if (enabled) setLayerMapEntryAfter(currentLayers, layer.id, layer, item.insertAfterLayerId);
+        if (enabled) {
+          setLayerMapEntryAfter(currentLayers, layer.id, layer, insertAfterLayerId);
+          anchors.added(layer.id, item.insertAfterLayerId);
+        }
         operation = Object.freeze({
           kind: 'create-layer',
           layer,
@@ -1457,6 +1515,7 @@ export function legacyHistoryToDurable(
         // performs. The cursor map below already treats a null operation as
         // "map to the preceding durable cursor", the same as a dropped rename.
         const anchorPresent = !afterWhichLayerId || currentLayers.has(afterWhichLayerId);
+        if (enabled) anchors.reordered(layerToMoveId, afterWhichLayerId);
         if (layerToMoveId && currentLayers.has(layerToMoveId) && anchorPresent) {
           const orderByLayerId = reorderLayerOrderValues({
             orderByLayerId: Object.fromEntries([...currentLayers.values()].map((layer) => [layer.id, layer.order])),
@@ -1571,7 +1630,7 @@ export function legacyHistoryToDurable(
           if (enabled) currentSelections = operation.after;
         }
       } else if (item.actionName === MERGE_ACTION && source) {
-        const runtimeLayer = sourceToRuntimeLayer(item.layerId, source, currentLayers);
+        const runtimeLayer = withRecordedName(sourceToRuntimeLayer(item.layerId, source, currentLayers), item);
         const layer = convertLayer(runtimeLayer, assetOwnerId, registry);
         const removedLayerIds = [...currentLayers.keys()].filter((id) => id !== layer.id);
         if (enabled) currentLayers = new Map([[layer.id, layer]]);
@@ -1719,7 +1778,7 @@ export function legacyHistoryToDurable(
 function buildSafePrefixProjection(
   history: readonly HistoryItem[],
   options: LegacyConversionOptions,
-  registry: AssetRegistry,
+  registry: RuntimeAssetRegistry,
   documentId: string,
   firstErrorIndex: number
 ): DurableSafePrefixProjection | undefined {
@@ -1792,6 +1851,27 @@ export function convertLegacyHistorySafely(
         // pair legacy cursors with a durable timeline that is not available.
         legacyCursorToDurableCursor: [],
         ...(safePrefix ? { safePrefix } : {}),
+      };
+    }
+    if (options.deferAssetSettlement && transaction && assetOwnerId !== undefined) {
+      let settled = false;
+      const ownerId = assetOwnerId;
+      return {
+        status: 'current',
+        ...converted,
+        settlement: {
+          commit: (published) => {
+            if (settled) return;
+            settled = true;
+            transaction.commit();
+            registry.reconcileDocumentAssets(ownerId, collectDurableAssetIds(published));
+          },
+          rollback: () => {
+            if (settled) return;
+            settled = true;
+            transaction.rollback();
+          },
+        },
       };
     }
     transaction?.commit();

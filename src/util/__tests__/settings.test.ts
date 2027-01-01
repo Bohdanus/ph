@@ -282,7 +282,7 @@ describe('saveLastSettings', () => {
     expect(lastSavedSettings.crop.preRatioRect).toBeUndefined();
   });
 
-  it('stores transform settings verbatim', () => {
+  it('remembers the Transform reference point and none of its geometry', () => {
     const args = {
       rotate: 90,
       mirrorH: true,
@@ -293,9 +293,10 @@ describe('saveLastSettings', () => {
       resizeX: 110,
       resizeY: 95,
       toolName: 'transform' as const,
+      referencePoint: 'top-left' as const,
     };
     saveLastSettings(args);
-    expect(lastSavedSettings.transform).toMatchObject(args);
+    expect(lastSavedSettings.transform).toEqual({ ...defaultSettings.transform, referencePoint: 'top-left' });
   });
 
   it('stores reposition settings verbatim', () => {

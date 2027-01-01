@@ -1,4 +1,4 @@
-import { createSelectionAlphaMask } from '../util/selection.ts';
+import { adjustSelectedPixels } from './invert.ts';
 import {
   applyCurvesLuts,
   buildCurvesLuts,
@@ -48,9 +48,8 @@ export const curves =
       if (isIdentityCurves(adjustment)) return [canvas];
 
       const imageData = ctx.getImageData(0, 0, size.width, size.height);
-      const selectionMask = selection ? createSelectionAlphaMask(selection, size, selection) : null;
-
-      applyCurvesLuts(imageData.data, buildCurvesLuts(adjustment), selectionMask);
+      const luts = buildCurvesLuts(adjustment);
+      adjustSelectedPixels(imageData.data, size, selection, (pixels, mask) => applyCurvesLuts(pixels, luts, mask));
       ctx.putImageData(imageData, 0, 0);
 
       return [canvas];

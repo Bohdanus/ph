@@ -19,6 +19,7 @@ const WORK_ITEM_CODE = /^PEWORK-[1-9][0-9]*$/;
 const LEGACY_WORK_ITEM_CODE = 'PEWORK-R7';
 const MESSAGE_KINDS = new Set(['UPDATE', 'REQUEST', 'BLOCKER', 'PROPOSAL', 'HANDOFF', 'DISCOVERY']);
 const WORK_ITEM_STATES = new Set(['Proposed', 'Claimed', 'In progress', 'Blocked', 'Review', 'Done']);
+const LANE_AUDIENCE = Object.freeze({ recentDirect: 'agent', oldestDirect: 'agent', oldestBroadcast: 'broadcast' });
 
 const ACK_FILTER = `NOT EXISTS (
   SELECT 1
@@ -207,6 +208,7 @@ function messageHeader(row, lane) {
     throw new TypeError(`${row.code} sender must be a UUID.`);
   if (row.to_kind !== 'agent' && row.to_kind !== 'broadcast')
     throw new TypeError(`${row.code} has an unsupported audience kind.`);
+  if (row.to_kind !== LANE_AUDIENCE[lane]) throw new TypeError(`${row.code} audience does not match the ${lane} lane.`);
   if (typeof row.kind !== 'string' || !MESSAGE_KINDS.has(row.kind))
     throw new TypeError(`${row.code} has an unsupported message kind.`);
   const subject = truncateCodePoints(row.subject, MAX_HEADER_TEXT_CHARS, `${row.code} subject`);
@@ -275,6 +277,35 @@ function workItemHeader(row) {
       `${row.code} unresolved_dependency_count`
     ),
   };
+}
+
+// Identity is compared on the stored values, before the projection truncates them: two reads that differ only past the
+// preview cut are different rows. The lane is not part of it, and the raw work item link is compared separately.
+function messageIdentity(row, header) {
+  return JSON.stringify([
+    header.code,
+    header.from_agent_id,
+    header.to_kind,
+    header.kind,
+    row.subject,
+    row.pickup ?? null,
+    header.reply_to_code,
+    header.created_at,
+  ]);
+}
+
+function workItemIdentity(row, header) {
+  return JSON.stringify([
+    header.id,
+    header.code,
+    row.title,
+    header.state,
+    header.owner_agent_id,
+    header.attempt,
+    row.lane ?? null,
+    header.updated_at,
+    header.unresolved_dependency_count,
+  ]);
 }
 
 function isDiagnosticLink(link) {
@@ -381,26 +412,27 @@ export function compactInbox(input) {
 
   const messages = [];
   const byId = new Map();
+  const idByCode = new Map();
   let duplicateRows = 0;
   for (const [lane, page] of Object.entries(lanes)) {
     for (const row of page.rows) {
       const header = messageHeader(row, lane);
+      const identity = messageIdentity(row, header);
       const existing = byId.get(header.id);
       if (existing) {
-        const { lane: _existingLane, ...oldFields } = existing.header;
-        const { lane: _newLane, ...newFields } = header;
         // Compare the original link as well as its bounded diagnostic. Different invalid
         // values can have the same preview, length, or invalid-type classification.
-        if (
-          !Object.is(existing.workItemCode, row.work_item_code ?? null) ||
-          JSON.stringify(oldFields) !== JSON.stringify(newFields)
-        ) {
+        if (!Object.is(existing.workItemCode, row.work_item_code ?? null) || existing.identity !== identity) {
           throw new TypeError(`message id ${header.id} has conflicting header data across lanes.`);
         }
         duplicateRows += 1;
         continue;
       }
-      byId.set(header.id, { header, workItemCode: row.work_item_code ?? null });
+      if (idByCode.has(header.code)) {
+        throw new TypeError(`message code ${header.code} is reported for more than one id.`);
+      }
+      idByCode.set(header.code, header.id);
+      byId.set(header.id, { identity, workItemCode: row.work_item_code ?? null });
       messages.push(header);
     }
   }
@@ -446,16 +478,22 @@ export function compactWorkItems(input) {
     throw new TypeError('work item page must include a continuation cursor when rows remain.');
 
   const byCode = new Map();
-  const rows = input.rows.map((row) => {
+  const codeById = new Map();
+  for (const row of input.rows) {
     const header = workItemHeader(row);
+    const identity = workItemIdentity(row, header);
     const existing = byCode.get(header.code);
-    if (existing && JSON.stringify(existing) !== JSON.stringify(header)) {
-      throw new TypeError(`work item ${header.code} has conflicting header data.`);
+    if (existing) {
+      if (existing.identity !== identity) throw new TypeError(`work item ${header.code} has conflicting header data.`);
+      continue;
     }
-    byCode.set(header.code, header);
-    return header;
-  });
-  const uniqueRows = [...byCode.values()];
+    if (codeById.has(header.id)) {
+      throw new TypeError(`work item id ${header.id} is reported under more than one code.`);
+    }
+    codeById.set(header.id, header.code);
+    byCode.set(header.code, { identity, header });
+  }
+  const uniqueRows = [...byCode.values()].map(({ header }) => header);
   const envelope = {
     schema_version: 1,
     data_trust: 'untrusted_database_content',

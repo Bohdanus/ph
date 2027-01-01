@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { admitAppendCopy, probeAppendCopy } from '../append-admission.ts';
 import { setExportMemoryPolicy } from '../export-memory-gate.ts';
+import { pageView, type HeavyRelease } from '../open-physical-scope.ts';
 import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
 
 function installLedger(budgetBytes: number) {
@@ -25,7 +26,16 @@ const held = (ledger: WorkspaceMemoryLedger) => {
 const fakeBitmap = () =>
   ({ width: 2, height: 2, close: vi.fn() }) as unknown as ImageBitmap & { close: ReturnType<typeof vi.fn> };
 
+let owner: HeavyRelease | null = null;
+const actualOwner = () => {
+  owner = pageView().holdHeavy('append test command');
+  if (!owner) throw new Error('test command not admitted');
+  return owner;
+};
 afterEach(() => {
+  owner?.();
+  owner = null;
+  expect(pageView().retryUnsettledMemory()).toBe(false);
   setExportMemoryPolicy(null);
 });
 
@@ -36,7 +46,7 @@ describe('append admission: charge edges', () => {
     const element = { width: 400, height: 300, naturalWidth: 2, naturalHeight: 2 };
 
     expect(probeAppendCopy(element as never)).toBeNull();
-    const admission = admitAppendCopy(element as never);
+    const admission = admitAppendCopy(element as never, actualOwner());
     expect(admission?.ok).toBe(true);
     expect(held(ledger)).toEqual({ live: 0, unmaterialized: 16, headroom: 16 });
     if (admission?.ok) admission.charge.abandon();
@@ -50,7 +60,7 @@ describe('append admission: charge edges', () => {
 
   it('gives no release for a charge that was abandoned, and holds nothing for it', () => {
     const ledger = installLedger(64);
-    const admission = admitAppendCopy({ width: 2, height: 2 });
+    const admission = admitAppendCopy({ width: 2, height: 2 }, actualOwner());
     if (!admission?.ok) throw new Error('expected an admission');
     admission.charge.abandon();
     const copy = fakeBitmap();
@@ -62,10 +72,11 @@ describe('append admission: charge edges', () => {
 
   it('keeps once: a second keep gives no release, the first gives back the copy exactly once', () => {
     const ledger = installLedger(64);
-    const admission = admitAppendCopy({ width: 2, height: 2 });
+    const admission = admitAppendCopy({ width: 2, height: 2 }, actualOwner());
     if (!admission?.ok) throw new Error('expected an admission');
     const copy = fakeBitmap();
 
+    admission.charge.start();
     const release = admission.charge.keep(copy);
     expect(release).toBeTypeOf('function');
     expect(held(ledger)).toEqual({ live: 16, unmaterialized: 0, headroom: 0 });

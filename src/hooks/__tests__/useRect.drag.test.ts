@@ -1319,6 +1319,36 @@ describe('useRect fresh-drag modifiers', () => {
     expect(onChange).toHaveBeenCalledExactlyOnceWith({ x1: 250, y1: 250, x2: 550, y2: 350 });
   });
 
+  // PEWORK-1783: the fixed-ratio marquee drawn from the centre lost its ratio, and flattened to nothing on an axis.
+  it.each([
+    ['down and right, taller than the ratio', { x: 201, y: 202 }, { x1: 199, y1: 199.5, x2: 201, y2: 200.5 }],
+    ['up and left, taller than the ratio', { x: 199, y: 198 }, { x1: 201, y1: 200.5, x2: 199, y2: 199.5 }],
+    ['wider than the ratio', { x: 240, y: 205 }, { x1: 190, y1: 195, x2: 210, y2: 205 }],
+  ] as const)('keeps the chosen ratio under alt, centred on the press point: %s', (_name, to, expected) => {
+    const onChange = dragFrom(
+      { from: { x: 200, y: 200 }, to, down: { altKey: true }, move: { altKey: true } },
+      { aspectRatio: 2, constrainToSquare: true, fromCentre: true }
+    );
+
+    const rect = onChange.mock.calls[0][0];
+    expect(rect).toEqual({
+      x1: Math.min(expected.x1, expected.x2),
+      y1: Math.min(expected.y1, expected.y2),
+      x2: Math.max(expected.x1, expected.x2),
+      y2: Math.max(expected.y1, expected.y2),
+    });
+    expect((rect.x2 - rect.x1) / (rect.y2 - rect.y1)).toBe(2);
+  });
+
+  it('takes no ratio from an existing selection under alt', () => {
+    const onChange = dragFrom(
+      { from: { x: 500, y: 500 }, to: { x: 700, y: 550 }, down: { altKey: true }, move: { altKey: true } },
+      { initialRect: RATIO_RECT, constrainToSquare: true, fromCentre: true }
+    );
+
+    expect(onChange).toHaveBeenCalledExactlyOnceWith({ x1: 300, y1: 450, x2: 700, y2: 550 });
+  });
+
   it('leaves a consumer that opts out of both modifiers completely alone', () => {
     const onChange = dragFrom({
       from: { x: 100, y: 100 },
@@ -1566,6 +1596,55 @@ describe('useRect drag edge cases: non-finite deltas, zero-area and constraints'
     expect(Number.isFinite(committed.y2)).toBe(true);
   });
 
+  it('restores the angle when a rotate drag is cancelled, and forgets that at the next press', () => {
+    const onRotationChange = vi.fn();
+    const api = setup({ initialRect: RECT, rotation: 0, rotationEnabled: true, onRotationChange });
+    const drag = (end: 'onPointerCancel' | 'onPointerUp') => {
+      startDrag(api, { x: 200, y: RECT.y1 - ROTATE_HANDLE_OFFSET });
+      act(() => {
+        api.result.current.pointerHandlers.onPointerMove(api.event(330, 175));
+      });
+      api.flushFrame();
+      expect(onRotationChange).toHaveBeenCalled();
+      expect(onRotationChange.mock.lastCall?.[0]).not.toBe(0);
+      act(() => {
+        api.result.current.pointerHandlers[end](api.event(330, 175));
+      });
+      pointer.data.isMouseDown.current = false;
+    };
+
+    drag('onPointerCancel');
+    expect(onRotationChange).toHaveBeenLastCalledWith(0);
+    drag('onPointerUp');
+    onRotationChange.mockClear();
+
+    startDrag(api, { x: 200, y: 175 });
+    api.rerender({ ...api.initialProps, rotation: 10 });
+    act(() => {
+      api.result.current.pointerHandlers.onPointerCancel(api.event(200, 175));
+    });
+    expect(onRotationChange).not.toHaveBeenCalled();
+  });
+
+  // The Move tool's press can switch layers, so the angle held at press is not this drag's to restore.
+  it('does not write the previous layer rotation back when a move drag is cancelled', () => {
+    const onRotationChange = vi.fn();
+    const api = setup({
+      initialRect: { x1: 100, y1: 100, x2: 300, y2: 250 },
+      rotation: 30,
+      rotationEnabled: true,
+      onRotationChange,
+    });
+
+    startDrag(api, { x: 200, y: 175 });
+    api.rerender({ ...api.initialProps, rotation: 0 });
+    act(() => {
+      api.result.current.pointerHandlers.onPointerCancel(api.event(200, 175));
+    });
+
+    expect(onRotationChange).not.toHaveBeenCalled();
+  });
+
   /**
    * A click-and-release with no pointer travel still commits a zero-extent rect.
    * The hook should detect the empty delta and bail: "no travel, no commit."
@@ -1580,5 +1659,49 @@ describe('useRect drag edge cases: non-finite deltas, zero-area and constraints'
     });
 
     expect(onChangeEnd).not.toHaveBeenCalled();
+  });
+});
+
+// PEWORK-1878: an owner that refuses the released rect keeps its own one, so the hook must keep it too.
+describe('useRect when onChangeEnd does not accept the released rect', () => {
+  beforeEach(resetPointerMock);
+
+  const dragElsewhere = (api: ReturnType<typeof setup>) => {
+    startDrag(api, { x: 500, y: 400 });
+    act(() => api.result.current.pointerHandlers.onPointerMove(api.event(600, 500)));
+    api.flushFrame();
+    act(() => api.result.current.pointerHandlers.onPointerUp(api.event(600, 500)));
+    pointer.data.isMouseDown.current = false;
+  };
+  const edges = (api: ReturnType<typeof setup>) => [
+    api.result.current.rectHandles.edgeAtPoint({ x: 200, y: 175 }),
+    api.result.current.rectHandles.edgeAtPoint({ x: 550, y: 450 }),
+  ];
+
+  it('keeps the earlier rect for hit testing when it answers false', () => {
+    const api = setup({ initialRect: RECT, onChangeEnd: vi.fn(() => false) });
+    dragElsewhere(api);
+    expect(edges(api)).toEqual(['inside', null]);
+  });
+
+  it('keeps the earlier rect and ends the gesture when it throws, and lets the error out', () => {
+    const onChangeEnd = vi.fn(() => {
+      throw new Error('commit failed');
+    });
+    const api = setup({ initialRect: RECT, onChangeEnd });
+    startDrag(api, { x: 500, y: 400 });
+    act(() => api.result.current.pointerHandlers.onPointerMove(api.event(600, 500)));
+    api.flushFrame();
+    expect(() => api.result.current.pointerHandlers.onPointerUp(api.event(600, 500))).toThrow('commit failed');
+    expect(edges(api)).toEqual(['inside', null]);
+    // Nothing of the gesture is left for a cancel to undo.
+    act(() => api.result.current.pointerHandlers.onPointerCancel(api.event(600, 500)));
+    expect(edges(api)).toEqual(['inside', null]);
+  });
+
+  it('adopts the released rect when it answers nothing', () => {
+    const api = setup({ initialRect: RECT });
+    dragElsewhere(api);
+    expect(edges(api)).toEqual([null, 'inside']);
   });
 });

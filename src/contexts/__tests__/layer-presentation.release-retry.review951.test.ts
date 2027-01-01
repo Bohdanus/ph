@@ -1,6 +1,7 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createMockImageBitmap } from '../../__tests__/fixtures/canvas.ts';
+import { pageView } from '../open-physical-scope.ts';
 import { DocumentPresentationScope } from '../layer-presentation.ts';
 
 /**
@@ -20,6 +21,9 @@ function throwingOnce(error: Error) {
 }
 
 const BOOM = new Error('boom');
+afterEach(() => {
+  expect(pageView().retryUnsettledMemory()).toBe(false);
+});
 
 describe('DocumentPresentationScope.releaseDocument when a close throws (PEWORK-951 retry safety)', () => {
   it('forgets the document BEFORE closing: after a throwing release, a retry does not close the same bitmap again', () => {
@@ -33,6 +37,22 @@ describe('DocumentPresentationScope.releaseDocument when a close throws (PEWORK-
     // The retry that RELEASE_PARKED_DOCUMENT promises must be harmless: no throw and no second close.
     expect(() => scope.releaseDocument('doc-a')).not.toThrow();
     expect(bitmap.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the document charge pending across a failed private close and settles it after an exact retry', () => {
+    const scope = new DocumentPresentationScope();
+    const raster = throwingOnce(BOOM);
+    const settled = vi.fn();
+    scope.trackPublished('doc-a', raster);
+    expect(() => scope.releaseDocument('doc-a')).toThrow(BOOM);
+    scope.whenClosed('doc-a', settled);
+    expect(pageView().hasUnsettledMemory()).toBe(true);
+    expect(settled).not.toHaveBeenCalled();
+    expect(() => scope.trackPublished('other-doc', raster)).toThrow('retiring presentation bitmap');
+    expect(pageView().retryUnsettledMemory()).toBe(false);
+    expect(raster.close).toHaveBeenCalledTimes(2);
+    expect(settled).toHaveBeenCalledOnce();
+    expect(scope.censusHoldings()).toEqual([]);
   });
 
   it('leaves no owner bookkeeping behind once the last owner has been released (white-box: owners map is empty)', () => {

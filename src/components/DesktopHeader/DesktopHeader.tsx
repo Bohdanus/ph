@@ -1,6 +1,6 @@
 import { noteDocumentRequest } from '../../hooks/document-requests.ts';
 import { applyApprovedReplacement } from '../../hooks/replacement-approval.ts';
-import { publishUpload } from '../../contexts/open-decode-lane.ts';
+import { publishUpload, runAsReservedOwner } from '../../contexts/open-decode-lane.ts';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useTheme } from '../../contexts/ThemeContext.tsx';
 import HistoryControls from '../HistoryControls/HistoryControls';
@@ -35,6 +35,7 @@ import { rasterCommandRefusal } from '../../hooks/raster-command-refusal.ts';
 import { filterMenuGpuRefusal } from '../../hooks/filter-gpu-refusal.ts';
 import { useGpuState } from '../../hooks/useGpuState.ts';
 import { useSecondPhotoOpen } from '../../contexts/second-photo-open-context.ts';
+import { isStartupPlaceholder } from '../../contexts/new-document.ts';
 import { useParkedShell } from '../../contexts/WorkspaceContext.tsx';
 import { PARKED_SHELL_NEW_OPEN_REASON } from '../Common/parked-shell-reason.ts';
 import { getActiveSelection } from '../../util/selection.ts';
@@ -44,6 +45,8 @@ import CanvasSizeDialog from '../CanvasSizeDialog/CanvasSizeDialog.tsx';
 import { useCanvasSize } from '../../hooks/useCanvasSize.ts';
 import ImageSizeDialog from '../ImageSizeDialog/ImageSizeDialog.tsx';
 import { useImageSize } from '../../hooks/useImageSize.ts';
+import { refuseWhileDocumentGestureOpen } from '../../hooks/document-gesture.ts';
+import lightshopyLogo from '../../assets/lightshopy-logo.svg';
 
 const TOOL_MENU_ITEMS: Array<{ toolName: ToolName; label: string; figure?: FigureType }> = [
   { toolName: 'reposition', label: 'Reposition' },
@@ -253,6 +256,7 @@ const DesktopHeader = () => {
       layers,
       activeLayerId,
       previewLayers,
+      history,
     },
   ] = useStore();
   const { commitDirtyTool } = useLayers();
@@ -260,7 +264,10 @@ const DesktopHeader = () => {
   const { patchToolArgs } = useCurrentTool();
   const { openNewImageDialog, openLoadImageDialog, openSaveImageDialog, reserveOpen } = useFile();
   const { clearSelections } = useSelectionHistory();
-  const { requestReplacement } = useUnsavedChanges();
+  const { requestReplacement, isDocumentDirty } = useUnsavedChanges();
+  /** Whether New and Open have an image to keep beside what they open, in the multi-photo editor (PEWORK-1774). */
+  const keepsCurrent = () =>
+    hasImage && !isStartupPlaceholder({ fileName, hasUnsavedChanges: isDocumentDirty(), history });
   const { invertActiveLayer, refusal: invertRefusal } = useInvertLayer();
   const canvasSize = useCanvasSize();
   const imageSize = useImageSize();
@@ -410,12 +417,14 @@ const DesktopHeader = () => {
   const canvasSizeRefusal = hasImage ? canvasSize.refusal : null;
   const openCanvasSize = () => {
     closeMenus();
+    if (refuseWhileDocumentGestureOpen()) return;
     setCanvasSizeFor(canvasSize.documentId);
   };
 
   const imageSizeRefusal = hasImage ? imageSize.refusal : null;
   const openImageSize = () => {
     closeMenus();
+    if (refuseWhileDocumentGestureOpen()) return;
     setImageSizeFor(imageSize.documentId);
   };
 
@@ -497,8 +506,14 @@ const DesktopHeader = () => {
   });
 
   return (
+    // Every button in here keeps its Enter (PEWORK-1884, PEWORK-1887): the crop tool listens at window capture, ahead
+    // of a button's own activation. A button focused by a click therefore takes the next Enter, as with any other tool.
     <header
       data-chrome="header"
+      data-own-enter
+      // An open menu takes Escape wherever focus is: a clicked menu button does not get focus in every browser, and Tab
+      // leaves a menu open (PEWORK-1904). The crop tool listens at window capture, so this is how it knows to wait.
+      data-escape-first={openMenu !== null || undefined}
       className="flex h-[50px] items-center bg-[#212529] px-3 max-md:hidden [grid-area:header] dark:bg-gray-950"
     >
       {/* The document's top-level heading, so a screen-reader user has something to
@@ -507,12 +522,7 @@ const DesktopHeader = () => {
           instead, which is the rule that caught it here. `sr-only` keeps it out of the
           visual design. `MobileHeader` carries the same heading for the mobile shell. */}
       <h1 className="sr-only">Photo App</h1>
-      <span
-        className="mr-3 flex h-8 w-16 items-center justify-center rounded border border-white/40 text-xs text-white/60"
-        aria-label="Logo placeholder"
-      >
-        Logo
-      </span>
+      <img className="mr-3 h-8 w-16 shrink-0 object-contain" src={lightshopyLogo} alt="Lightshopy logo" />
       <ul className="mr-auto flex list-none items-center p-0">
         <li className="relative" ref={fileMenuRef}>
           <button
@@ -555,6 +565,12 @@ const DesktopHeader = () => {
                       // the mousedown that opened this state already fired inside
                       // `fileMenuRef`, so `!contains(target)` is false and it does not close.
                       setOpenMenu(null);
+                      // The multi-photo editor (PEWORK-1774) adds a tab. Nothing is replaced, so nothing is asked about, and there is
+                      // no falling back to replacing: a route that cannot admit another photo says so and changes nothing.
+                      if (secondPhoto.enabled && keepsCurrent()) {
+                        secondPhoto.newPhoto();
+                        return;
+                      }
                       // The one open custody, taken before anything else changes (PEWORK-1672): a New is a command that replaces
                       // the document like an Open, a drop and a Recover, so the first of them to be admitted wins and a New that
                       // finds it taken is refused, and counts as no request, asks nothing and opens no dialog.
@@ -572,7 +588,7 @@ const DesktopHeader = () => {
                         await applyApprovedReplacement(
                           approval,
                           startedAtRevision,
-                          () => setBlankImage(data),
+                          () => runAsReservedOwner(reservation!, () => setBlankImage(data)),
                           reservation.isLive
                         );
                     } catch (error) {
@@ -599,6 +615,12 @@ const DesktopHeader = () => {
                       // Same ordering rule as New above, and for the same reason: the decline
                       // path returns before the close used to run.
                       setOpenMenu(null);
+                      // The multi-photo editor (PEWORK-1774) adds a tab. Nothing is replaced, so nothing is asked about, and there is
+                      // no falling back to replacing: a route that cannot admit another photo says so and changes nothing.
+                      if (secondPhoto.enabled && keepsCurrent()) {
+                        secondPhoto.openPicker();
+                        return;
+                      }
                       // The one open custody, taken before anything else changes: a second Open or a drop while this one
                       // is asked about, in the picker or decoding is refused, and counts as no request (PEWORK-1642).
                       reservation = reserveOpen();
@@ -616,12 +638,13 @@ const DesktopHeader = () => {
                         reservation,
                       });
                       if (data)
-                        await publishUpload(data, (guard, isLive, runAsOwner) =>
+                        await publishUpload(data, (guard, isLive, runAsOwner, receipt) =>
                           setImageFromUpload(data, {
                             startedAtRevision,
                             approval: guard(approval),
                             callerIsLive: isLive,
                             runAsOwner,
+                            receipt,
                           })
                         );
                     } catch (error) {
@@ -658,7 +681,7 @@ const DesktopHeader = () => {
                 <button
                   className="w-full bg-transparent px-4 py-1 text-left text-gray-800 hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50 dark:text-gray-200 dark:hover:bg-gray-700"
                   type="button"
-                  disabled={parkedShell}
+                  disabled={parkedShell || !hasImage}
                   aria-describedby={parkedShell ? 'header-file-parked-reason' : undefined}
                   onClick={async () => {
                     try {
@@ -711,6 +734,7 @@ const DesktopHeader = () => {
                       <button
                         className={MENU_ITEM_BUTTON}
                         type="button"
+                        disabled={!hasImage}
                         onClick={() => {
                           const figure = menuFigure ?? FIGURE_TOOLS[toolName];
                           if (goToTool(figure ? 'shape' : toolName) === false) return;
@@ -791,7 +815,10 @@ const DesktopHeader = () => {
                             className={MENU_ITEM_BUTTON}
                             type="button"
                             disabled={
-                              parkedShell || (toolName === undefined && command === undefined) || refusal !== null
+                              !hasImage ||
+                              parkedShell ||
+                              (toolName === undefined && command === undefined) ||
+                              refusal !== null
                             }
                             title={refusal ?? undefined}
                             aria-describedby={
@@ -1067,7 +1094,7 @@ const DesktopHeader = () => {
                 <button
                   className={MENU_ITEM_BUTTON}
                   type="button"
-                  disabled={parkedShell}
+                  disabled={parkedShell || !hasImage}
                   aria-describedby={parkedShell ? 'header-edit-parked-reason' : undefined}
                   onClick={handleFreeTransform}
                   data-testid="edit-menu-free-transform-button"

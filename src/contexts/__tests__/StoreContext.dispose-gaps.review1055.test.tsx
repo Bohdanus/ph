@@ -1,5 +1,11 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { withFixtureTopology } from '../../__tests__/fixtures/editorAuthorityProbe.ts';
+vi.mock('../editor-authority.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../editor-authority.ts')>();
+  const { observeEditorAuthorityFactory } = await import('../../__tests__/fixtures/editorAuthorityProbe.ts');
+  return observeEditorAuthorityFactory(actual);
+});
 
 import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
 import { DocumentPresentationScope } from '../layer-presentation.ts';
@@ -12,6 +18,7 @@ import { useLayers } from '../useLayer.ts';
 import { useHistory } from '../useHistory.ts';
 import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
 import { clearTextRasterCache } from '../../tools/text.ts';
+import { releaseParked } from '../../__tests__/fixtures/parked-release.ts';
 
 /**
  * PEWORK-1055 independent review: tests that kill the StoreContext mutants which survive the landed tests (see the review
@@ -59,7 +66,8 @@ function payload(
 }
 
 function useHarness() {
-  const [store, dispatch] = useStore();
+  const [store, rawDispatch] = useStore();
+  const dispatch = withFixtureTopology(store.getCurrentState, rawDispatch);
   return { store, dispatch, layers: useLayers(), history: useHistory() };
 }
 
@@ -74,7 +82,7 @@ const live = (result: Harness) => result.current.store.getCurrentState();
 const leave = (result: Harness): DocumentSlice => captureDocumentSlice(live(result));
 const release = (result: Harness, documentId: string) =>
   act(() => {
-    result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId } });
+    result.current.dispatch(releaseParked(documentId));
   });
 const close = (result: Harness) =>
   act(() => {
@@ -135,11 +143,12 @@ describe('release markers (PEWORK-1055 review)', () => {
     openPhoto(result, 'g1055-dup-a', 'A', false);
     openPhoto(result, 'g1055-dup-b', 'B', true);
     registry.attachDocumentRelease('g1055-dup-a', () => {
-      result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'g1055-dup-a' } });
+      result.current.dispatch(releaseParked('g1055-dup-a'));
     });
     release(result, 'g1055-dup-a');
     expect(scope.mock.calls.filter(([id]) => id === 'g1055-dup-a')).toHaveLength(1);
-    expect(registry.releaseFailures.some((f) => f.documentId === 'g1055-dup-a')).toBe(true);
+    // The common root refuses the nested retirement before disposal, without creating false failure debt.
+    expect(registry.releaseFailures.some((f) => f.documentId === 'g1055-dup-a')).toBe(false);
   });
 
   // Mutants: the presentation release is dropped after a partial registry failure (flag forced false, or the steps run as a plain

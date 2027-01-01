@@ -1,5 +1,11 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { withFixtureTopology } from '../../__tests__/fixtures/editorAuthorityProbe.ts';
+vi.mock('../editor-authority.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../editor-authority.ts')>();
+  const { observeEditorAuthorityFactory } = await import('../../__tests__/fixtures/editorAuthorityProbe.ts');
+  return observeEditorAuthorityFactory(actual);
+});
 
 const admissionMock = vi.hoisted(() => ({
   enabled: true,
@@ -80,6 +86,12 @@ import WorkspaceCarousel from '../../components/PhotoCarousel/WorkspaceCarousel.
 
 const FIRST_SIZE = { width: 4, height: 3 };
 const SECOND_SIZE = { width: 3, height: 2 };
+const outgoingHold = {
+  bytes: { photo: 0, workspace: 0 },
+  commit: () => true,
+  drain: () => ({ ok: true as const }),
+  rollback: () => true,
+};
 
 function payload(documentId: string, fileName: string, size: typeof FIRST_SIZE) {
   const frame = { x: 0, y: 0, ...size };
@@ -114,7 +126,8 @@ function payload(documentId: string, fileName: string, size: typeof FIRST_SIZE) 
 }
 
 function Harness() {
-  const [store, dispatch] = useStore();
+  const [store, rawDispatch] = useStore();
+  const dispatch = withFixtureTopology(store.getCurrentState, rawDispatch);
   const secondPhoto = useSecondPhotoOpen();
   return (
     <>
@@ -187,6 +200,7 @@ describe('second-photo picker integration', () => {
       finalBytes: SECOND_SIZE.width * SECOND_SIZE.height * 4,
       peakExtraBytes: 0,
       pending: reservation.pending,
+      outgoing: outgoingHold,
       isCurrent: () => true,
     });
     vi.mocked(loadDocumentFile).mockResolvedValue({
@@ -532,6 +546,33 @@ describe('second-photo picker integration', () => {
     expect(bitmapClose).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ['is empty', 0, 0],
+    ['has no numbers', Number.NaN, Number.NaN],
+    ['is turned and one pixel short', SECOND_SIZE.height, SECOND_SIZE.width - 1],
+  ])('refuses a raster that %s before staging it, and closes it once', async (_why, width, height) => {
+    vi.mocked(globalThis.createImageBitmap).mockResolvedValueOnce(bitmapOf(width, height));
+    seedAndPick();
+    await expectRefused('did not match its PNG header');
+    expect(screen.getByTestId('live-file')).toHaveTextContent('a.png');
+    expect(screen.getByTestId('live-dirty')).toHaveTextContent('true');
+    expect(surfaces.cancel).not.toHaveBeenCalled();
+    expect(bitmapClose).toHaveBeenCalledTimes(1);
+  });
+
+  // Open defect (PEWORK-1205 owns the repair): swapped axes are accepted whether or not the file carries an
+  // orientation. The case states the wanted refusal; remove `.fails` when it holds.
+  it.fails('refuses a quarter turn that no orientation in the file accounts for', async () => {
+    // The profile covers the turned size, so only the axes are left to refuse it.
+    admissionMock.reserve.mockResolvedValue({ ...(await admissionMock.reserve()), qualifiesDecoded: () => true });
+    vi.mocked(globalThis.createImageBitmap).mockResolvedValueOnce(bitmapOf(SECOND_SIZE.height, SECOND_SIZE.width));
+    seedAndPick();
+    const tab = () => screen.queryByRole('tab', { name: 'b.png' });
+    // Either outcome ends the wait: the photo gets its tab, or its bitmap is closed.
+    await waitFor(() => expect(tab() !== null || bitmapClose.mock.calls.length > 0).toBe(true));
+    expect(tab()).toBeNull();
+  });
+
   it('does not publish when the reservation was cancelled before adoption', async () => {
     vi.mocked(globalThis.createImageBitmap).mockImplementationOnce(async () => {
       pending!.cancel();
@@ -545,7 +586,8 @@ describe('second-photo picker integration', () => {
   it.each([
     ['before decoding', 1],
     ['after the file was decoded', 2],
-    ['after the bitmap was made', 3],
+    ['immediately before native conversion', 3],
+    ['after the bitmap was made', 4],
   ])('says so and gives everything back when admission lapses %s', async (_when, lapsedOnCall) => {
     let calls = 0;
     const granted = await admissionMock.reserve();
@@ -553,7 +595,7 @@ describe('second-photo picker integration', () => {
     seedAndPick();
     await expectRefused('became unavailable');
     expect(loadDocumentFile).toHaveBeenCalledTimes(lapsedOnCall === 1 ? 0 : 1);
-    expect(bitmapClose).toHaveBeenCalledTimes(lapsedOnCall === 3 ? 1 : 0);
+    expect(bitmapClose).toHaveBeenCalledTimes(lapsedOnCall === 4 ? 1 : 0);
   });
 
   it('opens one picker per add and recovers from a dismissed or empty one', async () => {
@@ -642,6 +684,7 @@ describe('second-photo picker integration', () => {
       finalBytes: CHARGE,
       peakExtraBytes: 0,
       pending: wrap(next.pending),
+      outgoing: outgoingHold,
       isCurrent: () => true,
     });
   }

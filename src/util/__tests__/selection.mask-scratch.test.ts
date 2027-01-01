@@ -5,6 +5,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Point } from '../../contexts/general-types.ts';
 import { copyFeatheredPolygonSelectionToCanvas, createSelectionAlphaMask } from '../selection.ts';
+import type { SelectionCanvasAllocator } from '../selection.ts';
 
 const SIZE = { width: 4, height: 3 };
 const PIXELS = SIZE.width * SIZE.height;
@@ -190,6 +191,54 @@ describe('the polygon mask gives its scratch canvas back', () => {
     expect(Array.from(mask)).toEqual(expected);
     expect(log).toContain('width=0');
     expect(made[0]!.height).toBe(0);
+  });
+
+  it('propagates nested custody refusal instead of falling back to CPU mask allocation', () => {
+    const custodyFailure = new Error('mask backing authority changed');
+    const allocations: Array<{ confirm: ReturnType<typeof vi.fn>; release: ReturnType<typeof vi.fn> }> = [];
+    const allocate: SelectionCanvasAllocator = (width, height) => {
+      const canvas = {
+        width,
+        height,
+        getContext: () => ({
+          save: () => undefined,
+          restore: () => undefined,
+          clearRect: () => undefined,
+          beginPath: () => undefined,
+          moveTo: () => undefined,
+          lineTo: () => undefined,
+          closePath: () => undefined,
+          fill: () => undefined,
+          drawImage: () => undefined,
+          putImageData: () => undefined,
+          getImageData: (_x: number, _y: number, w: number, h: number) => ({
+            data: new Uint8ClampedArray(w * h * 4),
+          }),
+        }),
+      } as unknown as HTMLCanvasElement;
+      const isMask = allocations.length === 1;
+      const confirm = vi.fn(() => {
+        if (isMask) throw custodyFailure;
+      });
+      const release = vi.fn(() => {
+        canvas.width = 0;
+        canvas.height = 0;
+      });
+      allocations.push({ confirm, release });
+      return { canvas, confirm, release };
+    };
+
+    expect(() =>
+      copyFeatheredPolygonSelectionToCanvas({ width: SIZE.width, height: SIZE.height } as ImageBitmap, rectangle(), {
+        antiAlias: false,
+        allocate,
+      })
+    ).toThrow('mask backing authority changed');
+
+    expect(allocations).toHaveLength(2);
+    expect(allocations[1]!.confirm).toHaveBeenCalledOnce();
+    expect(allocations[0]!.confirm).not.toHaveBeenCalled();
+    expect(allocations.map((allocation) => allocation.release.mock.calls.length)).toEqual([1, 1]);
   });
 
   it('and never the destination of a copy that used the mask', () => {

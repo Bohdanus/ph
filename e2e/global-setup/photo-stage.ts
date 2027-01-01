@@ -4,7 +4,7 @@ export type PhotoStage = 'poc' | 'initial';
 export type PhotoSize = Readonly<{ width: number; height: number }>;
 export const PHOTO_SIZES: Record<PhotoStage, PhotoSize> = {
   poc: { width: 4000, height: 3000 },
-  initial: { width: 6000, height: 4000 },
+  initial: { width: 5000, height: 5000 },
 };
 
 export function photoStage(value: string | undefined): PhotoStage | undefined {

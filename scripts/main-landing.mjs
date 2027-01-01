@@ -3509,7 +3509,7 @@ async function recoverPersistentOrphanAutoMerge(
     await landSlot.release();
     throw new Error('land lock is unavailable; watcher recovery is deferred');
   }
-  const groupIdentityToken = process.platform === 'darwin' ? owner.leaseId : null;
+  const groupIdentityToken = process.platform === 'win32' ? null : owner.leaseId;
   try {
     if (isDetachedWatcher() !== true) throw new Error('watcher recovery requires a detached process');
     if (groupIdentityToken && !isProcessGroupIdentity(groupIdentityToken)) {
@@ -3849,7 +3849,7 @@ export async function main(
     if (!ownerResult.ok) return 1;
     const owner = ownerResult.owner;
     if (!owner || owner.leaseId !== leaseId || owner.mode !== 'landing') return 0;
-    if (process.platform === 'darwin' && isProcessGroupIdentity(leaseId)) setProcessGroupIdentityTitle(leaseId);
+    if (process.platform !== 'win32' && isProcessGroupIdentity(leaseId)) setProcessGroupIdentityTitle(leaseId);
     process.stdout.write('KILO_MAIN_LANDING_WATCHER_READY:' + leaseId + '\n');
     return watch(paths, leaseId, { sleep, readOwnerImpl });
   }

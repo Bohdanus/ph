@@ -95,7 +95,10 @@ function setup() {
   const sessionOf = (documentId: string) => sessions().find((session) => session.data.documentId === documentId)!.id;
   const switchTo = (documentId: string) =>
     act(async () => expect(await result.current.owner.workspace.switchTo(sessionOf(documentId))).toEqual({ ok: true }));
-  const close = (documentId: string) => act(() => expect(result.current.owner.close(sessionOf(documentId))).toBe(true));
+  const close = (documentId: string) =>
+    act(async () =>
+      expect((await result.current.owner.closePhoto(sessionOf(documentId), async () => 'discard')).ok).toBe(true)
+    );
   open('a');
   return { open, add, switchTo, close };
 }
@@ -122,7 +125,7 @@ describe('sampling anchor custody', () => {
     expect(liveSource()).toEqual(source(11));
     await env.switchTo('a');
 
-    env.close('b');
+    await env.close('b');
     expect(parkedDocuments()).toEqual([]);
     expect(liveSource()).toEqual(source(2));
   });

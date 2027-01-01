@@ -83,6 +83,51 @@ describe('AssetRegistry ownership', () => {
     }
   });
 
+  it('cannot spend a lease by calling an unscoped asset-id release', async () => {
+    const registry = new AssetRegistry();
+    const { bitmap, close } = createOwnedBitmap(10, 10);
+    const assetId = registry.registerBaseline('document-a', bitmap, { ownership: 'adopt' });
+    const first = await registry.resolve(assetId);
+    const second = await registry.resolve(assetId);
+    const rawRelease = Reflect.get(registry, 'release');
+    try {
+      if (typeof rawRelease === 'function') {
+        Reflect.apply(rawRelease, registry, [assetId]);
+        Reflect.apply(rawRelease, registry, [assetId]);
+      }
+      registry.disposeDocument('document-a');
+      expect(close).not.toHaveBeenCalled();
+      expect(registry.getRecord(assetId)).toBeDefined();
+      first.release();
+      first.release();
+      expect(close).not.toHaveBeenCalled();
+      second.release();
+      expect(close).toHaveBeenCalledOnce();
+      expect(registry.getRecord(assetId)).toBeUndefined();
+      expect(rawRelease).toBeUndefined();
+    } finally {
+      first.release();
+      second.release();
+      registry.shutdown();
+    }
+  });
+
+  it('cannot mint an ownerless retained obligation by asset id', () => {
+    const registry = new AssetRegistry();
+    const { bitmap, close } = createOwnedBitmap(10, 10);
+    const assetId = registry.registerBaseline('document-a', bitmap, { ownership: 'adopt' });
+    const rawRetain = Reflect.get(registry, 'retain');
+    try {
+      if (typeof rawRetain === 'function') Reflect.apply(rawRetain, registry, [assetId]);
+      registry.disposeDocument('document-a');
+      expect(close).toHaveBeenCalledOnce();
+      expect(registry.getRecord(assetId)).toBeUndefined();
+      expect(rawRetain).toBeUndefined();
+    } finally {
+      registry.shutdown();
+    }
+  });
+
   it('does not double-close an adopted ImageBitmap registered by multiple documents', () => {
     const registry = new AssetRegistry();
     const { bitmap, close } = createOwnedBitmap(10, 10);
@@ -373,16 +418,6 @@ describe('AssetRegistry raster source handling', () => {
     await expect(registry.resolve(assetId)).rejects.toThrow(/Unknown or disposed asset/);
   });
 
-  it('throws when retaining an unknown asset', () => {
-    const registry = new AssetRegistry();
-    expect(() => registry.retain('nonexistent' as never)).toThrow(/Unknown or disposed asset/);
-  });
-
-  it('is a no-op for releasing an unknown asset (does not throw)', () => {
-    const registry = new AssetRegistry();
-    expect(() => registry.release('nonexistent' as never)).not.toThrow();
-  });
-
   it('aborted resolve releases its retain exactly once even if lease.release is called again', async () => {
     const registry = new AssetRegistry();
     const { bitmap, close } = createOwnedBitmap(10, 10);
@@ -656,6 +691,161 @@ describe('AssetRegistry durable asset reconciliation', () => {
     // Only the asset registered inside the transaction is rolled back.
     expect(registry.getRecord(pendingId)).toBeUndefined();
     expect(pending.close).toHaveBeenCalledTimes(1);
+  });
+
+  describe('asset transactions that nest (an edit accepted while an outer one is open)', () => {
+    it('rolls back only what the outer transaction registered, not a nested transaction that committed', () => {
+      const registry = new AssetRegistry();
+      const outerOwn = createOwnedBitmap();
+      const nestedOwn = createOwnedBitmap();
+
+      const outer = registry.beginDocumentAssetTransaction('document-a');
+      const outerId = registry.registerBaseline('document-a', outerOwn.bitmap, { ownership: 'adopt' });
+      const nested = registry.beginDocumentAssetTransaction('document-a');
+      const nestedId = registry.registerBaseline('document-a', nestedOwn.bitmap, { ownership: 'adopt' });
+      nested.commit();
+      outer.rollback();
+
+      // The outer edit was refused and releases its own asset; the nested edit was accepted and keeps its own.
+      expect(registry.getRecord(outerId)).toBeUndefined();
+      expect(outerOwn.close).toHaveBeenCalledTimes(1);
+      expect(registry.getRecord(nestedId)).toBeDefined();
+      expect(nestedOwn.close).not.toHaveBeenCalled();
+    });
+
+    it('rolls back only the nested transaction when it is the one refused, and keeps the outer one’s asset', () => {
+      const registry = new AssetRegistry();
+      const outerOwn = createOwnedBitmap();
+      const nestedOwn = createOwnedBitmap();
+
+      const outer = registry.beginDocumentAssetTransaction('document-a');
+      const outerId = registry.registerBaseline('document-a', outerOwn.bitmap, { ownership: 'adopt' });
+      const nested = registry.beginDocumentAssetTransaction('document-a');
+      const nestedId = registry.registerBaseline('document-a', nestedOwn.bitmap, { ownership: 'adopt' });
+      nested.rollback();
+      outer.commit();
+
+      expect(registry.getRecord(nestedId)).toBeUndefined();
+      expect(nestedOwn.close).toHaveBeenCalledTimes(1);
+      expect(registry.getRecord(outerId)).toBeDefined();
+      expect(outerOwn.close).not.toHaveBeenCalled();
+    });
+
+    it('does not release an asset both transactions registered through, when the outer one is refused', () => {
+      const registry = new AssetRegistry();
+      const shared = createOwnedBitmap();
+
+      const outer = registry.beginDocumentAssetTransaction('document-a');
+      const outerId = registry.registerBaseline('document-a', shared.bitmap, { ownership: 'adopt' });
+      const nested = registry.beginDocumentAssetTransaction('document-a');
+      // The same bitmap again: it is already the document's, so the nested edit attached nothing, but it now names it.
+      expect(registry.registerBaseline('document-a', shared.bitmap, { ownership: 'adopt' })).toBe(outerId);
+      nested.commit();
+      outer.rollback();
+
+      expect(registry.getRecord(outerId)).toBeDefined();
+      expect(shared.close).not.toHaveBeenCalled();
+    });
+
+    it('attributes a registration to the outer transaction again once the nested one has settled', () => {
+      const registry = new AssetRegistry();
+      const late = createOwnedBitmap();
+
+      const outer = registry.beginDocumentAssetTransaction('document-a');
+      const nested = registry.beginDocumentAssetTransaction('document-a');
+      nested.commit();
+      // The nested transaction is closed: this is the outer edit's own registration, and its refusal must release it. A nested
+      // transaction that stayed on the stack would own it, and the refused outer edit would leave it attached.
+      const lateId = registry.registerBaseline('document-a', late.bitmap, { ownership: 'adopt' });
+      outer.rollback();
+
+      expect(registry.getRecord(lateId)).toBeUndefined();
+      expect(late.close).toHaveBeenCalledTimes(1);
+    });
+
+    it('a transaction that has settled owns nothing a later rollback can release', () => {
+      const registry = new AssetRegistry();
+      const later = createOwnedBitmap();
+
+      const earlier = registry.beginDocumentAssetTransaction('document-a');
+      const laterId = registry.registerBaseline('document-a', later.bitmap, { ownership: 'adopt' });
+      earlier.commit();
+      // Settled transactions own nothing any more: a rollback asked afterwards, or a new one that registered nothing, releases none.
+      earlier.rollback();
+      registry.beginDocumentAssetTransaction('document-a').rollback();
+
+      expect(registry.getRecord(laterId)).toBeDefined();
+      expect(later.close).not.toHaveBeenCalled();
+    });
+
+    it('never releases another document’s baseline of the same bitmap', () => {
+      const registry = new AssetRegistry();
+      const common = createOwnedBitmap();
+
+      const theirs = registry.registerBaseline('document-b', common.bitmap, { ownership: 'adopt' });
+      const mine = registry.beginDocumentAssetTransaction('document-a');
+      expect(registry.registerBaseline('document-a', common.bitmap, { ownership: 'adopt' })).toBe(theirs);
+      mine.rollback();
+
+      // Document A attached the bitmap and its edit was refused: A lets go, and B still holds it.
+      expect(registry.getRecord(theirs)).toBeDefined();
+      expect(common.close).not.toHaveBeenCalled();
+      registry.disposeDocument('document-b');
+      expect(common.close).toHaveBeenCalledTimes(1);
+    });
+
+    it('leaves a transaction that was never settled out of attribution once its document is disposed', () => {
+      const registry = new AssetRegistry();
+      const after = createOwnedBitmap();
+
+      // An edit that threw before it could settle: its entry must not own what a later user of the same id registers.
+      const abandoned = registry.beginDocumentAssetTransaction('document-a');
+      registry.disposeDocument('document-a');
+      const afterId = registry.registerBaseline('document-a', after.bitmap, { ownership: 'adopt' });
+      abandoned.rollback();
+
+      expect(registry.getRecord(afterId)).toBeDefined();
+      expect(after.close).not.toHaveBeenCalled();
+    });
+
+    it('lets a transaction that outlived its document release nothing the document registers again', () => {
+      const registry = new AssetRegistry();
+      const common = createOwnedBitmap();
+
+      // Another document holds the bitmap, so the disposal of this one does not retire it.
+      const held = registry.registerBaseline('document-z', common.bitmap, { ownership: 'adopt' });
+      const stale = registry.beginDocumentAssetTransaction('document-y');
+      expect(registry.registerBaseline('document-y', common.bitmap, { ownership: 'adopt' })).toBe(held);
+      registry.disposeDocument('document-y');
+      // The same id is used again, and registers the same bitmap: this is the new owner's, not the stale transaction's.
+      const reused = registry.beginDocumentAssetTransaction('document-y');
+      expect(registry.registerBaseline('document-y', common.bitmap, { ownership: 'adopt' })).toBe(held);
+      stale.rollback();
+
+      expect(
+        registry.censusHoldings().assets.find((entry) => entry.baselineDocumentIds.includes('document-y'))
+      ).toBeDefined();
+      reused.commit();
+    });
+
+    it('keeps an asset both transactions registered through when both are refused, until the document is reconciled', () => {
+      const registry = new AssetRegistry();
+      const shared = createOwnedBitmap();
+
+      const outer = registry.beginDocumentAssetTransaction('document-a');
+      const sharedId = registry.registerBaseline('document-a', shared.bitmap, { ownership: 'adopt' });
+      const nested = registry.beginDocumentAssetTransaction('document-a');
+      registry.registerBaseline('document-a', shared.bitmap, { ownership: 'adopt' });
+      nested.rollback();
+      outer.rollback();
+
+      // Conservative by design: neither refusal can tell the other did not keep the asset, so neither closes what a document might
+      // name. The document's next reconciliation, which knows what it names, releases it.
+      expect(registry.getRecord(sharedId)).toBeDefined();
+      expect(shared.close).not.toHaveBeenCalled();
+      registry.reconcileDocumentAssets('document-a', new Set());
+      expect(shared.close).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('a committed asset transaction keeps the assets registered inside it', () => {
@@ -1261,14 +1451,14 @@ describe('AssetRegistry document disposal tombstone', () => {
   });
 
   it('does not deliver a lease if shutdown invalidates the cache before the caller resumes', async () => {
-    const registry = new AssetRegistry();
+    const registry = new AssetRegistry({ maxCacheEntries: 1 });
     const materialized = createOwnedBitmap();
-    const registryInternals = registry as unknown as { evictCache: () => void };
-    const evictCache = registryInternals.evictCache.bind(registry);
-    vi.spyOn(registryInternals, 'evictCache').mockImplementation(() => {
-      evictCache();
-      registry.shutdown();
-    });
+    const previous = createOwnedBitmap();
+    // The real eviction close callback can synchronously tear down the isolated
+    // registry after the new producer installed its entry, before either waiter resumes.
+    previous.close.mockImplementationOnce(() => registry.shutdown());
+    const prior = await registry.materialize({ key: 'older', producer: () => previous.bitmap });
+    prior.release();
 
     const owner = registry.materialize({ key: 'shutdown-race', producer: () => materialized.bitmap, byteSize: 4 });
     const waiterProducer = vi.fn(() => createOwnedBitmap().bitmap);
@@ -1281,6 +1471,7 @@ describe('AssetRegistry document disposal tombstone', () => {
     for (const result of results) {
       if (result.status === 'rejected') expect(result.reason).toMatchObject({ name: 'AbortError' });
     }
+    expect(previous.close).toHaveBeenCalledOnce();
     expect(materialized.close).toHaveBeenCalledOnce();
   });
 });

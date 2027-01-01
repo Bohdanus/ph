@@ -4,6 +4,7 @@
  * gets an answer, which holds for the allocations that follow only while nothing in between awaits.
  */
 import { LedgerError, rgba8Bytes } from '../engine/memory/architecture-workspace-memory-ledger.ts';
+import type { WorkspaceMemoryLedger } from '../engine/memory/architecture-workspace-memory-ledger.ts';
 import { reserveForHolder, type PendingHolder } from '../engine/memory/workspace-holder-lease.ts';
 import type { RasterCommandRefusal } from '../hooks/raster-command-refusal.ts';
 import { selectionCopyBuildsMask } from '../util/selection.ts';
@@ -15,8 +16,8 @@ const SNAPSHOT = 4;
 const MASKED = SNAPSHOT + 4 + 1 + 1;
 /** The canvas a contour is filled on to find its coverage, and that canvas's readback. */
 const DRAWN_COVERAGE = 4 + 4;
-/** Two seed planes and two float distance planes. */
-const FEATHER = 2 + 8;
+/** Two float distance planes. */
+const FEATHER = 8;
 
 /** The most bytes a pixel of the snapshot the copy of `selection` holds at once, the retained snapshot included. */
 export function selectionCopyBytesPerPixel(selection: Selection): number {
@@ -27,15 +28,17 @@ export function selectionCopyBytesPerPixel(selection: Selection): number {
 }
 
 /**
- * What decoding a packed raster mask holds at once when the decode cache misses (`cachedRasterSelectionBytes` and
- * `decodeRasterSelectionMask`): the string `atob` makes, the packed plane built from it, and the `.slice()` handed to
- * the copy, each a byte for every eight pixels. The pixels are the MASK's, which the snapshot can be smaller than.
+ * What decoding a packed raster mask holds at once when the decode cache misses (`cachedRasterSelectionBytes`): the
+ * string `atob` makes and the packed plane built from it, each a byte for every eight pixels. The copy reads that plane
+ * where it lies (`readRasterSelectionMask`). The pixels are the MASK's, which the snapshot can be smaller than.
+ * An engine with `Uint8Array.fromBase64` makes the plane alone (PEWORK-2094); the figure keeps the string, for the
+ * engines without it.
  */
 function selectionCopyDecodeBytes(selection: Selection): number {
   // The condition under which `copySelectionToCanvas` decodes.
   if (selection.geometry === 'rectangle' || !selection.rasterMask) return 0;
   const { width, height } = selection.rasterMask;
-  return 3 * Math.ceil((width * height) / 8);
+  return 2 * Math.ceil((width * height) / 8);
 }
 
 export type SelectionCopyThen = 'keeps-the-snapshot' | 'appends-a-layer';
@@ -51,9 +54,10 @@ export type SelectionCopyReservation =
 export function reserveSelectionCopy(
   selection: Selection,
   size: Size,
-  then: SelectionCopyThen
+  then: SelectionCopyThen,
+  ledgerOverride?: WorkspaceMemoryLedger | null
 ): SelectionCopyReservation | null {
-  const ledger = getWorkspaceLedger();
+  const ledger = ledgerOverride === undefined ? getWorkspaceLedger() : ledgerOverride;
   if (!ledger) return null;
   const made = then === 'appends-a-layer' ? 'Layer not added' : 'Not copied';
   const refused = (reason: string): SelectionCopyReservation => ({

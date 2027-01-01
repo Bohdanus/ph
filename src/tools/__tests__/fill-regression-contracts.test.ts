@@ -74,9 +74,12 @@ const redL = (transparent = false): Uint8ClampedArray => {
 const bitmap = (pixels: Uint8ClampedArray) =>
   ({ width: SIZE.width, height: SIZE.height, pixels, close: vi.fn() }) as unknown as ImageBitmap;
 
+// The fifth vertex keeps this outline on the whole-raster mask, which these cases stand in for: a four-cornered
+// rectangle is rasterized over its own region instead (PEWORK-2110).
 const topRowSelection: NonNullable<FillToolArgs['selection']> = {
   points: [
     { x: 0, y: 0 },
+    { x: 1, y: 0 },
     { x: 2, y: 0 },
     { x: 2, y: 1 },
     { x: 0, y: 1 },

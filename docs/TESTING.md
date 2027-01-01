@@ -115,11 +115,11 @@ failure `TEST-FLAKES.md` §10 is a whole mutation campaign about.
 `PLAYWRIGHT_REUSE_EXISTING_SERVER` is refused outright, and `PLAYWRIGHT_BASE_URL`
 is refused unless the run says `E2E_ALLOW_REMOTE=1`, which it logs.
 
-**The queue is a kernel lock, not a board lease.** Outside CI, `npm run test:e2e` acquires the clone-shared `suite` slot, then the `e2e` slot, then one `heavy` slot, in that order. `suite` has capacity one and is the **whole-suite exclusion**: a full unit-test run (`npm test`, `npm run test:e2e:unit`, the push gate) takes it too, so on this machine at most one full unit run or e2e run is ever in progress, however many `heavy` slots are free (one per 6 GB of RAM, so three on the 18 GB Mac). Small focused runs of up to 24 spec files, `tsc` and `build` take no `suite` slot.
+**The queue is a kernel lock, not a board lease.** Outside CI, `npm run test:e2e` acquires the clone-shared `suite` slot, then the `e2e` slot, then one `heavy` slot, in that order. `suite` has capacity one and is the **whole-suite exclusion**: a full unit-test run (`npm test`, `npm run test:e2e:unit`) takes it too, so on this machine at most one full unit run or e2e run is ever in progress, however many `heavy` slots are free (one per 6 GB of RAM, so three on the 18 GB Mac). Small focused runs of up to 24 spec files, `tsc` and `build` take no `suite` slot.
 
 Because a queue that a tool can simply be started outside of is not an exclusion, the tools refuse too. A bare `npx vitest` over more than 24 spec files (every unfiltered run) exits 75 from the shared `globalSetup` (`scripts/vitest-suite-guard.mjs`), and a bare `npx playwright test` (or `test:e2e:raw`) is refused by `e2e/global-setup.ts`, unless a live `suite` holder is an **ancestor process** of the tool. An environment variable cannot satisfy that, so `PH_HEAVY_HELD=1` on a suite label is ignored unless the slot is really held above it. There is no flag or variable to turn this off: `E2E_SKIP_LOCK=1` and `--no-lock` are refused on a local Mac or Linux machine, a run that cannot hold the slot (no Perl, an unusable lock directory, `PH_LOCK_MAX_WAIT` elapsing) is refused or DEFERRED (exit 75) and starts nothing, and while the queue is busy the right move is to do other work, not to start the run beside it. CI and Windows are exempt (a CI job owns its machine; the lock keeper does not run on win32). Name the files for a focused run: `npm test -- src/util/__tests__/foo.test.ts`.
 
-CI is recognized only when `CI` is exactly `true` or `1`; local `CI=0` and `CI=false` use the queue. The lock keeper releases slots on process death and cleans up the guarded process group; `PH_LOCK_MAX_HOLD` is the watchdog for a hung command.
+CI is recognized only when `CI` is exactly `true` or `1`; local `CI=0` and `CI=false` use the queue. On POSIX, every registered process group needs a UUID title identity, which the keeper checks before signalling its numeric group ID. Managed wrappers drain child groups before releasing their slot. A wrapper that cannot prove drainage exits nonzero and leaves the holder record in place, so the next run cannot mistake an unknown group for a free slot. Ordinary `release()` leaves caller-owned groups alone; use the explicit drain option only after the wrapper's child work has finished. `PH_LOCK_MAX_HOLD` is the watchdog for a hung command.
 
 The wrapper starts its own server and port; the kernel lock separately prevents overlapping e2e runs in this clone. A bare `npm run test:e2e:raw` bypasses the wrapper and is refused from global setup unless it runs under a held `suite` slot. Use the wrapper for local runs and gates. Lock and heavy-slot details are in [e2e/README.md](../e2e/README.md#kernel-queue-and-process-cleanup).
 
@@ -138,7 +138,7 @@ drop.
   - **It is the stub, not a missing `exclude`, that makes the stub empty.** `tsconfig.app.json` has **no** `exclude` and its `include` is `["src", "toolbar-mapping.ts"]`, so the app project pulls in its test files rather than hiding them. Any future note explaining the trap as "the app tsconfig excludes tests" is wrong on both clauses.
   - **THE SILENCE COMES FROM `references`, NOT FROM ANY SETTING.** Measured on the repo's own TypeScript: a config written `"files": []`, `"include": []`, or `"composite": true` **with no `references`** is not silent at all — plain `tsc` exits 2 with TS18002/TS18003 ("the files list is empty", "no inputs were found"). Add a non-empty `references` and the same config goes quiet: plain `tsc` exits 0 on zero files, while `tsc -b` works. Empty `references: []` stays loud, because it is not a solution root. So nothing inside that combination can be adjusted to fail one mode and not the other, and the stub is not fixable by tuning. An earlier version of this bullet claimed those shapes were each silent; a review showed all of them exit 2, and the mechanism is the references array.
   - **A DIFFERENT SHAPE WOULD PARTLY WORK, and is not adopted.** Make the root own `src` and turn the two satellite projects `composite`, and bare `tsc` does catch app errors. It is still wrong to gate on: a root that owns `src` cannot see `e2e/` (measured — adding `"e2e"` to its `include` is what brings those files in), so it would be a **partial** check reading as a whole one. Both the command (`tsc -b`) and the interception below close that case too.
-- **The installed `tsc` launcher IS A GUARD, NOT THE COMPILER.** `npm install` points the POSIX `node_modules/.bin/tsc` symlink at `scripts/tsc-guard.mjs`; on Windows it rewrites npm's `tsc.cmd` and `tsc.ps1` launchers and adds the extensionless bin marker `npm exec` searches for, without requiring symlink privileges. Thus `npx tsc` and `tsc` on an npm script's PATH hit the guard. It **refuses any invocation that is not build mode** (with a short whitelist of flags that print, and a refusal for `--noCheck`, which is a build that checks nothing), exits 1, and names `npm run tsc` and `npx tsc -b <project>` instead. Build mode takes a project as its argument, so the narrow check is never lost — that is what makes an unconditional refusal honest rather than merely strict. `kilo.jsonc` denies `npx tsc` at the permission layer for the same reason, and re-allows the two build-mode spellings; the guard is the layer that also covers the other spellings.
+- **The installed `tsc` launcher IS A GUARD, NOT THE COMPILER.** `npm install` points the POSIX `node_modules/.bin/tsc` symlink at `scripts/tsc-guard.mjs`; on Windows it rewrites npm's `tsc.cmd` and `tsc.ps1` launchers and adds the extensionless bin marker `npm exec` searches for, without requiring symlink privileges. Thus `npx tsc` and `tsc` on an npm script's PATH hit the guard. It **refuses any invocation that is not build mode** (with a short whitelist of flags that print, and a refusal for `--noCheck` in any spelling the compiler accepts, which is a build that checks nothing, and for `@file` response files, which can carry it), exits 1, and names `npm run tsc` and `npx tsc -b <project>` instead. Build mode takes a project as its argument, so the narrow check is never lost — that is what makes an unconditional refusal honest rather than merely strict. A linked `node_modules` or `.bin` belongs to the checkout it points into: the installer only reads its launcher and reports `not installed` unless it already runs an identical guard. `kilo.jsonc` denies `npx tsc` at the permission layer for the same reason, and re-allows the two build-mode spellings; the guard is the layer that also covers the other spellings.
   - **The shim is bypassed by invoking the compiler file directly.** `node node_modules/typescript/bin/tsc` runs the unguarded compiler against the empty root solution, so it is not a typecheck. Use `npm run tsc`.
   - **If `npx tsc` ever exits 0 again, the guard is missing, not the rule.** npm relinks bins with `force: true` from inside `reify`, and only `install` and `ci` re-run `prepare` afterwards, so a reifying command can silently restore the plain compiler launcher. `npm rebuild` is the one measured end to end; `update`, `dedupe`, `prune` and `audit fix` share that code path but were NOT each observed to clobber (an audit found `dedupe` and `prune` did not), so treat the list as the risk surface rather than as observations. That cannot be prevented inside `node_modules`, so it is made LOUD instead: `scripts/__tests__/tsc-guard.test.mjs` resolves the same launcher npm would and fails when it has the wrong target. **Run `npm install` to repair; do not "fix" the failing test.**
 - `npm run test` is `pool: 'vmThreads'`, `maxWorkers: 4`. Flood-fill scaling is a
@@ -176,6 +176,9 @@ only lint, typecheck, and build. This is the correct local gate.
   merges.** See `e2e/README.md` and the header of `scripts/e2e-run.mjs`.
 
 ## Test traps
+
+Use the [editor authority fixture guide](AUTHORITY-TEST-FIXTURES.md) when a test holds a command, injects a
+Store refusal, or verifies backing retirement.
 
 - One setup file: **`src/test/setup.ts`** (jsdom, `OffscreenCanvas`,
   `createImageBitmap` polyfills). `src/__tests__/` holds `canvas-mock.ts` and
@@ -312,6 +315,20 @@ of linked worktrees. Hook opt-out remains restricted to standalone clones.
   set by the hook and by the publisher) runs `test:meta`, `tsc`, `build` and `test:smoke`
   (`scripts/gate-smoke.mjs`, whose manifest names the smoke tests). Any other push runs `test:meta` alone and
   is not CI-tested by it. Neither runs `npm test` or `test:performance`; hosted CI does, on the published SHA.
+- **A push gate never waits behind a full unit or e2e run for the `suite` slot.** A branch push gate (`gate:push`
+  without `PH_HEAVY_REQUIRE_PROTECTION=1`) is `test:meta` alone and `scripts/ph-heavy.mjs` starts it at once, taking
+  no slot, with at most two Vitest workers (one on native Windows): an inherited `VITEST_MAX_WORKERS` can only lower
+  that (measured on the 18 GB Mac: about 0.8 GB at the peak with two, against 1.4 GB with four). Nothing bounds how
+  many branch pushes run at once. Anything added to `PUSH_GATE_COMMANDS` runs outside the queue too, so heavy work must not go
+  there; `suite-exclusion.test.mjs` pins the list.
+- **The publication gate takes one `heavy` slot and no `suite` slot,** so it runs beside a full run and is still
+  counted in the memory pool: without a slot it is DEFERRED, never run unprotected. Under protection an inherited
+  `PH_HEAVY_HELD=1` counts only when an ancestor process holds the slot, in CI and on a platform without slots too.
+  A full run holds one `heavy`
+  slot. Where the pool has only one (under 12 GB of RAM, or `PH_HEAVY_SLOTS=1`) the publication therefore still
+  waits behind it; three slots on the 18 GB Mac leave two for others. Its smoke tests can hit their timeouts on a
+  loaded machine, which fails the publication and pushes nothing. Each smoke run stays within 24 spec files, the
+  most a run may name without the `suite` slot.
 - **The push gate is not run twice for one tree.** After a `gate:push` pass on a clean checkout,
   `scripts/gate-push.mjs` writes a pass stamp for the commit's tree under the repository's common git
   directory (`ph-push-gate-stamps/`, shared by every worktree). The next push whose every pushed ref has a tip
@@ -397,18 +414,19 @@ unquoted `$(...)` word-splits and globs into a silent pass.
 
 ### `test:meta` is the fast drift guard, run before landing and first in the push gate
 
-`npm run test:meta` runs nine test files in about seven seconds: the two script-test
+`npm run test:meta` runs eleven test files in about seven seconds: the two script-test
 registries (`test-write-boundaries`, `suite-budgets`), `e2e-timeout-contract`, the
 docs index, the AGENTS.md citations, the tool-description tests (script and data
 halves) and the two document-session census tests. These are the guards that fail
 when one change leaves a registry, an index row, a generated doc or a census count out
 of step, which is the failure other agents' landings most often hand to whoever
-publishes next. A change to any of those nine files' subjects (a new test under
+publishes next. A change to any of those eleven files' subjects (a new test under
 `scripts/__tests__`, a new markdown file, a new document action or history writer, a
 tool description) should run it before landing.
 
 It runs without the heavy slot on purpose: it is seconds of work and must not queue
-behind a gate. It is the first command of both push gate lists, so drift fails in seconds,
+behind a gate, and so a branch push gate, which is nothing else, takes no slot either. It is the first command of
+both push gate lists, so drift fails in seconds,
 and the same files run again inside hosted CI's unit suite. Pair it with `npm run test:staged` (or
 `vitest related <files> --run`) for the tests that import what you changed. Neither
 replaces the whole-tree run.
@@ -435,6 +453,13 @@ contributors with repository write access as trusted workflow authors.
 - `windows-platform-tests`: Windows-compatible script tests and E2E helper unit tests on a
   Windows runner. Linux skips Win32-only cases, and the Windows Playwright matrix does not
   run Vitest, so this required job exercises Windows-specific path and process behavior.
+  It runs as two legs with their own runners, both required, because one runner often needed
+  28 or more of the 30 minutes and some runs were cancelled at the limit. The `long` leg runs the
+  `agent-commit-profile`, `ci-bisect-hardening`, `main-landing-blocked-recovery`,
+  `merge-release`, `publication-guard` and `recover-stale-auto-merge` suites, the focused
+  steps and the E2E helper tests; the `rest` leg runs every other script suite, including
+  any new one. Moving a suite between the legs changes both commands in `ci.yml` and the
+  list in `e2e-timeout-contract.test.mjs`.
   The script-test step excludes `e2e-run`, `landing-cas`, `main-landing-alert`,
   `main-worktree-guard`, `merge-takeover-guard`, `ownership-orchestration`, `ph-lock`,
   and `task-start` suites because they mix POSIX lock/process-group operations with
@@ -531,7 +556,9 @@ the child exit and signal, completeness and every contributing cause. A Linux
   Testing build in `scripts/chrome-for-testing.ts`; each run reports the launched
   browser version, and CI fails if it differs from the pin. A deliberate browser
   update changes the Chrome for Testing pin and `@playwright/test` together in a
-  reviewed change. The cross-platform export-baseline workflow
+  reviewed change. Dependabot keeps Playwright out of its grouped minor and patch
+  pull request, so a Playwright proposal arrives on its own; do not merge it
+  without the matching pin. The cross-platform export-baseline workflow
   (`capture-platform-export-baselines.yml`) includes a `browser-version.txt`
   sidecar in each platform artifact; preserve it with that artifact when
   reviewing or promoting the corresponding capture.
@@ -579,6 +606,24 @@ the child exit and signal, completeness and every contributing cause. A Linux
   digests. A Git fact that cannot be read reports `unverified`, which fails rather than certifying. The
   capture workflow's `source_sha` input does not yet select the Chrome version (it still reads the
   trusted workflow's literal pin), so a capture of a not-yet-landed bump is a separate follow-up.
+
+  Checklist for a deliberate bump, all in one reviewed change:
+  1. Change the pin in the four places that hold it: `scripts/chrome-for-testing.ts`
+     (`CHROME_FOR_TESTING_VERSION`) and the `PLAYWRIGHT_CHROME_VERSION` literal in the `env:` block of
+     `.github/workflows/capture-linux-baselines.yml`, `capture-platform-export-baselines.yml` and
+     `focused-e2e.yml`. The later `PLAYWRIGHT_CHROME_VERSION` assignment in the platform capture
+     workflow records the version that was installed. Update current expectations such as
+     `scripts/__tests__/chrome-for-testing.test.mjs` and keep historical provenance fixtures as needed.
+     `scripts/__tests__/chrome-pin-consistency.test.mjs` checks the job env pin, the Chrome setup action's
+     input and the actual-version verification against `CHROME_FOR_TESTING_VERSION`.
+  2. Change `@playwright/test` in `package.json` and the lockfile in the same change, as the paragraph
+     on the pin above says.
+  3. Do not proceed on baselines captured under the old pin. Until `source_sha` selects the Chrome
+     version, confirm how each platform will be captured with the new pin, and check the recorded
+     browser version of each capture (see [`E2E-MIRROR.md`](E2E-MIRROR.md) for the capture workflow).
+  4. Follow the required order above, then update `provenance.json` (`oldPin`, `newPin`, all three
+     platforms) and merge main only after the record.
+  5. Review the baseline diff; do not widen the 100-pixel budget.
 
 - The 100-pixel budget in `visual-regression.spec.ts` is a tripwire, not a
   tolerance. Do not widen `threshold` or `maxDiffPixels` to make a red go green —

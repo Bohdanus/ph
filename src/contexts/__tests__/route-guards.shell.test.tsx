@@ -1,6 +1,12 @@
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useLayoutEffect, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { withFixtureTopology } from '../../__tests__/fixtures/editorAuthorityProbe.ts';
+vi.mock('../editor-authority.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../editor-authority.ts')>();
+  const { observeEditorAuthorityFactory } = await import('../../__tests__/fixtures/editorAuthorityProbe.ts');
+  return observeEditorAuthorityFactory(actual);
+});
 
 vi.mock('../image-load-save-utils.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../image-load-save-utils.ts')>();
@@ -40,6 +46,7 @@ import { cloneBitmapToCanvas } from '../../util/selection.ts';
 import { AutoSaveProvider, useAutoSave } from '../AutoSaveContext.tsx';
 import { loadAutosave, type AutosaveRecord } from '../autosave-storage.ts';
 import { documentFrameFromSize } from '../document-frame.ts';
+import { pageView } from '../open-physical-scope.ts';
 import { loadDocumentFile } from '../image-load-save-utils.ts';
 import { loadPsd } from '../psd-utils.ts';
 import { SaveDialogLiveStoreBridge } from '../save-dialog-live-store.tsx';
@@ -92,7 +99,8 @@ function openAction(documentId: string): Action {
 const onComplete = vi.fn();
 
 function useRoutes() {
-  const [store, dispatch] = useStore();
+  const [store, rawDispatch] = useStore();
+  const dispatch = withFixtureTopology(store.getCurrentState, rawDispatch);
   return {
     store,
     dispatch,
@@ -161,10 +169,29 @@ let serial = 0;
 const send = (action: Action) => act(() => routes.dispatch(action));
 const openPhoto = () => send(openAction(`p581-routes-${++serial}`));
 const park = () => {
-  // Made as the decoding command's own write when one decodes (PEWORK-1749: the Store refuses anyone else's); with none, an ordinary park.
+  // White-box shell construction for route checks; this fixture is not the public Workspace command.
   act(() => asDecodingOwner(() => routes.dispatch({ type: 'PARK_LIVE_DOCUMENT' })));
   expect(routes.store.isWorkspaceShell()).toBe(true);
 };
+
+async function settlePage() {
+  await waitFor(() => {
+    expect(pageView().heavyHeld()).toBe(false);
+    expect(pageView().hasUnsettledMemory()).toBe(false);
+  });
+}
+
+/** White-box protected Store park request, not the public Workspace command. */
+function expectParkRefusedDuringHeldWork() {
+  const before = routes.store.getCurrentState();
+  act(() => routes.dispatch({ type: 'PARK_LIVE_DOCUMENT' }));
+  expect(routes.store.isWorkspaceShell()).toBe(false);
+  act(() => asDecodingOwner(() => routes.dispatch({ type: 'PARK_LIVE_DOCUMENT' })));
+  expect(routes.store.isWorkspaceShell()).toBe(false);
+  expect(routes.store.getCurrentState().documentId).toBe(before.documentId);
+  expect(routes.store.getCurrentState().history).toBe(before.history);
+  expect(routes.store.getCurrentState().layers).toBe(before.layers);
+}
 
 function renderEditor(tree: keyof typeof TREES = 'app') {
   const Tree = TREES[tree];
@@ -330,19 +357,21 @@ describe.each(['app', 'ancestor'] as const)('the native picker (%s provider orde
     expect(answer).toBeNull();
   });
 
-  it('decodes nothing when the photo was parked while it was open', async () => {
+  it('refuses a park while the file is asked, because the reservation owns the document (PEMSG-7995)', async () => {
     renderEditor(tree);
     openPhoto();
     let answer: unknown = 'pending';
     act(() => {
       void routes.file.openLoadImageDialog().then((value) => (answer = value));
     });
-    park();
+    act(() => routes.dispatch({ type: 'PARK_LIVE_DOCUMENT' }));
+    expect(routes.store.isWorkspaceShell()).toBe(false);
 
     await chooseFile();
 
-    expect(loadDocumentFile).not.toHaveBeenCalled();
-    expect(answer).toBeNull();
+    // The photo was never parked, so nothing was overtaken: the chosen file is decoded on it.
+    expect(loadDocumentFile).toHaveBeenCalledTimes(1);
+    expect(answer).not.toBe('pending');
   });
 });
 
@@ -377,25 +406,48 @@ describe('opening a decoded file', () => {
     expect(createBitmap).not.toHaveBeenCalled();
   });
 
-  it('a PSD parked while its rasters are made is dropped, closed and not resized for', async () => {
+  it('held PSD conversion refuses a protected park, cancellation drains the exact raster, then a fresh park works', async () => {
     renderEditor();
     openPhoto();
     const raster = bitmap();
     const pending = deferred<ImageBitmap>();
-    createBitmap.mockReturnValue(pending.promise);
-    let opened: Promise<boolean> | undefined;
+    createBitmap.mockReturnValueOnce(pending.promise);
+    const data = psd();
+    const before = routes.store.getCurrentState();
+    const canvasWidth = mainCanvas().width;
+    let wanted = true;
+    let opened!: Promise<boolean>;
     act(() => {
-      opened = routes.app.setImageFromUpload(psd());
+      opened = routes.app.setImageFromUpload(data, { callerIsLive: () => wanted });
     });
+    try {
+      expect(createBitmap).toHaveBeenCalledOnce();
+      const source = data.document.layers.art!.source;
+      expect(source?.kind).toBe('image');
+      if (source?.kind !== 'image') throw new Error('test PSD must have raster source');
+      expect(createBitmap.mock.calls[0]?.[0]).toBe(source.bitmap);
+      expect(pageView().heavyHeld()).toBe(true);
+      expectParkRefusedDuringHeldWork();
+      expect(raster.close).not.toHaveBeenCalled();
+    } finally {
+      wanted = false;
+      await act(async () => {
+        pending.resolve(raster);
+        await expect(opened).resolves.toBe(false);
+      });
+    }
+    expect(raster.close).toHaveBeenCalledTimes(1);
+    expect(routes.store.getCurrentState().documentId).toBe(before.documentId);
+    expect(routes.store.getCurrentState().history).toBe(before.history);
+    expect(mainCanvas().width).toBe(canvasWidth);
+    await settlePage();
     park();
     mainCanvas().width = 0;
-
+    const nativeCalls = createBitmap.mock.calls.length;
     await act(async () => {
-      pending.resolve(raster);
-      await expect(opened).resolves.toBe(false);
+      await expect(routes.app.setImageFromUpload(psd())).resolves.toBe(false);
     });
-
-    expect(raster.close).toHaveBeenCalledTimes(1);
+    expect(createBitmap).toHaveBeenCalledTimes(nativeCalls);
     expect(mainCanvas().width).toBe(0);
   });
 });
@@ -449,33 +501,53 @@ describe('adding pixels as a layer', () => {
   });
 
   it.each([
-    ['decodes nothing once the photo is parked', true, 0],
-    ['is decoded while the photo stays active', false, 1],
-  ])('a system paste waiting on the clipboard %s', async (_name, parks, decodes) => {
+    ['when a protected park is requested', true],
+    ['when the photo stays active', false],
+  ] as const)('a system paste waiting on permission retains its photo %s', async (_name, parks) => {
     renderEditor();
     openPhoto();
-    const read = deferred<void>();
+    const before = routes.store.getCurrentState();
+    const read = deferred<ClipboardItem[]>();
     const copied = new Blob(['pixels'], { type: 'image/png' });
-    // jsdom's Blob has no `arrayBuffer`, which the signature check reads before any decode.
     Object.defineProperty(copied, 'slice', { value: () => ({ arrayBuffer: async () => new ArrayBuffer(4) }) });
-    vi.mocked(readImageFromClipboard).mockImplementation(async ({ decodeImage }) => {
-      await read.promise;
-      // As the real reader does, an image that cannot be decoded is passed over.
-      await decodeImage(copied, 'image/png').catch(() => undefined);
-      return null;
-    });
-    let pasted: Promise<boolean> | undefined;
+    const permission = vi.fn(() => read.promise);
+    const getType = vi.fn(async () => copied);
+    const actual = await vi.importActual<typeof import('../../util/clipboard.ts')>('../../util/clipboard.ts');
+    vi.mocked(readImageFromClipboard).mockImplementationOnce((params) =>
+      actual.readImageFromClipboard({ ...params, clipboard: { read: permission } })
+    );
+    const raster = bitmap();
+    createBitmap.mockResolvedValueOnce(raster);
+    let pasted!: Promise<boolean>;
     act(() => {
       pasted = routes.clipboard.pasteSystemClipboardImage();
     });
-    if (parks) park();
-
-    await act(async () => {
-      read.resolve();
-      await expect(pasted).resolves.toBe(false);
-    });
-
-    expect(loadDocumentFile).toHaveBeenCalledTimes(decodes);
+    try {
+      expect(permission).toHaveBeenCalledOnce();
+      expect(pageView().heavyHeld()).toBe(true);
+      expect(getType).not.toHaveBeenCalled();
+      expect(loadDocumentFile).not.toHaveBeenCalled();
+      if (parks) expectParkRefusedDuringHeldWork();
+    } finally {
+      await act(async () => {
+        read.resolve([{ types: ['image/png'], getType } as unknown as ClipboardItem]);
+        await expect(pasted).resolves.toBe(true);
+      });
+    }
+    expect(getType).toHaveBeenCalledExactlyOnceWith('image/png');
+    expect(loadDocumentFile).toHaveBeenCalledTimes(1);
+    expect(routes.store.getCurrentState().documentId).toBe(before.documentId);
+    expect(routes.store.getCurrentState().historyIndex).toBe(before.historyIndex + 1);
+    expect(Object.values(routes.store.getCurrentState().layers).some((layer) => layer.bitmap === raster)).toBe(true);
+    expect(raster.close).not.toHaveBeenCalled();
+    await settlePage();
+    if (parks) {
+      park();
+      const reads = vi.mocked(readImageFromClipboard).mock.calls.length;
+      await expect(routes.clipboard.pasteSystemClipboardImage()).resolves.toBe(false);
+      expect(readImageFromClipboard).toHaveBeenCalledTimes(reads);
+      expect(loadDocumentFile).toHaveBeenCalledTimes(1);
+    }
   });
 
   it('a selection paste builds no canvas from the clipboard the photos share', async () => {

@@ -108,6 +108,26 @@ describe('history append source-backed create planning', () => {
     }
   });
 
+  it('plans and admits the name the item recorded, not one derived from the layers', () => {
+    const registry = new AssetRegistry();
+    try {
+      const source: LayerSource = {
+        kind: 'blank',
+        color: '#ffffff',
+        opacity: 1,
+        isBedrock: false,
+        pos: position,
+      };
+      const item = { ...createItem('blank-layer', source), layerName: 'Blank 7' };
+      const planned = deriveCreateLayerEntry(item, context(registry));
+
+      expect(planned?.operation).toMatchObject({ layer: { name: 'Blank 7' } });
+      expect(validatePlannedDurableEntry(item, planned!, null, new Map(), registry, documentId)).toBeNull();
+    } finally {
+      registry.shutdown();
+    }
+  });
+
   it('rejects a non-string durable insertion anchor', () => {
     const registry = new AssetRegistry();
     try {

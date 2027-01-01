@@ -1,7 +1,9 @@
-import { createSelectionAlphaMask } from '../util/selection.ts';
+import { createSelectionAlphaMask, createSelectionRegionMask } from '../util/selection.ts';
+import { MAX_RASTER_SELECTION_PIXELS, readRasterSelectionMask } from '../util/selection-mask.ts';
+import { completeRectangleRegion } from '../util/selection-coverage.ts';
 import { releaseCanvas } from '../util/release-canvas.ts';
 import type { ToolArgs } from '../contexts/tool-types.ts';
-import type { PositionedRasterSelectionMask, SelectionPointPaths } from '../contexts/general-types.ts';
+import type { PositionedRasterSelectionMask, SelectionPointPaths, Size } from '../contexts/general-types.ts';
 import type { CreatorToolParams, ProcessorToolParams, ToolResult } from './toolProcessors.ts';
 
 /**
@@ -44,6 +46,55 @@ export const invertPixels = (data: Uint8ClampedArray, selectionMask: Uint8Array 
   }
 };
 
+/**
+ * Whether coverage built over the selection's bounds alone gives the bytes a whole-raster mask gives. Only a readable
+ * packed mask does: a polygon is rasterized by the canvas, which is not re-run here at another origin.
+ *
+ * Not `regionalSelectionMask`: this path indexes `data` by `size`, so it refuses a fractional raster size that one floors.
+ */
+const hasBoundedCoverage = ({ rasterMask, featherRadius }: NonNullable<InvertToolArgs['selection']>, size: Size) => {
+  if (!rasterMask || !Number.isInteger(size.width) || !Number.isInteger(size.height)) return false;
+  const { width, height, data, x, y } = rasterMask;
+  // From the distance transform's own "infinity" up, a mask with no solid pixel would cover pixels far outside it.
+  if (!Number.isFinite(featherRadius) || featherRadius < 0 || featherRadius >= 1_000_000) return false;
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !readRasterSelectionMask({ width, height, data })) return false;
+  // At least as large as the region, so the helper's pixel limit cannot refuse what the whole mask accepts.
+  const reach = 2 * Math.ceil(featherRadius) + 2;
+  return Math.min(size.width, width + reach) * Math.min(size.height, height + reach) <= MAX_RASTER_SELECTION_PIXELS;
+};
+
+/**
+ * Run a pointwise adjustment over a whole raster's `data` with the selection's coverage. Where the coverage is bounded (a
+ * packed mask, or one rectangle on whole pixels), `adjust` gets one row of the selected region at a time and the mask
+ * covers that region only.
+ */
+export const adjustSelectedPixels = (
+  data: Uint8ClampedArray,
+  size: Size,
+  selection: InvertToolArgs['selection'],
+  adjust: (pixels: Uint8ClampedArray, mask: Uint8Array | null) => void
+): void => {
+  if (!selection) {
+    adjust(data, null);
+    return;
+  }
+  // A readable packed mask never consults the outline, so none is passed.
+  const region = hasBoundedCoverage(selection, size)
+    ? createSelectionRegionMask({ ...selection, points: [] }, size)
+    : completeRectangleRegion(selection, size);
+  if (region === undefined) {
+    adjust(data, createSelectionAlphaMask(selection, size, selection));
+    return;
+  }
+  if (!region) return;
+  const { alpha, bounds } = region;
+  for (let row = 0; row < bounds.height; row += 1) {
+    const start = ((bounds.y + row) * size.width + bounds.x) * 4;
+    const coverage = alpha.subarray(row * bounds.width, (row + 1) * bounds.width);
+    adjust(data.subarray(start, start + bounds.width * 4), coverage);
+  }
+};
+
 export const invert =
   (params: ProcessorToolParams | CreatorToolParams) =>
   (args: ToolArgs): ToolResult => {
@@ -58,9 +109,7 @@ export const invert =
       const imageData = ctx.getImageData(0, 0, size.width, size.height);
 
       const { selection } = args as unknown as InvertToolArgs;
-      const selectionMask = selection ? createSelectionAlphaMask(selection, size, selection) : null;
-
-      invertPixels(imageData.data, selectionMask);
+      adjustSelectedPixels(imageData.data, size, selection, invertPixels);
       ctx.putImageData(imageData, 0, 0);
 
       return [canvas];

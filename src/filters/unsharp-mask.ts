@@ -86,6 +86,30 @@ function unsharpDeltas(amount: number, threshold: number): Int16Array {
 }
 
 /**
+ * The Unsharp Mask combine, written into `out`. `out` may be `blurred` itself: a byte of the blur is read before that
+ * index of `out` is written, and never after.
+ */
+function combineUnsharp(
+  source: Uint8ClampedArray,
+  blurred: Uint8ClampedArray,
+  amount: number,
+  threshold: number,
+  out: Uint8ClampedArray
+): Uint8ClampedArray {
+  const deltas = unsharpDeltas(amount, threshold);
+  for (let i = 0; i < source.length; i += 4) {
+    const r = source[i]!;
+    const g = source[i + 1]!;
+    const b = source[i + 2]!;
+    out[i] = r + deltas[r - blurred[i]! + MAX_DIFFERENCE]!;
+    out[i + 1] = g + deltas[g - blurred[i + 1]! + MAX_DIFFERENCE]!;
+    out[i + 2] = b + deltas[b - blurred[i + 2]! + MAX_DIFFERENCE]!;
+    out[i + 3] = source[i + 3]!;
+  }
+  return out;
+}
+
+/**
  * Unsharp Mask of `source` given its Gaussian blur `blurred`, both straight-alpha RGBA8 of one
  * size. Returns new pixels; neither input is changed.
  */
@@ -97,18 +121,7 @@ export function unsharpMaskFromBlur(
 ): Uint8ClampedArray {
   checkUnsharpParams(amount, threshold);
   checkPair(source, blurred);
-  const deltas = unsharpDeltas(amount, threshold);
-  const out = new Uint8ClampedArray(source.length);
-  for (let i = 0; i < source.length; i += 4) {
-    const r = source[i]!;
-    const g = source[i + 1]!;
-    const b = source[i + 2]!;
-    out[i] = r + deltas[r - blurred[i]! + MAX_DIFFERENCE]!;
-    out[i + 1] = g + deltas[g - blurred[i + 1]! + MAX_DIFFERENCE]!;
-    out[i + 2] = b + deltas[b - blurred[i + 2]! + MAX_DIFFERENCE]!;
-    out[i + 3] = source[i + 3]!;
-  }
-  return out;
+  return combineUnsharp(source, blurred, amount, threshold, new Uint8ClampedArray(source.length));
 }
 
 /**
@@ -138,7 +151,8 @@ export function unsharpMask(image: SharpenImage, amount: number, radius: number,
   checkRadius(radius);
   const { width, height, data } = image;
   const blurred = gaussianBlurRgba8(data, width, height, radius);
-  return { width, height, data: unsharpMaskFromBlur(data, blurred, amount, threshold) };
+  // The blur is a buffer this call made and nobody else holds, so the result takes its place.
+  return { width, height, data: combineUnsharp(data, blurred, amount, threshold, blurred) };
 }
 
 /**

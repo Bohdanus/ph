@@ -3,6 +3,7 @@ import path from 'node:path';
 import sharp from 'sharp';
 import { expect, test, type Page, type TestInfo } from './fixtures/extended-test';
 import { getWorkspaceCanvas } from './helpers/canvas-helpers';
+import { openFilterGallery } from './helpers/filter-gallery-layers';
 import { setForegroundColor } from './helpers/color-helpers';
 import { getRedoButton, getUndoButton } from './helpers/history-helpers';
 import {
@@ -13,6 +14,7 @@ import {
   type ExportFormat,
 } from './export/helpers';
 import { clickToolButton } from './helpers/toolbar-helpers';
+import { standInSecondPhotoAdmission } from './helpers/second-photo-admission-stand-in';
 
 type TestWindow = Window & {
   __neighborMemory?: { fail(): void };
@@ -24,8 +26,9 @@ type TestWindow = Window & {
 
 /**
  * This test supplies an in-memory ledger and replaces the production admission module, bypassing its feature flag and
- * reviewed-decoder qualification. Photo A enters through ordinary File > Open and is not charged to this injected
- * ledger. The test uses the real editor, PNG header admission, static-file loader, browser decoder, workspace,
+ * reviewed-decoder qualification. Its zero-byte outgoing hold satisfies the provider's ownership handshake but does
+ * not charge photo A, which enters through ordinary File > Open. The test uses the real editor, PNG header admission,
+ * static-file loader, browser decoder, workspace,
  * StoreProvider, carousel, bitmap registry and close path. The test ledger charges B's final RGBA8 bitmap only, so
  * this is integration evidence, not proof of total A+B residency, a safe decoder peak or a production qualification.
  * The production route remains default-off until that qualification exists.
@@ -43,7 +46,13 @@ export function isSecondPhotoOpenFeatureEnabled() {
   return new URL(window.location.href).searchParams.get('secondPhotoTest') === 'enabled';
 }
 
-export async function reserveSecondPhotoOpen(file) {
+// This spec drives Add Photo only; File > New beside a photo has its own journeys in two-photo-real-journeys.
+export function reserveBlankPhoto() {
+  return { ok: false, reason: 'unqualified', message: 'This stand-in admits no new blank image.' };
+}
+export const newPhotoSubmitRefusal = () => 'This stand-in admits no new blank image.';
+
+export async function reserveSecondPhotoOpen(file, outgoingPhoto) {
   if (!isSecondPhotoOpenFeatureEnabled()) {
     return { ok: false, reason: 'unqualified', message: 'The test feature flag is disabled.' };
   }
@@ -51,9 +60,29 @@ export async function reserveSecondPhotoOpen(file) {
   if (!ledger) return { ok: false, reason: 'unqualified', message: 'The test workspace ledger is unavailable.' };
   const header = new Uint8Array(await file.slice(0, PNG_HEADER_BYTES).arrayBuffer());
   const result = admitPngOpen(header, ledger, { peakExtraBytes: 0 });
-  return result.ok
-    ? { ...result, isCurrent: () => getWorkspaceLedger() === ledger }
-    : { ...result, message: openRefusalMessage(result, file.name) };
+  if (!result.ok) return { ...result, message: openRefusalMessage(result, file.name) };
+  let outgoingState = 'open';
+  const outgoing = {
+    bytes: { photo: 0, workspace: 0 },
+    commit(secondDocumentId) {
+      if (
+        outgoingState !== 'open' ||
+        result.pending.state !== 'materialized' ||
+        secondDocumentId === outgoingPhoto?.documentId
+      ) return false;
+      outgoingState = 'committed';
+      return true;
+    },
+    drain() {
+      return { ok: true };
+    },
+    rollback() {
+      if (outgoingState !== 'open' || result.pending.state === 'pending') return false;
+      outgoingState = 'rolled-back';
+      return true;
+    },
+  };
+  return { ...result, outgoing, isCurrent: () => getWorkspaceLedger() === ledger };
 }
 `;
 
@@ -163,6 +192,11 @@ async function openFirstPhoto(page: Page, filePath: string): Promise<void> {
   await page.getByTestId('header-file-menu-button').click();
   await page.getByTestId('header-file-open-button').click();
   await (await chooser).setFiles(filePath);
+  // Undo is disabled before the file arrives as well, so wait for the canvas to take the photo's size: a stroke drawn while
+  // the photo is still being opened is refused.
+  await expect
+    .poll(() => getWorkspaceCanvas(page).evaluate((element) => (element as HTMLCanvasElement).width))
+    .toBe(64);
   await expect(getUndoButton(page)).toBeDisabled();
 }
 
@@ -272,9 +306,7 @@ test.describe('real editor second-photo opening and closing', () => {
   test.describe.configure({ timeout: INTEGRATION_TEST_TIMEOUT_MS });
 
   test.beforeEach(async ({ page }) => {
-    await page.route('**/src/contexts/second-photo-open-admission.ts*', (route) =>
-      route.fulfill({ status: 200, contentType: 'text/javascript', body: TEST_ADMISSION_MODULE })
-    );
+    await standInSecondPhotoAdmission(page, TEST_ADMISSION_MODULE);
     await page.goto('/?secondPhotoTest=enabled');
     await expect(getWorkspaceCanvas(page)).toBeVisible();
     await setTestWorkspaceLedger(page, TEST_OPEN_LEDGER_BUDGET_BYTES);
@@ -284,6 +316,26 @@ test.describe('real editor second-photo opening and closing', () => {
     await page.goto('/');
     await page.getByTestId('header-file-menu-button').click();
     await expect(page.getByTestId('header-file-add-photo-button')).toHaveCount(0);
+  });
+
+  // PEWORK-2049: a locked layer refused the empty stack too, and the draft that left behind kept the workspace closed.
+  test('a filter added to a locked layer and deleted again leaves Add Photo working', async ({ page }, testInfo) => {
+    const { pngA, pngB } = await createSameNamePhotos(testInfo);
+    await openFirstPhoto(page, pngA);
+    // The photo's own layer is the Background, which cannot be locked: lock a new one above it.
+    await page.getByTestId('layers-new-layer-button').click();
+    await page
+      .getByRole('button', { name: /^Lock Blank/ })
+      .first()
+      .click();
+    await expect(page.getByRole('button', { name: /^Unlock Blank/ }).first()).toBeVisible();
+    await openFilterGallery(page);
+    await page.getByTestId('filter-gallery-add-adjustment.invert').click();
+    await expect(page.getByTestId('filter-gallery-entry')).toHaveCount(1);
+    await page.getByRole('button', { name: 'Delete Invert' }).click();
+    await expect(page.getByTestId('filter-gallery-entry')).toHaveCount(0);
+
+    await addSecondPhoto(page, pngB);
   });
 
   test('opens B in the mounted editor, switches back to dirty A, then closes B and releases its charge', async ({

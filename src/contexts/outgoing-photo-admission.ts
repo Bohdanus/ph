@@ -1,6 +1,7 @@
 /**
- * PEWORK-577: charges the photo already open to the workspace ledger in the same synchronous step that admits a second
- * one. Nothing in production passes an outgoing photo yet.
+ * PEWORK-577/628: charges the photo already open to the workspace ledger in the same synchronous step that admits a second
+ * one. The Add Photo provider supplies the outgoing photo behind the default-off second-photo gate; production does not yet
+ * install reviewed decoder evidence that can enable that gate.
  *
  * WHAT IS CHARGED. Every holding of the census, by its own identity, so memory the ledger already holds is shared and
  * not charged again. Strings have no identity: each owner's are held under a key that names their size. The four display

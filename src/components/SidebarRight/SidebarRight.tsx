@@ -244,6 +244,8 @@ const SidebarRight = () => {
         // Passing the starting width back through it is the only way to restore the collapsed
         // state rather than to expand past it.
         layout.setDockWidth(dockWidthStartRef.current);
+        // Collapsing leaves the remembered width as the drag last wrote it, so put that back too.
+        if (dockWidthStartRef.current < DOCK_LABEL_MIN_WIDTH) layout.rememberDockWidth(rememberedWidthRef.current);
         return;
       }
       // Narrowing past a label collapsed the column, and the width to come back to is the one

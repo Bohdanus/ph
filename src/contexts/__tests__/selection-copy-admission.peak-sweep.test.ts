@@ -4,7 +4,7 @@
 // What is measured: every canvas, every read-back, every typed array made with `new` or by `slice`, `map` or `filter`, and
 // the string `atob` makes. They are summed, which is at least the most that is live at once, so a figure at or above the sum
 // is safe whenever the memory is not yet collected. A packed mask is measured twice: with the decode cache emptied of it (a
-// miss, which makes all three decode buffers) and straight after (a hit, which only hands out the copy). The figure does not
+// miss, which makes both decode buffers) and straight after (a hit, which makes neither). The figure does not
 // depend on the cache, so it has to cover the miss, and may be above the hit.
 //
 // The mask is decoded at whatever size it has, the snapshot at whatever the document leaves of it, so both are swept.
@@ -28,6 +28,10 @@ import {
   PixelContext,
   stubPixelOffscreenCanvas,
 } from '../../__tests__/fixtures/pixelCanvas.ts';
+
+// This file observes `atob`, so packed masks are decoded through it here, also on an engine that needs no string
+// (PEWORK-2094).
+Reflect.deleteProperty(Uint8Array, 'fromBase64');
 
 const DOC = { width: 160, height: 130 };
 const spy = { canvas: 0, readback: 0, arrays: 0, strings: 0, on: false };
@@ -244,7 +248,7 @@ function emptyDecodeCache() {
 }
 const isRaster = (kind: Kind) => kind === 'raster' || kind === 'raster-feathered';
 const decodeOf = (selection: Selection) =>
-  3 * Math.ceil((selection.rasterMask!.width * selection.rasterMask!.height) / 8);
+  2 * Math.ceil((selection.rasterMask!.width * selection.rasterMask!.height) / 8);
 
 const PER_KIND = Number(process.env.PEAK_SWEEP_SEEDS ?? 30);
 
@@ -268,7 +272,7 @@ describe('the copy figure against everything the copy allocates', () => {
       const figure = asked(selection, size);
       const slack = figure - first!;
       if (isRaster(kind)) {
-        // The first copy missed the decode cache and made all three buffers; the second finds the mask cached.
+        // The first copy missed the decode cache and made both buffers; the second finds the mask cached.
         const second = measure(selection)!;
         expect(second, `${kind} seed ${seed}: the second copy is a hit and makes less`).toBeLessThan(first!);
         expect(figure, `${kind} seed ${seed}: the figure covers a hit as well`).toBeGreaterThanOrEqual(second);
@@ -333,7 +337,7 @@ describe('a rectangle that carries a packed mask', () => {
   // is feathered: it never decodes the mask, so the figure is a rectangle's, not a mask's.
   it.each([
     ['not feathered', undefined, 4],
-    ['feathered', { featherRadius: 2 } as Selection['metadata'], 28],
+    ['feathered', { featherRadius: 2 } as Selection['metadata'], 26],
   ] as const)('%s: is charged as a rectangle, byte for byte, with no decode', (_label, metadata, perPixel) => {
     const raster = rasterOf(mulberry32(99), 20, 10, 5, 4, metadata)!;
     const selection = { ...raster, geometry: 'rectangle' } as Selection;
@@ -361,7 +365,7 @@ describe('at the largest mask the app accepts', () => {
 
   it.each([
     ['not feathered', undefined, 10],
-    ['feathered', { featherRadius: 2 } as Selection['metadata'], 20],
+    ['feathered', { featherRadius: 2 } as Selection['metadata'], 18],
   ] as const)(
     '%s: the figure is arithmetic on the mask, with nothing allocated for it',
     (_label, metadata, perPixel) => {
@@ -369,7 +373,7 @@ describe('at the largest mask the app accepts', () => {
       expect(side * side).toBe(CAP);
       const selection = mask(side, side, metadata);
       const size = { width: side, height: side };
-      const wanted = CAP * perPixel + 3 * (CAP / 8);
+      const wanted = CAP * perPixel + 2 * (CAP / 8);
       const before = spy.canvas + spy.readback + spy.arrays;
       expect(asked(selection, size)).toBe(wanted);
       expect(spy.canvas + spy.readback + spy.arrays).toBe(before);

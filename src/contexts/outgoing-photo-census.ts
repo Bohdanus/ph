@@ -1,5 +1,5 @@
 /**
- * PEWORK-577: a read-only memory census of the open photo. No production caller reaches it yet.
+ * PEWORK-577/628: a read-only memory census of the open photo, used by the gated Add Photo admission path.
  *
  * It walks what the page can reach synchronously and counts each backing object once, by identity. Byte counts are nominal
  * (RGBA8 for surfaces, buffer length for CPU memory, blob size for encoded data, 8 bytes for each number in a list of points,
@@ -17,7 +17,7 @@
  *
  * Known refusals, left as they are: a photo after Levels, after a rotated crop, or after New Layer.
  */
-import type { AssetRegistry } from './asset-registry.ts';
+import type { RuntimeAssetRegistry } from './asset-registry.ts';
 import { DISPLAY_CANVAS_REFS } from './display-canvases.ts';
 import { nestedMaterializationKeys } from './durable-compositor.ts';
 import type { useStore } from './StoreContext.tsx';
@@ -53,7 +53,7 @@ export type PhotoCensusSources = Readonly<{
     | 'selectionAntsOverlayRef'
     | 'censusPresentationHoldings'
   >;
-  registry: AssetRegistry;
+  registry: RuntimeAssetRegistry;
   /** Every photo the workspace holds, parked ones included. The registry cannot list a photo that owns no raster. */
   openDocumentIds: () => readonly string[];
   maxNodes?: number;
@@ -138,6 +138,8 @@ const NOT_DOCUMENT_DATA: ReadonlySet<string> = new Set([
   'promoteLayerPresentation',
   'publishRuntimePresentation',
   'adoptLayerBitmaps',
+  'ownsReadyOperation',
+  'publishHistoryPlan',
   'publishDurableNavigationPresentation',
   'beginHistoryReplayPresentation',
   'isHistoryReplayPresentationCurrent',

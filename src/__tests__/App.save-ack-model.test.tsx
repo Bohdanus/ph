@@ -25,10 +25,12 @@ import App from '../App.tsx';
 import { E2E_DEFAULT_DOCUMENT_STORAGE_KEY } from '../testing/e2e-startup.ts';
 import type { Action, StoreData } from '../contexts/StoreContext.tsx';
 import type { LayersRecord } from '../contexts/layer-types.ts';
-import { createStoreWorkspace } from '../contexts/store-workspace.ts';
+import type { EditorWorkspace } from '../contexts/WorkspaceContext.tsx';
+import { inspectWorkspaceRegistry } from './fixtures/workspaceRegistryProbe.ts';
 import { saveImageToDisk } from '../contexts/image-load-save-utils.ts';
 import { savePsd } from '../contexts/psd-utils.ts';
 import { layersDifferOnlyByPresentation } from '../contexts/layer-presentation.ts';
+import { pageView } from '../contexts/open-physical-scope.ts';
 import { OPEN_DOCUMENT_ACTION } from '../util/constants.ts';
 
 type LayersApi = {
@@ -45,6 +47,7 @@ type HistoryApi = {
 
 const captured = vi.hoisted(() => ({
   store: null as unknown,
+  workspace: null as EditorWorkspace | null,
   dispatch: null as unknown,
   layers: null as unknown,
   history: null as unknown,
@@ -52,6 +55,22 @@ const captured = vi.hoisted(() => ({
   ackSeen: [] as Array<{ fileName: string; documentSinceSave: string | undefined }>,
 }));
 
+vi.mock('../contexts/store-workspace.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../contexts/store-workspace.ts')>();
+  const { observeWorkspaceFactory } = await import('./fixtures/workspaceRegistryProbe.ts');
+  return observeWorkspaceFactory(actual);
+});
+vi.mock('../contexts/WorkspaceContext.tsx', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../contexts/WorkspaceContext.tsx')>();
+  return {
+    ...actual,
+    useEditorWorkspace: () => {
+      const owner = actual.useEditorWorkspace();
+      captured.workspace = owner;
+      return owner;
+    },
+  };
+});
 vi.mock('../hooks/useApp.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../hooks/useApp.ts')>();
   return {
@@ -118,9 +137,10 @@ const rawDispatch = (action: Action) => act(() => (captured.dispatch as (action:
 const layersApi = () => captured.layers as LayersApi;
 const historyApi = () => captured.history as HistoryApi;
 
-type Held = { settle: (mode: 'ok' | 'fail') => void };
+type Held = { settled: boolean; settle: (mode: 'ok' | 'fail') => void };
 let held: Held[] = [];
-let pendingBitmaps: Array<() => void> = [];
+const pendingBitmaps: Array<() => void> = [];
+const MAX_NATIVE_BATCHES = 60;
 
 beforeEach(() => {
   localStorage.clear();
@@ -144,7 +164,16 @@ beforeEach(() => {
   );
   const holdWrite = () =>
     new Promise<void>((resolve, reject) => {
-      held.push({ settle: (mode) => (mode === 'ok' ? resolve() : reject(new Error('disk full'))) });
+      const write: Held = {
+        settled: false,
+        settle(mode) {
+          if (write.settled) throw new Error('The fixture settled the same disk write twice');
+          write.settled = true;
+          if (mode === 'ok') resolve();
+          else reject(new Error('disk full'));
+        },
+      };
+      held.push(write);
     });
   vi.mocked(saveImageToDisk).mockImplementation(holdWrite);
   vi.mocked(savePsd).mockImplementation(async (_layers, _size, _frame, beforeRasterize) => {
@@ -169,6 +198,50 @@ async function landPresentations() {
   });
 }
 
+function describeCustody() {
+  const page = pageView();
+  return JSON.stringify({
+    pendingBitmaps: pendingBitmaps.length,
+    pendingWrites: held.filter((write) => !write.settled).length,
+    heavyHeld: page.heavyHeld(),
+    unsettledMemory: page.hasUnsettledMemory(),
+  });
+}
+
+async function observeSaveAttempt(writesBefore: number) {
+  await flush();
+  for (let batch = 0; batch <= MAX_NATIVE_BATCHES; batch += 1) {
+    if (held.length === writesBefore + 1) return true;
+    if (held.length > writesBefore + 1) throw new Error('A single Save started multiple disk writes');
+    if (screen.queryByTestId('save-dialog-error')) return false;
+    if (!pendingBitmaps.length || batch === MAX_NATIVE_BATCHES) break;
+    await landPresentations();
+  }
+  throw new Error(`Save reached neither disk nor a dialog error: ${describeCustody()}`);
+}
+
+async function finishJourney() {
+  // Unmount revokes the old editor's permissions, while native requests still need their callbacks.
+  cleanup();
+  await flush();
+  for (let batch = 0; batch < MAX_NATIVE_BATCHES; batch += 1) {
+    const pendingWrites = held.filter((write) => !write.settled);
+    if (!pendingBitmaps.length && !pendingWrites.length) break;
+    await act(async () => {
+      for (const write of pendingWrites) write.settle('fail');
+    });
+    await landPresentations();
+  }
+  if (
+    pendingBitmaps.length ||
+    held.some((write) => !write.settled) ||
+    pageView().heavyHeld() ||
+    pageView().hasUnsettledMemory()
+  ) {
+    throw new Error(`Journey left work in the editor: ${describeCustody()}`);
+  }
+}
+
 /** Runs a History navigation and lands every presentation it asks for until it settles (the bitmap stand-in resolves only by hand). */
 async function navigate(start: () => Promise<unknown>) {
   await landPresentations();
@@ -181,7 +254,7 @@ async function navigate(start: () => Promise<unknown>) {
     () => (done = true),
     () => (done = true)
   );
-  for (let i = 0; i < 60 && !done; i += 1) await landPresentations();
+  for (let i = 0; i < MAX_NATIVE_BATCHES && !done; i += 1) await landPresentations();
   if (!done) throw new Error('MODEL-ERROR history navigation never settled');
   await flush();
 }
@@ -323,7 +396,7 @@ type World = {
   docs: Map<string, MDoc>;
   liveId: string | null;
   sessions: Map<string, string>; // docId -> session id
-  binding: ReturnType<typeof createStoreWorkspace> | null;
+  binding: EditorWorkspace | null;
   dlg: Dialog | null;
   dlgCounter: number;
   writes: Write[]; // index == order of seam promises (held[])
@@ -347,7 +420,7 @@ function bump(w: World, key: string, n = 1) {
 function parkedSlice(w: World, docId: string) {
   const sessionId = w.sessions.get(docId);
   if (!w.binding || !sessionId) return null;
-  const record = w.binding.workspace.getSnapshot().sessions.find((s) => s.id === sessionId);
+  const record = inspectWorkspaceRegistry(w.binding).sessions.find((s) => s.id === sessionId);
   if (!record) return null;
   const data = record.data as unknown as {
     live?: true;
@@ -450,8 +523,7 @@ async function pressSave(w: World, op: Extract<Op, { k: 'press' }>) {
   await act(async () => {
     fireEvent.click(screen.getByTestId('save-dialog-submit-button'));
   });
-  await flush();
-  const started = held.length > writesBefore;
+  const started = await observeSaveAttempt(writesBefore);
   const stateNow = d ? snapOf(d) : null;
   const modelAccepts =
     !!stateNow &&
@@ -816,14 +888,8 @@ async function runOp(w: World, op: Op): Promise<void> {
     case 'addPhoto': {
       if (!cur) return;
       if (!w.binding) {
-        w.binding = createStoreWorkspace({
-          getCurrentState: live,
-          dispatch: (action) => (captured.dispatch as (action: Action) => void)(action),
-        });
-        let sid: string | null = null;
-        act(() => {
-          sid = w.binding!.adoptLive('a.png');
-        });
+        w.binding = captured.workspace;
+        const sid = w.binding?.workspace.getSnapshot().activeId ?? null;
         if (!sid) {
           w.binding = null;
           return;
@@ -879,8 +945,8 @@ async function runOp(w: World, op: Op): Promise<void> {
       if (others.length === 0) return;
       const target = others[op.pick % others.length]!;
       let ok = false;
-      act(() => {
-        ok = w.binding!.close(w.sessions.get(target)!);
+      await act(async () => {
+        ok = (await w.binding!.closePhoto(w.sessions.get(target)!, async () => 'discard')).ok;
       });
       if (ok) {
         w.docs.delete(target);
@@ -922,46 +988,45 @@ type Outcome = { violations: string[]; stats: Record<string, number>; trace: str
 
 async function runJourney(ops: Op[], ackMode: 'hold' | 'now'): Promise<Outcome> {
   held = [];
-  pendingBitmaps = [];
   captured.ackSeen.length = 0;
   captured.heldAcknowledgements = ackMode === 'hold' ? [] : null;
   localStorage.clear();
   sessionStorage.clear();
   localStorage.setItem('lightshopy_landing_viewed', 'true');
   sessionStorage.setItem(E2E_DEFAULT_DOCUMENT_STORAGE_KEY, '1');
-  render(<App />);
-  await waitFor(() => expect(live().hasImage).toBe(true));
-  await landPresentations();
-  const s0 = live();
-  const w: World = {
-    docs: new Map([
-      [
-        s0.documentId,
-        {
-          id: s0.documentId,
-          name: s0.fileName,
-          nameKnown: false,
-          entries: ['base'],
-          cursor: s0.historyIndex,
-          branch: s0.branchRevision,
-        },
-      ],
-    ]),
-    liveId: s0.documentId,
-    sessions: new Map(),
-    binding: null,
-    dlg: null,
-    dlgCounter: 0,
-    writes: [],
-    acks: [],
-    ackMode,
-    editCounter: 0,
-    docCounter: 0,
-    stats: {},
-    violations: [],
-    trace: [],
-  };
   try {
+    render(<App />);
+    await waitFor(() => expect(live().hasImage).toBe(true));
+    await landPresentations();
+    const s0 = live();
+    const w: World = {
+      docs: new Map([
+        [
+          s0.documentId,
+          {
+            id: s0.documentId,
+            name: s0.fileName,
+            nameKnown: false,
+            entries: ['base'],
+            cursor: s0.historyIndex,
+            branch: s0.branchRevision,
+          },
+        ],
+      ]),
+      liveId: s0.documentId,
+      sessions: new Map(),
+      binding: null,
+      dlg: null,
+      dlgCounter: 0,
+      writes: [],
+      acks: [],
+      ackMode,
+      editCounter: 0,
+      docCounter: 0,
+      stats: {},
+      violations: [],
+      trace: [],
+    };
     for (const op of ops) {
       if (w.stuck) break;
       try {
@@ -986,10 +1051,10 @@ async function runJourney(ops: Op[], ackMode: 'hold' | 'now'): Promise<Outcome> 
       while (!w.violations.length && w.acks.length) await runOp(w, { k: 'deliver' });
       checkModelAgainstReal(w, 'drain');
     }
+    return { violations: w.violations, stats: w.stats, trace: w.trace };
   } finally {
-    cleanup();
+    await finishJourney();
   }
-  return { violations: w.violations, stats: w.stats, trace: w.trace };
 }
 
 async function shrink(ops: Op[], ackMode: 'hold' | 'now', kind: string): Promise<Op[]> {
@@ -1154,4 +1219,28 @@ describe('PEWORK-1429 Save acknowledgement: seeded journeys against the model', 
     }
     expect(found).toEqual([]);
   }, 600_000);
+});
+
+describe('PEWORK-1967 Save acknowledgement: journey isolation', () => {
+  it.each(['hold', 'now'] as const)('starts fresh PNG and PSD saves after a prior journey (%s)', async (mode) => {
+    // Seed 2 leaves a Store composition in flight on the unmodified fixture.
+    const prior = await runJourney(genOps(2), mode);
+    expect(prior.violations).toEqual([]);
+
+    const next = await runJourney(
+      [
+        ...SAVE,
+        { k: 'finish', which: 0 },
+        { k: 'deliver' },
+        { k: 'open' },
+        { k: 'press', format: 'psd', name: 'fresh-psd' },
+        { k: 'finish', which: 0 },
+        { k: 'deliver' },
+      ],
+      mode
+    );
+    expect(next.violations).toEqual([]);
+    expect(next.stats['saves-started']).toBe(2);
+    expect(next.stats['ack-cleared']).toBe(2);
+  });
 });

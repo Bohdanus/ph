@@ -112,6 +112,8 @@ export const HealingBrushToolArea = ({ className }: HealingBrushToolAreaProps) =
     if (event.altKey) {
       event.preventDefault();
       const source = canvasToDocumentPoint(getLocalCoords(event), frame);
+      // A collapsed viewport measures scale 0: keep the earlier source rather than store NaN or Infinity.
+      if (!Number.isFinite(source.x) || !Number.isFinite(source.y)) return;
       alignedOffset.reset();
       patchToolArgs('healing-brush', { source, alignedOffset: null });
       return;

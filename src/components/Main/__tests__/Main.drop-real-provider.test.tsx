@@ -3,6 +3,12 @@ import { asDecodingOwner } from '../../../__tests__/fixtures/foreground-owner.ts
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useLayoutEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { withFixtureTopology } from '../../../__tests__/fixtures/editorAuthorityProbe.ts';
+vi.mock('../../../contexts/editor-authority.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../contexts/editor-authority.ts')>();
+  const { observeEditorAuthorityFactory } = await import('../../../__tests__/fixtures/editorAuthorityProbe.ts');
+  return observeEditorAuthorityFactory(actual);
+});
 import Main from '../Main.tsx';
 import { StoreProvider, useStore } from '../../../contexts/StoreContext.tsx';
 import { UnsavedChangesProvider, useUnsavedChanges } from '../../../contexts/UnsavedChangesContext.tsx';
@@ -75,7 +81,8 @@ type Probe = {
 };
 const probe = {} as Probe;
 function Probe() {
-  const [store, dispatch] = useStore();
+  const [store, rawDispatch] = useStore();
+  const dispatch = withFixtureTopology(store.getCurrentState, rawDispatch);
   const app = useApp();
   const files = useFile();
   const layers = useLayers();
@@ -652,17 +659,18 @@ describe('600/601 drop scenarios through the real provider', () => {
 });
 
 describe('more 600/601 scenarios', () => {
-  it('S13 stale confirmation: prompt open, a New B commits meanwhile, user clicks Discard: no decode, B stays', async () => {
+  it('S13 prompt open, a New meanwhile is refused (the drop owns the page from its reservation), Discard then opens the file', async () => {
+    loadDocumentFile.mockResolvedValueOnce(decoded('a.png', 30, 20));
     await withDocumentB();
     editDocument();
     drop(png('a.png'));
     await screen.findByTestId('confirm-dialog');
+    const beforeNew = snap();
     newBlank('#0000ff', 60, 45);
-    const afterNew = snap();
+    expect(snap()).toEqual(beforeNew);
     fireEvent.click(screen.getByTestId('confirm-dialog-confirm-button'));
-    await flush();
-    expect(loadDocumentFile).not.toHaveBeenCalled();
-    expect(snap()).toEqual(afterNew);
+    await waitFor(() => expect(live().fileName).toBe('a.png'));
+    expect(loadDocumentFile).toHaveBeenCalledTimes(1);
   });
 
   it('S16 declined prompt leaves the document and never decodes', async () => {

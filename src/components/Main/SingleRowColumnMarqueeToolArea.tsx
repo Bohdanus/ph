@@ -434,7 +434,8 @@ export const SingleRowColumnMarqueeToolArea = ({ className, overlayCtxRef }: Sin
     // The band was built frame-local and `bandSelectionFromLocalRect` added the frame origin once, the
     // same order `RectangularSelectionToolArea` uses: a stored `pos` is document space, so a row on a
     // cropped document starts at the frame's left edge, not at document x = 0.
-    commitSelection(selection, 'create');
+    // Refused, and said by the writer. The pointer is gone, so the drag cannot go on: end it as an abort.
+    if (commitSelection(selection, 'create') === false) dispatch({ type: 'CANCEL_SELECTION_DRAFT' });
     redrawOverlay();
   };
 
@@ -489,6 +490,7 @@ export const SingleRowColumnMarqueeToolArea = ({ className, overlayCtxRef }: Sin
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={abortDrag}
+      onLostPointerCapture={abortDrag}
       style={{ userSelect: 'none' }}
     />
   );

@@ -2,7 +2,7 @@ import type { Point, Size } from '../contexts/general-types.ts';
 import { distanceBetweenPoints } from './selection.ts';
 import { readCanvasImageDataAtLogicalSize } from './canvas-image-data.ts';
 
-const MAX_MAGNETIC_PATH_AREA = 32_000;
+export const MAX_MAGNETIC_PATH_AREA = 32_000;
 const LINE_SAMPLE_STEP = 2;
 
 /**
@@ -262,7 +262,8 @@ export function findStrongestGradientPoint(
     }
   }
 
-  if (bestGradient < contrastThreshold) {
+  // No gradient at all is no edge, even when contrast 0 makes the threshold 0.
+  if (bestGradient <= 0 || bestGradient < contrastThreshold) {
     return { point: clampedPoint, confidence: 0, gradient: bestGradient, usedMagnetic: false };
   }
 

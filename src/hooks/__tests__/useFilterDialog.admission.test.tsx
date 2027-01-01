@@ -14,6 +14,7 @@ import type { FilterRaster, RegisteredFilterType } from '../../filters/filter-re
 import { gateFilterDialogRun, setFilterBudgetProfile } from '../../filters/filter-admission.ts';
 import { planFilterPeak } from '../../filters/filter-memory-plan.ts';
 import { filterBudgetDigest } from '../../filters/filter-budget-profile.ts';
+import { encodeRasterSelectionMask } from '../../util/selection-mask.ts';
 import { installFilterBudgetProfile } from '../../filters/filter-budget-startup.ts';
 import { requireGpuForRaster } from '../../filters/gpu-filter-dispatch.ts';
 import { resetWebGL2FilterRunnerForTests } from '../../filters/webgl2-filter-runner.ts';
@@ -530,7 +531,7 @@ const select = (result: Harness) =>
     result.current.dispatch({ type: 'SET_SELECTIONS', payload: [SELECTION as never] });
   });
 
-// With a selection the planner adds the mask and building it: Invert 64 x 48 needs 73,728 CPU bytes instead of 49,152, so a budget
+// With a selection the planner adds the mask and building it: Invert 64 x 48 needs 67,584 CPU bytes instead of 49,152, so a budget
 // equal to the no-selection need admits the run without a selection and refuses it with one. A gate that is never
 // told about the selection under-estimates every selected run.
 describe('the selection is part of what the dialog asks the gate (PEWORK-1033 review)', () => {
@@ -541,7 +542,7 @@ describe('the selection is part of what the dialog asks the gate (PEWORK-1033 re
     const plain = plan(false);
     const masked = plan(true);
     if (!plain.ok || !masked.ok) throw new Error('the planner refused the oracle run');
-    expect([plain.cpuBytes, masked.cpuBytes]).toEqual([49_152, 73_728]);
+    expect([plain.cpuBytes, masked.cpuBytes]).toEqual([49_152, 67_584]);
 
     install({ maxCpuBytesPerRun: plain.cpuBytes });
     const { result, a } = openDialog();
@@ -563,6 +564,36 @@ describe('the selection is part of what the dialog asks the gate (PEWORK-1033 re
     expect(codeOf(await ok(result))).toBe('over-memory-budget');
     expect(gateCalls().at(-1)).toMatchObject({ hasSelection: true, purpose: 'commit' });
     expect(actions(result)).toEqual(history);
+  });
+
+  // PEWORK-2114: a packed mask is decoded whole, however much of it lies off the layer.
+  it('a raster selection is admitted with its mask dimensions, and their decoded bytes count', async () => {
+    const side = 256;
+    const packed = encodeRasterSelectionMask(new Uint8Array(side * side).fill(1), side, side, {
+      x: 0,
+      y: 0,
+      width: side,
+      height: side,
+    })!;
+    const masked = plan(true);
+    if (!masked.ok) throw new Error('the planner refused the oracle run');
+    install({ maxCpuBytesPerRun: masked.cpuBytes });
+    const { result, a } = openDialog();
+    flushFrame();
+    act(() => {
+      result.current.dispatch({ type: 'SET_SELECTIONS', payload: [{ ...SELECTION, rasterMask: packed } as never] });
+    });
+    gate.spy!.mockClear();
+    act(() => dialog(result).setPreview(false));
+    act(() => dialog(result).setPreview(true));
+    flushFrame();
+    expect(gateCalls().at(-1)).toMatchObject({ rasterMask: { width: side, height: side }, purpose: 'preview' });
+    expect(dialog(result).status?.code).toBe('over-memory-budget');
+    expect(slot(result, a)).toBeUndefined();
+
+    gate.spy!.mockClear();
+    expect(codeOf(await ok(result))).toBe('over-memory-budget');
+    expect(gateCalls().at(-1)).toMatchObject({ rasterMask: { width: side, height: side }, purpose: 'commit' });
   });
 
   it('a refused preview stages nothing: the selection is not staged for a run the gate has turned down', () => {
