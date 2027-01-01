@@ -888,6 +888,7 @@ const ACTION_OWNERSHIP = {
   ADD_LAYER: 'session',
   PUBLISH_RUNTIME_PRESENTATION: 'session',
   SET_DURABLE_PRESENTATION: 'session',
+  COMMIT_HISTORY_PLAN: 'session',
   PROMOTE_LAYER_PRESENTATIONS: 'session',
   ADOPT_LAYER_BITMAPS: 'session',
   BATCH_UPDATES: 'session',
@@ -932,6 +933,8 @@ const FIELD_OWNERSHIP = {
   promoteLayerPresentation: 'session-operation',
   publishRuntimePresentation: 'session-operation',
   adoptLayerBitmaps: 'session-operation',
+  ownsReadyOperation: 'session-operation',
+  publishHistoryPlan: 'session-operation',
   publishDurableNavigationPresentation: 'session-operation',
   beginHistoryReplayPresentation: 'session-operation',
   isHistoryReplayPresentationCurrent: 'session-operation',
@@ -1452,12 +1455,12 @@ describe('census: the store actions, fields and module state, classified', () =>
     expect(new Set(actions).size).toBe(actions.length);
     expect(actions.filter((a) => !Object.hasOwn(ACTION_OWNERSHIP, a))).toEqual([]);
     expect(Object.keys(ACTION_OWNERSHIP).filter((a) => !actions.includes(a))).toEqual([]);
-    expect(actions.length).toBe(39);
+    expect(actions.length).toBe(40);
   });
 
-  it('32 actions are session-owned, six are app-owned, and one is a typed no-op', () => {
+  it('33 actions are session-owned, six are app-owned, and one is a typed no-op', () => {
     const count = (kind: string) => Object.values(ACTION_OWNERSHIP).filter((v) => v === kind).length;
-    expect(count('session')).toBe(32);
+    expect(count('session')).toBe(33);
     expect(count('app')).toBe(6);
     expect(count('no-op')).toBe(1);
   });

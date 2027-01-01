@@ -150,6 +150,7 @@ describe('the intercepted action kinds', () => {
       'REORDER_LAYERS',
       'COMMIT_DOCUMENT_EDIT',
       'APPLY_HISTORY_REPLAY',
+      'COMMIT_HISTORY_PLAN',
       'REPLACE_DOCUMENT',
       'SWITCH_DOCUMENT',
       'RELEASE_PARKED_DOCUMENT',

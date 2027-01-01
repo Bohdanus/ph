@@ -138,6 +138,8 @@ const NOT_DOCUMENT_DATA: ReadonlySet<string> = new Set([
   'promoteLayerPresentation',
   'publishRuntimePresentation',
   'adoptLayerBitmaps',
+  'ownsReadyOperation',
+  'publishHistoryPlan',
   'publishDurableNavigationPresentation',
   'beginHistoryReplayPresentation',
   'isHistoryReplayPresentationCurrent',

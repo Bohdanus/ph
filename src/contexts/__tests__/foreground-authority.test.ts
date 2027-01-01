@@ -398,13 +398,18 @@ describe('who can reach the delegation', () => {
       .filter((path) => /(?<!take)\bpermit\(/.test(readFileSync(path, 'utf8')))
       .sort();
     expect(givers).toEqual([]);
-    // The authority's one giving function is exported for the writers, so it is named by those alone: a module that called it would be a
-    // second route to a permit, with no operation of its own behind it.
+    // The authority's one giving function is exported for the writers, so it is named by those alone (the document writers of the
+    // hooks, and the Store's own History command): a module that called it would be a second route to a permit, with no operation of
+    // its own behind it.
     const callers = productionModules()
       .filter((path) => /\bsubmitOwnWrite\b/.test(readFileSync(path, 'utf8')))
       .sort();
     expect(callers).toEqual(
-      [join('src', 'contexts', 'editor-authority.ts'), join('src', 'contexts', 'useLayer.ts')].sort()
+      [
+        join('src', 'contexts', 'StoreContext.tsx'),
+        join('src', 'contexts', 'editor-authority.ts'),
+        join('src', 'contexts', 'useLayer.ts'),
+      ].sort()
     );
   });
 

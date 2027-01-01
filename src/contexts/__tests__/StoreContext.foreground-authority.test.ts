@@ -77,6 +77,7 @@ const qualificationInventory = {
   PUBLISH_RUNTIME_PRESENTATION: 'receipt',
   ADOPT_LAYER_BITMAPS: 'receipt',
   SET_DURABLE_PRESENTATION: 'receipt',
+  COMMIT_HISTORY_PLAN: 'owner',
 } as const satisfies Record<keyof typeof SHELL_ACTION_POLICY, BoundaryClass>;
 
 const size = { width: 8, height: 6 };
