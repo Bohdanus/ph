@@ -40,7 +40,8 @@ that edits is no longer a review.
 
 That is the rule for the review child. A coding agent that takes over a pull request's
 review is responsible for the pull request: it fixes its own confirmed finding there under
-an exclusive claim of its head, and another independent review covers the change
+an exclusive claim of its head, and another independent review covers the change. Where
+that claim is unavailable, it records the blocker and takes no branch over
 ([`AGENTS.md`](../AGENTS.md), Delivery).
 
 ## Why the copy lives here
