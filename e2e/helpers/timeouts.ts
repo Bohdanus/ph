@@ -174,3 +174,6 @@ export const MULTI_PHOTO_PREVIEW_TEST_TIMEOUT_MS = 240_000;
 
 /** Regional and whole-raster Gradient output compared over a case matrix and one large photo-sized raster. */
 export const GRADIENT_REGION_PARITY_TEST_TIMEOUT_MS = 120_000;
+
+/** 12 megapixel decodes of `decoded-rgba-upload.spec.ts`, each read back whole beside a second, copied upload. */
+export const DECODED_RGBA_UPLOAD_12MP_TEST_TIMEOUT_MS = 120_000;
